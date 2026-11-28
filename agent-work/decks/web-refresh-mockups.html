@@ -1,0 +1,312 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hub web app — "Panel and readout" mockups</title>
+<style>
+/* Tokens under review. Light = aluminium, dark = anthracite. */
+.light {
+  --page: #e9e9e6; --band: #dadad6; --plate: #f6f6f4; --lcd: #d8dcd4; --lcd-text: #1f2a1f;
+  --text: #1c1c1a; --muted: #5a5a55; --rule: #c3c3bd; --accent: #225e66; --on-accent: #ffffff;
+  --success: #3a7a26; --warning: #875600; --error: #a2372e; --warning-wash: #efe3c3;
+  --you-wash: #d6dfdf; --key: #f6f6f4; --key-skirt: #b9b9b3; --shadow: rgb(0 0 0 / .18);
+}
+.dark {
+  --page: #1f2023; --band: #28292d; --plate: #2b2c31; --lcd: #151619; --lcd-text: #d9e0d4;
+  --text: #e4e4df; --muted: #a2a29b; --rule: #3c3d43; --accent: #74b6bc; --on-accent: #0f2225;
+  --success: #8fc86c; --warning: #e6b45c; --error: #f08274; --warning-wash: #3a3324;
+  --you-wash: #2f3d40; --key: #34353b; --key-skirt: #121316; --shadow: rgb(0 0 0 / .45);
+}
+:root {
+  --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  --mono: ui-monospace, "SF Mono", Menlo, monospace;
+  --ease: cubic-bezier(.2, 0, 0, 1);
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: #111214; color: #d8d8d4; font: 15px/1.45 var(--sans); }
+.doc { max-width: 1560px; margin: 0 auto; padding: 32px 24px 96px; }
+.doc h1 { font-size: 26px; margin: 0 0 4px; }
+.doc h2 { font-size: 18px; margin: 56px 0 4px; padding-top: 16px; border-top: 1px solid #33343a; }
+.doc p { max-width: 78ch; color: #b4b4ae; margin: 6px 0; }
+.doc p b, .doc li b { color: #f0f0ea; }
+.doc ul { max-width: 78ch; color: #b4b4ae; padding-left: 20px; margin: 6px 0; }
+.bar { position: sticky; top: 0; z-index: 9; background: #111214ee; padding: 10px 0; display: flex; gap: 8px; align-items: center; border-bottom: 1px solid #33343a; }
+.bar button { font: 600 13px var(--sans); color: #d8d8d4; background: #26272b; border: 1px solid #44454b; border-radius: 6px; padding: 6px 12px; cursor: pointer; }
+.bar button[aria-pressed="true"] { background: #74b6bc; color: #0f2225; border-color: #74b6bc; }
+.bar span { color: #8c8c86; font-size: 13px; }
+.frames { display: flex; flex-wrap: wrap; gap: 28px; align-items: flex-start; margin-top: 16px; }
+figure { margin: 0; }
+figcaption { font: 600 12px var(--mono); color: #8c8c86; margin-bottom: 6px; letter-spacing: .03em; }
+body.only-light .dark, body.only-dark .light { display: none; }
+.note { font-size: 13px; color: #8c8c86; max-width: 78ch; }
+.decide { background: #1b1c1f; border: 1px solid #44454b; border-left: 3px solid #e6b45c; border-radius: 8px; padding: 12px 16px; margin: 12px 0; max-width: 90ch; }
+.decide b { color: #e6b45c; }
+
+/* ---------- the app, as mocked ---------- */
+.dev { background: var(--page); color: var(--text); font: 15px/1.4 var(--sans); border-radius: 14px; overflow: hidden; position: relative; display: flex; flex-direction: column; box-shadow: 0 0 0 1px #000, 0 12px 40px rgb(0 0 0 / .5); }
+.phone { width: 390px; height: 780px; }
+.pad { width: 820px; height: 760px; }
+.desk { width: 1440px; height: 800px; flex-direction: row; }
+.dev .mono, .dev kbd, .dev .g, .dev .code, .dev .meter { font-family: var(--mono); }
+.band { background: var(--band); padding: 10px 14px; display: flex; align-items: center; gap: 10px; min-height: 48px; flex: none; }
+.band .title { font-weight: 700; font-size: 17px; flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pad .band .title, .desk .band .title { font-size: 20px; }
+.band .crumb { color: var(--muted); font-weight: 400; }
+.fleet { font-family: var(--mono); font-size: 13px; letter-spacing: .1em; display: flex; gap: 8px; flex: 1; }
+.w { color: var(--warning); } .e { color: var(--error); } .s { color: var(--success); } .m { color: var(--muted); } .a { color: var(--accent); }
+.icon { color: var(--accent); font-size: 18px; width: 28px; text-align: center; }
+.conn { color: var(--success); font-size: 10px; }
+
+/* readout: the one recessed display */
+.readout { background: var(--lcd); color: var(--lcd-text); display: flex; align-items: center; gap: 14px; padding: 0 14px; min-height: 40px; font-size: 13px; font-variant-numeric: tabular-nums; flex: none; white-space: nowrap; }
+.readout .seg { display: inline-flex; align-items: center; gap: 6px; }
+.readout .lab { color: var(--muted); font: 700 10px var(--sans); letter-spacing: .08em; }
+.readout .grow { flex: 1; }
+.readout .chev { color: var(--accent); }
+.meter { display: inline-flex; gap: 2px; vertical-align: middle; }
+.meter i { width: 7px; height: 10px; background: var(--rule); border-radius: 1px; }
+.meter i.on { background: var(--lcd-text); }
+.meter.warn i.on { background: var(--warning); }
+.plain .meter i.on { background: var(--text); }
+
+.scroll { flex: 1; overflow: hidden; padding: 0; min-height: 0; }
+.tier { display: flex; align-items: center; gap: 8px; padding: 14px 14px 6px; font: 700 11px var(--sans); letter-spacing: .08em; }
+.tier::after { content: ""; flex: 1; border-top: 1px solid var(--rule); }
+.tier .n { font-weight: 400; color: var(--muted); }
+.tier.fold::after { margin-right: 4px; }
+.row { padding: 9px 14px 9px 11px; border-left: 3px solid transparent; }
+.row + .row { border-top: 1px solid var(--rule); }
+.row.req { background: var(--plate); border-left-color: var(--warning); }
+.row.err { border-left-color: var(--error); }
+.row.open { border-left-color: var(--accent); background: var(--plate); }
+.row .top { display: flex; align-items: baseline; gap: 8px; }
+.row .g { width: 14px; flex: none; }
+.row .name { font-weight: 700; flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.row .step { font: 12px var(--mono); color: var(--muted); }
+.row .age { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; min-width: 26px; text-align: right; }
+.row .sub { margin: 3px 0 0 22px; font-size: 13px; color: var(--muted); }
+.row .sub.ask { color: var(--text); }
+.row .sub.live { color: var(--success); font-family: var(--mono); font-size: 12px; }
+.row .sub.rec { color: var(--warning); }
+.keys { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.key { font: 600 13px var(--sans); color: var(--text); background: var(--key); border: 1px solid var(--rule); border-radius: 6px; padding: 7px 11px; box-shadow: inset 0 -2px 0 var(--key-skirt); white-space: nowrap; display: inline-flex; gap: 6px; align-items: center; min-height: 34px; }
+.key.primary { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
+.key.ghost { background: transparent; }
+.key.stop { background: transparent; color: var(--error); border-color: var(--error); box-shadow: none; }
+.key.on { background: var(--accent); color: var(--on-accent); border-color: var(--accent); box-shadow: none; }
+.key .dn { color: var(--muted); font-size: 10px; }
+.key.primary .dn { color: inherit; }
+.key.mono { font-family: var(--mono); font-weight: 500; font-size: 12px; }
+
+.turns { padding: 14px; display: flex; flex-direction: column; gap: 14px; }
+.pad .turns, .desk .turns { max-width: 68ch; margin: 0 auto; font-size: 16px; padding-top: 20px; }
+.turn { line-height: 1.5; }
+.turn code { font: 13px var(--mono); background: var(--lcd); padding: 1px 5px; border-radius: 3px; }
+.turn.you { align-self: flex-end; background: var(--you-wash); padding: 8px 12px; border-radius: 14px 14px 4px 14px; max-width: 80%; }
+.intro { text-align: center; color: var(--muted); font-size: 12px; }
+.mark { display: flex; align-items: center; gap: 10px; color: var(--muted); font-size: 12px; }
+.mark::before, .mark::after { content: ""; flex: 1; border-top: 1px solid var(--rule); }
+.spawn { display: flex; gap: 8px; align-items: center; font-size: 13px; color: var(--muted); border: 1px solid var(--rule); border-radius: 6px; padding: 7px 10px; }
+.spawn b { color: var(--text); } .spawn .go { margin-left: auto; color: var(--accent); }
+.activity { font: 12px var(--mono); color: var(--success); }
+.dock { background: var(--band); padding: 10px 14px 14px; display: flex; flex-direction: column; gap: 8px; flex: none; }
+.dock .line { display: flex; gap: 8px; align-items: flex-end; }
+.field { flex: 1; background: var(--plate); border: 1px solid var(--rule); border-radius: 10px; padding: 10px 12px; color: var(--muted); min-height: 42px; }
+.field.typed { color: var(--text); }
+.tools { display: flex; align-items: center; gap: 10px; font-size: 12px; color: var(--muted); }
+.tools .grow { flex: 1; }
+.link { color: var(--accent); font-family: var(--mono); font-size: 12px; }
+.readonly { color: var(--muted); font-size: 13px; display: flex; align-items: center; gap: 10px; }
+
+/* card: one renderer, three hosts */
+.card { padding: 14px; font-size: 14px; }
+.card h3 { margin: 0; font-size: 20px; }
+.card .state { color: var(--muted); font-size: 13px; margin: 2px 0 10px; }
+.lcdgrid { background: var(--lcd); color: var(--lcd-text); border-radius: 6px; padding: 9px 12px; display: grid; grid-template-columns: repeat(4, auto); gap: 2px 18px; justify-content: start; font-variant-numeric: tabular-nums; font-size: 13px; }
+.lcdgrid .lab, .f .lab { color: var(--muted); font: 700 10.5px var(--sans); letter-spacing: .07em; }
+.rail { display: flex; gap: 5px; margin: 10px 0; font: 12px var(--mono); }
+.rail span { padding: 3px 7px; border: 1px solid var(--rule); border-radius: 4px; color: var(--muted); }
+.rail .cur { border-color: var(--accent); color: var(--accent); font-weight: 700; }
+.rail .ok { color: var(--text); }
+.f { display: grid; grid-template-columns: 5.2em 1fr; gap: 0 8px; padding: 4px 0; align-items: baseline; }
+.f .v { min-width: 0; }
+.f .more { color: var(--accent); font-size: 12px; }
+.f ul { list-style: none; margin: 0; padding: 0; }
+.meta { color: var(--muted); font-size: 12px; margin: 8px 0; padding-top: 8px; border-top: 1px solid var(--rule); }
+.sheet { position: absolute; left: 0; right: 0; bottom: 0; background: var(--plate); border-radius: 14px 14px 0 0; box-shadow: 0 -8px 24px var(--shadow); }
+.sheet .grab { width: 36px; height: 4px; border-radius: 2px; background: var(--rule); margin: 8px auto 0; }
+.dim { position: absolute; inset: 0; background: rgb(0 0 0 / .35); }
+.drop { background: var(--lcd); padding: 4px 14px 12px; display: grid; grid-template-columns: 1.2fr 1fr; gap: 0 28px; font-size: 14px; flex: none; border-bottom: 1px solid var(--rule); }
+.drop .f .lab { color: var(--muted); }
+.pop { position: absolute; background: var(--plate); border: 1px solid var(--rule); border-radius: 8px; box-shadow: 0 8px 24px var(--shadow); padding: 12px; width: 320px; }
+.pop h4 { margin: 0 0 6px; font: 700 11px var(--sans); letter-spacing: .08em; color: var(--muted); }
+.opt { display: flex; gap: 10px; align-items: center; padding: 9px 4px; border-bottom: 1px solid var(--rule); font: 13px var(--mono); }
+.opt .prov { margin-left: auto; color: var(--muted); font-family: var(--sans); font-size: 12px; }
+.seg5 { display: flex; gap: 4px; margin: 4px 0 10px; }
+.seg5 .key { flex: 1; justify-content: center; padding: 7px 0; }
+.hint { color: var(--muted); font-size: 12px; margin: 8px 0; }
+.side { width: 378px; flex: none; border-right: 1px solid var(--rule); display: flex; flex-direction: column; }
+.main { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+.cols { flex: 1; display: flex; min-height: 0; }
+.cols .turns { flex: 1; margin: 0; padding-left: 40px; max-width: none; }
+.cols .turns > * { max-width: 68ch; }
+.margin { width: 320px; flex: none; padding: 16px 16px 0 0; }
+.margin .card { padding: 0; }
+.margin .lcdgrid { grid-template-columns: auto 1fr; gap: 4px 12px; }
+.legend { display: flex; flex-wrap: wrap; gap: 6px 18px; font: 12px var(--mono); color: var(--muted); padding: 8px 14px; border-top: 1px solid var(--rule); flex: none; }
+.sw { display: inline-block; width: 10px; height: 10px; border-radius: 2px; vertical-align: -1px; margin-right: 5px; }
+.swatches { display: flex; gap: 0; border-radius: 8px; overflow: hidden; width: 780px; max-width: 100%; }
+.swatches div { flex: 1; height: 84px; font: 11px var(--mono); padding: 6px; display: flex; align-items: flex-end; }
+</style>
+</head>
+<body>
+<div class="doc">
+<h1>Hub web app — "Panel and readout"</h1>
+<p>Mockups for approval before any code is written. Static pictures of the proposed look and of where the new functions live. Nothing here is the real app.</p>
+<div class="bar"><span>Show</span>
+  <button data-mode="both" aria-pressed="true">Light + dark</button><button data-mode="only-light" aria-pressed="false">Light</button><button data-mode="only-dark" aria-pressed="false">Dark</button>
+  <span>Light is "aluminium", dark is "anthracite". The app keeps following the device setting.</span></div>
+
+<h2>1. The spirit, in testable rules</h2>
+<ul>
+<li><b>Every mark is a reading.</b> Each rule, stripe, colour and glyph says something about state. If you can delete it and lose no fact, it goes.</li>
+<li><b>One colour per meaning,</b> same as the dashboard: amber = your move, red = fault, petrol = a control you can press, green = live work only.</li>
+<li><b>Quiet housing, one display.</b> Flat neutral greys everywhere; a single recessed strip, the <b>readout</b>, shows the session's instruments. (The Braun part: plain case, one display window, few honest controls.)</li>
+<li><b>Fixed positions.</b> Labels in a fixed column, meters at the same place on every row, nothing shifts when a value is missing. (The terminal part.)</li>
+<li><b>Controls look pressable, data looks printed.</b> Buttons are low keycaps with a small skirt; data never has a border.</li>
+<li><b>Motion only answers a touch,</b> under a quarter second. Only live work pulses.</li>
+<li><b>Not this:</b> a "How can I help" hero, sparkles, gradients, pill chips everywhere, avatars, a settings toggle for "basic / full".</li>
+</ul>
+<p><b>Sister, not twin:</b> the web app shares the dashboard's words (NEEDS YOU, GOAL, DOING, NOW…), glyphs (<span style="font-family:var(--mono)">● ◐ ○ × ? ↳2 ▰▱</span>), colour roles and keycaps. It does not copy its monospace or its theme colours: prose is a proper sans, and the web adds a real type scale, real meters, sheets, popovers and hover.</p>
+
+<h2>2. Colours</h2>
+<div class="frames"><figure class="light"><figcaption>LIGHT — aluminium</figcaption><div class="swatches" id="sw-l"></div></figure><figure class="dark"><figcaption>DARK — anthracite</figcaption><div class="swatches" id="sw-d"></div></figure></div>
+<div class="decide"><b>Decision A — dark palette.</b> Today's dark theme is Tokyo-Night indigo (blue-purple). The proposal is neutral anthracite with a petrol accent, because the dashboard takes its colours from whichever Pi theme is active, so the web app can match its <i>roles</i> but never its hue. Light moves from cool blue-grey to neutral aluminium.</div>
+
+<h2>3. Phone — session list</h2>
+<p>Same tiers as the dashboard. The header gains the dashboard's <b>fleet meter</b> (one mark per session; tap a group to jump to that tier). Rows get the 8-cell task meter in place of today's hairline. Quiet tiers stay folded.</p>
+<div class="frames" data-screen="list" data-size="phone"></div>
+
+<h2>4. Phone — conversation</h2>
+<p>The new <b>readout</b> sits under the title: one line with state, workflow step, task meter, subagent count. Tap it for the session summary. Model, thinking effort and the context meter appear in a small tool row when you focus the reply box. A subagent start shows as a tappable line in the conversation.</p>
+<div class="frames" data-screen="chat" data-size="phone"></div>
+<p class="note">Shown with the reply box focused and empty while the agent works: one <b>Stop</b> key. With text it becomes Queue + Steer; idle it is Send.</p>
+
+<h2>5. Phone — session summary (tap the readout)</h2>
+<p>The dashboard's card as a bottom sheet. At rest it shows GOAL, DOING, the step rail and NOW; the task list, LOG and SAID open on demand. <span style="font-family:var(--mono)">/compact</span> and <span style="font-family:var(--mono)">/reload</span> become buttons here, so nobody has to remember them.</p>
+<div class="frames" data-screen="sheet" data-size="phone"></div>
+
+<h2>6. Model and thinking effort</h2>
+<p>Tap the model or the effort. One small panel: models as a radio list, effort as a row of keys showing only the levels this model supports. It applies from the next turn and confirms with a receipt line, like every other action. Phone gets it as a bottom sheet; iPad and desktop as a popover above the reply box.</p>
+<div class="frames" data-screen="model" data-size="phone"></div>
+
+<h2>7. Subagents</h2>
+<p>Tap <span style="font-family:var(--mono)">↳2</span>. Left: the list with status, step, age and task. Right: one subagent opened — its own readout and conversation, read-only. The bottom strip is where a reply box would go if we later allow replying to subagents.</p>
+<div class="frames" data-screen="subs" data-size="phone"></div>
+
+<h2>8. iPad portrait (820) — readout opens in place</h2>
+<p>With more width the readout also carries the context meter and model, and model/effort keys sit beside the reply box permanently. Tapping the readout opens the summary <i>downward in place</i> (it pushes the conversation, it does not cover it).</p>
+<div class="frames" data-screen="pad" data-size="pad"></div>
+
+<h2>9. Wide desktop (1440) — the summary earns a margin</h2>
+<p>When the conversation column has spare room beside its 68-character text measure, the summary lives in that margin permanently and the one-line readout disappears (never both). It is the same card, not a pane: no resize handle, no close button, no state. Hide the session list with ⌘B and it appears at smaller widths too. Between 900 and ~1400 you get section 8's drop-down beside the list.</p>
+<div class="frames" data-screen="desk" data-size="desk"></div>
+<div class="decide"><b>Decision B — the margin.</b> You said no multi-panel view. This margin summary is the closest thing to one: it is always visible on very wide windows. The alternative is to keep the drop-down at every width and never show the summary permanently.</div>
+
+<h2>10. What shows when (no settings toggle)</h2>
+<ul>
+<li><b>Always:</b> title, state, step, task meter, subagent count; one status line per session in the list.</li>
+<li><b>On demand:</b> full summary, task list beyond the current item, LOG, SAID, model and effort panel, context detail with a Compact button, subagent list and a subagent's conversation, keyboard hints (hover on desktop, <kbd>?</kbd> for the sheet).</li>
+<li><b>Earns permanent space as width grows:</b> context meter and model in the readout (820+), model/effort keys beside the reply box (820+), session list beside the conversation (900+, exists today), summary in the margin (very wide).</li>
+<li><b>Never:</b> pinning, split panes, diff / terminal / file panes, subagents as list rows, empty labels.</li>
+</ul>
+</div>
+
+<script>
+const h = (s) => s;
+const meter = (n, cls = "") => `<span class="meter ${cls}">${Array.from({ length: 8 }, (_, i) => `<i class="${i < n ? "on" : ""}"></i>`).join("")}</span>`;
+const row = (cls, g, gc, name, step, age, subs = "", extra = "") => `<div class="row ${cls}"><div class="top"><span class="g ${gc}">${g}</span><span class="name">${name}${extra}</span><span class="step">${step}</span><span class="age">${age}</span></div>${subs}</div>`;
+const listBody = (open = false) => `
+  <div class="tier"><span>NEEDS YOU</span><span class="n w">1</span></div>
+  ${row("req", "?", "w", "Fleet surfaces", "PL", "9h", `<div class="sub ask">Which grid rule wins at 46 columns?</div><div class="sub rec">Recommends: label column</div><div class="sub"><span class="keys"><span class="key on">Label column</span><span class="key">LCD strip</span><span class="key primary">Send</span></span></div>`)}
+  <div class="tier"><span>HEALTH</span><span class="n e">1</span></div>
+  ${row("err", "×", "e", "Usage import", "EX", "2m", `<div class="sub">ENOENT usage/claude.json</div>`)}
+  <div class="tier"><span>ACTIVE</span><span class="n">3</span></div>
+  ${row(open ? "open" : "", "●", "s", "Web refresh", "RV", "1m", `<div class="sub live">read web/app.css</div><div class="sub plain">${meter(5)} <span class="mono">5/8</span></div>`, ` <span class="s mono" style="font-weight:400;font-size:12px">↳2</span>`)}
+  ${row("", "◐", "", "Skill pool", "PL", "14m", `<div class="sub">Waiting for plan approval</div>`)}
+  ${row("", "◐", "", "Docs refresh", "CM", "31m", `<div class="sub plain">${meter(8)} <span class="mono">8/8</span></div>`)}
+  <div class="tier fold"><span>QUIET</span><span class="n">5</span></div>
+  <div class="tier fold"><span>ARCHIVED</span><span class="n">12</span></div>`;
+const listBand = `<div class="band"><span class="title" style="flex:none">Hub</span><span class="fleet"><span class="w">●</span><span class="e">×</span><span>◐◐◐</span><span class="m">·····</span></span><span class="icon">⌕</span><span class="icon">＋</span></div>`;
+const legend = `<div class="legend"><span><i class="sw" style="background:var(--warning)"></i>your move</span><span><i class="sw" style="background:var(--error)"></i>fault</span><span><i class="sw" style="background:var(--accent)"></i>control</span><span><i class="sw" style="background:var(--success)"></i>live work</span></div>`;
+const turns = (wide) => `<div class="turns">
+  <div class="intro">pi-agent-hub · ticket web-012</div>
+  <div class="turn">The tokens are in. Light uses neutral greys; the only tinted surface is the readout. I kept <code>--stripe</code> at 3px so selected rows match the dashboard.</div>
+  <div class="turn you">Good. Check contrast on the readout labels.</div>
+  <div class="mark">Context compacted from 152k tokens</div>
+  <div class="spawn"><span class="s mono">↳</span><span><b>critic</b> started · review app.css against the spec</span><span class="go">›</span></div>
+  <div class="turn">Muted on the readout measures 5.1:1 in light and 6.3:1 in dark. Both pass.${wide ? " I'm checking the warning wash next, then the keycap face against petrol." : ""}</div>
+  <div class="activity">●●● read web/app.css · 14 tools · 3m</div></div>`;
+const readout = (wide, child = false) => `<div class="readout"><span class="seg"><span class="s">●</span> Working</span><span class="seg mono">${child ? "EX 2/4" : "RV 3/5"}</span><span class="seg">${meter(child ? 2 : 5)} <span class="mono">${child ? "2/8" : "5/8"}</span></span>${wide ? `<span class="seg"><span class="lab">CTX</span> ${meter(3)} <span class="mono">43%</span></span>` : ""}${child ? "" : `<span class="seg s mono">↳2</span>`}<span class="grow"></span>${wide ? `<span class="seg mono m">opus-5.5 high</span>` : ""}<span class="chev">▾</span></div>`;
+const cardFields = (short = false) => `
+  <div class="rail"><span class="ok">✓ PL</span><span class="ok">✓ EX</span><span class="cur">◉ RV</span><span>· RF</span><span>· CM</span></div>
+  <div class="f"><span class="lab">GOAL</span><span class="v">Restyle the web app as a sister of the dashboard</span></div>
+  <div class="f"><span class="lab">DOING</span><span class="v"><b>Checking contrast on the new surfaces</b></span></div>
+  <div class="f"><span class="lab">TASKS</span><span class="v"><ul><li>◉ Contrast pass</li><li class="m">· Motion tokens <span class="more">+ 2 more ▾</span></li></ul></span></div>
+  <div class="f"><span class="lab">NOW</span><span class="v s mono" style="font-size:12px">read web/app.css</span></div>
+  ${short ? "" : `<div class="f"><span class="lab">LOG</span><span class="v">2m · grep phone inbox <span class="more">▾</span></span></div>`}
+  <div class="f"><span class="lab">SUB</span><span class="v"><span class="s">●</span> critic <span class="mono m">RV</span> · <span class="s">●</span> scout-2 <span class="mono m">EX</span> <span class="more">›</span></span></div>
+  ${short ? "" : `<div class="f"><span class="lab">SAID</span><span class="v">"Muted on the readout measures 5.1:1…" <span class="more">▾</span></span></div>`}`;
+const lcdgrid = `<div class="lcdgrid"><span class="lab">STEP</span><span class="lab">TASKS</span><span class="lab">CTX</span><span class="lab">SUB</span><span class="mono">RV 3 of 5</span><span>${meter(5)} <span class="mono">5/8</span></span><span class="mono">43%</span><span class="mono">2</span></div>`;
+const cardKeys = `<div class="keys"><span class="key mono">/compact</span><span class="key mono">/reload</span><span class="key">Backlog</span><span class="key">Archive…</span></div>`;
+const dockPhone = (state) => `<div class="dock"><div class="line"><div class="field ${state === "typed" ? "typed" : ""}">${state === "typed" ? "also check the keycap face" : "Reply…"}</div>${state === "typed" ? `<span class="key ghost">Queue</span><span class="key primary">Steer</span>` : `<span class="key stop">Stop</span>`}</div><div class="tools"><span class="link">opus-5.5 · high ▾</span><span class="grow"></span><span>ctx</span>${meter(3)}<span class="mono">43%</span></div></div>`;
+const dockWide = `<div class="dock"><div class="line"><span class="key mono">opus-5.5 <span class="dn">▾</span></span><span class="key mono">high <span class="dn">▾</span></span><div class="field">Reply…</div><span class="key stop">Stop</span></div></div>`;
+const modelPop = (style) => `<div class="pop" style="${style}"><h4>MODEL</h4>
+  <div class="opt"><span class="a">◉</span>opus-5.5<span class="prov">anthropic</span></div><div class="opt"><span class="m">○</span>sonnet-5<span class="prov">anthropic</span></div><div class="opt"><span class="m">○</span>gpt-6.2-sol<span class="prov">openai</span></div>
+  <h4 style="margin-top:12px">THINKING</h4><div class="seg5"><span class="key">off</span><span class="key">low</span><span class="key">med</span><span class="key on">high</span><span class="key">xhigh</span></div>
+  <div class="hint">Applies after this turn.</div><div class="keys" style="justify-content:flex-end"><span class="key ghost">Cancel</span><span class="key primary">Apply</span></div></div>`;
+
+const screens = {
+  list: () => [["390 · list", `${listBand}<div class="scroll">${listBody()}</div>${legend}`]],
+  chat: () => [["390 · conversation, agent working", `<div class="band"><span class="icon">‹</span><span class="title">Web refresh</span><span class="conn">●</span></div>${readout(false)}<div class="scroll">${turns(false)}</div>${dockPhone("empty")}`],
+    ["390 · same, with text typed", `<div class="band"><span class="icon">‹</span><span class="title">Web refresh</span><span class="conn">●</span></div>${readout(false)}<div class="scroll">${turns(false)}</div>${dockPhone("typed")}`]],
+  sheet: () => [["390 · summary sheet", `<div class="band"><span class="icon">‹</span><span class="title">Web refresh</span><span class="conn">●</span></div>${readout(false)}<div class="scroll">${turns(false)}</div><div class="dim"></div><div class="sheet"><div class="grab"></div><div class="card"><h3>Web refresh</h3><div class="state"><span class="s">●</span> Working · Active</div>${lcdgrid}${cardFields()}<div class="meta">pi-agent-hub · ⎇ web-012 · opus-5.5 high</div>${cardKeys}</div></div>`]],
+  model: () => [["390 · model and thinking", `<div class="band"><span class="icon">‹</span><span class="title">Web refresh</span><span class="conn">●</span></div>${readout(false)}<div class="scroll">${turns(false)}</div><div class="dim"></div><div class="sheet"><div class="grab"></div>${modelPop("position:static;width:auto;border:0;box-shadow:none;padding:14px")}</div>`]],
+  subs: () => [["390 · subagent list", `<div class="band"><span class="icon">‹</span><span class="title">Web refresh</span><span class="conn">●</span></div>${readout(false)}<div class="scroll">${turns(false)}</div><div class="dim"></div><div class="sheet"><div class="grab"></div><div class="card" style="padding:14px 0"><h3 style="padding:0 14px;font-size:17px">Subagents · Web refresh</h3>
+      <div class="tier"><span>RUNNING</span><span class="n">2</span></div>
+      ${row("", "●", "s", "critic", "RV", "1m", `<div class="sub">review app.css against the spec</div>`, ` <span class="a" style="font-weight:400">›</span>`)}
+      ${row("", "●", "s", "scout-2", "EX", "3m", `<div class="sub">map web/ files for tokens</div>`, ` <span class="a" style="font-weight:400">›</span>`)}
+      <div class="tier fold"><span>DONE</span><span class="n">3</span></div></div></div>`],
+    ["390 · a subagent, read-only", `<div class="band"><span class="icon">‹</span><span class="title"><span class="crumb">Web refresh /</span> critic</span><span class="conn">●</span></div>${readout(false, true)}<div class="scroll"><div class="turns"><div class="intro">Subagent of Web refresh · code-critic</div><div class="turn you">Review app.css against the spec. Report only clear, high-impact problems.</div><div class="turn">Two findings so far. The warning wash under amber text measures 4.2:1 in light, below the 4.5 target. The keycap skirt is drawn on filter chips, which are not buttons.</div><div class="activity">●●● grep --key-skirt · 6 tools · 1m</div></div></div><div class="dock"><div class="readonly"><span class="s mono">↳</span>Read only<span style="flex:1"></span><span class="key">Open parent</span></div></div>`]],
+  pad: () => [["820 · summary opened in place", `<div class="band"><span class="icon">‹</span><span class="title">Web refresh</span><span class="conn">●</span></div>${readout(true).replace("▾", "▴")}<div class="drop"><div>${cardFields(true)}</div><div><div class="f"><span class="lab">LOG</span><span class="v">2m · grep phone inbox<br>6m · edit web/app.css<br>9m · read docs/STRUCTURE.md</span></div><div class="f"><span class="lab">WHERE</span><span class="v m">pi-agent-hub · ⎇ web-012</span></div><div style="margin-top:10px">${cardKeys}</div></div></div><div class="scroll">${turns(true)}</div>${dockWide}`],
+    ["820 · closed, model panel open", `<div class="band"><span class="icon">‹</span><span class="title">Web refresh</span><span class="conn">●</span></div>${readout(true)}<div class="scroll">${turns(true)}</div>${dockWide}${modelPop("left:14px;bottom:74px")}`]],
+  desk: () => [["1440 · list + conversation + summary in the margin", `<div class="side">${listBand}<div class="scroll">${listBody(true)}</div></div><div class="main"><div class="band"><span class="title">Web refresh</span><span class="conn">●</span></div><div class="cols"><div class="scroll">${turns(true).replace('class="turns"', 'class="turns" style="margin:0;padding-left:48px"')}</div><div class="margin"><div class="card"><div class="lcdgrid"><span class="lab">STATE</span><span><span class="s">●</span> Working</span><span class="lab">STEP</span><span class="mono">RV 3 of 5</span><span class="lab">TASKS</span><span>${meter(5)} <span class="mono">5/8</span></span><span class="lab">CTX</span><span>${meter(3)} <span class="mono">43%</span></span></div>${cardFields()}<div class="meta">pi-agent-hub · ⎇ web-012</div>${cardKeys}</div></div></div>${dockWide}</div>`]],
+};
+for (const host of document.querySelectorAll("[data-screen]")) {
+  for (const [label, html] of screens[host.dataset.screen]()) for (const theme of ["light", "dark"]) {
+    const fig = document.createElement("figure");
+    fig.className = theme;
+    fig.innerHTML = `<figcaption>${label.toUpperCase()} · ${theme.toUpperCase()}</figcaption><div class="dev ${host.dataset.size}">${html}</div>`;
+    host.append(fig);
+  }
+}
+const names = ["page", "band", "plate", "lcd", "rule", "muted", "text", "accent", "success", "warning", "error"];
+for (const [id, theme] of [["sw-l", "light"], ["sw-d", "dark"]]) {
+  const root = document.getElementById(id);
+  root.className = `swatches ${theme}`;
+  for (const name of names) {
+    const cell = document.createElement("div");
+    cell.style.background = `var(--${name})`;
+    cell.style.color = ["page", "band", "plate", "lcd", "rule"].includes(name) ? "var(--text)" : "var(--page)";
+    cell.textContent = name;
+    root.append(cell);
+  }
+}
+for (const button of document.querySelectorAll(".bar button")) button.onclick = () => {
+  document.body.className = button.dataset.mode === "both" ? "" : button.dataset.mode;
+  for (const other of document.querySelectorAll(".bar button")) other.setAttribute("aria-pressed", String(other === button));
+};
+</script>
+</body>
+</html>
