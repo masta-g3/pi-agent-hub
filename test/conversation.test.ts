@@ -19,6 +19,7 @@ test("conversation includes authored text but not thinking, tools, metadata or s
   assert.deepEqual(result.items.map(({ role, text }) => ({ role, text })), [
     { role: "user", text: "Explain **login**." },
     { role: "assistant", text: "First paragraph.\n\nSecond paragraph." },
+    { role: "compaction", text: "Context compacted" },
   ]);
   assert.equal(result.branchId, "branch");
   assert.equal(result.before, undefined);
@@ -152,4 +153,15 @@ test("emphasized markdown keeps bold and paints inline code in the accent", asyn
   const flat = renderMarkdown("Run `pnpm build` for the **new** pane.", 80, darkTheme).join("\n");
   assert.ok(!flat.includes("\u001b[1m") && !flat.includes(styleToken(darkTheme, "accent", "pnpm build")));
   assert.equal(stripAnsi(lines), stripAnsi(flat));
+});
+
+test("a compaction is a short marker in the transcript and never carries its summary", () => {
+  const result = readConversation([
+    entry("a", { role: "user", content: "Start" }),
+    { type: "compaction", id: "c", timestamp: "2026-01-01T00:00:00.000Z", summary: "PRIVATE SUMMARY", firstKeptEntryId: "a", tokensBefore: 152_400 },
+    { type: "compaction", id: "d", summary: "PRIVATE SUMMARY", firstKeptEntryId: "a" },
+    entry("b", { role: "assistant", content: [text("After")] }),
+  ], { branchId: "branch" });
+  assert.deepEqual(result.items.map((x) => [x.role, x.text]), [["user", "Start"], ["compaction", "Context compacted from 152k tokens"], ["compaction", "Context compacted"], ["assistant", "After"]]);
+  assert.equal(result.items[1]!.at, Date.parse("2026-01-01T00:00:00.000Z"));
 });

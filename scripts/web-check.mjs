@@ -1105,6 +1105,14 @@ check("/ offers Pi's compact and reload while idle, and sends them as typed", as
   assert.equal(await page.locator(".turn.local").count(), 0, "a command shows only its receipt");
 });
 
+check("a compaction shows as a marker across the transcript", async (page) => {
+  reset([session("a")]);
+  world.extraItems = [{ id: "c1", role: "compaction", text: "Context compacted from 152k tokens" }, { id: "c2", role: "assistant", text: "Carrying on" }];
+  await open(page, "/#/s/a");
+  await page.locator(".turn.is-compaction").getByText("Context compacted from 152k tokens").waitFor();
+  assert.equal(await page.locator(".turn.is-compaction .turn-role").count(), 0);
+});
+
 // ---- tablet and desktop ----
 
 const WIDE = { width: 1180, height: 820 };

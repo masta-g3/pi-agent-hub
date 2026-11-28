@@ -191,6 +191,8 @@ details > summary { min-height: var(--tap); display: flex; align-items: center; 
 .turn.is-user .turn-body.bare { padding: 0; background: none; }
 .turn.is-user .turn-body:not(.bare) .attach summary { background: var(--page); }
 .turn.is-answer .turn-role { padding-right: var(--s2); }
+.turn.is-compaction .turn-body { display: flex; align-items: center; gap: var(--s3); color: var(--muted); font-size: var(--t-xs); }
+.turn.is-compaction .turn-body::before, .turn.is-compaction .turn-body::after { content: ""; flex: 1; border-top: var(--hairline) solid var(--rule); }
 .turn.is-question { padding-left: var(--s3); border-left: var(--rule-w) solid var(--warning); }
 .turn.is-question .turn-role { color: var(--warning); }
 .turn-state { color: var(--muted); font-size: var(--t-xs); padding-right: var(--s2); }

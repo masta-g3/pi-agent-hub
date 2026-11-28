@@ -2,7 +2,8 @@ import { createHash } from "node:crypto";
 
 export interface ConversationItem {
   id: string;
-  role: "user" | "assistant" | "question" | "answer";
+  /** `compaction` marks where Pi summarized the earlier conversation; its text is a short note, never the summary. */
+  role: "user" | "assistant" | "question" | "answer" | "compaction";
   text: string;
   truncated?: boolean;
   toolCallId?: string;
@@ -143,6 +144,12 @@ export function readConversation(
   const pending = new Map<string, Question[]>();
   const push = (value: ConversationItem | undefined) => { if (value) items.push(value); };
   for (const entry of branch) {
+    if (record(entry) && entry.type === "compaction" && typeof entry.id === "string") {
+      const stamp = typeof entry.timestamp === "string" ? Date.parse(entry.timestamp) : NaN;
+      const before = typeof entry.tokensBefore === "number" && entry.tokensBefore >= 1000 && entry.tokensBefore < 1e9 ? ` from ${Math.round(entry.tokensBefore / 1000)}k tokens` : "";
+      push(item(entry.id, "compaction", `Context compacted${before}`, Number.isFinite(stamp) ? stamp : undefined));
+      continue;
+    }
     if (!record(entry) || entry.type !== "message" || typeof entry.id !== "string" || !record(entry.message)) continue;
     const message = entry.message;
     const recorded = typeof entry.timestamp === "string" ? Date.parse(entry.timestamp) : NaN;

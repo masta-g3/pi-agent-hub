@@ -836,6 +836,8 @@ function attachment(part) {
 function turn(item, time) {
   // A kind this page does not know yet is still shown, as plain text under its own name.
   const role = String(item.role);
+  // Not a message: a rule across the transcript where Pi summarized what came before.
+  if (role === "compaction") return h("article", { class: "turn is-compaction" }, h("div", { class: "turn-body" }, item.text));
   const label = ROLE_LABELS[role] ?? role.toUpperCase();
   let body;
   // A question in history is the agent's own words and option list, so it reads as Markdown too.

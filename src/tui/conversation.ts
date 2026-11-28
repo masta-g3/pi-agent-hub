@@ -106,7 +106,7 @@ export class ConversationReader implements Transcript {
   get pageSize(): number { return Math.max(1, this.height - 1); }
   render(width: number, height: number, theme?: SessionsTheme, inlineToolCallId?: string): string[] {
     this.height = Math.max(1, height);
-    const labels = { user: "YOU", assistant: "PI", question: `PI ${glyphs.pendingStep} QUESTION`, answer: `YOU ${glyphs.pendingStep} ANSWER` };
+    const labels = { user: "YOU", assistant: "PI", question: `PI ${glyphs.pendingStep} QUESTION`, answer: `YOU ${glyphs.pendingStep} ANSWER`, compaction: "PI" };
     const bodyWidth = Math.max(1, width - 2);
     this.lines = this.items.filter(item => !inlineToolCallId || item.role !== "question" || item.toolCallId !== inlineToolCallId).flatMap(item => [labels[item.role], ...renderMarkdown(item.text, bodyWidth, theme), ...(item.truncated && !item.text.includes(`Content shortened ${unicode.dash} Open in Pi`) ? [`Content shortened ${glyphs.dash} Open in Pi`] : []), ""]
       .map((text, offset) => {

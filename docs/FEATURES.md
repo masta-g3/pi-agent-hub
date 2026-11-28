@@ -172,7 +172,7 @@ When the session reports workflow steps that are all loaded skills, an empty Rep
 
 `>` sends the next step's skill without opening Reply. It works only when the current step is complete, the next step is a loaded skill, and Pi is idle. Otherwise the card says why. The card shows it as `> Next: /reflect`.
 
-`/compact`, with optional instructions after it, and `/reload` run Pi's own commands from a reply, here and on the phone inbox. They run only while Pi is idle; a busy session rejects them and says so. After `/reload` the card or page reconnects by itself within a few seconds. An extension command with the same name takes their place.
+`/compact`, with optional instructions after it, and `/reload` run Pi's own commands from a reply, here and on the phone inbox. A compaction, whoever started it, leaves a **Context compacted** line in the conversation with the size it started from; the summary itself is not shown. They run only while Pi is idle; a busy session rejects them and says so. After `/reload` the card or page reconnects by itself within a few seconds. An extension command with the same name takes their place.
 
 Replies use Pi's exact-session bridge without changing its editor draft. Idle Send expands commands and prompt templates; busy Steer/Queue send literal text, except a loaded skill, which still runs as that skill in the chosen queue. Card feedback uses **Submitting**, **Accepted**, **Rejected**, or **Delivery unknown**. Accepted means dispatch, not task completion. Unknown delivery never retries automatically; check Pi before retrying. Use `]` to move on.
 
