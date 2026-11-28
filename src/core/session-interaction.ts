@@ -35,7 +35,8 @@ export type InteractionRequest = InteractionTarget & { version: 1; id: string } 
   { kind: "state" } | { kind: "read"; before?: string; branchId?: string; limit?: number }
   | { kind: "submit-answer"; toolCallId: string; answers: AnswerInput[] }
   | { kind: "run-shortcut"; key: string; expectedSend: string }
-  | { kind: "send-message"; text: string; delivery: MessageDelivery });
+  | { kind: "send-message"; text: string; delivery: MessageDelivery }
+  | { kind: "stop" });
 export type InteractionResult = SessionInteractionState | ConversationPage | { accepted: true };
 export type InteractionResponse = InteractionTarget & { version: 1; id: string } & ({ ok: true; result: InteractionResult } | { ok: false; error: string });
 export const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
@@ -46,13 +47,15 @@ export function interactionSocketPath(managedId: string, env: NodeJS.ProcessEnv 
   if (Buffer.byteLength(path) > 103 || process.platform === "win32") throw new Error("Interaction Unix socket path is unsupported or too long");
   return path;
 }
+/** Requests that change the session: sent once, and a lost response is reported as unconfirmed. */
+export const isWriteRequest = (request: InteractionRequest): boolean => request.kind !== "state" && request.kind !== "read";
 export function sameInteractionTarget(a?: InteractionTarget, b?: InteractionTarget): boolean {
   return a?.managedId === b?.managedId && a?.piSessionId === b?.piSessionId && a?.instanceId === b?.instanceId;
 }
 export function parseInteractionRequest(value: unknown): InteractionRequest | undefined {
   if (!isObject(value) || value.version !== 1 || !identifier(value.id) || !identifier(value.managedId) || !identifier(value.piSessionId) || !identifier(value.instanceId)) return;
   const text = (v: unknown) => typeof v === "string";
-  if (value.kind === "state"
+  if (value.kind === "state" || value.kind === "stop"
     || value.kind === "read" && (value.before === undefined || text(value.before)) && (value.branchId === undefined || text(value.branchId)) && (value.limit === undefined || Number.isInteger(value.limit) && Number(value.limit) > 0 && Number(value.limit) <= 20)
     || value.kind === "send-message" && typeof value.text === "string" && Boolean(value.text.trim()) && typeof value.delivery === "string" && ["send", "steer", "followUp"].includes(value.delivery)
     || value.kind === "run-shortcut" && text(value.key) && text(value.expectedSend)
@@ -83,7 +86,7 @@ export function requestSessionInteraction(request: InteractionRequest, env: Node
     const socket = createConnection(path);
     let buffer = Buffer.alloc(0);
     let settled = false;
-    const write = request.kind === "run-shortcut" || request.kind === "submit-answer" || request.kind === "send-message";
+    const write = isWriteRequest(request);
     const finish = (error?: Error, result?: InteractionResult) => {
       if (settled) return;
       settled = true; clearTimeout(timer); socket.destroy();

@@ -27,6 +27,7 @@ type PiContext = {
   hasUI?: boolean;
   isIdle?: () => boolean;
   hasPendingMessages?: () => boolean;
+  abort?: () => void;
   compact: (options?: { customInstructions?: string; onComplete?: () => void; onError?: (error: Error) => void }) => void;
   ui?: {
     theme?: PiTheme;
@@ -60,6 +61,8 @@ const STARTUP_HEARTBEAT_DELAYS_MS = [250, 1_000, 3_000];
 const SETTLED_HEARTBEAT_DELAYS_MS = [1_000, 3_000, 6_000];
 const COMMAND_INTERVAL_MS = 1_000;
 const FORK_COMPACT_INSTRUCTIONS = "This session branches from the prior conversation. Another agent will continue that prior work. Preserve product decisions and unresolved context from the discussion that code and docs cannot show. Stop pursuing the prior task and wait for a new task from the user, which may be related or unrelated.";
+/** Runs Pi's reload for a `/reload` sent from the dashboard or the phone inbox. */
+const RELOAD_COMMAND = "hub-reload";
 const FORK_RESET_TIMEOUT_MS = 5_000;
 const FORK_RESET_POLL_MS = 50;
 const FORK_ATTEMPT_PATTERN = /^[A-Za-z0-9_-]{16,80}$/;
@@ -220,6 +223,11 @@ export default function piAgentHubExtension(pi: ExtensionAPI, dependencies: {
     return { systemPrompt: [event.systemPrompt, ...additions].join("\n\n") };
   });
 
+  pi.registerCommand?.(RELOAD_COMMAND, {
+    description: "Reload Pi (sent by Hub for /reload)",
+    handler: async (_args, ctx) => { await ctx.reload(); },
+  });
+
   pi.on("session_start", async (_event, ctx) => {
     const piCtx = ctx as PiContext;
     const generation = ++startupGeneration;
@@ -244,6 +252,10 @@ export default function piAgentHubExtension(pi: ExtensionAPI, dependencies: {
           uiPromptOpen: () => Boolean(promptSnapshot) || Boolean(forkCompactOperation),
           sendUserMessage: (text, options) => pi.sendUserMessage(text, options),
           getCommands: () => pi.getCommands(),
+          abort: () => piCtx.abort?.(),
+          compact: (customInstructions) => piCtx.compact(customInstructions ? { customInstructions } : undefined),
+          // Pi reloads only from a command handler.
+          reload: () => pi.sendUserMessage(`/${RELOAD_COMMAND}`, { expandPromptTemplates: true }),
         });
         if (!active()) await started.close();
         else interaction = started;

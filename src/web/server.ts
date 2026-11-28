@@ -38,6 +38,8 @@ export interface WebServerDeps {
   loadConversation(target: InteractionTarget, options?: { before: string; branchId: string }): Promise<ConversationPage>;
   submitAnswer(target: InteractionTarget, toolCallId: string, answers: AnswerInput[]): Promise<void>;
   sendMessage(target: InteractionTarget, text: string, delivery: MessageDelivery): Promise<void>;
+  /** Abort the running agent turn. */
+  stop?(target: InteractionTarget): Promise<void>;
   acknowledge(sessionId: string, requestId: string | undefined, dismiss: boolean, expected: { piSessionId?: string }): Promise<void>;
   touch(sessionId: string): Promise<void>;
   /** Configured dashboard shortcuts, offered as buttons and run through the guarded shortcut request. */
@@ -169,7 +171,7 @@ export function createWebServer(deps: WebServerDeps): WebServer {
     if (!origin) throw new HttpError(403, "Host not allowed");
     const url = new URL(req.url ?? "/", origin);
     const path = url.pathname;
-    const sessionRoute = /^\/api\/sessions\/([a-zA-Z0-9_-]{1,128})(?:\/(answer|reply|read|conversation|next|shortcut|resume|archive|backlog|restore))?$/u.exec(path);
+    const sessionRoute = /^\/api\/sessions\/([a-zA-Z0-9_-]{1,128})(?:\/(answer|reply|read|conversation|next|shortcut|stop|resume|archive|backlog|restore))?$/u.exec(path);
 
     if (req.method === "GET") {
       const asset = STATIC_FILES[path];
@@ -305,6 +307,10 @@ export function createWebServer(deps: WebServerDeps): WebServer {
       if (!shortcut || shortcut.send !== body.send) throw new HttpError(409, "Shortcut changed; reload the page");
       const run = deps.runShortcut;
       return write(res, () => run(target, shortcut.key, shortcut.send), () => deps.touch(session.id));
+    }
+    if (sessionRoute[2] === "stop" && deps.stop) {
+      const stop = deps.stop;
+      return write(res, () => stop(target), () => deps.touch(session.id));
     }
     if (sessionRoute[2] !== "answer" && sessionRoute[2] !== "reply") throw new HttpError(404, "Not found");
     const envelope = { ...target, version: 1, id: randomUUID() };

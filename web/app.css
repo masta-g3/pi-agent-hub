@@ -273,6 +273,8 @@ details > summary { min-height: var(--tap); display: flex; align-items: center; 
 }
 .composer .send + .send, .composer .ghost { padding: 0 var(--s3); }
 .send.ghost { background: transparent; color: var(--accent); border: var(--hairline) solid var(--accent); }
+.send.stop { background: transparent; color: var(--error); border: var(--hairline) solid var(--error); }
+.send[hidden] { display: none; }
 .send:disabled { background: var(--rule); color: var(--muted); border-color: var(--rule); cursor: default; }
 .pill {
   position: absolute; bottom: 100%; left: 50%; transform: translateX(-50%); margin-bottom: var(--s2);

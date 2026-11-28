@@ -21,6 +21,9 @@ export async function submitSessionAnswer(target: InteractionTarget, toolCallId:
 export async function sendSessionMessage(target: InteractionTarget, text: string, delivery: MessageDelivery): Promise<void> {
   await requestSessionInteraction({ ...envelope(target), kind: "send-message", text, delivery });
 }
+export async function stopSessionRun(target: InteractionTarget): Promise<void> {
+  await requestSessionInteraction({ ...envelope(target), kind: "stop" });
+}
 export async function runSessionShortcut(target: InteractionTarget, key: string, expectedSend: string): Promise<void> {
   const request: InteractionRequest = { ...envelope(target), kind: "run-shortcut", key, expectedSend };
   await requestSessionInteraction(request);

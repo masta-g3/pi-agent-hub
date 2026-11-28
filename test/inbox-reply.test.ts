@@ -188,6 +188,7 @@ test("card replies reach the real guarded socket: idle expands, busy stays liter
   const server = await startSessionInteraction({ managedId: session.id, piSessionId: session.piSessionId!, env,
     events: { on: (name, fn) => { events.on(name, fn); return () => { events.off(name, fn); }; }, emit: (name, value) => { events.emit(name, value); } },
     getPiSessionId: () => session.piSessionId!, getBranch: () => [], isIdle: () => idle, hasPendingMessages: () => false,
+    abort() {}, compact() {}, reload() {},
     getEditorText: () => nativeDraft, uiPromptOpen: () => false, getCommands: () => [],
     sendUserMessage: (message, options) => { received.push({ message, options }); },
   });

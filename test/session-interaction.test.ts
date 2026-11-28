@@ -14,7 +14,7 @@ test("bridge binds identities, pages branches, and guards/replays configured dis
   const adapter: InteractionAdapter = { managedId: "managed", piSessionId: "pi", env,
     events: { on: (name, fn) => { events.on(name, fn); return () => { events.off(name, fn); }; }, emit: (name, value) => { events.emit(name, value); } },
     getPiSessionId: () => "pi", getBranch: () => [], isIdle: () => true, hasPendingMessages: () => false,
-    getEditorText: () => draft, uiPromptOpen: () => false, getCommands: () => [],
+    getEditorText: () => draft, uiPromptOpen: () => false, getCommands: () => [], abort() {}, compact() {}, reload() {},
     sendUserMessage: (text, options) => { assert.equal(text, "/skill:review"); assert.equal(options.expandPromptTemplates, true); sends++; },
   };
   const server = await startSessionInteraction(adapter);
@@ -48,7 +48,8 @@ async function fixture(overrides: Partial<import("../src/extension/session-inter
     managedId: "managed", piSessionId: "pi", env,
     events: { on(name, fn) { bus.on(name, fn); return () => { bus.off(name, fn); }; }, emit(name, data) { bus.emit(name, data); } },
     getPiSessionId: () => "pi", getBranch: () => [], isIdle: () => true, hasPendingMessages: () => false,
-    getEditorText: () => "", uiPromptOpen: () => false, getCommands: () => [], sendUserMessage() { throw new Error("unexpected send"); }, ...overrides,
+    getEditorText: () => "", uiPromptOpen: () => false, getCommands: () => [], sendUserMessage() { throw new Error("unexpected send"); },
+    abort() { throw new Error("unexpected abort"); }, compact() { throw new Error("unexpected compact"); }, reload() { throw new Error("unexpected reload"); }, ...overrides,
   };
   const server = await startSessionInteraction(adapter);
   return { dir, env, bus, server, adapter,
@@ -332,6 +333,46 @@ test("send rejects an idle-to-busy race and stale session identity without dispa
     piSessionId = "replacement";
     await assert.rejects(f.request({ kind: "send-message", text: "hello", delivery: "steer" }), /unavailable/);
     assert.equal(sends, 0);
+  } finally { await f.close(); }
+});
+
+test("stop aborts a working agent once and refuses an idle one", async () => {
+  let idle = false;
+  let aborts = 0;
+  const f = await fixture({ isIdle: () => idle, abort: () => { aborts++; } });
+  try {
+    await Promise.all([f.request({ kind: "stop" }, "stop-once"), f.request({ kind: "stop" }, "stop-once")]);
+    assert.equal(aborts, 1);
+    idle = true;
+    await assert.rejects(f.request({ kind: "stop" }), /not working/);
+    assert.equal(aborts, 1);
+  } finally { await f.close(); }
+});
+
+test("/compact and /reload run Pi's own commands while idle, and never reach the model as text", async () => {
+  let idle = true;
+  const ran: string[] = [];
+  const sent: string[] = [];
+  let commands: { name: string; source: string }[] = [];
+  const f = await fixture({ isIdle: () => idle, getCommands: () => commands, sendUserMessage: (text) => { sent.push(text); },
+    compact: (instructions) => { ran.push(`compact:${instructions ?? ""}`); }, reload: () => { ran.push("reload"); } });
+  try {
+    await f.request({ kind: "send-message", text: "/compact", delivery: "send" });
+    await f.request({ kind: "send-message", text: " /compact keep the test plan ", delivery: "send" });
+    await f.request({ kind: "send-message", text: "/reload", delivery: "send" });
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    assert.deepEqual(ran, ["compact:", "compact:keep the test plan", "reload"]);
+    await assert.rejects(f.request({ kind: "send-message", text: "/reload now", delivery: "send" }), /no arguments/);
+    // Other text that only starts the same way is a message.
+    await f.request({ kind: "send-message", text: "/compactor", delivery: "send" });
+    idle = false;
+    for (const delivery of ["steer", "followUp"]) await assert.rejects(f.request({ kind: "send-message", text: "/compact", delivery }), /only while Pi is idle/);
+    idle = true;
+    // An extension's own /compact is that extension's command.
+    commands = [{ name: "compact", source: "extension" }];
+    await f.request({ kind: "send-message", text: "/compact", delivery: "send" });
+    assert.deepEqual(sent, ["/compactor", "/compact"]);
+    assert.equal(ran.length, 3);
   } finally { await f.close(); }
 });
 

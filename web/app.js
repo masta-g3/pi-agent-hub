@@ -26,6 +26,8 @@ const STATUS_WORDS = { starting: "Starting", running: "Working", waiting: "Waiti
 // You and the agent are told apart by layout; other kinds keep a visible name.
 const ROLE_LABELS = { user: "You", assistant: "Agent", question: "Question", answer: "Your answer" };
 const QUIET_ROLES = new Set(["user", "assistant"]);
+// Pi's own commands the reply box can run; the bridge performs them while Pi is idle.
+const PI_COMMANDS = [{ name: "compact", description: "Summarize the conversation to free context; text after it guides the summary" }, { name: "reload", description: "Reload extensions, skills, prompts and themes" }];
 const SENT_LABELS = { sending: "Sending…", unknown: "Delivery unknown" };
 
 const state = {
@@ -674,7 +676,7 @@ function requestBlock(session, interaction) {
         // Prefill only: nothing is sent until Send.
         state.drafts.set(draftKey(session), attention.recommendation);
         const box = document.querySelector(".dock textarea");
-        if (box) { box.value = attention.recommendation; fitComposer(box); box.focus(); }
+        if (box) { box.value = attention.recommendation; box.dispatchEvent(new Event("input")); box.focus(); }
       } }, "Use as reply"))]);
     if (attention.artifact) parts.push(["artifact", attention.artifact, () => h("div", {}, h("div", { class: "label" }, "Evidence"), h("p", { class: "path" }, attention.artifact))]);
   } else if (session.status === "error") {
@@ -719,9 +721,11 @@ function composer(session, interaction, blocked) {
   // Read live, so a new step or skill list never rebuilds the box under the user's edit.
   const live = () => state.detail?.id === session.id ? state.detail.data?.interaction : undefined;
   const skills = () => live()?.skills ?? [];
+  // A loaded skill of the same name wins, as it does when sent.
+  const commands = () => busy ? skills() : [...skills(), ...PI_COMMANDS.filter((command) => !skills().some((skill) => skill.name === command.name))];
   // Messages, not a form: without this, iOS offers saved contact details such as a phone number.
   const box = h("textarea", { class: "field grow", rows: 1, autocomplete: "off", "data-draft": key, placeholder: busy ? "Message" : "Reply", "aria-label": "Reply", value: state.drafts.get(key) ?? "",
-    oninput: (event) => { state.drafts.set(key, event.target.value); fitComposer(event.target); suggest(); },
+    oninput: (event) => { state.drafts.set(key, event.target.value); fitComposer(event.target); suggest(); offer(); },
     onkeydown: (event) => {
       // 229: Safari reports the Enter that confirms an input method's text after composition has ended.
       if (event.key !== "Enter" || event.isComposing || event.keyCode === 229 || event.shiftKey || event.altKey) return;
@@ -740,12 +744,13 @@ function composer(session, interaction, blocked) {
     box.focus();
     box.setSelectionRange(box.value.length, box.value.length);
     suggest();
+    offer();
   };
   // Keep the keyboard up: a tap on a suggestion must not blur the box first.
   const keep = (event) => event.preventDefault();
   /** `/` lists matching skills; an empty, focused box offers the workflow steps, the next one marked. */
   function suggest() {
-    const matches = skillMatches(box.value, skills());
+    const matches = skillMatches(box.value, commands());
     const focused = document.activeElement === box || suggestions.contains(document.activeElement);
     const steps = live()?.steps;
     const offerSteps = steps && focused && !box.value;
@@ -785,15 +790,23 @@ function composer(session, interaction, blocked) {
     if ((state.drafts.get(key) ?? "").trim() !== text) return;
     state.drafts.delete(key);
     const shown = document.querySelector(`.dock textarea[data-draft="${CSS.escape(key)}"]`);
-    if (shown) { shown.value = ""; fitComposer(shown); }
+    if (shown) { shown.value = ""; fitComposer(shown); shown.dispatchEvent(new Event("input")); }
   };
   // One row, as in a messenger: the box grows upward, the buttons stay at its foot.
   const row = h("div", { class: "composer" },
     box,
     busy
       ? [h("button", { class: "send ghost", type: "button", disabled: blocked, title: "Deliver after the agent finishes", onclick: send("followUp") }, "Queue"),
-         h("button", { class: "send", type: "button", disabled: blocked, title: "Deliver now, while it works", onclick: send("steer") }, "Steer")]
+         h("button", { class: "send", type: "button", disabled: blocked, title: "Deliver now, while it works", onclick: send("steer") }, "Steer"),
+         h("button", { class: "send stop", type: "button", disabled: blocked, title: "Interrupt the agent", onclick: () => write(session, "stop", target(session)) }, "Stop")]
       : h("button", { class: "send", type: "button", disabled: blocked, onclick: send("send") }, "Send"));
+  /** While the agent works, an empty box offers Stop; with text it offers Queue and Steer. */
+  function offer() {
+    if (!busy) return;
+    const empty = !box.value.trim();
+    for (const button of row.querySelectorAll(".send")) button.hidden = button.classList.contains("stop") !== empty;
+  }
+  offer();
   suggest();
   const compose = h("div", { class: "compose" }, suggestions, row);
   compose.hubSuggest = suggest;

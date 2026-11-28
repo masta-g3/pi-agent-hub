@@ -65,6 +65,7 @@ async function withServer(fn: (h: Harness) => Promise<void>, sessions: RuntimeSe
     async touch(id) { h.calls.push(`touch:${id}`); },
     shortcuts: [{ key: "c", send: "/skill:commit", label: "Commit" }],
     async runShortcut(target, key, send) { h.calls.push(`shortcut:${target.instanceId}:${key}:${send}`); if (h.fail) throw h.fail; },
+    async stop(target) { h.calls.push(`stop:${target.instanceId}`); if (h.fail) throw h.fail; },
     async resume(id, expected) { h.calls.push(`resume:${id}:${expected.piSessionId}`); if (h.fail) throw h.fail; },
     newSession: {
       options: () => ({ repos: ["/tmp/repo-a", "/tmp/repo-b"], groups: ["default", "ui"] }),
@@ -332,6 +333,15 @@ test("next sends exactly the displayed skill and rejects a stale one", async () 
     assert.deepEqual(await sent.json(), { status: "accepted" });
     assert.deepEqual(h.calls, ["send:inst-1:send:/skill:review", "touch:ask"]);
   }, [asking({ workflow: WORKFLOW })]);
+});
+
+test("stop reaches only the conversation the page displayed", async () => {
+  await withServer(async (h) => {
+    assert.equal((await h.post("/api/sessions/ask/stop", { ...TARGET, instanceId: "old" })).status, 409);
+    assert.deepEqual(h.calls, []);
+    assert.equal((await h.post("/api/sessions/ask/stop", TARGET)).status, 200);
+    assert.deepEqual(h.calls, ["stop:inst-1", "touch:ask"]);
+  });
 });
 
 test("a shortcut runs only when its index and text match the configuration", async () => {

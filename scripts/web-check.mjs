@@ -104,6 +104,7 @@ web = createWebServer({
     // Pi records a message to an idle agent at once; a steered or queued one later.
     if (world.record && delivery === "send") say(target.managedId, "user", text);
   },
+  async stop(target) { world.calls.push(`stop:${target.managedId}`); },
   async acknowledge(id, requestId) { world.calls.push(`ack:${id}:${requestId}`); },
   async touch() {},
   shortcuts: [{ key: "c", send: "/skill:commit", label: "Commit" }],
@@ -491,7 +492,7 @@ check("/ lists loaded skills, step chips fill the next step, and Send runs the s
   assert.equal(await reply(page).inputValue(), "");
   // While the agent works, a skill steers with its receipt only: Pi records it expanded, so no typed bubble waits for it.
   change(() => { world.busy.add("a"); world.sessions = [session("a", { status: "running", workflow: { ...WORKFLOW, lens: undefined } })]; });
-  await page.getByRole("button", { name: "Steer" }).waitFor();
+  await page.getByRole("button", { name: "Stop" }).waitFor();
   await reply(page).fill("/review again");
   await page.getByRole("button", { name: "Steer" }).click();
   await page.waitForFunction(() => document.querySelectorAll(".receipt").length && !document.querySelector(".receipt.submitting"));
@@ -1067,6 +1068,43 @@ check("returning from a session restores the list's place, and Back steps throug
   assert.equal(new URL(page.url()).origin, base);
 });
 
+check("a working agent offers Stop on an empty box, and Queue and Steer once there is text", async (page) => {
+  reset([session("a", { status: "running" })]);
+  world.busy.add("a");
+  await open(page, "/#/s/a");
+  const stop = page.getByRole("button", { name: "Stop" });
+  await stop.waitFor();
+  assert.equal(await page.getByRole("button", { name: "Steer" }).isVisible(), false);
+  await reply(page).fill("wait");
+  await page.getByRole("button", { name: "Steer" }).waitFor();
+  assert.equal(await stop.isVisible(), false);
+  assert.equal(await page.getByRole("button", { name: "Queue" }).isVisible(), true);
+  await reply(page).fill("");
+  await stop.click();
+  await page.getByText(/^Accepted/u).waitFor();
+  assert.deepEqual(world.calls, ["stop:a"]);
+  // An idle agent has nothing to stop.
+  change(() => { world.busy.delete("a"); world.sessions = [session("a")]; });
+  await page.getByRole("button", { name: "Send" }).waitFor();
+  assert.equal(await stop.count(), 0);
+});
+
+check("/ offers Pi's compact and reload while idle, and sends them as typed", async (page) => {
+  reset([session("a")]);
+  world.skills = [{ name: "review", description: "Review finished work" }];
+  await open(page, "/#/s/a");
+  await reply(page).fill("/re");
+  await page.getByRole("option", { name: /\/review/u }).waitFor();
+  await page.getByRole("option", { name: /\/reload/u }).waitFor();
+  await reply(page).fill("/com");
+  await page.getByRole("option", { name: /\/compact/u }).click();
+  await reply(page).pressSequentially("keep the plan");
+  await page.getByRole("button", { name: "Send" }).click();
+  await page.getByText(/^Accepted/u).waitFor();
+  assert.deepEqual(sends(), ["send:a:send:/compact keep the plan"]);
+  assert.equal(await page.locator(".turn.local").count(), 0, "a command shows only its receipt");
+});
+
 // ---- tablet and desktop ----
 
 const WIDE = { width: 1180, height: 820 };
@@ -1195,7 +1233,7 @@ check("Enter sends with a hardware keyboard and Shift+Enter adds a line; a touch
     await reply(wide).fill("");
     // A busy agent gets the filled button's delivery.
     change(() => { world.busy.add("a"); world.sessions = [session("a", { status: "running" })]; });
-    await wide.getByRole("button", { name: "Steer" }).waitFor();
+    await wide.getByRole("button", { name: "Stop" }).waitFor();
     await reply(wide).click();
     await wide.keyboard.type("stop");
     await wide.keyboard.press("Enter");

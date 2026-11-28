@@ -5,7 +5,7 @@ import { dirname } from "node:path";
 import { isErrno } from "../core/atomic-json.js";
 import { effectiveDashboardShortcuts } from "../core/config.js";
 import { conversationText, lastAssistantText, questionCallArguments, readConversation } from "../core/conversation.js";
-import { LAST_MESSAGE_CHARS, SKILL_DESCRIPTION_CHARS, SKILL_LIST_MAX, SKILL_NAME, OPTION_PREVIEW_BYTE_CAP, INTERACTION_BYTE_CAP, INTERACTION_TIMEOUT_MS, DELIVERY_UNCONFIRMED, interactionSocketPath, isObject, parseInteractionRequest, parsePendingQuestions, sameInteractionTarget, type InteractionRequest, type InteractionResponse, type InteractionResult, type InteractionTarget, type PendingQuestion, type SessionInteractionState, type SessionSkill } from "../core/session-interaction.js";
+import { LAST_MESSAGE_CHARS, SKILL_DESCRIPTION_CHARS, SKILL_LIST_MAX, SKILL_NAME, OPTION_PREVIEW_BYTE_CAP, INTERACTION_BYTE_CAP, INTERACTION_TIMEOUT_MS, DELIVERY_UNCONFIRMED, interactionSocketPath, isObject, isWriteRequest, parseInteractionRequest, parsePendingQuestions, sameInteractionTarget, type InteractionRequest, type InteractionResponse, type InteractionResult, type InteractionTarget, type PendingQuestion, type SessionInteractionState, type SessionSkill } from "../core/session-interaction.js";
 
 function boundedPreview(source: string, bytes: number): string | undefined {
   if (bytes < 2) return;
@@ -32,6 +32,11 @@ export interface InteractionAdapter {
   getEditorText(): string;
   uiPromptOpen(): boolean;
   sendUserMessage(text: string, options: { expandPromptTemplates: boolean; deliverAs?: "steer" | "followUp" }): void;
+  /** Abort the running agent turn, as Escape does in Pi. */
+  abort(): void;
+  /** Pi's own `/compact` and `/reload`, which its terminal input handles and a sent message cannot reach. */
+  compact(instructions?: string): void;
+  reload(): void;
   /** Pi's live slash commands (`pi.getCommands()`); skill commands are named `skill:<name>`. */
   getCommands(): readonly { name: string; description?: string; source: string }[];
 }
@@ -49,6 +54,8 @@ function loadedSkills(commands: ReturnType<InteractionAdapter["getCommands"]>): 
   }
   return skills;
 }
+const RELOAD_DELAY_MS = 100;
+
 export async function startSessionInteraction(adapter: InteractionAdapter) {
   const target: InteractionTarget = { managedId: adapter.managedId, piSessionId: adapter.piSessionId, instanceId: randomUUID() };
   const path = interactionSocketPath(target.managedId, adapter.env);
@@ -204,7 +211,23 @@ export async function startSessionInteraction(adapter: InteractionAdapter) {
       }
       throw new Error(`Answer rejected: ${typeof reply.reason === "string" ? reply.reason : String(reply.code)}`);
     }
+    if (request.kind === "stop") {
+      if (adapter.isIdle()) throw new Error("Pi is not working");
+      adapter.abort();
+      return { accepted: true };
+    }
     if (request.kind === "send-message") {
+      const builtIn = /^\/(compact|reload)(?:\s+([\s\S]*))?$/.exec(request.text.trim());
+      // An extension command of the same name is the user's own, and runs as any command does.
+      if (builtIn && !adapter.getCommands().some((command) => command.name === builtIn[1])) {
+        if (!adapter.isIdle()) throw new Error(`/${builtIn[1]} runs only while Pi is idle`);
+        checkRequest();
+        if (builtIn[1] === "compact") adapter.compact(builtIn[2]?.trim() || undefined);
+        else if (builtIn[2]?.trim()) throw new Error("/reload takes no arguments");
+        // Reload closes this bridge: answer first.
+        else setTimeout(() => { if (active && adapter.isIdle()) adapter.reload(); }, RELOAD_DELAY_MS);
+        return { accepted: true };
+      }
       if (request.delivery === "send" && !adapter.isIdle()) throw new Error("Pi started working; choose Steer now or Queue for later");
       checkRequest();
       adapter.sendUserMessage(request.text, {
@@ -257,7 +280,7 @@ export async function startSessionInteraction(adapter: InteractionAdapter) {
         send({ version: 1, id: request.id, managedId: request.managedId, piSessionId: request.piSessionId, instanceId: request.instanceId, ok: false, error: "Session interaction unavailable" });
         return;
       }
-      const write = request.kind === "run-shortcut" || request.kind === "submit-answer" || request.kind === "send-message";
+      const write = isWriteRequest(request);
       const fingerprint = JSON.stringify(request);
       const existing = receipts.get(request.id);
       if (existing) { if (existing.fingerprint !== fingerprint) send(failure("Request ID already used")); else void existing.promise.then(send); return; }
