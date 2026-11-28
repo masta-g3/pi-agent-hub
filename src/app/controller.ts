@@ -36,8 +36,8 @@ export class SessionsController {
   private sessionContexts = new Map<string, PiAgentHubContextV1>();
   private interactions = new Map<string, RuntimeSession["interaction"]>();
   private workflowModes = new Map<string, WorkflowModeDisplay>();
-  /** Live-only detail from fresh heartbeats: recent tool calls. */
-  private liveDetails = new Map<string, Pick<RuntimeSession, "activity" | "model">>();
+  /** Live-only detail from fresh heartbeats: recent tool calls, the model and its context use. */
+  private liveDetails = new Map<string, Pick<RuntimeSession, "activity" | "model" | "contextUsage">>();
   private statusEvidence = new Map<string, { fingerprint: string; evidence: RuntimeStatusEvidence }>();
   private selectedId: string | undefined;
   private explicitSelection = false;
@@ -123,7 +123,7 @@ export class SessionsController {
         if (activeMode) this.workflowModes.set(id, activeMode);
         else this.workflowModes.delete(id);
         const fresh = observation.presence === "present" && isFreshHeartbeat(observation.heartbeat, now) ? observation.heartbeat : undefined;
-        if (fresh?.activity || fresh?.model) this.liveDetails.set(id, { ...(fresh.activity ? { activity: fresh.activity } : {}), ...(fresh.model ? { model: fresh.model } : {}) });
+        if (fresh?.activity || fresh?.model || fresh?.contextUsage) this.liveDetails.set(id, { ...(fresh.activity ? { activity: fresh.activity } : {}), ...(fresh.model ? { model: fresh.model } : {}), ...(fresh.contextUsage ? { contextUsage: fresh.contextUsage } : {}) });
         else this.liveDetails.delete(id);
       } else if (!latest || latest.tmuxSession !== observation.tmuxSession) {
         this.sessionContexts.delete(id);

@@ -43,6 +43,8 @@ export interface InboxSession {
   statusLine?: string;
   /** Only while the agent works: the live tool call (none means it is thinking), the run's call count, and when the run began. */
   work?: { tool?: string; calls?: number; since?: number };
+  /** A live session's context window: tokens used, window size, and the percent used. */
+  contextUse?: { tokens: number; window: number; percent: number };
   runningSubagents: number;
   hiddenChildRequests: number;
   canInteract: boolean;
@@ -232,6 +234,9 @@ function inboxSession(row: RuntimeSession, descendants: readonly RuntimeSession[
       ...optional("tool", action && `${action.tool}${action.detail ? ` ${action.detail}` : ""}`, 240),
       ...(row.activity?.calls ? { calls: row.activity.calls } : {}),
       ...(row.statusEvidence?.heartbeat.state === "running" && row.statusEvidence.heartbeat.stateSince !== undefined ? { since: row.statusEvidence.heartbeat.stateSince } : {}),
+    } } : {}),
+    ...(row.contextUsage && row.status !== "stopped" ? { contextUse: {
+      tokens: row.contextUsage.tokens, window: row.contextUsage.window, percent: Math.min(100, Math.round(row.contextUsage.tokens / row.contextUsage.window * 100)),
     } } : {}),
     runningSubagents: descendants.filter((child) => child.status === "starting" || child.status === "running").length,
     hiddenChildRequests: descendants.filter((child) => visibleAttention(child) !== undefined).length,

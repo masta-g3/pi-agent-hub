@@ -566,6 +566,14 @@ test("heartbeats carry the live model and republish on model and thinking change
     await handlers.get("session_start")?.({}, ctx);
     await handlers.get("agent_start")?.({}, ctx);
     assert.deepEqual((await read()).model, { provider: "anthropic", id: "claude-opus-4-5", thinking: "medium" });
+    // Context use rides the same heartbeat; unknown right after a compaction, it is left out.
+    assert.equal((await read()).contextUsage, undefined);
+    ctx.getContextUsage = () => ({ tokens: 84_000, contextWindow: 200_000, percent: 42 });
+    await handlers.get("model_select")?.({}, ctx);
+    assert.deepEqual((await read()).contextUsage, { tokens: 84_000, window: 200_000 });
+    ctx.getContextUsage = () => ({ tokens: null, contextWindow: 200_000, percent: null });
+    await handlers.get("model_select")?.({}, ctx);
+    assert.equal((await read()).contextUsage, undefined);
     ctx.model = { provider: "openai", id: "gpt-5" };
     await handlers.get("model_select")?.({}, ctx);
     assert.deepEqual((await read()).model, { provider: "openai", id: "gpt-5", thinking: "medium" });

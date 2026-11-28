@@ -18,6 +18,7 @@ const STEP_MARKS = { done: "✓ ", active: "", pending: "" };
 const CLOSURE_LABELS = { done: "Done", abandoned: "Abandoned" };
 const CARD_SHEET = "Session card";
 const QUOTA_LOW = 25;              // percent left at or under which a quota reads as a warning
+const CONTEXT_HIGH = 80;           // percent of the context window used at or over which it reads as a warning
 const STATUS_GLYPHS = { starting: "●", running: "●", waiting: "◐", idle: "○", error: "×", stopped: "-" };
 const KIND_GLYPHS = { question: "?", ready: "✓", blocked: "!" };
 const KIND_LABELS = { question: "Question", ready: "Ready", blocked: "Blocked" };
@@ -878,6 +879,9 @@ function goToEnd() {
   void loadDetail();
 }
 
+/** Token counts as the dashboard's Usage view writes them: 840, 84k, 1.2M. */
+const tokenCount = (n) => n >= 1e6 ? `${+(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${Math.round(n / 1e3)}k` : String(n);
+
 /** The header's second line: what the agent is doing and where its workflow is. */
 function statusLine(session) {
   const parts = [h("span", { class: `state is-${session.attention ? "request" : session.status}` },
@@ -886,6 +890,8 @@ function statusLine(session) {
   if (session.step) parts.push(at >= 0 ? `${session.step} ${at + 1}/${session.steps.length}` : session.step);
   if (session.progress) parts.push(`${session.progress.completed}/${session.progress.total} done`);
   if (session.runningSubagents) parts.push(`↳${session.runningSubagents}`);
+  const use = session.contextUse;
+  if (use) parts.push(h("span", { class: use.percent >= CONTEXT_HIGH ? "request" : undefined, title: `Context window: ${tokenCount(use.tokens)} of ${tokenCount(use.window)} tokens` }, `ctx ${use.percent}%`));
   return h("div", { class: "band-sub" }, parts.flatMap((part, index) => index ? [" · ", part] : [part]));
 }
 
@@ -902,7 +908,7 @@ function renderDetail() {
   const detail = state.detail;
   // The list snapshot is fresher than the last detail fetch for everything it carries.
   const session = detail?.data && (rows().find((row) => row.id === detail.id) ?? detail.data.session);
-  const head = session && [session.title, session.status, session.attention?.kind, session.step, session.steps, session.runningSubagents, session.progress];
+  const head = session && [session.title, session.status, session.attention?.kind, session.step, session.steps, session.runningSubagents, session.progress, session.contextUse?.percent];
   const band = ["band", JSON.stringify([state.stale, state.stale ? ageSince(state.snapshotAt) : "", head, roomy.matches, sideOff]), () => h("header", { class: "band chat-band" },
     // The list's own band hides it; this one brings it back.
     h("div", { class: "band-row" }, backLink(), sideOff && sideToggle(),
@@ -1064,7 +1070,7 @@ function renderCardSheet() {
   }
   // Separate parts: a live update to the body never rebuilds the buttons under a tap.
   sync(settings.firstChild, [
-    ["body", JSON.stringify([card, shown, live.steps, live.status, live.attention?.kind, live.closure]), () => h("div", { class: "card-body" }, cardBody(live, card))],
+    ["body", JSON.stringify([card, shown, live.steps, live.status, live.attention?.kind, live.closure, live.contextUse]), () => h("div", { class: "card-body" }, cardBody(live, card))],
     ["receipt", JSON.stringify(state.receipts.get(sheet.id) ?? null), state.receipts.has(sheet.id) && (() => receiptLine(live.id))],
     ["actions", JSON.stringify([card.section, shown.piSessionId, shown.closure, sheet.confirm, blocked]), () => cardActions(live, shown, card, blocked)],
   ]);
@@ -1088,6 +1094,8 @@ function cardBody(live, card) {
   if (card.now) fields.push(field("NOW", h("span", { class: "live" }, card.now)));
   if (card.log.length) fields.push(field("LOG", h("ul", { class: "card-log" }, card.log.map((entry) => h("li", {},
     h("span", { class: "log-age" }, ageShort(entry.at)), h("span", { class: "log-text" }, entry.text))))));
+  const use = live.contextUse;
+  if (use) fields.push(field("CONTEXT", h("span", { class: use.percent >= CONTEXT_HIGH ? "request" : undefined }, `${tokenCount(use.tokens)} / ${tokenCount(use.window)} (${use.percent}%)`)));
   if (card.subagents.length) fields.push(field("SUB", h("ul", { class: "card-log" }, card.subagents.map((child) => h("li", {},
     h("span", { class: "live" }, child.name), child.task && h("span", { class: "muted" }, ` · ${child.task}`))))));
   const where = [];

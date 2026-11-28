@@ -7,6 +7,7 @@ import type {
   ActiveThemeSnapshot,
   ActiveThemeToken,
   Heartbeat,
+  ContextUsage,
   HeartbeatModel,
   SessionAction,
   SessionActivity,
@@ -50,6 +51,7 @@ export function parseHeartbeat(value: unknown, expectedSessionId: string): Heart
   const operation = parseHeartbeatOperation(value.operation);
   const activity = parseSessionActivity(value.activity);
   const model = parseHeartbeatModel(value.model);
+  const contextUsage = parseContextUsage(value.contextUsage);
   const orchestration = isObject(value.orchestration) ? orchestrationOf(value.orchestration.ticketIds) : undefined;
   return {
     managedSessionId,
@@ -76,7 +78,17 @@ export function parseHeartbeat(value: unknown, expectedSessionId: string): Heart
     ...(orchestration ? { orchestration } : {}),
     ...(activity ? { activity } : {}),
     ...(model ? { model } : {}),
+    ...(contextUsage ? { contextUsage } : {}),
   };
+}
+
+const CONTEXT_TOKENS_MAX = 1_000_000_000;
+
+export function parseContextUsage(value: unknown): ContextUsage | undefined {
+  if (!isObject(value)) return undefined;
+  const { tokens, window } = value;
+  if (!nonnegativeFinite(tokens) || !nonnegativeFinite(window) || window < 1 || tokens > CONTEXT_TOKENS_MAX || window > CONTEXT_TOKENS_MAX) return undefined;
+  return { tokens: Math.round(tokens), window: Math.round(window) };
 }
 
 const MODEL_TEXT_MAX = 80;

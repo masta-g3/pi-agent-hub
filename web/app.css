@@ -66,7 +66,7 @@ button { cursor: pointer; }
 .band-sub { color: var(--muted); font-size: var(--t-xs); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
 .band-sub .state { font-weight: 600; }
 .state.is-running, .state.is-starting { color: var(--success); }
-.state.is-request { color: var(--warning); }
+.state.is-request, .band-sub .request, .card-value .request { color: var(--warning); }
 .state.is-error { color: var(--error); }
 
 /* List */

@@ -35,6 +35,7 @@ type PiContext = {
     setTheme?: (theme: string | Theme) => unknown;
   };
   model?: { provider?: string; id?: string };
+  getContextUsage?: () => { tokens: number | null; contextWindow: number } | undefined;
   thinkingLevel?: string;
   sessionManager?: {
     getSessionFile?: () => string | undefined;
@@ -172,6 +173,8 @@ export default function piAgentHubExtension(pi: ExtensionAPI, dependencies: {
       stateSince = stateSinceOverride ?? Date.now();
     }
     const file = join(process.env[STATE_ENV] ?? sessionsStateDir(), "heartbeats", `${id}.json`);
+    // Unknown right after a compaction, until the next model response.
+    const usage = state === "shutdown" ? undefined : ctx.getContextUsage?.();
     const write = heartbeatWrite.then(async () => {
       await writeJsonAtomic(file, {
         managedSessionId: id,
@@ -200,6 +203,7 @@ export default function piAgentHubExtension(pi: ExtensionAPI, dependencies: {
         ...(forkCompactOperation ? { operation: forkCompactOperation } : {}),
         ...(state !== "shutdown" && ctx.model?.provider && ctx.model.id
           ? { model: { provider: ctx.model.provider, id: ctx.model.id, ...(ctx.thinkingLevel ? { thinking: ctx.thinkingLevel } : {}) } } : {}),
+        ...(usage && typeof usage.tokens === "number" && usage.contextWindow > 0 ? { contextUsage: { tokens: usage.tokens, window: usage.contextWindow } } : {}),
       } satisfies Heartbeat);
     });
     heartbeatWrite = write.catch(() => undefined);

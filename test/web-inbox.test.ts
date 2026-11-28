@@ -162,7 +162,7 @@ test("the card carries the dashboard card's fields, bounded, windowed and withou
   const items = Array.from({ length: 20 }, (_, index) => ({ state: index < 9 ? "done" as const : index === 9 ? "active" as const : "pending" as const, text: `task ${index}` }));
   const parent = session("card", {
     status: "running", cwd: "/src/hub",
-    model: { provider: "anthropic", id: "claude-opus-4-5", thinking: "high" },
+    model: { provider: "anthropic", id: "claude-opus-4-5", thinking: "high" }, contextUsage: { tokens: 84_000, window: 200_000 },
     context: { version: 1, updatedAt: 1, progress: { goal: "Ship the card", done: "Wrote tests", updatedAt: 1 } },
     activity: { current: { tool: "edit", detail: "web/app.js", at: NOW }, recent: [1, 2, 3, 4].map((n) => ({ tool: "read", detail: `f${n}`, at: NOW - n })) },
     workflow: { steps: [{ id: "execute", short: "exe" }], activeIndex: 0, updatedAt: 1,
@@ -184,6 +184,7 @@ test("the card carries the dashboard card's fields, bounded, windowed and withou
   assert.deepEqual(card.log.map((entry) => entry.text), ["read f1", "read f2", "read f3"]);
   assert.deepEqual(card.subagents.map((child) => child.name), ["scout1", "scout2", "scout3"]);
   assert.equal(card.model, "opus4.5 high");
+  assert.deepEqual(detail.session.contextUse, { tokens: 84_000, window: 200_000, percent: 42 });
   assert.equal(card.repo, "hub");
   assert.equal(card.list!.items.length, 12);
   assert.equal(card.list!.items[2]!.text, "task 9");

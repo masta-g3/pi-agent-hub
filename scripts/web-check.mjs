@@ -401,13 +401,16 @@ const card = (page) => page.locator("dialog.open, dialog[open]");
 
 check("the chat header opens the session card with its live fields", async (page) => {
   reset([
-    session("a", { status: "running", workflow: WORKFLOW, model: { provider: "anthropic", id: "claude-opus-4-5", thinking: "high" },
+    session("a", { status: "running", workflow: WORKFLOW, model: { provider: "anthropic", id: "claude-opus-4-5", thinking: "high" }, contextUsage: { tokens: 170_000, window: 200_000 },
       activity: { current: { tool: "edit", detail: "web/app.js", at: Date.now() }, recent: [{ tool: "read", detail: "web/app.css", at: Date.now() - 12_000 }] } }),
     session("kid", { kind: "subagent", parentId: "a", status: "running", agentName: "scout", taskPreview: "map web checks" }),
   ]);
   await open(page, "/#/s/a");
+  // The header names how full the context window is, in the warning colour when nearly full.
+  assert.match(await page.locator(".band-sub").getByText("ctx 85%").getAttribute("class"), /request/u);
   await page.getByRole("button", { name: "Session a, session card" }).click();
   const sheet = card(page);
+  await sheet.getByText("170k / 200k (85%)").waitFor();
   for (const text of ["Wiring the skill composer", "exe", "✓ plan", "3/8 tasks", "Completion list", "edit web/app.js", "read web/app.css", "scout", "opus4.5 high"]) await sheet.getByText(text, { exact: false }).first().waitFor();
   assert.equal(await sheet.getByText("GOAL").count(), 0, "an empty field is not shown");
   // The card follows the live session while open.

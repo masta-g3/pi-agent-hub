@@ -248,6 +248,7 @@ export interface RuntimeSession extends ManagedSession {
   workflow?: WorkflowRuntimeSnapshot;
   activity?: SessionActivity;
   model?: HeartbeatModel;
+  contextUsage?: ContextUsage;
   statusEvidence?: RuntimeStatusEvidence;
 }
 
@@ -287,6 +288,7 @@ export interface Heartbeat {
   orchestration?: SessionOrchestration;
   activity?: SessionActivity;
   model?: HeartbeatModel;
+  contextUsage?: ContextUsage;
 }
 
 /** The session's live model selection, as Pi reports it; never persisted. */
@@ -294,6 +296,12 @@ export interface HeartbeatModel {
   provider: string;
   id: string;
   thinking?: string;
+}
+
+/** How full the model's context window is, as Pi estimates it; never persisted. */
+export interface ContextUsage {
+  tokens: number;
+  window: number;
 }
 
 export interface TmuxState {
