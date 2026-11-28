@@ -49,6 +49,19 @@ const state = {
 };
 
 const app = document.getElementById("app");
+const side = document.getElementById("side");
+// From this width the list stays beside the open session, unless the reader hid it.
+const roomy = matchMedia("(min-width: 900px)");
+// A hardware keyboard: Enter sends. A touch keyboard keeps Enter for a new line.
+const desk = matchMedia("(hover: hover) and (pointer: fine)");
+// Ctrl+K and Ctrl+B move the caret in a macOS text box, so Apple devices use Command.
+const APPLE = /Mac|iPhone|iPad/u.test(navigator.platform);
+const MOD = APPLE ? "⌘" : "Ctrl+";
+const SIDE_KEY = "hub.sessionList";
+// A browser that blocks storage throws on access: the choice then lasts for the visit.
+const stored = (use) => { try { return use(localStorage); } catch { return undefined; } };
+let sideOff = stored((store) => store.getItem(SIDE_KEY)) === "off";
+const split = () => roomy.matches && !sideOff;
 
 function h(tag, props, ...children) {
   const el = document.createElement(tag);
@@ -151,6 +164,12 @@ async function getJson(path) {
   return response.json();
 }
 
+/** The questionnaires the open chat shows as forms, beside the list. */
+function chatForms() {
+  const interaction = split() ? state.detail?.data?.interaction : undefined;
+  return interaction?.canAnswer ? interaction.pending.map((pending) => pending.toolCallId).join("\n") : "";
+}
+
 /** A question request can be answered on its list card, one question at a time. */
 function loadInlineQuestions() {
   const cards = rows().filter((row) => row.attention?.kind === "question" && row.attention.requestId && row.canInteract).slice(0, INLINE_CARD_LIMIT);
@@ -193,9 +212,11 @@ async function loadDetail() {
       try { data = await getJson(`/api/sessions/${id}`); }
       catch (error) { if (error.status !== 404) continue; missing = true; }
       if (token !== detailToken || route() !== id) continue;
+      const had = chatForms();
       if (missing || !data.session) state.detail = { id, missing: true };
       else applyDetail(id, data);
-      render();
+      // The list card gives up, or takes back, the form the chat shows.
+      render(had !== chatForms());
     } while (detailAgain);
   } finally { detailLoading = false; }
 }
@@ -223,7 +244,7 @@ async function loadEarlier() {
   if (!chat?.before || state.earlier) return;
   const { branchId, before } = chat;
   state.earlier = true;
-  render();
+  render(false);
   let page;
   let refused = false;
   try { page = await getJson(`/api/sessions/${chat.id}/conversation?before=${encodeURIComponent(before)}&branch=${encodeURIComponent(branchId)}`); }
@@ -243,7 +264,7 @@ async function loadEarlier() {
   const top = () => app.hubParts?.get("body")?.el.hubParts?.get(anchor)?.el.querySelector(".turn-body")?.getBoundingClientRect().top;
   const was = top();
   if (current && page) acceptPage(chat, page, true);
-  render();
+  render(false);
   const now = top();
   if (current && page && was !== undefined && now !== undefined) window.scrollBy(0, now - was);
 }
@@ -323,17 +344,22 @@ function listRow(session) {
   const live = session.status === "running" || session.status === "starting";
   const glyph = attention ? h("span", { class: "glyph request", title: KIND_LABELS[attention.kind] }, KIND_GLYPHS[attention.kind])
     : h("span", { class: `glyph${fault ? " fault" : live ? " live" : ""}`, title: session.status }, STATUS_GLYPHS[session.status]);
-  const main = h("a", { class: "row-main", href: `#/s/${session.id}`, onclick: openFromList },
+  const open = session.id === route();
+  const inline = state.inline.get(session.id);
+  // Beside its open chat, the card leaves the answer form to the chat, once the chat shows it.
+  const stepper = Boolean(attention && inline?.request && inline.requestId === attention.requestId)
+    && !(open && chatForms().split("\n").includes(inline.request.toolCallId));
+  const main = h("a", { class: "row-main", href: `#/s/${session.id}`, "aria-current": open ? "page" : undefined, onclick: openFromList },
     h("div", { class: "head" }, glyph, h("span", { class: "title" }, session.title), meta(session)),
     // The stepper asks the question itself, so the card does not repeat it.
-    attention && !(state.inline.get(session.id)?.request && state.inline.get(session.id).requestId === attention.requestId) && h("p", { class: "request-text clamp" }, attention.text),
+    attention && !stepper && h("p", { class: "request-text clamp" }, attention.text),
     attention?.recommendation && h("p", { class: "sub" }, `Recommends: ${attention.recommendation}`),
     // A working agent shows what it does now; an older note would read as current.
     !attention && session.work ? h("p", { class: `sub one-line${session.work.tool ? "" : " thinking"}` }, session.work.tool ?? "Thinking")
       : !attention && session.statusLine && h("p", { class: `sub one-line${fault ? " fault" : ""}` }, session.statusLine),
     session.progress && meterLine(session.progress));
   if (!attention && !fault) return h("li", { class: "row" }, main);
-  return h("li", { class: `row plate${fault && !attention ? " fault" : ""}` }, main, inlineActions(session), receiptLine(session.id));
+  return h("li", { class: `row plate${fault && !attention ? " fault" : ""}` }, main, stepper ? inlineActions(session) : undefined, receiptLine(session.id));
 }
 
 const answered = (question, entry) => Boolean(entry.text.trim()) || (question.multiSelect ? entry.selected.size > 0 : entry.option !== undefined);
@@ -424,15 +450,35 @@ function searchRow() {
     h("input", { class: "field", type: "search", autocomplete: "off", enterKeyHint: "search", placeholder: "Search sessions", "aria-label": "Search sessions",
       value: state.search, "data-focus": "search",
       oninput: (event) => { state.search = event.target.value; render(); },
-      onkeydown: (event) => { if (event.key === "Enter") event.target.blur(); if (event.key === "Escape") closeSearch(); } }),
+      onkeydown: (event) => {
+        // Enter and Escape that belong to an input method choose or cancel its text.
+        if (event.isComposing || event.keyCode === 229) return;
+        if (event.key === "Escape") closeSearch();
+        if (event.key !== "Enter") return;
+        event.target.blur();
+        // Beside the chat, Enter opens the first match, as a command palette does.
+        const first = split() && state.search.trim() ? shownRows()[0] : undefined;
+        if (!first) return;
+        state.search = undefined;
+        openSession(first.id);
+        render();
+      } }),
     h("button", { class: "link-btn", type: "button", "aria-label": "Clear search", onclick: closeSearch }, "✕"));
 }
 
 function openSearch() {
   if (state.search !== undefined) { closeSearch(); return; }
-  state.search = "";
+  findSessions();
+}
+
+/** Open the search row and put the caret in it, from any screen. */
+function findSessions() {
+  if (route() && !split()) { history.pushState(null, "", "#/"); onRoute(); }
+  state.search ??= "";
   render();
-  app.querySelector('[data-focus="search"]')?.focus();
+  const field = document.querySelector('[data-focus="search"]');
+  field?.focus();
+  field?.select();
 }
 
 function closeSearch() {
@@ -455,6 +501,59 @@ function lineIcon(paths, size = 22) {
 
 const bellIcon = () => lineIcon(["M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9", "M10.3 21a1.94 1.94 0 0 0 3.4 0"]);
 const infoIcon = () => lineIcon(["M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20", "M12 16v-4", "M12 8h.01"], 20);
+const sideIcon = () => lineIcon(["M3 5h18v14H3z", "M9 5v14"]);
+
+/** Only where the list can sit beside the session. */
+function sideToggle() {
+  if (!roomy.matches) return undefined;
+  const label = sideOff ? "Show session list" : "Hide session list";
+  return h("button", { class: "icon-btn side-toggle", type: "button", "aria-label": label, title: `${label} (${MOD}B)`, onclick: toggleSide }, sideIcon());
+}
+
+function toggleSide() {
+  sideOff = !sideOff;
+  stored((store) => store.setItem(SIDE_KEY, sideOff ? "off" : "on"));
+  render();
+}
+
+const folded = (tier, query) => !query && tier !== "needs-you" && tier !== "new" && state.collapsed.has(tier);
+
+/** The list's sections after the search filter: tiers, then Backlog, then Archived. */
+function listSections() {
+  const snapshot = state.snapshot;
+  const query = state.search?.trim().toLowerCase();
+  return [...snapshot?.tiers ?? [],
+    ...snapshot?.backlog?.length ? [{ tier: "backlog", sessions: snapshot.backlog }] : [],
+    ...snapshot?.archived?.length ? [{ tier: "archived", sessions: snapshot.archived }] : []]
+    .map((tier) => ({ ...tier, sessions: query ? tier.sessions.filter((session) => matches(session, query)) : tier.sessions }))
+    .filter((tier) => tier.sessions.length);
+}
+
+/** Sessions in the order the list shows them; folded sections are left out. */
+function shownRows() {
+  const query = state.search?.trim().toLowerCase();
+  return listSections().filter((tier) => !folded(tier.tier, query)).flatMap((tier) => tier.sessions);
+}
+
+/** `j` and `k`: the session after or before the open one, in list order. */
+function stepSession(delta) {
+  const list = shownRows();
+  if (!list.length) return;
+  const at = list.findIndex((row) => row.id === route());
+  const next = list[at < 0 ? (delta > 0 ? 0 : list.length - 1) : Math.max(0, Math.min(list.length - 1, at + delta))];
+  if (next.id === route()) return;
+  openSession(next.id);
+  side.querySelector('[aria-current="page"]')?.scrollIntoView({ block: "nearest" });
+}
+
+/** From a session, the new one takes its history entry, so Back still leads to the list. */
+function openSession(id) {
+  // The open session keeps its transcript and place.
+  if (id === route()) return;
+  if (route()) history.replaceState(history.state, "", `#/s/${id}`);
+  else history.pushState({ fromList: true }, "", `#/s/${id}`);
+  onRoute();
+}
 
 function listView() {
   const snapshot = state.snapshot;
@@ -465,6 +564,7 @@ function listView() {
       // The word drops on narrow screens; the number always stays.
       count ? h("span", { class: "band-count", "aria-label": `${count} ${count === 1 ? "request" : "requests"}` }, String(count), h("span", { class: "band-count-word" }, ` ${count === 1 ? "request" : "requests"}`)) : undefined,
       h("span", { class: "band-fill" }),
+      sideToggle(),
       quotaChip(snapshot?.limits),
       h("button", { class: "icon-btn find", type: "button", "aria-label": "Search", "aria-pressed": String(state.search !== undefined), onclick: openSearch }, "⌕"),
       h("button", { class: "icon-btn", type: "button", "aria-label": "New session", disabled: state.stale, onclick: openNewSession }, "+"),
@@ -474,18 +574,14 @@ function listView() {
     staleBanner());
   const list = h("main", { class: "list" });
   const query = state.search?.trim().toLowerCase();
-  const sections = [...snapshot?.tiers ?? [],
-    ...snapshot?.backlog?.length ? [{ tier: "backlog", sessions: snapshot.backlog }] : [],
-    ...snapshot?.archived?.length ? [{ tier: "archived", sessions: snapshot.archived }] : []]
-    .map((tier) => ({ ...tier, sessions: query ? tier.sessions.filter((session) => matches(session, query)) : tier.sessions }))
-    .filter((tier) => tier.sessions.length);
+  const sections = listSections();
   if (!snapshot) list.append(h("p", { class: "empty" }, "Loading sessions…"));
   else if (query && !sections.length) list.append(h("p", { class: "empty" }, "No matches"));
   else if (!snapshot.tiers.length) list.append(h("p", { class: "empty" }, "No active sessions."));
   for (const tier of sections) {
     // A search shows every match; folding returns when it is cleared.
     const collapsible = !query && tier.tier !== "needs-you" && tier.tier !== "new";
-    const collapsed = collapsible && state.collapsed.has(tier.tier);
+    const collapsed = folded(tier.tier, query);
     const label = [TIER_LABELS[tier.tier], h("span", { class: "tier-count" }, `· ${tier.sessions.length}`)];
     list.append(collapsible
       ? h("button", { class: "tier-head", type: "button", "aria-expanded": String(!collapsed), onclick: () => {
@@ -593,7 +689,10 @@ function requestBlock(session, interaction) {
           const current = answersFor(request, formFor(session, request));
           if (!current) return;
           const sent = await write(session, "answer", { ...target(session), toolCallId: request.toolCallId, requestId: attention?.requestId, answers: current });
-          if (sent === "accepted") state.forms.delete(`${session.id}:${request.toolCallId}`);
+          if (sent !== "accepted") return;
+          state.forms.delete(`${session.id}:${request.toolCallId}`);
+          // The list card's copy of this questionnaire is answered too.
+          if (state.inline.get(session.id)?.request?.toolCallId === request.toolCallId) state.inline.delete(session.id);
         } }, answers ? "Send answer" : "Answer every question to send")]);
     }
   } else if (pending.length) {
@@ -622,6 +721,14 @@ function composer(session, interaction, blocked) {
   // Messages, not a form: without this, iOS offers saved contact details such as a phone number.
   const box = h("textarea", { class: "field grow", rows: 1, autocomplete: "off", "data-draft": key, placeholder: busy ? "Message" : "Reply", "aria-label": "Reply", value: state.drafts.get(key) ?? "",
     oninput: (event) => { state.drafts.set(key, event.target.value); fitComposer(event.target); suggest(); },
+    onkeydown: (event) => {
+      // 229: Safari reports the Enter that confirms an input method's text after composition has ended.
+      if (event.key !== "Enter" || event.isComposing || event.keyCode === 229 || event.shiftKey || event.altKey) return;
+      if (!(event.metaKey || event.ctrlKey) && !desk.matches) return;
+      event.preventDefault();
+      // A held key sends once. The filled button: Send while idle, Steer while the agent works.
+      if (!event.repeat) void send(busy ? "steer" : "send")();
+    },
     onfocus: () => suggest(), onblur: (event) => { if (!suggestions.contains(event.relatedTarget)) suggest(); } });
   const suggestions = h("div", { class: "suggest", onfocusout: (event) => { if (event.relatedTarget !== box && !suggestions.contains(event.relatedTarget)) suggest(); } });
   /** Fill a skill into the box; nothing is sent until Send. */
@@ -670,7 +777,7 @@ function composer(session, interaction, blocked) {
       state.sent = result === "accepted" || result === "unknown"
         ? state.sent.map((entry) => entry.localId === reply.localId ? { ...entry, status: result } : entry)
         : state.sent.filter((entry) => entry.localId !== reply.localId);
-      render();
+      render(false);
     }
     if (result !== "accepted") return;
     // Keep anything typed while the reply was in flight.
@@ -765,7 +872,7 @@ function goToEnd() {
   if (!chat) return;
   chat.following = true;
   chat.newMessages = false;
-  render();
+  render(false);
   scrollToEnd();
   // More than a page may have arrived while the reader was away from the end.
   void loadDetail();
@@ -796,8 +903,9 @@ function renderDetail() {
   // The list snapshot is fresher than the last detail fetch for everything it carries.
   const session = detail?.data && (rows().find((row) => row.id === detail.id) ?? detail.data.session);
   const head = session && [session.title, session.status, session.attention?.kind, session.step, session.steps, session.runningSubagents, session.progress];
-  const band = ["band", JSON.stringify([state.stale, state.stale ? ageSince(state.snapshotAt) : "", head]), () => h("header", { class: "band chat-band" },
-    h("div", { class: "band-row" }, backLink(),
+  const band = ["band", JSON.stringify([state.stale, state.stale ? ageSince(state.snapshotAt) : "", head, roomy.matches, sideOff]), () => h("header", { class: "band chat-band" },
+    // The list's own band hides it; this one brings it back.
+    h("div", { class: "band-row" }, backLink(), sideOff && sideToggle(),
       // The whole identity opens the card, as a chat's header opens its info.
       session ? h("button", { class: "band-id", type: "button", "aria-haspopup": "dialog", "aria-label": `${session.title}, session card`, onclick: () => openCard(session.id) },
         h("span", { class: "band-name-row" }, h("span", { class: "band-name", title: session.title }, session.title), h("span", { class: "band-info" }, infoIcon())), statusLine(session))
@@ -850,7 +958,7 @@ function renderDetail() {
         const was = event.currentTarget.getBoundingClientRect().top;
         chat.openNotes.add(run[0].id);
         chat.following = false;
-        render();
+        render(false);
         const first = body.hubParts.get(`t:${run[0].id}`)?.el;
         if (!first) return;
         window.scrollBy(0, first.getBoundingClientRect().top - was);
@@ -1041,13 +1149,50 @@ function ageShort(at) {
 
 // ---- render ----
 
+/** The rebuilt list keeps its scroll position, and a typed answer its focus and caret. */
+function renderList(root) {
+  const [band, list] = listView();
+  const focused = document.activeElement?.dataset?.focus;
+  const caret = focused && [document.activeElement.selectionStart, document.activeElement.selectionEnd];
+  const top = root.scrollTop;
+  root.hubParts = undefined;
+  root.replaceChildren(band, list);
+  root.scrollTop = top;
+  const field = focused && root.querySelector(`[data-focus="${CSS.escape(focused)}"]`);
+  if (field) { field.focus({ preventScroll: true }); field.setSelectionRange(...caret); }
+}
+
+/** The session pane before a session is chosen. */
+function idlePane() {
+  return h("main", { class: "detail idle" },
+    h("p", { class: "empty" }, "Choose a session from the list."),
+    h("p", { class: "notice" }, "Press ? for keyboard shortcuts."));
+}
+
 let shownRoute;
-function render() {
+let shownSplit;
+let sideY = 0;
+/** `listToo` is false for a change only the open session shows, so the list beside it is not rebuilt under a tap. */
+function render(listToo = true) {
   const id = route();
+  const beside = split();
   let restore;
+  if (beside !== shownSplit) {
+    shownSplit = beside;
+    if (!beside) sideY = side.scrollTop;
+    document.body.classList.toggle("split", beside);
+    side.replaceChildren();
+    // An open session stays as it is: its reply box keeps focus and caret. Only the list changes place.
+    if (!id) { app.hubParts = undefined; app.replaceChildren(); }
+    shownHeight = 0;
+    listToo = true;
+    if (beside) { renderList(side); side.scrollTop = sideY; }
+  }
   if (id !== shownRoute) {
-    // The list keeps its place across a visit to a session.
-    if (!shownRoute) state.listY = window.scrollY;
+    listToo = true;
+    // The list keeps its place across a visit to a session. Beside the chat it has its own scroll.
+    if (beside) restore = undefined;
+    else if (!shownRoute) state.listY = window.scrollY;
     else if (!id) restore = state.listY;
     shownRoute = id;
     app.hubParts = undefined;
@@ -1060,16 +1205,11 @@ function render() {
   if (submit) submit.disabled = !submit.hubReady();
   const count = state.snapshot?.requestCount ?? 0;
   document.title = count ? `(${count}) Hub` : "Hub";
+  if (beside && listToo) renderList(side);
   if (id) renderDetail();
+  else if (beside) { if (!app.firstChild) app.replaceChildren(idlePane()); }
   else {
-    const [band, list] = listView();
-    // The list is rebuilt whole; a typed answer keeps its focus and caret through the rebuild.
-    const focused = document.activeElement?.dataset?.focus;
-    const caret = focused && [document.activeElement.selectionStart, document.activeElement.selectionEnd];
-    app.hubParts = undefined;
-    app.replaceChildren(band, list);
-    const field = focused && app.querySelector(`[data-focus="${CSS.escape(focused)}"]`);
-    if (field) { field.focus({ preventScroll: true }); field.setSelectionRange(...caret); }
+    renderList(app);
     if (restore !== undefined) window.scrollTo(0, restore);
   }
 }
@@ -1078,7 +1218,10 @@ function render() {
 function openFromList(event) {
   if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
   event.preventDefault();
-  history.pushState({ fromList: true }, "", event.currentTarget.getAttribute("href"));
+  const href = event.currentTarget.getAttribute("href");
+  // Beside the chat, a row switches sessions; it does not stack history entries.
+  if (split()) { openSession(href.slice(4)); return; }
+  history.pushState({ fromList: true }, "", href);
   onRoute();
 }
 
@@ -1134,6 +1277,20 @@ async function disablePush() {
 let sheetToken = 0;
 settings.addEventListener("close", () => { sheetToken += 1; state.sheet = undefined; });
 
+// A press and release outside the sheet closes it. A drag that began inside, such as a text selection, does not.
+const outsideSheet = (event) => {
+  const box = settings.getBoundingClientRect();
+  return event.clientX < box.left || event.clientX > box.right || event.clientY < box.top || event.clientY > box.bottom;
+};
+let pressedOutside = false;
+settings.addEventListener("pointerdown", (event) => { pressedOutside = outsideSheet(event); });
+settings.addEventListener("click", (event) => {
+  const close = pressedOutside && outsideSheet(event);
+  // A key press on a button is a click at 0,0: it must not count as outside later.
+  pressedOutside = false;
+  if (close) settings.close();
+});
+
 /** One bottom sheet at a time; its body is rebuilt by `build`. Returns a check that is true while this sheet stays open. */
 function openSheet(name, build) {
   if (settings.getAttribute("aria-label") !== name || !settings.open) sheetToken += 1;
@@ -1158,6 +1315,24 @@ function limitsSheet(limits) {
           h("span", { class: "bar", "aria-hidden": "true" }, fill),
           h("span", { class: "limit-left" }, `${window.left}% left`, window.resetAt && window.resetAt > Date.now() ? ` · resets in ${untilLabel(window.resetAt - Date.now())}` : ""));
       }))),
+    closeButton());
+}
+
+function keysSheet() {
+  const keys = [
+    ["j  k", "Next or previous session"],
+    [`/  ${MOD}K`, "Search sessions"],
+    ["n", "New session"],
+    ["p", "Write a reply"],
+    ["i", "Session card"],
+    desk.matches ? ["Enter", "Send, or Steer while the agent works"] : [`${MOD}Enter`, "Send, or Steer while the agent works"],
+    desk.matches && ["Shift+Enter", "New line"],
+    roomy.matches && [`${MOD}B`, "Show or hide the session list"],
+    ["Esc", "Leave a text box or close a sheet"],
+    ["?", "This list"],
+  ].filter(Boolean);
+  return h("div", { class: "sheet" }, h("h2", {}, "Keyboard shortcuts"),
+    h("dl", { class: "keys" }, keys.map(([key, label]) => [h("dt", {}, h("kbd", {}, key)), h("dd", {}, label)])),
     closeButton());
 }
 
@@ -1260,6 +1435,31 @@ navigator.serviceWorker?.addEventListener("message", (event) => {
 // The page restores the list's place itself; the browser's restore would race the rebuild.
 history.scrollRestoration = "manual";
 window.addEventListener("hashchange", onRoute);
+roomy.addEventListener("change", () => render());
+
+// Single keys follow the terminal dashboard where it has the same action: j k / n p i ?
+document.addEventListener("keydown", (event) => {
+  if (settings.open || event.isComposing || event.altKey) return;
+  const mod = APPLE ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
+  const key = event.key.toLowerCase();
+  if (mod && !event.shiftKey && key === "k") { event.preventDefault(); findSessions(); return; }
+  if (mod && !event.shiftKey && key === "b" && roomy.matches) { event.preventDefault(); toggleSide(); return; }
+  if (event.metaKey || event.ctrlKey) return;
+  const el = event.target;
+  if (el instanceof HTMLElement && (el.matches("input, textarea, select") || el.isContentEditable)) {
+    // The search row closes itself on Escape.
+    if (event.key === "Escape" && el.isConnected) el.blur();
+    return;
+  }
+  const run = { j: () => stepSession(1), k: () => stepSession(-1), "/": findSessions,
+    n: () => { if (!state.stale) void openNewSession(); },
+    p: () => document.querySelector(".dock textarea")?.focus(),
+    i: () => { if (route() && state.detail?.data) openCard(route()); },
+    "?": () => openSheet("Keyboard shortcuts", keysSheet) }[event.key];
+  if (!run) return;
+  event.preventDefault();
+  run();
+});
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) return;
   // Returning to the app: do not wait for the stale timer to notice a stream that died in the background.

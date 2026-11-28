@@ -421,3 +421,45 @@ dialog { max-height: 85dvh; overflow-y: auto; }
 .card-buttons .btn { flex: 1 0 auto; padding: var(--s2) var(--s3); white-space: nowrap; }
 .card-actions.confirm .btn.quiet { align-self: stretch; text-align: center; }
 .card-head + .card-context { margin-top: calc(var(--s3) * -1); }
+
+/* Pointer devices: rows and controls answer the cursor. */
+#side { display: none; }
+@media (hover: hover) {
+  .row-main:hover .title { color: var(--accent); }
+  .chip:hover:not(:disabled), .opt:hover:not(:disabled), .quota:hover, .skill:hover { border-color: var(--accent); }
+  .skill:hover { background: var(--page); }
+}
+
+/* Keyboard shortcuts sheet */
+.keys { display: grid; grid-template-columns: max-content 1fr; gap: var(--s2) var(--s4); margin: 0; align-items: baseline; }
+.keys dd { margin: 0; color: var(--muted); }
+kbd { font: var(--t-sm)/var(--lh) var(--mono); padding: 1px var(--s2); border: var(--hairline) solid var(--rule); border-radius: var(--s1); background: var(--page); white-space: nowrap; }
+
+/* Tablets and desktops: a sheet is a centered dialog, not a drawer from the bottom edge. */
+@media (min-width: 700px) {
+  dialog { width: min(100% - var(--s5) * 2, 560px); margin: auto; border-radius: var(--r-plate); padding: var(--s5); }
+  .card-sheet::before { display: none; }
+}
+
+/* From 900px the session list stays beside the open session. The window still scrolls the chat; the list scrolls itself. */
+:root { --side: clamp(340px, 32vw, 420px); --column-wide: 860px; }
+body.split { padding-left: var(--side); }
+body.split #side {
+  position: fixed; inset: 0 auto 0 0; width: var(--side); display: flex; flex-direction: column;
+  overflow-y: auto; overscroll-behavior: contain; border-right: var(--hairline) solid var(--rule); background: var(--page);
+}
+body.split #app { max-width: var(--column-wide); }
+body.split .back { display: none; }
+body.split .chat-band .band-row { padding-left: var(--s1); }
+/* The list's band is as narrow as a small phone's. */
+body.split #side .band { padding-left: calc(var(--safe-l) + var(--s3)); padding-right: var(--s3); }
+body.split #side .list { padding-left: calc(var(--safe-l) + var(--s3)); padding-right: var(--s3); }
+body.split #side .band-count-word, body.split #side .conn { display: none; }
+body.split #side .icon-btn { min-width: 36px; }
+body.split #side .row:has(> [aria-current="page"]) {
+  margin: 0 calc(var(--s3) * -1); padding: 0 var(--s3); background: var(--plate); box-shadow: inset var(--rule-w) 0 var(--accent);
+}
+body.split #side .plate:has(> [aria-current="page"]) { margin: 0 0 var(--s2); box-shadow: 0 0 0 2px var(--accent); }
+.idle { align-items: center; justify-content: center; text-align: center; gap: var(--s1); }
+.idle .empty { padding: 0; }
+dialog:focus-visible { outline: none; }

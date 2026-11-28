@@ -1064,6 +1064,158 @@ check("returning from a session restores the list's place, and Back steps throug
   assert.equal(new URL(page.url()).origin, base);
 });
 
+// ---- tablet and desktop ----
+
+const WIDE = { width: 1180, height: 820 };
+const MOD_KEY = process.platform === "darwin" ? "Meta" : "Control";
+const openId = (page) => page.locator('#side [aria-current="page"] .title').textContent();
+
+/** A desktop browser: wide, with a mouse and no touch. */
+async function desktop(page, fn) {
+  const context = await page.context().browser().newContext({ viewport: WIDE });
+  const wide = await context.newPage();
+  wide.setDefaultTimeout(8_000);
+  const errors = [];
+  wide.on("pageerror", (error) => errors.push(error.message));
+  try { await fn(wide); assert.deepEqual(errors, [], "page errors"); }
+  finally { await context.close(); }
+}
+
+check("a wide window keeps the list beside the open session, and a narrow one does not", async (page) => {
+  reset([session("a", { status: "running" }), session("b", { status: "running" }), session("ask", { status: "waiting", ...attention("ready", "r1", "Plan is ready") })]);
+  say("a", "assistant", "Hello from a");
+  say("b", "assistant", "Hello from b");
+  await open(page);
+  await page.getByText("Session a", { exact: true }).waitFor();
+  assert.equal(await page.locator("#side").isVisible(), false, "a phone has one column");
+  await page.setViewportSize(WIDE);
+  await page.getByText("Choose a session from the list.").waitFor();
+  await page.locator("#side").getByText("Session a", { exact: true }).click();
+  await page.getByText("Hello from a").waitFor();
+  assert.equal(await openId(page), "Session a");
+  assert.equal(await page.locator("#side").getByText("Plan is ready").isVisible(), true, "the list stays");
+  assert.equal(await page.getByLabel("Back to inbox").isVisible(), false);
+  // Switching sessions replaces the history entry, so the browser's Back leaves the session, not the last five.
+  const entries = await page.evaluate(() => history.length);
+  await page.locator("#side").getByText("Session b").click();
+  await page.getByText("Hello from b").waitFor();
+  assert.equal(await page.evaluate(() => history.length), entries);
+  // The chat still sits beside the list, never under it.
+  const edge = await page.locator("#side").evaluate((el) => el.getBoundingClientRect().right);
+  assert.ok(await page.locator("#app").evaluate((el) => el.getBoundingClientRect().left) >= edge);
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true, "no sideways scroll");
+  // Back on a phone width, the open session takes the screen and Back returns.
+  await page.setViewportSize(VIEWPORT);
+  await page.getByLabel("Back to inbox").waitFor();
+  assert.equal(await page.locator("#side").isVisible(), false);
+  await page.getByText("Hello from b").waitFor();
+});
+
+check("a question is answered once in a wide window: in the open chat, not also on its list card", async (page) => {
+  reset([session("ask", { status: "waiting", ...attention("question", "r1", "Which layout?") }), session("b", { status: "running" })]);
+  world.pending.set("ask", [QUESTION]);
+  await page.setViewportSize(WIDE);
+  await open(page);
+  await page.locator("#side .stepper").waitFor();
+  await page.locator("#side").getByText("Session ask").click();
+  await page.locator("#app .block").getByText("Transcript").waitFor();
+  assert.equal(await page.locator("#side .stepper").count(), 0);
+  await page.locator("#side").getByText("Session b").click();
+  await page.locator("#side .stepper").waitFor();
+});
+
+check("keys move between sessions, search, and hide the list; none fire while typing", async (page) => {
+  await desktop(page, async (wide) => {
+    reset([session("a", { status: "running" }), session("b", { status: "running" }), session("c", { status: "running", title: "Auth fix" })]);
+    await open(wide);
+    await wide.locator("#side").getByText("Session a", { exact: true }).waitFor();
+    await wide.keyboard.press("j");
+    await wide.locator('#side [aria-current="page"]').waitFor();
+    const first = await openId(wide);
+    await wide.keyboard.press("j");
+    assert.notEqual(await openId(wide), first);
+    await wide.keyboard.press("k");
+    assert.equal(await openId(wide), first);
+    // Letters typed into the reply box are text.
+    await reply(wide).waitFor();
+    await wide.keyboard.press("p");
+    await wide.keyboard.type("jk?");
+    assert.equal(await reply(wide).inputValue(), "jk?");
+    assert.equal(await openId(wide), first);
+    await wide.keyboard.press("Escape");
+    await wide.keyboard.press("?");
+    await wide.locator("dialog").getByText("Keyboard shortcuts").waitFor();
+    // A click outside the sheet closes it.
+    await wide.mouse.click(8, 8);
+    await wide.locator("dialog").waitFor({ state: "hidden" });
+    // Search, then Enter opens the first match.
+    await wide.keyboard.press(`${MOD_KEY}+k`);
+    await wide.keyboard.type("auth");
+    await wide.keyboard.press("Enter");
+    await wide.locator(".band-name", { hasText: "Auth fix" }).waitFor();
+    assert.equal(await wide.getByLabel("Search sessions").count(), 0);
+    // Hiding the list leaves the open session alone: the reply box keeps its focus and text.
+    await reply(wide).click();
+    await wide.keyboard.type("half");
+    await wide.keyboard.press(`${MOD_KEY}+b`);
+    await wide.locator("#side").waitFor({ state: "hidden" });
+    await wide.keyboard.type(" done");
+    assert.equal(await reply(wide).inputValue(), "half done");
+    await wide.reload();
+    await wide.locator(".band-name", { hasText: "Auth fix" }).waitFor();
+    assert.equal(await wide.locator("#side").isVisible(), false);
+    await wide.getByRole("button", { name: "Show session list" }).click();
+    await wide.locator("#side").getByText("Session a").waitFor();
+  });
+});
+
+check("Enter sends with a hardware keyboard and Shift+Enter adds a line; a touch keyboard keeps Enter", async (page) => {
+  reset([session("a")]);
+  await desktop(page, async (wide) => {
+    await open(wide, "/#/s/a");
+    await reply(wide).click();
+    await wide.keyboard.type("one");
+    await wide.keyboard.press("Shift+Enter");
+    await wide.keyboard.type("two");
+    assert.deepEqual(sends(), []);
+    await wide.keyboard.press("Enter");
+    await wide.getByText(/^Accepted/u).waitFor();
+    assert.deepEqual(sends(), ["send:a:send:one\ntwo"]);
+    // A held Enter sends nothing more, and a click on the open session's row keeps the screen.
+    await wide.keyboard.type("again");
+    await reply(wide).dispatchEvent("keydown", { key: "Enter", repeat: true, bubbles: true, cancelable: true });
+    // An idle session sits in the folded QUIET tier.
+    await wide.locator("#side").getByRole("button", { name: /QUIET/u }).click();
+    await wide.locator('#side [aria-current="page"]').click();
+    assert.equal(await reply(wide).inputValue(), "again");
+    assert.equal(sends().length, 1);
+    await reply(wide).fill("");
+    // A busy agent gets the filled button's delivery.
+    change(() => { world.busy.add("a"); world.sessions = [session("a", { status: "running" })]; });
+    await wide.getByRole("button", { name: "Steer" }).waitFor();
+    await reply(wide).click();
+    await wide.keyboard.type("stop");
+    await wide.keyboard.press("Enter");
+    await assertSoon(() => assert.deepEqual(sends().slice(1), ["send:a:steer:stop"]));
+  });
+  reset([session("a")]);
+  await open(page, "/#/s/a");
+  await reply(page).click();
+  await page.keyboard.type("one");
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("two");
+  assert.equal(await reply(page).inputValue(), "one\ntwo");
+  assert.deepEqual(sends(), []);
+});
+
+async function assertSoon(fn, ms = 3_000) {
+  const end = Date.now() + ms;
+  for (;;) {
+    try { fn(); return; } catch (error) { if (Date.now() > end) throw error; }
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+}
+
 // ---- run ----
 
 const filter = process.argv[2];
