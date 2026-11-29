@@ -120,6 +120,7 @@ function sync(root, parts) {
 }
 
 const rows = () => [...state.snapshot?.tiers.flatMap((tier) => tier.sessions) ?? [], ...state.snapshot?.backlog ?? [], ...state.snapshot?.archived ?? []];
+const archivedNow = (id) => Boolean(state.snapshot?.archived?.some((row) => row.id === id));
 const ROUTE = /^#\/s\/([a-zA-Z0-9_-]+)(?:\/a\/([a-zA-Z0-9_-]+))?$/;
 /** The open parent. A subagent's view keeps its parent here, so the list and every parent path stay on the parent. */
 const route = () => ROUTE.exec(location.hash)?.[1];
@@ -881,24 +882,30 @@ function composer(session, interaction, blocked) {
   suggest();
   // Model and effort: two keys beside the box from 760; on a phone one tool row under it while it has focus.
   const keys = h("div", { class: "model-keys" });
-  const tools = h("div", { class: "tools" });
+  const toolModel = h("span", { class: "tool-slot" });
+  const toolContext = h("span", { class: "tool-slot" });
+  const tools = h("div", { class: "tools" }, toolModel, h("span", { class: "grow" }), toolContext);
   row.prepend(keys);
   const compose = h("div", { class: "compose" }, suggestions, row, tools);
   compose.hubSuggest = suggest;
   /** Refilled from each render, so a heartbeat's model shows without rebuilding the box. */
   compose.hubTools = (card, use) => {
-    const key = JSON.stringify([card?.modelTag, card?.thinking, use?.percent]);
+    // The context meter has its own slot, so a context update never replaces a model or effort key under a press.
+    const context = JSON.stringify(use?.percent);
+    if (compose.hubContextKey !== context) {
+      compose.hubContextKey = context;
+      toolContext.replaceChildren(...use ? [h("span", { class: "ro-label" }, "CTX"), meter(use.percent, 100, use.percent >= CONTEXT_HIGH), h("span", { class: "count" }, `${use.percent}%`)] : []);
+    }
+    const key = JSON.stringify([card?.modelTag, card?.thinking]);
     if (compose.hubToolsKey === key) return;
     compose.hubToolsKey = key;
     const name = card?.modelTag ?? "Model";
     keys.replaceChildren(
       h("button", { class: "btn model-key", type: "button", "aria-label": `Model ${name}`, onclick: () => openModels(session, "model") }, h("span", { class: "mono" }, name), h("span", { class: "dn", "aria-hidden": "true" }, " ▾")),
       ...card?.thinking ? [h("button", { class: "btn model-key", type: "button", "aria-label": `Effort ${card.thinking}`, onclick: () => openModels(session, "effort") }, h("span", { class: "mono" }, card.thinking), h("span", { class: "dn", "aria-hidden": "true" }, " ▾"))] : []);
-    tools.replaceChildren(
+    toolModel.replaceChildren(
       // A tap must not blur the box first: the row shows only while the box has focus.
-      h("button", { class: "link-btn tool-model", type: "button", onpointerdown: keep, onclick: () => openModels(session, "model") }, [name, card?.thinking].filter(Boolean).join(" · "), " ▾"),
-      h("span", { class: "grow" }),
-      ...use ? [h("span", { class: "ro-label" }, "CTX"), meter(use.percent, 100, use.percent >= CONTEXT_HIGH), h("span", { class: "count" }, `${use.percent}%`)] : []);
+      h("button", { class: "link-btn tool-model", type: "button", onpointerdown: keep, onclick: () => openModels(session, "model") }, [name, card?.thinking].filter(Boolean).join(" · "), " ▾"));
   };
   return compose;
 }
@@ -1025,7 +1032,8 @@ function readout(session, model, key, subs) {
       step && h("span", { class: "ro-seg ro-step mono" }, step.name, step.at && h("span", { class: "ro-pos" }, ` ${step.at}/${step.of}`)),
       session.progress && h("span", { class: "ro-seg ro-tasks" }, h("span", { class: "ro-cells" }, meter(session.progress.completed, session.progress.total)), h("span", { class: "count" }, taskCount(session.progress))),
       // Its own key on the line, beside the strip's button, never inside it.
-      session.runningSubagents ? (subs
+      // An archived parent's children do not open, so its count is text.
+      session.runningSubagents ? (subs && !archivedNow(key)
         ? h("button", { class: "ro-seg ro-sub mono", type: "button", "aria-label": `${session.runningSubagents} running subagents`, onclick: () => openSubs(session.id) }, `↳${session.runningSubagents}`)
         : h("span", { class: "ro-seg ro-sub mono" }, `↳${session.runningSubagents}`)) : undefined,
       use && h("span", { class: `ro-seg ro-wide ro-ctx${high ? " warn" : ""}`, title: `Context window: ${tokenCount(use.tokens)} of ${tokenCount(use.window)} tokens` },
@@ -1056,7 +1064,7 @@ function renderDetail() {
   const card = detail?.data?.card;
   const model = card?.modelTag && [card.modelTag, card.thinking].filter(Boolean).join(" ");
   // The readout's inputs join this part only: a readout change never rebuilds the transcript or the composer.
-  const head = session && [session.title, session.status, session.attention?.kind, session.step, session.stepShort, session.steps, session.runningSubagents, session.progress, session.contextUse, model, Boolean(state.cards.get(detail.id)?.drop), parent?.title];
+  const head = session && [session.title, session.status, session.attention?.kind, session.step, session.stepShort, session.steps, session.runningSubagents, session.progress, session.contextUse, model, Boolean(state.cards.get(detail.id)?.drop), parent?.title, archivedNow(detail.id)];
   const band = ["band", JSON.stringify([state.stale, state.stale ? ageSince(state.snapshotAt) : "", head, roomy.matches, sideOff, pad.matches]), () => h("header", { class: "band chat-band" },
     // The list's own band hides it; this one brings it back.
     h("div", { class: "band-row" }, backLink(parent), sideOff && sideToggle(),
@@ -1478,7 +1486,7 @@ function syncCard(root, host) {
   const folds = [memo.list, memo.log, memo.said];
   // Separate parts: a live update to the body never rebuilds the buttons under a tap.
   sync(root, [
-    ["body", JSON.stringify([card, shown, live.steps, live.status, live.attention?.kind, live.closure, live.contextUse, said, folds, Boolean(parent)]), () => h("div", { class: "card-body" }, cardBody(live, card, memo, said, !parent && (() => openSubs(detail.id))))],
+    ["body", JSON.stringify([card, liveSection, shown, live.steps, live.status, live.attention?.kind, live.closure, live.contextUse, said, folds, Boolean(parent)]), () => h("div", { class: "card-body" }, cardBody(live, card, memo, said, !parent && liveSection !== "archived" && (() => openSubs(detail.id))))],
     // In the page the dock beside it shows the receipt.
     ["receipt", JSON.stringify(state.receipts.get(detail.id) ?? null), host === "sheet" && state.receipts.has(detail.id) && (() => receiptLine(live.id))],
     // A subagent's card changes nothing: only the sheet's Close.

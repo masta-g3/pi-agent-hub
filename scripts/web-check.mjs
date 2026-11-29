@@ -1132,12 +1132,13 @@ check("a working agent offers Stop on an empty box, and Queue and Steer once the
   assert.equal(await stop.count(), 0);
 });
 
-/** A press with a duration, as a finger gives: down, a pause, then up at the same point. */
-async function press(page, locator) {
+/** A press with a duration, as a finger gives: down, a pause, then up at the same point. `during` runs while it is held. */
+async function press(page, locator, during) {
   const box = await locator.boundingBox();
   await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
   await page.mouse.down();
   await page.waitForTimeout(100);
+  await during?.();
   await page.mouse.up();
 }
 const blurReply = (page) => reply(page).evaluate((box) => box.blur());
@@ -1835,6 +1836,31 @@ check("on a phone the tool row shows under the reply box only while it has focus
   await assertSoon(() => assert.deepEqual(models(), ["model:a:anthropic/claude-opus-4-5:high"]));
 });
 
+check("a context update while the model key is held keeps the key, so the press opens the panel", async (page) => {
+  const withContext = (tokens) => () => change(() => { world.sessions = [{ ...MODEL(), contextUsage: { tokens, window: 200_000 } }]; });
+  reset([MODEL()]);
+  await page.setViewportSize({ width: TABLET, height: 1000 });
+  await open(page, "/#/s/a");
+  await page.getByRole("button", { name: /^Model/u }).waitFor();
+  await press(page, page.getByRole("button", { name: /^Model/u }), async () => {
+    withContext(120_000)();
+    await page.locator(".ro-ctx .count").getByText("60%").waitFor();
+  });
+  await panel(page).getByRole("radio", { name: /claude-opus-4-5/u }).waitFor();
+  await page.keyboard.press("Escape");
+  await panel(page).waitFor({ state: "hidden" });
+  // On a phone the tool row's model control and its context meter.
+  await page.setViewportSize(VIEWPORT);
+  await reply(page).click();
+  const tools = page.locator(".tools");
+  await tools.waitFor();
+  await press(page, tools.getByRole("button", { name: /opus4\.5/u }), async () => {
+    withContext(150_000)();
+    await tools.locator(".count").getByText("75%").waitFor();
+  });
+  await card(page).locator(".model-panel").getByRole("radio", { name: /claude-opus-4-5/u }).waitFor();
+});
+
 check("the summary names the full model and opens the model panel from it", async (page) => {
   reset([MODEL()]);
   await open(page, "/#/s/a");
@@ -1938,6 +1964,17 @@ check("SUB in the summary opens the list, with DONE open when nothing runs; in s
   await page.getByText("Read only").waitFor();
   const row = page.locator('#side .row:has(> [aria-current="page"])');
   assert.equal(await row.locator(".title").textContent(), "Session a");
+});
+
+check("an archived parent shows its subagent count, but ↳N and SUB do not open the list", async (page) => {
+  reset([session("a", { status: "running", bucket: "archived", bucketChangedAt: 5 }), ...KIDS()]);
+  await open(page, "/#/s/a");
+  await page.locator(".readout .ro-sub").getByText("↳2").waitFor();
+  assert.equal(await page.getByRole("button", { name: "2 running subagents" }).count(), 0);
+  await page.locator(".readout").click();
+  await card(page).getByText("critic").waitFor();
+  assert.ok((await card(page).locator(".card-label").allTextContents()).includes("SUB"), "SUB stays as a label");
+  assert.equal(await card(page).getByRole("button", { name: /^SUB/u }).count(), 0);
 });
 
 check("muted on the readout, warning on its wash, and on-accent on accent read at 4.5:1 in both schemes", async (page) => {
