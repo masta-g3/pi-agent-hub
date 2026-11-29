@@ -2138,3 +2138,21 @@
   priority: 3
   created_at: '2026-11-29'
   discovered_from: web-parity-001
+- id: web-023
+  status: pending
+  title: Unfolded SUB line
+  subtitle: No SUB line beside open tree
+  description: A web list row whose subagent tree is unfolded does not also lead with
+    its running subagent, as the dashboard does not.
+  priority: 3
+  created_at: '2026-11-29'
+  discovered_from: web-parity-003
+- id: web-024
+  status: pending
+  title: List fold keys
+  subtitle: Arrow keys fold subagent trees
+  description: In the web list the left and right arrow keys fold and unfold the open
+    session's subagent tree, and with Shift every tree, as in the dashboard.
+  priority: 3
+  created_at: '2026-11-29'
+  discovered_from: web-parity-003
