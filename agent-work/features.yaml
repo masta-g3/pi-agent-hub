@@ -2025,7 +2025,7 @@
   - agent-work/tickets/web-parity/design-spec.md
   completed_at: '2026-11-29'
 - id: web-parity-003
-  status: pending
+  status: done
   title: Dashboard list rows
   subtitle: Labelled rows with subagent tree
   description: Web list rows carry the dashboard row anatomy with a labelled status
@@ -2034,11 +2034,12 @@
   created_at: '2026-11-29'
   depends_on:
   - web-parity-002
-  plan_file: agent-work/plans/web-parity-003.md
+  plan_file: agent-work/history/20261129_web-parity-003_dashboard_list_rows.md
   references:
   - agent-work/plans/web-parity-000.md
   - agent-work/decks/web-parity-mockups.html
   - agent-work/tickets/web-parity/design-spec.md
+  completed_at: '2026-11-29'
 - id: web-parity-004
   status: pending
   title: Action palette

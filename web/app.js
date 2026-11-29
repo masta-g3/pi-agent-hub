@@ -193,6 +193,18 @@ function chatForms() {
   return interaction?.canAnswer ? interaction.pending.map((pending) => pending.toolCallId).join("\n") : "";
 }
 
+/**
+ * The one list row that shows its answer stepper: the first shown row, in list order, whose one questionnaire is
+ * loaded, unless the open chat beside the list already shows that questionnaire.
+ */
+function openStepper() {
+  const forms = chatForms().split("\n");
+  return shownRows().find((row) => {
+    const inline = state.inline.get(row.id);
+    return row.attention && inline?.request && inline.requestId === row.attention.requestId && !(row.id === route() && forms.includes(inline.request.toolCallId));
+  })?.id;
+}
+
 /** A question request can be answered on its list card, one question at a time. */
 function loadInlineQuestions() {
   const cards = rows().filter((row) => row.attention?.kind === "question" && row.attention.requestId && row.canInteract).slice(0, INLINE_CARD_LIMIT);
@@ -360,16 +372,16 @@ function receiptLine(sessionId) {
 
 const manyGroups = () => new Set(rows().map((row) => row.group)).size > 1;
 
-function meta(session) {
-  const parts = [];
-  if (session.closure) parts.push(CLOSURE_LABELS[session.closure]);
-  else if ((session.stepShort || session.step) && !session.attention) parts.push(h("span", { class: "step" }, session.stepShort || session.step));
-  // As on the dashboard's roster: the group tells same-titled sessions apart once there is more than one.
-  if (session.group && (session.attention || manyGroups())) parts.push(h("span", { class: "group" }, session.group));
-  if (session.runningSubagents) parts.push(h("span", { class: "live" }, `↳${session.runningSubagents}`));
-  if (session.hiddenChildRequests) parts.push(h("span", { class: "request" }, `?${session.hiddenChildRequests} child`));
-  if (session.age) parts.push(session.age);
-  return h("span", { class: "meta" }, parts.flatMap((part, index) => index ? [" · ", part] : [part]));
+/** The title line's right side, in the dashboard's order: `↳N`, hidden child requests, model tag, step short, age. */
+function titleFacts(session) {
+  const step = session.closure ? CLOSURE_LABELS[session.closure] : session.stepShort || session.step;
+  return [
+    session.runningSubagents ? h("span", { class: "live mono" }, `↳${session.runningSubagents}`) : undefined,
+    session.hiddenChildRequests ? h("span", { class: "request" }, `?${session.hiddenChildRequests} child`) : undefined,
+    session.modelTag && h("span", { class: "tag mono" }, session.modelTag),
+    step && h("span", { class: `step${session.closure ? "" : " mono"}` }, step),
+    session.age && h("span", { class: "age" }, session.age),
+  ];
 }
 
 /** The dashboard's eight-cell meter, filled by class. The number beside it is the reading; the cells only show it. */
@@ -383,29 +395,117 @@ const taskCount = (progress) => `${progress.completed}/${progress.total}`;
 
 // ---- list ----
 
-function listRow(session) {
+const LINE_TONES = { request: " request", fault: " fault", live: " live mono" };
+// As on the dashboard: what the agent does or did reads as text; a read handoff and the task stay muted.
+const TEXT_LABELS = new Set(["DOING", "DONE", "SUB"]);
+/** Parents whose subagents are unfolded in the list: page memory, never stored. */
+const unfolded = new Set();
+/** While a search runs, folds are a search-only override (parent id -> open); cleared with the search, so the saved fold stays. */
+const searchFolds = new Map();
+
+/**
+ * The row's one status line: the dashboard's label in the label column, then its value. A request adds its
+ * recommendation as a second line; a question shown without its stepper takes up to two lines. The task meter ends
+ * the line while it fits.
+ */
+function statusRow(session, ask) {
+  const line = session.line;
+  const progress = session.progress && h("span", { class: "row-tasks", role: "img", "aria-label": `${session.progress.completed} of ${session.progress.total} done` },
+    meter(session.progress.completed, session.progress.total), h("span", { class: "count", "aria-hidden": "true" }, taskCount(session.progress)));
+  // A working agent with nothing else to say is thinking, as the chat's activity line says.
+  const thinking = !line && session.work && h("span", { class: "row-value thinking" }, "Thinking");
+  if (!line && !thinking && !progress) return undefined;
+  const recommendation = session.attention?.recommendation;
+  return h("div", { class: "status-line" },
+    h("span", { class: "row-label" }, line?.label ?? (thinking ? "NOW" : "")),
+    line ? h("span", { class: `row-value${LINE_TONES[line.tone] ?? (TEXT_LABELS.has(line.label) ? " text" : "")}` }, h("span", { class: ask ? "clamp2" : "one-line" }, line.text),
+      line.tone === "request" && recommendation ? h("span", { class: "rec one-line" }, `Recommends: ${recommendation}`) : undefined) : thinking || h("span", { class: "row-value" }),
+    progress);
+}
+
+/** One subagent under its parent: branch mark, state, name, its step, then its DOING or task. Opens read only. */
+function microRow(parent, child) {
+  const live = child.status === "running" || child.status === "starting";
+  const word = STATUS_WORDS[child.status] ?? child.status;
+  return h("li", {}, h("a", { class: "micro", href: `#/s/${parent.id}/a/${child.id}`, "data-focus": `child:${parent.id}:${child.id}`, onclick: (event) => openChildFromList(event, parent.id, child.id) },
+    h("span", { class: "branch", "aria-hidden": "true" }, "└"),
+    h("span", { class: `glyph${live ? " live" : child.status === "error" ? " fault" : ""}`, title: word, "aria-hidden": "true" }, STATUS_GLYPHS[child.status] ?? "·"),
+    h("span", { class: "sr" }, `${word}, `),
+    h("span", { class: "micro-name" }, child.name),
+    child.step && h("span", { class: "step mono" }, child.step),
+    child.text && h("span", { class: "micro-text" }, child.text)));
+}
+
+/** A child matches what its micro row shows: name and text. */
+const childMatches = (child, query) => [child.name, child.text].filter(Boolean).join("\n").toLowerCase().includes(query);
+
+function listRow(session, openCard) {
   const attention = session.attention;
   const fault = session.status === "error";
   const live = session.status === "running" || session.status === "starting";
   const glyph = attention ? h("span", { class: "glyph request", title: KIND_LABELS[attention.kind] }, KIND_GLYPHS[attention.kind])
-    : h("span", { class: `glyph${fault ? " fault" : live ? " live" : ""}`, title: session.status }, STATUS_GLYPHS[session.status]);
+    : h("span", { class: `glyph${fault ? " fault" : live ? " live" : ""}`, title: STATUS_WORDS[session.status] ?? session.status }, STATUS_GLYPHS[session.status]);
   const open = session.id === route();
-  const inline = state.inline.get(session.id);
-  // Beside its open chat, the card leaves the answer form to the chat, once the chat shows it.
-  const stepper = Boolean(attention && inline?.request && inline.requestId === attention.requestId)
-    && !(open && chatForms().split("\n").includes(inline.request.toolCallId));
-  const main = h("a", { class: "row-main", href: `#/s/${session.id}`, "data-focus": `row:${session.id}`, "aria-current": open ? "page" : undefined, onclick: openFromList },
-    h("div", { class: "head" }, glyph, h("span", { class: "title" }, session.title), meta(session)),
-    // The stepper asks the question itself, so the card does not repeat it.
-    attention && !stepper && h("p", { class: "request-text clamp" }, attention.text),
-    attention?.recommendation && h("p", { class: "sub rec" }, `Recommends: ${attention.recommendation}`),
-    // A working agent shows what it does now; an older note would read as current.
-    !attention && session.work ? h("p", { class: `sub one-line${session.work.tool ? " live mono" : " thinking"}` }, session.work.tool ?? "Thinking")
-      : !attention && session.statusLine && h("p", { class: `sub one-line${fault ? " fault" : ""}` }, session.statusLine),
-    session.progress && h("div", { class: "row-meter", role: "img", "aria-label": `${session.progress.completed} of ${session.progress.total} done` },
-      meter(session.progress.completed, session.progress.total), h("span", { class: "count", "aria-hidden": "true" }, taskCount(session.progress))));
-  if (!attention && !fault) return h("li", { class: "row" }, main);
-  return h("li", { class: `row plate${fault && !attention ? " fault" : ""}` }, main, stepper ? inlineActions(session) : undefined, receiptLine(session.id));
+  const stepper = openCard === session.id;
+  // Every other question is a normal row with an Answer key, which opens its conversation: the form is there, or
+  // the reason Hub cannot answer it. Beside its open chat the key would go nowhere.
+  const answer = attention?.kind === "question" && !stepper && !(open && split());
+  const query = state.search?.trim().toLowerCase();
+  const children = session.children ?? [];
+  // A search shows the matching children unless its own fold says otherwise; without a search, the saved fold.
+  const treeOpen = query ? searchFolds.get(session.id) ?? (unfolded.has(session.id) || children.some((child) => childMatches(child, query))) : unfolded.has(session.id);
+  const shown = !treeOpen ? [] : !query || unfolded.has(session.id) || searchFolds.get(session.id) ? children : children.filter((child) => childMatches(child, query));
+  // As on the dashboard's roster: the group tells same-titled sessions apart once there is more than one.
+  const group = session.group && (attention || manyGroups()) && h("span", { class: "group" }, session.group);
+  const main = h("a", { class: `row-main${answer ? " has-key" : ""}`, href: `#/s/${session.id}`, "data-focus": `row:${session.id}`, "aria-current": open ? "page" : undefined, onclick: openFromList },
+    h("div", { class: "head" }, glyph, h("span", { class: "title" }, session.title), group, h("span", { class: "fill" }), titleFacts(session)),
+    // The stepper asks the question itself, so the row does not repeat it.
+    !stepper && statusRow(session, answer));
+  // The key shows what is visible: a search can reveal children without unfolding the saved fold, and then the key
+  // reads as open; a tap saves the fold the other way from what it shows.
+  const expanded = shown.length > 0;
+  const disclose = children.length ? h("button", { class: "disclose", type: "button", "aria-expanded": String(expanded), "aria-label": `${session.title}: subagents`,
+    "data-focus": `fold:${session.id}`, onclick: () => {
+      // During a search the tap changes only this search's fold; otherwise the saved one.
+      if (query) searchFolds.set(session.id, !expanded);
+      else if (expanded) unfolded.delete(session.id); else unfolded.add(session.id);
+      render();
+    } },
+    expanded ? "▾" : "▸") : undefined;
+  // Micro rows sit outside the parent's row, so its plate and stripe never cover a child.
+  const micro = shown.length || (treeOpen && session.moreChildren) ? h("li", { class: "micro-host" }, h("ul", { class: "micro-list" }, shown.map((child) => microRow(session, child)),
+    treeOpen && session.moreChildren ? h("li", {}, h("button", { class: "micro more", type: "button", onclick: () => openAllSubs(session.id) }, `+ ${session.moreChildren} more`)) : undefined)) : undefined;
+  const key = answer && h("button", { class: "answer-key", type: "button", "aria-label": `Answer ${session.title}`, onclick: () => openSession(session.id) }, h("span", { class: "key-face" }, "Answer"));
+  const plate = attention || fault;
+  return [h("li", { class: `row${plate ? " plate" : ""}${fault && !attention ? " fault" : ""}` }, disclose, main, key, stepper ? inlineActions(session) : undefined, plate ? receiptLine(session.id) : undefined), micro];
+}
+
+/**
+ * The title line gives way as the list narrows: the model tag, then the step, then the group, then the age, until the
+ * title keeps twelve characters (or all of a shorter one).
+ */
+function fitRows(root) {
+  const heads = [...root.querySelectorAll(".row .head")];
+  if (!heads.length) return;
+  // Twelve characters of a title at its own width; the probe never shrinks with the line.
+  const measure = h("span", { class: "title fit-probe", "aria-hidden": "true" }, "0".repeat(12));
+  heads[0].append(measure);
+  const twelve = measure.getBoundingClientRect().width;
+  measure.remove();
+  const roomy = (el) => el.clientWidth + 0.5 >= Math.min(el.scrollWidth, twelve);
+  // Reads and writes are batched across rows for each step: one layout per step, not one per row.
+  for (const head of heads) head.classList.remove("drop-tag", "drop-step", "drop-group", "drop-age");
+  let crowded = heads;
+  for (const drop of ["drop-tag", "drop-step", "drop-group", "drop-age"]) {
+    crowded = crowded.filter((head) => !roomy(head.querySelector(".title")));
+    if (!crowded.length) break;
+    for (const head of crowded) head.classList.add(drop);
+  }
+  // The task meter ends the status line only while the value keeps as much room.
+  const lines = [...root.querySelectorAll(".status-line:has(.row-tasks)")];
+  for (const line of lines) line.classList.remove("drop-tasks");
+  const tight = lines.filter((line) => { const value = line.querySelector(".row-value > :first-child"); return value && !roomy(value); });
+  for (const line of tight) line.classList.add("drop-tasks");
 }
 
 const answered = (question, entry) => Boolean(entry.text.trim()) || (question.multiSelect ? entry.selected.size > 0 : entry.option !== undefined);
@@ -471,7 +571,10 @@ async function sendAnswers(session, request, requestId) {
   const sent = await write(session, "answer", { ...target(session), toolCallId: request.toolCallId, requestId, answers: current });
   if (sent !== "accepted") return;
   state.forms.delete(`${session.id}:${request.toolCallId}`);
-  if (state.inline.get(session.id)?.request?.toolCallId === request.toolCallId) state.inline.delete(session.id);
+  if (state.inline.get(session.id)?.request?.toolCallId !== request.toolCallId) return;
+  state.inline.delete(session.id);
+  // The next question row opens its card now, not at the next snapshot.
+  render();
 }
 
 /** A per-question note (8,192 UTF-16 units, as in the dashboard). It never counts as an answer. */
@@ -545,24 +648,27 @@ function inlineActions(session) {
       else if (answered(question, entry)) go(nextUnanswered(request, form, at));
     },
   });
+  // Compact, as in the dashboard's card: position and header on the dots' line, one line per option, and the typed
+  // answer and the footer key on one line. Send only on the last question; Next only for a multi-select.
   return h("div", { class: "stepper", "data-answer": "", "data-question": String(step), onkeydown: keys },
     h("div", { class: "step-head" },
-      h("span", { class: "label" }, count > 1 ? `${question.header} · ${step + 1} of ${count}` : question.header), dots),
+      h("span", { class: "step-pos" }, count > 1 ? `${step + 1}/${count} ${question.header}` : question.header), dots),
     h("p", { class: "ask pre" }, question.ask),
+    // The ask shows once, in the stepper; the producer's recommendation stays, as on a row.
+    session.attention?.recommendation && h("p", { class: "rec" }, `Recommends: ${session.attention.recommendation}`),
     question.conditions.length ? h("ul", { class: "conditions" }, question.conditions.map((condition) => h("li", {}, condition))) : undefined,
     question.context && h("p", { class: "notice pre" }, question.context),
     question.multiSelect && h("div", { class: "opt-hint" }, "Choose any"),
     h("div", { class: "opts" }, options),
-    question.options.some((option) => option.preview || option.hasPreview) && h("a", { class: "opt-more", href: `#/s/${session.id}`, onclick: openFromList }, "See previews in chat ›"),
-    h("span", { class: "typed" }, typed, hint("t")),
-    noteControl(entry, `note:${session.id}:${step}`),
+    question.options.some((option) => option.preview || option.hasPreview) && h("a", { class: "opt-more", href: `#/s/${session.id}`, "data-focus": `previews:${session.id}`, onclick: openFromList }, "See previews in chat ›"),
     h("div", { class: "step-foot" },
-      step > 0 ? h("button", { class: "link-btn", type: "button", "data-focus": `back:${session.id}`, onclick: () => go(step - 1) }, "‹ Back") : undefined,
-      h("span", { class: "grow" }),
+      step > 0 ? h("button", { class: "link-btn", type: "button", "aria-label": "Back", "data-focus": `back:${session.id}`, onclick: () => go(step - 1) }, "‹") : undefined,
+      h("span", { class: "typed" }, typed, hint("t")),
       last
         // Answers cannot be undone, so sending is always its own tap, Enter on Send, or Enter in a typed answer.
         ? h("button", { class: "send", type: "button", disabled: busy || !answers, "data-focus": `send:${session.id}`, onclick: send }, sendLabel, hint("Enter"))
-        : h("button", { class: "send ghost", type: "button", disabled: busy || !answered(question, entry), "data-focus": `next:${session.id}`, onclick: next }, "Next")));
+        : question.multiSelect ? h("button", { class: "send ghost", type: "button", disabled: busy || !answered(question, entry), "data-focus": `next:${session.id}`, onclick: next }, "Next") : undefined),
+    noteControl(entry, `note:${session.id}:${step}`));
 }
 
 /** One search over what a row shows: title, group, ticket, subtitle, step and request. */
@@ -585,7 +691,7 @@ function searchRow() {
   return h("div", { class: "search" },
     h("input", { class: "field", type: "search", autocomplete: "off", enterKeyHint: "search", placeholder: "Search sessions", "aria-label": "Search sessions",
       value: state.search, "data-focus": "search",
-      oninput: (event) => { state.search = event.target.value; render(); },
+      oninput: (event) => { state.search = event.target.value; searchFolds.clear(); render(); },
       onkeydown: (event) => {
         // Enter and Escape that belong to an input method choose or cancel its text.
         if (event.isComposing || event.keyCode === 229) return;
@@ -596,6 +702,7 @@ function searchRow() {
         const first = split() && state.search.trim() ? shownRows()[0] : undefined;
         if (!first) return;
         state.search = undefined;
+  searchFolds.clear();
         openSession(first.id);
         render();
       } }),
@@ -619,6 +726,7 @@ function findSessions() {
 
 function closeSearch() {
   state.search = undefined;
+  searchFolds.clear();
   render();
 }
 
@@ -660,7 +768,7 @@ function listSections() {
   return [...snapshot?.tiers ?? [],
     ...snapshot?.backlog?.length ? [{ tier: "backlog", sessions: snapshot.backlog }] : [],
     ...snapshot?.archived?.length ? [{ tier: "archived", sessions: snapshot.archived }] : []]
-    .map((tier) => ({ ...tier, sessions: query ? tier.sessions.filter((session) => matches(session, query)) : tier.sessions }))
+    .map((tier) => ({ ...tier, sessions: query ? tier.sessions.filter((session) => matches(session, query) || session.children?.some((child) => childMatches(child, query))) : tier.sessions }))
     .filter((tier) => tier.sessions.length);
 }
 
@@ -691,18 +799,22 @@ function openSession(id) {
 }
 
 /**
- * The header's fleet meter over the full snapshot, in tier order. Each group is a key to its tier: a tap unfolds the
- * tier and brings it under the band. While a search hides the tier, the tap does nothing.
+ * The header's fleet meter in tier order, and how many sessions it holds. Each group is a key to its tier: a tap unfolds
+ * the tier and brings it under the band. While a search hides rows, the groups count only what is listed and the count
+ * says how many are hidden.
  */
 function fleetMeter(root) {
   const tiers = state.snapshot?.tiers ?? [];
   if (!tiers.length) return undefined;
-  return h("span", { class: "fleet", role: "group", "aria-label": "Fleet" }, tiers.map(({ tier, sessions }) => {
+  const listed = new Map(listSections().map((section) => [section.tier, section.sessions.length]));
+  const total = tiers.reduce((sum, tier) => sum + tier.sessions.length, 0);
+  const shown = tiers.reduce((sum, tier) => sum + (listed.get(tier.tier) ?? 0), 0);
+  return h("div", { class: "fleet-row" }, h("span", { class: "fleet", role: "group", "aria-label": "Fleet" }, tiers.map(({ tier }) => {
     const mark = FLEET_MARKS[tier];
-    const count = sessions.length;
-    return h("button", { class: `fleet-group ${tier}`, type: "button", "data-tier": tier, "aria-label": `${count} ${TIER_LABELS[tier].toLowerCase()}`, onclick: () => showTier(root, tier) },
-      count > FLEET_GROUP_MARKS ? `${mark}${count}` : mark.repeat(count));
-  }));
+    const count = listed.get(tier) ?? 0;
+    return count ? h("button", { class: `fleet-group ${tier}`, type: "button", "data-tier": tier, "aria-label": `${count} ${TIER_LABELS[tier].toLowerCase()}`, onclick: () => showTier(root, tier) },
+      count > FLEET_GROUP_MARKS ? `${mark}${count}` : mark.repeat(count)) : undefined;
+  })), h("span", { class: "fleet-count", role: "status" }, shown < total ? `${shown}/${total} · ${total - shown} hidden` : `${total} session${total === 1 ? "" : "s"}`));
 }
 
 function showTier(root, tier) {
@@ -742,6 +854,7 @@ function listView(root) {
   if (!snapshot) list.append(h("p", { class: "empty" }, "Loading sessions…"));
   else if (query && !sections.length) list.append(h("p", { class: "empty" }, "No matches"));
   else if (!snapshot.tiers.length) list.append(h("p", { class: "empty" }, "No active sessions."));
+  const openCard = openStepper();
   for (const tier of sections) {
     // A search shows every match; folding returns when it is cleared.
     const collapsible = !query && tier.tier !== "needs-you" && tier.tier !== "new";
@@ -754,7 +867,7 @@ function listView(root) {
           render();
         } }, label, h("span", { class: "tier-toggle" }, collapsed ? "▸" : "▾"))
       : h("h2", { class: "tier-head", "data-tier": tier.tier, "data-focus": `tier:${tier.tier}`, tabIndex: -1 }, label));
-    if (!collapsed) list.append(h("ul", {}, tier.sessions.map(listRow)));
+    if (!collapsed) list.append(h("ul", {}, tier.sessions.map((session) => listRow(session, openCard))));
   }
   return [band, list];
 }
@@ -867,7 +980,8 @@ function requestBlock(session, interaction) {
       } }, "Use as reply"))]);
     if (attention.artifact) parts.push(["artifact", attention.artifact, () => h("div", {}, h("div", { class: "label" }, "Evidence"), h("p", { class: "path" }, attention.artifact))]);
   } else if (session.status === "error") {
-    parts.push(["fault", session.statusLine, () => h("div", {}, h("div", { class: "block-head" }, h("span", { class: "glyph fault" }, "×"), "Fault"), h("p", { class: "pre" }, session.statusLine ?? "Session reported an error"))]);
+    const fault = session.line?.tone === "fault" ? session.line.text : undefined;
+    parts.push(["fault", fault, () => h("div", {}, h("div", { class: "block-head" }, h("span", { class: "glyph fault" }, "×"), "Fault"), h("p", { class: "pre" }, fault ?? "Session reported an error"))]);
   }
   if (pending.length && interaction.canAnswer) {
     for (const request of pending) {
@@ -1436,6 +1550,7 @@ function renderDetail() {
   // New skills or steps refresh the suggestions only.
   dock.hubParts.get("composer")?.el.hubSuggest?.();
   renderModels();
+  if (state.subsAfter === detail.id && detail.data && !childRoute()) { state.subsAfter = undefined; openSubs(detail.id); }
   renderSubs();
   const box = dock.querySelector("textarea");
   if (box && !box.style.height) fitComposer(box);
@@ -1660,7 +1775,7 @@ const SUBS_SHEET = "Subagents";
 // The list beside the readout from 760, as the model panel is; a bottom sheet on a phone.
 const subsPop = popPanel("subs-panel", SUBS_SHEET, () => { if (state.subs?.host === "pop") state.subs = undefined; });
 
-/** `↳N` and SUB: every child the parent's card lists, RUNNING then DONE; DONE is folded at rest while any child runs. */
+/** `↳N` and SUB: every child the parent's card lists, RUNNING then OTHER; OTHER is folded at rest while any child runs. */
 function openSubs(id) {
   const entry = { id, host: panelHost(), done: undefined };
   state.subs = entry;
@@ -1689,16 +1804,17 @@ function renderSubs() {
   const children = detail.data?.card?.subagents ?? [];
   const running = children.filter((child) => child.status === "running" || child.status === "starting");
   const done = children.filter((child) => !running.includes(child));
-  // Until the reader toggles it, DONE is open when there is nothing above it.
+  // Until the reader toggles it, OTHER is open when there is nothing above it.
   const doneOpen = entry.done ?? !running.length;
   const row = (child) => {
     const live = running.includes(child);
     return h("li", { class: "row sub-row" }, h("a", { class: "row-main", href: `#/s/${entry.id}/a/${child.id}`, onclick: (event) => { event.preventDefault(); openChild(entry.id, child.id); } },
       h("div", { class: "head" },
-        h("span", { class: `glyph${live ? " live" : child.status === "error" ? " fault" : ""}`, title: child.status }, STATUS_GLYPHS[child.status] ?? "·"),
+        h("span", { class: `glyph${live ? " live" : child.status === "error" ? " fault" : ""}`, "aria-hidden": "true" }, STATUS_GLYPHS[child.status] ?? "·"),
         h("span", { class: "title" }, child.name),
-        h("span", { class: "meta" }, [child.step && h("span", { class: "step" }, child.step), child.age].filter(Boolean).flatMap((part, index) => index ? [" · ", part] : [part]), h("span", { class: "go", "aria-hidden": "true" }, " ›"))),
-      child.task && h("p", { class: "sub one-line" }, child.task)));
+        // One word per state, the same as the list's micro row says.
+        h("span", { class: "meta" }, [STATUS_WORDS[child.status] ?? child.status, child.step && h("span", { class: "step" }, child.step), child.age].filter(Boolean).flatMap((part, index) => index ? [" · ", part] : [part]), h("span", { class: "go", "aria-hidden": "true" }, " ›"))),
+      child.task && h("p", { class: "sub-task one-line" }, child.task)));
   };
   const title = rows().find((item) => item.id === entry.id)?.title ?? detail.data.session.title;
   sync(root, [
@@ -1706,11 +1822,28 @@ function renderSubs() {
     ["running", JSON.stringify(running), running.length && (() => h("div", {}, h("h3", { class: "tier-head" }, "RUNNING", h("span", { class: "tier-count" }, String(running.length))), h("ul", {}, running.map(row))))],
     ["done", JSON.stringify([done, doneOpen]), done.length && (() => h("div", {},
       h("button", { class: "tier-head", type: "button", "aria-expanded": String(doneOpen), onclick: () => { entry.done = !doneOpen; renderSubs(); } },
-        "DONE", h("span", { class: "tier-count" }, String(done.length)), h("span", { class: "tier-toggle" }, doneOpen ? "▾" : "▸")),
+        "OTHER", h("span", { class: "tier-count" }, String(done.length)), h("span", { class: "tier-toggle" }, doneOpen ? "▾" : "▸")),
       doneOpen && h("ul", {}, done.map(row))))],
-    ["empty", String(children.length), !children.length && (() => h("p", { class: "notice" }, "No subagents."))],
+    ["empty", String(children.length), !children.length && detail.data && (() => h("p", { class: "notice" }, "No subagents."))],
     ["foot", entry.host, entry.host === "sheet" && (() => closeButton())],
   ]);
+}
+
+/** A micro row opens its subagent from the list: Back returns to the list, beside the chat the row switches views. */
+function openChildFromList(event, parentId, childId) {
+  if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+  event.preventDefault();
+  const href = `#/s/${parentId}/a/${childId}`;
+  if (split() && route()) history.replaceState(null, "", href);
+  else history.pushState({ fromList: true }, "", href);
+  onRoute();
+}
+
+/** `+ N more` under a parent: open it, then its subagent list once its card has arrived. */
+function openAllSubs(id) {
+  openSession(id);
+  state.subsAfter = id;
+  if (state.detail?.id === id && state.detail.data) { state.subsAfter = undefined; openSubs(id); }
 }
 
 /** A subagent's read-only view takes the parent's history entry, so Back and Open parent both return to it. */
@@ -1872,7 +2005,8 @@ function cardBody(live, card, memo, showSubs) {
     const running = card.subagents.filter((child) => child.status === "running" || child.status === "starting");
     // Running ones by name; when all are done, how many. The label is the key to the list.
     const value = running.length ? running.slice(0, 3).map((child) => [h("span", { class: "live" }, "● "), child.name, child.step && h("span", { class: "mono muted" }, ` ${child.step}`)]).flatMap((part, index) => index ? [" · ", part] : [part])
-      : `${card.subagents.length} done`;
+      // Not running: counted by their own state word, as the list and the panel say it.
+      : [...new Set(card.subagents.map((child) => child.status))].map((status) => `${card.subagents.filter((child) => child.status === status).length} ${(STATUS_WORDS[status] ?? status).toLowerCase()}`).join(" · ");
     fields.push(showSubs
       ? h("div", { class: "card-field" }, h("button", { class: "card-label sub-key", type: "button", "aria-label": `SUB, ${card.subagents.length} subagents`, onclick: showSubs }, "SUB ›"),
           h("div", { class: "card-value" }, h("span", {}, value)))
@@ -1929,12 +2063,23 @@ function renderList(root) {
   const [band, list] = listView(root);
   const focused = document.activeElement?.dataset?.focus;
   const caret = focused && [document.activeElement.selectionStart, document.activeElement.selectionEnd];
+  // The row that owns the focused control, read before the rebuild removes it.
+  const owner = document.activeElement?.closest?.(".row")?.querySelector(".row-main")?.dataset.focus;
   const top = root.scrollTop;
   root.hubParts = undefined;
   root.replaceChildren(band, list);
   root.scrollTop = top;
-  const field = focused && root.querySelector(`[data-focus="${CSS.escape(focused)}"]`);
-  if (field) { field.focus({ preventScroll: true }); if (field.setSelectionRange) field.setSelectionRange(...caret); }
+  // A key inside a card that is no longer open (a request above it took the open card) gives focus to its row, so
+  // focus never falls to the page, where page keys would act.
+  const field = (focused && root.querySelector(`[data-focus="${CSS.escape(focused)}"]`)) || (owner && root.querySelector(`[data-focus="${CSS.escape(owner)}"]`));
+  if (field) { field.focus({ preventScroll: true }); if (field.setSelectionRange && focused && field.dataset.focus === focused) field.setSelectionRange(...caret); }
+  fitRows(root);
+  // Only a change of width refits; the list's height changes with every update.
+  if (!root.hubFitRows) {
+    root.hubFitRows = true;
+    let width = root.clientWidth;
+    new ResizeObserver(() => { if (root.clientWidth !== width) { width = root.clientWidth; fitRows(root); } }).observe(root);
+  }
 }
 
 /** The session pane before a session is chosen. */
@@ -2012,6 +2157,7 @@ function onRoute() {
   state.sheet = undefined;
   if (state.models) closeModels();
   if (state.subs) closeSubs();
+  state.subsAfter = undefined;
   render();
   if (id) void loadDetail();
 }
