@@ -12,6 +12,7 @@ import type { RuntimeSession, SessionBucket, SessionClosure } from "../core/type
 import { accountStale, type UsageData } from "../core/usage.js";
 import { formatQuestionText } from "../tui/question-dialog.js";
 import { visibleAttention } from "../tui/render-model.js";
+import { archiveRefusal, nextSkillRefusal, webActions } from "./commands.js";
 import { boundedText, buildInboxSnapshot, inboxChild, inboxDetail } from "./inbox.js";
 
 export const WEB_BODY_CAP = 64 * 1024;
@@ -225,6 +226,10 @@ export function createWebServer(deps: WebServerDeps): WebServer {
       if (path === "/api/instance" && deps.instanceId) return json(res, 200, { instanceId: deps.instanceId });
       if (path === "/api/new" && deps.newSession) return json(res, 200, deps.newSession.options());
       if (path === "/api/push/key" && deps.push) return json(res, 200, { key: await deps.push.publicKey() });
+      if (path === "/api/commands") {
+        const session = findSession(url.searchParams.get("session") ?? "");
+        return json(res, 200, { actions: await commandsFor(session) });
+      }
       if (sessionRoute && !sessionRoute[2]) {
         const session = findSession(sessionRoute[1]!);
         return json(res, 200, await detail(session, url.searchParams.get("conversation") !== "0"));
@@ -307,6 +312,8 @@ export function createWebServer(deps: WebServerDeps): WebServer {
       // Archive and Backlog act from the lifecycle the page displayed; a change made elsewhere since then rejects.
       const section = body.section === "active" || body.section === "backlog" ? body.section : undefined;
       if (action === "archive") {
+        const refusal = archiveRefusal(session);
+        if (refusal) throw new HttpError(409, refusal);
         if (body.closure !== undefined && body.closure !== "done" && body.closure !== "abandoned") throw new HttpError(400, "Invalid outcome");
         if (!section) throw new HttpError(400, "Invalid target");
         const closure = body.closure as SessionClosure | undefined;
@@ -334,6 +341,8 @@ export function createWebServer(deps: WebServerDeps): WebServer {
     if (sessionRoute[2] === "next") {
       const skill = typeof body.skill === "string" ? body.skill : "";
       const state = await deps.loadState(target);
+      const refusal = nextSkillRefusal(state);
+      if (refusal) throw new HttpError(409, refusal);
       // Recomputed from fresh state: the page may show a step that has since moved on.
       if (advanceSkill(session, state) !== skill || !skill) throw new HttpError(409, "Next step changed; reload the page");
       return write(res, () => deps.sendMessage(target, `/skill:${skill}`, "send"), () => deps.touch(session.id));
@@ -371,6 +380,19 @@ export function createWebServer(deps: WebServerDeps): WebServer {
     const request = parseInteractionRequest({ ...envelope, kind: "send-message", text: body.text, delivery: body.delivery });
     if (request?.kind !== "send-message") throw new HttpError(400, "Invalid reply");
     return write(res, () => deps.sendMessage(target, request.text, request.delivery), () => deps.touch(session.id));
+  };
+
+  /** The palette's actions for a parent; a bridge that cannot be read makes only its own actions unavailable. */
+  const commandsFor = async (session: RuntimeSession) => {
+    const target = interactionTarget(session);
+    let state: SessionInteractionState | undefined;
+    let unavailable = target ? undefined : unavailableReason(session);
+    if (target) {
+      try { state = await deps.loadState(target); }
+      catch (error) { unavailable = error instanceof Error ? error.message : "Session interaction unavailable"; }
+    }
+    const shortcuts = deps.runShortcut ? deps.shortcuts ?? [] : [];
+    return webActions({ sessions: deps.sessions(), session, state, unavailable, shortcuts });
   };
 
   /** Row, card and newest page only: never the questionnaire, shortcuts, skills or steps. */

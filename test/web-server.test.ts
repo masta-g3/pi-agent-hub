@@ -6,6 +6,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createWebServer, expectedOrigin, type WebServerDeps } from "../src/web/server.js";
+import { actionName } from "../src/web/commands.js";
 import { DELIVERY_UNCONFIRMED, type SessionInteractionState } from "../src/core/session-interaction.js";
 import type { RuntimeSession } from "../src/core/types.js";
 import type { UsageData } from "../src/core/usage.js";
@@ -33,6 +34,8 @@ interface Harness {
   fail?: Error;
   identifyFail?: Error;
   state?: SessionInteractionState;
+  stateFail?: Error;
+  shortcuts?: { key: string; send: string; label?: string }[];
   usage?: UsageData;
   publish(): void;
   post(path: string, body: unknown, headers?: Record<string, string>): Promise<Response>;
@@ -46,7 +49,7 @@ async function withServer(fn: (h: Harness) => Promise<void>, sessions: RuntimeSe
     staticDir,
     sessions: () => h.sessions,
     now: () => 1_000,
-    loadState: async () => h.state ?? STATE,
+    loadState: async () => { if (h.stateFail) throw h.stateFail; return h.state ?? STATE; },
     async loadConversation(target, options) {
       h.calls.push(`read:${target.instanceId}:${JSON.stringify(options ?? {})}`);
       if (h.fail) throw h.fail;
@@ -64,7 +67,7 @@ async function withServer(fn: (h: Harness) => Promise<void>, sessions: RuntimeSe
     },
     async acknowledge(id, requestId, dismiss, expected) { h.calls.push(`ack:${id}:${requestId}:${dismiss}:${expected.piSessionId}`); },
     async touch(id) { h.calls.push(`touch:${id}`); },
-    shortcuts: [{ key: "c", send: "/skill:commit", label: "Commit" }],
+    get shortcuts() { return h.shortcuts ?? [{ key: "c", send: "/skill:commit", label: "Commit" }]; },
     async runShortcut(target, key, send) { h.calls.push(`shortcut:${target.instanceId}:${key}:${send}`); if (h.fail) throw h.fail; },
     async stop(target) { h.calls.push(`stop:${target.instanceId}`); if (h.fail) throw h.fail; },
     async loadModels(target) {
@@ -541,4 +544,132 @@ test("archive, backlog and restore act only on the displayed conversation", asyn
     assert.equal(rejected.status, 409);
     assert.equal((await rejected.json() as any).error, "session is closed; Reopen it first");
   }, [asking(), asking({ id: "kid", tmuxSession: "pi-agent-hub-kid", kind: "subagent", parentId: "ask", piSessionId: "pi-kid" })]);
+});
+
+const actionsOf = async (h: Harness, id = "ask") => {
+  const response = await fetch(`${h.base}/api/commands?session=${id}`);
+  return { status: response.status, actions: response.ok ? (await response.json() as any).actions as any[] : [] };
+};
+const IDLE_PARENT = (overrides: Partial<RuntimeSession> = {}) => asking({ status: "idle", context: undefined, workflow: WORKFLOW, ...overrides });
+
+test("the commands route lists only the web's actions, in the table's order, with catalog labels", async () => {
+  await withServer(async (h) => {
+    h.state = IDLE;
+    const { actions } = await actionsOf(h);
+    assert.deepEqual(actions.map((action) => action.name), ["send", "next-skill", "shortcut", "mark-read", "archive", "backlog", "restore", "web:compact", "web:reload"]);
+    const by = (name: string) => actions.find((action) => action.name === name);
+    assert.deepEqual(by("send"), { name: "send", label: "Reply", hint: "send, steer now, or queue for later from this card", key: "p", enabled: true });
+    assert.deepEqual(by("next-skill"), { name: "next-skill", label: "Next: /review", hint: by("next-skill").hint, key: ">", enabled: true, skill: "review" });
+    // No key: a configured shortcut's binding is a terminal key the page does not have.
+    assert.deepEqual(by("shortcut"), { name: "shortcut", label: "Commit", hint: "send /skill:commit", enabled: true, index: 0, send: "/skill:commit" });
+    // The terminal's ellipsis reaches the page as one character.
+    assert.equal(by("archive").label, "Archive…");
+    assert.equal(by("restore").reason, "session already active");
+    assert.equal(by("mark-read").reason, "session has no unread attention");
+    assert.equal(by("web:compact").enabled, true);
+    // Never on the web: pins, open in Pi, pickers, the 008 actions, views and filters.
+    const names = new Set(actions.map((action) => action.name));
+    for (const name of ["open", "restart", "rename", "sync-name", "fork", "fork-compact", "move-group", "rename-group", "delete", "finish-worktree", "skills", "mcp", "pin", "slot-1", "close-pin", "size-increase", "info", "message", "copy-path", "reorder-up", "focus-follow"]) {
+      assert.equal(names.has(name), false, name);
+    }
+    assert.equal(actions.some((action) => /^(filter|view|session):/u.test(action.name)), false);
+  }, [IDLE_PARENT()]);
+});
+
+test("the commands route offers Answer only for a pending questionnaire, and Compact and Reload only while idle", async () => {
+  await withServer(async (h) => {
+    h.state = STATE;
+    const pending = (await actionsOf(h)).actions;
+    assert.equal(pending[0].name, "answer");
+    assert.equal(pending[0].key, "Tab");
+    h.state = { ...IDLE, messageDelivery: "busy" };
+    const busy = (await actionsOf(h)).actions;
+    assert.equal(busy.some((action) => action.name === "answer"), false);
+    for (const name of ["web:compact", "web:reload"]) {
+      const action = busy.find((item) => item.name === name);
+      assert.equal(action.enabled, false, name);
+      assert.equal(action.reason, "Pi is busy; wait until the agent is idle");
+    }
+  }, [IDLE_PARENT()]);
+});
+
+test("Next skill and its route refuse a pending question with the same reason", async () => {
+  await withServer(async (h) => {
+    h.state = { ...IDLE, pending: STATE.pending };
+    const next = (await actionsOf(h)).actions.find((action) => action.name === "next-skill");
+    assert.equal(next.enabled, false);
+    assert.equal(next.reason, "Answer the pending question first");
+    const refused = await h.post("/api/sessions/ask/next", { ...TARGET, skill: "review" });
+    assert.equal(refused.status, 409);
+    assert.equal((await refused.json() as any).error, "Answer the pending question first");
+    assert.deepEqual(h.calls, []);
+  }, [IDLE_PARENT()]);
+});
+
+test("Archive and its route refuse an archived session with the same reason", async () => {
+  await withServer(async (h) => {
+    const archive = (await actionsOf(h)).actions.find((action) => action.name === "archive");
+    assert.equal(archive.enabled, false);
+    assert.equal(archive.reason, "Session is already archived");
+    const refused = await h.post("/api/sessions/ask/archive", { piSessionId: "pi-1", section: "active", closure: "done" });
+    assert.equal(refused.status, 409);
+    assert.equal((await refused.json() as any).error, "Session is already archived");
+    assert.deepEqual(h.calls, []);
+    // Restore is still offered.
+    assert.equal((await actionsOf(h)).actions.find((action) => action.name === "restore").enabled, true);
+  }, [IDLE_PARENT({ bucket: "archived", bucketChangedAt: 5 })]);
+});
+
+test("when the bridge cannot be read, bridge actions say why and registry actions stay", async () => {
+  await withServer(async (h) => {
+    h.stateFail = new Error("Session interaction unavailable");
+    const { actions } = await actionsOf(h);
+    for (const name of ["send", "next-skill", "shortcut", "web:compact", "web:reload"]) {
+      const action = actions.find((item) => item.name === name);
+      assert.equal(action.enabled, false, name);
+      assert.equal(action.reason, "Session interaction unavailable", name);
+    }
+    for (const name of ["mark-read", "archive", "backlog"]) assert.equal(actions.find((item) => item.name === name).enabled, true, name);
+    assert.ok(actions.some((item) => item.name === "restore"));
+  }, [asking({ workflow: WORKFLOW })]);
+  // A stopped session has no bridge: the detail's own reason.
+  await withServer(async (h) => {
+    const send = (await actionsOf(h)).actions.find((action) => action.name === "send");
+    assert.equal(send.reason, "Session is not running");
+  }, [IDLE_PARENT({ status: "stopped" })]);
+});
+
+test("the commands route refuses a subagent or an unknown id and bounds its strings", async () => {
+  await withServer(async (h) => {
+    assert.equal((await actionsOf(h, "kid")).status, 404);
+    assert.equal((await actionsOf(h, "nobody")).status, 404);
+    assert.equal((await fetch(`${h.base}/api/commands`)).status, 404);
+    h.state = IDLE;
+    h.shortcuts = [{ key: "c", send: "/skill:commit", label: `\u001b[31m${"x".repeat(400)}` }];
+    const shortcut = (await actionsOf(h)).actions.find((action) => action.name === "shortcut");
+    assert.ok([...shortcut.label].length <= 80, shortcut.label);
+    assert.equal(shortcut.label.includes("\u001b"), false);
+    assert.ok(shortcut.label.endsWith("…"));
+  }, [IDLE_PARENT(), CHILD]);
+});
+
+test("a reply that is not a palette action is accepted as before", async () => {
+  await withServer(async (h) => {
+    h.state = { ...IDLE, messageDelivery: "busy" };
+    // Compact and Reload are advice in the palette; the bridge's own refusal stays authoritative.
+    assert.equal((await h.post("/api/sessions/ask/reply", { ...TARGET, text: "/compact", delivery: "send" })).status, 200);
+    assert.equal((await h.post("/api/sessions/ask/reply", { ...TARGET, text: "keep going", delivery: "steer" })).status, 200);
+    assert.deepEqual(h.calls, ["send:inst-1:send:/compact", "touch:ask", "send:inst-1:steer:keep going", "touch:ask"]);
+  }, [IDLE_PARENT()]);
+});
+
+test("the allowlist matches catalog action ids on exact names only", () => {
+  assert.equal(actionName({ id: "action:ask:send" }, "ask"), "send");
+  assert.equal(actionName({ id: "action:ask:answer:pi-1:inst-1:call-1" }, "ask"), "answer");
+  assert.equal(actionName({ id: "shortcut:ask:0:c:pi-1:inst-1" }, "ask"), "shortcut");
+  // A later catalog id that only starts with an allowed name is not that action.
+  assert.equal(actionName({ id: "action:ask:send:other" }, "ask"), undefined);
+  assert.equal(actionName({ id: "action:ask:archive:all" }, "ask"), undefined);
+  assert.equal(actionName({ id: "action:other:send" }, "ask"), undefined);
+  assert.equal(actionName({ id: "view:next-request" }, "ask"), undefined);
 });
