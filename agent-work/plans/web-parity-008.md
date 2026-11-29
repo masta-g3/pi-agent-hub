@@ -24,7 +24,8 @@ Epic doc: `agent-work/plans/web-parity-000.md`. Mockups (approved): `agent-work/
 
 ## Reuse
 
-- The `resume` pattern, the registry mutator, `write()` and its receipts, `WEB_ACTIONS` and its shared guards, the palette's step pattern.
+- The `resume` pattern, the registry mutator, `write()` and its receipts.
+- From `web-parity-004`: `WEB_ACTIONS` in `src/web/commands.ts` (exact catalog names; one refusal function per web limit, called by both the palette entry and its route, like `nextSkillRefusal` and `archiveRefusal`), `DIRECT_KEYS` and `directKey()` in `web/app.js` (ask the commands route first, stay locked until the write finishes), and the palette's Archive outcome step in `openPalette({ step })`: a step inside the palette, bound to the session target captured when it opened. Read `agent-work/history/20261129_web-parity-004_action_palette.md` first.
 - The app functions as they are, with three small additions named below. The dashboard's calls stay as they are and its tests pass unchanged.
 
 ## Behaviour
@@ -63,7 +64,7 @@ Maintainer's decision (2026-11-29): re-check as the last step. No Hub-wide lock;
 - `POST /api/sessions/:id/delete` `{ piSessionId, title }`, sent only by the palette's confirm step.
 - Inside the mutator, with the web's refresh loop paused, before anything is stopped, the latest row must: exist under the exact id; be a parent; have the displayed `piSessionId`; not be a worktree session (`isWorktreeSession`: "Finish or discard its worktree in the dashboard first"); and still display the title the user confirmed. That last check compares `title` with the server's own display form of the current title, never with the raw title: export one small title helper from `src/web/inbox.ts` (today the bound and the id fallback are private to `inboxSession`) and use it for both the row and this check.
 - Then `deleteManagedSession` from `src/app/delete-session.ts` with the full id and `expected`, then `controller.removeSession`, as `run-tui.ts` does. Pi conversation files and worktree directories are never touched.
-- The web guard in `WEB_ACTIONS` gives the same refusals to the palette entry.
+- One refusal function in `src/web/commands.ts` gives the same refusals to the palette entry and to the route.
 
 ### Undo
 - The web's wrappers for archive, backlog, restore, group and mark read return the controller's `RegistryChange` in place of discarding it. The read route goes through `write()` like the others.
@@ -73,8 +74,9 @@ Maintainer's decision (2026-11-29): re-check as the last step. No Hub-wide lock;
 
 ### Page
 - `write()` keeps its signature and its return value, the receipt kind as a string: the answer cleanup, the optimistic reply, the draft clearing and the model panel all compare it. Put the fetch in a lower-level `post(path, body, { timeout })` that returns `{ kind, data }`; `write()` wraps it and gains an optional `onAccepted(data)` for the undo token, the fork note and the new id. `POST /api/undo` is not a session path, so it calls `post` directly.
-- Palette entries, in catalog order with the dashboard's keys: Rename… `R`, Fork… `f`, Fork and compact… `F`, Move group… `g`, Restart… `r`, Delete… `d`, and "Undo: <label>" `z` while a token is live. The same keys act on the open session outside text fields, through the commands route as in `web-parity-004`.
-- Rename… and Move group… open a one-field step in the palette (group: the fleet's groups as choices under the field). Restart… opens its two rows. Fork… and Fork and compact… offer the group field.
+- Palette entries, in catalog order with the dashboard's keys: Rename… `R`, Fork… `f`, Fork and compact… `F`, Move group… `g`, Restart… `r`, Delete… `d`. Their catalog names are `rename`, `fork`, `fork-compact`, `move-group`, `restart` and `delete`: add each as a row of `WEB_ACTIONS`, with the capabilities `renameSession`, `forkSession`, `restart` and `deleteSession` set for the catalog call, and add their keys to `DIRECT_KEYS`.
+- Undo is not a catalog action (in the dashboard it is the view entry `view:undo`). Add it as a web-own entry, `web:undo`, like `web:compact`: label "Undo: <label>", key `z`, listed only while this page holds a live token. The same keys act on the open session outside text fields, through the commands route as in `web-parity-004`.
+- Restart… opens two rows and Delete… its confirm, as steps like Archive's outcome step. Rename…, Move group…, Fork… and Fork and compact… need a text field inside a step (group: the fleet's groups as choices under the field). The palette has no text-entry step yet: this is new palette work, not reuse. In such a step Enter submits the field, Esc returns to the list, the palette's own filter field is hidden, and the typed text never filters the action list.
 - Delete… is last, under a rule, in the error tone. Its confirm step names the session and says: "Delete stops this session and its subagents and forgets them in Hub. Pi conversations stay on disk." No count: delete removes every descendant, and the card lists only direct children, capped. A **Delete** key in the error tone and a quiet **Keep**. Nothing is deleted without that second action.
 - After fork the page opens the new session; after delete it returns to the list.
 - After Archive, Backlog, Restore, Mark read or a group move, the receipt reads for 8 seconds as "<what happened> · Undo"; Undo, `z` and the palette entry all send the token.
