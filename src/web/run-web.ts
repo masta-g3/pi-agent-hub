@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { SessionsController } from "../app/controller.js";
 import { createRegistryMutator, startRefreshLoop, type RefreshLoopHandle } from "../app/refresh-loop.js";
 import { buildNewFormContext } from "../app/run-tui.js";
-import { loadSessionConversation, loadSessionInteractionState, runSessionShortcut, sendSessionMessage, stopSessionRun, submitSessionAnswer } from "../app/session-interaction.js";
+import { identifySession, loadSessionConversation, loadSessionInteractionState, loadSessionModels, runSessionShortcut, sendSessionMessage, setSessionModel, stopSessionRun, submitSessionAnswer } from "../app/session-interaction.js";
 import { addManagedSession, restartManagedSession } from "../app/session-lifecycle.js";
 import { effectiveDashboardShortcuts } from "../core/config.js";
 import { CLI_COMMAND } from "../core/names.js";
@@ -62,6 +62,9 @@ export async function runWeb(options: { port?: number } = {}): Promise<void> {
     submitAnswer: submitSessionAnswer,
     sendMessage: sendSessionMessage,
     stop: stopSessionRun,
+    loadModels: loadSessionModels,
+    identify: identifySession,
+    setModel: setSessionModel,
     acknowledge: (id, requestId, dismiss, expected) => mutate(async () => { await controller.acknowledgeSession(id, Date.now(), requestId, dismiss, expected); }),
     touch: (id) => mutate(() => controller.touchSession(id)),
     shortcuts,

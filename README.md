@@ -23,7 +23,7 @@ Pi runs the agents. tmux keeps them alive. Hub adds one keyboard-driven dashboar
 | Live agent card | See the selected agent's plan checklist, current and recent tool calls, and latest message without opening it. |
 | Card answers and replies | Answer supported questions with `Tab`, or write a reply with `p`. |
 | Conversation | Read completed messages and question/answer history below the fleet. |
-| Phone inbox | Answer and reply from a phone browser with `pi-hub web`. Each new request sends a notification. |
+| Web app | Answer, reply, change model and read subagents from a phone, tablet or desktop browser with `pi-hub web`. Each new request sends a notification. |
 | Optional workflow board | See workflow position, task progress, and nested subagents from [Rules](#integrations) or a compatible extension. |
 | Usage and account quotas | Press `u` for token and cost history and account limits from [pi-accounts](#integrations). |
 | Project skills and MCP | Choose capabilities for the selected session's primary repo. |
@@ -150,7 +150,7 @@ pi-hub add . -g default
 pi-hub add ./api --add-cwd ../web --add-cwd ../shared
 pi-hub delete <session-id>
 pi-hub mcp-pool      # run the pooled MCP socket daemon
-pi-hub web           # serve the phone inbox on 127.0.0.1
+pi-hub web           # serve the web app on 127.0.0.1
 pi-hub config get
 pi-hub config set session-prelude '<shell snippet>'
 pi-hub config unset session-prelude
@@ -160,7 +160,7 @@ pi-hub config unset worktree-default
 
 `explain` shows why a session has its status and section. It changes nothing.
 
-`web` serves the [phone inbox](docs/FEATURES.md#phone-inbox) on localhost. Publish it to your phone with Tailscale Serve; see [Phone inbox setup](docs/CONFIG.md#phone-inbox).
+`web` serves the [web app](docs/FEATURES.md#web-app) on localhost. Publish it to your devices with Tailscale Serve; see [Web app setup](docs/CONFIG.md#web-app).
 
 `add --add-cwd` gives one session several repos through a folder of links. Skills and MCP stay with the primary repo.
 

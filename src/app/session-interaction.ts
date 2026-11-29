@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { RuntimeSession } from "../core/types.js";
 import type { ConversationPage } from "../core/conversation.js";
-import { requestSessionInteraction, type AnswerInput, type InteractionRequest, type InteractionTarget, type MessageDelivery, type SessionInteractionState } from "../core/session-interaction.js";
+import { requestSessionInteraction, type AnswerInput, type InteractionIdentity, type InteractionRequest, type InteractionTarget, type MessageDelivery, type SessionInteractionState, type SessionModels, type ThinkingLevelName } from "../core/session-interaction.js";
 export type { AnswerInput, InteractionTarget, PendingQuestion, SessionInteractionState } from "../core/session-interaction.js";
 
 export function interactionTarget(session: RuntimeSession): InteractionTarget | undefined {
@@ -27,4 +27,14 @@ export async function stopSessionRun(target: InteractionTarget): Promise<void> {
 export async function runSessionShortcut(target: InteractionTarget, key: string, expectedSend: string): Promise<void> {
   const request: InteractionRequest = { ...envelope(target), kind: "run-shortcut", key, expectedSend };
   await requestSessionInteraction(request);
+}
+export async function loadSessionModels(target: InteractionTarget): Promise<SessionModels> {
+  return await requestSessionInteraction({ ...envelope(target), kind: "models" }) as SessionModels;
+}
+export async function setSessionModel(target: InteractionTarget, choice: { provider: string; model: string; thinking?: ThinkingLevelName }): Promise<void> {
+  await requestSessionInteraction({ ...envelope(target), kind: "set-model", ...choice });
+}
+/** The bridge's identity from the managed id alone, for a subagent whose heartbeat names no bridge. */
+export async function identifySession(managedId: string): Promise<InteractionIdentity> {
+  return await requestSessionInteraction({ version: 1, id: randomUUID(), managedId, kind: "identify" }) as InteractionIdentity;
 }

@@ -161,15 +161,18 @@ kbd {
 .band-name-row { display: flex; align-items: center; gap: var(--s1); min-width: 0; }
 .band-name-row .band-name { flex: 0 1 auto; }
 
-/* Readout: the one recessed display. One line; segments drop by width, the state word never does. */
+/* Readout: the one recessed display. One line; segments drop by width, the state word never does.
+   The whole strip is one button under the line, so a control on the line is its sibling, never nested in it. */
 .readout {
-  container: readout / inline-size;
+  container: readout / inline-size; position: relative;
   display: block; width: calc(100% + var(--safe-l) + var(--safe-r) + var(--s4) * 2);
   margin: var(--s1) calc((var(--safe-r) + var(--s4)) * -1) 0 calc((var(--safe-l) + var(--s4)) * -1);
-  padding: 0; border: 0; background: var(--lcd); color: var(--lcd-text); text-align: left; cursor: pointer;
+  background: var(--lcd); color: var(--lcd-text);
   transition: background-color var(--d-readout) var(--ease);
 }
-.readout-line {
+.readout-hit { position: absolute; inset: 0; width: 100%; padding: 0; border: 0; background: none; cursor: pointer; }
+.readout-hit:focus-visible { outline-offset: -2px; }
+.readout-line { position: relative; pointer-events: none;
   display: flex; align-items: center; gap: var(--s3); min-height: var(--readout-h); overflow: hidden; white-space: nowrap;
   padding: 0 calc(var(--safe-r) + var(--s4)) 0 calc(var(--safe-l) + var(--s4));
   font-size: var(--t-sm); font-variant-numeric: tabular-nums;
@@ -433,8 +436,98 @@ dialog:focus-visible { outline: none; }
 .keys { display: grid; grid-template-columns: max-content 1fr; gap: var(--s2) var(--s4); margin: 0; align-items: baseline; }
 .keys dd { margin: 0; color: var(--muted); }
 
+/* Session card: one renderer in three hosts. The sheet is below 820; from 820 the same card sits under the readout
+   when opened, or in the margin when the chat has room for its measure beside it (a container query on the page). */
+:root { --card-label: 5.2em; --card-w: 300px; }
+.card-more { align-self: flex-start; padding: 0; font-size: var(--t-sm); }
+.card-more[hidden] { display: none; }
+.card-said { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.card-said.all { display: block; }
+.card-host { --card-place: drop; display: none; }
+/* In place under the readout: stuck under the band, so it opens where the reader is; it pushes the transcript down. */
+.card-host.open {
+  position: sticky; top: var(--band-h, 0px); z-index: 1;
+  display: flex; flex-direction: column; gap: var(--s3); max-height: 45dvh; overflow-y: auto; overscroll-behavior: contain;
+  padding: var(--s3) calc(var(--safe-r) + var(--s4)) var(--s3) calc(var(--safe-l) + var(--s4));
+  background: var(--plate); border-bottom: var(--hairline) solid var(--rule); box-shadow: 0 4px 12px var(--shadow);
+}
+.card-host:focus-visible { outline-offset: -2px; }
+.card-host .card-body { display: flex; flex-direction: column; gap: var(--s3); }
+.card-host .card-head h2 { font-size: var(--t-lg); }
+/* The space the chat has: the window, minus the list when it shows. #app is capped, so the wrapper is measured. */
+#stage { container: stage / inline-size; }
+/* Without :has() the page cannot become the grid, so the summary stays the drop-down. */
+@supports selector(:has(*)) {
+@container stage (min-width: calc(68ch + 24px + 300px + 32px)) {
+  /* The margin: the chat widens to hold its measure and the card, and the readout line gives way to the card. */
+  #app:has(> .card-host), body.split #app:has(> .card-host) {
+    max-width: calc(var(--column-wide) + var(--s5) + var(--card-w)); display: grid;
+    grid-template-columns: minmax(0, 1fr) var(--card-w); grid-template-rows: auto 1fr auto; column-gap: var(--s5);
+  }
+  #app:has(> .card-host) > .band { grid-column: 1 / -1; }
+  #app:has(> .card-host) > .transcript { grid-column: 1; grid-row: 2; }
+  #app:has(> .card-host) > .dock { grid-column: 1; grid-row: 3; }
+  #app:has(> .card-host) .readout { display: none; }
+  .card-host, .card-host.open {
+    --card-place: margin; position: sticky; top: calc(var(--band-h, 0px) + var(--s3)); z-index: auto; align-self: start;
+    grid-column: 2; grid-row: 2 / 4; display: flex; flex-direction: column; gap: var(--s3);
+    max-height: calc(100dvh - var(--band-h, 0px) - var(--s3) * 2); overflow-y: auto;
+    padding: 0 calc(var(--safe-r) + var(--s4)) var(--s3) 0; background: none; border: 0; box-shadow: none;
+  }
+}
+}
+
+/* Model and effort: two keys beside the reply box from 820; on a phone, one tool row under it while it has focus. */
+.model-keys { display: none; }
+.model-keys:empty { display: none; }
+.model-key { flex: none; padding: 0 var(--s3); font-weight: 500; white-space: nowrap; }
+.model-key .dn { color: var(--accent); }
+.tools { display: none; align-items: center; gap: var(--s2); color: var(--muted); font-size: var(--t-xs); }
+.tools .grow { flex: 1; }
+.tools .tool-model { padding: 0; font-family: var(--mono); font-size: var(--t-xs); font-weight: 500; }
+.compose:focus-within .tools { display: flex; }
+@media (min-width: 820px) {
+  .model-keys { display: flex; gap: var(--s2); }
+  .compose:focus-within .tools { display: none; }
+}
+.model-pop {
+  position: fixed; inset: auto; margin: 0; width: min(340px, calc(100vw - var(--s4) * 2)); max-height: min(70dvh, 560px); overflow-y: auto;
+  padding: var(--s3); border: var(--hairline) solid var(--rule); border-radius: var(--r-plate); background: var(--plate); color: var(--text);
+  box-shadow: 0 8px 24px var(--shadow);
+}
+.model-pop:popover-open { display: flex; flex-direction: column; gap: var(--s3); animation: pop var(--d-pop) var(--ease); }
+.sheet.model-panel { display: flex; flex-direction: column; gap: var(--s3); }
+.model-pop:not(:popover-open) { display: none; }
+.model-pop .field { background: var(--page); }
+.model-list { display: flex; flex-direction: column; max-height: 40dvh; overflow-y: auto; }
+.model-option { display: flex; align-items: center; gap: var(--s2); min-height: var(--tap); cursor: pointer; }
+.model-option input { flex: none; width: 20px; height: 20px; margin: 0; accent-color: var(--accent); }
+.model-id { flex: 1; min-width: 0; font-size: var(--t-sm); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.model-prov { flex: none; color: var(--muted); font-size: var(--t-xs); }
+.model-effort { display: flex; flex-direction: column; gap: var(--s2); }
+.levels { display: flex; flex-wrap: wrap; gap: var(--s1); padding-bottom: var(--skirt); }
+.levels .level { min-width: var(--tap); padding: 0 var(--s2); text-align: center; font: 500 var(--t-xs)/1 var(--mono); }
+.model-note { font-size: var(--t-sm); }
+
+/* Subagents: the list's row style in a panel; a child's view is read only. */
+.subs-panel h2 { font-size: var(--t-lg); }
+.subs-panel .tier-head { padding: 0; margin-top: 0; }
+.subs-panel .row-main { padding-left: 0; padding-right: 0; }
+.subs-panel .go { color: var(--accent); }
+.sub-key {
+  min-height: var(--tap); padding: 0; border: 0; background: none; text-align: left; color: var(--accent); cursor: pointer; align-self: center;
+}
+.crumb { flex: none; color: var(--muted); font-weight: 400; font-size: var(--t-md); margin-right: var(--s1); }
+.readonly { display: flex; align-items: center; gap: var(--s2); min-height: var(--tap); padding: 0 var(--s2); color: var(--muted); font-size: var(--t-sm); }
+.readonly .grow { flex: 1; }
+/* `↳N` is its own key on the readout line, beside the strip's button. */
+.readout-line button.ro-sub {
+  pointer-events: auto; min-height: var(--tap); min-width: var(--tap); padding: 0 var(--s1); border: 0; background: none;
+  color: var(--success); font: inherit; font-family: var(--mono); cursor: pointer; justify-content: center;
+}
+body.split .back.up { display: inline-flex; }
+
 /* Session card sheet */
-:root { --card-label: 5.2em; }
 .card-sheet, .card-body { display: flex; flex-direction: column; gap: var(--s3); }
 .card-sheet::before { content: ""; align-self: center; width: 36px; height: 4px; border-radius: 2px; background: var(--rule); margin-top: calc(var(--s2) * -1); }
 .card-head { display: flex; flex-direction: column; gap: 2px; }

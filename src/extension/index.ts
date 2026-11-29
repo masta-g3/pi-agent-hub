@@ -1,5 +1,6 @@
 import type { ExtensionAPI, Theme } from "@earendil-works/pi-coding-agent";
 import { startSessionInteraction } from "./session-interaction.js";
+import type { PiModelInfo, ThinkingLevelName } from "../core/session-interaction.js";
 import { forkResetReady } from "./fork-compact.js";
 import { join } from "node:path";
 import { FORK_COMPACT_ENV, KIND_ENV, PARENT_ID_ENV, SESSION_ID_ENV, STATE_ENV, WORKTREE_GUIDANCE_ENV } from "../core/names.js";
@@ -35,7 +36,9 @@ type PiContext = {
     getTheme?: (name: string) => Theme | undefined;
     setTheme?: (theme: string | Theme) => unknown;
   };
-  model?: { provider?: string; id?: string };
+  model?: PiModelInfo;
+  modelRegistry?: { getAvailable?: () => PiModelInfo[] };
+  scopedModels?: readonly { model: PiModelInfo }[];
   getContextUsage?: () => { tokens: number | null; contextWindow: number } | undefined;
   thinkingLevel?: string;
   sessionManager?: {
@@ -241,10 +244,13 @@ export default function piAgentHubExtension(pi: ExtensionAPI, dependencies: {
       await interaction?.close();
       if (!active()) return;
       interaction = undefined;
-      if (managedId && piSessionId && !process.env.PI_TMUX_SUBAGENTS_JOB_ID && process.env[KIND_ENV] !== "subagent"
+      // A subagent the producer mirrors into Hub gets the same bridge, read only: the page can read it, never change it.
+      const child = Boolean(process.env.PI_TMUX_SUBAGENTS_JOB_ID) || process.env[KIND_ENV] === "subagent";
+      if (child && !(process.env[KIND_ENV] === "subagent" && process.env[STATE_ENV])) return;
+      if (managedId && piSessionId
         && piCtx.sessionManager?.getBranch && piCtx.isIdle && piCtx.hasPendingMessages && piCtx.ui?.getEditorText && pi.events) {
-        const started = await (dependencies.startInteraction ?? startSessionInteraction)({
-          managedId, piSessionId, events: pi.events,
+        const start = (dependencies.startInteraction ?? startSessionInteraction)({
+          managedId, piSessionId, events: pi.events, readOnly: child,
           getPiSessionId: () => piCtx.sessionManager?.getSessionId?.(),
           getBranch: () => piCtx.sessionManager!.getBranch!() ?? [],
           isIdle: () => piCtx.isIdle!(), hasPendingMessages: () => piCtx.hasPendingMessages!(),
@@ -256,7 +262,16 @@ export default function piAgentHubExtension(pi: ExtensionAPI, dependencies: {
           compact: (customInstructions) => piCtx.compact(customInstructions ? { customInstructions } : undefined),
           // Pi reloads only from a command handler.
           reload: () => pi.sendUserMessage(`/${RELOAD_COMMAND}`, { expandPromptTemplates: true }),
+          listModels: () => {
+            const scoped = piCtx.scopedModels?.map((entry) => entry.model) ?? [];
+            return { current: piCtx.model, thinking: pi.getThinkingLevel?.(), models: scoped.length ? scoped : piCtx.modelRegistry?.getAvailable?.() ?? [] };
+          },
+          setModel: (model) => pi.setModel(model as Parameters<typeof pi.setModel>[0]),
+          setThinkingLevel: (level: ThinkingLevelName) => pi.setThinkingLevel(level),
         });
+        // A child's bridge is a convenience: a failed socket never holds up the producer's own startup.
+        const started = child ? await start.catch(() => undefined) : await start;
+        if (!started) return;
         if (!active()) await started.close();
         else interaction = started;
       }
