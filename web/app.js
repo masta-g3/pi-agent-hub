@@ -394,7 +394,7 @@ function listRow(session) {
   // Beside its open chat, the card leaves the answer form to the chat, once the chat shows it.
   const stepper = Boolean(attention && inline?.request && inline.requestId === attention.requestId)
     && !(open && chatForms().split("\n").includes(inline.request.toolCallId));
-  const main = h("a", { class: "row-main", href: `#/s/${session.id}`, "aria-current": open ? "page" : undefined, onclick: openFromList },
+  const main = h("a", { class: "row-main", href: `#/s/${session.id}`, "data-focus": `row:${session.id}`, "aria-current": open ? "page" : undefined, onclick: openFromList },
     h("div", { class: "head" }, glyph, h("span", { class: "title" }, session.title), meta(session)),
     // The stepper asks the question itself, so the card does not repeat it.
     attention && !stepper && h("p", { class: "request-text clamp" }, attention.text),
@@ -409,6 +409,78 @@ function listRow(session) {
 }
 
 const answered = (question, entry) => Boolean(entry.text.trim()) || (question.multiSelect ? entry.selected.size > 0 : entry.option !== undefined);
+/** The first unanswered question after `at`, wrapping round; `at` itself when every other one has an answer. */
+const nextUnanswered = (request, form, at) => {
+  const count = request.questions.length;
+  for (let offset = 1; offset < count; offset += 1) {
+    const index = (at + offset) % count;
+    if (!answered(request.questions[index], form[index])) return index;
+  }
+  return at;
+};
+const focusKey = (key) => document.querySelector(`[data-focus="${CSS.escape(key)}"]`)?.focus();
+/** A key hint for a fine pointer. It always takes its space, so showing it moves nothing; touch never shows it. */
+const hint = (key) => h("kbd", { class: "hint", "aria-hidden": "true" }, key);
+
+/**
+ * The dashboard's answer keys inside an answer card, shared by the list stepper and the chat form. Tab, Space and
+ * Enter on a control stay the browser's own. In the typed answer Enter commits; in a note it saves. `card` acts on
+ * the question that holds focus: option(at, index), go(at), typed(at), note(at), commit(at), and chosen(at) after a
+ * number chose an option.
+ */
+function answerKeys(card) {
+  return (event) => {
+    if (event.isComposing || event.keyCode === 229 || event.altKey || event.metaKey || event.ctrlKey) return;
+    const el = event.target;
+    const role = el.dataset.role;
+    // A held key acts once: its repeats would activate the control focus moved to, such as Send. Text fields keep them.
+    if (event.repeat && !role && (event.key === "Enter" || event.key === " " || /^[1-9]$/u.test(event.key))) { event.preventDefault(); return; }
+    const at = Number(el.closest("[data-question]")?.dataset.question ?? 0);
+    if (event.key === "Escape") {
+      event.preventDefault();
+      // From a field back to its question; from the question out of the card.
+      if (role) card.go(at); else el.blur();
+      return;
+    }
+    if (role) {
+      if (event.key !== "Enter" || event.shiftKey) return;
+      event.preventDefault();
+      if (event.repeat) return;
+      if (role === "note") card.go(at); else card.commit(at);
+      return;
+    }
+    // Letters, numbers and arrows only with a hardware keyboard: a touch keyboard has no focus in the card to use them.
+    if (!desk.matches || event.shiftKey) return;
+    const run = {
+      ArrowLeft: () => card.go(at - 1), ArrowRight: () => card.go(at + 1), t: () => card.typed(at), n: () => card.note(at),
+    }[event.key];
+    if (run) { event.preventDefault(); run(); return; }
+    if (!/^[1-9]$/u.test(event.key)) return;
+    const option = card.option(at, Number(event.key) - 1);
+    if (!option || option.disabled) return;
+    event.preventDefault();
+    option.click();
+    card.chosen?.(at);
+  };
+}
+
+/** One send for both answer cards. Accepted, the form and the list card's copy of the questionnaire are spent. */
+async function sendAnswers(session, request, requestId) {
+  const current = answersFor(request, formFor(session, request));
+  if (!current) return;
+  const sent = await write(session, "answer", { ...target(session), toolCallId: request.toolCallId, requestId, answers: current });
+  if (sent !== "accepted") return;
+  state.forms.delete(`${session.id}:${request.toolCallId}`);
+  if (state.inline.get(session.id)?.request?.toolCallId === request.toolCallId) state.inline.delete(session.id);
+}
+
+/** A per-question note (8,192 UTF-16 units, as in the dashboard). It never counts as an answer. */
+function noteControl(entry, focus) {
+  return h("details", { class: "note", open: Boolean(entry.notes) || entry.noteOpen, ontoggle: (event) => { entry.noteOpen = event.target.open; } },
+    h("summary", { "data-focus": `${focus}:open` }, h("span", {}, "Add a note"), hint("n")),
+    h("input", { class: "field", type: "text", autocomplete: "off", value: entry.notes, maxLength: 8192, placeholder: "Note for the agent", "aria-label": "Note",
+      enterKeyHint: "done", "data-role": "note", "data-focus": focus, oninput: (event) => { entry.notes = event.target.value; } }));
+}
 
 /**
  * The list card's answer stepper: one question at a time, dots for progress. A single choice moves on by itself;
@@ -425,33 +497,55 @@ function inlineActions(session) {
   const entry = form[step];
   const busy = state.pending.has(session.id) || state.stale;
   const last = step === count - 1;
-  const go = (to) => { inline.step = to; render(); };
+  const optionKey = (at) => `opt:${session.id}:${at}:${request.questions[at].multiSelect ? 0 : form[at].option ?? 0}`;
+  /** Show a question, focus on its choice or first option. */
+  const go = (to) => {
+    inline.step = Math.max(0, Math.min(count - 1, to));
+    render();
+    focusKey(optionKey(inline.step));
+  };
   const next = () => go(last ? step : step + 1);
+  const send = async () => {
+    await sendAnswers(session, request, inline.requestId);
+    // Send is disabled while it writes, which drops focus: sent, it moves to the session's row; refused, back to Send.
+    if (document.activeElement === document.body) focusKey(state.inline.has(session.id) ? `send:${session.id}` : `row:${session.id}`);
+  };
 
   const dots = count > 1 && h("span", { class: "dots-nav" }, request.questions.map((item, index) => h("button", {
-    type: "button", class: "dot-btn", "aria-label": `Question ${index + 1}${answered(item, form[index]) ? ", answered" : ""}`,
+    type: "button", class: "dot-btn", "aria-label": `Question ${index + 1}${answered(item, form[index]) ? ", answered" : ""}`, "data-focus": `dot:${session.id}:${index}`,
     "aria-current": index === step ? "step" : undefined, onclick: () => go(index),
   }, index === step ? "●" : answered(item, form[index]) ? "✓" : "○")));
   const options = question.options.map((option, index) => {
     const on = question.multiSelect ? entry.selected.has(index) : entry.option === index;
-    return h("button", { class: "opt", type: "button", "aria-pressed": String(on), disabled: busy, onclick: () => {
+    return h("button", { class: "opt", type: "button", "aria-pressed": String(on), disabled: busy, "data-focus": `opt:${session.id}:${step}:${index}`, onclick: () => {
       entry.text = "";
       if (question.multiSelect) { if (on) entry.selected.delete(index); else entry.selected.add(index); render(); return; }
       entry.option = index;
-      if (last) render(); else next();
-    } }, h("span", { class: "opt-label" }, option.label), option.description && h("span", { class: "opt-desc" }, option.description));
+      // The last answer puts focus on Send, so Enter sends; any other choice moves on, as it always has.
+      if (answersFor(request, form)) { inline.step = count - 1; render(); focusKey(`send:${session.id}`); }
+      else if (last) render(); else next();
+    } }, h("span", { class: "opt-label" }, option.label), option.description && h("span", { class: "opt-desc" }, option.description), index < 9 && hint(String(index + 1)));
   });
   const typed = h("input", { class: "field", type: "text", autocomplete: "off", value: entry.text, placeholder: "Type an answer", "aria-label": "Type an answer",
-    "data-focus": `typed:${session.id}:${step}`, enterKeyHint: last ? "done" : "next", disabled: busy,
+    "data-focus": `typed:${session.id}:${step}`, "data-role": "typed", enterKeyHint: last ? "done" : "next", disabled: busy,
     oninput: (event) => {
       entry.text = event.target.value;
       if (entry.text.trim()) { entry.option = undefined; entry.selected.clear(); }
       render();
-    },
-    onkeydown: (event) => { if (event.key === "Enter" && entry.text.trim()) { event.preventDefault(); if (!last) next(); } } });
+    } });
   const answers = answersFor(request, form);
   const sendLabel = count === 1 ? "Send answer" : `Send ${count} answers`;
-  return h("div", { class: "stepper" },
+  const keys = answerKeys({
+    option: (at, index) => at === step ? options[index] : undefined,
+    go,
+    typed: () => focusKey(`typed:${session.id}:${step}`),
+    note: () => { entry.noteOpen = true; render(); focusKey(`note:${session.id}:${step}`); },
+    commit: (at) => {
+      if (answersFor(request, formFor(session, request))) void send();
+      else if (answered(question, entry)) go(nextUnanswered(request, form, at));
+    },
+  });
+  return h("div", { class: "stepper", "data-answer": "", "data-question": String(step), onkeydown: keys },
     h("div", { class: "step-head" },
       h("span", { class: "label" }, count > 1 ? `${question.header} · ${step + 1} of ${count}` : question.header), dots),
     h("p", { class: "ask pre" }, question.ask),
@@ -460,19 +554,15 @@ function inlineActions(session) {
     question.multiSelect && h("div", { class: "opt-hint" }, "Choose any"),
     h("div", { class: "opts" }, options),
     question.options.some((option) => option.preview || option.hasPreview) && h("a", { class: "opt-more", href: `#/s/${session.id}`, onclick: openFromList }, "See previews in chat ›"),
-    typed,
+    h("span", { class: "typed" }, typed, hint("t")),
+    noteControl(entry, `note:${session.id}:${step}`),
     h("div", { class: "step-foot" },
-      step > 0 ? h("button", { class: "link-btn", type: "button", onclick: () => go(step - 1) }, "‹ Back") : undefined,
+      step > 0 ? h("button", { class: "link-btn", type: "button", "data-focus": `back:${session.id}`, onclick: () => go(step - 1) }, "‹ Back") : undefined,
       h("span", { class: "grow" }),
       last
-        // Answers cannot be undone, so sending is always its own tap.
-        ? h("button", { class: "send", type: "button", disabled: busy || !answers, onclick: async () => {
-            const current = answersFor(request, formFor(session, request));
-            if (!current) return;
-            const sent = await write(session, "answer", { ...target(session), toolCallId: request.toolCallId, requestId: inline.requestId, answers: current });
-            if (sent === "accepted") { state.inline.delete(session.id); state.forms.delete(`${session.id}:${request.toolCallId}`); }
-          } }, sendLabel)
-        : h("button", { class: "send ghost", type: "button", disabled: busy || !answered(question, entry), onclick: next }, "Next")));
+        // Answers cannot be undone, so sending is always its own tap, Enter on Send, or Enter in a typed answer.
+        ? h("button", { class: "send", type: "button", disabled: busy || !answers, "data-focus": `send:${session.id}`, onclick: send }, sendLabel, hint("Enter"))
+        : h("button", { class: "send ghost", type: "button", disabled: busy || !answered(question, entry), "data-focus": `next:${session.id}`, onclick: next }, "Next")));
 }
 
 /** One search over what a row shows: title, group, ticket, subtitle, step and request. */
@@ -695,11 +785,37 @@ function answersFor(request, form) {
 
 function questionForm(session, request) {
   const form = formFor(session, request);
-  return h("div", {}, request.questions.map((question, questionIndex) => {
+  const base = `${session.id}:${request.toolCallId}`;
+  let root;
+  const radios = (at) => [...root.querySelectorAll(`[data-question="${at}"] .option input`)];
+  const sendKey = () => root.closest(".block")?.querySelector(`[data-send="${CSS.escape(request.toolCallId)}"]`);
+  /** A question's choice, or its first option, takes focus. */
+  const go = (to) => {
+    const at = Math.max(0, Math.min(request.questions.length - 1, to));
+    const all = radios(at);
+    (all.find((input) => input.checked) ?? all[0])?.focus();
+  };
+  const keys = answerKeys({
+    option: (at, index) => radios(at)[index],
+    go,
+    typed: (at) => focusKey(`typed:${base}:${at}`),
+    note: (at) => { form[at].noteOpen = true; root.querySelector(`[data-question="${at}"] details`).open = true; focusKey(`note:${base}:${at}`); },
+    commit: (at) => {
+      if (answersFor(request, form)) sendKey()?.click();
+      else if (answered(request.questions[at], form[at])) go(nextUnanswered(request, form, at));
+    },
+    // A single choice moves on, to the next question or to Send; a multi-select toggle stays.
+    chosen: (at) => {
+      if (request.questions[at].multiSelect) return;
+      if (answersFor(request, form)) sendKey()?.focus(); else go(at + 1);
+    },
+  });
+  root = h("div", { "data-answer": "", onkeydown: keys }, request.questions.map((question, questionIndex) => {
     const entry = form[questionIndex];
     const name = `q-${request.toolCallId}-${questionIndex}`;
     const inputs = [];
     const typed = h("input", { class: "field", type: "text", autocomplete: "off", value: entry.text, placeholder: "Or type an answer", "aria-label": "Type an answer", enterKeyHint: "done",
+      "data-role": "typed", "data-focus": `typed:${base}:${questionIndex}`,
       oninput: (event) => {
         entry.text = event.target.value;
         // A typed answer replaces the options, so the form never shows two answers at once.
@@ -716,22 +832,21 @@ function questionForm(session, request) {
           render();
         } });
       inputs.push(input);
-      return h("label", { class: "option" }, input, h("span", {},
+      return h("label", { class: "option" }, input, h("span", { class: "grow" },
         h("span", { class: "option-label" }, option.label),
         option.description && h("div", { class: "option-desc" }, option.description),
-        option.preview && h("pre", { class: "preview" }, option.preview)));
+        option.preview && h("pre", { class: "preview" }, option.preview)), optionIndex < 9 && hint(String(optionIndex + 1)));
     });
-    return h("section", { class: "question" },
+    return h("section", { class: "question", "data-question": String(questionIndex) },
       h("div", { class: "label" }, request.questions.length > 1 ? `${question.header} — ${questionIndex + 1} of ${request.questions.length}` : question.header),
       h("p", { class: "ask pre" }, question.ask),
       question.conditions.length ? h("ul", { class: "conditions" }, question.conditions.map((condition) => h("li", {}, condition))) : undefined,
       question.context && h("p", { class: "notice pre" }, question.context),
       question.multiSelect && h("div", { class: "label" }, "Choose any"),
-      options, typed,
-      h("details", { open: Boolean(entry.notes) }, h("summary", {}, "Add a note"),
-        h("input", { class: "field", type: "text", autocomplete: "off", value: entry.notes, maxLength: 8192, placeholder: "Note for the agent", "aria-label": "Note",
-          oninput: (event) => { entry.notes = event.target.value; } })));
+      options, h("span", { class: "typed" }, typed, hint("t")),
+      noteControl(entry, `note:${base}:${questionIndex}`));
   }));
+  return root;
 }
 
 function requestBlock(session, interaction) {
@@ -760,14 +875,13 @@ function requestBlock(session, interaction) {
       const answers = answersFor(request, formFor(session, request));
       const blocked = state.pending.has(session.id) || state.stale;
       parts.push([`submit:${request.toolCallId}`, `${Boolean(answers)}:${blocked}`, () => h("button", { class: "btn primary", type: "button", disabled: !answers || blocked,
+        // Inside the answer boundary: global keys stay inert here, and a held Enter that moved focus here sends nothing.
+        "data-send": request.toolCallId, "data-answer": "", onkeydown: (event) => { if (event.repeat && event.key === "Enter") event.preventDefault(); },
         onclick: async () => {
-          const current = answersFor(request, formFor(session, request));
-          if (!current) return;
-          const sent = await write(session, "answer", { ...target(session), toolCallId: request.toolCallId, requestId: attention?.requestId, answers: current });
-          if (sent !== "accepted") return;
-          state.forms.delete(`${session.id}:${request.toolCallId}`);
-          // The list card's copy of this questionnaire is answered too.
-          if (state.inline.get(session.id)?.request?.toolCallId === request.toolCallId) state.inline.delete(session.id);
+          await sendAnswers(session, request, attention?.requestId);
+          // Send is disabled or gone after the write: focus goes back to it, else to the reply box, never to the page.
+          if (document.activeElement !== document.body) return;
+          (document.querySelector(`[data-send="${CSS.escape(request.toolCallId)}"]`) ?? document.querySelector(".dock textarea"))?.focus();
         } }, "Send answer")]);
     }
   } else if (pending.length) {
@@ -796,50 +910,109 @@ function composer(session, interaction, blocked) {
   // A loaded skill of the same name wins, as it does when sent.
   const commands = () => busy ? skills() : [...skills(), ...PI_COMMANDS.filter((command) => !skills().some((skill) => skill.name === command.name))];
   // Messages, not a form: without this, iOS offers saved contact details such as a phone number.
-  const box = h("textarea", { class: "field grow", rows: 1, autocomplete: "off", "data-draft": key, placeholder: busy ? "Message" : "Reply", "aria-label": "Reply", value: state.drafts.get(key) ?? "",
-    oninput: (event) => { state.drafts.set(key, event.target.value); fitComposer(event.target); suggest(); offer(); },
+  // The completion highlight, a list closed with Esc until the text changes, and a step pick moved with the arrows.
+  let match = 0;
+  let dismissed = false;
+  let stepPick;
+  const shownMatches = () => dismissed ? [] : skillMatches(box.value, commands());
+  const shownSteps = () => {
+    const steps = live()?.steps;
+    const focused = document.activeElement === box || suggestions.contains(document.activeElement);
+    return steps && focused && !box.value ? { ids: steps.ids, pick: Math.min(stepPick ?? steps.pick, steps.ids.length - 1) } : undefined;
+  };
+  /** Replace the text, as typing would. */
+  const setText = (text) => {
+    box.value = text;
+    state.drafts.set(key, text);
+    match = 0;
+    dismissed = false;
+    fitComposer(box);
+    suggest();
+    offer();
+    clear.hidden = !text;
+  };
+  const box = h("textarea", { class: "field grow", rows: 1, autocomplete: "off", "data-draft": key, placeholder: busy ? "Steer now, or Queue for later" : "Reply", "aria-label": "Reply", value: state.drafts.get(key) ?? "",
+    oninput: (event) => { state.drafts.set(key, event.target.value); match = 0; dismissed = false; fitComposer(event.target); suggest(); offer(); clear.hidden = !event.target.value; },
     onkeydown: (event) => {
       // 229: Safari reports the Enter that confirms an input method's text after composition has ended.
-      if (event.key !== "Enter" || event.isComposing || event.keyCode === 229 || event.shiftKey || event.altKey) return;
+      if (event.isComposing || event.keyCode === 229 || event.altKey) return;
+      // The dashboard's clear key.
+      if (event.ctrlKey && !event.metaKey && !event.shiftKey && event.key.toLowerCase() === "u") { event.preventDefault(); setText(""); return; }
+      // With a hardware keyboard, the completion list and then the step chips take their keys first, as in the dashboard.
+      const matches = desk.matches ? shownMatches() : [];
+      const steps = desk.matches && !matches.length ? shownSteps() : undefined;
+      const plain = !event.shiftKey && !event.metaKey && !event.ctrlKey;
+      if (matches.length && plain) {
+        if (event.key === "ArrowUp" || event.key === "ArrowDown") {
+          event.preventDefault();
+          match = (Math.min(match, matches.length - 1) + (event.key === "ArrowUp" ? matches.length - 1 : 1)) % matches.length;
+          suggest();
+          return;
+        }
+        if (event.key === "Tab" || event.key === "Enter") {
+          event.preventDefault();
+          if (!event.repeat) pick(matches[Math.min(match, matches.length - 1)].name);
+          return;
+        }
+        if (event.key === "Escape") {
+          // The list closes; the box keeps focus and text.
+          event.preventDefault();
+          event.stopPropagation();
+          dismissed = true;
+          suggest();
+          return;
+        }
+      }
+      if (steps && plain && (event.key === "ArrowLeft" || event.key === "ArrowRight")) {
+        event.preventDefault();
+        stepPick = Math.max(0, Math.min(steps.ids.length - 1, steps.pick + (event.key === "ArrowLeft" ? -1 : 1)));
+        suggest();
+        return;
+      }
+      if (event.key !== "Enter" || event.shiftKey) return;
       if (!(event.metaKey || event.ctrlKey) && !desk.matches) return;
       event.preventDefault();
       // A held key sends once. The filled button: Send while idle, Steer while the agent works.
-      if (!event.repeat) void send(busy ? "steer" : "send")();
+      if (event.repeat) return;
+      void send(busy ? "steer" : "send", steps && `/${steps.ids[steps.pick]}`)();
     },
     onfocus: () => suggest(), onblur: (event) => { if (!suggestions.contains(event.relatedTarget)) suggest(); } });
   const suggestions = h("div", { class: "suggest", onfocusout: (event) => { if (event.relatedTarget !== box && !suggestions.contains(event.relatedTarget)) suggest(); } });
   /** Fill a skill into the box; nothing is sent until Send. */
   const pick = (name) => {
-    box.value = `/${name} `;
-    state.drafts.set(key, box.value);
-    fitComposer(box);
+    setText(`/${name} `);
     box.focus();
     box.setSelectionRange(box.value.length, box.value.length);
-    suggest();
-    offer();
   };
   // Keep the keyboard up: a tap on a suggestion must not blur the box first.
   const keep = (event) => event.preventDefault();
+  // Touch has no Ctrl+U: a clear control inside the box while it has text.
+  const clear = h("button", { class: "clear-reply", type: "button", "aria-label": "Clear text", hidden: !box.value, onclick: () => { setText(""); box.focus(); } }, "×");
+  const verb = busy ? "Steer" : "Send";
   /** `/` lists matching skills; an empty, focused box offers the workflow steps, the next one marked. */
   function suggest() {
-    const matches = skillMatches(box.value, commands());
-    const focused = document.activeElement === box || suggestions.contains(document.activeElement);
-    const steps = live()?.steps;
-    const offerSteps = steps && focused && !box.value;
+    const matches = shownMatches();
+    const steps = matches.length ? undefined : shownSteps();
+    const at = Math.min(match, matches.length - 1);
     // Polls call this too: unchanged suggestions stay, so focus and a tap in progress survive.
-    const key = JSON.stringify(matches.length ? matches : offerSteps ? steps : null);
+    const key = JSON.stringify(matches.length ? [matches, at] : steps ?? null);
     if (suggestions.hubKey === key) return;
     suggestions.hubKey = key;
+    // The dashboard's key line for what Enter does here; a fine pointer only.
+    const keyLine = (...parts) => h("p", { class: "reply-keys" }, parts.flatMap((part, index) => index ? [" · ", part] : [part]));
     suggestions.replaceChildren(...matches.length
-      ? [h("ul", { class: "skills", role: "listbox", "aria-label": "Skills" }, matches.map((skill) => h("li", {},
-          h("button", { class: "skill", type: "button", role: "option", onpointerdown: keep, onclick: () => pick(skill.name) },
-            h("span", { class: "skill-name" }, `/${skill.name}`), skill.description && h("span", { class: "skill-desc" }, skill.description)))))]
-      : offerSteps ? [h("div", { class: "chips steps-row", role: "group", "aria-label": "Workflow steps" }, steps.ids.map((id, index) =>
-          h("button", { class: `chip${index === steps.pick ? " primary" : ""}`, type: "button", onpointerdown: keep, onclick: () => pick(id) }, `/${id}`)))]
+      ? [h("ul", { class: "skills", role: "listbox", "aria-label": "Skills" }, matches.map((skill, index) => h("li", {},
+          h("button", { class: "skill", type: "button", role: "option", "aria-selected": String(index === at), onpointerdown: keep, onclick: () => pick(skill.name) },
+            h("span", { class: "skill-name" }, `/${skill.name}`), skill.description && h("span", { class: "skill-desc" }, skill.description))))),
+        keyLine([h("kbd", {}, "↑↓"), " Choose"], [h("kbd", {}, "Tab"), " Complete"], [h("kbd", {}, "Esc"), " Close"])]
+      : steps ? [h("div", { class: "chips steps-row", role: "group", "aria-label": "Workflow steps" }, steps.ids.map((id, index) =>
+          h("button", { class: `chip${index === steps.pick ? " primary" : ""}`, type: "button", onpointerdown: keep, onclick: () => pick(id) }, `/${id}`))),
+        keyLine([h("kbd", {}, "Enter"), ` ${verb} /${steps.ids[steps.pick]}`], [h("kbd", {}, "←/→"), " Step"])]
       : []);
+    suggestions.querySelector('[aria-selected="true"], .steps-row .primary')?.scrollIntoView({ block: "nearest", inline: "nearest" });
   }
-  const send = (delivery) => async () => {
-    const text = box.value.trim();
+  const send = (delivery, typed) => async () => {
+    const text = (typed ?? box.value).trim();
     if (!text) { box.focus(); return; }
     if (blocked || state.pending.has(session.id) || state.stale) return;
     // `/review rest` runs as Pi's `/skill:review rest`; the draft keeps what was typed.
@@ -858,6 +1031,9 @@ function composer(session, interaction, blocked) {
       render(false);
     }
     if (result !== "accepted") return;
+    // The pick returns to the server's next step; the chips and their hint show it before another Enter.
+    stepPick = undefined;
+    suggest();
     // Keep anything typed while the reply was in flight.
     if ((state.drafts.get(key) ?? "").trim() !== text) return;
     state.drafts.delete(key);
@@ -866,7 +1042,7 @@ function composer(session, interaction, blocked) {
   };
   // One row, as in a messenger: the box grows upward, the buttons stay at its foot.
   const row = h("div", { class: "composer" },
-    box,
+    h("span", { class: "reply-field" }, box, clear),
     busy
       ? [h("button", { class: "send ghost", type: "button", disabled: blocked, title: "Deliver after the agent finishes", onclick: send("followUp") }, "Queue"),
          h("button", { class: "send", type: "button", disabled: blocked, title: "Deliver now, while it works", onclick: send("steer") }, "Steer"),
@@ -925,7 +1101,7 @@ function keepDockFocus(event) {
 }
 
 function readChip(session, blocked) {
-  return h("button", { class: "chip", type: "button", disabled: blocked, onclick: () => markRead(session) }, "Mark read");
+  return h("button", { class: "chip read-chip", type: "button", disabled: blocked, title: "Mark read (a)", onclick: () => markRead(session) }, "Mark read");
 }
 
 // ---- transcript ----
@@ -1650,7 +1826,7 @@ function renderList(root) {
 function idlePane() {
   return h("main", { class: "detail idle" },
     h("p", { class: "empty" }, "Choose a session from the list."),
-    h("p", { class: "notice" }, "Press ? for keyboard shortcuts."));
+    h("p", { class: "notice" }, "Press ? for help."));
 }
 
 let shownRoute;
@@ -1809,23 +1985,76 @@ function limitsSheet(limits) {
     closeButton());
 }
 
-function keysSheet() {
-  const keys = [
-    ["j  k", "Next or previous session"],
-    [`/  ${MOD}K`, "Search sessions"],
-    ["n", "New session"],
-    ["p", "Write a reply"],
-    ["i", "Session card"],
-    desk.matches ? ["Enter", "Send, or Steer while the agent works"] : [`${MOD}Enter`, "Send, or Steer while the agent works"],
-    desk.matches && ["Shift+Enter", "New line"],
-    roomy.matches && [`${MOD}B`, "Show or hide the session list"],
-    ["Esc", "Leave a text box or close a sheet"],
-    ["?", "This list"],
-  ].filter(Boolean);
-  return h("div", { class: "sheet" }, h("h2", {}, "Keyboard shortcuts"),
-    h("dl", { class: "keys" }, keys.map(([key, label]) => [h("dt", {}, h("kbd", {}, key)), h("dd", {}, label)])),
+const HELP = "Help";
+/**
+ * A static reference, grouped as the dashboard's Help: with a hardware keyboard every key, right-aligned; on touch the
+ * controls to tap instead. Never what the open session allows.
+ */
+function helpSheet() {
+  const groups = desk.matches ? [
+    ["Find", [
+      [["j", "k"], "Next or previous session"],
+      [["/", `${MOD}K`], "Search sessions"],
+      roomy.matches && [[`${MOD}B`], "Show or hide the session list"],
+      [["?"], "Help"],
+    ]],
+    ["Session", [
+      [["n"], "New session"],
+      [["p"], "Write a reply"],
+      [["i"], "Session summary"],
+      [["a"], "Mark the request read"],
+      [["Esc"], "Leave a text box or close a sheet"],
+    ]],
+    ["Answer", [
+      [["Tab"], "Move to the next control, into and out of a question"],
+      [["1–9"], "Choose an option; in a multi-select, toggle it"],
+      [["Space"], "Choose or toggle the focused option"],
+      [["←", "→"], "Previous or next question"],
+      [["t"], "Type an answer"],
+      [["n"], "Add a note; Enter saves it"],
+      [["Enter"], "In a typed answer, next question, or send once all are answered"],
+      [["Esc"], "Leave the field, then the question"],
+    ]],
+    ["Reply", [
+      [["Enter"], "Send, or Steer while the agent works"],
+      [["Shift+Enter"], "New line"],
+      [["↑", "↓"], "Choose a skill after /"],
+      [["Tab"], "Complete the skill; Enter too"],
+      [["←", "→"], "Pick a workflow step in an empty box; Enter sends it"],
+      [["Ctrl+U"], "Clear the reply"],
+    ]],
+  ] : [
+    ["Find", [
+      ["⌕", "Search sessions"],
+      ["A tier mark under the title bar", "Jump to that tier"],
+      ["＋", "New session"],
+    ]],
+    ["Session", [
+      ["The title or the readout", "Session summary"],
+      ["↳N on the readout", "Subagents"],
+      ["Mark read", "Clear the request shown"],
+    ]],
+    ["Answer", [
+      ["An option", "Choose it and move on"],
+      ["Type an answer, then Return", "Next question, or send once all are answered"],
+      ["Add a note", "A note for the agent; never an answer"],
+    ]],
+    ["Reply", [
+      ["A step chip", "Fill the box with that step"],
+      ["/ and a skill", "Fill the box with that skill"],
+      ["× in the box", "Clear the reply"],
+      ["Steer or Queue", "Deliver now, or after the agent finishes"],
+    ]],
+  ];
+  const keys = (caps) => h("span", { class: "key-caps" }, caps.map((cap) => h("kbd", {}, cap)));
+  return h("div", { class: "sheet help" }, h("h2", {}, HELP),
+    groups.map(([name, items]) => h("section", {}, h("h3", { class: "label" }, name),
+      h("ul", { class: "keys" }, items.filter(Boolean).map(([what, label]) => desk.matches
+        ? h("li", {}, h("span", {}, label), keys(what))
+        : h("li", {}, h("span", { class: "key-control" }, what), h("span", { class: "muted" }, label)))))),
     closeButton());
 }
+const openHelp = () => openSheet(HELP, helpSheet);
 
 const baseName = (path) => path.split("/").filter(Boolean).at(-1) ?? path;
 
@@ -1911,7 +2140,8 @@ async function renderSettings(message) {
       } }, on ? "Turn off notifications" : "Turn on notifications"));
   }
   if (message) sheet.append(h("p", { class: "receipt rejected", role: "status" }, message));
-  sheet.append(close);
+  // The list band's menu: Help is reachable without a keyboard.
+  sheet.append(h("div", { class: "sheet-foot" }, h("button", { class: "btn quiet", type: "button", onclick: openHelp }, HELP), close));
   openSheet("Notifications", () => sheet);
 }
 
@@ -1963,6 +2193,8 @@ window.addEventListener("scroll", () => { if (!restoring) anchor = readingAnchor
 // Single keys follow the terminal dashboard where it has the same action: j k / n p i ?
 document.addEventListener("keydown", (event) => {
   if (settings.open || event.isComposing || event.altKey) return;
+  // An answer card has its own keys, as the dashboard's answer focus does; no global key acts inside it.
+  if (event.target instanceof HTMLElement && event.target.closest("[data-answer]")) return;
   const mod = APPLE ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
   const key = event.key.toLowerCase();
   if (mod && !event.shiftKey && key === "k") { event.preventDefault(); findSessions(); return; }
@@ -1978,7 +2210,9 @@ document.addEventListener("keydown", (event) => {
     n: () => { if (!state.stale) void openNewSession(); },
     p: () => document.querySelector(".dock textarea")?.focus(),
     i: () => { if (route() && state.detail?.data) toggleSummary(viewKey()); },
-    "?": () => openSheet("Keyboard shortcuts", keysSheet) }[event.key];
+    // The Mark read chip's guard: the open parent's request, while the dock offers the chip and it is enabled.
+    a: () => app.querySelector(".dock .read-chip:not(:disabled)")?.click(),
+    "?": openHelp }[event.key];
   if (!run) return;
   event.preventDefault();
   run();
