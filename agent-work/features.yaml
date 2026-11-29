@@ -1919,3 +1919,12 @@
   plan_file: agent-work/plans/web-012.md
   references:
   - agent-work/plans/web-000.md
+- id: web-013
+  status: pending
+  title: Resize reading anchor
+  subtitle: Keep place inside long paragraphs
+  description: A resize or rotation keeps the reader at the same text position inside
+    one very long paragraph instead of returning to its start.
+  priority: 3
+  created_at: '2026-11-28'
+  discovered_from: web-011
