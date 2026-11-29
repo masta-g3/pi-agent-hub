@@ -1876,7 +1876,7 @@
   plan_file: agent-work/history/20261127_web-009_phone_inbox_address.md
   completed_at: '2026-11-27'
 - id: web-010
-  status: pending
+  status: done
   title: Web look refresh
   subtitle: Restyle web app as dashboard sister
   description: 'The web app takes the approved Panel and readout look: neutral palette,
@@ -1884,10 +1884,11 @@
     fleet meters, with no new functions.'
   priority: 1
   created_at: '2026-11-28'
-  plan_file: agent-work/plans/web-010.md
+  plan_file: agent-work/history/20261128_web-010_web_look_refresh.md
   references:
   - agent-work/plans/web-000.md
   - agent-work/decks/web-refresh-mockups.html
+  completed_at: '2026-11-28'
 - id: web-011
   status: pending
   title: Web session controls
