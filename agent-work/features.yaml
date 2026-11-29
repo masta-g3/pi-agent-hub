@@ -1929,3 +1929,66 @@
   priority: 3
   created_at: '2026-11-28'
   discovered_from: web-011
+- id: web-014
+  status: pending
+  title: Hardware keyboard Enter
+  subtitle: Enter sends on tablets with keyboards
+  description: A touch device with a hardware keyboard sends with Enter, while an
+    on-screen keyboard keeps Enter as a new line.
+  priority: 3
+  created_at: '2026-11-28'
+  discovered_from: web-012
+- id: web-015
+  status: pending
+  title: Repo path identity
+  subtitle: One entry per real repository
+  description: The new-session form and repo history list a repository once when it
+    is reached through a symlinked path such as /tmp and /private/tmp.
+  priority: 3
+  created_at: '2026-11-28'
+  discovered_from: web-012
+- id: web-016
+  status: pending
+  title: Finished receipts
+  subtitle: Show when reload or compact finishes
+  description: After Reload or Compact the web app shows that the operation finished,
+    and a live compacting state, in place of only the delivery receipt.
+  priority: 3
+  created_at: '2026-11-28'
+  discovered_from: web-012
+- id: web-017
+  status: pending
+  title: Lighter phone dock
+  subtitle: Fewer rows above the reply
+  description: The focused phone dock uses fewer rows by placing Mark read with the
+    workflow chips.
+  priority: 3
+  created_at: '2026-11-28'
+  discovered_from: web-012
+- id: web-018
+  status: pending
+  title: Queue after Stop
+  subtitle: Show messages returned by Stop
+  description: After Stop the web app shows that queued messages went back to Pi editor,
+    or offers to resend them.
+  priority: 3
+  created_at: '2026-11-28'
+  discovered_from: web-012
+- id: web-019
+  status: pending
+  title: Tap across rebuild
+  subtitle: Keep a press through dock rebuild
+  description: A press on Queue or Steer still sends when Pi goes idle and the dock
+    is rebuilt between press and release.
+  priority: 3
+  created_at: '2026-11-28'
+  discovered_from: web-012
+- id: web-020
+  status: pending
+  title: Fold later questions
+  subtitle: Show one open question card
+  description: With several pending questions the list shows the first open and folds
+    the rest, so each request stays within one phone screen.
+  priority: 3
+  created_at: '2026-11-28'
+  discovered_from: web-012
