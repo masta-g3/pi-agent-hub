@@ -526,3 +526,102 @@ test("phone inbox commands bind to the shown state, stay palette-only, and ignor
   assert.equal(views.filter((label) => label === "Phone inbox").length, 1);
   assert.ok(views.includes("Start phone inbox with dashboard"));
 });
+
+test("Stop turn and Compact are keyless catalog actions guarded by the bound bridge state", () => {
+  const live = (values: Partial<RuntimeSession> = {}) => session("turn", { piSessionId: "pi", interaction: { version: 1, instanceId: "instance" }, ...values });
+  const build = (selected: RuntimeSession, messageDelivery?: "idle" | "busy", capabilities: DashboardCommandCapabilities = { ...allCapabilities, stopTurn: true }) => buildDashboardCommands({
+    sessions: [selected], selectedId: selected.id, capabilities, pinState: emptyPinState,
+    ...(messageDelivery ? { interactionState: { questionProtocol: false, pending: [], messageDelivery } } : {}),
+  });
+  const pick = (commands: DashboardCommand[], name: string) => commands.find((command) => command.id.startsWith(`action:turn:${name}:`))!;
+  const state = (command: DashboardCommand) => [command.enabled, command.disabledReason];
+
+  const busy = build(live(), "busy");
+  assert.deepEqual([pick(busy, "stop-turn").label, pick(busy, "stop-turn").hint], ["Stop turn", "interrupt the agent's turn; Pi stays open"]);
+  assert.deepEqual([pick(busy, "compact").label, pick(busy, "compact").hint], ["Compact", "summarize the conversation to free context"]);
+  assert.deepEqual(state(pick(busy, "stop-turn")), [true, undefined]);
+  assert.deepEqual(state(pick(busy, "compact")), [false, "Pi is busy"]);
+  const idle = build(live({ status: "idle" }), "idle");
+  assert.deepEqual(state(pick(idle, "stop-turn")), [false, "Pi is not working"]);
+  assert.deepEqual(state(pick(idle, "compact")), [true, undefined]);
+  // No key of their own: nothing resolves to them, and no binding or display key exists.
+  for (const name of ["stop-turn", "compact"]) {
+    assert.deepEqual(pick(busy, name).bindings, []);
+    assert.equal(pick(busy, name).displayKey, undefined);
+  }
+  for (const commands of [busy, idle]) for (const command of commands) {
+    for (const binding of command.bindings) assert.doesNotMatch(commandForKey(commands, binding.key)?.id ?? "", /:(stop-turn|compact):/, binding.key);
+  }
+  assert.doesNotThrow(() => validateDashboardShortcuts([{ key: "!", send: "/stop" }]));
+  // Never for subagents, stopped rows, or without the transport.
+  const child = build(live({ kind: "subagent", parentId: "owner" }), "busy");
+  assert.deepEqual(state(pick(child, "stop-turn")), [false, "unavailable for subagents"]);
+  assert.deepEqual(state(pick(child, "compact")), [false, "unavailable for subagents"]);
+  assert.deepEqual(state(pick(build(live({ status: "stopped" }), "busy"), "stop-turn")), [false, "session is not live"]);
+  assert.equal(pick(build(live(), "busy", allCapabilities), "stop-turn").enabled, false);
+  // A write already submitting blocks both, like Reply.
+  const submitting = buildDashboardCommands({ sessions: [live()], selectedId: "turn", capabilities: { ...allCapabilities, stopTurn: true }, deliveryResult: "submitting",
+    interactionState: { questionProtocol: false, pending: [], messageDelivery: "busy" } });
+  assert.deepEqual(state(pick(submitting, "stop-turn")), [false, "write is submitting"]);
+
+  // The working card lists Stop turn after Reply; Compact stays palette-only.
+  const working = selectWorkspaceCommands(live(), busy, 3).actions.map((command) => command.id);
+  assert.deepEqual(working, ["action:turn:open", "action:turn:send", "action:turn:stop-turn:pi:instance"]);
+  // Bound to the conversation and bridge: a restarted Pi gets a new id, so a stale submission finds nothing.
+  assert.notEqual(pick(build(live({ interaction: { version: 1, instanceId: "next" } }), "busy"), "stop-turn").id, pick(busy, "stop-turn").id);
+  assert.equal(selectWorkspaceCommands(live({ status: "idle" }), idle, 5).actions.some((command) => command.id.startsWith("action:turn:compact")), false);
+  // Hub can read waiting while the bridge still works; the card follows the enabled command.
+  const waitingBusy = build(live({ status: "waiting" }), "busy");
+  assert.ok(selectWorkspaceCommands(live({ status: "waiting" }), waitingBusy, 5).actions.some((command) => command.id.startsWith("action:turn:stop-turn:")));
+  assert.equal(selectWorkspaceCommands(live({ status: "idle" }), idle, 5).actions.some((command) => command.id.startsWith("action:turn:stop-turn:")), false);
+
+  // Help lists both with an empty key column.
+  const help = dashboardHelpSections().find((section) => section.label === "Session actions")!.commands;
+  for (const label of ["Stop turn", "Compact"]) {
+    const row = help.find((command) => command.label === label);
+    assert.ok(row, label);
+    assert.equal(row.displayKey, undefined, label);
+  }
+});
+
+test("every established key still resolves to its old command", () => {
+  const selected = session("keys", { piSessionId: "pi", interaction: { version: 1, instanceId: "instance" } });
+  const commands = buildDashboardCommands({ sessions: [selected], selectedId: selected.id, capabilities: { ...allCapabilities, stopTurn: true }, pinState: emptyPinState,
+    interactionState: { questionProtocol: false, pending: [], messageDelivery: "busy" } });
+  const expected: Record<string, string> = {
+    "\r": "action:keys:open", r: "action:keys:restart", p: "action:keys:send", ">": "action:keys:next-skill", R: "action:keys:rename", e: "action:keys:rename",
+    N: "action:keys:sync-name", f: "action:keys:fork", F: "action:keys:fork-compact", g: "action:keys:move-group", G: "action:keys:rename-group",
+    A: "action:keys:archive", B: "action:keys:backlog", U: "action:keys:restore", d: "action:keys:delete", w: "action:keys:finish-worktree",
+    s: "action:keys:skills", m: "action:keys:mcp", P: "action:keys:pin", "1": "action:keys:slot-1", x: "action:keys:close-pin", "+": "action:keys:size-increase",
+    "-": "action:keys:size-decrease", i: "action:keys:info", C: "action:keys:message", y: "action:keys:copy-path:", a: "action:keys:mark-read",
+    K: "action:keys:reorder-up", J: "action:keys:reorder-down", c: "view:conversation", o: "view:follow", ":": "view:palette", "?": "view:help",
+    n: "action:new", t: "view:theme", S: "view:grouping", v: "view:fleet-grouping", b: "view:backlog", "]": "view:next-request", z: "view:undo",
+    u: "view:usage", q: "view:quit", "/": "filter:open",
+  };
+  for (const [key, id] of Object.entries(expected)) assert.equal(commandForKey(commands, key)?.id, id, key);
+  assert.equal(commandForKey(commands, "!"), undefined);
+});
+
+test("Stop turn and Compact never take the palette's first result from an earlier entry", () => {
+  const selected = session("order", { piSessionId: "pi", interaction: { version: 1, instanceId: "instance" } });
+  const shortcuts = [{ key: "C-o", label: "Summarize", send: "/summary" }, { key: "C-s", label: "Stop build", send: "/stop" }, { key: "C-t", label: "Stop turn", send: "/halt" }];
+  for (const messageDelivery of ["busy", "idle"] as const) {
+    const all = buildDashboardCommands({ sessions: [selected], selectedId: selected.id, capabilities: { ...allCapabilities, stopTurn: true, webInbox: true },
+      configuredShortcuts: shortcuts, pinState: emptyPinState, interactionState: { questionProtocol: false, pending: [], messageDelivery } });
+    const isNew = (command: DashboardCommand) => /:(stop-turn|compact):/u.test(command.id);
+    const established = all.filter((command) => !isNew(command));
+    const first = (commands: DashboardCommand[], query: string) => searchDashboardCommands(commands, query)[0]?.id;
+    // Every word of every established entry, plus the queries most likely to collide.
+    const queries = new Set([...established.flatMap((command) => command.searchText.split(/\s+/u)), "stop", "compact", "summarize", "context", "interrupt", "turn"]);
+    for (const query of queries) {
+      if (first(established, query) !== undefined) assert.equal(first(all, query), first(established, query), `${messageDelivery} ${query}`);
+    }
+    assert.equal(first(all, "compact"), "action:order:fork-compact");
+    assert.equal(first(all, "summarize"), "shortcut:order:0:C-o:pi:instance");
+    // Their own names still find them.
+    // A configured shortcut with the same label stays first; without one, the label finds the action.
+    assert.equal(first(all, "stop turn"), "shortcut:order:2:C-t:pi:instance");
+    assert.ok(searchDashboardCommands(all, "stop turn").some((command) => command.id === "action:order:stop-turn:pi:instance"));
+    assert.ok(searchDashboardCommands(all, "compact").some((command) => command.id === "action:order:compact:pi:instance"));
+  }
+});

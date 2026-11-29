@@ -3,6 +3,7 @@ import { glyphs, worktreeGlyph } from "./glyphs.js";
 import { basename, dirname, parse, resolve, sep } from "node:path";
 import { ARCHIVE_PRUNE_AFTER_MS, sessionClosure, type SessionSection } from "../core/session-bucket.js";
 import { orderedSessions } from "../core/session-order.js";
+import { contextPercent } from "../core/heartbeat.js";
 import { createSessionTreeIndex, orderedSessionRows, sessionDepth, type SessionTreeIndex } from "../core/session-tree.js";
 import { primaryWorktree, sessionWorktrees } from "../core/worktree.js";
 import { effectiveWorktreeLifecycle, worktreeMarker } from "../core/worktree-lifecycle.js";
@@ -73,6 +74,8 @@ export interface RenderSession {
   activity?: SessionActivity;
   /** Live model selection from a fresh heartbeat. */
   model?: HeartbeatModel;
+  /** Percent of the context window used, from a fresh heartbeat; absent when unknown or stopped. */
+  contextPercent?: number;
   progress?: SessionProgress;
   deliveryResult?: string;
   deliveryEmphasis?: boolean;
@@ -1151,6 +1154,7 @@ function toRenderSession(session: RuntimeSession, selected: boolean, sessions: R
     context: session.context,
     ...(session.activity && session.status !== "stopped" ? { activity: session.activity } : {}),
     ...(session.model && session.status !== "stopped" ? { model: session.model } : {}),
+    ...(session.contextUsage && session.status !== "stopped" ? { contextPercent: contextPercent(session.contextUsage) } : {}),
     ...(session.context?.progress ? { progress: session.context.progress } : {}),
     ...ticketDisplay(session),
     ...(session.kind !== "subagent" && subagentStats?.total ? {

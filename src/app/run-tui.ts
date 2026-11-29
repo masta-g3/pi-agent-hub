@@ -1,4 +1,4 @@
-import { interactionTarget, loadSessionInteractionState, loadSessionConversation, submitSessionAnswer, runSessionShortcut, sendSessionMessage } from "./session-interaction.js";
+import { interactionTarget, loadSessionInteractionState, loadSessionConversation, submitSessionAnswer, runSessionShortcut, sendSessionMessage, stopSessionRun } from "./session-interaction.js";
 import { execFile, spawn } from "node:child_process";
 import { appendFile } from "node:fs/promises";
 import { plainTerminalText } from "../core/terminal-text.js";
@@ -682,6 +682,7 @@ export async function runTui(): Promise<void> {
     async sendMessage(target, text, delivery) {
       await sendSessionMessage(target, text, delivery);
     },
+    stopTurn: stopSessionRun,
     afterInteractionWrite: (target) => touchSession(target.managedId),
     dashboardShortcuts,
     async runDashboardShortcut(sessionId, shortcut) {

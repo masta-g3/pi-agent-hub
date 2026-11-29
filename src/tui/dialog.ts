@@ -133,6 +133,8 @@ export interface NavigationActions {
   attachOutsideTmux: (tmuxSession: string) => void | Promise<void>;
   switchInsideTmux: (tmuxSession: string) => void | boolean | Promise<void | boolean>;
   sendMessage: (target: InteractionTarget, message: string, delivery: MessageDelivery) => unknown;
+  /** Interrupts the exact session's running turn; Pi and tmux stay up. */
+  stopTurn: (target: InteractionTarget) => unknown;
   refreshStatusEvidence: () => void | Promise<void>;
 }
 
@@ -243,6 +245,7 @@ export interface SessionsViewActions {
   cancelDashboardTheme?: (setting: string) => void;
   applyDashboardTheme?: (setting: string, syncPi: boolean) => void | Promise<void>;
   sendMessage?: NavigationActions["sendMessage"];
+  stopTurn?: NavigationActions["stopTurn"];
   dashboardShortcuts?: readonly DashboardShortcut[];
   runDashboardShortcut?: (sessionId: string, shortcut: DashboardShortcut) => unknown;
   copy?: (text: string) => void;
