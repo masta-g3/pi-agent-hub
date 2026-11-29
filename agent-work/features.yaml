@@ -2117,3 +2117,21 @@
   - agent-work/plans/web-parity-000.md
   - agent-work/decks/web-parity-mockups.html
   - agent-work/tickets/web-parity/design-spec.md
+- id: web-021
+  status: pending
+  title: Help sheet focus
+  subtitle: Focus Help opened from bell
+  description: Help opened from the bell sheet moves keyboard focus into the Help
+    sheet instead of leaving it on the dialog.
+  priority: 3
+  created_at: '2026-11-29'
+  discovered_from: web-parity-001
+- id: web-022
+  status: pending
+  title: Answer form focus
+  subtitle: Advance focus after option click
+  description: In the chat answer form a Space or click on an option moves focus to
+    the next question or to Send, as a digit key does.
+  priority: 3
+  created_at: '2026-11-29'
+  discovered_from: web-parity-001
