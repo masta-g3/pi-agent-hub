@@ -2178,3 +2178,30 @@
   priority: 3
   created_at: '2026-11-29'
   discovered_from: web-parity-005
+- id: fork-compact-004
+  status: pending
+  title: Fork compact wait
+  subtitle: Report slow fork compaction truthfully
+  description: Fork and compact reports a timeout while the fork still compacts, and
+    a retry on a compacted source leaves an error row, in the dashboard and the web
+    (web-parity-007 finding L13).
+  priority: 2
+  created_at: '2026-11-29'
+- id: web-026
+  status: pending
+  title: Context after compact
+  subtitle: Show context use after compaction
+  description: Context percent disappears from the dashboard card and the web readout
+    after a compaction until the next turn, because the extension omits contextUsage
+    (web-parity-007 finding L12).
+  priority: 3
+  created_at: '2026-11-29'
+- id: subagents-002
+  status: pending
+  title: Read subagent answer
+  subtitle: Dashboard shows a subagent conversation
+  description: The dashboard cannot show a subagent answer, while the web reads it
+    through the read-only child bridge, so the dashboard could show the same conversation
+    (web-parity-007 finding L14).
+  priority: 3
+  created_at: '2026-11-29'
