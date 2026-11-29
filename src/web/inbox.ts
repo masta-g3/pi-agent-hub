@@ -64,7 +64,6 @@ export interface InboxCard {
   done?: string;
   next?: string;
   stages?: { label: string; state: "done" | "active" | "pending" }[];
-  progress?: { completed: number; total: number; unit?: string };
   pass?: number;
   summary?: string;
   mode?: string;
@@ -73,9 +72,7 @@ export interface InboxCard {
   log: { text: string; at: number }[];
   /** The session's direct children, running first. The row's `runningSubagents` still counts every running descendant. */
   subagents: InboxChild[];
-  /** The full model id and thinking level, for the summary, where two models with one short tag must read apart. */
-  model?: string;
-  /** The model's short tag and its thinking level apart, for the reply box's model and effort keys. */
+  /** The model's short tag and its thinking level apart, for the readout's model key. */
   modelTag?: string;
   thinking?: string;
   repo?: string;
@@ -202,9 +199,6 @@ function inboxCard(row: RuntimeSession, descendants: readonly RuntimeSession[], 
     ...optional("done", progress?.done),
     ...optional("next", progress?.next),
     ...(lens?.stages?.length ? { stages: lens.stages.map((stage) => ({ label: text(stage.label, 40) ?? "", state: stage.state })) } : {}),
-    ...(lens?.progress && lens.progress.total > 0 ? { progress: {
-      completed: lens.progress.completed, total: lens.progress.total, ...(text(lens.progress.unit, 40) ? { unit: text(lens.progress.unit, 40) } : {}),
-    } } : {}),
     ...(lens?.pass ? { pass: lens.pass } : {}),
     ...optional("summary", lens?.summary),
     ...optional("mode", row.workflow?.activeMode?.label ?? row.workflow?.activeMode?.short),
@@ -213,7 +207,7 @@ function inboxCard(row: RuntimeSession, descendants: readonly RuntimeSession[], 
     log: (row.activity?.recent ?? []).slice(0, CARD_LOG).map((item) => ({ text: action(item.tool, item.detail), at: item.at })),
     // Direct children only: each listed row opens under this parent, and a nested one shows in its own parent's card.
     subagents: (() => { const kids = descendants.filter((child) => child.parentId === row.id); return [...kids.filter(running), ...kids.filter((child) => !running(child))]; })().slice(0, CARD_SUBAGENTS).map((child) => inboxChildRow(child, now)),
-    ...(row.model ? { model: text([row.model.id, row.model.thinking].filter(Boolean).join(" · "), 160), modelTag: text(modelTag(row.model), 40) } : {}),
+    ...(row.model ? { modelTag: text(modelTag(row.model), 40) } : {}),
     ...optional("thinking", row.model?.thinking),
     repo: basename(primaryWorktree(row)?.repoRoot ?? row.cwd),
     ...optional("branch", branch),
