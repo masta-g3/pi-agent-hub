@@ -5,14 +5,14 @@ import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { interactionTarget } from "../app/session-interaction.js";
 import type { ConversationPage } from "../core/conversation.js";
-import { DELIVERY_UNCONFIRMED, isObject, parseInteractionRequest, sameInteractionTarget, type AnswerInput, type InteractionTarget, type MessageDelivery, type SessionInteractionState } from "../core/session-interaction.js";
+import { DELIVERY_UNCONFIRMED, isObject, parseInteractionRequest, sameInteractionTarget, type AnswerInput, type InteractionIdentity, type InteractionTarget, type MessageDelivery, type SessionInteractionState, type SessionModels, type ThinkingLevelName } from "../core/session-interaction.js";
 import { nextSkill, workflowSkillSteps } from "../core/skill-reply.js";
 import type { SessionSection } from "../core/session-bucket.js";
 import type { RuntimeSession, SessionBucket, SessionClosure } from "../core/types.js";
 import { accountStale, type UsageData } from "../core/usage.js";
 import { formatQuestionText } from "../tui/question-dialog.js";
 import { visibleAttention } from "../tui/render-model.js";
-import { boundedText, buildInboxSnapshot, inboxDetail } from "./inbox.js";
+import { boundedText, buildInboxSnapshot, inboxChild, inboxDetail } from "./inbox.js";
 
 export const WEB_BODY_CAP = 64 * 1024;
 export const WEB_PING_MS = 4_000;
@@ -40,6 +40,11 @@ export interface WebServerDeps {
   sendMessage(target: InteractionTarget, text: string, delivery: MessageDelivery): Promise<void>;
   /** Abort the running agent turn. */
   stop?(target: InteractionTarget): Promise<void>;
+  /** A bridge's identity from its managed id alone: a subagent's heartbeat names no bridge. Read only. */
+  identify?(managedId: string): Promise<InteractionIdentity>;
+  /** The models the session may switch to, read when the page opens its panel. */
+  loadModels?(target: InteractionTarget): Promise<SessionModels>;
+  setModel?(target: InteractionTarget, choice: { provider: string; model: string; thinking?: ThinkingLevelName }): Promise<void>;
   acknowledge(sessionId: string, requestId: string | undefined, dismiss: boolean, expected: { piSessionId?: string }): Promise<void>;
   touch(sessionId: string): Promise<void>;
   /** Configured dashboard shortcuts, offered as buttons and run through the guarded shortcut request. */
@@ -171,7 +176,33 @@ export function createWebServer(deps: WebServerDeps): WebServer {
     if (!origin) throw new HttpError(403, "Host not allowed");
     const url = new URL(req.url ?? "/", origin);
     const path = url.pathname;
-    const sessionRoute = /^\/api\/sessions\/([a-zA-Z0-9_-]{1,128})(?:\/(answer|reply|read|conversation|next|shortcut|stop|resume|archive|backlog|restore))?$/u.exec(path);
+    const sessionRoute = /^\/api\/sessions\/([a-zA-Z0-9_-]{1,128})(?:\/(answer|reply|read|conversation|next|shortcut|stop|resume|archive|backlog|restore|model|models))?$/u.exec(path);
+
+    // A subagent's read-only view: a GET under its parent, and never a target of any write route.
+    const childRoute = /^\/api\/sessions\/([a-zA-Z0-9_-]{1,128})\/agents\/([a-zA-Z0-9_-]{1,128})(\/conversation)?$/u.exec(path);
+    if (childRoute) {
+      if (req.method !== "GET" || !deps.identify) throw new HttpError(404, "Not found");
+      const [, parentId, childId, paging] = childRoute;
+      if (!paging) return json(res, 200, await childView(parentId!, childId!));
+      const before = url.searchParams.get("before");
+      const branchId = url.searchParams.get("branch");
+      if (!before || !branchId || before.length > CURSOR_CHARS || branchId.length > CURSOR_CHARS) throw new HttpError(400, "Invalid conversation cursor");
+      if (!inboxChild(deps.sessions(), parentId!, childId!, now())) throw new HttpError(404, "Session not found");
+      const shown = { managedId: childId!, piSessionId: url.searchParams.get("piSessionId") ?? "", instanceId: url.searchParams.get("instanceId") ?? "" };
+      let identity: InteractionIdentity;
+      // A failed read is not a replacement: the page keeps the history it loaded.
+      try { identity = await deps.identify(childId!); }
+      catch (error) { throw new HttpError(503, error instanceof Error ? error.message : "Session interaction unavailable"); }
+      // The bridge the page read from, or a refusal: never a replacement's conversation under the old one.
+      if (!sameInteractionTarget({ managedId: childId!, ...identity }, shown)) throw new HttpError(409, "Session changed; reload the page");
+      let page: ConversationPage;
+      try { page = await deps.loadConversation(shown, { before, branchId }); }
+      catch (error) {
+        const message = error instanceof Error ? error.message : "Session interaction unavailable";
+        throw new HttpError(CURSOR_GONE.test(message) ? 409 : 503, message);
+      }
+      return json(res, 200, conversationPage(page));
+    }
 
     if (req.method === "GET") {
       const asset = STATIC_FILES[path];
@@ -196,6 +227,12 @@ export function createWebServer(deps: WebServerDeps): WebServer {
       if (sessionRoute && !sessionRoute[2]) {
         const session = findSession(sessionRoute[1]!);
         return json(res, 200, await detail(session, url.searchParams.get("conversation") !== "0"));
+      }
+      if (sessionRoute?.[2] === "models" && deps.loadModels) {
+        const session = findSession(sessionRoute[1]!);
+        const target = boundTarget(session, Object.fromEntries(url.searchParams));
+        try { return json(res, 200, await deps.loadModels(target)); }
+        catch (error) { throw new HttpError(503, error instanceof Error ? error.message : "Session interaction unavailable"); }
       }
       if (sessionRoute?.[2] === "conversation") {
         const before = url.searchParams.get("before");
@@ -243,8 +280,8 @@ export function createWebServer(deps: WebServerDeps): WebServer {
       const cwd = body.cwd;
       return write(res, () => create({ cwd, group }), async () => {}, (id: string) => ({ id }));
     }
-    // Reading the conversation is a GET; the other session routes write.
-    if (!sessionRoute?.[2] || sessionRoute[2] === "conversation") throw new HttpError(404, "Not found");
+    // Reading the conversation and the model list are GETs; the other session routes write.
+    if (!sessionRoute?.[2] || sessionRoute[2] === "conversation" || sessionRoute[2] === "models") throw new HttpError(404, "Not found");
     const session = findSession(sessionRoute[1]!);
 
     if (sessionRoute[2] === "resume" && deps.resume) {
@@ -312,6 +349,13 @@ export function createWebServer(deps: WebServerDeps): WebServer {
       const stop = deps.stop;
       return write(res, () => stop(target), () => deps.touch(session.id));
     }
+    if (sessionRoute[2] === "model" && deps.setModel) {
+      const setModel = deps.setModel;
+      const request = parseInteractionRequest({ ...target, version: 1, id: randomUUID(), kind: "set-model", provider: body.provider, model: body.model, ...(body.thinking === undefined ? {} : { thinking: body.thinking }) });
+      if (request?.kind !== "set-model") throw new HttpError(400, "Invalid model");
+      const choice = { provider: request.provider, model: request.model, ...(request.thinking ? { thinking: request.thinking } : {}) };
+      return write(res, () => setModel(target, choice), () => deps.touch(session.id));
+    }
     if (sessionRoute[2] !== "answer" && sessionRoute[2] !== "reply") throw new HttpError(404, "Not found");
     const envelope = { ...target, version: 1, id: randomUUID() };
     if (sessionRoute[2] === "answer") {
@@ -326,6 +370,21 @@ export function createWebServer(deps: WebServerDeps): WebServer {
     const request = parseInteractionRequest({ ...envelope, kind: "send-message", text: body.text, delivery: body.delivery });
     if (request?.kind !== "send-message") throw new HttpError(400, "Invalid reply");
     return write(res, () => deps.sendMessage(target, request.text, request.delivery), () => deps.touch(session.id));
+  };
+
+  /** Row, card and newest page only: never the questionnaire, shortcuts, skills or steps. */
+  const childView = async (parentId: string, childId: string) => {
+    const shown = inboxChild(deps.sessions(), parentId, childId, now());
+    if (!shown) throw new HttpError(404, "Session not found");
+    const base = { parent: shown.parent, session: shown.session, card: shown.card };
+    const notAvailable = { ...base, unavailable: "Conversation not available" };
+    if (shown.session.status === "stopped" || shown.session.status === "error") return notAvailable;
+    let identity: InteractionIdentity;
+    try { identity = await deps.identify!(childId); } catch { return notAvailable; }
+    try {
+      const conversation = await deps.loadConversation({ managedId: childId, ...identity });
+      return { ...base, identity, conversation: conversationPage(conversation) };
+    } catch { return notAvailable; }
   };
 
   const detail = async (session: RuntimeSession, withConversation: boolean) => {
@@ -350,6 +409,8 @@ export function createWebServer(deps: WebServerDeps): WebServer {
           ...(state.answerChannel ? {} : { answerUnavailable: "Reload Pi in this session to answer from Hub" }),
           ...(state.questionUnavailableReason ? { answerUnavailable: state.questionUnavailableReason } : {}),
           messageDelivery: state.messageDelivery ?? "idle",
+          // The card's SAID: the selected session's latest message, read live, never in the fleet snapshot.
+          ...(state.lastMessage ? { lastMessage: state.lastMessage } : {}),
           ...(skills.length ? { skills } : {}),
           ...(steps ? { steps } : {}),
           ...(advanceSkill(session, state) ? { nextSkill: advanceSkill(session, state) } : {}),

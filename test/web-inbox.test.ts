@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { buildInboxSnapshot, inboxDetail } from "../src/web/inbox.js";
+import { buildInboxSnapshot, inboxChild, inboxDetail } from "../src/web/inbox.js";
 import { buildDashboardProjection } from "../src/tui/render-model.js";
 import type { RuntimeSession, SessionAttention } from "../src/core/types.js";
 
@@ -182,7 +182,7 @@ test("the card carries the dashboard card's fields, bounded, windowed and withou
   assert.equal(card.pass, 2);
   assert.equal(card.now, "edit web/app.js");
   assert.deepEqual(card.log.map((entry) => entry.text), ["read f1", "read f2", "read f3"]);
-  assert.deepEqual(card.subagents.map((child) => child.name), ["scout1", "scout2", "scout3"]);
+  assert.deepEqual(card.subagents.map((child) => child.name), ["scout1", "scout2", "scout3", "scout4"]);
   assert.equal(card.model, "opus4.5 high");
   assert.deepEqual(detail.session.contextUse, { tokens: 84_000, window: 200_000, percent: 42 });
   assert.equal(card.repo, "hub");
@@ -205,4 +205,39 @@ test("detail opens a parent beyond the list caps", () => {
   const archived = Array.from({ length: 25 }, (_, index) => session(`a${index}`, { bucket: "archived", bucketChangedAt: NOW - index }));
   assert.equal(buildInboxSnapshot(archived, NOW).archived.some((row) => row.id === "a24"), false);
   assert.equal(inboxDetail(archived, "a24", NOW)!.card.section, "archived");
+});
+
+test("the card lists direct children, running first, bounded, with status, step, task and age; the row counts running only", () => {
+  const parent = session("p", { status: "running" });
+  const kids = [
+    session("done1", { kind: "subagent", parentId: "p", status: "stopped", agentName: "finished", lastActivityAt: NOW - 60_000 }),
+    session("run1", { kind: "subagent", parentId: "p", status: "running", agentName: "critic", taskPreview: "review app.css", lastActivityAt: NOW - 5 * 60_000,
+      workflow: { steps: [{ id: "review", short: "RV" }], activeIndex: 0, updatedAt: 1 } }),
+    ...Array.from({ length: 30 }, (_, index) => session(`old${index}`, { kind: "subagent", parentId: "p", status: "idle", agentName: `old${index}` })),
+    session("grand", { kind: "subagent", parentId: "run1", status: "running", agentName: "nested" }),
+  ];
+  const detail = inboxDetail([parent, ...kids], "p", NOW)!;
+  assert.equal(detail.card.subagents.length, 24);
+  assert.deepEqual(detail.card.subagents.slice(0, 2).map((child) => child.id), ["run1", "done1"]);
+  assert.equal(detail.card.subagents.some((child) => child.id === "grand"), false, "a nested child is listed under its own parent");
+  assert.deepEqual(detail.card.subagents[0], { id: "run1", name: "critic", status: "running", task: "review app.css", step: "RV", age: "5m" });
+  assert.equal(detail.session.runningSubagents, 2);
+});
+
+test("a child's view opens only under its current live parent, and never for a parent that is archived", () => {
+  const parent = session("p", { status: "running", piSessionId: "pi-p", interaction: { version: 1, instanceId: "i-p" } });
+  const child = session("c", { kind: "subagent", parentId: "p", status: "running", agentName: "critic", taskPreview: "review", piSessionId: "pi-c" });
+  const shown = inboxChild([parent, child, session("q")], "p", "c", NOW)!;
+  assert.equal(shown.session.id, "c");
+  assert.equal(shown.session.title, "critic");
+  assert.equal(shown.session.canInteract, false, "a child is never a write target");
+  assert.equal(shown.session.instanceId, undefined);
+  assert.equal(shown.parent.title, "P");
+  assert.equal(inboxChild([parent, child, session("q")], "q", "c", NOW), undefined, "wrong parent");
+  assert.equal(inboxChild([parent, child], "p", "nope", NOW), undefined, "unknown child");
+  assert.equal(inboxChild([parent, child], "p", "p", NOW), undefined, "a parent is not its own child");
+  assert.equal(inboxChild([{ ...parent, bucket: "archived" }, child], "p", "c", NOW), undefined, "archived parent");
+  // A grandchild belongs to its own parent, which is a child, not to the top-level parent.
+  const grand = session("g", { kind: "subagent", parentId: "c", status: "running" });
+  assert.equal(inboxChild([parent, child, grand], "p", "g", NOW), undefined);
 });

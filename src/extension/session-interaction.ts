@@ -5,7 +5,7 @@ import { dirname } from "node:path";
 import { isErrno } from "../core/atomic-json.js";
 import { effectiveDashboardShortcuts } from "../core/config.js";
 import { conversationText, lastAssistantText, questionCallArguments, readConversation } from "../core/conversation.js";
-import { LAST_MESSAGE_CHARS, SKILL_DESCRIPTION_CHARS, SKILL_LIST_MAX, SKILL_NAME, OPTION_PREVIEW_BYTE_CAP, INTERACTION_BYTE_CAP, INTERACTION_TIMEOUT_MS, DELIVERY_UNCONFIRMED, interactionSocketPath, isObject, isWriteRequest, parseInteractionRequest, parsePendingQuestions, sameInteractionTarget, type InteractionRequest, type InteractionResponse, type InteractionResult, type InteractionTarget, type PendingQuestion, type SessionInteractionState, type SessionSkill } from "../core/session-interaction.js";
+import { LAST_MESSAGE_CHARS, SKILL_DESCRIPTION_CHARS, SKILL_LIST_MAX, SKILL_NAME, OPTION_PREVIEW_BYTE_CAP, INTERACTION_BYTE_CAP, INTERACTION_TIMEOUT_MS, DELIVERY_UNCONFIRMED, interactionSocketPath, isObject, isWriteRequest, parseInteractionRequest, parsePendingQuestions, sameInteractionTarget, sessionModels, thinkingLevels, type InteractionRequest, type InteractionResponse, type InteractionResult, type InteractionTarget, type PendingQuestion, type PiModelInfo, type SessionInteractionState, type SessionSkill, type ThinkingLevelName } from "../core/session-interaction.js";
 
 function boundedPreview(source: string, bytes: number): string | undefined {
   if (bytes < 2) return;
@@ -39,6 +39,13 @@ export interface InteractionAdapter {
   reload(): void;
   /** Pi's live slash commands (`pi.getCommands()`); skill commands are named `skill:<name>`. */
   getCommands(): readonly { name: string; description?: string; source: string }[];
+  /** The session's model and level, and the models it may switch to: Pi's scoped models when configured, else every available one. */
+  listModels(): { current?: PiModelInfo; thinking?: string; models: readonly PiModelInfo[] };
+  /** Pi's `setModel`: false when the provider has no credentials. */
+  setModel(model: PiModelInfo): Promise<boolean>;
+  setThinkingLevel(level: ThinkingLevelName): void;
+  /** A mirrored subagent: answer `state`, `read` and `identify`; refuse every write. */
+  readOnly?: boolean;
 }
 
 /** Loaded skills that `/skill:<name>` runs. Pi runs an extension command first, so a skill it shadows is left out. */
@@ -55,6 +62,8 @@ function loadedSkills(commands: ReturnType<InteractionAdapter["getCommands"]>): 
   return skills;
 }
 const RELOAD_DELAY_MS = 100;
+/** What a read-only (subagent) bridge answers; every other kind, including the model list, is refused. */
+const READ_ONLY_KINDS = new Set<InteractionRequest["kind"]>(["state", "read", "identify"]);
 
 export async function startSessionInteraction(adapter: InteractionAdapter) {
   const target: InteractionTarget = { managedId: adapter.managedId, piSessionId: adapter.piSessionId, instanceId: randomUUID() };
@@ -146,6 +155,31 @@ export async function startSessionInteraction(adapter: InteractionAdapter) {
     const generation = branchId;
     const checkRequest = () => { check(); if (generation !== branchId) throw new Error("Conversation branch changed"); };
     checkRequest();
+    if (adapter.readOnly && !READ_ONLY_KINDS.has(request.kind)) throw new Error("Subagents are read only");
+    if (request.kind === "identify") return { piSessionId: target.piSessionId, instanceId: target.instanceId };
+    if (request.kind === "models") {
+      const { current, thinking, models } = adapter.listModels();
+      return sessionModels(current, thinking, models);
+    }
+    if (request.kind === "set-model") {
+      // Validated before anything changes: Pi clamps an unsupported level silently, Hub refuses it.
+      const { current, models } = adapter.listModels();
+      const same = (model?: PiModelInfo) => model?.provider === request.provider && model.id === request.model;
+      // The current model is offered even outside Pi's scope, so its effort can still change.
+      const chosen = models.find(same) ?? (same(current) ? current : undefined);
+      if (!chosen) throw new Error(`Model ${request.provider}/${request.model} is not available in this session`);
+      if (request.thinking && !thinkingLevels(chosen).includes(request.thinking)) throw new Error(`${request.model} does not support thinking ${request.thinking}`);
+      if (!same(current)) {
+        let switched: boolean;
+        try { switched = await adapter.setModel(chosen); } catch { switched = false; }
+        if (!switched) throw new Error(`No credentials for ${chosen.provider}`);
+        // The model changed; if anything else moved meanwhile, the effort cannot be confirmed for it.
+        try { checkRequest(); } catch { throw new Error(DELIVERY_UNCONFIRMED); }
+        if (request.thinking && !same(adapter.listModels().current)) throw new Error(DELIVERY_UNCONFIRMED);
+      }
+      if (request.thinking) adapter.setThinkingLevel(request.thinking);
+      return { accepted: true };
+    }
     if (request.kind === "read") {
       if (request.branchId !== undefined && request.branchId !== branchId) throw new Error("Conversation branch changed");
       const branch = [...adapter.getBranch()];
@@ -276,6 +310,13 @@ export async function startSessionInteraction(adapter: InteractionAdapter) {
         if (Buffer.byteLength(frame) > INTERACTION_BYTE_CAP) frame = JSON.stringify(failure("Interaction response too large")) + "\n";
         socket.end(frame);
       };
+      if (request.kind === "identify") {
+        // Named by the managed id alone; it carries the identity and nothing else.
+        const reply = request.managedId === target.managedId ? Promise.resolve().then(() => handle(request!)).then((result) => ({ ...identity, ok: true as const, result }), (error: unknown) => failure(error instanceof Error ? error.message.slice(0, 500) : "Session interaction unavailable"))
+          : Promise.resolve(failure("Session interaction unavailable"));
+        void reply.then(send);
+        return;
+      }
       if (!sameInteractionTarget(request, target)) {
         send({ version: 1, id: request.id, managedId: request.managedId, piSessionId: request.piSessionId, instanceId: request.instanceId, ok: false, error: "Session interaction unavailable" });
         return;

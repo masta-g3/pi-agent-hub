@@ -1296,3 +1296,39 @@ test("piAgentHubExtension bridges a lens-only orchestration entry without a work
   const plain = await heartbeatWithSessionManager({ getBranch: () => [WORKFLOW_ENTRY] });
   assert.equal(plain.orchestration, undefined);
 });
+
+test("a mirrored subagent starts the bridge read only, survives a failing socket, and writes no heartbeat; a parent is unchanged", async () => {
+  const keys = [SESSION_ID_ENV, STATE_ENV, KIND_ENV, "PI_TMUX_SUBAGENTS_JOB_ID"] as const;
+  const previous = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
+  const root = await mkdtemp(join(tmpdir(), "pi-agent-hub-extension-child-"));
+  const run = async (env: Record<string, string | undefined>, startInteraction: (adapter: { readOnly?: boolean }) => Promise<unknown>) => {
+    delete (globalThis as Record<symbol, unknown>)[EXTENSION_KEY];
+    for (const key of keys) { if (env[key] === undefined) delete process.env[key]; else process.env[key] = env[key]; }
+    const handlers = new Map<string, (event: unknown, ctx: unknown) => Promise<void>>();
+    const pi = { on(name: string, handler: (event: unknown, ctx: unknown) => Promise<void>) { handlers.set(name, handler); }, registerTool() {}, events: { on: () => () => {}, emit() {} }, getCommands: () => [] };
+    const ctx = { cwd: root, hasUI: false, isIdle: () => true, hasPendingMessages: () => false, ui: { getEditorText: () => "" }, sessionManager: { getSessionId: () => "pi-child", getBranch: () => [] } };
+    piAgentHubExtension(pi as unknown as Parameters<typeof piAgentHubExtension>[0], { startInteraction: startInteraction as never, registerMcp: async () => async () => {} });
+    await handlers.get("session_start")?.({}, ctx);
+    await handlers.get("session_shutdown")?.({}, ctx);
+  };
+  const started: (boolean | undefined)[] = [];
+  const record = async (adapter: { readOnly?: boolean }) => { started.push(adapter.readOnly); return { target: { managedId: "x", piSessionId: "pi-child", instanceId: "i" }, branchChanged() {}, lifecycleChanged() {}, close: async () => {} }; };
+  try {
+    const mirrored = { [SESSION_ID_ENV]: "child-1", [STATE_ENV]: root, [KIND_ENV]: "subagent", PI_TMUX_SUBAGENTS_JOB_ID: "child-1" };
+    await run(mirrored, record);
+    assert.deepEqual(started, [true], "a mirrored child gets a read-only bridge");
+    await assert.rejects(readFile(heartbeatPath("child-1", { PI_AGENT_HUB_DIR: root }), "utf8"), /ENOENT/, "the producer owns the child's heartbeat");
+    // A failing socket start never blocks the producer's startup.
+    await run(mirrored, async () => { throw new Error("Interaction endpoint occupied"); });
+    // A child the producer does not mirror into Hub gets no bridge.
+    await run({ [SESSION_ID_ENV]: "child-2", PI_TMUX_SUBAGENTS_JOB_ID: "child-2" }, record);
+    assert.deepEqual(started, [true]);
+    // A parent is unchanged: a writable bridge.
+    await run({ [SESSION_ID_ENV]: "parent-1", [STATE_ENV]: root }, record);
+    assert.deepEqual(started, [true, false]);
+  } finally {
+    for (const key of keys) { if (previous[key] === undefined) delete process.env[key]; else process.env[key] = previous[key]; }
+    delete (globalThis as Record<symbol, unknown>)[EXTENSION_KEY];
+    await rm(root, { recursive: true, force: true });
+  }
+});
