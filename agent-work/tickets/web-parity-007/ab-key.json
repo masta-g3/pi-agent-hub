@@ -1,0 +1,102 @@
+{
+ "j1": {
+  "p01": {
+   "screen": "list-390",
+   "after": "A"
+  },
+  "p02": {
+   "screen": "summary-1440",
+   "after": "A"
+  },
+  "p03": {
+   "screen": "subagent-390",
+   "after": "A"
+  },
+  "p04": {
+   "screen": "question-390",
+   "after": "A"
+  },
+  "p05": {
+   "screen": "chat-390",
+   "after": "A"
+  },
+  "p06": {
+   "screen": "model-810",
+   "after": "A"
+  },
+  "p07": {
+   "screen": "reply-390",
+   "after": "A"
+  },
+  "p08": {
+   "screen": "working-390",
+   "after": "B"
+  },
+  "p09": {
+   "screen": "summary-810",
+   "after": "A"
+  },
+  "p10": {
+   "screen": "summary-390",
+   "after": "A"
+  },
+  "p11": {
+   "screen": "list-1180",
+   "after": "B"
+  },
+  "p12": {
+   "screen": "chat-810",
+   "after": "B"
+  }
+ },
+ "j2": {
+  "p01": {
+   "screen": "reply-390",
+   "after": "A"
+  },
+  "p02": {
+   "screen": "summary-810",
+   "after": "B"
+  },
+  "p03": {
+   "screen": "working-390",
+   "after": "B"
+  },
+  "p04": {
+   "screen": "chat-810",
+   "after": "A"
+  },
+  "p05": {
+   "screen": "summary-1440",
+   "after": "A"
+  },
+  "p06": {
+   "screen": "list-1180",
+   "after": "B"
+  },
+  "p07": {
+   "screen": "summary-390",
+   "after": "A"
+  },
+  "p08": {
+   "screen": "model-810",
+   "after": "A"
+  },
+  "p09": {
+   "screen": "list-390",
+   "after": "B"
+  },
+  "p10": {
+   "screen": "chat-390",
+   "after": "B"
+  },
+  "p11": {
+   "screen": "subagent-390",
+   "after": "A"
+  },
+  "p12": {
+   "screen": "question-390",
+   "after": "B"
+  }
+ }
+}

@@ -1,0 +1,32 @@
+{
+  "s1": {
+    "same_product": "yes",
+    "breaks": "The web's right pane leads with a chat transcript, while the dashboard's right pane leads with the selected session's status and summary.",
+    "shares": "Both put the same NEEDS YOU, ACTIVE, and QUIET groups in that order on the left and the selected session on the right."
+  },
+  "s2": {
+    "same_product": "yes",
+    "breaks": "The first NEEDS YOU row opens into a tall answer form, while the dashboard keeps each request to a compact ASK preview.",
+    "shares": "The list uses the same section order and status vocabulary, including an amber question mark for requests and a green dot for running sessions."
+  },
+  "s3": {
+    "same_product": "yes",
+    "breaks": "The web puts the summary in a narrow far-right rail beside the conversation; the dashboard puts it above the latest response in the selected-session pane.",
+    "shares": "Both summaries use GOAL, DOING, WHERE, and LOG in the same relative order, with Implementing emphasized and the same abbreviated workflow stages."
+  },
+  "s4": {
+    "same_product": "partly",
+    "breaks": "The web puts the summary in a bottom sheet over dimmed chat, while the dashboard starts the selected-session pane with the summary and puts the response below it.",
+    "shares": "The GOAL, DOING, and WHERE rows carry over, including the PL and EX workflow codes and the marked implement step."
+  },
+  "s5": {
+    "same_product": "partly",
+    "breaks": "The web puts the running command under the chat as an unlabeled three-dot activity line; the dashboard gives it a green NOW label directly under session metadata.",
+    "shares": "Both use green to signal a running session and show the current bash command."
+  },
+  "s6": {
+    "same_product": "partly",
+    "breaks": "The web's status strip says Question without showing the prompt, while the dashboard puts the prompt directly below the session header on an amber ASK row.",
+    "shares": "Both use an amber question mark to mark a session that needs a user's answer."
+  }
+}

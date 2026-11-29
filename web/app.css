@@ -184,6 +184,13 @@ kbd {
 }
 .band-name-row { display: flex; align-items: center; gap: var(--s1); min-width: 0; }
 .band-name-row .band-name { flex: 0 1 auto; }
+/* A subagent's name gives way last: its parent's crumb shrinks first, the name keeps at most the whole row. */
+.band-name-row:has(> .crumb) .band-name { flex: none; max-width: 100%; }
+/* Below 760 a subagent's band gives the next-request key's room to the two names; the palette keeps Next request. */
+@media (max-width: 759px) { .next-slot.in-child { display: none; } }
+.band-name-row > .crumb { flex: 0 1 auto; min-width: 0; display: flex; }
+.crumb-sep { flex: none; white-space: pre; }
+.crumb-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* Readout: the one recessed display, at every width. Three sibling keys on one line, never nested: the readings with
    their chevron (the summary), `↳N` (the subagents) and the model at the right edge. Segments drop by width; the
@@ -697,10 +704,11 @@ dialog:has(> .model-panel) { max-height: 60dvh; }
 .sub-key {
   min-height: var(--tap); padding: 0; border: 0; background: none; text-align: left; color: var(--accent); cursor: pointer; align-self: center;
 }
-.crumb { flex: none; color: var(--muted); font-weight: 400; font-size: var(--t-md); margin-right: var(--s1); }
+.crumb { color: var(--muted); font-weight: 400; font-size: var(--t-md); margin-right: var(--s1); }
 .readonly { display: flex; align-items: center; gap: var(--s2); min-height: var(--tap); padding: 0 var(--s2); color: var(--muted); font-size: var(--t-sm); }
 .readonly .grow { flex: 1; }
-body.split .back.up { display: inline-flex; }
+/* Beside the list, a back link that leads somewhere the list is not (a subagent's parent, the board) stays. */
+body.split .back.up, body.split .back.to-board { display: inline-flex; }
 
 /* Session card sheet */
 .card-sheet, .card-body { display: flex; flex-direction: column; gap: var(--s3); }
@@ -725,6 +733,9 @@ body.split .back.up { display: inline-flex; }
 .card-fields { display: flex; flex-direction: column; gap: var(--s2); }
 .card-field { display: grid; grid-template-columns: var(--label-col) 1fr; column-gap: var(--s2); align-items: baseline; font-size: var(--t-sm); }
 .card-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* A key's label is a control's name: its field widens the label column instead of clipping it. */
+.card-field:has(> .sub-key) { grid-template-columns: minmax(var(--label-col), max-content) 1fr; align-items: center; }
+.card-field > .sub-key { overflow: visible; }
 .card-value { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .card-value strong { font-size: var(--t-md); font-weight: 600; }
 .card-value .live { font-family: var(--mono); font-size: var(--t-xs); }
@@ -819,6 +830,9 @@ body.split #side .plate:has(> [aria-current="page"]) { box-shadow: inset 0 0 0 1
 /* Views: the board and usage are full screens of their own; the list pane hides while one shows. */
 .view-band .band-row { gap: var(--s2); }
 .view-band .band-name { flex: 0 1 auto; margin-right: auto; }
+/* The board's filters take their own row under its keys once applied, so Search and Close never leave the band. */
+.view-band .band-row:has(> .board-chips) { flex-wrap: wrap; }
+.view-band .board-chips { order: 9; flex: 1 0 100%; padding-bottom: var(--skirt); }
 .view-close.back { margin-left: calc(var(--s3) * -1); border: 0; background: none; padding: 0; cursor: pointer; }
 body.view-board #app { max-width: none; }
 /* Repo headings replace the tier headings: the name in muted bold, its request and fault counts beside it. */

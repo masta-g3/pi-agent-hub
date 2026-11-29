@@ -2090,7 +2090,7 @@
   - agent-work/tickets/web-parity/design-spec.md
   completed_at: '2026-11-29'
 - id: web-parity-007
-  status: pending
+  status: done
   title: Test and judge
   subtitle: User stories and blind screenshot judge
   description: Tester agents compare the dashboard and web app on real sessions and
@@ -2102,11 +2102,12 @@
   - web-parity-005
   - web-parity-006
   - web-parity-008
-  plan_file: agent-work/plans/web-parity-007.md
+  plan_file: agent-work/history/20261129_web-parity-007_test_and_judge.md
   references:
   - agent-work/plans/web-parity-000.md
   - agent-work/decks/web-parity-mockups.html
   - agent-work/tickets/web-parity/design-spec.md
+  completed_at: '2026-11-29'
 - id: web-parity-008
   status: done
   title: Session actions

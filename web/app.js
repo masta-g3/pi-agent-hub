@@ -12,7 +12,12 @@ const TIME_GAP_MS = 5 * 60_000;    // a turn shows its time only after a pause t
 const WRITE_TIMEOUT_MS = 15_000;
 // Fork and compact can outlast the usual deadline; the server answers once the fork exists or the compaction ends.
 const FORK_TIMEOUT_MS = 30_000;
+// The receipt's Undo key fades after this; `z` and the palette's entry keep the token while the server can still use it.
 const UNDO_RECEIPT_MS = 8_000;
+// The server's `UNDO_TTL_MS` (src/web/server.ts): an undo token is spent or forgotten there after ten minutes.
+const UNDO_TOKEN_MS = 10 * 60_000;
+// The dashboard's receipt words for a reply delivered while the agent works.
+const DELIVERY_RECEIPTS = { steer: "Steer requested", followUp: "Queued" };
 const INLINE_CARD_LIMIT = 8;
 const TIER_LABELS = { "needs-you": "NEEDS YOU", health: "HEALTH", new: "NEW", active: "ACTIVE", quiet: "QUIET", backlog: "BACKLOG", archived: "ARCHIVED" };
 // The dashboard card's list marks, so the phone reads the same.
@@ -380,29 +385,38 @@ async function write(session, action, body, what, { onAccepted, timeout, gone = 
 }
 
 let undoTimer;
-/** The page forgets its token: the receipt that offered it keeps its text and loses the key. */
+/** The receipt that offered the token keeps its text and loses the key. */
+function fadeUndoKey(undo) {
+  const receipt = state.receipts.get(undo.sessionId);
+  if (receipt?.undo === undo.token) state.receipts.set(undo.sessionId, { kind: receipt.kind, text: receipt.text });
+}
+
+/** The page forgets its token. */
 function dropUndo() {
   const undo = state.undo;
   if (!undo) return;
   clearTimeout(undoTimer);
   state.undo = undefined;
-  const receipt = state.receipts.get(undo.sessionId);
-  if (receipt?.undo === undo.token) state.receipts.set(undo.sessionId, { kind: receipt.kind, text: receipt.text });
+  fadeUndoKey(undo);
 }
 
-/** An accepted answer that carries an undo token: the receipt names the change and offers Undo for a short time. */
+/** The page's token while the server can still accept it; an expired one is forgotten here. Page memory only. */
+function liveUndo() {
+  if (state.undo && Date.now() >= state.undo.until) dropUndo();
+  return state.undo;
+}
+
+/**
+ * An accepted answer that carries an undo token: the receipt names the change and offers Undo for a short time; `z`
+ * and the palette's entry keep it until the server's lifetime ends or another undoable change replaces it.
+ */
 function undoable(sessionId) {
   return (data) => {
     if (!data.undo) return undefined;
     dropUndo();
-    const undo = { token: data.undo.token, label: data.undo.label, sessionId, until: Date.now() + UNDO_RECEIPT_MS };
+    const undo = { token: data.undo.token, label: data.undo.label, sessionId, title: rows().find((row) => row.id === sessionId)?.title, until: Date.now() + UNDO_TOKEN_MS };
     state.undo = undo;
-    undoTimer = setTimeout(() => {
-      if (state.undo !== undo) return;
-      dropUndo();
-      render();
-      if (state.palette) renderPalette();
-    }, UNDO_RECEIPT_MS);
+    undoTimer = setTimeout(() => { fadeUndoKey(undo); render(); }, UNDO_RECEIPT_MS);
     return { kind: "accepted", text: undo.label, undo: undo.token };
   };
 }
@@ -410,8 +424,8 @@ function undoable(sessionId) {
 /** Undo, `z` and the palette's entry: send the token once; the server says whether it still applies. */
 async function undoLast() {
   const undo = state.undo;
-  // A late timer never leaves a usable token: the window is checked here too.
-  if (undo && Date.now() >= undo.until) { dropUndo(); render(); return undefined; }
+  // A late timer never leaves a usable token: the lifetime is checked here too.
+  if (undo && !liveUndo()) { render(); if (state.palette) renderPalette(); return undefined; }
   if (!undo || state.pending.has(undo.sessionId) || state.stale) return undefined;
   dropUndo();
   state.pending.add(undo.sessionId);
@@ -421,8 +435,11 @@ async function undoLast() {
   // Not a session path: the token names the change.
   const answer = await post("/api/undo", { token: undo.token });
   state.pending.delete(undo.sessionId);
-  state.receipts.set(undo.sessionId, answer.kind === "accepted" ? { kind: "accepted", text: `Undone · ${undo.label}` } : receiptOf(answer));
+  const receipt = answer.kind === "accepted" ? { kind: "accepted", text: `Undone · ${undo.label}` } : receiptOf(answer);
+  state.receipts.set(undo.sessionId, receipt);
   render();
+  // `z` and the palette reach a change on another session: the short line names it, as its dock is not in view.
+  if (viewKey() !== undo.sessionId) showStatus(`${undo.title} · ${receipt.text}`);
   if (viewKey() === undo.sessionId) void loadDetail();
   return answer.kind;
 }
@@ -804,13 +821,13 @@ function removeFilter(filter) {
 }
 
 /** The applied filters as removable chips, in the order applied: in the meter row and in the palette's field. */
-function filterChips(after) {
+function filterChips(after, { grouping = true } = {}) {
   // The hit box is 44px of padding around a small face, so the chip sits on the count's line at the count's size.
   const chip = (name, label, remove) => h("button", { class: "filter-chip", type: "button", "aria-label": `Remove ${name}`, onclick: () => { remove(); after?.(); } },
     h("span", { class: "chip-face" }, h("span", { class: "chip-label" }, label), h("span", { class: "chip-x", "aria-hidden": "true" }, "×")));
   return [...state.filters.map((filter) => chip(filterLabel(filter), chipLabel(filter), () => removeFilter(filter))),
     // Grouping is not a filter, but it is removed the same way.
-    state.byRepo && chip(REPO_GROUPING, "By repo", () => toggleRepo())].filter(Boolean);
+    grouping && state.byRepo && chip(REPO_GROUPING, "By repo", () => toggleRepo())].filter(Boolean);
 }
 
 const REPO_GROUPING = "Group by repo";
@@ -907,12 +924,16 @@ function stepSession(delta) {
   side.querySelector('[aria-current="page"]')?.scrollIntoView({ block: "nearest" });
 }
 
+/** The state of a session's history entry opened from the list or the board: Back steps back, and names the board. */
+const entryFrom = () => ({ fromList: true, ...(pageView() === "board" ? { fromBoard: true } : {}) });
+
 /** From a session, the new one takes its history entry, so Back still leads to the list. */
 function openSession(id) {
   // The open session keeps its transcript and place; from one of its subagents the row returns to it.
   if (id === route() && !childRoute()) return;
   if (route()) history.replaceState(history.state, "", `#/s/${id}`);
-  else history.pushState({ fromList: true }, "", `#/s/${id}`);
+  // From the board, Back names the board it returns to.
+  else history.pushState(entryFrom(), "", `#/s/${id}`);
   onRoute();
 }
 
@@ -1296,7 +1317,7 @@ function composer(session, interaction, blocked, stepSlot) {
       state.sent = [...state.sent, reply];
       state.chat.following = true;
     }
-    const result = await write(session, "reply", { ...target(session), text: wire, delivery });
+    const result = await write(session, "reply", { ...target(session), text: wire, delivery }, DELIVERY_RECEIPTS[delivery]);
     if (reply) {
       state.sent = result === "accepted" || result === "unknown"
         ? state.sent.map((entry) => entry.localId === reply.localId ? { ...entry, status: result } : entry)
@@ -1319,7 +1340,7 @@ function composer(session, interaction, blocked, stepSlot) {
     busy
       ? [h("button", { class: "send ghost", type: "button", disabled: blocked, title: "Deliver after the agent finishes", onclick: send("followUp") }, "Queue"),
          h("button", { class: "send", type: "button", disabled: blocked, title: "Deliver now, while it works", onclick: send("steer") }, "Steer"),
-         h("button", { class: "send stop", type: "button", disabled: blocked, title: "Interrupt the agent", onclick: () => write(session, "stop", target(session)) }, "Stop")]
+         h("button", { class: "send stop", type: "button", disabled: blocked, title: "Interrupt the agent", onclick: () => write(session, "stop", target(session), "Stop requested") }, "Stop")]
       : h("button", { class: "send", type: "button", disabled: blocked, onclick: send("send") }, "Send"));
   /** While the agent works, an empty box offers Stop; with text it offers Queue and Steer. */
   function offer() {
@@ -1510,7 +1531,8 @@ function fitReadout(root) {
 function backLink(parent) {
   // A subagent's view steps back to its parent, beside the list too.
   if (parent) return h("a", { class: "back up", href: `#/s/${parent.id}`, "aria-label": `Back to ${parent.title}`, onclick: openParent }, "‹");
-  return h("a", { class: "back", href: "#/", "aria-label": "Back to inbox", onclick: (event) => {
+  const board = Boolean(history.state?.fromBoard);
+  return h("a", { class: `back${board ? " to-board" : ""}`, href: board ? "#/board" : "#/", "aria-label": board ? "Back to board" : "Back to inbox", onclick: (event) => {
     // Opened from the list: step back, so the list returns where it was and Back does not loop.
     if (!history.state?.fromList) return;
     event.preventDefault();
@@ -1531,10 +1553,10 @@ function renderDetail() {
     h("div", { class: "band-row" }, backLink(parent), sideOff && sideToggle(),
       // The whole identity opens the card, as a chat's header opens its info.
       session ? h("button", { class: "band-id", type: "button", "aria-label": `${session.title}, session card`, onclick: () => toggleSummary(detail.id) },
-        h("span", { class: "band-name-row" }, parent && h("span", { class: "crumb" }, `${parent.title} /`), h("span", { class: "band-name", title: session.title }, session.title)))
+        h("span", { class: "band-name-row" }, parent && h("span", { class: "crumb" }, h("span", { class: "crumb-name" }, parent.title), h("span", { class: "crumb-sep" }, " /")), h("span", { class: "band-name", title: session.title }, session.title)))
         : h("span", { class: "band-fill" }),
       // Synced in place: a request elsewhere never rebuilds the band under a press.
-      h("span", { class: "next-slot" }),
+      h("span", { class: `next-slot${parent ? " in-child" : ""}` }),
       h("button", { class: "icon-btn find", type: "button", "aria-label": "Search", title: `All actions (${MOD}K)`, onclick: () => openPalette() }, "⌕"),
       connection(true)),
     staleBanner(),
@@ -2204,7 +2226,7 @@ function cardActions(live, shown, card, { blocked, idle, host }) {
   const close = host === "sheet" && h("button", { class: "btn quiet", type: "button", onclick: () => settings.close() }, "Close");
   const key = (label, onclick, title) => h("button", { class: "btn", type: "button", disabled: blocked, title, onclick }, label);
   const first = resumable(shown) ? key("Restart…", () => openPalette({ step: "restart" }), "Restart (r)")
-    : idle ? key("Compact", () => write(live, "reply", { ...target(shown), text: "/compact", delivery: "send" }), "Summarize the conversation to free context") : undefined;
+    : idle ? key("Compact", () => write(live, "reply", { ...target(shown), text: "/compact", delivery: "send" }, "Compact"), "Summarize the conversation to free context") : undefined;
   const second = card.section === "active" ? key("Archive…", () => openPalette({ step: "archive" }), "Archive (A)")
     : key("Restore", () => write(live, "restore", { piSessionId: shown.piSessionId, bucket: card.section, ...(shown.closure ? { closure: shown.closure } : {}) }, undefined, { onAccepted: undoable(live.id) }), "Restore active (U)");
   const all = h("button", { class: "btn all-actions", type: "button", onclick: () => openPalette() }, "All actions", h("kbd", { class: "hint", "aria-hidden": "true" }, `${MOD}K`));
@@ -2274,7 +2296,7 @@ function showStatus(text) {
 function runAction(action, shown) {
   const session = { id: shown.id };
   const bound = { piSessionId: shown.piSessionId, instanceId: shown.instanceId };
-  const reply = (text) => write(session, "reply", { ...bound, text, delivery: "send" });
+  const reply = (text, what) => write(session, "reply", { ...bound, text, delivery: "send" }, what);
   if (ACTION_STEPS[action.name]) { openPalette({ step: ACTION_STEPS[action.name], actions: state.palette?.actions, shown }); return; }
   closePalette();
   const run = {
@@ -2287,7 +2309,7 @@ function runAction(action, shown) {
     backlog: () => write(session, "backlog", { piSessionId: shown.piSessionId, section: shown.section }, undefined, { onAccepted: undoable(shown.id) }),
     restore: () => write(session, "restore", { piSessionId: shown.piSessionId, bucket: shown.section, ...(shown.closure ? { closure: shown.closure } : {}) }, undefined, { onAccepted: undoable(shown.id) }),
     "web:undo": () => undoLast(),
-    "web:compact": () => reply("/compact"),
+    "web:compact": () => reply("/compact", "Compact"),
     "web:reload": () => reply("/reload"),
   }[action.name];
   // A write's promise, so a direct key holds until it settles.
@@ -2489,12 +2511,15 @@ function textStep(entry, step) {
     h("div", { class: "pal-step-keys" }, h("button", { class: "btn quiet", type: "button", onclick: () => leaveStep(entry) }, "Cancel"), submit));
 }
 
-/** A fork exists once the server answers: open it, with the receipt (and any late step's note) on both sessions. */
+/**
+ * A fork exists once the server answers: the receipt (and any late step's note) goes on both sessions. The fork opens
+ * only while the reader is still on the source's conversation; an answer that arrives later never moves them.
+ */
 function forked(source, data) {
   if (!data.id) return { kind: "unknown", text: "Delivery unknown · Check the list before retrying" };
   const receipt = { kind: "accepted", text: data.note ?? ["Accepted", "Forked", clock()].join(" · ") };
   state.receipts.set(data.id, receipt);
-  if (route() === source.id || !route()) openSession(data.id);
+  if (viewKey() === source.id) openSession(data.id);
   return receipt;
 }
 
@@ -2528,7 +2553,7 @@ function paletteItems(entry) {
   }
   const listed = entry.shown ? (entry.actions ?? []).filter((action) => action.name !== "delete") : [];
   // Undo is the page's own entry, listed only while this page holds a live token; Delete stays last.
-  const undo = entry.shown && entry.actions && state.undo ? [{ name: "web:undo", label: `Undo: ${state.undo.label}`, hint: "undo the last lifecycle, group or read change", key: "z", enabled: true }] : [];
+  const undo = entry.shown && entry.actions && liveUndo() ? [{ name: "web:undo", label: `Undo: ${state.undo.label}`, hint: "undo the last lifecycle, group or read change", key: "z", enabled: true }] : [];
   const actions = entry.shown ? [...listed, ...undo, ...(entry.actions ?? []).filter((action) => action.name === "delete")].filter((action) => hit(action.label, action.hint)).map((action) => ({
     group: "actions", id: `a:${action.name}:${action.index ?? ""}`, label: action.label, hint: action.hint, key: action.key, reason: action.enabled ? undefined : action.reason,
     detail: action.name === "web:undo" && state.undo.sessionId !== entry.shown.id ? rows().find((row) => row.id === state.undo.sessionId)?.title : undefined,
@@ -2678,7 +2703,9 @@ function viewBand(view, extra) {
 
 function renderView(view) {
   if (view === "board") {
-    sync(app, [["band", JSON.stringify([state.stale, view]), () => viewBand("board")], ["board", JSON.stringify([state.snapshot?.board ?? null, rows()]), () => boardView()]]);
+    const filters = state.filters.map(filterLabel);
+    sync(app, [["band", JSON.stringify([state.stale, view, filters]), () => viewBand("board", filtering() && h("span", { class: "filter-chips board-chips", role: "group", "aria-label": "Filters" }, filterChips(undefined, { grouping: false })))],
+      ["board", JSON.stringify([state.snapshot?.board ?? null, rows(), filters]), () => boardView()]]);
     fitRows(app.hubParts.get("board").el);
   } else {
     const entry = state.usage;
@@ -2690,6 +2717,7 @@ function renderView(view) {
 /**
  * The dashboard's board: one lane per workflow step (an empty one keeps its heading), then OTHER ACTIVE; cards are the
  * list's rows, grouped under muted group subheadings. Read only: a tap opens the session; nothing here is stored.
+ * The list's filters apply to the cards, as the dashboard's board keeps its filter; a lane they thin reads `shown/total`.
  */
 function boardView() {
   const byId = new Map(rows().map((row) => [row.id, row]));
@@ -2697,11 +2725,12 @@ function boardView() {
   if (!state.snapshot) return h("main", { class: "board" }, h("p", { class: "empty" }, "Loading sessions…"));
   if (!board) return h("main", { class: "board" }, h("p", { class: "empty" }, "No workflow sessions are Active."));
   return h("main", { class: "board" }, board.lanes.map((lane) => {
-    const cards = lane.sessions.map((id) => byId.get(id)).filter(Boolean);
+    const cards = lane.sessions.map((id) => byId.get(id)).filter((card) => card && (!filtering() || passes(card, "active")));
+    const count = cards.length < lane.count ? `${cards.length}/${lane.count}` : String(lane.count);
     const groups = new Map();
     for (const card of cards) { if (!groups.has(card.group)) groups.set(card.group, []); groups.get(card.group).push(card); }
     return h("section", { class: `lane${cards.length ? "" : " empty-lane"}`, "aria-label": lane.title },
-      h("h2", { class: "lane-head" }, h("span", { class: "lane-name mono" }, lane.short ?? lane.title), " ", h("span", { class: "tier-count" }, String(lane.count))),
+      h("h2", { class: "lane-head" }, h("span", { class: "lane-name mono" }, lane.short ?? lane.title), " ", h("span", { class: "tier-count" }, count)),
       [...groups].map(([group, items]) => [
         group ? h("p", { class: "gsub" }, group) : undefined,
         h("ul", {}, items.map((card) => listRow(card, undefined, true))),
@@ -2868,8 +2897,8 @@ function openFromList(event) {
   if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
   event.preventDefault();
   const href = event.currentTarget.getAttribute("href");
-  // Beside the chat, a row switches sessions; it does not stack history entries.
-  if (split()) { openSession(href.slice(4)); return; }
+  // Beside the chat a row switches sessions without stacking entries; from the board, `openSession()` decides the history entry.
+  if (split() || pageView() === "board") { openSession(href.slice(4)); return; }
   history.pushState({ fromList: true }, "", href);
   onRoute();
 }
@@ -2998,6 +3027,10 @@ function helpSheet() {
       [["p"], "Write a reply"],
       [[">"], "Next skill"],
       [["i"], "Session summary"],
+      [[], "Stop turn: Stop in the reply box, with the agent working and the box empty"],
+      [[], "Compact: in the summary, or All actions"],
+      [[], "Open a subagent: ↳N on the readout, SUB in the summary, or its row in the list"],
+      [[], "Model and effort: the model on the readout"],
       [["a"], "Mark the request read"],
       [["A"], "Archive…"],
       [["B"], "Backlog"],
@@ -3049,13 +3082,17 @@ function helpSheet() {
     ]],
     ["Session", [
       ["The title or the readout", "Session summary"],
-      ["↳N on the readout", "Subagents"],
+      ["↳N on the readout, or SUB in the summary", "Open a subagent"],
       ["The model on the readout", "Model and effort"],
       ["Mark read", "Clear the request shown"],
+      ["Stop in the reply box", "Stop turn, while the agent works and the box is empty"],
+      ["Compact in the summary", "Summarize the conversation to free context"],
+      ["All actions", "Rename, Move group, Restart, Fork, Fork and compact, Archive, Backlog, Restore, Delete"],
+      ["Undo on a receipt, or All actions", "Undo the last archive, backlog, restore, group move or mark read"],
     ]],
     ["Answer", [
-      ["An option", "Choose it and move on"],
-      ["Type an answer, then Return", "Next question, or send once all are answered"],
+      ["An option", "Choose it; in the list one choice opens the next question; Send answer sends once all are answered"],
+      ["Type an answer, then Next or Send answer", "Next question, or send once all are answered"],
       ["Add a note", "A note for the agent; never an answer"],
     ]],
     ["Views", [
@@ -3073,7 +3110,8 @@ function helpSheet() {
   return h("div", { class: "sheet help" }, h("h2", {}, HELP),
     groups.map(([name, items]) => h("section", {}, h("h3", { class: "label" }, name),
       h("ul", { class: "keys" }, items.filter(Boolean).map(([what, label]) => desk.matches
-        ? h("li", {}, h("span", {}, label), keys(what))
+        // A keyless row, as the dashboard's Help lists Stop turn and Compact: the label says where the control is.
+        ? h("li", {}, h("span", {}, label), what.length ? keys(what) : undefined)
         : h("li", {}, h("span", { class: "key-control" }, what), h("span", { class: "muted" }, label)))))),
     closeButton());
 }
@@ -3089,7 +3127,9 @@ async function openNewSession() {
   catch (error) { if (current()) openSheet("New session", () => h("div", { class: "sheet" }, h("h2", {}, "New session"), h("p", { class: "receipt rejected" }, `Unavailable · ${error.message}`), closeButton())); return; }
   // Closed, or replaced by another sheet, while the list loaded.
   if (!current()) return;
-  const form = { cwd: undefined, group: "", touched: false, receipt: undefined, busy: false };
+  // As the dashboard starts with the selected session's group: the list's group, when one group filter names it.
+  const groups = state.filters.filter((filter) => filter.kind === "group");
+  const form = { cwd: undefined, group: groups.length === 1 ? groups[0].value : "", touched: groups.length === 1, receipt: undefined, busy: false };
   const draw = () => current() && openSheet("New session", () => {
     const group = h("input", { class: "field", type: "text", autocomplete: "off", list: "groups", value: form.group, "aria-label": "Group", placeholder: "Group",
       oninput: (event) => { form.group = event.target.value; form.touched = true; submit.disabled = !ready(); } });
@@ -3111,7 +3151,7 @@ async function openNewSession() {
         // The user moved on while it started; the new session is in the list.
         if (!current()) return;
         settings.close();
-        history.pushState({ fromList: true }, "", `#/s/${result.id}`);
+        history.pushState(entryFrom(), "", `#/s/${result.id}`);
         onRoute();
         return;
       }
