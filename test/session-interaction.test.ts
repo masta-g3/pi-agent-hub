@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, rm, stat, writeFile } from "node:fs/promises";
 import { EventEmitter, once } from "node:events";
 import { startSessionInteraction, type InteractionAdapter } from "../src/extension/session-interaction.js";
-import { requestSessionInteraction, interactionSocketPath, parseInteractionRequest, parsePendingQuestions, thinkingLevels, INTERACTION_BYTE_CAP, MODEL_ID_CHARS, MODEL_LIST_MAX, SKILL_LIST_MAX, SKILL_DESCRIPTION_CHARS, type InteractionRequest, type PiModelInfo, type SessionInteractionState, type SessionModels } from "../src/core/session-interaction.js";
+import { requestSessionInteraction, interactionSocketPath, LAST_MESSAGE_CHARS, parseInteractionRequest, parsePendingQuestions, thinkingLevels, INTERACTION_BYTE_CAP, MODEL_ID_CHARS, MODEL_LIST_MAX, SKILL_LIST_MAX, SKILL_DESCRIPTION_CHARS, type InteractionRequest, type PiModelInfo, type SessionInteractionState, type SessionModels } from "../src/core/session-interaction.js";
 
 test("bridge binds identities, pages branches, and guards/replays configured dispatch", async () => {
   const dir = await mkdtemp("/tmp/hc13.");
@@ -357,7 +357,7 @@ test("/compact and /reload run Pi's own commands while idle, and never reach the
   const sent: string[] = [];
   let commands: { name: string; source: string }[] = [];
   const f = await fixture({ isIdle: () => idle, getCommands: () => commands, sendUserMessage: (text) => { sent.push(text); },
-    compact: (instructions) => { ran.push(`compact:${instructions ?? ""}`); }, reload: () => { ran.push("reload"); } });
+    compact: (instructions, done) => { ran.push(`compact:${instructions ?? ""}`); done.onComplete(); }, reload: () => { ran.push("reload"); } });
   try {
     await f.request({ kind: "send-message", text: "/compact", delivery: "send" });
     await f.request({ kind: "send-message", text: " /compact keep the test plan ", delivery: "send" });
@@ -375,6 +375,20 @@ test("/compact and /reload run Pi's own commands while idle, and never reach the
     await f.request({ kind: "send-message", text: "/compact", delivery: "send" });
     assert.deepEqual(sent, ["/compactor", "/compact"]);
     assert.equal(ran.length, 3);
+  } finally { await f.close(); }
+});
+
+test("/compact passes Pi's immediate refusal back, and accepts a compaction still running after a short wait", async () => {
+  let refuse = true;
+  const f = await fixture({ compact: (_instructions, done) => {
+    if (refuse) setTimeout(() => done.onError(new Error("Nothing to compact (session too small)")), 50);
+  } });
+  try {
+    await assert.rejects(f.request({ kind: "send-message", text: "/compact", delivery: "send" }), /Nothing to compact \(session too small\)/);
+    refuse = false;
+    const started = Date.now();
+    assert.deepEqual(await f.request({ kind: "send-message", text: "/compact", delivery: "send" }), { accepted: true });
+    assert.ok(Date.now() - started < 5_000, "answers before the client gives up");
   } finally { await f.close(); }
 });
 
@@ -542,6 +556,30 @@ test("identify names only the managed id and returns the bridge's identity and n
     assert.deepEqual(identity, { piSessionId: "pi", instanceId: f.server.target.instanceId });
     await assert.rejects(requestSessionInteraction({ version: 1, id: "who", managedId: "other", kind: "identify" }, f.env), /unavailable|ENOENT|socket/i);
     assert.equal(parseInteractionRequest({ version: 1, id: "who", managedId: "managed", kind: "identify", piSessionId: "pi", instanceId: "x" }), undefined, "identify carries no target");
+  } finally { await f.close(); }
+});
+
+test("every item shape the conversation reader produces passes the request path, including a compaction", async () => {
+  const at = "2026-11-28T18:00:00.000Z";
+  const question = { question: "Which?", options: [{ label: "A", description: "" }, { label: "B", description: "" }] };
+  const branch = [
+    { type: "message", id: "u1", timestamp: at, message: { role: "user", content: [{ type: "text", text: "start" }] } },
+    { type: "message", id: "a1", timestamp: at, message: { role: "assistant", content: [{ type: "text", text: "on the way" }, { type: "toolCall", id: "t1", name: "bash", arguments: {} }] } },
+    { type: "message", id: "a2", timestamp: at, message: { role: "assistant", content: [{ type: "toolCall", id: "q1", name: "ask_user_question", arguments: { questions: [question] } }] } },
+    { type: "message", id: "r1", timestamp: at, message: { role: "toolResult", toolName: "ask_user_question", toolCallId: "q1", details: { cancelled: false, answers: [{ questionIndex: 0, question: "Which?", kind: "option", answer: "A" }] } } },
+    { type: "compaction", id: "c1", timestamp: at, tokensBefore: 152_000 },
+    { type: "message", id: "a3", timestamp: at, message: { role: "assistant", content: [{ type: "text", text: "x".repeat(70 * 1024) }] } },
+  ];
+  const f = await fixture({ getBranch: () => branch });
+  try {
+    const page = await f.request({ kind: "read", limit: 20 }) as { items: { id: string; role: string; interim?: true; truncated?: boolean; toolCallId?: string }[] };
+    assert.deepEqual(page.items.map((item) => [item.id, item.role]), [["u1", "user"], ["a1", "assistant"], ["a2:question:q1", "question"], ["r1", "answer"], ["c1", "compaction"], ["a3", "assistant"]]);
+    assert.equal(page.items[1]!.interim, true);
+    assert.equal(page.items[2]!.toolCallId, "q1");
+    assert.equal(page.items[5]!.truncated, true);
+    // The card's SAID at its cap, with the ellipsis the reader adds.
+    const state = await f.request({ kind: "state" }) as SessionInteractionState;
+    assert.equal([...state.lastMessage!].length, LAST_MESSAGE_CHARS + 1);
   } finally { await f.close(); }
 });
 

@@ -63,8 +63,11 @@ const app = document.getElementById("app");
 const side = document.getElementById("side");
 // From this width the list stays beside the open session, unless the reader hid it.
 const roomy = matchMedia("(min-width: 900px)");
-// From this width the summary opens in place under the readout; below it, as a sheet.
-const pad = matchMedia("(min-width: 820px)");
+// The tablet step, so a portrait iPad (768 or 810 wide) gets it: the summary opens in place under the readout,
+// panels are popovers, and the readout and reply box add context and model. Below it, a phone. `web/app.css` repeats
+// it as `(min-width: 760px)`, since a media query cannot read a variable.
+const TABLET = 760;
+const pad = matchMedia(`(min-width: ${TABLET}px)`);
 // A hardware keyboard: Enter sends. A touch keyboard keeps Enter for a new line.
 const desk = matchMedia("(hover: hover) and (pointer: fine)");
 // Ctrl+K and Ctrl+B move the caret in a macOS text box, so Apple devices use Command.
@@ -302,8 +305,11 @@ async function loadEarlier() {
   if (current && page && was !== undefined && now !== undefined) window.scrollBy(0, now - was);
 }
 
-/** Every write shows a receipt and is sent once; a lost response is unknown, never retried. Returns the receipt kind. */
-async function write(session, action, body) {
+/**
+ * Every write shows a receipt and is sent once; a lost response is unknown, never retried. Returns the receipt kind.
+ * `what` names the change on an accepted receipt, where the page has no other sign of it yet.
+ */
+async function write(session, action, body, what) {
   if (state.pending.has(session.id) || state.stale) return undefined;
   state.pending.add(session.id);
   // A read that began before this write cannot show its effect.
@@ -316,7 +322,7 @@ async function write(session, action, body) {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(WRITE_TIMEOUT_MS),
     });
     const result = await response.json().catch(() => ({}));
-    if (response.ok) receipt = { kind: "accepted", text: `Accepted · ${clock()}` };
+    if (response.ok) receipt = { kind: "accepted", text: ["Accepted", what, clock()].filter(Boolean).join(" · ") };
     else if (response.status === 504) receipt = { kind: "unknown", text: "Delivery unknown · Check Pi before retrying" };
     else receipt = { kind: "rejected", text: `Rejected · ${result.error ?? `HTTP ${response.status}`}` };
   } catch {
@@ -351,11 +357,14 @@ function receiptLine(sessionId) {
   return receipt && h("div", { class: `receipt ${receipt.kind}`, role: "status" }, receipt.text);
 }
 
+const manyGroups = () => new Set(rows().map((row) => row.group)).size > 1;
+
 function meta(session) {
   const parts = [];
   if (session.closure) parts.push(CLOSURE_LABELS[session.closure]);
   else if ((session.stepShort || session.step) && !session.attention) parts.push(h("span", { class: "step" }, session.stepShort || session.step));
-  if (session.attention && session.group) parts.push(session.group);
+  // As on the dashboard's roster: the group tells same-titled sessions apart once there is more than one.
+  if (session.group && (session.attention || manyGroups())) parts.push(h("span", { class: "group" }, session.group));
   if (session.runningSubagents) parts.push(h("span", { class: "live" }, `↳${session.runningSubagents}`));
   if (session.hiddenChildRequests) parts.push(h("span", { class: "request" }, `?${session.hiddenChildRequests} child`));
   if (session.age) parts.push(session.age);
@@ -461,7 +470,7 @@ function inlineActions(session) {
             if (!current) return;
             const sent = await write(session, "answer", { ...target(session), toolCallId: request.toolCallId, requestId: inline.requestId, answers: current });
             if (sent === "accepted") { state.inline.delete(session.id); state.forms.delete(`${session.id}:${request.toolCallId}`); }
-          } }, answers ? sendLabel : "Answer each question")
+          } }, sendLabel)
         : h("button", { class: "send ghost", type: "button", disabled: busy || !answered(question, entry), onclick: next }, "Next")));
 }
 
@@ -758,7 +767,7 @@ function requestBlock(session, interaction) {
           state.forms.delete(`${session.id}:${request.toolCallId}`);
           // The list card's copy of this questionnaire is answered too.
           if (state.inline.get(session.id)?.request?.toolCallId === request.toolCallId) state.inline.delete(session.id);
-        } }, answers ? "Send answer" : "Answer every question to send")]);
+        } }, "Send answer")]);
     }
   } else if (pending.length) {
     parts.push(["unavailable", interaction.answerUnavailable, () => h("p", { class: "notice" }, `${interaction.answerUnavailable ?? "Direct answering unavailable"}. Open this session in Pi to answer.`)]);
@@ -870,7 +879,7 @@ function composer(session, interaction, blocked) {
   }
   offer();
   suggest();
-  // Model and effort: two keys beside the box from 820; on a phone one tool row under it while it has focus.
+  // Model and effort: two keys beside the box from 760; on a phone one tool row under it while it has focus.
   const keys = h("div", { class: "model-keys" });
   const tools = h("div", { class: "tools" });
   row.prepend(keys);
@@ -892,6 +901,14 @@ function composer(session, interaction, blocked) {
       ...use ? [h("span", { class: "ro-label" }, "CTX"), meter(use.percent, 100, use.percent >= CONTEXT_HIGH), h("span", { class: "count" }, `${use.percent}%`)] : []);
   };
   return compose;
+}
+
+/**
+ * A press on any dock button keeps focus where it is. The tool row shows only while the reply box has focus, so a
+ * press that moved focus would grow or shrink the dock and move the button away before release. Keys still work.
+ */
+function keepDockFocus(event) {
+  if (event.target.closest?.("button")) event.preventDefault();
 }
 
 function readChip(session, blocked) {
@@ -990,7 +1007,7 @@ function stepPosition(session) {
 
 /**
  * The readout under the title: the session's instruments on one line. Narrow widths drop the task cells, then the
- * step position, then the subagent count; the state never drops. From 820 it adds the context meter and the model.
+ * step position, then the subagent count; the state never drops. From 760 it adds the context meter and the model.
  */
 function readout(session, model, key, subs) {
   const step = stepPosition(session);
@@ -1035,7 +1052,9 @@ function renderDetail() {
   const parent = childRoute() ? detail?.data?.parent : undefined;
   // The list snapshot is fresher than the last detail fetch for everything it carries.
   const session = detail?.data && (parent ? detail.data.session : rows().find((row) => row.id === detail.id) ?? detail.data.session);
-  const model = detail?.data?.card?.model;
+  // The readout keeps the short tag; the summary names the full model.
+  const card = detail?.data?.card;
+  const model = card?.modelTag && [card.modelTag, card.thinking].filter(Boolean).join(" ");
   // The readout's inputs join this part only: a readout change never rebuilds the transcript or the composer.
   const head = session && [session.title, session.status, session.attention?.kind, session.step, session.stepShort, session.steps, session.runningSubagents, session.progress, session.contextUse, model, Boolean(state.cards.get(detail.id)?.drop), parent?.title];
   const band = ["band", JSON.stringify([state.stale, state.stale ? ageSince(state.snapshotAt) : "", head, roomy.matches, sideOff, pad.matches]), () => h("header", { class: "band chat-band" },
@@ -1055,9 +1074,9 @@ function renderDetail() {
     return;
   }
   sync(app, [band,
-    // From 820 the summary has a place in the page: under the readout when opened, or in the margin when the chat has room.
+    // From 760 the summary has a place in the page: under the readout when opened, or in the margin when the chat has room.
     ["card", "card", pad.matches && detail.data.card && (() => h("aside", { class: "card-host", tabIndex: -1, "aria-label": "Session summary" }))],
-    ["body", "body", () => h("main", { class: "detail transcript" })], ["dock", "dock", () => h("footer", { class: "dock" })]]);
+    ["body", "body", () => h("main", { class: "detail transcript" })], ["dock", "dock", () => h("footer", { class: "dock", onpointerdown: keepDockFocus })]]);
   // The drop-down and the margin card stick under the band, whose height changes with the readout and banners.
   document.documentElement.style.setProperty("--band-h", `${app.hubParts.get("band").el.offsetHeight}px`);
   const placed = app.hubParts.get("card")?.el;
@@ -1176,7 +1195,8 @@ function renderDetail() {
     ["closed", `${open}:${unavailable}:${resumable(session)}:${blocked}`, !open && (() => resumable(session)
       ? h("div", { class: "closed" }, h("p", { class: "notice grow" }, session.status === "error" ? "Session stopped with an error." : "Session is not running."),
           h("button", { class: "send", type: "button", disabled: blocked, onclick: () => write(session, "resume", { piSessionId: session.piSessionId }) }, "Resume"))
-      : h("p", { class: "notice" }, `${unavailable ?? "Session is not running"}. Open it in the terminal dashboard.`))],
+      // A starting session gets its bridge in a moment; nothing to do but wait.
+      : h("p", { class: "notice" }, session.status === "starting" ? "Session is starting…" : `${unavailable ?? "Session is not running"}. Open it in the terminal dashboard.`))],
     ["chips", JSON.stringify([readKey, blocked, next, shortcuts]), (canRead || next || shortcuts.length) && (() => h("div", { class: "chips" },
       // The dashboard's `>`: only offered while the step is complete and Pi idle; the server checks again.
       next && h("button", { class: "chip primary", type: "button", disabled: blocked, onclick: () => write(session, "next", { ...target(session), skill: next }) }, `Next: /${next}`),
@@ -1202,7 +1222,7 @@ function renderDetail() {
 const MODEL_FILTER_FROM = 8;
 // A browser without the popover attribute gets the same panels as bottom sheets.
 const POPOVER = typeof HTMLElement.prototype.showPopover === "function";
-/** A panel's host: a popover from 820 where the browser has one, else the bottom sheet. */
+/** A panel's host: a popover from 760 where the browser has one, else the bottom sheet. */
 const panelHost = () => POPOVER && pad.matches ? "pop" : "sheet";
 /** A popover panel outside the page, so a rebuilt dock never removes it; none without popover support. */
 function popPanel(className, label, onClose) {
@@ -1214,7 +1234,7 @@ function popPanel(className, label, onClose) {
   return el;
 }
 const MODEL_SHEET = "Model and effort";
-// A popover from 820, a bottom sheet on a phone.
+// A popover from 760, a bottom sheet on a phone.
 const modelPop = popPanel("model-panel", MODEL_SHEET, () => { if (state.models?.host === "pop") state.models = undefined; });
 
 /** Open the panel for the displayed conversation and read its model list; nothing is cached. */
@@ -1296,7 +1316,7 @@ function renderModels() {
         const thinking = nearestLevel(pick.levels, entry.thinking ?? pick.levels[0]);
         entry.sent = true;
         // One write; the readout changes from the next heartbeat, never here.
-        const sent = await write({ id: entry.id }, "model", { piSessionId: entry.piSessionId, instanceId: entry.instanceId, provider: pick.provider, model: pick.id, thinking });
+        const sent = await write({ id: entry.id }, "model", { piSessionId: entry.piSessionId, instanceId: entry.instanceId, provider: pick.provider, model: pick.id, thinking }, [pick.id, thinking].filter(Boolean).join(" · "));
         if (sent === "accepted" && state.models === entry) closeModels();
         else renderModels();
       } }, "Apply"))],
@@ -1311,12 +1331,12 @@ function renderModels() {
 // ---- subagents ----
 
 const SUBS_SHEET = "Subagents";
-// The list beside the readout from 820, as the model panel is; a bottom sheet on a phone.
+// The list beside the readout from 760, as the model panel is; a bottom sheet on a phone.
 const subsPop = popPanel("subs-panel", SUBS_SHEET, () => { if (state.subs?.host === "pop") state.subs = undefined; });
 
-/** `↳N` and SUB: every child the parent's card lists, RUNNING then DONE, DONE folded at rest. */
+/** `↳N` and SUB: every child the parent's card lists, RUNNING then DONE; DONE is folded at rest while any child runs. */
 function openSubs(id) {
-  const entry = { id, host: panelHost(), done: false };
+  const entry = { id, host: panelHost(), done: undefined };
   state.subs = entry;
   if (entry.host === "pop") {
     const anchor = document.querySelector(".readout:not([hidden])")?.getBoundingClientRect() ?? document.querySelector(".card-host")?.getBoundingClientRect();
@@ -1343,6 +1363,8 @@ function renderSubs() {
   const children = detail.data?.card?.subagents ?? [];
   const running = children.filter((child) => child.status === "running" || child.status === "starting");
   const done = children.filter((child) => !running.includes(child));
+  // Until the reader toggles it, DONE is open when there is nothing above it.
+  const doneOpen = entry.done ?? !running.length;
   const row = (child) => {
     const live = running.includes(child);
     return h("li", { class: "row sub-row" }, h("a", { class: "row-main", href: `#/s/${entry.id}/a/${child.id}`, onclick: (event) => { event.preventDefault(); openChild(entry.id, child.id); } },
@@ -1356,10 +1378,10 @@ function renderSubs() {
   sync(root, [
     ["head", title, () => h("h2", {}, `Subagents · ${title}`)],
     ["running", JSON.stringify(running), running.length && (() => h("div", {}, h("h3", { class: "tier-head" }, "RUNNING", h("span", { class: "tier-count" }, String(running.length))), h("ul", {}, running.map(row))))],
-    ["done", JSON.stringify([done, entry.done]), done.length && (() => h("div", {},
-      h("button", { class: "tier-head", type: "button", "aria-expanded": String(entry.done), onclick: () => { entry.done = !entry.done; renderSubs(); } },
-        "DONE", h("span", { class: "tier-count" }, String(done.length)), h("span", { class: "tier-toggle" }, entry.done ? "▾" : "▸")),
-      entry.done && h("ul", {}, done.map(row))))],
+    ["done", JSON.stringify([done, doneOpen]), done.length && (() => h("div", {},
+      h("button", { class: "tier-head", type: "button", "aria-expanded": String(doneOpen), onclick: () => { entry.done = !doneOpen; renderSubs(); } },
+        "DONE", h("span", { class: "tier-count" }, String(done.length)), h("span", { class: "tier-toggle" }, doneOpen ? "▾" : "▸")),
+      doneOpen && h("ul", {}, done.map(row))))],
     ["empty", String(children.length), !children.length && (() => h("p", { class: "notice" }, "No subagents."))],
     ["foot", entry.host, entry.host === "sheet" && (() => closeButton())],
   ]);
@@ -1389,11 +1411,11 @@ function cardMemo(id) {
   return state.cards.get(id);
 }
 
-/** Where the summary sits from 820: the drop-down under the readout, or the margin beside a wide chat. Set by CSS. */
+/** Where the summary sits from 760: the drop-down under the readout, or the margin beside a wide chat. Set by CSS. */
 const placedCard = () => app.hubParts?.get("card")?.el;
 const inMargin = (el) => Boolean(el?.isConnected) && getComputedStyle(el).getPropertyValue("--card-place").trim() === "margin";
 
-/** The readout, the title and `i`: a sheet on a phone, the drop-down from 820; the margin card only takes focus. */
+/** The readout, the title and `i`: a sheet on a phone, the drop-down from 760; the margin card only takes focus. */
 function toggleSummary(id) {
   const placed = placedCard();
   if (inMargin(placed)) { placed.focus(); return; }
@@ -1540,7 +1562,11 @@ function cardBody(live, card, memo, said, showSubs) {
   const words = [card.progress && `${taskCount(card.progress)}${card.progress.unit ? ` ${card.progress.unit}` : ""}`, card.pass && `pass ${card.pass}`, card.summary, card.mode].filter(Boolean).join(" · ");
   if (words) where.push(h("div", { class: "muted card-meta" }, words));
   const lifecycle = card.section === "archived" ? `Archived${live.closure ? ` · ${CLOSURE_LABELS[live.closure]}` : ""}` : card.section === "backlog" ? "Backlog" : undefined;
-  const meta = [card.repo, card.branch && `⎇ ${card.branch}`, card.model].filter(Boolean).join(" · ");
+  const place = [card.repo, card.branch && `⎇ ${card.branch}`].filter(Boolean).join(" · ");
+  // A parent's model line is a control for the same panel as the reply box's keys; a subagent's stays text.
+  const model = card.model && (!showSubs || !live.canInteract ? card.model
+    : h("button", { class: "link-btn card-model", type: "button", "aria-label": `Model ${card.model}`, onclick: () => openModels(live, "model") }, card.model, h("span", { class: "dn", "aria-hidden": "true" }, " ▾")));
+  const meta = (place || model) && [place, place && model && " · ", model].filter(Boolean);
   const context = [live.ticketId, live.subtitle].filter(Boolean).join(" · ");
   return [
     h("div", { class: "card-head" },
@@ -1549,7 +1575,7 @@ function cardBody(live, card, memo, said, showSubs) {
         lifecycle && ` · ${lifecycle}`)),
     context && h("p", { class: "card-context" }, context),
     instruments.length ? h("div", { class: "lcd" }, instruments.map(([label, value]) => h("div", { class: "lcd-item" }, h("span", { class: "lcd-label" }, label), value))) : undefined,
-    meta && h("p", { class: "muted card-meta" }, meta),
+    meta && h("p", { class: "muted card-meta" }, ...meta),
     where.length ? h("div", { class: "card-where" }, where) : undefined,
     fields.length ? h("div", { class: "card-fields" }, fields) : h("p", { class: "notice" }, "No live detail from this session yet."),
   ];

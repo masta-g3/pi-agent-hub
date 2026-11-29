@@ -1,7 +1,7 @@
 import { createConnection } from "node:net";
 import { join } from "node:path";
 import { sessionsStateDir } from "./paths.js";
-import type { ConversationPage } from "./conversation.js";
+import { CONVERSATION_ROLES, type ConversationPage } from "./conversation.js";
 
 export const INTERACTION_BYTE_CAP = 256 * 1024;
 export const OPTION_PREVIEW_BYTE_CAP = 8 * 1024;
@@ -183,8 +183,8 @@ function validResult(kind: InteractionRequest["kind"], value: unknown): value is
   if (kind === "read") return typeof value.branchId === "string" && typeof value.revision === "string"
     && (value.before === undefined || typeof value.before === "string") && Array.isArray(value.items) && value.items.length <= 20
     && value.items.every((item) => isObject(item) && typeof item.id === "string" && typeof item.text === "string"
-      && ["user", "assistant", "question", "answer"].includes(String(item.role)) && (item.truncated === undefined || typeof item.truncated === "boolean")
-      && (item.toolCallId === undefined || typeof item.toolCallId === "string")
+      && (CONVERSATION_ROLES as readonly unknown[]).includes(item.role) && (item.truncated === undefined || typeof item.truncated === "boolean")
+      && (item.toolCallId === undefined || typeof item.toolCallId === "string") && (item.interim === undefined || item.interim === true)
       && (item.at === undefined || Number.isFinite(item.at)));
   if (kind === "models") return (value.current === undefined || isObject(value.current) && modelId(value.current.provider) && modelId(value.current.id))
     && (value.thinking === undefined || typeof value.thinking === "string") && Array.isArray(value.models) && value.models.length <= MODEL_LIST_MAX

@@ -183,7 +183,9 @@ test("the card carries the dashboard card's fields, bounded, windowed and withou
   assert.equal(card.now, "edit web/app.js");
   assert.deepEqual(card.log.map((entry) => entry.text), ["read f1", "read f2", "read f3"]);
   assert.deepEqual(card.subagents.map((child) => child.name), ["scout1", "scout2", "scout3", "scout4"]);
-  assert.equal(card.model, "opus4.5 high");
+  // The summary names the full model id, so two models with one short tag read apart; the keys keep the tag.
+  assert.equal(card.model, "claude-opus-4-5 · high");
+  assert.equal(card.modelTag, "opus4.5");
   assert.deepEqual(detail.session.contextUse, { tokens: 84_000, window: 200_000, percent: 42 });
   assert.equal(card.repo, "hub");
   assert.equal(card.list!.items.length, 12);

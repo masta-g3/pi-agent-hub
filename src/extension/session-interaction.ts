@@ -35,7 +35,7 @@ export interface InteractionAdapter {
   /** Abort the running agent turn, as Escape does in Pi. */
   abort(): void;
   /** Pi's own `/compact` and `/reload`, which its terminal input handles and a sent message cannot reach. */
-  compact(instructions?: string): void;
+  compact(instructions: string | undefined, done: { onComplete(): void; onError(error: Error): void }): void;
   reload(): void;
   /** Pi's live slash commands (`pi.getCommands()`); skill commands are named `skill:<name>`. */
   getCommands(): readonly { name: string; description?: string; source: string }[];
@@ -62,6 +62,8 @@ function loadedSkills(commands: ReturnType<InteractionAdapter["getCommands"]>): 
   return skills;
 }
 const RELOAD_DELAY_MS = 100;
+/** Pi refuses a compaction it cannot run at once; one still running after this is accepted. Under the client's timeout. */
+const COMPACT_REFUSAL_WAIT_MS = 2_000;
 /** What a read-only (subagent) bridge answers; every other kind, including the model list, is refused. */
 const READ_ONLY_KINDS = new Set<InteractionRequest["kind"]>(["state", "read", "identify"]);
 
@@ -256,8 +258,15 @@ export async function startSessionInteraction(adapter: InteractionAdapter) {
       if (builtIn && !adapter.getCommands().some((command) => command.name === builtIn[1])) {
         if (!adapter.isIdle()) throw new Error(`/${builtIn[1]} runs only while Pi is idle`);
         checkRequest();
-        if (builtIn[1] === "compact") adapter.compact(builtIn[2]?.trim() || undefined);
-        else if (builtIn[2]?.trim()) throw new Error("/reload takes no arguments");
+        if (builtIn[1] === "compact") {
+          await new Promise<void>((resolve, reject) => {
+            const timer = setTimeout(resolve, COMPACT_REFUSAL_WAIT_MS);
+            adapter.compact(builtIn[2]?.trim() || undefined, {
+              onComplete: () => { clearTimeout(timer); resolve(); },
+              onError: (error) => { clearTimeout(timer); reject(error); },
+            });
+          });
+        } else if (builtIn[2]?.trim()) throw new Error("/reload takes no arguments");
         // Reload closes this bridge: answer first.
         else setTimeout(() => { if (active && adapter.isIdle()) adapter.reload(); }, RELOAD_DELAY_MS);
         return { accepted: true };

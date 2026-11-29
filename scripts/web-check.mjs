@@ -11,6 +11,8 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 const repo = dirname(dirname(fileURLToPath(import.meta.url)));
 const VIEWPORT = { width: 390, height: 844 };
+/** The tablet step (`TABLET` in web/app.js): a portrait iPad mini is 768 wide, so checks for the tablet layout run at the step itself. */
+const TABLET = 760;
 
 function skip(reason) {
   console.error(`WARNING: web check skipped: ${reason}`);
@@ -200,12 +202,25 @@ check("list shows requests first, in the Status tiers", async (page) => {
   assert.deepEqual(await page.locator(".tier-head").evaluateAll((heads) => heads.map((head) => head.textContent.replace(/[▸▾]/u, "").trim())), ["NEEDS YOU1", "ACTIVE1"]);
 });
 
+check("list rows name their group once the fleet has more than one", async (page) => {
+  reset([session("a", { title: "Same", group: "alpha", status: "running" }), session("b", { title: "Same", group: "beta", status: "running" })]);
+  await open(page);
+  await page.locator(".row .title").first().waitFor();
+  assert.deepEqual(await page.locator(".row .meta .group").allTextContents(), ["alpha", "beta"]);
+  change(() => { world.sessions = world.sessions.map((row) => ({ ...row, group: "alpha" })); });
+  await assertSoon(async () => assert.equal(await page.locator(".row .meta .group").count(), 0));
+});
+
 check("a list card answer needs a tap to select and a second tap to send", async (page) => {
   reset([session("ask", { status: "waiting", ...attention("question", "r1", "Which layout?") })]);
   world.pending.set("ask", [QUESTION]);
   await open(page);
+  // One label before and after a choice, so a selected option never reads as sent.
+  const sendAnswer = page.getByRole("button", { name: "Send answer" });
+  await sendAnswer.waitFor();
+  assert.equal(await sendAnswer.isDisabled(), true);
   await page.getByRole("button", { name: /^Transcript/u }).click();
-  await page.getByRole("button", { name: "Send answer" }).waitFor();
+  assert.equal(await sendAnswer.isDisabled(), false);
   assert.deepEqual(world.calls, []);
   await page.getByRole("button", { name: "Send answer" }).click();
   await page.getByText(/^Accepted/u).waitFor();
@@ -233,7 +248,7 @@ check("a list card steps through several questions and sends them together", asy
   await page.getByRole("button", { name: /^Avatars/u }).click();
   await page.getByRole("button", { name: "Next" }).click();
   await page.getByText("Notes · 3 of 3").waitFor();
-  assert.equal(await page.getByRole("button", { name: "Answer each question" }).isDisabled(), true);
+  assert.equal(await page.getByRole("button", { name: "Send 3 answers" }).isDisabled(), true);
   // A typed answer keeps focus through live list rebuilds.
   await page.getByLabel("Type an answer").click();
   await page.keyboard.type("Ship it");
@@ -350,6 +365,8 @@ check("+ starts a session in a listed repository and opens it", async (page) => 
   await page.getByRole("button", { name: "Start session" }).click();
   await page.locator(".band-name", { hasText: "New · beta" }).waitFor();
   assert.deepEqual(world.calls, ["create:/src/beta:ui"]);
+  // Until its bridge answers, the new session says it is starting, not that it needs a restart.
+  await page.locator(".dock").getByText("Session is starting…", { exact: true }).waitFor();
 });
 
 check("the band shows the tightest quota and its sheet lists every window", async (page) => {
@@ -429,13 +446,13 @@ check("the chat header opens the session card with its live fields", async (page
   ]);
   await open(page, "/#/s/a");
   // The readout names how full the context window is, its meter in the warning colour when nearly full.
-  await page.setViewportSize({ width: 820, height: 900 });
+  await page.setViewportSize({ width: TABLET, height: 900 });
   await page.locator(".ro-ctx.warn", { hasText: "85%" }).waitFor();
-  // From 820 the title opens the card in place.
+  // From the tablet step the title opens the card in place.
   await page.getByRole("button", { name: "Session a, session card" }).click();
   const sheet = page.locator(".card-host");
   await sheet.getByText("170k / 200k (85%)").waitFor();
-  for (const text of ["Wiring the skill composer", "exe", "✓ plan", "3/8 tasks", "Completion list", "edit web/app.js", "read web/app.css", "scout", "opus4.5 high"]) await sheet.getByText(text, { exact: false }).first().waitFor();
+  for (const text of ["Wiring the skill composer", "exe", "✓ plan", "3/8 tasks", "Completion list", "edit web/app.js", "read web/app.css", "scout", "claude-opus-4-5 · high"]) await sheet.getByText(text, { exact: false }).first().waitFor();
   assert.equal(await sheet.getByText("GOAL").count(), 0, "an empty field is not shown");
   // The card follows the live session while open.
   change(() => { world.sessions = world.sessions.map((row) => row.id === "a" ? { ...row, workflow: { ...WORKFLOW, lens: { ...LENS, doing: "Writing checks" } } } : row); });
@@ -1115,6 +1132,55 @@ check("a working agent offers Stop on an empty box, and Queue and Steer once the
   assert.equal(await stop.count(), 0);
 });
 
+/** A press with a duration, as a finger gives: down, a pause, then up at the same point. */
+async function press(page, locator) {
+  const box = await locator.boundingBox();
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.waitForTimeout(100);
+  await page.mouse.up();
+}
+const blurReply = (page) => reply(page).evaluate((box) => box.blur());
+
+check("a press on Stop, Send, Queue, Steer or a dock chip sends whether the reply box has focus or not, and the dock does not move under it", async (page) => {
+  reset([session("a", { status: "running", model: { provider: "anthropic", id: "claude-opus-4-5", thinking: "high" } })]);
+  world.busy.add("a");
+  await open(page, "/#/s/a");
+  const stop = page.getByRole("button", { name: "Stop" });
+  await stop.waitFor();
+  await press(page, stop);
+  await assertSoon(() => assert.deepEqual(world.calls, ["stop:a"]));
+  for (const name of ["Queue", "Steer"]) {
+    await reply(page).fill(`later ${name}`);
+    await blurReply(page);
+    await press(page, page.getByRole("button", { name }));
+    await page.getByText(/^Accepted/u).waitFor();
+  }
+  change(() => { world.busy.delete("a"); world.sessions = [session("a", { model: { provider: "anthropic", id: "claude-opus-4-5", thinking: "high" } })]; });
+  await page.getByRole("button", { name: "Send" }).waitFor();
+  await reply(page).fill("now");
+  await blurReply(page);
+  await press(page, page.getByRole("button", { name: "Send" }));
+  await assertSoon(() => assert.deepEqual(sends(), ["send:a:followUp:later Queue", "send:a:steer:later Steer", "send:a:send:now"]));
+  // With the box focused the tool row shows; a press keeps the box's focus, so the row stays and Send stays put.
+  await reply(page).fill("again");
+  await reply(page).focus();
+  await page.locator(".tools").waitFor();
+  await press(page, page.getByRole("button", { name: "Send" }));
+  await assertSoon(() => assert.equal(sends().at(-1), "send:a:send:again"));
+  // A button's own focus, as Tab gives it, never shows the row: only the box's focus does.
+  await page.getByRole("button", { name: "Send" }).focus();
+  assert.equal(await page.locator(".tools").isVisible(), false);
+  // A chip in the dock keeps the box's focus too, so the row stays and the chip stays put.
+  change(() => { world.sessions = [session("a", { status: "waiting", model: { provider: "anthropic", id: "claude-opus-4-5", thinking: "high" }, ...attention("ready", "r1", "Ready") })]; });
+  const read = page.getByRole("button", { name: "Mark read" });
+  await read.waitFor();
+  await reply(page).focus();
+  await page.locator(".tools").waitFor();
+  await press(page, read);
+  await assertSoon(() => assert.ok(world.calls.includes("ack:a:r1")));
+});
+
 check("/ offers Pi's compact and reload while idle, and sends them as typed", async (page) => {
   reset([session("a")]);
   world.skills = [{ name: "review", description: "Review finished work" }];
@@ -1199,6 +1265,22 @@ check("a question is answered once in a wide window: in the open chat, not also 
   await page.locator("#side .stepper").waitFor();
 });
 
+check("an answered question does not come back on its list card while the request clears", async (page) => {
+  reset([session("ask", { status: "waiting", ...attention("question", "r1", "Which layout?") }), session("b", { status: "running" })]);
+  world.pending.set("ask", [QUESTION]);
+  await open(page);
+  await page.getByRole("button", { name: /^Transcript/u }).click();
+  await page.getByRole("button", { name: "Send answer" }).click();
+  await page.getByText(/^Accepted/u).waitFor();
+  // The heartbeat still names the request for a moment; other changes rebuild the list meanwhile.
+  for (let index = 0; index < 3; index += 1) {
+    change(() => { world.sessions = world.sessions.map((row) => row.id === "b" ? { ...row, title: `Renamed ${index}` } : row); });
+    await page.getByText(`Renamed ${index}`).waitFor();
+    assert.equal(await page.locator(".stepper").count(), 0, "the answered form stays gone");
+  }
+  assert.equal(world.calls.filter((call) => call.startsWith("answer:")).length, 1);
+});
+
 check("keys move between sessions, search, and hide the list; none fire while typing", async (page) => {
   await desktop(page, async (wide) => {
     reset([session("a", { status: "running" }), session("b", { status: "running" }), session("c", { status: "running", title: "Auth fix" })]);
@@ -1239,6 +1321,56 @@ check("keys move between sessions, search, and hide the list; none fire while ty
     await wide.reload();
     await wide.locator(".band-name", { hasText: "Auth fix" }).waitFor();
     assert.equal(await wide.locator("#side").isVisible(), false);
+    await wide.getByRole("button", { name: "Show session list" }).click();
+    await wide.locator("#side").getByText("Session a").waitFor();
+  });
+});
+
+check("search keys that belong to an input method neither open a match nor close the search", async (page) => {
+  await desktop(page, async (wide) => {
+    reset([session("a", { status: "running", title: "Auth fix" }), session("b", { status: "running" })]);
+    await open(wide);
+    await wide.locator("#side").getByText("Auth fix").waitFor();
+    await wide.keyboard.press(`${MOD_KEY}+k`);
+    const search = wide.getByLabel("Search sessions");
+    await search.fill("auth");
+    // Enter and Escape that choose or cancel a composition, as Chrome reports them.
+    for (const key of ["Enter", "Escape"]) {
+      await search.dispatchEvent("keydown", { key, isComposing: true });
+      await search.dispatchEvent("keydown", { key, keyCode: 229 });
+    }
+    assert.equal(await search.inputValue(), "auth");
+    assert.equal(await wide.locator("#side [aria-current=\"page\"]").count(), 0, "no match opened");
+    await search.press("Enter");
+    await wide.locator(".band-name", { hasText: "Auth fix" }).waitFor();
+  });
+});
+
+check("search finds the open session and Enter keeps it open with its draft", async (page) => {
+  await desktop(page, async (wide) => {
+    reset([session("a", { status: "running", title: "Auth fix" }), session("b", { status: "running" })]);
+    await open(wide, "/#/s/a");
+    await reply(wide).fill("half a thought");
+    await wide.keyboard.press(`${MOD_KEY}+k`);
+    await wide.keyboard.type("auth");
+    await assertSoon(async () => assert.deepEqual(await wide.locator("#side .row .title").allTextContents(), ["Auth fix"]));
+    assert.equal(await wide.locator('#side [aria-current="page"] .title').textContent(), "Auth fix");
+    await wide.keyboard.press("Enter");
+    await wide.getByLabel("Search sessions").waitFor({ state: "detached" });
+    await wide.locator(".band-name", { hasText: "Auth fix" }).waitFor();
+    assert.equal(await reply(wide).inputValue(), "half a thought");
+  });
+});
+
+check("with storage blocked the list toggle still works for the visit", async (page) => {
+  await desktop(page, async (wide) => {
+    // Safari's private mode and a blocked site both throw on any access.
+    await wide.addInitScript(() => Object.defineProperty(window, "localStorage", { get() { throw new DOMException("blocked", "SecurityError"); } }));
+    reset([session("a", { status: "running" })]);
+    await open(wide, "/#/s/a");
+    await wide.locator("#side").getByText("Session a").waitFor();
+    await wide.keyboard.press(`${MOD_KEY}+b`);
+    await wide.locator("#side").waitFor({ state: "hidden" });
     await wide.getByRole("button", { name: "Show session list" }).click();
     await wide.locator("#side").getByText("Session a").waitFor();
   });
@@ -1385,20 +1517,20 @@ const readoutShows = (page) => page.locator(".readout-line").evaluate((line) => 
   .filter((el) => el.getClientRects().length && el.getBoundingClientRect().width > 0 && el.getBoundingClientRect().right <= line.getBoundingClientRect().right + 0.5)
   .map((el) => el.className.split(" ").find((name) => name.startsWith("ro-") && !["ro-seg", "ro-wide"].includes(name)) ?? "count"));
 
-check("the readout shows state, step, tasks and subagents; from 820 also context and model", async (page) => {
+check("the readout shows state, step, tasks and subagents; from the tablet step also context and model", async (page) => {
   reset([READOUT(), ...READOUT_KIDS]);
   await open(page, "/#/s/a");
   await page.locator(".readout").waitFor();
   assert.deepEqual(await readoutShows(page), ["ro-state", "ro-step", "ro-pos", "ro-cells", "count", "ro-sub"]);
   assert.match(await page.locator(".readout").textContent(), /Working.*exe 2\/3.*5\/8.*↳2/u);
   assert.equal(await page.getByText(/ctx \d+%/u).count(), 0, "the old status line is gone");
-  await page.setViewportSize({ width: 820, height: 900 });
+  await page.setViewportSize({ width: TABLET, height: 900 });
   await page.locator(".ro-model").waitFor();
   assert.deepEqual(await readoutShows(page), ["ro-state", "ro-step", "ro-pos", "ro-cells", "count", "ro-sub", "ro-ctx", "ro-model"]);
   assert.match(await page.locator(".ro-ctx").textContent(), /CTX43%/u);
   assert.equal(await page.locator(".ro-ctx.warn").count(), 0);
   assert.equal(await page.locator(".ro-model").textContent(), "opus4.5 high");
-  // A tap on the readout opens the session card, in place from 820.
+  // A tap on the readout opens the session card, in place from the tablet step.
   await page.locator(".readout").click();
   await page.locator(".card-host").getByText("STEP", { exact: true }).waitFor();
   assert.match(await page.locator(".card-host .lcd").textContent(), /STEPexe 2 of 3TASKS5\/8CTX43%SUB2/u);
@@ -1477,24 +1609,29 @@ const SUMMARY = () => session("a", {
   activity: { recent: [{ tool: "edit", detail: "newest.js", at: Date.now() - 5_000 }, { tool: "read", detail: "middle.js", at: Date.now() - 60_000 }, { tool: "grep", detail: "oldest", at: Date.now() - 120_000 }] },
 });
 const SAID = "First line of the reply.\nSecond line of the reply.\nThird line that only shows when opened.";
-/** The summary in place: the drop-down from 820, or the margin card on a wide chat. One node, placed by width. */
+/** The summary in place: the drop-down from the tablet step, or the margin card on a wide chat. One node, placed by width. */
 const host = (page) => page.locator(".card-host:visible");
 const inMargin = (page) => page.evaluate(() => getComputedStyle(document.querySelector(".card-host")).getPropertyValue("--card-place").trim() === "margin");
 
-check("the readout opens the summary as a sheet on a phone, in place from 820, and in the margin on a wide chat", async (page) => {
+check("the readout opens the summary as a sheet on a phone, in place from the tablet step, and in the margin on a wide chat", async (page) => {
   reset([SUMMARY()]);
   fill("a", 6);
   await open(page, "/#/s/a");
   await page.locator(".readout").click();
   await card(page).getByText("Item four").waitFor();
   await page.keyboard.press("Escape");
-  await page.setViewportSize({ width: 820, height: 1000 });
+  // One point below the step is still a phone: a sheet.
+  await page.setViewportSize({ width: TABLET - 1, height: 1000 });
+  await page.locator(".readout").click();
+  await card(page).getByText("Item four").waitFor();
+  await page.keyboard.press("Escape");
+  await page.setViewportSize({ width: TABLET, height: 1000 });
   await page.locator(".readout").waitFor();
   const top = () => page.locator(".transcript").evaluate((el) => el.getBoundingClientRect().top + window.scrollY);
   const before = await top();
   await page.locator(".readout").click();
   await host(page).getByText("Item four").waitFor();
-  assert.equal(await card(page).count(), 0, "no sheet from 820");
+  assert.equal(await card(page).count(), 0, "no sheet from the tablet step");
   assert.equal(await inMargin(page), false);
   assert.equal(await page.locator(".readout-hit").getAttribute("aria-expanded"), "true");
   assert.ok(await top() > before + 40, "the transcript moves down");
@@ -1629,9 +1766,9 @@ const models = () => world.calls.filter((call) => call.startsWith("model:"));
 
 check("the model panel lists models, shows only the chosen model's levels, and applies with one write", async (page) => {
   reset([MODEL()]);
-  await page.setViewportSize({ width: 820, height: 1000 });
+  await page.setViewportSize({ width: TABLET, height: 1000 });
   await open(page, "/#/s/a");
-  // From 820 two keys beside the reply box.
+  // From the tablet step two keys beside the reply box.
   await page.getByRole("button", { name: /^Model/u }).click();
   await panel(page).getByRole("radio", { name: /claude-opus-4-5/u }).waitFor();
   assert.equal(await panel(page).getByRole("radio", { name: /claude-opus-4-5/u }).isChecked(), true, "the current one is marked");
@@ -1646,7 +1783,8 @@ check("the model panel lists models, shows only the chosen model's levels, and a
   await panel(page).getByRole("radio", { name: /claude-sonnet-5/u }).check();
   await panel(page).getByRole("button", { name: "medium" }).click();
   await panel(page).getByRole("button", { name: "Apply" }).click();
-  await page.locator(".dock").getByText(/^Accepted/u).waitFor();
+  // The receipt names the full model and effort, so a change between two models with one short tag is visible.
+  await page.locator(".dock").getByText(/^Accepted · claude-sonnet-5 · medium · /u).waitFor();
   assert.deepEqual(models(), ["model:a:anthropic/claude-sonnet-5:medium"]);
   // The readout keeps the old model until a heartbeat says otherwise.
   assert.equal(await page.locator(".ro-model").textContent(), "opus4.5 high");
@@ -1672,7 +1810,7 @@ check("the model panel lists models, shows only the chosen model's levels, and a
 check("a long model list has a filter, and Cancel sends nothing", async (page) => {
   reset([MODEL()]);
   world.models = [world.models[0], ...Array.from({ length: 12 }, (_, index) => ({ provider: "openrouter", id: `vendor/model-${index}`, levels: ["off"] }))];
-  await page.setViewportSize({ width: 820, height: 1000 });
+  await page.setViewportSize({ width: TABLET, height: 1000 });
   await open(page, "/#/s/a");
   await page.getByRole("button", { name: /^Model/u }).click();
   await panel(page).getByLabel("Filter models").fill("model-1");
@@ -1697,10 +1835,28 @@ check("on a phone the tool row shows under the reply box only while it has focus
   await assertSoon(() => assert.deepEqual(models(), ["model:a:anthropic/claude-opus-4-5:high"]));
 });
 
-check("without popover support the model and subagent panels open as sheets from 820", async (page) => {
+check("the summary names the full model and opens the model panel from it", async (page) => {
+  reset([MODEL()]);
+  await open(page, "/#/s/a");
+  await page.locator(".readout").click();
+  const line = card(page).getByRole("button", { name: "Model claude-opus-4-5 · high" });
+  await line.waitFor();
+  await line.click();
+  await card(page).locator(".model-panel").getByRole("radio", { name: /claude-opus-4-5/u }).waitFor();
+  await card(page).getByRole("button", { name: "Apply" }).click();
+  await assertSoon(() => assert.deepEqual(models(), ["model:a:anthropic/claude-opus-4-5:high"]));
+  // A subagent's summary changes nothing, so its model stays text.
+  reset([session("p", { status: "running" }), session("k", { kind: "subagent", parentId: "p", status: "running", model: { provider: "anthropic", id: "claude-opus-4-5" } })]);
+  await open(page, "/#/s/p/a/k");
+  await page.locator(".readout").click();
+  await card(page).getByText(/claude-opus-4-5/u).waitFor();
+  assert.equal(await card(page).getByRole("button", { name: /^Model/u }).count(), 0);
+});
+
+check("without popover support the model and subagent panels open as sheets from the tablet step", async (page) => {
   reset([{ ...MODEL(), status: "running" }, ...KIDS()]);
   await page.addInitScript(() => { delete HTMLElement.prototype.showPopover; });
-  await page.setViewportSize({ width: 820, height: 1000 });
+  await page.setViewportSize({ width: TABLET, height: 1000 });
   await open(page, "/#/s/a");
   await page.getByRole("button", { name: /^Model/u }).click();
   await card(page).getByRole("radio", { name: /claude-opus-4-5/u }).waitFor();
@@ -1767,15 +1923,16 @@ check("a child without a bridge shows its card and the not-available line", asyn
   await page.waitForURL(/#\/s\/a$/u);
 });
 
-check("SUB in the summary opens the list, also when every child is done; in split the parent row keeps its stripe", async (page) => {
+check("SUB in the summary opens the list, with DONE open when nothing runs; in split the parent row keeps its stripe", async (page) => {
   reset([session("a", { status: "running" }), session("b", { status: "running" }), KIDS()[2]]);
   world.bridges.set("k3", "inst-k3");
   await page.setViewportSize({ width: 1180, height: 820 });
   await open(page, "/#/s/a");
   await page.locator(".readout").click();
   await page.locator(".card-host").getByRole("button", { name: /SUB/u }).click();
-  await subs(page).getByRole("button", { name: /DONE/u }).click();
+  // With nothing running, DONE opens by itself.
   await subs(page).getByText("old-scout").waitFor();
+  assert.equal(await subs(page).getByRole("button", { name: /DONE/u }).getAttribute("aria-expanded"), "true");
   await subs(page).getByText("old-scout").click();
   await page.waitForURL(/#\/s\/a\/a\/k3$/u);
   await page.getByText("Read only").waitFor();
@@ -1801,7 +1958,7 @@ check("muted on the readout, warning on its wash, and on-accent on accent read a
 async function assertSoon(fn, ms = 3_000) {
   const end = Date.now() + ms;
   for (;;) {
-    try { fn(); return; } catch (error) { if (Date.now() > end) throw error; }
+    try { await fn(); return; } catch (error) { if (Date.now() > end) throw error; }
     await new Promise((resolve) => setTimeout(resolve, 50));
   }
 }

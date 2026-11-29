@@ -31,7 +31,8 @@
     --key: #34353b; --key-skirt: #121316; --shadow: rgb(0 0 0 / 0.45);
   }
 }
-@media (min-width: 820px) { :root { --t-prose: 16px; } }
+/* The tablet step, `TABLET` in web/app.js: every `(min-width: 760px)` below is the same value. */
+@media (min-width: 760px) { :root { --t-prose: 16px; } }
 @media (prefers-reduced-motion: reduce) {
   :root { --d-press: 0ms; --d-hover: 0ms; --d-pop: 0ms; --d-sheet: 0ms; --d-readout: 0ms; --d-meter: 0ms; }
 }
@@ -109,7 +110,7 @@ kbd {
 .band-title { font-size: var(--t-lg); font-weight: 700; margin-right: var(--s2); }
 .band-fill { flex: 1; }
 .band-name { flex: 1; min-width: 0; font-size: var(--t-lg); font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-@media (min-width: 820px) { .band-title, .band-name { font-size: var(--t-title); } }
+@media (min-width: 760px) { .band-title, .band-name { font-size: var(--t-title); } }
 .conn { flex: none; display: inline-flex; align-items: center; gap: var(--s1); color: var(--muted); font-size: var(--t-sm); }
 .conn-dot { font-size: 10px; }
 .conn.on .conn-dot { color: var(--success); }
@@ -188,7 +189,7 @@ kbd {
 .ro-grow { flex: 1; }
 .ro-chev { color: var(--accent); flex: none; }
 .ro-wide { display: none; }
-@media (min-width: 820px) { .ro-wide { display: inline-flex; } }
+@media (min-width: 760px) { .ro-wide { display: inline-flex; } }
 @container readout (max-width: 379px) { .ro-cells { display: none; } }
 @container readout (max-width: 299px) { .ro-pos { display: none; } }
 @container readout (max-width: 259px) { .ro-sub { display: none; } }
@@ -436,7 +437,7 @@ dialog:focus-visible { outline: none; }
 .keys { display: grid; grid-template-columns: max-content 1fr; gap: var(--s2) var(--s4); margin: 0; align-items: baseline; }
 .keys dd { margin: 0; color: var(--muted); }
 
-/* Session card: one renderer in three hosts. The sheet is below 820; from 820 the same card sits under the readout
+/* Session card: one renderer in three hosts. The sheet is below 760; from 760 the same card sits under the readout
    when opened, or in the margin when the chat has room for its measure beside it (a container query on the page). */
 :root { --card-label: 5.2em; --card-w: 300px; }
 .card-more { align-self: flex-start; padding: 0; font-size: var(--t-sm); }
@@ -477,7 +478,7 @@ dialog:focus-visible { outline: none; }
 }
 }
 
-/* Model and effort: two keys beside the reply box from 820; on a phone, one tool row under it while it has focus. */
+/* Model and effort: two keys beside the reply box from 760; on a phone, one tool row under it while it has focus. */
 .model-keys { display: none; }
 .model-keys:empty { display: none; }
 .model-key { flex: none; padding: 0 var(--s3); font-weight: 500; white-space: nowrap; }
@@ -485,10 +486,11 @@ dialog:focus-visible { outline: none; }
 .tools { display: none; align-items: center; gap: var(--s2); color: var(--muted); font-size: var(--t-xs); }
 .tools .grow { flex: 1; }
 .tools .tool-model { padding: 0; font-family: var(--mono); font-size: var(--t-xs); font-weight: 500; }
-.compose:focus-within .tools { display: flex; }
-@media (min-width: 820px) {
+/* The box's own focus, never a button's: a pressed Send must not grow the dock and move away from the finger. */
+.compose:has(textarea:focus) .tools { display: flex; }
+@media (min-width: 760px) {
   .model-keys { display: flex; gap: var(--s2); }
-  .compose:focus-within .tools { display: none; }
+  .compose:has(textarea:focus) .tools { display: none; }
 }
 .model-pop {
   position: fixed; inset: auto; margin: 0; width: min(340px, calc(100vw - var(--s4) * 2)); max-height: min(70dvh, 560px); overflow-y: auto;
@@ -535,6 +537,7 @@ body.split .back.up { display: inline-flex; }
 .card-sub { font-size: var(--t-sm); color: var(--muted); }
 .card-context { font-size: var(--t-sm); }
 .card-meta { font-size: var(--t-xs); font-variant-numeric: tabular-nums; }
+.card-model { padding: 0; font: inherit; font-family: var(--mono); text-align: start; overflow-wrap: anywhere; }
 /* The card's instruments: labels above values, on the recessed display. */
 .lcd {
   display: flex; flex-wrap: wrap; gap: var(--s1) var(--s5);
