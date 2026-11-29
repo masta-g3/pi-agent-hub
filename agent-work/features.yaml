@@ -1993,7 +1993,7 @@
   created_at: '2026-11-28'
   discovered_from: web-012
 - id: web-parity-001
-  status: pending
+  status: done
   title: Answer reply keys
   subtitle: Dashboard keys for answers and replies
   description: In the web app Enter sends answers, number keys choose options, skill
@@ -2001,11 +2001,12 @@
     the help sheet lists every key.
   priority: 1
   created_at: '2026-11-29'
-  plan_file: agent-work/plans/web-parity-001.md
+  plan_file: agent-work/history/20261129_web-parity-001_answer_reply_keys.md
   references:
   - agent-work/plans/web-parity-000.md
   - agent-work/decks/web-parity-mockups.html
   - agent-work/tickets/web-parity/design-spec.md
+  completed_at: '2026-11-29'
 - id: web-parity-002
   status: pending
   title: Readout and summary

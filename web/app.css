@@ -249,6 +249,23 @@ kbd {
 .opt-desc { color: var(--muted); font-size: var(--t-sm); }
 .opt-hint { color: var(--muted); font-size: var(--t-xs); }
 .opt-more { align-self: flex-start; display: inline-flex; align-items: center; min-height: var(--tap); color: var(--accent); font-size: var(--t-sm); font-weight: 600; }
+/* Answer key hints: on a fine pointer each keeps its space and shows while the pointer or focus is in the card. */
+.hint { display: none; flex: none; color: var(--muted); background: var(--page); box-shadow: none; visibility: hidden; }
+.typed { position: relative; display: block; }
+.note > summary { gap: var(--s2); }
+.note .field { margin-top: var(--s1); }
+@media (hover: hover) and (pointer: fine) {
+  .hint { display: inline-block; }
+  [data-answer]:hover .hint, [data-answer]:focus-within .hint { visibility: visible; }
+  .opt { position: relative; padding-right: calc(var(--s3) + 3ch); }
+  .opt .hint { position: absolute; top: var(--s2); right: var(--s3); }
+  .opt[aria-pressed="true"] .hint, .send .hint { color: var(--on-accent); background: transparent; border-color: currentColor; }
+  .stepper .send { display: inline-flex; align-items: center; gap: var(--s2); }
+  .send:disabled .hint { color: var(--muted); }
+  .typed .field { padding-right: calc(var(--s3) + 3ch); }
+  .typed .hint { position: absolute; top: 50%; right: var(--s3); transform: translateY(-50%); }
+}
+.option .grow { flex: 1; min-width: 0; }
 .step-foot { display: flex; align-items: center; gap: var(--s2); }
 .step-foot .grow { flex: 1; }
 .step-foot .link-btn { padding-left: 0; }
@@ -404,6 +421,22 @@ details > summary { min-height: var(--tap); display: flex; align-items: center; 
 .skill-name { font-family: var(--mono); font-size: var(--t-sm); font-weight: 600; color: var(--accent); }
 .skill-desc { color: var(--muted); font-size: var(--t-xs); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .steps-row .chip { font-family: var(--mono); font-weight: 500; font-size: var(--t-xs); }
+.skill[aria-selected="true"] { background: var(--page); box-shadow: inset var(--stripe) 0 0 var(--accent); }
+/* What Enter and the arrows do while the list or the chips show, as the dashboard's key line; a fine pointer only. */
+.reply-keys { display: none; color: var(--muted); font-size: var(--t-xs); padding: 0 var(--s2); }
+.reply-keys kbd { color: var(--muted); }
+.reply-field { position: relative; flex: 1; min-width: 0; display: flex; }
+.clear-reply {
+  position: absolute; top: 0; right: 0; min-width: var(--tap); min-height: var(--tap); padding: 0; border: 0; background: none;
+  color: var(--muted); font-size: var(--t-lg); line-height: 1;
+}
+.clear-reply[hidden] { display: none; }
+.reply-field:has(.clear-reply:not([hidden])) textarea { padding-right: var(--tap); }
+@media (hover: hover) and (pointer: fine) {
+  .reply-keys { display: block; }
+  .clear-reply { display: none; }
+  .reply-field:has(.clear-reply:not([hidden])) textarea { padding-right: var(--s3); }
+}
 @keyframes pop { from { opacity: 0; transform: translateY(4px); } }
 
 /* Sheets: one at a time, a drawer from the bottom edge on a phone. */
@@ -433,9 +466,13 @@ dialog:focus-visible { outline: none; }
 .limit-left { grid-column: 2; color: var(--muted); font-variant-numeric: tabular-nums; }
 .limit-row.low .limit-left { color: var(--warning); }
 
-/* Keyboard shortcuts sheet */
-.keys { display: grid; grid-template-columns: max-content 1fr; gap: var(--s2) var(--s4); margin: 0; align-items: baseline; }
-.keys dd { margin: 0; color: var(--muted); }
+/* Help: grouped like the dashboard's, keys right-aligned. */
+.help section { display: flex; flex-direction: column; gap: var(--s2); }
+.keys { display: flex; flex-direction: column; gap: var(--s2); }
+.keys li { display: flex; align-items: baseline; justify-content: space-between; gap: var(--s4); font-size: var(--t-sm); }
+.key-caps { flex: none; display: inline-flex; gap: var(--s1); }
+.key-control { font-weight: 600; }
+.keys .muted { text-align: right; }
 
 /* Session card: one renderer in three hosts. The sheet is below 760; from 760 the same card sits under the readout
    when opened, or in the margin when the chat has room for its measure beside it (a container query on the page). */

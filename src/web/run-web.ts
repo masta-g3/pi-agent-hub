@@ -1,9 +1,11 @@
 import { randomUUID } from "node:crypto";
+import { realpathSync } from "node:fs";
 import { SessionsController } from "../app/controller.js";
 import { createRegistryMutator, startRefreshLoop, type RefreshLoopHandle } from "../app/refresh-loop.js";
 import { buildNewFormContext } from "../app/run-tui.js";
 import { identifySession, loadSessionConversation, loadSessionInteractionState, loadSessionModels, runSessionShortcut, sendSessionMessage, setSessionModel, stopSessionRun, submitSessionAnswer } from "../app/session-interaction.js";
 import { addManagedSession, restartManagedSession } from "../app/session-lifecycle.js";
+import { isErrno } from "../core/atomic-json.js";
 import { effectiveDashboardShortcuts } from "../core/config.js";
 import { CLI_COMMAND } from "../core/names.js";
 import { loadRepoHistory, mergeRepoCwds, rankedRepoCwds } from "../core/repo-history.js";
@@ -38,7 +40,7 @@ export async function runWeb(options: { port?: number } = {}): Promise<void> {
   const newSessionOptions = () => {
     const sessions = controller.snapshot().registry.sessions;
     const worktrees = new Set(sessions.flatMap((session) => sessionWorktrees(session).map((worktree) => worktree.path)));
-    const repos = buildNewFormContext({ cwd: "", sessions, historyCwds }).knownCwds?.filter((cwd) => !worktrees.has(cwd)).slice(0, NEW_SESSION_REPOS) ?? [];
+    const repos = distinctDirectories(buildNewFormContext({ cwd: "", sessions, historyCwds }).knownCwds?.filter((cwd) => !worktrees.has(cwd)) ?? []).slice(0, NEW_SESSION_REPOS);
     const groups = [...new Set(sessions.filter((session) => session.kind !== "subagent").map((session) => session.group))];
     return { repos, groups };
   };
@@ -153,6 +155,21 @@ Stop sharing:                 tailscale serve reset`);
       await web.close();
       await clearWebStatus(process.pid);
     },
+  });
+}
+
+/** A path that cannot be resolved stands for itself; Start reports the real problem when it is chosen. */
+const UNRESOLVED = ["ENOENT", "ENOTDIR", "EACCES", "ELOOP"];
+
+/** Each real directory once, in its first spelling: `/tmp/x` and `/private/tmp/x` are one. */
+export function distinctDirectories(cwds: readonly string[]): string[] {
+  const seen = new Set<string>();
+  return cwds.filter((cwd) => {
+    let real = cwd;
+    try { real = realpathSync.native(cwd); } catch (error) { if (!UNRESOLVED.some((code) => isErrno(error, code))) throw error; }
+    if (seen.has(real)) return false;
+    seen.add(real);
+    return true;
   });
 }
 

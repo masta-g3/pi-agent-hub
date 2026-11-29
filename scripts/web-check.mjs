@@ -1307,6 +1307,177 @@ check("an answered question does not come back on its list card while the reques
   assert.equal(world.calls.filter((call) => call.startsWith("answer:")).length, 1);
 });
 
+const THREE = [
+  { question: "Which layout?", header: "Layout", options: [{ label: "Transcript", description: "Full width" }, { label: "Bubbles", description: "Messenger style" }] },
+  { question: "Which extras?", header: "Extras", multiSelect: true, options: [{ label: "Times", description: "" }, { label: "Avatars", description: "" }] },
+  { question: "Anything else?", header: "Notes", options: [{ label: "No", description: "" }, { label: "Yes", description: "" }] },
+];
+const focused = (page) => page.evaluate(() => [document.activeElement?.dataset.focus ?? document.activeElement?.textContent, document.activeElement?.matches(":focus-visible")]);
+const answers = () => world.calls.filter((call) => call.startsWith("answer:"));
+
+check("a list card answers by key: numbers choose, arrows change question, t types, n notes, Enter sends once all are answered", async (page) => {
+  await desktop(page, async (wide) => {
+    reset([session("ask", { status: "waiting", ...attention("question", "r1", "Three questions") }), session("b", { status: "running" })]);
+    world.pending.set("ask", [{ toolCallId: "call-3", params: { questions: THREE } }]);
+    await open(wide);
+    const stepper = wide.locator("#side .stepper");
+    await stepper.getByText("Layout · 1 of 3").waitFor();
+    // Hints show only while the pointer or focus is in the card; their space is kept, so nothing moves.
+    const hint = stepper.locator(".opt .hint").first();
+    assert.notEqual(await hint.evaluate((el) => getComputedStyle(el).display), "none", "a fine pointer has hints");
+    const width = await stepper.locator(".opt").first().evaluate((el) => el.getBoundingClientRect().width);
+    assert.equal(await hint.evaluate((el) => getComputedStyle(el).visibility), "hidden");
+    await stepper.locator(".opt").first().focus();
+    assert.equal(await hint.evaluate((el) => getComputedStyle(el).visibility), "visible");
+    assert.equal(await hint.textContent(), "1");
+    assert.equal(await stepper.locator(".opt").first().evaluate((el) => el.getBoundingClientRect().width), width);
+    // Tab is the browser's own; a global key does nothing inside the card.
+    await wide.keyboard.press("Tab");
+    assert.equal((await focused(wide))[0], "opt:ask:0:1");
+    await wide.keyboard.press("Shift+Tab");
+    assert.equal((await focused(wide))[0], "opt:ask:0:0");
+    await wide.keyboard.press("j");
+    assert.equal(await wide.locator('#side [aria-current="page"]').count(), 0, "j opens nothing from the card");
+    // A single choice selects and moves on, with visible focus on the next question.
+    await wide.keyboard.press("2");
+    await stepper.getByText("Extras · 2 of 3").waitFor();
+    assert.deepEqual(await focused(wide), ["opt:ask:1:0", true]);
+    // In a multi-select a number toggles and stays.
+    await wide.keyboard.press("1");
+    await wide.keyboard.press("2");
+    await wide.keyboard.press("1");
+    assert.deepEqual(await stepper.locator(".opt").evaluateAll((all) => all.map((el) => el.getAttribute("aria-pressed"))), ["false", "true"]);
+    await wide.keyboard.press("ArrowLeft");
+    await stepper.getByText("Layout · 1 of 3").waitFor();
+    assert.equal(await stepper.getByRole("button", { name: /^Bubbles/u }).getAttribute("aria-pressed"), "true");
+    await wide.keyboard.press("ArrowRight");
+    await wide.keyboard.press("ArrowRight");
+    await stepper.getByText("Notes · 3 of 3").waitFor();
+    // t: the typed answer, where a digit is text. Esc returns to the question.
+    await wide.keyboard.press("t");
+    assert.equal((await focused(wide))[0], "typed:ask:2");
+    await wide.keyboard.type("Ship 2");
+    assert.equal(await stepper.getByLabel("Type an answer").inputValue(), "Ship 2");
+    await wide.keyboard.press("Escape");
+    assert.equal((await focused(wide))[0], "opt:ask:2:0");
+    // n: the note. Enter saves it, returns to the question and sends nothing.
+    await wide.keyboard.press("n");
+    assert.equal((await focused(wide))[0], "note:ask:2");
+    await wide.keyboard.type("keep it short");
+    await wide.keyboard.press("Enter");
+    assert.equal((await focused(wide))[0], "opt:ask:2:0");
+    assert.deepEqual(answers(), []);
+    // Esc on a control leaves the card; global keys work again.
+    await wide.keyboard.press("Escape");
+    assert.equal(await wide.evaluate(() => document.activeElement === document.body), true);
+    // Enter in the typed answer with every question answered sends, once.
+    await stepper.getByLabel("Type an answer").focus();
+    await stepper.getByLabel("Type an answer").dispatchEvent("keydown", { key: "Enter", repeat: true, bubbles: true, cancelable: true });
+    assert.deepEqual(answers(), []);
+    await wide.keyboard.press("Enter");
+    await wide.locator("#side").getByText(/^Accepted/u).waitFor();
+    assert.deepEqual(answers(), ['answer:ask:call-3:[{"questionIndex":0,"kind":"option","optionIndex":1},{"questionIndex":1,"kind":"multi","optionIndices":[1]},{"questionIndex":2,"kind":"custom","text":"Ship 2","notes":"keep it short"}]']);
+  });
+});
+
+check("Enter in a typed answer moves to the unanswered question; choosing the last answer puts focus on Send", async (page) => {
+  await desktop(page, async (wide) => {
+    reset([session("ask", { status: "waiting", ...attention("question", "r1", "Three questions") }), session("b", { status: "running" })]);
+    world.pending.set("ask", [{ toolCallId: "call-3", params: { questions: THREE } }]);
+    await open(wide);
+    const stepper = wide.locator("#side .stepper");
+    await stepper.locator(".opt").first().focus();
+    await wide.keyboard.press("1");
+    await wide.keyboard.press("ArrowRight");
+    await stepper.getByText("Notes · 3 of 3").waitFor();
+    await wide.keyboard.press("t");
+    await wide.keyboard.type("Later");
+    // Extras has no answer: Enter goes there and sends nothing.
+    await wide.keyboard.press("Enter");
+    await stepper.getByText("Extras · 2 of 3").waitFor();
+    assert.deepEqual(answers(), []);
+    assert.equal((await focused(wide))[0], "opt:ask:1:0");
+    // IME Enter in a typed answer neither moves nor sends.
+    await wide.keyboard.press("t");
+    await stepper.getByLabel("Type an answer").dispatchEvent("keydown", { key: "Enter", isComposing: true, bubbles: true, cancelable: true });
+    await stepper.getByLabel("Type an answer").dispatchEvent("keydown", { key: "Enter", keyCode: 229, bubbles: true, cancelable: true });
+    assert.equal((await focused(wide))[0], "typed:ask:1");
+    await wide.keyboard.press("Escape");
+    // A toggle is not the last answer in a multi-select: Next is a key of its own.
+    await wide.keyboard.press("2");
+    assert.equal((await focused(wide))[0], "opt:ask:1:0");
+    assert.deepEqual(answers(), []);
+    // Two single questions: choosing the second puts focus on Send, and Enter there sends.
+    reset([session("two", { status: "waiting", ...attention("question", "r2", "Two questions") }), session("b", { status: "running" })]);
+    world.pending.set("two", [{ toolCallId: "call-2", params: { questions: [THREE[0], THREE[2]] } }]);
+    await open(wide);
+    await wide.locator("#side .stepper .opt").first().focus();
+    await wide.keyboard.press("1");
+    // A held Enter that chooses the last answer sends nothing: its repeats land on Send.
+    await wide.keyboard.press("Tab");
+    assert.equal((await focused(wide))[0], "opt:two:1:1");
+    await wide.keyboard.down("Enter");
+    await wide.keyboard.down("Enter");
+    await wide.keyboard.down("Enter");
+    await wide.keyboard.up("Enter");
+    await wide.waitForTimeout(200);
+    assert.deepEqual(answers(), []);
+    assert.deepEqual(await focused(wide), ["send:two", true]);
+    await wide.keyboard.press("Enter");
+    await wide.locator("#side").getByText(/^Accepted/u).waitFor();
+    assert.deepEqual(answers(), ['answer:two:call-2:[{"questionIndex":0,"kind":"option","optionIndex":0},{"questionIndex":1,"kind":"option","optionIndex":1}]']);
+  });
+});
+
+check("the chat's answer form takes the same keys, and Enter on Send sends", async (page) => {
+  await desktop(page, async (wide) => {
+    reset([session("ask", { status: "waiting", ...attention("question", "r1", "Two questions") }), session("b", { status: "running" })]);
+    world.pending.set("ask", [{ toolCallId: "call-2", params: { questions: [THREE[0], THREE[2]] } }]);
+    await open(wide, "/#/s/ask");
+    const form = wide.locator("#app .block");
+    await form.getByRole("radio").first().focus();
+    assert.equal(await form.locator(".option .hint").first().evaluate((el) => getComputedStyle(el).visibility), "visible");
+    await wide.keyboard.press("j");
+    assert.equal(await wide.locator(".band-name").textContent(), "Session ask", "j stays in the card");
+    await wide.keyboard.press("2");
+    assert.equal(await form.getByRole("radio", { name: /Bubbles/u }).isChecked(), true);
+    // Focus moved to the next question.
+    assert.equal(await wide.evaluate(() => document.activeElement.closest("[data-question]")?.dataset.question), "1");
+    await wide.keyboard.press("ArrowLeft");
+    assert.equal(await wide.evaluate(() => document.activeElement.closest("[data-question]")?.dataset.question), "0");
+    assert.equal(await form.getByRole("radio", { name: /Bubbles/u }).isChecked(), true, "arrows change question, not the choice");
+    await wide.keyboard.press("ArrowRight");
+    await wide.keyboard.press("n");
+    await wide.keyboard.type("a note");
+    await wide.keyboard.press("Enter");
+    assert.deepEqual(answers(), []);
+    await wide.keyboard.press("1");
+    assert.equal(await wide.evaluate(() => document.activeElement.textContent), "Send answer");
+    // Send is inside the card: j still does nothing there.
+    await wide.keyboard.press("j");
+    assert.equal(await wide.locator(".band-name").textContent(), "Session ask");
+    await wide.keyboard.press("Enter");
+    await wide.locator("#app").getByText(/^Accepted/u).waitFor();
+    assert.deepEqual(answers(), ['answer:ask:call-2:[{"questionIndex":0,"kind":"option","optionIndex":1},{"questionIndex":1,"kind":"option","optionIndex":0,"notes":"a note"}]']);
+  });
+});
+
+check("on touch a list card has a note and no key hints, and Enter in its typed answer sends", async (page) => {
+  reset([session("ask", { status: "waiting", ...attention("question", "r1", "Which layout?") })]);
+  world.pending.set("ask", [QUESTION]);
+  await open(page);
+  const stepper = page.locator(".stepper");
+  await stepper.getByText("Add a note").click();
+  await stepper.getByLabel("Note").fill("only a note");
+  assert.equal(await stepper.getByRole("button", { name: "Send answer" }).isDisabled(), true, "a note is not an answer");
+  await stepper.locator(".opt").first().focus();
+  assert.equal(await stepper.locator(".hint:visible").count(), 0, "no key hints on touch");
+  await stepper.getByLabel("Type an answer").fill("Cards");
+  await stepper.getByLabel("Type an answer").press("Enter");
+  await page.getByText(/^Accepted/u).waitFor();
+  assert.deepEqual(answers(), ['answer:ask:call-1:[{"questionIndex":0,"kind":"custom","text":"Cards","notes":"only a note"}]']);
+});
+
 check("keys move between sessions, search, and hide the list; none fire while typing", async (page) => {
   await desktop(page, async (wide) => {
     reset([session("a", { status: "running" }), session("b", { status: "running" }), session("c", { status: "running", title: "Auth fix" })]);
@@ -1327,7 +1498,7 @@ check("keys move between sessions, search, and hide the list; none fire while ty
     assert.equal(await openId(wide), first);
     await wide.keyboard.press("Escape");
     await wide.keyboard.press("?");
-    await wide.locator("dialog").getByText("Keyboard shortcuts").waitFor();
+    await wide.locator("dialog").getByRole("heading", { name: "Help" }).waitFor();
     // A click outside the sheet closes it.
     await wide.mouse.click(8, 8);
     await wide.locator("dialog").waitFor({ state: "hidden" });
@@ -1439,6 +1610,158 @@ check("Enter sends with a hardware keyboard and Shift+Enter adds a line; a touch
   await page.keyboard.type("two");
   assert.equal(await reply(page).inputValue(), "one\ntwo");
   assert.deepEqual(sends(), []);
+});
+
+check("a skill completes by key and a second Enter sends it; Esc closes the list and keeps the text", async (page) => {
+  await desktop(page, async (wide) => {
+    reset([session("a")]);
+    world.skills = [{ name: "commit", description: "Commit" }, { name: "context-md", description: "Context" }, { name: "review", description: "Review" }];
+    await open(wide, "/#/s/a");
+    await reply(wide).click();
+    await wide.keyboard.type("/");
+    const list = wide.getByRole("listbox", { name: "Skills" });
+    await list.waitFor();
+    assert.equal(await list.getByRole("option", { selected: true }).textContent(), "/commitCommit");
+    await wide.locator(".reply-keys").getByText("Tab Complete", { exact: false }).waitFor();
+    await wide.keyboard.press("ArrowDown");
+    assert.match(await list.getByRole("option", { selected: true }).textContent(), /^\/context-md/u);
+    await wide.keyboard.press("Enter");
+    assert.equal(await reply(wide).inputValue(), "/context-md ");
+    assert.equal(await list.count(), 0);
+    assert.deepEqual(sends(), [], "a literal / is never sent by completing");
+    await wide.keyboard.press("Enter");
+    await wide.getByText(/^Accepted/u).waitFor();
+    assert.deepEqual(sends(), ["send:a:send:/skill:context-md"]);
+    // Tab completes and keeps focus in the box.
+    await reply(wide).fill("/re");
+    await list.waitFor();
+    await wide.keyboard.press("Tab");
+    assert.equal(await reply(wide).inputValue(), "/review ");
+    assert.equal(await reply(wide).evaluate((box) => document.activeElement === box), true);
+    // Esc closes the list and keeps the text; typing opens it again.
+    await reply(wide).fill("/co");
+    await list.waitFor();
+    await wide.keyboard.press("Escape");
+    assert.equal(await list.count(), 0);
+    assert.equal(await reply(wide).inputValue(), "/co");
+    assert.equal(await reply(wide).evaluate((box) => document.activeElement === box), true, "Esc closed the list, not the box");
+    await wide.keyboard.type("m");
+    await list.waitFor();
+    // A click still completes.
+    await list.getByRole("option", { name: /\/commit/u }).click();
+    assert.equal(await reply(wide).inputValue(), "/commit ");
+  });
+});
+
+const STEPPED = () => session("a", { workflow: { ...WORKFLOW, lens: undefined } });
+const STEP_SKILLS = [{ name: "plan-md", description: "" }, { name: "execute", description: "" }, { name: "review", description: "" }];
+
+check("an empty focused reply box shows the step chips; arrows pick one and Enter sends it as its skill", async (page) => {
+  await desktop(page, async (wide) => {
+    reset([STEPPED()]);
+    world.skills = STEP_SKILLS;
+    await wide.setViewportSize({ width: 1440, height: 900 });
+    await open(wide, "/#/s/a");
+    await reply(wide).click();
+    const chips = wide.getByRole("group", { name: "Workflow steps" });
+    await chips.waitFor();
+    const picked = () => chips.locator(".chip.primary").textContent();
+    assert.equal(await picked(), "/execute");
+    await wide.locator(".reply-keys").getByText("Send /execute", { exact: false }).waitFor();
+    await wide.keyboard.press("ArrowRight");
+    assert.equal(await picked(), "/review");
+    await wide.keyboard.press("ArrowRight");
+    assert.equal(await picked(), "/review", "the pick stops at the last step");
+    await wide.locator(".reply-keys").getByText("Send /review", { exact: false }).waitFor();
+    await wide.keyboard.press("Enter");
+    await wide.getByText(/^Accepted/u).waitFor();
+    assert.deepEqual(sends(), ["send:a:send:/skill:review"]);
+    // Sent, the pick returns to the server's step, and the hint says so before another Enter.
+    await wide.locator(".reply-keys").getByText("Send /execute", { exact: false }).waitFor();
+    assert.equal(await picked(), "/execute");
+    // Ctrl+U clears the box.
+    await reply(wide).fill("some text");
+    await wide.keyboard.press("Control+u");
+    assert.equal(await reply(wide).inputValue(), "");
+    await chips.waitFor();
+  });
+  // A phone: chips at rest, a tap fills, and Enter in the box still adds a line.
+  reset([STEPPED()]);
+  world.skills = STEP_SKILLS;
+  await open(page, "/#/s/a");
+  await reply(page).click();
+  const chips = page.getByRole("group", { name: "Workflow steps" });
+  await chips.waitFor();
+  assert.equal(await page.locator(".reply-keys").isVisible(), false, "no key line on touch");
+  await chips.getByRole("button", { name: "/execute" }).click();
+  assert.equal(await reply(page).inputValue(), "/execute ");
+  assert.deepEqual(sends(), []);
+  // The clear control inside the box, only while it has text.
+  const clear = page.getByRole("button", { name: "Clear text" });
+  await press(page, clear);
+  assert.equal(await reply(page).inputValue(), "");
+  assert.equal(await clear.isVisible(), false);
+  await page.keyboard.press("Enter");
+  assert.equal(await reply(page).inputValue(), "\n");
+  assert.deepEqual(sends(), []);
+});
+
+check("a working agent's reply box reads Steer now, or Queue for later", async (page) => {
+  reset([session("a", { status: "running" })]);
+  world.busy.add("a");
+  await open(page, "/#/s/a");
+  await page.getByRole("button", { name: "Stop" }).waitFor();
+  assert.equal(await reply(page).getAttribute("placeholder"), "Steer now, or Queue for later");
+  await reply(page).fill("x");
+  assert.equal(await page.getByRole("button", { name: "Steer" }).getAttribute("title"), "Deliver now, while it works");
+  assert.equal(await page.getByRole("button", { name: "Queue" }).getAttribute("title"), "Deliver after the agent finishes");
+});
+
+check("a marks the shown request read, and does nothing without one", async (page) => {
+  await desktop(page, async (wide) => {
+    reset([session("a", { status: "waiting", ...attention("ready", "r1", "Ready one") }), session("b")]);
+    await open(wide, "/#/s/a");
+    await wide.locator("#app").getByText("Ready one").waitFor();
+    change(() => { world.sessions = [session("a", { status: "waiting", ...attention("ready", "r2", "Ready two") }), session("b")]; });
+    await wide.locator("#app").getByText("Ready two").waitFor();
+    await wide.keyboard.press("a");
+    await wide.locator("#app").getByText(/^Accepted/u).waitFor();
+    assert.deepEqual(world.calls, ["ack:a:r2"]);
+    await open(wide, "/#/s/b");
+    await reply(wide).waitFor();
+    await wide.keyboard.press("a");
+    await wide.waitForTimeout(300);
+    assert.deepEqual(world.calls, ["ack:a:r2"]);
+    // Typed in the reply box, a is text.
+    await reply(wide).click();
+    await wide.keyboard.type("a");
+    assert.equal(await reply(wide).inputValue(), "a");
+  });
+});
+
+check("Help lists every key in groups on desktop, the controls on touch, and opens from the bell sheet", async (page) => {
+  await desktop(page, async (wide) => {
+    reset([session("a")]);
+    await open(wide);
+    await wide.locator("#side .band-title").waitFor();
+    await wide.keyboard.press("?");
+    const help = wide.locator("dialog");
+    await help.getByRole("heading", { name: "Help" }).waitFor();
+    assert.deepEqual(await help.locator("h3").allTextContents(), ["Find", "Session", "Answer", "Reply"]);
+    const keys = (await help.locator("kbd").allTextContents()).join(" ");
+    for (const key of ["j", "k", "/", "n", "p", "i", "a", "?", "1–9", "←", "→", "t", "Esc", "Enter", "Tab", "↑", "↓", "Ctrl+U", "Shift+Enter"]) assert.ok(keys.split(" ").includes(key) || keys.includes(key), `${key} in ${keys}`);
+    // Keys sit at the right of their row.
+    const row = await help.locator(".keys li").first().evaluate((li) => [li.getBoundingClientRect().right, li.querySelector(".key-caps").getBoundingClientRect().right]);
+    assert.ok(Math.abs(row[0] - row[1]) < 2, `right-aligned: ${row}`);
+  });
+  reset([session("a")]);
+  await open(page);
+  await page.getByRole("button", { name: "Notifications" }).click();
+  await page.locator("dialog").getByRole("button", { name: "Help" }).click();
+  const help = page.locator("dialog");
+  await help.getByRole("heading", { name: "Help" }).waitFor();
+  assert.equal(await help.locator("kbd").count(), 0, "touch lists controls, not keys");
+  for (const text of ["readout", "Mark read", "chip"]) await help.getByText(text, { exact: false }).first().waitFor();
 });
 
 // ---- look ----
