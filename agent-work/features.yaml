@@ -1978,8 +1978,9 @@
   status: pending
   title: Tap across rebuild
   subtitle: Keep a press through dock rebuild
-  description: A press on Queue or Steer still sends when Pi goes idle and the dock
-    is rebuilt between press and release.
+  description: A press still lands when its control is rebuilt or moved before release,
+    as with Queue or Steer when Pi goes idle, or the readout's summary button when
+    the line reflows.
   priority: 3
   created_at: '2026-11-28'
   discovered_from: web-012
