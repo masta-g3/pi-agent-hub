@@ -85,10 +85,11 @@ test("rows carry the exact write target, request, step, status line and subagent
   const running = rows.get("running")!;
   assert.equal(running.step, "execute");
   assert.deepEqual(running.steps, [{ short: "PL", state: "done" }, { short: "EX", state: "active" }]);
-  assert.equal(running.statusLine, "bash npm run typecheck");
+  assert.deepEqual(running.line, { label: "NOW", text: "bash npm run typecheck", tone: "live" });
   assert.equal(running.runningSubagents, 1);
   assert.equal(running.canInteract, false);
-  assert.equal(rows.get("broken")!.statusLine, "tmux session is missing");
+  assert.deepEqual(rows.get("broken")!.line, { label: "ERR", text: "tmux session is missing", tone: "fault" });
+  assert.equal("statusLine" in running, false);
 });
 
 test("a dismissed request is not shown and a stopped row cannot be written to", () => {
@@ -244,4 +245,90 @@ test("a child's view opens only under its current live parent, and never for a p
   // A grandchild belongs to its own parent, which is a child, not to the top-level parent.
   const grand = session("g", { kind: "subagent", parentId: "c", status: "running" });
   assert.equal(inboxChild([parent, child, grand], "p", "g", NOW), undefined);
+});
+
+test("each row leads with the dashboard's status fact, labelled as the dashboard words it", () => {
+  const live = { status: "running" as const };
+  const rows = new Map(buildInboxSnapshot([
+    asking("ask", { title: "Pick", text: "Which format?" }),
+    asking("rdy", { kind: "ready", text: "Plan ready" }),
+    asking("blk", { kind: "blocked", text: "No access" }),
+    session("err", { status: "error", error: "\x1b[31mtmux gone\x1b[0m" }),
+    session("doing", { ...live, activity: { current: { tool: "read", at: NOW } }, lens: { doing: "Implementing" } }),
+    session("now", { ...live, activity: { current: { tool: "bash", detail: "npm test", at: NOW } } }),
+    session("last", { ...live, activity: { recent: [{ tool: "edit", detail: "a.ts", at: NOW }] } }),
+    session("stale", { activity: { current: { tool: "bash", at: NOW } }, context: { version: 1, updatedAt: 1, progress: { done: "Wrote it", updatedAt: 1 } } }),
+    session("sub", { ...live }),
+    session("kid", { kind: "subagent", parentId: "sub", status: "running", agentName: "critic", taskPreview: "review app.css" }),
+    session("said", { context: { version: 1, updatedAt: 1, attention: { kind: "ready", text: "Handoff text", title: "Handoff" } } }),
+    session("task", { context: { version: 1, updatedAt: 1, ticket: { id: "t-1", subtitle: "Ship rows" }, progress: { goal: "Goal", updatedAt: 1 } } }),
+    session("goal", { context: { version: 1, updatedAt: 1, progress: { goal: "Only a goal", updatedAt: 1 } } }),
+    session("moved", { workflow: { steps: [{ id: "execute", short: "EX" }], activeIndex: 0, updatedAt: 1, ticketId: "t-2" },
+      context: { version: 1, updatedAt: 1, ticket: { id: "t-1", subtitle: "Old ticket" }, progress: { goal: "Current goal", updatedAt: 1 } } }),
+    session("none"),
+  ], NOW).tiers.flatMap((tier) => tier.sessions).map((row) => [row.id, row.line]));
+  assert.deepEqual(rows.get("ask"), { label: "ASK", text: "Which format?", tone: "request" });
+  assert.deepEqual(rows.get("rdy"), { label: "RDY", text: "Plan ready", tone: "request" });
+  assert.deepEqual(rows.get("blk"), { label: "BLK", text: "No access", tone: "request" });
+  assert.deepEqual(rows.get("err"), { label: "ERR", text: "tmux gone", tone: "fault" });
+  assert.deepEqual(rows.get("doing"), { label: "DOING", text: "Implementing" });
+  assert.deepEqual(rows.get("now"), { label: "NOW", text: "bash npm test", tone: "live" });
+  assert.deepEqual(rows.get("last"), { label: "NOW", text: "edit a.ts", tone: "live" });
+  assert.deepEqual(rows.get("stale"), { label: "DONE", text: "Wrote it" }, "a tool call shows only while the agent works");
+  assert.deepEqual(rows.get("sub"), { label: "SUB", text: "critic review app.css" });
+  assert.deepEqual(rows.get("said"), { label: "SAID", text: "Handoff" });
+  assert.deepEqual(rows.get("task"), { label: "TASK", text: "Ship rows" });
+  assert.deepEqual(rows.get("goal"), { label: "TASK", text: "Only a goal" });
+  assert.deepEqual(rows.get("moved"), { label: "TASK", text: "Current goal" }, "another ticket's copy is not shown");
+  assert.equal(rows.get("none"), undefined);
+});
+
+test("a row's status line is bounded plain text", () => {
+  const row = buildInboxSnapshot([session("long", { lens: { doing: `\x1b[1mbold\x1b[0m ${"x".repeat(500)}` } })], NOW).tiers[0]!.sessions[0]!;
+  assert.equal(row.line!.text.startsWith("bold x"), true);
+  assert.equal([...row.line!.text].length, 240);
+});
+
+test("a row carries the model's short tag only while its session is not stopped", () => {
+  const model = { provider: "anthropic", id: "claude-haiku-4-5", thinking: "low" };
+  const rows = new Map(buildInboxSnapshot([
+    session("on", { status: "waiting", model }), session("off", { status: "stopped", model }), session("bare"),
+  ], NOW).tiers.flatMap((tier) => tier.sessions).map((row) => [row.id, row]));
+  assert.equal(rows.get("on")!.modelTag, "haiku4.5");
+  assert.equal(rows.get("off")!.modelTag, undefined);
+  assert.equal(rows.get("bare")!.modelTag, undefined);
+});
+
+test("a parent row carries its first eight direct children, running first, with no clock in them", () => {
+  const kids = [
+    session("idle1", { kind: "subagent", parentId: "p", status: "waiting", agentName: "waiter", taskPreview: "wait here", lastActivityAt: NOW - 1000 }),
+    session("run1", { kind: "subagent", parentId: "p", status: "running", agentName: "critic", taskPreview: "review", lastActivityAt: NOW - 2000,
+      workflow: { steps: [{ id: "review", short: "RV" }], activeIndex: 0, updatedAt: 1, lens: { doing: "Reading app.css" } } }),
+    ...Array.from({ length: 9 }, (_, index) => session(`old${index}`, { kind: "subagent", parentId: "p", status: "stopped", agentName: `old${index}` })),
+    session("grand", { kind: "subagent", parentId: "run1", status: "running", agentName: "nested" }),
+  ];
+  const fleetRows = (rows: RuntimeSession[]) => buildInboxSnapshot(rows, NOW);
+  const snapshot = fleetRows([session("p", { status: "running" }), ...kids]);
+  const rows = snapshot.tiers.flatMap((tier) => tier.sessions);
+  assert.deepEqual(rows.map((row) => row.id), ["p"], "a child is never a row of its own");
+  const parent = rows[0]!;
+  assert.equal(parent.children!.length, 8);
+  assert.equal(parent.moreChildren, 3);
+  assert.deepEqual(parent.children![0], { id: "run1", name: "critic", status: "running", step: "RV", text: "Reading app.css" });
+  assert.deepEqual(parent.children![1], { id: "idle1", name: "waiter", status: "waiting", text: "wait here" });
+  assert.equal(parent.children!.some((child) => child.id === "grand"), false);
+  // A child's clock moving changes nothing the page receives, even when it would reorder the tree.
+  const later = fleetRows([session("p", { status: "running" }), ...kids.map((kid) => ({ ...kid, lastActivityAt: (kid.lastActivityAt ?? 0) + 60_000 }))]);
+  assert.equal(JSON.stringify(later), JSON.stringify(snapshot));
+  const swapped = fleetRows([session("p", { status: "running" }), ...kids.map((kid) => kid.id === "old3" ? { ...kid, lastActivityAt: NOW + 5_000 } : kid)]);
+  assert.equal(JSON.stringify(swapped), JSON.stringify(snapshot));
+  assert.equal(buildInboxSnapshot([session("solo")], NOW).tiers[0]!.sessions[0]!.children, undefined);
+});
+
+test("an archived parent lists no children", () => {
+  const snapshot = buildInboxSnapshot([
+    session("a", { bucket: "archived", bucketChangedAt: NOW }),
+    session("k", { kind: "subagent", parentId: "a", status: "stopped", agentName: "kid" }),
+  ], NOW);
+  assert.equal(snapshot.archived[0]!.children, undefined);
 });

@@ -3,6 +3,7 @@ import { interactionTarget } from "../app/session-interaction.js";
 import type { SessionSection } from "../core/session-bucket.js";
 import { plainTerminalText } from "../core/terminal-text.js";
 import type { RuntimeSession, SessionAttentionKind, SessionClosure, SessionStatus, WorkflowLensState } from "../core/types.js";
+import { rowLead } from "../core/row-lead.js";
 import { primaryWorktree } from "../core/worktree.js";
 import { ageLabel } from "../tui/age.js";
 import { effectiveSessionLifecycle } from "../tui/archive-section.js";
@@ -40,7 +41,14 @@ export interface InboxSession {
   closure?: SessionClosure;
   steps?: { short: string; state: "done" | "active" | "pending" }[];
   attention?: InboxAttention;
-  statusLine?: string;
+  /** The one status line the dashboard's roster leads with, labelled in its words; plain and bounded. */
+  line?: { label: string; text: string; tone?: "request" | "fault" | "live" };
+  /** The live model's short tag; absent for a stopped session. */
+  modelTag?: string;
+  /** The first direct children, running first, for the list's micro rows; nothing in them moves with the clock. */
+  children?: InboxListChild[];
+  /** Direct children beyond `children`. */
+  moreChildren?: number;
   /** Only while the agent works: the live tool call (none means it is thinking), the run's call count, and when the run began. */
   work?: { tool?: string; calls?: number; since?: number };
   /** A live session's context window: tokens used, window size, and the percent used. */
@@ -49,6 +57,9 @@ export interface InboxSession {
   hiddenChildRequests: number;
   canInteract: boolean;
 }
+
+/** One micro row under a parent in the list: the child's DOING, else its task, as `text`. */
+export interface InboxListChild { id: string; name: string; status: SessionStatus; step?: string; text?: string }
 
 /** One child in the card's subagent list: what its producer publishes, plain and bounded. */
 export interface InboxChild { id: string; name: string; status: SessionStatus; task?: string; step?: string; age?: string }
@@ -88,6 +99,9 @@ const CARD_LIST_ITEMS = 12;
 const CARD_LIST_BEFORE = 2;
 const CARD_LOG = 3;
 const CARD_SUBAGENTS = 24;
+const LIST_CHILDREN = 8;
+const LINE_CHARS = 240;
+const REQUEST_LABELS: Record<SessionAttentionKind, string> = { question: "ASK", ready: "RDY", blocked: "BLK" };
 /** The phone shows only the newest archived parents; older ones stay in the terminal dashboard. */
 export const INBOX_ARCHIVED_LIMIT = 20;
 
@@ -112,7 +126,7 @@ export function buildInboxSnapshot(sessions: RuntimeSession[], now: number): Inb
     if (!tier || row.kind === "subagent" || projection.cockpitOwnerById.get(row.id) !== row.id) continue;
     const descendants = projection.allTree.descendants(row.id);
     if (tier === "archived") {
-      if (archived.length < INBOX_ARCHIVED_LIMIT) archived.push(inboxSession(row, descendants, now));
+      if (archived.length < INBOX_ARCHIVED_LIMIT) archived.push(inboxSession(row, descendants, now, false));
       continue;
     }
     // Parked work leaves the working tiers on the phone: never counted or announced.
@@ -138,10 +152,55 @@ export function inboxDetail(sessions: RuntimeSession[], id: string, now: number)
   const row = projection.allTree.get(id);
   if (!row || row.kind === "subagent" || projection.cockpitOwnerById.get(row.id) !== row.id) return undefined;
   const descendants = projection.allTree.descendants(row.id);
-  return { session: inboxSession(row, descendants, now), card: inboxCard(row, descendants, sectionOf(row, projection), now) };
+  const section = sectionOf(row, projection);
+  return { session: inboxSession(row, descendants, now, section !== "archived"), card: inboxCard(row, descendants, section, now) };
 }
 
 const running = (row: RuntimeSession) => row.status === "starting" || row.status === "running";
+
+/** Oldest first, by creation: tree order follows activity, and a child's clock must not reorder the snapshot. */
+const byCreation = (a: RuntimeSession, b: RuntimeSession) => a.createdAt - b.createdAt || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+
+/** A parent's direct children, running first; a nested child belongs to its own parent. */
+function directChildren(row: RuntimeSession, descendants: readonly RuntimeSession[]): RuntimeSession[] {
+  const kids = descendants.filter((child) => child.parentId === row.id).sort(byCreation);
+  return [...kids.filter(running), ...kids.filter((child) => !running(child))];
+}
+
+function listChild(child: RuntimeSession): InboxListChild {
+  const step = boundedText(child.workflow?.steps[child.workflow.activeIndex]?.short, 16);
+  const text = boundedText((child.workflow?.lens ?? child.lens)?.doing ?? child.taskPreview, ITEM_CHARS);
+  return { id: child.id, name: boundedText(child.agentName ?? child.title, 60) ?? child.id, status: child.status, ...(step ? { step } : {}), ...(text ? { text } : {}) };
+}
+
+/** The row's status line: the dashboard's pick (`rowLead`), in the web's own words and bounds. */
+function statusLine(row: RuntimeSession, descendants: readonly RuntimeSession[], attention: ReturnType<typeof visibleAttention>): InboxSession["line"] {
+  const child = descendants.filter(running).sort(byCreation)[0];
+  // As the dashboard's `ticketDisplay()`: ticket copy for another ticket than the workflow's is not shown.
+  const ticket = row.context?.ticket;
+  const ticketCopy = ticket && (!row.workflow?.ticketId || ticket.id === row.workflow.ticketId) ? ticket.subtitle ?? ticket.description : undefined;
+  const lead = rowLead({
+    attention,
+    error: row.status === "error" && row.error ? plainTerminalText(row.error) : "",
+    live: running(row),
+    activity: row.activity,
+    doing: (row.workflow?.lens ?? row.lens)?.doing,
+    child: child && { agentName: child.agentName ?? "subagent", ...(child.taskPreview?.trim() ? { taskPreview: child.taskPreview } : {}) },
+    done: row.context?.progress?.done,
+    said: row.context?.attention,
+    task: ticketCopy ?? row.context?.progress?.goal,
+  });
+  if (!lead) return undefined;
+  const [label, value, tone]: [string, string | undefined, "request" | "fault" | "live" | undefined] =
+    lead.kind === "request" ? [REQUEST_LABELS[lead.attention.kind], lead.attention.text, "request"]
+    : lead.kind === "error" ? ["ERR", lead.text, "fault"]
+    : lead.kind === "now" ? ["NOW", `${lead.action.tool}${lead.action.detail ? ` ${lead.action.detail}` : ""}`, "live"]
+    : lead.kind === "sub" ? ["SUB", [lead.child.agentName, lead.child.taskPreview].filter(Boolean).join(" "), undefined]
+    : lead.kind === "said" ? ["SAID", lead.attention.title ?? lead.attention.text, undefined]
+    : [lead.kind.toUpperCase(), lead.text, undefined];
+  const text = boundedText(value, LINE_CHARS);
+  return text ? { label, text, ...(tone ? { tone } : {}) } : undefined;
+}
 
 function inboxChildRow(child: RuntimeSession, now: number): InboxChild {
   const step = child.workflow?.steps[child.workflow.activeIndex];
@@ -206,7 +265,7 @@ function inboxCard(row: RuntimeSession, descendants: readonly RuntimeSession[], 
     ...(live && row.activity?.current ? { now: action(row.activity.current.tool, row.activity.current.detail) } : {}),
     log: (row.activity?.recent ?? []).slice(0, CARD_LOG).map((item) => ({ text: action(item.tool, item.detail), at: item.at })),
     // Direct children only: each listed row opens under this parent, and a nested one shows in its own parent's card.
-    subagents: (() => { const kids = descendants.filter((child) => child.parentId === row.id); return [...kids.filter(running), ...kids.filter((child) => !running(child))]; })().slice(0, CARD_SUBAGENTS).map((child) => inboxChildRow(child, now)),
+    subagents: directChildren(row, descendants).slice(0, CARD_SUBAGENTS).map((child) => inboxChildRow(child, now)),
     ...(row.model ? { modelTag: text(modelTag(row.model), 40) } : {}),
     ...optional("thinking", row.model?.thinking),
     repo: basename(primaryWorktree(row)?.repoRoot ?? row.cwd),
@@ -230,16 +289,16 @@ function cardList(list: NonNullable<InboxCard["list"]>): NonNullable<InboxCard["
   };
 }
 
-function inboxSession(row: RuntimeSession, descendants: readonly RuntimeSession[], now: number): InboxSession {
+/** `withChildren` is false for an archived parent: its children are not listed. */
+function inboxSession(row: RuntimeSession, descendants: readonly RuntimeSession[], now: number, withChildren = true): InboxSession {
   const target = interactionTarget(row);
   const attention = visibleAttention(row);
   const text = attention && boundedText(attention.text, TEXT_CHARS);
   const step = row.workflow?.steps[row.workflow.activeIndex];
   const action = row.activity?.current;
   const lensProgress = (row.workflow?.lens ?? row.lens)?.progress;
-  const statusLine = row.status === "error" ? row.error
-    : action ? `${action.tool}${action.detail ? ` ${action.detail}` : ""}`
-    : row.context?.progress?.next ?? row.context?.progress?.done;
+  const line = statusLine(row, descendants, attention);
+  const children = withChildren && row.kind !== "subagent" ? directChildren(row, descendants) : [];
   const optional = <K extends string>(key: K, value: string | undefined, limit = TEXT_CHARS) => {
     const bounded = boundedText(value, limit);
     return bounded ? { [key]: bounded } as Record<K, string> : {};
@@ -271,7 +330,10 @@ function inboxSession(row: RuntimeSession, descendants: readonly RuntimeSession[
       ...optional("recommendation", attention.recommendation),
       ...optional("artifact", attention.artifact),
     } } : {}),
-    ...optional("statusLine", statusLine, 240),
+    ...(line ? { line } : {}),
+    ...(row.model && row.status !== "stopped" ? optional("modelTag", modelTag(row.model), 40) : {}),
+    ...(children.length ? { children: children.slice(0, LIST_CHILDREN).map(listChild) } : {}),
+    ...(children.length > LIST_CHILDREN ? { moreChildren: children.length - LIST_CHILDREN } : {}),
     ...(row.status === "running" || row.status === "starting" ? { work: {
       ...optional("tool", action && `${action.tool}${action.detail ? ` ${action.detail}` : ""}`, 240),
       ...(row.activity?.calls ? { calls: row.activity.calls } : {}),
