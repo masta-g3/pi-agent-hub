@@ -2224,3 +2224,48 @@
     testing).
   priority: 3
   created_at: '2026-11-29'
+- id: web-028
+  status: pending
+  title: Kept view state
+  subtitle: Keep each conversation behind views
+  description: The web page keeps one conversation behind the board or usage view,
+    so Chat A, Board, Chat B, Usage and three Backs loses the loaded history and scroll
+    position of Chat A (whole-epic review of web-parity).
+  priority: 3
+  created_at: '2026-11-29'
+- id: web-029
+  status: pending
+  title: Actions beyond list
+  subtitle: Palette actions for unlisted sessions
+  description: A session opened directly that is outside the capped Backlog or Archived
+    list gets no palette actions, and its summary Restart key opens a palette with
+    no restart step (whole-epic review of web-parity).
+  priority: 3
+  created_at: '2026-11-29'
+- id: web-030
+  status: pending
+  title: Snapshot ages
+  subtitle: Compute row ages on the page
+  description: Row ages and quota staleness in the fleet snapshot change with the
+    clock, so an unchanged fleet republishes each minute and rebuilds the browser
+    list, which existed before web-parity (whole-epic review of web-parity).
+  priority: 3
+  created_at: '2026-11-29'
+- id: web-031
+  status: pending
+  title: Palette session filter
+  subtitle: Palette search honours list filters
+  description: Palette session search ignores the applied list filters, so with a
+    group filter a typed title can return a session that the list and the board hide
+    (whole-epic review of web-parity).
+  priority: 3
+  created_at: '2026-11-29'
+- id: web-032
+  status: pending
+  title: Shared compact action
+  subtitle: Web uses the catalog Compact
+  description: The web still builds its own Compact entry after the dashboard catalog
+    gained one, so the label, hint and busy refusal text exist twice and already differ
+    (whole-epic review of web-parity).
+  priority: 3
+  created_at: '2026-11-29'
