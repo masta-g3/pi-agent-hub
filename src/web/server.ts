@@ -190,7 +190,7 @@ export function createWebServer(deps: WebServerDeps): WebServer {
       const message = error instanceof Error ? error.message : String(error);
       // As the dashboard reads them: a write Pi did not confirm may still have happened.
       const unknown = !definite && (message === DELIVERY_UNCONFIRMED || /not confirmed|timeout|timed out/iu.test(message));
-      return json(res, unknown ? 504 : 409, { status: unknown ? "unknown" : "rejected", error: message });
+      return json(res, unknown ? 504 : 409, { status: unknown ? "unknown" : "rejected", error: boundedText(message, 240) ?? "" });
     }
     // Bookkeeping cannot turn confirmed delivery into a rejection.
     try { await after(); } catch { /* the next refresh shows the true state */ }

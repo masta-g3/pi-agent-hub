@@ -247,6 +247,20 @@ test("a child's view opens only under its current live parent, and never for a p
   assert.equal(inboxChild([parent, child, grand], "p", "g", NOW), undefined);
 });
 
+test("another ticket's copy is neither the row subtitle nor hides the card's goal", () => {
+  const moved = session("moved", { workflow: { steps: [{ id: "execute", short: "EX" }], activeIndex: 0, updatedAt: 1, ticketId: "t-2" },
+    context: { version: 1, updatedAt: 1, ticket: { id: "t-1", subtitle: "Old ticket" }, progress: { goal: "Current goal", updatedAt: 1 } } });
+  const detail = inboxDetail([moved], "moved", NOW)!;
+  assert.equal(detail.session.ticketId, "t-2");
+  assert.equal(detail.session.subtitle, undefined);
+  assert.equal(detail.card.goal, "Current goal");
+  const same = session("same", { workflow: { steps: [{ id: "execute", short: "EX" }], activeIndex: 0, updatedAt: 1, ticketId: "t-1" },
+    context: { version: 1, updatedAt: 1, ticket: { id: "t-1", subtitle: "This ticket" }, progress: { goal: "Hidden goal", updatedAt: 1 } } });
+  const shown = inboxDetail([same], "same", NOW)!;
+  assert.equal(shown.session.subtitle, "This ticket");
+  assert.equal(shown.card.goal, undefined);
+});
+
 test("each row leads with the dashboard's status fact, labelled as the dashboard words it", () => {
   const live = { status: "running" as const };
   const rows = new Map(buildInboxSnapshot([

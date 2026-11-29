@@ -1917,12 +1917,13 @@ function inboxMetadataLine(session: RenderSession, width: number, terminalWidth:
   const hidden = session.hiddenChildRequestCount ? ` ?${session.hiddenChildRequestCount}` : "";
   const budget = Math.max(0, width - displayWidth(hidden));
   const branchName = session.worktreeBranch ?? session.worktreeLifecycle?.repositories?.find(item => item.role === "primary" && item.state !== "cleaned")?.branch;
-  const group = includeGroup ? styles.muted(truncate(groupText(session.group), Math.min(24 + groupText("").length, budget))) : "";
+  const groupLimit = Math.min(24 + groupText("").length, budget);
+  const group = includeGroup ? styles.muted(truncate(groupText(session.group), groupLimit)) : "";
   const repo = terminalWidth >= 40 ? repoNameSignal(session, styles, repoMode) : "";
   const branch = includeBranch && terminalWidth >= 40 && branchName ? worktreeBranchLabel(session, branchName, styles) : "";
   let left = group;
   // Context use comes last and only when no earlier part was dropped or cut.
-  let dropped = includeGroup && Math.min(displayWidth(groupText(session.group)), 24 + groupText("").length) > budget;
+  let dropped = includeGroup && displayWidth(groupText(session.group)) > groupLimit;
   for (const part of [repo, branch]) {
     if (!part) continue;
     if (displayWidth(left) + displayWidth(part) + 1 <= budget) left += ` ${part}`;

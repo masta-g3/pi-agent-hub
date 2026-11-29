@@ -4,6 +4,7 @@ import { basename, dirname, parse, resolve, sep } from "node:path";
 import { ARCHIVE_PRUNE_AFTER_MS, sessionClosure, type SessionSection } from "../core/session-bucket.js";
 import { orderedSessions } from "../core/session-order.js";
 import { contextPercent } from "../core/heartbeat.js";
+import { ticketDisplay } from "../core/ticket-display.js";
 import { createSessionTreeIndex, orderedSessionRows, sessionDepth, type SessionTreeIndex } from "../core/session-tree.js";
 import { primaryWorktree, sessionWorktrees } from "../core/worktree.js";
 import { effectiveWorktreeLifecycle, worktreeMarker } from "../core/worktree-lifecycle.js";
@@ -1221,18 +1222,6 @@ function orchestratedTicket(session: RuntimeSession, tree: SessionTreeIndex<Runt
   const ticketId = session.kind === "subagent" && session.parentId ? session.workflow?.ticketId?.toLowerCase() : undefined;
   if (!ticketId) return {};
   return tree.get(session.parentId!)?.orchestration?.ticketIds.includes(ticketId) ? { orchestratedTicket: ticketId } : {};
-}
-
-function ticketDisplay(session: RuntimeSession): Pick<RenderSession, "ticketId" | "ticketSubtitle" | "ticketDescription"> {
-  const runtimeId = session.workflow?.ticketId;
-  const contextTicket = session.context?.ticket;
-  if (runtimeId && contextTicket?.id !== runtimeId) return { ticketId: runtimeId };
-  const ticketId = runtimeId ?? contextTicket?.id;
-  return ticketId ? {
-    ticketId,
-    ...(contextTicket?.subtitle ? { ticketSubtitle: contextTicket.subtitle } : {}),
-    ...(contextTicket?.description ? { ticketDescription: contextTicket.description } : {}),
-  } : {};
 }
 
 function planSummary(plan: NonNullable<WorkflowRuntimeSnapshot["plan"]>): RenderPlanSummary | undefined {

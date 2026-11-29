@@ -409,7 +409,7 @@ async function deleteManagedSessionImpl(id: string, options: DeleteManagedSessio
   const session = targetSession(registry, id, options.expected);
   const ids = sessionCascadeIds(registry.sessions, session.id);
   const sessions = registry.sessions.filter((item) => ids.has(item.id));
-  await removeSessions(sessions, path, env, options.expected);
+  await removeSessions(sessions, path, env, options.expected && { ...options.expected, id: session.id });
   return { id: session.id, title: session.title };
 }
 
@@ -432,14 +432,18 @@ export function resolveSession(registry: import("../core/types.js").SessionsRegi
   return session;
 }
 
-export async function removeSessions(sessions: ManagedSession[], path: string, env: NodeJS.ProcessEnv, expected?: ExpectedSession): Promise<void> {
+/** With `expected`, the parent `expected.id` is checked again inside the final registry update, so a replaced or starting row keeps its row, workspace and files. */
+export async function removeSessions(sessions: ManagedSession[], path: string, env: NodeJS.ProcessEnv, expected?: ExpectedSession & { id: string }): Promise<void> {
   const ids = new Set(sessions.map((session) => session.id));
   for (const item of sessions) {
     const tmux = tmuxTarget(item.tmuxSession, expected);
     if (await sessionExists(tmux)) await killSession(tmux);
   }
-  for (const item of sessions) await removeMultiRepoWorkspace(item, env);
-  await updateRegistry((latest) => ({ ...latest, sessions: latest.sessions.filter((item) => !ids.has(item.id)) }), path);
+  if (!expected) for (const item of sessions) await removeMultiRepoWorkspace(item, env);
+  await updateRegistry((latest) => {
+    if (expected) assertExpectedSession(latest, expected.id, expected, true);
+    return { ...latest, sessions: latest.sessions.filter((item) => !ids.has(item.id)) };
+  }, path);
   for (const item of sessions) {
     for (const file of [heartbeatPath(item.id, env), nameCommandPath(item.id, env)]) {
       await unlink(file).catch((error: unknown) => {
@@ -447,6 +451,7 @@ export async function removeSessions(sessions: ManagedSession[], path: string, e
       });
     }
   }
+  if (expected) for (const item of sessions) await removeMultiRepoWorkspace(item, env);
 }
 
 async function finishWorktreeSessionImpl(id: string, options: FinishWorktreeSessionOptions = {}): Promise<FinishedWorktreeSession> {

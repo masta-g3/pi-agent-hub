@@ -7,6 +7,7 @@ import type { RuntimeSession, SessionAttentionKind, SessionClosure, SessionStatu
 import { rowLead } from "../core/row-lead.js";
 import { contextPercent } from "../core/heartbeat.js";
 import { primaryWorktree } from "../core/worktree.js";
+import { ticketDisplay } from "../core/ticket-display.js";
 import { ageLabel } from "../tui/age.js";
 import { effectiveSessionLifecycle } from "../tui/archive-section.js";
 import { modelTag } from "../tui/model-badge.js";
@@ -238,12 +239,16 @@ function listChild(child: RuntimeSession): InboxListChild {
   return { id: child.id, name: boundedText(child.agentName ?? child.title, 60) ?? child.id, status: child.status, ...(step ? { step } : {}), ...(text ? { text } : {}) };
 }
 
+/** The ticket copy the dashboard shows (`ticketDisplay()`): none for another ticket than the workflow's. */
+function ticketCopyOf(row: RuntimeSession): string | undefined {
+  const ticket = ticketDisplay(row);
+  return ticket.ticketSubtitle ?? ticket.ticketDescription;
+}
+
 /** The row's status line: the dashboard's pick (`rowLead`), in the web's own words and bounds. */
 function statusLine(row: RuntimeSession, descendants: readonly RuntimeSession[], attention: ReturnType<typeof visibleAttention>): InboxSession["line"] {
   const child = descendants.filter(running).sort(byCreation)[0];
-  // As the dashboard's `ticketDisplay()`: ticket copy for another ticket than the workflow's is not shown.
-  const ticket = row.context?.ticket;
-  const ticketCopy = ticket && (!row.workflow?.ticketId || ticket.id === row.workflow.ticketId) ? ticket.subtitle ?? ticket.description : undefined;
+  const ticketCopy = ticketCopyOf(row);
   const lead = rowLead({
     attention,
     error: row.status === "error" && row.error ? plainTerminalText(row.error) : "",
@@ -316,7 +321,7 @@ function inboxCard(row: RuntimeSession, descendants: readonly RuntimeSession[], 
   const live = row.status === "running" || row.status === "starting";
   const action = (tool: string, detail: string | undefined) => text(`${tool}${detail ? ` ${detail}` : ""}`)!;
   const branch = row.worktreeBranch ?? row.worktreeLifecycle?.repositories?.find((item) => item.role === "primary" && item.state !== "cleaned")?.branch;
-  const ticketCopy = row.context?.ticket?.subtitle ?? row.context?.ticket?.description;
+  const ticketCopy = ticketCopyOf(row);
   return {
     section,
     // A subagent's goal is the task its parent gave it.
@@ -378,8 +383,8 @@ function inboxSession(row: RuntimeSession, descendants: readonly RuntimeSession[
     group: boundedText(row.group, TITLE_CHARS) ?? "",
     status: row.status,
     ...(row.lastActivityAt === undefined ? {} : { age: ageLabel(Math.max(0, now - row.lastActivityAt), "now") }),
-    ...optional("ticketId", row.workflow?.ticketId ?? row.context?.ticket?.id, TITLE_CHARS),
-    ...optional("subtitle", row.context?.ticket?.subtitle ?? row.context?.ticket?.description, 240),
+    ...optional("ticketId", ticketDisplay(row).ticketId, TITLE_CHARS),
+    ...optional("subtitle", ticketCopyOf(row), 240),
     ...optional("step", step?.label ?? step?.id, TITLE_CHARS),
     ...optional("stepShort", step?.short, 16),
     ...(lensProgress && lensProgress.total > 0 ? { progress: { completed: lensProgress.completed, total: lensProgress.total } } : {}),

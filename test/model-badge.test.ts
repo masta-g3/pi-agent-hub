@@ -163,6 +163,19 @@ test("context use never shows once the model part has dropped", () => {
   assert.ok(render([session("sel", { contextUsage: { tokens: 1, window: 100 } })]).lines.some(line => stripAnsi(line).includes("ctx 1%")));
 });
 
+test("context use never shows beside a group cut to its cap", () => {
+  const group = "a-group-name-well-past-its-24-cell-cap";
+  let cut = 0;
+  for (let width = 30; width <= 160; width += 1) {
+    const lines = render([session("sel", { group, title: "A title long enough to keep the group off the title row", contextUsage: { tokens: 1, window: 100 } })], { width }).lines.map(stripAnsi);
+    for (const line of lines) if (/a-group-name\S*…/u.test(line)) {
+      cut += 1;
+      assert.doesNotMatch(line, /ctx 1%/u, `${width}: ${line}`);
+    }
+  }
+  assert.ok(cut > 0, "the fixture cuts the group on some card");
+});
+
 test("context use never shows once a repo, branch or group part has dropped", () => {
   const usage = { contextUsage: { tokens: 1, window: 100 } };
   const rows = [

@@ -216,6 +216,24 @@ test("a group move for a conversation replaced after the HTTP check changes noth
   });
 });
 
+test("a long refusal reaches the page bounded", async () => {
+  await withWeb([row({ status: "stopped" })], async (world) => {
+    world.beforeApp = async () => { throw new Error(`Cannot resume ${"x".repeat(500)}`); };
+    const refused = await world.post("/api/sessions/s1/resume", { piSessionId: "pi-1" });
+    assert.equal(refused.body.status, "rejected");
+    assert.equal([...refused.body.error].length, 240);
+    assert.match(refused.body.error, /^Cannot resume x+…$/u);
+  }, "missing");
+});
+
+test("mark read for a conversation replaced after the HTTP check is refused and changes nothing", async () => {
+  await withWeb([row()], async (world) => {
+    world.beforeQueued = replace;
+    assert.deepEqual((await world.post("/api/sessions/s1/read", { piSessionId: "pi-1" })).body, { status: "rejected", error: "Request changed; reload the page" });
+    assert.deepEqual((await loadRegistry()).sessions.map((item) => [item.status, item.acknowledgedAt]), [["waiting", undefined]]);
+  });
+});
+
 test("a restart that fails after its target check still starts the settle window", async () => {
   await withWeb([row({ status: "stopped" })], async (world) => {
     let calls = 0;

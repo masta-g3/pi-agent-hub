@@ -145,6 +145,31 @@ test("delete with the expected Pi id removes the session and its subagents as be
   });
 });
 
+test("a guarded delete removes no row or file when the row is replaced or starting while it stops the session", async () => {
+  for (const change of ["replace", "starting"] as const) await isolated(async ({ root }) => {
+    const env = { PI_AGENT_HUB_DIR: join(root, "hub") };
+    await seed([row(), row({ id: "child", kind: "subagent", parentId: "source-session", tmuxSession: "pi-agent-hub-child" })]);
+    await mkdir(join(root, "hub", "heartbeats"), { recursive: true });
+    await writeFile(heartbeatPath("source-session", env), "{}", "utf8");
+    // The stub's kill takes a moment; another Hub starts a new conversation on the row meanwhile, after delete's first check.
+    const marker = join(root, "killed");
+    await writeFile(join(root, "bin", "tmux"), `#!/bin/sh\necho "$@" >> ${JSON.stringify(join(root, "tmux.log"))}\nif [ "$1" = "kill-session" ]; then touch ${JSON.stringify(marker)}; sleep 0.3; fi\nexit 0\n`, "utf8");
+    const watcher = (async () => {
+      for (let poll = 0; poll < 400; poll += 1) {
+        if (await readFile(marker).then(() => true, () => false)) {
+          await updateRegistry((current) => ({ ...current, sessions: current.sessions.map((item) => item.id === "source-session" ? { ...item, ...(change === "replace" ? { piSessionId: "pi-2" } : { status: "starting" as const }) } : item) }), registryPath(env));
+          return;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 1));
+      }
+    })();
+    await assert.rejects(deleteManagedSession("source-session", { expected: { piSessionId: "pi-1" } }), change === "replace" ? /Session changed; reload the page/ : /Session is starting/);
+    await watcher;
+    assert.deepEqual((await loadRegistry(registryPath(env))).sessions.map((item) => item.id), ["source-session", "child"], change);
+    assert.equal(await readFile(heartbeatPath("source-session", env), "utf8"), "{}");
+  });
+});
+
 test("rename with a mismatched expected Pi id refuses and publishes no name command", async () => {
   await isolated(async ({ root }) => {
     await seed([row()]);
