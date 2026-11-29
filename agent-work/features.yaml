@@ -2206,3 +2206,21 @@
     (web-parity-007 finding L14).
   priority: 3
   created_at: '2026-11-29'
+- id: web-027
+  status: pending
+  title: Summary list label
+  subtitle: Show long list labels whole
+  description: "The web summary cuts a producer list label longer than six characters,\
+    \ such as PHASE 2 to PHAS\u2026, in the fixed label column (found in web-parity-007\
+    \ review)."
+  priority: 3
+  created_at: '2026-11-29'
+- id: cleanup-010
+  status: pending
+  title: Add flag guard
+  subtitle: Refuse flags as add folder
+  description: pi-hub add takes any first argument as the folder, so add --help creates
+    a session in a folder named --help instead of printing usage (found in web-parity-007
+    testing).
+  priority: 3
+  created_at: '2026-11-29'
