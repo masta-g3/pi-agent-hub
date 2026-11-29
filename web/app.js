@@ -880,6 +880,11 @@ function composer(session, interaction, blocked) {
   }
   offer();
   suggest();
+  /** A write's start and end only block and unblock the buttons: a rebuilt row would drop a press that spans either. */
+  const block = (value) => {
+    blocked = value;
+    for (const button of row.querySelectorAll(".send")) button.disabled = blocked;
+  };
   // Model and effort: two keys beside the box from 760; on a phone one tool row under it while it has focus.
   const keys = h("div", { class: "model-keys" });
   const toolModel = h("span", { class: "tool-slot" });
@@ -888,6 +893,7 @@ function composer(session, interaction, blocked) {
   row.prepend(keys);
   const compose = h("div", { class: "compose" }, suggestions, row, tools);
   compose.hubSuggest = suggest;
+  compose.hubBlock = block;
   /** Refilled from each render, so a heartbeat's model shows without rebuilding the box. */
   compose.hubTools = (card, use) => {
     // The context meter has its own slot, so a context update never replaces a model or effort key under a press.
@@ -1211,8 +1217,9 @@ function renderDetail() {
       shortcuts.map((shortcut) => h("button", { class: "chip", type: "button", disabled: blocked || Boolean(shortcut.disabled), title: shortcut.disabled ?? shortcut.send,
         onclick: () => write(session, "shortcut", { ...target(session), index: shortcut.index, send: shortcut.send }) }, shortcut.label)),
       canRead && readChip(session, blocked)))],
-    ["composer", `${draftKey(session)}:${session.instanceId}:${interaction?.messageDelivery}:${blocked}`, open && (() => composer(session, interaction, blocked))],
+    ["composer", `${draftKey(session)}:${session.instanceId}:${interaction?.messageDelivery}`, open && (() => composer(session, interaction, blocked))],
   ]);
+  dock.hubParts.get("composer")?.el.hubBlock?.(blocked);
   // New skills or steps refresh the suggestions only.
   dock.hubParts.get("composer")?.el.hubSuggest?.();
   dock.hubParts.get("composer")?.el.hubTools?.(detail.data.card, session.contextUse);

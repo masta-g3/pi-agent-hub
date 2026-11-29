@@ -112,7 +112,7 @@ web = createWebServer({
     // Pi records a message to an idle agent at once; a steered or queued one later.
     if (world.record && delivery === "send") say(target.managedId, "user", text);
   },
-  async stop(target) { world.calls.push(`stop:${target.managedId}`); },
+  async stop(target) { world.calls.push(`stop:${target.managedId}`); if (world.hold === null) await held(); },
   async loadModels(target) {
     world.calls.push(`models:${target.managedId}`);
     return { current: { provider: "anthropic", id: "claude-opus-4-5" }, thinking: "high", models: world.models };
@@ -1151,6 +1151,8 @@ check("a press on Stop, Send, Queue, Steer or a dock chip sends whether the repl
   await stop.waitFor();
   await press(page, stop);
   await assertSoon(() => assert.deepEqual(world.calls, ["stop:a"]));
+  // The buttons are disabled until Stop's receipt; a press before it is refused, as it should be.
+  await page.getByText(/^Accepted/u).waitFor();
   for (const name of ["Queue", "Steer"]) {
     await reply(page).fill(`later ${name}`);
     await blurReply(page);
@@ -1180,6 +1182,29 @@ check("a press on Stop, Send, Queue, Steer or a dock chip sends whether the repl
   await page.locator(".tools").waitFor();
   await press(page, read);
   await assertSoon(() => assert.ok(world.calls.includes("ack:a:r1")));
+});
+
+check("a write's start and end keep the reply box and its buttons, so typing and a press survive them", async (page) => {
+  reset([session("a", { status: "running" })]);
+  world.busy.add("a");
+  world.hold = null;
+  await open(page, "/#/s/a");
+  const stop = page.getByRole("button", { name: "Stop" });
+  await stop.click();
+  await page.getByText("Submitting…").waitFor();
+  // Typed while Stop is in flight: the caret stays where it was put when the write ends.
+  await reply(page).fill("later on");
+  await reply(page).evaluate((box) => { box.hubMark = true; box.setSelectionRange(2, 5); });
+  await page.getByRole("button", { name: "Queue" }).evaluate((button) => { button.hubMark = true; });
+  assert.equal(await page.getByRole("button", { name: "Queue" }).isDisabled(), true);
+  world.hold();
+  await page.getByText(/^Accepted/u).waitFor();
+  assert.deepEqual(await reply(page).evaluate((box) => [box.hubMark, box.selectionStart, box.selectionEnd, document.activeElement === box]), [true, 2, 5, true]);
+  const queue = page.getByRole("button", { name: "Queue" });
+  assert.equal(await queue.evaluate((button) => button.hubMark), true, "the same Queue button, now enabled");
+  assert.equal(await queue.isDisabled(), false);
+  await press(page, queue);
+  await assertSoon(() => assert.deepEqual(sends(), ["send:a:followUp:later on"]));
 });
 
 check("/ offers Pi's compact and reload while idle, and sends them as typed", async (page) => {
