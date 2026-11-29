@@ -178,14 +178,16 @@ test("the card carries the dashboard card's fields, bounded, windowed and withou
   assert.equal(card.next, undefined);
   assert.equal(card.doing!.startsWith("Wiring <b>card</b> z"), true);
   assert.equal([...card.doing!].length, 240);
-  assert.deepEqual(card.progress, { completed: 9, total: 20, unit: "tasks" });
+  // The readout owns the task count, from the row: the card does not repeat it.
+  assert.equal("progress" in card, false);
   assert.equal(card.pass, 2);
   assert.equal(card.now, "edit web/app.js");
   assert.deepEqual(card.log.map((entry) => entry.text), ["read f1", "read f2", "read f3"]);
   assert.deepEqual(card.subagents.map((child) => child.name), ["scout1", "scout2", "scout3", "scout4"]);
-  // The summary names the full model id, so two models with one short tag read apart; the keys keep the tag.
-  assert.equal(card.model, "claude-opus-4-5 · high");
+  // The readout's model key: the short tag and the level; the summary has no model line.
   assert.equal(card.modelTag, "opus4.5");
+  assert.equal(card.thinking, "high");
+  assert.equal("model" in card, false);
   assert.deepEqual(detail.session.contextUse, { tokens: 84_000, window: 200_000, percent: 42 });
   assert.equal(card.repo, "hub");
   assert.equal(card.list!.items.length, 12);
@@ -200,7 +202,7 @@ test("the card names no goal under ticket copy and no live tool for a stopped se
     activity: { current: { tool: "bash", at: NOW } } })], "s", NOW)!.card;
   assert.equal(card.goal, undefined);
   assert.equal(card.now, undefined);
-  assert.equal(card.model, undefined);
+  assert.equal(card.modelTag, undefined);
 });
 
 test("detail opens a parent beyond the list caps", () => {

@@ -56,7 +56,7 @@ const QUESTION = { toolCallId: "call-1", params: { questions: [{ question: "Whic
 function reset(sessions) {
   world = {
     sessions, branches: new Map(), pending: new Map(), busy: new Set(), calls: [], hold: undefined, fail: undefined, extraItems: [],
-    skills: [], usage: undefined, record: false, said: new Map(), modelError: undefined, bridges: new Map(),
+    skills: [], noShortcuts: false, usage: undefined, record: false, said: new Map(), modelError: undefined, bridges: new Map(),
     models: [
       { provider: "anthropic", id: "claude-opus-4-5", name: "Claude Opus 4.5", levels: ["off", "minimal", "low", "medium", "high", "xhigh"] },
       { provider: "anthropic", id: "claude-sonnet-5", levels: ["off", "low", "medium", "high"] },
@@ -115,7 +115,9 @@ web = createWebServer({
   async stop(target) { world.calls.push(`stop:${target.managedId}`); if (world.hold === null) await held(); },
   async loadModels(target) {
     world.calls.push(`models:${target.managedId}`);
-    return { current: { provider: "anthropic", id: "claude-opus-4-5" }, thinking: "high", models: world.models };
+    // As Pi does: the model and level the session's own heartbeat reports, else the harness default.
+    const model = world.sessions.find((row) => row.id === target.managedId)?.model;
+    return { current: { provider: model?.provider ?? "anthropic", id: model?.id ?? "claude-opus-4-5" }, thinking: model?.thinking ?? "high", models: world.models };
   },
   async identify(managedId) {
     world.calls.push(`identify:${managedId}`);
@@ -128,7 +130,8 @@ web = createWebServer({
   },
   async acknowledge(id, requestId) { world.calls.push(`ack:${id}:${requestId}`); },
   async touch() {},
-  shortcuts: [{ key: "c", send: "/skill:commit", label: "Commit" }],
+  // Read at each detail, so a check can run without one.
+  get shortcuts() { return world.noShortcuts ? [] : [{ key: "c", send: "/skill:commit", label: "Commit" }]; },
   async runShortcut(target, key, send) { world.calls.push(`shortcut:${target.managedId}:${key}:${send}`); },
   async resume(id) {
     world.calls.push(`resume:${id}`);
@@ -451,8 +454,8 @@ check("the chat header opens the session card with its live fields", async (page
   // From the tablet step the title opens the card in place.
   await page.getByRole("button", { name: "Session a, session card" }).click();
   const sheet = page.locator(".card-host");
-  await sheet.getByText("170k / 200k (85%)").waitFor();
-  for (const text of ["Wiring the skill composer", "exe", "✓ plan", "3/8 tasks", "Completion list", "edit web/app.js", "read web/app.css", "scout", "claude-opus-4-5 · high"]) await sheet.getByText(text, { exact: false }).first().waitFor();
+  await sheet.getByText("Wiring the skill composer").waitFor();
+  for (const text of ["●exe", "✓plan", "Completion list", "edit web/app.js", "read web/app.css", "scout"]) await sheet.getByText(text, { exact: false }).first().waitFor();
   assert.equal(await sheet.getByText("GOAL").count(), 0, "an empty field is not shown");
   // The card follows the live session while open.
   change(() => { world.sessions = world.sessions.map((row) => row.id === "a" ? { ...row, workflow: { ...WORKFLOW, lens: { ...LENS, doing: "Writing checks" } } } : row); });
@@ -472,7 +475,7 @@ check("Archive asks for an outcome, posts once and offers Restore", async (page)
   await card(page).getByText("Archived · Done").waitFor();
   await card(page).getByText("Archived · Done").waitFor();
   await page.getByRole("button", { name: "Restore" }).click();
-  await page.waitForFunction(() => document.querySelector("dialog .card-sub")?.textContent === "Idle");
+  await page.waitForFunction(() => document.querySelector("dialog .card-sheet") && !document.querySelector("dialog .card-lifecycle"));
   assert.deepEqual(world.calls.at(-1), "restore:a:pi-a:archived:done");
   await page.getByRole("button", { name: "Backlog" }).waitFor();
 });
@@ -497,7 +500,7 @@ check("Backlog moves a session to a folded section, and a stopped one restores w
   await open(page, "/#/s/a");
   await page.getByRole("button", { name: "Session a, session card" }).click();
   await page.getByRole("button", { name: "Backlog" }).click();
-  await card(page).getByText("Stopped · Backlog").waitFor();
+  await card(page).locator(".card-lifecycle", { hasText: "Backlog" }).waitFor();
   assert.deepEqual(world.calls, ["backlog:a:pi-a"]);
   await page.getByRole("button", { name: "Close" }).click();
   await page.getByLabel("Back to inbox").click();
@@ -1165,22 +1168,65 @@ check("a press on Stop, Send, Queue, Steer or a dock chip sends whether the repl
   await blurReply(page);
   await press(page, page.getByRole("button", { name: "Send" }));
   await assertSoon(() => assert.deepEqual(sends(), ["send:a:followUp:later Queue", "send:a:steer:later Steer", "send:a:send:now"]));
-  // With the box focused the tool row shows; a press keeps the box's focus, so the row stays and Send stays put.
+  // A press keeps the box's focus, so Send stays put.
   await reply(page).fill("again");
   await reply(page).focus();
-  await page.locator(".tools").waitFor();
   await press(page, page.getByRole("button", { name: "Send" }));
   await assertSoon(() => assert.equal(sends().at(-1), "send:a:send:again"));
-  // A button's own focus, as Tab gives it, never shows the row: only the box's focus does.
-  await page.getByRole("button", { name: "Send" }).focus();
-  assert.equal(await page.locator(".tools").isVisible(), false);
-  // A chip in the dock keeps the box's focus too, so the row stays and the chip stays put.
+  assert.equal(await reply(page).evaluate((box) => document.activeElement === box), true, "the box keeps focus");
+  // A chip in the dock keeps the box's focus too, so the chip stays put.
   change(() => { world.sessions = [session("a", { status: "waiting", model: { provider: "anthropic", id: "claude-opus-4-5", thinking: "high" }, ...attention("ready", "r1", "Ready") })]; });
   const read = page.getByRole("button", { name: "Mark read" });
   await read.waitFor();
   await reply(page).focus();
-  await page.locator(".tools").waitFor();
   await press(page, read);
+  await assertSoon(() => assert.ok(world.calls.includes("ack:a:r1")));
+});
+
+/** The dock's rows on a phone: the composer row and, when it shows, the one strip; each strip key's top, to catch a wrap. */
+const dockRows = (page) => page.evaluate(() => {
+  const dock = document.querySelector(".dock");
+  const shown = [...dock.querySelectorAll(":scope > *, .compose > *")].filter((el) => el.getClientRects().length && getComputedStyle(el).position !== "absolute" && !el.classList.contains("compose"));
+  const strip = dock.querySelector(".strip");
+  const keys = strip && !strip.hidden ? [...strip.querySelectorAll("button")] : [];
+  return { rows: shown.map((el) => el.className.split(" ")[0]), tops: [...new Set(keys.map((key) => Math.round(key.getBoundingClientRect().top)))], strip: strip && !strip.hidden ? strip.getBoundingClientRect().height : 0, key: keys[0]?.getBoundingClientRect().height ?? 0, first: keys[0]?.textContent };
+});
+
+check("on a phone the reply area is the composer row plus at most one strip that never wraps, Mark read first", async (page) => {
+  reset([session("a", { workflow: { ...WORKFLOW, lens: undefined } })]);
+  world.skills = [{ name: "plan-md" }, { name: "execute" }, { name: "review" }];
+  world.noShortcuts = true;
+  await open(page, "/#/s/a");
+  await reply(page).waitFor();
+  // Nothing to show: the composer row alone.
+  assert.deepEqual((await dockRows(page)).rows, ["composer"]);
+  // A request to mark read: one strip.
+  change(() => { world.sessions = [session("a", { status: "waiting", workflow: { ...WORKFLOW, lens: undefined }, ...attention("ready", "r1", "Ready") })]; });
+  await page.getByRole("button", { name: "Mark read" }).waitFor();
+  let rows = await dockRows(page);
+  assert.deepEqual(rows.rows, ["chips", "composer"]);
+  assert.equal(rows.first, "Mark read");
+  assert.equal(await page.locator(".strip").evaluate((strip) => strip.innerText.replace(/\s+/gu, " ").trim()), "Mark read", "keys only, no stray text");
+  // The empty box focused: the steps join the same strip, after Mark read, on one line.
+  await reply(page).focus();
+  await page.getByRole("group", { name: "Workflow steps" }).getByRole("button", { name: "/execute" }).waitFor();
+  rows = await dockRows(page);
+  assert.deepEqual(rows.rows, ["chips", "composer"], JSON.stringify(rows));
+  assert.equal(rows.first, "Mark read", "Mark read first");
+  assert.equal(rows.tops.length, 1, `one line: ${rows.tops}`);
+  assert.ok(Math.abs(rows.strip - rows.key) <= 3, `as tall as one key: ${rows.strip} vs ${rows.key}`);
+  assert.deepEqual(await page.locator(".strip button").allTextContents(), ["Mark read", "/plan-md", "/execute", "/review"]);
+  // The skill list floats above and adds no row.
+  await reply(page).fill("/re");
+  await page.getByRole("option", { name: /\/review/u }).waitFor();
+  assert.deepEqual((await dockRows(page)).rows, ["chips", "composer"]);
+  // It floats above the whole dock, so the strip stays uncovered and Mark read stays tappable.
+  const [list, strip] = await Promise.all([page.locator(".skills").boundingBox(), page.locator(".strip").boundingBox()]);
+  assert.ok(list.y + list.height <= strip.y + 0.5, `list above the strip: ${list.y + list.height} vs ${strip.y}`);
+  // A press on Mark read with the box focused still sends, and the box keeps focus.
+  await reply(page).fill("");
+  await reply(page).focus();
+  await press(page, page.getByRole("button", { name: "Mark read" }));
   await assertSoon(() => assert.ok(world.calls.includes("ack:a:r1")));
 });
 
@@ -1747,7 +1793,7 @@ check("Help lists every key in groups on desktop, the controls on touch, and ope
     await wide.keyboard.press("?");
     const help = wide.locator("dialog");
     await help.getByRole("heading", { name: "Help" }).waitFor();
-    assert.deepEqual(await help.locator("h3").allTextContents(), ["Find", "Session", "Answer", "Reply"]);
+    assert.deepEqual(await help.locator("h3").allTextContents(), ["Find", "Session", "Answer", "Model", "Reply"]);
     const keys = (await help.locator("kbd").allTextContents()).join(" ");
     for (const key of ["j", "k", "/", "n", "p", "i", "a", "?", "1–9", "←", "→", "t", "Esc", "Enter", "Tab", "↑", "↓", "Ctrl+U", "Shift+Enter"]) assert.ok(keys.split(" ").includes(key) || keys.includes(key), `${key} in ${keys}`);
     // Keys sit at the right of their row.
@@ -1761,7 +1807,7 @@ check("Help lists every key in groups on desktop, the controls on touch, and ope
   const help = page.locator("dialog");
   await help.getByRole("heading", { name: "Help" }).waitFor();
   assert.equal(await help.locator("kbd").count(), 0, "touch lists controls, not keys");
-  for (const text of ["readout", "Mark read", "chip"]) await help.getByText(text, { exact: false }).first().waitFor();
+  for (const text of ["readout", "The model on the readout", "Mark read", "chip"]) await help.getByText(text, { exact: false }).first().waitFor();
 });
 
 // ---- look ----
@@ -1861,56 +1907,110 @@ check("the open session row has the accent stripe beside its chat", async (page)
 const READOUT = () => session("a", { status: "running", workflow: { ...WORKFLOW, lens: { ...LENS, progress: { completed: 5, total: 8 } } },
   model: { provider: "anthropic", id: "claude-opus-4-5", thinking: "high" }, contextUsage: { tokens: 86_000, window: 200_000 } });
 const READOUT_KIDS = [session("k1", { kind: "subagent", parentId: "a", status: "running", agentName: "critic" }), session("k2", { kind: "subagent", parentId: "a", status: "running", agentName: "scout" })];
-/** The readout segments a reader can see, in order. */
-const readoutShows = (page) => page.locator(".readout-line").evaluate((line) => [...line.querySelectorAll(".ro-state, .ro-step, .ro-pos, .ro-cells, .ro-tasks .count, .ro-sub, .ro-ctx, .ro-model")]
-  .filter((el) => el.getClientRects().length && el.getBoundingClientRect().width > 0 && el.getBoundingClientRect().right <= line.getBoundingClientRect().right + 0.5)
-  .map((el) => el.className.split(" ").find((name) => name.startsWith("ro-") && !["ro-seg", "ro-wide"].includes(name)) ?? "count"));
+/** What the readout shows, in drop-order names; a reading counts when it has a box inside the strip. */
+const READOUT_PARTS = { state: ".ro-state", step: ".ro-step", pos: ".ro-pos", cells: ".ro-cells", tasks: ".ro-tasks .count", ctxWord: ".ro-ctx .ro-label", ctxCells: ".ro-ctx-cells", ctx: ".ro-ctx .count", sub: ".ro-sub", model: ".ro-model" };
+const readoutShows = (page, width) => page.evaluate(async ([parts, w]) => {
+  const root = document.querySelector(".readout");
+  if (w) { root.style.width = `${w}px`; await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))); }
+  const edge = root.getBoundingClientRect();
+  const seen = Object.entries(parts).filter(([, selector]) => { const el = root.querySelector(selector); const box = el?.getBoundingClientRect(); return el && el.getClientRects().length && box.width > 0 && box.right <= edge.right + 0.5; }).map(([name]) => name);
+  return { seen, height: root.offsetHeight, over: root.scrollWidth - root.clientWidth };
+}, [READOUT_PARTS, width]);
+/** The readout's keys: three siblings, never nested. */
+const readoutKeys = (page) => page.evaluate(() => [...document.querySelectorAll(".readout button")].map((button) => [button.className.split(" ")[0], button.parentElement.classList.contains("readout"), button.getBoundingClientRect().height]));
 
-check("the readout shows state, step, tasks and subagents; from the tablet step also context and model", async (page) => {
-  reset([READOUT(), ...READOUT_KIDS]);
-  await open(page, "/#/s/a");
-  await page.locator(".readout").waitFor();
-  assert.deepEqual(await readoutShows(page), ["ro-state", "ro-step", "ro-pos", "ro-cells", "count", "ro-sub"]);
-  assert.match(await page.locator(".readout").textContent(), /Working.*exe 2\/3.*5\/8.*↳2/u);
-  assert.equal(await page.getByText(/ctx \d+%/u).count(), 0, "the old status line is gone");
-  await page.setViewportSize({ width: TABLET, height: 900 });
-  await page.locator(".ro-model").waitFor();
-  assert.deepEqual(await readoutShows(page), ["ro-state", "ro-step", "ro-pos", "ro-cells", "count", "ro-sub", "ro-ctx", "ro-model"]);
-  assert.match(await page.locator(".ro-ctx").textContent(), /CTX43%/u);
-  assert.equal(await page.locator(".ro-ctx.warn").count(), 0);
-  assert.equal(await page.locator(".ro-model").textContent(), "opus4.5 high");
-  // A tap on the readout opens the session card, in place from the tablet step.
-  await page.locator(".readout").click();
-  await page.locator(".card-host").getByText("STEP", { exact: true }).waitFor();
-  assert.match(await page.locator(".card-host .lcd").textContent(), /STEPexe 2 of 3TASKS5\/8CTX43%SUB2/u);
+check("the readout has three sibling keys at 390, 760 and 1440: the summary, subagents and the model, each opening only its own panel", async (page) => {
+  // No workflow, so `↳N` keeps its place at 390; the drop order has its own check.
+  reset([{ ...READOUT(), workflow: undefined }, ...READOUT_KIDS]);
+  for (const width of [390, TABLET, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    await open(page, "/#/s/a");
+    await page.locator(".readout .ro-model").waitFor();
+    assert.deepEqual(await readoutKeys(page), [["ro-summary", true, 44], ["ro-sub", true, 44], ["ro-model", true, 44]], `keys at ${width}`);
+    const { seen } = await readoutShows(page);
+    for (const name of ["state", "ctx", "sub", "model"]) assert.ok(seen.includes(name), `${name} at ${width}: ${seen}`);
+    if (width >= TABLET) assert.ok(seen.includes("ctxCells"), `context cells at ${width}: ${seen}`);
+    else assert.equal(seen.includes("ctxCells"), false, "no context cells below the tablet step");
+    assert.match(await page.locator(".ro-summary").textContent(), /Working.*CTX.*43%.*▾$/u);
+    assert.equal(await page.locator(".ro-model").textContent(), "opus4.5 high");
+    assert.equal(await page.locator(".ro-model").getAttribute("aria-label"), "Model opus4.5, thinking high");
+    // The chevron sits right after the readings, not at the far edge.
+    const gap = await page.evaluate(() => document.querySelector(".ro-model").getBoundingClientRect().left - document.querySelector(".ro-chev").getBoundingClientRect().right);
+    assert.ok(gap > 40, `chevron beside the readings at ${width}`);
+    // The model key opens the model panel and not the summary (the margin one is open beside a wide chat anyway).
+    const summaries = () => page.locator(".card-host:visible .card-body, dialog .card-sheet").count();
+    const before = await summaries();
+    await page.locator(".ro-model").click();
+    await page.locator(".model-panel:visible").getByRole("radio", { name: /claude-opus-4-5/u }).waitFor();
+    assert.equal(await summaries(), before, `model opens no summary at ${width}`);
+    assert.equal(before, width === 1440 ? 1 : 0);
+    await page.keyboard.press("Escape");
+    await page.locator(".model-panel:visible").waitFor({ state: "detached" });
+    // The summary key opens the summary and not the model panel; in the margin it is already open.
+    await page.locator(".ro-summary").click();
+    await page.locator(".card-host:visible .card-body, dialog .card-sheet").first().waitFor();
+    assert.equal(await page.locator(".model-panel:visible").count(), 0, `summary opens no model panel at ${width}`);
+    if (width < TABLET) await page.keyboard.press("Escape");
+    // `↳N` opens the subagents and neither of the others.
+    await page.locator(".readout .ro-sub").click();
+    await page.locator(".subs-panel:visible").getByText("critic").waitFor();
+    assert.equal(await page.locator(".model-panel:visible").count(), 0);
+    await page.keyboard.press("Escape");
+  }
 });
 
-check("a narrow readout drops task cells, then the step position, then subagents, and never wraps", async (page) => {
-  reset([READOUT(), ...READOUT_KIDS]);
+check("the readout shows the context percent at every width, in the warning tone from 80 percent", async (page) => {
+  reset([{ ...READOUT(), contextUsage: { tokens: 170_000, window: 200_000 } }]);
   await page.setViewportSize({ width: 340, height: 700 });
   await open(page, "/#/s/a");
-  await page.locator(".readout").waitFor();
-  const line = () => page.locator(".readout-line").evaluate((el) => ({ height: el.offsetHeight, over: el.scrollWidth - el.clientWidth }));
-  assert.deepEqual(await readoutShows(page), ["ro-state", "ro-step", "ro-pos", "count", "ro-sub"]);
-  assert.equal((await line()).height, 44);
-  // A longer state takes the room the cells left: the state word stays.
-  // Set and measure the same node in one call: a live update can replace the readout between calls.
-  for (const [width, expected] of [[290, ["ro-state", "ro-step", "count", "ro-sub"]], [250, ["ro-state", "ro-step", "count"]]]) {
-    const shown = await page.evaluate((w) => {
-      document.querySelector(".readout").style.width = `${w}px`;
-      const line = document.querySelector(".readout-line");
-      const seen = [...line.querySelectorAll(".ro-state, .ro-step, .ro-pos, .ro-cells, .ro-tasks .count, .ro-sub, .ro-ctx, .ro-model")]
-        .filter((el) => el.getClientRects().length && el.getBoundingClientRect().width > 0 && el.getBoundingClientRect().right <= line.getBoundingClientRect().right + 0.5)
-        .map((el) => el.className.split(" ").find((name) => name.startsWith("ro-") && !["ro-seg", "ro-wide"].includes(name)) ?? "count");
-      return { seen, height: line.offsetHeight };
-    }, width);
-    assert.deepEqual(shown.seen, expected, `at ${width}: ${JSON.stringify(shown.seen)}`);
+  await page.locator(".ro-ctx.warn .count", { hasText: "85%" }).waitFor();
+  assert.ok((await readoutShows(page, 250)).seen.includes("ctx"), "the percent never drops");
+});
+
+check("a narrow readout drops the task reading, context cells, the CTX word, ↳N, then the step place; state, percent and model stay on one line", async (page) => {
+  reset([READOUT(), ...READOUT_KIDS]);
+  // At 390 and 340, as the mockup: the step and its place stay; no task reading at all.
+  for (const width of [390, 340]) {
+    await page.setViewportSize({ width, height: 700 });
+    await open(page, "/#/s/a");
+    await page.locator(".readout .ro-model").waitFor();
+    const { seen } = await readoutShows(page);
+    for (const name of ["state", "step", "pos", "ctx", "model"]) assert.ok(seen.includes(name), `${name} at ${width}: ${seen}`);
+    assert.equal(seen.includes("tasks") || seen.includes("cells"), false, `no task reading at ${width}: ${seen}`);
+  }
+  // Context cells exist from the tablet step, so the whole order is measured there.
+  await page.setViewportSize({ width: TABLET, height: 900 });
+  await page.locator(".ro-ctx-cells").waitFor();
+  const order = ["tasks", "ctxCells", "ctxWord", "sub", "pos"];
+  let dropped = 0;
+  // Each narrower line hides the next readings in order, and never more than the line needs.
+  for (const width of [760, 520, 480, 440, 420, 400, 380, 340, 320, 300, 280, 260, 240]) {
+    const shown = await readoutShows(page, width);
+    // A task count never shows without its cells: a bare count beside the step reads as its place.
+    assert.equal(shown.seen.includes("tasks"), shown.seen.includes("cells"), `count and cells together at ${width}: ${shown.seen}`);
+    const hidden = order.filter((name) => !shown.seen.includes(name));
+    assert.deepEqual(hidden, order.slice(0, hidden.length), `in order at ${width}: ${shown.seen}`);
+    assert.ok(hidden.length >= dropped, `monotonic at ${width}`);
+    dropped = hidden.length;
+    for (const name of ["state", "ctx", "model"]) assert.ok(shown.seen.includes(name), `${name} at ${width}: ${shown.seen}`);
     assert.equal(shown.height, 44, `one line at ${width}`);
+  }
+  assert.equal(dropped, order.length, "all five drop at the narrowest");
+});
+
+check("a subagent's readout shows its model as text, not a key", async (page) => {
+  reset([session("p", { status: "running" }), session("k", { kind: "subagent", parentId: "p", status: "running", agentName: "critic", model: { provider: "anthropic", id: "claude-opus-4-5", thinking: "low" } })]);
+  for (const width of [390, TABLET]) {
+    await page.setViewportSize({ width, height: 900 });
+    await open(page, "/#/s/p/a/k");
+    await page.locator(".readout .ro-model", { hasText: "opus4.5 low" }).waitFor();
+    assert.equal(await page.locator(".readout button.ro-model").count(), 0);
+    assert.equal(await page.getByRole("button", { name: /^Model/u }).count(), 0);
   }
 });
 
 check("the phone layout has no sideways scroll and every tappable keeps a 44px box", async (page) => {
-  // A long step name at step 11 of 12: the card's instruments must wrap at 340.
+  // A long step name at step 11 of 12: the readout and WHERE must fit at 340.
   const steps = Array.from({ length: 12 }, (_, index) => ({ id: `step-${index}`, short: index === 10 ? "document-review" : `S${index}` }));
   const long = { ...READOUT(), workflow: { ...READOUT().workflow, steps, activeIndex: 10 } };
   reset([long, ...READOUT_KIDS, session("ask", { status: "waiting", ...attention("question", "r1", "Which layout?") }), session("bad", { status: "error" })]);
@@ -1938,9 +2038,9 @@ check("the phone layout has no sideways scroll and every tappable keeps a 44px b
     await page.locator(".attach summary").waitFor();
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `chat scrolls sideways at ${width}`);
     assert.deepEqual(await small(), [], `chat hit boxes at ${width}: ${JSON.stringify(await small())}`);
-    // The card's instruments wrap instead of widening the sheet.
-    await page.locator(".readout").click();
-    await card(page).locator(".lcd").waitFor();
+    // The summary never widens the sheet.
+    await page.locator(".ro-summary").click();
+    await card(page).locator(".card-body").waitFor();
     assert.ok(await card(page).evaluate((el) => el.scrollWidth <= el.clientWidth), `card scrolls sideways at ${width}`);
     await page.keyboard.press("Escape");
   }
@@ -1966,40 +2066,40 @@ check("the readout opens the summary as a sheet on a phone, in place from the ta
   reset([SUMMARY()]);
   fill("a", 6);
   await open(page, "/#/s/a");
-  await page.locator(".readout").click();
+  await page.locator(".ro-summary").click();
   await card(page).getByText("Item four").waitFor();
   await page.keyboard.press("Escape");
   // One point below the step is still a phone: a sheet.
   await page.setViewportSize({ width: TABLET - 1, height: 1000 });
-  await page.locator(".readout").click();
+  await page.locator(".ro-summary").click();
   await card(page).getByText("Item four").waitFor();
   await page.keyboard.press("Escape");
   await page.setViewportSize({ width: TABLET, height: 1000 });
   await page.locator(".readout").waitFor();
   const top = () => page.locator(".transcript").evaluate((el) => el.getBoundingClientRect().top + window.scrollY);
   const before = await top();
-  await page.locator(".readout").click();
+  await page.locator(".ro-summary").click();
   await host(page).getByText("Item four").waitFor();
   assert.equal(await card(page).count(), 0, "no sheet from the tablet step");
   assert.equal(await inMargin(page), false);
-  assert.equal(await page.locator(".readout-hit").getAttribute("aria-expanded"), "true");
+  assert.equal(await page.locator(".ro-summary").getAttribute("aria-expanded"), "true");
   assert.ok(await top() > before + 40, "the transcript moves down");
   const box = await host(page).evaluate((el) => ({ bottom: el.getBoundingClientRect().bottom, readout: document.querySelector(".readout").getBoundingClientRect().bottom, top: el.getBoundingClientRect().top, max: getComputedStyle(el).maxHeight }));
   assert.ok(Math.abs(box.top - box.readout) < 2, "under the readout");
-  assert.equal(box.max, "450px", "at most 45dvh");
-  await page.locator(".readout").click();
+  assert.equal(box.max, "500px", "at most 50dvh");
+  await page.locator(".ro-summary").click();
   await host(page).waitFor({ state: "detached" });
-  assert.equal(await page.locator(".readout-hit").getAttribute("aria-expanded"), "false");
+  assert.equal(await page.locator(".ro-summary").getAttribute("aria-expanded"), "false");
   // `i` toggles the drop-down too, and its state stays with the session.
   await page.keyboard.press("i");
   await host(page).waitFor();
   await page.keyboard.press("i");
   await host(page).waitFor({ state: "detached" });
-  // The margin: a wide chat column holds the card, and there is no readout line beside it.
+  // The margin: a wide chat column holds the card; the readout stays, since it is the instruments' only home.
   await page.setViewportSize({ width: 1440, height: 900 });
   await host(page).getByText("Item four").waitFor();
   assert.equal(await inMargin(page), true);
-  assert.equal(await page.locator(".readout").isVisible(), false, "never the readout and the margin together");
+  assert.equal(await page.locator(".readout").isVisible(), true, "the readout shows beside the margin");
   await page.locator("#side .tier-head").first().waitFor();
   const place = await page.evaluate(() => ({ card: document.querySelector(".card-host").getBoundingClientRect(), chat: document.querySelector(".transcript").getBoundingClientRect() }));
   assert.ok(place.card.left >= place.chat.right, "to the right of the transcript");
@@ -2015,11 +2115,11 @@ check("the readout opens the summary as a sheet on a phone, in place from the ta
   await page.keyboard.press(`${MOD_KEY}+b`);
   await host(page).waitFor();
   assert.equal(await inMargin(page), true);
-  assert.equal(await page.locator(".readout").isVisible(), false);
+  assert.equal(await page.locator(".readout").isVisible(), true);
   assert.equal(await transcript.evaluate((el) => el.isConnected), true, "the transcript is kept");
   assert.equal(await reply(page).inputValue(), "keep this draft");
   await page.keyboard.press(`${MOD_KEY}+b`);
-  await page.locator(".readout").waitFor({ state: "visible" });
+  await host(page).waitFor({ state: "detached" });
   assert.equal(await transcript.evaluate((el) => el.isConnected), true, "the transcript is kept");
   assert.equal(await reply(page).inputValue(), "keep this draft");
 });
@@ -2028,12 +2128,12 @@ check("a summary sheet left open moves into the page when the window widens, and
   reset([SUMMARY()]);
   fill("a", 20);
   await open(page, "/#/s/a");
-  await page.locator(".readout").click();
+  await page.locator(".ro-summary").click();
   await card(page).getByText("Item four").waitFor();
   await page.setViewportSize({ width: 1440, height: 900 });
   await host(page).getByText("Item four").waitFor();
   await card(page).waitFor({ state: "detached" });
-  assert.equal(await page.locator(".card-host .card-head").count(), 1, "one summary");
+  assert.equal(await page.locator(".card-host .card-body").count(), 1, "one summary");
   // The chat column keeps its measure beside the margin.
   assert.ok(await page.locator(".transcript").evaluate((el) => el.getBoundingClientRect().width) > 600, "the chat is not squeezed");
   // Scroll up to a message, resize, and the same message is still the first one under the band.
@@ -2047,15 +2147,14 @@ check("a summary sheet left open moves into the page when the window widens, and
   assert.equal(await first(), before);
 });
 
-check("the summary shows GOAL, DOING, steps and NOW at rest, and opens the list, LOG and SAID on demand", async (page) => {
+check("the summary shows GOAL, DOING, WHERE and the list window at rest, LOG's three entries, and no SAID", async (page) => {
   reset([SUMMARY()]);
   world.said.set("a", SAID);
   await open(page, "/#/s/a");
-  await page.locator(".readout").click();
+  await page.locator(".ro-summary").click();
   const sheet = card(page);
   await sheet.getByText("Restyle the web app").waitFor();
   await sheet.getByText("Wiring the skill composer").waitFor();
-  await sheet.locator(".rail").first().waitFor();
   assert.equal(await sheet.getByText("Tokens in").count(), 0, "DONE and NEXT only without DOING");
   // The list: the open item and one either side; the rest are counts from the producer's window.
   const items = () => sheet.locator(".card-list li").allTextContents();
@@ -2064,30 +2163,97 @@ check("the summary shows GOAL, DOING, steps and NOW at rest, and opens the list,
   await sheet.getByText("· 5 more").waitFor();
   await sheet.getByRole("button", { name: "Show 3 more" }).click();
   assert.equal((await items()).length, 6);
-  await sheet.getByText("✓ 2 earlier").waitFor();
-  await sheet.getByText("· 4 more").waitFor();
-  // LOG: the newest call, then three.
-  assert.deepEqual(await sheet.locator(".card-log .log-text").allTextContents(), ["edit newest.js"]);
-  await sheet.getByRole("button", { name: "Show 2 more" }).click();
+  // LOG: the three calls the server sends, with no control.
   assert.deepEqual(await sheet.locator(".card-log .log-text").allTextContents(), ["edit newest.js", "read middle.js", "grep oldest"]);
-  // SAID: two lines, then the whole message.
-  const said = sheet.locator(".card-said");
-  await said.waitFor();
-  const lines = () => said.evaluate((el) => Math.round(el.getBoundingClientRect().height / parseFloat(getComputedStyle(el).lineHeight)));
-  assert.equal(await lines(), 2);
-  await sheet.getByRole("button", { name: "Show all" }).click();
-  assert.equal(await lines(), 3);
+  assert.equal(await sheet.locator(".card-field", { hasText: "LOG" }).getByRole("button").count(), 0, "no Show control on LOG");
+  // The latest message is the conversation's: no SAID in any host.
+  assert.equal(await sheet.getByText("SAID", { exact: true }).count(), 0);
+  assert.equal(await sheet.getByText("First line of the reply.").count(), 0);
   // A live update keeps what was opened.
-  change(() => { world.sessions = [{ ...world.sessions[0], title: "Renamed" }]; });
-  await sheet.getByText("Renamed").waitFor();
+  change(() => { world.sessions = [{ ...world.sessions[0], workflow: { ...world.sessions[0].workflow, lens: { ...world.sessions[0].workflow.lens, doing: "Renamed work" } } }]; });
+  await sheet.getByText("Renamed work").waitFor();
   assert.equal((await items()).length, 6);
-  assert.equal(await lines(), 3);
+});
+
+/** Inside the session pane (band, readout, summary host), the elements that own each fact. */
+const factOwners = (page) => page.evaluate(() => {
+  const pane = [...document.querySelectorAll("#app > .band, #app > .card-host, dialog[open] .card-sheet")];
+  const owners = {};
+  // Counted whether shown or dropped for width: a narrow readout still owns what it hides, and a hidden host holds nothing.
+  for (const root of pane) for (const el of root.querySelectorAll("[data-fact]")) owners[el.dataset.fact] = [...owners[el.dataset.fact] ?? [], el.closest(".readout") ? "readout" : "summary"];
+  return owners;
+});
+
+check("with the summary open at 390, 760 and 1440, state, step, tasks, context and model each have one owner, the readout", async (page) => {
+  const steps = [{ id: "plan-md", short: "PL" }, { id: "execute", short: "EX" }, { id: "review", short: "RV" }];
+  reset([{ ...SUMMARY(), status: "running", workflow: { ...SUMMARY().workflow, steps, lens: { ...SUMMARY().workflow.lens, progress: { completed: 5, total: 8 }, stages: LENS.stages } },
+    model: { provider: "anthropic", id: "claude-opus-4-5", thinking: "high" }, contextUsage: { tokens: 86_000, window: 200_000 }, worktreeBranch: "main" }]);
+  for (const width of [390, TABLET, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    await open(page, "/#/s/a");
+    await page.locator(".readout .ro-model").waitFor();
+    if (width < 1440) await page.locator(".ro-summary").click();
+    const summary = width < TABLET ? card(page) : host(page);
+    await summary.getByText("Item four").waitFor();
+    assert.deepEqual(await factOwners(page), { state: ["readout"], step: ["readout"], tasks: ["readout"], context: ["readout"], model: ["readout"] }, `at ${width}`);
+    // The summary repeats none of them, in words either.
+    const text = await summary.locator(".card-body").textContent();
+    for (const repeat of ["Working", "5/8", "43%", "opus4.5", "claude-opus-4-5", "STEP", "TASKS", "CTX", "CONTEXT", "SAID"]) assert.equal(text.includes(repeat), false, `${repeat} in the summary at ${width}`);
+    // WHERE is printed text: no element inside it has a border.
+    const where = summary.locator(".card-field", { hasText: "WHERE" });
+    assert.match(await where.textContent(), /✓PL ●EX ·RV.*●build ·verify.*tmp · ⎇ main/u);
+    // A separator shows only between parts on one line, never at a line's end or start, also when the stages wrap.
+    for (const narrow of [undefined, "150px"]) {
+      const lines = await where.locator(".card-where").evaluate(async (el, w) => {
+        if (w) { el.style.width = w; await new Promise((done) => requestAnimationFrame(done)); }
+        const edge = el.getBoundingClientRect().left;
+        const parts = [...el.querySelectorAll(".where-part")].map((part) => { const box = part.getBoundingClientRect(); return { top: Math.round(box.top), left: box.left }; });
+        el.style.width = "";
+        return parts.map((part, index) => ({ starts: index === 0 || part.top !== parts[index - 1].top, sepShown: part.left >= edge - 0.5 }));
+      }, narrow);
+      for (const line of lines) assert.equal(line.sepShown, !line.starts, `separator at ${width} ${narrow ?? ""}: ${JSON.stringify(lines)}`);
+      if (narrow) assert.ok(lines.filter((line) => line.starts).length > 1, "the stages wrapped");
+    }
+    // A part longer than the line wraps inside itself: nothing is cut off.
+    const cut = await where.locator(".card-where").evaluate(async (el) => {
+      el.style.width = "120px";
+      await new Promise((done) => requestAnimationFrame(done));
+      const edge = el.getBoundingClientRect().right;
+      const over = [...el.querySelectorAll(".where-part")].some((part) => part.getBoundingClientRect().right > edge + 0.5);
+      el.style.width = "";
+      return over;
+    });
+    assert.equal(cut, false, `no part cut at 120px (${width})`);
+    const bordered = await where.evaluate((field) => [...field.querySelectorAll("*")].filter((el) => ["Top", "Right", "Bottom", "Left"].some((side) => parseFloat(getComputedStyle(el)[`border${side}Width`]) > 0)).length);
+    assert.equal(bordered, 0, `WHERE has no borders at ${width}`);
+    // Labels sit in one fixed column.
+    const columns = await summary.locator(".card-field > .card-label").evaluateAll((labels) => [...new Set(labels.map((label) => Math.round(label.nextElementSibling.getBoundingClientRect().left)))]);
+    assert.equal(columns.length, 1, `one value column at ${width}: ${columns}`);
+    if (width < TABLET) await page.keyboard.press("Escape");
+  }
+});
+
+check("at 760 a long summary keeps its action row in the viewport and scrolls its fields", async (page) => {
+  const long = Array.from({ length: 12 }, (_, index) => ({ state: index === 6 ? "active" : index < 6 ? "done" : "pending", text: `A long checklist item number ${index} that wraps across the line` }));
+  reset([{ ...SUMMARY(), workflow: { ...SUMMARY().workflow, lens: { ...SUMMARY().workflow.lens, list: { label: "Phase 2", items: long, before: 0, after: 0 } } },
+    activity: { recent: Array.from({ length: 3 }, (_, index) => ({ tool: "read", detail: `a/very/long/path/to/file-${index}.js`, at: Date.now() - index * 1000 })) } }]);
+  await page.setViewportSize({ width: TABLET, height: 700 });
+  await open(page, "/#/s/a");
+  await page.locator(".ro-summary").click();
+  await host(page).getByRole("button", { name: "Show 9 more" }).click();
+  const box = await host(page).evaluate((el) => ({ bottom: el.getBoundingClientRect().bottom, max: parseFloat(getComputedStyle(el).maxHeight),
+    actions: el.querySelector(".card-actions").getBoundingClientRect().bottom, body: el.querySelector(".card-body").scrollHeight - el.querySelector(".card-body").clientHeight }));
+  assert.ok(Math.abs(box.max - 350) < 1, `capped at 50dvh: ${box.max}`);
+  assert.ok(box.body > 0, "the fields scroll");
+  assert.ok(box.actions <= 700 && box.actions <= box.bottom + 0.5, `actions in view: ${JSON.stringify(box)}`);
+  await host(page).getByRole("button", { name: "Archive…" }).click();
+  await host(page).getByRole("button", { name: "Abandoned" }).waitFor();
 });
 
 check("Compact and Reload show in the summary while Pi is idle and send their commands", async (page) => {
   reset([session("a")]);
   await open(page, "/#/s/a");
-  await page.locator(".readout").click();
+  await page.locator(".ro-summary").click();
   await card(page).getByRole("button", { name: "Compact" }).click();
   await card(page).getByText(/^Accepted/u).waitFor();
   await card(page).getByRole("button", { name: "Reload" }).click();
@@ -2095,7 +2261,7 @@ check("Compact and Reload show in the summary while Pi is idle and send their co
   await page.keyboard.press("Escape");
   change(() => { world.busy.add("a"); world.sessions = [session("a", { status: "running" })]; });
   await page.getByRole("button", { name: "Stop" }).waitFor();
-  await page.locator(".readout").click();
+  await page.locator(".ro-summary").click();
   await card(page).getByRole("button", { name: "Backlog" }).waitFor();
   assert.equal(await card(page).getByRole("button", { name: "Compact" }).count(), 0, "absent while busy");
   assert.equal(await card(page).getByRole("button", { name: "Reload" }).count(), 0);
@@ -2110,38 +2276,164 @@ check("Compact and Reload show in the summary while Pi is idle and send their co
 // ---- model and thinking ----
 
 const MODEL = () => session("a", { model: { provider: "anthropic", id: "claude-opus-4-5", thinking: "high" }, contextUsage: { tokens: 86_000, window: 200_000 } });
-const panel = (page) => page.locator(".model-panel");
+const panel = (page) => page.locator(".model-panel:visible");
 const models = () => world.calls.filter((call) => call.startsWith("model:"));
 
-check("the model panel lists models, shows only the chosen model's levels, and applies with one write", async (page) => {
+const modelRows = (page) => panel(page).locator(".model-option[data-model] .model-id").allTextContents();
+const SIX_MODELS = () => [
+  { provider: "anthropic", id: "claude-opus-4-5", name: "Claude Opus 4.5", levels: ["off", "minimal", "low", "medium", "high", "xhigh"] },
+  { provider: "anthropic", id: "claude-sonnet-5", levels: ["off", "low", "medium", "high"] },
+  { provider: "openai", id: "gpt-plain", levels: ["off"] },
+  { provider: "anthropic", id: "claude-haiku-5", levels: ["off", "low"] },
+  { provider: "anthropic", id: "claude-fable-5", levels: ["off", "low"] },
+  { provider: "openai", id: "gpt-sixth", levels: ["off"] },
+];
+
+check("the model panel shows the current model and four more, one effort strip, and Apply only after a change", async (page) => {
+  reset([MODEL()]);
+  world.models = SIX_MODELS();
+  for (const width of [390, TABLET, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    await open(page, "/#/s/a");
+    await page.locator(".ro-model").click();
+    await panel(page).getByRole("radio", { name: /claude-opus-4-5/u }).waitFor();
+    // Current first, then the bridge's order, grouped under a heading per provider; at most five, then All models….
+    assert.deepEqual(await modelRows(page), ["claude-opus-4-5", "claude-sonnet-5", "claude-haiku-5", "claude-fable-5", "gpt-plain"], `at ${width}`);
+    assert.deepEqual(await panel(page).locator(".model-prov").allTextContents(), ["anthropic", "openai"]);
+    assert.equal(await panel(page).getByRole("radio", { name: /claude-opus-4-5/u }).getAttribute("aria-checked"), "true", "the current one is marked");
+    await panel(page).getByRole("button", { name: "All models…" }).waitFor();
+    assert.equal(await panel(page).getByLabel("Filter models").count(), 0, "no filter at rest");
+    // One effort strip with the chosen model's levels, the current one filled; no provider column.
+    assert.deepEqual(await panel(page).locator(".level").evaluateAll((keys) => keys.map((key) => key.getAttribute("aria-label"))), ["off", "minimal", "low", "medium", "high", "xhigh"]);
+    assert.equal(await panel(page).locator('.level[aria-pressed="true"]').getAttribute("aria-label"), "high");
+    assert.equal(await panel(page).getByRole("group", { name: "Thinking" }).count(), 1);
+    assert.equal(await panel(page).getByRole("button", { name: "Cancel" }).count(), 0, "no Cancel");
+    await panel(page).getByText("From the next turn").waitFor();
+    const apply = panel(page).getByRole("button", { name: "Apply" });
+    assert.equal(await apply.isDisabled(), true, "nothing changed yet");
+    await panel(page).getByRole("button", { name: "medium" }).click();
+    assert.equal(await apply.isDisabled(), false);
+    await panel(page).getByRole("button", { name: "high", exact: true }).click();
+    assert.equal(await apply.isDisabled(), true, "back to what it was");
+    // It fits without scrolling the page.
+    const box = await panel(page).evaluate((el) => { const r = el.getBoundingClientRect(); return { top: r.top, bottom: r.bottom, scroll: el.scrollHeight - el.clientHeight, width: r.width }; });
+    assert.ok(box.top >= 0 && box.bottom <= 900 && box.scroll <= 1, `fits at ${width}: ${JSON.stringify(box)}`);
+    if (width >= TABLET) {
+      // A 320px popover, right-aligned under the model key.
+      const key = await page.locator(".ro-model").boundingBox();
+      assert.equal(Math.round(box.width), 320);
+      assert.ok(box.top >= key.y + key.height - 1 && box.top < key.y + key.height + 12, "under the key");
+    }
+    await page.keyboard.press("Escape");
+    await panel(page).waitFor({ state: "hidden" });
+  }
+  assert.deepEqual(models(), [], "nothing sent without Apply");
+});
+
+check("All models… shows the filter and the full list, with provider headings when providers mix", async (page) => {
+  reset([MODEL()]);
+  world.models = [...SIX_MODELS(), ...Array.from({ length: 8 }, (_, index) => ({ provider: "openrouter", id: `vendor/model-${index}`, levels: ["off"] }))];
+  await page.setViewportSize({ width: TABLET, height: 1000 });
+  await open(page, "/#/s/a");
+  await page.locator(".ro-model").click();
+  await panel(page).getByRole("button", { name: "All models…" }).click();
+  await panel(page).getByLabel("Filter models").waitFor();
+  assert.equal((await modelRows(page)).length, 14);
+  assert.deepEqual(await panel(page).locator(".model-prov").allTextContents(), ["anthropic", "openai", "openrouter"]);
+  await panel(page).getByLabel("Filter models").fill("model-1");
+  assert.deepEqual(await modelRows(page), ["vendor/model-1"]);
+  assert.equal(await panel(page).locator(".model-prov").count(), 0, "one provider: no heading");
+  await page.keyboard.press("Escape");
+  assert.deepEqual(models(), []);
+});
+
+check("the model panel never applies a model the filter hides, holds page keys while open, follows the key on resize and returns focus", async (page) => {
+  reset([{ ...MODEL(), status: "waiting", ...attention("ready", "r1", "Ready") }]);
+  world.models = [...SIX_MODELS(), ...Array.from({ length: 4 }, (_, index) => ({ provider: "openrouter", id: `vendor/model-${index}`, levels: ["off"] }))];
+  await page.setViewportSize({ width: TABLET, height: 1000 });
+  await open(page, "/#/s/a");
+  await page.locator(".ro-model").click();
+  await panel(page).getByRole("button", { name: "All models…" }).click();
+  await panel(page).getByRole("radio", { name: /vendor\/model-1/u }).click();
+  const apply = panel(page).getByRole("button", { name: "Apply" });
+  assert.equal(await apply.isDisabled(), false);
+  await panel(page).getByLabel("Filter models").fill("model-2");
+  assert.equal(await apply.isDisabled(), true, "the choice is filtered out");
+  await panel(page).getByLabel("Filter models").press("Enter");
+  // Page keys wait while the panel is open: `a` must not mark the request read.
+  await panel(page).getByRole("radio", { name: /vendor\/model-2/u }).focus();
+  await page.keyboard.press("a");
+  await page.waitForTimeout(300);
+  assert.deepEqual(world.calls.filter((call) => call.startsWith("model:") || call.startsWith("ack:")), []);
+  // A resize keeps the popover under the key at once, without waiting for a poll; crossing the tablet step closes it.
+  await page.setViewportSize({ width: 880, height: 1000 });
+  await page.waitForTimeout(100);
+  const [key, pop] = await Promise.all([page.locator(".ro-model").boundingBox(), panel(page).boundingBox()]);
+  assert.ok(Math.abs(key.x + key.width - (pop.x + pop.width)) < 12, `right-aligned after resize: ${key.x + key.width} vs ${pop.x + pop.width}`);
+  await page.setViewportSize({ width: 600, height: 1000 });
+  await page.locator(".model-panel:visible").waitFor({ state: "detached" });
+  // Esc returns focus to the model key, also after a rejected Apply left focus nowhere.
+  await page.setViewportSize({ width: TABLET, height: 1000 });
+  world.modelError = "No credentials";
+  await page.locator(".ro-model").click();
+  await panel(page).getByRole("radio", { name: /claude-sonnet-5/u }).click();
+  await panel(page).getByRole("button", { name: "Apply" }).click();
+  await panel(page).getByText(/^Rejected/u).waitFor();
+  world.modelError = undefined;
+  await page.evaluate(() => document.activeElement?.blur());
+  await page.keyboard.press("Escape");
+  await panel(page).waitFor({ state: "hidden" });
+  // The popover's own toggle event closes the panel a moment after it hides.
+  await page.waitForFunction(() => document.activeElement?.classList.contains("ro-model"));
+});
+
+check("a long model tag stays bounded and the summary key keeps its state", async (page) => {
+  // The tag comes from the heartbeat's model id; the card bounds it at 40 characters.
+  reset([session("a", { status: "running", model: { provider: "x", id: "m", thinking: "minimal" }, contextUsage: { tokens: 86_000, window: 200_000 } })]);
+  await page.setViewportSize({ width: 340, height: 700 });
+  await open(page, "/#/s/a");
+  await page.locator(".ro-model").waitFor();
+  // A tag at the card's 40-character bound, set on the key as a heartbeat would build it.
+  await page.locator(".ro-tag").evaluate((el) => { el.textContent = "x".repeat(40); });
+  assert.equal(await page.locator(".ro-effort").evaluate((el) => { const r = el.getBoundingClientRect(); const m = el.parentElement.getBoundingClientRect(); return r.width > 0 && r.right <= m.right + 0.5; }), true, "the effort word stays whole");
+  const box = await page.evaluate(() => { const r = document.querySelector(".readout").getBoundingClientRect(); const m = document.querySelector(".ro-model").getBoundingClientRect(); const s = document.querySelector(".ro-state").getBoundingClientRect(); return { model: m.width / r.width, stateRight: s.right, modelLeft: m.left, over: document.querySelector(".readout").scrollWidth - document.querySelector(".readout").clientWidth }; });
+  assert.ok(box.model <= 0.46, `model at most 45%: ${box.model}`);
+  assert.ok(box.stateRight <= box.modelLeft, "state visible beside the model");
+  assert.equal(await page.locator(".ro-model").getAttribute("aria-label"), "Model m, thinking minimal", "the label names tag and level whatever the text shows");
+});
+
+check("in the model panel ↑ ↓ choose a model, ← → the effort, and Enter applies with the full model id in the receipt", async (page) => {
   reset([MODEL()]);
   await page.setViewportSize({ width: TABLET, height: 1000 });
   await open(page, "/#/s/a");
-  // From the tablet step two keys beside the reply box.
-  await page.getByRole("button", { name: /^Model/u }).click();
+  await page.locator(".ro-model").click();
   await panel(page).getByRole("radio", { name: /claude-opus-4-5/u }).waitFor();
-  assert.equal(await panel(page).getByRole("radio", { name: /claude-opus-4-5/u }).isChecked(), true, "the current one is marked");
-  assert.equal(world.calls.filter((call) => call.startsWith("models:")).length, 1, "loaded when the panel opens");
-  const levels = () => panel(page).locator(".level").allTextContents();
-  assert.deepEqual(await levels(), ["off", "minimal", "low", "medium", "high", "xhigh"]);
-  assert.equal(await panel(page).getByRole("button", { name: "high", exact: true }).getAttribute("aria-pressed"), "true");
-  await panel(page).getByText("Applies from the next turn").waitFor();
-  await panel(page).getByRole("radio", { name: /gpt-plain/u }).check();
-  assert.deepEqual(await levels(), ["off"]);
-  assert.equal(await panel(page).getByRole("button", { name: "off" }).getAttribute("aria-pressed"), "true", "a level the model lacks moves to the nearest it has");
-  await panel(page).getByRole("radio", { name: /claude-sonnet-5/u }).check();
-  await panel(page).getByRole("button", { name: "medium" }).click();
-  await panel(page).getByRole("button", { name: "Apply" }).click();
+  const checked = () => panel(page).locator('.model-option[aria-checked="true"] .model-id').textContent();
+  const level = () => panel(page).locator('.level[aria-pressed="true"]').getAttribute("aria-label");
+  await page.keyboard.press("ArrowDown");
+  assert.equal(await checked(), "claude-sonnet-5");
+  assert.equal(await level(), "high", "the effort carries over where the model has it");
+  await page.keyboard.press("ArrowDown");
+  assert.equal(await checked(), "gpt-plain");
+  assert.equal(await level(), "off", "a level the model lacks moves to the nearest it has");
+  await page.keyboard.press("ArrowUp");
+  assert.equal(await checked(), "claude-sonnet-5");
+  await page.keyboard.press("ArrowRight");
+  await page.keyboard.press("ArrowRight");
+  await page.keyboard.press("ArrowRight");
+  await page.keyboard.press("ArrowLeft");
+  assert.equal(await level(), "medium");
+  await page.keyboard.press("Enter");
   // The receipt names the full model and effort, so a change between two models with one short tag is visible.
   await page.locator(".dock").getByText(/^Accepted · claude-sonnet-5 · medium · /u).waitFor();
   assert.deepEqual(models(), ["model:a:anthropic/claude-sonnet-5:medium"]);
   // The readout keeps the old model until a heartbeat says otherwise.
   assert.equal(await page.locator(".ro-model").textContent(), "opus4.5 high");
   await panel(page).waitFor({ state: "hidden" });
-  // A rejection shows its reason.
+  // A rejection shows its reason in the panel.
   world.modelError = "No credentials for openai";
-  await page.getByRole("button", { name: /^Model/u }).click();
-  await panel(page).getByRole("radio", { name: /gpt-plain/u }).check();
+  await page.locator(".ro-model").click();
+  await panel(page).getByRole("radio", { name: /gpt-plain/u }).click();
   await panel(page).getByRole("button", { name: "Apply" }).click();
   await panel(page).getByText("Rejected · No credentials for openai").waitFor();
   // While the agent works the note changes, and Apply still sends.
@@ -2149,82 +2441,47 @@ check("the model panel lists models, shows only the chosen model's levels, and a
   world.modelError = undefined;
   change(() => { world.busy.add("a"); world.sessions = [{ ...MODEL(), status: "running" }]; });
   await page.getByRole("button", { name: "Stop" }).waitFor();
-  await page.getByRole("button", { name: /^Effort/u }).click();
-  await panel(page).getByText("Applies to the rest of this run").waitFor();
+  await page.locator(".ro-model").click();
+  await panel(page).getByText("For the rest of this run").waitFor();
   await panel(page).getByRole("button", { name: "low" }).click();
   await panel(page).getByRole("button", { name: "Apply" }).click();
   await assertSoon(() => assert.deepEqual(models().at(-1), "model:a:anthropic/claude-opus-4-5:low"));
 });
 
-check("a long model list has a filter, and Cancel sends nothing", async (page) => {
-  reset([MODEL()]);
-  world.models = [world.models[0], ...Array.from({ length: 12 }, (_, index) => ({ provider: "openrouter", id: `vendor/model-${index}`, levels: ["off"] }))];
-  await page.setViewportSize({ width: TABLET, height: 1000 });
-  await open(page, "/#/s/a");
-  await page.getByRole("button", { name: /^Model/u }).click();
-  await panel(page).getByLabel("Filter models").fill("model-1");
-  assert.deepEqual(await panel(page).getByRole("radio").evaluateAll((radios) => radios.map((radio) => radio.closest("label").textContent)), ["vendor/model-1openrouter", "vendor/model-10openrouter", "vendor/model-11openrouter"]);
-  await panel(page).getByRole("button", { name: "Cancel" }).click();
-  await panel(page).waitFor({ state: "hidden" });
-  assert.deepEqual(models(), []);
-});
-
-check("on a phone the tool row shows under the reply box only while it has focus, and opens the panel as a sheet", async (page) => {
+check("on a phone the model panel is a bottom sheet capped at 60dvh, and the reply area has no model control", async (page) => {
   reset([MODEL()]);
   await open(page, "/#/s/a");
-  await reply(page).waitFor();
-  const tools = page.locator(".tools");
-  assert.equal(await tools.isVisible(), false);
   await reply(page).click();
-  await tools.waitFor();
-  assert.match(await tools.textContent(), /opus4\.5 · high ▾.*43%/u);
-  await tools.getByRole("button", { name: /opus4\.5/u }).click();
+  assert.equal(await page.locator(".dock").getByRole("button", { name: /Model|Effort|opus/u }).count(), 0, "no model control in the dock");
+  assert.equal(await page.locator(".dock .tools, .dock .model-keys").count(), 0);
+  await page.locator(".ro-model").click();
   await card(page).locator(".model-panel").getByRole("radio", { name: /claude-opus-4-5/u }).waitFor();
+  const sheet = await card(page).evaluate(async (el) => { await Promise.all(el.getAnimations().map((run) => run.finished)); return { max: getComputedStyle(el).maxHeight, bottom: el.getBoundingClientRect().bottom }; });
+  assert.ok(Math.abs(parseFloat(sheet.max) - 844 * 0.6) < 1, sheet.max);
+  assert.ok(Math.abs(sheet.bottom - 844) < 1, `at the bottom edge: ${sheet.bottom}`);
+  await card(page).getByRole("button", { name: "medium" }).click();
   await card(page).getByRole("button", { name: "Apply" }).click();
-  await assertSoon(() => assert.deepEqual(models(), ["model:a:anthropic/claude-opus-4-5:high"]));
+  await assertSoon(() => assert.deepEqual(models(), ["model:a:anthropic/claude-opus-4-5:medium"]));
 });
 
-check("a context update while the model key is held keeps the key, so the press opens the panel", async (page) => {
+check("a context update while the readout's model key is held keeps the key, so the press opens the panel", async (page) => {
   const withContext = (tokens) => () => change(() => { world.sessions = [{ ...MODEL(), contextUsage: { tokens, window: 200_000 } }]; });
   reset([MODEL()]);
-  await page.setViewportSize({ width: TABLET, height: 1000 });
-  await open(page, "/#/s/a");
-  await page.getByRole("button", { name: /^Model/u }).waitFor();
-  await press(page, page.getByRole("button", { name: /^Model/u }), async () => {
-    withContext(120_000)();
-    await page.locator(".ro-ctx .count").getByText("60%").waitFor();
-  });
-  await panel(page).getByRole("radio", { name: /claude-opus-4-5/u }).waitFor();
-  await page.keyboard.press("Escape");
-  await panel(page).waitFor({ state: "hidden" });
-  // On a phone the tool row's model control and its context meter.
-  await page.setViewportSize(VIEWPORT);
-  await reply(page).click();
-  const tools = page.locator(".tools");
-  await tools.waitFor();
-  await press(page, tools.getByRole("button", { name: /opus4\.5/u }), async () => {
-    withContext(150_000)();
-    await tools.locator(".count").getByText("75%").waitFor();
-  });
-  await card(page).locator(".model-panel").getByRole("radio", { name: /claude-opus-4-5/u }).waitFor();
-});
-
-check("the summary names the full model and opens the model panel from it", async (page) => {
-  reset([MODEL()]);
-  await open(page, "/#/s/a");
-  await page.locator(".readout").click();
-  const line = card(page).getByRole("button", { name: "Model claude-opus-4-5 · high" });
-  await line.waitFor();
-  await line.click();
-  await card(page).locator(".model-panel").getByRole("radio", { name: /claude-opus-4-5/u }).waitFor();
-  await card(page).getByRole("button", { name: "Apply" }).click();
-  await assertSoon(() => assert.deepEqual(models(), ["model:a:anthropic/claude-opus-4-5:high"]));
-  // A subagent's summary changes nothing, so its model stays text.
-  reset([session("p", { status: "running" }), session("k", { kind: "subagent", parentId: "p", status: "running", model: { provider: "anthropic", id: "claude-opus-4-5" } })]);
-  await open(page, "/#/s/p/a/k");
-  await page.locator(".readout").click();
-  await card(page).getByText(/claude-opus-4-5/u).waitFor();
-  assert.equal(await card(page).getByRole("button", { name: /^Model/u }).count(), 0);
+  for (const [width, tokens, percent] of [[VIEWPORT.width, 120_000, "60%"], [TABLET, 150_000, "75%"]]) {
+    await page.setViewportSize({ width, height: 1000 });
+    await open(page, "/#/s/a");
+    const key = page.locator(".readout .ro-model");
+    await key.waitFor();
+    await key.evaluate((el) => { el.hubMark = true; });
+    await press(page, key, async () => {
+      withContext(tokens)();
+      await page.locator(".ro-ctx .count").getByText(percent).waitFor();
+    });
+    assert.equal(await key.evaluate((el) => el.hubMark), true, `the same key at ${width}`);
+    await panel(page).getByRole("radio", { name: /claude-opus-4-5/u }).waitFor();
+    await page.keyboard.press("Escape");
+    withContext(86_000)();
+  }
 });
 
 check("without popover support the model and subagent panels open as sheets from the tablet step", async (page) => {
@@ -2234,7 +2491,7 @@ check("without popover support the model and subagent panels open as sheets from
   await open(page, "/#/s/a");
   await page.getByRole("button", { name: /^Model/u }).click();
   await card(page).getByRole("radio", { name: /claude-opus-4-5/u }).waitFor();
-  await card(page).getByRole("button", { name: "Cancel" }).click();
+  await page.keyboard.press("Escape");
   await card(page).waitFor({ state: "detached" });
   await page.getByRole("button", { name: "2 running subagents" }).click();
   await card(page).getByText("critic").waitFor();
@@ -2274,7 +2531,7 @@ check("↳N opens the subagent list; a child opens read only with its readout an
   assert.equal(await reply(page).count(), 0, "no composer");
   assert.equal(await page.getByRole("button", { name: "Stop" }).count(), 0);
   // The child's card has no lifecycle actions.
-  await page.locator(".readout").click();
+  await page.locator(".ro-summary").click();
   await card(page).getByText("review app.css against the spec").waitFor();
   for (const name of ["Archive…", "Backlog", "Compact", "Reload", "Restore"]) assert.equal(await card(page).getByRole("button", { name }).count(), 0, name);
   await page.keyboard.press("Escape");
@@ -2289,7 +2546,7 @@ check("a child without a bridge shows its card and the not-available line", asyn
   reset([session("a", { status: "running" }), ...KIDS()]);
   await open(page, "/#/s/a/a/k2");
   await page.getByText("Conversation not available").waitFor();
-  await page.locator(".readout").click();
+  await page.locator(".ro-summary").click();
   await card(page).getByText("map web files").waitFor();
   await page.keyboard.press("Escape");
   // Back in the band returns to the parent.
@@ -2302,7 +2559,7 @@ check("SUB in the summary opens the list, with DONE open when nothing runs; in s
   world.bridges.set("k3", "inst-k3");
   await page.setViewportSize({ width: 1180, height: 820 });
   await open(page, "/#/s/a");
-  await page.locator(".readout").click();
+  await page.locator(".ro-summary").click();
   await page.locator(".card-host").getByRole("button", { name: /SUB/u }).click();
   // With nothing running, DONE opens by itself.
   await subs(page).getByText("old-scout").waitFor();
@@ -2319,7 +2576,7 @@ check("an archived parent shows its subagent count, but ↳N and SUB do not open
   await open(page, "/#/s/a");
   await page.locator(".readout .ro-sub").getByText("↳2").waitFor();
   assert.equal(await page.getByRole("button", { name: "2 running subagents" }).count(), 0);
-  await page.locator(".readout").click();
+  await page.locator(".ro-summary").click();
   await card(page).getByText("critic").waitFor();
   assert.ok((await card(page).locator(".card-label").allTextContents()).includes("SUB"), "SUB stays as a label");
   assert.equal(await card(page).getByRole("button", { name: /^SUB/u }).count(), 0);

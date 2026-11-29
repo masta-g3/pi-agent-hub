@@ -2008,7 +2008,7 @@
   - agent-work/tickets/web-parity/design-spec.md
   completed_at: '2026-11-29'
 - id: web-parity-002
-  status: pending
+  status: done
   title: Readout and summary
   subtitle: Model in readout, facts shown once
   description: Model and effort change from the readout, the summary shows each fact
@@ -2017,11 +2017,12 @@
   created_at: '2026-11-29'
   depends_on:
   - web-parity-001
-  plan_file: agent-work/plans/web-parity-002.md
+  plan_file: agent-work/history/20261129_web-parity-002_readout_and_summary.md
   references:
   - agent-work/plans/web-parity-000.md
   - agent-work/decks/web-parity-mockups.html
   - agent-work/tickets/web-parity/design-spec.md
+  completed_at: '2026-11-29'
 - id: web-parity-003
   status: pending
   title: Dashboard list rows

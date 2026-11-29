@@ -181,8 +181,8 @@ test("session detail returns formatted questions and the newest page of the conv
     const body = await (await fetch(`${h.base}/api/sessions/ask`)).json() as any;
     assert.equal(body.session.id, "ask");
     assert.equal(body.interaction.canAnswer, true);
-    // The card's SAID: the selected session's latest message, in its detail only.
-    assert.equal(body.interaction.lastMessage, "Tests pass.");
+    // The latest message shows only in the conversation: the detail does not carry it apart.
+    assert.equal("lastMessage" in body.interaction, false);
     assert.equal(body.interaction.pending[0].toolCallId, "call-1");
     assert.equal(body.interaction.pending[0].questions[0].ask, "Which one?");
     assert.equal(body.interaction.pending[0].questions[0].context, "Context first.");

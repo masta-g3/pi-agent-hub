@@ -410,8 +410,6 @@ export function createWebServer(deps: WebServerDeps): WebServer {
           ...(state.answerChannel ? {} : { answerUnavailable: "Reload Pi in this session to answer from Hub" }),
           ...(state.questionUnavailableReason ? { answerUnavailable: state.questionUnavailableReason } : {}),
           messageDelivery: state.messageDelivery ?? "idle",
-          // The card's SAID: the selected session's latest message, read live, never in the fleet snapshot.
-          ...(state.lastMessage ? { lastMessage: state.lastMessage } : {}),
           ...(skills.length ? { skills } : {}),
           ...(steps ? { steps } : {}),
           ...(advanceSkill(session, state) ? { nextSkill: advanceSkill(session, state) } : {}),
