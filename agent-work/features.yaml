@@ -2074,7 +2074,7 @@
   - agent-work/tickets/web-parity/design-spec.md
   completed_at: '2026-11-29'
 - id: web-parity-006
-  status: pending
+  status: done
   title: Dashboard turn controls
   subtitle: Stop turn, context, compact in TUI
   description: The terminal dashboard can stop the running turn, shows context use
@@ -2083,11 +2083,12 @@
   depends_on:
   - web-parity-004
   created_at: '2026-11-29'
-  plan_file: agent-work/plans/web-parity-006.md
+  plan_file: agent-work/history/20261129_web-parity-006_turn_controls.md
   references:
   - agent-work/plans/web-parity-000.md
   - agent-work/decks/web-parity-mockups.html
   - agent-work/tickets/web-parity/design-spec.md
+  completed_at: '2026-11-29'
 - id: web-parity-007
   status: pending
   title: Test and judge

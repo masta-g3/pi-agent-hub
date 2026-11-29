@@ -24,17 +24,19 @@ async function setup(options: { busy?: boolean; error?: string; ready?: boolean;
   if (options.ready) selected.context = { version: 1, updatedAt: 1, attention: { kind: "ready", text: "Review the change", recommendation: "Run the checks", requestId: "r" } };
   const controller = new SessionsController({ version: 1, sessions: [selected] });
   const sent: { target: unknown; message: string; delivery: MessageDelivery }[] = [];
+  const stops: unknown[] = [];
   let delivery: "idle" | "busy" = options.busy ? "busy" : "idle";
   let now = 1;
   const view = new SessionsView(controller, () => { throw new Error("global quit fired"); }, {
     terminalRows: () => options.height ?? 24, interactionTarget, now: () => now,
     loadInteractionState: async () => ({ questionProtocol: true, pending: [], messageDelivery: delivery, ...(options.skills || options.workflow ? { skills: SKILLS } : {}) }),
     sendMessage: async (target, message, mode) => { sent.push({ target, message, delivery: mode }); if (options.error) throw new Error(options.error); },
+    stopTurn: async (target) => { stops.push(target); },
     ...(options.host?.startsWith("board") ? { initialViewState: { grouping: "stage" as const } } : {}),
     ...(options.host === "pin" || options.host === "follow" ? { sidePaneState: () => ({ slots: [session.id], capacity: 2, constrained: false, splitPercent: 50, following: options.host === "follow" }) } : {}),
   });
   view.render(80); await view.refreshInteraction();
-  return { view, controller, sent, busy: async () => { delivery = "busy"; now += 2000; await view.refreshInteraction(); } };
+  return { view, controller, sent, stops, busy: async () => { delivery = "busy"; now += 2000; await view.refreshInteraction(); } };
 }
 
 test("p opens the shared card editor; literal keys and paste submit to the exact idle parent", async () => {
@@ -344,4 +346,65 @@ for (const [name, change, reason] of [
   assert.equal(sent.length, 0);
   assert.match(text(view, 160), reason);
   assert.doesNotMatch(text(view, 160), /Next: \//);
+});
+
+// "compact" lists Fork and compact first, so Compact is one row down.
+const palette = (view: SessionsView, query: string) => { view.handleInput(":"); type(view, query); if (query === "compact") view.handleInput("\u001b[B"); view.handleInput("\r"); };
+
+test("Stop turn from the palette stops the exact busy parent once; the card lists it after Reply", async () => {
+  const { view, sent, stops, controller } = await setup({ busy: true });
+  controller.snapshot().sessions[0]!.status = "running";
+  assert.match(text(view, 120), /p Reply\s+Stop\u00a0turn\s/);
+  palette(view, "stop turn"); await tick();
+  assert.deepEqual(stops, [interactionTarget(session)]);
+  assert.equal(sent.length, 0);
+  assert.match(text(view, 120), /Accepted · Stop requested/);
+});
+
+test("Compact from the palette sends /compact once to the exact idle parent", async () => {
+  const { view, sent, stops } = await setup();
+  palette(view, "compact"); await tick();
+  assert.deepEqual(sent, [{ target: interactionTarget(session), message: "/compact", delivery: "send" }]);
+  assert.equal(stops.length, 0);
+  assert.match(text(view, 120), /Accepted · Compact/);
+});
+
+test("a refused Compact shows Pi's reason as Rejected", async () => {
+  const { view, sent } = await setup({ error: "Nothing to compact" });
+  palette(view, "compact"); await tick();
+  assert.equal(sent.length, 1);
+  assert.match(text(view, 120), /Rejected · Nothing to compact/);
+});
+
+for (const [name, busy, query, reason] of [
+  ["Stop turn while idle", false, "stop turn", /Pi is not working/],
+  ["Compact while busy", true, "compact", /Pi is busy/],
+] as const) test(`${name} shows the reason and writes nothing`, async () => {
+  const { view, sent, stops } = await setup({ busy });
+  palette(view, query); await tick();
+  assert.match(text(view, 160), reason);
+  assert.equal(sent.length + stops.length, 0);
+});
+
+test("the keyless Stop turn keycap is width-safe and a click on it stops the exact parent", async () => {
+  for (const width of [30, 60, 80, 120, 160]) {
+    const { view, stops, controller } = await setup({ busy: true });
+    controller.snapshot().sessions[0]!.status = "running";
+    const lines = view.render(width);
+    for (const line of lines) assert.ok(visibleWidth(line) <= width, `${width}: ${line}`);
+    const row = lines.findIndex(line => stripAnsi(line).includes("Stop\u00a0turn"));
+    if (row < 0) continue; // Narrow cards drop keys from the right; the palette still lists it.
+    const x = stripAnsi(lines[row]!).indexOf("Stop\u00a0turn");
+    view.handleInput(`\u001b[<0;${x + 1};${row + 1}M`); view.handleInput(`\u001b[<0;${x + 1};${row + 1}m`); await tick();
+    assert.deepEqual(stops, [interactionTarget(session)], `${width}`);
+  }
+});
+
+test("a Stop turn chosen before Pi restarted writes nothing to the new bridge", async () => {
+  const { view, stops, controller } = await setup({ busy: true });
+  view.handleInput(":"); type(view, "stop turn");
+  controller.snapshot().sessions[0]!.interaction = { version: 1, instanceId: "replacement" };
+  await view.refreshInteraction();
+  view.handleInput("\r"); await tick();
+  assert.equal(stops.length, 0);
 });

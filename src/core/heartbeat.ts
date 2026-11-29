@@ -91,6 +91,11 @@ export function parseContextUsage(value: unknown): ContextUsage | undefined {
   return { tokens: Math.round(tokens), window: Math.round(window) };
 }
 
+/** Percent of the context window used, capped at 100; the dashboard card and the web app share it. */
+export function contextPercent(usage: ContextUsage): number {
+  return Math.min(100, Math.round(usage.tokens / usage.window * 100));
+}
+
 const MODEL_TEXT_MAX = 80;
 
 export function parseHeartbeatModel(value: unknown): HeartbeatModel | undefined {

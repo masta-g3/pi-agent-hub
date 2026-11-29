@@ -1921,26 +1921,38 @@ function inboxMetadataLine(session: RenderSession, width: number, terminalWidth:
   const repo = terminalWidth >= 40 ? repoNameSignal(session, styles, repoMode) : "";
   const branch = includeBranch && terminalWidth >= 40 && branchName ? worktreeBranchLabel(session, branchName, styles) : "";
   let left = group;
+  // Context use comes last and only when no earlier part was dropped or cut.
+  let dropped = includeGroup && Math.min(displayWidth(groupText(session.group)), 24 + groupText("").length) > budget;
   for (const part of [repo, branch]) {
     if (!part) continue;
     if (displayWidth(left) + displayWidth(part) + 1 <= budget) left += ` ${part}`;
-    else break;
+    else { dropped = true; break; }
   }
   if (repoMode && terminalWidth >= 100) {
     const tier = COCKPIT_ROW_LABELS[session.cockpitTier];
     if (displayWidth(left) + tier.length + 1 <= budget) left += ` ${cockpitTone(session.cockpitTier, styles)(tier)}`;
+    else dropped = true;
   }
+  if (displayWidth(left) > budget) dropped = true;
   left = truncate(left, budget) + styles.warning(hidden);
   const running = includeCounts && session.runningSubagentCount ? ` ${glyphs.subagents}${session.runningSubagentCount}` : "";
   if (displayWidth(left) + displayWidth(running) <= width) left += styles.live(running);
+  else dropped = true;
   const repos = includeCounts && session.repoCount > 1 ? ` ${glyphs.repos} ${session.repoCount}` : "";
   if (displayWidth(left) + displayWidth(repos) <= width) left += styles.muted(repos);
+  else dropped = true;
   // The model takes only the room left after every other signal.
   const model = session.model ? ` ${modelCardText(session.model)}` : "";
-  if (model && displayWidth(left) + displayWidth(model) <= width) left += styles.muted(model);
+  if (displayWidth(left) + displayWidth(model) <= width) left += styles.muted(model);
+  else dropped = true;
+  const context = session.contextPercent === undefined ? "" : ` ${glyphs.pendingStep} ctx ${session.contextPercent}%`;
+  if (context && !dropped && displayWidth(left) + displayWidth(context) <= width) left += (session.contextPercent! >= CONTEXT_HIGH_PERCENT ? styles.warning : styles.muted)(context);
   // Parts join with a leading separator; drop it when no identity precedes them.
   return trimLeadingSeparator(left);
 }
+
+/** At or over this percent of the context window used, the card's ctx reads in the warning role, as on the web. */
+const CONTEXT_HIGH_PERCENT = 80;
 
 interface KeyItem { key: string; label: string; commandId?: string }
 
@@ -2005,11 +2017,13 @@ const SHORT_KEY_LABELS: [string, string][] = [["Pin next free slot", "Pin"], ["A
 
 function cardKeyRows(workspace: RenderWorkspace, width: number, styles: LayoutStyles, wrap = true): KeyRow[] {
   const commands = [...new Map([...workspace.actions, workspace.evidenceCommand, workspace.moreCommand].map(command => [command.id, command])).values()];
-  const items = commands.map((command) => ({
-    key: formatKey(command.displayKey ?? ""),
+  // An action without a key is its own keycap. No-break spaces keep its label one item when `keyItems()` re-reads
+  // the framed card's key line: such a part does not match there, so it stays whole as the key.
+  const items = commands.map((command) => command.displayKey ? {
+    key: formatKey(command.displayKey),
     label: command.id === workspace.moreCommand.id ? "All actions" : command.label,
     commandId: command.id,
-  }));
+  } : { key: command.label.replaceAll(" ", "\u00a0"), label: "", commandId: command.id });
   let rows = layoutKeyRows(items, width, styles, wrap);
   let shortened = items;
   for (const [full, short] of SHORT_KEY_LABELS) {

@@ -100,6 +100,34 @@ test("NO_COLOR removes theme colors and keeps a reverse selected marker", () => 
   `, { NO_COLOR: "1" });
 });
 
+for (const env of [{ NO_COLOR: "1" }, { PI_AGENT_HUB_GLYPHS: "ascii" }, { PI_AGENT_HUB_GLYPHS: "nerd" }, {}]) test(`a keyless card action keeps one whole keycap and exact widths (${JSON.stringify(env)})`, () => {
+  run(`
+    {
+    const busy = {...sessions[0], piSessionId:'pi', interaction:{version:1,instanceId:'i'}};
+    const all = [busy, ...sessions.slice(1)];
+    const commands = buildDashboardCommands({sessions:all, selectedId:busy.id, capabilities:{openSession:true,sendMessage:true,stopTurn:true},
+      interactionState:{questionProtocol:false,pending:[],messageDelivery:'busy'}});
+    let shown = 0;
+    for (const width of [30,60,80,120,160]) {
+      const layout = renderSessions(buildRenderModel({sessions:all,selectedId:busy.id,width,height:30,guidanceHidden:true,
+        workspaceCommands:selectWorkspaceCommands(busy,commands,3)}),darkTheme);
+      for (const line of layout.lines) assert.equal(visibleWidth(line),width,JSON.stringify(line));
+      const plain = layout.lines.map(stripAnsi);
+      // The label is never split into a key and a label, and its hit covers the whole keycap.
+      assert.ok(!plain.some(line => /Stop turn/.test(line)), plain.join('\\n'));
+      const row = plain.findIndex(line => line.includes('Stop\u00a0turn'));
+      if (row < 0) continue;
+      shown += 1;
+      const hit = layout.cardCommandHits.find(hit => hit.row === row && hit.commandId.startsWith('action:'+busy.id+':stop-turn:'));
+      assert.ok(hit, width+': no hit');
+      // Nerd mode's rounded caps sit inside the hit too.
+      assert.ok(plain[row].slice(hit.x - 1, hit.x - 1 + hit.width).includes('Stop\u00a0turn'), width+': '+plain[row]);
+    }
+    assert.ok(shown >= 2, 'shown at '+shown+' widths');
+    }
+  `, env);
+});
+
 test("empty NO_COLOR and default glyph mode retain color and Unicode", () => {
   run(`assert.ok(frames.some(line => line.includes('\\x1b[38;'))); assert.ok(frames.some(line => line.includes('╭')));`, { NO_COLOR: "", PI_AGENT_HUB_GLYPHS: "unknown" });
 });

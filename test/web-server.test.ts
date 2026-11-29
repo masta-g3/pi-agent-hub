@@ -583,7 +583,7 @@ test("the commands route lists only the web's actions, in the table's order, wit
       [["Rename…", "R"], ["Move group…", "g"], ["Restart…", "r"], ["Fork…", "f"], ["Fork and compact…", "F"], ["Delete…", "d"]]);
     // Never on the web: pins, open in Pi, pickers, views and filters.
     const names = new Set(actions.map((action) => action.name));
-    for (const name of ["open", "sync-name", "rename-group", "finish-worktree", "skills", "mcp", "pin", "slot-1", "close-pin", "size-increase", "info", "message", "copy-path", "reorder-up", "focus-follow"]) {
+    for (const name of ["open", "sync-name", "rename-group", "finish-worktree", "skills", "mcp", "pin", "slot-1", "close-pin", "size-increase", "info", "message", "copy-path", "reorder-up", "focus-follow", "stop-turn", "compact"]) {
       assert.equal(names.has(name), false, name);
     }
     assert.equal(actions.some((action) => /^(filter|view|session):/u.test(action.name)), false);
@@ -599,6 +599,8 @@ test("the commands route offers Answer only for a pending questionnaire, and Com
     h.state = { ...IDLE, messageDelivery: "busy" };
     const busy = (await actionsOf(h)).actions;
     assert.equal(busy.some((action) => action.name === "answer"), false);
+    // The dashboard's own Stop turn and Compact never reach the page: it has its Stop button and web:compact.
+    assert.equal(busy.some((action) => action.name === "stop-turn" || action.name === "compact"), false);
     for (const name of ["web:compact", "web:reload"]) {
       const action = busy.find((item) => item.name === name);
       assert.equal(action.enabled, false, name);

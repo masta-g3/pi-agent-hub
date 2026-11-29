@@ -5,6 +5,7 @@ import type { SessionSection } from "../core/session-bucket.js";
 import { plainTerminalText } from "../core/terminal-text.js";
 import type { RuntimeSession, SessionAttentionKind, SessionClosure, SessionStatus, WorkflowLensState } from "../core/types.js";
 import { rowLead } from "../core/row-lead.js";
+import { contextPercent } from "../core/heartbeat.js";
 import { primaryWorktree } from "../core/worktree.js";
 import { ageLabel } from "../tui/age.js";
 import { effectiveSessionLifecycle } from "../tui/archive-section.js";
@@ -406,7 +407,7 @@ function inboxSession(row: RuntimeSession, descendants: readonly RuntimeSession[
       ...(row.statusEvidence?.heartbeat.state === "running" && row.statusEvidence.heartbeat.stateSince !== undefined ? { since: row.statusEvidence.heartbeat.stateSince } : {}),
     } } : {}),
     ...(row.contextUsage && row.status !== "stopped" ? { contextUse: {
-      tokens: row.contextUsage.tokens, window: row.contextUsage.window, percent: Math.min(100, Math.round(row.contextUsage.tokens / row.contextUsage.window * 100)),
+      tokens: row.contextUsage.tokens, window: row.contextUsage.window, percent: contextPercent(row.contextUsage),
     } } : {}),
     ...(repo ? { repo } : {}),
     runningSubagents: descendants.filter((child) => child.status === "starting" || child.status === "running").length,
