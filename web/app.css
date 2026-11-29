@@ -591,6 +591,7 @@ dialog:focus-visible { outline: none; }
 dialog[open]:has(> .palette) { display: flex; flex-direction: column; padding: 0; overflow: hidden; }
 .palette { flex: 1; min-height: 0; gap: 0; }
 .pal-field { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s1); padding: var(--s2) var(--s3); border-bottom: var(--hairline) solid var(--rule); }
+.pal-field[hidden] { display: none; }
 .pal-chips { display: contents; }
 .pal-close { flex: none; font-weight: 400; }
 @media (hover: hover) and (pointer: fine) { .pal-close { display: none; } }
@@ -809,3 +810,17 @@ body.split #side .plate:has(> [aria-current="page"]) { box-shadow: inset 0 0 0 1
   .readout { border: var(--hairline) solid CanvasText; }
   .btn, .send, .chip, .opt, .option, .quota { box-shadow: none; }
 }
+
+/* Session actions inside the palette: Delete last, under a rule, in the error tone; a step's own body replaces the list. */
+.pal-item.danger { border-top: var(--hairline) solid var(--rule); }
+.pal-item.danger:not(.off) { color: var(--error); }
+.pal-step { display: flex; flex-direction: column; gap: var(--s3); padding: var(--s2) var(--s4) var(--s3); }
+.pal-step-title { font-weight: 700; overflow-wrap: anywhere; }
+.pal-step-text { color: var(--text); font-size: var(--t-sm); }
+.pal-step-now { font-size: var(--t-sm); margin-top: calc(var(--s2) * -1); }
+.pal-choices { display: flex; flex-wrap: wrap; gap: var(--s2); }
+.pal-step-keys { display: flex; justify-content: flex-end; gap: var(--s2); }
+.btn.danger { background: var(--error); border-color: var(--error); color: var(--on-accent); }
+/* Inline in the receipt's line, with a finger-sized hit box around it that does not move the line. */
+.receipt .undo-key { position: relative; min-height: 0; min-width: 0; padding: 0; font-size: inherit; }
+.receipt .undo-key::after { content: ""; position: absolute; inset: -14px -10px; }

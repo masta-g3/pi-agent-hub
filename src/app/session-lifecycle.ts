@@ -20,7 +20,7 @@ import { nextOrderInGroup } from "../core/session-order.js";
 import { isSubagentSession, sessionCascadeIds } from "../core/session-tree.js";
 import { configureManagedSessionStatusBar, killSession, newSession, sessionExists, shellQuote } from "../core/tmux.js";
 import { loadManagedSessionTheme } from "../tui/theme.js";
-import type { ManagedSession, ManagedWorktree, WorktreeLifecycleOutcome, WorktreeLifecycleRepository, WorktreeLifecycleSnapshot } from "../core/types.js";
+import type { ManagedSession, ManagedWorktree, SessionsRegistry, WorktreeLifecycleOutcome, WorktreeLifecycleRepository, WorktreeLifecycleSnapshot } from "../core/types.js";
 
 export interface SessionInput {
   cwd: string;
@@ -32,6 +32,40 @@ export interface SessionInput {
 export interface ForkInput {
   group?: string;
   compact?: boolean;
+  /** The conversation the caller displayed; the fork refuses without effect when the source row no longer carries it. */
+  expected?: ExpectedSession;
+  /** Called once, right after the fork's tmux session exists and before its status bar and any compaction wait. */
+  started?: (record: ManagedSession) => void;
+}
+
+/** The parent a caller acted on: checked against the latest row as the last step before any tmux or filesystem effect. */
+export interface ExpectedSession {
+  piSessionId?: string;
+}
+
+export const SESSION_CHANGED = "Session changed; reload the page";
+export const SESSION_STARTING = "Session is starting; try again in a minute";
+
+/** A refusal of an `expected` check: it reaches the caller as is, without the operation prefix. */
+export class SessionTargetChanged extends Error {}
+
+/** A guarded call names its tmux session exactly (`=name`), so tmux never resolves a prefix to another session. */
+const tmuxTarget = (name: string, expected: ExpectedSession | undefined) => expected ? `=${name}` : name;
+
+/** The row a call acts on: with `expected` only the exact id, so a guarded call never resolves an id prefix. */
+function targetSession(registry: SessionsRegistry, id: string, expected: ExpectedSession | undefined) {
+  if (!expected) return findSession(registry, id);
+  const session = registry.sessions.find((item) => item.id === id);
+  if (!session) throw new SessionTargetChanged(SESSION_CHANGED);
+  return session as ReturnType<typeof findSession>;
+}
+
+/** The exact row (never an id prefix), a parent, with the expected conversation; `idle` refuses a row another process is starting. */
+function assertExpectedSession(registry: SessionsRegistry, id: string, expected: ExpectedSession | undefined, idle: boolean): void {
+  if (!expected) return;
+  const current = registry.sessions.find((item) => item.id === id);
+  if (!current || isSubagentSession(current) || current.piSessionId !== expected.piSessionId) throw new SessionTargetChanged(SESSION_CHANGED);
+  if (idle && current.status === "starting") throw new SessionTargetChanged(SESSION_STARTING);
 }
 
 const FORK_COMPACT_TIMEOUT_MS = 15_000;
@@ -83,16 +117,20 @@ async function addManagedSessionImpl(input: SessionInput): Promise<ManagedSessio
 async function startManagedSessionImpl(
   id: string,
   materializeWorkspace: (session: ManagedSession) => Promise<ManagedSession> = ensureMultiRepoWorkspace,
+  expected?: ExpectedSession,
+  fresh = false,
 ): Promise<void> {
   const registry = await loadRegistry();
-  let session = findSession(registry, id);
+  assertExpectedSession(registry, id, expected, false);
+  let session = targetSession(registry, id, expected);
   if (isSubagentSession(session)) throw new Error(`Cannot start subagent row: ${session.title}`);
-  if (await sessionExists(session.tmuxSession)) {
+  if (await sessionExists(tmuxTarget(session.tmuxSession, expected))) {
     await configureManagedSessionStatusBar({ name: session.tmuxSession, title: session.title, cwd: session.cwd, theme: await loadManagedSessionTheme(session) });
     return;
   }
   const prepared = await materializeWorkspace(session);
   const committed = await updateRegistry((latest) => {
+    assertExpectedSession(latest, session.id, expected, false);
     const current = latest.sessions.find((item) => item.id === session.id);
     if (!current || isSubagentSession(current) || !sameWorkspaceIdentity(current, session)) {
       throw new Error("Session changed while starting; retry");
@@ -106,14 +144,18 @@ async function startManagedSessionImpl(
       updatedAt: nextUpdatedAt(current.updatedAt),
     });
   });
-  session = findSession(committed, session.id);
+  session = targetSession(committed, session.id, expected);
   // New conversations start unnamed in Pi so producers can name them; the Hub title stays a local fallback.
-  const piArgs = buildPiArgs({ extensionPath: extensionPath(), sessionFile: session.sessionFile });
+  // A guarded fresh start never resumes: a late heartbeat may have written the old conversation file back to the row.
+  const piArgs = buildPiArgs({ extensionPath: extensionPath(), sessionFile: fresh ? undefined : session.sessionFile });
   const worktreeGuidance = renderWorktreeGuidance(session);
+  const prelude = await effectiveSessionPrelude();
+  // Last check before the launch: a row deleted or replaced since the stop gets no Pi.
+  if (expected) assertExpectedSession(await loadRegistry(), session.id, expected, false);
   await newSession({
     name: session.tmuxSession,
     cwd: effectiveSessionCwd(session),
-    command: managedPiCommand({ piArgs, prelude: await effectiveSessionPrelude() }),
+    command: managedPiCommand({ piArgs, prelude }),
     env: {
       [SESSION_ID_ENV]: session.id,
       [STATE_ENV]: sessionsStateDir(),
@@ -127,34 +169,40 @@ async function startManagedSessionImpl(
   await configureManagedSessionStatusBar({ name: session.tmuxSession, title: session.title, cwd: session.cwd, theme: await loadManagedSessionTheme(session) });
 }
 
-async function stopManagedSessionImpl(id: string): Promise<void> {
+async function stopManagedSessionImpl(id: string, expected?: ExpectedSession): Promise<void> {
   const registry = await loadRegistry();
-  const session = findSession(registry, id);
+  assertExpectedSession(registry, id, expected, true);
+  const session = targetSession(registry, id, expected);
   if (isSubagentSession(session)) throw new Error(`Cannot stop subagent row: ${session.title}`);
-  if (await sessionExists(session.tmuxSession)) await killSession(session.tmuxSession);
+  const tmux = tmuxTarget(session.tmuxSession, expected);
+  if (await sessionExists(tmux)) await killSession(tmux);
   await updateRegistry((latest) => {
-    const latestSession = findSession(latest, id);
+    assertExpectedSession(latest, id, expected, true);
+    const latestSession = targetSession(latest, id, expected);
     if (isSubagentSession(latestSession)) throw new Error(`Cannot stop subagent row: ${latestSession.title}`);
     if (latestSession.status === "stopped") return latest;
     return { ...latest, sessions: latest.sessions.map((item) => item.id === latestSession.id ? { ...item, status: "stopped", updatedAt: nextUpdatedAt(item.updatedAt) } : item) };
   });
 }
 
-async function restartManagedSessionImpl(id: string): Promise<void> {
-  await stopManagedSessionImpl(id);
+async function restartManagedSessionImpl(id: string, expected?: ExpectedSession): Promise<void> {
+  await stopManagedSessionImpl(id, expected);
   await updateRegistry((registry) => {
-    const session = findSession(registry, id);
+    assertExpectedSession(registry, id, expected, true);
+    const session = targetSession(registry, id, expected);
     if (session.status === "starting") return registry;
     return { ...registry, sessions: registry.sessions.map((item) => item.id === session.id ? { ...item, status: "starting", updatedAt: nextUpdatedAt(item.updatedAt) } : item) };
   });
-  await startManagedSessionImpl(id);
+  await startManagedSessionImpl(id, ensureMultiRepoWorkspace, expected);
 }
 
-async function restartManagedSessionFreshImpl(id: string): Promise<void> {
-  await stopManagedSessionImpl(id);
+async function restartManagedSessionFreshImpl(id: string, expected?: ExpectedSession): Promise<void> {
+  await stopManagedSessionImpl(id, expected);
+  if (expected) assertExpectedSession(await loadRegistry(), id, expected, true);
   await rm(heartbeatPath(id), { force: true });
   await updateRegistry((registry) => {
-    const session = findSession(registry, id);
+    assertExpectedSession(registry, id, expected, true);
+    const session = targetSession(registry, id, expected);
     return {
       ...registry,
       sessions: registry.sessions.map((item) => item.id === session.id ? {
@@ -176,12 +224,14 @@ async function restartManagedSessionFreshImpl(id: string): Promise<void> {
       } : item),
     };
   });
-  await startManagedSessionImpl(id);
+  // The conversation is cleared on purpose: the start checks for that cleared row, not the old Pi id.
+  await startManagedSessionImpl(id, ensureMultiRepoWorkspace, expected && { piSessionId: undefined }, Boolean(expected));
 }
 
 async function forkManagedSessionImpl(sourceId: string, input: ForkInput = {}): Promise<ManagedSession> {
   const registry = await loadRegistry();
-  const source = findSession(registry, sourceId);
+  assertExpectedSession(registry, sourceId, input.expected, false);
+  const source = targetSession(registry, sourceId, input.expected);
   if (isSubagentSession(source)) throw new Error(`Cannot fork subagent row: ${source.title}`);
   if (isWorktreeSession(source)) throw new Error("Cannot fork worktree sessions in v1");
   const sourceFile = await savedSessionFile(source);
@@ -190,20 +240,32 @@ async function forkManagedSessionImpl(sourceId: string, input: ForkInput = {}): 
     group: input.group ?? source.group,
     additionalCwds: source.additionalCwds,
   });
+  // Checked again after the read-only preparation, right before the workspace is written.
+  if (input.expected) assertExpectedSession(await loadRegistry(), sourceId, input.expected, false);
   record = await ensureMultiRepoWorkspace(record);
-  await updateRegistry((latest) => {
-    const latestSource = findSession(latest, sourceId);
-    if (isSubagentSession(latestSource)) throw new Error(`Cannot fork subagent row: ${latestSource.title}`);
-    record.title = availableSessionTitle(`Fork · ${latestSource.title}`, latest.sessions);
-    record.order = nextOrderInGroup(latest.sessions, record.group);
-    return { ...latest, sessions: [...latest.sessions, record] };
-  });
+  // Read before the last check, so nothing but the launch follows it.
+  const prelude = input.expected ? await effectiveSessionPrelude() : undefined;
+  try {
+    await updateRegistry((latest) => {
+      // Checked again with the record's registration: nothing is launched for a source another process replaced.
+      assertExpectedSession(latest, sourceId, input.expected, false);
+      const latestSource = targetSession(latest, sourceId, input.expected);
+      if (isSubagentSession(latestSource)) throw new Error(`Cannot fork subagent row: ${latestSource.title}`);
+      record.title = availableSessionTitle(`Fork · ${latestSource.title}`, latest.sessions);
+      record.order = nextOrderInGroup(latest.sessions, record.group);
+      return { ...latest, sessions: [...latest.sessions, record] };
+    });
+  } catch (error) {
+    // A refused guarded fork leaves nothing: not even the new record's multi-repo workspace.
+    if (error instanceof SessionTargetChanged) await removeMultiRepoWorkspace(record);
+    throw error;
+  }
   const piArgs = buildPiArgs({ extensionPath: extensionPath(), forkFrom: sourceFile, name: record.title });
   const compactAttemptId = input.compact ? randomUUID() : undefined;
   await newSession({
     name: record.tmuxSession,
     cwd: effectiveSessionCwd(record),
-    command: managedPiCommand({ piArgs, prelude: await effectiveSessionPrelude() }),
+    command: managedPiCommand({ piArgs, prelude: input.expected ? prelude : await effectiveSessionPrelude() }),
     env: {
       [SESSION_ID_ENV]: record.id,
       [STATE_ENV]: sessionsStateDir(),
@@ -211,6 +273,7 @@ async function forkManagedSessionImpl(sourceId: string, input: ForkInput = {}): 
       ...(compactAttemptId ? { [FORK_COMPACT_ENV]: compactAttemptId } : {}),
     },
   });
+  input.started?.(record);
   await configureManagedSessionStatusBar({ name: record.tmuxSession, title: record.title, cwd: record.cwd, theme: await loadManagedSessionTheme(record) });
   if (compactAttemptId) await waitForForkCompaction(record.id, compactAttemptId);
   return record;
@@ -307,6 +370,8 @@ function errorMessage(error: unknown): string {
 
 export interface DeleteManagedSessionOptions {
   env?: NodeJS.ProcessEnv;
+  /** With it, `id` must be the exact id of a parent that still carries this conversation and is not starting. */
+  expected?: ExpectedSession;
 }
 
 export interface DeletedSession {
@@ -340,10 +405,11 @@ async function deleteManagedSessionImpl(id: string, options: DeleteManagedSessio
   const env = options.env ?? process.env;
   const path = registryPath(env);
   const registry = await loadRegistry(path);
-  const session = resolveSession(registry, id);
+  assertExpectedSession(registry, id, options.expected, true);
+  const session = targetSession(registry, id, options.expected);
   const ids = sessionCascadeIds(registry.sessions, session.id);
   const sessions = registry.sessions.filter((item) => ids.has(item.id));
-  await removeSessions(sessions, path, env);
+  await removeSessions(sessions, path, env, options.expected);
   return { id: session.id, title: session.title };
 }
 
@@ -366,9 +432,12 @@ export function resolveSession(registry: import("../core/types.js").SessionsRegi
   return session;
 }
 
-export async function removeSessions(sessions: ManagedSession[], path: string, env: NodeJS.ProcessEnv): Promise<void> {
+export async function removeSessions(sessions: ManagedSession[], path: string, env: NodeJS.ProcessEnv, expected?: ExpectedSession): Promise<void> {
   const ids = new Set(sessions.map((session) => session.id));
-  for (const item of sessions) if (await sessionExists(item.tmuxSession)) await killSession(item.tmuxSession);
+  for (const item of sessions) {
+    const tmux = tmuxTarget(item.tmuxSession, expected);
+    if (await sessionExists(tmux)) await killSession(tmux);
+  }
   for (const item of sessions) await removeMultiRepoWorkspace(item, env);
   await updateRegistry((latest) => ({ ...latest, sessions: latest.sessions.filter((item) => !ids.has(item.id)) }), path);
   for (const item of sessions) {
@@ -585,12 +654,12 @@ export async function stopManagedSession(id: string): Promise<void> {
   return withLifecycleContext("stop managed session", id, () => stopManagedSessionImpl(id));
 }
 
-export async function restartManagedSession(id: string): Promise<void> {
-  return withLifecycleContext("restart managed session", id, () => restartManagedSessionImpl(id));
+export async function restartManagedSession(id: string, expected?: ExpectedSession): Promise<void> {
+  return withLifecycleContext("restart managed session", id, () => restartManagedSessionImpl(id, expected));
 }
 
-export async function restartManagedSessionFresh(id: string): Promise<void> {
-  return withLifecycleContext("restart managed session fresh", id, () => restartManagedSessionFreshImpl(id));
+export async function restartManagedSessionFresh(id: string, expected?: ExpectedSession): Promise<void> {
+  return withLifecycleContext("restart managed session fresh", id, () => restartManagedSessionFreshImpl(id, expected));
 }
 
 export async function forkManagedSession(sourceId: string, input: ForkInput = {}): Promise<ManagedSession> {
@@ -622,6 +691,7 @@ async function withLifecycleContext<T>(operation: string, target: string, action
 }
 
 function contextualizeLifecycleError(operation: string, target: string, error: unknown): Error {
+  if (error instanceof SessionTargetChanged) return error;
   const message = `${operation} ${target}: ${errorMessage(error)}`;
   if (error instanceof PartialWorktreeFailure) return new PartialWorktreeFailure(message, error.finished, error.remaining, error.evidence);
   return new Error(message, { cause: error });

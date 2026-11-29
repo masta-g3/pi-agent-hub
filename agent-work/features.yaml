@@ -2106,7 +2106,7 @@
   - agent-work/decks/web-parity-mockups.html
   - agent-work/tickets/web-parity/design-spec.md
 - id: web-parity-008
-  status: pending
+  status: done
   title: Session actions
   subtitle: Manage sessions from the web
   description: From the web app the user renames a session, moves it to a group, restarts
@@ -2116,11 +2116,12 @@
   created_at: '2026-11-29'
   depends_on:
   - web-parity-004
-  plan_file: agent-work/plans/web-parity-008.md
+  plan_file: agent-work/history/20261129_web-parity-008_session_actions.md
   references:
   - agent-work/plans/web-parity-000.md
   - agent-work/decks/web-parity-mockups.html
   - agent-work/tickets/web-parity/design-spec.md
+  completed_at: '2026-11-29'
 - id: web-021
   status: pending
   title: Help sheet focus

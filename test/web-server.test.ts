@@ -8,7 +8,8 @@ import { join } from "node:path";
 import { createWebServer, expectedOrigin, type WebServerDeps } from "../src/web/server.js";
 import { actionName } from "../src/web/commands.js";
 import { DELIVERY_UNCONFIRMED, type SessionInteractionState } from "../src/core/session-interaction.js";
-import type { RuntimeSession } from "../src/core/types.js";
+import type { ManagedSession, RuntimeSession } from "../src/core/types.js";
+import type { RegistryChange, SessionUndo } from "../src/core/session-undo.js";
 import type { UsageData } from "../src/core/usage.js";
 
 function asking(overrides: Partial<RuntimeSession> = {}): RuntimeSession {
@@ -37,18 +38,22 @@ interface Harness {
   stateFail?: Error;
   shortcuts?: { key: string; send: string; label?: string }[];
   usage?: UsageData;
+  /** What the lifecycle and group writes resolve with, for undo. */
+  change?: RegistryChange;
+  forkResult?: { id: string; note?: string };
+  undone: SessionUndo[];
   publish(): void;
   post(path: string, body: unknown, headers?: Record<string, string>): Promise<Response>;
 }
 
-async function withServer(fn: (h: Harness) => Promise<void>, sessions: RuntimeSession[] = [asking()]): Promise<void> {
+async function withServer(fn: (h: Harness) => Promise<void>, sessions: RuntimeSession[] = [asking()], clock: () => number = () => 1_000): Promise<void> {
   const staticDir = await mkdtemp(join(tmpdir(), "pi-agent-hub-web-"));
   await writeFile(join(staticDir, "index.html"), "<!doctype html><title>Hub</title>");
-  const h = { calls: [] as string[], sessions, staticDir } as Harness;
+  const h = { calls: [] as string[], sessions, staticDir, undone: [] } as unknown as Harness;
   const deps: WebServerDeps = {
     staticDir,
     sessions: () => h.sessions,
-    now: () => 1_000,
+    now: clock,
     loadState: async () => { if (h.stateFail) throw h.stateFail; return h.state ?? STATE; },
     async loadConversation(target, options) {
       h.calls.push(`read:${target.instanceId}:${JSON.stringify(options ?? {})}`);
@@ -65,7 +70,7 @@ async function withServer(fn: (h: Harness) => Promise<void>, sessions: RuntimeSe
       h.calls.push(`send:${target.instanceId}:${delivery}:${text}`);
       if (h.fail) throw h.fail;
     },
-    async acknowledge(id, requestId, dismiss, expected) { h.calls.push(`ack:${id}:${requestId}:${dismiss}:${expected.piSessionId}`); },
+    async acknowledge(id, requestId, dismiss, expected) { h.calls.push(`ack:${id}:${requestId}:${dismiss}:${expected.piSessionId}`); return h.change; },
     async touch(id) { h.calls.push(`touch:${id}`); },
     get shortcuts() { return h.shortcuts ?? [{ key: "c", send: "/skill:commit", label: "Commit" }]; },
     async runShortcut(target, key, send) { h.calls.push(`shortcut:${target.instanceId}:${key}:${send}`); if (h.fail) throw h.fail; },
@@ -81,14 +86,20 @@ async function withServer(fn: (h: Harness) => Promise<void>, sessions: RuntimeSe
     },
     async setModel(target, choice) { h.calls.push(`model:${target.instanceId}:${choice.provider}/${choice.model}:${choice.thinking}`); if (h.fail) throw h.fail; },
     async resume(id, expected) { h.calls.push(`resume:${id}:${expected.piSessionId}`); if (h.fail) throw h.fail; },
+    async restart(id, mode, expected) { h.calls.push(`restart:${id}:${mode}:${expected.piSessionId}`); if (h.fail) throw h.fail; },
+    async fork(id, input, expected) { h.calls.push(`fork:${id}:${JSON.stringify(input)}:${expected.piSessionId}`); if (h.fail) throw h.fail; return h.forkResult ?? { id: "forked" }; },
+    async rename(id, title, expected) { h.calls.push(`rename:${id}:${title}:${expected.piSessionId}`); if (h.fail) throw h.fail; },
+    async moveGroup(id, group, expected) { h.calls.push(`group:${id}:${group}:${expected.piSessionId}`); if (h.fail) throw h.fail; return h.change; },
+    async deleteSession(id, title, expected) { h.calls.push(`delete:${id}:${title}:${expected.piSessionId}`); if (h.fail) throw h.fail; },
+    async undo(take) { const undo = take(); h.calls.push(`undo:${undo.label}`); if (h.fail) throw h.fail; h.undone.push(undo); },
     newSession: {
       options: () => ({ repos: ["/tmp/repo-a", "/tmp/repo-b"], groups: ["default", "ui"] }),
       async create(input) { h.calls.push(`create:${input.cwd}:${input.group}`); if (h.fail) throw h.fail; return "new-id"; },
     },
     lifecycle: {
-      async archive(id, closure, expected) { h.calls.push(`archive:${id}:${closure}:${expected.piSessionId}:${expected.section}`); if (h.fail) throw h.fail; },
-      async backlog(id, expected) { h.calls.push(`backlog:${id}:${expected.piSessionId}:${expected.section}`); if (h.fail) throw h.fail; },
-      async restore(id, expected) { h.calls.push(`restore:${id}:${expected.piSessionId}:${expected.bucket}:${expected.closure}`); if (h.fail) throw h.fail; },
+      async archive(id, closure, expected) { h.calls.push(`archive:${id}:${closure}:${expected.piSessionId}:${expected.section}`); if (h.fail) throw h.fail; return h.change; },
+      async backlog(id, expected) { h.calls.push(`backlog:${id}:${expected.piSessionId}:${expected.section}`); if (h.fail) throw h.fail; return h.change; },
+      async restore(id, expected) { h.calls.push(`restore:${id}:${expected.piSessionId}:${expected.bucket}:${expected.closure}`); if (h.fail) throw h.fail; return h.change; },
     },
     usage: () => h.usage,
     instanceId: "instance-1",
@@ -429,8 +440,8 @@ test("a child without a bridge shows its card and says the conversation is not a
 
 test("no write route and no parent read accepts a child id", async () => {
   await withServer(async (h) => {
-    for (const action of ["answer", "reply", "read", "next", "shortcut", "stop", "resume", "archive", "backlog", "restore", "model"]) {
-      assert.equal((await h.post(`/api/sessions/kid/${action}`, { piSessionId: "pi-kid", instanceId: "inst-kid", text: "x", delivery: "send" })).status, 404, action);
+    for (const action of ["answer", "reply", "read", "next", "shortcut", "stop", "resume", "restart", "fork", "rename", "group", "delete", "archive", "backlog", "restore", "model"]) {
+      assert.equal((await h.post(`/api/sessions/kid/${action}`, { piSessionId: "pi-kid", instanceId: "inst-kid", text: "x", delivery: "send", mode: "resume", title: "Kid", group: "g" })).status, 404, action);
     }
     assert.equal((await fetch(`${h.base}/api/sessions/kid`)).status, 404);
     assert.equal((await fetch(`${h.base}/api/sessions/kid/models?piSessionId=pi-kid&instanceId=inst-kid`)).status, 404);
@@ -556,7 +567,7 @@ test("the commands route lists only the web's actions, in the table's order, wit
   await withServer(async (h) => {
     h.state = IDLE;
     const { actions } = await actionsOf(h);
-    assert.deepEqual(actions.map((action) => action.name), ["send", "next-skill", "shortcut", "mark-read", "archive", "backlog", "restore", "web:compact", "web:reload"]);
+    assert.deepEqual(actions.map((action) => action.name), ["send", "next-skill", "shortcut", "rename", "move-group", "restart", "fork", "fork-compact", "mark-read", "archive", "backlog", "restore", "web:compact", "web:reload", "delete"]);
     const by = (name: string) => actions.find((action) => action.name === name);
     assert.deepEqual(by("send"), { name: "send", label: "Reply", hint: "send, steer now, or queue for later from this card", key: "p", enabled: true });
     assert.deepEqual(by("next-skill"), { name: "next-skill", label: "Next: /review", hint: by("next-skill").hint, key: ">", enabled: true, skill: "review" });
@@ -567,9 +578,12 @@ test("the commands route lists only the web's actions, in the table's order, wit
     assert.equal(by("restore").reason, "session already active");
     assert.equal(by("mark-read").reason, "session has no unread attention");
     assert.equal(by("web:compact").enabled, true);
-    // Never on the web: pins, open in Pi, pickers, the 008 actions, views and filters.
+    // Session actions with the dashboard's keys; Restart has no "restart all" on the web.
+    assert.deepEqual(["rename", "move-group", "restart", "fork", "fork-compact", "delete"].map((name) => [by(name).label, by(name).key]),
+      [["Rename…", "R"], ["Move group…", "g"], ["Restart…", "r"], ["Fork…", "f"], ["Fork and compact…", "F"], ["Delete…", "d"]]);
+    // Never on the web: pins, open in Pi, pickers, views and filters.
     const names = new Set(actions.map((action) => action.name));
-    for (const name of ["open", "restart", "rename", "sync-name", "fork", "fork-compact", "move-group", "rename-group", "delete", "finish-worktree", "skills", "mcp", "pin", "slot-1", "close-pin", "size-increase", "info", "message", "copy-path", "reorder-up", "focus-follow"]) {
+    for (const name of ["open", "sync-name", "rename-group", "finish-worktree", "skills", "mcp", "pin", "slot-1", "close-pin", "size-increase", "info", "message", "copy-path", "reorder-up", "focus-follow"]) {
       assert.equal(names.has(name), false, name);
     }
     assert.equal(actions.some((action) => /^(filter|view|session):/u.test(action.name)), false);
@@ -672,4 +686,174 @@ test("the allowlist matches catalog action ids on exact names only", () => {
   assert.equal(actionName({ id: "action:ask:archive:all" }, "ask"), undefined);
   assert.equal(actionName({ id: "action:other:send" }, "ask"), undefined);
   assert.equal(actionName({ id: "view:next-request" }, "ask"), undefined);
+});
+
+const managed = (overrides: Partial<ManagedSession> = {}): ManagedSession => ({
+  id: "ask", title: "Ask", cwd: "/tmp/ask", group: "default", tmuxSession: "pi-agent-hub-ask", status: "waiting", createdAt: 1, updatedAt: 1, piSessionId: "pi-1", ...overrides,
+});
+
+test("rename and move group take one bounded nonblank line for the displayed conversation", async () => {
+  await withServer(async (h) => {
+    assert.equal((await h.post("/api/sessions/ask/rename", { piSessionId: "pi-1", title: "  Better name " })).status, 200);
+    assert.equal((await h.post("/api/sessions/ask/group", { piSessionId: "pi-1", group: "ui" })).status, 200);
+    assert.deepEqual(h.calls, ["rename:ask:Better name:pi-1", "touch:ask", "group:ask:ui:pi-1"]);
+    h.calls.length = 0;
+    for (const [action, field] of [["rename", "title"], ["group", "group"]] as const) {
+      for (const value of ["", "   ", "two\nlines", "x".repeat(121), 7]) {
+        assert.equal((await h.post(`/api/sessions/ask/${action}`, { piSessionId: "pi-1", [field]: value })).status, 400, `${action} ${JSON.stringify(value)}`);
+      }
+      assert.equal((await h.post(`/api/sessions/ask/${action}`, { piSessionId: "pi-1", [field]: "x".repeat(120) })).status, 200);
+      assert.equal((await h.post(`/api/sessions/ask/${action}`, { piSessionId: "pi-old", [field]: "Fine" })).status, 409);
+      assert.equal((await h.post(`/api/sessions/kid/${action}`, { piSessionId: "pi-kid", [field]: "Fine" })).status, 404);
+    }
+    assert.deepEqual(h.calls, [`rename:ask:${"x".repeat(120)}:pi-1`, "touch:ask", `group:ask:${"x".repeat(120)}:pi-1`]);
+  }, [asking(), asking({ id: "kid", tmuxSession: "pi-agent-hub-kid", kind: "subagent", parentId: "ask", piSessionId: "pi-kid" })]);
+});
+
+test("rename's refusals are rejected, an unconfirmed rename is Delivery unknown, and the palette gives the catalog's reasons", async () => {
+  await withServer(async (h) => {
+    h.fail = new Error("linked ticket owns the session name");
+    assert.deepEqual(await (await h.post("/api/sessions/ask/rename", { piSessionId: "pi-1", title: "New" })).json(), { status: "rejected", error: "linked ticket owns the session name" });
+    h.fail = new Error("Rename was not confirmed; reload the Hub extension in Pi and retry");
+    const unknown = await h.post("/api/sessions/ask/rename", { piSessionId: "pi-1", title: "New" });
+    assert.equal(unknown.status, 504);
+    assert.equal((await unknown.json() as any).status, "unknown");
+    h.fail = undefined;
+    h.calls.length = 0;
+    // A linked ticket and a stopped session: the palette entry and the route give the same reason, before any call.
+    h.sessions = [asking({ context: { version: 1, updatedAt: 10, ticket: { id: "web-parity-008" } } })];
+    const linked = (await actionsOf(h)).actions.find((action) => action.name === "rename");
+    assert.equal(linked.reason, "linked ticket owns the session name");
+    assert.deepEqual(await (await h.post("/api/sessions/ask/rename", { piSessionId: "pi-1", title: "New" })).json(), { error: "linked ticket owns the session name" });
+    h.sessions = [asking({ status: "stopped", interaction: undefined })];
+    assert.equal((await actionsOf(h)).actions.find((action) => action.name === "rename").reason, "restart the Pi session before renaming");
+    assert.equal((await (await h.post("/api/sessions/ask/rename", { piSessionId: "pi-1", title: "New" })).json() as any).error, "restart the Pi session before renaming");
+    assert.equal((await actionsOf(h)).actions.find((action) => action.name === "move-group").enabled, true);
+    assert.deepEqual(h.calls, []);
+  });
+});
+
+test("restart takes a known mode for the displayed conversation and reports the dispatcher's refusal", async () => {
+  await withServer(async (h) => {
+    assert.equal((await h.post("/api/sessions/ask/restart", { piSessionId: "pi-1", mode: "fresh" })).status, 400);
+    assert.equal((await h.post("/api/sessions/ask/restart", { piSessionId: "pi-1" })).status, 400);
+    assert.equal((await h.post("/api/sessions/ask/restart", { piSessionId: "pi-old", mode: "resume" })).status, 409);
+    assert.deepEqual(h.calls, []);
+    assert.equal((await h.post("/api/sessions/ask/restart", { piSessionId: "pi-1", mode: "resume" })).status, 200);
+    assert.equal((await h.post("/api/sessions/ask/restart", { piSessionId: "pi-1", mode: "new" })).status, 200);
+    assert.deepEqual(h.calls, ["restart:ask:resume:pi-1", "touch:ask", "restart:ask:new:pi-1", "touch:ask"]);
+    h.fail = new Error("Session is starting; try again in a minute");
+    assert.deepEqual(await (await h.post("/api/sessions/ask/restart", { piSessionId: "pi-1", mode: "new" })).json(), { status: "rejected", error: "Session is starting; try again in a minute" });
+  });
+});
+
+test("fork returns the new id, refuses a worktree session with the dashboard's reason, and carries a late step's note", async () => {
+  const worktree = { worktreeOwnedByHub: true, worktreePath: "/tmp/wt", worktreeRepoRoot: "/tmp/src", worktreeBranch: "b", worktreeBaseBranch: "main" };
+  await withServer(async (h) => {
+    assert.deepEqual(await (await h.post("/api/sessions/ask/fork", { piSessionId: "pi-1" })).json(), { status: "accepted", id: "forked" });
+    assert.equal((await h.post("/api/sessions/ask/fork", { piSessionId: "pi-1", group: "ui", compact: true })).status, 200);
+    assert.equal((await h.post("/api/sessions/ask/fork", { piSessionId: "pi-1", compact: "yes" })).status, 400);
+    assert.equal((await h.post("/api/sessions/ask/fork", { piSessionId: "pi-1", group: "a\nb" })).status, 400);
+    assert.deepEqual(h.calls, ['fork:ask:{}:pi-1', 'fork:ask:{"group":"ui","compact":true}:pi-1']);
+    h.forkResult = { id: "forked", note: "Forked; compaction did not finish: timed out" };
+    assert.deepEqual(await (await h.post("/api/sessions/ask/fork", { piSessionId: "pi-1", compact: true })).json(), { status: "accepted", id: "forked", note: "Forked; compaction did not finish: timed out" });
+    // A definite refusal stays Rejected even when it carries words like "timeout" (a title, for example).
+    h.fail = new Error("Cannot fork Fix timeout handling: Pi session history is not saved yet");
+    assert.equal((await (await h.post("/api/sessions/ask/fork", { piSessionId: "pi-1" })).json() as any).status, "rejected");
+    h.fail = new Error("Cannot fork source: Pi session history is not saved yet");
+    assert.equal((await (await h.post("/api/sessions/ask/fork", { piSessionId: "pi-1" })).json() as any).status, "rejected");
+    h.fail = undefined;
+    h.calls.length = 0;
+    h.sessions = [asking(worktree)];
+    const reason = (await actionsOf(h)).actions.find((action) => action.name === "fork").reason;
+    assert.equal(reason, "Hub-owned worktree sessions cannot be forked");
+    assert.deepEqual(await (await h.post("/api/sessions/ask/fork", { piSessionId: "pi-1" })).json(), { error: reason });
+    assert.deepEqual(h.calls, []);
+  });
+});
+
+test("delete refuses a wrong title, a stale conversation, a worktree session, a subagent and an id prefix before any call", async () => {
+  const long = `${"L".repeat(130)}`;
+  await withServer(async (h) => {
+    assert.equal((await h.post("/api/sessions/ask/delete", { piSessionId: "pi-1", title: "Other" })).status, 409);
+    assert.equal((await h.post("/api/sessions/ask/delete", { piSessionId: "pi-old", title: "Ask" })).status, 409);
+    assert.equal((await h.post("/api/sessions/ask/delete", { piSessionId: "pi-1" })).status, 400);
+    assert.equal((await h.post("/api/sessions/as/delete", { piSessionId: "pi-1", title: "Ask" })).status, 404);
+    assert.equal((await h.post("/api/sessions/kid/delete", { piSessionId: "pi-kid", title: "Ask" })).status, 404);
+    h.sessions = [asking({ worktreeOwnedByHub: true, worktreePath: "/tmp/wt", worktreeRepoRoot: "/tmp/src", worktreeBranch: "b", worktreeBaseBranch: "main" })];
+    assert.equal((await actionsOf(h)).actions.find((action) => action.name === "delete").reason, "Finish or discard its worktree in the dashboard first");
+    assert.deepEqual(await (await h.post("/api/sessions/ask/delete", { piSessionId: "pi-1", title: "Ask" })).json(), { error: "Finish or discard its worktree in the dashboard first" });
+    assert.deepEqual(h.calls, []);
+    h.sessions = [asking()];
+    assert.equal((await h.post("/api/sessions/ask/delete", { piSessionId: "pi-1", title: "Ask" })).status, 200);
+    assert.deepEqual(h.calls, ["delete:ask:Ask:pi-1"]);
+    // A title longer than the display bound is confirmed in its displayed form, never the raw one.
+    h.calls.length = 0;
+    h.sessions = [asking({ title: long })];
+    assert.equal((await h.post("/api/sessions/ask/delete", { piSessionId: "pi-1", title: long })).status, 409);
+    const shown = `${"L".repeat(119)}…`;
+    assert.equal((await h.post("/api/sessions/ask/delete", { piSessionId: "pi-1", title: shown })).status, 200);
+    assert.deepEqual(h.calls, [`delete:ask:${shown}:pi-1`]);
+  }, [asking(), asking({ id: "kid", tmuxSession: "pi-agent-hub-kid", kind: "subagent", parentId: "ask", piSessionId: "pi-kid" })]);
+});
+
+test("archive, backlog, restore, group and mark read answer with an undo token; a no-op change mints none", async () => {
+  await withServer(async (h) => {
+    const changed = (field: keyof ManagedSession, before: unknown, after: unknown): RegistryChange => ({ before: [managed({ [field]: before })], after: [managed({ [field]: after })] });
+    const cases: [string, unknown, RegistryChange, string][] = [
+      ["archive", { piSessionId: "pi-1", section: "active", closure: "done" }, changed("bucket", undefined, "archived"), "Archived · Done"],
+      ["backlog", { piSessionId: "pi-1", section: "active" }, changed("bucket", undefined, "backlog"), "Backlog"],
+      ["restore", { piSessionId: "pi-1", bucket: "backlog" }, changed("bucket", "backlog", undefined), "Active"],
+      ["group", { piSessionId: "pi-1", group: "ui" }, changed("group", "default", "ui"), "Group ui"],
+      ["read", { piSessionId: "pi-1", requestId: "req-1" }, changed("acknowledgedAt", undefined, 5), "Marked read"],
+    ];
+    for (const [action, body, change, label] of cases) {
+      h.change = change;
+      const answer = await (await h.post(`/api/sessions/ask/${action}`, body)).json() as any;
+      assert.equal(answer.status, "accepted", action);
+      assert.equal(answer.undo.label, label, action);
+      assert.match(answer.undo.token, /^[0-9a-f-]{36}$/u);
+      h.change = { before: change.before, after: change.before };
+      assert.deepEqual(await (await h.post(`/api/sessions/ask/${action}`, body)).json(), { status: "accepted" }, `${action} no-op`);
+    }
+  });
+});
+
+test("an undo applies once, then Nothing to undo; a refused undo spends its token; one token raced twice applies once", async () => {
+  await withServer(async (h) => {
+    const mint = async () => {
+      h.change = { before: [managed()], after: [managed({ bucket: "backlog" })] };
+      return ((await (await h.post("/api/sessions/ask/backlog", { piSessionId: "pi-1", section: "active" })).json()) as any).undo.token as string;
+    };
+    const token = await mint();
+    assert.deepEqual(await (await h.post("/api/undo", { token })).json(), { status: "accepted", sessionId: "ask", label: "Backlog" });
+    assert.deepEqual(await (await h.post("/api/undo", { token })).json(), { status: "rejected", error: "Nothing to undo" });
+    assert.deepEqual(await (await h.post("/api/undo", { token: "unknown" })).json(), { status: "rejected", error: "Nothing to undo" });
+    assert.equal((await h.post("/api/undo", {})).status, 400);
+    const spent = await mint();
+    h.fail = new Error("Ask changed since; nothing undone");
+    assert.deepEqual(await (await h.post("/api/undo", { token: spent })).json(), { status: "rejected", error: "Ask changed since; nothing undone" });
+    h.fail = undefined;
+    assert.deepEqual(await (await h.post("/api/undo", { token: spent })).json(), { status: "rejected", error: "Nothing to undo" });
+    // A title that reads like a timeout is still a definite refusal.
+    const titled = await mint();
+    h.fail = new Error("Fix timeout handling changed since; nothing undone");
+    assert.deepEqual(await (await h.post("/api/undo", { token: titled })).json(), { status: "rejected", error: "Fix timeout handling changed since; nothing undone" });
+    h.fail = undefined;
+    const raced = await mint();
+    const answers = await Promise.all([h.post("/api/undo", { token: raced }), h.post("/api/undo", { token: raced })].map(async (response) => (await (await response).json() as any).status));
+    assert.deepEqual(answers.sort(), ["accepted", "rejected"]);
+    assert.equal(h.undone.length, 2);
+  });
+});
+
+test("an undo token expires after ten minutes", async () => {
+  let clock = 1_000;
+  await withServer(async (h) => {
+    h.change = { before: [managed()], after: [managed({ bucket: "backlog" })] };
+    const { undo } = await (await h.post("/api/sessions/ask/backlog", { piSessionId: "pi-1", section: "active" })).json() as any;
+    clock += 10 * 60_000;
+    assert.deepEqual(await (await h.post("/api/undo", { token: undo.token })).json(), { status: "rejected", error: "Nothing to undo" });
+    assert.equal(h.undone.length, 0);
+  }, [asking()], () => clock);
 });

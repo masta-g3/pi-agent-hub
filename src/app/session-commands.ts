@@ -6,13 +6,15 @@ import { isFreshHeartbeat } from "../core/status.js";
 import { NAME_COMMAND_TIMEOUT_MS, publishNameCommand } from "../core/name-command.js";
 import { loadManagedSessionTheme } from "../tui/theme.js";
 import { resolveSession } from "./delete-session.js";
+import { SESSION_CHANGED, SessionTargetChanged, type ExpectedSession } from "./session-lifecycle.js";
 
 export {
   managedPiCommand,
 } from "./session-lifecycle.js";
 export type { ForkInput, SessionInput } from "./session-lifecycle.js";
 
-export async function renameManagedSession(id: string, title: string): Promise<void> {
+/** `expected.piSessionId`: refuse unless the heartbeat the rename acts on carries the conversation the caller displayed. */
+export async function renameManagedSession(id: string, title: string, expected?: ExpectedSession): Promise<void> {
   const registry = await loadRegistry();
   const session = resolveSession(registry, id);
   const name = title.trim();
@@ -23,6 +25,7 @@ export async function renameManagedSession(id: string, title: string): Promise<v
   if (!isFreshHeartbeat(heartbeat, Date.now()) || !heartbeat?.piSessionId) {
     throw new Error("Pi is not responding; open the session and retry renaming");
   }
+  if (expected && heartbeat.piSessionId !== expected.piSessionId) throw new SessionTargetChanged(SESSION_CHANGED);
   if (heartbeat.piSessionName === name) return;
   if (heartbeat.context?.ticket) throw new Error("linked ticket owns the session name");
   const command = await publishNameCommand(session.id, heartbeat.piSessionId, name);
