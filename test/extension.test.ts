@@ -311,6 +311,54 @@ test("blocking Pi prompts publish waiting and restore the prior lifecycle state 
   }
 });
 
+test("a name change or a lifecycle transition in flight does not overwrite a question that opens before its heartbeat", async () => {
+  delete (globalThis as Record<symbol, unknown>)[EXTENSION_KEY];
+  const root = await mkdtemp(join(tmpdir(), "pi-agent-hub-extension-info-prompt-"));
+  const previousSessionId = process.env[SESSION_ID_ENV];
+  const previousStateDir = process.env[STATE_ENV];
+  const previousSubagentJobId = process.env.PI_TMUX_SUBAGENTS_JOB_ID;
+  process.env[SESSION_ID_ENV] = "info-prompt";
+  process.env[STATE_ENV] = root;
+  delete process.env.PI_TMUX_SUBAGENTS_JOB_ID;
+  const handlers = new Map<string, (event: unknown, ctx: unknown) => Promise<void>>();
+  const pi = {
+    on(name: string, handler: (event: unknown, ctx: unknown) => Promise<void>) { handlers.set(name, handler); },
+    registerTool() {},
+  };
+  const ctx = { cwd: root, hasUI: false };
+  const readHeartbeat = async () => JSON.parse(await readFile(heartbeatPath("info-prompt", { PI_AGENT_HUB_DIR: root }), "utf8")) as Heartbeat;
+
+  try {
+    piAgentHubExtension(pi as unknown as Parameters<typeof piAgentHubExtension>[0]);
+    await handlers.get("session_start")?.({}, ctx);
+    await handlers.get("agent_start")?.({}, ctx);
+    // set_session_name emits session_info_changed without waiting; ask_user_question then opens its prompt.
+    const infoChanged = handlers.get("session_info_changed")?.({}, ctx);
+    await handlers.get("ui_prompt_start")?.({ method: "custom" }, ctx);
+    await infoChanged;
+    assert.equal((await readHeartbeat()).state, "waiting");
+    await handlers.get("ui_prompt_end")?.({ method: "custom" }, ctx);
+    await handlers.get("agent_end")?.({}, ctx);
+    // A lifecycle transition still in its theme step does not overwrite a newer one either.
+    const started = handlers.get("agent_start")?.({}, ctx);
+    await handlers.get("ui_prompt_start")?.({ method: "custom" }, ctx);
+    await started;
+    assert.equal((await readHeartbeat()).state, "waiting");
+    // The prompt closes during the run it interrupted: the run's state returns.
+    await handlers.get("ui_prompt_end")?.({ method: "custom" }, ctx);
+    assert.equal((await readHeartbeat()).state, "running");
+  } finally {
+    await handlers.get("session_shutdown")?.({}, ctx);
+    if (previousSessionId === undefined) delete process.env[SESSION_ID_ENV];
+    else process.env[SESSION_ID_ENV] = previousSessionId;
+    if (previousStateDir === undefined) delete process.env[STATE_ENV];
+    else process.env[STATE_ENV] = previousStateDir;
+    if (previousSubagentJobId === undefined) delete process.env.PI_TMUX_SUBAGENTS_JOB_ID;
+    else process.env.PI_TMUX_SUBAGENTS_JOB_ID = previousSubagentJobId;
+    delete (globalThis as Record<symbol, unknown>)[EXTENSION_KEY];
+  }
+});
+
 test("newer lifecycle transitions and shutdown reject stale prompt restoration", async () => {
   delete (globalThis as Record<symbol, unknown>)[EXTENSION_KEY];
   const root = await mkdtemp(join(tmpdir(), "pi-agent-hub-extension-prompt-stale-"));

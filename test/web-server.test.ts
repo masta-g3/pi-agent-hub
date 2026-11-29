@@ -505,12 +505,16 @@ test("detail carries the card even when the session cannot interact, plus loaded
     assert.equal(stopped.unavailable, "Session is not running");
     assert.equal(stopped.card.section, "backlog");
     assert.equal(stopped.session.id, "off");
+    // A session that is still starting has no bridge yet: it says so, not that it needs a restart.
+    const starting = await (await fetch(`${h.base}/api/sessions/new?conversation=0`)).json() as any;
+    assert.equal(starting.unavailable, "Session is starting");
     const script = await fetch(`${h.base}/skill-reply.js`);
     assert.equal(script.status, 200);
     assert.match(await script.text(), /export function skillMatches/u);
   }, [
     asking({ workflow: { steps: [{ id: "plan-md", short: "pl" }, { id: "execute", short: "exe" }], activeIndex: 0, currentStepComplete: true, updatedAt: 1, lens: { doing: "Wiring" } } }),
     asking({ id: "off", tmuxSession: "pi-agent-hub-off", status: "stopped", bucket: "backlog", bucketChangedAt: 5, interaction: undefined, context: undefined }),
+    asking({ id: "new", tmuxSession: "pi-agent-hub-new", status: "starting", piSessionId: undefined, interaction: undefined, context: undefined }),
   ]);
 });
 

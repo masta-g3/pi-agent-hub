@@ -1,9 +1,14 @@
 import { createHash } from "node:crypto";
 
+/**
+ * Every role the reader produces. The bridge's response check accepts exactly these, so a new role is added here once.
+ * `compaction` marks where Pi summarized the earlier conversation; its text is a short note, never the summary.
+ */
+export const CONVERSATION_ROLES = ["user", "assistant", "question", "answer", "compaction"] as const;
+
 export interface ConversationItem {
   id: string;
-  /** `compaction` marks where Pi summarized the earlier conversation; its text is a short note, never the summary. */
-  role: "user" | "assistant" | "question" | "answer" | "compaction";
+  role: typeof CONVERSATION_ROLES[number];
   text: string;
   truncated?: boolean;
   toolCallId?: string;

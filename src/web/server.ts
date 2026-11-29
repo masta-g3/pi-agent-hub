@@ -79,7 +79,8 @@ export interface WebServer {
   close(): Promise<void>;
 }
 
-const unavailableReason = (session: RuntimeSession) => session.status === "stopped" || session.status === "error" ? "Session is not running" : "Restart this session to reply from Hub";
+const unavailableReason = (session: RuntimeSession) => session.status === "stopped" || session.status === "error" ? "Session is not running"
+  : session.status === "starting" ? "Session is starting" : "Restart this session to reply from Hub";
 
 /** Only the fields the page renders; an item an older extension sent has no time. */
 function conversationPage(page: ConversationPage) {
