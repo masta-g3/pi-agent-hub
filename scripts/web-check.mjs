@@ -192,6 +192,18 @@ const checks = [];
 const check = (name, fn) => checks.push({ name, fn });
 const reply = (page) => page.getByLabel("Reply");
 const sends = () => world.calls.filter((call) => call.startsWith("send:"));
+const palette = (page) => page.locator("dialog[open] .palette");
+const palField = (page) => page.getByLabel("Find a session, action or filter");
+const palItem = (page, name) => palette(page).getByRole("option", { name, exact: typeof name === "string" });
+/** Apply typed text as a filter chip, as Enter on the palette's "Search for" row does, and close the palette. */
+async function searchFor(page, text) {
+  await page.getByRole("button", { name: "Search" }).first().click();
+  await palField(page).fill(text);
+  await palItem(page, `Search for “${text}”`).click();
+  await page.keyboard.press("Escape");
+  await palette(page).waitFor({ state: "detached" });
+}
+const removeChip = (page, label) => page.locator(".fleet-row").getByRole("button", { name: `Remove ${label}` }).click();
 
 async function open(page, path = "/") {
   await page.goto("about:blank");
@@ -399,18 +411,19 @@ check("search filters every tier and Archived, and clears", async (page) => {
   await page.getByRole("button", { name: /^ARCHIVED/u }).click();
   await page.getByText("Old auth spike").waitFor();
   await page.getByRole("button", { name: /^ARCHIVED/u }).click();
-  await page.getByRole("button", { name: "Search" }).click();
-  await page.keyboard.type("auth");
+  await searchFor(page, "auth");
   await page.getByText("Old auth spike").waitFor();
   assert.equal(await page.getByText("Billing").count(), 0);
-  await page.getByLabel("Search sessions").fill("payments");
+  await removeChip(page, "Search: auth");
+  await searchFor(page, "payments");
   await page.getByText("Billing").waitFor();
-  await page.getByLabel("Search sessions").fill("zzz");
+  await removeChip(page, "Search: payments");
+  await searchFor(page, "zzz");
   await page.getByText("No matches").waitFor();
-  await page.getByRole("button", { name: "Clear search" }).click();
+  await removeChip(page, "Search: zzz");
   // Folding returns with the full list.
   await page.getByRole("button", { name: /^QUIET/u }).waitFor();
-  assert.equal(await page.getByLabel("Search sessions").count(), 0);
+  assert.equal(await page.locator(".fleet-row .filter-chip").count(), 0);
   assert.equal(await page.getByText("Auth login").count(), 0);
 });
 
@@ -464,34 +477,37 @@ check("the chat header opens the session card with its live fields", async (page
   assert.equal(await sheet.textContent(), "");
 });
 
-check("Archive asks for an outcome, posts once and offers Restore", async (page) => {
+check("Archive asks for an outcome in the palette, posts once and offers Restore", async (page) => {
   reset([session("a")]);
   await open(page, "/#/s/a");
   await page.getByRole("button", { name: "Session a, session card" }).click();
   await page.getByRole("button", { name: "Archive…" }).click();
-  await page.getByRole("button", { name: "Done", exact: true }).click();
-  await card(page).getByText(/^Accepted/u).waitFor();
+  // The summary's sheet gives way to the palette's outcome step.
+  await palette(page).getByText("Archive as").waitFor();
+  await palItem(page, "Done").click();
+  await page.locator(".dock").getByText(/^Accepted/u).waitFor();
   assert.deepEqual(world.calls, ["archive:a:done:pi-a"]);
-  await card(page).getByText("Archived · Done").waitFor();
+  await page.getByRole("button", { name: "Session a, session card" }).click();
   await card(page).getByText("Archived · Done").waitFor();
   await page.getByRole("button", { name: "Restore" }).click();
   await page.waitForFunction(() => document.querySelector("dialog .card-sheet") && !document.querySelector("dialog .card-lifecycle"));
   assert.deepEqual(world.calls.at(-1), "restore:a:pi-a:archived:done");
-  await page.getByRole("button", { name: "Backlog" }).waitFor();
+  await card(page).getByRole("button", { name: "Archive…" }).waitFor();
 });
 
 check("an Archive choice never reaches a replaced conversation", async (page) => {
   reset([session("a")]);
   await open(page, "/#/s/a");
-  await page.getByRole("button", { name: "Session a, session card" }).click();
-  await page.getByRole("button", { name: "Archive…" }).click();
+  await reply(page).waitFor();
+  await page.keyboard.press("A");
+  await palItem(page, "Abandoned").waitFor();
   // A poll while choosing keeps the choice; a new conversation ends it.
   change(() => { world.sessions = [session("a", { title: "Session a", lastActivityAt: Date.now() })]; });
   await page.waitForTimeout(1_800);
-  await page.getByRole("button", { name: "Abandoned" }).waitFor();
+  await palItem(page, "Abandoned").waitFor();
   change(() => { world.sessions = [session("a", { piSessionId: "pi-new", interaction: { version: 1, instanceId: "inst-new" } })]; });
-  await page.waitForFunction(() => !document.querySelector("dialog .confirm"));
-  await page.getByRole("button", { name: "Archive…" }).waitFor();
+  await palette(page).getByText("Archive as").waitFor({ state: "detached" });
+  await palItem(page, /^Archive…/u).waitFor();
   assert.deepEqual(world.calls, []);
 });
 
@@ -499,10 +515,11 @@ check("Backlog moves a session to a folded section, and a stopped one restores w
   reset([session("a", { status: "stopped", interaction: undefined }), session("b")]);
   await open(page, "/#/s/a");
   await page.getByRole("button", { name: "Session a, session card" }).click();
-  await page.getByRole("button", { name: "Backlog" }).click();
-  await card(page).locator(".card-lifecycle", { hasText: "Backlog" }).waitFor();
+  // Backlog is in the palette, scoped to this session.
+  await card(page).getByRole("button", { name: /^All actions/u }).click();
+  await palItem(page, /^Backlog/u).click();
+  await page.locator(".dock").getByText(/^Accepted/u).waitFor();
   assert.deepEqual(world.calls, ["backlog:a:pi-a"]);
-  await page.getByRole("button", { name: "Close" }).click();
   await page.getByLabel("Back to inbox").click();
   assert.equal(await card(page).count(), 0, "a closed card stays closed through live updates");
   await page.getByRole("button", { name: /^BACKLOG/u }).click();
@@ -1548,12 +1565,12 @@ check("keys move between sessions, search, and hide the list; none fire while ty
     // A click outside the sheet closes it.
     await wide.mouse.click(8, 8);
     await wide.locator("dialog").waitFor({ state: "hidden" });
-    // Search, then Enter opens the first match.
+    // The palette, then Enter opens the first session it finds.
     await wide.keyboard.press(`${MOD_KEY}+k`);
     await wide.keyboard.type("auth");
     await wide.keyboard.press("Enter");
     await wide.locator(".band-name", { hasText: "Auth fix" }).waitFor();
-    assert.equal(await wide.getByLabel("Search sessions").count(), 0);
+    assert.equal(await palette(wide).count(), 0);
     // Hiding the list leaves the open session alone: the reply box keeps its focus and text.
     await reply(wide).click();
     await wide.keyboard.type("half");
@@ -1569,13 +1586,13 @@ check("keys move between sessions, search, and hide the list; none fire while ty
   });
 });
 
-check("search keys that belong to an input method neither open a match nor close the search", async (page) => {
+check("palette keys that belong to an input method neither open a match nor close the palette", async (page) => {
   await desktop(page, async (wide) => {
     reset([session("a", { status: "running", title: "Auth fix" }), session("b", { status: "running" })]);
     await open(wide);
     await wide.locator("#side").getByText("Auth fix").waitFor();
     await wide.keyboard.press(`${MOD_KEY}+k`);
-    const search = wide.getByLabel("Search sessions");
+    const search = palField(wide);
     await search.fill("auth");
     // Enter and Escape that choose or cancel a composition, as Chrome reports them.
     for (const key of ["Enter", "Escape"]) {
@@ -1584,22 +1601,24 @@ check("search keys that belong to an input method neither open a match nor close
     }
     assert.equal(await search.inputValue(), "auth");
     assert.equal(await wide.locator("#side [aria-current=\"page\"]").count(), 0, "no match opened");
+    assert.equal(await palette(wide).count(), 1, "the palette stays open");
     await search.press("Enter");
     await wide.locator(".band-name", { hasText: "Auth fix" }).waitFor();
   });
 });
 
-check("search finds the open session and Enter keeps it open with its draft", async (page) => {
+check("the palette finds the open session and Enter keeps it open with its draft", async (page) => {
   await desktop(page, async (wide) => {
     reset([session("a", { status: "running", title: "Auth fix" }), session("b", { status: "running" })]);
     await open(wide, "/#/s/a");
     await reply(wide).fill("half a thought");
     await wide.keyboard.press(`${MOD_KEY}+k`);
     await wide.keyboard.type("auth");
-    await assertSoon(async () => assert.deepEqual(await wide.locator("#side .row .title").allTextContents(), ["Auth fix"]));
-    assert.equal(await wide.locator('#side [aria-current="page"] .title').textContent(), "Auth fix");
+    await palItem(wide, /Auth fix/u).waitFor();
+    assert.equal(await palette(wide).getByRole("option").first().getAttribute("aria-selected"), "true");
+    assert.match(await palette(wide).getByRole("option").first().textContent(), /Auth fix/u, "sessions rank first once text is typed");
     await wide.keyboard.press("Enter");
-    await wide.getByLabel("Search sessions").waitFor({ state: "detached" });
+    await palette(wide).waitFor({ state: "detached" });
     await wide.locator(".band-name", { hasText: "Auth fix" }).waitFor();
     assert.equal(await reply(wide).inputValue(), "half a thought");
   });
@@ -1881,8 +1900,7 @@ check("the fleet meter shows one mark per session in tier order, and a tap bring
   await page.getByText("Still bad").waitFor();
   assert.equal(await page.evaluate(() => document.activeElement?.dataset.tier), "quiet", "focus survives a live update");
   // A search that hides a tier hides its group too: the meter counts only what is listed.
-  await page.getByRole("button", { name: "Search" }).click();
-  await page.getByLabel("Search sessions").fill("Quiet");
+  await searchFor(page, "Quiet");
   await assertSoon(async () => assert.deepEqual(await page.locator(".fleet-group").allTextContents(), ["·30"]));
 });
 
@@ -2244,24 +2262,24 @@ check("at 760 a long summary keeps its action row in the viewport and scrolls it
   assert.ok(box.body > 0, "the fields scroll");
   assert.ok(box.actions <= 700 && box.actions <= box.bottom + 0.5, `actions in view: ${JSON.stringify(box)}`);
   await host(page).getByRole("button", { name: "Archive…" }).click();
-  await host(page).getByRole("button", { name: "Abandoned" }).waitFor();
+  await palItem(page, "Abandoned").waitFor();
 });
 
-check("Compact and Reload show in the summary while Pi is idle and send their commands", async (page) => {
+check("Compact shows in the summary while Pi is idle, Reload is in the palette, and both send their commands", async (page) => {
   reset([session("a")]);
   await open(page, "/#/s/a");
   await page.locator(".ro-summary").click();
   await card(page).getByRole("button", { name: "Compact" }).click();
   await card(page).getByText(/^Accepted/u).waitFor();
-  await card(page).getByRole("button", { name: "Reload" }).click();
+  assert.equal(await card(page).getByRole("button", { name: "Reload" }).count(), 0, "Reload is reached through the palette");
+  await card(page).getByRole("button", { name: /^All actions/u }).click();
+  await palItem(page, /^Reload Pi/u).click();
   await assertSoon(() => assert.deepEqual(sends(), ["send:a:send:/compact", "send:a:send:/reload"]));
-  await page.keyboard.press("Escape");
   change(() => { world.busy.add("a"); world.sessions = [session("a", { status: "running" })]; });
   await page.getByRole("button", { name: "Stop" }).waitFor();
   await page.locator(".ro-summary").click();
-  await card(page).getByRole("button", { name: "Backlog" }).waitFor();
+  await card(page).getByRole("button", { name: "Archive…" }).waitFor();
   assert.equal(await card(page).getByRole("button", { name: "Compact" }).count(), 0, "absent while busy");
-  assert.equal(await card(page).getByRole("button", { name: "Reload" }).count(), 0);
   // The margin host has them too.
   await page.keyboard.press("Escape");
   change(() => { world.busy.delete("a"); world.sessions = [session("a")]; });
@@ -2530,7 +2548,7 @@ check("↳N opens the subagent list; a child opens read only with its readout an
   // The child's card has no lifecycle actions.
   await page.locator(".ro-summary").click();
   await card(page).getByText("review app.css against the spec").waitFor();
-  for (const name of ["Archive…", "Backlog", "Compact", "Reload", "Restore"]) assert.equal(await card(page).getByRole("button", { name }).count(), 0, name);
+  for (const name of ["Archive…", "Backlog", "Compact", "Reload", "Restore", "All actions"]) assert.equal(await card(page).getByRole("button", { name }).count(), 0, name);
   await page.keyboard.press("Escape");
   assert.deepEqual(world.calls.filter((call) => !call.startsWith("identify:") && !call.startsWith("models:")), []);
   await page.getByRole("button", { name: "Open parent" }).click();
@@ -2739,12 +2757,12 @@ check("a search reveals a matching subagent without unfolding its parent", async
   const fold = () => page.getByRole("button", { name: "Project Notes: subagents" });
   const micros = () => page.locator(".micro");
   await rowOf(page, "Project Notes").waitFor();
-  await page.getByRole("button", { name: "Search" }).click();
   // A child matches on what its micro row shows: its name and its DOING, else its task.
-  await page.keyboard.type("app.css");
+  await searchFor(page, "app.css");
   await micros().filter({ hasText: "helper-notes" }).waitFor();
   assert.equal(await micros().count(), 1, "only the match");
-  await page.getByLabel("Search sessions").fill("asker");
+  await removeChip(page, "Search: app.css");
+  await searchFor(page, "asker");
   await micros().filter({ hasText: "asker" }).waitFor();
   assert.equal(await micros().count(), 1);
   assert.equal(await rowOf(page, "Quiet one").count(), 0);
@@ -2754,22 +2772,23 @@ check("a search reveals a matching subagent without unfolding its parent", async
   await press(page, fold());
   await page.waitForFunction(() => !document.querySelector(".micro"));
   assert.equal(await fold().getAttribute("aria-expanded"), "false");
-  await page.getByLabel("Search sessions").fill("aske");
+  // A changed search starts with its own reveal again.
+  await removeChip(page, "Search: asker");
+  await searchFor(page, "aske");
   await micros().filter({ hasText: "asker" }).waitFor();
   // Clearing the search returns the saved fold: folded.
-  await page.getByRole("button", { name: "Clear search" }).click();
+  await removeChip(page, "Search: aske");
   await page.waitForFunction(() => !document.querySelector(".micro"));
   assert.equal(await fold().getAttribute("aria-expanded"), "false");
   // A tree unfolded before the search folds for that search only and is unfolded again after it.
   await press(page, fold());
   await micros().filter({ hasText: "asker" }).waitFor();
-  await page.getByRole("button", { name: "Search" }).click();
-  await page.keyboard.type("app.css");
+  await searchFor(page, "app.css");
   await micros().filter({ hasText: "asker" }).waitFor();
   await press(page, fold());
   await page.waitForFunction(() => !document.querySelector(".micro"));
   assert.equal(await fold().getAttribute("aria-expanded"), "false");
-  await page.getByRole("button", { name: "Clear search" }).click();
+  await removeChip(page, "Search: app.css");
   await micros().filter({ hasText: "asker" }).waitFor();
   assert.equal(await fold().getAttribute("aria-expanded"), "true");
 });
@@ -2862,12 +2881,435 @@ check("with search text the meter row says how many sessions are hidden", async 
   reset([session("a", { title: "Alpha" }), session("b", { title: "Beta" }), session("c", { title: "Gamma", status: "running" })]);
   await open(page);
   await page.locator(".fleet-count", { hasText: "3 sessions" }).waitFor();
-  await page.getByRole("button", { name: "Search" }).click();
-  await page.keyboard.type("alpha");
+  await searchFor(page, "alpha");
   await page.locator(".fleet-count", { hasText: "1/3 · 2 hidden" }).waitFor();
   assert.deepEqual(await page.locator(".fleet-group").allTextContents(), ["·"]);
-  await page.getByRole("button", { name: "Clear search" }).click();
+  await removeChip(page, "Search: alpha");
   await page.locator(".fleet-count", { hasText: "3 sessions" }).waitFor();
+});
+
+// ---- palette ----
+
+const PAL_WORKFLOW = { steps: [{ id: "execute", short: "EX" }, { id: "review", short: "RV" }], activeIndex: 0, currentStepComplete: true, updatedAt: 1 };
+
+check("⌘K, : and / open the palette with the open session's actions first, then Go and Filter", async (page) => {
+  await desktop(page, async (wide) => {
+    reset([session("a", { title: "Project Notes", workflow: PAL_WORKFLOW }), session("b", { title: "Other" })]);
+    world.skills = [{ name: "review", description: "" }];
+    await open(wide, "/#/s/a");
+    await reply(wide).waitFor();
+    for (const key of [`${MOD_KEY}+k`, ":", "/"]) {
+      await wide.locator("#app .band-name").click();
+      await wide.keyboard.press("Escape");
+      await wide.keyboard.press(key);
+      await palette(wide).waitFor();
+      await palItem(wide, /^Reply/u).waitFor();
+      assert.equal(await palField(wide).evaluate((el) => el === document.activeElement), true, `${key} focuses the field`);
+      await wide.keyboard.press("Escape");
+      await palette(wide).waitFor({ state: "detached" });
+    }
+    await wide.keyboard.press(":");
+    await palItem(wide, /^Reply/u).waitFor();
+    const heads = await palette(wide).locator(".pal-head").allTextContents();
+    assert.deepEqual(heads, ["Project Notes", "Go", "Filter"], "no Sessions until text is typed");
+    const labels = await palette(wide).locator(".pal-item .pal-label").allTextContents();
+    assert.deepEqual(labels.slice(0, 8), ["Reply", "Next: /review", "Commit", "Mark read", "Archive…", "Backlog", "Restore active", "Compact"]);
+    for (const label of ["Reload Pi", "Next request", "Help", "Status: Waiting", "Lifecycle: Archived", "Group: default"]) assert.ok(labels.includes(label), label);
+    // Never in this ticket: 008's actions and the dashboard-only ones.
+    for (const label of ["Rename…", "Move group…", "Restart choices…", "Fork…", "Delete…", "Undo", "Open in Pi", "Skills…", "Pin next free slot"]) assert.equal(labels.includes(label), false, label);
+    // The dashboard's keys at the right.
+    assert.equal(await palItem(wide, /^Reply/u).locator("kbd").textContent(), "p");
+    assert.equal(await palItem(wide, /^Archive…/u).locator("kbd").textContent(), "A");
+    // A configured shortcut's key is a terminal binding the page does not have: no key hint, and the key does nothing.
+    assert.equal(await palItem(wide, /^Commit/u).locator("kbd").count(), 0);
+    await wide.keyboard.press("Escape");
+    await wide.keyboard.press("c");
+    await wide.waitForTimeout(300);
+    assert.equal(world.calls.some((call) => call.startsWith("shortcut:")), false);
+  });
+});
+
+check("the palette's arrows and Enter run an action with its receipt, and an unavailable one only says why", async (page) => {
+  await desktop(page, async (wide) => {
+    reset([session("a", { title: "Project Notes", workflow: PAL_WORKFLOW })]);
+    world.skills = [{ name: "review", description: "" }];
+    await open(wide, "/#/s/a");
+    await reply(wide).waitFor();
+    await wide.locator("#app .band-name").click();
+    await wide.keyboard.press(`${MOD_KEY}+k`);
+    await palItem(wide, /^Reply/u).waitFor();
+    // Restore active is unavailable for an Active session: muted, its reason at the right.
+    const restore = palItem(wide, /^Restore active/u);
+    assert.equal(await restore.getAttribute("aria-disabled"), "true");
+    assert.equal(await restore.locator(".pal-why").textContent(), "session already active");
+    await wide.keyboard.type("restore");
+    await wide.keyboard.press("Enter");
+    await palette(wide).locator(".pal-foot", { hasText: "session already active" }).waitFor();
+    assert.equal(await palette(wide).count(), 1, "the palette stays open");
+    assert.deepEqual(world.calls.filter((call) => !call.startsWith("models:")), []);
+    await palField(wide).fill("");
+    // Down from Reply to Next: /review, then Enter.
+    await wide.keyboard.press("ArrowDown");
+    assert.match(await palette(wide).locator('[aria-selected="true"]').textContent(), /^Next: \/review/u);
+    await wide.keyboard.press("Enter");
+    await palette(wide).waitFor({ state: "detached" });
+    await wide.locator(".dock").getByText(/^Accepted/u).waitFor();
+    assert.deepEqual(sends(), ["send:a:send:/skill:review"]);
+  });
+});
+
+check("a palette session result opens that session, and the search icons open the palette", async (page) => {
+  reset([session("a", { title: "Auth fix" }), session("b", { title: "Billing" })]);
+  await open(page, "/#/s/a");
+  await reply(page).waitFor();
+  // The chat band's search icon.
+  await page.locator(".chat-band").getByRole("button", { name: "Search" }).click();
+  await palField(page).fill("bill");
+  assert.deepEqual(await palette(page).locator(".pal-head").allTextContents(), ["Sessions", "Filter"]);
+  await palItem(page, /Billing/u).click();
+  await page.locator(".band-name", { hasText: "Billing" }).waitFor();
+  assert.equal(await palette(page).count(), 0);
+  // The list band's icon, with no session open: Go, Filter, then Sessions.
+  await page.getByLabel("Back to inbox").click();
+  await page.getByRole("button", { name: "Search" }).click();
+  assert.deepEqual(await palette(page).locator(".pal-head").allTextContents(), ["Go", "Filter"]);
+  await palField(page).fill("auth");
+  await palItem(page, /Auth fix/u).click();
+  await page.locator(".band-name", { hasText: "Auth fix" }).waitFor();
+});
+
+check("below 760 the palette is a full-height sheet, from 760 a centred 560px panel, and it replaces an open sheet", async (page) => {
+  reset([session("a")]);
+  await open(page, "/#/s/a");
+  await page.getByRole("button", { name: "Session a, session card" }).click();
+  await card(page).getByRole("button", { name: /^All actions/u }).waitFor();
+  await card(page).getByRole("button", { name: /^All actions/u }).click();
+  await palette(page).waitFor();
+  assert.equal(await page.locator("dialog .card-sheet").count(), 0, "the summary sheet is replaced");
+  const phone = await page.locator("dialog[open]").boundingBox();
+  assert.equal(Math.round(phone.height), VIEWPORT.height);
+  assert.equal(Math.round(phone.width), VIEWPORT.width);
+  const field = await palField(page).boundingBox();
+  assert.ok(field.y < 60, `field at the top: ${field.y}`);
+  await page.keyboard.press("Escape");
+  await page.setViewportSize({ width: TABLET, height: 900 });
+  await page.locator(".ro-summary").click();
+  await host(page).getByRole("button", { name: /^All actions/u }).click();
+  const box = await page.locator("dialog[open]").boundingBox();
+  assert.equal(Math.round(box.width), 560);
+  assert.ok(Math.abs(box.x + box.width / 2 - TABLET / 2) < 2, "centred");
+});
+
+check("B, A, U, >, a and p act on the open session, do nothing while typing, and say why when unavailable", async (page) => {
+  await desktop(page, async (wide) => {
+    reset([session("a", { status: "waiting", workflow: PAL_WORKFLOW, ...attention("ready", "r1", "Plan is ready") })]);
+    world.skills = [{ name: "review", description: "" }];
+    await open(wide, "/#/s/a");
+    await reply(wide).waitFor();
+    // While typing, the keys are text.
+    await reply(wide).click();
+    await wide.keyboard.type("BAU>a");
+    assert.equal(await reply(wide).inputValue(), "BAU>a");
+    await wide.keyboard.press("Control+u");
+    await wide.keyboard.press("Escape");
+    assert.deepEqual(world.calls.filter((call) => !call.startsWith("models:")), []);
+    // a marks the request read.
+    await wide.keyboard.press("a");
+    await assertSoon(() => assert.deepEqual(world.calls, ["ack:a:r1"]));
+    await wide.locator(".dock").getByText(/^Accepted/u).waitFor();
+    // > sends the next skill.
+    await wide.keyboard.press(">");
+    await assertSoon(() => assert.deepEqual(sends(), ["send:a:send:/skill:review"]));
+    await wide.locator(".dock .receipt.accepted").waitFor();
+    // U on an Active session: the reason as a status line, nothing sent.
+    await wide.keyboard.press("U");
+    await wide.locator(".page-status", { hasText: "Restore active · session already active" }).waitFor();
+    // p focuses the reply box.
+    await wide.keyboard.press("p");
+    assert.equal(await reply(wide).evaluate((el) => el === document.activeElement), true);
+    await wide.keyboard.press("Escape");
+    // A opens Archive's outcomes; B moves to Backlog; U then restores.
+    await wide.keyboard.press("A");
+    await palItem(wide, "Archive only").waitFor();
+    await wide.keyboard.press("Escape");
+    await palItem(wide, /^Archive…/u).waitFor();
+    await wide.keyboard.press("Escape");
+    await palette(wide).waitFor({ state: "detached" });
+    await wide.keyboard.press("B");
+    await assertSoon(() => assert.equal(world.calls.at(-1), "backlog:a:pi-a"));
+    await wide.locator("#side").getByRole("button", { name: /^BACKLOG/u }).waitFor();
+    await wide.waitForTimeout(300);
+    await wide.keyboard.press("U");
+    await assertSoon(() => assert.equal(world.calls.at(-1), "restore:a:pi-a:backlog:undefined"));
+  });
+});
+
+check("Answer in the palette opens the conversation at its form", async (page) => {
+  await desktop(page, async (wide) => {
+    reset([session("ask", { status: "waiting", ...attention("question", "r1", "Which layout?") }), session("b")]);
+    world.pending.set("ask", [QUESTION]);
+    await open(wide, "/#/s/b");
+    await reply(wide).waitFor();
+    await wide.locator("#app .band-name").click();
+    await wide.keyboard.press(`${MOD_KEY}+k`);
+    await palField(wide).fill("Session ask");
+    await wide.keyboard.press("Enter");
+    await wide.locator(".band-name", { hasText: "Session ask" }).waitFor();
+    await wide.keyboard.press(`${MOD_KEY}+k`);
+    await palItem(wide, /^Answer/u).click();
+    await assertSoon(async () => assert.equal(await wide.evaluate(() => document.activeElement?.closest?.("[data-answer]") !== null && document.activeElement?.closest?.("#app") !== null), true));
+  });
+});
+
+// ---- filters, next request, summary keys, key footer ----
+
+const FILTER_FLEET = () => [
+  session("w1", { title: "Wait beta", group: "beta", status: "waiting" }),
+  session("w2", { title: "Wait alpha", group: "alpha", status: "waiting" }),
+  session("r1", { title: "Run beta", group: "beta", status: "running" }),
+  session("r2", { title: "Run gamma", group: "gamma", status: "running" }),
+  session("old", { title: "Old beta", group: "beta", status: "idle", bucket: "archived", bucketChangedAt: 5 }),
+];
+const listTitles = (page) => page.locator("main.list .row .title").allTextContents();
+/** Toggle one palette filter and close the palette. */
+async function applyFilter(page, label) {
+  await page.getByRole("button", { name: "Search" }).first().click();
+  await palItem(page, label).click();
+  await page.keyboard.press("Escape");
+  await palette(page).waitFor({ state: "detached" });
+}
+
+check("filters combine with AND across kinds and OR within one, show as chips with the hidden count, and remove on tap", async (page) => {
+  reset(FILTER_FLEET());
+  await open(page);
+  await page.locator(".fleet-count", { hasText: "4 sessions" }).waitFor();
+  await applyFilter(page, "Status: Waiting");
+  await applyFilter(page, "Group: beta");
+  await assertSoon(async () => assert.deepEqual(await listTitles(page), ["Wait beta"]));
+  assert.equal(await page.locator(".fleet-count").textContent(), "1/4 · 3 hidden");
+  assert.deepEqual(await page.locator(".fleet-row .filter-chip").evaluateAll((chips) => chips.map((chip) => chip.getAttribute("aria-label"))), ["Remove Status: Waiting", "Remove Group: beta"]);
+  // A tap removes a chip; a second group widens the list.
+  await press(page, page.locator(".fleet-row").getByRole("button", { name: "Remove Status: Waiting" }));
+  await applyFilter(page, "Group: gamma");
+  await assertSoon(async () => assert.deepEqual((await listTitles(page)).sort(), ["Old beta", "Run beta", "Run gamma", "Wait beta"].sort()));
+  // Lifecycle: Archived unfolds the archived section.
+  await applyFilter(page, "Lifecycle: Archived");
+  await assertSoon(async () => assert.deepEqual(await listTitles(page), ["Old beta"]));
+  assert.equal(await page.locator(".fleet-count").textContent(), "0/4 · 4 hidden");
+  // Chips show in the palette field too, in the order applied, and Backspace in an empty field removes the last.
+  await page.getByRole("button", { name: "Search" }).first().click();
+  assert.deepEqual(await palette(page).locator(".filter-chip").evaluateAll((chips) => chips.map((chip) => chip.textContent)), ["beta×", "gamma×", "Archived×"]);
+  assert.equal(await palItem(page, /^Lifecycle: Archived/u).locator(".pal-on").count(), 1, "applied filters are marked");
+  await page.keyboard.press("Backspace");
+  assert.deepEqual(await palette(page).locator(".filter-chip").evaluateAll((chips) => chips.map((chip) => chip.textContent)), ["beta×", "gamma×"]);
+  await page.keyboard.press("Escape");
+  await assertSoon(async () => assert.deepEqual(await page.locator(".fleet-row .filter-chip").count(), 2));
+});
+
+check("] and the chat band's ?N key open the next request in list order and wrap", async (page) => {
+  await desktop(page, async (wide) => {
+    reset([
+      session("q1", { title: "First ask", status: "waiting", ...attention("question", "r1", "One?") }),
+      session("q2", { title: "Second ask", status: "waiting", ...attention("ready", "r2", "Two") }),
+      session("plain", { title: "Plain" }),
+    ]);
+    await open(wide, "/#/s/plain");
+    await reply(wide).waitFor();
+    const order = await wide.locator("#side .row .title").allTextContents();
+    const asks = order.filter((title) => title.endsWith("ask"));
+    const key = wide.locator(".chat-band .next-request");
+    await key.waitFor();
+    assert.equal(await key.textContent(), "?2 ›");
+    await wide.locator("#app .band-name").click();
+    await wide.keyboard.press("]");
+    await wide.locator(".band-name", { hasText: asks[0] }).waitFor();
+    assert.equal(await key.textContent(), "?1 ›");
+    // The band key does the same, and wraps after the last.
+    await press(wide, key);
+    await wide.locator(".band-name", { hasText: asks[1] }).waitFor();
+    await press(wide, key);
+    await wide.locator(".band-name", { hasText: asks[0] }).waitFor();
+    // With no other request, a status line says so.
+    change(() => { world.sessions = world.sessions.map((row) => row.title === asks[1] ? { ...row, context: undefined, status: "idle" } : row); });
+    await key.waitFor({ state: "detached" });
+    await wide.locator("#app .band-name").click();
+    await wide.keyboard.press("]");
+    await wide.locator(".page-status", { hasText: "No other requests" }).waitFor();
+  });
+});
+
+check("the summary has at most three action keys, and they stay in view at 760", async (page) => {
+  reset([session("a"), session("s", { status: "stopped" }), session("b", { bucket: "backlog", bucketChangedAt: 5 })]);
+  const keys = async (where) => where.locator(".card-actions .card-buttons button").evaluateAll((buttons) => buttons.map((button) => button.textContent.replace(/⌘K|Ctrl\+K/u, "").trim()));
+  await open(page, "/#/s/a");
+  await page.getByRole("button", { name: "Session a, session card" }).click();
+  await card(page).getByRole("button", { name: /^All actions/u }).waitFor();
+  assert.deepEqual(await keys(card(page)), ["Compact", "Archive…", "All actions"]);
+  await page.keyboard.press("Escape");
+  await open(page, "/#/s/s");
+  await page.getByRole("button", { name: "Session s, session card" }).click();
+  await card(page).getByRole("button", { name: /^All actions/u }).waitFor();
+  assert.deepEqual(await keys(card(page)), ["Resume", "Archive…", "All actions"]);
+  await page.keyboard.press("Escape");
+  await page.setViewportSize({ width: TABLET, height: 700 });
+  await open(page, "/#/s/b");
+  await page.locator(".ro-summary").click();
+  await host(page).getByRole("button", { name: /^All actions/u }).waitFor();
+  assert.deepEqual(await keys(host(page)), ["Compact", "Restore", "All actions"]);
+  const bottom = await host(page).locator(".card-actions").evaluate((el) => el.getBoundingClientRect().bottom);
+  assert.ok(bottom <= 700, `actions in view: ${bottom}`);
+});
+
+check("the key footer shows at 1440 with a mouse, not at 1180 or on touch, and its keys work with a press", async (page) => {
+  reset([session("q1", { title: "First ask", status: "waiting", ...attention("ready", "r1", "Ready") }), session("a")]);
+  await open(page);
+  await page.locator(".row .title").first().waitFor();
+  assert.equal(await page.locator(".key-foot").isVisible(), false, "never on touch");
+  await page.setViewportSize({ width: 1440, height: 900 });
+  assert.equal(await page.locator(".key-foot").isVisible(), false, "never on touch, however wide");
+  await desktop(page, async (wide) => {
+    await open(wide, "/#/s/a");
+    await reply(wide).waitFor();
+    assert.equal(await wide.locator("#side .key-foot").isVisible(), false, "not at 1180");
+    await wide.setViewportSize({ width: 1440, height: 900 });
+    const foot = wide.locator("#side .key-foot");
+    await foot.waitFor();
+    assert.deepEqual(await foot.locator(".foot-key").evaluateAll((keys) => keys.map((key) => key.textContent)), ["]Next request", "nNew", `${process.platform === "darwin" ? "⌘" : "Ctrl+"}KAll actions`, "?Help"]);
+    const box = await foot.boundingBox();
+    assert.equal(Math.round(box.height), 44);
+    assert.ok(box.y + box.height <= 900 + 0.5, "at the foot of the list pane");
+    await press(wide, foot.getByRole("button", { name: /Next request/u }));
+    await wide.locator(".band-name", { hasText: "First ask" }).waitFor();
+    await press(wide, foot.getByRole("button", { name: /All actions/u }));
+    await palette(wide).waitFor();
+    // A filter rebuilds the list, footer included; closing returns focus to the footer key all the same.
+    await palItem(wide, "Status: Idle").click();
+    await wide.keyboard.press("Escape");
+    await assertSoon(async () => assert.equal(await wide.evaluate(() => document.activeElement?.dataset.focus), "foot:palette"));
+    await wide.locator(".fleet-row").getByRole("button", { name: "Remove Status: Idle" }).click();
+    await press(wide, foot.getByRole("button", { name: /Help/u }));
+    await wide.locator("dialog").getByRole("heading", { name: "Help" }).waitFor();
+  });
+});
+
+check("the margin summary's WHERE starts its rail on the label's line, with every step", async (page) => {
+  reset(MOCK_LIST());
+  await page.setViewportSize({ width: 1440, height: 800 });
+  await open(page, "/#/s/notes");
+  const where = host(page).locator(".card-field", { hasText: "WHERE" });
+  await where.waitFor();
+  const geo = await where.evaluate((field) => {
+    const label = field.querySelector(".card-label").getBoundingClientRect();
+    const marks = [...field.querySelectorAll(".rail-mark")].map((mark) => { const box = mark.getBoundingClientRect(); return { text: mark.textContent, top: box.top, left: box.left, right: box.right }; });
+    const value = field.querySelector(".card-value").getBoundingClientRect();
+    return { label: { top: label.top, bottom: label.bottom }, value: { left: value.left, right: value.right }, marks };
+  });
+  assert.deepEqual(geo.marks.map((mark) => mark.text), ["✓PL", "●EX", "·RV"]);
+  assert.ok(geo.marks[0].top < geo.label.bottom, `first rail part on the label's line: ${JSON.stringify(geo)}`);
+  for (const mark of geo.marks) assert.ok(mark.left >= geo.value.left - 0.5 && mark.right <= geo.value.right + 0.5, `${mark.text} inside the value: ${JSON.stringify(mark)}`);
+});
+
+check("a filter chip is a small key after the count, on its line, with a 44px hit box inside the meter row", async (page) => {
+  for (const viewport of [{ width: 1440, height: 800 }, VIEWPORT]) {
+    reset(FILTER_FLEET());
+    await page.setViewportSize(viewport);
+    await open(page);
+    await page.locator(".fleet-count").waitFor();
+    await applyFilter(page, "Group: beta");
+    const chip = page.locator(".fleet-row").getByRole("button", { name: "Remove Group: beta" });
+    await chip.waitFor();
+    const geo = await page.evaluate(() => {
+      const box = (el) => { const r = el.getBoundingClientRect(); return { top: r.top, bottom: r.bottom, left: r.left, right: r.right, height: r.height, width: r.width }; };
+      const row = document.querySelector(".fleet-row");
+      const count = document.querySelector(".fleet-count");
+      const button = row.querySelector(".filter-chip");
+      return { row: box(row), count: box(count), chip: box(button), face: box(button.querySelector(".chip-face")),
+        countSize: getComputedStyle(count).fontSize, faceSize: getComputedStyle(button.querySelector(".chip-face")).fontSize };
+    });
+    const at = `${viewport.width}: ${JSON.stringify(geo)}`;
+    assert.ok(geo.chip.height >= 44 && geo.chip.width >= 44, `44px hit box at ${at}`);
+    assert.ok(geo.face.height <= 24, `a small face at ${at}`);
+    assert.equal(geo.faceSize, geo.countSize, `the count's size at ${at}`);
+    for (const side of ["top", "left"]) assert.ok(geo.chip[side] >= geo.row[side] - 0.5, `${side} inside the row at ${at}`);
+    for (const side of ["bottom", "right"]) assert.ok(geo.chip[side] <= geo.row[side] + 0.5, `${side} inside the row at ${at}`);
+    if (viewport.width === 1440) {
+      // Beside the count, on its line: the face's middle level with the count's, and no wide gap between them.
+      assert.ok(Math.abs((geo.face.top + geo.face.bottom) / 2 - (geo.count.top + geo.count.bottom) / 2) < 2, `on the count's line at ${at}`);
+      assert.ok(geo.face.left - geo.count.right < 16, `right after the count at ${at}`);
+    }
+  }
+});
+
+check("a long typed search chip stays inside the meter row", async (page) => {
+  reset(FILTER_FLEET());
+  await open(page);
+  await page.locator(".fleet-count").waitFor();
+  await searchFor(page, "a very long pasted search text that goes on and on past the edge of any phone");
+  const geo = await page.evaluate(() => ({ row: document.querySelector(".fleet-row").getBoundingClientRect().right, chip: document.querySelector(".fleet-row .filter-chip").getBoundingClientRect().right,
+    scroll: document.documentElement.scrollWidth, width: innerWidth }));
+  assert.ok(geo.chip <= geo.row + 0.5 && geo.scroll <= geo.width, JSON.stringify(geo));
+});
+
+check("an unavailable action's reason is never cut: on a phone it wraps under the label", async (page) => {
+  reset([session("a", { title: "Project Notes", workflow: { ...PAL_WORKFLOW, currentStepComplete: false } })]);
+  world.skills = [{ name: "review", description: "" }];
+  await open(page, "/#/s/a");
+  await reply(page).waitFor();
+  await page.locator(".chat-band").getByRole("button", { name: "Search" }).click();
+  for (const width of [390, 340]) {
+    await page.setViewportSize({ width, height: 844 });
+    const why = palItem(page, /^Next skill/u).locator(".pal-why");
+    await why.waitFor();
+    assert.equal(await why.textContent(), "current workflow step is not complete");
+    const fit = await why.evaluate((el) => ({ scroll: el.scrollWidth, client: el.clientWidth, overflow: getComputedStyle(el).textOverflow,
+      item: el.closest(".pal-item").getBoundingClientRect().right, right: el.getBoundingClientRect().right }));
+    assert.ok(fit.scroll <= fit.client + 0.5 && fit.right <= fit.item + 0.5, `the whole reason shows at ${width}: ${JSON.stringify(fit)}`);
+  }
+});
+
+check("direct keys ignore modifiers, repeats and a second quick press, and ] does nothing on a subagent's view", async (page) => {
+  await desktop(page, async (wide) => {
+    reset([session("a", { title: "Project Notes" }), session("q", { title: "Asker", status: "waiting", ...attention("ready", "r1", "Ready") }),
+      session("kid", { kind: "subagent", parentId: "a", status: "running", agentName: "helper", piSessionId: undefined, interaction: undefined })]);
+    await open(wide, "/#/s/a");
+    await reply(wide).waitFor();
+    await wide.locator("#app .band-name").click();
+    // Cmd+A, Ctrl+B and Alt+U are the browser's, never Archive, Backlog or Restore.
+    for (const key of [`${MOD_KEY}+a`, "Control+b", "Alt+U", "Shift+Meta+B"]) await wide.keyboard.press(key);
+    await wide.waitForTimeout(300);
+    assert.equal(await palette(wide).count(), 0);
+    assert.deepEqual(world.calls.filter((call) => !call.startsWith("models:")), []);
+    // A held B and two quick presses move to Backlog once.
+    await wide.keyboard.down("B"); await wide.keyboard.down("B"); await wide.keyboard.down("B"); await wide.keyboard.up("B");
+    await wide.keyboard.press("B");
+    await assertSoon(() => assert.ok(world.calls.includes("backlog:a:pi-a")));
+    await wide.waitForTimeout(500);
+    assert.equal(world.calls.filter((call) => call.startsWith("backlog:")).length, 1);
+    // On a subagent's view ] stays put.
+    await open(wide, "/#/s/a/a/kid");
+    await wide.getByText("Read only").waitFor();
+    await wide.locator("#app .band-name").click();
+    await wide.keyboard.press("]");
+    await wide.waitForTimeout(300);
+    assert.match(wide.url(), /#\/s\/a\/a\/kid$/u);
+  });
+});
+
+check("the palette closes with Back and with its Close key on touch, and focus returns to its opener", async (page) => {
+  reset([session("a", { status: "running" }), session("b", { status: "running" })]);
+  await open(page);
+  await page.locator(".row .title").first().waitFor();
+  await page.locator(".row-main").first().click();
+  await reply(page).waitFor();
+  await page.locator(".chat-band").getByRole("button", { name: "Search" }).click();
+  await palette(page).waitFor();
+  // Back leaves the session: the palette, which acts on it, closes.
+  await page.goBack();
+  await palette(page).waitFor({ state: "detached" });
+  await page.getByRole("button", { name: "Search" }).click();
+  await palette(page).getByRole("button", { name: "Close" }).click();
+  await palette(page).waitFor({ state: "detached" });
+  await assertSoon(async () => assert.equal(await page.evaluate(() => document.activeElement?.getAttribute("aria-label")), "Search"));
 });
 
 // ---- list screenshots: `SHOTS=<dir> node scripts/web-check.mjs "list screenshots"` ----
@@ -2909,6 +3351,29 @@ check("list screenshots", async (page) => {
         await themed.waitForTimeout(200);
         await themed.screenshot({ path: join(process.env.SHOTS, `${name}-${scheme}.png`) });
       }, viewport);
+    }
+  }
+});
+
+check("palette screenshots", async (page) => {
+  if (!process.env.SHOTS) return;
+  for (const scheme of ["light", "dark"]) {
+    // The palette from a session at 810 and on a phone; the 1440 desktop with filters, the key footer and the summary.
+    for (const [name, viewport, path, run] of [
+      ["palette-810", { width: 810, height: 700 }, "/#/s/notes", async (themed) => { await themed.locator(".ro-summary").waitFor(); await themed.keyboard.press(`${MOD_KEY}+k`); }],
+      ["palette-390", VIEWPORT, "/#/s/notes", async (themed) => { await themed.locator(".chat-band").getByRole("button", { name: "Search" }).click(); }],
+      ["desk-1440", { width: 1440, height: 800 }, "/#/s/notes", async (themed) => { await applyFilter(themed, "Group: beta"); }],
+    ]) {
+      reset(MOCK_LIST());
+      const context = await page.context().browser().newContext({ viewport, colorScheme: scheme, hasTouch: name === "palette-390" });
+      const themed = await context.newPage();
+      try {
+        await open(themed, path);
+        await reply(themed).waitFor();
+        await run(themed);
+        await themed.waitForTimeout(400);
+        await themed.screenshot({ path: join(process.env.SHOTS, `${name}-${scheme}.png`) });
+      } finally { await context.close(); }
     }
   }
 });

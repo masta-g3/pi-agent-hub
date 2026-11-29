@@ -43,7 +43,8 @@ const state = {
   lastEventAt: 0,
   stale: true,
   collapsed: new Set(["quiet", "backlog", "archived"]),
-  search: undefined,           // list filter text while the search row is open
+  filters: [],                 // applied list filters in the order applied: { kind: status|lifecycle|group|text, value }; page memory
+  palette: undefined,          // the open palette: { session?, actions?, error?, text, at, step?, reason? }
   detail: undefined,           // { id, data?, missing? }
   chat: undefined,             // transcript of the open session: { id, piSessionId, ...newTranscript() }
   sent: [],                    // replies shown before Pi records them: { localId, text, delivery, status }
@@ -450,11 +451,12 @@ function listRow(session, openCard) {
   // Every other question is a normal row with an Answer key, which opens its conversation: the form is there, or
   // the reason Hub cannot answer it. Beside its open chat the key would go nowhere.
   const answer = attention?.kind === "question" && !stepper && !(open && split());
-  const query = state.search?.trim().toLowerCase();
+  const queries = textQueries();
+  const query = queries.length > 0;
   const children = session.children ?? [];
   // A search shows the matching children unless its own fold says otherwise; without a search, the saved fold.
-  const treeOpen = query ? searchFolds.get(session.id) ?? (unfolded.has(session.id) || children.some((child) => childMatches(child, query))) : unfolded.has(session.id);
-  const shown = !treeOpen ? [] : !query || unfolded.has(session.id) || searchFolds.get(session.id) ? children : children.filter((child) => childMatches(child, query));
+  const treeOpen = query ? searchFolds.get(session.id) ?? (unfolded.has(session.id) || children.some((child) => childHit(child, queries))) : unfolded.has(session.id);
+  const shown = !treeOpen ? [] : !query || unfolded.has(session.id) || searchFolds.get(session.id) ? children : children.filter((child) => childHit(child, queries));
   // As on the dashboard's roster: the group tells same-titled sessions apart once there is more than one.
   const group = session.group && (attention || manyGroups()) && h("span", { class: "group" }, session.group);
   const main = h("a", { class: `row-main${answer ? " has-key" : ""}`, href: `#/s/${session.id}`, "data-focus": `row:${session.id}`, "aria-current": open ? "page" : undefined, onclick: openFromList },
@@ -677,6 +679,52 @@ function matches(session, query) {
   return haystack.includes(query);
 }
 
+// ---- filters: page memory, never stored ----
+
+const FILTER_STATUSES = ["starting", "running", "waiting", "idle", "error", "stopped"];
+const FILTER_LIFECYCLES = ["active", "backlog", "archived"];
+const titleCase = (value) => `${value[0]?.toUpperCase() ?? ""}${value.slice(1)}`;
+/** The dashboard's filter labels: "Status: Waiting", "Lifecycle: Backlog", "Group: beta". */
+const filterLabel = (filter) => filter.kind === "text" ? `Search: ${filter.value}` : `${titleCase(filter.kind)}: ${filter.kind === "group" ? filter.value : titleCase(filter.value)}`;
+/** A chip names the value only, as the mockup's meter row does. */
+const chipLabel = (filter) => filter.kind === "text" ? `"${filter.value}"` : filter.kind === "group" ? filter.value : titleCase(filter.value);
+const filtering = () => state.filters.length > 0;
+/** The typed text chips, lowercased: the search that also reveals matching subagents. */
+const textQueries = () => state.filters.filter((filter) => filter.kind === "text").map((filter) => filter.value.toLowerCase());
+const childHit = (child, queries) => queries.some((query) => childMatches(child, query));
+const sectionOf = (tier) => tier === "backlog" || tier === "archived" ? tier : "active";
+
+/** Kinds combine with AND; several values of one kind with OR. */
+function passes(session, section) {
+  const values = (kind) => state.filters.filter((filter) => filter.kind === kind).map((filter) => filter.value);
+  const [status, lifecycle, group, text] = [values("status"), values("lifecycle"), values("group"), textQueries()];
+  return (!status.length || status.includes(session.status)) && (!lifecycle.length || lifecycle.includes(section))
+    && (!group.length || group.includes(session.group))
+    && (!text.length || text.some((query) => matches(session, query)) || Boolean(session.children?.some((child) => childHit(child, text))));
+}
+
+const sameFilter = (a, b) => a.kind === b.kind && (a.kind === "text" ? a.value.toLowerCase() === b.value.toLowerCase() : a.value === b.value);
+/** Toggle one filter; any change ends the search-only folds. */
+function toggleFilter(filter) {
+  const at = state.filters.findIndex((applied) => sameFilter(applied, filter));
+  state.filters = at >= 0 ? state.filters.filter((_, index) => index !== at) : [...state.filters, filter];
+  searchFolds.clear();
+  render();
+}
+function removeFilter(filter) {
+  state.filters = state.filters.filter((applied) => applied !== filter);
+  searchFolds.clear();
+  render();
+  renderPalette();
+}
+
+/** The applied filters as removable chips, in the order applied: in the meter row and in the palette's field. */
+function filterChips(after) {
+  // The hit box is 44px of padding around a small face, so the chip sits on the count's line at the count's size.
+  return state.filters.map((filter) => h("button", { class: "filter-chip", type: "button", "aria-label": `Remove ${filterLabel(filter)}`, onclick: () => { removeFilter(filter); after?.(); } },
+    h("span", { class: "chip-face" }, h("span", { class: "chip-label" }, chipLabel(filter)), h("span", { class: "chip-x", "aria-hidden": "true" }, "×"))));
+}
+
 /** The tightest quota window across accounts, as one band chip. */
 function quotaChip(limits) {
   const windows = limits?.flatMap((account) => account.windows.map((window) => ({ ...window, stale: account.stale }))) ?? [];
@@ -686,49 +734,6 @@ function quotaChip(limits) {
   return h("button", { class: `quota${tight.left <= QUOTA_LOW ? " low" : ""}`, type: "button", "aria-label": `Limits, ${tight.left}% left`, onclick: () => openSheet("Limits", () => limitsSheet(state.snapshot?.limits ?? [])) }, label);
 }
 
-function searchRow() {
-  if (state.search === undefined) return undefined;
-  return h("div", { class: "search" },
-    h("input", { class: "field", type: "search", autocomplete: "off", enterKeyHint: "search", placeholder: "Search sessions", "aria-label": "Search sessions",
-      value: state.search, "data-focus": "search",
-      oninput: (event) => { state.search = event.target.value; searchFolds.clear(); render(); },
-      onkeydown: (event) => {
-        // Enter and Escape that belong to an input method choose or cancel its text.
-        if (event.isComposing || event.keyCode === 229) return;
-        if (event.key === "Escape") closeSearch();
-        if (event.key !== "Enter") return;
-        event.target.blur();
-        // Beside the chat, Enter opens the first match, as a command palette does.
-        const first = split() && state.search.trim() ? shownRows()[0] : undefined;
-        if (!first) return;
-        state.search = undefined;
-  searchFolds.clear();
-        openSession(first.id);
-        render();
-      } }),
-    h("button", { class: "link-btn", type: "button", "aria-label": "Clear search", onclick: closeSearch }, "✕"));
-}
-
-function openSearch() {
-  if (state.search !== undefined) { closeSearch(); return; }
-  findSessions();
-}
-
-/** Open the search row and put the caret in it, from any screen. */
-function findSessions() {
-  if (route() && !split()) { history.pushState(null, "", "#/"); onRoute(); }
-  state.search ??= "";
-  render();
-  const field = document.querySelector('[data-focus="search"]');
-  field?.focus();
-  field?.select();
-}
-
-function closeSearch() {
-  state.search = undefined;
-  searchFolds.clear();
-  render();
-}
 
 /** A line icon in the text color; an emoji would ignore the theme. */
 function lineIcon(paths, size = 22) {
@@ -759,23 +764,25 @@ function toggleSide() {
   render();
 }
 
-const folded = (tier, query) => !query && tier !== "needs-you" && tier !== "new" && state.collapsed.has(tier);
+/**
+ * A tier folds only by the reader's choice and only while nothing filters the list: a filter shows every match. A
+ * lifecycle filter that selects Backlog or Archived unfolds that section, since that is what it asks to see.
+ */
+const folded = (tier) => !filtering() && tier !== "needs-you" && tier !== "new" && state.collapsed.has(tier);
 
-/** The list's sections after the search filter: tiers, then Backlog, then Archived. */
+/** The list's sections after the filters: tiers, then Backlog, then Archived. */
 function listSections() {
   const snapshot = state.snapshot;
-  const query = state.search?.trim().toLowerCase();
   return [...snapshot?.tiers ?? [],
     ...snapshot?.backlog?.length ? [{ tier: "backlog", sessions: snapshot.backlog }] : [],
     ...snapshot?.archived?.length ? [{ tier: "archived", sessions: snapshot.archived }] : []]
-    .map((tier) => ({ ...tier, sessions: query ? tier.sessions.filter((session) => matches(session, query) || session.children?.some((child) => childMatches(child, query))) : tier.sessions }))
+    .map((tier) => ({ ...tier, sessions: filtering() ? tier.sessions.filter((session) => passes(session, sectionOf(tier.tier))) : tier.sessions }))
     .filter((tier) => tier.sessions.length);
 }
 
 /** Sessions in the order the list shows them; folded sections are left out. */
 function shownRows() {
-  const query = state.search?.trim().toLowerCase();
-  return listSections().filter((tier) => !folded(tier.tier, query)).flatMap((tier) => tier.sessions);
+  return listSections().filter((tier) => !folded(tier.tier)).flatMap((tier) => tier.sessions);
 }
 
 /** `j` and `k`: the session after or before the open one, in list order. */
@@ -800,12 +807,12 @@ function openSession(id) {
 
 /**
  * The header's fleet meter in tier order, and how many sessions it holds. Each group is a key to its tier: a tap unfolds
- * the tier and brings it under the band. While a search hides rows, the groups count only what is listed and the count
- * says how many are hidden.
+ * the tier and brings it under the band. While filters hide rows, the groups count only what is listed, the count says
+ * how many are hidden, and the applied filters follow as removable chips.
  */
 function fleetMeter(root) {
   const tiers = state.snapshot?.tiers ?? [];
-  if (!tiers.length) return undefined;
+  if (!tiers.length && !filtering()) return undefined;
   const listed = new Map(listSections().map((section) => [section.tier, section.sessions.length]));
   const total = tiers.reduce((sum, tier) => sum + tier.sessions.length, 0);
   const shown = tiers.reduce((sum, tier) => sum + (listed.get(tier.tier) ?? 0), 0);
@@ -814,13 +821,13 @@ function fleetMeter(root) {
     const count = listed.get(tier) ?? 0;
     return count ? h("button", { class: `fleet-group ${tier}`, type: "button", "data-tier": tier, "aria-label": `${count} ${TIER_LABELS[tier].toLowerCase()}`, onclick: () => showTier(root, tier) },
       count > FLEET_GROUP_MARKS ? `${mark}${count}` : mark.repeat(count)) : undefined;
-  })), h("span", { class: "fleet-count", role: "status" }, shown < total ? `${shown}/${total} · ${total - shown} hidden` : `${total} session${total === 1 ? "" : "s"}`));
+  })), h("span", { class: "fleet-count", role: "status" }, shown < total ? `${shown}/${total} · ${total - shown} hidden` : `${total} session${total === 1 ? "" : "s"}`),
+  filtering() && h("span", { class: "filter-chips", role: "group", "aria-label": "Filters" }, filterChips()));
 }
 
 function showTier(root, tier) {
-  const query = state.search?.trim().toLowerCase();
   if (!listSections().some((section) => section.tier === tier)) return;
-  if (folded(tier, query)) { state.collapsed.delete(tier); render(); }
+  if (folded(tier)) { state.collapsed.delete(tier); render(); }
   const head = root.querySelector(`.tier-head[data-tier="${tier}"]`);
   const band = root.querySelector(".band");
   if (!head || !band) return;
@@ -841,24 +848,22 @@ function listView(root) {
       h("span", { class: "band-fill" }),
       sideToggle(),
       quotaChip(snapshot?.limits),
-      h("button", { class: "icon-btn find", type: "button", "aria-label": "Search", "aria-pressed": String(state.search !== undefined), onclick: openSearch }, "⌕"),
+      h("button", { class: "icon-btn find", type: "button", "aria-label": "Search", title: `All actions (${MOD}K)`, onclick: () => openPalette() }, "⌕"),
       h("button", { class: "icon-btn", type: "button", "aria-label": "New session", disabled: state.stale, onclick: openNewSession }, "+"),
       connection(true),
       h("button", { class: "icon-btn", type: "button", "aria-label": "Notifications", onclick: openSettings }, bellIcon())),
     fleetMeter(root),
-    searchRow(),
     staleBanner());
   const list = h("main", { class: "list" });
-  const query = state.search?.trim().toLowerCase();
   const sections = listSections();
   if (!snapshot) list.append(h("p", { class: "empty" }, "Loading sessions…"));
-  else if (query && !sections.length) list.append(h("p", { class: "empty" }, "No matches"));
+  else if (filtering() && !sections.length) list.append(h("p", { class: "empty" }, "No matches"));
   else if (!snapshot.tiers.length) list.append(h("p", { class: "empty" }, "No active sessions."));
   const openCard = openStepper();
   for (const tier of sections) {
-    // A search shows every match; folding returns when it is cleared.
-    const collapsible = !query && tier.tier !== "needs-you" && tier.tier !== "new";
-    const collapsed = folded(tier.tier, query);
+    // A filter shows every match; folding returns when it is cleared.
+    const collapsible = !filtering() && tier.tier !== "needs-you" && tier.tier !== "new";
+    const collapsed = folded(tier.tier);
     const tone = TIER_TONES[tier.tier];
     const label = [TIER_LABELS[tier.tier], h("span", { class: `tier-count${tone ? ` ${tone}` : ""}` }, String(tier.sessions.length))];
     list.append(collapsible
@@ -869,7 +874,17 @@ function listView(root) {
       : h("h2", { class: "tier-head", "data-tier": tier.tier, "data-focus": `tier:${tier.tier}`, tabIndex: -1 }, label));
     if (!collapsed) list.append(h("ul", {}, tier.sessions.map((session) => listRow(session, openCard))));
   }
-  return [band, list];
+  return [band, list, keyFooter()];
+}
+
+/** The dashboard's keycap footer at the foot of the list, with a fine pointer from 1200 wide (CSS). A click is the key. */
+function keyFooter() {
+  const item = (cap, label, run, disabled, focus) => h("button", { class: "foot-key", type: "button", disabled, "data-focus": focus, onclick: run }, h("kbd", {}, cap), label);
+  return h("footer", { class: "key-foot", "aria-label": "Keys" },
+    item("]", "Next request", openNextRequest),
+    item("n", "New", () => { if (!state.stale) void openNewSession(); }, state.stale),
+    item(`${MOD}K`, "All actions", () => openPalette(), false, "foot:palette"),
+    item("?", "Help", openHelp));
 }
 
 // ---- detail ----
@@ -1394,6 +1409,9 @@ function renderDetail() {
       session ? h("button", { class: "band-id", type: "button", "aria-label": `${session.title}, session card`, onclick: () => toggleSummary(detail.id) },
         h("span", { class: "band-name-row" }, parent && h("span", { class: "crumb" }, `${parent.title} /`), h("span", { class: "band-name", title: session.title }, session.title)))
         : h("span", { class: "band-fill" }),
+      // Synced in place: a request elsewhere never rebuilds the band under a press.
+      h("span", { class: "next-slot" }),
+      h("button", { class: "icon-btn find", type: "button", "aria-label": "Search", title: `All actions (${MOD}K)`, onclick: () => openPalette() }, "⌕"),
       connection(true)),
     staleBanner(),
     session && h("div", { class: "readout" }))];
@@ -1408,6 +1426,10 @@ function renderDetail() {
     ["card", "card", pad.matches && detail.data.card && (() => h("aside", { class: "card-host", tabIndex: -1, "aria-label": "Session summary" }))],
     ["body", "body", () => h("main", { class: "detail transcript" })], ["dock", "dock", () => { const dock = h("footer", { class: "dock", onpointerdown: keepDockFocus }); dock.hubStrip = chipStrip(); return dock; }]]);
   syncReadout(app.hubParts.get("band").el.querySelector(".readout"), session, detail.data.card, detail.id, !parent);
+  // The other sessions' requests: `?N ›` opens the next one, as `]` does.
+  const others = requestRows().filter((row) => row.id !== route()).length;
+  sync(app.hubParts.get("band").el.querySelector(".next-slot"), [["next", String(others), others > 0 && (() => h("button", { class: "next-request", type: "button",
+    "aria-label": `Next request, ${others} waiting`, title: "Next request (])", onclick: openNextRequest }, h("span", { class: "key-face" }, `?${others} ›`)))]]);
   // The drop-down and the margin card stick under the band, whose height changes with the readout and banners.
   document.documentElement.style.setProperty("--band-h", `${app.hubParts.get("band").el.offsetHeight}px`);
   const placed = app.hubParts.get("card")?.el;
@@ -1498,6 +1520,11 @@ function renderDetail() {
     ["unavailable", String(Boolean(parent && unavailable)), parent && unavailable && (() => h("p", { class: "notice" }, unavailable))],
   ]);
   if (request) sync(body.hubParts.get("request").el, request.parts);
+  // Answer from the palette: the form's first choice takes focus once the form is there.
+  if (state.answerFocus === detail.id && interaction) {
+    state.answerFocus = undefined;
+    body.querySelector(".block .option input")?.focus();
+  }
   const canRead = Boolean(session.attention) || session.status === "waiting";
   const next = open ? interaction?.nextSkill : undefined;
   const shortcuts = open ? interaction?.shortcuts ?? [] : [];
@@ -1925,11 +1952,8 @@ function syncCard(root, host) {
   const live = parent ? shown : rows().find((row) => row.id === detail.id) ?? shown;
   const memo = cardMemo(detail.id);
   const current = live.piSessionId === shown.piSessionId && live.instanceId === shown.instanceId;
-  // An Archive choice acts on the conversation it was opened for, never on a replacement.
-  if (memo.confirm && (memo.confirm.piSessionId !== shown.piSessionId || memo.confirm.section !== card.section || memo.confirm.closure !== shown.closure)) memo.confirm = undefined;
   // The live list knows the lifecycle before the next detail read does.
-  const liveSection = state.snapshot?.archived?.some((row) => row.id === detail.id) ? "archived" : state.snapshot?.backlog?.some((row) => row.id === detail.id) ? "backlog" : rows().some((row) => row.id === detail.id) ? "active" : card.section;
-  if (memo.confirm && liveSection !== memo.confirm.section) memo.confirm = undefined;
+  const liveSection = rows().some((row) => row.id === detail.id) ? sectionNow(detail.id) : card.section;
   const blocked = state.pending.has(detail.id) || state.stale || !current || liveSection !== card.section;
   // Pi's own commands, only while it is idle; the bridge refuses them otherwise.
   const idle = shown.canInteract && !unavailable && interaction?.messageDelivery === "idle";
@@ -1939,9 +1963,9 @@ function syncCard(root, host) {
     // In the page the dock beside it shows the receipt.
     ["receipt", JSON.stringify(state.receipts.get(detail.id) ?? null), host === "sheet" && state.receipts.has(detail.id) && (() => receiptLine(live.id))],
     // A subagent's card changes nothing: only the sheet's Close.
-    ["actions", JSON.stringify([card.section, shown.piSessionId, shown.instanceId, shown.closure, memo.confirm, blocked, idle, host, Boolean(parent)]), () => parent
+    ["actions", JSON.stringify([card.section, shown.piSessionId, shown.instanceId, shown.closure, shown.status, blocked, idle, host, Boolean(parent)]), () => parent
       ? (host === "sheet" ? h("div", { class: "card-actions" }, h("div", { class: "card-buttons" }, h("button", { class: "btn quiet", type: "button", onclick: () => settings.close() }, "Close"))) : h("div"))
-      : cardActions(live, shown, card, { blocked, idle, host, memo })],
+      : cardActions(live, shown, card, { blocked, idle, host })],
   ]);
 }
 
@@ -2021,33 +2045,20 @@ function cardBody(live, card, memo, showSubs) {
   ];
 }
 
-/** Pi's `/compact` and `/reload` while it is idle, then the lifecycle labels, which never stop tmux or Pi. */
-function cardActions(live, shown, card, { blocked, idle, host, memo }) {
+/**
+ * Three keys: a contextual one (Resume when stopped or failed, Compact while idle), the lifecycle one (Archive… while
+ * Active, Restore otherwise), then All actions. Everything else is in the palette. Archive… opens the palette's
+ * outcome step, the one place Archive's outcomes are chosen.
+ */
+function cardActions(live, shown, card, { blocked, idle, host }) {
   const close = host === "sheet" && h("button", { class: "btn quiet", type: "button", onclick: () => settings.close() }, "Close");
-  if (memo.confirm) {
-    const frozen = memo.confirm;
-    const archive = (closure) => async () => {
-      await write(live, "archive", { piSessionId: frozen.piSessionId, section: frozen.section, ...(closure ? { closure } : {}) });
-      // The receipt says how it went; the choice is spent either way.
-      if (memo.confirm === frozen) { memo.confirm = undefined; render(false); }
-    };
-    return h("div", { class: "card-actions confirm" },
-      h("p", { class: "label" }, "Archive as"),
-      h("div", { class: "card-buttons" },
-        h("button", { class: "btn primary", type: "button", disabled: blocked, onclick: archive("done") }, "Done"),
-        h("button", { class: "btn", type: "button", disabled: blocked, onclick: archive("abandoned") }, "Abandoned"),
-        h("button", { class: "btn", type: "button", disabled: blocked, onclick: archive(undefined) }, "Archive only")),
-      h("button", { class: "btn quiet", type: "button", onclick: () => { memo.confirm = undefined; render(false); } }, "Cancel"));
-  }
-  const command = (text, label, title) => h("button", { class: "btn", type: "button", disabled: blocked, title,
-    onclick: () => write(live, "reply", { ...target(shown), text, delivery: "send" }) }, label);
-  const buttons = [];
-  if (idle) buttons.push(command("/compact", "Compact", "Summarize the conversation to free context"), command("/reload", "Reload", "Reload extensions, skills, prompts and themes"));
-  if (card.section !== "archived") buttons.push(h("button", { class: "btn", type: "button", disabled: blocked, onclick: () => { memo.confirm = { piSessionId: shown.piSessionId, section: card.section, closure: shown.closure }; render(false); } }, "Archive…"));
-  if (card.section === "active") buttons.push(h("button", { class: "btn", type: "button", disabled: blocked, onclick: () => write(live, "backlog", { piSessionId: shown.piSessionId, section: card.section }) }, "Backlog"));
-  if (card.section !== "active") buttons.push(h("button", { class: "btn", type: "button", disabled: blocked,
-    onclick: () => write(live, "restore", { piSessionId: shown.piSessionId, bucket: card.section, ...(shown.closure ? { closure: shown.closure } : {}) }) }, "Restore"));
-  return h("div", { class: "card-actions" }, h("div", { class: "card-buttons" }, buttons, close));
+  const key = (label, onclick, title) => h("button", { class: "btn", type: "button", disabled: blocked, title, onclick }, label);
+  const first = resumable(shown) ? key("Resume", () => write(live, "resume", { piSessionId: shown.piSessionId }), "Restart Pi in this session")
+    : idle ? key("Compact", () => write(live, "reply", { ...target(shown), text: "/compact", delivery: "send" }), "Summarize the conversation to free context") : undefined;
+  const second = card.section === "active" ? key("Archive…", () => openPalette({ step: "archive" }), "Archive (A)")
+    : key("Restore", () => write(live, "restore", { piSessionId: shown.piSessionId, bucket: card.section, ...(shown.closure ? { closure: shown.closure } : {}) }), "Restore active (U)");
+  const all = h("button", { class: "btn all-actions", type: "button", onclick: () => openPalette() }, "All actions", h("kbd", { class: "hint", "aria-hidden": "true" }, `${MOD}K`));
+  return h("div", { class: "card-actions" }, h("div", { class: "card-buttons" }, first, second, all), close);
 }
 
 /** A tool call's age in the card's fixed column: 12s, 4m, 2h. */
@@ -2056,18 +2067,284 @@ function ageShort(at) {
   return seconds < 60 ? `${seconds}s` : seconds < 3600 ? `${Math.floor(seconds / 60)}m` : seconds < 86_400 ? `${Math.floor(seconds / 3600)}h` : `${Math.floor(seconds / 86_400)}d`;
 }
 
+// ---- palette ----
+
+const PALETTE = "Palette";
+/** The dashboard's keys for the open session's actions; each asks the commands route first. */
+const DIRECT_KEYS = { p: "send", ">": "next-skill", a: "mark-read", A: "archive", B: "backlog", U: "restore" };
+const OUTCOMES = [["done", "Done"], ["abandoned", "Abandoned"], [undefined, "Archive only"]];
+
+/** The lifecycle section a parent sits in, from the live snapshot. */
+const sectionNow = (id) => state.snapshot?.archived?.some((row) => row.id === id) ? "archived" : state.snapshot?.backlog?.some((row) => row.id === id) ? "backlog" : "active";
+/** The open parent's row, never a subagent's view. */
+const openRow = () => route() && !childRoute() ? rows().find((row) => row.id === route()) : undefined;
+/** What an action binds: the conversation, request and lifecycle shown when it was listed. */
+const shownTarget = (row) => ({ id: row.id, title: row.title, piSessionId: row.piSessionId, instanceId: row.instanceId, requestId: row.attention?.requestId, section: sectionNow(row.id), closure: row.closure });
+const sameShown = (a, b) => a.piSessionId === b.piSessionId && a.instanceId === b.instanceId && a.section === b.section && a.closure === b.closure;
+const loadActions = (id) => getJson(`/api/commands?session=${encodeURIComponent(id)}`).then((data) => data.actions);
+
+/** Parents with a visible request, in list order. */
+const requestRows = () => shownRows().filter((row) => row.attention);
+/** The next session with a visible request after the open one, in list order, wrapping. */
+function nextRequest() {
+  const order = shownRows();
+  const at = order.findIndex((row) => row.id === route());
+  const others = requestRows().filter((row) => row.id !== route());
+  return others.find((row) => order.indexOf(row) > at) ?? others[0];
+}
+function openNextRequest() {
+  const next = nextRequest();
+  if (next) openSession(next.id); else showStatus(route() ? "No other requests" : "No requests");
+}
+
+/** One transient line for what a key could not do; it never replaces a receipt. */
+const statusLine = h("p", { class: "page-status", role: "status", hidden: true });
+document.body.append(statusLine);
+let statusTimer;
+function showStatus(text) {
+  statusLine.textContent = text;
+  statusLine.hidden = false;
+  clearTimeout(statusTimer);
+  statusTimer = setTimeout(() => { statusLine.hidden = true; }, 4_000);
+}
+
+/** Run one listed action on the target it was listed for. Writes show their receipt in the dock. */
+function runAction(action, shown) {
+  const session = { id: shown.id };
+  const bound = { piSessionId: shown.piSessionId, instanceId: shown.instanceId };
+  const reply = (text) => write(session, "reply", { ...bound, text, delivery: "send" });
+  if (action.name === "archive") { openPalette({ step: "archive", actions: state.palette?.actions, shown }); return; }
+  closePalette();
+  const run = {
+    // The chat shows the form; the first option takes focus once it is there.
+    answer: () => { state.answerFocus = shown.id; openSession(shown.id); render(false); },
+    send: () => document.querySelector(".dock textarea")?.focus(),
+    "next-skill": () => write(session, "next", { ...bound, skill: action.skill }),
+    shortcut: () => write(session, "shortcut", { ...bound, index: action.index, send: action.send }),
+    "mark-read": () => write(session, "read", { piSessionId: shown.piSessionId, requestId: shown.requestId }),
+    backlog: () => write(session, "backlog", { piSessionId: shown.piSessionId, section: shown.section }),
+    restore: () => write(session, "restore", { piSessionId: shown.piSessionId, bucket: shown.section, ...(shown.closure ? { closure: shown.closure } : {}) }),
+    "web:compact": () => reply("/compact"),
+    "web:reload": () => reply("/reload"),
+  }[action.name];
+  // A write's promise, so a direct key holds until it settles.
+  return run?.();
+}
+
+/** A direct key on the open session: the commands route decides, so the key and the palette never disagree. */
+let keyBusy = false;
+async function directKey(name) {
+  const row = openRow();
+  if (!row || keyBusy) return;
+  // The reply box is there only while the bridge takes replies: focus it at once, so the next keys are text.
+  if (name === "send" && document.querySelector(".dock textarea")) { document.querySelector(".dock textarea").focus(); return; }
+  const shown = shownTarget(row);
+  let actions;
+  // One key at a time, from the lookup to the action: a second press while it reads does nothing.
+  keyBusy = true;
+  try {
+    try { actions = await loadActions(row.id); }
+    catch (error) { showStatus(`Unavailable · ${error.message}`); return; }
+    // Act only on the screen the key was pressed on: same conversation, nothing opened, and focus still where page keys act.
+    const now = openRow();
+    if (!now || now.id !== shown.id || !sameShown(shownTarget(now), shown) || settings.open || state.models || !pageKeysAct(document.activeElement)) return;
+    const action = actions.find((item) => item.name === name);
+    if (!action) return;
+    if (!action.enabled) { showStatus(`${action.label} · ${action.reason}`); return; }
+    if (name === "archive") { openPalette({ step: "archive", actions, shown }); return; }
+    await runAction(action, shown);
+  } finally { keyBusy = false; }
+}
+
+/** Page keys act outside text fields and answer cards, as the dashboard's answer focus keeps its own keys. */
+const pageKeysAct = (el) => !(el instanceof HTMLElement) || !(el.closest("[data-answer]") || el.matches("input, textarea, select") || el.isContentEditable);
+
+/**
+ * The dashboard's `:` palette: the open session's actions, then Go, Filter and, once text is typed, Sessions. It lives
+ * in the one sheet, so it replaces any open sheet or popover. `step: "archive"` opens at Archive's three outcomes.
+ */
+function openPalette({ step, actions, shown } = {}) {
+  if (state.models) closeModels();
+  if (state.subs) closeSubs();
+  const row = openRow();
+  // Archive's step keeps the target its caller captured, never one read again from the route.
+  const entry = { shown: shown ?? (row && shownTarget(row)), actions, error: undefined, text: "", at: 0, step, reason: undefined, opener: focusKeyOf(document.activeElement) };
+  state.palette = entry;
+  openSheet(PALETTE, () => paletteShell(entry));
+  renderPalette();
+  entry.input.focus();
+  if (entry.shown && !actions) fetchActions(entry);
+}
+
+/** A stable name for a control, so focus can return to it after a render replaced the node. */
+const focusKeyOf = (el) => el instanceof HTMLElement && el !== document.body ? el.dataset.focus ?? (el.closest(".chat-band") ? "chat-find" : el.closest("#side .band, #app .band") && el.matches(".find") ? "list-find" : undefined) : undefined;
+
+function fetchActions(entry) {
+  const shown = entry.shown;
+  // Only for the target it was asked for: a replacement conversation has the same id but its own read.
+  const current = () => state.palette === entry && entry.shown === shown;
+  loadActions(shown.id).then((actions) => { if (current()) { entry.actions = actions; renderPalette(); } })
+    .catch((error) => { if (current()) { entry.error = error.message; renderPalette(); } });
+}
+
+function closePalette() {
+  if (state.palette && settings.open && settings.getAttribute("aria-label") === PALETTE) settings.close();
+  state.palette = undefined;
+}
+
+/** The field (applied filters as chips, then the text), the results, and one footer line. Built once per opening. */
+function paletteShell(entry) {
+  const chips = h("span", { class: "pal-chips" });
+  const list = h("div", { class: "pal-list", role: "listbox", id: "pal-list", "aria-label": "Results" });
+  const foot = h("p", { class: "pal-foot", role: "status" });
+  const input = h("input", { class: "pal-input", type: "text", autocomplete: "off", spellcheck: false, enterKeyHint: "go", role: "combobox", "aria-expanded": "true",
+    "aria-controls": "pal-list", "aria-label": "Find a session, action or filter", placeholder: "Type a session, action or filter",
+    oninput: (event) => { entry.text = event.target.value; entry.at = 0; entry.reason = undefined; renderPalette(); },
+    onkeydown: (event) => paletteKeys(event, entry) });
+  Object.assign(entry, { input, chips, list, foot });
+  // Touch has no Esc: a Close key at the field's end.
+  const close = h("button", { class: "link-btn pal-close", type: "button", onclick: () => settings.close() }, "Close");
+  return h("div", { class: "sheet palette" }, h("div", { class: "pal-field" }, chips, input, close), list, foot);
+}
+
+function paletteKeys(event, entry) {
+  if (event.isComposing || event.keyCode === 229) return;
+  const items = entry.items ?? [];
+  if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+    event.preventDefault();
+    if (!items.length) return;
+    entry.at = (entry.at + (event.key === "ArrowUp" ? items.length - 1 : 1)) % items.length;
+    entry.reason = undefined;
+    renderPalette();
+  } else if (event.key === "Enter") {
+    event.preventDefault();
+    if (!event.repeat && items[entry.at]) choose(entry, items[entry.at]);
+  } else if (event.key === "Backspace" && !entry.input.value && !entry.step && state.filters.length) {
+    event.preventDefault();
+    removeFilter(state.filters.at(-1));
+  } else if (event.key === "Escape" && entry.step) {
+    // From Archive's outcomes back to the list; a second Esc closes.
+    event.preventDefault();
+    entry.step = undefined;
+    entry.at = 0;
+    renderPalette();
+  }
+}
+
+/** An unavailable entry repeats its reason in the footer and does nothing else. */
+function choose(entry, item) {
+  if (item.reason) { entry.reason = item.reason; renderPalette(); return; }
+  entry.reason = undefined;
+  item.run();
+}
+
+const groupNames = () => [...new Set(rows().map((row) => row.group).filter(Boolean))].sort((a, b) => a.localeCompare(b, undefined, { sensitivity: "base" }));
+
+/** The palette's entries in order. Typed text narrows every group over label and hint; sessions then rank first. */
+function paletteItems(entry) {
+  const query = entry.text.trim().toLowerCase();
+  const hit = (...texts) => !query || texts.filter(Boolean).join("\n").toLowerCase().includes(query);
+  if (entry.step === "archive") {
+    const shown = entry.shown;
+    return OUTCOMES.filter(([, label]) => hit(label)).map(([closure, label]) => ({ group: "step", id: `o:${label}`, label, run: () => {
+      closePalette();
+      write({ id: shown.id }, "archive", { piSessionId: shown.piSessionId, section: shown.section, ...(closure ? { closure } : {}) });
+    } }));
+  }
+  const actions = entry.shown ? (entry.actions ?? []).filter((action) => hit(action.label, action.hint)).map((action) => ({
+    group: "actions", id: `a:${action.name}:${action.index ?? ""}`, label: action.label, hint: action.hint, key: action.key, reason: action.enabled ? undefined : action.reason,
+    run: () => runAction(action, entry.shown),
+  })) : [];
+  const next = nextRequest();
+  const go = [
+    { group: "go", id: "go:next", label: "Next request", detail: next?.title, key: "]", reason: next ? undefined : route() ? "No other requests" : "No requests", run: () => { closePalette(); openNextRequest(); } },
+    { group: "go", id: "go:help", label: "Help", key: "?", run: openHelp },
+  ].filter((item) => hit(item.label, item.detail));
+  const filters = [
+    ...FILTER_STATUSES.map((value) => ({ kind: "status", value })), ...FILTER_LIFECYCLES.map((value) => ({ kind: "lifecycle", value })),
+    ...groupNames().map((value) => ({ kind: "group", value })),
+  ].filter((filter) => hit(filterLabel(filter))).map((filter) => ({
+    group: "filter", id: `f:${filter.kind}:${filter.value}`, label: filterLabel(filter), on: state.filters.some((applied) => sameFilter(applied, filter)),
+    run: () => { toggleFilter(filter); renderPalette(); },
+  }));
+  const typed = entry.text.trim();
+  if (typed) filters.unshift({ group: "filter", id: "f:text", label: `Search for “${typed}”`, run: () => {
+    if (!state.filters.some((applied) => sameFilter(applied, { kind: "text", value: typed }))) toggleFilter({ kind: "text", value: typed });
+    entry.text = "";
+    entry.input.value = "";
+    entry.at = 0;
+    renderPalette();
+  } });
+  const sessions = query ? rows().filter((row) => matches(row, query)).map((row) => ({
+    group: "sessions", id: `s:${row.id}`, label: row.title, detail: row.group, session: row, run: () => { closePalette(); openSession(row.id); },
+  })) : [];
+  return query ? [...sessions, ...actions, ...go, ...filters] : [...actions, ...go, ...filters];
+}
+
+/** Re-rendered on every page render while open: the open session's lifecycle or a new request can change an entry. */
+function renderPalette() {
+  const entry = state.palette;
+  if (!entry) return;
+  if (!settings.open || settings.getAttribute("aria-label") !== PALETTE) { state.palette = undefined; return; }
+  // The palette acts on the conversation it was opened for; a replacement drops the step and reads its own actions.
+  const row = entry.shown && rows().find((item) => item.id === entry.shown.id);
+  if (entry.shown && (!row || !sameShown(shownTarget(row), entry.shown))) {
+    entry.step = undefined;
+    entry.actions = undefined;
+    entry.shown = row && shownTarget(row);
+    if (row) fetchActions(entry);
+  }
+  const items = paletteItems(entry);
+  entry.items = items;
+  entry.at = Math.max(0, Math.min(entry.at, items.length - 1));
+  const key = JSON.stringify([items.map((item) => [item.id, item.label, item.detail, item.key, item.reason, item.on]), entry.at, entry.shown?.title, Boolean(entry.actions), entry.error, entry.step, state.filters.map(filterLabel)]);
+  if (entry.key !== key) {
+    entry.key = key;
+    entry.chips.replaceChildren(...entry.step ? [] : filterChips(() => entry.input.focus()));
+    const heading = (text) => h("p", { class: "label pal-head", role: "presentation" }, text);
+    const nodes = [];
+    const headings = { step: "Archive as", actions: entry.shown?.title, go: "Go", filter: "Filter", sessions: "Sessions" };
+    let group;
+    if (entry.shown && !entry.step && !entry.text.trim() && !entry.actions) {
+      nodes.push(heading(entry.shown.title), h("p", { class: entry.error ? "pal-note receipt rejected" : "pal-note notice" }, entry.error ? `Actions unavailable · ${entry.error}` : "Loading actions…"));
+    }
+    items.forEach((item, index) => {
+      if (item.group !== group) { group = item.group; nodes.push(heading(headings[group])); }
+      const row = item.session;
+      nodes.push(h("button", { class: `pal-item${item.reason ? " off" : ""}`, type: "button", role: "option", id: `pal-${index}`, tabIndex: -1, title: item.hint,
+        "aria-selected": String(index === entry.at), "aria-disabled": item.reason ? "true" : undefined,
+        // A press keeps the caret in the field, so the phone's keyboard stays up.
+        onpointerdown: (event) => event.preventDefault(),
+        onclick: () => { entry.at = index; choose(entry, item); } },
+        row && h("span", { class: `glyph${row.attention ? " request" : row.status === "error" ? " fault" : row.status === "running" || row.status === "starting" ? " live" : ""}`, "aria-hidden": "true" },
+          row.attention ? KIND_GLYPHS[row.attention.kind] : STATUS_GLYPHS[row.status]),
+        h("span", { class: "pal-label" }, item.label),
+        item.detail && h("span", { class: item.group === "go" ? "pal-detail request" : "pal-detail" }, item.detail),
+        item.on && h("span", { class: "pal-on" }, "✓", h("span", { class: "sr" }, " applied")),
+        item.reason ? h("span", { class: "pal-why" }, item.reason) : item.key && h("kbd", { class: "pal-key" }, item.key)));
+    });
+    if (!items.length && (entry.actions || !entry.shown || entry.text.trim())) nodes.push(h("p", { class: "pal-note notice" }, "No matches"));
+    entry.list.replaceChildren(...nodes);
+    entry.list.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: "nearest" });
+  }
+  entry.input.setAttribute("aria-activedescendant", items.length ? `pal-${entry.at}` : "");
+  const foot = entry.reason ?? (desk.matches ? "↑↓ Move · Enter Run · Esc Close" : "");
+  if (entry.foot.textContent !== foot) entry.foot.textContent = foot;
+  entry.foot.classList.toggle("reason", Boolean(entry.reason));
+}
+
 // ---- render ----
 
 /** The rebuilt list keeps its scroll position, and a typed answer its focus and caret. */
 function renderList(root) {
-  const [band, list] = listView(root);
+  const [band, list, foot] = listView(root);
   const focused = document.activeElement?.dataset?.focus;
   const caret = focused && [document.activeElement.selectionStart, document.activeElement.selectionEnd];
   // The row that owns the focused control, read before the rebuild removes it.
   const owner = document.activeElement?.closest?.(".row")?.querySelector(".row-main")?.dataset.focus;
   const top = root.scrollTop;
   root.hubParts = undefined;
-  root.replaceChildren(band, list);
+  root.replaceChildren(band, list, foot);
   root.scrollTop = top;
   // A key inside a card that is no longer open (a request above it took the open card) gives focus to its row, so
   // focus never falls to the page, where page keys would act.
@@ -2133,6 +2410,7 @@ function render(listToo = true) {
     renderList(app);
     if (restore !== undefined) window.scrollTo(0, restore);
   }
+  renderPalette();
 }
 
 /** A session opened from the list marks its history entry, so its Back button can step back to that list. */
@@ -2155,6 +2433,8 @@ function onRoute() {
   state.earlier = false;
   if (state.sheet && settings.open) settings.close();
   state.sheet = undefined;
+  // The palette acts on the session it was opened for; another screen closes it.
+  if (state.palette) closePalette();
   if (state.models) closeModels();
   if (state.subs) closeSubs();
   state.subsAfter = undefined;
@@ -2200,9 +2480,19 @@ async function disablePush() {
 
 let sheetToken = 0;
 settings.addEventListener("close", () => {
+  // The event comes a task after the close: a sheet opened since then is not the one that closed.
+  if (settings.open) return;
   sheetToken += 1; state.sheet = undefined;
+  const palette = state.palette;
+  state.palette = undefined;
   if (state.models?.host === "sheet") state.models = undefined;
   if (state.subs?.host === "sheet") state.subs = undefined;
+  // The browser returns focus to the opener; a render may have replaced it, so find it again by name.
+  if (palette?.opener && (!document.activeElement || document.activeElement === document.body || settings.contains(document.activeElement))) {
+    const el = palette.opener === "list-find" ? document.querySelector("#side .band .find, #app .band:not(.chat-band) .find")
+      : palette.opener === "chat-find" ? document.querySelector(".chat-band .find") : document.querySelector(`[data-focus="${CSS.escape(palette.opener)}"]`);
+    el?.focus({ preventScroll: true });
+  }
 });
 
 // A press and release outside the sheet closes it. A drag that began inside, such as a text selection, does not.
@@ -2223,6 +2513,8 @@ settings.addEventListener("click", (event) => {
 function openSheet(name, build) {
   if (settings.getAttribute("aria-label") !== name || !settings.open) sheetToken += 1;
   const token = sheetToken;
+  // One layer: another sheet replaces the palette.
+  if (name !== PALETTE) state.palette = undefined;
   settings.setAttribute("aria-label", name);
   settings.replaceChildren(build());
   if (!settings.open) settings.showModal();
@@ -2254,16 +2546,21 @@ const HELP = "Help";
 function helpSheet() {
   const groups = desk.matches ? [
     ["Find", [
+      [[`${MOD}K`, ":", "/"], "All actions: sessions, actions and filters"],
       [["j", "k"], "Next or previous session"],
-      [["/", `${MOD}K`], "Search sessions"],
+      [["]"], "Next request"],
       roomy.matches && [[`${MOD}B`], "Show or hide the session list"],
       [["?"], "Help"],
     ]],
     ["Session", [
       [["n"], "New session"],
       [["p"], "Write a reply"],
+      [[">"], "Next skill"],
       [["i"], "Session summary"],
       [["a"], "Mark the request read"],
+      [["A"], "Archive…"],
+      [["B"], "Backlog"],
+      [["U"], "Restore active"],
       [["Esc"], "Leave a text box or close a sheet"],
     ]],
     ["Answer", [
@@ -2291,7 +2588,8 @@ function helpSheet() {
     ]],
   ] : [
     ["Find", [
-      ["⌕", "Search sessions"],
+      ["⌕", "All actions: sessions, actions and filters"],
+      ["?N › in the title bar", "Next request"],
       ["A tier mark under the title bar", "Jump to that tier"],
       ["＋", "New session"],
     ]],
@@ -2458,29 +2756,31 @@ new ResizeObserver(() => {
 }).observe(document.getElementById("stage"));
 window.addEventListener("scroll", () => { if (!restoring) anchor = readingAnchor(); }, { passive: true });
 
-// Single keys follow the terminal dashboard where it has the same action: j k / n p i ?
+// Single keys follow the terminal dashboard where it has the same action: j k / : ] n p > a A B U i ?
 document.addEventListener("keydown", (event) => {
-  // The model popover is a panel too: page keys wait while it is open.
-  if (settings.open || state.models || event.isComposing || event.altKey) return;
+  // 229: Safari's key for an input method's text. A held key acts once.
+  if (event.isComposing || event.keyCode === 229 || event.altKey) return;
   // An answer card has its own keys, as the dashboard's answer focus does; no global key acts inside it.
   if (event.target instanceof HTMLElement && event.target.closest("[data-answer]")) return;
   const mod = APPLE ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
   const key = event.key.toLowerCase();
-  if (mod && !event.shiftKey && key === "k") { event.preventDefault(); findSessions(); return; }
+  // The palette replaces any open sheet or popover; inside the palette the key does nothing more.
+  if (mod && !event.shiftKey && key === "k") { event.preventDefault(); if (!state.palette) openPalette(); return; }
+  // The model popover is a panel too: page keys wait while it is open.
+  if (settings.open || state.models) return;
   if (mod && !event.shiftKey && key === "b" && roomy.matches) { event.preventDefault(); toggleSide(); return; }
-  if (event.metaKey || event.ctrlKey) return;
+  if (event.metaKey || event.ctrlKey || event.repeat) return;
   const el = event.target;
   if (el instanceof HTMLElement && (el.matches("input, textarea, select") || el.isContentEditable)) {
-    // The search row closes itself on Escape.
     if (event.key === "Escape" && el.isConnected) el.blur();
     return;
   }
-  const run = { j: () => stepSession(1), k: () => stepSession(-1), "/": findSessions,
+  const direct = DIRECT_KEYS[event.key];
+  const run = direct ? () => directKey(direct) : { j: () => stepSession(1), k: () => stepSession(-1), "/": () => openPalette(), ":": () => openPalette(),
+    // A subagent's view is read only, as its band says; next request starts from its parent's screen.
+    "]": () => { if (!childRoute()) openNextRequest(); },
     n: () => { if (!state.stale) void openNewSession(); },
-    p: () => document.querySelector(".dock textarea")?.focus(),
     i: () => { if (route() && state.detail?.data) toggleSummary(viewKey()); },
-    // The Mark read chip's guard: the open parent's request, while the dock offers the chip and it is enabled.
-    a: () => app.querySelector(".dock .read-chip:not(:disabled)")?.click(),
     "?": openHelp }[event.key];
   if (!run) return;
   event.preventDefault();
