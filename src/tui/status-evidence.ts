@@ -23,14 +23,7 @@ export function hasUsefulStatusResult(session: RenderSession): boolean {
 
 export function statusEvidenceFields(session: RenderSession, now: number): StatusEvidenceField[] {
   const evidence = session.statusEvidence;
-  const fields: StatusEvidenceField[] = [];
-  if (!evidence) {
-    fields.push({ kind: "fact", label: "tmux", marker: glyphs.pendingStep, tone: "dim", value: "live evidence unavailable" });
-  } else {
-    fields.push(tmuxField(evidence.tmux));
-    fields.push(heartbeatField(evidence.heartbeat, now));
-    fields.push(readField(evidence.acknowledgement.state));
-  }
+  const fields = statusEvidenceFacts(evidence, now);
   const placement = placementReason(session.cockpitPlacement, session.id);
   const runtime = evidence ? runtimeReason(evidence) : undefined;
   fields.push({
@@ -43,6 +36,12 @@ export function statusEvidenceFields(session: RenderSession, now: number): Statu
   });
   fields.push(workflowField(evidence?.workflow));
   return fields;
+}
+
+/** The tmux, heartbeat and read facts from the runtime evidence alone. */
+export function statusEvidenceFacts(evidence: RuntimeStatusEvidence | undefined, now: number): StatusEvidenceField[] {
+  if (!evidence) return [{ kind: "fact", label: "tmux", marker: glyphs.pendingStep, tone: "dim", value: "live evidence unavailable" }];
+  return [tmuxField(evidence.tmux), heartbeatField(evidence.heartbeat, now), readField(evidence.acknowledgement.state)];
 }
 
 function tmuxField(tmux: NonNullable<RenderSession["statusEvidence"]>["tmux"]): StatusEvidenceField {
@@ -103,7 +102,7 @@ function runtimeReason(evidence: RuntimeStatusEvidence): string {
   }
 }
 
-function placementReason(placement: CockpitPlacementReason, selectedId: string): string {
+export function placementReason(placement: CockpitPlacementReason, selectedId: string): string {
   const owner = placement.ownerId === selectedId ? "" : ` with owner ${JSON.stringify(placement.ownerTitle)}`;
   switch (placement.kind) {
     case "archived": return `lifecycle archived${owner}`;

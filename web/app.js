@@ -6,6 +6,7 @@ import { skillMatches, toSkillCommand } from "/skill-reply.js";
 
 const STALE_MS = 10_000;
 const DETAIL_POLL_MS = 1_500;
+const USAGE_POLL_MS = 60_000;
 const FOLLOW_PX = 120;             // this close to the end, the view follows new messages
 const TIME_GAP_MS = 5 * 60_000;    // a turn shows its time only after a pause this long
 const WRITE_TIMEOUT_MS = 15_000;
@@ -62,6 +63,9 @@ const state = {
   sheet: undefined,            // the open card sheet: { id, shown? }
   cards: new Map(),            // session id -> summary page memory: { drop?, list?, confirm? } where confirm freezes the target it acts on
   undo: undefined,             // the last undoable change this page made: { token, label, sessionId, until }; page memory, never stored
+  byRepo: false,               // the list grouped by repository; page memory
+  kept: undefined,             // the conversation a page view was opened from: { id, detail, chat, sent, y }, restored on return
+  usage: { period: "30d", data: undefined, error: undefined }, // the usage screen's period and its last read; page memory
 };
 
 const app = document.getElementById("app");
@@ -82,7 +86,8 @@ const SIDE_KEY = "hub.sessionList";
 // A browser that blocks storage throws on access: the choice then lasts for the visit.
 const stored = (use) => { try { return use(localStorage); } catch { return undefined; } };
 let sideOff = stored((store) => store.getItem(SIDE_KEY)) === "off";
-const split = () => roomy.matches && !sideOff;
+// A page view (board, usage) is a full screen of its own: the list pane hides while it shows.
+const split = () => roomy.matches && !sideOff && !pageView();
 
 function h(tag, props, ...children) {
   const el = document.createElement(tag);
@@ -133,6 +138,11 @@ const route = () => ROUTE.exec(location.hash)?.[1];
 const childRoute = () => ROUTE.exec(location.hash)?.[2];
 /** What the detail shows: the parent, or `parent/child`. */
 const viewKey = () => route() && (childRoute() ? `${route()}/${childRoute()}` : route());
+/** The dashboard's views as page routes: `#/board` (from the tablet step; on a phone it shows the list) and `#/usage`. */
+const pageView = () => {
+  const view = /^#\/(board|usage)$/u.exec(location.hash)?.[1];
+  return view === "board" && !pad.matches ? undefined : view;
+};
 const clock = () => new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 const draftKey = (session) => `${session.id}:${session.piSessionId ?? ""}`;
 
@@ -161,6 +171,7 @@ function ageSince(at) {
 
 let events;
 let connectedAt = 0;
+let shownLimits;
 
 /** iOS can leave a suspended page's stream open but silent, and EventSource only retries a closed one. */
 function connect() {
@@ -175,6 +186,9 @@ function connect() {
     loadInlineQuestions();
     render();
     if (wasStale && route()) void loadDetail();
+    // The usage screen's Limits follow the band's quota: a changed quota reads them again, an unrelated fleet change does not.
+    const limits = JSON.stringify(state.snapshot.limits ?? null);
+    if (limits !== shownLimits) { shownLimits = limits; if (pageView() === "usage") void loadUsage(); }
   });
   events.addEventListener("ping", () => { state.lastEventAt = Date.now(); });
 }
@@ -442,8 +456,8 @@ function receiptLine(sessionId) {
 const manyGroups = () => new Set(rows().map((row) => row.group)).size > 1;
 
 /** The title line's right side, in the dashboard's order: `↳N`, hidden child requests, model tag, step short, age. */
-function titleFacts(session) {
-  const step = session.closure ? CLOSURE_LABELS[session.closure] : session.stepShort || session.step;
+function titleFacts(session, withStep = true) {
+  const step = withStep && (session.closure ? CLOSURE_LABELS[session.closure] : session.stepShort || session.step);
   return [
     session.runningSubagents ? h("span", { class: "live mono" }, `↳${session.runningSubagents}`) : undefined,
     session.hiddenChildRequests ? h("span", { class: "request" }, `?${session.hiddenChildRequests} child`) : undefined,
@@ -508,7 +522,8 @@ function microRow(parent, child) {
 /** A child matches what its micro row shows: name and text. */
 const childMatches = (child, query) => [child.name, child.text].filter(Boolean).join("\n").toLowerCase().includes(query);
 
-function listRow(session, openCard) {
+/** `board`: a board card, the same row without its step (the lane is the step), its group (the subheading) or subagents. */
+function listRow(session, openCard, board = false) {
   const attention = session.attention;
   const fault = session.status === "error";
   const live = session.status === "running" || session.status === "starting";
@@ -521,14 +536,16 @@ function listRow(session, openCard) {
   const answer = attention?.kind === "question" && !stepper && !(open && split());
   const queries = textQueries();
   const query = queries.length > 0;
-  const children = session.children ?? [];
+  const children = board ? [] : session.children ?? [];
   // A search shows the matching children unless its own fold says otherwise; without a search, the saved fold.
   const treeOpen = query ? searchFolds.get(session.id) ?? (unfolded.has(session.id) || children.some((child) => childHit(child, queries))) : unfolded.has(session.id);
   const shown = !treeOpen ? [] : !query || unfolded.has(session.id) || searchFolds.get(session.id) ? children : children.filter((child) => childHit(child, queries));
   // As on the dashboard's roster: the group tells same-titled sessions apart once there is more than one.
-  const group = session.group && (attention || manyGroups()) && h("span", { class: "group" }, session.group);
+  const group = !board && session.group && (attention || manyGroups()) && h("span", { class: "group" }, session.group);
   const main = h("a", { class: `row-main${answer ? " has-key" : ""}`, href: `#/s/${session.id}`, "data-focus": `row:${session.id}`, "aria-current": open ? "page" : undefined, onclick: openFromList },
-    h("div", { class: "head" }, glyph, h("span", { class: "title" }, session.title), group, h("span", { class: "fill" }), titleFacts(session)),
+    h("div", { class: "head" }, glyph, h("span", { class: "title" }, session.title), group, h("span", { class: "fill" }), titleFacts(session, !board),
+      // Stacked lanes keep each card's place in the workflow as printed text; columns are the place.
+      board && session.steps?.length ? h("span", { class: "board-rail mono" }, session.steps.map((step) => `${STEP_MARKS[step.state]}${step.short}`).join(" ")) : undefined),
     // The stepper asks the question itself, so the row does not repeat it.
     !stepper && statusRow(session, answer));
   // The key shows what is visible: a search can reveal children without unfolding the saved fold, and then the key
@@ -543,7 +560,7 @@ function listRow(session, openCard) {
     } },
     expanded ? "▾" : "▸") : undefined;
   // Micro rows sit outside the parent's row, so its plate and stripe never cover a child.
-  const micro = shown.length || (treeOpen && session.moreChildren) ? h("li", { class: "micro-host" }, h("ul", { class: "micro-list" }, shown.map((child) => microRow(session, child)),
+  const micro = !board && (shown.length || (treeOpen && session.moreChildren)) ? h("li", { class: "micro-host" }, h("ul", { class: "micro-list" }, shown.map((child) => microRow(session, child)),
     treeOpen && session.moreChildren ? h("li", {}, h("button", { class: "micro more", type: "button", onclick: () => openAllSubs(session.id) }, `+ ${session.moreChildren} more`)) : undefined)) : undefined;
   const key = answer && h("button", { class: "answer-key", type: "button", "aria-label": `Answer ${session.title}`, onclick: () => openSession(session.id) }, h("span", { class: "key-face" }, "Answer"));
   const plate = attention || fault;
@@ -789,8 +806,19 @@ function removeFilter(filter) {
 /** The applied filters as removable chips, in the order applied: in the meter row and in the palette's field. */
 function filterChips(after) {
   // The hit box is 44px of padding around a small face, so the chip sits on the count's line at the count's size.
-  return state.filters.map((filter) => h("button", { class: "filter-chip", type: "button", "aria-label": `Remove ${filterLabel(filter)}`, onclick: () => { removeFilter(filter); after?.(); } },
-    h("span", { class: "chip-face" }, h("span", { class: "chip-label" }, chipLabel(filter)), h("span", { class: "chip-x", "aria-hidden": "true" }, "×"))));
+  const chip = (name, label, remove) => h("button", { class: "filter-chip", type: "button", "aria-label": `Remove ${name}`, onclick: () => { remove(); after?.(); } },
+    h("span", { class: "chip-face" }, h("span", { class: "chip-label" }, label), h("span", { class: "chip-x", "aria-hidden": "true" }, "×")));
+  return [...state.filters.map((filter) => chip(filterLabel(filter), chipLabel(filter), () => removeFilter(filter))),
+    // Grouping is not a filter, but it is removed the same way.
+    state.byRepo && chip(REPO_GROUPING, "By repo", () => toggleRepo())].filter(Boolean);
+}
+
+const REPO_GROUPING = "Group by repo";
+/** `v`: the list under repository headings instead of tiers; filters and search still apply. */
+function toggleRepo() {
+  state.byRepo = !state.byRepo;
+  render();
+  renderPalette();
 }
 
 /** The tightest quota window across accounts, as one band chip. */
@@ -799,7 +827,7 @@ function quotaChip(limits) {
   if (!windows.length) return undefined;
   const tight = windows.reduce((a, b) => b.left < a.left ? b : a);
   const label = `${tight.stale ? "~" : ""}${tight.left}%`;
-  return h("button", { class: `quota${tight.left <= QUOTA_LOW ? " low" : ""}`, type: "button", "aria-label": `Limits, ${tight.left}% left`, onclick: () => openSheet("Limits", () => limitsSheet(state.snapshot?.limits ?? [])) }, label);
+  return h("button", { class: `quota${tight.left <= QUOTA_LOW ? " low" : ""}`, type: "button", "aria-label": `Limits, ${tight.left}% left`, onclick: () => openView("usage") }, label);
 }
 
 
@@ -838,8 +866,23 @@ function toggleSide() {
  */
 const folded = (tier) => !filtering() && tier !== "needs-you" && tier !== "new" && state.collapsed.has(tier);
 
-/** The list's sections after the filters: tiers, then Backlog, then Archived. */
+/** The list's sections: by tier, or by repository with tier order inside each; Backlog and Archived follow either way. */
 function listSections() {
+  const sections = tierSections();
+  if (!state.byRepo) return sections;
+  const repos = new Map();
+  for (const section of sections.filter((item) => item.tier !== "backlog" && item.tier !== "archived")) {
+    for (const session of section.sessions) {
+      const key = session.repo?.key ?? "";
+      if (!repos.has(key)) repos.set(key, { tier: `repo:${key}`, repo: session.repo?.label ?? "", sessions: [] });
+      repos.get(key).sessions.push(session);
+    }
+  }
+  return [...[...repos.values()].sort((a, b) => a.repo.localeCompare(b.repo)), ...sections.filter((item) => item.tier === "backlog" || item.tier === "archived")];
+}
+
+/** The list's tiers after the filters: the tiers, then Backlog, then Archived. */
+function tierSections() {
   const snapshot = state.snapshot;
   return [...snapshot?.tiers ?? [],
     ...snapshot?.backlog?.length ? [{ tier: "backlog", sessions: snapshot.backlog }] : [],
@@ -881,20 +924,23 @@ function openSession(id) {
 function fleetMeter(root) {
   const tiers = state.snapshot?.tiers ?? [];
   if (!tiers.length && !filtering()) return undefined;
-  const listed = new Map(listSections().map((section) => [section.tier, section.sessions.length]));
+  const listed = new Map(tierSections().map((section) => [section.tier, section.sessions.length]));
   const total = tiers.reduce((sum, tier) => sum + tier.sessions.length, 0);
   const shown = tiers.reduce((sum, tier) => sum + (listed.get(tier.tier) ?? 0), 0);
   return h("div", { class: "fleet-row" }, h("span", { class: "fleet", role: "group", "aria-label": "Fleet" }, tiers.map(({ tier }) => {
     const mark = FLEET_MARKS[tier];
     const count = listed.get(tier) ?? 0;
-    return count ? h("button", { class: `fleet-group ${tier}`, type: "button", "data-tier": tier, "aria-label": `${count} ${TIER_LABELS[tier].toLowerCase()}`, onclick: () => showTier(root, tier) },
-      count > FLEET_GROUP_MARKS ? `${mark}${count}` : mark.repeat(count)) : undefined;
+    const marks = count > FLEET_GROUP_MARKS ? `${mark}${count}` : mark.repeat(count);
+    const name = `${count} ${TIER_LABELS[tier].toLowerCase()}`;
+    // Grouped by repo there are no tier headings to jump to: the meter is a reading.
+    return !count ? undefined : state.byRepo ? h("span", { class: `fleet-group ${tier}`, role: "img", "aria-label": name }, marks)
+      : h("button", { class: `fleet-group ${tier}`, type: "button", "data-tier": tier, "aria-label": name, onclick: () => showTier(root, tier) }, marks);
   })), h("span", { class: "fleet-count", role: "status" }, shown < total ? `${shown}/${total} · ${total - shown} hidden` : `${total} session${total === 1 ? "" : "s"}`),
-  filtering() && h("span", { class: "filter-chips", role: "group", "aria-label": "Filters" }, filterChips()));
+  (filtering() || state.byRepo) && h("span", { class: "filter-chips", role: "group", "aria-label": "Filters" }, filterChips()));
 }
 
 function showTier(root, tier) {
-  if (!listSections().some((section) => section.tier === tier)) return;
+  if (!tierSections().some((section) => section.tier === tier)) return;
   if (folded(tier)) { state.collapsed.delete(tier); render(); }
   const head = root.querySelector(`.tier-head[data-tier="${tier}"]`);
   const band = root.querySelector(".band");
@@ -929,6 +975,16 @@ function listView(root) {
   else if (!snapshot.tiers.length) list.append(h("p", { class: "empty" }, "No active sessions."));
   const openCard = openStepper();
   for (const tier of sections) {
+    if (tier.repo !== undefined) {
+      // A repository's heading: its name, then how many of its listed rows ask and how many failed.
+      const asks = tier.sessions.filter((session) => session.attention).length;
+      const faults = tier.sessions.filter((session) => !session.attention && session.status === "error").length;
+      list.append(h("h2", { class: "tier-head repo-head", "data-focus": `repo:${tier.tier}`, tabIndex: -1 }, tier.repo || "—",
+        asks ? [" ", h("span", { class: "tier-count request" }, `?${asks}`)] : undefined,
+        faults ? [" ", h("span", { class: "tier-count fault" }, `×${faults}`)] : undefined));
+      list.append(h("ul", {}, tier.sessions.map((session) => listRow(session, openCard))));
+      continue;
+    }
     // A filter shows every match; folding returns when it is cleared.
     const collapsible = !filtering() && tier.tier !== "needs-you" && tier.tier !== "new";
     const collapsed = folded(tier.tier);
@@ -1982,6 +2038,22 @@ function toggleSummary(id) {
   openCard(id);
 }
 
+const detailsLine = (details) => [details.heartbeat, details.read, details.tmux, details.placement && `placed: ${details.placement}`].filter(Boolean).join(" · ");
+
+/** Details in the summary: page memory per session, folded at rest. */
+function toggleDetails(memo) {
+  memo.details = !memo.details;
+  render(false);
+}
+
+/** The summary shows: its sheet, the drop-down, or the margin card holding focus (before that, `i` moves focus to it). */
+function summaryOpen() {
+  if (state.sheet && settings.open && settings.getAttribute("aria-label") === CARD_SHEET) return true;
+  const placed = placedCard();
+  if (!placed?.isConnected) return false;
+  return inMargin(placed) ? placed.contains(document.activeElement) : placed.classList.contains("open");
+}
+
 function openCard(id) {
   state.sheet = { id };
   renderCardSheet();
@@ -2027,7 +2099,8 @@ function syncCard(root, host) {
   const idle = shown.canInteract && !unavailable && interaction?.messageDelivery === "idle";
   // Separate parts: a live update to the body never rebuilds the buttons under a tap.
   sync(root, [
-    ["body", JSON.stringify([card, liveSection, live.steps, live.ticketId, live.subtitle, live.closure, memo.list, Boolean(parent)]), () => h("div", { class: "card-body" }, cardBody(live, card, memo, !parent && liveSection !== "archived" && (() => openSubs(detail.id))))],
+    ["body", JSON.stringify([card, liveSection, live.steps, live.ticketId, live.subtitle, live.closure, memo.list, Boolean(parent), Boolean(detail.data.details), memo.details]),
+      () => h("div", { class: "card-body" }, cardBody(live, card, memo, !parent && liveSection !== "archived" && (() => openSubs(detail.id)), detail.data.details))],
     // In the page the dock beside it shows the receipt.
     ["receipt", JSON.stringify(state.receipts.get(detail.id) ?? null), host === "sheet" && state.receipts.has(detail.id) && (() => receiptLine(live.id))],
     // A subagent's card changes nothing: only the sheet's Close.
@@ -2035,6 +2108,9 @@ function syncCard(root, host) {
       ? (host === "sheet" ? h("div", { class: "card-actions" }, h("div", { class: "card-buttons" }, h("button", { class: "btn quiet", type: "button", onclick: () => settings.close() }, "Close"))) : h("div"))
       : cardActions(live, shown, card, { blocked, idle, host })],
   ]);
+  // The heartbeat's age changes on every read: only the line's text follows it, so the Details key keeps focus.
+  const line = root.querySelector(".details-line");
+  if (line && detail.data.details) { const text = detailsLine(detail.data.details); if (line.textContent !== text) line.textContent = text; }
 }
 
 /** A disclosure inside the card: a quiet key that unfolds a field and survives live updates. */
@@ -2057,7 +2133,7 @@ function listWindow(list, all) {
  * The summary's fields, each fact once: the readout owns state, step place, tasks, context and model, and the
  * conversation owns the request and the latest message, so none of those show here. A label never shows without a value.
  */
-function cardBody(live, card, memo, showSubs) {
+function cardBody(live, card, memo, showSubs, details) {
   const field = (label, ...value) => h("div", { class: "card-field" }, h("span", { class: "card-label" }, label), h("div", { class: "card-value" }, ...value));
   const fields = [];
   if (card.goal) fields.push(field("GOAL", card.goal));
@@ -2103,6 +2179,12 @@ function cardBody(live, card, memo, showSubs) {
       ? h("div", { class: "card-field" }, h("button", { class: "card-label sub-key", type: "button", "aria-label": `SUB, ${card.subagents.length} subagents`, onclick: showSubs }, "SUB ›"),
           h("div", { class: "card-value" }, h("span", {}, value)))
       : field("SUB", h("span", {}, value)));
+  }
+  // Last, folded at rest: the dashboard's `i` facts as one muted line.
+  if (details) {
+    fields.push(h("div", { class: "card-field" },
+      h("button", { class: "card-label sub-key details-key", type: "button", "aria-expanded": String(Boolean(memo.details)), onclick: () => toggleDetails(memo) }, `Details ${memo.details ? "▾" : "▸"}`),
+      h("div", { class: "card-value" }, memo.details ? h("span", { class: "muted details-line" }, detailsLine(details)) : undefined)));
   }
   const lifecycle = card.section === "archived" ? `Archived${live.closure ? ` · ${CLOSURE_LABELS[live.closure]}` : ""}` : card.section === "backlog" ? "Backlog" : undefined;
   const context = [live.ticketId, live.subtitle].filter(Boolean).join(" · ");
@@ -2456,6 +2538,8 @@ function paletteItems(entry) {
   const next = nextRequest();
   const go = [
     { group: "go", id: "go:next", label: "Next request", detail: next?.title, key: "]", reason: next ? undefined : route() ? "No other requests" : "No requests", run: () => { closePalette(); openNextRequest(); } },
+    { group: "go", id: "go:board", label: "Board", key: "S", reason: pad.matches ? undefined : "Needs a wider screen", run: () => openView("board") },
+    { group: "go", id: "go:usage", label: "Usage", key: "u", run: () => openView("usage") },
     { group: "go", id: "go:help", label: "Help", key: "?", run: openHelp },
   ].filter((item) => hit(item.label, item.detail));
   const filters = [
@@ -2465,6 +2549,7 @@ function paletteItems(entry) {
     group: "filter", id: `f:${filter.kind}:${filter.value}`, label: filterLabel(filter), on: state.filters.some((applied) => sameFilter(applied, filter)),
     run: () => { toggleFilter(filter); renderPalette(); },
   }));
+  if (hit(REPO_GROUPING)) filters.push({ group: "filter", id: "f:repo", label: REPO_GROUPING, key: "v", on: state.byRepo, run: toggleRepo });
   const typed = entry.text.trim();
   if (typed) filters.unshift({ group: "filter", id: "f:text", label: `Search for “${typed}”`, run: () => {
     if (!state.filters.some((applied) => sameFilter(applied, { kind: "text", value: typed }))) toggleFilter({ kind: "text", value: typed });
@@ -2546,6 +2631,154 @@ function renderPalette() {
   entry.foot.classList.toggle("reason", Boolean(entry.reason));
 }
 
+// ---- views: the dashboard's board and usage, read only ----
+
+const VIEW_TITLES = { board: "Board", usage: "Usage" };
+const USAGE_PERIODS = [["24h", "24h"], ["7d", "7 days"], ["30d", "30 days"], ["90d", "90 days"], ["all", "All"]];
+const CONFIG_USAGE = "https://github.com/masta-g3/pi-agent-hub/blob/main/docs/CONFIG.md#usage-snapshot";
+
+/**
+ * Open a view in its own history entry. The conversation it is opened from is kept as it was (detail, transcript,
+ * replies shown before Pi records them, scroll), so Back, Esc, Close and the view's key return to it with its draft.
+ */
+function openView(view) {
+  // A write in flight holds its conversation, as the direct keys do: its answer may open another screen.
+  if (route() && (keyBusy || state.pending.has(route()))) return;
+  if (pageView() === view) { closeView(); return; }
+  if (view === "board" && !pad.matches) { showStatus("Board · Needs a wider screen"); return; }
+  if (!pageView()) {
+    // Tied to the history entry the view was opened from, so only a return to that entry restores it.
+    const token = `${Date.now()}:${Math.random()}`;
+    state.kept = route() && state.detail ? { token, id: viewKey(), detail: state.detail, chat: state.chat, sent: state.sent, y: window.scrollY } : undefined;
+    if (state.kept) history.replaceState({ ...history.state, kept: token }, "", location.hash);
+  }
+  if (state.palette) closePalette();
+  history.pushState({ view: true }, "", `#/${view}`);
+  onRoute();
+}
+
+/** Back to the screen the view was opened from: one history step when the view pushed it, else the list. */
+function closeView() {
+  if (history.state?.view) { history.back(); return; }
+  history.replaceState(null, "", "#/");
+  onRoute();
+}
+
+/** A view's band, as the mockups draw it: Usage steps back with ‹ and keeps its period keys; the board closes with ✕. */
+function viewBand(view, extra) {
+  const close = (face) => h("button", { class: `view-close${face === "‹" ? " back" : " icon-btn"}`, type: "button", "aria-label": `Close ${view}`, title: "Close (Esc)", onclick: closeView }, face);
+  return h("header", { class: "band view-band" }, h("div", { class: "band-row" },
+    view === "usage" && close("‹"),
+    h("h1", { class: "band-name" }, VIEW_TITLES[view]),
+    extra,
+    h("button", { class: "icon-btn find", type: "button", "aria-label": "Search", title: `All actions (${MOD}K)`, onclick: () => openPalette() }, "⌕"),
+    connection(true),
+    view === "board" && close("✕")), staleBanner());
+}
+
+function renderView(view) {
+  if (view === "board") {
+    sync(app, [["band", JSON.stringify([state.stale, view]), () => viewBand("board")], ["board", JSON.stringify([state.snapshot?.board ?? null, rows()]), () => boardView()]]);
+    fitRows(app.hubParts.get("board").el);
+  } else {
+    const entry = state.usage;
+    sync(app, [["band", JSON.stringify([state.stale, view, entry.period]), () => viewBand("usage", periodKeys(entry))],
+      ["usage", JSON.stringify([entry.period, entry.data ?? null, entry.error]), () => usageView(entry)]]);
+  }
+}
+
+/**
+ * The dashboard's board: one lane per workflow step (an empty one keeps its heading), then OTHER ACTIVE; cards are the
+ * list's rows, grouped under muted group subheadings. Read only: a tap opens the session; nothing here is stored.
+ */
+function boardView() {
+  const byId = new Map(rows().map((row) => [row.id, row]));
+  const board = state.snapshot?.board;
+  if (!state.snapshot) return h("main", { class: "board" }, h("p", { class: "empty" }, "Loading sessions…"));
+  if (!board) return h("main", { class: "board" }, h("p", { class: "empty" }, "No workflow sessions are Active."));
+  return h("main", { class: "board" }, board.lanes.map((lane) => {
+    const cards = lane.sessions.map((id) => byId.get(id)).filter(Boolean);
+    const groups = new Map();
+    for (const card of cards) { if (!groups.has(card.group)) groups.set(card.group, []); groups.get(card.group).push(card); }
+    return h("section", { class: `lane${cards.length ? "" : " empty-lane"}`, "aria-label": lane.title },
+      h("h2", { class: "lane-head" }, h("span", { class: "lane-name mono" }, lane.short ?? lane.title), " ", h("span", { class: "tier-count" }, String(lane.count))),
+      [...groups].map(([group, items]) => [
+        group ? h("p", { class: "gsub" }, group) : undefined,
+        h("ul", {}, items.map((card) => listRow(card, undefined, true))),
+      ]));
+  }));
+}
+
+/** The period keys in the band: they change Spend, Models and Projects, never Limits. */
+function periodKeys(entry) {
+  return h("span", { class: "periods", role: "group", "aria-label": "Period" }, USAGE_PERIODS.map(([period, label]) => h("button", { class: "chip period", type: "button",
+    "aria-pressed": String(entry.period === period), onclick: () => { if (entry.period !== period) { entry.period = period; entry.error = undefined; render(false); void loadUsage(); } } }, label)));
+}
+
+let usageToken = 0;
+async function loadUsage() {
+  const entry = state.usage;
+  const token = usageToken += 1;
+  try {
+    const data = await getJson(`/api/usage?period=${entry.period}`);
+    if (token === usageToken) { entry.data = data; entry.error = undefined; }
+    // A failed read keeps the last data; the period it was for still shows only its Limits.
+  } catch (error) { if (token === usageToken) entry.error = error.message; }
+  if (pageView() === "usage") render(false);
+}
+
+/** The dashboard's Limits words for a pace (`renderLimits()` in src/tui/usage-view.ts), with its run-out clock time. */
+function paceWords(window) {
+  if (window.pace === "ahead") return `fast: runs out ≈ ${window.runOutAt ? clockTime(window.runOutAt) : "soon"}`;
+  return window.pace === "under" ? "room to spare" : window.pace === "on" ? "on pace" : undefined;
+}
+/** As the dashboard's `resetTime()`: 24-hour time, with the weekday when more than a day away. */
+const clockTime = (at) => new Intl.DateTimeFormat("en", { ...(at - Date.now() > 86_400_000 ? { weekday: "short" } : {}), hour: "2-digit", minute: "2-digit", hour12: false }).format(at);
+
+const dollars = (n) => `$${n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+
+/** The dashboard's `u` as one column: Limits, Spend with one bar strip, Models, Projects, then when it was updated. */
+function usageView(entry) {
+  const data = entry.data;
+  const main = (...children) => h("main", { class: "usage" }, ...children);
+  if (entry.error && !data) return main(h("p", { class: "receipt rejected" }, `Unavailable · ${entry.error}`));
+  if (!data) return main(h("p", { class: "notice" }, "Loading usage…"));
+  if (!data.limits && !data.total) return main(h("p", { class: "notice" }, "No usage data. Install pi-accounts to publish it. ", h("a", { class: "link", href: CONFIG_USAGE, target: "_blank", rel: "noreferrer" }, "Usage snapshot")));
+  const heading = (name, right) => h("h2", { class: "usage-head" }, h("span", {}, name), right);
+  const table = (cls, head, items) => h("table", { class: cls }, h("thead", {}, h("tr", {}, head.map((label, index) => h("th", { scope: "col", class: index ? "num" : undefined }, label)))),
+    h("tbody", {}, items.map((cells) => h("tr", {}, cells.map((cell, index) => index ? h("td", { class: "num" }, cell) : h("th", { scope: "row" }, cell))))));
+  const cost = (value) => value === null ? "—" : dollars(value);
+  const limits = data.limits ?? [];
+  // Spend, Models and Projects only for the chosen period; Limits ignore it.
+  const current = data.period === entry.period;
+  const max = Math.max(0, ...(data.buckets ?? []).map((bucket) => bucket.cost));
+  return main(
+    limits.length ? [heading("Limits"), h("div", { class: "usage-limits" }, limits.map((account) => account.windows.length ? account.windows.map((window, index) => h("div", { class: `usage-limit${window.left <= QUOTA_LOW ? " low" : ""}` },
+      h("span", { class: "usage-account" }, index ? "" : `${account.stale ? "~" : ""}${account.label}`),
+      h("span", { class: "usage-window mono" }, window.label),
+      h("span", { class: "usage-meter", role: "img", "aria-label": `${window.left}% left` }, meter(window.left, 100, window.left <= QUOTA_LOW), h("span", { class: "count" }, `${window.left}% left`)),
+      h("span", { class: "usage-reset muted" }, [window.resetAt && window.resetAt > Date.now() ? `resets in ${untilLabel(window.resetAt - Date.now())}` : undefined,
+        paceWords(window)].filter(Boolean).join(" · "))))
+      : h("div", { class: "usage-limit" }, h("span", { class: "usage-account" }, account.label), h("span", { class: "usage-reset usage-none muted" }, "No quota windows."))))] : undefined,
+    data.total && !current ? h("p", { class: entry.error ? "receipt rejected" : "notice" }, entry.error ? `Unavailable · ${entry.error}` : "Loading…") : undefined,
+    data.total && current ? [
+      heading("Spend", h("span", { class: "usage-spend-total" }, dollars(data.total.cost), data.total.savings !== undefined ? h("span", { class: "muted" }, ` · cache saved ${dollars(data.total.savings)}`) : undefined)),
+      // One strip of cells, one per bucket: no canvas, no inline style. Each cell's height is one of eight steps.
+      h("div", { class: "usage-bars", role: "img", "aria-label": `${data.buckets.length} ${data.period === "24h" ? "hours" : data.period === "all" ? "weeks" : "days"}` },
+        data.buckets.map((bucket) => h("i", { class: `h${max ? Math.max(bucket.cost > 0 ? 1 : 0, Math.round(bucket.cost / max * METER_CELLS)) : 0}`, title: `${bucket.key}${bucket.endKey ? `–${bucket.endKey}` : ""} · ${dollars(bucket.cost)}` }))),
+      heading("Models"),
+      data.models.length ? table("usage-models", ["", "messages", "input", "output", "cache", "cost"], data.models.map((row) => [row.name, String(row.messages), tokenCount(row.input), tokenCount(row.output), tokenCount(row.cache), cost(row.cost)]))
+        : h("p", { class: "notice" }, "No usage in this period."),
+      heading("Projects"),
+      data.projectsUnavailable ? h("p", { class: "notice" }, "Not available for 24h")
+        : data.projects.length ? table("usage-projects", ["", "sessions", "tokens", "cost"], data.projects.map((row) => [row.name, String(row.sessions), tokenCount(row.tokens), cost(row.cost)]))
+        : h("p", { class: "notice" }, "No usage in this period."),
+    ] : undefined,
+    // The age ticks in the page (see the clock below); the route sends only the time.
+    h("p", { class: "usage-foot muted" }, data.updatedAt !== undefined ? ["Updated ", h("span", { class: "usage-age", "data-at": String(data.updatedAt) }, ageSince(data.updatedAt))] : undefined,
+      data.producers?.length ? `${data.updatedAt !== undefined ? " · " : ""}${data.producers.join(", ")}` : undefined));
+}
+
 // ---- render ----
 
 /** The rebuilt list keeps its scroll position, and a typed answer its focus and caret. */
@@ -2586,7 +2819,10 @@ let sideY = 0;
 function render(listToo = true) {
   // A subagent's view is its own screen; the list and its open row stay on the parent.
   const id = viewKey();
+  const view = pageView();
+  const screen = view ? `view:${view}` : id;
   const beside = split();
+  document.body.classList.toggle("view-board", view === "board");
   let restore;
   if (beside !== shownSplit) {
     shownSplit = beside;
@@ -2594,18 +2830,18 @@ function render(listToo = true) {
     document.body.classList.toggle("split", beside);
     side.replaceChildren();
     // An open session stays as it is: its reply box keeps focus and caret. Only the list changes place.
-    if (!id) { app.hubParts = undefined; app.replaceChildren(); }
+    if (!screen) { app.hubParts = undefined; app.replaceChildren(); }
     shownHeight = 0;
     listToo = true;
     if (beside) { renderList(side); side.scrollTop = sideY; }
   }
-  if (id !== shownRoute) {
+  if (screen !== shownRoute) {
     listToo = true;
-    // The list keeps its place across a visit to a session. Beside the chat it has its own scroll.
+    // The list keeps its place across a visit to a session or a view. Beside the chat it has its own scroll.
     if (beside) restore = undefined;
     else if (!shownRoute) state.listY = window.scrollY;
-    else if (!id) restore = state.listY;
-    shownRoute = id;
+    else if (!screen) restore = state.listY;
+    shownRoute = screen;
     app.hubParts = undefined;
     app.replaceChildren();
     shownHeight = 0;
@@ -2617,7 +2853,8 @@ function render(listToo = true) {
   const count = state.snapshot?.requestCount ?? 0;
   document.title = count ? `(${count}) Hub` : "Hub";
   if (beside && listToo) renderList(side);
-  if (id) renderDetail();
+  if (view) renderView(view);
+  else if (id) renderDetail();
   else if (beside) { if (!app.firstChild) app.replaceChildren(idlePane()); }
   else {
     renderList(app);
@@ -2639,10 +2876,14 @@ function openFromList(event) {
 
 function onRoute() {
   const id = viewKey();
-  state.detail = id ? { id } : undefined;
+  // Back from a view to the conversation it was opened from: that conversation as it was left.
+  const kept = id && state.kept?.id === id && history.state?.kept === state.kept.token ? state.kept : undefined;
+  // Kept until the reader is back on that conversation or on the list, so a card opened from the board and Back keep it.
+  if (kept || (!id && !pageView())) state.kept = undefined;
+  state.detail = kept ? kept.detail : id ? { id } : undefined;
   // The transcript and unrecorded replies belong to the screen that was left.
-  state.chat = undefined;
-  state.sent = [];
+  state.chat = kept?.chat;
+  state.sent = kept?.sent ?? [];
   state.earlier = false;
   if (state.sheet && settings.open) settings.close();
   state.sheet = undefined;
@@ -2652,7 +2893,9 @@ function onRoute() {
   if (state.subs) closeSubs();
   state.subsAfter = undefined;
   render();
+  if (kept && !kept.chat?.following) window.scrollTo(0, kept.y);
   if (id) void loadDetail();
+  if (pageView() === "usage") void loadUsage();
 }
 
 // ---- notifications ----
@@ -2736,21 +2979,6 @@ function openSheet(name, build) {
 
 const closeButton = () => h("button", { class: "btn quiet", type: "button", onclick: () => settings.close() }, "Close");
 
-function limitsSheet(limits) {
-  return h("div", { class: "sheet" }, h("h2", {}, "Limits"),
-    limits.map((account) => h("section", { class: "limit" },
-      h("div", { class: "limit-head" }, h("span", { class: "option-label" }, account.label), account.stale && h("span", { class: "notice" }, "stale")),
-      account.windows.map((window) => {
-        const fill = h("span", { class: "bar-fill" });
-        fill.style.width = `${window.left}%`;
-        return h("div", { class: `limit-row${window.left <= QUOTA_LOW ? " low" : ""}` },
-          h("span", { class: "limit-label" }, window.label),
-          h("span", { class: "bar", "aria-hidden": "true" }, fill),
-          h("span", { class: "limit-left" }, `${window.left}% left`, window.resetAt && window.resetAt > Date.now() ? ` · resets in ${untilLabel(window.resetAt - Date.now())}` : ""));
-      }))),
-    closeButton());
-}
-
 const HELP = "Help";
 /**
  * A static reference, grouped as the dashboard's Help: with a hardware keyboard every key, right-aligned; on touch the
@@ -2793,6 +3021,12 @@ function helpSheet() {
       [["Enter"], "In a typed answer, next question, or send once all are answered"],
       [["Esc"], "Leave the field, then the question"],
     ]],
+    ["Views", [
+      pad.matches && [["S"], "Workflow board"],
+      [["u"], "Usage"],
+      [["v"], "Group the list by repo"],
+      [["Esc"], "Close the board or usage"],
+    ]],
     ["Model", [
       [["↑", "↓"], "Choose a model"],
       [["←", "→"], "Choose the thinking level"],
@@ -2823,6 +3057,10 @@ function helpSheet() {
       ["An option", "Choose it and move on"],
       ["Type an answer, then Return", "Next question, or send once all are answered"],
       ["Add a note", "A note for the agent; never an answer"],
+    ]],
+    ["Views", [
+      ["The quota in the title bar", "Usage"],
+      ["⌕, then Board or Usage", "The workflow board (from 760 wide) or usage"],
     ]],
     ["Reply", [
       ["A step chip", "Fill the box with that step"],
@@ -2995,6 +3233,7 @@ document.addEventListener("keydown", (event) => {
     if (event.key === "Escape" && el.isConnected) el.blur();
     return;
   }
+  if (event.key === "Escape" && pageView()) { event.preventDefault(); closeView(); return; }
   const direct = DIRECT_KEYS[event.key];
   const run = direct ? () => directKey(direct) : { j: () => stepSession(1), k: () => stepSession(-1), "/": () => openPalette(), ":": () => openPalette(),
     // A subagent's view is read only, as its band says; next request starts from its parent's screen.
@@ -3002,7 +3241,15 @@ document.addEventListener("keydown", (event) => {
     n: () => { if (!state.stale) void openNewSession(); },
     // The page's own Undo: the token it holds names the change, not the open session.
     z: () => { if (state.undo && !childRoute()) void undoLast(); },
-    i: () => { if (route() && state.detail?.data) toggleSummary(viewKey()); },
+    // With the summary open, `i` folds its Details, as the dashboard's `i`; otherwise it opens the summary.
+    i: () => {
+      if (!route() || !state.detail?.data || pageView()) return;
+      if (state.detail.data.details && summaryOpen()) toggleDetails(cardMemo(state.detail.id));
+      else toggleSummary(viewKey());
+    },
+    S: () => openView("board"),
+    u: () => openView("usage"),
+    v: () => { if (!pageView()) toggleRepo(); },
     "?": openHelp }[event.key];
   if (!run) return;
   event.preventDefault();
@@ -3017,6 +3264,7 @@ document.addEventListener("visibilitychange", () => {
 setInterval(() => {
   watchConnection();
   for (const el of document.querySelectorAll(".activity-time")) el.textContent = runTime(Number(el.dataset.since));
+  for (const el of document.querySelectorAll(".usage-age")) el.textContent = ageSince(Number(el.dataset.at));
 }, 1_000);
 window.addEventListener("scroll", () => {
   const chat = state.chat;
@@ -3028,5 +3276,7 @@ window.addEventListener("scroll", () => {
   if (following && chat.newMessages) goToEnd();
 }, { passive: true });
 setInterval(() => { if (route() && !document.hidden && !state.stale && !state.pending.size && !detailLoading) void loadDetail(); }, DETAIL_POLL_MS);
+// Spend and history can change without the band's quota: an open Usage screen reads again now and then.
+setInterval(() => { if (pageView() === "usage" && !document.hidden && !state.stale) void loadUsage(); }, USAGE_POLL_MS);
 connect();
 onRoute();

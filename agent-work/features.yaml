@@ -2058,7 +2058,7 @@
   - agent-work/tickets/web-parity/design-spec.md
   completed_at: '2026-11-29'
 - id: web-parity-005
-  status: pending
+  status: done
   title: Board and usage
   subtitle: Board, repo grouping, usage, details
   description: The web app shows a read-only workflow board, groups the list by repo,
@@ -2067,11 +2067,12 @@
   created_at: '2026-11-29'
   depends_on:
   - web-parity-004
-  plan_file: agent-work/plans/web-parity-005.md
+  plan_file: agent-work/history/20261129_web-parity-005_board_and_usage.md
   references:
   - agent-work/plans/web-parity-000.md
   - agent-work/decks/web-parity-mockups.html
   - agent-work/tickets/web-parity/design-spec.md
+  completed_at: '2026-11-29'
 - id: web-parity-006
   status: pending
   title: Dashboard turn controls

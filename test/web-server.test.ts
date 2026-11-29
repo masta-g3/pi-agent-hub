@@ -857,3 +857,70 @@ test("an undo token expires after ten minutes", async () => {
     assert.equal(h.undone.length, 0);
   }, [asking()], () => clock);
 });
+
+test("usage returns the dashboard's aggregation for each period, bounded, with limits and pace", async () => {
+  const { aggregateUsage, mergeUsageSnapshots, parseUsageSnapshot, mergeUsageBuckets, usagePace, USAGE_PERIODS } = await import("../src/core/usage.js");
+  const { usageFixture, USAGE_NOW } = await import("./usage-fixture.js");
+  const data = mergeUsageSnapshots([parseUsageSnapshot(usageFixture(), USAGE_NOW)!]);
+  await withServer(async (h) => {
+    h.usage = data;
+    for (const period of USAGE_PERIODS) {
+      const body = await (await fetch(`${h.base}/api/usage?period=${period}`)).json() as any;
+      const models = aggregateUsage(data, period, "cost", "models", USAGE_NOW);
+      const projects = aggregateUsage(data, period, "cost", "projects", USAGE_NOW);
+      assert.equal(body.period, period);
+      assert.equal(body.total.cost, models.total.estimated);
+      assert.equal(body.total.tokens, models.total.tokens);
+      assert.equal(body.total.savings, models.total.savings);
+      assert.deepEqual(body.buckets.map((bucket: any) => bucket.cost), mergeUsageBuckets(models.buckets, 30).map((bucket) => bucket.total));
+      assert.ok(body.buckets.length <= 30);
+      assert.ok(body.models.length <= 12);
+      const first = models.breakdown[0]!;
+      assert.deepEqual(body.models[0], { name: first.name, messages: first.messages, input: first.input, output: first.output, cache: first.cacheRead + first.cacheWrite, cost: first.unpriced ? null : first.estimated });
+      if (period === "24h") {
+        assert.equal(body.projects, undefined);
+        assert.equal(body.projectsUnavailable, true);
+      } else {
+        assert.deepEqual(body.projects[0], { name: "pi-agent-hub", sessions: projects.breakdown[0]!.sessions, tokens: projects.breakdown[0]!.tokens, cost: projects.breakdown[0]!.estimated });
+      }
+    }
+    const all = await (await fetch(`${h.base}/api/usage?period=90d`)).json() as any;
+    assert.ok(all.models.some((row: any) => row.cost === null), "an unpriced model has no cost");
+    assert.equal(all.producers[0], "pi-accounts");
+    assert.equal(all.updatedAt, USAGE_NOW);
+    const codex = all.limits.find((account: any) => account.label === "Codex 1");
+    assert.deepEqual(codex.windows[0], { label: "5h", left: 72, resetAt: USAGE_NOW + 5_400_000, pace: usagePace(data.accounts[0]!.windows[0]!, USAGE_NOW)!.kind });
+    assert.equal(all.limits.find((account: any) => account.label === "Claude 2").windows.length, 0);
+  }, [asking()], () => USAGE_NOW);
+});
+
+test("usage caps its rows and buckets, rejects an unknown period and is empty without data", async () => {
+  await withServer(async (h) => {
+    assert.deepEqual(await (await fetch(`${h.base}/api/usage?period=24h`)).json(), {});
+    const day = (n: number) => new Date(Date.UTC(2026, 10, 2) - n * 86_400_000).toISOString().slice(0, 10);
+    h.usage = { accounts: [], producers: ["p"], hiddenTimeZones: 0, histories: [{ generatedAt: 1, source: "s", timeZone: "UTC", providers: [], hourly: [],
+      daily: Array.from({ length: 40 }, (_, n) => ({ day: day(n), provider: "x", model: `m${n}`, messages: 1, input: 1, output: 1, cacheRead: 0, cacheWrite: 0, cost: 0, estimatedCost: n })),
+      projects: [...Array.from({ length: 40 }, (_, n) => ({ day: day(0), project: `/p/${n}`, sessions: 1, messages: 1, tokens: n, cost: 0, estimatedCost: n })),
+        { day: day(0), project: "C:\\work\\win-repo", sessions: 1, messages: 1, tokens: 1, cost: 0, estimatedCost: 100 }] }] };
+    const body = await (await fetch(`${h.base}/api/usage?period=90d`)).json() as any;
+    assert.equal(body.models.length, 12);
+    assert.equal(body.projects.length, 12);
+    assert.equal(body.projects[0].name, "win-repo", "the last folder only, for either separator");
+    assert.ok(body.projects.every((row: any) => !/[\\/]/u.test(row.name)));
+    assert.equal(body.buckets.length, 30);
+    assert.equal(body.limits, undefined);
+    assert.equal((await fetch(`${h.base}/api/usage?period=1y`)).status, 400);
+    assert.equal((await fetch(`${h.base}/api/usage`)).status, 400);
+  }, [asking()], () => Date.UTC(2026, 10, 2, 12));
+});
+
+test("the snapshot's limits carry no pace, which moves with the clock", async () => {
+  await withServer(async (h) => {
+    h.usage = { accounts: [{ producer: "p", id: "a", provider: "x", label: "C", fetchedAt: 1_000, windows: [{ id: "5h", label: "5h", remainingPercent: 41, resetAt: 9_000, durationMs: 18_000 }] }], histories: [], producers: ["p"], hiddenTimeZones: 0 };
+    const response = await fetch(`${h.base}/api/events`);
+    const reader = response.body!.getReader();
+    const snapshot = JSON.parse(/data: (.*)\n/u.exec(new TextDecoder().decode((await reader.read()).value))![1]!);
+    await reader.cancel();
+    assert.equal("pace" in snapshot.limits[0].windows[0], false);
+  });
+});
