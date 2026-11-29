@@ -2158,3 +2158,12 @@
   priority: 3
   created_at: '2026-11-29'
   discovered_from: web-parity-003
+- id: web-025
+  status: pending
+  title: Fork request guard
+  subtitle: One fork per repeated request
+  description: The web server creates one fork when the same fork request arrives
+    twice, so a retry after a lost response cannot make a second session.
+  priority: 3
+  created_at: '2026-11-29'
+  discovered_from: web-parity-008
