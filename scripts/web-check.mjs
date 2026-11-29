@@ -38,6 +38,7 @@ const browser = await chromium.launch(process.env.PLAYWRIGHT_CHROME ? { executab
 const { createWebServer } = await import(pathToFileURL(join(repo, "dist/src/web/server.js")).href);
 const { readConversation } = await import(pathToFileURL(join(repo, "dist/src/core/conversation.js")).href);
 const { DELIVERY_UNCONFIRMED } = await import(pathToFileURL(join(repo, "dist/src/core/session-interaction.js")).href);
+const { applySessionUndo } = await import(pathToFileURL(join(repo, "dist/src/core/session-undo.js")).href);
 
 // ---- in-memory fleet ----
 
@@ -61,7 +62,7 @@ function reset(sessions) {
       { provider: "anthropic", id: "claude-opus-4-5", name: "Claude Opus 4.5", levels: ["off", "minimal", "low", "medium", "high", "xhigh"] },
       { provider: "anthropic", id: "claude-sonnet-5", levels: ["off", "low", "medium", "high"] },
       { provider: "openai", id: "gpt-plain", levels: ["off"] },
-    ], failEarlier: undefined, readDelayMs: 0, openReads: 0, maxOpenReads: 0, next: 0,
+    ], failEarlier: undefined, readDelayMs: 0, openReads: 0, maxOpenReads: 0, next: 0, undoable: false, forkNote: undefined, actionError: undefined,
   };
   web?.publish();
 }
@@ -81,6 +82,13 @@ function fill(id, count, at) {
 }
 
 function change(mutate) { mutate(); web.publish(); }
+/** Change the fleet as a registry write would, answering with the rows before and after when `world.undoable` is set. */
+function written(mutate) {
+  const before = world.sessions;
+  change(mutate);
+  return world.undoable ? { before, after: world.sessions } : undefined;
+}
+const failing = () => { if (world.actionError) throw new Error(world.actionError); };
 const held = () => new Promise((resolve) => { world.hold = resolve; });
 
 web = createWebServer({
@@ -128,7 +136,12 @@ web = createWebServer({
     world.calls.push(`model:${target.managedId}:${choice.provider}/${choice.model}:${choice.thinking ?? ""}`);
     if (world.modelError) throw new Error(world.modelError);
   },
-  async acknowledge(id, requestId) { world.calls.push(`ack:${id}:${requestId}`); },
+  async acknowledge(id, requestId) {
+    world.calls.push(`ack:${id}:${requestId}`);
+    // The older checks keep a request on screen after Mark read; only an undo check applies it.
+    if (!world.undoable) return undefined;
+    return written(() => { world.sessions = world.sessions.map((row) => row.id === id ? { ...row, acknowledgedAt: Date.now(), ...(requestId ? { dismissedRequestId: requestId } : {}) } : row); });
+  },
   async touch() {},
   // Read at each detail, so a check can run without one.
   get shortcuts() { return world.noShortcuts ? [] : [{ key: "c", send: "/skill:commit", label: "Commit" }]; },
@@ -136,6 +149,40 @@ web = createWebServer({
   async resume(id) {
     world.calls.push(`resume:${id}`);
     change(() => { world.sessions = world.sessions.map((row) => row.id === id ? { ...row, status: "idle" } : row); });
+  },
+  async restart(id, mode, expected) {
+    world.calls.push(`restart:${id}:${mode}:${expected.piSessionId}`);
+    failing();
+    change(() => { world.sessions = world.sessions.map((row) => row.id === id ? { ...row, status: "idle", ...(mode === "new" ? { piSessionId: `pi-${id}-new`, interaction: { version: 1, instanceId: `inst-${id}-new` } } : {}) } : row); });
+  },
+  async fork(id, input, expected) {
+    world.calls.push(`fork:${id}:${input.group}:${input.compact ?? false}:${expected.piSessionId}`);
+    if (world.hold === null) await held();
+    failing();
+    const source = world.sessions.find((row) => row.id === id);
+    const forkId = `fork${world.next += 1}`;
+    change(() => { world.sessions = [...world.sessions, session(forkId, { title: `Fork · ${source.title}`, group: input.group ?? source.group })]; });
+    return { id: forkId, ...(world.forkNote ? { note: world.forkNote } : {}) };
+  },
+  async rename(id, title, expected) {
+    world.calls.push(`rename:${id}:${title}:${expected.piSessionId}`);
+    failing();
+    change(() => { world.sessions = world.sessions.map((row) => row.id === id ? { ...row, title } : row); });
+  },
+  async moveGroup(id, group, expected) {
+    world.calls.push(`group:${id}:${group}:${expected.piSessionId}`);
+    failing();
+    return written(() => { world.sessions = world.sessions.map((row) => row.id === id ? { ...row, group } : row); });
+  },
+  async deleteSession(id, title, expected) {
+    world.calls.push(`delete:${id}:${title}:${expected.piSessionId}`);
+    failing();
+    change(() => { world.sessions = world.sessions.filter((row) => row.id !== id && row.parentId !== id); });
+  },
+  async undo(take) {
+    const undo = take();
+    world.calls.push(`undo:${undo.label}`);
+    change(() => { world.sessions = applySessionUndo(world.sessions, undo, Date.now()); });
   },
   newSession: {
     options: () => ({ repos: ["/src/alpha", "/src/beta"], groups: ["default", "ui"] }),
@@ -149,15 +196,16 @@ web = createWebServer({
   lifecycle: {
     async archive(id, closure, expected) {
       world.calls.push(`archive:${id}:${closure}:${expected.piSessionId}`);
-      change(() => { world.sessions = world.sessions.map((row) => row.id === id ? { ...row, bucket: "archived", bucketChangedAt: Date.now(), ...(closure ? { closure } : {}) } : row); });
+      return written(() => { world.sessions = world.sessions.map((row) => row.id === id ? { ...row, bucket: "archived", bucketChangedAt: Date.now(), ...(closure ? { closure } : {}) } : row); });
     },
     async backlog(id, expected) {
       world.calls.push(`backlog:${id}:${expected.piSessionId}`);
-      change(() => { world.sessions = world.sessions.map((row) => row.id === id ? { ...row, bucket: "backlog", bucketChangedAt: Date.now() } : row); });
+      return written(() => { world.sessions = world.sessions.map((row) => row.id === id ? { ...row, bucket: "backlog", bucketChangedAt: Date.now() } : row); });
     },
     async restore(id, expected) {
       world.calls.push(`restore:${id}:${expected.piSessionId}:${expected.bucket}:${expected.closure}`);
-      change(() => { world.sessions = world.sessions.map((row) => { if (row.id !== id) return row; const { bucket, bucketChangedAt, closure, ...rest } = row; return rest; }); });
+      if (world.hold === null) await held();
+      return written(() => { world.sessions = world.sessions.map((row) => { if (row.id !== id) return row; const { bucket, bucketChangedAt, closure, ...rest } = row; return rest; }); });
     },
   },
   usage: () => world.usage,
@@ -2913,10 +2961,11 @@ check("⌘K, : and / open the palette with the open session's actions first, the
     const heads = await palette(wide).locator(".pal-head").allTextContents();
     assert.deepEqual(heads, ["Project Notes", "Go", "Filter"], "no Sessions until text is typed");
     const labels = await palette(wide).locator(".pal-item .pal-label").allTextContents();
-    assert.deepEqual(labels.slice(0, 8), ["Reply", "Next: /review", "Commit", "Mark read", "Archive…", "Backlog", "Restore active", "Compact"]);
-    for (const label of ["Reload Pi", "Next request", "Help", "Status: Waiting", "Lifecycle: Archived", "Group: default"]) assert.ok(labels.includes(label), label);
-    // Never in this ticket: 008's actions and the dashboard-only ones.
-    for (const label of ["Rename…", "Move group…", "Restart choices…", "Fork…", "Delete…", "Undo", "Open in Pi", "Skills…", "Pin next free slot"]) assert.equal(labels.includes(label), false, label);
+    assert.deepEqual(labels.slice(0, 15), ["Reply", "Next: /review", "Commit", "Rename…", "Move group…", "Restart…", "Fork…", "Fork and compact…", "Mark read", "Archive…", "Backlog", "Restore active", "Compact", "Reload Pi", "Delete…"]);
+    for (const label of ["Next request", "Help", "Status: Waiting", "Lifecycle: Archived", "Group: default"]) assert.ok(labels.includes(label), label);
+    // Dashboard-only, and Undo while this page holds no token.
+    for (const label of ["Restart choices…", "Open in Pi", "Skills…", "Pin next free slot"]) assert.equal(labels.includes(label), false, label);
+    assert.equal(labels.some((label) => label.startsWith("Undo")), false);
     // The dashboard's keys at the right.
     assert.equal(await palItem(wide, /^Reply/u).locator("kbd").textContent(), "p");
     assert.equal(await palItem(wide, /^Archive…/u).locator("kbd").textContent(), "A");
@@ -3044,6 +3093,305 @@ check("B, A, U, >, a and p act on the open session, do nothing while typing, and
   });
 });
 
+// ---- session actions ----
+
+/** The text step's field: one label per step, matched exactly. */
+const stepField = (page, label) => palette(page).getByLabel(label, { exact: true });
+
+check("Rename… and Move group… are text steps: Enter submits, Esc returns, the typed text never filters, and each shows its receipt", async (page) => {
+  await desktop(page, async (wide) => {
+    reset([session("a", { title: "Project Notes" }), session("b", { group: "ui" })]);
+    await open(wide, "/#/s/a");
+    await reply(wide).waitFor();
+    await wide.locator("#app .band-name").click();
+    await wide.keyboard.press("R");
+    const name = stepField(wide, "New name");
+    await name.waitFor();
+    assert.equal(await name.evaluate((el) => el === document.activeElement), true);
+    assert.equal(await name.inputValue(), "Project Notes");
+    // The current title is selected, as in the dashboard: typing replaces it.
+    assert.deepEqual(await name.evaluate((el) => [el.selectionStart, el.selectionEnd]), [0, "Project Notes".length]);
+    assert.equal(await palField(wide).isVisible(), false, "the palette's own field hides");
+    // Esc returns to the list with nothing sent; a second Esc closes.
+    await wide.keyboard.press("Escape");
+    await palItem(wide, /^Rename…/u).waitFor();
+    await palItem(wide, /^Rename…/u).click();
+    // Blank and over-long text cannot be sent; a pasted value is never cut short.
+    const renameKey = palette(wide).getByRole("button", { name: "Rename", exact: true });
+    await stepField(wide, "New name").fill("   ");
+    assert.equal(await renameKey.isDisabled(), true);
+    await stepField(wide, "New name").fill("é".repeat(121));
+    assert.equal(await stepField(wide, "New name").inputValue(), "é".repeat(121));
+    assert.equal(await renameKey.isDisabled(), true);
+    await wide.keyboard.press("Enter");
+    assert.equal(await palette(wide).count(), 1, "Enter with over-long text does nothing");
+    await stepField(wide, "New name").fill("Better notes");
+    assert.equal(await palette(wide).locator(".pal-item").count(), 0, "typing never shows the action list");
+    await wide.keyboard.press("Enter");
+    await palette(wide).waitFor({ state: "detached" });
+    await wide.locator(".dock").getByText(/^Accepted · Renamed/u).waitFor();
+    assert.deepEqual(world.calls, ["rename:a:Better notes:pi-a"]);
+    // Move group: the fleet's other groups are choices under the field.
+    await wide.locator("#app .band-name").click();
+    await wide.keyboard.press("g");
+    const groupField = stepField(wide, "Move to group");
+    await groupField.waitFor();
+    // Named, with a placeholder that says what may be typed, and the session's group now as muted text.
+    assert.equal(await groupField.getAttribute("placeholder"), "Type a new or existing group");
+    assert.equal(await groupField.inputValue(), "");
+    const now = palette(wide).locator(".pal-step-now");
+    assert.equal(await now.textContent(), "Now in default");
+    const [nowColor, mutedColor] = await now.evaluate((el) => {
+      const probe = document.body.appendChild(Object.assign(document.createElement("span"), { style: "color: var(--muted)" }));
+      const colors = [getComputedStyle(el).color, getComputedStyle(probe).color];
+      probe.remove();
+      return colors;
+    });
+    assert.equal(nowColor, mutedColor, "the current group reads muted");
+    await palette(wide).getByRole("group", { name: "Groups" }).getByRole("button", { name: "ui" }).click();
+    assert.equal(await stepField(wide, "Move to group").inputValue(), "ui");
+    await palette(wide).getByRole("button", { name: "Move", exact: true }).click();
+    await assertSoon(() => assert.equal(world.calls.at(-1), "group:a:ui:pi-a"));
+    // A refusal is a rejected receipt.
+    world.actionError = "linked ticket owns the session name";
+    await wide.locator("#app .band-name").click();
+    await wide.keyboard.press("R");
+    await stepField(wide, "New name").fill("Other");
+    await wide.keyboard.press("Enter");
+    await wide.locator(".dock").getByText("Rejected · linked ticket owns the session name").waitFor();
+  });
+});
+
+check("Restart… offers two rows, and the summary's slot shows it for a stopped session", async (page) => {
+  reset([session("a", { status: "stopped", interaction: undefined })]);
+  await open(page, "/#/s/a");
+  await page.getByRole("button", { name: "Session a, session card" }).click();
+  await card(page).getByRole("button", { name: "Restart…" }).click();
+  await palette(page).getByText("Restart", { exact: true }).waitFor();
+  assert.deepEqual(await palette(page).locator(".pal-item .pal-label").allTextContents(), ["Resume conversation", "New conversation"]);
+  await palItem(page, "New conversation").click();
+  await page.locator(".dock").getByText(/^Accepted · New conversation/u).waitFor();
+  assert.deepEqual(world.calls, ["restart:a:new:pi-a"]);
+});
+
+check("Fork… opens the new session with its receipt, and a fork-and-compact note shows in it", async (page) => {
+  await desktop(page, async (wide) => {
+    reset([session("a", { title: "Project Notes", group: "beta" })]);
+    await open(wide, "/#/s/a");
+    await reply(wide).waitFor();
+    await wide.locator("#app .band-name").click();
+    await wide.keyboard.press("f");
+    const group = stepField(wide, "Fork into group");
+    await group.waitFor();
+    assert.equal(await group.inputValue(), "beta");
+    await wide.keyboard.press("Enter");
+    await wide.locator("#app .band-name", { hasText: "Fork · Project Notes" }).waitFor();
+    assert.match(await wide.evaluate(() => location.hash), /^#\/s\/fork\d+$/u);
+    await wide.locator(".dock").getByText(/^Accepted · Forked/u).waitFor();
+    assert.equal(world.calls.at(-1), "fork:a:beta:false:pi-a");
+    // Fork and compact: a later step that failed is named in the receipt, and the new session still opens.
+    await open(wide, "/#/s/a");
+    await reply(wide).waitFor();
+    world.forkNote = "Forked; compaction did not finish: fork compaction timed out";
+    await wide.locator("#app .band-name").click();
+    await wide.keyboard.press("F");
+    await stepField(wide, "Fork and compact into group").fill("ui");
+    await wide.keyboard.press("Enter");
+    await wide.locator(".dock").getByText("Forked; compaction did not finish: fork compaction timed out").waitFor();
+    assert.equal(world.calls.at(-1), "fork:a:ui:true:pi-a");
+    assert.notEqual(await wide.evaluate(() => location.hash), "#/s/a");
+  });
+});
+
+check("at 810 and 390, Delete… is the session's last action, under a rule, and the only one in the error tone", async (page) => {
+  for (const viewport of [{ width: 810, height: 700 }, VIEWPORT]) {
+    reset([session("a", { title: "Project Notes", workflow: PAL_WORKFLOW }), session("b")]);
+    world.skills = [{ name: "review", description: "" }];
+    await page.setViewportSize(viewport);
+    await open(page, "/#/s/a");
+    await reply(page).waitFor();
+    await page.locator(".chat-band").getByRole("button", { name: "Search" }).click();
+    await palItem(page, /^Delete…/u).waitFor();
+    const facts = await palette(page).locator(".pal-list").evaluate((list) => {
+      const probe = document.body.appendChild(Object.assign(document.createElement("span"), { style: "color: var(--error)" }));
+      const error = getComputedStyle(probe).color;
+      probe.remove();
+      // The session's group: the items between its heading and the next heading.
+      const group = [];
+      let inSession = false;
+      for (const node of list.children) {
+        if (node.classList.contains("pal-head")) { if (inSession) break; inSession = node.textContent === "Project Notes"; continue; }
+        if (inSession && node.classList.contains("pal-item")) group.push(node);
+      }
+      const all = [...list.querySelectorAll(".pal-item")];
+      return {
+        last: group.at(-1)?.querySelector(".pal-label").textContent,
+        rule: getComputedStyle(group.at(-1)).borderTopStyle,
+        tone: getComputedStyle(group.at(-1)).color === error,
+        others: all.filter((item) => item !== group.at(-1) && [item, ...item.querySelectorAll("*")].some((el) => getComputedStyle(el).color === error)).map((item) => item.textContent),
+      };
+    });
+    assert.deepEqual(facts, { last: "Delete…", rule: "solid", tone: true, others: [] }, `at ${viewport.width}`);
+    await page.keyboard.press("Escape");
+  }
+});
+
+check("the palette's fork step sends one request for a double press, a held Enter and a press during the write", async (page) => {
+  await desktop(page, async (wide) => {
+    reset([session("a", { title: "Project Notes" })]);
+    await open(wide, "/#/s/a");
+    await reply(wide).waitFor();
+    const forks = () => world.calls.filter((call) => call.startsWith("fork:")).length;
+    // A double press on Fork.
+    world.hold = null;
+    await wide.locator("#app .band-name").click();
+    await wide.keyboard.press("f");
+    await stepField(wide, "Fork into group").waitFor();
+    await palette(wide).getByRole("button", { name: "Fork", exact: true }).dblclick();
+    await assertSoon(() => assert.equal(forks(), 1));
+    // A press during the write: the key, the step and the palette are refused while it is in flight.
+    await wide.keyboard.press("f");
+    await wide.waitForTimeout(300);
+    if (await palette(wide).count()) { await wide.keyboard.press("Enter"); await wide.keyboard.press("Enter"); }
+    await wide.waitForTimeout(300);
+    assert.equal(forks(), 1, "nothing while the first fork is in flight");
+    world.hold();
+    world.hold = undefined;
+    await wide.locator("#app .band-name", { hasText: "Fork · Project Notes" }).waitFor();
+    // A held Enter in the field: repeats are dropped and the palette closes with the first.
+    await open(wide, "/#/s/a");
+    await reply(wide).waitFor();
+    await wide.locator("#app .band-name").click();
+    await wide.keyboard.press("f");
+    await stepField(wide, "Fork into group").waitFor();
+    for (let n = 0; n < 5; n += 1) await wide.keyboard.down("Enter");
+    await wide.keyboard.up("Enter");
+    await wide.waitForTimeout(500);
+    assert.equal(forks(), 2, "one more fork for the held Enter");
+  });
+});
+
+check("Delete… is last, under a rule, and needs its second key; Keep deletes nothing and Delete returns to the list", async (page) => {
+  reset([session("a", { title: "Project Notes", status: "running" }), session("b", { status: "running" })]);
+  await open(page);
+  await page.locator(".row .title", { hasText: "Project Notes" }).click();
+  await reply(page).waitFor();
+  await page.locator(".chat-band").getByRole("button", { name: "Search" }).click();
+  const remove = palItem(page, /^Delete…/u);
+  await remove.waitFor();
+  const labels = await palette(page).locator(".pal-item").evaluateAll((items) => items.filter((item) => !item.closest(".pal-head")).map((item) => item.querySelector(".pal-label").textContent));
+  assert.equal(labels[labels.indexOf("Delete…") - 1], "Reload Pi", "Delete is the session's last action");
+  const [tone, rule, error] = await remove.evaluate((el) => [getComputedStyle(el).color, getComputedStyle(el).borderTopStyle, getComputedStyle(document.documentElement).getPropertyValue("--error").trim()]);
+  assert.equal(rule, "solid");
+  assert.ok(error, "the theme has an error tone");
+  assert.notEqual(tone, await palItem(page, /^Rename…/u).evaluate((el) => getComputedStyle(el).color), "Delete reads in another tone");
+  await remove.click();
+  await palette(page).getByText("Delete stops this session and its subagents and forgets them in Hub. Pi conversations stay on disk.").waitFor();
+  await palette(page).locator(".pal-step-title", { hasText: "Project Notes" }).waitFor();
+  // Keep, with a finger's press: nothing is deleted.
+  await press(page, palette(page).getByRole("button", { name: "Keep" }));
+  await palette(page).waitFor({ state: "detached" });
+  await page.waitForTimeout(200);
+  assert.deepEqual(world.calls, []);
+  await page.locator(".chat-band").getByRole("button", { name: "Search" }).click();
+  await palItem(page, /^Delete…/u).click();
+  const reads = [];
+  page.on("request", (request) => { if (new URL(request.url()).pathname === "/api/sessions/a") reads.push(request.url()); });
+  let deletedAt = 0;
+  page.on("response", (response) => { if (response.url().endsWith("/api/sessions/a/delete")) deletedAt = reads.length; });
+  await press(page, palette(page).getByRole("button", { name: "Delete", exact: true }));
+  await assertSoon(() => assert.deepEqual(world.calls, ["delete:a:Project Notes:pi-a"]));
+  // Back at the list, which no longer holds the session.
+  await page.locator(".row .title", { hasText: "Session b" }).waitFor();
+  assert.equal(await page.evaluate(() => location.hash), "");
+  assert.equal(await page.locator(".row .title", { hasText: "Project Notes" }).count(), 0);
+  await page.locator(".page-status", { hasText: "Deleted · Project Notes" }).waitFor();
+  await page.waitForTimeout(2_000);
+  assert.equal(reads.length, deletedAt, "no read of the removed session after its delete");
+  assert.equal(await page.getByText("This session is no longer in the inbox.").count(), 0);
+  assert.equal(await page.locator(".receipt.rejected").count(), 0);
+});
+
+check("the direct keys R g r f F d z run the same entries and do nothing while typing", async (page) => {
+  await desktop(page, async (wide) => {
+    reset([session("a")]);
+    world.undoable = true;
+    await open(wide, "/#/s/a");
+    await reply(wide).waitFor();
+    await reply(wide).click();
+    await wide.keyboard.type("RgrfFdz");
+    assert.equal(await reply(wide).inputValue(), "RgrfFdz");
+    await wide.keyboard.press("Control+u");
+    await wide.keyboard.press("Escape");
+    assert.equal(await palette(wide).count(), 0);
+    for (const [key, heading] of [["R", "Rename"], ["g", "Move group"], ["r", "Restart"], ["f", "Fork"], ["F", "Fork and compact"], ["d", "Delete"]]) {
+      await wide.locator("#app .band-name").click();
+      await wide.keyboard.press(key);
+      await palette(wide).locator(".pal-head", { hasText: new RegExp(`^${heading}$`, "u") }).waitFor();
+      await wide.keyboard.press("Escape");
+      await wide.keyboard.press("Escape");
+      await palette(wide).waitFor({ state: "detached" });
+    }
+    assert.deepEqual(world.calls.filter((call) => !call.startsWith("models:")), []);
+    // z with nothing to undo does nothing; after a Backlog it undoes it.
+    await wide.keyboard.press("z");
+    await wide.waitForTimeout(200);
+    assert.deepEqual(world.calls.filter((call) => !call.startsWith("models:")), []);
+    await wide.keyboard.press("B");
+    await wide.locator(".dock").getByText("Backlog · Undo").waitFor();
+    await wide.locator("#app .band-name").click();
+    await wide.keyboard.press(`${MOD_KEY}+k`);
+    await palItem(wide, /^Undo: Backlog/u).waitFor();
+    assert.equal(await palItem(wide, /^Undo: Backlog/u).locator("kbd").textContent(), "z");
+    await wide.keyboard.press("Escape");
+    await palette(wide).waitFor({ state: "detached" });
+    await wide.keyboard.press("z");
+    await wide.locator(".dock").getByText("Undone · Backlog").waitFor();
+    assert.equal(world.calls.at(-1), "undo:Backlog");
+    assert.equal(world.sessions[0].bucket, undefined);
+    // z after the window, even if its timer were late, sends nothing.
+    await wide.keyboard.press("B");
+    await wide.locator(".dock").getByText("Backlog · Undo").waitFor();
+    await wide.evaluate(() => { const now = Date.now; Date.now = () => now() + 9_000; });
+    const before = world.calls.length;
+    await wide.keyboard.press("z");
+    await wide.waitForTimeout(300);
+    assert.equal(world.calls.length, before, "an expired token is not sent");
+    // While a write is in flight, a step key opens nothing.
+    world.hold = null;
+    await wide.keyboard.press("U");
+    await assertSoon(() => assert.equal(world.calls.at(-1)?.startsWith("restore:"), true));
+    await wide.keyboard.press("R");
+    await wide.waitForTimeout(300);
+    assert.equal(await palette(wide).count(), 0, "no step while the session's write is in flight");
+    world.hold();
+    world.hold = undefined;
+  });
+});
+
+check("Undo restores an archived session from its receipt, and is gone after 8 seconds", async (page) => {
+  reset([session("a"), session("b")]);
+  world.undoable = true;
+  await open(page, "/#/s/a");
+  await reply(page).waitFor();
+  await page.locator(".chat-band").getByRole("button", { name: "Search" }).click();
+  await palItem(page, /^Archive…/u).click();
+  await palItem(page, "Done").click();
+  const undo = page.locator(".dock .receipt").getByRole("button", { name: "Undo" });
+  await page.locator(".dock").getByText("Archived · Done · Undo").waitFor();
+  await press(page, undo);
+  await page.locator(".dock").getByText("Undone · Archived · Done").waitFor();
+  assert.equal(world.calls.at(-1), "undo:Archived · Done");
+  assert.equal(world.sessions.find((row) => row.id === "a").bucket, undefined);
+  // A second change offers Undo again, for eight seconds only.
+  await page.locator(".chat-band").getByRole("button", { name: "Search" }).click();
+  await palItem(page, /^Backlog/u).click();
+  await undo.waitFor();
+  await page.waitForTimeout(8_300);
+  assert.equal(await undo.count(), 0);
+  await page.locator(".dock").getByText("Backlog", { exact: true }).waitFor();
+});
+
 check("Answer in the palette opens the conversation at its form", async (page) => {
   await desktop(page, async (wide) => {
     reset([session("ask", { status: "waiting", ...attention("question", "r1", "Which layout?") }), session("b")]);
@@ -3149,7 +3497,7 @@ check("the summary has at most three action keys, and they stay in view at 760",
   await open(page, "/#/s/s");
   await page.getByRole("button", { name: "Session s, session card" }).click();
   await card(page).getByRole("button", { name: /^All actions/u }).waitFor();
-  assert.deepEqual(await keys(card(page)), ["Resume", "Archive…", "All actions"]);
+  assert.deepEqual(await keys(card(page)), ["Restart…", "Archive…", "All actions"]);
   await page.keyboard.press("Escape");
   await page.setViewportSize({ width: TABLET, height: 700 });
   await open(page, "/#/s/b");
@@ -3363,6 +3711,11 @@ check("palette screenshots", async (page) => {
       ["palette-810", { width: 810, height: 700 }, "/#/s/notes", async (themed) => { await themed.locator(".ro-summary").waitFor(); await themed.keyboard.press(`${MOD_KEY}+k`); }],
       ["palette-390", VIEWPORT, "/#/s/notes", async (themed) => { await themed.locator(".chat-band").getByRole("button", { name: "Search" }).click(); }],
       ["desk-1440", { width: 1440, height: 800 }, "/#/s/notes", async (themed) => { await applyFilter(themed, "Group: beta"); }],
+      // Session actions: the list with Delete last, Delete's confirm on a phone, and the Move group text step.
+      ["actions-810", { width: 810, height: 1100 }, "/#/s/notes", async (themed) => { await themed.locator(".ro-summary").waitFor(); await themed.keyboard.press(`${MOD_KEY}+k`); await palItem(themed, /^Delete…/u).scrollIntoViewIfNeeded(); }],
+      ["delete-390", VIEWPORT, "/#/s/notes", async (themed) => { await themed.locator(".chat-band").getByRole("button", { name: "Search" }).click(); await palItem(themed, /^Delete…/u).click(); }],
+      ["group-810", { width: 810, height: 700 }, "/#/s/notes", async (themed) => { await themed.locator(".ro-summary").waitFor(); await themed.locator("#app .band-name").click(); await themed.keyboard.press("g"); }],
+      ["rename-810", { width: 810, height: 700 }, "/#/s/notes", async (themed) => { await themed.locator(".ro-summary").waitFor(); await themed.locator("#app .band-name").click(); await themed.keyboard.press("R"); }],
     ]) {
       reset(MOCK_LIST());
       const context = await page.context().browser().newContext({ viewport, colorScheme: scheme, hasTouch: name === "palette-390" });

@@ -4,15 +4,20 @@ import { SessionsController } from "../app/controller.js";
 import { createRegistryMutator, startRefreshLoop, type RefreshLoopHandle } from "../app/refresh-loop.js";
 import { buildNewFormContext } from "../app/run-tui.js";
 import { identifySession, loadSessionConversation, loadSessionInteractionState, loadSessionModels, runSessionShortcut, sendSessionMessage, setSessionModel, stopSessionRun, submitSessionAnswer } from "../app/session-interaction.js";
-import { addManagedSession, restartManagedSession } from "../app/session-lifecycle.js";
+import { deleteManagedSession } from "../app/delete-session.js";
+import { renameManagedSession } from "../app/session-commands.js";
+import { addManagedSession, forkManagedSession, restartManagedSession, restartManagedSessionFresh, SESSION_CHANGED, SESSION_STARTING, SessionTargetChanged, type ExpectedSession } from "../app/session-lifecycle.js";
 import { isErrno } from "../core/atomic-json.js";
 import { effectiveDashboardShortcuts } from "../core/config.js";
 import { CLI_COMMAND } from "../core/names.js";
+import { loadRegistry } from "../core/registry.js";
 import { loadRepoHistory, mergeRepoCwds, rankedRepoCwds } from "../core/repo-history.js";
-import { sessionWorktrees } from "../core/worktree.js";
+import { isWorktreeSession, sessionWorktrees } from "../core/worktree.js";
+import type { SessionClosure } from "../core/types.js";
 import { clearWebStatus, writeWebStatus } from "../core/web-status.js";
 import { createPushSender, createRequestNotifier } from "./push.js";
-import { createWebServer, webAssetsDir } from "./server.js";
+import { displayTitle } from "./inbox.js";
+import { createWebServer, webAssetsDir, type LifecycleTarget, type WebServerDeps } from "./server.js";
 
 export const DEFAULT_WEB_PORT = 4747;
 const NEW_SESSION_REPOS = 20;
@@ -30,8 +35,6 @@ export async function runWeb(options: { port?: number } = {}): Promise<void> {
   await controller.refresh();
 
   const shortcuts = await effectiveDashboardShortcuts();
-  /** When each session was last resumed from the phone. */
-  const resumed = new Map<string, number>();
   let historyCwds = rankedRepoCwds((await loadRepoHistory()).repos);
   /**
    * The dashboard's known repositories, without any Hub-owned worktree, so the phone starts sessions only in source repos.
@@ -56,6 +59,7 @@ export async function runWeb(options: { port?: number } = {}): Promise<void> {
 
   let stopped = false;
   let stopLoop: RefreshLoopHandle | undefined;
+  const writes = webWrites({ controller, mutate: (action) => mutate(action), lifecycle: (action) => lifecycle(action) });
   const web = createWebServer({
     staticDir: webAssetsDir(),
     sessions: () => controller.snapshot().sessions,
@@ -67,42 +71,16 @@ export async function runWeb(options: { port?: number } = {}): Promise<void> {
     loadModels: loadSessionModels,
     identify: identifySession,
     setModel: setSessionModel,
-    acknowledge: (id, requestId, dismiss, expected) => mutate(async () => { await controller.acknowledgeSession(id, Date.now(), requestId, dismiss, expected); }),
     touch: (id) => mutate(() => controller.touchSession(id)),
     shortcuts,
     runShortcut: runSessionShortcut,
-    resume: (id, expected) => lifecycle(async () => {
-      // Checked again inside the queue: a second tap must not stop a session the first tap restarted.
-      await controller.refresh();
-      const row = controller.snapshot().sessions.find((session) => session.id === id);
-      if (!row || (row.status !== "stopped" && row.status !== "error") || row.piSessionId !== expected.piSessionId) {
-        throw new Error("Session changed; reload the page");
-      }
-      // The old Pi's heartbeat can read as stopped until the new Pi reports, so a repeat tap could kill the new Pi.
-      if (Date.now() - (resumed.get(id) ?? 0) < RESUME_SETTLE_MS) throw new Error("Session is starting; try again in a minute");
-      await restartManagedSession(id);
-      resumed.set(id, Date.now());
-    }),
+    ...writes,
     newSession: {
       options: newSessionOptions,
       create: (input) => lifecycle(async () => {
         const created = await addManagedSession(input);
         historyCwds = mergeRepoCwds([created.cwd], historyCwds);
         return created.id;
-      }),
-    },
-    // Labels only: tmux and Pi keep running. The terminal dashboard closes a pin when it sees the archive.
-    lifecycle: {
-      archive: (id, closure, expected) => lifecycle(async () => {
-        const target = { piSessionId: expected.piSessionId, strict: true, ...(expected.section ? { section: expected.section } : {}) };
-        await (closure ? controller.closeSession(id, closure, target) : controller.moveSessionToBucket(id, "archived", undefined, target));
-      }),
-      backlog: (id, expected) => lifecycle(async () => {
-        await controller.moveSessionToBucket(id, "backlog", undefined, { piSessionId: expected.piSessionId, strict: true, ...(expected.section ? { section: expected.section } : {}) });
-      }),
-      restore: (id, expected) => lifecycle(async () => {
-        if (!expected.bucket) throw new Error("Session changed; reload the page");
-        await controller.restoreSessionBucket(id, undefined, { piSessionId: expected.piSessionId, strict: true, bucket: expected.bucket, ...(expected.closure ? { closure: expected.closure } : {}) });
       }),
     },
     usage: () => controller.snapshot().usage,
@@ -156,6 +134,119 @@ Stop sharing:                 tailscale serve reset`);
       await clearWebStatus(process.pid);
     },
   });
+}
+
+/** The app functions the web's writes call; a test replaces one to act as a second Hub process would. */
+export interface WebApps {
+  restart(id: string, expected: ExpectedSession): Promise<void>;
+  restartFresh(id: string, expected: ExpectedSession): Promise<void>;
+  fork: typeof forkManagedSession;
+  delete(id: string, expected: ExpectedSession): Promise<{ id: string }>;
+  rename(id: string, title: string, expected: ExpectedSession): Promise<void>;
+}
+
+const APPS: WebApps = {
+  restart: restartManagedSession,
+  restartFresh: restartManagedSessionFresh,
+  fork: forkManagedSession,
+  delete: (id, expected) => deleteManagedSession(id, { expected }),
+  rename: renameManagedSession,
+};
+
+type WebWrites = Pick<WebServerDeps, "acknowledge" | "resume" | "restart" | "fork" | "rename" | "moveGroup" | "deleteSession" | "undo" | "lifecycle">;
+
+/**
+ * The web's registry and lifecycle writes. `mutate` is the web's serialized registry mutator; `lifecycle` the same,
+ * keeping a result whose follow-up refresh failed. Each lifecycle write re-reads the row inside the mutator for a fast,
+ * precise refusal; restart, fork and delete then pass `expected` so the app function checks again as its last step
+ * before any effect, which also covers a change another Hub process makes after this check.
+ */
+export function webWrites(deps: {
+  controller: SessionsController;
+  mutate<T>(action: () => Promise<T>): Promise<T>;
+  lifecycle<T>(action: () => Promise<T>): Promise<T>;
+  apps?: WebApps;
+  now?: () => number;
+}): WebWrites {
+  const { controller, mutate, lifecycle } = deps;
+  const apps = deps.apps ?? APPS;
+  const now = deps.now ?? Date.now;
+  /** When each session was last restarted from the web. */
+  const restarted = new Map<string, number>();
+
+  /** The latest row, refreshed inside the queue: the exact parent the page displayed, or a refusal. */
+  const latest = async (id: string, expected: ExpectedSession, idle = false) => {
+    // Read before the refresh, which can rewrite another process's `starting` row as stopped or failed.
+    if (idle && (await loadRegistry()).sessions.find((session) => session.id === id)?.status === "starting") throw new Error(SESSION_STARTING);
+    await controller.refresh();
+    const row = controller.snapshot().sessions.find((session) => session.id === id);
+    if (!row || row.kind === "subagent" || row.piSessionId !== expected.piSessionId) throw new Error(SESSION_CHANGED);
+    return row;
+  };
+
+  /** One dispatcher for every web restart, so the settle guard covers Resume and both Restart modes. */
+  const restart = (id: string, mode: "resume" | "new", expected: ExpectedSession, stoppedOnly: boolean) => lifecycle(async () => {
+    // Checked again inside the queue: a second tap must not stop a session the first tap restarted.
+    const row = await latest(id, expected, true);
+    if (stoppedOnly && row.status !== "stopped" && row.status !== "error") throw new Error(SESSION_CHANGED);
+    if (row.status === "starting") throw new Error(SESSION_STARTING);
+    // The old Pi's heartbeat can read as stopped until the new Pi reports, so a repeat tap could kill the new Pi.
+    if (now() - (restarted.get(id) ?? Number.NEGATIVE_INFINITY) < RESUME_SETTLE_MS) throw new Error(SESSION_STARTING);
+    try {
+      await (mode === "new" ? apps.restartFresh(id, expected) : apps.restart(id, expected));
+    } catch (error) {
+      // Only a refusal of the target is known to have done nothing; any later failure may follow a launch.
+      if (!(error instanceof SessionTargetChanged)) restarted.set(id, now());
+      throw error;
+    }
+    restarted.set(id, now());
+  });
+
+  const target = (expected: LifecycleTarget) => ({ piSessionId: expected.piSessionId, strict: true, ...(expected.section ? { section: expected.section } : {}) });
+
+  return {
+    // Kept when the refresh after it fails, like the lifecycle writes, so its undo receipt is not lost.
+    acknowledge: (id, requestId, dismiss, expected) => lifecycle(() => controller.acknowledgeSession(id, Date.now(), requestId, dismiss, expected)),
+    resume: (id, expected) => restart(id, "resume", expected, true),
+    restart: (id, mode, expected) => restart(id, mode, expected, false),
+    fork: (id, input, expected) => lifecycle(async () => {
+      await latest(id, expected);
+      let created: string | undefined;
+      try {
+        const record = await apps.fork(id, { ...input, expected, started: (fork) => { created = fork.id; } });
+        return { id: record.id };
+      } catch (error) {
+        // The fork exists once its tmux session does: report it, so the page never invites a second fork.
+        if (!created) throw error;
+        const reason = (error instanceof Error ? error.message : String(error)).replace(/^fork managed session \S+: /u, "");
+        const step = input.compact && !/^tmux /u.test(reason) ? "compaction" : "status bar setup";
+        return { id: created, note: `Forked; ${step} did not finish: ${reason}` };
+      }
+    }),
+    // Not queued: it writes no registry row and waits up to 5 s for Pi; the heartbeat it acts on carries the check.
+    rename: (id, title, expected) => apps.rename(id, title, expected),
+    moveGroup: (id, group, expected) => lifecycle(() => controller.moveSessionToGroup(id, group, undefined, { piSessionId: expected.piSessionId, strict: true })),
+    deleteSession: (id, title, expected) => lifecycle(async () => {
+      // The refresh loop is paused for the whole queued step, so nothing restarts the row between check and delete.
+      const row = await latest(id, expected, true);
+      if (isWorktreeSession(row)) throw new Error("Finish or discard its worktree in the dashboard first");
+      if (displayTitle(row) !== title) throw new Error(SESSION_CHANGED);
+      const deleted = await apps.delete(id, expected);
+      controller.removeSession(deleted.id);
+    }),
+    // The entry is taken out first, inside the queue: two requests with one token apply it once, and a refused undo stays spent.
+    undo: (take) => lifecycle(() => controller.undoChange(take())),
+    // Labels only: tmux and Pi keep running. The terminal dashboard closes a pin when it sees the archive.
+    lifecycle: {
+      archive: (id, closure: SessionClosure | undefined, expected) => lifecycle(() =>
+        closure ? controller.closeSession(id, closure, target(expected)) : controller.moveSessionToBucket(id, "archived", undefined, target(expected))),
+      backlog: (id, expected) => lifecycle(() => controller.moveSessionToBucket(id, "backlog", undefined, target(expected))),
+      restore: (id, expected) => lifecycle(async () => {
+        if (!expected.bucket) throw new Error(SESSION_CHANGED);
+        return controller.restoreSessionBucket(id, undefined, { piSessionId: expected.piSessionId, strict: true, bucket: expected.bucket, ...(expected.closure ? { closure: expected.closure } : {}) });
+      }),
+    },
+  };
 }
 
 /** A path that cannot be resolved stands for itself; Start reports the real problem when it is chosen. */

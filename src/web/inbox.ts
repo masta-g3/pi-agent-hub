@@ -113,6 +113,11 @@ export function boundedText(value: string | undefined, limit: number): string | 
   return chars.length > limit ? `${chars.slice(0, limit - 1).join("")}…` : text;
 }
 
+/** A parent's title as the page shows it: bounded, or its id when it has none. Delete confirms against this form. */
+export function displayTitle(row: Pick<RuntimeSession, "id" | "title">): string {
+  return boundedText(row.title, TITLE_CHARS) ?? row.id;
+}
+
 /** The phone's view of the fleet: owner trees in the Status cockpit's tiers and order, plus the newest archived parents apart. */
 export function buildInboxSnapshot(sessions: RuntimeSession[], now: number): InboxSnapshot {
   const projection = buildDashboardProjection({ sessions, archiveExpanded: true });
@@ -307,7 +312,7 @@ function inboxSession(row: RuntimeSession, descendants: readonly RuntimeSession[
     id: row.id,
     ...(row.piSessionId ? { piSessionId: row.piSessionId } : {}),
     ...(target ? { instanceId: target.instanceId } : {}),
-    title: boundedText(row.title, TITLE_CHARS) ?? row.id,
+    title: displayTitle(row),
     group: boundedText(row.group, TITLE_CHARS) ?? "",
     status: row.status,
     ...(row.lastActivityAt === undefined ? {} : { age: ageLabel(Math.max(0, now - row.lastActivityAt), "now") }),

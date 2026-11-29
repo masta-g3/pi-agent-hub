@@ -188,11 +188,14 @@ export class SessionsController {
     }));
   }
 
-  async moveSessionToGroup(id: string, group: string, now = Date.now()): Promise<RegistryChange> {
+  /** `expected` rejects a missing, replaced or subagent latest row inside the mutation, as `moveSessionToBucket` does. */
+  async moveSessionToGroup(id: string, group: string, now = Date.now(), expected?: ParentTarget): Promise<RegistryChange> {
     const normalized = normalizeGroup(group);
-    return this.mutateRegistry((latest) => {
+    let failure: string | undefined;
+    const change = await this.mutateRegistry((latest) => {
       const selected = latest.sessions.find((session) => session.id === id);
-      if (!selected || selected.group === normalized) return latest;
+      failure = expected ? parentTargetFailure(selected, expected, "move") : undefined;
+      if (failure || !selected || selected.group === normalized) return latest;
       const section = sessionSection(selected);
       const order = nextOrderInGroup(latest.sessions, normalized, section);
       return {
@@ -204,6 +207,8 @@ export class SessionsController {
         }),
       };
     });
+    if (failure) throw new Error(failure);
+    return change;
   }
 
   async reorderSelected(delta: -1 | 1): Promise<void> {

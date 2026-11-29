@@ -9,6 +9,9 @@ const DETAIL_POLL_MS = 1_500;
 const FOLLOW_PX = 120;             // this close to the end, the view follows new messages
 const TIME_GAP_MS = 5 * 60_000;    // a turn shows its time only after a pause this long
 const WRITE_TIMEOUT_MS = 15_000;
+// Fork and compact can outlast the usual deadline; the server answers once the fork exists or the compaction ends.
+const FORK_TIMEOUT_MS = 30_000;
+const UNDO_RECEIPT_MS = 8_000;
 const INLINE_CARD_LIMIT = 8;
 const TIER_LABELS = { "needs-you": "NEEDS YOU", health: "HEALTH", new: "NEW", active: "ACTIVE", quiet: "QUIET", backlog: "BACKLOG", archived: "ARCHIVED" };
 // The dashboard card's list marks, so the phone reads the same.
@@ -58,6 +61,7 @@ const state = {
   listY: 0,                    // list scroll position, restored on return
   sheet: undefined,            // the open card sheet: { id, shown? }
   cards: new Map(),            // session id -> summary page memory: { drop?, list?, confirm? } where confirm freezes the target it acts on
+  undo: undefined,             // the last undoable change this page made: { token, label, sessionId, until }; page memory, never stored
 };
 
 const app = document.getElementById("app");
@@ -320,37 +324,97 @@ async function loadEarlier() {
 }
 
 /**
- * Every write shows a receipt and is sent once; a lost response is unknown, never retried. Returns the receipt kind.
- * `what` names the change on an accepted receipt, where the page has no other sign of it yet.
+ * One POST, sent once: a lost response is unknown, never retried. Returns the receipt kind and the answer's body.
+ * 504 and a lost response are `unknown`, any other refusal `rejected`.
  */
-async function write(session, action, body, what) {
+async function post(path, body, { timeout = WRITE_TIMEOUT_MS } = {}) {
+  try {
+    const response = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(timeout) });
+    const data = await response.json().catch(() => ({}));
+    return { kind: response.ok ? "accepted" : response.status === 504 ? "unknown" : "rejected", data, status: response.status };
+  } catch {
+    return { kind: "unknown", data: {} };
+  }
+}
+
+/** The receipt for an answer: `what` names an accepted change the page has no other sign of yet. */
+function receiptOf({ kind, data, status }, what) {
+  if (kind === "accepted") return { kind, text: ["Accepted", what, clock()].filter(Boolean).join(" · ") };
+  if (kind === "unknown") return { kind, text: "Delivery unknown · Check Pi before retrying" };
+  return { kind, text: `Rejected · ${data.error ?? `HTTP ${status}`}` };
+}
+
+/**
+ * Every write shows a receipt and is sent once. Returns the receipt kind. `what` names the change on an accepted
+ * receipt; `onAccepted(data)` gets the accepted answer (an undo token, a fork's id and note) and may return the receipt.
+ */
+async function write(session, action, body, what, { onAccepted, timeout, gone = false } = {}) {
   if (state.pending.has(session.id) || state.stale) return undefined;
   state.pending.add(session.id);
   // A read that began before this write cannot show its effect.
   detailToken += 1;
   state.receipts.set(session.id, { kind: "submitting", text: "Submitting…" });
   render();
-  let receipt;
-  try {
-    const response = await fetch(`/api/sessions/${session.id}/${action}`, {
-      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(WRITE_TIMEOUT_MS),
-    });
-    const result = await response.json().catch(() => ({}));
-    if (response.ok) receipt = { kind: "accepted", text: ["Accepted", what, clock()].filter(Boolean).join(" · ") };
-    else if (response.status === 504) receipt = { kind: "unknown", text: "Delivery unknown · Check Pi before retrying" };
-    else receipt = { kind: "rejected", text: `Rejected · ${result.error ?? `HTTP ${response.status}`}` };
-  } catch {
-    receipt = { kind: "unknown", text: "Delivery unknown · Check Pi before retrying" };
-  }
+  const answer = await post(`/api/sessions/${session.id}/${action}`, body, { timeout });
+  const receipt = (answer.kind === "accepted" && onAccepted?.(answer.data)) || receiptOf(answer, what);
   state.pending.delete(session.id);
   state.receipts.set(session.id, receipt);
   render();
-  if (viewKey() === session.id) void loadDetail();
+  // An accepted delete leaves nothing to read: the route is on its way back to the list.
+  if (viewKey() === session.id && !(gone && receipt.kind === "accepted")) void loadDetail();
   return receipt.kind;
 }
 
+let undoTimer;
+/** The page forgets its token: the receipt that offered it keeps its text and loses the key. */
+function dropUndo() {
+  const undo = state.undo;
+  if (!undo) return;
+  clearTimeout(undoTimer);
+  state.undo = undefined;
+  const receipt = state.receipts.get(undo.sessionId);
+  if (receipt?.undo === undo.token) state.receipts.set(undo.sessionId, { kind: receipt.kind, text: receipt.text });
+}
+
+/** An accepted answer that carries an undo token: the receipt names the change and offers Undo for a short time. */
+function undoable(sessionId) {
+  return (data) => {
+    if (!data.undo) return undefined;
+    dropUndo();
+    const undo = { token: data.undo.token, label: data.undo.label, sessionId, until: Date.now() + UNDO_RECEIPT_MS };
+    state.undo = undo;
+    undoTimer = setTimeout(() => {
+      if (state.undo !== undo) return;
+      dropUndo();
+      render();
+      if (state.palette) renderPalette();
+    }, UNDO_RECEIPT_MS);
+    return { kind: "accepted", text: undo.label, undo: undo.token };
+  };
+}
+
+/** Undo, `z` and the palette's entry: send the token once; the server says whether it still applies. */
+async function undoLast() {
+  const undo = state.undo;
+  // A late timer never leaves a usable token: the window is checked here too.
+  if (undo && Date.now() >= undo.until) { dropUndo(); render(); return undefined; }
+  if (!undo || state.pending.has(undo.sessionId) || state.stale) return undefined;
+  dropUndo();
+  state.pending.add(undo.sessionId);
+  detailToken += 1;
+  state.receipts.set(undo.sessionId, { kind: "submitting", text: "Undoing…" });
+  render();
+  // Not a session path: the token names the change.
+  const answer = await post("/api/undo", { token: undo.token });
+  state.pending.delete(undo.sessionId);
+  state.receipts.set(undo.sessionId, answer.kind === "accepted" ? { kind: "accepted", text: `Undone · ${undo.label}` } : receiptOf(answer));
+  render();
+  if (viewKey() === undo.sessionId) void loadDetail();
+  return answer.kind;
+}
+
 const target = (session) => ({ piSessionId: session.piSessionId, instanceId: session.instanceId });
-const markRead = (session) => write(session, "read", { piSessionId: session.piSessionId, requestId: session.attention?.requestId });
+const markRead = (session) => write(session, "read", { piSessionId: session.piSessionId, requestId: session.attention?.requestId }, undefined, { onAccepted: undoable(session.id) });
 const resumable = (session) => session.status === "stopped" || session.status === "error";
 
 // ---- shared pieces ----
@@ -368,7 +432,11 @@ function staleBanner() {
 
 function receiptLine(sessionId) {
   const receipt = state.receipts.get(sessionId);
-  return receipt && h("div", { class: `receipt ${receipt.kind}`, role: "status" }, receipt.text);
+  if (!receipt) return undefined;
+  // An undoable change reads "<what happened> · Undo" while its token is fresh.
+  const undo = receipt.undo && state.undo?.token === receipt.undo ? state.undo : undefined;
+  return h("div", { class: `receipt ${receipt.kind}`, role: "status" }, receipt.text,
+    undo && [" · ", h("button", { class: "link-btn undo-key", type: "button", "data-focus": `undo:${sessionId}`, onclick: () => undoLast() }, "Undo")]);
 }
 
 const manyGroups = () => new Set(rows().map((row) => row.group)).size > 1;
@@ -2046,17 +2114,17 @@ function cardBody(live, card, memo, showSubs) {
 }
 
 /**
- * Three keys: a contextual one (Resume when stopped or failed, Compact while idle), the lifecycle one (Archive… while
+ * Three keys: a contextual one (Restart… when stopped or failed, Compact while idle), the lifecycle one (Archive… while
  * Active, Restore otherwise), then All actions. Everything else is in the palette. Archive… opens the palette's
  * outcome step, the one place Archive's outcomes are chosen.
  */
 function cardActions(live, shown, card, { blocked, idle, host }) {
   const close = host === "sheet" && h("button", { class: "btn quiet", type: "button", onclick: () => settings.close() }, "Close");
   const key = (label, onclick, title) => h("button", { class: "btn", type: "button", disabled: blocked, title, onclick }, label);
-  const first = resumable(shown) ? key("Resume", () => write(live, "resume", { piSessionId: shown.piSessionId }), "Restart Pi in this session")
+  const first = resumable(shown) ? key("Restart…", () => openPalette({ step: "restart" }), "Restart (r)")
     : idle ? key("Compact", () => write(live, "reply", { ...target(shown), text: "/compact", delivery: "send" }), "Summarize the conversation to free context") : undefined;
   const second = card.section === "active" ? key("Archive…", () => openPalette({ step: "archive" }), "Archive (A)")
-    : key("Restore", () => write(live, "restore", { piSessionId: shown.piSessionId, bucket: card.section, ...(shown.closure ? { closure: shown.closure } : {}) }), "Restore active (U)");
+    : key("Restore", () => write(live, "restore", { piSessionId: shown.piSessionId, bucket: card.section, ...(shown.closure ? { closure: shown.closure } : {}) }, undefined, { onAccepted: undoable(live.id) }), "Restore active (U)");
   const all = h("button", { class: "btn all-actions", type: "button", onclick: () => openPalette() }, "All actions", h("kbd", { class: "hint", "aria-hidden": "true" }, `${MOD}K`));
   return h("div", { class: "card-actions" }, h("div", { class: "card-buttons" }, first, second, all), close);
 }
@@ -2071,15 +2139,27 @@ function ageShort(at) {
 
 const PALETTE = "Palette";
 /** The dashboard's keys for the open session's actions; each asks the commands route first. */
-const DIRECT_KEYS = { p: "send", ">": "next-skill", a: "mark-read", A: "archive", B: "backlog", U: "restore" };
+const DIRECT_KEYS = { p: "send", ">": "next-skill", a: "mark-read", A: "archive", B: "backlog", U: "restore", R: "rename", g: "move-group", r: "restart", f: "fork", F: "fork-compact", d: "delete" };
+/** Actions that open a step inside the palette, bound to the target captured when it opened. */
+const ACTION_STEPS = { archive: "archive", restart: "restart", delete: "delete", rename: "rename", "move-group": "group", fork: "fork", "fork-compact": "fork-compact" };
+/** Text steps: the field's label, its starting value, its submit key, and the write it sends. */
+const TEXT_STEPS = {
+  // Opens with the current title selected, as the dashboard's rename does: typing replaces it, an arrow edits it.
+  rename: { label: "New name", value: (shown) => shown.title, select: true, submit: "Rename" },
+  group: { label: "Move to group", value: () => "", placeholder: "Type a new or existing group", submit: "Move" },
+  fork: { label: "Fork into group", value: (shown) => shown.group, submit: "Fork" },
+  "fork-compact": { label: "Fork and compact into group", value: (shown) => shown.group, submit: "Fork and compact" },
+};
+const STEP_HEADINGS = { archive: "Archive as", restart: "Restart", delete: "Delete", rename: "Rename", group: "Move group", fork: "Fork", "fork-compact": "Fork and compact" };
 const OUTCOMES = [["done", "Done"], ["abandoned", "Abandoned"], [undefined, "Archive only"]];
+const RESTARTS = [["resume", "Resume conversation", "restart Pi with this conversation"], ["new", "New conversation", "restart Pi with a new conversation"]];
 
 /** The lifecycle section a parent sits in, from the live snapshot. */
 const sectionNow = (id) => state.snapshot?.archived?.some((row) => row.id === id) ? "archived" : state.snapshot?.backlog?.some((row) => row.id === id) ? "backlog" : "active";
 /** The open parent's row, never a subagent's view. */
 const openRow = () => route() && !childRoute() ? rows().find((row) => row.id === route()) : undefined;
 /** What an action binds: the conversation, request and lifecycle shown when it was listed. */
-const shownTarget = (row) => ({ id: row.id, title: row.title, piSessionId: row.piSessionId, instanceId: row.instanceId, requestId: row.attention?.requestId, section: sectionNow(row.id), closure: row.closure });
+const shownTarget = (row) => ({ id: row.id, title: row.title, group: row.group, piSessionId: row.piSessionId, instanceId: row.instanceId, requestId: row.attention?.requestId, section: sectionNow(row.id), closure: row.closure });
 const sameShown = (a, b) => a.piSessionId === b.piSessionId && a.instanceId === b.instanceId && a.section === b.section && a.closure === b.closure;
 const loadActions = (id) => getJson(`/api/commands?session=${encodeURIComponent(id)}`).then((data) => data.actions);
 
@@ -2113,7 +2193,7 @@ function runAction(action, shown) {
   const session = { id: shown.id };
   const bound = { piSessionId: shown.piSessionId, instanceId: shown.instanceId };
   const reply = (text) => write(session, "reply", { ...bound, text, delivery: "send" });
-  if (action.name === "archive") { openPalette({ step: "archive", actions: state.palette?.actions, shown }); return; }
+  if (ACTION_STEPS[action.name]) { openPalette({ step: ACTION_STEPS[action.name], actions: state.palette?.actions, shown }); return; }
   closePalette();
   const run = {
     // The chat shows the form; the first option takes focus once it is there.
@@ -2121,9 +2201,10 @@ function runAction(action, shown) {
     send: () => document.querySelector(".dock textarea")?.focus(),
     "next-skill": () => write(session, "next", { ...bound, skill: action.skill }),
     shortcut: () => write(session, "shortcut", { ...bound, index: action.index, send: action.send }),
-    "mark-read": () => write(session, "read", { piSessionId: shown.piSessionId, requestId: shown.requestId }),
-    backlog: () => write(session, "backlog", { piSessionId: shown.piSessionId, section: shown.section }),
-    restore: () => write(session, "restore", { piSessionId: shown.piSessionId, bucket: shown.section, ...(shown.closure ? { closure: shown.closure } : {}) }),
+    "mark-read": () => write(session, "read", { piSessionId: shown.piSessionId, requestId: shown.requestId }, undefined, { onAccepted: undoable(shown.id) }),
+    backlog: () => write(session, "backlog", { piSessionId: shown.piSessionId, section: shown.section }, undefined, { onAccepted: undoable(shown.id) }),
+    restore: () => write(session, "restore", { piSessionId: shown.piSessionId, bucket: shown.section, ...(shown.closure ? { closure: shown.closure } : {}) }, undefined, { onAccepted: undoable(shown.id) }),
+    "web:undo": () => undoLast(),
     "web:compact": () => reply("/compact"),
     "web:reload": () => reply("/reload"),
   }[action.name];
@@ -2135,7 +2216,8 @@ function runAction(action, shown) {
 let keyBusy = false;
 async function directKey(name) {
   const row = openRow();
-  if (!row || keyBusy) return;
+  // A write in flight for this session holds its keys, also the ones that only open a step.
+  if (!row || keyBusy || state.pending.has(row.id)) return;
   // The reply box is there only while the bridge takes replies: focus it at once, so the next keys are text.
   if (name === "send" && document.querySelector(".dock textarea")) { document.querySelector(".dock textarea").focus(); return; }
   const shown = shownTarget(row);
@@ -2151,7 +2233,8 @@ async function directKey(name) {
     const action = actions.find((item) => item.name === name);
     if (!action) return;
     if (!action.enabled) { showStatus(`${action.label} · ${action.reason}`); return; }
-    if (name === "archive") { openPalette({ step: "archive", actions, shown }); return; }
+    if (state.pending.has(shown.id)) return;
+    if (ACTION_STEPS[name]) { openPalette({ step: ACTION_STEPS[name], actions, shown }); return; }
     await runAction(action, shown);
   } finally { keyBusy = false; }
 }
@@ -2161,18 +2244,18 @@ const pageKeysAct = (el) => !(el instanceof HTMLElement) || !(el.closest("[data-
 
 /**
  * The dashboard's `:` palette: the open session's actions, then Go, Filter and, once text is typed, Sessions. It lives
- * in the one sheet, so it replaces any open sheet or popover. `step: "archive"` opens at Archive's three outcomes.
+ * in the one sheet, so it replaces any open sheet or popover. `step` opens at one of `ACTION_STEPS`' steps.
  */
 function openPalette({ step, actions, shown } = {}) {
   if (state.models) closeModels();
   if (state.subs) closeSubs();
   const row = openRow();
-  // Archive's step keeps the target its caller captured, never one read again from the route.
-  const entry = { shown: shown ?? (row && shownTarget(row)), actions, error: undefined, text: "", at: 0, step, reason: undefined, opener: focusKeyOf(document.activeElement) };
+  // A step keeps the target its caller captured, never one read again from the route.
+  const entry = { shown: shown ?? (row && shownTarget(row)), actions, error: undefined, text: "", at: 0, step: undefined, reason: undefined, opener: focusKeyOf(document.activeElement) };
   state.palette = entry;
   openSheet(PALETTE, () => paletteShell(entry));
-  renderPalette();
-  entry.input.focus();
+  if (step && entry.shown) enterStep(entry, step);
+  else { renderPalette(); entry.input.focus(); }
   if (entry.shown && !actions) fetchActions(entry);
 }
 
@@ -2204,7 +2287,9 @@ function paletteShell(entry) {
   Object.assign(entry, { input, chips, list, foot });
   // Touch has no Esc: a Close key at the field's end.
   const close = h("button", { class: "link-btn pal-close", type: "button", onclick: () => settings.close() }, "Close");
-  return h("div", { class: "sheet palette" }, h("div", { class: "pal-field" }, chips, input, close), list, foot);
+  const field = h("div", { class: "pal-field" }, chips, input, close);
+  entry.field = field;
+  return h("div", { class: "sheet palette" }, field, list, foot);
 }
 
 function paletteKeys(event, entry) {
@@ -2223,12 +2308,112 @@ function paletteKeys(event, entry) {
     event.preventDefault();
     removeFilter(state.filters.at(-1));
   } else if (event.key === "Escape" && entry.step) {
-    // From Archive's outcomes back to the list; a second Esc closes.
+    // From a step back to the list; a second Esc closes.
     event.preventDefault();
-    entry.step = undefined;
-    entry.at = 0;
-    renderPalette();
+    leaveStep(entry);
   }
+}
+
+/**
+ * Open a step inside the palette, bound to `entry.shown`. Archive and Restart list their choices under the field;
+ * Delete's confirm and the text steps own the body instead: the filter field hides, so typed text never filters.
+ */
+function enterStep(entry, step) {
+  entry.step = step;
+  entry.at = 0;
+  entry.text = "";
+  entry.input.value = "";
+  entry.reason = undefined;
+  entry.stepBody = step === "delete" ? deleteStep(entry) : TEXT_STEPS[step] ? textStep(entry, step) : undefined;
+  renderPalette();
+  (entry.stepFocus ?? entry.input).focus();
+  if (TEXT_STEPS[step]?.select) entry.stepFocus.select();
+}
+
+function leaveStep(entry) {
+  Object.assign(entry, { step: undefined, stepBody: undefined, stepFocus: undefined, at: 0, reason: undefined });
+  entry.field.hidden = false;
+  renderPalette();
+  entry.input.focus();
+}
+
+/** Esc inside a step's own body returns to the list, as in the field. */
+const stepKeys = (entry) => (event) => {
+  if (event.isComposing || event.keyCode === 229 || event.key !== "Escape") return;
+  event.preventDefault();
+  leaveStep(entry);
+};
+
+/** Delete's confirm: it names the session and what is kept; nothing is deleted without the second key. */
+function deleteStep(entry) {
+  const shown = entry.shown;
+  const keep = h("button", { class: "btn quiet", type: "button", "data-focus": "pal:keep", onclick: () => closePalette() }, "Keep");
+  const remove = h("button", { class: "btn danger", type: "button", onclick: () => {
+    closePalette();
+    write({ id: shown.id }, "delete", { piSessionId: shown.piSessionId, title: shown.title }, undefined, { gone: true, onAccepted: () => {
+      // Any read in flight for the removed session is void.
+      detailToken += 1;
+      // The session is gone: back to the list, with a line that says what happened.
+      if (route() === shown.id) {
+        if (history.state?.fromList) history.back();
+        else { history.replaceState(null, "", "#/"); onRoute(); }
+      }
+      showStatus(`Deleted · ${shown.title}`);
+      return undefined;
+    } });
+  } }, "Delete");
+  // Keep takes focus first, so a held or repeated Enter never deletes.
+  entry.stepFocus = keep;
+  return h("div", { class: "pal-step", onkeydown: stepKeys(entry) },
+    h("p", { class: "pal-step-title" }, shown.title),
+    h("p", { class: "pal-step-text" }, "Delete stops this session and its subagents and forgets them in Hub. Pi conversations stay on disk."),
+    h("div", { class: "pal-step-keys" }, keep, remove));
+}
+
+/** One text field in the palette's body: Enter submits it, Esc returns to the list. Move group lists the fleet's groups under it. */
+function textStep(entry, step) {
+  const spec = TEXT_STEPS[step];
+  const shown = entry.shown;
+  const value = () => input.value.trim();
+  const ready = () => Boolean(value()) && [...value()].length <= 120;
+  const submit = h("button", { class: "btn primary", type: "button", disabled: true, onclick: () => send() }, spec.submit);
+  const input = h("input", { class: "field", type: "text", autocomplete: "off", spellcheck: false, enterKeyHint: "done", value: spec.value(shown) ?? "",
+    "aria-label": spec.label, placeholder: spec.placeholder, "data-focus": "pal:text",
+    oninput: () => { submit.disabled = !ready(); },
+    onkeydown: (event) => {
+      if (event.isComposing || event.keyCode === 229 || event.key !== "Enter") return;
+      event.preventDefault();
+      if (!event.repeat) send();
+    } });
+  submit.disabled = !ready();
+  const send = () => {
+    if (!ready()) return;
+    const text = value();
+    closePalette();
+    const session = { id: shown.id };
+    if (step === "rename") write(session, "rename", { piSessionId: shown.piSessionId, title: text }, "Renamed");
+    else if (step === "group") write(session, "group", { piSessionId: shown.piSessionId, group: text }, undefined, { onAccepted: undoable(shown.id) });
+    else write(session, "fork", { piSessionId: shown.piSessionId, group: text, ...(step === "fork-compact" ? { compact: true } : {}) }, undefined, { timeout: FORK_TIMEOUT_MS, onAccepted: (data) => forked(shown, data) });
+  };
+  const choices = step === "group" ? groupNames().filter((name) => name !== shown.group) : [];
+  entry.stepFocus = input;
+  return h("div", { class: "pal-step", onkeydown: stepKeys(entry) },
+    // The step's heading names it; the field carries its own name for assistive technology.
+    input,
+    step === "group" && h("p", { class: "pal-step-now muted" }, `Now in ${shown.group || "default"}`),
+    choices.length ? h("div", { class: "pal-choices", role: "group", "aria-label": "Groups" }, choices.map((name) => h("button", { class: "chip", type: "button",
+      onpointerdown: (event) => event.preventDefault(),
+      onclick: () => { input.value = name; submit.disabled = !ready(); input.focus(); } }, name))) : undefined,
+    h("div", { class: "pal-step-keys" }, h("button", { class: "btn quiet", type: "button", onclick: () => leaveStep(entry) }, "Cancel"), submit));
+}
+
+/** A fork exists once the server answers: open it, with the receipt (and any late step's note) on both sessions. */
+function forked(source, data) {
+  if (!data.id) return { kind: "unknown", text: "Delivery unknown · Check the list before retrying" };
+  const receipt = { kind: "accepted", text: data.note ?? ["Accepted", "Forked", clock()].join(" · ") };
+  state.receipts.set(data.id, receipt);
+  if (route() === source.id || !route()) openSession(data.id);
+  return receipt;
 }
 
 /** An unavailable entry repeats its reason in the footer and does nothing else. */
@@ -2248,11 +2433,24 @@ function paletteItems(entry) {
     const shown = entry.shown;
     return OUTCOMES.filter(([, label]) => hit(label)).map(([closure, label]) => ({ group: "step", id: `o:${label}`, label, run: () => {
       closePalette();
-      write({ id: shown.id }, "archive", { piSessionId: shown.piSessionId, section: shown.section, ...(closure ? { closure } : {}) });
+      write({ id: shown.id }, "archive", { piSessionId: shown.piSessionId, section: shown.section, ...(closure ? { closure } : {}) }, undefined, { onAccepted: undoable(shown.id) });
     } }));
   }
-  const actions = entry.shown ? (entry.actions ?? []).filter((action) => hit(action.label, action.hint)).map((action) => ({
+  if (entry.step === "restart") {
+    const shown = entry.shown;
+    // Restarting a working session ends its turn: these two rows are the confirmation.
+    return RESTARTS.filter(([, label]) => hit(label)).map(([mode, label, hint]) => ({ group: "step", id: `r:${mode}`, label, hint, run: () => {
+      closePalette();
+      write({ id: shown.id }, "restart", { piSessionId: shown.piSessionId, mode }, mode === "new" ? "New conversation" : "Resumed");
+    } }));
+  }
+  const listed = entry.shown ? (entry.actions ?? []).filter((action) => action.name !== "delete") : [];
+  // Undo is the page's own entry, listed only while this page holds a live token; Delete stays last.
+  const undo = entry.shown && entry.actions && state.undo ? [{ name: "web:undo", label: `Undo: ${state.undo.label}`, hint: "undo the last lifecycle, group or read change", key: "z", enabled: true }] : [];
+  const actions = entry.shown ? [...listed, ...undo, ...(entry.actions ?? []).filter((action) => action.name === "delete")].filter((action) => hit(action.label, action.hint)).map((action) => ({
     group: "actions", id: `a:${action.name}:${action.index ?? ""}`, label: action.label, hint: action.hint, key: action.key, reason: action.enabled ? undefined : action.reason,
+    detail: action.name === "web:undo" && state.undo.sessionId !== entry.shown.id ? rows().find((row) => row.id === state.undo.sessionId)?.title : undefined,
+    danger: action.name === "delete",
     run: () => runAction(action, entry.shown),
   })) : [];
   const next = nextRequest();
@@ -2289,21 +2487,36 @@ function renderPalette() {
   // The palette acts on the conversation it was opened for; a replacement drops the step and reads its own actions.
   const row = entry.shown && rows().find((item) => item.id === entry.shown.id);
   if (entry.shown && (!row || !sameShown(shownTarget(row), entry.shown))) {
-    entry.step = undefined;
-    entry.actions = undefined;
-    entry.shown = row && shownTarget(row);
+    const inStep = Boolean(entry.stepBody);
+    Object.assign(entry, { step: undefined, stepBody: undefined, stepFocus: undefined, actions: undefined, shown: row && shownTarget(row) });
+    entry.field.hidden = false;
+    if (inStep) entry.input.focus();
     if (row) fetchActions(entry);
+  }
+  if (entry.stepBody) {
+    // The step owns the body; a live update leaves its field, its text and its focus alone.
+    entry.field.hidden = true;
+    if (entry.list.firstChild?.nextSibling !== entry.stepBody) {
+      entry.key = undefined;
+      entry.list.replaceChildren(h("p", { class: "label pal-head", role: "presentation" }, STEP_HEADINGS[entry.step]), entry.stepBody);
+    }
+    entry.items = [];
+    entry.input.setAttribute("aria-activedescendant", "");
+    const foot = desk.matches ? (TEXT_STEPS[entry.step] ? "Enter Submit · Esc Back" : "Esc Back") : "";
+    if (entry.foot.textContent !== foot) entry.foot.textContent = foot;
+    entry.foot.classList.remove("reason");
+    return;
   }
   const items = paletteItems(entry);
   entry.items = items;
   entry.at = Math.max(0, Math.min(entry.at, items.length - 1));
-  const key = JSON.stringify([items.map((item) => [item.id, item.label, item.detail, item.key, item.reason, item.on]), entry.at, entry.shown?.title, Boolean(entry.actions), entry.error, entry.step, state.filters.map(filterLabel)]);
+  const key = JSON.stringify([items.map((item) => [item.id, item.label, item.detail, item.key, item.reason, item.on, item.hint]), entry.at, entry.shown?.title, Boolean(entry.actions), entry.error, entry.step, state.filters.map(filterLabel)]);
   if (entry.key !== key) {
     entry.key = key;
     entry.chips.replaceChildren(...entry.step ? [] : filterChips(() => entry.input.focus()));
     const heading = (text) => h("p", { class: "label pal-head", role: "presentation" }, text);
     const nodes = [];
-    const headings = { step: "Archive as", actions: entry.shown?.title, go: "Go", filter: "Filter", sessions: "Sessions" };
+    const headings = { step: STEP_HEADINGS[entry.step], actions: entry.shown?.title, go: "Go", filter: "Filter", sessions: "Sessions" };
     let group;
     if (entry.shown && !entry.step && !entry.text.trim() && !entry.actions) {
       nodes.push(heading(entry.shown.title), h("p", { class: entry.error ? "pal-note receipt rejected" : "pal-note notice" }, entry.error ? `Actions unavailable · ${entry.error}` : "Loading actions…"));
@@ -2311,7 +2524,7 @@ function renderPalette() {
     items.forEach((item, index) => {
       if (item.group !== group) { group = item.group; nodes.push(heading(headings[group])); }
       const row = item.session;
-      nodes.push(h("button", { class: `pal-item${item.reason ? " off" : ""}`, type: "button", role: "option", id: `pal-${index}`, tabIndex: -1, title: item.hint,
+      nodes.push(h("button", { class: `pal-item${item.reason ? " off" : ""}${item.danger ? " danger" : ""}`, type: "button", role: "option", id: `pal-${index}`, tabIndex: -1, title: item.hint,
         "aria-selected": String(index === entry.at), "aria-disabled": item.reason ? "true" : undefined,
         // A press keeps the caret in the field, so the phone's keyboard stays up.
         onpointerdown: (event) => event.preventDefault(),
@@ -2456,7 +2669,7 @@ async function pushSubscription() {
   return registration?.pushManager.getSubscription();
 }
 
-async function post(path, body) {
+async function postPush(path, body) {
   const response = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
   if (!response.ok) throw new Error((await response.json().catch(() => ({}))).error ?? `HTTP ${response.status}`);
 }
@@ -2468,13 +2681,13 @@ async function enablePush() {
   await navigator.serviceWorker.ready;
   const { key } = await getJson("/api/push/key");
   const subscription = await registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBytes(key) });
-  await post("/api/push/subscribe", subscription.toJSON());
+  await postPush("/api/push/subscribe", subscription.toJSON());
 }
 
 async function disablePush() {
   const subscription = await pushSubscription();
   if (!subscription) return;
-  await post("/api/push/unsubscribe", { endpoint: subscription.endpoint });
+  await postPush("/api/push/unsubscribe", { endpoint: subscription.endpoint });
   await subscription.unsubscribe();
 }
 
@@ -2561,6 +2774,13 @@ function helpSheet() {
       [["A"], "Archive…"],
       [["B"], "Backlog"],
       [["U"], "Restore active"],
+      [["R"], "Rename…"],
+      [["g"], "Move group…"],
+      [["r"], "Restart…"],
+      [["f"], "Fork…"],
+      [["F"], "Fork and compact…"],
+      [["d"], "Delete…"],
+      [["z"], "Undo the last archive, backlog, restore, group move or mark read"],
       [["Esc"], "Leave a text box or close a sheet"],
     ]],
     ["Answer", [
@@ -2756,7 +2976,7 @@ new ResizeObserver(() => {
 }).observe(document.getElementById("stage"));
 window.addEventListener("scroll", () => { if (!restoring) anchor = readingAnchor(); }, { passive: true });
 
-// Single keys follow the terminal dashboard where it has the same action: j k / : ] n p > a A B U i ?
+// Single keys follow the terminal dashboard where it has the same action: j k / : ] n p > a A B U R g r f F d z i ?
 document.addEventListener("keydown", (event) => {
   // 229: Safari's key for an input method's text. A held key acts once.
   if (event.isComposing || event.keyCode === 229 || event.altKey) return;
@@ -2780,6 +3000,8 @@ document.addEventListener("keydown", (event) => {
     // A subagent's view is read only, as its band says; next request starts from its parent's screen.
     "]": () => { if (!childRoute()) openNextRequest(); },
     n: () => { if (!state.stale) void openNewSession(); },
+    // The page's own Undo: the token it holds names the change, not the open session.
+    z: () => { if (state.undo && !childRoute()) void undoLast(); },
     i: () => { if (route() && state.detail?.data) toggleSummary(viewKey()); },
     "?": openHelp }[event.key];
   if (!run) return;

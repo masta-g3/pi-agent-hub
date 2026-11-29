@@ -3,6 +3,7 @@ import type { DashboardShortcut } from "../core/dashboard-shortcuts.js";
 import type { RuntimeSession } from "../core/types.js";
 import { buildDashboardCommands, type DashboardCommand } from "../tui/dashboard-commands.js";
 import { glyphs } from "../tui/glyphs.js";
+import { isWorktreeSession } from "../core/worktree.js";
 import { boundedText } from "./inbox.js";
 
 const LABEL_CHARS = 80;
@@ -33,13 +34,24 @@ export const WEB_ACTIONS: readonly { name: string; bridge: boolean }[] = [
   { name: "send", bridge: true },
   { name: "next-skill", bridge: true },
   { name: "shortcut", bridge: true },
+  { name: "rename", bridge: false },
+  { name: "move-group", bridge: false },
+  { name: "restart", bridge: false },
+  { name: "fork", bridge: false },
+  { name: "fork-compact", bridge: false },
   { name: "mark-read", bridge: false },
   { name: "archive", bridge: false },
   { name: "backlog", bridge: false },
   { name: "restore", bridge: false },
   { name: "web:compact", bridge: true },
   { name: "web:reload", bridge: true },
+  { name: "delete", bridge: false },
 ];
+
+/** The web's labels where the dashboard's would promise more than the page does: its Restart has no "restart all". */
+const WEB_LABELS: Record<string, { label: string; hint: string }> = {
+  restart: { label: "Restart…", hint: "resume the conversation or start a new one" },
+};
 
 /** Pi's own commands the web sends as a reply; the bridge runs them only while Pi is idle. */
 const PI_COMMANDS: Record<string, { label: string; hint: string }> = {
@@ -55,6 +67,21 @@ export function nextSkillRefusal(state: SessionInteractionState): string | undef
 /** The web's own limit on Archive beyond the catalog; the `archive` route refuses with the same reason. */
 export function archiveRefusal(session: RuntimeSession): string | undefined {
   return session.bucket === "archived" ? "Session is already archived" : undefined;
+}
+
+/** The web's own limit on Delete beyond the catalog; the `delete` route refuses with the same reason. */
+export function deleteRefusal(session: RuntimeSession): string | undefined {
+  return isWorktreeSession(session) ? "Finish or discard its worktree in the dashboard first" : undefined;
+}
+
+/**
+ * Why a registry action (one that needs no bridge) cannot run for this parent, from the same list the palette shows,
+ * so a route and its palette entry always give the same reason.
+ */
+export function registryActionRefusal(sessions: readonly RuntimeSession[], session: RuntimeSession, name: string): string | undefined {
+  const action = webActions({ sessions, session, shortcuts: [] }).find((item) => item.name === name);
+  if (!action) return "Action unavailable";
+  return action.enabled ? undefined : action.reason;
 }
 
 /** The catalog action name of a command for this session, or undefined for views, filters and sessions. */
@@ -88,7 +115,7 @@ export function webActions(input: {
     selectedId: session.id,
     interactionState: state,
     configuredShortcuts: input.shortcuts,
-    capabilities: { sendMessage: true, runConfiguredShortcut: true, acknowledge: true, answerQuestion: true },
+    capabilities: { sendMessage: true, runConfiguredShortcut: true, acknowledge: true, answerQuestion: true, renameSession: true, forkSession: true, restart: true, deleteSession: true },
   });
   const byName = new Map<string, DashboardCommand[]>();
   for (const command of commands) {
@@ -111,9 +138,10 @@ export function webActions(input: {
     } else {
       const command = byName.get(name)?.[0];
       if (!command) continue;
-      const refusal = name === "next-skill" && state ? nextSkillRefusal(state) : name === "archive" ? archiveRefusal(session) : undefined;
+      const refusal = name === "next-skill" && state ? nextSkillRefusal(state) : name === "archive" ? archiveRefusal(session) : name === "delete" ? deleteRefusal(session) : undefined;
       const skill = name === "next-skill" && command.enabled && !refusal ? command.label.replace(/^Next: \//u, "") : undefined;
-      entries.push({ command: refusal ? { ...command, enabled: false, disabledReason: refusal } : command, extra: skill ? { skill } : undefined });
+      const shown = { ...command, ...WEB_LABELS[name] };
+      entries.push({ command: refusal ? { ...shown, enabled: false, disabledReason: refusal } : shown, extra: skill ? { skill } : undefined });
     }
     for (const { command, extra } of entries) {
       const reason = bridge && unavailable ? unavailable : command.enabled ? undefined : command.disabledReason;
