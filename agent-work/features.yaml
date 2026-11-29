@@ -2168,3 +2168,12 @@
   priority: 3
   created_at: '2026-11-29'
   discovered_from: web-parity-008
+- id: workflow-board-004
+  status: pending
+  title: Board lane key
+  subtitle: Reserve the other-active lane key
+  description: A producer workflow step whose id is other-active no longer collides
+    with the board synthetic OTHER ACTIVE lane in the dashboard or the web app.
+  priority: 3
+  created_at: '2026-11-29'
+  discovered_from: web-parity-005
