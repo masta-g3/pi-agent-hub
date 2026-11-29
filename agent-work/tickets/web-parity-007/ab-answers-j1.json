@@ -1,0 +1,122 @@
+{
+  "p01": {
+    "clearer": "A",
+    "clearer_why": "The Needs You, Active, and Quiet sections all fit on screen, so I can see what needs an answer and what is already running.",
+    "minimal": "A",
+    "minimal_why": "The second question uses a single preview row instead of another stack of answer cards.",
+    "daily": "A",
+    "daily_why": "I can answer Pick Format inline without losing sight of One Question or the active sessions.",
+    "worst_thing_in_A": "The unlabeled clusters of dots under the Hub title are hard to decode.",
+    "worst_thing_in_B": "Two expanded question forms push the Active and Quiet sections below the screen."
+  },
+  "p02": {
+    "clearer": "A",
+    "clearer_why": "The left column shows both waiting requests and the active sessions, while the right summary starts with the goal and current work.",
+    "minimal": "A",
+    "minimal_why": "The right column uses a compact workflow line instead of two rows of raised chips and avoids repeating the task count a third time.",
+    "daily": "A",
+    "daily_why": "I can monitor the whole session list and read the recent log without giving up the wide reply field.",
+    "worst_thing_in_A": "The right summary's WHERE line uses unexplained abbreviations such as PL and EX.",
+    "worst_thing_in_B": "The expanded requests fill the left column through the bottom edge, hiding the active session rows."
+  },
+  "p03": {
+    "clearer": "B",
+    "clearer_why": "The top breadcrumb shows the full helper-notes name rather than truncating it.",
+    "minimal": "B",
+    "minimal_why": "The read-only helper header drops the app-wide question and search controls while keeping Working and Open parent visible.",
+    "daily": "B",
+    "daily_why": "I can confirm which helper I opened before reading its result, and the Open parent button stays easy to find.",
+    "worst_thing_in_A": "The helper name is cut off in the top breadcrumb.",
+    "worst_thing_in_B": "The tiny chevron at the far right of the Working strip does not say what it opens."
+  },
+  "p04": {
+    "clearer": "none",
+    "clearer_why": "Both views clip the first question at the top and show the same clearly labeled second question in the middle.",
+    "minimal": "B",
+    "minimal_why": "The header drops the question badge that competes with the Question label directly below it.",
+    "daily": "none",
+    "daily_why": "Both show Send answer and the regular chat Send at once, so neither makes the response path feel unambiguous.",
+    "worst_thing_in_A": "The first question's prompt is out of view and its first option is clipped beneath the Question strip.",
+    "worst_thing_in_B": "The bright chat Send at the bottom draws more attention than Send answer in the question card."
+  },
+  "p05": {
+    "clearer": "B",
+    "clearer_why": "The top status strip shows five of eight tasks with a bar and count, which is easier to interpret as progress than the bare 8% in A.",
+    "minimal": "B",
+    "minimal_why": "The title bar leaves out the unrelated pending-question badge and search shortcut in this single-conversation view.",
+    "daily": "B",
+    "daily_why": "I would rather see how much work is done above the conversation than keep model settings visible while reading.",
+    "worst_thing_in_A": "The 8% next to EX 2/5 has no context label and could be mistaken for task progress.",
+    "worst_thing_in_B": "EX 2/5 sits next to 5/8 with no labels to distinguish the two counts."
+  },
+  "p06": {
+    "clearer": "B",
+    "clearer_why": "The open panel labels MODEL and THINKING separately and marks both selections with familiar controls.",
+    "minimal": "A",
+    "minimal_why": "The upper-right picker is compact and does not repeat the model and effort as extra buttons beside Reply.",
+    "daily": "B",
+    "daily_why": "The filter helps me find a model directly, and the lower panel leaves the conversation readable above it.",
+    "worst_thing_in_A": "The off-to-high row in the popover has no label to say it controls thinking effort.",
+    "worst_thing_in_B": "The last visible model row is sliced in half immediately above the THINKING section."
+  },
+  "p07": {
+    "clearer": "A",
+    "clearer_why": "The outlined Reply field is easier to spot in the shorter footer because there is no model and context row beneath it.",
+    "minimal": "A",
+    "minimal_why": "Mark read and the visible slash shortcuts share one row instead of being stacked above Reply in two rows.",
+    "daily": "A",
+    "daily_why": "The focused composer takes less room from the conversation while keeping the highlighted /execute shortcut within reach.",
+    "worst_thing_in_A": "The /review shortcut fades at the right edge and looks disabled.",
+    "worst_thing_in_B": "The focused composer stacks Mark read, shortcuts, Reply, and model status into four rows at the bottom."
+  },
+  "p08": {
+    "clearer": "B",
+    "clearer_why": "Both say Working at the top, but the bottom field in B explains that a message can steer the run now or queue for later.",
+    "minimal": "A",
+    "minimal_why": "The title and status rows keep attention on the running session instead of also showing app-wide requests and search.",
+    "daily": "B",
+    "daily_why": "I prefer seeing how I can intervene in the run from the message field without using the red Stop button.",
+    "worst_thing_in_A": "The generic Message placeholder gives no cue for what happens to text during a run.",
+    "worst_thing_in_B": "The raw shell command in the activity line is truncated, so it gives little sense of the actual counter progress."
+  },
+  "p09": {
+    "clearer": "A",
+    "clearer_why": "The open summary leads with Goal and Doing rather than repeating the session name and status before getting to the work.",
+    "minimal": "A",
+    "minimal_why": "A single workflow line replaces two rows of raised chips and the separate repeated metrics card.",
+    "daily": "A",
+    "daily_why": "I can see three log events, the helper, and the session actions without leaving the visible summary.",
+    "worst_thing_in_A": "The WHERE row packs unexplained workflow codes beside the current step.",
+    "worst_thing_in_B": "The repeated heading and progress details take so much space that the panel ends at the first log entry, with no session actions visible."
+  },
+  "p10": {
+    "clearer": "A",
+    "clearer_why": "Goal, current work, task progress, and recent activity are grouped in order from the top of the sheet.",
+    "minimal": "A",
+    "minimal_why": "The sheet skips the repeated session heading and metrics card, and shows workflow steps without raised chips.",
+    "daily": "A",
+    "daily_why": "The shorter sheet leaves part of the conversation visible, and its Close button is fully on screen.",
+    "worst_thing_in_A": "The WHERE block makes the reader decode PL and EX before they can place the current step.",
+    "worst_thing_in_B": "The Close button is cut off below the action row at the bottom of the phone."
+  },
+  "p11": {
+    "clearer": "B",
+    "clearer_why": "The left pane shows the Active group and highlights Project Notes, making it easy to match the selected session to the conversation on the right.",
+    "minimal": "B",
+    "minimal_why": "The second request is one preview row, and model controls are not duplicated next to the reply field.",
+    "daily": "B",
+    "daily_why": "I can scan the waiting and active sessions while keeping a full-width reply field in the open conversation.",
+    "worst_thing_in_A": "The expanded question cards consume the entire left pane and hide the selected session's row.",
+    "worst_thing_in_B": "The Type an answer text beneath the format options has no visible field outline and is easy to overlook."
+  },
+  "p12": {
+    "clearer": "B",
+    "clearer_why": "The top-right question badge surfaces the two pending requests without changing the readable Waiting and task-progress strip.",
+    "minimal": "B",
+    "minimal_why": "The model and effort appear once in the status strip rather than again as two raised buttons beside Reply.",
+    "daily": "B",
+    "daily_why": "I get a wider reply field without giving up the model readout or access to pending requests.",
+    "worst_thing_in_A": "The model and effort buttons at the bottom repeat the status readout and take space from Reply.",
+    "worst_thing_in_B": "The top-right ?2 badge does not say whether the questions belong to this session or to the whole app."
+  }
+}

@@ -120,7 +120,7 @@ web = createWebServer({
     // Pi records a message to an idle agent at once; a steered or queued one later.
     if (world.record && delivery === "send") say(target.managedId, "user", text);
   },
-  async stop(target) { world.calls.push(`stop:${target.managedId}`); if (world.hold === null) await held(); },
+  async stop(target) { world.calls.push(`stop:${target.managedId}`); if (world.hold === null) await held(); failing(); },
   async loadModels(target) {
     world.calls.push(`models:${target.managedId}`);
     // As Pi does: the model and level the session's own heartbeat reports, else the harness default.
@@ -182,6 +182,7 @@ web = createWebServer({
   async undo(take) {
     const undo = take();
     world.calls.push(`undo:${undo.label}`);
+    failing();
     change(() => { world.sessions = applySessionUndo(world.sessions, undo, Date.now()); });
   },
   newSession: {
@@ -3358,10 +3359,10 @@ check("the direct keys R g r f F d z run the same entries and do nothing while t
     await wide.locator(".dock").getByText("Undone · Backlog").waitFor();
     assert.equal(world.calls.at(-1), "undo:Backlog");
     assert.equal(world.sessions[0].bucket, undefined);
-    // z after the window, even if its timer were late, sends nothing.
+    // z after the server's token lifetime sends nothing.
     await wide.keyboard.press("B");
     await wide.locator(".dock").getByText("Backlog · Undo").waitFor();
-    await wide.evaluate(() => { const now = Date.now; Date.now = () => now() + 9_000; });
+    await wide.evaluate(() => { const now = Date.now; Date.now = () => now() + 10 * 60_000 + 1_000; });
     const before = world.calls.length;
     await wide.keyboard.press("z");
     await wide.waitForTimeout(300);
@@ -3378,7 +3379,7 @@ check("the direct keys R g r f F d z run the same entries and do nothing while t
   });
 });
 
-check("Undo restores an archived session from its receipt, and is gone after 8 seconds", async (page) => {
+check("Undo restores an archived session from its receipt, whose Undo key is gone after 8 seconds", async (page) => {
   reset([session("a"), session("b")]);
   world.undoable = true;
   await open(page, "/#/s/a");
@@ -3935,6 +3936,359 @@ check("Details is folded at rest in the summary and unfolds on tap and with i wh
   await host(page).getByText("tmux session present").waitFor();
   await page.keyboard.press("i");
   await host(page).getByText("tmux session present").waitFor({ state: "detached" });
+});
+
+// ---- web-parity-007 findings ----
+
+const EVIDENCE = () => ({ observedAt: Date.now(), reason: "heartbeat-read", tmux: { state: "present" }, heartbeat: { freshness: "fresh", state: "waiting", updatedAt: Date.now() - 9_000 },
+  acknowledgement: { state: "read" }, workflow: { source: "absent" } });
+
+check("F1: the summary's Details and SUB keys show their whole label at 390, 810 and 1440, and plain labels keep one column", async (page) => {
+  for (const width of [390, 810, 1440]) {
+    reset([{ ...SUMMARY(), statusEvidence: EVIDENCE() }, KIDS()[2]]);
+    await page.setViewportSize({ width, height: 900 });
+    await open(page, "/#/s/a");
+    await page.locator(".readout").waitFor();
+    if (!(await page.locator(".card-body:visible").count())) await page.locator(".ro-summary").click();
+    const body = page.locator(".card-body:visible");
+    await body.locator(".details-key").waitFor();
+    const fit = await body.evaluate((root) => {
+      const keys = [...root.querySelectorAll(".sub-key")].map((key) => [key.textContent, key.scrollWidth <= key.clientWidth]);
+      // Plain fields: every value starts at one x.
+      const lefts = [...root.querySelectorAll(".card-field")].filter((field) => !field.querySelector(".sub-key")).map((field) => Math.round(field.querySelector(".card-value").getBoundingClientRect().left));
+      return { keys, lefts: [...new Set(lefts)] };
+    });
+    assert.deepEqual(fit.keys, [["SUB ›", true], ["Details ▸", true]], `whole keys at ${width}`);
+    assert.equal(fit.lefts.length, 1, `plain values align at ${width}: ${fit.lefts}`);
+    if (process.env.SHOTS && width === 390) await page.waitForTimeout(500);
+    if (process.env.SHOTS && width === 390) await page.screenshot({ path: join(process.env.SHOTS, "f1-summary-390.png") });
+  }
+});
+
+check("F2: Steer, Queue, Stop and Compact name the action in the receipt with the dashboard's words", async (page) => {
+  reset([session("a", { status: "running" })]);
+  world.busy.add("a");
+  await open(page, "/#/s/a");
+  const receipt = page.locator(".dock .receipt");
+  await reply(page).fill("later");
+  await page.getByRole("button", { name: "Queue" }).click();
+  await receipt.getByText(/^Accepted · Queued · /u).waitFor();
+  await reply(page).fill("now");
+  await page.getByRole("button", { name: "Steer" }).click();
+  await receipt.getByText(/^Accepted · Steer requested · /u).waitFor();
+  await page.getByRole("button", { name: "Stop" }).click();
+  await receipt.getByText(/^Accepted · Stop requested · /u).waitFor();
+  // A refused Stop reads as Rejected with the reason, never as the action.
+  world.actionError = "Pi is not working";
+  await page.getByRole("button", { name: "Stop" }).click();
+  await receipt.getByText("Rejected · Pi is not working").waitFor();
+  world.actionError = undefined;
+  change(() => { world.busy.delete("a"); world.sessions = [session("a")]; });
+  await page.getByRole("button", { name: "Send" }).waitFor();
+  // An idle Send names no action: the receipt is the time only.
+  await reply(page).fill("plain");
+  await page.getByRole("button", { name: "Send" }).click();
+  await assertSoon(async () => assert.match(await receipt.textContent(), /^Accepted · [^·]+$/u));
+  await page.locator(".ro-summary").click();
+  await card(page).getByRole("button", { name: "Compact" }).click();
+  await card(page).getByText(/^Accepted · Compact · /u).waitFor();
+  assert.deepEqual(world.calls, ["send:a:followUp:later", "send:a:steer:now", "stop:a", "stop:a", "send:a:send:plain", "send:a:send:/compact"]);
+});
+
+check("F3: z and the palette's Undo outlive the receipt's key until the server's token lifetime ends, and a refused token shows the reason", async (page) => {
+  await desktop(page, async (wide) => {
+    reset([session("a", { status: "running" }), session("b", { status: "running" })]);
+    world.undoable = true;
+    await open(wide, "/#/s/a");
+    await reply(wide).waitFor();
+    await wide.locator("#app .band-name").click();
+    await wide.keyboard.press("B");
+    await wide.locator(".dock").getByText("Backlog · Undo").waitFor();
+    // The receipt's key fades after 8 seconds; the token stays.
+    await wide.locator(".dock .undo-key").waitFor({ state: "detached", timeout: 10_000 });
+    await wide.locator(".dock").getByText("Backlog", { exact: true }).waitFor();
+    // From another session, nine minutes on, the palette's entry and z both name the session the undo is for.
+    await wide.locator("#side .row-main", { hasText: "Session b" }).click();
+    await wide.locator("#app .band-name", { hasText: "Session b" }).waitFor();
+    await wide.evaluate(() => { const now = Date.now; Date.now = () => now() + 9 * 60_000; });
+    await wide.locator("#app .band-name").click();
+    await wide.keyboard.press(`${MOD_KEY}+k`);
+    await palItem(wide, /^Undo: Backlog.*Session a/u).waitFor();
+    await wide.keyboard.press("Escape");
+    await palette(wide).waitFor({ state: "detached" });
+    // A late token the server refuses shows its reason, named for its session.
+    world.actionError = "Session a changed since; nothing undone";
+    await wide.keyboard.press("z");
+    await wide.locator(".page-status").getByText("Session a · Rejected · Session a changed since; nothing undone").waitFor();
+    world.actionError = undefined;
+    // Session a sits in the folded Backlog now: open it by its address, as the receipt is page memory.
+    await wide.evaluate(() => { location.hash = "#/s/a"; });
+    await wide.locator(".dock").getByText("Rejected · Session a changed since; nothing undone").waitFor();
+    // Past the server's ten minutes the page offers nothing. The refused undo left it in Backlog.
+    await wide.keyboard.press("U");
+    await wide.locator(".dock").getByText("Active · Undo").waitFor();
+    await wide.evaluate(() => { const now = Date.now; Date.now = () => now() + 10 * 60_000 + 1_000; });
+    const before = world.calls.length;
+    await wide.locator("#app .band-name").click();
+    await wide.keyboard.press("z");
+    await wide.waitForTimeout(300);
+    assert.equal(world.calls.length, before, "an expired token is not sent");
+    await wide.keyboard.press(`${MOD_KEY}+k`);
+    await palItem(wide, /^Rename/u).waitFor();
+    assert.equal(await palItem(wide, /^Undo/u).count(), 0);
+  });
+});
+
+check("F4: Help lists Stop, Compact, opening a subagent and the readout's model on desktop and touch, and touch lists the palette's session actions", async (page) => {
+  await desktop(page, async (wide) => {
+    reset([session("a")]);
+    await open(wide);
+    await wide.locator("#side .band-title").waitFor();
+    await wide.keyboard.press("?");
+    const help = wide.locator("dialog");
+    await help.getByRole("heading", { name: "Help" }).waitFor();
+    const text = await help.textContent();
+    for (const words of ["Stop turn", "Compact", "Open a subagent", "model on the readout"]) assert.ok(text.includes(words), words);
+  });
+  reset([session("a")]);
+  await open(page);
+  await page.getByRole("button", { name: "Notifications" }).click();
+  await page.locator("dialog").getByRole("button", { name: "Help" }).click();
+  const help = page.locator("dialog");
+  await help.getByRole("heading", { name: "Help" }).waitFor();
+  const text = await help.textContent();
+  for (const words of ["Stop", "Compact", "Rename", "Move group", "Restart", "Fork", "Delete", "Undo", "Send answer", "subagent"]) assert.ok(text.includes(words), words);
+  assert.equal(text.includes("then Return"), false, "the touch answer line names Send answer");
+  // The option line holds for one question (a tap chooses, Send answer sends) and for several (the next one opens).
+  const option = await help.locator(".keys li", { has: page.locator(".key-control", { hasText: /^An option$/u }) }).locator(".muted").textContent();
+  assert.match(option, /Send answer/u, `one question: ${option}`);
+  assert.match(option, /next question/iu, `several questions: ${option}`);
+  assert.doesNotMatch(option, /move on/u);
+});
+
+check("F5: the board's cards follow the list's filters, its chips remove them, and lane counts say what is shown", async (page) => {
+  reset(BOARD_FLEET());
+  await page.setViewportSize({ width: 900, height: 900 });
+  await open(page);
+  await applyFilter(page, "Group: alpha");
+  await page.getByRole("button", { name: "Search" }).first().click();
+  await palItem(page, /^Board/u).click();
+  await lanes(page).first().waitFor();
+  assert.deepEqual(await page.locator(".board .row .title").allTextContents(), ["Pick Format"]);
+  assert.deepEqual(await laneHeads(page), ["PL 0/1", "EX 1/2", "RV 0", "OTHER ACTIVE 0/1"]);
+  if (process.env.SHOTS) await page.screenshot({ path: join(process.env.SHOTS, "f5-board-900.png") });
+  await page.locator(".view-band").getByRole("button", { name: "Remove Group: alpha" }).click();
+  await assertSoon(async () => assert.deepEqual(await laneHeads(page), ["PL 1", "EX 2", "RV 0", "OTHER ACTIVE 1"]));
+  assert.equal(await page.locator(".board .row").count(), 4);
+  assert.equal(await page.locator(".view-band .filter-chip").count(), 0);
+  // At 760 with three filters and repo grouping: the chips wrap under the keys, Close stays, and By repo is the list's only.
+  await page.setViewportSize({ width: 760, height: 900 });
+  await page.keyboard.press("Escape");
+  await page.locator(".band-title").waitFor();
+  await page.keyboard.press("v");
+  for (const label of ["Group: alpha", "Group: beta", "Status: Waiting"]) await applyFilter(page, label);
+  await page.getByRole("button", { name: "Search" }).first().click();
+  await palItem(page, /^Board/u).click();
+  await lanes(page).first().waitFor();
+  assert.deepEqual(await page.locator(".view-band .filter-chip").evaluateAll((chips) => chips.map((chip) => chip.getAttribute("aria-label"))), ["Remove Group: alpha", "Remove Group: beta", "Remove Status: Waiting"]);
+  const place = await page.evaluate(() => {
+    const box = (el) => el.getBoundingClientRect();
+    const close = box(document.querySelector(".view-band .view-close"));
+    return { closeRight: close.right, chipsBelow: [...document.querySelectorAll(".view-band .filter-chip")].every((chip) => box(chip).top >= close.bottom - 1), width: window.innerWidth };
+  });
+  assert.ok(place.closeRight <= place.width, `Close inside the window: ${JSON.stringify(place)}`);
+  assert.equal(place.chipsBelow, true, "the chips take their own row under the keys");
+});
+
+check("F6: a conversation opened from the board names the board on its back link", async (page) => {
+  reset(BOARD_FLEET());
+  await page.setViewportSize({ width: 810, height: 900 });
+  await open(page, "/#/board");
+  await lanes(page).nth(1).getByText("Project Notes").click();
+  await page.locator(".chat-band .band-name", { hasText: "Project Notes" }).waitFor();
+  await page.getByLabel("Back to board").click();
+  await lanes(page).first().waitFor();
+  await page.locator(".board .row-main").first().waitFor();
+  // From the list it still says inbox.
+  await open(page);
+  await page.getByText("Project Notes").click();
+  await page.getByLabel("Back to inbox").waitFor();
+  // Beside the list at 1440: a card from the board shows its back link; a row from the list shows none.
+  await desktop(page, async (wide) => {
+    reset(BOARD_FLEET());
+    await wide.setViewportSize({ width: 1440, height: 900 });
+    await open(wide, "/#/board");
+    await lanes(wide).nth(1).getByText("Project Notes").click();
+    await wide.locator("#side .band-title").waitFor();
+    const back = wide.getByRole("link", { name: "Back to board" });
+    await back.waitFor();
+    // The link is a key's width beside the title, as a subagent's is.
+    assert.ok(await back.evaluate((el) => el.getBoundingClientRect().width) <= 60, "the back link keeps a key's width");
+    if (process.env.SHOTS) await wide.screenshot({ path: join(process.env.SHOTS, "r2-board-back-1440.png") });
+    await back.click();
+    await lanes(wide).first().waitFor();
+    await open(wide);
+    await wide.locator("#side .row-main", { hasText: "Spec web" }).click();
+    await wide.locator(".chat-band .band-name", { hasText: "Spec web" }).waitFor();
+    assert.equal(await wide.locator(".chat-band .back").evaluateAll((links) => links.filter((link) => link.checkVisibility()).length), 0, "no back link beside the list");
+  });
+});
+
+check("F7: New session prefills Group only when exactly one group filter is applied", async (page) => {
+  reset(FILTER_FLEET());
+  await open(page);
+  await applyFilter(page, "Group: gamma");
+  await page.getByRole("button", { name: "New session" }).click();
+  assert.equal(await page.getByLabel("Group", { exact: true }).inputValue(), "gamma");
+  // Choosing a repository keeps the prefilled group.
+  await page.getByRole("radio", { name: /beta/u }).check();
+  assert.equal(await page.getByLabel("Group", { exact: true }).inputValue(), "gamma");
+  await page.keyboard.press("Escape");
+  await applyFilter(page, "Group: beta");
+  await page.getByRole("button", { name: "New session" }).click();
+  assert.equal(await page.getByLabel("Group", { exact: true }).inputValue(), "");
+});
+
+check("F8: a late fork answer opens the fork only when the reader is still on the source conversation", async (page) => {
+  await desktop(page, async (wide) => {
+    /** Submit a fork and wait until the fixture holds it, so the release below is this request's own. */
+    const forkHeld = async () => {
+      const before = world.calls.length;
+      world.hold = null;
+      await wide.locator("#app .band-name").click();
+      await wide.keyboard.press("f");
+      await stepField(wide, "Fork into group").waitFor();
+      await wide.keyboard.press("Enter");
+      await assertSoon(() => assert.equal(typeof world.hold, "function", "the fork is held"));
+      assert.deepEqual(world.calls.slice(before), ["fork:a:default:false:pi-a"]);
+    };
+    /** Release the held fork and wait until the page has its answer. */
+    const release = async () => {
+      const answered = wide.waitForResponse((response) => response.url().endsWith("/api/sessions/a/fork"));
+      world.hold();
+      await answered;
+    };
+    // Running rows sit in an open tier, so the list shows both.
+    reset([session("a", { title: "Project Notes", status: "running" }), session("b", { title: "Other", status: "running" })]);
+    await open(wide, "/#/s/a");
+    await reply(wide).waitFor();
+    await forkHeld();
+    // The reader moves on before the answer arrives.
+    await wide.locator("#side .row-main", { hasText: "Other" }).click();
+    await wide.locator("#app .band-name", { hasText: "Other" }).waitFor();
+    await release();
+    // The answer is applied once the page's pending write ends: the source's receipt then shows, and the hash is unchanged.
+    await wide.locator("#side .row-main", { hasText: "Project Notes" }).click();
+    await wide.locator(".dock").getByText(/^Accepted · Forked/u).waitFor();
+    assert.equal(world.sessions.length, 3);
+    // Back to the list, or into the source's subagent: the reader stays there too.
+    for (const stay of ["#/", "#/s/a/a/kid"]) {
+      if (stay.includes("kid")) change(() => { world.sessions = [...world.sessions, session("kid", { kind: "subagent", parentId: "a", status: "running", agentName: "kid", piSessionId: undefined, interaction: undefined })]; });
+      await forkHeld();
+      await wide.evaluate((hash) => { location.hash = hash; }, stay);
+      await wide.waitForFunction((hash) => location.hash === hash, stay);
+      await release();
+      // The page applies the answer in the response's own task; two frames later it has handled it, and stayed.
+      await wide.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      assert.equal(await wide.evaluate(() => location.hash), stay, `the fork does not open over ${stay}`);
+      await open(wide, "/#/s/a");
+      await reply(wide).waitFor();
+    }
+    // Still on the source: the fork opens.
+    await forkHeld();
+    world.hold();
+    await wide.waitForFunction(() => /^#\/s\/fork\d+$/u.test(location.hash));
+    world.hold = undefined;
+  });
+});
+
+check("F8: on a phone, a fork from the palette or the summary's All actions opens the fork while the reader stays on the source", async (page) => {
+  reset([session("a", { title: "Project Notes" })]);
+  await open(page, "/#/s/a");
+  await reply(page).waitFor();
+  await page.locator(".chat-band").getByRole("button", { name: "Search" }).click();
+  await palItem(page, /^Fork…/u).click();
+  await palette(page).getByRole("button", { name: "Fork", exact: true }).click();
+  await page.waitForFunction(() => /^#\/s\/fork\d+$/u.test(location.hash));
+  await open(page, "/#/s/a");
+  await reply(page).waitFor();
+  await page.locator(".ro-summary").click();
+  await card(page).getByRole("button", { name: /^All actions/u }).click();
+  await palItem(page, /^Fork and compact…/u).click();
+  await palette(page).getByRole("button", { name: "Fork and compact", exact: true }).click();
+  await page.waitForFunction(() => /^#\/s\/fork\d+$/u.test(location.hash));
+  assert.deepEqual(world.calls.filter((call) => call.startsWith("fork:")), ["fork:a:default:false:pi-a", "fork:a:default:true:pi-a"]);
+});
+
+check("F6: the board's back label follows the history entry through Back, Forward, a reload and a second session", async (page) => {
+  reset(BOARD_FLEET());
+  await page.setViewportSize({ width: 810, height: 900 });
+  await open(page, "/#/board");
+  await lanes(page).nth(1).getByText("Project Notes").click();
+  await page.getByLabel("Back to board").waitFor();
+  // A session found in the palette from the board names the board too.
+  await page.goBack();
+  await lanes(page).first().waitFor();
+  await page.getByRole("button", { name: "Search" }).first().click();
+  await palField(page).fill("Spec web");
+  await palItem(page, /^Spec web/u).first().click();
+  await page.locator(".chat-band .band-name", { hasText: "Spec web" }).waitFor();
+  await page.getByLabel("Back to board").waitFor();
+  await page.goBack();
+  await lanes(page).nth(1).getByText("Project Notes").click();
+  // A session started with + from the board too.
+  await page.goBack();
+  await lanes(page).first().waitFor();
+  await page.evaluate(() => document.activeElement?.blur());
+  await page.keyboard.press("n");
+  await page.getByRole("radio", { name: /beta/u }).check();
+  await page.getByRole("button", { name: "Start session" }).click();
+  await page.locator(".band-name", { hasText: "New · beta" }).waitFor();
+  await page.getByLabel("Back to board").waitFor();
+  await page.goBack();
+  await lanes(page).nth(1).getByText("Project Notes").click();
+  // A reload keeps the history entry's state, and with it the label.
+  await page.reload();
+  await page.getByLabel("Back to board").waitFor();
+  await page.goBack();
+  await lanes(page).first().waitFor();
+  await page.goForward();
+  await page.getByLabel("Back to board").waitFor();
+  // j opens the next session in place of this entry, so the board is still behind it and Back returns there.
+  await page.locator(".chat-band .band-name", { hasText: "Project Notes" }).waitFor();
+  await page.keyboard.press("j");
+  await page.locator(".chat-band .band-name").filter({ hasNotText: "Project Notes" }).waitFor();
+  await page.getByLabel("Back to board").click();
+  await lanes(page).first().waitFor();
+  // A link to a session pushes a fresh entry: Back goes to the screen before it, so the label is the inbox's.
+  await page.evaluate(() => { location.hash = "#/s/spec"; });
+  await page.getByLabel("Back to inbox").waitFor();
+});
+
+check("F9: at 390 a subagent's read-only view shows a name like helper-notes whole", async (page) => {
+  reset(MOCK_LIST());
+  await open(page, "/#/s/notes/a/helper");
+  const name = page.locator(".chat-band .band-name");
+  await name.waitFor();
+  // The fleet has arrived, so the next-request key exists in the band (hidden or not).
+  await page.locator(".chat-band .next-request").waitFor({ state: "attached" });
+  assert.equal(await name.textContent(), "helper-notes");
+  assert.ok(await name.evaluate((el) => el.scrollWidth <= el.clientWidth), "the name is not cut");
+  // Below 760 the next-request key gives its room to the names, with requests waiting elsewhere: both show whole.
+  assert.ok(await page.locator(".chat-band .crumb-name").evaluate((el) => el.scrollWidth <= el.clientWidth), "the parent's name is not cut");
+  assert.equal(await page.locator(".chat-band .crumb-name").textContent(), "Project Notes");
+  assert.equal(await page.locator(".chat-band .next-request").isVisible(), false, "no next-request key in a subagent's band below 760");
+  await page.locator(".chat-band").getByRole("button", { name: "Search" }).waitFor();
+  if (process.env.SHOTS) await page.screenshot({ path: join(process.env.SHOTS, "f9-subagent-390.png") });
+  // The palette's Next request still works from this view.
+  await page.locator(".chat-band").getByRole("button", { name: "Search" }).click();
+  await palItem(page, /^Next request/u).click();
+  await page.waitForFunction(() => /^#\/s\/(pick|one)$/u.test(location.hash));
+  // A normal conversation at 390 keeps the key, and a subagent's view keeps it from 760.
+  await page.locator(".chat-band .next-request").waitFor({ state: "visible" });
+  await page.setViewportSize({ width: 760, height: 900 });
+  await open(page, "/#/s/notes/a/helper");
+  await page.locator(".chat-band .next-request").waitFor({ state: "visible" });
 });
 
 // ---- list screenshots: `SHOTS=<dir> node scripts/web-check.mjs "list screenshots"` ----

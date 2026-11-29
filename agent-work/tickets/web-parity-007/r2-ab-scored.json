@@ -1,0 +1,112 @@
+{
+ "summary-1440": {
+  "j3": {
+   "clearer": "after",
+   "minimal": "after",
+   "daily": "after",
+   "why": {
+    "clearer": "The left column shows both requests and the active sessions at once, while the strip under Project Notes puts Waiting and 5/8 progress next to the conversation title.",
+    "minimal": "The right summary drops the repeated title and standalone progress card, and shows the workflow stages as text instead of two rows of button-shaped badges.",
+    "daily": "I can keep reading Project Notes while checking what Slow Counter is doing and what the second request asks, without scrolling past a second open form."
+   }
+  },
+  "j4": {
+   "clearer": "after",
+   "minimal": "after",
+   "daily": "after",
+   "why": {
+    "clearer": "B's left list shows every group (Needs you, Active, Quiet) with one-line status per session, and the conversation header has a status bar.",
+    "minimal": "A expands the second question in full and repeats task progress in the summary card, the '5/8 tasks' line and the TASKS row, but B collapses both.",
+    "daily": "In B I can see all 5 sessions, answer questions inline and use keyboard shortcuts from the footer, but in A the two question cards fill the whole sidebar."
+   }
+  }
+ },
+ "subagent-390": {
+  "j3": {
+   "clearer": "before",
+   "minimal": "before",
+   "daily": "before",
+   "why": {
+    "clearer": "The full Project Notes / helper-notes breadcrumb tells me immediately which parent session this read-only conversation belongs to.",
+    "minimal": "The top bar keeps the full breadcrumb and back control without crowding them with the request badge and search icon on this read-only screen.",
+    "daily": "I would rather see the full parent name at the top while keeping the same Open parent button at the bottom."
+   }
+  },
+  "j4": {
+   "clearer": "after",
+   "minimal": "before",
+   "daily": "after",
+   "why": {
+    "clearer": "B's header shows the amber '?2 >' badge for questions waiting elsewhere and the model 'haiku4.5 low' in the status bar, so you see more of the state in one glance.",
+    "minimal": "A's header has only the back arrow, the breadcrumb and the status dot, with no search icon, badge or model label.",
+    "daily": "On a read-only helper screen, the pending-questions badge stops me from missing questions that need me."
+   }
+  }
+ },
+ "chat-810": {
+  "j3": {
+   "clearer": "none",
+   "minimal": "after",
+   "daily": "after",
+   "why": {
+    "clearer": "Both versions put Waiting, step 2/5, task progress 5/8 and context usage 8% in the strip just below the title.",
+    "minimal": "The bottom composer no longer repeats model and effort settings already shown in the top strip.",
+    "daily": "The bottom Reply field is wider, and the request badge and search icon stay within reach at the top without taking up typing space."
+   }
+  },
+  "j4": {
+   "clearer": "after",
+   "minimal": "after",
+   "daily": "after",
+   "why": {
+    "clearer": "A's header shows the amber '?2 >' badge for pending questions, and B has no such signal.",
+    "minimal": "B shows the model and effort twice, once in the status bar ('haiku4.5 low \u25be') and once as two pickers next to the Reply box.",
+    "daily": "A keeps the composer simple and still tells me that questions wait elsewhere."
+   }
+  }
+ },
+ "summary-390": {
+  "j3": {
+   "clearer": "after",
+   "minimal": "after",
+   "daily": "after",
+   "why": {
+    "clearer": "The sheet opens with Goal and Doing and leads straight into the highlighted current task and recent activity, instead of making me scan metrics and stage badges first.",
+    "minimal": "The sheet avoids repeating the session title and Waiting status and shows the task count once instead of three times inside the sheet.",
+    "daily": "The smaller sheet leaves some conversation visible, shows all three recent log entries, and keeps Close fully on screen."
+   }
+  },
+  "j4": {
+   "clearer": "after",
+   "minimal": "after",
+   "daily": "after",
+   "why": {
+    "clearer": "A's sheet starts straight with GOAL, DOING, WHERE, TASKS and LOG in one compact column, and the conversation stays visible above it.",
+    "minimal": "B shows the task count four times (header bar '5/8', STEP card '5/8', '5/8 tasks', TASKS '5 of 8') and shows the stage chips as large bordered buttons.",
+    "daily": "A fits all actions on screen, but B's Close button is cut off at the bottom and the summary needs scrolling."
+   }
+  }
+ },
+ "working-390": {
+  "j3": {
+   "clearer": "after",
+   "minimal": "before",
+   "daily": "after",
+   "why": {
+    "clearer": "Both show Working at the top, but the bottom prompt in B makes it clear that I can steer the agent now or queue a message for later.",
+    "minimal": "The top of the phone shows the session name and Working without the extra request badge, search shortcut, context readout, and model text competing with that state.",
+    "daily": "The composer tells me I can send input while the agent is busy, so the red Stop button does not look like my only way to intervene."
+   }
+  },
+  "j4": {
+   "clearer": "after",
+   "minimal": "before",
+   "daily": "after",
+   "why": {
+    "clearer": "B adds the '?2 >' pending-questions badge, context use 'CTX 5%' and the model to the header, so you see the state without opening anything.",
+    "minimal": "A's header has only the title, the status dot and 'Working', with no badge, search, CTX or model labels.",
+    "daily": "While an agent works, the composer hint 'Steer now, or Queue for later' and the questions badge are useful every day."
+   }
+  }
+ }
+}

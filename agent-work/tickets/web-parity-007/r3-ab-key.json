@@ -1,0 +1,30 @@
+{
+ "j5": {
+  "p01": {
+   "screen": "list-390",
+   "after": "B"
+  },
+  "p02": {
+   "screen": "summary-810",
+   "after": "A"
+  },
+  "p03": {
+   "screen": "subagent-390",
+   "after": "B"
+  }
+ },
+ "j6": {
+  "p01": {
+   "screen": "summary-810",
+   "after": "B"
+  },
+  "p02": {
+   "screen": "list-390",
+   "after": "A"
+  },
+  "p03": {
+   "screen": "subagent-390",
+   "after": "A"
+  }
+ }
+}
