@@ -31,6 +31,7 @@ interface Harness {
   sessions: RuntimeSession[];
   staticDir: string;
   fail?: Error;
+  identifyFail?: Error;
   state?: SessionInteractionState;
   usage?: UsageData;
   publish(): void;
@@ -66,6 +67,16 @@ async function withServer(fn: (h: Harness) => Promise<void>, sessions: RuntimeSe
     shortcuts: [{ key: "c", send: "/skill:commit", label: "Commit" }],
     async runShortcut(target, key, send) { h.calls.push(`shortcut:${target.instanceId}:${key}:${send}`); if (h.fail) throw h.fail; },
     async stop(target) { h.calls.push(`stop:${target.instanceId}`); if (h.fail) throw h.fail; },
+    async loadModels(target) {
+      h.calls.push(`models:${target.instanceId}`);
+      return { current: { provider: "anthropic", id: "opus" }, thinking: "high", models: Array.from({ length: 60 }, (_, index) => ({ provider: "anthropic", id: index ? `m${index}` : "opus", levels: ["off", "high"] })) };
+    },
+    async identify(managedId) {
+      h.calls.push(`identify:${managedId}`);
+      if (h.identifyFail) throw h.identifyFail;
+      return { piSessionId: `pi-${managedId}`, instanceId: `inst-${managedId}` };
+    },
+    async setModel(target, choice) { h.calls.push(`model:${target.instanceId}:${choice.provider}/${choice.model}:${choice.thinking}`); if (h.fail) throw h.fail; },
     async resume(id, expected) { h.calls.push(`resume:${id}:${expected.piSessionId}`); if (h.fail) throw h.fail; },
     newSession: {
       options: () => ({ repos: ["/tmp/repo-a", "/tmp/repo-b"], groups: ["default", "ui"] }),
@@ -170,8 +181,8 @@ test("session detail returns formatted questions and the newest page of the conv
     const body = await (await fetch(`${h.base}/api/sessions/ask`)).json() as any;
     assert.equal(body.session.id, "ask");
     assert.equal(body.interaction.canAnswer, true);
-    // The transcript carries the latest message, so the detail does not repeat it.
-    assert.equal("lastMessage" in body.interaction, false);
+    // The card's SAID: the selected session's latest message, in its detail only.
+    assert.equal(body.interaction.lastMessage, "Tests pass.");
     assert.equal(body.interaction.pending[0].toolCallId, "call-1");
     assert.equal(body.interaction.pending[0].questions[0].ask, "Which one?");
     assert.equal(body.interaction.pending[0].questions[0].context, "Context first.");
@@ -344,6 +355,87 @@ test("stop reaches only the conversation the page displayed", async () => {
   });
 });
 
+test("the model list loads on demand for the displayed target, bounded, and never in the snapshot or detail", async () => {
+  await withServer(async (h) => {
+    const list = await fetch(`${h.base}/api/sessions/ask/models?piSessionId=pi-1&instanceId=inst-1`);
+    assert.equal(list.status, 200);
+    const body = await list.json() as { current: unknown; thinking: string; models: unknown[] };
+    assert.deepEqual(body.current, { provider: "anthropic", id: "opus" });
+    assert.equal(body.models.length, 60);
+    assert.equal((await fetch(`${h.base}/api/sessions/ask/models?piSessionId=pi-1&instanceId=old`)).status, 409);
+    assert.deepEqual(h.calls, ["models:inst-1"]);
+    const detail = await (await fetch(`${h.base}/api/sessions/ask`)).json() as Record<string, unknown>;
+    assert.equal(JSON.stringify(detail).includes("m59"), false, "detail carries no model list");
+    assert.deepEqual(h.calls.filter((call) => call.startsWith("models:")), ["models:inst-1"]);
+  });
+});
+
+test("a model change needs the bound target and reports accepted, rejected or unknown", async () => {
+  await withServer(async (h) => {
+    const choice = { provider: "anthropic", model: "m2", thinking: "high" };
+    assert.equal((await h.post("/api/sessions/ask/model", { ...TARGET, instanceId: "old", ...choice })).status, 409);
+    assert.equal((await h.post("/api/sessions/ask/model", { ...TARGET, provider: "anthropic" })).status, 400);
+    assert.equal((await h.post("/api/sessions/ask/model", { ...TARGET, ...choice, thinking: "huge" })).status, 400);
+    assert.deepEqual(h.calls, []);
+    const accepted = await h.post("/api/sessions/ask/model", { ...TARGET, ...choice });
+    assert.equal(accepted.status, 200);
+    assert.deepEqual(h.calls, ["model:inst-1:anthropic/m2:high", "touch:ask"]);
+    h.fail = new Error("No credentials for anthropic");
+    const refused = await h.post("/api/sessions/ask/model", { ...TARGET, provider: "anthropic", model: "m2" });
+    assert.equal(refused.status, 409);
+    assert.deepEqual(await refused.json(), { status: "rejected", error: "No credentials for anthropic" });
+    h.fail = new Error(DELIVERY_UNCONFIRMED);
+    assert.equal((await h.post("/api/sessions/ask/model", { ...TARGET, ...choice })).status, 504);
+  });
+});
+
+const CHILD = { id: "kid", title: "kid", cwd: "/tmp/ask", group: "default", tmuxSession: "pi-agent-hub-kid", status: "running" as const, createdAt: 1, updatedAt: 1,
+  kind: "subagent" as const, parentId: "ask", agentName: "critic", taskPreview: "review app.css", piSessionId: "pi-kid" };
+
+test("a child's view is read only: its row, card and conversation, through identify, under its live parent", async () => {
+  await withServer(async (h) => {
+    const view = await (await fetch(`${h.base}/api/sessions/ask/agents/kid`)).json() as any;
+    assert.equal(view.session.id, "kid");
+    assert.equal(view.parent.id, "ask");
+    assert.deepEqual(view.identity, { piSessionId: "pi-kid", instanceId: "inst-kid" });
+    assert.equal(view.conversation.items[0].text, "Hello");
+    for (const key of ["interaction", "pending", "shortcuts", "skills", "steps"]) assert.equal(key in view, false, key);
+    assert.deepEqual(h.calls, ["identify:kid", "read:inst-kid:{}"]);
+    // Paging carries the identity the page was given; a replaced bridge is refused.
+    const page = await fetch(`${h.base}/api/sessions/ask/agents/kid/conversation?before=1&branch=b&piSessionId=pi-kid&instanceId=inst-kid`);
+    assert.equal(page.status, 200);
+    assert.equal((await fetch(`${h.base}/api/sessions/ask/agents/kid/conversation?before=1&branch=b&piSessionId=pi-kid&instanceId=old`)).status, 409);
+    assert.equal((await fetch(`${h.base}/api/sessions/other/agents/kid`)).status, 404);
+    assert.equal((await fetch(`${h.base}/api/sessions/ask/agents/none`)).status, 404);
+    h.sessions = [asking({ bucket: "archived" }), CHILD];
+    assert.equal((await fetch(`${h.base}/api/sessions/ask/agents/kid`)).status, 404);
+  }, [asking(), CHILD]);
+});
+
+test("a child without a bridge shows its card and says the conversation is not available", async () => {
+  await withServer(async (h) => {
+    h.identifyFail = new Error("Session interaction unavailable");
+    // A failed identify while paging is not a replacement: 503 keeps the page's history.
+    assert.equal((await fetch(`${h.base}/api/sessions/ask/agents/kid/conversation?before=1&branch=b&piSessionId=pi-kid&instanceId=inst-kid`)).status, 503);
+    const view = await (await fetch(`${h.base}/api/sessions/ask/agents/kid`)).json() as any;
+    assert.equal(view.session.id, "kid");
+    assert.equal(view.unavailable, "Conversation not available");
+    assert.equal(view.conversation, undefined);
+  }, [asking(), CHILD]);
+});
+
+test("no write route and no parent read accepts a child id", async () => {
+  await withServer(async (h) => {
+    for (const action of ["answer", "reply", "read", "next", "shortcut", "stop", "resume", "archive", "backlog", "restore", "model"]) {
+      assert.equal((await h.post(`/api/sessions/kid/${action}`, { piSessionId: "pi-kid", instanceId: "inst-kid", text: "x", delivery: "send" })).status, 404, action);
+    }
+    assert.equal((await fetch(`${h.base}/api/sessions/kid`)).status, 404);
+    assert.equal((await fetch(`${h.base}/api/sessions/kid/models?piSessionId=pi-kid&instanceId=inst-kid`)).status, 404);
+    assert.equal((await h.post("/api/sessions/ask/agents/kid", {})).status, 404, "the child route has no write");
+    assert.deepEqual(h.calls, []);
+  }, [asking(), CHILD]);
+});
+
 test("a shortcut runs only when its index and text match the configuration", async () => {
   await withServer(async (h) => {
     assert.equal((await h.post("/api/sessions/ask/shortcut", { ...TARGET, index: 0, send: "/skill:other" })).status, 409);
@@ -413,12 +505,16 @@ test("detail carries the card even when the session cannot interact, plus loaded
     assert.equal(stopped.unavailable, "Session is not running");
     assert.equal(stopped.card.section, "backlog");
     assert.equal(stopped.session.id, "off");
+    // A session that is still starting has no bridge yet: it says so, not that it needs a restart.
+    const starting = await (await fetch(`${h.base}/api/sessions/new?conversation=0`)).json() as any;
+    assert.equal(starting.unavailable, "Session is starting");
     const script = await fetch(`${h.base}/skill-reply.js`);
     assert.equal(script.status, 200);
     assert.match(await script.text(), /export function skillMatches/u);
   }, [
     asking({ workflow: { steps: [{ id: "plan-md", short: "pl" }, { id: "execute", short: "exe" }], activeIndex: 0, currentStepComplete: true, updatedAt: 1, lens: { doing: "Wiring" } } }),
     asking({ id: "off", tmuxSession: "pi-agent-hub-off", status: "stopped", bucket: "backlog", bucketChangedAt: 5, interaction: undefined, context: undefined }),
+    asking({ id: "new", tmuxSession: "pi-agent-hub-new", status: "starting", piSessionId: undefined, interaction: undefined, context: undefined }),
   ]);
 });
 

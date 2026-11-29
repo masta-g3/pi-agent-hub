@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, rm, stat, writeFile } from "node:fs/promises";
 import { EventEmitter, once } from "node:events";
 import { startSessionInteraction, type InteractionAdapter } from "../src/extension/session-interaction.js";
-import { requestSessionInteraction, interactionSocketPath, parseInteractionRequest, parsePendingQuestions, INTERACTION_BYTE_CAP, SKILL_LIST_MAX, SKILL_DESCRIPTION_CHARS, type InteractionRequest, type SessionInteractionState } from "../src/core/session-interaction.js";
+import { requestSessionInteraction, interactionSocketPath, LAST_MESSAGE_CHARS, parseInteractionRequest, parsePendingQuestions, thinkingLevels, INTERACTION_BYTE_CAP, MODEL_ID_CHARS, MODEL_LIST_MAX, SKILL_LIST_MAX, SKILL_DESCRIPTION_CHARS, type InteractionRequest, type PiModelInfo, type SessionInteractionState, type SessionModels } from "../src/core/session-interaction.js";
 
 test("bridge binds identities, pages branches, and guards/replays configured dispatch", async () => {
   const dir = await mkdtemp("/tmp/hc13.");
@@ -15,6 +15,7 @@ test("bridge binds identities, pages branches, and guards/replays configured dis
     events: { on: (name, fn) => { events.on(name, fn); return () => { events.off(name, fn); }; }, emit: (name, value) => { events.emit(name, value); } },
     getPiSessionId: () => "pi", getBranch: () => [], isIdle: () => true, hasPendingMessages: () => false,
     getEditorText: () => draft, uiPromptOpen: () => false, getCommands: () => [], abort() {}, compact() {}, reload() {},
+    listModels: () => ({ models: [] }), async setModel() { return true; }, setThinkingLevel() {},
     sendUserMessage: (text, options) => { assert.equal(text, "/skill:review"); assert.equal(options.expandPromptTemplates, true); sends++; },
   };
   const server = await startSessionInteraction(adapter);
@@ -40,7 +41,7 @@ test("bridge binds identities, pages branches, and guards/replays configured dis
   } finally { await server.close(); await rm(dir, { recursive: true, force: true }); }
 });
 
-async function fixture(overrides: Partial<import("../src/extension/session-interaction.js").InteractionAdapter> = {}) {
+async function fixture(overrides: { [K in keyof InteractionAdapter]?: InteractionAdapter[K] } = {}) {
   const dir = await mkdtemp("/tmp/hc13.");
   const env = { PI_AGENT_HUB_DIR: dir };
   const bus = new EventEmitter();
@@ -49,7 +50,8 @@ async function fixture(overrides: Partial<import("../src/extension/session-inter
     events: { on(name, fn) { bus.on(name, fn); return () => { bus.off(name, fn); }; }, emit(name, data) { bus.emit(name, data); } },
     getPiSessionId: () => "pi", getBranch: () => [], isIdle: () => true, hasPendingMessages: () => false,
     getEditorText: () => "", uiPromptOpen: () => false, getCommands: () => [], sendUserMessage() { throw new Error("unexpected send"); },
-    abort() { throw new Error("unexpected abort"); }, compact() { throw new Error("unexpected compact"); }, reload() { throw new Error("unexpected reload"); }, ...overrides,
+    abort() { throw new Error("unexpected abort"); }, compact() { throw new Error("unexpected compact"); }, reload() { throw new Error("unexpected reload"); },
+    listModels: () => ({ models: [] }), async setModel() { throw new Error("unexpected setModel"); }, setThinkingLevel() { throw new Error("unexpected setThinkingLevel"); }, ...overrides,
   };
   const server = await startSessionInteraction(adapter);
   return { dir, env, bus, server, adapter,
@@ -355,7 +357,7 @@ test("/compact and /reload run Pi's own commands while idle, and never reach the
   const sent: string[] = [];
   let commands: { name: string; source: string }[] = [];
   const f = await fixture({ isIdle: () => idle, getCommands: () => commands, sendUserMessage: (text) => { sent.push(text); },
-    compact: (instructions) => { ran.push(`compact:${instructions ?? ""}`); }, reload: () => { ran.push("reload"); } });
+    compact: (instructions, done) => { ran.push(`compact:${instructions ?? ""}`); done.onComplete(); }, reload: () => { ran.push("reload"); } });
   try {
     await f.request({ kind: "send-message", text: "/compact", delivery: "send" });
     await f.request({ kind: "send-message", text: " /compact keep the test plan ", delivery: "send" });
@@ -373,6 +375,20 @@ test("/compact and /reload run Pi's own commands while idle, and never reach the
     await f.request({ kind: "send-message", text: "/compact", delivery: "send" });
     assert.deepEqual(sent, ["/compactor", "/compact"]);
     assert.equal(ran.length, 3);
+  } finally { await f.close(); }
+});
+
+test("/compact passes Pi's immediate refusal back, and accepts a compaction still running after a short wait", async () => {
+  let refuse = true;
+  const f = await fixture({ compact: (_instructions, done) => {
+    if (refuse) setTimeout(() => done.onError(new Error("Nothing to compact (session too small)")), 50);
+  } });
+  try {
+    await assert.rejects(f.request({ kind: "send-message", text: "/compact", delivery: "send" }), /Nothing to compact \(session too small\)/);
+    refuse = false;
+    const started = Date.now();
+    assert.deepEqual(await f.request({ kind: "send-message", text: "/compact", delivery: "send" }), { accepted: true });
+    assert.ok(Date.now() - started < 5_000, "answers before the client gives up");
   } finally { await f.close(); }
 });
 
@@ -451,5 +467,150 @@ test("busy messages expand only a loaded, unshadowed /skill: command", async () 
       { text: "/skill:review", options: { deliverAs: "followUp", expandPromptTemplates: true } },
       { text: "/skill:review later", options: { deliverAs: "steer", expandPromptTemplates: false } },
     ]);
+  } finally { await f.close(); }
+});
+
+const model = (provider: string, id: string, extra: Partial<PiModelInfo> = {}): PiModelInfo => ({ provider, id, reasoning: true, ...extra });
+
+test("a model's thinking levels mirror Pi's: off only without reasoning, null removes, xhigh and max need a mapping", () => {
+  assert.deepEqual(thinkingLevels(model("p", "plain", { reasoning: false })), ["off"]);
+  assert.deepEqual(thinkingLevels(model("p", "default")), ["off", "minimal", "low", "medium", "high"]);
+  assert.deepEqual(thinkingLevels(model("p", "mapped", { thinkingLevelMap: { minimal: null, xhigh: "max-effort" } })), ["off", "low", "medium", "high", "xhigh"]);
+  assert.deepEqual(thinkingLevels(model("p", "top", { thinkingLevelMap: { max: "max" } })), ["off", "minimal", "low", "medium", "high", "max"]);
+});
+
+test("models lists a bounded set with each model's levels, always with the current one, and drops overlong ids", async () => {
+  const many = Array.from({ length: 80 }, (_, index) => model("prov", `m${index}`, { name: `Model ${index}` }));
+  const current = many[70]!;
+  const long = model("prov", "x".repeat(200));
+  const f = await fixture({ listModels: () => ({ current, thinking: "high", models: [long, ...many] }) });
+  try {
+    const result = await f.request({ kind: "models" }) as SessionModels;
+    assert.equal(result.models.length, MODEL_LIST_MAX);
+    assert.deepEqual(result.current, { provider: "prov", id: "m70" });
+    assert.equal(result.thinking, "high");
+    assert.ok(result.models.some((entry) => entry.id === "m70"), "the current model is listed");
+    assert.ok(!result.models.some((entry) => entry.id.startsWith("xxx")), "an overlong id is left out, never cut");
+    assert.deepEqual(result.models[0], { provider: "prov", id: "m0", name: "Model 0", levels: ["off", "minimal", "low", "medium", "high"] });
+  } finally { await f.close(); }
+});
+
+test("set-model validates the model and level first, applies once per request id, and works while Pi is busy", async () => {
+  const calls: string[] = [];
+  const models = [model("anthropic", "opus", { thinkingLevelMap: { xhigh: "x" } }), model("openai", "plain", { reasoning: false }), model("nokey", "m")];
+  let current = models[0]!;
+  const f = await fixture({
+    isIdle: () => false,
+    listModels: () => ({ current, thinking: "medium", models }),
+    async setModel(next) {
+      calls.push(`model:${next.provider}/${next.id}`);
+      if (next.provider === "nokey") return false;
+      current = next;
+      return true;
+    },
+    setThinkingLevel(level) { calls.push(`thinking:${level}`); },
+  });
+  try {
+    await Promise.all([f.request({ kind: "set-model", provider: "openai", model: "plain", thinking: "off" }, "once"), f.request({ kind: "set-model", provider: "openai", model: "plain", thinking: "off" }, "once")]);
+    assert.deepEqual(calls, ["model:openai/plain", "thinking:off"]);
+    // The same model: only the level changes.
+    current = models[0]!;
+    await f.request({ kind: "set-model", provider: "anthropic", model: "opus", thinking: "xhigh" });
+    assert.deepEqual(calls.slice(2), ["thinking:xhigh"]);
+    calls.length = 0;
+    await assert.rejects(f.request({ kind: "set-model", provider: "anthropic", model: "gone" }), /not available/);
+    await assert.rejects(f.request({ kind: "set-model", provider: "openai", model: "plain", thinking: "high" }), /does not support thinking high/);
+    assert.deepEqual(calls, [], "nothing changes before validation passes");
+    await assert.rejects(f.request({ kind: "set-model", provider: "nokey", model: "m" }, "nokey"), /No credentials for nokey/);
+    assert.deepEqual(calls, ["model:nokey/m"]);
+    // A replay returns the stored receipt and calls nothing again.
+    await assert.rejects(f.request({ kind: "set-model", provider: "nokey", model: "m" }, "nokey"), /No credentials for nokey/);
+    assert.equal(calls.length, 1);
+  } finally { await f.close(); }
+});
+
+test("set-model reports a thrown switch as missing credentials and never sets the level", async () => {
+  const calls: string[] = [];
+  const f = await fixture({
+    listModels: () => ({ models: [model("p", "m")] }),
+    async setModel() { throw new Error("No API key for p/m"); },
+    setThinkingLevel(level) { calls.push(level); },
+  });
+  try {
+    await assert.rejects(f.request({ kind: "set-model", provider: "p", model: "m", thinking: "low" }), /No credentials for p/);
+    assert.deepEqual(calls, []);
+  } finally { await f.close(); }
+});
+
+test("model request parsing bounds provider, model and level", () => {
+  assert.ok(parseInteractionRequest({ version: 1, id: "r", managedId: "m", piSessionId: "p", instanceId: "i", kind: "models" }));
+  const ok = { version: 1, id: "r", managedId: "m", piSessionId: "p", instanceId: "i", kind: "set-model", provider: "anthropic", model: "claude-opus-4-5", thinking: "high" };
+  assert.ok(parseInteractionRequest(ok));
+  for (const changes of [{ provider: "" }, { model: "x".repeat(MODEL_ID_CHARS + 1) }, { thinking: "huge" }, { model: 3 }]) assert.equal(parseInteractionRequest({ ...ok, ...changes }), undefined);
+});
+
+test("identify names only the managed id and returns the bridge's identity and nothing else", async () => {
+  const f = await fixture();
+  try {
+    const identity = await requestSessionInteraction({ version: 1, id: "who", managedId: "managed", kind: "identify" }, f.env);
+    assert.deepEqual(identity, { piSessionId: "pi", instanceId: f.server.target.instanceId });
+    await assert.rejects(requestSessionInteraction({ version: 1, id: "who", managedId: "other", kind: "identify" }, f.env), /unavailable|ENOENT|socket/i);
+    assert.equal(parseInteractionRequest({ version: 1, id: "who", managedId: "managed", kind: "identify", piSessionId: "pi", instanceId: "x" }), undefined, "identify carries no target");
+  } finally { await f.close(); }
+});
+
+test("every item shape the conversation reader produces passes the request path, including a compaction", async () => {
+  const at = "2026-11-28T18:00:00.000Z";
+  const question = { question: "Which?", options: [{ label: "A", description: "" }, { label: "B", description: "" }] };
+  const branch = [
+    { type: "message", id: "u1", timestamp: at, message: { role: "user", content: [{ type: "text", text: "start" }] } },
+    { type: "message", id: "a1", timestamp: at, message: { role: "assistant", content: [{ type: "text", text: "on the way" }, { type: "toolCall", id: "t1", name: "bash", arguments: {} }] } },
+    { type: "message", id: "a2", timestamp: at, message: { role: "assistant", content: [{ type: "toolCall", id: "q1", name: "ask_user_question", arguments: { questions: [question] } }] } },
+    { type: "message", id: "r1", timestamp: at, message: { role: "toolResult", toolName: "ask_user_question", toolCallId: "q1", details: { cancelled: false, answers: [{ questionIndex: 0, question: "Which?", kind: "option", answer: "A" }] } } },
+    { type: "compaction", id: "c1", timestamp: at, tokensBefore: 152_000 },
+    { type: "message", id: "a3", timestamp: at, message: { role: "assistant", content: [{ type: "text", text: "x".repeat(70 * 1024) }] } },
+  ];
+  const f = await fixture({ getBranch: () => branch });
+  try {
+    const page = await f.request({ kind: "read", limit: 20 }) as { items: { id: string; role: string; interim?: true; truncated?: boolean; toolCallId?: string }[] };
+    assert.deepEqual(page.items.map((item) => [item.id, item.role]), [["u1", "user"], ["a1", "assistant"], ["a2:question:q1", "question"], ["r1", "answer"], ["c1", "compaction"], ["a3", "assistant"]]);
+    assert.equal(page.items[1]!.interim, true);
+    assert.equal(page.items[2]!.toolCallId, "q1");
+    assert.equal(page.items[5]!.truncated, true);
+    // The card's SAID at its cap, with the ellipsis the reader adds.
+    const state = await f.request({ kind: "state" }) as SessionInteractionState;
+    assert.equal([...state.lastMessage!].length, LAST_MESSAGE_CHARS + 1);
+  } finally { await f.close(); }
+});
+
+test("a read-only bridge answers state, read and identify, and rejects every write kind without calling Pi", async () => {
+  const f = await fixture({ readOnly: true, isIdle: () => false });
+  try {
+    assert.equal(typeof (await f.request({ kind: "state" }) as SessionInteractionState).questionProtocol, "boolean");
+    assert.ok(Array.isArray((await f.request({ kind: "read", limit: 20 }) as { items: unknown[] }).items));
+    assert.deepEqual(await requestSessionInteraction({ version: 1, id: "who", managedId: "managed", kind: "identify" }, f.env), { piSessionId: "pi", instanceId: f.server.target.instanceId });
+    for (const body of [
+      { kind: "send-message", text: "hi", delivery: "steer" }, { kind: "stop" }, { kind: "run-shortcut", key: "c", expectedSend: "/x" },
+      { kind: "submit-answer", toolCallId: "call", answers: [] }, { kind: "set-model", provider: "p", model: "m" }, { kind: "models" },
+    ]) await assert.rejects(f.request(body), /Subagents are read only/, body.kind);
+  } finally { await f.close(); }
+});
+
+test("set-model accepts the current model outside the scoped list, and reports a model switched under it as unconfirmed", async () => {
+  const calls: string[] = [];
+  const scoped = [model("p", "a"), model("p", "b")];
+  let current = model("p", "outside", { thinkingLevelMap: { xhigh: "x" } });
+  let hijack = false;
+  const f = await fixture({
+    listModels: () => ({ current, models: scoped }),
+    async setModel(next) { calls.push(`model:${next.id}`); current = hijack ? scoped[0]! : next; return true; },
+    setThinkingLevel(level) { calls.push(`thinking:${level}`); },
+  });
+  try {
+    await f.request({ kind: "set-model", provider: "p", model: "outside", thinking: "xhigh" });
+    assert.deepEqual(calls, ["thinking:xhigh"]);
+    hijack = true;
+    await assert.rejects(f.request({ kind: "set-model", provider: "p", model: "b", thinking: "high" }), /Delivery not confirmed/);
+    assert.deepEqual(calls.slice(1), ["model:b"], "no effort applied to another model");
   } finally { await f.close(); }
 });

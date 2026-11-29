@@ -1876,7 +1876,7 @@
   plan_file: agent-work/history/20261127_web-009_phone_inbox_address.md
   completed_at: '2026-11-27'
 - id: web-010
-  status: pending
+  status: done
   title: Web look refresh
   subtitle: Restyle web app as dashboard sister
   description: 'The web app takes the approved Panel and readout look: neutral palette,
@@ -1884,12 +1884,13 @@
     fleet meters, with no new functions.'
   priority: 1
   created_at: '2026-11-28'
-  plan_file: agent-work/plans/web-010.md
+  plan_file: agent-work/history/20261128_web-010_web_look_refresh.md
   references:
   - agent-work/plans/web-000.md
   - agent-work/decks/web-refresh-mockups.html
+  completed_at: '2026-11-28'
 - id: web-011
-  status: pending
+  status: done
   title: Web session controls
   subtitle: Summary, model, effort and subagents
   description: From the web app the user opens the session summary from the readout,
@@ -1899,12 +1900,13 @@
   created_at: '2026-11-28'
   depends_on:
   - web-010
-  plan_file: agent-work/plans/web-011.md
+  plan_file: agent-work/history/20261128_web-011_web_session_controls.md
   references:
   - agent-work/plans/web-000.md
   - agent-work/decks/web-refresh-mockups.html
+  completed_at: '2026-11-28'
 - id: web-012
-  status: pending
+  status: done
   title: Web user testing
   subtitle: Agent testers find and fix frictions
   description: Tester agents use a disposable Hub through written user stories at
@@ -1914,6 +1916,79 @@
   created_at: '2026-11-28'
   depends_on:
   - web-011
-  plan_file: agent-work/plans/web-012.md
+  plan_file: agent-work/history/20261128_web-012_web_user_testing.md
   references:
   - agent-work/plans/web-000.md
+  completed_at: '2026-11-28'
+- id: web-013
+  status: pending
+  title: Resize reading anchor
+  subtitle: Keep place inside long paragraphs
+  description: A resize or rotation keeps the reader at the same text position inside
+    one very long paragraph instead of returning to its start.
+  priority: 3
+  created_at: '2026-11-28'
+  discovered_from: web-011
+- id: web-014
+  status: pending
+  title: Hardware keyboard Enter
+  subtitle: Enter sends on tablets with keyboards
+  description: A touch device with a hardware keyboard sends with Enter, while an
+    on-screen keyboard keeps Enter as a new line.
+  priority: 3
+  created_at: '2026-11-28'
+  discovered_from: web-012
+- id: web-015
+  status: pending
+  title: Repo path identity
+  subtitle: One entry per real repository
+  description: The new-session form and repo history list a repository once when it
+    is reached through a symlinked path such as /tmp and /private/tmp.
+  priority: 3
+  created_at: '2026-11-28'
+  discovered_from: web-012
+- id: web-016
+  status: pending
+  title: Finished receipts
+  subtitle: Show when reload or compact finishes
+  description: After Reload or Compact the web app shows that the operation finished,
+    and a live compacting state, in place of only the delivery receipt.
+  priority: 3
+  created_at: '2026-11-28'
+  discovered_from: web-012
+- id: web-017
+  status: pending
+  title: Lighter phone dock
+  subtitle: Fewer rows above the reply
+  description: The focused phone dock uses fewer rows by placing Mark read with the
+    workflow chips.
+  priority: 3
+  created_at: '2026-11-28'
+  discovered_from: web-012
+- id: web-018
+  status: pending
+  title: Queue after Stop
+  subtitle: Show messages returned by Stop
+  description: After Stop the web app shows that queued messages went back to Pi editor,
+    or offers to resend them.
+  priority: 3
+  created_at: '2026-11-28'
+  discovered_from: web-012
+- id: web-019
+  status: pending
+  title: Tap across rebuild
+  subtitle: Keep a press through dock rebuild
+  description: A press on Queue or Steer still sends when Pi goes idle and the dock
+    is rebuilt between press and release.
+  priority: 3
+  created_at: '2026-11-28'
+  discovered_from: web-012
+- id: web-020
+  status: pending
+  title: Fold later questions
+  subtitle: Show one open question card
+  description: With several pending questions the list shows the first open and folds
+    the rest, so each request stays within one phone screen.
+  priority: 3
+  created_at: '2026-11-28'
+  discovered_from: web-012

@@ -351,9 +351,9 @@ pi-hub config unset worktree-default
 
 `dashboard.attentionNotify` raises a desktop notification on each attached tmux client that receives a fresh-request message; requests that arrive together share one notification. It defaults to `false`. Hub writes an OSC 9 escape sequence straight to that client's terminal, so it works while the dashboard pane is hidden and needs no tmux passthrough setting. Ghostty, iTerm2, WezTerm and kitty show it; other terminals ignore it. Some terminals or OS settings hide it while the terminal window is in front. The rules that suppress the text message also suppress the notification, so a client already showing Hub, the requesting session or its pin gets none. Restart the dashboard after changing the setting.
 
-### Phone inbox
+### Web app
 
-`pi-hub web [--port N]` serves the [phone inbox](FEATURES.md#phone-inbox) on `127.0.0.1` only (default port 4747). Hub has no login of its own: publish the page to your own devices with [Tailscale Serve](https://tailscale.com/kb/1312/serve), which adds HTTPS and limits access to your tailnet.
+`pi-hub web [--port N]` serves the [web app](FEATURES.md#web-app) on `127.0.0.1` only (default port 4747). Hub has no login of its own: publish the page to your own devices with [Tailscale Serve](https://tailscale.com/kb/1312/serve), which adds HTTPS and limits access to your tailnet.
 
 ```bash
 pi-hub web                    # keep this running, for example in a tmux window
@@ -361,11 +361,11 @@ tailscale serve --bg 4747     # prints https://<machine>.<tailnet>.ts.net
 tailscale serve reset         # stop sharing
 ```
 
-Anyone who can open the page can make your agents act, resume them, archive or backlog them, and start new sessions in your known repositories, so do not publish it with Tailscale Funnel or a public tunnel. The server refuses requests whose `Host` is not a loopback name or a `.ts.net` name, and writes that do not come from the page's own origin.
+Anyone who can open the page can make your agents act, change their model, resume them, archive or backlog them, and start new sessions in your known repositories, so do not publish it with Tailscale Funnel or a public tunnel. The server refuses requests whose `Host` is not a loopback name or a `.ts.net` name, and writes that do not come from the page's own origin.
 
 To get notifications on an iPhone, open the `https://…ts.net` address in Safari, choose **Share → Add to Home Screen**, open Hub from the Home Screen, then tap the bell, then **Turn on notifications**. iOS offers notifications only to Home Screen web apps. Other browsers can subscribe from a normal tab.
 
-The dashboard can start and stop the server: see [Phone inbox](FEATURES.md#phone-inbox). It runs `pi-hub web` in the tmux session `pi-hub-web`, from your home directory, with the dashboard's resolved `PI_CODING_AGENT_DIR` and `PI_AGENT_HUB_DIR`, so the server reads the same state. If that tmux session already exists without a running server, Start refuses; attach with `tmux attach -t pi-hub-web` to see why. Stop sends `SIGTERM` to every running server in the state directory and waits for each to exit.
+The dashboard can start and stop the server: see [Web app](FEATURES.md#web-app). It runs `pi-hub web` in the tmux session `pi-hub-web`, from your home directory, with the dashboard's resolved `PI_CODING_AGENT_DIR` and `PI_AGENT_HUB_DIR`, so the server reads the same state. If that tmux session already exists without a running server, Start refuses; attach with `tmux attach -t pi-hub-web` to see why. Stop sends `SIGTERM` to every running server in the state directory and waits for each to exit.
 
 Each running server writes `web/<pid>.json` under the global state directory (`pid`, `port`, a random `instanceId`, `startedAt`) and removes it on shutdown. The dashboard counts a server as running only when the pid is alive and `GET /api/instance` on its port returns the same `instanceId`, so a stale record or a reused pid never reads as running or gets signalled. A record whose pid is dead is deleted on the next read.
 

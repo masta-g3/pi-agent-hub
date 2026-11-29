@@ -1,7 +1,7 @@
 import { createConnection } from "node:net";
 import { join } from "node:path";
 import { sessionsStateDir } from "./paths.js";
-import type { ConversationPage } from "./conversation.js";
+import { CONVERSATION_ROLES, type ConversationPage } from "./conversation.js";
 
 export const INTERACTION_BYTE_CAP = 256 * 1024;
 export const OPTION_PREVIEW_BYTE_CAP = 8 * 1024;
@@ -26,6 +26,47 @@ export interface SessionInteractionState { answerChannel?: "rpiv-events"; questi
   lastMessage?: string;
   /** Skills loaded in this Pi session that `/skill:<name>` runs; reply completion and workflow chips use them. */
   skills?: SessionSkill[] }
+/** Models the session can switch to; the list `models` returns, read when the page opens its panel. */
+export const MODEL_LIST_MAX = 60;
+/** Provider and model ids are sent whole; a longer one is left out of the list rather than cut. */
+export const MODEL_ID_CHARS = 128;
+const MODEL_NAME_CHARS = 80;
+/** Pi's thinking levels, lowest first. */
+export const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
+export type ThinkingLevelName = (typeof THINKING_LEVELS)[number];
+/** The fields of Pi's `Model` that decide what it offers. */
+export interface PiModelInfo { provider: string; id: string; name?: string; reasoning?: boolean; thinkingLevelMap?: Partial<Record<string, string | null>> }
+export interface SessionModelEntry { provider: string; id: string; name?: string; levels: ThinkingLevelName[] }
+export interface SessionModels { current?: { provider: string; id: string }; thinking?: string; models: SessionModelEntry[] }
+/**
+ * The levels a model supports, used both to show and to validate a choice. Mirrors Pi's `getSupportedThinkingLevels`:
+ * a model without reasoning has only `off`, a `null` mapping removes a level, and `xhigh` and `max` need a mapping.
+ */
+export function thinkingLevels(model: PiModelInfo): ThinkingLevelName[] {
+  if (!model.reasoning) return ["off"];
+  return THINKING_LEVELS.filter((level) => {
+    const mapped = model.thinkingLevelMap?.[level];
+    if (mapped === null) return false;
+    return level === "xhigh" || level === "max" ? mapped !== undefined : true;
+  });
+}
+const modelId = (value: unknown): value is string => typeof value === "string" && value.length > 0 && value.length <= MODEL_ID_CHARS;
+/** The bounded `models` reply: at most `MODEL_LIST_MAX` entries, the current model always among them. */
+export function sessionModels(current: PiModelInfo | undefined, thinking: string | undefined, available: readonly PiModelInfo[]): SessionModels {
+  const fits = (model: PiModelInfo) => modelId(model.provider) && modelId(model.id);
+  const same = (a: PiModelInfo, b: PiModelInfo) => a.provider === b.provider && a.id === b.id;
+  const listed = available.filter(fits).filter((model, index, all) => all.findIndex((other) => same(other, model)) === index);
+  let models = listed.slice(0, MODEL_LIST_MAX);
+  if (current && fits(current) && !models.some((model) => same(model, current))) models = [...models.slice(0, MODEL_LIST_MAX - 1), listed.find((model) => same(model, current)) ?? current];
+  return {
+    ...(current && fits(current) ? { current: { provider: current.provider, id: current.id } } : {}),
+    ...(thinking && (THINKING_LEVELS as readonly string[]).includes(thinking) ? { thinking } : {}),
+    models: models.map((model) => {
+      const name = model.name?.replace(/\s+/g, " ").trim();
+      return { provider: model.provider, id: model.id, ...(name && name !== model.id ? { name: [...name].slice(0, MODEL_NAME_CHARS).join("") } : {}), levels: thinkingLevels(model) };
+    }),
+  };
+}
 export function answerUnavailableReason(state?: SessionInteractionState): string | undefined {
   if (!state) return "Question availability not confirmed";
   if (!state.answerChannel) return "Reload Pi in this session to answer from Hub";
@@ -36,9 +77,18 @@ export type InteractionRequest = InteractionTarget & { version: 1; id: string } 
   | { kind: "submit-answer"; toolCallId: string; answers: AnswerInput[] }
   | { kind: "run-shortcut"; key: string; expectedSend: string }
   | { kind: "send-message"; text: string; delivery: MessageDelivery }
-  | { kind: "stop" });
-export type InteractionResult = SessionInteractionState | ConversationPage | { accepted: true };
-export type InteractionResponse = InteractionTarget & { version: 1; id: string } & ({ ok: true; result: InteractionResult } | { ok: false; error: string });
+  | { kind: "stop" }
+  | { kind: "models" }
+  /** Switch model, then thinking level. `model` is the model id: the envelope's `id` is the request id. */
+  | { kind: "set-model"; provider: string; model: string; thinking?: ThinkingLevelName })
+  /**
+   * The bridge's own identity, for a caller that knows only the managed id: a subagent's heartbeat names no bridge.
+   * It returns the identity and nothing else, and performs no action.
+   */
+  | { version: 1; id: string; managedId: string; kind: "identify" };
+export interface InteractionIdentity { piSessionId: string; instanceId: string }
+export type InteractionResult = SessionInteractionState | ConversationPage | SessionModels | InteractionIdentity | { accepted: true };
+export type InteractionResponse = Partial<InteractionTarget> & { managedId: string; version: 1; id: string } & ({ ok: true; result: InteractionResult } | { ok: false; error: string });
 export const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 const identifier = (value: unknown): value is string => typeof value === "string" && /^[a-zA-Z0-9_-]{1,128}$/.test(value);
 export function interactionSocketPath(managedId: string, env: NodeJS.ProcessEnv = process.env): string {
@@ -48,14 +98,18 @@ export function interactionSocketPath(managedId: string, env: NodeJS.ProcessEnv 
   return path;
 }
 /** Requests that change the session: sent once, and a lost response is reported as unconfirmed. */
-export const isWriteRequest = (request: InteractionRequest): boolean => request.kind !== "state" && request.kind !== "read";
-export function sameInteractionTarget(a?: InteractionTarget, b?: InteractionTarget): boolean {
+export const isWriteRequest = (request: InteractionRequest): boolean => !READ_KINDS.has(request.kind);
+const READ_KINDS = new Set<InteractionRequest["kind"]>(["state", "read", "models", "identify"]);
+export function sameInteractionTarget(a?: Partial<InteractionTarget>, b?: Partial<InteractionTarget>): boolean {
   return a?.managedId === b?.managedId && a?.piSessionId === b?.piSessionId && a?.instanceId === b?.instanceId;
 }
 export function parseInteractionRequest(value: unknown): InteractionRequest | undefined {
-  if (!isObject(value) || value.version !== 1 || !identifier(value.id) || !identifier(value.managedId) || !identifier(value.piSessionId) || !identifier(value.instanceId)) return;
+  if (!isObject(value) || value.version !== 1 || !identifier(value.id) || !identifier(value.managedId)) return;
+  if (value.kind === "identify") return value.piSessionId === undefined && value.instanceId === undefined ? { version: 1, id: value.id, managedId: value.managedId, kind: "identify" } : undefined;
+  if (!identifier(value.piSessionId) || !identifier(value.instanceId)) return;
   const text = (v: unknown) => typeof v === "string";
-  if (value.kind === "state" || value.kind === "stop"
+  if (value.kind === "state" || value.kind === "stop" || value.kind === "models"
+    || value.kind === "set-model" && modelId(value.provider) && modelId(value.model) && (value.thinking === undefined || (THINKING_LEVELS as readonly unknown[]).includes(value.thinking))
     || value.kind === "read" && (value.before === undefined || text(value.before)) && (value.branchId === undefined || text(value.branchId)) && (value.limit === undefined || Number.isInteger(value.limit) && Number(value.limit) > 0 && Number(value.limit) <= 20)
     || value.kind === "send-message" && typeof value.text === "string" && Boolean(value.text.trim()) && typeof value.delivery === "string" && ["send", "steer", "followUp"].includes(value.delivery)
     || value.kind === "run-shortcut" && text(value.key) && text(value.expectedSend)
@@ -103,7 +157,7 @@ export function requestSessionInteraction(request: InteractionRequest, env: Node
       if (newline < 0) return;
       try {
         const response: unknown = JSON.parse(buffer.subarray(0, newline).toString("utf8"));
-        if (!isObject(response) || response.version !== 1 || response.id !== request.id || !sameInteractionTarget(response as unknown as InteractionTarget, request)) throw new Error("Session interaction identity mismatch");
+        if (!isObject(response) || response.version !== 1 || response.id !== request.id || (request.kind === "identify" ? response.managedId !== request.managedId : !sameInteractionTarget(response as Partial<InteractionTarget>, request))) throw new Error("Session interaction identity mismatch");
         if (response.ok === false && typeof response.error === "string") return finish(new Error(response.error.slice(0, 500)));
         if (response.ok !== true || !validResult(request.kind, response.result)) throw new Error("Invalid interaction response");
         finish(undefined, response.result as unknown as InteractionResult);
@@ -129,8 +183,13 @@ function validResult(kind: InteractionRequest["kind"], value: unknown): value is
   if (kind === "read") return typeof value.branchId === "string" && typeof value.revision === "string"
     && (value.before === undefined || typeof value.before === "string") && Array.isArray(value.items) && value.items.length <= 20
     && value.items.every((item) => isObject(item) && typeof item.id === "string" && typeof item.text === "string"
-      && ["user", "assistant", "question", "answer"].includes(String(item.role)) && (item.truncated === undefined || typeof item.truncated === "boolean")
-      && (item.toolCallId === undefined || typeof item.toolCallId === "string")
+      && (CONVERSATION_ROLES as readonly unknown[]).includes(item.role) && (item.truncated === undefined || typeof item.truncated === "boolean")
+      && (item.toolCallId === undefined || typeof item.toolCallId === "string") && (item.interim === undefined || item.interim === true)
       && (item.at === undefined || Number.isFinite(item.at)));
+  if (kind === "models") return (value.current === undefined || isObject(value.current) && modelId(value.current.provider) && modelId(value.current.id))
+    && (value.thinking === undefined || typeof value.thinking === "string") && Array.isArray(value.models) && value.models.length <= MODEL_LIST_MAX
+    && value.models.every((entry) => isObject(entry) && modelId(entry.provider) && modelId(entry.id) && (entry.name === undefined || typeof entry.name === "string" && [...entry.name].length <= MODEL_NAME_CHARS)
+      && Array.isArray(entry.levels) && entry.levels.every((level) => (THINKING_LEVELS as readonly unknown[]).includes(level)));
+  if (kind === "identify") return identifier(value.piSessionId) && identifier(value.instanceId);
   return value.accepted === true;
 }

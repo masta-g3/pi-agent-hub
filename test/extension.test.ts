@@ -311,6 +311,54 @@ test("blocking Pi prompts publish waiting and restore the prior lifecycle state 
   }
 });
 
+test("a name change or a lifecycle transition in flight does not overwrite a question that opens before its heartbeat", async () => {
+  delete (globalThis as Record<symbol, unknown>)[EXTENSION_KEY];
+  const root = await mkdtemp(join(tmpdir(), "pi-agent-hub-extension-info-prompt-"));
+  const previousSessionId = process.env[SESSION_ID_ENV];
+  const previousStateDir = process.env[STATE_ENV];
+  const previousSubagentJobId = process.env.PI_TMUX_SUBAGENTS_JOB_ID;
+  process.env[SESSION_ID_ENV] = "info-prompt";
+  process.env[STATE_ENV] = root;
+  delete process.env.PI_TMUX_SUBAGENTS_JOB_ID;
+  const handlers = new Map<string, (event: unknown, ctx: unknown) => Promise<void>>();
+  const pi = {
+    on(name: string, handler: (event: unknown, ctx: unknown) => Promise<void>) { handlers.set(name, handler); },
+    registerTool() {},
+  };
+  const ctx = { cwd: root, hasUI: false };
+  const readHeartbeat = async () => JSON.parse(await readFile(heartbeatPath("info-prompt", { PI_AGENT_HUB_DIR: root }), "utf8")) as Heartbeat;
+
+  try {
+    piAgentHubExtension(pi as unknown as Parameters<typeof piAgentHubExtension>[0]);
+    await handlers.get("session_start")?.({}, ctx);
+    await handlers.get("agent_start")?.({}, ctx);
+    // set_session_name emits session_info_changed without waiting; ask_user_question then opens its prompt.
+    const infoChanged = handlers.get("session_info_changed")?.({}, ctx);
+    await handlers.get("ui_prompt_start")?.({ method: "custom" }, ctx);
+    await infoChanged;
+    assert.equal((await readHeartbeat()).state, "waiting");
+    await handlers.get("ui_prompt_end")?.({ method: "custom" }, ctx);
+    await handlers.get("agent_end")?.({}, ctx);
+    // A lifecycle transition still in its theme step does not overwrite a newer one either.
+    const started = handlers.get("agent_start")?.({}, ctx);
+    await handlers.get("ui_prompt_start")?.({ method: "custom" }, ctx);
+    await started;
+    assert.equal((await readHeartbeat()).state, "waiting");
+    // The prompt closes during the run it interrupted: the run's state returns.
+    await handlers.get("ui_prompt_end")?.({ method: "custom" }, ctx);
+    assert.equal((await readHeartbeat()).state, "running");
+  } finally {
+    await handlers.get("session_shutdown")?.({}, ctx);
+    if (previousSessionId === undefined) delete process.env[SESSION_ID_ENV];
+    else process.env[SESSION_ID_ENV] = previousSessionId;
+    if (previousStateDir === undefined) delete process.env[STATE_ENV];
+    else process.env[STATE_ENV] = previousStateDir;
+    if (previousSubagentJobId === undefined) delete process.env.PI_TMUX_SUBAGENTS_JOB_ID;
+    else process.env.PI_TMUX_SUBAGENTS_JOB_ID = previousSubagentJobId;
+    delete (globalThis as Record<symbol, unknown>)[EXTENSION_KEY];
+  }
+});
+
 test("newer lifecycle transitions and shutdown reject stale prompt restoration", async () => {
   delete (globalThis as Record<symbol, unknown>)[EXTENSION_KEY];
   const root = await mkdtemp(join(tmpdir(), "pi-agent-hub-extension-prompt-stale-"));
@@ -1295,4 +1343,40 @@ test("piAgentHubExtension bridges a lens-only orchestration entry without a work
   assert.deepEqual(planning.orchestration, { ticketIds: ["web-002"] });
   const plain = await heartbeatWithSessionManager({ getBranch: () => [WORKFLOW_ENTRY] });
   assert.equal(plain.orchestration, undefined);
+});
+
+test("a mirrored subagent starts the bridge read only, survives a failing socket, and writes no heartbeat; a parent is unchanged", async () => {
+  const keys = [SESSION_ID_ENV, STATE_ENV, KIND_ENV, "PI_TMUX_SUBAGENTS_JOB_ID"] as const;
+  const previous = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
+  const root = await mkdtemp(join(tmpdir(), "pi-agent-hub-extension-child-"));
+  const run = async (env: Record<string, string | undefined>, startInteraction: (adapter: { readOnly?: boolean }) => Promise<unknown>) => {
+    delete (globalThis as Record<symbol, unknown>)[EXTENSION_KEY];
+    for (const key of keys) { if (env[key] === undefined) delete process.env[key]; else process.env[key] = env[key]; }
+    const handlers = new Map<string, (event: unknown, ctx: unknown) => Promise<void>>();
+    const pi = { on(name: string, handler: (event: unknown, ctx: unknown) => Promise<void>) { handlers.set(name, handler); }, registerTool() {}, events: { on: () => () => {}, emit() {} }, getCommands: () => [] };
+    const ctx = { cwd: root, hasUI: false, isIdle: () => true, hasPendingMessages: () => false, ui: { getEditorText: () => "" }, sessionManager: { getSessionId: () => "pi-child", getBranch: () => [] } };
+    piAgentHubExtension(pi as unknown as Parameters<typeof piAgentHubExtension>[0], { startInteraction: startInteraction as never, registerMcp: async () => async () => {} });
+    await handlers.get("session_start")?.({}, ctx);
+    await handlers.get("session_shutdown")?.({}, ctx);
+  };
+  const started: (boolean | undefined)[] = [];
+  const record = async (adapter: { readOnly?: boolean }) => { started.push(adapter.readOnly); return { target: { managedId: "x", piSessionId: "pi-child", instanceId: "i" }, branchChanged() {}, lifecycleChanged() {}, close: async () => {} }; };
+  try {
+    const mirrored = { [SESSION_ID_ENV]: "child-1", [STATE_ENV]: root, [KIND_ENV]: "subagent", PI_TMUX_SUBAGENTS_JOB_ID: "child-1" };
+    await run(mirrored, record);
+    assert.deepEqual(started, [true], "a mirrored child gets a read-only bridge");
+    await assert.rejects(readFile(heartbeatPath("child-1", { PI_AGENT_HUB_DIR: root }), "utf8"), /ENOENT/, "the producer owns the child's heartbeat");
+    // A failing socket start never blocks the producer's startup.
+    await run(mirrored, async () => { throw new Error("Interaction endpoint occupied"); });
+    // A child the producer does not mirror into Hub gets no bridge.
+    await run({ [SESSION_ID_ENV]: "child-2", PI_TMUX_SUBAGENTS_JOB_ID: "child-2" }, record);
+    assert.deepEqual(started, [true]);
+    // A parent is unchanged: a writable bridge.
+    await run({ [SESSION_ID_ENV]: "parent-1", [STATE_ENV]: root }, record);
+    assert.deepEqual(started, [true, false]);
+  } finally {
+    for (const key of keys) { if (previous[key] === undefined) delete process.env[key]; else process.env[key] = previous[key]; }
+    delete (globalThis as Record<symbol, unknown>)[EXTENSION_KEY];
+    await rm(root, { recursive: true, force: true });
+  }
 });
