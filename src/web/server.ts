@@ -9,7 +9,7 @@ import { DELIVERY_UNCONFIRMED, isObject, parseInteractionRequest, sameInteractio
 import { nextSkill, workflowSkillSteps } from "../core/skill-reply.js";
 import type { SessionSection } from "../core/session-bucket.js";
 import type { RuntimeSession, SessionBucket, SessionClosure } from "../core/types.js";
-import { accountStale, type UsageData } from "../core/usage.js";
+import { accountStale, aggregateUsage, mergeUsageBuckets, USAGE_PERIODS, usagePace, windowExpired, type UsageData, type UsagePeriod } from "../core/usage.js";
 import { formatQuestionText } from "../tui/question-dialog.js";
 import { visibleAttention } from "../tui/render-model.js";
 import { sessionUndo, type RegistryChange, type SessionUndo, type UndoKind } from "../core/session-undo.js";
@@ -268,6 +268,11 @@ export function createWebServer(deps: WebServerDeps): WebServer {
       if (path === "/api/instance" && deps.instanceId) return json(res, 200, { instanceId: deps.instanceId });
       if (path === "/api/new" && deps.newSession) return json(res, 200, deps.newSession.options());
       if (path === "/api/push/key" && deps.push) return json(res, 200, { key: await deps.push.publicKey() });
+      if (path === "/api/usage") {
+        const period = url.searchParams.get("period") as UsagePeriod;
+        if (!USAGE_PERIODS.includes(period)) throw new HttpError(400, "Unknown period");
+        return json(res, 200, usageView(deps.usage?.(), period, now()));
+      }
       if (path === "/api/commands") {
         const session = findSession(url.searchParams.get("session") ?? "");
         return json(res, 200, { actions: await commandsFor(session) });
@@ -499,7 +504,7 @@ export function createWebServer(deps: WebServerDeps): WebServer {
   const childView = async (parentId: string, childId: string) => {
     const shown = inboxChild(deps.sessions(), parentId, childId, now());
     if (!shown) throw new HttpError(404, "Session not found");
-    const base = { parent: shown.parent, session: shown.session, card: shown.card };
+    const base = { parent: shown.parent, session: shown.session, card: shown.card, ...(shown.details ? { details: shown.details } : {}) };
     const notAvailable = { ...base, unavailable: "Conversation not available" };
     if (shown.session.status === "stopped" || shown.session.status === "error") return notAvailable;
     let identity: InteractionIdentity;
@@ -515,8 +520,10 @@ export function createWebServer(deps: WebServerDeps): WebServer {
     const shown = inboxDetail(deps.sessions(), session.id, now());
     if (!shown) throw new HttpError(404, "Session not found");
     const { session: row, card } = shown;
+    // The dashboard's `i` facts; the heartbeat's age moves with the clock, so they live here and never in the snapshot.
+    const details = shown.details ? { details: shown.details } : {};
     const target = interactionTarget(session);
-    if (!target) return { session: row, card, unavailable: unavailableReason(session) };
+    if (!target) return { session: row, card, ...details, unavailable: unavailableReason(session) };
     try {
       const [state, conversation] = await Promise.all([deps.loadState(target), withConversation ? deps.loadConversation(target) : undefined]);
       const skills = (state.skills ?? []).map((skill) => ({
@@ -527,6 +534,7 @@ export function createWebServer(deps: WebServerDeps): WebServer {
       return {
         session: row,
         card,
+        ...details,
         interaction: {
           canAnswer: state.answerChannel === "rpiv-events" && state.questionProtocol && !state.questionUnavailableReason,
           ...(state.answerChannel ? {} : { answerUnavailable: "Reload Pi in this session to answer from Hub" }),
@@ -550,7 +558,7 @@ export function createWebServer(deps: WebServerDeps): WebServer {
         ...(conversation ? { conversation: conversationPage(conversation) } : {}),
       };
     } catch (error) {
-      return { session: row, card, unavailable: error instanceof Error ? error.message : "Session interaction unavailable" };
+      return { session: row, card, ...details, unavailable: error instanceof Error ? error.message : "Session interaction unavailable" };
     }
   };
 
@@ -586,18 +594,58 @@ function advanceSkill(session: RuntimeSession, state: SessionInteractionState): 
   return nextSkill(session.workflow, state.skills ?? []);
 }
 
-/** Account quota for the band: each window's percent left. Nothing when no producer publishes usage. */
-function limitsOf(usage: UsageData | undefined, at: number) {
+/**
+ * Account quota for the band: each window's percent left. Nothing when no producer publishes usage. `withPace` adds the
+ * dashboard's pace, which moves with the clock, so only the usage route asks for it, never the snapshot.
+ */
+function limitsOf(usage: UsageData | undefined, at: number, withPace = false) {
   if (!usage?.accounts.length) return {};
-  return { limits: usage.accounts.map((account) => ({
-    label: boundedText(account.label, 60) ?? account.id,
-    stale: accountStale(account, at),
-    windows: account.windows.map((window) => ({
-      label: boundedText(window.label, 16) ?? window.id,
-      left: Math.max(0, Math.min(100, Math.round(window.remainingPercent))),
-      ...(window.resetAt === undefined ? {} : { resetAt: window.resetAt }),
+  return { limits: usage.accounts.map((account) => {
+    const stale = accountStale(account, at);
+    return {
+      label: boundedText(account.label, 60) ?? account.id,
+      stale,
+      windows: account.windows.map((window) => {
+        // As the dashboard's Limits: no pace for a stale reading or a window past its reset.
+        const pace = withPace && !stale && !windowExpired(window, at) ? usagePace(window, at) : undefined;
+        return {
+          label: boundedText(window.label, 16) ?? window.id,
+          left: Math.max(0, Math.min(100, Math.round(window.remainingPercent))),
+          ...(window.resetAt === undefined ? {} : { resetAt: window.resetAt }),
+          ...(pace ? { pace: pace.kind, ...(pace.runOutAt === undefined ? {} : { runOutAt: pace.runOutAt }) } : {}),
+        };
+      }),
+    };
+  }) };
+}
+
+const USAGE_BUCKETS = 30;
+const USAGE_ROWS = 12;
+
+/**
+ * The dashboard's `u` numbers for one period, from `aggregateUsage` over the snapshots the controller holds: totals,
+ * buckets, models, projects and limits, bounded. No usage data, no fields.
+ */
+function usageView(usage: UsageData | undefined, period: UsagePeriod, at: number) {
+  if (!usage || (!usage.accounts.length && !usage.histories.length)) return {};
+  const base = { period, producers: usage.producers.slice(0, 4).map((name) => boundedText(name, 60) ?? ""), ...(usage.updatedAt === undefined ? {} : { updatedAt: usage.updatedAt }), ...limitsOf(usage, at, true) };
+  if (!usage.histories.length) return base;
+  const models = aggregateUsage(usage, period, "cost", "models", at);
+  const name = (value: string) => boundedText(value, 60) ?? "";
+  return {
+    ...base,
+    total: { cost: models.total.estimated, tokens: models.total.tokens, ...(models.total.savings === undefined ? {} : { savings: models.total.savings }) },
+    // The aggregation's own hourly, daily or weekly buckets, merged down to a strip the page can draw.
+    buckets: mergeUsageBuckets(models.buckets, USAGE_BUCKETS).map((bucket) => ({ key: bucket.key, ...(bucket.endKey ? { endKey: bucket.endKey } : {}), cost: bucket.total })),
+    models: models.breakdown.slice(0, USAGE_ROWS).map((row) => ({
+      name: name(row.name), messages: row.messages, input: row.input, output: row.output, cache: row.cacheRead + row.cacheWrite, cost: row.unpriced ? null : row.estimated,
     })),
-  })) };
+    // The snapshots carry projects by day only, so 24 hours has none.
+    ...(period === "24h" ? { projectsUnavailable: true } : { projects: aggregateUsage(usage, period, "cost", "projects", at).breakdown.slice(0, USAGE_ROWS).map((row) => ({
+      // The last folder only, for either separator: a project path never leaves the server.
+      name: name(row.name.split(/[\\/]/u).filter(Boolean).at(-1) ?? "—"), sessions: row.sessions, tokens: row.tokens, cost: row.unpriced ? null : row.estimated,
+    })) }),
+  };
 }
 
 const baseHeaders = {

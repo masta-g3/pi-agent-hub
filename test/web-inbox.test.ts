@@ -332,3 +332,99 @@ test("an archived parent lists no children", () => {
   ], NOW);
   assert.equal(snapshot.archived[0]!.children, undefined);
 });
+
+const STEPS = [{ id: "plan-md", short: "PL", label: "Plan" }, { id: "execute", short: "EX" }, { id: "review", short: "RV" }];
+const flow = (activeIndex: number, updatedAt = 1) => ({ steps: STEPS, activeIndex, updatedAt });
+
+test("the board puts every card in the lane the dashboard's projection gives it, with an empty lane per idle step and OTHER ACTIVE", () => {
+  const sessions = [
+    session("plan", { workflow: flow(0), status: "running" }),
+    session("exe1", { workflow: flow(1) }),
+    asking("exe2", {}, { workflow: flow(1) }),
+    session("kid", { kind: "subagent", parentId: "exe1", status: "running", agentName: "scout", workflow: flow(2) }),
+    session("plain", { status: "running" }),
+    session("parked", { workflow: flow(2), bucket: "backlog", bucketChangedAt: NOW }),
+    session("gone", { workflow: flow(2), bucket: "archived", bucketChangedAt: NOW }),
+  ];
+  const snapshot = buildInboxSnapshot(sessions, NOW);
+  const projection = buildDashboardProjection({ sessions, archiveExpanded: true });
+  const parentsOf = (key: string) => projection.boardProjection.lanes.find((lane) => lane.key === key)?.rows.filter((row) => row.kind !== "subagent").map((row) => row.id) ?? [];
+  assert.deepEqual(snapshot.board!.lanes.map((lane) => [lane.key, lane.short, lane.title, lane.count, lane.sessions]), [
+    ["plan-md", "PL", "PLAN", 1, parentsOf("plan-md")],
+    ["execute", "EX", "EXECUTE", 2, parentsOf("execute")],
+    ["review", "RV", "REVIEW", 0, []],
+    ["other-active", undefined, "OTHER ACTIVE", 1, ["plain"]],
+  ]);
+  const listed = new Set(snapshot.tiers.flatMap((tier) => tier.sessions.map((row) => row.id)));
+  const cards = snapshot.board!.lanes.flatMap((lane) => lane.sessions);
+  assert.ok(cards.every((id) => listed.has(id)), "every card is a row of the snapshot");
+  assert.equal(cards.includes("kid") || cards.includes("parked") || cards.includes("gone"), false, "parents in Active only");
+});
+
+test("no board when no Active parent supplies a workflow, even when a Backlog session has one", () => {
+  assert.equal(buildInboxSnapshot([session("plain"), session("parked", { workflow: flow(1), bucket: "backlog", bucketChangedAt: NOW })], NOW).board, undefined);
+  assert.equal(buildInboxSnapshot([session("plain")], NOW).board, undefined);
+});
+
+test("the board's headings are bounded producer text", () => {
+  const long = "x".repeat(400);
+  const snapshot = buildInboxSnapshot([session("a", { workflow: { steps: [{ id: "s", short: `\u001b[31m${long}`, label: long }], activeIndex: 0, updatedAt: 1 } })], NOW);
+  const lane = snapshot.board!.lanes[0]!;
+  assert.ok([...lane.short!].length <= 16 && [...lane.title].length <= 60);
+  assert.equal(lane.short!.includes("\u001b"), false);
+});
+
+test("each row names its repository with the projection's label and a key that is not a path", () => {
+  const sessions = [session("a", { cwd: "/src/one/hub" }), session("b", { cwd: "/src/two/hub" }), session("c", { cwd: "/src/web" }),
+    session("old", { cwd: "/src/web", bucket: "archived", bucketChangedAt: NOW })];
+  const snapshot = buildInboxSnapshot(sessions, NOW);
+  const projection = buildDashboardProjection({ sessions, archiveExpanded: true });
+  const rows = [...snapshot.tiers.flatMap((tier) => tier.sessions), ...snapshot.archived];
+  for (const row of rows) {
+    const identity = projection.repoIdentityByOwnerId.get(row.id)!;
+    assert.equal(row.repo!.label, identity.label);
+    assert.equal(row.repo!.key.includes("/"), false);
+    assert.ok(row.repo!.key.length <= 16);
+  }
+  const keys = new Map(rows.map((row) => [row.id, row.repo!.key]));
+  assert.notEqual(keys.get("a"), keys.get("b"));
+  assert.equal(keys.get("c"), keys.get("old"));
+});
+
+const EVIDENCE = (overrides: Partial<NonNullable<RuntimeSession["statusEvidence"]>> = {}): NonNullable<RuntimeSession["statusEvidence"]> => ({
+  observedAt: NOW, reason: "heartbeat-read", tmux: { state: "present" }, heartbeat: { freshness: "fresh", state: "waiting", updatedAt: NOW - 9_000 },
+  acknowledgement: { state: "read" }, workflow: { source: "absent" }, ...overrides,
+});
+
+test("detail carries the dashboard's live details: tmux, heartbeat, read state and placement", () => {
+  const details = (row: RuntimeSession, others: RuntimeSession[] = []) => inboxDetail([row, ...others], row.id, NOW)!.details;
+  assert.deepEqual(details(session("a", { statusEvidence: EVIDENCE() })), {
+    tmux: "tmux session present", heartbeat: "heartbeat fresh · 9s old · Pi state waiting", read: "latest agent result was read", placement: "quiet",
+  });
+  const stale = details(session("b", { status: "waiting", statusEvidence: EVIDENCE({ reason: "tmux-missing", tmux: { state: "missing" }, heartbeat: { freshness: "stale", updatedAt: NOW - 600_000 }, acknowledgement: { state: "unread" } }) }));
+  assert.equal(stale!.tmux, "tmux session missing");
+  assert.equal(stale!.heartbeat, "heartbeat stale · 10m old");
+  assert.equal(stale!.read, "agent result is newer than your last read");
+  assert.equal(details(session("c", { statusEvidence: EVIDENCE({ heartbeat: { freshness: "missing" }, acknowledgement: { state: "not-applicable" } }) }))!.read, undefined);
+  assert.equal(details(asking("d", {}, { statusEvidence: EVIDENCE() }))!.placement, "needs you · producer asked a question");
+  assert.equal(details(session("e", { status: "error", statusEvidence: EVIDENCE() }))!.placement, "health · owner reported an error");
+  assert.equal(details(session("f"))?.tmux, undefined, "no evidence, no details");
+});
+
+test("a child's view carries its own details only when its evidence is present", () => {
+  const parent = session("p", { status: "running" });
+  const kid = session("k", { kind: "subagent", parentId: "p", status: "running", agentName: "scout" });
+  assert.equal(inboxChild([parent, kid], "p", "k", NOW)!.details, undefined);
+  assert.equal(inboxChild([parent, { ...kid, statusEvidence: EVIDENCE() }], "p", "k", NOW)!.details!.tmux, "tmux session present");
+});
+
+test("the snapshot carries no live details", () => {
+  const snapshot = buildInboxSnapshot([session("a", { statusEvidence: EVIDENCE() })], NOW);
+  assert.equal(JSON.stringify(snapshot).includes("heartbeat"), false);
+});
+
+test("the board's empty headings stop after twelve steps, while a step with cards always shows", () => {
+  const steps = Array.from({ length: 40 }, (_, index) => ({ id: `s${index}`, short: `S${index}` }));
+  const snapshot = buildInboxSnapshot([session("a", { workflow: { steps, activeIndex: 30, updatedAt: 1 } })], NOW);
+  assert.deepEqual(snapshot.board!.lanes.map((lane) => lane.key), [...steps.slice(0, 12).map((step) => step.id), "s30"]);
+});

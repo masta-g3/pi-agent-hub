@@ -210,6 +210,13 @@ web = createWebServer({
   },
   usage: () => world.usage,
 });
+// A slow usage read, as a large history makes one: the route aggregates synchronously, so the check delays the response.
+const serveUsage = web.server.listeners("request")[0];
+web.server.removeAllListeners("request");
+web.server.on("request", (req, res) => {
+  if (req.url?.startsWith("/api/usage") && world.usageDelayMs) setTimeout(() => serveUsage(req, res), world.usageDelayMs);
+  else serveUsage(req, res);
+});
 reset([]);
 const serverPort = await new Promise((resolve) => web.server.listen(0, "127.0.0.1", () => resolve(web.server.address().port)));
 
@@ -432,7 +439,7 @@ check("+ starts a session in a listed repository and opens it", async (page) => 
   await page.locator(".dock").getByText("Session is starting…", { exact: true }).waitFor();
 });
 
-check("the band shows the tightest quota and its sheet lists every window", async (page) => {
+check("the band shows the tightest quota and it opens Usage, whose Limits list every window", async (page) => {
   reset([session("a")]);
   await open(page);
   await page.locator(".band-title").waitFor();
@@ -443,8 +450,10 @@ check("the band shows the tightest quota and its sheet lists every window", asyn
   ], histories: [], producers: ["p"], hiddenTimeZones: 0 };
   change(() => { world.sessions = [session("a", { title: "Tick" })]; });
   await page.locator(".quota", { hasText: "18%" }).click();
-  for (const text of ["Claude", "Codex", "64% left", "18% left", "90% left"]) await page.locator("dialog").getByText(text).waitFor();
-  assert.match(await page.locator("dialog").textContent(), /resets in 1h/u);
+  const limits = page.locator(".usage-limits");
+  for (const text of ["Claude", "Codex", "64% left", "18% left", "90% left"]) await limits.getByText(text).waitFor();
+  assert.match(await limits.textContent(), /resets in 1h/u);
+  assert.equal(await page.locator("dialog[open]").count(), 0, "no limits sheet");
 });
 
 check("search filters every tier and Archived, and clears", async (page) => {
@@ -1860,9 +1869,9 @@ check("Help lists every key in groups on desktop, the controls on touch, and ope
     await wide.keyboard.press("?");
     const help = wide.locator("dialog");
     await help.getByRole("heading", { name: "Help" }).waitFor();
-    assert.deepEqual(await help.locator("h3").allTextContents(), ["Find", "Session", "Answer", "Model", "Reply"]);
+    assert.deepEqual(await help.locator("h3").allTextContents(), ["Find", "Session", "Answer", "Views", "Model", "Reply"]);
     const keys = (await help.locator("kbd").allTextContents()).join(" ");
-    for (const key of ["j", "k", "/", "n", "p", "i", "a", "?", "1–9", "←", "→", "t", "Esc", "Enter", "Tab", "↑", "↓", "Ctrl+U", "Shift+Enter"]) assert.ok(keys.split(" ").includes(key) || keys.includes(key), `${key} in ${keys}`);
+    for (const key of ["j", "k", "/", "n", "p", "i", "a", "?", "S", "u", "v", "1–9", "←", "→", "t", "Esc", "Enter", "Tab", "↑", "↓", "Ctrl+U", "Shift+Enter"]) assert.ok(keys.split(" ").includes(key) || keys.includes(key), `${key} in ${keys}`);
     // Keys sit at the right of their row.
     const row = await help.locator(".keys li").first().evaluate((li) => [li.getBoundingClientRect().right, li.querySelector(".key-caps").getBoundingClientRect().right]);
     assert.ok(Math.abs(row[0] - row[1]) < 2, `right-aligned: ${row}`);
@@ -3660,6 +3669,274 @@ check("the palette closes with Back and with its Close key on touch, and focus r
   await assertSoon(async () => assert.equal(await page.evaluate(() => document.activeElement?.getAttribute("aria-label")), "Search"));
 });
 
+// ---- views: board, repo grouping, usage, live details ----
+
+const FLOW = (activeIndex) => ({ steps: [{ id: "plan-md", short: "PL", label: "Plan" }, { id: "execute", short: "EX", label: "Execute" }, { id: "review", short: "RV", label: "Review" }], activeIndex, updatedAt: 1 });
+const BOARD_FLEET = () => [
+  session("spec", { title: "Spec web", group: "beta", status: "running", workflow: FLOW(0), cwd: "/src/hub" }),
+  session("notes", { title: "Project Notes", group: "beta", workflow: FLOW(1), cwd: "/src/hub" }),
+  session("pick", { title: "Pick Format", group: "alpha", status: "waiting", workflow: FLOW(1), cwd: "/src/web", ...attention("question", "r-pick", "Which output format?") }),
+  session("helper", { kind: "subagent", parentId: "notes", status: "running", agentName: "helper-notes", workflow: FLOW(2), piSessionId: undefined, interaction: undefined }),
+  session("slow", { title: "Slow Counter", group: "beta", status: "running", cwd: "/src/web", activity: { current: { tool: "bash", detail: "sleep 5", at: 1 } } }),
+];
+const lanes = (page) => page.locator(".board .lane");
+const laneHeads = (page) => page.locator(".board .lane-head").evaluateAll((heads) => heads.map((head) => head.textContent.replace(/\s+/gu, " ").trim()));
+
+check("S shows the board: lanes as columns from 1200 with counts and an empty lane's heading; a card opens its session and Back returns", async (page) => {
+  await desktop(page, async (wide) => {
+    reset(BOARD_FLEET());
+    await wide.setViewportSize({ width: 1440, height: 900 });
+    await open(wide);
+    await wide.locator("#side .band-title").waitFor();
+    await wide.keyboard.press("S");
+    await lanes(wide).first().waitFor();
+    assert.equal(new URL(wide.url()).hash, "#/board");
+    assert.deepEqual(await laneHeads(wide), ["PL 1", "EX 2", "RV 0", "OTHER ACTIVE 1"]);
+    assert.equal(await wide.locator("#side").isVisible(), false, "the list pane hides while the board shows");
+    // Columns across the width; the empty lane is narrower.
+    const boxes = await lanes(wide).evaluateAll((all) => all.map((lane) => lane.getBoundingClientRect()));
+    assert.ok(boxes.every((box, index) => index === 0 || Math.abs(box.top - boxes[0].top) < 2), "one row of columns");
+    assert.ok(boxes[2].width < boxes[1].width * 0.75, `an empty lane keeps its heading at half width: ${boxes[2].width} vs ${boxes[1].width}`);
+    // The parent's status line may name its subagent; no card or micro row is one.
+    assert.equal(await wide.locator(".board .row .title", { hasText: "helper-notes" }).count() + await wide.locator(".board .micro").count(), 0, "no subagent card");
+    // A card is the list row without its step.
+    assert.equal(await lanes(wide).nth(1).locator(".head > .step").count(), 0);
+    await lanes(wide).nth(1).locator(".gsub").first().waitFor();
+    await lanes(wide).nth(1).getByText("Project Notes").click();
+    await wide.locator(".chat-band .band-name", { hasText: "Project Notes" }).waitFor();
+    await wide.goBack();
+    await lanes(wide).first().waitFor();
+    assert.equal(new URL(wide.url()).hash, "#/board");
+    // S again returns to where the board was opened from.
+    await wide.keyboard.press("S");
+    await wide.locator("#side .band-title").waitFor();
+    assert.equal(await lanes(wide).count(), 0);
+  });
+});
+
+check("the board opened from a conversation closes back to it with its draft", async (page) => {
+  await desktop(page, async (wide) => {
+    reset(BOARD_FLEET());
+    await wide.setViewportSize({ width: 1440, height: 900 });
+    await open(wide, "/#/s/notes");
+    await reply(wide).fill("keep this draft");
+    await reply(wide).evaluate((box) => box.blur());
+    await wide.keyboard.press("S");
+    await lanes(wide).first().waitFor();
+    await wide.keyboard.press("Escape");
+    await reply(wide).waitFor();
+    assert.equal(new URL(wide.url()).hash, "#/s/notes");
+    assert.equal(await reply(wide).inputValue(), "keep this draft");
+    // The close control does the same.
+    await reply(wide).evaluate((box) => box.blur());
+    await wide.keyboard.press("S");
+    await wide.getByRole("button", { name: "Close board" }).click();
+    await reply(wide).waitFor();
+    assert.equal(await reply(wide).inputValue(), "keep this draft");
+    // A card visited from the board and Back keep the conversation the board was opened from.
+    const transcript = await wide.locator(".transcript").elementHandle();
+    await reply(wide).evaluate((box) => box.blur());
+    await wide.keyboard.press("S");
+    await lanes(wide).nth(1).getByText("Pick Format").click();
+    await wide.locator(".chat-band .band-name", { hasText: "Pick Format" }).waitFor();
+    await wide.goBack();
+    await lanes(wide).first().waitFor();
+    await wide.keyboard.press("Escape");
+    await wide.locator(".chat-band .band-name", { hasText: "Project Notes" }).waitFor();
+    assert.equal(await reply(wide).inputValue(), "keep this draft");
+    assert.equal(await transcript.evaluate((el) => el.isConnected), false, "rebuilt from the kept transcript");
+    // The same conversation's own card, then Back and close: still the conversation the board was opened from.
+    await reply(wide).evaluate((box) => box.blur());
+    await wide.keyboard.press("S");
+    await lanes(wide).nth(1).getByText("Project Notes").click();
+    await wide.locator(".chat-band .band-name", { hasText: "Project Notes" }).waitFor();
+    await wide.goBack();
+    await lanes(wide).first().waitFor();
+    await wide.keyboard.press("Escape");
+    await reply(wide).waitFor();
+    assert.equal(await reply(wide).inputValue(), "keep this draft");
+    // While a write is in flight, S stays on its conversation.
+    world.hold = null;
+    await reply(wide).press("Enter");
+    await wide.getByText("Submitting…").waitFor();
+    await reply(wide).evaluate((box) => box.blur());
+    await wide.keyboard.press("S");
+    await wide.waitForTimeout(200);
+    assert.equal(new URL(wide.url()).hash, "#/s/notes");
+    world.hold();
+    await wide.getByText(/^Accepted/u).waitFor();
+  });
+});
+
+check("at 900 the board stacks its lanes, each row with its step rail", async (page) => {
+  reset(BOARD_FLEET());
+  await page.setViewportSize({ width: 900, height: 900 });
+  await open(page, "/#/board");
+  await lanes(page).first().waitFor();
+  const boxes = await lanes(page).evaluateAll((all) => all.map((lane) => lane.getBoundingClientRect()));
+  assert.ok(boxes[1].top > boxes[0].bottom - 1, "stacked");
+  assert.equal(await lanes(page).nth(1).locator(".row").first().locator(".board-rail").textContent(), "✓PL ●EX ·RV");
+  // Opened from the palette, too.
+  await open(page);
+  await page.getByRole("button", { name: "Search" }).first().click();
+  await palItem(page, /^Board/u).click();
+  await lanes(page).first().waitFor();
+});
+
+check("a phone gets no board: the palette says why and #/board shows the list", async (page) => {
+  reset(BOARD_FLEET());
+  await open(page);
+  await page.getByRole("button", { name: "Search" }).first().click();
+  const entry = palItem(page, /^Board/u);
+  await entry.waitFor();
+  assert.match(await entry.textContent(), /Needs a wider screen/u);
+  assert.equal(await entry.getAttribute("aria-disabled"), "true");
+  await page.keyboard.press("Escape");
+  await open(page, "/#/board");
+  await page.locator(".row .title", { hasText: "Spec web" }).waitFor();
+  assert.equal(await lanes(page).count(), 0);
+});
+
+check("v groups the list by repo with counts; the chip removes it; search still narrows; tier order holds inside a repo", async (page) => {
+  await desktop(page, async (wide) => {
+    reset([...BOARD_FLEET(), session("broken", { title: "Broken", group: "beta", status: "error", error: "boom", cwd: "/src/hub" })]);
+    await open(wide);
+    await wide.locator("#side .band-title").waitFor();
+    // Unfold every tier, so the tier order covers every row.
+    while (await wide.locator('#side .tier-head[aria-expanded="false"]').count()) await wide.locator('#side .tier-head[aria-expanded="false"]').first().click();
+    const tierOrder = await wide.locator("#side .list .row .title").allTextContents();
+    await wide.keyboard.press("v");
+    await wide.locator(".repo-head").first().waitFor();
+    const heads = await wide.locator(".repo-head").evaluateAll((all) => all.map((head) => head.textContent.replace(/\s+/gu, " ").trim()));
+    assert.deepEqual(heads, ["hub ×1", "web ?1"]);
+    assert.equal(await wide.locator(".tier-head:not(.repo-head)").count(), 0, "repo headings replace the tier headings");
+    const hub = new Set(["Broken", "Spec web", "Project Notes"]);
+    assert.deepEqual(await wide.locator("#side .list .row .title").allTextContents(), [...tierOrder.filter((title) => hub.has(title)), ...tierOrder.filter((title) => !hub.has(title))]);
+    await searchFor(wide, "slow");
+    assert.deepEqual(await wide.locator("#side .list .row .title").allTextContents(), ["Slow Counter"]);
+    assert.deepEqual(await wide.locator(".repo-head").evaluateAll((all) => all.map((head) => head.textContent.trim())), ["web"]);
+    await removeChip(wide, "Search: slow");
+    await removeChip(wide, "Group by repo");
+    await wide.locator(".tier-head:not(.repo-head)").first().waitFor();
+    assert.equal(await wide.locator(".repo-head").count(), 0);
+    // The palette toggles it too.
+    await applyFilter(wide, /^Group by repo/u);
+    await wide.locator(".repo-head").first().waitFor();
+  });
+});
+
+const USAGE_DATA = () => {
+  const now = Date.now();
+  const day = (n) => new Date(now - n * 86_400_000).toISOString().slice(0, 10);
+  // Uneven days, and one small one, so the bars show their scale and their minimum.
+  const spent = (n) => n === 19 ? 0.05 : [1, 3, 2, 1, 4, 1, 2][n % 7];
+  const daily = Array.from({ length: 20 }, (_, n) => [
+    { day: day(n), provider: "anthropic", model: "opus-5.5", messages: 6, input: 50, output: 100, cacheRead: 4_000, cacheWrite: 900, cost: 0, estimatedCost: spent(n) },
+    { day: day(n), provider: "local", model: "llama-local", messages: 2, input: 10, output: 20, cacheRead: 0, cacheWrite: 0, cost: 0, estimatedCost: null },
+  ]).flat();
+  return {
+    accounts: [{ producer: "pi-accounts", id: "c", provider: "x", label: "Codex 1", fetchedAt: now, windows: [
+      { id: "5h", label: "5h", remainingPercent: 72, resetAt: now + 5_400_000, durationMs: 18_000_000 },
+      // Half the week gone and 90% used: ahead of pace.
+      { id: "wk", label: "wk", remainingPercent: 10, resetAt: now + 302_400_000, durationMs: 604_800_000 },
+    ] }],
+    histories: [{ generatedAt: now, source: "s", timeZone: "UTC", providers: [{ id: "anthropic", label: "Anthropic" }], daily,
+      hourly: [{ hour: Math.floor(now / 3_600_000) * 3_600_000, provider: "anthropic", model: "opus-5.5", messages: 1, input: 1, output: 1, cacheRead: 0, cacheWrite: 0, cost: 0, estimatedCost: 1 }],
+      // One project holds each day's whole usage, so Projects adds up to Spend as a real snapshot does.
+      projects: Array.from({ length: 20 }, (_, n) => ({ day: day(n), project: "/src/pi-agent-hub", sessions: 1, messages: 8, tokens: 5_060, cost: 0, estimatedCost: spent(n) })) }],
+    producers: ["pi-accounts"], updatedAt: now - 120_000, hiddenTimeZones: 0,
+  };
+};
+const usage = (page) => page.locator(".usage");
+
+check("u, the quota chip and the palette open Usage; a period changes Spend and leaves Limits; an unpriced model shows a dash", async (page) => {
+  await desktop(page, async (wide) => {
+    reset([session("a")]);
+    world.usage = USAGE_DATA();
+    await open(wide, "/#/s/a");
+    await reply(wide).evaluate((box) => box.blur());
+    await wide.keyboard.press("u");
+    await usage(wide).waitFor();
+    assert.equal(new URL(wide.url()).hash, "#/usage");
+    for (const heading of ["Limits", "Spend", "Models", "Projects"]) await usage(wide).getByRole("heading", { name: heading }).waitFor();
+    const spend = () => usage(wide).locator(".usage-spend-total").textContent();
+    const limits = () => usage(wide).locator(".usage-limits").textContent();
+    await assertSoon(async () => assert.match(await spend(), /\$39\.05/u));
+    const limitsBefore = await limits();
+    assert.match(limitsBefore, /72% left/u);
+    // The dashboard's pace words: "room to spare" under pace, "fast: runs out ≈ <time>" ahead of it.
+    assert.match(limitsBefore, /room to spare/u);
+    assert.match(limitsBefore, /fast: runs out ≈ \d\d:\d\d/u);
+    // Bars scale against the largest bucket: the $4 day is full, a $1 day lower, the $0.05 day the minimum but visible.
+    const bars = await usage(wide).locator(".usage-bars i").evaluateAll((all) => all.map((bar) => ({ title: bar.title, height: bar.getBoundingClientRect().height })));
+    const at = (cost) => bars.find((bar) => bar.title.endsWith(`· $${cost}`)).height;
+    assert.ok(at("4.00") > at("2.00") && at("2.00") > at("1.00") && at("1.00") > at("0.05"), JSON.stringify(bars));
+    assert.ok(at("0.05") > at("0.00"), "a small cost stands above an empty day");
+    assert.match(await usage(wide).locator(".usage-models").textContent(), /llama-local.*—/su);
+    assert.equal(await usage(wide).locator(".usage-bars i").count() > 0, true);
+    await wide.locator(".periods").getByRole("button", { name: "7 days" }).click();
+    await assertSoon(async () => assert.match(await spend(), /\$14\.00/u));
+    assert.equal(await limits(), limitsBefore, "the period leaves Limits alone");
+    // A slow read never shows the last period's numbers under the new key.
+    world.usageDelayMs = 600;
+    await wide.locator(".periods").getByRole("button", { name: "30 days" }).click();
+    await usage(wide).getByText("Loading…").waitFor();
+    assert.equal(await usage(wide).locator(".usage-spend-total").count(), 0);
+    await assertSoon(async () => assert.match(await spend(), /\$39\.05/u));
+    world.usageDelayMs = 0;
+    await wide.locator(".periods").getByRole("button", { name: "24h" }).click();
+    await usage(wide).getByText("Not available for 24h").waitFor();
+    await usage(wide).getByText(/Updated 2m ago · pi-accounts/u).waitFor();
+    // u again returns to the conversation.
+    await wide.keyboard.press("u");
+    await reply(wide).waitFor();
+    assert.equal(new URL(wide.url()).hash, "#/s/a");
+  });
+  reset([session("a")]);
+  world.usage = USAGE_DATA();
+  await open(page);
+  await page.locator(".quota").click();
+  await usage(page).waitFor();
+  const width = await page.evaluate(() => document.documentElement.scrollWidth);
+  assert.ok(width <= 390, `no sideways scroll at 390: ${width}`);
+  await page.getByRole("button", { name: "Close usage" }).click();
+  await page.locator(".band-title").waitFor();
+  await page.getByRole("button", { name: "Search" }).first().click();
+  await palItem(page, /^Usage/u).click();
+  await usage(page).waitFor();
+});
+
+check("Usage with no data says how to publish it", async (page) => {
+  reset([session("a")]);
+  await open(page, "/#/usage");
+  await usage(page).getByText("No usage data. Install pi-accounts to publish it.").waitFor();
+  assert.match(await usage(page).getByRole("link").getAttribute("href"), /CONFIG\.md#usage-snapshot/u);
+});
+
+check("Details is folded at rest in the summary and unfolds on tap and with i while the summary is open", async (page) => {
+  const evidence = { observedAt: Date.now(), reason: "heartbeat-read", tmux: { state: "present" }, heartbeat: { freshness: "fresh", state: "waiting", updatedAt: Date.now() - 9_000 },
+    acknowledgement: { state: "read" }, workflow: { source: "absent" } };
+  reset([{ ...SUMMARY(), statusEvidence: evidence }]);
+  await page.setViewportSize({ width: TABLET, height: 1000 });
+  await open(page, "/#/s/a");
+  await page.locator(".ro-summary").click();
+  const details = host(page).getByRole("button", { name: /^Details/u });
+  await details.waitFor();
+  assert.equal(await details.getAttribute("aria-expanded"), "false");
+  assert.equal(await host(page).getByText("tmux session present").count(), 0);
+  await details.click();
+  await host(page).getByText(/heartbeat fresh · \d+s old.*latest agent result was read.*tmux session present.*placed: quiet/u).waitFor();
+  // The fields end in Details, above the actions.
+  assert.equal(await host(page).locator(".card-fields > :last-child .card-label").textContent(), "Details ▾");
+  await details.click();
+  await host(page).getByText("tmux session present").waitFor({ state: "detached" });
+  // With the summary open, i folds Details; with it closed, i opens the summary.
+  await page.keyboard.press("i");
+  await host(page).getByText("tmux session present").waitFor();
+  await page.keyboard.press("i");
+  await host(page).getByText("tmux session present").waitFor({ state: "detached" });
+});
+
 // ---- list screenshots: `SHOTS=<dir> node scripts/web-check.mjs "list screenshots"` ----
 
 /** The mockup's list: two questions, a working agent, a parent with a subagent, and a quiet one. */
@@ -3725,6 +4002,30 @@ check("palette screenshots", async (page) => {
         await reply(themed).waitFor();
         await run(themed);
         await themed.waitForTimeout(400);
+        await themed.screenshot({ path: join(process.env.SHOTS, `${name}-${scheme}.png`) });
+      } finally { await context.close(); }
+    }
+  }
+});
+
+check("view screenshots", async (page) => {
+  if (!process.env.SHOTS) return;
+  for (const scheme of ["light", "dark"]) {
+    for (const [name, viewport, path, run] of [
+      ["board-1440", { width: 1440, height: 800 }, "/#/board", async (themed) => { await lanes(themed).first().waitFor(); }],
+      ["board-900", { width: 900, height: 800 }, "/#/board", async (themed) => { await lanes(themed).first().waitFor(); }],
+      ["usage-390", VIEWPORT, "/#/usage", async (themed) => { await usage(themed).locator(".usage-bars").waitFor(); }],
+      ["usage-810", { width: 810, height: 700 }, "/#/usage", async (themed) => { await usage(themed).locator(".usage-bars").waitFor(); }],
+      ["repo-1180", WIDE, "/#/s/notes", async (themed) => { await reply(themed).waitFor(); await reply(themed).evaluate((box) => box.blur()); await themed.keyboard.press("v"); await themed.locator(".repo-head").first().waitFor(); }],
+    ]) {
+      reset(BOARD_FLEET());
+      world.usage = USAGE_DATA();
+      const context = await page.context().browser().newContext({ viewport, colorScheme: scheme, hasTouch: name === "usage-390" });
+      const themed = await context.newPage();
+      try {
+        await open(themed, path);
+        await run(themed);
+        await themed.waitForTimeout(300);
         await themed.screenshot({ path: join(process.env.SHOTS, `${name}-${scheme}.png`) });
       } finally { await context.close(); }
     }

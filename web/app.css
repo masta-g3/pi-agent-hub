@@ -554,15 +554,6 @@ dialog:focus-visible { outline: none; }
 .steps { padding-left: var(--s5); list-style: decimal; color: var(--muted); }
 .repos { display: flex; flex-direction: column; gap: var(--s2); max-height: 40dvh; overflow-y: auto; padding-bottom: var(--skirt); }
 .repos .path { overflow-wrap: anywhere; }
-.limit { display: flex; flex-direction: column; gap: var(--s2); padding-top: var(--s3); border-top: var(--hairline) solid var(--rule); }
-.limit-head { display: flex; justify-content: space-between; }
-.limit-row { display: grid; grid-template-columns: 3em 1fr; align-items: center; column-gap: var(--s2); font-size: var(--t-sm); }
-.limit-label { color: var(--muted); font-family: var(--mono); font-variant-numeric: tabular-nums; }
-.bar { height: 8px; border-radius: 2px; background: var(--lcd); overflow: hidden; }
-.bar-fill { display: block; height: 100%; background: var(--success); transition: width var(--d-meter) var(--ease); }
-.limit-row.low .bar-fill { background: var(--warning); }
-.limit-left { grid-column: 2; color: var(--muted); font-variant-numeric: tabular-nums; }
-.limit-row.low .limit-left { color: var(--warning); }
 
 /* Help: grouped like the dashboard's, keys right-aligned. */
 .help section { display: flex; flex-direction: column; gap: var(--s2); }
@@ -824,3 +815,83 @@ body.split #side .plate:has(> [aria-current="page"]) { box-shadow: inset 0 0 0 1
 /* Inline in the receipt's line, with a finger-sized hit box around it that does not move the line. */
 .receipt .undo-key { position: relative; min-height: 0; min-width: 0; padding: 0; font-size: inherit; }
 .receipt .undo-key::after { content: ""; position: absolute; inset: -14px -10px; }
+
+/* Views: the board and usage are full screens of their own; the list pane hides while one shows. */
+.view-band .band-row { gap: var(--s2); }
+.view-band .band-name { flex: 0 1 auto; margin-right: auto; }
+.view-close.back { margin-left: calc(var(--s3) * -1); border: 0; background: none; padding: 0; cursor: pointer; }
+body.view-board #app { max-width: none; }
+/* Repo headings replace the tier headings: the name in muted bold, its request and fault counts beside it. */
+.repo-head { color: var(--muted); letter-spacing: 0; text-transform: none; font-size: var(--t-sm); }
+
+/* Board: lanes stacked from the tablet step, as columns across the full width from 1200. */
+.board { flex: 1; display: flex; flex-direction: column; gap: var(--s2); padding: var(--s2) var(--safe-r) calc(var(--safe-b) + var(--s5)) var(--safe-l); }
+.lane { min-width: 0; }
+.lane-head {
+  display: flex; align-items: center; gap: var(--s2); min-height: var(--tap); padding: 0 var(--s4);
+  font: 700 var(--t-label)/var(--lh) var(--sans); letter-spacing: 0.08em; color: var(--text);
+}
+.lane-head::after { content: ""; flex: 1; border-top: var(--hairline) solid var(--rule); }
+.lane-name { font-size: var(--t-xs); letter-spacing: 0; }
+.gsub { padding: var(--s2) var(--s4) var(--s1) calc(var(--s4) + var(--s2)); color: var(--muted); font-size: var(--t-xs); }
+/* Low priority: it gives way before the title, cut at its end. */
+.board-rail { flex: 0 4 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--muted); font-size: var(--t-xs); white-space: pre; }
+@media (min-width: 1200px) {
+  .board { flex-direction: row; align-items: flex-start; gap: var(--s5); padding-left: calc(var(--safe-l) + var(--s3)); padding-right: calc(var(--safe-r) + var(--s3)); }
+  .lane { flex: 1 1 0; }
+  /* An empty lane is a position in the pipeline: it keeps its heading at half width. */
+  .lane.empty-lane { flex-grow: 0.5; }
+  .lane-head { padding: 0 var(--s1); }
+  .lane-head::after { display: none; }
+  .lane-head { border-bottom: var(--hairline) solid var(--rule); }
+  .board .gsub { padding-left: var(--s2); }
+  .board .board-rail { display: none; }
+}
+
+/* Usage: one scrolling column. Numbers are tabular; data has no borders. */
+.periods { display: flex; gap: var(--s1); overflow-x: auto; scrollbar-width: none; min-width: 0; }
+/* On a phone the period keys take their own row under the title, so the title stays readable. */
+@media (max-width: 759px) {
+  .view-band .band-row { flex-wrap: wrap; }
+  .view-band .periods { order: 9; flex: 1 0 100%; padding-bottom: var(--skirt); }
+}
+.chip.period { min-height: var(--tap); min-width: var(--tap); padding: 0 var(--s2); font-size: var(--t-xs); }
+.chip.period[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--on-accent); box-shadow: none; }
+.usage { flex: 1; display: flex; flex-direction: column; gap: var(--s2); padding: var(--s3) calc(var(--safe-r) + var(--s4)) calc(var(--safe-b) + var(--s5)) calc(var(--safe-l) + var(--s4)); font-variant-numeric: tabular-nums; min-width: 0; }
+.usage-head {
+  display: flex; align-items: baseline; gap: var(--s2); margin-top: var(--s3); padding-bottom: var(--s1); border-bottom: var(--hairline) solid var(--rule);
+  font: 700 var(--t-label)/var(--lh) var(--sans); letter-spacing: 0.08em; text-transform: uppercase;
+}
+.usage-head > :first-child { flex: 1; }
+.usage-spend-total { font: 400 var(--t-sm)/var(--lh) var(--sans); letter-spacing: 0; text-transform: none; text-align: right; }
+.usage-limits { display: grid; grid-template-columns: auto auto auto 1fr; gap: var(--s1) var(--s3); align-items: center; font-size: var(--t-sm); }
+.usage-limit { display: contents; }
+.usage-account { font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.usage-window { color: var(--muted); font-size: var(--t-xs); }
+.usage-meter { display: inline-flex; align-items: center; gap: var(--s1); white-space: nowrap; }
+.usage-limit.low .count { color: var(--warning); }
+.usage-reset { min-width: 0; font-size: var(--t-xs); }
+.usage-none { grid-column: 2 / -1; }
+@media (max-width: 459px) {
+  .usage-limits { grid-template-columns: auto 1fr; }
+  .usage-window { justify-self: end; }
+  .usage-reset { grid-column: 2; }
+}
+/* One bar strip from cells: each bar is one of eight heights, set by class. */
+.usage-bars { display: flex; align-items: flex-end; gap: 2px; height: calc(var(--cell-h) * 4); }
+.usage-bars i { flex: 1 1 0; max-width: 14px; min-width: 2px; border-radius: 1px; background: var(--text); height: 0; }
+/* An empty bucket is a cell on the baseline, so the strip keeps its length. */
+.usage-bars i.h0 { height: 2px; background: var(--rule); }
+.usage-bars i.h1 { height: 12.5%; } .usage-bars i.h2 { height: 25%; } .usage-bars i.h3 { height: 37.5%; } .usage-bars i.h4 { height: 50%; }
+.usage-bars i.h5 { height: 62.5%; } .usage-bars i.h6 { height: 75%; } .usage-bars i.h7 { height: 87.5%; } .usage-bars i.h8 { height: 100%; }
+.usage table { width: 100%; border-collapse: collapse; font-size: var(--t-sm); table-layout: auto; }
+.usage th, .usage td { padding: 2px var(--s2) 2px 0; text-align: left; font-weight: 400; }
+.usage thead th { color: var(--muted); font-size: var(--t-xs); }
+.usage tbody th { font-family: var(--mono); font-size: var(--t-xs); max-width: 0; width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.usage .num { text-align: right; white-space: nowrap; }
+.usage-foot { margin-top: var(--s3); font-size: var(--t-xs); }
+.usage .link { color: var(--accent); text-decoration: underline; text-underline-offset: 2px; }
+@media (max-width: 459px) { .usage th, .usage td { padding-right: var(--s1); } .usage thead th { font-size: var(--t-label); } }
+
+/* Details in the summary: a quiet key, then one muted line. */
+.details-key { white-space: nowrap; }
