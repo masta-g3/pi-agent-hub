@@ -13,8 +13,15 @@ const INLINE_CARD_LIMIT = 8;
 const TIER_LABELS = { "needs-you": "NEEDS YOU", health: "HEALTH", new: "NEW", active: "ACTIVE", quiet: "QUIET", backlog: "BACKLOG", archived: "ARCHIVED" };
 // The dashboard card's list marks, so the phone reads the same.
 const LIST_MARKS = { done: "✓", active: "◉", pending: "·", attention: "!", skipped: "–" };
-// Pills carry active and pending by fill and outline; a done step keeps its check.
-const STEP_MARKS = { done: "✓ ", active: "", pending: "" };
+// Rail keys carry the dashboard's step marks.
+const STEP_MARKS = { done: "✓ ", active: "◉ ", pending: "· " };
+// The dashboard's fleet meter: one mark per session, a distinct shape per tier so tiers read without colour.
+const FLEET_MARKS = { "needs-you": "●", health: "×", new: "◉", active: "◐", quiet: "·" };
+/** A tier with more sessions than this shows its mark and count instead of one mark per session. */
+const FLEET_GROUP_MARKS = 10;
+const METER_CELLS = 8;
+// The tier counts that carry a tone: your move and fault.
+const TIER_TONES = { "needs-you": "request", health: "fault" };
 const CLOSURE_LABELS = { done: "Done", abandoned: "Abandoned" };
 const CARD_SHEET = "Session card";
 const QUOTA_LOW = 25;              // percent left at or under which a quota reads as a warning
@@ -324,7 +331,7 @@ function receiptLine(sessionId) {
 function meta(session) {
   const parts = [];
   if (session.closure) parts.push(CLOSURE_LABELS[session.closure]);
-  else if ((session.stepShort || session.step) && !session.attention) parts.push(session.stepShort || session.step);
+  else if ((session.stepShort || session.step) && !session.attention) parts.push(h("span", { class: "step" }, session.stepShort || session.step));
   if (session.attention && session.group) parts.push(session.group);
   if (session.runningSubagents) parts.push(h("span", { class: "live" }, `↳${session.runningSubagents}`));
   if (session.hiddenChildRequests) parts.push(h("span", { class: "request" }, `?${session.hiddenChildRequests} child`));
@@ -332,12 +339,14 @@ function meta(session) {
   return h("span", { class: "meta" }, parts.flatMap((part, index) => index ? [" · ", part] : [part]));
 }
 
-/** A hairline as long as the work done: the only progress cue a list row carries. */
-function meterLine(progress) {
-  const fill = h("span", { class: "meter-fill" });
-  fill.style.width = `${Math.round(Math.min(1, progress.completed / progress.total) * 100)}%`;
-  return h("span", { class: "meter", role: "img", "aria-label": `${progress.completed} of ${progress.total} done` }, fill);
+/** The dashboard's eight-cell meter, filled by class. The number beside it is the reading; the cells only show it. */
+function meter(completed, total, warn = false) {
+  const filled = Math.max(0, Math.min(METER_CELLS, Math.round((completed / total) * METER_CELLS)));
+  return h("span", { class: `meter${warn ? " warn" : ""}`, "aria-hidden": "true" },
+    Array.from({ length: METER_CELLS }, (_, index) => h("i", { class: index < filled ? "on" : undefined })));
 }
+
+const taskCount = (progress) => `${progress.completed}/${progress.total}`;
 
 // ---- list ----
 
@@ -356,11 +365,12 @@ function listRow(session) {
     h("div", { class: "head" }, glyph, h("span", { class: "title" }, session.title), meta(session)),
     // The stepper asks the question itself, so the card does not repeat it.
     attention && !stepper && h("p", { class: "request-text clamp" }, attention.text),
-    attention?.recommendation && h("p", { class: "sub" }, `Recommends: ${attention.recommendation}`),
+    attention?.recommendation && h("p", { class: "sub rec" }, `Recommends: ${attention.recommendation}`),
     // A working agent shows what it does now; an older note would read as current.
-    !attention && session.work ? h("p", { class: `sub one-line${session.work.tool ? "" : " thinking"}` }, session.work.tool ?? "Thinking")
+    !attention && session.work ? h("p", { class: `sub one-line${session.work.tool ? " live mono" : " thinking"}` }, session.work.tool ?? "Thinking")
       : !attention && session.statusLine && h("p", { class: `sub one-line${fault ? " fault" : ""}` }, session.statusLine),
-    session.progress && meterLine(session.progress));
+    session.progress && h("div", { class: "row-meter", role: "img", "aria-label": `${session.progress.completed} of ${session.progress.total} done` },
+      meter(session.progress.completed, session.progress.total), h("span", { class: "count", "aria-hidden": "true" }, taskCount(session.progress))));
   if (!attention && !fault) return h("li", { class: "row" }, main);
   return h("li", { class: `row plate${fault && !attention ? " fault" : ""}` }, main, stepper ? inlineActions(session) : undefined, receiptLine(session.id));
 }
@@ -503,7 +513,6 @@ function lineIcon(paths, size = 22) {
 }
 
 const bellIcon = () => lineIcon(["M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9", "M10.3 21a1.94 1.94 0 0 0 3.4 0"]);
-const infoIcon = () => lineIcon(["M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20", "M12 16v-4", "M12 8h.01"], 20);
 const sideIcon = () => lineIcon(["M3 5h18v14H3z", "M9 5v14"]);
 
 /** Only where the list can sit beside the session. */
@@ -558,14 +567,42 @@ function openSession(id) {
   onRoute();
 }
 
-function listView() {
+/**
+ * The header's fleet meter over the full snapshot, in tier order. Each group is a key to its tier: a tap unfolds the
+ * tier and brings it under the band. While a search hides the tier, the tap does nothing.
+ */
+function fleetMeter(root) {
+  const tiers = state.snapshot?.tiers ?? [];
+  if (!tiers.length) return undefined;
+  return h("span", { class: "fleet", role: "group", "aria-label": "Fleet" }, tiers.map(({ tier, sessions }) => {
+    const mark = FLEET_MARKS[tier];
+    const count = sessions.length;
+    return h("button", { class: `fleet-group ${tier}`, type: "button", "data-tier": tier, "aria-label": `${count} ${TIER_LABELS[tier].toLowerCase()}`, onclick: () => showTier(root, tier) },
+      count > FLEET_GROUP_MARKS ? `${mark}${count}` : mark.repeat(count));
+  }));
+}
+
+function showTier(root, tier) {
+  const query = state.search?.trim().toLowerCase();
+  if (!listSections().some((section) => section.tier === tier)) return;
+  if (folded(tier, query)) { state.collapsed.delete(tier); render(); }
+  const head = root.querySelector(`.tier-head[data-tier="${tier}"]`);
+  const band = root.querySelector(".band");
+  if (!head || !band) return;
+  const by = head.getBoundingClientRect().top - band.getBoundingClientRect().bottom;
+  // The tapped key may have been rebuilt: focus follows the reader to the tier.
+  head.focus({ preventScroll: true });
+  // Beside a session the list scrolls itself; alone it scrolls the window.
+  if (root === side) side.scrollBy(0, by); else window.scrollBy(0, by);
+}
+
+function listView(root) {
   const snapshot = state.snapshot;
   const count = snapshot?.requestCount ?? 0;
   const band = h("header", { class: "band" },
     h("div", { class: "band-row" },
       h("h1", { class: "band-title" }, "Hub"),
       // The word drops on narrow screens; the number always stays.
-      count ? h("span", { class: "band-count", "aria-label": `${count} ${count === 1 ? "request" : "requests"}` }, String(count), h("span", { class: "band-count-word" }, ` ${count === 1 ? "request" : "requests"}`)) : undefined,
       h("span", { class: "band-fill" }),
       sideToggle(),
       quotaChip(snapshot?.limits),
@@ -573,6 +610,7 @@ function listView() {
       h("button", { class: "icon-btn", type: "button", "aria-label": "New session", disabled: state.stale, onclick: openNewSession }, "+"),
       connection(true),
       h("button", { class: "icon-btn", type: "button", "aria-label": "Notifications", onclick: openSettings }, bellIcon())),
+    fleetMeter(root),
     searchRow(),
     staleBanner());
   const list = h("main", { class: "list" });
@@ -585,13 +623,14 @@ function listView() {
     // A search shows every match; folding returns when it is cleared.
     const collapsible = !query && tier.tier !== "needs-you" && tier.tier !== "new";
     const collapsed = folded(tier.tier, query);
-    const label = [TIER_LABELS[tier.tier], h("span", { class: "tier-count" }, `· ${tier.sessions.length}`)];
+    const tone = TIER_TONES[tier.tier];
+    const label = [TIER_LABELS[tier.tier], h("span", { class: `tier-count${tone ? ` ${tone}` : ""}` }, String(tier.sessions.length))];
     list.append(collapsible
-      ? h("button", { class: "tier-head", type: "button", "aria-expanded": String(!collapsed), onclick: () => {
+      ? h("button", { class: "tier-head", type: "button", "data-tier": tier.tier, "data-focus": `tier:${tier.tier}`, "aria-expanded": String(!collapsed), onclick: () => {
           if (collapsed) state.collapsed.delete(tier.tier); else state.collapsed.add(tier.tier);
           render();
         } }, label, h("span", { class: "tier-toggle" }, collapsed ? "▸" : "▾"))
-      : h("h2", { class: "tier-head" }, label));
+      : h("h2", { class: "tier-head", "data-tier": tier.tier, "data-focus": `tier:${tier.tier}`, tabIndex: -1 }, label));
     if (!collapsed) list.append(h("ul", {}, tier.sessions.map(listRow)));
   }
   return [band, list];
@@ -897,17 +936,37 @@ function goToEnd() {
 /** Token counts as the dashboard's Usage view writes them: 840, 84k, 1.2M. */
 const tokenCount = (n) => n >= 1e6 ? `${+(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${Math.round(n / 1e3)}k` : String(n);
 
-/** The header's second line: what the agent is doing and where its workflow is. */
-function statusLine(session) {
-  const parts = [h("span", { class: `state is-${session.attention ? "request" : session.status}` },
-    session.attention ? KIND_LABELS[session.attention.kind] : STATUS_WORDS[session.status] ?? session.status)];
+const stateTone = (session) => session.attention ? "request" : session.status;
+const stateWord = (session) => session.attention ? KIND_LABELS[session.attention.kind] : STATUS_WORDS[session.status] ?? session.status;
+
+/** The workflow position: the active step's short code and its place, `RV` and `3/5`. */
+function stepPosition(session) {
   const at = session.steps?.findIndex((step) => step.state === "active") ?? -1;
-  if (session.step) parts.push(at >= 0 ? `${session.step} ${at + 1}/${session.steps.length}` : session.step);
-  if (session.progress) parts.push(`${session.progress.completed}/${session.progress.total} done`);
-  if (session.runningSubagents) parts.push(`↳${session.runningSubagents}`);
+  const name = session.stepShort || session.step;
+  return name ? { name, at: at >= 0 ? at + 1 : undefined, of: session.steps?.length } : undefined;
+}
+
+/**
+ * The readout under the title: the session's instruments on one line. Narrow widths drop the task cells, then the
+ * step position, then the subagent count; the state never drops. From 820 it adds the context meter and the model.
+ */
+function readout(session, model) {
+  const step = stepPosition(session);
   const use = session.contextUse;
-  if (use) parts.push(h("span", { class: use.percent >= CONTEXT_HIGH ? "request" : undefined, title: `Context window: ${tokenCount(use.tokens)} of ${tokenCount(use.window)} tokens` }, `ctx ${use.percent}%`));
-  return h("div", { class: "band-sub" }, parts.flatMap((part, index) => index ? [" · ", part] : [part]));
+  const high = use && use.percent >= CONTEXT_HIGH;
+  const tone = stateTone(session);
+  // A short name for the action; the readings are its description, so focus announces them too.
+  return h("button", { class: "readout", type: "button", "aria-haspopup": "dialog", "aria-label": `${stateWord(session)}, session card`, "aria-describedby": "readout-line", onclick: () => openCard(session.id) },
+    h("span", { class: "readout-line", id: "readout-line" },
+      h("span", { class: "ro-seg ro-state" }, h("span", { class: `ro-glyph is-${tone}`, "aria-hidden": "true" }, session.attention ? KIND_GLYPHS[session.attention.kind] : STATUS_GLYPHS[session.status]), stateWord(session)),
+      step && h("span", { class: "ro-seg ro-step mono" }, step.name, step.at && h("span", { class: "ro-pos" }, ` ${step.at}/${step.of}`)),
+      session.progress && h("span", { class: "ro-seg ro-tasks" }, h("span", { class: "ro-cells" }, meter(session.progress.completed, session.progress.total)), h("span", { class: "count" }, taskCount(session.progress))),
+      session.runningSubagents ? h("span", { class: "ro-seg ro-sub mono" }, `↳${session.runningSubagents}`) : undefined,
+      use && h("span", { class: `ro-seg ro-wide ro-ctx${high ? " warn" : ""}`, title: `Context window: ${tokenCount(use.tokens)} of ${tokenCount(use.window)} tokens` },
+        h("span", { class: "ro-label" }, "CTX"), meter(use.percent, 100, high), h("span", { class: "count" }, `${use.percent}%`)),
+      h("span", { class: "ro-grow" }),
+      model && h("span", { class: "ro-wide ro-model" }, model),
+      h("span", { class: "ro-chev", "aria-hidden": "true" }, "▾")));
 }
 
 function backLink() {
@@ -923,16 +982,19 @@ function renderDetail() {
   const detail = state.detail;
   // The list snapshot is fresher than the last detail fetch for everything it carries.
   const session = detail?.data && (rows().find((row) => row.id === detail.id) ?? detail.data.session);
-  const head = session && [session.title, session.status, session.attention?.kind, session.step, session.steps, session.runningSubagents, session.progress, session.contextUse?.percent];
+  const model = detail?.data?.card?.model;
+  // The readout's inputs join this part only: a readout change never rebuilds the transcript or the composer.
+  const head = session && [session.title, session.status, session.attention?.kind, session.step, session.stepShort, session.steps, session.runningSubagents, session.progress, session.contextUse, model];
   const band = ["band", JSON.stringify([state.stale, state.stale ? ageSince(state.snapshotAt) : "", head, roomy.matches, sideOff]), () => h("header", { class: "band chat-band" },
     // The list's own band hides it; this one brings it back.
     h("div", { class: "band-row" }, backLink(), sideOff && sideToggle(),
       // The whole identity opens the card, as a chat's header opens its info.
       session ? h("button", { class: "band-id", type: "button", "aria-haspopup": "dialog", "aria-label": `${session.title}, session card`, onclick: () => openCard(session.id) },
-        h("span", { class: "band-name-row" }, h("span", { class: "band-name", title: session.title }, session.title), h("span", { class: "band-info" }, infoIcon())), statusLine(session))
+        h("span", { class: "band-name-row" }, h("span", { class: "band-name", title: session.title }, session.title)))
         : h("span", { class: "band-fill" }),
       connection(true)),
-    staleBanner())];
+    staleBanner(),
+    session && readout(session, model))];
   if (!session) {
     sync(app, [band, ["empty", String(detail?.missing), () => h("main", { class: "detail" },
       h("p", { class: "empty" }, detail?.missing ? "This session is no longer in the inbox." : "Loading…"))]]);
@@ -1113,24 +1175,30 @@ function cardBody(live, card) {
   if (use) fields.push(field("CONTEXT", h("span", { class: use.percent >= CONTEXT_HIGH ? "request" : undefined }, `${tokenCount(use.tokens)} / ${tokenCount(use.window)} (${use.percent}%)`)));
   if (card.subagents.length) fields.push(field("SUB", h("ul", { class: "card-log" }, card.subagents.map((child) => h("li", {},
     h("span", { class: "live" }, child.name), child.task && h("span", { class: "muted" }, ` · ${child.task}`))))));
+  // The card's instruments, labels above values, on the recessed display.
+  const step = stepPosition(live);
+  const tasks = card.progress ?? live.progress;
+  const instruments = [
+    step && ["STEP", h("span", { class: "lcd-value mono" }, step.at ? `${step.name} ${step.at} of ${step.of}` : step.name)],
+    tasks && ["TASKS", h("span", { class: "lcd-value" }, meter(tasks.completed, tasks.total), h("span", { class: "count" }, taskCount(tasks)))],
+    use && ["CTX", h("span", { class: `lcd-value mono${use.percent >= CONTEXT_HIGH ? " warn" : ""}` }, `${use.percent}%`)],
+    live.runningSubagents ? ["SUB", h("span", { class: "lcd-value mono live" }, String(live.runningSubagents))] : undefined,
+  ].filter(Boolean);
   const where = [];
   if (live.steps?.length) where.push(h("ol", { class: "rail", "aria-label": "Workflow" }, live.steps.map((step) => h("li", { class: `rail-step is-${step.state}` }, `${STEP_MARKS[step.state]}${step.short}`))));
   if (card.stages?.length) where.push(h("ol", { class: "rail stages", "aria-label": "Stages" }, card.stages.map((stage) => h("li", { class: `rail-step is-${stage.state}` }, `${STEP_MARKS[stage.state]}${stage.label}`))));
-  if (card.progress) {
-    const fill = h("span", { class: "bar-fill" });
-    fill.style.width = `${Math.round(Math.min(1, card.progress.completed / card.progress.total) * 100)}%`;
-    const words = [`${card.progress.completed}/${card.progress.total}${card.progress.unit ? ` ${card.progress.unit}` : ""}`, card.pass && `pass ${card.pass}`, card.summary, card.mode].filter(Boolean).join(" · ");
-    where.push(h("div", { class: "card-progress" }, h("span", { class: "bar", "aria-hidden": "true" }, fill), h("span", { class: "muted" }, words)));
-  } else if (card.pass || card.summary || card.mode) where.push(h("div", { class: "muted" }, [card.pass && `pass ${card.pass}`, card.summary, card.mode].filter(Boolean).join(" · ")));
+  const words = [card.progress && `${taskCount(card.progress)}${card.progress.unit ? ` ${card.progress.unit}` : ""}`, card.pass && `pass ${card.pass}`, card.summary, card.mode].filter(Boolean).join(" · ");
+  if (words) where.push(h("div", { class: "muted card-meta" }, words));
   const lifecycle = card.section === "archived" ? `Archived${live.closure ? ` · ${CLOSURE_LABELS[live.closure]}` : ""}` : card.section === "backlog" ? "Backlog" : undefined;
   const meta = [card.repo, card.branch && `⎇ ${card.branch}`, card.model].filter(Boolean).join(" · ");
   const context = [live.ticketId, live.subtitle].filter(Boolean).join(" · ");
   return [
     h("div", { class: "card-head" },
       h("h2", {}, live.title),
-      h("div", { class: "card-sub" }, h("span", { class: `state is-${live.attention ? "request" : live.status}` }, live.attention ? KIND_LABELS[live.attention.kind] : STATUS_WORDS[live.status] ?? live.status),
+      h("div", { class: "card-sub" }, h("span", { class: `state is-${stateTone(live)}` }, stateWord(live)),
         lifecycle && ` · ${lifecycle}`)),
     context && h("p", { class: "card-context" }, context),
+    instruments.length ? h("div", { class: "lcd" }, instruments.map(([label, value]) => h("div", { class: "lcd-item" }, h("span", { class: "lcd-label" }, label), value))) : undefined,
     meta && h("p", { class: "muted card-meta" }, meta),
     where.length ? h("div", { class: "card-where" }, where) : undefined,
     fields.length ? h("div", { class: "card-fields" }, fields) : h("p", { class: "notice" }, "No live detail from this session yet."),
@@ -1174,7 +1242,7 @@ function ageShort(at) {
 
 /** The rebuilt list keeps its scroll position, and a typed answer its focus and caret. */
 function renderList(root) {
-  const [band, list] = listView();
+  const [band, list] = listView(root);
   const focused = document.activeElement?.dataset?.focus;
   const caret = focused && [document.activeElement.selectionStart, document.activeElement.selectionEnd];
   const top = root.scrollTop;
@@ -1182,7 +1250,7 @@ function renderList(root) {
   root.replaceChildren(band, list);
   root.scrollTop = top;
   const field = focused && root.querySelector(`[data-focus="${CSS.escape(focused)}"]`);
-  if (field) { field.focus({ preventScroll: true }); field.setSelectionRange(...caret); }
+  if (field) { field.focus({ preventScroll: true }); if (field.setSelectionRange) field.setSelectionRange(...caret); }
 }
 
 /** The session pane before a session is chosen. */

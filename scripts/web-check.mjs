@@ -178,7 +178,7 @@ check("list shows requests first, in the Status tiers", async (page) => {
   reset([session("run", { status: "running" }), session("ask", { status: "waiting", ...attention("ready", "r1", "Plan is ready") })]);
   await open(page);
   await page.getByText("Plan is ready").waitFor();
-  assert.deepEqual(await page.locator(".tier-head").evaluateAll((heads) => heads.map((head) => head.textContent.replace(/[▸▾]/u, "").trim())), ["NEEDS YOU· 1", "ACTIVE· 1"]);
+  assert.deepEqual(await page.locator(".tier-head").evaluateAll((heads) => heads.map((head) => head.textContent.replace(/[▸▾]/u, "").trim())), ["NEEDS YOU1", "ACTIVE1"]);
 });
 
 check("a list card answer needs a tap to select and a second tap to send", async (page) => {
@@ -384,7 +384,9 @@ check("the band stays one row on a narrow phone with every control", async (page
   const tops = await page.locator(".band-row > *").evaluateAll((all) => all.filter((el) => el.offsetWidth).map((el) => el.getBoundingClientRect().height));
   assert.ok(Math.max(...tops) <= 44, `no band item wraps: ${tops}`);
   assert.equal(await page.locator(".band-row").evaluate((el) => el.getBoundingClientRect().height), 44);
-  assert.equal(await page.locator(".band-count").getAttribute("aria-label"), "12 requests");
+  // The fleet meter carries the request count: a tier over ten shows its mark and the number.
+  assert.equal(await page.locator(".fleet-group.needs-you").getAttribute("aria-label"), "12 needs you");
+  assert.equal(await page.locator(".fleet-group.needs-you").textContent(), "●12");
   await page.getByRole("button", { name: "Notifications" }).click();
   await page.locator("dialog").getByText("Notify this device").waitFor();
 });
@@ -407,8 +409,9 @@ check("the chat header opens the session card with its live fields", async (page
     session("kid", { kind: "subagent", parentId: "a", status: "running", agentName: "scout", taskPreview: "map web checks" }),
   ]);
   await open(page, "/#/s/a");
-  // The header names how full the context window is, in the warning colour when nearly full.
-  assert.match(await page.locator(".band-sub").getByText("ctx 85%").getAttribute("class"), /request/u);
+  // The readout names how full the context window is, its meter in the warning colour when nearly full.
+  await page.setViewportSize({ width: 820, height: 900 });
+  await page.locator(".ro-ctx.warn", { hasText: "85%" }).waitFor();
   await page.getByRole("button", { name: "Session a, session card" }).click();
   const sheet = card(page);
   await sheet.getByText("170k / 200k (85%)").waitFor();
@@ -521,15 +524,18 @@ check("a replaced conversation blocks skill replies until its own detail arrives
   await page.waitForFunction(() => !document.querySelector("dialog[open]"));
 });
 
-check("a list row adds only a progress hairline and its step short", async (page) => {
+check("a list row adds only an 8-cell task meter with its count, and its step short", async (page) => {
   reset([session("a", { status: "running", workflow: WORKFLOW }), session("b", { status: "running" })]);
   await open(page);
   const row = page.locator(".row", { hasText: "Session a" });
   await row.locator(".meter").waitFor();
   assert.match(await row.locator(".meta").textContent(), /^exe/u);
-  const width = await row.locator(".meter-fill").evaluate((el) => el.getBoundingClientRect().width / el.parentElement.getBoundingClientRect().width);
-  assert.ok(Math.abs(width - 3 / 8) < 0.02, `meter is proportional: ${width}`);
+  assert.equal(await row.locator(".meter i").count(), 8);
+  assert.equal(await row.locator(".meter i.on").count(), 3);
+  assert.equal(await row.locator(".row-meter .count").textContent(), "3/8");
+  assert.equal(await row.locator(".row-meter").getAttribute("aria-label"), "3 of 8 done");
   assert.equal(await page.locator(".row", { hasText: "Session b" }).locator(".meter").count(), 0);
+  assert.equal(await page.locator("[style]").count(), 0, "no inline style attribute");
 });
 
 check("card and skill text cannot become HTML", async (page) => {
@@ -943,11 +949,11 @@ check("turns are labeled, timed only after a pause, and unknown kinds stay reada
     return { you: box(".turn.is-user .turn-body").right, agent: box(".turn.is-assistant .turn-body").left, width: innerWidth };
   });
   assert.ok(place.you > place.width - 30 && place.agent < 30, `your turns sit right, the agent's left: ${JSON.stringify(place)}`);
-  // The band names the session once, on one line, with its state under it; the ticket opens the transcript.
-  const band = await page.evaluate(() => ({ height: document.querySelector(".band").offsetHeight, name: document.querySelector(".band-name").scrollWidth > document.querySelector(".band-name").clientWidth }));
-  assert.ok(band.height <= 76 && band.name, JSON.stringify(band));
+  // The band names the session once, on one line, with the one-line readout under it; the ticket opens the transcript.
+  const band = await page.evaluate(() => ({ row: document.querySelector(".band-row").offsetHeight, readout: document.querySelector(".readout").offsetHeight, name: document.querySelector(".band-name").scrollWidth > document.querySelector(".band-name").clientWidth }));
+  assert.ok(band.row <= 44 && band.readout <= 44 && band.name, JSON.stringify(band));
   assert.equal(await page.getByText("A long session title that needs more than one line on a phone").count(), 1);
-  assert.match(await page.locator(".band-sub").textContent(), /Idle/u);
+  assert.match(await page.locator(".readout").textContent(), /Idle/u);
   assert.match(await page.locator(".intro").textContent(), /web-002 · Live chat/u);
 });
 
@@ -1257,6 +1263,195 @@ check("Enter sends with a hardware keyboard and Shift+Enter adds a line; a touch
   assert.deepEqual(sends(), []);
 });
 
+// ---- look ----
+
+/** A phone in one colour scheme. */
+async function inScheme(page, colorScheme, fn, viewport = VIEWPORT) {
+  const context = await page.context().browser().newContext({ viewport, hasTouch: true, colorScheme });
+  const themed = await context.newPage();
+  themed.setDefaultTimeout(8_000);
+  const errors = [];
+  themed.on("pageerror", (error) => errors.push(error.message));
+  try { await fn(themed); assert.deepEqual(errors, [], "page errors"); }
+  finally { await context.close(); }
+}
+const token = (page, name) => page.evaluate((n) => getComputedStyle(document.documentElement).getPropertyValue(n).trim(), name);
+
+/** WCAG contrast of two resolved colours, read back from the browser as `rgb(r, g, b)`. */
+function contrast(a, b) {
+  const lum = (rgb) => {
+    const [r, g, bl] = rgb.match(/\d+(\.\d+)?/gu).slice(0, 3).map((value) => Number(value) / 255)
+      .map((value) => value <= 0.03928 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4);
+    return 0.2126 * r + 0.7152 * g + 0.0722 * bl;
+  };
+  const [hi, lo] = [lum(a), lum(b)].sort((x, y) => y - x);
+  return (hi + 0.05) / (lo + 0.05);
+}
+
+check("the palette follows the device scheme, and controls are keycaps", async (page) => {
+  reset([session("a")]);
+  for (const [scheme, page_, accent] of [["light", "#e9e9e6", "#225e66"], ["dark", "#1f2023", "#74b6bc"]]) {
+    await inScheme(page, scheme, async (themed) => {
+      await open(themed, "/#/s/a");
+      await themed.getByRole("button", { name: "Send" }).waitFor();
+      assert.equal(await token(themed, "--page"), page_);
+      assert.equal(await token(themed, "--accent"), accent);
+      assert.match(await themed.getByRole("button", { name: "Send" }).evaluate((el) => getComputedStyle(el).boxShadow), /(inset 0px -2px 0px|0px -2px 0px 0px inset)/u, "the primary key has its skirt");
+      for (const removed of ["--r-field", "--r-btn", "--t-xl"]) assert.equal(await token(themed, removed), "", `${removed} is gone`);
+    });
+  }
+});
+
+check("tier counts carry the request and fault tones", async (page) => {
+  reset([session("ask", { status: "waiting", ...attention("ready", "r1", "Done.") }), session("bad", { status: "error" }), session("run", { status: "running" })]);
+  await open(page);
+  await page.locator('.tier-head[data-tier="health"]').waitFor();
+  const tone = (tier) => page.locator(`.tier-head[data-tier="${tier}"] .tier-count`).evaluate((el) => getComputedStyle(el).color);
+  const colour = (name) => page.evaluate((n) => { const probe = document.createElement("i"); probe.style.color = `var(${n})`; document.body.append(probe); const value = getComputedStyle(probe).color; probe.remove(); return value; }, name);
+  assert.equal(await tone("needs-you"), await colour("--warning"));
+  assert.equal(await tone("health"), await colour("--error"));
+  assert.equal(await tone("active"), await colour("--muted"));
+});
+
+check("the fleet meter shows one mark per session in tier order, and a tap brings its tier into view", async (page) => {
+  reset([
+    session("ask", { status: "waiting", ...attention("ready", "r1", "Done.") }), session("bad", { status: "error" }),
+    ...Array.from({ length: 14 }, (_, index) => session(`run${index}`, { status: "running" })),
+    ...Array.from({ length: 30 }, (_, index) => session(`q${index}`, { title: `Quiet ${index}` })),
+  ]);
+  await open(page);
+  await page.locator(".fleet-group").first().waitFor();
+  assert.deepEqual(await page.locator(".fleet-group").allTextContents(), ["●", "×", "◐14", "·30"]);
+  // A folded tier unfolds, then scrolls under the band.
+  assert.equal(await page.getByText("Quiet 2", { exact: true }).count(), 0);
+  await page.locator(".fleet-group.quiet").click();
+  await page.getByText("Quiet 2", { exact: true }).waitFor();
+  const place = await page.evaluate(() => ({ head: document.querySelector('.tier-head[data-tier="quiet"]').getBoundingClientRect().top, band: document.querySelector(".band").getBoundingClientRect().bottom }));
+  assert.ok(Math.abs(place.head - place.band) < 2, JSON.stringify(place));
+  assert.equal(await page.evaluate(() => document.activeElement?.dataset.tier), "quiet", "focus follows to the tier");
+  // A live update rebuilds the list; focus stays on the tier.
+  change(() => { world.sessions = world.sessions.map((row) => row.id === "bad" ? { ...row, title: "Still bad" } : row); });
+  await page.getByText("Still bad").waitFor();
+  assert.equal(await page.evaluate(() => document.activeElement?.dataset.tier), "quiet", "focus survives a live update");
+  // A search that hides the tier: the tap does nothing and clears nothing.
+  await page.getByRole("button", { name: "Search" }).click();
+  await page.getByLabel("Search sessions").fill("Quiet");
+  const y = await page.evaluate(() => window.scrollY);
+  await page.locator(".fleet-group.needs-you").click();
+  assert.equal(await page.getByLabel("Search sessions").inputValue(), "Quiet");
+  assert.equal(await page.evaluate(() => window.scrollY), y);
+});
+
+check("the open session row has the accent stripe beside its chat", async (page) => {
+  reset([session("a", { status: "running" }), session("b", { status: "running" })]);
+  await page.setViewportSize(WIDE);
+  await open(page, "/#/s/a");
+  const open_ = page.locator('#side .row:has(> [aria-current="page"])');
+  await open_.waitFor();
+  const [stripe, accent] = await open_.evaluate((el) => {
+    const probe = document.createElement("i"); probe.style.color = "var(--accent)"; document.body.append(probe);
+    const value = getComputedStyle(probe).color; probe.remove();
+    return [getComputedStyle(el).borderLeftColor, value];
+  });
+  assert.equal(stripe, accent);
+  assert.equal(await open_.evaluate((el) => getComputedStyle(el).borderLeftWidth), "3px");
+});
+
+const READOUT = () => session("a", { status: "running", workflow: { ...WORKFLOW, lens: { ...LENS, progress: { completed: 5, total: 8 } } },
+  model: { provider: "anthropic", id: "claude-opus-4-5", thinking: "high" }, contextUsage: { tokens: 86_000, window: 200_000 } });
+const READOUT_KIDS = [session("k1", { kind: "subagent", parentId: "a", status: "running", agentName: "critic" }), session("k2", { kind: "subagent", parentId: "a", status: "running", agentName: "scout" })];
+/** The readout segments a reader can see, in order. */
+const readoutShows = (page) => page.locator(".readout-line").evaluate((line) => [...line.querySelectorAll(".ro-state, .ro-step, .ro-pos, .ro-cells, .ro-tasks .count, .ro-sub, .ro-ctx, .ro-model")]
+  .filter((el) => el.getClientRects().length && el.getBoundingClientRect().width > 0 && el.getBoundingClientRect().right <= line.getBoundingClientRect().right + 0.5)
+  .map((el) => el.className.split(" ").find((name) => name.startsWith("ro-") && !["ro-seg", "ro-wide"].includes(name)) ?? "count"));
+
+check("the readout shows state, step, tasks and subagents; from 820 also context and model", async (page) => {
+  reset([READOUT(), ...READOUT_KIDS]);
+  await open(page, "/#/s/a");
+  await page.locator(".readout").waitFor();
+  assert.deepEqual(await readoutShows(page), ["ro-state", "ro-step", "ro-pos", "ro-cells", "count", "ro-sub"]);
+  assert.match(await page.locator(".readout").textContent(), /Working.*exe 2\/3.*5\/8.*↳2/u);
+  assert.equal(await page.getByText(/ctx \d+%/u).count(), 0, "the old status line is gone");
+  await page.setViewportSize({ width: 820, height: 900 });
+  await page.locator(".ro-model").waitFor();
+  assert.deepEqual(await readoutShows(page), ["ro-state", "ro-step", "ro-pos", "ro-cells", "count", "ro-sub", "ro-ctx", "ro-model"]);
+  assert.match(await page.locator(".ro-ctx").textContent(), /CTX43%/u);
+  assert.equal(await page.locator(".ro-ctx.warn").count(), 0);
+  assert.equal(await page.locator(".ro-model").textContent(), "opus4.5 high");
+  // A tap on the readout opens the session card.
+  await page.locator(".readout").click();
+  await card(page).getByText("STEP", { exact: true }).waitFor();
+  assert.match(await card(page).locator(".lcd").textContent(), /STEPexe 2 of 3TASKS5\/8CTX43%SUB2/u);
+});
+
+check("a narrow readout drops task cells, then the step position, then subagents, and never wraps", async (page) => {
+  reset([READOUT(), ...READOUT_KIDS]);
+  await page.setViewportSize({ width: 340, height: 700 });
+  await open(page, "/#/s/a");
+  await page.locator(".readout").waitFor();
+  const line = () => page.locator(".readout-line").evaluate((el) => ({ height: el.offsetHeight, over: el.scrollWidth - el.clientWidth }));
+  assert.deepEqual(await readoutShows(page), ["ro-state", "ro-step", "ro-pos", "count", "ro-sub"]);
+  assert.equal((await line()).height, 44);
+  // A longer state takes the room the cells left: the state word stays.
+  for (const [width, expected] of [[290, ["ro-state", "ro-step", "count", "ro-sub"]], [250, ["ro-state", "ro-step", "count"]]]) {
+    await page.evaluate((w) => { document.querySelector(".readout").style.width = `${w}px`; }, width);
+    assert.deepEqual(await readoutShows(page), expected, `at ${width}: ${JSON.stringify(await readoutShows(page))}`);
+    assert.equal((await line()).height, 44, `one line at ${width}`);
+  }
+});
+
+check("the phone layout has no sideways scroll and every tappable keeps a 44px box", async (page) => {
+  // A long step name at step 11 of 12: the card's instruments must wrap at 340.
+  const steps = Array.from({ length: 12 }, (_, index) => ({ id: `step-${index}`, short: index === 10 ? "document-review" : `S${index}` }));
+  const long = { ...READOUT(), workflow: { ...READOUT().workflow, steps, activeIndex: 10 } };
+  reset([long, ...READOUT_KIDS, session("ask", { status: "waiting", ...attention("question", "r1", "Which layout?") }), session("bad", { status: "error" })]);
+  // Two questions with a preview: the card shows its question dots and the "See previews" link.
+  const twoQuestions = { ...QUESTION.params.questions[0], options: [{ label: "Transcript", description: "", preview: "a | b" }, { label: "Bubbles", description: "" }] };
+  world.pending.set("ask", [{ toolCallId: "call-2", params: { questions: [twoQuestions, { ...twoQuestions, header: "Again" }] } }]);
+  world.busy.add("a");
+  // An attachment chip in the chat.
+  say("a", "user", '<skill name="review" location="/s/review/SKILL.md">\nBody\n</skill>\n\ncheck it');
+  // Links inside prose are text, not keys; the rest keep 44 by 44, or 44 tall for wide controls.
+  const small = () => page.evaluate(() => [...document.querySelectorAll("button, a[href], summary, input:not([type=radio]):not([type=checkbox]), textarea")]
+    .filter((el) => el.getClientRects().length && !el.closest(".md"))
+    .map((el) => { const box = el.getBoundingClientRect(); return [el.className || el.tagName, Math.round(box.width), Math.round(box.height)]; })
+    .filter(([, width, height]) => width < 43.5 || height < 43.5));
+  for (const width of [340, 390, 430]) {
+    await page.setViewportSize({ width, height: 800 });
+    await open(page);
+    await page.locator(".stepper").waitFor();
+    assert.equal(await page.locator(".dot-btn").count(), 2, "the card shows its question dots");
+    assert.equal(await page.locator(".opt-more").count(), 1, "the card links to its previews");
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `list scrolls sideways at ${width}`);
+    assert.deepEqual(await small(), [], `list hit boxes at ${width}: ${JSON.stringify(await small())}`);
+    await open(page, "/#/s/a");
+    await page.getByRole("button", { name: "Stop" }).waitFor();
+    await page.locator(".attach summary").waitFor();
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `chat scrolls sideways at ${width}`);
+    assert.deepEqual(await small(), [], `chat hit boxes at ${width}: ${JSON.stringify(await small())}`);
+    // The card's instruments wrap instead of widening the sheet.
+    await page.locator(".readout").click();
+    await card(page).locator(".lcd").waitFor();
+    assert.ok(await card(page).evaluate((el) => el.scrollWidth <= el.clientWidth), `card scrolls sideways at ${width}`);
+    await page.keyboard.press("Escape");
+  }
+});
+
+check("muted on the readout, warning on its wash, and on-accent on accent read at 4.5:1 in both schemes", async (page) => {
+  reset([session("a")]);
+  for (const scheme of ["light", "dark"]) {
+    await inScheme(page, scheme, async (themed) => {
+      await open(themed, "/#/s/a");
+      await themed.locator(".readout").waitFor();
+      const pairs = await themed.evaluate(() => {
+        const resolve = (name) => { const probe = document.createElement("i"); probe.style.color = `var(${name})`; document.body.append(probe); const value = getComputedStyle(probe).color; probe.remove(); return value; };
+        return [["--muted", "--lcd"], ["--warning", "--warning-wash"], ["--on-accent", "--accent"]].map(([fg, bg]) => [`${fg} on ${bg}`, resolve(fg), resolve(bg)]);
+      });
+      for (const [name, fg, bg] of pairs) assert.ok(contrast(fg, bg) >= 4.5, `${scheme} ${name}: ${contrast(fg, bg).toFixed(2)}`);
+    });
+  }
+});
+
 async function assertSoon(fn, ms = 3_000) {
   const end = Date.now() + ms;
   for (;;) {
@@ -1283,7 +1478,7 @@ for (const { name, fn } of checks) {
   } catch (error) {
     failed += 1;
     // A script error in the page explains a timeout better than the timeout does.
-    const cause = errors.length ? `page error: ${errors.join("; ")}` : String(error.message).split("\n").slice(0, 6).join("\n  ");
+    const cause = errors.length ? `page error: ${errors.join("; ")}` : String(error.message).split("\n").slice(0, 30).join("\n  ");
     console.log(`FAIL - ${name}\n  ${cause}`);
   }
   await context.close();
