@@ -1939,7 +1939,7 @@
   created_at: '2026-11-28'
   discovered_from: web-012
 - id: web-015
-  status: pending
+  status: superseded
   title: Repo path identity
   subtitle: One entry per real repository
   description: The new-session form and repo history list a repository once when it
@@ -1957,7 +1957,7 @@
   created_at: '2026-11-28'
   discovered_from: web-012
 - id: web-017
-  status: pending
+  status: superseded
   title: Lighter phone dock
   subtitle: Fewer rows above the reply
   description: The focused phone dock uses fewer rows by placing Mark read with the
@@ -1984,7 +1984,7 @@
   created_at: '2026-11-28'
   discovered_from: web-012
 - id: web-020
-  status: pending
+  status: superseded
   title: Fold later questions
   subtitle: Show one open question card
   description: With several pending questions the list shows the first open and folds
@@ -1992,3 +1992,127 @@
   priority: 3
   created_at: '2026-11-28'
   discovered_from: web-012
+- id: web-parity-001
+  status: pending
+  title: Answer reply keys
+  subtitle: Dashboard keys for answers and replies
+  description: In the web app Enter sends answers, number keys choose options, skill
+    completion and step chips follow the dashboard keys, list cards take notes, and
+    the help sheet lists every key.
+  priority: 1
+  created_at: '2026-11-29'
+  plan_file: agent-work/plans/web-parity-001.md
+  references:
+  - agent-work/plans/web-parity-000.md
+  - agent-work/decks/web-parity-mockups.html
+  - agent-work/tickets/web-parity/design-spec.md
+- id: web-parity-002
+  status: pending
+  title: Readout and summary
+  subtitle: Model in readout, facts shown once
+  description: Model and effort change from the readout, the summary shows each fact
+    once with three action keys, and the phone reply area is two rows at most.
+  priority: 2
+  created_at: '2026-11-29'
+  depends_on:
+  - web-parity-001
+  plan_file: agent-work/plans/web-parity-002.md
+  references:
+  - agent-work/plans/web-parity-000.md
+  - agent-work/decks/web-parity-mockups.html
+  - agent-work/tickets/web-parity/design-spec.md
+- id: web-parity-003
+  status: pending
+  title: Dashboard list rows
+  subtitle: Labelled rows with subagent tree
+  description: Web list rows carry the dashboard row anatomy with a labelled status
+    line, subagents fold under their parent, and only the first question card is open.
+  priority: 2
+  created_at: '2026-11-29'
+  depends_on:
+  - web-parity-002
+  plan_file: agent-work/plans/web-parity-003.md
+  references:
+  - agent-work/plans/web-parity-000.md
+  - agent-work/decks/web-parity-mockups.html
+  - agent-work/tickets/web-parity/design-spec.md
+- id: web-parity-004
+  status: pending
+  title: Action palette
+  subtitle: Palette, filters and next request
+  description: The web app opens an action palette with the open session's actions,
+    sessions and filters by status, lifecycle and group, and adds next request and
+    a desktop key footer.
+  priority: 2
+  created_at: '2026-11-29'
+  depends_on:
+  - web-parity-003
+  plan_file: agent-work/plans/web-parity-004.md
+  references:
+  - agent-work/plans/web-parity-000.md
+  - agent-work/decks/web-parity-mockups.html
+  - agent-work/tickets/web-parity/design-spec.md
+- id: web-parity-005
+  status: pending
+  title: Board and usage
+  subtitle: Board, repo grouping, usage, details
+  description: The web app shows a read-only workflow board, groups the list by repo,
+    shows usage by period, and unfolds live details in the summary.
+  priority: 2
+  created_at: '2026-11-29'
+  depends_on:
+  - web-parity-004
+  plan_file: agent-work/plans/web-parity-005.md
+  references:
+  - agent-work/plans/web-parity-000.md
+  - agent-work/decks/web-parity-mockups.html
+  - agent-work/tickets/web-parity/design-spec.md
+- id: web-parity-006
+  status: pending
+  title: Dashboard turn controls
+  subtitle: Stop turn, context, compact in TUI
+  description: The terminal dashboard can stop the running turn, shows context use
+    on the selected card, and offers Compact as a named action.
+  priority: 2
+  depends_on:
+  - web-parity-004
+  created_at: '2026-11-29'
+  plan_file: agent-work/plans/web-parity-006.md
+  references:
+  - agent-work/plans/web-parity-000.md
+  - agent-work/decks/web-parity-mockups.html
+  - agent-work/tickets/web-parity/design-spec.md
+- id: web-parity-007
+  status: pending
+  title: Test and judge
+  subtitle: User stories and blind screenshot judge
+  description: Tester agents compare the dashboard and web app on real sessions and
+    blind judges compare before and after screenshots; clear problems are fixed and
+    the rest are listed.
+  priority: 2
+  created_at: '2026-11-29'
+  depends_on:
+  - web-parity-005
+  - web-parity-006
+  - web-parity-008
+  plan_file: agent-work/plans/web-parity-007.md
+  references:
+  - agent-work/plans/web-parity-000.md
+  - agent-work/decks/web-parity-mockups.html
+  - agent-work/tickets/web-parity/design-spec.md
+- id: web-parity-008
+  status: pending
+  title: Session actions
+  subtitle: Manage sessions from the web
+  description: From the web app the user renames a session, moves it to a group, restarts
+    or forks it, deletes it after a confirm step, and undoes the last lifecycle, group
+    or read change.
+  priority: 2
+  created_at: '2026-11-29'
+  depends_on:
+  - web-parity-004
+  plan_file: agent-work/plans/web-parity-008.md
+  references:
+  - agent-work/plans/web-parity-000.md
+  - agent-work/decks/web-parity-mockups.html
+  - agent-work/tickets/web-parity/design-spec.md

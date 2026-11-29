@@ -1,0 +1,257 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hub web app — parity pass mockups</title>
+<style>
+.light { --page:#e9e9e6; --band:#dadad6; --plate:#f6f6f4; --lcd:#d8dcd4; --lcd-text:#1f2a1f; --text:#1c1c1a; --muted:#5a5a55; --rule:#c3c3bd; --accent:#225e66; --on-accent:#fff; --success:#3a7a26; --warning:#875600; --error:#a2372e; --warning-wash:#efe3c3; --you-wash:#d6dfdf; --key:#f6f6f4; --key-skirt:#b9b9b3; --shadow:rgb(0 0 0 / .18); }
+.dark { --page:#1f2023; --band:#28292d; --plate:#2b2c31; --lcd:#151619; --lcd-text:#d9e0d4; --text:#e4e4df; --muted:#a2a29b; --rule:#3c3d43; --accent:#74b6bc; --on-accent:#0f2225; --success:#8fc86c; --warning:#e6b45c; --error:#f08274; --warning-wash:#3a3324; --you-wash:#2f3d40; --key:#34353b; --key-skirt:#121316; --shadow:rgb(0 0 0 / .45); }
+:root { --sans:-apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif; --mono:ui-monospace,"SF Mono",Menlo,monospace; }
+* { box-sizing:border-box; }
+body { margin:0; background:#111214; color:#d8d8d4; font:15px/1.45 var(--sans); }
+.doc { max-width:1560px; margin:0 auto; padding:32px 24px 96px; }
+.doc h1 { font-size:26px; margin:0 0 4px; }
+.doc h2 { font-size:18px; margin:56px 0 4px; padding-top:16px; border-top:1px solid #33343a; }
+.doc p, .doc ul { max-width:82ch; color:#b4b4ae; margin:6px 0; } .doc ul { padding-left:20px; }
+.doc b { color:#f0f0ea; }
+.dev b { color:inherit; }
+.dev .f .rail b { color:var(--accent); }
+.bar { position:sticky; top:0; z-index:9; background:#111214ee; padding:10px 0; display:flex; gap:8px; align-items:center; border-bottom:1px solid #33343a; }
+.bar button { font:600 13px var(--sans); color:#d8d8d4; background:#26272b; border:1px solid #44454b; border-radius:6px; padding:6px 12px; cursor:pointer; }
+.bar button[aria-pressed="true"] { background:#74b6bc; color:#0f2225; border-color:#74b6bc; }
+.frames { display:flex; flex-wrap:wrap; gap:28px; align-items:flex-start; margin-top:16px; }
+figure { margin:0; } figcaption { font:600 12px var(--mono); color:#8c8c86; margin-bottom:6px; }
+body.only-light .dark, body.only-dark .light { display:none; }
+.was { background:#1b1c1f; border:1px solid #44454b; border-left:3px solid #8c8c86; border-radius:8px; padding:10px 14px; margin:10px 0; max-width:92ch; color:#b4b4ae; font-size:14px; }
+.was b { color:#d8d8d4; }
+pre.tui { background:#16171a; color:#d0d0ca; font:13px/1.35 var(--mono); padding:14px 16px; border-radius:8px; border:1px solid #33343a; overflow:auto; max-width:1180px; }
+pre.tui .a { color:#74b6bc; } pre.tui .w { color:#e6b45c; } pre.tui .m { color:#8c8c86; } pre.tui .s { color:#8fc86c; } pre.tui .new { background:#2a3a3c; }
+
+.dev { background:var(--page); color:var(--text); font:15px/1.4 var(--sans); border-radius:14px; overflow:hidden; position:relative; display:flex; flex-direction:column; box-shadow:0 0 0 1px #000, 0 12px 40px rgb(0 0 0 / .5); }
+.phone { width:390px; height:760px; } .pad { width:810px; height:700px; } .desk { width:1440px; height:800px; flex-direction:row; }
+.mono, kbd { font-family:var(--mono); }
+.w { color:var(--warning); } .e { color:var(--error); } .s { color:var(--success); } .m { color:var(--muted); } .a { color:var(--accent); }
+.band { background:var(--band); padding:8px 14px; display:flex; align-items:center; gap:10px; min-height:48px; flex:none; }
+.band .title { font-weight:700; font-size:17px; flex:1; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.pad .band .title, .desk .band .title { font-size:20px; }
+.icon { color:var(--accent); font-size:18px; width:28px; text-align:center; } .conn { color:var(--success); font-size:10px; }
+.nextreq { font:600 12px var(--mono); color:var(--warning); border:1px solid var(--warning); border-radius:6px; padding:4px 8px; }
+
+/* readout: three sibling buttons; accent text = control */
+.readout { background:var(--lcd); color:var(--lcd-text); display:flex; align-items:center; gap:16px; padding:0 14px; min-height:44px; font-size:13px; font-variant-numeric:tabular-nums; flex:none; white-space:nowrap; }
+.readout .sum { display:inline-flex; align-items:center; gap:12px; } .readout .grow { flex:1; }
+.readout .lab { color:var(--muted); font:700 10px var(--sans); letter-spacing:.08em; margin-right:5px; }
+.readout .model { color:var(--accent); font-family:var(--mono); } .readout .model.open { text-decoration:underline; text-underline-offset:4px; }
+.meter { display:inline-flex; gap:2px; vertical-align:middle; } .meter i { width:6px; height:10px; background:var(--rule); border-radius:1px; } .meter i.on { background:var(--lcd-text); }
+.row .meter i.on, .lane .meter i.on, .usage .meter i.on { background:var(--text); }
+
+.scroll { flex:1; overflow:hidden; min-height:0; }
+.fleet { display:flex; align-items:center; gap:10px; padding:6px 14px 8px; background:var(--band); font:13px var(--mono); letter-spacing:.08em; flex:none; flex-wrap:wrap; }
+.fleet .count { margin-left:auto; font:12px var(--sans); letter-spacing:0; color:var(--muted); }
+.chipf { font:600 12px var(--sans); letter-spacing:0; background:var(--key); border:1px solid var(--rule); border-radius:6px; padding:3px 8px; color:var(--text); }
+.tier { display:flex; align-items:center; gap:8px; padding:12px 14px 5px; font:700 11px var(--sans); letter-spacing:.08em; }
+.tier::after { content:""; flex:1; border-top:1px solid var(--rule); } .tier .n { font-weight:400; color:var(--muted); }
+.row { padding:8px 14px 8px 8px; border-left:3px solid transparent; } .row + .row { border-top:1px solid var(--rule); }
+.row.req { background:var(--plate); border-left-color:var(--warning); } .row.err { border-left-color:var(--error); } .row.open { border-left-color:var(--accent); background:var(--plate); }
+.top { display:flex; align-items:baseline; gap:8px; }
+.gut { width:12px; flex:none; color:var(--accent); font-size:13px; } .g { width:14px; flex:none; font-family:var(--mono); }
+.name { font-weight:700; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; } .grp { color:var(--muted); font-size:13px; } .sp { flex:1; }
+.tag, .step { font:12px var(--mono); color:var(--muted); } .subn { font:12px var(--mono); color:var(--success); }
+.age { font-size:12px; color:var(--muted); min-width:24px; text-align:right; font-variant-numeric:tabular-nums; }
+.st { display:flex; gap:0; margin:3px 0 0 34px; font-size:13px; align-items:baseline; }
+.st .lab { width:6ch; flex:none; font:600 11px var(--sans); letter-spacing:.05em; color:var(--muted); }
+.st .val { flex:1; min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; color:var(--muted); } .st .val.wrap { white-space:normal; }
+.st .val.w { color:var(--warning); } .st .val.s { color:var(--success); font-family:var(--mono); font-size:12px; } .st .val.t { color:var(--text); }
+.micro { display:flex; gap:8px; align-items:baseline; margin:4px 0 0 34px; font-size:13px; color:var(--muted); min-height:26px; white-space:nowrap; overflow:hidden; }
+.micro b { color:var(--text); font-weight:600; flex:none; }
+.micro span:last-child { overflow:hidden; text-overflow:ellipsis; }
+.q { margin:6px 0 2px 34px; } .q .head { display:flex; font-size:12px; color:var(--muted); } .q .head span:last-child { margin-left:auto; font-family:var(--mono); letter-spacing:.2em; }
+.q .ask { font-weight:600; margin:4px 0 6px; }
+.opt { display:flex; gap:8px; align-items:baseline; background:var(--key); border:1px solid var(--rule); border-radius:6px; box-shadow:inset 0 -2px 0 var(--key-skirt); padding:9px 11px; margin-bottom:5px; font-weight:600; font-size:14px; }
+.opt span { font-weight:400; color:var(--muted); font-size:13px; } .opt kbd { margin-left:auto; }
+.q .foot { display:flex; align-items:center; gap:8px; color:var(--muted); font-size:14px; padding:4px 2px 0; } .q .foot .key { margin-left:auto; }
+.key { font:600 13px var(--sans); color:var(--text); background:var(--key); border:1px solid var(--rule); border-radius:6px; padding:7px 11px; box-shadow:inset 0 -2px 0 var(--key-skirt); white-space:nowrap; display:inline-flex; gap:8px; align-items:center; min-height:34px; }
+.key.primary { background:var(--accent); color:var(--on-accent); border-color:var(--accent); } .key.on { background:var(--accent); color:var(--on-accent); border-color:var(--accent); box-shadow:none; }
+.key.stop { background:transparent; color:var(--error); border-color:var(--error); box-shadow:none; } .key.small { padding:4px 9px; min-height:28px; font-size:12px; } .key.off { opacity:.45; }
+kbd { font-size:11px; color:var(--muted); border:1px solid var(--rule); border-radius:4px; padding:1px 5px; background:var(--page); }
+.footkeys { display:flex; gap:14px; align-items:center; padding:9px 14px; background:var(--band); font-size:12px; color:var(--muted); flex:none; } .footkeys kbd { margin-right:5px; }
+
+.turns { padding:14px; display:flex; flex-direction:column; gap:14px; }
+.pad .turns, .desk .turns { max-width:68ch; margin:0 auto; font-size:16px; padding-top:20px; }
+.turn { line-height:1.5; } .turn.you { align-self:flex-end; background:var(--you-wash); padding:8px 12px; border-radius:14px 14px 4px 14px; max-width:80%; }
+.activity { font:12px var(--mono); color:var(--success); }
+.dock { background:var(--band); padding:10px 14px 14px; display:flex; flex-direction:column; gap:8px; flex:none; }
+.dock .line { display:flex; gap:8px; align-items:flex-end; }
+.strip { display:flex; gap:6px; overflow:hidden; -webkit-mask-image:linear-gradient(90deg,#000 85%,transparent); mask-image:linear-gradient(90deg,#000 85%,transparent); }
+.field { flex:1; background:var(--plate); border:1px solid var(--rule); border-radius:10px; padding:10px 12px; color:var(--muted); min-height:42px; } .field.focus { border-color:var(--accent); }
+
+.sumcard { padding:12px 14px; font-size:14px; }
+.f { display:grid; grid-template-columns:6ch 1fr; gap:0 8px; padding:4px 0; align-items:baseline; }
+.f .lab { color:var(--muted); font:600 11px var(--sans); letter-spacing:.05em; } .f .v { min-width:0; } .f ul { list-style:none; margin:0; padding:0; }
+.f .rail { font-family:var(--mono); font-size:12px; } .f .rail b { color:var(--accent); }
+.acts { display:flex; gap:8px; margin-top:10px; padding-top:10px; border-top:1px solid var(--rule); } .acts .key:last-child { margin-left:auto; }
+.sheet { position:absolute; left:0; right:0; bottom:0; background:var(--plate); border-radius:14px 14px 0 0; box-shadow:0 -8px 24px var(--shadow); }
+.sheet .grab { width:36px; height:4px; border-radius:2px; background:var(--rule); margin:8px auto 0; } .dim { position:absolute; inset:0; background:rgb(0 0 0 / .35); }
+.pop { position:absolute; background:var(--plate); border:1px solid var(--rule); border-radius:8px; box-shadow:0 8px 24px var(--shadow); width:320px; overflow:hidden; }
+.mrow { display:flex; gap:10px; align-items:center; padding:0 14px; min-height:44px; font:13px var(--mono); } .mrow .dot { width:10px; color:var(--accent); } .mrow.all { color:var(--accent); font-family:var(--sans); }
+.pop hr, .pal hr { border:0; border-top:1px solid var(--rule); margin:0; }
+.effort { display:flex; gap:4px; padding:10px 14px; } .effort .key { flex:1; justify-content:center; padding:7px 0; }
+.apply { display:flex; align-items:center; padding:8px 14px 12px; color:var(--muted); font-size:12px; } .apply .key { margin-left:auto; }
+.pal { position:absolute; left:50%; top:9%; transform:translateX(-50%); width:560px; background:var(--plate); border:1px solid var(--rule); border-radius:10px; box-shadow:0 12px 40px var(--shadow); overflow:hidden; font-size:14px; }
+.pal .in { display:flex; gap:8px; align-items:center; padding:12px 14px; color:var(--muted); }
+.pal .gh { font:700 10.5px var(--sans); letter-spacing:.07em; color:var(--muted); padding:10px 14px 4px; }
+.pal .it { display:flex; align-items:center; gap:10px; padding:7px 14px 7px 24px; } .pal .it kbd { margin-left:auto; } .pal .it .why { margin-left:auto; color:var(--muted); font-size:12px; } .pal .it.sel { background:var(--lcd); } .pal .it.off { color:var(--muted); }
+.side { width:380px; flex:none; border-right:1px solid var(--rule); display:flex; flex-direction:column; } .main { flex:1; display:flex; flex-direction:column; min-width:0; }
+.cols { flex:1; display:flex; min-height:0; } .cols .turns { flex:1; margin:0; padding-left:48px; max-width:none; } .cols .turns > * { max-width:68ch; }
+.margin { width:320px; flex:none; padding:16px 16px 0 0; } .margin .sumcard { padding:0; }
+.board { flex:1; display:flex; gap:22px; padding:16px 20px; min-height:0; } .lane { flex:1; min-width:0; } .lane.empty { flex:.5; }
+.lane h4 { margin:0 0 8px; padding-bottom:6px; border-bottom:1px solid var(--rule); font:700 12px var(--mono); } .lane h4 span { font-weight:400; color:var(--muted); margin-left:6px; }
+.lane .gsub { font-size:12px; color:var(--muted); margin:8px 0 2px 4px; } .lane .row { padding-left:4px; border-left-width:3px; } .lane .st { margin-left:22px; }
+.usage { max-width:760px; margin:0 auto; padding:16px 20px; font-size:14px; font-variant-numeric:tabular-nums; }
+.usage h4 { display:flex; margin:18px 0 6px; padding-bottom:5px; border-bottom:1px solid var(--rule); font:700 11px var(--sans); letter-spacing:.07em; } .usage h4 span { margin-left:auto; font-weight:400; letter-spacing:0; font-size:13px; color:var(--text); }
+.usage table { width:100%; border-collapse:collapse; } .usage td, .usage th { padding:4px 8px 4px 0; text-align:right; font-weight:400; } .usage th { color:var(--muted); font-size:12px; } .usage td:first-child, .usage th:first-child { text-align:left; font-family:var(--mono); font-size:13px; }
+.usage .lim { display:grid; grid-template-columns:90px 50px auto 90px 1fr; gap:4px 12px; align-items:center; } .bars { display:flex; gap:3px; align-items:flex-end; height:34px; } .bars i { width:14px; background:var(--text); border-radius:1px; }
+</style>
+</head>
+<body>
+<div class="doc">
+<h1>Hub web app — parity pass</h1>
+<p>Mockups for approval before code. Goal: the web app does what the dashboard does, reads as its sister, and shows each fact once. Static pictures; nothing here is the real app.</p>
+<div class="bar"><span>Show</span><button data-mode="both" aria-pressed="true">Light + dark</button><button data-mode="only-light" aria-pressed="false">Light</button><button data-mode="only-dark" aria-pressed="false">Dark</button></div>
+
+<h2>1. Model and effort live in the readout</h2>
+<p>The readout becomes three separate targets. Left: the instruments, ending in ▾, open the summary. <b>↳1</b> opens subagents. Right: the model and effort, in the accent colour that marks every control, open a short panel under it. The keys beside the reply box and the phone's extra row are gone: the reply area is the box and Send.</p>
+<div class="was"><b>Today:</b> two bordered keys beside the reply box, a third model line in the summary, and a readout that looks tappable for model but opens the summary. The panel is 560px tall with a provider column, a filter field and Cancel.</div>
+<div class="frames" data-screen="model"></div>
+
+<h2>2. The list uses the dashboard's row</h2>
+<p>Every row: title, group, model, step, age, then one <b>labelled</b> status line — ASK, NOW or DOING, the dashboard's own words in a fixed column. Subagents are small rows folded under their parent (▸). Only the first question is open, and smaller; later ones stay rows with an Answer key. The meter row says how many are hidden when filtered and carries the filters as chips.</p>
+<div class="was"><b>Today:</b> rows have an unlabelled grey line and no model; one question card takes 77% of a phone screen; subagents take three taps through the summary; a search row sits under the meter.</div>
+<div class="frames" data-screen="list"></div>
+
+<h2>3. Phone reply area: two rows at most</h2>
+<p>At rest: the box and Send. With the empty box focused: one scrolling strip (Mark read first, then workflow steps; <b>Enter sends the highlighted step</b>, as in the dashboard) above the box. Typing <span style="font-family:var(--mono)">/</span> floats the skill list above; ↑ ↓ choose, Tab or Enter completes, a second Enter sends.</p>
+<div class="was"><b>Today:</b> four rows when focused (Mark read, chips, box, model and context); Enter after <span style="font-family:var(--mono)">/</span> sent a literal "/" to the agent.</div>
+<div class="frames" data-screen="dock"></div>
+
+<h2>4. Summary: each fact once, three actions</h2>
+<p>The readout owns state, step, tasks, context and model, so the summary drops its instrument box, its model line, its CONTEXT row and SAID (the conversation is right there). WHERE is one printed line, not a row of boxes. LOG shows three entries. Actions: one contextual key, one lifecycle key, and <b>All actions</b>, which opens the palette for this session. <b>Details</b> unfolds heartbeat age, read state and placement, as <kbd>i</kbd> does in the dashboard.</p>
+<div class="was"><b>Today:</b> model ×3, context ×3, step ×3; bordered step chips; "Show 2 more" for a three-line log; four action keys and growing.</div>
+<div class="frames" data-screen="summary"></div>
+
+<h2>5. ⌘K is the dashboard's <span style="font-family:var(--mono)">:</span> palette</h2>
+<p>One box finds sessions, actions and filters. Opened from a session it lists that session's actions first, with the dashboard's keys: Rename, Move to group, Restart, Fork, Delete. An action that cannot run stays in place and says why. Filters by status, lifecycle and group toggle here and show as chips on the list. On touch the ⌕ icon and the <b>All actions</b> key open it; on a phone it is a full-height sheet.</p>
+<div class="frames" data-screen="palette"></div>
+
+<h2>6. Desktop: list, conversation, summary, key footer</h2>
+<p>The same three columns as today, with the new row and readout. The list gains the dashboard's keycap footer on desktop only; clicking a key does what the key does. In an answer card the options show their number keys.</p>
+<div class="frames" data-screen="desk"></div>
+
+<h2>7. Workflow board (read-only)</h2>
+<p>The dashboard's <kbd>S</kbd>: sessions by workflow step, plus OTHER ACTIVE. Columns from 1200 wide, stacked lanes on a tablet. A phone does not get it; rows already show their step.</p>
+<div class="frames" data-screen="board"></div>
+
+<h2>8. Usage</h2>
+<p>The dashboard's <kbd>u</kbd> as one column: limits, spend with one bar strip, models, projects. Opens from the quota chip, <kbd>u</kbd> or the palette.</p>
+<div class="frames" data-screen="usage"></div>
+
+<h2>9. The dashboard gains three things the web already has</h2>
+<pre class="tui"><span class="a">▌</span>   <span class="s">●</span> <b>Slow Counter</b>   beta                                                            8m
+<span class="a">▌</span>     repo haiku4.5 · low · anthropic <span class="new">· ctx 43%</span>                    <span class="m">context use beside the model; amber from 80%</span>
+<span class="a">▌</span>     <span class="s">NOW</span>    bash   for i in $(seq 1 500); do echo tick $i; sleep 5; done
+<span class="a">▌</span>     LOG    8m  set_se… Slow Counter
+
+ <span class="m">: palette</span>
+   <span class="new">Stop turn            interrupt the agent's turn; Pi stays open          </span>
+   <span class="new">Compact              summarize the conversation to free context         </span>
+   Reply                send, steer now, or queue for later from this card  p</pre>
+<p>Stop turn and Compact are palette and card actions without a key of their own. Model and effort stay web-only for now, as you chose.</p>
+</div>
+
+<script>
+const meter = (n) => `<span class="meter">${Array.from({ length: 8 }, (_, i) => `<i class="${i < n ? "on" : ""}"></i>`).join("")}</span>`;
+const row = (o) => `<div class="row ${o.cls ?? ""}"><div class="top"><span class="gut">${o.gut ?? ""}</span><span class="g ${o.gc ?? ""}">${o.g}</span><span class="name">${o.name}</span><span class="grp">${o.grp ?? "beta"}</span><span class="sp"></span>${o.sub ? `<span class="subn">↳${o.sub}</span>` : ""}${o.tag === false ? "" : `<span class="tag">${o.tag ?? "haiku4.5"}</span>`}${o.step ? `<span class="step">${o.step}</span>` : ""}<span class="age">${o.age}</span></div>${o.body ?? ""}</div>`;
+const st = (lab, val, cls = "") => `<div class="st"><span class="lab">${lab}</span><span class="val ${cls}">${val}</span></div>`;
+const stepper = (keys) => `<div class="q"><div class="head"><span>1/2 Format</span><span>● ○</span></div><div class="ask">Which output format should the calc report use?</div>
+  ${[["Plain text", "simple lines"], ["Markdown table", "a table per run"], ["JSON", "machine readable"]].map(([l, d], i) => `<div class="opt">${l} <span>${d}</span>${keys ? `<kbd>${i + 1}</kbd>` : ""}</div>`).join("")}
+  <div class="foot">Type an answer…${keys ? ` <kbd>t</kbd>` : ""}<span class="key small off">Send 2 answers${keys ? ` <kbd>Enter</kbd>` : ""}</span></div></div>`;
+const rows = (o = {}) => `
+  <div class="tier"><span>NEEDS YOU</span><span class="n w">2</span></div>
+  ${row({ cls: "req", g: "?", gc: "w", name: "Pick Format", age: "8m", tag: o.tag, body: stepper(o.keys) })}
+  ${row({ cls: "req", g: "?", gc: "w", name: "One Question", age: "8m", tag: o.tag, body: `<div class="st"><span class="lab">ASK</span><span class="val w">Which accent color?</span><span class="key small">Answer</span></div>` })}
+  <div class="tier"><span>ACTIVE</span><span class="n">1</span></div>
+  ${row({ g: "●", gc: "s", name: "Slow Counter", age: "8m", tag: o.tag, body: st("NOW", "bash for i in $(seq 1 500); do echo tick…", "s") })}
+  <div class="tier"><span>QUIET</span><span class="n">2</span></div>
+  ${row({ cls: o.open ? "open" : "", gut: "▾", g: "◐", name: "Project Notes", sub: 1, step: "EX", age: "4m", tag: o.tag, body: st("DOING", `Implementing &nbsp;${meter(5)} <span class="mono">5/8</span>`, "t") + `<div class="micro"><span>└</span><span class="s mono">●</span><b>helper-notes</b><span class="mono">RV</span><span>review app.css against the spec</span></div>` })}
+  ${row({ gut: "▸", g: "◐", name: "Docs refresh", grp: "alpha", sub: 0, step: "CM", age: "31m", tag: o.tag, body: st("DOING", "Archiving the plan", "t") })}`;
+const fleet = (extra = "") => `<div class="fleet"><span class="w">●●</span><span>◐◐◐</span><span class="m">·····</span>${extra}</div>`;
+const listBand = `<div class="band"><span class="title" style="flex:1">Hub</span><span class="icon">⌕</span><span class="icon">＋</span><span class="conn">●</span></div>`;
+const readout = (o = {}) => `<div class="readout"><span class="sum"><span><span class="${o.work ? "s" : ""}">${o.work ? "●" : "◐"}</span> ${o.work ? "Working" : "Waiting"}</span><span class="mono">EX 2/5</span>${o.wide ? `<span>${meter(5)} <span class="mono">5/8</span></span><span><span class="lab">CTX</span>${meter(1)} <span class="mono">8%</span></span>` : `<span class="mono">8%</span>`}<span class="a">${o.sumOpen ? "▴" : "▾"}</span></span>${o.wide ? `<span class="s mono">↳1</span>` : ""}<span class="grow"></span><span class="model ${o.modelOpen ? "open" : ""}">haiku4.5 low</span></div>`;
+const turns = `<div class="turns"><div class="turn you">Read notes1.txt and say what it is.</div><div class="turn">Done. The subagent helper-notes returned its summary. <b>notes1.txt</b> holds only the names of Greek letters, written out as space-separated words.</div>${""}</div>`;
+const turnsBusy = `<div class="turns"><div class="turn you">Count to 500, slowly.</div><div class="turn">Starting the counter now.</div><div class="activity">●●● bash for i in $(seq 1 500)… · 2 tools · 4m</div></div>`;
+const chatBand = (next) => `<div class="band"><span class="icon">‹</span><span class="title">Project Notes</span>${next ? `<span class="nextreq">?2 ›</span>` : ""}<span class="conn">●</span></div>`;
+const dock = (o = {}) => `<div class="dock">${o.strip ? `<div class="strip"><span class="key small">Mark read</span><span class="key small mono">/plan-md</span><span class="key small mono on">/execute</span><span class="key small mono">/review</span><span class="key small mono">/reflect</span><span class="key small mono">/commit</span></div>` : ""}<div class="line"><div class="field ${o.focus ? "focus" : ""}">${o.text ?? "Reply"}</div>${o.busy ? `<span class="key stop">Stop</span>` : `<span class="key primary">Send</span>`}</div></div>`;
+const modelPanel = (style, cls = "pop") => `<div class="${cls}" style="${style}">
+  <div class="mrow"><span class="dot">●</span>claude-haiku-4-5</div><div class="mrow"><span class="dot"></span>claude-haiku-5-5</div><div class="mrow"><span class="dot"></span>claude-sonnet-5</div><div class="mrow"><span class="dot"></span>claude-opus-5-5</div><div class="mrow all"><span class="dot"></span>All models…</div>
+  <hr><div class="effort"><span class="key">off</span><span class="key">min</span><span class="key on">low</span><span class="key">med</span><span class="key">high</span></div><hr>
+  <div class="apply">From the next turn<span class="key primary small off">Apply</span></div></div>`;
+const summary = (o = {}) => `<div class="sumcard">
+  <div class="f"><span class="lab">GOAL</span><span class="v">Summarize notes1.txt</span></div>
+  <div class="f"><span class="lab">DOING</span><span class="v"><b>Implementing</b></span></div>
+  <div class="f"><span class="lab">WHERE</span><span class="v rail">✓PL <b>●EX</b> ·RV ·RF ·CM &nbsp;<span class="m">│</span>&nbsp; <b>●implement</b> ·verify ·done<br><span class="m" style="font-family:var(--sans)">repo · ⎇ main</span></span></div>
+  <div class="f"><span class="lab">TASKS</span><span class="v"><ul><li class="m">✓ Read the file</li><li>◉ Write the summary</li><li class="m">· Check it <span class="a">+ 2 more</span></li></ul></span></div>
+  <div class="f"><span class="lab">LOG</span><span class="v m">3m &nbsp;agent delegate helper-notes<br>3m &nbsp;read notes1.txt<br>4m &nbsp;set_workflow_step execute</span></div>
+  <div class="f"><span class="lab a">SUB ›</span><span class="v">1 done</span></div>
+  <div class="f"><span class="lab a">Details ${o.details ? "▾" : "▸"}</span><span class="v m">${o.details ? "heartbeat 9s ago · read · tmux present · placed: quiet" : ""}</span></div>
+  <div class="acts"><span class="key">Compact</span><span class="key">Archive…</span><span class="key">All actions <kbd>⌘K</kbd></span></div></div>`;
+const palette = `<div class="pal"><div class="in"><span class="chipf">Project Notes ×</span>Type a session, action or filter</div><hr>
+  <div class="gh">PROJECT NOTES</div>
+  <div class="it sel">Rename…<kbd>R</kbd></div><div class="it">Move to group…<kbd>g</kbd></div><div class="it">Restart…<kbd>r</kbd></div><div class="it">Fork…<kbd>f</kbd></div><div class="it">Reload Pi</div>
+  <div class="it off">Compact<span class="why">nothing to compact yet</span></div><div class="it">Backlog<kbd>B</kbd></div><div class="it">Undo: Mark read<kbd>z</kbd></div>
+  <hr><div class="it e">Delete…<kbd>d</kbd></div>
+  <div class="gh">GO</div><div class="it">Next request &nbsp;<span class="w">? Pick Format</span><kbd>]</kbd></div><div class="it">Board<kbd>S</kbd></div><div class="it">Usage<kbd>u</kbd></div><div class="it">Help<kbd>?</kbd></div>
+  <div class="gh">FILTER</div><div class="it">Status: Waiting</div><div class="it">Lifecycle: Backlog</div><div class="it">Group: beta</div><div class="it">Group by repo<kbd>v</kbd></div></div>`;
+const footkeys = `<div class="footkeys"><span><kbd>]</kbd>Next request</span><span><kbd>n</kbd>New</span><span><kbd>⌘K</kbd>All actions</span><span><kbd>?</kbd>Help</span></div>`;
+const lane = (title, n, body, cls = "") => `<div class="lane ${cls}"><h4>${title}<span>${n}</span></h4>${body}</div>`;
+const card = (g, gc, name, age, lab, val, cls = "") => row({ g, gc, name, grp: "", tag: false, age, cls: cls, body: st(lab, val, lab === "NOW" ? "s" : lab === "ASK" ? "w" : "t") });
+const board = `<div class="band"><span class="title">Board</span><span class="fleet" style="padding:0;background:none"><span class="w">●●</span><span>◐◐◐</span><span class="m">···</span></span><span class="icon">⌕</span><span class="icon">✕</span></div><div class="board">
+  ${lane("PL", 1, `<div class="gsub">beta</div>${card("●", "s", "Spec web", "2m", "NOW", "read docs/…")}`)}
+  ${lane("EX", 2, `<div class="gsub">beta</div>${card("◐", "", "Project Notes", "4m", "DOING", "Implementing")}${card("?", "w", "Pick Format", "8m", "ASK", "Which output format…", "req")}`)}
+  ${lane("RV", 0, "", "empty")}${lane("RF", 1, `<div class="gsub">alpha</div>${card("◐", "", "Docs pass", "1h", "DOING", "Updating guidance")}`)}${lane("CM", 0, "", "empty")}
+  ${lane("OTHER ACTIVE", 2, `${card("?", "w", "One Question", "8m", "ASK", "Which accent color?", "req")}${card("●", "s", "Slow Counter", "8m", "NOW", "bash for i in…")}`)}</div>`;
+const usage = `<div class="band"><span class="icon">‹</span><span class="title">Usage</span><span class="key small">Today</span><span class="key small on">7 days</span><span class="key small">30 days</span><span class="key small">All</span></div><div class="scroll"><div class="usage">
+  <h4>LIMITS</h4><div class="lim"><span>Codex 1</span><span class="m">5h</span>${meter(6)}<span>72% left</span><span class="m">resets in 1h 30m · on pace</span><span></span><span class="m">week</span>${meter(3)}<span>38% left</span><span class="m">resets Thu · ahead</span><span>Claude</span><span class="m">5h</span>${meter(8)}<span>96% left</span><span></span></div>
+  <h4>SPEND<span>$41.60 · cache saved $120.50</span></h4><div class="bars">${[8, 16, 24, 10, 34, 28, 18].map((x) => `<i style="height:${x}px"></i>`).join("")}</div>
+  <h4>MODELS</h4><table><tr><th></th><th>messages</th><th>input</th><th>output</th><th>cache</th><th>cost</th></tr><tr><td>opus-5.5</td><td>120</td><td>1.0k</td><td>2.0k</td><td>98k</td><td>$41.20</td></tr><tr><td>haiku4.5</td><td>40</td><td>310</td><td>900</td><td>12k</td><td>$0.40</td></tr></table>
+  <h4>PROJECTS</h4><table><tr><th></th><th>sessions</th><th>tokens</th><th>cost</th></tr><tr><td>pi-agent-hub</td><td>3</td><td>120k</td><td>$9.10</td></tr></table>
+  <p class="m" style="font-size:12px">Updated 2m ago · pi-accounts</p></div></div>`;
+
+const screens = {
+  model: () => [["phone", "390 · conversation; model is the accent text, top right", `${chatBand()}${readout()}<div class="scroll">${turns}</div>${dock()}`],
+    ["phone", "390 · model panel as a short sheet", `${chatBand()}${readout({ modelOpen: true })}<div class="scroll">${turns}</div>${dock()}<div class="dim"></div><div class="sheet"><div class="grab"></div>${modelPanel("", "")}</div>`],
+    ["pad", "810 · panel opens under the model", `${chatBand(true)}${readout({ wide: true, modelOpen: true })}<div class="scroll">${turns}</div>${dock()}${modelPanel("right:14px;top:96px")}`]],
+  list: () => [["phone", "390 · list", `${listBand}${fleet()}<div class="scroll">${rows({ tag: false })}</div>`],
+    ["phone", "390 · filtered by a group", `${listBand}${fleet(`<span class="count">4/12 · 8 hidden</span><span class="chipf">beta ×</span>`)}<div class="scroll">${rows({ tag: false })}</div>`]],
+  dock: () => [["phone", "390 · at rest", `${chatBand()}${readout()}<div class="scroll">${turns}</div>${dock()}`],
+    ["phone", "390 · empty box focused", `${chatBand()}${readout()}<div class="scroll">${turns}</div>${dock({ strip: true, focus: true })}`],
+    ["phone", "390 · agent working", `${chatBand()}${readout({ work: true })}<div class="scroll">${turnsBusy}</div>${dock({ busy: true, text: "Steer now, or Queue for later" })}`]],
+  summary: () => [["phone", "390 · summary sheet", `${chatBand()}${readout({ sumOpen: true })}<div class="scroll">${turns}</div><div class="dim"></div><div class="sheet"><div class="grab"></div>${summary()}</div>`],
+    ["pad", "810 · summary opened in place, capped, actions pinned", `${chatBand()}${readout({ wide: true, sumOpen: true })}<div style="background:var(--lcd);border-bottom:1px solid var(--rule);flex:none">${summary({ details: true })}</div><div class="scroll">${turns}</div>${dock()}`]],
+  palette: () => [["pad", "810 · palette opened from a session", `${chatBand()}${readout({ wide: true })}<div class="scroll">${turns}</div>${dock()}<div class="dim"></div>${palette}`]],
+  desk: () => [["desk", "1440 · list + conversation + summary", `<div class="side">${listBand}${fleet(`<span class="count">5 sessions</span>`)}<div class="scroll">${rows({ open: true, keys: true })}</div>${footkeys}</div><div class="main"><div class="band"><span class="title">Project Notes</span><span class="nextreq">?2 ›</span><span class="conn">●</span></div>${readout({ wide: true })}<div class="cols"><div class="scroll">${turns.replace('class="turns"', 'class="turns" style="margin:0;padding-left:48px"')}</div><div class="margin">${summary()}</div></div>${dock()}</div>`]],
+  board: () => [["desk", "1440 · board", `<div class="main">${board}</div>`]],
+  usage: () => [["pad", "810 · usage", usage]],
+};
+for (const host of document.querySelectorAll("[data-screen]")) for (const [size, label, html] of screens[host.dataset.screen]()) for (const theme of size === "desk" ? ["dark"] : ["light", "dark"]) {
+  const fig = document.createElement("figure"); fig.className = theme;
+  fig.innerHTML = `<figcaption>${label.toUpperCase()} · ${theme.toUpperCase()}</figcaption><div class="dev ${size}">${html}</div>`;
+  host.append(fig);
+}
+for (const button of document.querySelectorAll(".bar button")) button.onclick = () => {
+  document.body.className = button.dataset.mode === "both" ? "" : button.dataset.mode;
+  for (const other of document.querySelectorAll(".bar button")) other.setAttribute("aria-pressed", String(other === button));
+};
+</script>
+</body>
+</html>

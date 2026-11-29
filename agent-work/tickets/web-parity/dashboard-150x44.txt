@@ -1,0 +1,44 @@
+pi hub  FLEET                                                                                                              ●● ◐ ·  4/14 sessions · web
+▍ FILTERED beta                                                                                                         10 hidden · / Edit · Esc Clear
+
+ ── NEEDS YOU 2 ──────────────────────────────────│  ? One Question  beta                                                                           8m
+    ? Pick Format   beta             haiku4.5   8m│    repo haiku4.5 · low · anthropic
+    ASK    Which output format should the calc    │    ASK    Color · Which accent color?
+           report use? (+1 more)                  │
+                                                  │    LOG    8m  set_se… One Question
+▌   ? One Question   beta            haiku4.5   8m│
+▌   ASK    Which accent color?                    │
+                                                  │
+ ── ACTIVE 1 ─────────────────────────────────────│
+    ● Slow Counter   beta            haiku4.5   8m│
+    NOW    bash    for i in $(seq 1 500); do echo…│
+                                                  │
+ ── QUIET 1 ──────────────────────────────────────│
+  ▾ ◐ Project Notes   beta       haiku4.5  EX   4m│
+    DOING  Implementing                           │
+    Rejected · Nothing to compact (session too sm…│
+  └─ ◐ helper-notes  haiku4.5 Read README.md and …│
+                                                  │
+                                                  │
+                                                  │
+                                                  │
+                                                  │
+                                                  │
+                                                  │
+                                                  │
+                                                  │
+                                                  │
+                                                  │
+                                                  │
+                                                  │
+                                                  │
+                                                  │
+                                                  │
+                                                  │
+                                                  │
+                                                  │
+                                                  │
+                                                  │
+                                                  │
+                                                  │     Tab Answer    p Reply    Enter Open in Pi    i Details    : All actions
+  ] Next request    ? Help    n New    / Filter    b Backlog    v Group    S Board
