@@ -86,7 +86,6 @@ export interface RenderSession {
   /** The first starting/running descendant subagent, for card lines that name what the tree is doing. */
   runningSubagent?: { agentName: string; taskPreview?: string };
   hiddenChildRequestCount?: number;
-  plan?: RenderPlanSummary;
   workflow?: WorkflowRuntimeSnapshot;
   /** A producer lens without a workflow position, such as an orchestrator's run. */
   lens?: WorkflowLens;
@@ -177,14 +176,6 @@ export interface RenderPinSummary {
   hidden: boolean;
   /** The single pane follows the selection instead of holding a fixed pin. */
   following?: boolean;
-}
-
-export interface RenderPlanSummary {
-  feature?: string;
-  phase?: { title: string; index: number; count: number };
-  tasks?: { completed: number; total: number };
-  phases?: { completed: number; total: number; title?: string }[];
-  nextStep?: string;
 }
 
 export interface BoardHiddenCounts {
@@ -1169,9 +1160,6 @@ function toRenderSession(session: RuntimeSession, selected: boolean, sessions: R
       ...(session.id === cockpitOwnerId && hiddenChildRequestCount ? { hiddenChildRequestCount } : {}),
     } : {}),
     ...(attention ? { attention } : {}),
-    ...(lifecycle.section === "active" && session.kind !== "subagent" && session.workflow?.plan
-      ? { plan: planSummary(session.workflow.plan) }
-      : {}),
     workflow: session.workflow,
     ...(!session.workflow && session.lens ? { lens: session.lens } : {}),
     worktreePath: worktree?.path ?? session.worktreePath,
@@ -1222,16 +1210,6 @@ function orchestratedTicket(session: RuntimeSession, tree: SessionTreeIndex<Runt
   const ticketId = session.kind === "subagent" && session.parentId ? session.workflow?.ticketId?.toLowerCase() : undefined;
   if (!ticketId) return {};
   return tree.get(session.parentId!)?.orchestration?.ticketIds.includes(ticketId) ? { orchestratedTicket: ticketId } : {};
-}
-
-function planSummary(plan: NonNullable<WorkflowRuntimeSnapshot["plan"]>): RenderPlanSummary | undefined {
-  const summary: RenderPlanSummary = {
-    phase: plan.phase,
-    tasks: plan.tasks,
-    phases: plan.phases,
-    nextStep: plan.nextStep,
-  };
-  return summary.phase || summary.tasks || summary.phases || summary.nextStep ? summary : undefined;
 }
 
 function displayStatusFor(status: SessionStatus): RenderSession["displayStatus"] {

@@ -307,16 +307,15 @@ test("cockpit vocabulary is theme-independent and every frame is width-safe", ()
   }
 });
 
-test("cockpit placement does not change lifecycle-owned card richness", () => {
-  const plan = { tasks: { completed: 1, total: 2 }, nextStep: "Review output" };
-  const activeQuiet = { ...cockpitFleet().find((row) => row.id === "mcp")!, workflow: { steps: [{ id: "execute", short: "EX" }], activeIndex: 0, updatedAt: 1, plan } };
-  const promotedBacklog = { ...cockpitFleet().find((row) => row.id === "theme")!, status: "running" as const, workflow: { steps: [{ id: "execute", short: "EX" }], activeIndex: 0, updatedAt: 1, plan } };
+test("cockpit placement does not change the lifecycle section", () => {
+  const workflow = { steps: [{ id: "execute", short: "EX" }], activeIndex: 0, updatedAt: 1 };
+  const activeQuiet = { ...cockpitFleet().find((row) => row.id === "mcp")!, workflow };
+  const promotedBacklog = { ...cockpitFleet().find((row) => row.id === "theme")!, status: "running" as const, workflow };
   const model = buildRenderModel({ sessions: [activeQuiet, promotedBacklog], width: 100 });
   const rows = model.sections.flatMap((section) => section.groups.flatMap((group) => group.sessions));
 
   assert.equal(rows.find((row) => row.id === "mcp")?.cockpitTier, "quiet");
-  assert.ok(rows.find((row) => row.id === "mcp")?.plan);
+  assert.equal(rows.find((row) => row.id === "mcp")?.section, "active");
   assert.equal(rows.find((row) => row.id === "theme")?.cockpitTier, "active");
   assert.equal(rows.find((row) => row.id === "theme")?.section, "backlog");
-  assert.equal(rows.find((row) => row.id === "theme")?.plan, undefined);
 });

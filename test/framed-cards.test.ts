@@ -68,7 +68,7 @@ test("every selected parent is a striped roster module with its card beside or b
       assert.equal(pane.filter((row) => row.includes("cards")).length, 1);
       // Workflow position lives in the card's WHERE line, never on its title row.
       assert.doesNotMatch(pane[0]!, /PL|EX|◉/);
-      assert.ok(pane.some((row) => /WHERE {2}PL✓ EX◉/.test(row)), pane.join("\n"));
+      assert.ok(pane.some((row) => /WHERE {4}PL✓ EX◉/.test(row)), pane.join("\n"));
     } else {
       const top = rows.findIndex(row => row.startsWith(`${STRIPE} ✓ Selected request`));
       assert.ok(top >= dockStart(layout), rows.join("\n"));
@@ -81,7 +81,7 @@ test("every selected parent is a striped roster module with its card beside or b
       assert.equal(rows.slice(dockStart(layout)).filter(row => row.includes("cards")).length, 1);
       assert.doesNotMatch(rows[top]!, /PL|EX|◉/);
       const step = rows.find((row, index) => index > top && /WHERE/.test(row))!;
-      assert.match(step, width >= 80 ? /WHERE {2}PL✓ EX◉/ : /WHERE {2}Execute/);
+      assert.match(step, width >= 80 ? /WHERE {4}PL✓ EX◉/ : /WHERE {4}Execute/);
     }
     assert.doesNotMatch(rows.join("\n"), /\[cards\]|◈/);
     assert.ok(layout.lines.every(row => visibleWidth(row) <= width));
@@ -118,9 +118,9 @@ test("selected requests show their kind label beside the text in the signal tone
       return paneRows(layout) ?? layout.lines.slice(dockStart(layout)).map(stripAnsi);
     };
     const ready = card();
-    assert.ok(ready.some(row => /^[▌ ] {3}RDY {4}Review these results/.test(row)), ready.join("\n"));
+    assert.ok(ready.some(row => /^[▌ ] {3}RDY {6}Review these results/.test(row)), ready.join("\n"));
     const question = card({ selectedQuestion: { header: "Scope", question: "Choose one" } });
-    assert.ok(question.some(row => /^[▌ ] {3}ASK {4}Scope · Choose one/.test(row)), question.join("\n"));
+    assert.ok(question.some(row => /^[▌ ] {3}ASK {6}Scope · Choose one/.test(row)), question.join("\n"));
   }
   assert.ok(render(120).lines.some(row => row.includes(styleToken(darkTheme, "warning", "RDY"))));
 });
@@ -216,15 +216,16 @@ test("a workflow subagent names its step and DOING on its micro row and shows it
     assert.match(moduleRows(layout, plain.id)[0]!, /scout Inspect tests/);
     const card = paneRows(layout) ?? rows.slice(dockStart(layout));
     const text = card.join("\n");
-    assert.equal(card.filter((row) => /DOING {2}Checking npm test/.test(row)).length, 1, `${width}:\n${text}`);
-    const where = card.find(row => row.includes("WHERE"))!;
-    assert.match(where, /5\/12/, `${width}:\n${text}`);
-    if (width !== 100) assert.match(where, /implement✓ verify◉ done·/, `${width}:\n${text}`);
-    assert.ok(card.some((row) => /PLAN {3}5 done · 7 open/.test(row)), text);
+    assert.equal(card.filter((row) => /DOING {4}Checking npm test/.test(row)).length, 1, `${width}:\n${text}`);
+    // Beside the list the card shows the rail and overall count; the short dock below 100 columns leads
+    // with the stepper and may not reach WHERE.
+    if (width >= 100) assert.match(card.find(row => row.includes("WHERE"))!, /5\/12/, `${width}:\n${text}`);
+    assert.ok(card.some((row) => /EXECUTE {2}✓ implement {2}◉ verify {2}· done/.test(row)), `${width}:\n${text}`);
+    assert.ok(card.some((row) => /PLAN {5}5 done · 7 open/.test(row)), text);
     assert.ok(card.some((row) => /◉ Add at in conversation\.ts/.test(row)), text);
     assert.ok(card.some((row) => /NOW +\d+s +edit +src\/core\/conversation\.ts/.test(row)), text);
     // No plate or stripe on the child's card lines; only its micro row keeps the selection marker.
-    const fields = card.filter((row) => /^\s*(DOING|WHERE|PLAN|NOW)\s/.test(row) || /^\s+[◉·✓] /.test(row));
+    const fields = card.filter((row) => /^\s*(DOING|WHERE|EXECUTE|PLAN|NOW)\s/.test(row) || /^\s+[◉·✓] /.test(row));
     assert.ok(fields.length >= 5 && fields.every((row) => !row.startsWith(STRIPE)), `${width}:\n${text}`);
     if (!paneRows(layout)) {
       const docked = layout.lines.slice(dockStart(layout)).filter((line) => /DOING|WHERE|PLAN|NOW/.test(stripAnsi(line)));
@@ -248,7 +249,7 @@ test("a workflow subagent's request shows once on its card, above its keys, and 
     const text = card.join("\n");
     assert.equal(card.filter((row) => row.includes("Which tile CDN?")).length, 1, `${width}:\n${text}`);
     assert.equal(card.filter((row) => row.includes("Launch task")).length, 0, `${width}:\n${text}`);
-    const ask = card.findIndex((row) => /ASK {4}Which tile CDN\?/.test(row));
+    const ask = card.findIndex((row) => /ASK {6}Which tile CDN\?/.test(row));
     const keys = card.findIndex((row) => /Open in Pi/.test(row));
     assert.ok(ask >= 0 && keys > ask, `${width}:\n${text}`);
   }
@@ -267,7 +268,7 @@ test("a crowded title moves the group once and its module still names its steps"
   assert.doesNotMatch(rows[top]!, /A complete long group/);
   assert.match(rows[top]!, /A complete readable title before its long group ⎇/);
   assert.match(rows[top + 1]!, /A complete long group/);
-  assert.ok(rows.some((row, index) => index > top && /WHERE {2}Execute/.test(row)), rows.join("\n"));
+  assert.ok(rows.some((row, index) => index > top && /WHERE {4}Execute/.test(row)), rows.join("\n"));
   assert.equal(rows.slice(top).filter(row => row.includes("A complete long group")).length, 1);
 });
 

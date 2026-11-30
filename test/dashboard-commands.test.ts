@@ -310,10 +310,10 @@ test("session search composes bounded matchesFilter context and preserves fleet 
     title: "Builder", cwd: "/code/widget-api", additionalCwds: ["/code/docs-site"], group: "Release",
     status: "waiting", bucket: "backlog", taskPreview: "audit tokenizer",
     context: { version: 1, updatedAt: 2, ticket: { id: "cockpit-42", subtitle: "Intent search", description: "Find bounded metadata" }, attention: { kind: "question", text: "Which release?" } },
-    workflow: { steps: [{ id: "execute", short: "EX" }], activeIndex: 0, updatedAt: 2, activity: { id: "compile", label: "Compiling catalog" }, plan: { nextStep: "Run focused tests" } },
+    workflow: { steps: [{ id: "execute", short: "EX" }], activeIndex: 0, updatedAt: 2, activity: { id: "compile", label: "Compiling catalog" }, lens: { doing: "Run focused tests", stages: [{ label: "Tokenizer", state: "active" }] } },
   });
   const commands = buildDashboardCommands({ sessions: [previewOnly, rich], selectedId: rich.id, capabilities: allCapabilities });
-  for (const query of ["builder", "release", "widget-api", "docs-site", "audit tokenizer", "cockpit-42", "intent search", "bounded metadata", "which release", "compiling catalog", "backlog", "waiting", "focused tests"]) {
+  for (const query of ["builder", "release", "widget-api", "docs-site", "audit tokenizer", "cockpit-42", "intent search", "bounded metadata", "which release", "compiling catalog", "backlog", "waiting", "focused tests", "tokenizer"]) {
     assert.deepEqual(searchDashboardCommands(commands, query).filter((command) => command.group === "sessions").map((command) => command.id), ["session:rich"], query);
   }
   assert.deepEqual(searchDashboardCommands(commands, "secret pane").filter((command) => command.group === "sessions"), []);

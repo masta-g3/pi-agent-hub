@@ -37,8 +37,7 @@ function session(id: string, values: Partial<RuntimeSession> = {}): RuntimeSessi
   return {
     id, title: `Session ${id}`, cwd: "/tmp/api", group: "team", tmuxSession: `pi-agent-hub-${id}`,
     status: "idle", createdAt: 1, updatedAt: 1, lastActivityAt: 1,
-    workflow: { steps, activeIndex: 1, updatedAt: 1,
-      plan: { tasks: { completed: 1, total: 3 }, nextStep: "Check the next task" } },
+    workflow: { steps, activeIndex: 1, updatedAt: 1 },
     ...values,
   };
 }

@@ -159,6 +159,82 @@ test("rows carry the step short, lens progress and an archived outcome", () => {
   assert.equal(rows.get("done")!.closure, "done");
 });
 
+const NODES = [
+  { label: "Types", state: "done" as const, progress: { completed: 4, total: 4 } },
+  { label: "Render", state: "active" as const, progress: { completed: 3, total: 7 } },
+  { label: "Docs", state: "pending" as const, progress: { completed: 0, total: 2 } },
+  { label: "accept", state: "pending" as const, progress: { completed: 0, total: 5 }, gate: true as const },
+];
+const stepped = (id: string, overrides: Partial<RuntimeSession> = {}, lens: Record<string, unknown> = {}) => session(id, {
+  status: "running",
+  workflow: { steps: [{ id: "plan-md", short: "PL", label: "Plan" }, { id: "execute", short: "EX", label: "Execute" }], activeIndex: 1, updatedAt: 1,
+    lens: { doing: "Fit the row", stages: NODES, progress: { completed: 7, total: 18 }, ...lens } },
+  ...overrides,
+});
+const stepperText = (stepper: { parts: { text: string }[] } | undefined) => stepper?.parts.map((part) => part.text).join("");
+
+test("a row with a workflow stepper leads with the step's nodes under its name, as the dashboard's list row does", () => {
+  const rows = new Map(buildInboxSnapshot([
+    stepped("step"),
+    stepped("ask", { status: "waiting", acknowledgedAt: undefined, context: { version: 1, updatedAt: 10, attention: { requestId: "r", kind: "question", text: "Ship it?" } } }),
+    stepped("err", { status: "error", error: "pi exited 1" }),
+    // A lens published without a workflow position names no step, so it has no stepper.
+    session("lens", { status: "running", lens: { doing: "Running 2 tickets", stages: NODES } }),
+    stepped("review", {}, { stages: [{ label: "review", state: "done" }, { label: "fix", state: "active", progress: { completed: 2, total: 4 } }], pass: 2 }),
+  ], NOW).tiers.flatMap((tier) => tier.sessions).map((row) => [row.id, row]));
+  const row = rows.get("step")!;
+  assert.equal(row.stepper!.label, "EXECUTE");
+  assert.equal(stepperText(row.stepper), "✓ ◉ Render 3/7 · ◇ 0/5");
+  // The stepper replaces the status line; the row still carries the step short and the count for the readout.
+  assert.equal(row.line, undefined);
+  assert.deepEqual([row.stepShort, row.progress], ["EX", { completed: 7, total: 18 }]);
+  // Each node starts at a marked part, so the page can keep a node whole.
+  assert.deepEqual(row.stepper!.parts.filter((part) => part.start).map((part) => part.text.trim()), ["✓", "◉", "·", "◇"]);
+  assert.deepEqual(row.stepper!.parts.find((part) => part.text.includes("Render")), { text: " Render", tone: "accent" });
+  // A request or a fault takes the line, as on the dashboard.
+  assert.deepEqual([rows.get("ask")!.line?.label, rows.get("ask")!.stepper], ["ASK", undefined]);
+  assert.deepEqual([rows.get("err")!.line?.label, rows.get("err")!.stepper], ["ERR", undefined]);
+  assert.deepEqual([rows.get("lens")!.line, rows.get("lens")!.stepper], [{ label: "DOING", text: "Running 2 tickets" }, undefined]);
+  assert.equal(stepperText(rows.get("review")!.stepper), "✓ ◉ fix 2/4 pass 2");
+});
+
+test("a row's stepper is bounded plain text and fits a phone row for a plan of thirty-one phases", () => {
+  const many = Array.from({ length: 31 }, (_, index) => ({ label: `Phase \x1b[31m${index}\x1b[0m <b>`, state: index < 12 ? "done" as const : index === 12 ? "active" as const : "pending" as const, progress: { completed: 1, total: 3 } }));
+  const row = buildInboxSnapshot([stepped("many", {}, { stages: [...many, NODES[3]!] })], NOW).tiers[0]!.sessions[0]!;
+  const text = stepperText(row.stepper)!;
+  assert.equal(text, "✓12 ◉ Phase 1… 1/3 ·18 ◇ 0/5");
+  assert.ok([...text].length <= 28, text);
+});
+
+test("a row without a stepper leads with the agent's own note before its tool call", () => {
+  const live = { status: "running" as const, activity: { current: { tool: "read", detail: "a.ts", at: NOW } } };
+  const note = (progress: Record<string, string>) => ({ context: { version: 1 as const, updatedAt: 1, progress: { ...progress, updatedAt: 1 } } });
+  const rows = new Map(buildInboxSnapshot([
+    session("next", { ...note({ done: "Read it", next: "Compare it" }) }),
+    // A working agent's NEXT predicted the turn now running, so the row shows what it finished.
+    session("done", { ...live, ...note({ done: "Read it", next: "Stale guess" }) }),
+    session("tool", { ...live }),
+  ], NOW).tiers.flatMap((tier) => tier.sessions).map((row) => [row.id, row.line]));
+  assert.deepEqual(rows.get("next"), { label: "NEXT", text: "Compare it" });
+  assert.deepEqual(rows.get("done"), { label: "DONE", text: "Read it" });
+  assert.deepEqual(rows.get("tool"), { label: "NOW", text: "read a.ts", tone: "live" });
+});
+
+test("the card carries the stepper with every label, the list's count, and stages only for a lens without a step", () => {
+  const list = { label: "TASKS", items: [{ state: "done" as const, text: "One" }, { state: "active" as const, text: "Two" }, { state: "pending" as const, text: "Three" }], before: 0, after: 0, progress: { completed: 1, total: 3 } };
+  const card = inboxDetail([stepped("card", {}, { list, pass: 2 })], "card", NOW)!.card;
+  assert.equal(card.stepper!.label, "EXECUTE");
+  assert.equal(stepperText(card.stepper), "✓ Types  ◉ Render 3/7 pass 2  · Docs  ◇ accept 0/5");
+  // The stepper carries the nodes and the pass, so the card does not send them a second time.
+  assert.deepEqual([card.stages, card.pass], [undefined, undefined]);
+  // A stepper also replaces a lens summary, such as an older producer's phase text.
+  assert.equal(inboxDetail([stepped("old", {}, { summary: "phase 2/4 · Render" })], "old", NOW)!.card.summary, undefined);
+  assert.equal(inboxDetail([session("run", { status: "running", lens: { doing: "Running", summary: "2 running · 1 parked" } })], "run", NOW)!.card.summary, "2 running · 1 parked");
+  assert.deepEqual(card.list!.progress, { completed: 1, total: 3 });
+  const plain = inboxDetail([session("lens", { status: "running", lens: { stages: [{ label: "PL", state: "done" }, { label: "EX", state: "active" }], pass: 3, list: { ...list, progress: undefined } } })], "lens", NOW)!.card;
+  assert.deepEqual([plain.stepper, plain.stages?.length, plain.pass, plain.list!.progress], [undefined, 2, 3, undefined]);
+});
+
 test("the card carries the dashboard card's fields, bounded, windowed and without empty values", () => {
   const items = Array.from({ length: 20 }, (_, index) => ({ state: index < 9 ? "done" as const : index === 9 ? "active" as const : "pending" as const, text: `task ${index}` }));
   const parent = session("card", {
@@ -181,7 +257,7 @@ test("the card carries the dashboard card's fields, bounded, windowed and withou
   assert.equal([...card.doing!].length, 240);
   // The readout owns the task count, from the row: the card does not repeat it.
   assert.equal("progress" in card, false);
-  assert.equal(card.pass, 2);
+  assert.equal(stepperText(card.stepper), "◉ build pass 2");
   assert.equal(card.now, "edit web/app.js");
   assert.deepEqual(card.log.map((entry) => entry.text), ["read f1", "read f2", "read f3"]);
   assert.deepEqual(card.subagents.map((child) => child.name), ["scout1", "scout2", "scout3", "scout4"]);

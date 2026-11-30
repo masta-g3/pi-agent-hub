@@ -12,7 +12,6 @@ import type {
   SessionAction,
   SessionActivity,
   SessionOrchestration,
-  SessionPlanSummary,
   WorkflowActivityDisplay,
   WorkflowLens,
   WorkflowLensState,
@@ -181,7 +180,6 @@ function workflowSnapshot(data: Record<string, unknown>, steps: WorkflowStep[], 
   const currentStepComplete = typeof data.currentStepComplete === "boolean" ? data.currentStepComplete : undefined;
   const activeMode = parseWorkflowMode(data.activeMode);
   const activity = parseWorkflowActivity(data.activity);
-  const plan = parseWorkflowPlan(data.plan);
   const lens = parseWorkflowLens(data.lens);
   return {
     steps,
@@ -189,7 +187,6 @@ function workflowSnapshot(data: Record<string, unknown>, steps: WorkflowStep[], 
     ...(currentStepComplete !== undefined ? { currentStepComplete } : {}),
     ...(activeMode ? { activeMode } : {}),
     ...(activity ? { activity } : {}),
-    ...(plan ? { plan } : {}),
     ...(lens ? { lens } : {}),
     ...(ticketId ? { ticketId } : {}),
     updatedAt: data.updatedAt,
@@ -237,44 +234,17 @@ function parseWorkflowActivity(value: unknown): WorkflowActivityDisplay | undefi
   return { id, label, ...(typeof pass === "number" ? { pass } : {}) };
 }
 
-function parseWorkflowPlan(value: unknown): SessionPlanSummary | undefined {
-  if (!isObject(value)) return undefined;
-  const tasks = parseCount(value.tasks);
-  const phase = isObject(value.phase) ? value.phase : undefined;
-  const title = phase && typeof phase.title === "string" ? phase.title.trim() : "";
-  const index = phase?.index;
-  const count = phase?.count;
-  const parsedPhase = title && positiveInt(index) && positiveInt(count) && index <= count && [...title].length <= 160 ? { title, index, count } : undefined;
-  const phases = Array.isArray(value.phases) && value.phases.length <= 100 ? value.phases.map(parsePhase) : undefined;
-  const parsedPhases = phases?.every(Boolean) ? phases as { completed: number; total: number; title?: string }[] : undefined;
-  const validPhases = parsedPhases && parsedPhases.reduce((sum, item) => sum + item.total, 0) <= PLAN_TASK_MAX ? parsedPhases : undefined;
-  const nextStep = typeof value.nextStep === "string" && value.nextStep.trim() && [...value.nextStep.trim()].length <= 240 ? value.nextStep.trim() : undefined;
-  const plan = {
-    ...(parsedPhase ? { phase: parsedPhase } : {}),
-    ...(tasks ? { tasks } : {}),
-    ...(validPhases?.length ? { phases: validPhases } : {}),
-    ...(nextStep ? { nextStep } : {}),
-  };
-  return Object.keys(plan).length ? plan : undefined;
-}
-
-function parsePhase(value: unknown): { completed: number; total: number; title?: string } | undefined {
-  const count = parseCount(value);
-  if (!count) return undefined;
-  const title = isObject(value) ? actionText(value.title, 160) : undefined;
-  return { ...count, ...(title ? { title } : {}) };
-}
-
 const LENS_STATES: WorkflowLensState[] = ["done", "active", "pending", "attention", "skipped"];
 const LENS_STAGE_STATES = ["done", "active", "pending"] as const;
 const LENS_ITEMS_MAX = 12;
+const LENS_STAGES_MAX = 32;
 const LENS_LABEL_CELLS = 6;
 
 /** Each lens field validates on its own, so one malformed field never hides the rest. */
 function parseWorkflowLens(value: unknown): WorkflowLens | undefined {
   if (!isObject(value)) return undefined;
   const doing = actionText(value.doing, 160);
-  const stages = Array.isArray(value.stages) && value.stages.length && value.stages.length <= LENS_ITEMS_MAX ? value.stages.map(parseLensStage) : undefined;
+  const stages = Array.isArray(value.stages) && value.stages.length && value.stages.length <= LENS_STAGES_MAX ? value.stages.map(parseLensStage) : undefined;
   const progress = parseCount(value.progress);
   const unit = isObject(value.progress) && value.progress.unit !== undefined ? actionText(value.progress.unit, 16) : undefined;
   const validProgress = progress && (!isObject(value.progress) || value.progress.unit === undefined || unit) ? progress : undefined;
@@ -296,7 +266,10 @@ function parseLensStage(value: unknown): NonNullable<WorkflowLens["stages"]>[num
   if (!isObject(value)) return undefined;
   const label = actionText(value.label, 24);
   const state = LENS_STAGE_STATES.find((item) => item === value.state);
-  return label && state ? { label, state } : undefined;
+  if (!label || !state) return undefined;
+  // A node's optional fields validate on their own: a malformed count never hides the node.
+  const progress = parseCount(value.progress);
+  return { label, state, ...(progress ? { progress } : {}), ...(value.gate === true ? { gate: true as const } : {}) };
 }
 
 function parseLensList(value: unknown): WorkflowLens["list"] {
@@ -313,7 +286,8 @@ function parseLensList(value: unknown): WorkflowLens["list"] {
     return text && state ? { state, text } : undefined;
   });
   if (!items.every(Boolean)) return undefined;
-  return { label, ...(head ? { head } : {}), items: items as { state: WorkflowLensState; text: string }[], before: value.before, after: value.after };
+  const progress = parseCount(value.progress);
+  return { label, ...(head ? { head } : {}), items: items as { state: WorkflowLensState; text: string }[], before: value.before, after: value.after, ...(progress ? { progress } : {}) };
 }
 
 function parseCount(value: unknown): { completed: number; total: number } | undefined {

@@ -477,7 +477,7 @@ test("fleet owner trees use card surfaces instead of tree gutters", () => {
 test("tree gutters remain truthful on the workflow board", () => {
   const parent = {
     ...session("parent", "app", "running", "Parent"),
-    workflow: { ...WORKFLOW, activity: { id: "working", label: "Working" }, plan: { tasks: { completed: 0, total: 1 } } },
+    workflow: { ...WORKFLOW, activity: { id: "working", label: "Working" } },
     context: { version: 1 as const, updatedAt: 2, ticket: { id: "tree-001", subtitle: "Tree context" } },
   };
   const child = { ...session("child", "app", "idle", "Child"), kind: "subagent" as const, parentId: "parent", agentName: "worker", taskPreview: "Inspect" };
@@ -539,7 +539,7 @@ test("hidden child requests lead right-aligned parent signals and tier totals", 
   assert.match(collapsedModule[0] ?? "", /Parent ↳1\s+app\s+\?1  EX\s+8m$/, collapsedModule.join("\n"));
   assert.match(collapsedModule[1] ?? "", /SUB\s+subagent/);
   // The card pane repeats the hidden request on its metadata line and carries the WHERE rail.
-  assert.match(cardRowsOf(collapsedLayout).join("\n"), /Parent ↳1  app\s+8m\n[^\n]*\?1\s*\n[\s\S]*WHERE {2}PL✓ EX◉ RV· RF· CM·/);
+  assert.match(cardRowsOf(collapsedLayout).join("\n"), /Parent ↳1  app\s+8m\n[^\n]*\?1\s*\n[\s\S]*WHERE {4}PL✓ EX◉ RV· RF· CM·/);
 
   const expanded = renderSessions(buildRenderModel({
     sessions: [parent, request, worker], selectedId: "parent", width: 160, now: 8 * 60_000 + 1, expandedProjectParentIds: new Set(["parent"]),
@@ -579,7 +579,7 @@ test("active workflow mode replaces the Execute short in rows and workspace work
   // The roster's title row carries the mode short in place of the step short.
   assert.match(parentRow, /focus\s+agents\s+FOC$/);
   // The card names its steps, then the mode, on its WHERE line.
-  assert.match(cardRowsOf(rendered).join("\n"), /WHERE {2}PL✓ EX◉ RV· RF· CM· {2}FOC/);
+  assert.match(cardRowsOf(rendered).join("\n"), /WHERE {4}PL✓ EX◉ RV· RF· CM· {2}FOC/);
 
   const workspace = renderSessions(workspaceModel({ sessions: [focused], selectedId: "focus", width: 160, now: 1_000 })).lines.map(stripAnsi).join("\n");
   assert.match(workspace, /Focus · step 2 of 5/);
@@ -656,7 +656,7 @@ test("focused workflow markers use accent on the board and roster, text in the c
     assert.match(row, /\u001b\[38;2;1;2;3mFOC/, `${width}: ${row}`);
     // The card's WHERE line names the mode last, after the steps when they fit, in plain text.
     const readout = layout.lines.find((line, index) => index !== rowIndex && stripAnsi(line).includes("FOC")) ?? "";
-    assert.match(stripAnsi(readout), width >= 100 ? /WHERE {2}PL✓ EX◉ RV· RF· CM· {2}FOC/ : /WHERE {2}FOC/, `${width}`);
+    assert.match(stripAnsi(readout), width >= 100 ? /WHERE {4}PL✓ EX◉ RV· RF· CM· {2}FOC/ : /WHERE {4}FOC/, `${width}`);
     assert.doesNotMatch(readout, /\u001b\[38;2;(1;2;3|4;5;6)mFOC/);
     const board = renderSessions(buildRenderModel({ sessions: [focused], selectedId: "focus", width, now: 14 * 60_000, grouping: "stage" }), theme).lines.join("\n");
     assert.match(board, /\u001b\[38;2;1;2;3m[^\u001b]*FOC/);
@@ -716,9 +716,9 @@ test("sidebar workflow stages read as text, not accent or muted", () => {
   const theme = { ...darkTheme, accent: "#010203", muted: "#040506" };
   const model = buildRenderModel({ sessions: [{ ...session("a", "default", "running"), workflow: WORKFLOW }], selectedId: "a", width: 70 });
   const rows = renderSessions(model, theme).lines;
-  const stepRow = rows.find((line) => /WHERE {2}Execute/.test(stripAnsi(line))) ?? "";
+  const stepRow = rows.find((line) => /WHERE {4}Execute/.test(stripAnsi(line))) ?? "";
 
-  assert.match(stripAnsi(stepRow), /WHERE {2}Execute/);
+  assert.match(stripAnsi(stepRow), /WHERE {4}Execute/);
   assert.doesNotMatch(stepRow, /\u001b\[38;2;(1;2;3|4;5;6)mExecute/);
 });
 
@@ -742,7 +742,7 @@ test("project rows show group lifecycle workflow and age metadata by priority", 
   assert.match(row("idle"), /14m$/);
   assert.doesNotMatch(row("idle"), /\bEX\b|FOC/);
   // Only the selected session's card names its steps on its WHERE line.
-  assert.match(cardRowsOf(layout).join("\n"), /WHERE {2}PL✓ EX◉ RV· RF· CM·/);
+  assert.match(cardRowsOf(layout).join("\n"), /WHERE {4}PL✓ EX◉ RV· RF· CM·/);
   assert.doesNotMatch(roster.join("\n"), /WHERE|◉/);
   assert.match(row("backlog"), /backlog$/);
   assert.match(rendered, /default/);
@@ -1751,7 +1751,7 @@ test("error reason appears in selected metadata", () => {
   const card = cardRowsOf(renderSessions(workspaceModel({ sessions: [broken], selectedId: "a", width: 120 })));
   // The card states the error once, in its ERR field, then what to do about it.
   assert.equal(card.filter((line) => /MCP failed/.test(line)).length, 1, card.join("\n"));
-  assert.ok(card.findIndex((line) => /ERR {4}MCP failed/.test(line)) < card.findIndex((line) => /Check Details before restarting\./.test(line)), card.join("\n"));
+  assert.ok(card.findIndex((line) => /ERR {6}MCP failed/.test(line)) < card.findIndex((line) => /Check Details before restarting\./.test(line)), card.join("\n"));
 });
 
 test("selected and stopped rows have distinct treatments with inactive stopped rows last", () => {
@@ -1997,7 +1997,7 @@ test("narrow group badges prioritize a readable title", () => {
   // The whole title outranks the group, which shows beside it only when it fits; the status sits under it.
   assert.doesNotMatch(row, /engineering-x/);
   const status = layout.lines.filter((_, lineIndex) => layout.rowTargets[lineIndex]?.kind === "session-continuation").map(stripAnsi).join("\n");
-  assert.match(status, /ASK {4}Review this/);
+  assert.match(status, /ASK {6}Review this/);
   assert.equal(visibleWidth(row), 40);
 });
 
@@ -2097,24 +2097,6 @@ test("filtering by nested child includes ancestor context", () => {
   assert.deepEqual(modelRows(model).map((item) => item.id), ["parent", "child", "grandchild"]);
 });
 
-test("producer plan projection stays Active-main-only", () => {
-  const withPlan = (row: ReturnType<typeof session>, completed: number) => ({
-    ...row,
-    workflow: { ...WORKFLOW, plan: { tasks: { completed, total: 3 }, nextStep: `Next ${row.id}` } },
-  });
-  const active = withPlan(session("active", "agents", "waiting", "Stored active title"), 2);
-  const sibling = withPlan(session("sibling", "agents", "idle", "Stored sibling title"), 1);
-  const child = { ...withPlan(session("child", "agents", "idle", "Child title"), 1), kind: "subagent" as const, parentId: "active", agentName: "worker" };
-  const backlog = { ...withPlan(session("backlog", "agents", "idle", "Backlog title"), 1), bucket: "backlog" as const };
-
-  const model = buildRenderModel({ sessions: [active, sibling, child, backlog], selectedId: "active", width: 120 });
-  const rows = model.sections.flatMap((section) => section.groups.flatMap((group) => group.sessions));
-  assert.deepEqual(rows.find((row) => row.id === "active")?.plan?.tasks, { completed: 2, total: 3 });
-  assert.deepEqual(rows.find((row) => row.id === "sibling")?.plan?.tasks, { completed: 1, total: 3 });
-  assert.equal(rows.find((row) => row.id === "child")?.plan, undefined);
-  assert.equal(rows.find((row) => row.id === "backlog")?.plan, undefined);
-});
-
 test("adaptive richness stays Active-main-only and ANSI width safe", () => {
   const rich = (row: ReturnType<typeof session>, label: string) => ({
     ...row,
@@ -2154,7 +2136,7 @@ test("adaptive list preserves selected height-neighbor windowing", () => {
   assert.equal(layout.rowTargets.filter((target) => target?.kind === "session" && target.id === "s3").length, 1);
   // Selection does not reserve a status line in the crowded roster; its card carries the activity.
   assert.equal(layout.rowTargets.filter((target) => target?.kind === "session-continuation" && target.id === "s3").length, 0);
-  assert.match(cardRowsOf(layout).join("\n"), /Stored session 3[\s\S]*DOING {2}Activity 3[\s\S]*WHERE/);
+  assert.match(cardRowsOf(layout).join("\n"), /Stored session 3[\s\S]*WHERE[\s\S]*DOING {4}Activity 3/);
   assert.equal(layout.lines.length, 11);
 
   const clipped = renderSessions(buildRenderModel({ sessions: [sessions[0]!], selectedId: "s0", width: 60, height: 8 }));
@@ -2242,10 +2224,16 @@ test("filter matches generic context and deterministic producer plan", () => {
   });
   assert.equal(modelRows(context)[0]?.id, "a");
   const plan = buildRenderModel({
-    sessions: [{ ...session("a", "default", "idle", "api"), workflow: { ...WORKFLOW, plan: { phase: { title: "Render cards", index: 2, count: 3 }, nextStep: "Check narrow widths" } } }, session("b", "default", "idle", "docs")],
+    sessions: [{ ...session("a", "default", "idle", "api"), workflow: { ...WORKFLOW, lens: { doing: "Check narrow widths", stages: [{ label: "Render cards", state: "active" as const }] } } }, session("b", "default", "idle", "docs")],
     width: 100, filter: "narrow",
   });
   assert.equal(modelRows(plan)[0]?.id, "a");
+  // A lens published without a workflow position is searched the same way.
+  const lensOnly = buildRenderModel({
+    sessions: [{ ...session("a", "default", "idle", "api"), lens: { stages: [{ label: "Render cards", state: "active" as const }] } }, session("b", "default", "idle", "docs")],
+    width: 100, filter: "render cards",
+  });
+  assert.deepEqual(modelRows(lensOnly).map((row) => row.id), ["a"]);
 });
 
 test("action workspace keeps only positive decision content across responsive widths", () => {
@@ -2266,7 +2254,9 @@ test("action workspace keeps only positive decision content across responsive wi
     const model = workspaceModel({ sessions: [parent, child], selectedId: "parent", width, now, workspaceEvidenceVisible: true });
     const layout = renderSessions(model, darkTheme);
     const text = cardRowsOf(layout).join("\n");
-    const positions = ["Package the macOS release", "Approve the package rollout?", "Execute · step 2 of 5", "LIVE DETAILS", "Enter Open"].map((label) => text.indexOf(label));
+    // At 40 columns the request wraps after its first words, so the check names only those.
+    const positions = ["Package the macOS release", "Approve the package", "Execute · step 2 of 5", "LIVE DETAILS", "Enter Open"].map((label) => text.indexOf(label));
+    assert.match(text.replace(/\s+▌?\s*/gu, " "), /Approve the package rollout\?/, `${width}: the whole request`);
     assert.ok(positions.every((position) => position >= 0), `${width}: ${positions.join(",")}`);
     assert.deepEqual([...positions].sort((a, b) => a - b), positions, `${width}: content order`);
     assert.doesNotMatch(text, /SELECTED SESSION|RECOMMENDED NEXT|bounded producer|producer context|\bSTATE\b|running · ACTIVE|no explicit request|no subagents/i);
@@ -2313,7 +2303,7 @@ test("attention-only context shows the request without provenance narration", ()
     context: { version: 1 as const, updatedAt: 20_000, attention: { kind: "question" as const, text: "Choose the rollout" } },
   };
   const text = renderSessions(workspaceModel({ sessions: [selected], selectedId: "api", width: 160, now })).lines.map(stripAnsi).join("\n");
-  assert.match(text, /▌ +ASK {4}Choose the rollout/);
+  assert.match(text, /▌ +ASK {6}Choose the rollout/);
   assert.doesNotMatch(text, /producer|CONTEXT|no explicit request|RECOMMENDED/);
 });
 
@@ -2325,7 +2315,7 @@ test("handoff workspace shows recommendation and evidence rows only when present
     context: { version: 1 as const, updatedAt: 20_000, attention: { requestId: "r1", kind: "ready" as const, text: "Send form supports Steer", recommendation: "Commit, then reload idle sessions", artifact } },
   };
   const lines = cardRowsOf(renderSessions(workspaceModel({ sessions: [selected], selectedId: "api", width: 160, now })));
-  const request = lines.findIndex((line) => /^ +RDY {4}Send form supports Steer/.test(line));
+  const request = lines.findIndex((line) => /^ +RDY {6}Send form supports Steer/.test(line));
   assert.ok(request >= 0, lines.join("\n"));
   assert.match(lines[request + 1] ?? "", /→ Commit, then reload idle sessions/);
   assert.match(lines[request + 2] ?? "", /▤ \/Users\/someone\/Code\/agents\/pi-agent-hub\/agent-work\/tickets\/cockpit-014\/validation\.md/);
@@ -2391,7 +2381,6 @@ test("generic context and producer attention define canonical parent hierarchy",
       ...WORKFLOW,
       ticketId: "metadata-redesign-001",
       activity: { id: "critic-review", label: "Reviewing implementation", pass: 2 },
-      plan: { phase: { title: "Hub bridge", index: 2, count: 4 }, tasks: { completed: 8, total: 11 } },
     },
     context: {
       version: 1 as const,
@@ -2409,35 +2398,30 @@ test("generic context and producer attention define canonical parent hierarchy",
   assert.doesNotMatch(output, /Reviewing implementation/);
   assert.doesNotMatch(output, /ticket:/);
   assert.doesNotMatch(output, /Use one generic[\s\S]*contract/);
-  assert.match(output, /▌ +ASK {4}Choose the rollout order/);
+  assert.match(output, /▌ +ASK {6}Choose the rollout order/);
   assert.doesNotMatch(output, /CONTEXT|bounded producer|producer context/);
 });
 
-test("activity-free alternate producer workflows show the adaptive plan grid", () => {
+test("activity-free alternate producer workflows show the lens count as the board bar", () => {
   const neutral = {
     ...session("neutral", "agents", "idle", "Neutral workflow"),
     workflow: {
       steps: [{ id: "draft", short: "DR", label: "Draft" }, { id: "ship", short: "SH", label: "Ship" }],
       activeIndex: 1,
-      plan: { tasks: { completed: 3, total: 4 }, phases: [{ completed: 2, total: 2 }, { completed: 1, total: 2 }] },
+      lens: { progress: { completed: 3, total: 4 } },
       updatedAt: 2,
     },
   };
   const output = stripAnsi(renderSessions(buildRenderModel({ sessions: [neutral], selectedId: "neutral", grouping: "stage", width: 100 }), darkTheme).lines.join("\n"));
   assert.match(output, /■■■■■■□□ 3\/4/);
-
-  const large = {
-    ...neutral,
-    workflow: { ...neutral.workflow, plan: { tasks: { completed: 5_000, total: 10_000 }, phases: Array.from({ length: 100 }, () => ({ completed: 50, total: 100 })) } },
-  };
-  const fallback = stripAnsi(renderSessions(buildRenderModel({ sessions: [large], selectedId: "neutral", grouping: "stage", width: 60 }), darkTheme).lines.join("\n"));
-  assert.doesNotMatch(fallback, /■|□|5000\/10000/);
+  const fallback = stripAnsi(renderSessions(buildRenderModel({ sessions: [neutral], selectedId: "neutral", grouping: "stage", width: 60 }), darkTheme).lines.join("\n"));
+  assert.doesNotMatch(fallback, /■|□|3\/4/);
 });
 
-test("ticket mismatch suppresses generic subtitle and activity-free workflow shows plan progress", () => {
+test("ticket mismatch suppresses generic subtitle and activity-free workflow shows lens progress", () => {
   const named = {
     ...session("named", "agents", "idle", "Canonical Name"),
-    workflow: { ...WORKFLOW, ticketId: "runtime-001", plan: { phase: { title: "Bridge", index: 2, count: 3 }, tasks: { completed: 5, total: 8 }, phases: [{ completed: 3, total: 3 }, { completed: 2, total: 3 }, { completed: 0, total: 2 }] } },
+    workflow: { ...WORKFLOW, ticketId: "runtime-001", lens: { progress: { completed: 5, total: 8 } } },
     context: { version: 1 as const, updatedAt: 2, ticket: { id: "other-001", subtitle: "Must not combine" } },
   };
   const model = buildRenderModel({ sessions: [named], selectedId: "named", grouping: "stage", width: 100 });
@@ -2463,8 +2447,8 @@ test("adaptive cockpit uses full parents, micro children, and single lifecycle r
 
   assert.match(roster, /▌ +▾ \? Release decision ↳1/);
   // Beside the card the list's request reads whole while rows allow.
-  assert.match(roster, /▌ +ASK {4}Use the approved card hierarchy\?/);
-  assert.match(card, /ASK {4}Use the approved card hierarchy\?/);
+  assert.match(roster, /▌ +ASK {6}Use the approved card hierarchy\?/);
+  assert.match(card, /ASK {6}Use the approved card hierarchy\?/);
   assert.doesNotMatch(text, /#cockpit-008/);
   // The roster module and the side pane card each name the group once.
   assert.equal(roster.match(/agents/g)?.length, 1);
@@ -2510,68 +2494,72 @@ test("tier navigation stays composed for filtered no-match and standalone subage
   assert.match(text, /No sessions match\./);
 });
 
-test("lens progress rides the WHERE line, and plan counts alone add no meter", () => {
+test("lens progress rides the WHERE line and adds no row", () => {
   const lensed = { ...session("plan", "hub", "running", "Plan progress"), workflow: { ...WORKFLOW, lens: { progress: { completed: 7, total: 12 } } } };
-  const planOnly = { ...lensed, workflow: { ...WORKFLOW, plan: { tasks: { completed: 7, total: 12 } } } };
   for (const width of [60, 100, 120, 160]) {
     const layout = renderSessions(buildRenderModel({ sessions: [lensed], selectedId: lensed.id, width }));
     const baseline = renderSessions(buildRenderModel({ sessions: [{ ...lensed, workflow: WORKFLOW }], selectedId: lensed.id, width }));
     const text = stripAnsi(layout.lines.join("\n"));
-    assert.match(text, /WHERE {2}.*▰{5}▱{3} 7\/12/, `${width}`);
+    assert.match(text, /WHERE {4}.*▰{5}▱{3} 7\/12/, `${width}`);
     // The meter shares the WHERE line, so the module keeps its height.
     assert.equal(layout.lines.length, baseline.lines.length);
     assert.doesNotMatch(text, /■|□/);
-    assert.doesNotMatch(stripAnsi(renderSessions(buildRenderModel({ sessions: [planOnly], selectedId: lensed.id, width })).lines.join("\n")), /7\/12/);
+    assert.doesNotMatch(stripAnsi(baseline.lines.join("\n")), /7\/12/);
   }
 });
 
-test("Execute workspace shows producer phase, task count and next unchecked text", () => {
-  const row = { ...session("plan", "hub", "running", "Plan progress"), workflow: { ...FOCUSED_WORKFLOW, plan: {
-    phase: { index: 2, count: 4, title: "Search results" }, tasks: { completed: 7, total: 12 }, nextStep: "Validate keyboard selection and confirm that the selected session keeps its identity",
-  } } };
+const PHASE_NODES = [
+  { label: "Types", state: "done" as const, progress: { completed: 4, total: 4 } },
+  { label: "Search results", state: "active" as const, progress: { completed: 3, total: 5 } },
+  { label: "Docs", state: "pending" as const, progress: { completed: 0, total: 3 } },
+  { label: "accept", state: "pending" as const, progress: { completed: 0, total: 2 }, gate: true as const },
+];
+const PHASE_LENS = { doing: "Validate keyboard selection and confirm that the selected session keeps its identity", stages: PHASE_NODES, progress: { completed: 7, total: 12, unit: "tasks" } };
+
+test("the board workspace shows the step's nodes, the task count and what the agent is doing", () => {
+  const row = { ...session("plan", "hub", "running", "Plan progress"), workflow: { ...FOCUSED_WORKFLOW, lens: PHASE_LENS } };
   for (const width of [40, 60, 100, 120, 160]) {
-    const layout = renderSessions(workspaceModel({ sessions: [row], selectedId: row.id, width, height: 45 }));
+    const layout = renderSessions(workspaceModel({ sessions: [row], selectedId: row.id, width, height: 45, grouping: "stage" }));
     const text = stripAnsi(layout.lines.join("\n"));
-    assert.match(text, /Phase 2\/4 · Search results/);
+    // The workspace's own workflow line names the step, so the nodes carry no label.
+    assert.match(text, width >= 60 ? /✓ Types {2}◉ Search results 3\/5 {2}· Docs {2}◇ accept 0\/2/ : /✓ Types {2}◉ Search results 3\/5 · ◇ 0\/2/);
+    assert.doesNotMatch(text, /EXECUTE {2}✓/);
     assert.match(text, /■■■■■□□□ 7\/12 tasks/);
-    assert.match(text, /Next unchecked:/);
     assert.match(text, /Validate keyboard/);
-    assert.doesNotMatch(text, /Currently working/);
+    assert.doesNotMatch(text, /Phase 2\/4|Next unchecked|Currently working/);
     for (const line of layout.lines) assert.equal(visibleWidth(line), width);
     for (const [index, target] of layout.workspaceRowTargets.entries()) {
-      if (target) assert.doesNotMatch(stripAnsi(layout.lines[index]), /Phase 2\/4|7\/12 tasks|Next unchecked/);
+      if (target) assert.doesNotMatch(stripAnsi(layout.lines[index]), /Search results|7\/12 tasks|Validate keyboard/);
     }
   }
-  for (const workflow of [WORKFLOW, { ...row.workflow, activeIndex: 2 }, { ...WORKFLOW, plan: { tasks: { completed: 0, total: 0 } } }]) {
-    const text = stripAnsi(renderSessions(workspaceModel({ sessions: [{ ...row, workflow }], selectedId: row.id, width: 60 })).lines.join("\n"));
-    assert.doesNotMatch(text, /Phase 2\/4|■|□|Next unchecked|0\/0/);
+  for (const workflow of [WORKFLOW, { ...WORKFLOW, lens: { progress: { completed: 0, total: 0 } } }]) {
+    const text = stripAnsi(renderSessions(workspaceModel({ sessions: [{ ...row, workflow }], selectedId: row.id, width: 60, grouping: "stage" })).lines.join("\n"));
+    assert.doesNotMatch(text, /Search results|■|□|0\/0/);
   }
   const compact = renderSessions(workspaceModel({ sessions: [row], selectedId: row.id, width: 60, height: 10 }));
   assert.match(stripAnsi(compact.lines.join("\n")), /Plan progress/);
   assert.ok(compact.cardCommandHits.some(hit => hit.commandId.includes("open")));
 });
 
-test("board places producer phase above the existing task bar and hides both below 100 columns", () => {
-  const row = { ...session("plan", "hub", "running", "Plan progress"), workflow: { ...WORKFLOW, plan: {
-    phase: { index: 2, count: 4, title: "Search results" }, tasks: { completed: 7, total: 12 },
-  } } };
+test("board cards show the step's nodes beside the task bar and hide both below 100 columns", () => {
+  const row = { ...session("plan", "hub", "running", "Plan progress"), workflow: { ...WORKFLOW, lens: PHASE_LENS } };
   const layout = renderSessions(buildRenderModel({ sessions: [row], selectedId: row.id, grouping: "stage", width: 100 }));
-  const lines = layout.lines.map(stripAnsi);
-  const phase = lines.findIndex((line) => line.includes("Phase 2/4 · Search results"));
-  assert.ok(phase >= 0);
-  assert.match(lines[phase + 1], /■■■■■□□□ 7\/12 tasks/);
+  const text = layout.lines.map(stripAnsi).join("\n");
+  // The lane already names the step, so the card draws the nodes without a label.
+  assert.match(text, /✓ Types {2}◉ Search results 3\/5 {2}· Docs {2}◇ accept 0\/2 · ■■■■■□□□ 7\/12 tasks/);
+  assert.doesNotMatch(text, /EXECUTE {2}✓|Phase 2/);
   const narrow = renderSessions(buildRenderModel({ sessions: [row], grouping: "stage", width: 60 }));
-  assert.doesNotMatch(stripAnsi(narrow.lines.join("\n")), /Phase 2\/4|■|□/);
+  assert.doesNotMatch(stripAnsi(narrow.lines.join("\n")), /Search results|■|□/);
 });
 
-test("workflow board uses activity plus an eight-cell square progress bar", () => {
+test("a board card without nodes shows the activity plus an eight-cell square progress bar", () => {
   const row = {
     ...session("release", "release", "running", "Release checks"),
     workflow: {
       ...WORKFLOW,
       ticketId: "release-008",
       activity: { id: "verify", label: "Verify package" },
-      plan: { tasks: { completed: 3, total: 4 } },
+      lens: { progress: { completed: 3, total: 4 } },
     },
   };
   const wide = stripAnsi(renderSessions(buildRenderModel({ sessions: [row], grouping: "stage", width: 100 }), darkTheme).lines.join("\n"));
@@ -2582,22 +2570,18 @@ test("workflow board uses activity plus an eight-cell square progress bar", () =
   const narrow = stripAnsi(renderSessions(buildRenderModel({ sessions: [row], grouping: "stage", width: 60 }), darkTheme).lines.join("\n"));
   assert.doesNotMatch(narrow, /Verify package|■|□|release-008/);
 
-  const progressOnly = { ...row, workflow: { ...row.workflow, activity: undefined, plan: { tasks: { completed: 1, total: 3 } } } };
+  const progressOnly = { ...row, workflow: { ...row.workflow, activity: undefined, lens: { progress: { completed: 1, total: 3 } } } };
   const progressText = stripAnsi(renderSessions(buildRenderModel({ sessions: [progressOnly], grouping: "stage", width: 100 }), darkTheme).lines.join("\n"));
   assert.match(progressText, /■■■□□□□□ 1\/3/);
 
-  const noTotal = { ...row, workflow: { ...row.workflow, activity: undefined, plan: { tasks: { completed: 0, total: 0 } } } };
+  const noTotal = { ...row, workflow: { ...row.workflow, activity: undefined, lens: { progress: { completed: 0, total: 0 } } } };
   const noTotalText = stripAnsi(renderSessions(buildRenderModel({ sessions: [noTotal], grouping: "stage", width: 100 }), darkTheme).lines.join("\n"));
   assert.doesNotMatch(noTotalText, /■|□|0\/0/);
 });
 
-test("Execute parity keeps workflow-board phase, task counts and derived activity width-safe", () => {
-  for (const width of [160, 100, 80]) for (const activity of [{ id: "implement", label: "Implementing" }, { id: "verify", label: "Verifying" }]) {
-    const row = { ...session("parity", "hub", "running", "Execute parity"), workflow: {
-      ...WORKFLOW, activity,
-      plan: { phase: { index: 2, count: 3, title: "Transport" }, tasks: { completed: 5, total: 12 }, nextStep: "Wire the parser" },
-      lens: { doing: "Checking npm test", stages: [{ label: "implement", state: "done" as const }, { label: "verify", state: "active" as const }, { label: "done", state: "pending" as const }], progress: { completed: 5, total: 12 }, summary: "phase 2/3 · Transport" },
-    } };
+test("Execute board cards keep the nodes and task count width-safe", () => {
+  for (const width of [160, 100, 80]) {
+    const row = { ...session("parity", "hub", "running", "Execute parity"), workflow: { ...WORKFLOW, lens: PHASE_LENS } };
     const model = buildRenderModel({ sessions: [row], grouping: "stage", width, height: 40, now: 10 });
     assert.equal(model.sections[0]?.key, "execute");
     const layout = renderSessions(model);
@@ -2605,10 +2589,9 @@ test("Execute parity keeps workflow-board phase, task counts and derived activit
     assert.ok(layout.lines.every(line => visibleWidth(line) <= width), text);
     assert.match(text, /Execute parity/);
     if (width >= 100) {
-      assert.match(text, /Phase 2\/3 · Transport/);
-      assert.ok(text.includes(activity.label), text);
-      assert.match(text, /■■■□□□□□ 5\/12/);
-    } else assert.doesNotMatch(text, /Phase 2\/3|■|□/);
+      assert.match(text, /◉ Search results 3\/5/);
+      assert.match(text, /■■■■■□□□ 7\/12/);
+    } else assert.doesNotMatch(text, /Search results|■|□/);
   }
 });
 

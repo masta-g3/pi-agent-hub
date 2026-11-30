@@ -184,7 +184,7 @@ Hub retains only this normalized lifecycle snapshot, not the full generic contex
 
 The optional `progress` field is a producer's plain-words note: `goal` (the session's task, up to 80 characters), `done` (what the agent achieved) and `next` (what follows), each up to 120 characters, plus a finite `updatedAt`. An over-long field is dropped on its own, and a malformed note never hides the ticket or request.
 
-The selected card shows GOAL before DOING when no ticket subtitle or description is present; an open Answer/Reply panel hides GOAL. A nonempty lens `doing` replaces DONE/NEXT. Without it, the card can show those progress notes. A quiet roster row prefers DONE and uses GOAL as its final TASK fallback when no ticket copy is present.
+The selected card shows GOAL first when no ticket subtitle or description is present; an open Answer/Reply panel hides GOAL. A nonempty lens `doing` replaces DONE/NEXT. Without it, the card shows those progress notes. A roster row without a request, fault, stepper or lens `doing` shows NEXT while the agent rests, else DONE, ahead of its live tool call, and uses GOAL as its final TASK fallback when no ticket copy is present.
 
 Attention can include an optional nonblank `requestId` of at most 64 characters. The producer owns this identity: attention remains visible without it, but only an unseen session/request ID pair is eligible for transient delivery. Unknown fields are ignored. Hub copies the latest valid snapshot into its heartbeat. It does not read producer files or persist context in `registry.json`.
 
@@ -215,21 +215,20 @@ Hub's extension can also display workflow state from a compatible producer, such
       "label": "Reviewing implementation",
       "pass": 2
     },
-    "plan": {
-      "phase": { "title": "Bridge context", "index": 2, "count": 4 },
-      "tasks": { "completed": 8, "total": 11 },
-      "nextStep": "Validate the dashboard"
-    },
     "lens": {
       "doing": "Validate the dashboard",
-      "stages": [{ "label": "1", "state": "done" }, { "label": "2", "state": "active" }],
+      "stages": [
+        { "label": "Parser", "state": "done", "progress": { "completed": 4, "total": 4 } },
+        { "label": "Bridge context", "state": "active", "progress": { "completed": 4, "total": 7 } },
+        { "label": "accept", "state": "pending", "progress": { "completed": 0, "total": 3 }, "gate": true }
+      ],
       "progress": { "completed": 8, "total": 11, "unit": "tasks" },
       "list": {
-        "label": "PLAN",
-        "head": "Bridge context",
+        "label": "TASKS",
         "items": [{ "state": "done", "text": "Parse the lens" }, { "state": "active", "text": "Validate the dashboard" }],
-        "before": 0,
-        "after": 2
+        "before": 3,
+        "after": 2,
+        "progress": { "completed": 4, "total": 7 }
       }
     },
     "steps": [
@@ -245,18 +244,20 @@ Hub's extension can also display workflow state from a compatible producer, such
 
 The producer owns step order, ids, short codes, and optional labels. `activeStep`, finite `updatedAt`, and a nonempty `steps` array are required; each step needs a unique nonblank `id` and nonblank `short`, while `label` and `ticketId` are optional. `updatedAt` is the producer's state-change timestamp, so it can advance during one workflow step—for example, when a focus turn completes—independently of heartbeat cadence. Missing or malformed base workflow metadata silently removes the rail and canonical lane placement without affecting process state; an Active session still appears in `OTHER ACTIVE`. A producer must publish `steps` and `updatedAt` for workflow lanes. Hub has no built-in step list.
 
-`activity`, `plan` and `lens` are independent optional producer projections. A valid activity (`id`, `label`, optional positive `pass`) shares the board card recap with the task bar; a reported phase appears above it. The board does not inspect step ids to choose that display. Pin metadata and workspace plan details appear during a producer step with id `execute`; the workspace labels `nextStep` as the first unchecked task, not the task currently underway. Each phase count can carry a `title`. Hub ignores a plan `current` field. Task counts are nonnegative integers up to 10,000. A plan can publish at most 100 phase counts, and their aggregate total must also stay at or below 10,000; Hub omits an invalid phase projection while retaining other valid plan fields. Malformed optional projections are omitted without hiding a valid base rail.
+`activity` and `lens` are independent optional producer projections. A valid activity (`id`, `label`, optional positive `pass`) names the work on a board card whose lens has no stages. Hub does not read a producer's `plan` field: position inside a step comes from the lens. Counts are nonnegative integers up to 10,000 with `completed` at most `total`. Malformed optional projections are omitted without hiding a valid base rail.
 
 `lens` fills the selected fleet card and the roster status line; Hub draws it under any step id. Every field is optional and validates on its own, so one malformed field is dropped without hiding the rest or the rail:
 
-- `doing`: one line, up to 160 characters. The card shows it as `DOING` in place of DONE/NEXT; the roster line shows it after requests and faults, ahead of the live tool call.
-- `stages`: 1–12 `{ label, state }`, label up to 24 characters, state `done`, `active` or `pending`. They follow the rail on the card's `WHERE` line.
-- `progress`: `{ completed, total, unit? }`, counts as for plan tasks, unit up to 16 characters. `WHERE` and the roster line's right edge show its meter and count.
-- `pass`: an integer of 2 or more, shown as `pass N` on `WHERE`.
-- `summary`: one line, up to 80 characters, shown after the count on `WHERE`, such as `2 running · 1 parked`. It is the first part dropped on narrow widths.
-- `list`: `{ label, head?, items, before, after }`. The label is at most 6 display cells; `head` and each item `text` are up to 120 characters; 1–12 items, each with state `done`, `active`, `pending`, `attention` or `skipped`; `before`/`after` count items left out. The card shows it under its label with `✓ ◉ · ! –` marks.
+- `doing`: one line, up to 160 characters. The card shows it as `DOING` in place of DONE/NEXT; the roster line shows it after requests, faults and the stepper.
+- `stages`: 1–32 `{ label, state, progress?, gate? }`, the nodes of the current step. The label is up to 24 characters; the state is `done`, `active` or `pending`; `progress` is the node's own `{ completed, total }`; `gate: true` marks a check that ends the step. A malformed `progress` or `gate` is dropped without hiding its node. For a session with a workflow position Hub draws them as the stepper: one line labelled with the active step's `label` in capitals (else its `short`), on the card and as the roster status line. A done node is `✓`, the active one `◉`, a pending one `·`; a gate is `◆`, `◈` or `◇`. Narrow widths shorten it, labels first and the active node's count last; [Structure](STRUCTURE.md) has the order. A lens-only session has no step to name, so its stages follow the count on `WHERE`.
+- `progress`: `{ completed, total, unit? }`, unit up to 16 characters. `WHERE` shows its meter and count. The roster line shows them at its right edge unless that line is the stepper, which carries its own counts. The board shows the count as its square bar.
+- `pass`: an integer of 2 or more, shown as `pass N` after the stepper's active node, or on `WHERE` for a lens-only session.
+- `summary`: one line, up to 80 characters, shown after the count on `WHERE`, such as `2 running · 1 parked`. It is the first part dropped on narrow widths. A session that shows a stepper shows no summary.
+- `list`: `{ label, head?, items, before, after, progress? }`. The label is at most 6 display cells; `head` and each item `text` are up to 120 characters; 1–12 items, each with state `done`, `active`, `pending`, `attention` or `skipped`; `before`/`after` count items left out. The card shows it under its label with `✓ ◉ · ! –` marks. With `progress` (the count of the whole list) the head is a meter and `completed/total`, then `head` in muted text: one cell per item when the items are the whole list, else the eight-cell meter.
 
-The producer chooses the list wording; Hub draws any label the same way. Rules, for example, publishes Plan's questions and critic pass, Review's findings as `FOUND` and Reflect's candidates as `CANDS` (both reported by the agent), and a completed Commit keeps its closeout list:
+The web app draws the same stepper, fitted by the server: a list row leads with it under the step's name and leaves the step out of its title, and the summary shows the fitted nodes above DOING, wrapping between nodes; a lens without a workflow position keeps its stages on the summary's WHERE. The summary folds `LOG` behind a key.
+
+The producer chooses the node and list wording; Hub draws any label the same way. Rules, for example, publishes Execute's plan phases as nodes with an `accept` gate for the plan's acceptance criteria and the active phase's tasks as `TASKS`; Plan's questions and critic pass as `DRAFT`; Review's findings as `FOUND` and Reflect's candidates as `CANDS` (both reported by the agent); and a completed Commit keeps its closeout list:
 
 ```json
 "lens": {
@@ -278,13 +279,13 @@ The producer chooses the list wording; Hub draws any label the same way. Rules, 
 
 Unlike the mode, the lens is work state: `registry.json` keeps it with the base workflow, so a stale or stopped session keeps its card. Without a lens the card shows DONE/NEXT and `WHERE` with the rail only.
 
-An entry without `activeStep` but with a valid `lens` is a lens-only snapshot, such as an orchestrator's run or an open session's tool stages: Hub carries it as the heartbeat's and the session's top-level `lens`, beside an absent workflow, and keeps it in `registry.json` the same way. The card shows its DOING, a `WHERE` line without a rail (stages, a count naming its `unit`, such as `2/6 committed`, then the summary), and its list, when supplied. Hub invents no step position: the session has no rail, no workflow lane, and stays in `OTHER ACTIVE` on the board. Rules publishes this shape from `set_orchestration` and open-session tool observations.
+An entry without `activeStep` but with a valid `lens` is a lens-only snapshot, such as an orchestrator's run: Hub carries it as the heartbeat's and the session's top-level `lens`, beside an absent workflow, and keeps it in `registry.json` the same way. The card shows its DOING, a `WHERE` line without a rail (stages, a count naming its `unit`, such as `2/6 committed`, then the summary), and its list, when supplied. Hub invents no step position: the session has no rail, no workflow lane, and stays in `OTHER ACTIVE` on the board. Rules publishes this shape from `set_orchestration`.
 
 Optional `currentStepComplete: true` marks the current workflow position complete. Earlier positions also show checks; later ones stay pending. These markers show position, not proof that each step ran. Completion does not change runtime status or move the session to another lane.
 
 `activeMode` is an optional producer-owned display modifier. It requires nonblank bounded `id` and `short`; `label` and `detail` are optional and bounded. Mode and workflow are validated independently. A valid mode can appear without a rail, and malformed mode does not discard a valid workflow. Hub does not interpret Rules' private focus execution state. The mode is runtime-only: the controller exposes it only from a fresh, non-shutdown heartbeat with confirmed tmux presence and never writes it to `registry.json`. Stale, missing, shutdown, or stopped sessions retain the base workflow snapshot but lose the transient mode decoration.
 
-Hub's own extension adds `activity` to the heartbeat: the tool call in progress (`current`) and up to six finished ones (`recent`), each `{ tool, detail?, at }`. `tool` is the tool's name (up to 40 characters) and `detail` one short argument (up to 100): a path relative to the session directory for `read`/`edit`/`write`, the first line of a `bash` command without a leading `cd <dir> &&`, otherwise the first short text argument. `ask_user_question` and `hand_off` are not logged: they already appear as the session's request. Tool output, results and message text are never included. Terminal escapes are stripped. A tool start or end schedules one heartbeat 750 ms later. Activity is runtime-only: shown from a fresh heartbeat with confirmed tmux presence, never written to `registry.json`.
+Hub's own extension adds `activity` to the heartbeat: the tool call in progress (`current`) and up to six finished ones (`recent`), each `{ tool, detail?, at }`. The card shows the live call as `NOW`; the finished ones appear as `LOG` under `i` Details. `tool` is the tool's name (up to 40 characters) and `detail` one short argument (up to 100): a path relative to the session directory for `read`/`edit`/`write`, the first line of a `bash` command without a leading `cd <dir> &&`, otherwise the first short text argument. `ask_user_question` and `hand_off` are not logged: they already appear as the session's request. Tool output, results and message text are never included. Terminal escapes are stripped. A tool start or end schedules one heartbeat 750 ms later. Activity is runtime-only: shown from a fresh heartbeat with confirmed tmux presence, never written to `registry.json`.
 
 Compaction is separate from mode and workflow state. Its bounded heartbeat `operation` has `kind: "compact"`, an `id`, and a `phase` of `running`, `complete`, `error`, or `cancelled`, with an optional bounded `error`. Successful completion clears after five seconds. Error and cancellation evidence remains until new work or compaction. The dashboard exposes operation evidence only with fresh, non-shutdown liveness and confirmed tmux presence. Generic operations never enter the registry. Fork readiness instead uses durable `forkPreparation` control, described in [Structure](STRUCTURE.md).
 

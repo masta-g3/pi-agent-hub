@@ -1,0 +1,268 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Step nodes: one session across steps</title>
+<style>
+/* Palette and terminal rows follow card-signal-parity.html. */
+:root { --page:#eceae4; --ink:#1b1d21; --soft:#5f636b; --line:#d2d0c8; --raise:#f8f7f3; --t-bg:#1e1e2e; --t-sel:#2a2b3d; --t-band:#313244; --t-text:#cdd6f4; --t-muted:#8f93ab; --t-dim:#5c5f77; --t-accent:#89b4fa; --t-ok:#a6e3a1; --t-warn:#f9e2af; --add:#1f7a3d; --del:#b3362b; --sans:system-ui,-apple-system,"Segoe UI",sans-serif; --mono:ui-monospace,"SF Mono",Menlo,Consolas,monospace; }
+@media(prefers-color-scheme:dark) { :root { --page:#101114; --ink:#e6e6e2; --soft:#a0a4ab; --line:#2b2d33; --raise:#18191d; --add:#7fd49a; --del:#f0958b; } }
+* { box-sizing:border-box; } body { margin:0; background:var(--page); color:var(--ink); font:14px/1.45 var(--sans); }
+:focus-visible { outline:2px solid var(--t-accent); outline-offset:2px; }
+header { padding:14px 28px 4px; }
+header h1 { font:600 16px var(--sans); margin:0; }
+header p { margin:2px 0 0; color:var(--soft); font-size:13px; }
+.stage { padding:6px 28px 28px; max-width:1500px; }
+h2.sec { font:600 15px var(--sans); margin:22px 2px 2px; } p.sub { margin:0 2px 10px; color:var(--soft); font-size:13px; }
+.pair { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:16px; align-items:start; }
+.cap { font:600 12px var(--sans); letter-spacing:.06em; text-transform:uppercase; color:var(--soft); margin:0 0 6px 2px; }
+.screen { background:var(--t-bg); color:var(--t-text); font:13px/20px var(--mono); border-radius:10px; overflow:hidden; padding:8px 0; }
+.ln { min-height:20px; padding:0 14px; white-space:pre; overflow:hidden; text-overflow:ellipsis; }
+button.row { display:grid; grid-template-columns:14ch minmax(0,1fr); width:100%; text-align:left; font:inherit; color:inherit; background:none; border:0; border-left:3px solid transparent; padding:3px 0; cursor:pointer; }
+button.row.sel { background:var(--t-sel); border-left-color:var(--t-accent); }
+.when { padding-left:11px; color:var(--t-dim); white-space:pre; }
+.row.sel .when { color:var(--t-accent); }
+.split { display:flex; justify-content:space-between; gap:2ch; }
+.split>span:first-child { min-width:0; overflow:hidden; text-overflow:ellipsis; }
+.split>span:last-child { flex:none; }
+.lab { display:inline-block; width:8.5ch; color:var(--t-muted); } .lab.a { color:var(--t-accent); }
+.m { color:var(--t-muted); } .d { color:var(--t-dim); } .a { color:var(--t-accent); } .ok { color:var(--t-ok); } .w { color:var(--t-warn); } .b { font-weight:700; }
+.info { margin-top:16px; display:grid; grid-template-columns:1fr 1fr 1.3fr; gap:14px; }
+.info section { padding:12px 16px; background:var(--raise); border-radius:10px; }
+.info h3 { font:600 12px var(--sans); letter-spacing:.06em; text-transform:uppercase; margin:0 0 6px; color:var(--soft); }
+.info ul { margin:0; padding-left:18px; } .info li { margin:2px 0; } .info p { margin:0; }
+.del h3 { color:var(--del); } .add h3 { color:var(--add); }
+.seg { display:flex; align-items:center; gap:2px; padding:3px 3px 3px 12px; border-radius:9px; background:var(--raise); box-shadow:inset 0 0 0 1px var(--line); width:fit-content; margin-top:10px; color:var(--soft); font-size:13px; }
+.seg span { margin-right:8px; }
+.seg button { font:500 13px var(--sans); color:var(--soft); background:none; border:0; padding:5px 11px; border-radius:6px; cursor:pointer; }
+.seg button[aria-pressed="true"] { background:var(--ink); color:var(--raise); }
+.hint { color:var(--soft); font-size:12.5px; margin:12px 2px 0; }
+@media(max-width:1100px) { .pair,.info { grid-template-columns:1fr; } .stage { padding:6px 12px 20px; } header { padding:14px 12px 4px; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>Step nodes: one session across steps</h1>
+  <p>One session, "Step nodes on card", from an open chat to the commit. The right side is the current proposal; the switch below sets what the left side shows. Click a moment or use the arrow keys.</p>
+</header>
+<div class="stage">
+  <div class="seg" role="group" aria-label="Left column"><span>Left column shows</span><button data-left="today">Today</button><button data-left="prev">Proposed before</button></div>
+  <h2 class="sec">1. The list row at each moment</h2>
+  <p class="sub">This is all you see for an agent you have not selected. Read each column top to bottom.</p>
+  <div class="pair"><div><p class="cap leftcap"></p><div class="screen" id="rows-today"></div></div><div><p class="cap">Proposed now: step name as the label</p><div class="screen" id="rows-prop"></div></div></div>
+  <h2 class="sec" id="card-title"></h2>
+  <p class="sub">The selected session's card at the moment chosen above.</p>
+  <div class="pair"><div><p class="cap leftcap"></p><div class="screen" id="card-today"></div></div><div><p class="cap">Proposed now: step name as the label</p><div class="screen" id="card-prop"></div></div></div>
+  <div class="info" id="info" aria-live="polite"></div>
+  <p class="hint">Mockup only. Text and glyphs are illustrative; widths are not fitted to the real 50-cell list. Requests (ASK/RDY/BLK) and faults still replace the status line in both versions.</p>
+</div>
+<script>
+const sp=(c)=>(s)=>`<span class="${c}">${s}</span>`;
+const b=sp('b'),m=sp('m'),d=sp('d'),a=sp('a'),ok=sp('ok'),w=sp('w');
+const L=(lab,v)=>`<span class="lab">${lab}</span>${v}`;
+const I=(v)=>`<span class="lab"></span>${v}`;
+const STEPS=['PL','EX','RV','RF','CM'];
+const rail=(i)=>STEPS.map((s,k)=>k<i?m(s)+ok('✓'):k===i?a(s+'◉'):m(s)+d('·')).join(' ');
+const track=(list,i)=>list.map((s,k)=>k<i?m(s)+ok('✓'):k===i?a(s+'◉'):m(s+'·')).join(' ');
+const meter=(f,n=8)=>a('▰'.repeat(f))+m('▱'.repeat(n-f));
+const bar=d(' │ ');
+// Proposed node: [label, state, count, gate]. A trailing gate uses diamonds.
+const GLYPH={done:ok('✓'),active:a('●'),pending:d('○'),attention:w('!')};
+const GATE={done:ok('◆'),active:a('◈'),pending:m('◇')};
+const node=([label,state,count,gate])=>{
+  const g=(gate?GATE:GLYPH)[state];
+  const text=state==='active'?a(b(label)):m(label);
+  return `${g} ${text}${count?' '+(state==='active'?a(count):m(count)):''}`;
+};
+const steps=(nodes)=>nodes.map(node).join('  ');
+// List form: done and pending nodes collapse to glyphs; the active node keeps its label, the gate its count.
+const compact=(nodes)=>{
+  let out='',prev='';
+  for(const n of nodes){
+    const [label,state,count,gate]=n;
+    const kind=gate?'gate':state;
+    const piece=gate?(state==='active'?node(n):`${GATE[state]}${count?' '+m(count):''}`):state==='active'?node(n):GLYPH[state];
+    const tight=(kind==='done'||kind==='pending')&&kind===prev;
+    out+=(out&&!tight?' ':'')+piece; prev=kind;
+  }
+  return out;
+};
+const said=(lines)=>['',`${d('──')} ${m('SAID')} ${d('─'.repeat(40))}`,...lines.map(x=>I(m(x)))];
+const item={done:(t)=>I(ok('✓')+' '+m(t)),active:(t)=>I(a('◉')+' '+b(t)),pending:(t)=>I(d('·')+' '+t)};
+const list=(rows)=>rows.map(([s,t])=>item[s](t));
+// Proposed list head: one cell per item in its state, the count, then a short name.
+const CELL={done:ok('▰'),active:a('▰'),pending:d('▱')};
+const hd=(lab,rows,name)=>[L(lab,rows.map(([st])=>CELL[st]).join('')+' '+b(rows.filter(([st])=>st==='done').length+'/'+rows.length)+(name?'  '+m(name):'')),...list(rows)];
+const log=(now,past)=>[L('NOW',a(now[0])+' '+now[1]),...past.map((x,i)=>i?I(m(x)):L('LOG',m(x)))];
+const now=(n)=>[L('NOW',a(n[0])+' '+n[1])];
+const PHASES=(i,count,gate)=>[['Types'],['Producer'],['Render'],['Docs']].map(([l],k)=>[l,k<i?'done':k===i?'active':'pending',k===i?count:'']).concat([['Accept',gate[0],gate[1],1]]);
+
+const RENDER=[['done','Draw node glyphs from lens stages'],['done','Show the count on the active node'],['done','Wrap the stepper at card width'],['active','Fit the stepper into the 50-cell roster row'],['pending','Collapse done nodes below 80 columns'],['pending','Update layout tests'],['pending','Verify: npm test']];
+const TYPES=[['done','Add progress to the lens stage type'],['done','Parse stage progress in heartbeat.ts'],['active','Reject a malformed stage count'],['pending','Verify: npm run typecheck']];
+const CRIT=[['done','Each plan phase shows as one node'],['done','The active node shows its task count'],['done','The acceptance gate is the last node'],['active','The list row fits the stepper in 50 cells'],['pending','Plans without phases keep the flat task list']];
+const FOUND=[['done','Missing NO_COLOR guard on gate glyphs'],['done','Unbounded node label in the list row'],['active','Stale stepper after a plan edit'],['pending','Gate count hidden below 80 columns']];
+const CANDS=[['done','STRUCTURE.md: node shape and fitting ladder'],['active','AGENTS.md: replace the stage wording'],['pending','plan-md skill: phase titles become node labels']];
+
+const S=[
+ { when:'open', name:'Open chat, no workflow', step:-1, age:'2m', title:'Card Summary Idea',
+   today:{ status:L('DOING','Reading src/tui/layout.ts'), right:'',
+     card:[L('GOAL','Assess card summaries'),L('DOING',b('Reading src/tui/layout.ts')),L('WHERE',track(['explore','change','verify'],0)),'',
+       ...log(['read','src/tui/layout.ts'],['read rules/extensions/workflow-runtime/core.ts','bash rg -n lens src/core/types.ts']),
+       ...said(['The plan parser already reads every phase and its counts.','The card shows only the current one.'])] },
+   prop:{ status:L('NEXT','Compare the card fields against the plan data'),
+     card:[L('GOAL','Assess card summaries'),L('DONE',b('Read the lens producer and the card renderer')),L('NEXT','Compare the card fields against the plan data'),'',
+       ...now(['read','src/tui/layout.ts']),
+       ...said(['The plan parser already reads every phase and its counts.','The card shows only the current one.'])] },
+   gone:['<code>explore · change · verify</code>. It is guessed from tool names, not from the work.','DOING built from the tool call. NOW already shows that call.','LOG.'],
+   added:['Nothing. GOAL, DONE and NEXT already exist; they stop being hidden behind DOING.','No STEPS line: there is no plan, so there are no real nodes.'],
+   note:'Without a workflow there is no plan to give real nodes. I would not invent them. The honest middle level here is the goal and the done/next note the session already writes. Alternative if you want nodes here too: let the agent declare a short step list. That is a new feature, so I left it out.' },
+ { when:'plan · 1', name:'Plan: scoping', step:0, age:'9m', title:'Step nodes on card',
+   nodes:[['inspect','done'],['scope','active'],['write','pending'],['critic','pending'],['Confirm','pending','',1]],
+   today:{ status:L('DOING','Clarifying scope'), right:'',
+     card:[L('DOING',b('Clarifying scope')),L('WHERE',rail(0)+bar+track(['inspect','scope','write','critic','ready'],1)),'',
+       L('PLAN',m('2 answered')),...list([['done','2 answered']]),'',
+       ...log(['ask_user_question','List row content'],['read src/tui/render-model.ts','read docs/STRUCTURE.md']),
+       ...said(['Two decisions are settled. One is open: what the list','row shows.'])] },
+   prop:{ card:(n)=>[L('WHERE',rail(0)),L('STEPS',steps(n)),L('DOING',b('Clarifying scope')),'',
+       L('DRAFT',m('not written yet')),...list([['done','2 answered']]),'',
+       ...now(['ask_user_question','List row content']),
+       ...said(['Two decisions are settled. One is open: what the list','row shows.'])] },
+   gone:['The <code>ready</code> stage. It only repeats the rail check.','LOG.'],
+   added:['The stages move to STEPS, the line every step uses.','The list is named DRAFT: it reports the plan being drafted, not the plan\'s tasks.','<code>◇ Confirm</code>: your confirmation of the criteria ends planning.'],
+   note:'Planning changes least. Its stages are already real gates; they only move to the shared line.' },
+ { when:'plan · 2', name:'Plan: critic', step:0, age:'24m', title:'Step nodes on card',
+   nodes:[['inspect','done'],['scope','done'],['write','done'],['critic','active','pass 2'],['Confirm','pending','2/5',1]],
+   today:{ status:L('DOING','Reviewing plan'), right:meter(3)+' 2/5',
+     card:[L('DOING',b('Reviewing plan')),L('WHERE',rail(0)+bar+track(['inspect','scope','write','critic','ready'],3)+'  '+meter(3)+' 2/5  '+m('pass 2')),'',
+       L('PLAN',m('4 phases · 21 tasks · 5 criteria')),...list([['done','plan written'],['pending','criteria 2/5'],['done','3 answered'],['active','critic pass 2']]),'',
+       ...log(['subagent','plan-critic'],['edit agent-work/plans/card-nodes-001.md','read src/tui/layout.ts']),
+       ...said(['The critic found one gap: plans without phase headings.','I am adding it to phase 2.'])] },
+   prop:{ card:(n)=>[L('WHERE',rail(0)),L('STEPS',steps(n)),L('DOING',b('Critic pass 2: plans without phase headings')),'',
+       L('DRAFT',m('4 phases · 21 tasks')),...list([['done','plan written'],['done','3 answered'],['active','critic pass 2'],['pending','criteria confirmed 2/5']]),'',
+       ...now(['subagent','plan-critic']),
+       ...said(['The critic found one gap: plans without phase headings.','I am adding it to phase 2.'])] },
+   gone:['The loose <code>2/5</code> meter with no unit.','The separate <code>pass 2</code> tail.','LOG.'],
+   added:['The pass and the count sit on their own nodes.'],
+   note:'In the list row today, <code>2/5</code> has no meaning without the card. Proposed, it sits on the gate, so it reads as "2 of 5 criteria confirmed".' },
+ { when:'execute · 1', name:'Execute: first phase', step:1, age:'38m', title:'Step nodes on card',
+   nodes:PHASES(0,'2/4',['pending','0/5']),
+   today:{ status:L('DOING','Reject a malformed stage count'), right:meter(1)+' 2/21',
+     card:[L('DOING',b('Reject a malformed stage count')),L('WHERE',rail(1)+bar+track(['implement','verify','done'],0)+'  '+meter(1)+' 2/21'+d(' · ')+m('phase 1/4 · Types')),'',
+       L('PLAN',m('2 done · 19 open')),...list(TYPES),'',
+       ...log(['edit','src/core/heartbeat.ts'],['read src/core/types.ts','bash npm run typecheck']),
+       ...said(['The stage type now carries an optional count.'])] },
+   prop:{ card:(n)=>[L('WHERE',rail(1)+'  '+meter(1)+' 2/21'),L('STEPS',steps(n)),L('DOING',b('Reject a malformed stage count')),'',
+       ...hd('TASKS',TYPES),'',
+       ...now(['edit','src/core/heartbeat.ts']),
+       ...said(['The stage type now carries an optional count.'])] },
+   gone:['<code>implement · verify · done</code>. It is the same for every ticket.','<code>phase 1/4 · Types</code> text.','LOG.'],
+   added:['STEPS: the plan\'s four phases as nodes, then the gate.','TASKS replaces PLAN and lists only the active phase.','The head is one cell per task, not a sentence.'],
+   note:'From the first minute of execute you can see the whole route: four phases, then five criteria. Today you see "2/21" and one checkbox.' },
+ { when:'execute · 2', name:'Execute: third phase', step:1, age:'1h', title:'Step nodes on card',
+   nodes:PHASES(2,'3/7',['pending','0/5']),
+   today:{ status:L('DOING','Fit the stepper into the 50-cell roster row'), right:meter(3)+' 9/21',
+     card:[L('DOING',b('Fit the stepper into the 50-cell roster row')),L('WHERE',rail(1)+bar+track(['implement','verify','done'],0)+'  '+meter(3)+' 9/21'+d(' · ')+m('phase 3/4 · Render')),'',
+       L('PLAN',m('9 done · 12 open')),...list(RENDER),'',
+       ...log(['edit','src/tui/layout.ts'],['read src/tui/render-model.ts','bash npm run typecheck','edit src/tui/layout.test.ts']),
+       ...said(['The list row now reserves the step short and age first,','then gives the rest to the stepper.'])] },
+   prop:{ card:(n)=>[L('WHERE',rail(1)+'  '+meter(3)+' 9/21'),L('STEPS',steps(n)),L('DOING',b('Fit the stepper into the 50-cell roster row')),'',
+       ...hd('TASKS',RENDER),'',
+       ...now(['edit','src/tui/layout.ts']),
+       ...said(['The list row now reserves the step short and age first,','then gives the rest to the stepper.'])] },
+   gone:['Same as the first phase.'],
+   added:['Same as the first phase. Only the active node moved.'],
+   note:'Compare this row with "execute · 1" above. Today both rows look alike: a task sentence and a meter. Proposed, the active node has moved two places, which is the progress you care about.' },
+ { when:'execute · 3', name:'Execute: acceptance gate', step:1, age:'1h 40m', title:'Step nodes on card',
+   nodes:PHASES(4,'',['active','3/5']),
+   today:{ status:L('DOING','Implementation complete'), right:meter(8)+' 21/21',
+     card:[L('DOING',b('Implementation complete')),L('WHERE',rail(1)+bar+track(['implement','verify','done'],3)+'  '+meter(8)+' 21/21'+d(' · ')+m('phase 4/4 · Docs')),'',
+       L('PLAN',m('21 done · 0 open')),...list([['done','Describe the node shape in STRUCTURE.md'],['done','Update the TUI rules in AGENTS.md'],['done','Verify: npm test']]),'',
+       ...log(['bash','npm test'],['read agent-work/plans/card-nodes-001.md','bash npm run typecheck']),
+       ...said(['All plan tasks are checked. I am confirming the acceptance','criteria before I hand this to review.'])] },
+   prop:{ card:(n)=>[L('WHERE',rail(1)+'  '+meter(8)+' 21/21'),L('STEPS',steps(n)),L('DOING',b('Checking: the list row fits the stepper in 50 cells')),'',
+       ...hd('ACCEPT',CRIT,'met'),'',
+       ...now(['bash','npm test']),
+       ...said(['All plan tasks are checked. I am confirming the acceptance','criteria before I hand this to review.'])] },
+   gone:['"Implementation complete" while two criteria are still open.','LOG.'],
+   added:['The gate is the active node: <code>◈ Accept 3/5</code>.','The criteria text, which today never leaves the plan file.'],
+   note:'This is the quality gate you asked for. Today the card reads as finished and the criteria are invisible. Proposed, the agent stays on the gate until each criterion is met, and you can read which ones are open.' },
+ { when:'review', name:'Review', step:2, age:'2h', title:'Step nodes on card',
+   nodes:[['review','done'],['fix','active','2/4'],['Accept','pending','5/5',1]],
+   today:{ status:L('DOING','Stale stepper after a plan edit'), right:meter(4)+' 2/4',
+     card:[L('DOING',b('Stale stepper after a plan edit')),L('WHERE',rail(2)+bar+track(['review','fix','done'],1)+'  '+meter(4)+' 2/4  '+m('pass 2')),'',
+       L('FOUND',m('2 fixed · 2 open')),...list(FOUND),'',
+       ...log(['edit','src/tui/render-model.ts'],['bash npm test -- layout','read src/tui/layout.ts']),
+       ...said(['Two findings are fixed. The stale stepper needs a test first.'])] },
+   prop:{ card:(n)=>[L('WHERE',rail(2)),L('STEPS',steps(n)),L('DOING',b('Stale stepper after a plan edit')),'',
+       ...hd('FOUND',FOUND,'fixed'),'',
+       ...now(['edit','src/tui/render-model.ts']),
+       ...said(['Two findings are fixed. The stale stepper needs a test first.'])] },
+   gone:['The <code>done</code> stage.','LOG.'],
+   added:['The settled count sits on the <code>fix</code> node.','The gate: criteria are checked again after fixes. This needs a review skill change.'],
+   note:'Review keeps its findings list. It gains the gate: after the fixes, the criteria are checked again, so a fix cannot silently break one.' },
+ { when:'reflect', name:'Reflect', step:3, age:'2h 15m', title:'Step nodes on card',
+   nodes:[['review','done'],['update','active','1/3']],
+   today:{ status:L('DOING','AGENTS.md: replace the stage wording'), right:meter(3)+' 1/3',
+     card:[L('DOING',b('AGENTS.md: replace the stage wording')),L('WHERE',rail(3)+bar+track(['review','update','done'],1)+'  '+meter(3)+' 1/3'),'',
+       L('CANDS',m('1 applied · 1 now · 1 open')),...list(CANDS),'',
+       ...log(['edit','AGENTS.md'],['read docs/STRUCTURE.md']),
+       ...said(['STRUCTURE.md is updated. AGENTS.md is next.'])] },
+   prop:{ card:(n)=>[L('WHERE',rail(3)),L('STEPS',steps(n)),L('DOING',b('AGENTS.md: replace the stage wording')),'',
+       ...hd('CANDS',CANDS,'applied'),'',
+       ...now(['edit','AGENTS.md']),
+       ...said(['STRUCTURE.md is updated. AGENTS.md is next.'])] },
+   gone:['The <code>done</code> stage.','LOG.'],
+   added:['Nothing new. No gate.'],
+   note:'Reflect has no gate. The row is short because the step is short.' },
+ { when:'commit', name:'Commit', step:4, age:'2h 20m', title:'Step nodes on card',
+   nodes:[['archive','done'],['commit','active','1/2'],['push','pending']],
+   today:{ status:L('DOING','Committing changes'), right:'',
+     card:[L('DOING',b('Committing changes')),L('WHERE',rail(4)+bar+track(['archive','commit'],1)),'',
+       L('CLOSE',m('1 commit')),...list([['done','Plan archived'],['done','Ticket card-nodes-001 done'],['done','rules a1b2c3d Publish plan phases as lens nodes']]),'',
+       ...log(['bash','git commit'],['bash git add -p','bash git status --short']),
+       ...said(['The rules commit is in. The hub repository is next.'])] },
+   prop:{ card:(n)=>[L('WHERE',rail(4)),L('STEPS',steps(n)),L('DOING',b('Committing changes in pi-agent-hub')),'',
+       L('CLOSE',m('1 commit')),...list([['done','Plan archived'],['done','Ticket card-nodes-001 done'],['done','rules a1b2c3d Publish plan phases as lens nodes'],['active','pi-agent-hub']]),'',
+       ...now(['bash','git commit']),
+       ...said(['The rules commit is in. The hub repository is next.'])] },
+   gone:['LOG.'],
+   added:['The repository count on the <code>commit</code> node.'],
+   note:'Commit shows that a step with little to add costs nothing: the same three nodes, drawn by the same renderer.' },
+];
+
+const state={sel:4,left:'prev'};
+const $=(id)=>document.getElementById(id);
+const NAMES=['PLAN','EXECUTE','REVIEW','REFLECT','COMMIT'];
+// Proposed: the stepper line is labelled with the workflow step, so the title row drops the step short.
+const tail=(s,view)=>`${view==='prop'||s.step<0?'':STEPS[s.step]+' '}${s.age}`;
+const isProp=(view)=>view!=='today';
+const named=(s,html)=>s.step<0?html:html.replace('<span class="lab">STEPS</span>',`<span class="lab a b">${NAMES[s.step]}</span>`);
+const status=(s,view)=>isProp(view)?(s.prop.status??(view==='prop'?named(s,L('STEPS',compact(s.nodes))):L('STEPS',compact(s.nodes)))):s.today.status;
+function rows(view){
+  return S.map((s,i)=>`<button class="row${i===state.sel?' sel':''}" data-i="${i}"><span class="when">${s.when}</span><span><div class="ln split"><span>${ok('●')} ${b(s.title)} ${m('hub')}</span><span class="m">${tail(s,view)}</span></div><div class="ln split"><span>${status(s,view)}</span><span>${isProp(view)?'':s.today.right}</span></div></span></button>`).join('');
+}
+function card(view){
+  const s=S[state.sel];
+  const lines=isProp(view)?(typeof s.prop.card==='function'?s.prop.card(s.nodes):s.prop.card):s.today.card;
+  return [`<div class="ln split"><span>${ok('⠸')} ${b(s.title)} ${m('hub')}</span><span class="m">${tail(s,view)}</span></div>`,'<div class="ln"></div>',...lines.map(x=>`<div class="ln">${view==='prop'?named(s,x):x}</div>`)].join('');
+}
+function render(){
+  const s=S[state.sel];
+  $('rows-today').innerHTML=rows(state.left); $('rows-prop').innerHTML=rows('prop');
+  $('card-today').innerHTML=card(state.left);
+  document.querySelectorAll('[data-left]').forEach(bt=>bt.setAttribute('aria-pressed',String(bt.dataset.left===state.left)));
+  document.querySelectorAll('.leftcap').forEach(el=>el.textContent=state.left==='today'?'Today':'Proposed before: STEPS label, step short at the right'); $('card-prop').innerHTML=card('prop');
+  $('card-title').textContent=`2. The card: ${s.name}`;
+  $('info').innerHTML=`<section class="del"><h3>Removed</h3><ul>${s.gone.map(x=>`<li>${x}</li>`).join('')}</ul></section><section class="add"><h3>Added or moved</h3><ul>${s.added.map(x=>`<li>${x}</li>`).join('')}</ul></section><section><h3>${s.name}</h3><p>${s.note}</p></section>`;
+}
+document.addEventListener('click',ev=>{const l=ev.target.closest('[data-left]'); if(l){state.left=l.dataset.left;render();return;}const row=ev.target.closest('[data-i]'); if(row){state.sel=Number(row.dataset.i);render();}});
+document.addEventListener('keydown',ev=>{
+  if(ev.altKey||ev.metaKey||ev.ctrlKey)return;
+  const step=ev.key==='ArrowDown'||ev.key==='ArrowRight'?1:ev.key==='ArrowUp'||ev.key==='ArrowLeft'?S.length-1:0;
+  if(step){state.sel=(state.sel+step)%S.length;render();ev.preventDefault();}
+});
+render();
+</script>
+</body>
+</html>

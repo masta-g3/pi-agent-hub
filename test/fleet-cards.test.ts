@@ -27,7 +27,6 @@ const rich = session("rich", {
   workflow: {
     ...workflow,
     activity: { id: "writing-plan", label: "writing plan", pass: 2 },
-    plan: { phase: { title: "Tests", index: 2, count: 4 }, tasks: { completed: 3, total: 8 } },
     lens: {
       doing: "writing plan", stages: [{ label: "1", state: "done" }, { label: "2", state: "active" }, { label: "3", state: "pending" }, { label: "4", state: "pending" }],
       progress: { completed: 3, total: 8 }, pass: 2,
@@ -107,13 +106,13 @@ const open = session("open", {
   lens: { doing: "Editing src/limits.ts", stages: [{ label: "explore", state: "done" }, { label: "change", state: "active" }, { label: "verify", state: "pending" }] },
 });
 
-test("open cards render GOAL before DOING and lens-only WHERE without old notes", () => {
+test("lens-only cards render GOAL, a rail-free WHERE with the stages, then DOING, without old notes", () => {
   const card = cardLines(render([open]), "open").join("\n");
-  assert.match(card, /GOAL {3}Debug provider limits[\s\S]*DOING {2}Editing src\/limits.ts[\s\S]*WHERE {2}explore✓ change◉ verify·/);
+  assert.match(card, /GOAL {5}Debug provider limits[\s\S]*WHERE {4}explore✓ change◉ verify·[\s\S]*DOING {4}Editing src\/limits.ts/);
   assert.doesNotMatch(card, /DONE|NEXT|PL✓|EX◉/);
   const roster = cardLines(render([session("selected"), open]), "open");
   assert.equal(roster.length, 1);
-  assert.match(roster[0]!, /DOING {2}Editing src\/limits.ts/);
+  assert.match(roster[0]!, /DOING {4}Editing src\/limits.ts/);
 });
 
 test("ticket copy hides GOAL and workflow cards retain their existing fields", () => {
@@ -132,7 +131,7 @@ test("open Answer and Reply panels drop GOAL with suppressed progress fields", (
     const card = cardLines(rendered, "open").join("\n");
     assert.match(card, /Panel input/, card);
     assert.doesNotMatch(card, /GOAL|DONE|NEXT|WHERE/, card);
-    assert.match(card, /DOING {2}Editing src\/limits.ts/, card);
+    assert.match(card, /DOING {4}Editing src\/limits.ts/, card);
   }
 });
 
@@ -140,10 +139,10 @@ test("quiet open roster uses GOAL as its final TASK fallback, with notes taking 
   const quiet = { ...open, status: "idle" as const, lens: undefined, context: { version: 1 as const, updatedAt: NOW, progress: { goal: "Debug provider limits", updatedAt: NOW } } };
   for (const width of [60, 100, 160]) {
     const rendered = render([session("selected", { status: "idle" }), quiet], { width });
-    assert.match(cardLines(rendered, "open").join("\n"), /TASK {3}Debug provider limits/);
+    assert.match(cardLines(rendered, "open").join("\n"), /TASK {5}Debug provider limits/);
   }
   const withDone = { ...quiet, context: { ...quiet.context, progress: { ...quiet.context.progress, done: "Read limits" } } };
-  assert.match(cardLines(render([session("selected"), withDone]), "open").join("\n"), /DONE {3}Read limits/);
+  assert.match(cardLines(render([session("selected"), withDone]), "open").join("\n"), /DONE {5}Read limits/);
 });
 
 test("open card labels and stages fit narrow terminals", () => {
@@ -151,9 +150,9 @@ test("open card labels and stages fit narrow terminals", () => {
     const rendered = render([open], { width, height: 60 });
     assert.ok(rendered.layout.lines.every(line => visibleWidth(line) <= width), String(width));
     const text = cardLines(rendered, "open").join("\n");
-    assert.match(text, /GOAL {3}/, text);
-    assert.match(text, /DOING {2}/, text);
-    assert.match(text, /WHERE {2}/, text);
+    assert.match(text, /GOAL {5}/, text);
+    assert.match(text, /DOING {4}/, text);
+    assert.match(text, /WHERE {4}/, text);
   }
 });
 
@@ -174,8 +173,9 @@ for (const [activeIndex, step] of paritySteps.entries()) {
     ...(step.summary ? { summary: step.summary } : {}),
     list: { label: step.label, head: step.head, items: [{ state: "done" as const, text: "Completed fact" }, { state: "active" as const, text: "Current context" }, { state: "pending" as const, text: "Pending context" }, { state: "attention" as const, text: "Needs a decision" }, { state: "skipped" as const, text: "No action" }], before: 0, after: 0 },
   };
-  const subject = session(`parity-${step.short}`, { workflow: { ...workflow, activeIndex, steps: paritySteps.map(({ id, short }) => ({ id, short })), lens } });
-  for (const width of [160, 100, 80]) test(`${step.id} parity renders count heads and width-safe WHERE at ${width} columns`, () => {
+  const subject = session(`parity-${step.short}`, { workflow: { ...workflow, activeIndex, steps: paritySteps.map(({ id, short }) => ({ id, short, label: id === "plan-md" ? "Plan" : `${id[0]!.toUpperCase()}${id.slice(1)}` })), lens } });
+  const stepName = step.id === "plan-md" ? "PLAN" : step.id.toUpperCase();
+  for (const width of [160, 100, 80]) test(`${step.id} parity renders count heads, a named stepper and a width-safe WHERE at ${width} columns`, () => {
     const rendered = render([subject], { width, height: 60 });
     assert.ok(rendered.layout.lines.every(line => visibleWidth(line) <= width), rendered.lines.join("\n"));
     const lines = cardLines(rendered, subject.id);
@@ -184,48 +184,54 @@ for (const [activeIndex, step] of paritySteps.entries()) {
     assert.match(lines.join("\n"), new RegExp(`DOING +${step.doing}`));
     if (step.progress) assert.ok(where.includes(`${step.progress.completed}/${step.progress.total}`), where);
     else assert.doesNotMatch(where, /▰|▱|\d+\/\d+/);
-    if (width !== 100) assert.ok(where.includes(step.labels[step.active]! + "◉"), where);
+    // The step's nodes sit on their own line, named after the step; WHERE keeps the rail and the count.
+    const stepper = lines.find(line => new RegExp(`^\\W*${stepName} `).test(line))!;
+    assert.ok(stepper?.includes(`◉ ${step.labels[step.active]}`), lines.join("\n"));
+    assert.ok(!where.includes(step.labels[step.active]!) && !where.includes("pass"), where);
+    assert.equal(stepper.includes("pass 2"), Boolean(step.pass), stepper);
     if (width === 160) {
       assert.ok(lines.some(line => line.includes(step.head)), lines.join("\n"));
       for (const mark of ["✓", "◉", "·", "!", "–"]) assert.ok(lines.some(line => line.includes(mark)), mark + lines.join("\n"));
       if (step.progress) assert.match(where, /▰+▱+/);
     }
-    if (["review", "reflect"].includes(step.id)) {
-      const roster = cardLines(render([session("selected"), subject], { width }), subject.id);
-      assert.match(roster.join("\n"), new RegExp(`${step.progress!.completed}/${step.progress!.total}`));
-      if (width !== 100) assert.match(roster.join("\n"), /▰+▱+/);
-    }
+    // Unselected, the list row shows the same nodes in compact form, named after the step, with no meter.
+    const unselected = render([session("selected"), subject], { width });
+    const roster = cardLines(unselected, subject.id).join("\n");
+    assert.match(roster, new RegExp(`${stepName} +.*◉ ${step.labels[step.active]}`), roster);
+    assert.doesNotMatch(roster, /▰|▱|DOING/);
+    assert.doesNotMatch(titleLine(unselected, subject.id), new RegExp(` ${step.short}$`));
   });
-  test(`${step.id} drops a long summary before its stages and exact count`, () => {
+  test(`${step.id} drops a long summary before its exact count`, () => {
     const expanded = { ...subject, workflow: { ...subject.workflow!, lens: { ...lens, summary: "Long phase context ".repeat(6) } } };
     const where = cardLines(render([expanded], { width: 160 }), subject.id).find(line => line.includes("WHERE"))!;
     assert.doesNotMatch(where, /Long phase context/);
-    assert.ok(where.includes(step.labels[step.active]! + "◉"), where);
     if (step.progress) assert.ok(where.includes(`${step.progress.completed}/${step.progress.total}`), where);
   });
 }
 
-test("wide selected cards show repo beside group, then task, DOING, WHERE and the lens list", () => {
+test("wide selected cards show repo beside group, then task, WHERE, the stepper, DOING and the lens list", () => {
   const rendered = render([rich]);
   const card = cardLines(rendered, "rich");
-  assert.equal(card.length, 7, card.join("\n"));
+  assert.equal(card.length, 8, card.join("\n"));
   assert.match(cardTitle(rendered), /Dashboard UI polish ⎇ {2}cards/);
   assert.match(card[0]!, /hub-repo ⎇ feat\/taller-cards/);
   assert.match(card[1]!, /Taller fleet cards/);
-  assert.match(card[2]!, /DOING {2}writing plan$/);
-  assert.match(card[3]!, /WHERE {2}PL✓ EX◉ RV· │ 1✓ 2◉ 3· 4· {2}▰{3}▱{5} 3\/8 {2}pass 2$/);
-  assert.match(card[4]!, /PLAN {3}Tests/);
-  assert.match(card[5]!, /◉ Write the card tests/);
-  assert.match(card[6]!, /NOW {4}Thinking…/);
+  assert.match(card[2]!, /WHERE {4}PL✓ EX◉ RV· {2}▰{3}▱{5} 3\/8$/);
+  assert.match(card[3]!, /EXECUTE {2}✓ 1 {2}◉ 2 pass 2 {2}· 3 {2}· 4$/);
+  assert.match(card[4]!, /DOING {4}writing plan$/);
+  assert.match(card[5]!, /PLAN {5}Tests/);
+  assert.match(card[6]!, /◉ Write the card tests/);
+  assert.match(card[7]!, /NOW {6}Thinking…/);
   // The roster keeps only the title row and one status line; the readout lives in the card.
-  // The task stays in the card; the title row names the group, the step and nothing else.
-  assert.match(titleLine(rendered, "rich"), /Dashboard UI polish ⎇ {3}cards +EX$/);
+  // The task stays in the card; the stepper line under the title names the step, so the title row does not.
+  assert.match(titleLine(rendered, "rich"), /Dashboard UI polish ⎇ {3}cards *$/);
+  assert.match(cardLines(render([session("selected"), rich]), "rich")[0]!, /EXECUTE {2}✓ ◉ 2 pass 2 ·· *$/);
   assert.ok(!rendered.roster.some((line) => line.includes("STEP")), rendered.roster.join("\n"));
 });
 
 test("stopped cards keep their lens but no live activity", () => {
   const card = cardLines(render([{ ...rich, status: "stopped" }]), "rich");
-  assert.ok(card.some((line) => /DOING {2}writing plan/.test(line)), card.join("\n"));
+  assert.ok(card.some((line) => /DOING {4}writing plan/.test(line)), card.join("\n"));
   assert.ok(!card.some((line) => /NOW/.test(line)), card.join("\n"));
   assert.ok(card.some((line) => line.includes("hub-repo ⎇ feat/taller-cards")));
 });
@@ -252,23 +258,25 @@ test("explicit requests stay the first continuation after metadata", () => {
     context: { version: 1 as const, updatedAt: NOW, attention: { kind: "question" as const, text: "Choose the boundary", requestId: "r1" } },
   };
   const card = cardLines(render([asking]), "rich");
-  assert.match(card[1]!, /ASK {4}Choose the boundary/);
+  assert.match(card[1]!, /ASK {6}Choose the boundary/);
   assert.ok(card.some((line) => line.includes("hub-repo ⎇ feat/taller-cards")));
 });
 
-test("below 100 columns the docked card keeps DOING, WHERE and the open list item", () => {
+test("below 100 columns the docked card leads with the stepper and DOING, and keeps the open list item and WHERE", () => {
   const rendered = render([rich], { width: 99 });
   assert.equal(rendered.pane, undefined);
   assert.ok(dockStart(rendered) > 0, "the card docks below the roster");
   const card = cardLines(rendered, "rich").map((line) => line.trimEnd());
-  assert.equal(card.length, 7, card.join("\n"));
+  assert.equal(card.length, 8, card.join("\n"));
   assert.match(card[0]!, /hub-repo ⎇ feat\/taller-cards/);
-  assert.match(card[2]!, /DOING {2}writing plan$/);
-  assert.match(card[3]!, /WHERE {2}PL✓ EX◉ RV· │ 1✓ 2◉ 3· 4· {2}▰{3}▱{5} 3\/8 {2}pass 2/);
+  // The stepper names the step, so the short dock spends its first rows on it and shows the rail last.
+  assert.match(card[2]!, /EXECUTE {2}✓ 1 {2}◉ 2 pass 2 {2}· 3 {2}· 4$/);
+  assert.match(card[3]!, /DOING {4}writing plan$/);
   // The compact dock keeps no blank group rows.
-  assert.match(card[4]!, /PLAN {3}Tests/);
+  assert.match(card[4]!, /PLAN {5}Tests/);
   assert.match(card[5]!, /◉ Write the card tests/);
-  assert.match(card[6]!, /NOW {4}Thinking…/);
+  assert.match(card[6]!, /NOW {6}Thinking…/);
+  assert.match(card[7]!, /WHERE {4}PL✓ EX◉ RV· {2}▰{3}▱{5} 3\/8$/);
 });
 
 function linesBetween(rendered: ReturnType<typeof render>, firstId: string, secondId: string): string[] {
@@ -316,7 +324,7 @@ test("beside the card and in pins one blank row separates modules while rows all
   const packed = render(fleet, { height: 60 }).roster.filter((line) => line.trim()).length;
   const tight = render(fleet, { height: packed + 2 });
   assert.equal(linesBetween(tight, "rich", "b").length, 0, tight.roster.join("\n"));
-  assert.ok(tight.roster.some((line) => line.includes("DOING")), tight.roster.join("\n"));
+  assert.ok(tight.roster.some((line) => line.includes("EXECUTE")), tight.roster.join("\n"));
 });
 
 test("neighbor modules keep the group beside the title and their status under it", () => {
@@ -325,12 +333,12 @@ test("neighbor modules keep the group beside the title and their status under it
     const rendered = render([session("selected"), { ...rich, group: "cards" }], { height });
     const title = titleLine(rendered, "rich");
     if (!title) continue;
-    // The task stays in the selected session's card; a title row never names it.
-    assert.match(title, /Dashboard UI polish ⎇ {3}cards +EX$/, `height ${height}`);
+    // The task stays in the selected session's card; a title row never names it. The stepper line names the step.
+    assert.match(title, /Dashboard UI polish ⎇ {3}cards *$/, `height ${height}`);
     assert.doesNotMatch(title, /Taller fleet cards/, `height ${height}`);
     const card = cardLines(rendered, "rich");
     assert.ok(card.length <= 2, `height ${height}:\n${card.join("\n")}`);
-    if (card.length) assert.match(card[0]!, /DOING {2}writing plan +▰{3}▱{5} 3\/8$/);
+    if (card.length) assert.match(card[0]!, /EXECUTE {2}✓ ◉ 2 pass 2 ·· *$/);
     seen.add(card.length);
   }
   // Two rows always fit beside the card, so the status line stays at every height.
@@ -402,7 +410,7 @@ test("narrow and pinned views carry a differing repo name on the metadata line",
     if (input.pinSlots) assert.match(titleLine(rendered, "diff"), /Session diff +mobile/, JSON.stringify(input));
     else {
       // The metadata line, then, with nothing else to show, the fleet card's one-line quiet note.
-      assert.deepEqual(diffCard.slice(1).map(line => line.replace(/^▌\s*/u, "").trim()), ["NOW    Thinking…"], JSON.stringify(input) + "\n" + diffCard.join("\n"));
+      assert.deepEqual(diffCard.slice(1).map(line => line.replace(/^▌\s*/u, "").trim()), ["NOW      Thinking…"], JSON.stringify(input) + "\n" + diffCard.join("\n"));
       const title = rendered.roster[rendered.layout.rowTargets.findIndex(target => target?.kind === "session" && target.id === "diff")]!;
       assert.match(title, /mobile/);
       assert.doesNotMatch(title, /\[mobile\]/);
@@ -425,7 +433,7 @@ test("unselected requests read whole beside the card while rows allow, and in on
   for (const width of [100, 160]) {
     const card = cardLines(render([session("selected"), asking], { width, height: 40 }), "asking");
     const text = card.join(" ").replace(/\s+/g, " ");
-    assert.match(card[0]!, /RDY {4}Review complete/);
+    assert.match(card[0]!, /RDY {6}Review complete/);
     assert.ok(text.includes("keycap spacing") && text.includes("→ Run reflect next"), `${width}:\n${card.join("\n")}`);
     // Continuation lines hang under the request text, not under the label.
     assert.equal(card[1]!.search(/\S/), card[0]!.indexOf("Review"), `${width}:\n${card.join("\n")}`);
@@ -433,7 +441,7 @@ test("unselected requests read whole beside the card while rows allow, and in on
   // Below 100 columns the docked list keeps one status line; the card below it has the rest.
   const narrow = cardLines(render([session("selected"), asking], { width: 60, height: 40 }), "asking");
   assert.equal(narrow.length, 1, narrow.join("\n"));
-  assert.match(narrow[0]!, /RDY {4}Review complete.*…$/);
+  assert.match(narrow[0]!, /RDY {6}Review complete.*…$/);
   // Selected, the card carries the whole request and its recommendation.
   const selected = cardLines(render([asking, session("other")], { width: 160, height: 40 }), "asking");
   const text = selected.join(" ").replace(/\s+/g, " ");
@@ -441,14 +449,13 @@ test("unselected requests read whole beside the card while rows allow, and in on
   assert.ok(selected.some((line) => /→ Run reflect next/.test(line)), selected.join("\n"))
 });
 
-test("unselected active modules say what they are doing, with the step on the title row", () => {
+test("unselected active modules show their step's nodes under its name, and the step short only without them", () => {
   for (const width of [60, 100, 160]) {
     const rendered = render([session("selected"), { ...rich, id: "busy" }], { width, height: 40 });
     const card = cardLines(rendered, "busy");
     assert.equal(card.length, 1, `${width}:\n${card.join("\n")}`);
-    assert.match(card[0]!, /DOING {2}writing plan/);
-    assert.match(card[0]!, /3\/8$/);
-    assert.match(titleLine(rendered, "busy"), / EX$/);
+    assert.match(card[0]!, /EXECUTE {2}✓ ◉ 2 pass 2 ·· *$/);
+    assert.doesNotMatch(titleLine(rendered, "busy"), / EX$/);
   }
   const idle = render([session("selected"), session("plain", { workflow })]);
   assert.deepEqual(cardLines(idle, "plain"), [], "a step without a lens has no status line");
@@ -460,7 +467,7 @@ test("unselected health modules show their error reason", () => {
   const rendered = renderSessions(buildRenderModel({ sessions: [session("selected"), broken], selectedId: "selected", width: 120, height: 40, now: NOW, guidanceHidden: true }), darkTheme);
   const index = rendered.rowTargets.findIndex((target) => target?.kind === "session" && target.id === "broken");
   const detail = rendered.lines[index + 1]!;
-  assert.match(stripAnsi(detail), /ERR {4}MCP pool failed to start/);
+  assert.match(stripAnsi(detail), /ERR {6}MCP pool failed to start/);
   assert.ok(detail.includes(styleToken(darkTheme, "error", "ERR")));
 });
 
@@ -468,13 +475,14 @@ test("quiet modules show where a paused agent stopped", () => {
   const quiet = session("quiet", { status: "idle", workflow: rich.workflow });
   const rendered = render([session("selected", { status: "idle" }), quiet], { width: 160 });
   const card = cardLines(rendered, "quiet");
-  // A paused agent keeps its lens DOING and progress meter; the step stays on the title row.
+  // A paused agent keeps its step's nodes, which name the step.
   assert.deepEqual(card.length, 1, card.join("\n"));
-  assert.match(card[0]!, /DOING {2}writing plan +▰{3}▱{5} 3\/8$/);
-  assert.match(titleLine(rendered, "quiet"), / EX +now$/);
-  // Selected, the card carries the full WHERE line.
+  assert.match(card[0]!, /EXECUTE {2}✓ ◉ 2 pass 2 ·· *$/);
+  assert.match(titleLine(rendered, "quiet"), /cards +now$/);
+  // Selected, the card carries the WHERE line and the step's nodes.
   const selected = cardLines(render([quiet, session("other", { status: "idle" })], { width: 160 }), "quiet");
-  assert.ok(selected.some((line) => /WHERE {2}PL✓ EX◉ RV· │ 1✓ 2◉ 3· 4· {2}▰{3}▱{5} 3\/8/.test(line)), selected.join("\n"));
+  assert.ok(selected.some((line) => /WHERE {4}PL✓ EX◉ RV· {2}▰{3}▱{5} 3\/8$/.test(line)), selected.join("\n"));
+  assert.ok(selected.some((line) => /EXECUTE {2}✓ 1 {2}◉ 2 pass 2 {2}· 3 {2}· 4$/.test(line)), selected.join("\n"));
 });
 
 test("an idle parent with running subagents names what they are doing", () => {
@@ -483,20 +491,20 @@ test("an idle parent with running subagents names what they are doing", () => {
     session(id, { kind: "subagent", parentId: "parent", agentName, taskPreview, status });
   const rendered = render([session("selected"), parent, child("c1", "code-critic", "Review the pixel map diff"), child("c2", "scout", "Find tile loaders"), child("c3", "worker", "Done earlier", "stopped")]);
   assert.match(titleLine(rendered, "parent"), /Tile review ↳2/);
-  assert.deepEqual(cardLines(rendered, "parent").map((line) => line.trim()), ["SUB    code-critic Review the pixel map diff"]);
+  assert.deepEqual(cardLines(rendered, "parent").map((line) => line.trim()), ["SUB      code-critic Review the pixel map diff"]);
   // The card names the count of other running subagents too.
   const selected = cardLines(render([parent, child("c1", "code-critic", "Review the pixel map diff"), child("c2", "scout", "Find tile loaders")]), "parent");
-  assert.ok(selected.some((line) => line.trim() === "SUB    code-critic · Review the pixel map diff · +1 more"), selected.join("\n"));
+  assert.ok(selected.some((line) => line.trim() === "SUB      code-critic · Review the pixel map diff · +1 more"), selected.join("\n"));
   // An expanded tree shows the subagent rows themselves instead.
   const expanded = render([session("selected"), parent, child("c1", "code-critic", "Review the pixel map diff")], { expandedProjectParentIds: new Set(["parent"]) });
   assert.ok(!cardLines(expanded, "parent").some((line) => line.trim().startsWith("SUB")), cardLines(expanded, "parent").join("\n"));
-  // A parent with its own lens shows DOING on its one status line; its card still names its subagents.
+  // A parent with its own lens shows its stepper on its one status line; its card still names its subagents.
   const busy = cardLines(render([session("selected"), { ...rich, id: "parent" }, child("c1", "code-critic", "Review the pixel map diff")]), "parent");
   assert.equal(busy.length, 1, busy.join("\n"));
-  assert.match(busy[0]!, /DOING {2}writing plan/);
+  assert.match(busy[0]!, /EXECUTE {2}✓ ◉ 2 pass 2 ·· *$/);
   const busyCard = cardLines(render([{ ...rich, id: "parent" }, child("c1", "code-critic", "Review the pixel map diff")]), "parent");
-  assert.match(busyCard.find((line) => line.includes("DOING")) ?? "", /DOING {2}writing plan/);
-  assert.match(busyCard.at(-1)!, /SUB {4}code-critic/);
+  assert.match(busyCard.find((line) => line.includes("DOING")) ?? "", /DOING {4}writing plan/);
+  assert.match(busyCard.at(-1)!, /SUB {6}code-critic/);
 });
 
 test("unselected modules keep dim for decoration off the plate", () => {
@@ -506,8 +514,8 @@ test("unselected modules keep dim for decoration off the plate", () => {
   // Only the roster's part of each row: the side pane right of `│` belongs to the selected card.
   const rows = layout.lines.filter((_line, index) => targetId(layout.rowTargets[index]) === "busy")
     .map((row) => row.split(styleToken(theme, "dim", "│"))[0]!);
-  // Group names and empty meter cells read in muted; unselected modules sit on no surface.
+  // Group names read in muted and pending nodes in dim; unselected modules sit on no surface.
   assert.ok(rows.some((row) => row.includes(styleToken(theme, "muted", "cards"))), rows.join("\n"));
-  assert.ok(rows.some((row) => row.includes(styleToken(theme, "muted", "▱▱▱▱▱"))), rows.join("\n"));
+  assert.ok(rows.some((row) => row.includes(styleToken(theme, "dim", " ··"))), rows.join("\n"));
   assert.ok(rows.every((row) => !row.includes("\u001b[48;")));
 });

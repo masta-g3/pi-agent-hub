@@ -526,7 +526,12 @@ check("the chat header opens the session card with its live fields", async (page
   await page.getByRole("button", { name: "Session a, session card" }).click();
   const sheet = page.locator(".card-host");
   await sheet.getByText("Wiring the skill composer").waitFor();
-  for (const text of ["●exe", "✓plan", "Completion list", "edit web/app.js", "read web/app.css", "scout"]) await sheet.getByText(text, { exact: false }).first().waitFor();
+  for (const text of ["●exe", "✓plan", "Completion list", "edit web/app.js", "scout"]) await sheet.getByText(text, { exact: false }).first().waitFor();
+  // The step's nodes sit under the step's name; finished tool calls are folded until asked for.
+  assert.equal(await sheet.locator(".card-field", { has: page.locator(".step-name") }).textContent(), "EXE◉ build· verify");
+  assert.equal(await sheet.getByText("read web/app.css").count(), 0);
+  await sheet.getByRole("button", { name: "LOG" }).click();
+  await sheet.getByText("read web/app.css").waitFor();
   assert.equal(await sheet.getByText("GOAL").count(), 0, "an empty field is not shown");
   // The card follows the live session while open.
   change(() => { world.sessions = world.sessions.map((row) => row.id === "a" ? { ...row, workflow: { ...WORKFLOW, lens: { ...LENS, doing: "Writing checks" } } } : row); });
@@ -639,17 +644,28 @@ check("a replaced conversation blocks skill replies until its own detail arrives
   await page.waitForFunction(() => !document.querySelector("dialog[open]"));
 });
 
-check("a list row adds only an 8-cell task meter with its count, and its step short", async (page) => {
-  reset([session("a", { status: "running", workflow: WORKFLOW }), session("b", { status: "running" })]);
+check("a list row shows its step's nodes under the step's name, or an 8-cell task meter with its step short", async (page) => {
+  const flat = { ...WORKFLOW, lens: { ...LENS, stages: undefined } };
+  reset([session("a", { status: "running", workflow: WORKFLOW }), session("b", { status: "running", workflow: flat }), session("c", { status: "running" })]);
   await open(page);
+  // With nodes: the stepper takes the status line, names the step, and carries its own counts.
   const row = page.locator(".row", { hasText: "Session a" });
-  await row.locator(".meter").waitFor();
-  assert.equal(await row.locator(".head .step").textContent(), "exe");
-  assert.equal(await row.locator(".meter i").count(), 8);
-  assert.equal(await row.locator(".meter i.on").count(), 3);
-  assert.equal(await row.locator(".row-tasks .count").textContent(), "3/8");
-  assert.equal(await row.locator(".row-tasks").getAttribute("aria-label"), "3 of 8 done");
-  assert.equal(await page.locator(".row", { hasText: "Session b" }).locator(".meter").count(), 0);
+  await row.locator(".step-nodes").waitFor();
+  assert.equal(await row.locator(".row-label").textContent(), "EXE");
+  assert.deepEqual(await row.locator(".sp-node").allTextContents(), ["◉ build", "·"]);
+  assert.equal(await row.locator(".head .step").count(), 0, "the stepper names the step, so the title does not");
+  assert.equal(await row.locator(".meter").count(), 0);
+  // One line, whatever the row's width: nodes never wrap in the list.
+  assert.equal(await row.locator(".sp-node").evaluateAll((nodes) => new Set(nodes.map((node) => Math.round(node.getBoundingClientRect().top))).size), 1);
+  // Without nodes: the lens DOING, the meter and the step short, as before.
+  const plain = page.locator(".row", { hasText: "Session b" });
+  assert.equal(await plain.locator(".head .step").textContent(), "exe");
+  assert.equal(await plain.locator(".row-label").textContent(), "DOING");
+  assert.equal(await plain.locator(".meter i").count(), 8);
+  assert.equal(await plain.locator(".meter i.on").count(), 3);
+  assert.equal(await plain.locator(".row-tasks .count").textContent(), "3/8");
+  assert.equal(await plain.locator(".row-tasks").getAttribute("aria-label"), "3 of 8 done");
+  assert.equal(await page.locator(".row", { hasText: "Session c" }).locator(".meter").count(), 0);
   assert.equal(await page.locator("[style]").count(), 0, "no inline style attribute");
 });
 
@@ -2220,7 +2236,7 @@ check("a summary sheet left open moves into the page when the window widens, and
   assert.equal(await first(), before);
 });
 
-check("the summary shows GOAL, DOING, WHERE and the list window at rest, LOG's three entries, and no SAID", async (page) => {
+check("the summary shows GOAL, the stepper, DOING, WHERE and the list window at rest, LOG folded, and no SAID", async (page) => {
   reset([SUMMARY()]);
   world.said.set("a", SAID);
   await open(page, "/#/s/a");
@@ -2236,9 +2252,17 @@ check("the summary shows GOAL, DOING, WHERE and the list window at rest, LOG's t
   await sheet.getByText("· 5 more").waitFor();
   await sheet.getByRole("button", { name: "Show 3 more" }).click();
   assert.equal((await items()).length, 6);
-  // LOG: the three calls the server sends, with no control.
+  // The stepper: the step's nodes under its name, before DOING.
+  const labels = await sheet.locator(".card-field > .card-label").allTextContents();
+  assert.deepEqual(labels.slice(0, 3), ["GOAL", "EXE", "DOING"]);
+  assert.deepEqual(await sheet.locator(".step-nodes .sp-node").allTextContents(), ["◉ build", "· verify"]);
+  // LOG: folded at rest, as on the dashboard card; its key shows the three calls the server sends.
+  const log = sheet.getByRole("button", { name: "LOG" });
+  assert.equal(await log.getAttribute("aria-expanded"), "false");
+  assert.equal(await sheet.locator(".card-log").count(), 0);
+  await log.click();
   assert.deepEqual(await sheet.locator(".card-log .log-text").allTextContents(), ["edit newest.js", "read middle.js", "grep oldest"]);
-  assert.equal(await sheet.locator(".card-field", { hasText: "LOG" }).getByRole("button").count(), 0, "no Show control on LOG");
+  assert.equal(await log.getAttribute("aria-expanded"), "true");
   // The latest message is the conversation's: no SAID in any host.
   assert.equal(await sheet.getByText("SAID", { exact: true }).count(), 0);
   assert.equal(await sheet.getByText("First line of the reply.").count(), 0);
@@ -2246,6 +2270,37 @@ check("the summary shows GOAL, DOING, WHERE and the list window at rest, LOG's t
   change(() => { world.sessions = [{ ...world.sessions[0], workflow: { ...world.sessions[0].workflow, lens: { ...world.sessions[0].workflow.lens, doing: "Renamed work" } } }]; });
   await sheet.getByText("Renamed work").waitFor();
   assert.equal((await items()).length, 6);
+  // A new tool call rebuilds the card body; the LOG fold stays open and shows it.
+  change(() => { world.sessions = [{ ...world.sessions[0], activity: { recent: [{ tool: "bash", detail: "npm test", at: Date.now() }, ...world.sessions[0].activity.recent] } }]; });
+  await sheet.getByText("bash npm test").waitFor();
+  assert.equal(await sheet.getByRole("button", { name: "LOG" }).getAttribute("aria-expanded"), "true");
+  assert.equal(await sheet.locator(".card-log li").count(), 3);
+});
+
+check("a list's head is a meter with one cell per item and its count, and plain text without a count", async (page) => {
+  const items = [{ state: "done", text: "One" }, { state: "skipped", text: "Two" }, { state: "active", text: "Three" }, { state: "attention", text: "Four" }, { state: "pending", text: "Five" }];
+  const withList = (list) => session("a", { status: "running", workflow: { ...WORKFLOW, lens: { ...LENS, list } } });
+  reset([withList({ label: "FOUND", head: "1 deferred", items, before: 0, after: 0, progress: { completed: 2, total: 5 } })]);
+  await open(page, "/#/s/a");
+  await page.locator(".ro-summary").click();
+  const sheet = card(page);
+  const head = sheet.locator(".list-head");
+  await head.waitFor();
+  // Each cell is the row under it: done, set aside, the open one, one that needs you, then pending.
+  assert.deepEqual(await head.locator(".meter i").evaluateAll((cells) => cells.map((cell) => cell.className)), ["on", "on skip", "on now", "on ask", ""]);
+  assert.equal(await head.locator(".count").textContent(), "2/5");
+  assert.equal(await head.locator(".muted").textContent(), "1 deferred");
+  const tones = await head.locator(".meter i").evaluateAll((cells) => cells.map((cell) => getComputedStyle(cell).backgroundColor));
+  assert.equal(new Set(tones).size, 5, `five states, five tones: ${tones}`);
+  // A window of a longer list cannot map cells to rows, so it uses the eight-cell meter.
+  change(() => { world.sessions = [withList({ label: "TASKS", items, before: 3, after: 4, progress: { completed: 5, total: 12 } })]; });
+  await sheet.locator(".list-head .count", { hasText: "5/12" }).waitFor();
+  assert.equal(await sheet.locator(".list-head .meter i").count(), 8);
+  assert.equal(await sheet.locator(".list-head .meter i.on").count(), 3);
+  // Without a count the head is the producer's words, with no meter.
+  change(() => { world.sessions = [withList({ label: "DRAFT", head: "3 phases · 10 tasks", items, before: 0, after: 0 })]; });
+  await sheet.getByText("3 phases · 10 tasks").waitFor();
+  assert.equal(await sheet.locator(".list-head").count(), 0);
 });
 
 /** Inside the session pane (band, readout, summary host), the elements that own each fact. */
@@ -2259,7 +2314,7 @@ const factOwners = (page) => page.evaluate(() => {
 
 check("with the summary open at 390, 760 and 1440, state, step, tasks, context and model each have one owner, the readout", async (page) => {
   const steps = [{ id: "plan-md", short: "PL" }, { id: "execute", short: "EX" }, { id: "review", short: "RV" }];
-  reset([{ ...SUMMARY(), status: "running", workflow: { ...SUMMARY().workflow, steps, lens: { ...SUMMARY().workflow.lens, progress: { completed: 5, total: 8 }, stages: LENS.stages } },
+  reset([{ ...SUMMARY(), status: "running", workflow: { ...SUMMARY().workflow, steps, activeMode: { id: "focus", short: "FOC", label: "Focus" }, lens: { ...SUMMARY().workflow.lens, progress: { completed: 5, total: 8 }, stages: LENS.stages, summary: "phase 1/2 · build" } },
     model: { provider: "anthropic", id: "claude-opus-4-5", thinking: "high" }, contextUsage: { tokens: 86_000, window: 200_000 }, worktreeBranch: "main" }]);
   for (const width of [390, TABLET, 1440]) {
     await page.setViewportSize({ width, height: 900 });
@@ -2274,9 +2329,12 @@ check("with the summary open at 390, 760 and 1440, state, step, tasks, context a
     for (const repeat of ["Working", "5/8", "43%", "opus4.5", "claude-opus-4-5", "STEP", "TASKS", "CTX", "CONTEXT", "SAID"]) assert.equal(text.includes(repeat), false, `${repeat} in the summary at ${width}`);
     // WHERE is printed text: no element inside it has a border.
     const where = summary.locator(".card-field", { hasText: "WHERE" });
-    assert.match(await where.textContent(), /✓PL ●EX ·RV.*●build ·verify.*tmp · ⎇ main/u);
+    assert.match(await where.textContent(), /✓PL ●EX ·RV.*Focus.*tmp · ⎇ main/u);
+    // The step's nodes are the stepper's, under the step's name, not WHERE's; they replace a lens summary too.
+    assert.equal(await where.getByText("build").count(), 0);
+    assert.equal(await summary.locator(".card-field", { has: page.locator(".step-name") }).textContent(), "EX◉ build· verify");
     // A separator shows only between parts on one line, never at a line's end or start, also when the stages wrap.
-    for (const narrow of [undefined, "150px"]) {
+    for (const narrow of [undefined, "110px"]) {
       const lines = await where.locator(".card-where").evaluate(async (el, w) => {
         if (w) { el.style.width = w; await new Promise((done) => requestAnimationFrame(done)); }
         const edge = el.getBoundingClientRect().left;
@@ -2285,7 +2343,7 @@ check("with the summary open at 390, 760 and 1440, state, step, tasks, context a
         return parts.map((part, index) => ({ starts: index === 0 || part.top !== parts[index - 1].top, sepShown: part.left >= edge - 0.5 }));
       }, narrow);
       for (const line of lines) assert.equal(line.sepShown, !line.starts, `separator at ${width} ${narrow ?? ""}: ${JSON.stringify(lines)}`);
-      if (narrow) assert.ok(lines.filter((line) => line.starts).length > 1, "the stages wrapped");
+      if (narrow) assert.ok(lines.filter((line) => line.starts).length > 1, "the parts wrapped");
     }
     // A part longer than the line wraps inside itself: nothing is cut off.
     const cut = await where.locator(".card-where").evaluate(async (el) => {
@@ -3943,7 +4001,7 @@ check("Details is folded at rest in the summary and unfolds on tap and with i wh
 const EVIDENCE = () => ({ observedAt: Date.now(), reason: "heartbeat-read", tmux: { state: "present" }, heartbeat: { freshness: "fresh", state: "waiting", updatedAt: Date.now() - 9_000 },
   acknowledgement: { state: "read" }, workflow: { source: "absent" } });
 
-check("F1: the summary's Details and SUB keys show their whole label at 390, 810 and 1440, and plain labels keep one column", async (page) => {
+check("F1: the summary's LOG, SUB and Details keys show their whole label at 390, 810 and 1440, and plain labels keep one column", async (page) => {
   for (const width of [390, 810, 1440]) {
     reset([{ ...SUMMARY(), statusEvidence: EVIDENCE() }, KIDS()[2]]);
     await page.setViewportSize({ width, height: 900 });
@@ -3958,7 +4016,7 @@ check("F1: the summary's Details and SUB keys show their whole label at 390, 810
       const lefts = [...root.querySelectorAll(".card-field")].filter((field) => !field.querySelector(".sub-key")).map((field) => Math.round(field.querySelector(".card-value").getBoundingClientRect().left));
       return { keys, lefts: [...new Set(lefts)] };
     });
-    assert.deepEqual(fit.keys, [["SUB ›", true], ["Details ▸", true]], `whole keys at ${width}`);
+    assert.deepEqual(fit.keys, [["LOG ▸", true], ["SUB ›", true], ["Details ▸", true]], `whole keys at ${width}`);
     assert.equal(fit.lefts.length, 1, `plain values align at ${width}: ${fit.lefts}`);
     if (process.env.SHOTS && width === 390) await page.waitForTimeout(500);
     if (process.env.SHOTS && width === 390) await page.screenshot({ path: join(process.env.SHOTS, "f1-summary-390.png") });
@@ -4328,6 +4386,150 @@ check("list screenshots", async (page) => {
         await themed.locator(".disclose").first().click();
         await themed.locator(".micro").first().waitFor();
         await themed.waitForTimeout(200);
+        await themed.screenshot({ path: join(process.env.SHOTS, `${name}-${scheme}.png`) });
+      }, viewport);
+    }
+  }
+});
+
+// ---- step nodes screenshots: `SHOTS=<dir> node scripts/web-check.mjs "step nodes screenshots"` ----
+
+/** One session in each workflow step, as Rules publishes its lens, plus a request, a long plan and a chat without a workflow. */
+const STEP_FLEET = () => {
+  const steps = [["plan-md", "PL", "Plan"], ["execute", "EX", "Execute"], ["review", "RV", "Review"], ["reflect", "RF", "Reflect"], ["commit", "CM", "Commit"]].map(([id, short, label]) => ({ id, short, label }));
+  const node = (label, state, completed, total) => ({ label, state, ...(total === undefined ? {} : { progress: { completed, total } }) });
+  const gate = (label, state, completed, total) => ({ ...node(label, state, completed, total), gate: true });
+  const items = (...rows) => rows.map(([state, text]) => ({ state, text }));
+  const at = (id, title, activeIndex, lens, extra = {}) => session(id, { title, group: "hub", status: "running", lastActivityAt: Date.now() - 60_000,
+    activity: { current: { tool: "edit", detail: "src/tui/layout.ts", at: Date.now() }, recent: [{ tool: "read", detail: "src/tui/render-model.ts", at: Date.now() - 60_000 }, { tool: "bash", detail: "npm run typecheck", at: Date.now() - 120_000 }] },
+    workflow: { steps, activeIndex, updatedAt: 1, lens }, ...extra });
+  const phases = (active, count) => [["Types", 4], ["Producer", 6], ["Render", 7], ["Docs", 4]].map(([label, total], index) => node(label, index < active ? "done" : index === active ? "active" : "pending", index < active ? total : index === active ? count : 0, total));
+  return [
+    at("plan", "Web inbox filters", 0, { doing: "critic pass 2", pass: 2, stages: [node("inspect", "done"), node("scope", "done"), node("write", "done"), node("critic", "active"), gate("confirm", "pending")],
+      list: { label: "DRAFT", head: "3 phases · 10 tasks · 5 criteria", items: items(["done", "plan written"], ["done", "3 answered"], ["active", "critic pass 2"]), before: 0, after: 0 } }),
+    at("execute", "Step nodes on card", 1, { doing: "Fit the stepper into the 50-cell roster row", stages: [...phases(2, 3), gate("accept", "pending", 0, 5)], progress: { completed: 13, total: 21, unit: "tasks" },
+      list: { label: "TASKS", items: items(["done", "Draw node glyphs from lens stages"], ["done", "Show the count on the active node"], ["done", "Wrap the stepper at card width"], ["active", "Fit the stepper into the 50-cell roster row"],
+        ["pending", "Collapse done nodes below 80 columns"], ["pending", "Update layout tests"], ["pending", "Verify: npm test"]), before: 0, after: 0, progress: { completed: 3, total: 7 } } }),
+    at("gate", "Quota strip fit", 1, { doing: "Chips keep their hit ranges at 80 columns", stages: [...phases(4, 0), gate("accept", "active", 3, 5)], progress: { completed: 21, total: 21, unit: "tasks" },
+      list: { label: "ACCEPT", items: items(["done", "Quotas fit after the tier chips"], ["done", "No chip moves when a quota appears"], ["done", "NO_COLOR output keeps the same text"], ["active", "Chips keep their hit ranges at 80 columns"], ["pending", "Usage opens from every quota click"]),
+        before: 0, after: 0, progress: { completed: 3, total: 5 } } }),
+    at("many", "Thirty one phases", 1, { doing: "Task of phase thirteen", progress: { completed: 63, total: 157, unit: "tasks" },
+      stages: [...Array.from({ length: 31 }, (_, index) => node(`Phase number ${index + 1}`, index < 12 ? "done" : index === 12 ? "active" : "pending", index === 12 ? 3 : index < 12 ? 5 : 0, index === 12 ? 7 : 5)), gate("accept", "pending", 0, 5)] }),
+    at("review", "Roster windowing fix", 2, { doing: "Stale stepper after a plan edit", pass: 2, stages: [node("review", "done"), node("fix", "active", 2, 4), gate("accept", "pending", 5, 5)],
+      list: { label: "FOUND", head: "1 deferred", items: items(["done", "Missing NO_COLOR guard"], ["skipped", "Rename a helper"], ["active", "Stale stepper after a plan edit"], ["attention", "Gate count hidden below 80 columns"]), before: 0, after: 0, progress: { completed: 2, total: 4 } } }),
+    at("reflect", "Docs refresh", 3, { doing: "AGENTS.md: replace the stage wording", stages: [node("review", "done"), node("update", "active", 1, 3)],
+      list: { label: "CANDS", items: items(["done", "STRUCTURE.md: node shape"], ["active", "AGENTS.md: replace the stage wording"], ["pending", "plan-md skill: short phase titles"]), before: 0, after: 0, progress: { completed: 1, total: 3 } } }),
+    at("commit", "Worktree finish prompt", 4, { doing: "Committing changes", stages: [node("archive", "done"), node("commit", "active"), node("push", "pending")],
+      list: { label: "CLOSE", head: "1 commit", items: items(["done", "Plan archived"], ["done", "rules a1b2c3d Publish plan phases as lens nodes"]), before: 0, after: 0 } }),
+    at("ask", "Release decision", 1, { doing: "Waiting", stages: [...phases(1, 2), gate("accept", "pending", 0, 5)] }, { status: "waiting", ...attention("question", "r-ask", "Approve the package rollout?") }),
+    session("open", { title: "Card Summary Idea", group: "hub", status: "idle", lastActivityAt: Date.now() - 120_000,
+      context: { version: 1, updatedAt: 10, progress: { goal: "Assess card summaries", done: "Read the lens producer and the card renderer", next: "Compare the card fields against the plan data", updatedAt: 10 } } }),
+  ];
+};
+
+check("step nodes: every workflow step's row and summary fit at 390 and 1180 without clipping a node", async (page) => {
+  for (const viewport of [VIEWPORT, WIDE]) {
+    reset(STEP_FLEET());
+    await page.setViewportSize(viewport);
+    await open(page);
+    await page.locator(".row", { hasText: "Thirty one phases" }).locator(".step-nodes").waitFor();
+    const rows = await page.locator(".row .status-line:has(.step-nodes)").evaluateAll((lines) => lines.map((line) => {
+      const nodes = line.querySelector(".step-nodes");
+      const edge = nodes.getBoundingClientRect().right;
+      return { label: line.querySelector(".row-label").textContent, text: [...nodes.querySelectorAll(".sp-node")].map((node) => node.textContent).join(" "),
+        cut: [...nodes.querySelectorAll(".sp-node")].some((node) => node.getBoundingClientRect().right > edge + 0.5), tall: line.getBoundingClientRect().height > 30 };
+    }));
+    // The rows were active within the same millisecond or two, so their order among themselves is not fixed.
+    assert.deepEqual(rows.map((row) => `${row.label} ${row.text}`).sort(), [
+      "PLAN ✓✓✓ ◉ critic pass 2 ◇",
+      "EXECUTE ✓✓ ◉ Render 3/7 · ◇ 0/5",
+      "EXECUTE ✓✓✓✓ ◈ accept 3/5",
+      "EXECUTE ✓12 ◉ Phase n… 3/7 ·18 ◇ 0/5",
+      "REVIEW ✓ ◉ fix 2/4 pass 2 ◇ 5/5",
+      "REFLECT ✓ ◉ update 1/3",
+      "COMMIT ✓ ◉ commit ·",
+    ].sort(), `rows at ${viewport.width}`);
+    for (const row of rows) assert.deepEqual([row.cut, row.tall], [false, false], `${row.label} ${row.text} at ${viewport.width}`);
+    // A request takes the line, so that row names its step in the title again; a chat without a workflow shows its note.
+    const asking = page.locator(".row", { hasText: "Release decision" });
+    assert.equal(await asking.locator(".step-nodes").count(), 0);
+    if (viewport.width > 600) assert.equal(await asking.locator(".head .step").textContent(), "EX");
+    // QUIET is folded at rest; its row is the chat without a workflow.
+    await page.getByRole("button", { name: /QUIET/u }).click();
+    const open_ = page.locator(".row", { hasText: "Card Summary Idea" });
+    assert.deepEqual([await open_.locator(".row-label").textContent(), await open_.locator(".row-value").textContent()], ["NEXT", "Compare the card fields against the plan data"]);
+    assert.equal(await open_.locator(".step-nodes").count(), 0);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), true, `no sideways scroll at ${viewport.width}`);
+  }
+  // The summary: every node whole, wrapping between nodes, values in one column.
+  for (const [id, label, first] of [["plan", "PLAN", "✓ inspect"], ["execute", "EXECUTE", "✓ Types"], ["gate", "EXECUTE", "✓ Types"], ["many", "EXECUTE", "✓✓✓✓✓✓✓✓✓✓✓✓"], ["review", "REVIEW", "✓ review"], ["reflect", "REFLECT", "✓ review"], ["commit", "COMMIT", "✓ archive"]]) {
+    await page.setViewportSize(VIEWPORT);
+    await open(page, `/#/s/${id}`);
+    await page.locator(".ro-summary").click();
+    const sheet = card(page);
+    const field = sheet.locator(".card-field", { has: page.locator(".step-name") });
+    await field.waitFor();
+    assert.equal(await field.locator(".card-label").textContent(), label, id);
+    const fit = await field.evaluate((el) => {
+      const nodes = [...el.querySelectorAll(".sp-node")];
+      const edge = el.querySelector(".card-value").getBoundingClientRect().right;
+      return { first: nodes[0].textContent, cut: nodes.some((node) => node.getBoundingClientRect().right > edge + 0.5), labelCut: el.querySelector(".card-label").scrollWidth > el.querySelector(".card-label").clientWidth };
+    });
+    assert.deepEqual(fit, { first, cut: false, labelCut: false }, id);
+    const columns = await sheet.locator(".card-field > .card-label").evaluateAll((labels) => [...new Set(labels.map((item) => Math.round(item.nextElementSibling.getBoundingClientRect().left)))]);
+    assert.equal(columns.length, 1, `one value column for ${id}: ${columns}`);
+    await page.keyboard.press("Escape");
+  }
+});
+
+check("step nodes: a board card shows its nodes from the card's edge, wrapped, never clipped", async (page) => {
+  reset(STEP_FLEET());
+  for (const width of [1200, 900]) {
+    await page.setViewportSize({ width, height: 900 });
+    await open(page, "/#/board");
+    const cards = page.locator(".board .row:has(.step-nodes)");
+    await cards.first().waitFor();
+    const fit = await cards.evaluateAll((rows) => rows.map((row) => {
+      const nodes = row.querySelector(".step-nodes");
+      const box = nodes.getBoundingClientRect();
+      const title = row.querySelector(".title").getBoundingClientRect();
+      return { labels: row.querySelectorAll(".row-label").length, text: [...nodes.querySelectorAll(".sp-node")].map((node) => node.textContent).join(" "),
+        cut: [...nodes.querySelectorAll(".sp-node")].some((node) => node.getBoundingClientRect().right > box.right + 0.5 || node.getBoundingClientRect().bottom > box.bottom + 0.5),
+        indent: Math.round(box.left - title.left) };
+    }));
+    // The lane names the step, so a card has no label column: its nodes start under its title.
+    for (const row of fit) assert.deepEqual([row.labels, row.cut, row.indent], [0, false, 0], `${row.text} at ${width}`);
+    assert.ok(fit.some((row) => row.text === "✓12 ◉ Phase n… 3/7 ·18 ◇ 0/5"), JSON.stringify(fit.map((row) => row.text)));
+    // A step's lane names it. OTHER ACTIVE names none, so a card there leads its nodes with its own step's name.
+    assert.equal(await page.locator(".board .lane", { hasText: "EX" }).first().locator(".step-name").count(), 0);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), true, `no sideways scroll at ${width}`);
+    if (process.env.SHOTS) await page.screenshot({ path: join(process.env.SHOTS, `steps-board-${width}.png`) });
+  }
+});
+
+check("step nodes: an OTHER ACTIVE board card names its own step before its nodes", async (page) => {
+  const other = { steps: [{ id: "draft", short: "DR", label: "Draft" }, { id: "ship", short: "SH", label: "Ship" }], activeIndex: 1, updatedAt: 1,
+    lens: { stages: [{ label: "pack", state: "done" }, { label: "sign", state: "active", progress: { completed: 1, total: 2 } }] } };
+  reset([...STEP_FLEET(), session("alt", { title: "Other pipeline", group: "hub", status: "running", workflow: other })]);
+  await page.setViewportSize({ width: 1200, height: 900 });
+  await open(page, "/#/board");
+  const card = page.locator(".board .lane", { hasText: "OTHER ACTIVE" }).locator(".row", { hasText: "Other pipeline" });
+  await card.locator(".step-nodes").waitFor();
+  assert.equal(await card.locator(".step-name.inline").textContent(), "SHIP");
+  assert.deepEqual(await card.locator(".sp-node").allTextContents(), ["✓", "◉ sign 1/2"]);
+  assert.equal(await card.locator(".row-label").count(), 0);
+});
+
+check("step nodes screenshots", async (page) => {
+  if (!process.env.SHOTS) return;
+  for (const scheme of ["light", "dark"]) {
+    for (const [name, viewport, path, summary] of [["steps-list-390", VIEWPORT, "/", false], ["steps-card-390", VIEWPORT, "/#/s/execute", true], ["steps-gate-390", VIEWPORT, "/#/s/gate", true], ["steps-1180", WIDE, "/#/s/review", false]]) {
+      reset(STEP_FLEET());
+      await inScheme(page, scheme, async (themed) => {
+        await open(themed, path);
+        if (summary) { await themed.locator(".ro-summary").click(); await card(themed).locator(".step-nodes").waitFor(); }
+        else await themed.locator(".step-nodes").first().waitFor();
+        await themed.waitForTimeout(300);
         await themed.screenshot({ path: join(process.env.SHOTS, `${name}-${scheme}.png`) });
       }, viewport);
     }

@@ -14,7 +14,7 @@
   --s1: 4px; --s2: 8px; --s3: 12px; --s4: 16px; --s5: 24px;
   --r-cap: 4px; --r-key: 6px; --r-plate: 8px; --r-input: 10px; --r-sheet: 14px; --r-bubble: 14px; --r-tail: 4px;
   --tap: 44px; --glyph: 20px; --stripe: 3px; --hairline: 1px; --skirt: 2px; --column: 720px;
-  --cell-w: 7px; --cell-h: 10px; --readout-h: var(--tap); --label-col: 6ch;
+  --cell-w: 7px; --cell-h: 10px; --readout-h: var(--tap); --label-col: 8ch;
   --ease: cubic-bezier(0.2, 0, 0, 1);
   --d-press: 90ms; --d-hover: 120ms; --d-pop: 160ms; --d-sheet: 240ms; --d-readout: 200ms; --d-meter: 300ms;
   --composer-max: min(calc(var(--t-input) * var(--lh) * 6 + var(--s2) * 2), 30dvh);
@@ -99,6 +99,9 @@ kbd {
 .meter i.on { background: var(--text); }
 .readout .meter i.on { background: var(--lcd-text); }
 .meter.warn i.on { background: var(--warning); }
+.meter i.now { background: var(--accent); }
+.meter i.ask { background: var(--warning); }
+.meter i.skip { background: var(--muted); }
 .count { font-family: var(--mono); font-size: var(--t-xs); font-variant-numeric: tabular-nums; }
 
 /* Band */
@@ -298,6 +301,18 @@ kbd {
 .row-tasks { flex: none; display: inline-flex; align-items: center; gap: var(--s1); color: var(--text); }
 .status-line.drop-tasks .row-tasks { display: none; }
 .one-line { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* A workflow step's nodes under its name (the dashboard's stepper; `.stepper` here is the answer form). A list row keeps one line; a card wraps between nodes. */
+.step-name { color: var(--accent); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.step-name.inline { font: 600 var(--t-label)/var(--lh) var(--sans); letter-spacing: var(--label-track); }
+.step-nodes { display: flex; column-gap: 1ch; min-width: 0; overflow: hidden; font: var(--t-xs)/var(--lh) var(--mono); font-variant-numeric: tabular-nums; }
+.step-nodes.full, .step-nodes.wrap { flex-wrap: wrap; row-gap: 2px; }
+.step-nodes.full { column-gap: 2ch; }
+.sp-node { flex: none; white-space: pre; }
+/* A board lane can be narrower than one node, so there a node breaks inside itself rather than being cut. */
+.step-nodes.wrap .sp-node { flex: 0 1 auto; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.sp-text { color: var(--text); }
+.sp-muted, .sp-dim { color: var(--muted); }
+.sp-accent { color: var(--accent); font-weight: 700; }
 .clamp { display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
 .clamp2 { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 /* The Answer key opens the session's conversation; a keycap face inside a full-height hit box. */
@@ -739,6 +754,7 @@ body.split .back.up, body.split .back.to-board { display: inline-flex; }
 .card-value { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .card-value strong { font-size: var(--t-md); font-weight: 600; }
 .card-value .live { font-family: var(--mono); font-size: var(--t-xs); }
+.list-head { display: flex; align-items: center; gap: var(--s2); min-width: 0; }
 .card-list, .card-log { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 2px; }
 .card-list li { display: grid; grid-template-columns: 1.25em 1fr; }
 .card-list .mark { font-family: var(--mono); color: var(--muted); }
@@ -908,4 +924,4 @@ body.view-board #app { max-width: none; }
 @media (max-width: 459px) { .usage th, .usage td { padding-right: var(--s1); } .usage thead th { font-size: var(--t-label); } }
 
 /* Details in the summary: a quiet key, then one muted line. */
-.details-key { white-space: nowrap; }
+.details-key, .log-key { white-space: nowrap; }

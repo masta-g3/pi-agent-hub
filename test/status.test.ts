@@ -213,20 +213,18 @@ test("apply computed status retains base workflow without transient active mode"
   assert.deepEqual(missing.workflow, workflow);
 });
 
-test("apply computed status retains producer activity and plan while dropping transient mode", () => {
+test("apply computed status retains producer activity and lens while dropping transient mode", () => {
   const managed = session({ status: "waiting" });
   const runtime = {
     steps: [{ id: "build", short: "BLD" }], activeIndex: 0, updatedAt: 10,
     activeMode: { id: "focus", short: "FOC" },
     activity: { id: "review", label: "Reviewing implementation", pass: 2 },
-    plan: { tasks: { completed: 2, total: 3 } },
     lens: { doing: "Reviewing implementation", stages: [{ label: "review", state: "active" as const }], pass: 2 },
   };
   const updated = applyComputedStatus(managed, { status: "waiting" }, now, heartbeat({ workflow: runtime }));
   const retained = {
     steps: [{ id: "build", short: "BLD" }], activeIndex: 0, updatedAt: 10,
     activity: { id: "review", label: "Reviewing implementation", pass: 2 },
-    plan: { tasks: { completed: 2, total: 3 } },
     lens: { doing: "Reviewing implementation", stages: [{ label: "review", state: "active" }], pass: 2 },
   };
   assert.deepEqual(updated.workflow, retained);

@@ -95,7 +95,7 @@ test("focus decoration does not move the producer grid columns", () => {
   assert.equal(visibleWidth(focusedRow), visibleWidth(plainRow));
   // In the card the mode follows the markers, so the step columns stay put.
   const first = renderSessions(buildRenderModel({ sessions: [focused, sessions[1]], width: 100, selectedId: "s0" }));
-  assert.match(paneText(first), /WHERE  PL✓ EX◉ RV·  FOC/);
+  assert.match(paneText(first), /WHERE    PL✓ EX◉ RV·  FOC/);
   const second = renderSessions(buildRenderModel({ sessions: [focused, sessions[1]], width: 100, selectedId: "s1" }));
   assert.match(paneText(second), /PL✓ EX✓ RV◉ *$/m);
 });

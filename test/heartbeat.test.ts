@@ -119,12 +119,7 @@ test("workflow adapters preserve their distinct position contracts", () => {
     ticketId: "architecture-005",
     activeMode: { id: "focus", short: "FOC", label: "Focus", detail: "turn 2" },
     activity: { id: "review", label: "Reviewing implementation", pass: 2 },
-    plan: {
-      phase: { title: "Heartbeat parser", index: 1, count: 2 },
-      tasks: { completed: 2, total: 3 },
-      phases: [{ completed: 2, total: 3 }],
-      nextStep: "Route dashboard intake",
-    },
+    lens: { doing: "Route dashboard intake", stages: [{ label: "Heartbeat parser", state: "active" as const, progress: { completed: 2, total: 3 } }] },
   };
   const expected = { steps, activeIndex: 1, ...decorations, updatedAt: 1_000 };
 
@@ -169,7 +164,6 @@ test("invalid workflow decorations do not hide a valid base snapshot", () => {
     updatedAt: 1_000,
     activeMode: { id: "focus", short: 2 },
     activity: { id: "review", label: "" },
-    plan: { tasks: { completed: 4, total: 2 } },
   });
   assert.deepEqual(workflow, {
     steps: [{ id: "execute", short: "EX" }],
@@ -277,16 +271,10 @@ test("heartbeat activity round-trips and a malformed one is isolated", () => {
   assert.equal(malformed?.state, "waiting");
 });
 
-test("plan phase titles parse and a producer checklist is ignored", () => {
+test("a producer plan is ignored: position comes from the lens", () => {
   const base = { steps: [{ id: "execute", short: "EX" }], activeIndex: 0, updatedAt: 1_000 };
-  const plan = (extra: Record<string, unknown>) => parseWorkflowSnapshot({ ...base, plan: { tasks: { completed: 1, total: 3 }, ...extra } })?.plan;
-  assert.deepEqual(plan({
-    current: { tasks: [{ done: true, text: "Write tests" }, { done: false, text: "Ship" }], before: 4, after: 2 },
-    phases: [{ completed: 1, total: 2, title: "Parsers" }, { completed: 0, total: 1, title: "x".repeat(161) }],
-  }), {
-    tasks: { completed: 1, total: 3 },
-    phases: [{ completed: 1, total: 2, title: "Parsers" }, { completed: 0, total: 1 }],
-  });
+  const parsed = parseWorkflowSnapshot({ ...base, plan: { tasks: { completed: 1, total: 3 }, phases: [{ completed: 1, total: 2, title: "Parsers" }], nextStep: "Ship" } });
+  assert.deepEqual(parsed, base);
 });
 
 const LENS = {
@@ -319,7 +307,7 @@ test("one malformed lens field is dropped without hiding the rest or the rail", 
   const malformed: Array<[string, unknown]> = [
     ["doing", "d".repeat(161)], ["doing", " "], ["doing", 3],
     ["stages", [{ label: "x".repeat(25), state: "done" }]], ["stages", [{ label: "1", state: "attention" }]],
-    ["stages", Array.from({ length: 13 }, () => ({ label: "1", state: "done" }))], ["stages", []],
+    ["stages", Array.from({ length: 33 }, () => ({ label: "1", state: "done" }))], ["stages", []],
     ["progress", { completed: 3, total: 2 }], ["progress", { completed: 1, total: 2, unit: "u".repeat(17) }],
     ["pass", 1], ["pass", 2.5], ["pass", "2"],
     ["list", { ...LENS.list, label: "PLANNED" }], ["list", { ...LENS.list, label: "計画計画" }],
@@ -337,6 +325,28 @@ test("one malformed lens field is dropped without hiding the rest or the rail", 
   assert.deepEqual(lens("progress", { completed: 1, total: 2 })?.lens?.progress, { completed: 1, total: 2 });
 });
 
+test("lens nodes carry an optional count and gate, and the list a count for its head", () => {
+  const base = { steps: [{ id: "execute", short: "EX" }], activeIndex: 0, updatedAt: 1_000 };
+  const stages = (value: unknown[]) => parseWorkflowSnapshot({ ...base, lens: { stages: value } })?.lens?.stages;
+  assert.deepEqual(stages([
+    { label: "Types", state: "done", progress: { completed: 4, total: 4 } },
+    { label: "Render", state: "active", progress: { completed: 3, total: 7, unit: "tasks" }, extra: true },
+    { label: "accept", state: "pending", progress: { completed: 0, total: 5 }, gate: true },
+  ]), [
+    { label: "Types", state: "done", progress: { completed: 4, total: 4 } },
+    { label: "Render", state: "active", progress: { completed: 3, total: 7 } },
+    { label: "accept", state: "pending", progress: { completed: 0, total: 5 }, gate: true },
+  ]);
+  // A malformed optional field drops only itself.
+  assert.deepEqual(stages([{ label: "Render", state: "active", progress: { completed: 8, total: 7 }, gate: "yes" }]), [{ label: "Render", state: "active" }]);
+  assert.deepEqual(stages([{ label: "confirm", state: "pending", gate: true }]), [{ label: "confirm", state: "pending", gate: true }]);
+  assert.equal(stages(Array.from({ length: 32 }, (_, index) => ({ label: `P${index}`, state: "pending" })))?.length, 32);
+
+  const list = (progress: unknown) => parseWorkflowSnapshot({ ...base, lens: { list: { ...LENS.list, progress } } })?.lens?.list;
+  assert.deepEqual(list({ completed: 3, total: 8 })?.progress, { completed: 3, total: 8 });
+  assert.deepEqual(list({ completed: 9, total: 8 }), LENS.list);
+});
+
 test("computed status retains the lens and keeps tool activity out of the registry", () => {
   const now = 10_000;
   const session: ManagedSession = { id: "api", title: "api", cwd: "/tmp/api", group: "default", tmuxSession: "pi-agent-hub-api", status: "running", createdAt: 1, updatedAt: 1 };
@@ -346,7 +356,7 @@ test("computed status retains the lens and keeps tool activity out of the regist
     model: { provider: "anthropic", id: "claude-opus-4-5" },
     contextUsage: { tokens: 10, window: 100 },
     workflow: { steps: [{ id: "execute", short: "EX" }], activeIndex: 0, updatedAt: now,
-      plan: { tasks: { completed: 1, total: 2 } }, lens: { doing: "Two", progress: { completed: 1, total: 2 } } },
+      lens: { doing: "Two", progress: { completed: 1, total: 2 } } },
   }, "api")!;
   const updated = applyComputedStatus(session, { status: "running" }, now, heartbeat);
   assert.deepEqual(updated.workflow?.lens, { doing: "Two", progress: { completed: 1, total: 2 } });
