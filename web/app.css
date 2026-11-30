@@ -310,7 +310,9 @@ kbd {
 .sp-node { flex: none; white-space: pre; }
 /* A board lane can be narrower than one node, so there a node breaks inside itself rather than being cut. */
 .step-nodes.wrap .sp-node { flex: 0 1 auto; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
-.sp-text { color: var(--text); }
+.sp-text, .sp-strong { color: var(--text); }
+/* A parked ticket on a run: bold text, not the request color, since it raises no request by itself. */
+.sp-strong { font-weight: 700; }
 .sp-muted, .sp-dim { color: var(--muted); }
 .sp-accent { color: var(--accent); font-weight: 700; }
 .clamp { display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }

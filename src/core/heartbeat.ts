@@ -251,6 +251,7 @@ function parseWorkflowLens(value: unknown): WorkflowLens | undefined {
   const pass = Number.isInteger(value.pass) && (value.pass as number) >= 2 && (value.pass as number) <= 999 ? value.pass as number : undefined;
   const summary = actionText(value.summary, 80);
   const list = parseLensList(value.list);
+  const run = parseLensRun(value.run);
   const lens: WorkflowLens = {
     ...(doing ? { doing } : {}),
     ...(stages?.every(Boolean) ? { stages: stages as NonNullable<WorkflowLens["stages"]> } : {}),
@@ -258,8 +259,28 @@ function parseWorkflowLens(value: unknown): WorkflowLens | undefined {
     ...(pass ? { pass } : {}),
     ...(summary ? { summary } : {}),
     ...(list ? { list } : {}),
+    ...(run ? { run } : {}),
   };
   return Object.keys(lens).length ? lens : undefined;
+}
+
+const RUN_STATES = ["done", "active", "pending", "attention"] as const;
+
+/** Any malformed node, or a gate that is not the one last node, drops the whole run, so a stepper never shows part of the tickets. */
+function parseLensRun(value: unknown): WorkflowLens["run"] {
+  if (!isObject(value) || !Array.isArray(value.nodes) || !value.nodes.length || value.nodes.length > LENS_STAGES_MAX) return undefined;
+  const label = actionText(value.label, 16);
+  if (!label) return undefined;
+  const nodes = value.nodes.map((node) => {
+    if (!isObject(node)) return undefined;
+    const text = actionText(node.label, 24);
+    const state = RUN_STATES.find((item) => item === node.state);
+    return text && state ? { label: text, state, ...(node.gate === true ? { gate: true as const } : {}) } : undefined;
+  });
+  // The pull request is the one gate, and it ends the run.
+  const gates = nodes.flatMap((node, index) => node?.gate ? [index] : []);
+  if (!nodes.every(Boolean) || gates.length > 1 || (gates.length && gates[0] !== nodes.length - 1)) return undefined;
+  return { label, nodes: nodes as NonNullable<WorkflowLens["run"]>["nodes"] };
 }
 
 function parseLensStage(value: unknown): NonNullable<WorkflowLens["stages"]>[number] | undefined {

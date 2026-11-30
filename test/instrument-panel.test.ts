@@ -9,7 +9,7 @@ import { darkTheme, stripAnsi, styleToken, type SessionsTheme } from "../src/tui
 import type { RuntimeSession } from "../src/core/types.js";
 import { usageFixture, USAGE_NOW } from "./usage-fixture.js";
 import { parseWorkflowEntry } from "../src/core/heartbeat.js";
-import { ORCHESTRATION_EPIC_ENTRY, ORCHESTRATION_TICKET_ENTRY } from "./fixtures/orchestration.js";
+import { ORCHESTRATION_EPIC_ENTRY, ORCHESTRATION_RUN_ENTRY, ORCHESTRATION_TICKET_ENTRY } from "./fixtures/orchestration.js";
 
 const NOW = USAGE_NOW;
 const mocha: SessionsTheme = {
@@ -902,8 +902,8 @@ test("orchestrator lenses render DOING, a rail-free WHERE with summary, and the 
     assert.equal(list[0], "TIX      ✓ 2 earlier");
     assert.ok(list.includes("◉ sfcity-012 EX") && list.includes("! sfcity-014 parked"), list.join("\n"));
   }
-  assert.equal(where(epic, 130), "WHERE    ▰▱▱▱▱▱▱▱ 2/24 committed · 2 running · 1 parked · 19 queued");
-  // The summary drops first, then the meter.
+  // The run's nodes replace the summary; the meter drops before the count.
+  assert.equal(where(epic, 130), "WHERE    ▰▱▱▱▱▱▱▱ 2/24 committed");
   assert.equal(where(epic, 100), "WHERE    ▰▱▱▱▱▱▱▱ 2/24 committed");
   assert.equal(where(epic, 30), "WHERE    2/24 committed");
   assert.equal(where(single, 120), "WHERE    PL✓ EX✓ RV◉ RF· CM· │ 2 gates ✓");
@@ -911,4 +911,70 @@ test("orchestrator lenses render DOING, a rail-free WHERE with summary, and the 
   assert.ok(card.some((line) => /DOING +Waiting for the runner to finish review/.test(line)), card.join("\n"));
   // The roster line names what the orchestrator is doing.
   assert.ok(rosterPlain(render([epic, single], { width: 160, selectedId: "epic" })).some((line) => /Waiting for the runner/.test(line)));
+});
+
+test("an orchestrator's run leads its row as ticket nodes and shows every id on its card", () => {
+  const lensOf = (entry: unknown) => (parseWorkflowEntry(entry) as { lens: NonNullable<RuntimeSession["lens"]> }).lens;
+  const run = session("run", { title: "Web parity epic", lens: lensOf(ORCHESTRATION_RUN_ENTRY) });
+  const other = session("other", { title: "Other", status: "idle", acknowledgedAt: NOW });
+  for (const width of [80, 130]) {
+    const layout = render([run, other], { width, height: 40, selectedId: "run" });
+    const rows = moduleLines(layout, "run").map((line) => line.replace(/^▌/u, " "));
+    // The nodes take the whole line: no meter at its right edge.
+    assert.equal(rows[1]!.trim(), "RUN      ✓✓ ◉ 003 EX ◉ 004 RV ! 005 · ◇ PR #41", rows.join("\n"));
+    // A run names no step, so the title row is the one the session shows without it.
+    const { run: _run, ...plain } = run.lens!;
+    assert.equal(rows[0], moduleLines(render([{ ...run, lens: plain }, other], { width, height: 40, selectedId: "run" }), "run")[0]!.replace(/^▌/u, " "));
+    const card = cardText(layout).map((line) => line.replace(/^▌/u, " ").trim());
+    const where = card.findIndex((line) => line.startsWith("WHERE"));
+    const nodes = card.findIndex((line) => line.startsWith("RUN"));
+    const doing = card.findIndex((line) => line.startsWith("DOING"));
+    assert.equal(card[where], "WHERE    ▰▰▰▱▱▱▱▱ 2/6 committed", card.join("\n"));
+    // WHERE stays first, docked or beside the list, and the run sits above DOING with every id.
+    assert.ok(where < nodes && nodes < doing, card.join("\n"));
+    assert.equal(card.slice(nodes, doing).join(" "), "RUN      ✓ 001  ✓ 002  ◉ 003 EX  ◉ 004 RV  ! 005  · 006  ◇ PR #41");
+  }
+  // Details adds nothing of the run: the card above already shows it.
+  const details = cardText(render([run, other], { width: 80, height: 60, selectedId: "run", workspaceEvidenceVisible: true }));
+  assert.equal(details.filter((line) => /RUN|✓✓|◉ 003/.test(line)).length, 1, details.join("\n"));
+  // A narrower card wraps between nodes, with the rest hanging at the value column.
+  const narrow = cardText(render([run, other], { width: 100, height: 40, selectedId: "run" }));
+  const at = narrow.findIndex((line) => /^ *RUN /.test(line));
+  assert.deepEqual(narrow.slice(at, at + 2).map((line) => line.trimEnd()), ["    RUN      ✓ 001  ✓ 002  ◉ 003 EX  ◉ 004 RV", "             ! 005  · 006  ◇ PR #41"]);
+  // The parked mark reads in bold text, not the request color.
+  const unselected = render([run, other], { width: 130, height: 40, selectedId: "other" });
+  const status = rosterRaw(unselected)[unselected.rowTargets.findIndex((target) => target?.kind === "session" && target.id === "run") + 1]!;
+  assert.ok(status.includes(`\u001b[1m${styleToken(mocha, "text", " !")}`), JSON.stringify(status));
+  assert.ok(!status.includes(`${tone("warning")}!`), JSON.stringify(status));
+});
+
+test("twenty-four tickets fit the 50-cell row, and the card wraps every id", () => {
+  const lens = (parseWorkflowEntry(ORCHESTRATION_EPIC_ENTRY) as { lens: NonNullable<RuntimeSession["lens"]> }).lens;
+  const requestId = ORCHESTRATION_EPIC_ENTRY.orchestration.tickets[4]!.requestId!;
+  const blocked = { ...request("blocked", "sfcity-014 parked · Which tile CDN?"), context: { version: 1 as const, updatedAt: NOW, attention: { kind: "blocked" as const, requestId, text: "sfcity-014 parked · Which tile CDN?" } } };
+  const epic = session("epic", { title: "Pixel Map Review", lens, ...blocked });
+  const other = session("other", { title: "Other", status: "idle", acknowledgedAt: NOW });
+  const ids = (card: string[]) => card.join(" ").match(/[✓◉!·] \d{3}\b/g) ?? [];
+  for (const width of [80, 130]) {
+    const layout = render([epic, other], { width, height: 50, selectedId: "epic" });
+    // The request still leads the row.
+    assert.match(moduleLines(layout, "epic")[1]!, /^▌? *BLK +sfcity-014 parked/);
+    assert.equal(ids(cardText(layout)).length, 24, cardText(layout).join("\n"));
+  }
+  const read = session("epic", { title: "Pixel Map Review", lens, ...blocked, dismissedRequestId: requestId });
+  for (const width of [80, 130, 160]) {
+    const layout = render([read, other], { width, height: 50, selectedId: "epic" });
+    const line = moduleLines(layout, "epic")[1]!.replace(/^▌/u, " ");
+    assert.equal(line.trim(), "RUN      ✓✓ ◉ 012 EX ◉ 013 RV ! 014 ·19", `${width}`);
+    assert.ok(visibleWidth(line) <= 50, line);
+    assert.equal(ids(cardText(layout)).length, 24);
+    assert.ok(!cardText(layout).some((card) => /2 running/.test(card)));
+  }
+  // An older producer's lens without a run keeps the summary on WHERE and the DOING row.
+  const { run: _run, ...older } = lens;
+  const plain = session("epic", { title: "Pixel Map Review", lens: older, ...blocked, dismissedRequestId: requestId });
+  const layout = render([plain, other], { width: 130, height: 50, selectedId: "epic" });
+  assert.match(moduleLines(layout, "epic")[1]!, /DOING +Running 2 tickets/);
+  assert.ok(cardText(layout).some((line) => line.includes("WHERE    ▰▱▱▱▱▱▱▱ 2/24 committed · 2 running · 1 parked · 19 queued")), cardText(layout).join("\n"));
+  assert.ok(!cardText(layout).some((line) => /^ *RUN /.test(line)));
 });

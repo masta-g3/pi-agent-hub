@@ -4,8 +4,8 @@ import { quotaSegment } from "./usage-view.js";
 import { sliceByColumn, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { plainTerminalText } from "../core/terminal-text.js";
 import { rowLead } from "../core/row-lead.js";
-import { fitStepper, workflowStepper } from "../core/stepper.js";
-import type { SessionAction, WorkflowLens, WorkflowLensState, WorkflowModeDisplay, WorkflowRuntimeSnapshot } from "../core/types.js";
+import { fitRun, fitStepper, runParts, workflowStepper, type StepperPart } from "../core/stepper.js";
+import type { SessionAction, WorkflowLens, WorkflowLensRun, WorkflowLensState, WorkflowModeDisplay, WorkflowRuntimeSnapshot } from "../core/types.js";
 import { alwaysExpanded, type CockpitTier, type RenderModel, type RenderSession, type RenderWorkspace } from "./render-model.js";
 import { ageLabel } from "./age.js";
 import { renderMarkdown } from "./conversation.js";
@@ -1044,8 +1044,8 @@ function renderSessionList(model: RenderModel, width: number, styles: LayoutStyl
       }
       if (workspace.evidenceVisible) {
         for (const block of blocks) {
-          // The card above already shows the stepper, the count and DOING: of the workflow block only its step line is new here.
-          const detail = block.key === "identity" ? block.lines.slice(1, -1) : block.key === "workflow" ? block.lines.slice(0, 1) : block.key === "lifecycle" ? block.lines : [];
+          // The card above already shows the stepper or run, the count and DOING: of the workflow block only its step line is new here.
+          const detail = block.key === "identity" ? block.lines.slice(1, -1) : block.key === "workflow" ? block.lines.slice(0, block.stepLines ?? 0) : block.key === "lifecycle" ? block.lines : [];
           for (const line of detail) append(line);
         }
         for (const line of workspaceEvidenceLines(workspace, contentWidth, model.now, rowStyles)) append(line);
@@ -1646,6 +1646,8 @@ interface WorkspaceRendered {
 
 interface WorkspaceBlock extends WorkspaceRendered {
   key: "identity" | "closure" | "request" | "receipt" | "task" | "workflow" | "guidance" | "lifecycle" | "actions" | "evidence";
+  /** How many of the workflow block's leading lines Details adds; the card above shows the rest. */
+  stepLines?: number;
 }
 
 function renderFocusedPanel(title: string, context: string[], panel: NonNullable<RenderWorkspace["panel"]>, width: number, maxRows: number | undefined, styles: LayoutStyles, indent = "", retained: string[] = []): { lines: string[]; panelViewport: PanelViewport; fallback: boolean } {
@@ -1713,11 +1715,14 @@ function actionWorkspaceBlocks(workspace: RenderWorkspace, width: number, now: n
   const task = block("task", taskText ? wrapWords(taskText, width, width).slice(0, width >= 40 ? 3 : 2) : []);
   // A child names its own workflow step when it runs one, else its owner's.
   const workflowSession = session.kind === "subagent" && !session.workflow ? workspace.owner ?? session : session;
+  const stepLine = workspaceWorkflowLine(workflowSession, styles);
   const workflow = block("workflow", [
-    ...workspaceWorkflowLine(workflowSession, styles),
+    ...stepLine,
     ...[stepperLine(session, width, styles, "full", false), boardProgressBar(session, styles)].filter(Boolean),
-    ...(workflowStepper(session.workflow) && session.workflow?.lens?.doing ? wrapWords(plainAttentionText(session.workflow.lens.doing), width, width) : []),
+    ...((workflowStepper(session.workflow) || lensRun(session)) && lensOf(session)?.doing ? wrapWords(plainAttentionText(lensOf(session)!.doing!), width, width) : []),
   ]);
+  // Without a step line the block starts with a run, which the card above already shows.
+  workflow.stepLines = stepLine.length || !lensRun(session) ? 1 : 0;
   const guidanceText = [session.error ? `Error ${glyphs.pendingStep} ${stripAnsi(session.error)}` : undefined, workspace.guidance].filter(Boolean).join(` ${glyphs.pendingStep} `);
   const lifecycleLines = session.worktreeLifecycle?.repositories?.flatMap((item) => {
     const state = item.state === "cleaned" ? `cleaned${item.outcome ? ` (${item.outcome})` : ""}` : item.state.replace(/-/gu, " ");
@@ -2366,18 +2371,54 @@ function lensProgress(lens: WorkflowLens | undefined): { completed: number; tota
   return lens?.progress && lens.progress.total > 0 ? lens.progress : undefined;
 }
 
+/** A lens run, shown only without a positioned stepper; its producer labels are plain. */
+function lensRun(session: RenderSession): WorkflowLensRun | undefined {
+  const run = workflowStepper(session.workflow) ? undefined : lensOf(session)?.run;
+  return run && { label: plainAttentionText(run.label), nodes: run.nodes.map((node) => ({ ...node, label: plainAttentionText(node.label) })) };
+}
+
+const styledParts = (parts: readonly StepperPart[], styles: LayoutStyles) => parts.map((part) => styles[part.tone](part.text)).join("");
+
 /**
- * The stepper: the current workflow step's nodes fitted to the width. As a field its label is the step's
- * name; the board, whose lane or workflow line already names the step, draws the nodes alone.
+ * The stepper: the current workflow step's nodes, or a lens run's tickets, fitted to one line. As a field its
+ * label is the step's name or the run's label; the board, whose lane or workflow line already names the step,
+ * draws a step's nodes alone, while a run names itself, since nothing else does.
  */
 function stepperLine(session: RenderSession, width: number, styles: LayoutStyles, form: "full" | "compact", labelled = true): string {
   const stepper = workflowStepper(session.workflow);
-  if (!stepper) return "";
-  const room = Math.max(1, width - (labelled ? FIELD_INDENT.length : 0));
-  const value = truncate(fitStepper(stepper.stages.map((stage) => ({ ...stage, label: plainAttentionText(stage.label) })), stepper.pass, room, form, glyphs)
-    .map((part) => styles[part.tone](part.text)).join(""), room);
-  // A producer's step name is cut to the label column, so it cannot push the nodes off the line.
-  return labelled ? `${fieldLabel(truncate(plainAttentionText(stepper.label), FIELD_LABEL_WIDTH), styles.accent)}${value}` : value;
+  const run = lensRun(session);
+  if (!stepper && !run) return "";
+  // A producer's label is cut to the label column, so it cannot push the nodes off the line.
+  const label = truncate(plainAttentionText((stepper ?? run)!.label), FIELD_LABEL_WIDTH);
+  const inline = run && !labelled ? `${styles.accent(label)} ` : "";
+  const room = Math.max(1, width - (labelled ? FIELD_INDENT.length : displayWidth(inline)));
+  const parts = stepper ? fitStepper(stepper.stages.map((stage) => ({ ...stage, label: plainAttentionText(stage.label) })), stepper.pass, room, form, glyphs) : fitRun(run!, room, glyphs);
+  const value = truncate(styledParts(parts, styles), room);
+  return labelled ? `${fieldLabel(label, styles.accent)}${value}` : `${inline}${value}`;
+}
+
+/** A lens run on the selected card: every ticket with its label, wrapped between nodes at the value column. */
+function runFieldLines(session: RenderSession, width: number, styles: LayoutStyles): FieldLine[] {
+  const run = lensRun(session);
+  if (!run) return [];
+  const room = Math.max(1, width - FIELD_INDENT.length);
+  const nodes: StepperPart[][] = [];
+  for (const part of runParts(run, glyphs)) {
+    if (part.start || !nodes.length) nodes.push([]);
+    nodes.at(-1)!.push(part);
+  }
+  const rows: string[] = [];
+  let row: StepperPart[] = [];
+  const cells = (parts: readonly StepperPart[]) => parts.reduce((sum, part) => sum + displayWidth(part.text), 0);
+  for (const node of nodes) {
+    if (row.length && cells(row) + cells(node) > room) {
+      rows.push(truncate(styledParts(row, styles), room));
+      row = [];
+    }
+    row.push(...(row.length ? node : [{ ...node[0]!, text: node[0]!.text.trimStart() }, ...node.slice(1)]));
+  }
+  if (row.length) rows.push(truncate(styledParts(row, styles), room));
+  return fieldLines(truncate(run.label, FIELD_LABEL_WIDTH), styles.accent, rows, [1]);
 }
 
 /**
@@ -2394,7 +2435,8 @@ function whereLine(session: RenderSession, width: number, styles: LayoutStyles, 
   if (!(workflow && step) && !lens) return "";
   const mode = activeWorkflowMode(session);
   const progress = lensProgress(lens);
-  const stepped = Boolean(workflowStepper(session.workflow));
+  // A run's nodes say what stages, a pass or a summary would; its count stays.
+  const stepped = Boolean(workflowStepper(session.workflow) || lens?.run);
   const stageParts = stepped ? [] : lens?.stages?.map(({ label, state }) =>
     `${styles.muted(label)}${styles[state === "done" ? "success" : state === "active" ? "accent" : "dim"](state === "done" ? glyphs.ready : state === "active" ? glyphs.activeStep : glyphs.pendingStep)}`) ?? [];
   const stages = stageParts.join(" ");
@@ -2586,7 +2628,8 @@ function rosterLines(session: RenderSession, width: number, styles: LayoutStyles
   // On one line the list names a request; the selected session's card states it whole.
   } else if (lead?.kind === "request") prose(requestLabel(lead.attention.kind), styles.warning, plainAttentionText(lead.attention.title ?? lead.attention.text), styles.text, 0, 1);
   else if (lead?.kind === "error") prose("ERR", styles.error, lead.text, styles.text, 0, wrap?.text ?? 1);
-  else if (lead?.kind === "stepper") lines.push({ line: stepper, priority: 1, stepper: true });
+  // Only a positioned stepper names the workflow step, so only its title row leaves the step short out.
+  else if (lead?.kind === "stepper") lines.push({ line: stepper, priority: 1, ...(workflowStepper(session.workflow) ? { stepper: true as const } : {}) });
   else if (lead?.kind === "doing") prose("DOING", live ? styles.live : styles.muted, plainAttentionText(lead.text), styles.text, 1, wrap?.other ?? 1);
   else if (lead?.kind === "next") prose("NEXT", styles.muted, plainAttentionText(lead.text), styles.text, 2, wrap?.other ?? 1);
   else if (lead?.kind === "done") prose("DONE", styles.muted, plainAttentionText(lead.text), styles.text, 2, wrap?.other ?? 1);
@@ -2661,10 +2704,12 @@ function detailFieldSections(session: RenderSession, width: number, styles: Layo
   // Position first: the workflow rail, then the nodes inside the current step. The short dock shows its
   // first rows only, and the stepper already names the step, so there the rail follows the live call.
   const where = options.replying ? "" : whereLine(session, width, styles, options.terminalWidth);
-  const stepper = options.replying ? "" : stepperLine(session, width, styles, "full");
-  const railLast = compact && Boolean(stepper);
+  const positioned = !options.replying && Boolean(workflowStepper(session.workflow));
+  const stepper = options.replying ? [] : positioned ? [{ line: stepperLine(session, width, styles, "full"), priority: 1 }] : runFieldLines(session, width, styles);
+  // A run has no rail to move: its card keeps WHERE first.
+  const railLast = compact && positioned;
   if (where && !railLast) lines.push({ line: where, priority: 3 });
-  if (stepper) lines.push({ line: stepper, priority: 1 });
+  lines.push(...stepper);
   // The producer's DOING replaces the progress note; without one the side pane shows the agent's own
   // summary here and the short dock shows it after the live call.
   const doing = lensOf(session)?.doing;

@@ -5,7 +5,7 @@ import type { SessionSection } from "../core/session-bucket.js";
 import { plainTerminalText } from "../core/terminal-text.js";
 import type { RuntimeSession, SessionAttentionKind, SessionClosure, SessionStatus, WorkflowLensState } from "../core/types.js";
 import { rowLead } from "../core/row-lead.js";
-import { fitStepper, workflowStepper, type StepperPart } from "../core/stepper.js";
+import { fitRun, fitStepper, runParts, workflowStepper, type StepperPart } from "../core/stepper.js";
 import { unicode } from "../tui/glyphs.js";
 import { contextPercent } from "../core/heartbeat.js";
 import { primaryWorktree } from "../core/worktree.js";
@@ -130,6 +130,11 @@ const LINE_CHARS = 240;
  * label column; a card wraps between nodes, so it takes every label of a short plan.
  */
 const ROW_STEPPER_CELLS = 28;
+/**
+ * A run's row keeps its gate, so it takes the cells the narrowest row holds with a classic scrollbar (a 340px phone,
+ * the 900px sidebar), which is also the room `fitRun()`'s last rung always fits. A positioned stepper keeps 28.
+ */
+const ROW_RUN_CELLS = 25;
 const CARD_STEPPER_CELLS = 72;
 /** Steps past this many get a board heading only when a parent is on them. */
 const BOARD_EMPTY_STEPS = 12;
@@ -265,9 +270,20 @@ function ticketCopyOf(row: RuntimeSession): string | undefined {
   return ticket.ticketSubtitle ?? ticket.ticketDescription;
 }
 
-/** The stepper the dashboard draws for this session, fitted to `cells`; producer labels are plain and bounded. */
+/** A lens run, shown only without a positioned stepper. */
+const lensRun = (row: RuntimeSession) => workflowStepper(row.workflow) ? undefined : (row.workflow?.lens ?? row.lens)?.run;
+
+/**
+ * The stepper the dashboard draws for this session, fitted to `cells`; producer labels are plain and bounded. A
+ * lens run is fitted to one line for the row and sent whole for the card, which wraps between nodes.
+ */
 function stepperOf(row: RuntimeSession, cells: number, form: "full" | "compact"): InboxStepper | undefined {
   const stepper = workflowStepper(row.workflow);
+  const run = lensRun(row);
+  if (run) {
+    const plain = { label: boundedText(run.label, 16) ?? "", nodes: run.nodes.map((node) => ({ ...node, label: boundedText(node.label, 24) ?? "" })) };
+    return { label: plain.label, parts: form === "full" ? runParts(plain, unicode) : fitRun(plain, Math.min(cells, ROW_RUN_CELLS), unicode) };
+  }
   if (!stepper) return undefined;
   const stages = stepper.stages.map((stage) => ({ ...stage, label: boundedText(stage.label, 40) ?? "" }));
   return { label: boundedText(stepper.label, TITLE_CHARS) ?? "", parts: fitStepper(stages, stepper.pass, cells, form, unicode) };
@@ -282,7 +298,7 @@ function statusLine(row: RuntimeSession, descendants: readonly RuntimeSession[],
     error: row.status === "error" && row.error ? plainTerminalText(row.error) : "",
     live: running(row),
     activity: row.activity,
-    stepper: Boolean(workflowStepper(row.workflow)),
+    stepper: Boolean(workflowStepper(row.workflow) || lensRun(row)),
     doing: (row.workflow?.lens ?? row.lens)?.doing,
     next: row.context?.progress?.next,
     child: child && { agentName: child.agentName ?? "subagent", ...(child.taskPreview?.trim() ? { taskPreview: child.taskPreview } : {}) },

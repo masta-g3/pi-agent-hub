@@ -377,6 +377,44 @@ test("lens summary is a bounded optional field", () => {
   }
 });
 
+test("a lens run parses its nodes and gate, and any malformed part drops only the run", () => {
+  const base = { steps: [{ id: "execute", short: "EX" }], activeIndex: 0, updatedAt: 1_000 };
+  const RUN = { label: "RUN", nodes: [
+    { label: "001", state: "done" }, { label: "003 EX", state: "active" }, { label: "005", state: "attention" },
+    { label: "006", state: "pending" }, { label: "PR #41", state: "pending", gate: true },
+  ] };
+  const parse = (run: unknown) => parseWorkflowSnapshot({ ...base, lens: { ...LENS, run } })?.lens;
+  assert.deepEqual(parse(RUN)?.run, RUN);
+  assert.deepEqual(parse({ label: "RUN", nodes: [{ label: "001", state: "done", gate: "yes", extra: 1 }] })?.run, { label: "RUN", nodes: [{ label: "001", state: "done" }] });
+  assert.equal(parse({ label: "RUN", nodes: Array.from({ length: 32 }, () => ({ label: "1", state: "done" })) })?.run?.nodes.length, 32);
+  assert.deepEqual(parse({ label: "RUN", nodes: [{ label: "PR", state: "active", gate: true }] })?.run?.nodes, [{ label: "PR", state: "active", gate: true }]);
+  const node = (label: string, state = "done") => ({ label: "RUN", nodes: [{ label, state }] });
+  for (const run of [
+    { ...RUN, label: "R".repeat(17) }, { ...RUN, label: " " }, { label: "RUN", nodes: [] }, { label: "RUN" },
+    { label: "RUN", nodes: Array.from({ length: 33 }, () => ({ label: "1", state: "done" })) },
+    node("001", "skipped"), node("x".repeat(25)), node(""), "RUN",
+    // One gate only, and last.
+    { label: "RUN", nodes: [{ label: "PR", state: "pending", gate: true }, { label: "001", state: "done" }] },
+    { label: "RUN", nodes: Array.from({ length: 32 }, () => ({ label: "PR", state: "pending", gate: true })) },
+  ]) {
+    const lens = parse(run);
+    assert.equal(lens?.run, undefined, JSON.stringify(run).slice(0, 60));
+    assert.equal(lens?.pass, 2);
+    assert.equal(lens?.list?.label, "PLAN");
+  }
+});
+
+test("a lens-only run survives computed status and retention", () => {
+  const now = 10_000;
+  const lens = { progress: { completed: 2, total: 6, unit: "committed" }, run: { label: "RUN", nodes: [{ label: "001", state: "done" as const }, { label: "PR", state: "pending" as const, gate: true as const }] } };
+  const session: ManagedSession = { id: "api", title: "api", cwd: "/tmp/api", group: "default", tmuxSession: "pi-agent-hub-api", status: "running", createdAt: 1, updatedAt: 1 };
+  const heartbeat = parseHeartbeat({ ...core, state: "running", stateSince: now - 100, updatedAt: now, lens }, "api")!;
+  assert.deepEqual(heartbeat.lens, lens);
+  const updated = applyComputedStatus(session, { status: "running" }, now, heartbeat);
+  const stale = applyComputedStatus({ ...updated, status: "stopped" }, { status: "stopped" }, now + 60_000, { ...heartbeat, updatedAt: 0 });
+  assert.deepEqual(stale.lens, lens);
+});
+
 test("a Rules entry without a step parses as a lens alone, with no position", () => {
   const epic = parseWorkflowEntry(ORCHESTRATION_EPIC_ENTRY);
   assert.deepEqual(Object.keys(epic ?? {}), ["lens"]);

@@ -1,9 +1,9 @@
 import { visibleWidth } from "@earendil-works/pi-tui";
-import type { WorkflowLensStage, WorkflowRuntimeSnapshot } from "./types.js";
+import type { WorkflowLensRun, WorkflowLensStage, WorkflowRuntimeSnapshot } from "./types.js";
 
 /** The marks a stepper draws: a node and a gate in each state, and the mark of a cut label. Each is one cell. */
 export interface StepperMarks {
-  ready: string; activeStep: string; pendingStep: string;
+  ready: string; activeStep: string; pendingStep: string; blocked: string;
   gateDone: string; gateActive: string; gatePending: string;
   ellipsis: string;
 }
@@ -19,7 +19,8 @@ export function workflowStepper(workflow: WorkflowRuntimeSnapshot | undefined): 
   return { label: (step.label ?? step.short).toUpperCase(), stages, ...(workflow!.lens?.pass ? { pass: workflow!.lens.pass } : {}) };
 }
 
-export type StepperTone = "text" | "muted" | "accent" | "dim";
+/** `strong` is bold text where the renderer has a bold weight. */
+export type StepperTone = "text" | "muted" | "accent" | "dim" | "strong";
 /** One run of same-toned text. `start` marks the first part of a node, where a line may break. */
 export interface StepperPart { text: string; tone: StepperTone; start?: true }
 
@@ -129,4 +130,83 @@ function cutToCells(text: string, cells: number, ellipsis: string): string {
     kept += char;
   }
   return kept ? `${kept}${ellipsis}` : "";
+}
+
+type RunNode = WorkflowLensRun["nodes"][number];
+const RUN_MARK_TONES: Record<RunNode["state"], StepperTone> = { done: "text", active: "accent", pending: "dim", attention: "strong" };
+const RUN_LABEL_TONES: Record<RunNode["state"], StepperTone> = { done: "muted", active: "accent", pending: "dim", attention: "text" };
+
+function runMark(node: RunNode, glyphs: StepperMarks): string {
+  if (node.gate) return node.state === "done" ? glyphs.gateDone : node.state === "active" ? glyphs.gateActive : glyphs.gatePending;
+  return node.state === "done" ? glyphs.ready : node.state === "active" ? glyphs.activeStep : node.state === "pending" ? glyphs.pendingStep : glyphs.blocked;
+}
+const gateTone = (node: RunNode): StepperTone => node.state === "done" ? "text" : node.state === "active" ? "accent" : "dim";
+
+/** A run's card form: every node with its label, two cells apart, each starting at a `start` part. */
+export function runParts(run: WorkflowLensRun, glyphs: StepperMarks): StepperPart[] {
+  return run.nodes.flatMap((node, index): StepperPart[] => [
+    { text: `${index ? "  " : ""}${runMark(node, glyphs)}`, tone: node.gate ? gateTone(node) : RUN_MARK_TONES[node.state], start: true },
+    { text: ` ${node.label}`, tone: node.gate ? gateTone(node) : RUN_LABEL_TONES[node.state] },
+  ]);
+}
+
+/**
+ * A run on one line, nodes one cell apart. Done and queued tickets are bare marks in runs, a run longer than
+ * three a mark and a number; running and parked tickets are kept, each with its own mark. Each rung gives up
+ * more and takes the first that fits: the gate's label, the kept labels' last word (the step short), the kept
+ * labels, node order (done and queued tickets as one count each around the kept marks), then every state as
+ * one count. The last rung always fits 25 cells; a narrower room gets it cut by the caller.
+ */
+export function fitRun(run: WorkflowLensRun, room: number, glyphs: StepperMarks): StepperPart[] {
+  const tickets = run.nodes.filter((node) => !node.gate);
+  const gates = run.nodes.filter((node) => node.gate);
+  const kept = (node: RunNode) => node.state === "active" || node.state === "attention";
+  type Group = [string, StepperTone][];
+  const count = (nodes: readonly RunNode[]): Group => nodes.length
+    ? [[`${runMark(nodes[0]!, glyphs)}${nodes.length > 1 ? nodes.length : ""}`, RUN_MARK_TONES[nodes[0]!.state]]] : [];
+  // Neighbours of one state join into a group; bare done and queued groups longer than three become a count.
+  const joined = (nodes: readonly RunNode[], labels: "whole" | "cut" | "none"): Group[] => {
+    const groups: Array<{ state: RunNode["state"]; marks: number; labelled?: string }> = [];
+    for (const node of nodes) {
+      if (kept(node) && labels !== "none") {
+        groups.push({ state: node.state, marks: 1, labelled: labels === "whole" || !node.label.includes(" ") ? node.label : node.label.slice(0, node.label.lastIndexOf(" ")) });
+      } else if (groups.at(-1)?.state === node.state && groups.at(-1)!.labelled === undefined) groups.at(-1)!.marks += 1;
+      else groups.push({ state: node.state, marks: 1 });
+    }
+    return groups.map(({ state, marks, labelled }): Group => {
+      const mark = runMark({ label: "", state }, glyphs);
+      if (labelled !== undefined) return [[mark, RUN_MARK_TONES[state]], [` ${labelled}`, RUN_LABEL_TONES[state]]];
+      const counted = !kept({ label: "", state }) && marks > STEPPER_RUN;
+      return [[counted ? `${mark}${marks}` : mark.repeat(marks), RUN_MARK_TONES[state]]];
+    });
+  };
+  const gate = (labelled: boolean): Group[] => gates.map((node) => [[runMark(node, glyphs), gateTone(node)], ...(labelled ? [[` ${node.label}`, gateTone(node)] as [string, StepperTone]] : [])]);
+  const keptMarks = (): Group => {
+    // Kept marks join with no gap at all; same-state neighbours share one part.
+    const group: Group = [];
+    for (const node of tickets.filter(kept)) {
+      const tone = RUN_MARK_TONES[node.state];
+      if (group.at(-1)?.[1] === tone) group.at(-1)![0] += runMark(node, glyphs);
+      else group.push([runMark(node, glyphs), tone]);
+    }
+    return group;
+  };
+  const byState = (state: RunNode["state"]) => tickets.filter((node) => node.state === state);
+  const rungs: Group[][] = [
+    [...joined(tickets, "whole"), ...gate(true)],
+    [...joined(tickets, "whole"), ...gate(false)],
+    [...joined(tickets, "cut"), ...gate(false)],
+    [...joined(tickets, "none"), ...gate(false)],
+    [count(byState("done")), keptMarks(), count(byState("pending")), ...gate(false)],
+    [count(byState("done")), count(byState("active")), count(byState("attention")), count(byState("pending")), ...gate(false)],
+  ];
+  // A group is one node: its first part starts it, so the web page adds no gap inside it.
+  const partsOf = (groups: Group[]): StepperPart[] => groups.filter((group) => group.length).flatMap((group, index) =>
+    group.map(([text, tone], at): StepperPart => ({ text: `${index && !at ? " " : ""}${text}`, tone, ...(at ? {} : { start: true as const }) })));
+  let parts: StepperPart[] = [];
+  for (const rung of rungs) {
+    parts = partsOf(rung);
+    if (parts.reduce((sum, part) => sum + visibleWidth(part.text), 0) <= room) break;
+  }
+  return parts;
 }

@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import { buildInboxSnapshot, inboxChild, inboxDetail } from "../src/web/inbox.js";
 import { buildDashboardProjection } from "../src/tui/render-model.js";
 import type { RuntimeSession, SessionAttention } from "../src/core/types.js";
+import { parseWorkflowEntry } from "../src/core/heartbeat.js";
+import { ORCHESTRATION_RUN_ENTRY } from "./fixtures/orchestration.js";
 
 const NOW = 10_000_000;
 
@@ -233,6 +235,32 @@ test("the card carries the stepper with every label, the list's count, and stage
   assert.deepEqual(card.list!.progress, { completed: 1, total: 3 });
   const plain = inboxDetail([session("lens", { status: "running", lens: { stages: [{ label: "PL", state: "done" }, { label: "EX", state: "active" }], pass: 3, list: { ...list, progress: undefined } } })], "lens", NOW)!.card;
   assert.deepEqual([plain.stepper, plain.stages?.length, plain.pass, plain.list!.progress], [undefined, 2, 3, undefined]);
+});
+
+test("an orchestrator's run leads its row as ticket nodes and fills the summary with every id", () => {
+  const lens = (parseWorkflowEntry(ORCHESTRATION_RUN_ENTRY) as { lens: NonNullable<RuntimeSession["lens"]> }).lens;
+  const run = session("run", { status: "running", lens });
+  const row = buildInboxSnapshot([run], NOW).tiers[0]!.sessions[0]!;
+  assert.equal(row.line, undefined);
+  assert.equal(row.stepper!.label, "RUN");
+  assert.equal(stepperText(row.stepper), "✓✓ ◉ 003 ◉ 004 ! 005 · ◇");
+  // The parked mark reads in bold text: the page has no tone for a request on a node.
+  assert.deepEqual(row.stepper!.parts.find((part) => part.text.includes("!")), { text: " !", tone: "strong", start: true });
+  const card = inboxDetail([run], "run", NOW)!.card;
+  assert.equal(stepperText(card.stepper), "✓ 001  ✓ 002  ◉ 003 EX  ◉ 004 RV  ! 005  · 006  ◇ PR #41");
+  assert.equal(card.stepper!.parts.filter((part) => part.start).length, 7);
+  // The nodes say what the summary would; the count stays on the readout.
+  assert.deepEqual([card.summary, card.stages, card.pass], [undefined, undefined, undefined]);
+  assert.deepEqual(row.progress, { completed: 2, total: 6 });
+  // A dense run keeps its gate within the 25 cells the narrowest row holds.
+  const dense = { label: "RUN", nodes: [...Array.from({ length: 22 }, (_, index) => ({ label: String(index + 1).padStart(3, "0"), state: "active" as const })),
+    { label: "023", state: "attention" as const }, { label: "024", state: "pending" as const }, { label: "PR #41", state: "pending" as const, gate: true as const }] };
+  const denseRow = buildInboxSnapshot([session("dense", { status: "running", lens: { run: dense } })], NOW).tiers[0]!.sessions[0]!;
+  assert.equal(stepperText(denseRow.stepper), "◉22 ! · ◇");
+  // A request still takes the row.
+  const asking = session("ask", { status: "waiting", lens, context: { version: 1, updatedAt: 10, attention: { requestId: "r", kind: "blocked", text: "Which CDN?" } } });
+  const blocked = buildInboxSnapshot([asking], NOW).tiers[0]!.sessions[0]!;
+  assert.deepEqual([blocked.line?.label, blocked.stepper], ["BLK", undefined]);
 });
 
 test("the card carries the dashboard card's fields, bounded, windowed and without empty values", () => {
