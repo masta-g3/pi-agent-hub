@@ -61,7 +61,7 @@ test("the selected card shows the task in primary text and DOING under a request
   const task = layout.lines.find(line => stripAnsi(line).includes("Replace shell runner"))!;
   assert.ok(!task.includes(styleToken(darkTheme, "muted", "Replace")), "task is not muted on the selected card");
   const ask = rows.findIndex(row => /ASK /.test(row));
-  const doing = rows.findIndex(row => /DOING {2}Clarifying scope/.test(row));
+  const doing = rows.findIndex(row => /DOING {4}Clarifying scope/.test(row));
   assert.ok(ask >= 0 && doing > ask, rows.join("\n"));
   const working = { ...asking, status: "running" as const, context: { ...asking.context!, attention: undefined } };
   assert.match(text(render(120, {}, undefined, working)), /Clarifying scope/);
@@ -92,7 +92,7 @@ test("selected modules name their steps in their own readout, wherever they sit"
   // The roster row names only the current step; the card's WHERE line names them all.
   assert.match(rows[top]!, /Workflow Rewrite Plan.* PL +now$/);
   assert.doesNotMatch(rows.join("\n"), /WHERE|PL◉/);
-  assert.ok(pane(layout).some(row => /WHERE {2}PL◉ EX·/.test(row)), layout.lines.map(stripAnsi).join("\n"));
+  assert.ok(pane(layout).some(row => /WHERE {4}PL◉ EX·/.test(row)), layout.lines.map(stripAnsi).join("\n"));
   const other: RuntimeSession = { ...asking, id: "first", title: "First card", status: "running", context: undefined, lastActivityAt: now + 10 };
   const lower = renderSessions(buildRenderModel({ sessions: [other, { ...asking, status: "running", context: undefined }], selectedId: "s", width: 120, height: 30, now, guidanceHidden: true }), darkTheme);
   const lowerTop = roster(lower).findIndex(row => /^▌ +\S/.test(row));

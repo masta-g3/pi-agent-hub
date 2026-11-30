@@ -35,15 +35,21 @@ export interface WorkflowSnapshot {
 
 export type WorkflowLensState = "done" | "active" | "pending" | "attention" | "skipped";
 
-/** What the active step is doing, where it stands, and one list; every field is optional and step-agnostic. */
+export interface WorkflowLensCount { completed: number; total: number }
+
+/** A node of the active step: `progress` is its own count, and a gate is a check that ends the step. */
+export interface WorkflowLensStage { label: string; state: "done" | "active" | "pending"; progress?: WorkflowLensCount; gate?: true }
+
+/** What the active step is doing, its nodes, and one list; every field is optional and step-agnostic. */
 export interface WorkflowLens {
   doing?: string;
-  stages?: { label: string; state: "done" | "active" | "pending" }[];
+  stages?: WorkflowLensStage[];
   progress?: { completed: number; total: number; unit?: string };
   pass?: number;
   /** Extra counts shown after the progress count on WHERE, such as `2 running · 1 parked`. */
   summary?: string;
-  list?: { label: string; head?: string; items: { state: WorkflowLensState; text: string }[]; before: number; after: number };
+  /** `progress` counts the whole list, hidden items included, for its head meter. */
+  list?: { label: string; head?: string; items: { state: WorkflowLensState; text: string }[]; before: number; after: number; progress?: WorkflowLensCount };
 }
 
 /** The ticket ids of an orchestration run a producer publishes, independent of its workflow position. */
@@ -60,21 +66,6 @@ export interface WorkflowActivityDisplay {
 export interface WorkflowRuntimeSnapshot extends WorkflowSnapshot {
   activeMode?: WorkflowModeDisplay;
   activity?: WorkflowActivityDisplay;
-  plan?: SessionPlanSummary;
-}
-
-export interface SessionPlanSummary {
-  phase?: {
-    title: string;
-    index: number;
-    count: number;
-  };
-  tasks?: {
-    completed: number;
-    total: number;
-  };
-  phases?: { completed: number; total: number; title?: string }[];
-  nextStep?: string;
 }
 
 /** One tool call an agent made: the tool's name and a short argument, never its output. */

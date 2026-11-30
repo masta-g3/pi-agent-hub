@@ -60,5 +60,5 @@ test("short lists step every row down together, and on one line a request shows 
   }
   assert.ok(seen.has("3,2") && seen.has("2,2"), [...seen.keys()].join(" | "));
   const line = rows({ height: seen.get("2,2")! }, "ready");
-  assert.match(line[1]!, /RDY {4}PR #6 mergeable/);
+  assert.match(line[1]!, /RDY {6}PR #6 mergeable/);
 });

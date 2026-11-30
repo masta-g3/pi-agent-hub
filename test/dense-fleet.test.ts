@@ -97,7 +97,7 @@ test("eight parents keep their activity line when every neighbor fits", () => {
   // One DOING status line each; WHERE lives only in the card.
   for (let index = 1; index < 8; index += 1) {
     assert.equal(continuations(layout, `s${index}`), 1);
-    assert.match(columns(layout, titleIndex(layout, `s${index}`) + 1).roster, new RegExp(`DOING {2}Working ${index}`));
+    assert.match(columns(layout, titleIndex(layout, `s${index}`) + 1).roster, new RegExp(`DOING {4}Working ${index}`));
   }
   assert.doesNotMatch(layout.lines.map((_line, row) => columns(layout, row).roster).join("\n"), /WHERE|PL✓/);
 });

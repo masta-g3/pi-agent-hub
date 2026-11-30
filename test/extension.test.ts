@@ -1116,16 +1116,15 @@ test("piAgentHubExtension bridges native name, generic context, activity, and pl
   const heartbeat = await heartbeatWithSessionManager({
     getBranch: () => [
       { type: "custom", customType: "pi-agent-hub-context", data: { version: 1, updatedAt: 4, ticket: { id: "metadata-redesign-001", subtitle: "Simplify session context", description: "Use one generic contract." }, attention: { requestId: "review-4", kind: "ready", text: "Review the result" } } },
-      { ...WORKFLOW_ENTRY, data: { ...WORKFLOW_ENTRY.data, activity: { id: "critic", label: "Reviewing implementation", pass: 2 }, plan: { phase: { title: "Hub bridge", index: 2, count: 4 }, tasks: { completed: 8, total: 11 }, phases: [{ completed: 3, total: 3 }, { completed: 5, total: 8 }], nextStep: "Wire settled heartbeat" }, lens: { doing: "Fixing findings", stages: [{ label: "review", state: "done" }, { label: "fix", state: "active" }], pass: 2 } } },
+      { ...WORKFLOW_ENTRY, data: { ...WORKFLOW_ENTRY.data, activity: { id: "critic", label: "Reviewing implementation", pass: 2 }, plan: { phase: { title: "Hub bridge", index: 2, count: 4 }, tasks: { completed: 8, total: 11 }, phases: [{ completed: 3, total: 3 }, { completed: 5, total: 8 }], nextStep: "Wire settled heartbeat" }, lens: { doing: "Fixing findings", stages: [{ label: "review", state: "done" }, { label: "fix", state: "active", progress: { completed: 1, total: 3 } }, { label: "accept", state: "pending", progress: { completed: 5, total: 5 }, gate: true }], pass: 2 } } },
     ],
   });
   assert.equal(heartbeat.piSessionName, "Canonical Name");
   assert.deepEqual(heartbeat.context?.ticket, { id: "metadata-redesign-001", subtitle: "Simplify session context", description: "Use one generic contract." });
   assert.deepEqual(heartbeat.context?.attention, { requestId: "review-4", kind: "ready", text: "Review the result" });
   assert.deepEqual(heartbeat.workflow?.activity, { id: "critic", label: "Reviewing implementation", pass: 2 });
-  assert.deepEqual(heartbeat.workflow?.plan?.tasks, { completed: 8, total: 11 });
-  assert.equal(heartbeat.workflow?.plan?.nextStep, "Wire settled heartbeat");
-  assert.deepEqual(heartbeat.workflow?.lens, { doing: "Fixing findings", stages: [{ label: "review", state: "done" }, { label: "fix", state: "active" }], pass: 2 });
+  assert.equal("plan" in (heartbeat.workflow ?? {}), false);
+  assert.deepEqual(heartbeat.workflow?.lens, { doing: "Fixing findings", stages: [{ label: "review", state: "done" }, { label: "fix", state: "active", progress: { completed: 1, total: 3 } }, { label: "accept", state: "pending", progress: { completed: 5, total: 5 }, gate: true }], pass: 2 });
 });
 
 test("piAgentHubExtension bridges optional producer mode display into heartbeat", async () => {
@@ -1184,25 +1183,12 @@ test("piAgentHubExtension omits malformed optional activity and plan for alterna
     assert.equal(heartbeat.workflow?.activity, undefined);
   }
 
-  const invalidPlans = [
-    {},
-    { tasks: { completed: 4, total: 3 } },
-    { phase: { title: "", index: 1, count: 2 } },
-    { phases: [{ completed: -1, total: 2 }] },
-    { phases: [{ completed: 3_000, total: 6_000 }, { completed: 2_000, total: 5_000 }] },
-    { nextStep: "x".repeat(241) },
-  ];
-  for (const plan of invalidPlans) {
-    const heartbeat = await heartbeatWithSessionManager({ getBranch: () => [{ type: "custom", customType: "workflow-runtime", data: { ...base, plan } }] });
-    assert.equal(heartbeat.workflow?.steps[heartbeat.workflow.activeIndex]?.id, "ship");
-    assert.equal(heartbeat.workflow?.plan, undefined);
-  }
-
+  // The producer's own `plan` is not part of the contract: Hub reads position from the lens.
   const partial = await heartbeatWithSessionManager({ getBranch: () => [{
     type: "custom", customType: "workflow-runtime",
-    data: { ...base, activity: { id: "", label: "bad" }, plan: { phase: { title: "bad", index: 3, count: 2 }, tasks: { completed: 2, total: 5 }, nextStep: "Publish result" } },
+    data: { ...base, activity: { id: "", label: "bad" }, plan: { tasks: { completed: 2, total: 5 }, nextStep: "Publish result" } },
   }] });
-  assert.deepEqual(partial.workflow?.plan, { tasks: { completed: 2, total: 5 }, nextStep: "Publish result" });
+  assert.equal("plan" in (partial.workflow ?? {}), false);
   assert.equal(partial.workflow?.activity, undefined);
 });
 

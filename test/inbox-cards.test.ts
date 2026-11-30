@@ -14,8 +14,7 @@ const asking: RuntimeSession = {
   context: { version: 1, updatedAt: now, ticket: { id: "cards-001", subtitle: "Taller fleet cards" },
     attention: { kind: "question", text: "Choose the boundary", requestId: "request" } },
   workflow: { updatedAt: now, activeIndex: 1,
-    steps: [{ id: "plan", short: "PL", label: "Plan" }, { id: "execute", short: "EX", label: "Execute" }, { id: "review", short: "RV", label: "Review" }],
-    plan: { tasks: { completed: 3, total: 8 } } },
+    steps: [{ id: "plan", short: "PL", label: "Plan" }, { id: "execute", short: "EX", label: "Execute" }, { id: "review", short: "RV", label: "Review" }] },
 };
 function render(width: number, height = 30, details = false, grouping: "project" | "stage" = "project") {
   const commands = buildDashboardCommands({ sessions: [asking], selectedId: asking.id, capabilities: { openSession: true, sendMessage: true } });
@@ -46,7 +45,7 @@ test("inbox cards retain separate task and request at every approved width", () 
     // The side pane carries no stripe; the dock below the roster keeps it.
     const stripe = width >= 100 ? "" : "▌";
     const task = lines.findIndex(line => line.includes("Taller fleet cards"));
-    const request = lines.findIndex(line => new RegExp(`^${stripe} +ASK {4}Choose the boundary`).test(line));
+    const request = lines.findIndex(line => new RegExp(`^${stripe} +ASK {6}Choose the boundary`).test(line));
     assert.ok(task >= 0 && request > task, `${width}:\n${layout.lines.map(stripAnsi).join("\n")}`);
     assert.match(lines[0]!, new RegExp(`^${stripe} +\\? Dashboard UI polish`));
     const metadata = lines[1]!;
@@ -55,7 +54,7 @@ test("inbox cards retain separate task and request at every approved width", () 
     assert.doesNotMatch(metadata, /tasks|now|Execute/);
     // Workflow position lives on the module's WHERE line.
     const text = lines.join("\n");
-    assert.match(text, width >= 80 ? /WHERE {2}PL✓ EX◉ RV·/ : /WHERE {2}Execute/);
+    assert.match(text, width >= 80 ? /WHERE {4}PL✓ EX◉ RV·/ : /WHERE {4}Execute/);
     assert.equal(layout.workspaceStartX, undefined);
     assert.ok(lines.every(line => visibleWidth(line) <= width));
   }
@@ -176,7 +175,7 @@ test("short fleet retains selected task and request rather than dense compaction
   // A short window keeps the docked card's task, then its request one page down.
   const pages = [0, 1, 2].map(cardScrollOffset => renderSessions(buildRenderModel({ sessions: [asking], selectedId: asking.id, width: 80, height: 11, now, guidanceHidden: true, cardScrollOffset })).lines.map(stripAnsi).join("\n")).join("\n");
   assert.match(pages, /Taller fleet cards/);
-  assert.match(pages, /▌ +ASK {4}Choose the boundary/);
+  assert.match(pages, /▌ +ASK {6}Choose the boundary/);
 });
 
 test("selected fleet cards wrap complete task and handoff text through card scrolling", () => {

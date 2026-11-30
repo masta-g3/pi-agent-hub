@@ -76,6 +76,18 @@ for (const width of [120,80,60,30]) {
 }
 `;
 
+const stepperCard = `
+  const nodes = [{label:'Types',state:'done',progress:{completed:4,total:4}},{label:'Render',state:'active',progress:{completed:3,total:7}},{label:'Docs',state:'pending'},{label:'accept',state:'pending',gate:true,progress:{completed:0,total:5}}];
+  const list = {label:'TASKS',items:[{state:'done',text:'One'},{state:'active',text:'Two'},{state:'pending',text:'Three'}],before:0,after:0,progress:{completed:1,total:3}};
+  const stepped = {...sessions[0],id:'stepped',title:'Stepped',workflow:{...sessions[0].workflow,steps:[{id:'plan',short:'PL',label:'Plan'},{id:'execute',short:'EX',label:'Execute'}],lens:{stages:nodes,pass:2,list}}};
+  console.log(JSON.stringify(renderSessions(buildRenderModel({sessions:[stepped],selectedId:'stepped',width:120,height:20,now:1000}),darkTheme).lines.map(stripAnsi).map(line => line.split('│').pop()).filter(line => /EXECUTE|TASKS/.test(line)).map(line => line.trim())));`;
+
+test("the stepper and the list head keep their text without color", () => {
+  const colored = run(stepperCard, {});
+  assert.deepEqual(JSON.parse(colored), ["EXECUTE  ✓ Types  ◉ Render 3/7 pass 2  · Docs  ◇ accept 0/5", "TASKS    ▰▰▱ 1/3"]);
+  assert.equal(run(stepperCard, { NO_COLOR: "1" }), colored);
+});
+
 function run(source: string, env: NodeJS.ProcessEnv): string {
   return execFileSync(process.execPath, ["--input-type=module", "-e", fixture + source], {
     cwd: process.cwd(), env: { ...process.env, NO_COLOR: "", PI_AGENT_HUB_GLYPHS: "", ...env }, encoding: "utf8",
@@ -147,6 +159,12 @@ test("ASCII fleet, dense rows, board, workspace and form chrome fit exact widths
     const marked = renderSessions(buildRenderModel({sessions:run,selectedId:'orch',width:120,height:20,now:1000,expandedProjectParentIds:new Set(['orch'])}),darkTheme).lines.map(stripAnsi);
     assert.ok(marked.some(line => line.includes('Run epic @ %')), marked.join('\\n'));
     assert.ok(marked.some(line => line.includes('% web-002')), marked.join('\\n'));
+    const nodes = [{label:'Types',state:'done',progress:{completed:4,total:4}},{label:'Render',state:'active',progress:{completed:3,total:7}},{label:'Docs',state:'pending'},{label:'accept',state:'pending',gate:true,progress:{completed:0,total:5}}];
+    const stepped = {...sessions[0],id:'stepped',title:'Stepped',workflow:{...sessions[0].workflow,steps:[{id:'plan',short:'PL',label:'Plan'},{id:'execute',short:'EX',label:'Execute'}],lens:{stages:nodes}}};
+    const card = renderSessions(buildRenderModel({sessions:[stepped],selectedId:'stepped',width:120,height:20,now:1000}),darkTheme).lines.map(stripAnsi);
+    assert.ok(card.some(line => line.includes('EXECUTE  v Types  O Render 3/7  . Docs  = accept 0/5')), card.join('\\n'));
+    const gates = ['pending','active','done'].map(state => renderSessions(buildRenderModel({sessions:[{...stepped,workflow:{...stepped.workflow,lens:{stages:[{label:'accept',state,gate:true}]}}}],selectedId:'stepped',width:120,height:20,now:1000}),darkTheme).lines.map(stripAnsi).findLast(line => line.includes('EXECUTE')).replace(/^.*EXECUTE/,'EXECUTE').trim());
+    assert.deepEqual(gates, ['EXECUTE  = accept','EXECUTE  + accept','EXECUTE  # accept']);
     const controller = new SessionsController({version:1,sessions:[{...sessions[0],title:'User 雪 → title',group:'Group ✓'}]});
     const view = new SessionsView(controller,()=>{},{terminalRows:()=>40},darkTheme);
     assert.ok(view.render(160).map(stripAnsi).join('\\n').includes('User 雪 → title'));

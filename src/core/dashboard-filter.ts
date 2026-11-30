@@ -88,6 +88,7 @@ export function effectiveLifecycle(session: RuntimeSession, tree?: SessionTreeIn
 
 export function searchableValues(session: RuntimeSession, tree?: SessionTreeIndex<RuntimeSession>): string[] {
   const lifecycle = tree ? effectiveLifecycle(session, tree) : sessionSection(session);
+  const lens = session.workflow?.lens ?? session.lens;
   return [
     session.title,
     session.group,
@@ -104,8 +105,8 @@ export function searchableValues(session: RuntimeSession, tree?: SessionTreeInde
     session.context?.attention?.kind ?? "",
     session.context?.attention?.text ?? "",
     session.workflow?.activity?.label ?? "",
-    session.workflow?.plan?.phase?.title ?? "",
-    session.workflow?.plan?.nextStep ?? "",
+    lens?.doing ?? "",
+    ...(lens?.stages ?? []).map((stage) => stage.label),
   ];
 }
 
