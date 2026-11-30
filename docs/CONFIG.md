@@ -1,6 +1,6 @@
 # pi-agent-hub Configuration
 
-This page covers optional integrations, runtime state, global config, themes, skills, and MCP. For dashboard usage, see [Features](FEATURES.md).
+This page covers optional integrations (Rules, tmux subagents, inline questions, and account quotas), runtime state, global config, themes, skills, and MCP. For dashboard usage, see [Features](FEATURES.md).
 
 ## Optional integrations
 
@@ -51,6 +51,16 @@ Hub shows option labels and descriptions, plus the selected option's preview whe
 See [Answer from a card](FEATURES.md#answer-from-a-card) for controls. Conversation remains read-only.
 
 Managed parent sessions always receive a dashboard agent note asking them to use `ask_user_question` and `hand_off` when available, with context, a recommendation, and handoff evidence; it has no off switch and does not apply to subagents or unmanaged Pi.
+
+### Account quotas and usage
+
+[pi-accounts](https://github.com/masta-g3/pi-accounts) shows Codex and Claude quota in Pi's footer and switches accounts with `/accounts`. With Hub installed, it also publishes the quota bars in Hub's header and the data for the `u` Usage view.
+
+```bash
+pi install git:github.com/masta-g3/pi-accounts
+```
+
+Install from git. The npm package named `pi-accounts` is a different project. Run `/reload` in open Pi sessions, or start a new one. pi-accounts writes snapshots only if Hub's state directory already exists. See [Usage snapshot](#usage-snapshot) for the file format and what Hub reads.
 
 ### Your own integrations
 
@@ -281,6 +291,8 @@ Unlike the mode, the lens is work state: `registry.json` keeps it with the base 
 
 An entry without `activeStep` but with a valid `lens` is a lens-only snapshot, such as an orchestrator's run: Hub carries it as the heartbeat's and the session's top-level `lens`, beside an absent workflow, and keeps it in `registry.json` the same way. The card shows its DOING, a `WHERE` line without a rail (stages, a count naming its `unit`, such as `2/6 committed`, then the summary), and its list, when supplied. Hub invents no step position: the session has no rail, no workflow lane, and stays in `OTHER ACTIVE` on the board. Rules publishes this shape from `set_orchestration`.
 
+An entry can also carry `orchestration: { tickets: [{ id, … }] }`, with or without `activeStep`. Hub reads only the ticket ids: 1–24 unique ids like `web-002`, each at most 80 characters, compared in lowercase; any malformed or repeated id drops the whole field without touching the workflow or lens. The heartbeat carries them as `orchestration: { ticketIds }`, and `registry.json` keeps them like the lens until a fresh heartbeat omits them. A session with ticket ids gets the `⊛` title marker; a direct subagent child whose workflow `ticketId` is one of them shows `⊛ <ticket-id>` in place of its agent name.
+
 Optional `currentStepComplete: true` marks the current workflow position complete. Earlier positions also show checks; later ones stay pending. These markers show position, not proof that each step ran. Completion does not change runtime status or move the session to another lane.
 
 `activeMode` is an optional producer-owned display modifier. It requires nonblank bounded `id` and `short`; `label` and `detail` are optional and bounded. Mode and workflow are validated independently. A valid mode can appear without a rail, and malformed mode does not discard a valid workflow. Hub does not interpret Rules' private focus execution state. The mode is runtime-only: the controller exposes it only from a fresh, non-shutdown heartbeat with confirmed tmux presence and never writes it to `registry.json`. Stale, missing, shutdown, or stopped sessions retain the base workflow snapshot but lose the transient mode decoration.
@@ -290,8 +302,6 @@ Hub's own extension adds `activity` to the heartbeat: the tool call in progress 
 Compaction is separate from mode and workflow state. Its bounded heartbeat `operation` has `kind: "compact"`, an `id`, and a `phase` of `running`, `complete`, `error`, or `cancelled`, with an optional bounded `error`. Successful completion clears after five seconds. Error and cancellation evidence remains until new work or compaction. The dashboard exposes operation evidence only with fresh, non-shutdown liveness and confirmed tmux presence. Generic operations never enter the registry. Fork readiness instead uses durable `forkPreparation` control, described in [Structure](STRUCTURE.md).
 
 The snapshot drives the per-session rail and canonical lanes in the read-only `S` workflow board. Modes change the active step's display only; pipeline identity and lane placement continue to use the ordered base step ids. When visible Active parents report different ordered-id pipelines, Hub deterministically selects the most prevalent pipeline, treats label/short-only versions as compatible, and uses the newest compatible vocabulary. Incompatible and workflowless Active parent trees render once in synthetic `OTHER ACTIVE`; Backlog/Archived remain footer-only. Heartbeats fire on agent start/end, after all `agent_end` handlers settle, and every 15 seconds. Final context is immediate; other producer changes still have the periodic fallback.
-
-An entry can also carry `orchestration: { tickets: [{ id, … }] }`, with or without `activeStep`. Hub reads only the ticket ids: 1–24 unique ids like `web-002`, each at most 80 characters, compared in lowercase; any malformed or repeated id drops the whole field without touching the workflow or lens. The heartbeat carries them as `orchestration: { ticketIds }`, and `registry.json` keeps them like the lens until a fresh heartbeat omits them. A session with ticket ids gets the `⊛` title marker; a direct subagent child whose workflow `ticketId` is one of them shows `⊛ <ticket-id>` in place of its agent name.
 
 ## Global config
 

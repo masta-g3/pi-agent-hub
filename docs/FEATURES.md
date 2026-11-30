@@ -49,7 +49,7 @@ Pins and follow view are opt-in. Use `P` to keep a live session beside the list,
 | Optional subagents | `pi-tmux-subagents` reports child agents under their parent. A child that runs a workflow skill shows its step and `DOING`, and its own card when selected. |
 | Optional workflows | Compatible Pi extensions supply tickets, explicit requests, workflow steps, and progress. `S` opens the board. |
 
-Hub works without the optional integrations. See [Configuration](CONFIG.md#optional-integrations) to set up Rules, tmux subagents, or your own metadata producer.
+Hub works without the optional integrations. See [Configuration](CONFIG.md#optional-integrations) to set up Rules, tmux subagents, inline questions, pi-accounts, or your own metadata producer.
 
 ## Dashboard keys
 
