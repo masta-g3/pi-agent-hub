@@ -1,0 +1,32 @@
+{
+  "p01": {
+    "clearer": "B",
+    "clearer_why": "The compact One Question row shows the second prompt and its Answer button while leaving the Active and Quiet sections visible below.",
+    "minimal": "B",
+    "minimal_why": "In Pick Format, putting each choice description beside its label keeps the same information in shorter cards, and the custom answer has no heavy border.",
+    "daily": "B",
+    "daily_why": "I can read both waiting prompts and decide which to answer without scrolling past two open forms.",
+    "worst_thing_in_A": "The expanded forms fill the phone screen and push the rest of the session list offscreen.",
+    "worst_thing_in_B": "The unbordered Type an answer field in Pick Format looks like static gray text rather than an input."
+  },
+  "p02": {
+    "clearer": "A",
+    "clearer_why": "The summary starts with Goal and Doing, then highlights Write the summary in the task list without making me scan another status dashboard first.",
+    "minimal": "A",
+    "minimal_why": "The summary does not repeat the session title, Waiting status, and progress in a second header and metrics strip.",
+    "daily": "A",
+    "daily_why": "I can see the named helper, three recent log entries, and session actions in the summary without losing sight of the conversation below.",
+    "worst_thing_in_A": "The Where row uses unexplained workflow abbreviations like PL, EX, and RV.",
+    "worst_thing_in_B": "The same 5-of-8 task count appears four times above the task list."
+  },
+  "p03": {
+    "clearer": "none",
+    "clearer_why": "Both screens put Working beneath the helper name and Thinking just below its reply, so the activity state is equally easy to spot.",
+    "minimal": "none",
+    "minimal_why": "B adds a search control and model information at the top, but neither adds decoration or repeats the transcript.",
+    "daily": "B",
+    "daily_why": "The search icon in the top bar gives me a visible way to find a detail if the helper conversation gets long.",
+    "worst_thing_in_A": "The unexplained beta label sits on its own line above Start of conversation.",
+    "worst_thing_in_B": "The unexplained beta label sits on its own line above Start of conversation."
+  }
+}

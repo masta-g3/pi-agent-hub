@@ -9,15 +9,24 @@ import { DELIVERY_UNCONFIRMED, isObject, parseInteractionRequest, sameInteractio
 import { nextSkill, workflowSkillSteps } from "../core/skill-reply.js";
 import type { SessionSection } from "../core/session-bucket.js";
 import type { RuntimeSession, SessionBucket, SessionClosure } from "../core/types.js";
-import { accountStale, type UsageData } from "../core/usage.js";
+import { accountStale, aggregateUsage, mergeUsageBuckets, USAGE_PERIODS, usagePace, windowExpired, type UsageData, type UsagePeriod } from "../core/usage.js";
 import { formatQuestionText } from "../tui/question-dialog.js";
 import { visibleAttention } from "../tui/render-model.js";
-import { boundedText, buildInboxSnapshot, inboxChild, inboxDetail } from "./inbox.js";
+import { sessionUndo, type RegistryChange, type SessionUndo, type UndoKind } from "../core/session-undo.js";
+import { archiveRefusal, nextSkillRefusal, registryActionRefusal, webActions } from "./commands.js";
+import { boundedText, buildInboxSnapshot, displayTitle, inboxChild, inboxDetail } from "./inbox.js";
 
 export const WEB_BODY_CAP = 64 * 1024;
 export const WEB_PING_MS = 4_000;
 const CURSOR_CHARS = 256;
 const GROUP_CHARS = 120;
+const TITLE_CHARS = 120;
+/** A confirmed title is the page's displayed form, at most 120 characters; anything longer cannot match. */
+const SHOWN_TITLE_CHARS = 240;
+const TOKEN_CHARS = 64;
+const UNDO_ENTRIES = 16;
+export const UNDO_TTL_MS = 10 * 60_000;
+const CLOSURE_WORDS: Record<SessionClosure, string> = { done: "Done", abandoned: "Abandoned" };
 const SKILL_NAME_CHARS = 64;
 const SKILL_DESCRIPTION_CHARS = 160;
 /** The extension's two errors for a `read` whose branch or cursor is no longer current. */
@@ -45,22 +54,33 @@ export interface WebServerDeps {
   /** The models the session may switch to, read when the page opens its panel. */
   loadModels?(target: InteractionTarget): Promise<SessionModels>;
   setModel?(target: InteractionTarget, choice: { provider: string; model: string; thinking?: ThinkingLevelName }): Promise<void>;
-  acknowledge(sessionId: string, requestId: string | undefined, dismiss: boolean, expected: { piSessionId?: string }): Promise<void>;
+  /** Resolves with the registry change when the row changed, so the web can offer Undo. */
+  acknowledge(sessionId: string, requestId: string | undefined, dismiss: boolean, expected: { piSessionId?: string }): Promise<RegistryChange | void>;
   touch(sessionId: string): Promise<void>;
   /** Configured dashboard shortcuts, offered as buttons and run through the guarded shortcut request. */
   shortcuts?: readonly WebShortcut[];
   runShortcut?(target: InteractionTarget, key: string, send: string): Promise<void>;
   /** Restart a stopped or failed session; must refuse unless the latest row still matches `expected`. */
   resume?(sessionId: string, expected: { piSessionId?: string }): Promise<void>;
+  /** Restart with the conversation or a new one; shares Resume's settle guard and must check `expected` before stopping anything. */
+  restart?(sessionId: string, mode: "resume" | "new", expected: { piSessionId?: string }): Promise<void>;
+  /** The new session's id once its tmux session exists; `note` names a later step that failed. */
+  fork?(sessionId: string, input: { group?: string; compact?: boolean }, expected: { piSessionId?: string }): Promise<{ id: string; note?: string }>;
+  rename?(sessionId: string, title: string, expected: { piSessionId?: string }): Promise<void>;
+  moveGroup?(sessionId: string, group: string, expected: { piSessionId?: string }): Promise<RegistryChange | void>;
+  /** Stops the session and its subagents and forgets them; must refuse unless the latest row still shows `title`. */
+  deleteSession?(sessionId: string, title: string, expected: { piSessionId?: string }): Promise<void>;
+  /** Runs `take()` inside the serialized mutator, then applies the entry it returns; `take` throws when there is none. */
+  undo?(take: () => SessionUndo): Promise<void>;
   newSession?: {
     options(): NewSessionOptions;
     create(input: { cwd: string; group: string }): Promise<string>;
   };
   /** Archive (with an optional outcome), Backlog and Restore; labels only, never stopping tmux or Pi. */
   lifecycle?: {
-    archive(sessionId: string, closure: SessionClosure | undefined, expected: LifecycleTarget): Promise<void>;
-    backlog(sessionId: string, expected: LifecycleTarget): Promise<void>;
-    restore(sessionId: string, expected: LifecycleTarget): Promise<void>;
+    archive(sessionId: string, closure: SessionClosure | undefined, expected: LifecycleTarget): Promise<RegistryChange | undefined | void>;
+    backlog(sessionId: string, expected: LifecycleTarget): Promise<RegistryChange | undefined | void>;
+    restore(sessionId: string, expected: LifecycleTarget): Promise<RegistryChange | undefined | void>;
   };
   usage?(): UsageData | undefined;
   /** This process's random id; `GET /api/instance` returns it so the dashboard can tell which process holds the port. */
@@ -158,18 +178,41 @@ export function createWebServer(deps: WebServerDeps): WebServer {
     return target;
   };
 
-  const write = async (res: ServerResponse, send: () => Promise<unknown>, after: () => Promise<void>, accepted: (result: any) => Record<string, unknown> = () => ({})) => {
+  /**
+   * `definite`: a refusal is certain whatever text (such as a title) it carries; only rename and the bridge writes,
+   * which wait on Pi, can answer Delivery unknown.
+   */
+  const write = async (res: ServerResponse, send: () => Promise<unknown>, after: () => Promise<void>, accepted: (result: any) => Record<string, unknown> = () => ({}), definite = false) => {
     let result: unknown;
     try {
       result = await send();
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      const unknown = message === DELIVERY_UNCONFIRMED || /timeout|timed out/iu.test(message);
-      return json(res, unknown ? 504 : 409, { status: unknown ? "unknown" : "rejected", error: message });
+      // As the dashboard reads them: a write Pi did not confirm may still have happened.
+      const unknown = !definite && (message === DELIVERY_UNCONFIRMED || /not confirmed|timeout|timed out/iu.test(message));
+      return json(res, unknown ? 504 : 409, { status: unknown ? "unknown" : "rejected", error: boundedText(message, 240) ?? "" });
     }
     // Bookkeeping cannot turn confirmed delivery into a rejection.
     try { await after(); } catch { /* the next refresh shows the true state */ }
     json(res, 200, { status: "accepted", ...accepted(result) });
+  };
+
+  /** Undo entries live in this process only, the newest few, each for a short time. */
+  const undos = new Map<string, { undo: SessionUndo; expiresAt: number }>();
+  /** The accepted answer's undo token for an explicit action, when it changed a recorded field. */
+  const undoable = (kind: UndoKind, session: RuntimeSession, label: string) => (change: RegistryChange | undefined | void) => {
+    const undo = sessionUndo(kind, change || undefined, session.id, displayTitle(session), label);
+    if (!undo) return {};
+    const token = randomUUID();
+    undos.set(token, { undo, expiresAt: now() + UNDO_TTL_MS });
+    while (undos.size > UNDO_ENTRIES) undos.delete(undos.keys().next().value!);
+    return { undo: { token, label } };
+  };
+  const takeUndo = (token: string) => () => {
+    const entry = undos.get(token);
+    undos.delete(token);
+    if (!entry || entry.expiresAt <= now()) throw new Error("Nothing to undo");
+    return entry.undo;
   };
 
   const routes = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
@@ -177,7 +220,7 @@ export function createWebServer(deps: WebServerDeps): WebServer {
     if (!origin) throw new HttpError(403, "Host not allowed");
     const url = new URL(req.url ?? "/", origin);
     const path = url.pathname;
-    const sessionRoute = /^\/api\/sessions\/([a-zA-Z0-9_-]{1,128})(?:\/(answer|reply|read|conversation|next|shortcut|stop|resume|archive|backlog|restore|model|models))?$/u.exec(path);
+    const sessionRoute = /^\/api\/sessions\/([a-zA-Z0-9_-]{1,128})(?:\/(answer|reply|read|conversation|next|shortcut|stop|resume|restart|fork|rename|group|delete|archive|backlog|restore|model|models))?$/u.exec(path);
 
     // A subagent's read-only view: a GET under its parent, and never a target of any write route.
     const childRoute = /^\/api\/sessions\/([a-zA-Z0-9_-]{1,128})\/agents\/([a-zA-Z0-9_-]{1,128})(\/conversation)?$/u.exec(path);
@@ -225,6 +268,15 @@ export function createWebServer(deps: WebServerDeps): WebServer {
       if (path === "/api/instance" && deps.instanceId) return json(res, 200, { instanceId: deps.instanceId });
       if (path === "/api/new" && deps.newSession) return json(res, 200, deps.newSession.options());
       if (path === "/api/push/key" && deps.push) return json(res, 200, { key: await deps.push.publicKey() });
+      if (path === "/api/usage") {
+        const period = url.searchParams.get("period") as UsagePeriod;
+        if (!USAGE_PERIODS.includes(period)) throw new HttpError(400, "Unknown period");
+        return json(res, 200, usageView(deps.usage?.(), period, now()));
+      }
+      if (path === "/api/commands") {
+        const session = findSession(url.searchParams.get("session") ?? "");
+        return json(res, 200, { actions: await commandsFor(session) });
+      }
       if (sessionRoute && !sessionRoute[2]) {
         const session = findSession(sessionRoute[1]!);
         return json(res, 200, await detail(session, url.searchParams.get("conversation") !== "0"));
@@ -281,6 +333,13 @@ export function createWebServer(deps: WebServerDeps): WebServer {
       const cwd = body.cwd;
       return write(res, () => create({ cwd, group }), async () => {}, (id: string) => ({ id }));
     }
+    if (path === "/api/undo" && deps.undo) {
+      const undo = deps.undo;
+      if (typeof body.token !== "string" || !body.token || body.token.length > TOKEN_CHARS) throw new HttpError(400, "Invalid token");
+      const take = takeUndo(body.token);
+      let applied: SessionUndo | undefined;
+      return write(res, () => undo(() => (applied = take())), async () => {}, () => ({ sessionId: applied!.sessionId, label: applied!.label }), true);
+    }
     // Reading the conversation and the model list are GETs; the other session routes write.
     if (!sessionRoute?.[2] || sessionRoute[2] === "conversation" || sessionRoute[2] === "models") throw new HttpError(404, "Not found");
     const session = findSession(sessionRoute[1]!);
@@ -307,18 +366,66 @@ export function createWebServer(deps: WebServerDeps): WebServer {
       // Archive and Backlog act from the lifecycle the page displayed; a change made elsewhere since then rejects.
       const section = body.section === "active" || body.section === "backlog" ? body.section : undefined;
       if (action === "archive") {
+        const refusal = archiveRefusal(session);
+        if (refusal) throw new HttpError(409, refusal);
         if (body.closure !== undefined && body.closure !== "done" && body.closure !== "abandoned") throw new HttpError(400, "Invalid outcome");
         if (!section) throw new HttpError(400, "Invalid target");
         const closure = body.closure as SessionClosure | undefined;
-        return write(res, () => lifecycle.archive(session.id, closure, { piSessionId: expected.piSessionId, section }), async () => {});
+        const label = closure ? `Archived · ${CLOSURE_WORDS[closure]}` : "Archived";
+        return write(res, () => lifecycle.archive(session.id, closure, { piSessionId: expected.piSessionId, section }), async () => {}, undoable("lifecycle", session, label));
       }
       if (action === "backlog") {
         if (section !== "active") throw new HttpError(400, "Invalid target");
-        return write(res, () => lifecycle.backlog(session.id, { piSessionId: expected.piSessionId, section }), async () => {});
+        return write(res, () => lifecycle.backlog(session.id, { piSessionId: expected.piSessionId, section }), async () => {}, undoable("lifecycle", session, "Backlog"));
       }
       // Restore needs the bucket it undoes, so it cannot erase a newer decision.
       if (!expected.bucket) throw new HttpError(400, "Invalid target");
-      return write(res, () => lifecycle.restore(session.id, expected), async () => {});
+      return write(res, () => lifecycle.restore(session.id, expected), async () => {}, undoable("lifecycle", session, expected.closure ? "Reopened" : "Active"));
+    }
+
+    if (sessionRoute[2] === "restart" || sessionRoute[2] === "fork" || sessionRoute[2] === "rename" || sessionRoute[2] === "group" || sessionRoute[2] === "delete") {
+      const action = sessionRoute[2];
+      if (body.piSessionId !== undefined && typeof body.piSessionId !== "string") throw new HttpError(400, "Invalid target");
+      const expected = { piSessionId: body.piSessionId as string | undefined };
+      if (session.piSessionId !== expected.piSessionId) throw new HttpError(409, "Session changed; reload the page");
+      if (action === "restart" && deps.restart) {
+        const restart = deps.restart;
+        if (body.mode !== "resume" && body.mode !== "new") throw new HttpError(400, "Invalid mode");
+        refuse(session, "restart");
+        const mode = body.mode;
+        return write(res, () => restart(session.id, mode, expected), () => deps.touch(session.id), undefined, true);
+      }
+      if (action === "fork" && deps.fork) {
+        const fork = deps.fork;
+        const group = body.group === undefined ? undefined : oneLine(body.group, GROUP_CHARS, "Invalid group");
+        if (body.compact !== undefined && typeof body.compact !== "boolean") throw new HttpError(400, "Invalid fork");
+        const compact = body.compact === true;
+        refuse(session, compact ? "fork-compact" : "fork");
+        return write(res, () => fork(session.id, { ...(group ? { group } : {}), ...(compact ? { compact } : {}) }, expected), async () => {},
+          (created: { id: string; note?: string }) => ({ id: created.id, ...(created.note ? { note: boundedText(created.note, 240) } : {}) }), true);
+      }
+      if (action === "rename" && deps.rename) {
+        const rename = deps.rename;
+        const title = oneLine(body.title, TITLE_CHARS, "Name must be one nonblank line of at most 120 characters");
+        refuse(session, "rename");
+        return write(res, () => rename(session.id, title, expected), () => deps.touch(session.id));
+      }
+      if (action === "group" && deps.moveGroup) {
+        const moveGroup = deps.moveGroup;
+        const group = oneLine(body.group, GROUP_CHARS, "Group must be one nonblank line of at most 120 characters");
+        refuse(session, "move-group");
+        return write(res, () => moveGroup(session.id, group, expected), async () => {}, undoable("group", session, `Group ${group}`), true);
+      }
+      if (action === "delete" && deps.deleteSession) {
+        const remove = deps.deleteSession;
+        if (typeof body.title !== "string" || [...body.title].length > SHOWN_TITLE_CHARS) throw new HttpError(400, "Invalid title");
+        const title = body.title;
+        refuse(session, "delete");
+        // The title the user confirmed, in the page's own display form; a renamed session needs a new confirmation.
+        if (displayTitle(session) !== title) throw new HttpError(409, "Session changed; reload the page");
+        return write(res, () => remove(session.id, title, expected), async () => {}, undefined, true);
+      }
+      throw new HttpError(404, "Not found");
     }
 
     if (sessionRoute[2] === "read") {
@@ -326,14 +433,15 @@ export function createWebServer(deps: WebServerDeps): WebServer {
       const shownPi = typeof body.piSessionId === "string" ? body.piSessionId : undefined;
       // An old card must not dismiss a newer request or another conversation.
       if (session.piSessionId !== shownPi || visibleAttention(session)?.requestId !== shownRequest) throw new HttpError(409, "Request changed; reload the page");
-      await deps.acknowledge(session.id, shownRequest, shownRequest !== undefined, { piSessionId: shownPi });
-      return json(res, 200, { status: "accepted" });
+      return write(res, () => deps.acknowledge(session.id, shownRequest, shownRequest !== undefined, { piSessionId: shownPi }), async () => {}, undoable("read", session, "Marked read"));
     }
 
     const target = boundTarget(session, body);
     if (sessionRoute[2] === "next") {
       const skill = typeof body.skill === "string" ? body.skill : "";
       const state = await deps.loadState(target);
+      const refusal = nextSkillRefusal(state);
+      if (refusal) throw new HttpError(409, refusal);
       // Recomputed from fresh state: the page may show a step that has since moved on.
       if (advanceSkill(session, state) !== skill || !skill) throw new HttpError(409, "Next step changed; reload the page");
       return write(res, () => deps.sendMessage(target, `/skill:${skill}`, "send"), () => deps.touch(session.id));
@@ -373,11 +481,30 @@ export function createWebServer(deps: WebServerDeps): WebServer {
     return write(res, () => deps.sendMessage(target, request.text, request.delivery), () => deps.touch(session.id));
   };
 
+  /** The palette entry's reason, as the route's refusal: one list decides both. */
+  const refuse = (session: RuntimeSession, name: string) => {
+    const reason = registryActionRefusal(deps.sessions(), session, name);
+    if (reason) throw new HttpError(409, reason);
+  };
+
+  /** The palette's actions for a parent; a bridge that cannot be read makes only its own actions unavailable. */
+  const commandsFor = async (session: RuntimeSession) => {
+    const target = interactionTarget(session);
+    let state: SessionInteractionState | undefined;
+    let unavailable = target ? undefined : unavailableReason(session);
+    if (target) {
+      try { state = await deps.loadState(target); }
+      catch (error) { unavailable = error instanceof Error ? error.message : "Session interaction unavailable"; }
+    }
+    const shortcuts = deps.runShortcut ? deps.shortcuts ?? [] : [];
+    return webActions({ sessions: deps.sessions(), session, state, unavailable, shortcuts });
+  };
+
   /** Row, card and newest page only: never the questionnaire, shortcuts, skills or steps. */
   const childView = async (parentId: string, childId: string) => {
     const shown = inboxChild(deps.sessions(), parentId, childId, now());
     if (!shown) throw new HttpError(404, "Session not found");
-    const base = { parent: shown.parent, session: shown.session, card: shown.card };
+    const base = { parent: shown.parent, session: shown.session, card: shown.card, ...(shown.details ? { details: shown.details } : {}) };
     const notAvailable = { ...base, unavailable: "Conversation not available" };
     if (shown.session.status === "stopped" || shown.session.status === "error") return notAvailable;
     let identity: InteractionIdentity;
@@ -393,8 +520,10 @@ export function createWebServer(deps: WebServerDeps): WebServer {
     const shown = inboxDetail(deps.sessions(), session.id, now());
     if (!shown) throw new HttpError(404, "Session not found");
     const { session: row, card } = shown;
+    // The dashboard's `i` facts; the heartbeat's age moves with the clock, so they live here and never in the snapshot.
+    const details = shown.details ? { details: shown.details } : {};
     const target = interactionTarget(session);
-    if (!target) return { session: row, card, unavailable: unavailableReason(session) };
+    if (!target) return { session: row, card, ...details, unavailable: unavailableReason(session) };
     try {
       const [state, conversation] = await Promise.all([deps.loadState(target), withConversation ? deps.loadConversation(target) : undefined]);
       const skills = (state.skills ?? []).map((skill) => ({
@@ -405,13 +534,12 @@ export function createWebServer(deps: WebServerDeps): WebServer {
       return {
         session: row,
         card,
+        ...details,
         interaction: {
           canAnswer: state.answerChannel === "rpiv-events" && state.questionProtocol && !state.questionUnavailableReason,
           ...(state.answerChannel ? {} : { answerUnavailable: "Reload Pi in this session to answer from Hub" }),
           ...(state.questionUnavailableReason ? { answerUnavailable: state.questionUnavailableReason } : {}),
           messageDelivery: state.messageDelivery ?? "idle",
-          // The card's SAID: the selected session's latest message, read live, never in the fleet snapshot.
-          ...(state.lastMessage ? { lastMessage: state.lastMessage } : {}),
           ...(skills.length ? { skills } : {}),
           ...(steps ? { steps } : {}),
           ...(advanceSkill(session, state) ? { nextSkill: advanceSkill(session, state) } : {}),
@@ -430,7 +558,7 @@ export function createWebServer(deps: WebServerDeps): WebServer {
         ...(conversation ? { conversation: conversationPage(conversation) } : {}),
       };
     } catch (error) {
-      return { session: row, card, unavailable: error instanceof Error ? error.message : "Session interaction unavailable" };
+      return { session: row, card, ...details, unavailable: error instanceof Error ? error.message : "Session interaction unavailable" };
     }
   };
 
@@ -466,18 +594,58 @@ function advanceSkill(session: RuntimeSession, state: SessionInteractionState): 
   return nextSkill(session.workflow, state.skills ?? []);
 }
 
-/** Account quota for the band: each window's percent left. Nothing when no producer publishes usage. */
-function limitsOf(usage: UsageData | undefined, at: number) {
+/**
+ * Account quota for the band: each window's percent left. Nothing when no producer publishes usage. `withPace` adds the
+ * dashboard's pace, which moves with the clock, so only the usage route asks for it, never the snapshot.
+ */
+function limitsOf(usage: UsageData | undefined, at: number, withPace = false) {
   if (!usage?.accounts.length) return {};
-  return { limits: usage.accounts.map((account) => ({
-    label: boundedText(account.label, 60) ?? account.id,
-    stale: accountStale(account, at),
-    windows: account.windows.map((window) => ({
-      label: boundedText(window.label, 16) ?? window.id,
-      left: Math.max(0, Math.min(100, Math.round(window.remainingPercent))),
-      ...(window.resetAt === undefined ? {} : { resetAt: window.resetAt }),
+  return { limits: usage.accounts.map((account) => {
+    const stale = accountStale(account, at);
+    return {
+      label: boundedText(account.label, 60) ?? account.id,
+      stale,
+      windows: account.windows.map((window) => {
+        // As the dashboard's Limits: no pace for a stale reading or a window past its reset.
+        const pace = withPace && !stale && !windowExpired(window, at) ? usagePace(window, at) : undefined;
+        return {
+          label: boundedText(window.label, 16) ?? window.id,
+          left: Math.max(0, Math.min(100, Math.round(window.remainingPercent))),
+          ...(window.resetAt === undefined ? {} : { resetAt: window.resetAt }),
+          ...(pace ? { pace: pace.kind, ...(pace.runOutAt === undefined ? {} : { runOutAt: pace.runOutAt }) } : {}),
+        };
+      }),
+    };
+  }) };
+}
+
+const USAGE_BUCKETS = 30;
+const USAGE_ROWS = 12;
+
+/**
+ * The dashboard's `u` numbers for one period, from `aggregateUsage` over the snapshots the controller holds: totals,
+ * buckets, models, projects and limits, bounded. No usage data, no fields.
+ */
+function usageView(usage: UsageData | undefined, period: UsagePeriod, at: number) {
+  if (!usage || (!usage.accounts.length && !usage.histories.length)) return {};
+  const base = { period, producers: usage.producers.slice(0, 4).map((name) => boundedText(name, 60) ?? ""), ...(usage.updatedAt === undefined ? {} : { updatedAt: usage.updatedAt }), ...limitsOf(usage, at, true) };
+  if (!usage.histories.length) return base;
+  const models = aggregateUsage(usage, period, "cost", "models", at);
+  const name = (value: string) => boundedText(value, 60) ?? "";
+  return {
+    ...base,
+    total: { cost: models.total.estimated, tokens: models.total.tokens, ...(models.total.savings === undefined ? {} : { savings: models.total.savings }) },
+    // The aggregation's own hourly, daily or weekly buckets, merged down to a strip the page can draw.
+    buckets: mergeUsageBuckets(models.buckets, USAGE_BUCKETS).map((bucket) => ({ key: bucket.key, ...(bucket.endKey ? { endKey: bucket.endKey } : {}), cost: bucket.total })),
+    models: models.breakdown.slice(0, USAGE_ROWS).map((row) => ({
+      name: name(row.name), messages: row.messages, input: row.input, output: row.output, cache: row.cacheRead + row.cacheWrite, cost: row.unpriced ? null : row.estimated,
     })),
-  })) };
+    // The snapshots carry projects by day only, so 24 hours has none.
+    ...(period === "24h" ? { projectsUnavailable: true } : { projects: aggregateUsage(usage, period, "cost", "projects", at).breakdown.slice(0, USAGE_ROWS).map((row) => ({
+      // The last folder only, for either separator: a project path never leaves the server.
+      name: name(row.name.split(/[\\/]/u).filter(Boolean).at(-1) ?? "—"), sessions: row.sessions, tokens: row.tokens, cost: row.unpriced ? null : row.estimated,
+    })) }),
+  };
 }
 
 const baseHeaders = {
@@ -486,6 +654,13 @@ const baseHeaders = {
   "X-Content-Type-Options": "nosniff",
   "Referrer-Policy": "no-referrer",
 };
+
+/** One nonblank line of at most `limit` characters, trimmed; otherwise a 400 with `message`. */
+function oneLine(value: unknown, limit: number, message: string): string {
+  const text = typeof value === "string" ? value.trim() : "";
+  if (!text || /[\r\n]/u.test(text) || [...text].length > limit) throw new HttpError(400, message);
+  return text;
+}
 
 function json(res: ServerResponse, status: number, value: unknown): void {
   res.writeHead(status, { ...baseHeaders, "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });

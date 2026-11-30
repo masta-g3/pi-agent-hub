@@ -1939,7 +1939,7 @@
   created_at: '2026-11-28'
   discovered_from: web-012
 - id: web-015
-  status: pending
+  status: superseded
   title: Repo path identity
   subtitle: One entry per real repository
   description: The new-session form and repo history list a repository once when it
@@ -1957,7 +1957,7 @@
   created_at: '2026-11-28'
   discovered_from: web-012
 - id: web-017
-  status: pending
+  status: superseded
   title: Lighter phone dock
   subtitle: Fewer rows above the reply
   description: The focused phone dock uses fewer rows by placing Mark read with the
@@ -1978,13 +1978,14 @@
   status: pending
   title: Tap across rebuild
   subtitle: Keep a press through dock rebuild
-  description: A press on Queue or Steer still sends when Pi goes idle and the dock
-    is rebuilt between press and release.
+  description: A press still lands when its control is rebuilt or moved before release,
+    as with Queue or Steer when Pi goes idle, or the readout's summary button when
+    the line reflows.
   priority: 3
   created_at: '2026-11-28'
   discovered_from: web-012
 - id: web-020
-  status: pending
+  status: superseded
   title: Fold later questions
   subtitle: Show one open question card
   description: With several pending questions the list shows the first open and folds
@@ -1992,3 +1993,279 @@
   priority: 3
   created_at: '2026-11-28'
   discovered_from: web-012
+- id: web-parity-001
+  status: done
+  title: Answer reply keys
+  subtitle: Dashboard keys for answers and replies
+  description: In the web app Enter sends answers, number keys choose options, skill
+    completion and step chips follow the dashboard keys, list cards take notes, and
+    the help sheet lists every key.
+  priority: 1
+  created_at: '2026-11-29'
+  plan_file: agent-work/history/20261129_web-parity-001_answer_reply_keys.md
+  references:
+  - agent-work/plans/web-parity-000.md
+  - agent-work/decks/web-parity-mockups.html
+  - agent-work/tickets/web-parity/design-spec.md
+  completed_at: '2026-11-29'
+- id: web-parity-002
+  status: done
+  title: Readout and summary
+  subtitle: Model in readout, facts shown once
+  description: Model and effort change from the readout, the summary shows each fact
+    once with three action keys, and the phone reply area is two rows at most.
+  priority: 2
+  created_at: '2026-11-29'
+  depends_on:
+  - web-parity-001
+  plan_file: agent-work/history/20261129_web-parity-002_readout_and_summary.md
+  references:
+  - agent-work/plans/web-parity-000.md
+  - agent-work/decks/web-parity-mockups.html
+  - agent-work/tickets/web-parity/design-spec.md
+  completed_at: '2026-11-29'
+- id: web-parity-003
+  status: done
+  title: Dashboard list rows
+  subtitle: Labelled rows with subagent tree
+  description: Web list rows carry the dashboard row anatomy with a labelled status
+    line, subagents fold under their parent, and only the first question card is open.
+  priority: 2
+  created_at: '2026-11-29'
+  depends_on:
+  - web-parity-002
+  plan_file: agent-work/history/20261129_web-parity-003_dashboard_list_rows.md
+  references:
+  - agent-work/plans/web-parity-000.md
+  - agent-work/decks/web-parity-mockups.html
+  - agent-work/tickets/web-parity/design-spec.md
+  completed_at: '2026-11-29'
+- id: web-parity-004
+  status: done
+  title: Action palette
+  subtitle: Palette, filters and next request
+  description: The web app opens an action palette with the open session's actions,
+    sessions and filters by status, lifecycle and group, and adds next request and
+    a desktop key footer.
+  priority: 2
+  created_at: '2026-11-29'
+  depends_on:
+  - web-parity-003
+  plan_file: agent-work/history/20261129_web-parity-004_action_palette.md
+  references:
+  - agent-work/plans/web-parity-000.md
+  - agent-work/decks/web-parity-mockups.html
+  - agent-work/tickets/web-parity/design-spec.md
+  completed_at: '2026-11-29'
+- id: web-parity-005
+  status: done
+  title: Board and usage
+  subtitle: Board, repo grouping, usage, details
+  description: The web app shows a read-only workflow board, groups the list by repo,
+    shows usage by period, and unfolds live details in the summary.
+  priority: 2
+  created_at: '2026-11-29'
+  depends_on:
+  - web-parity-004
+  plan_file: agent-work/history/20261129_web-parity-005_board_and_usage.md
+  references:
+  - agent-work/plans/web-parity-000.md
+  - agent-work/decks/web-parity-mockups.html
+  - agent-work/tickets/web-parity/design-spec.md
+  completed_at: '2026-11-29'
+- id: web-parity-006
+  status: done
+  title: Dashboard turn controls
+  subtitle: Stop turn, context, compact in TUI
+  description: The terminal dashboard can stop the running turn, shows context use
+    on the selected card, and offers Compact as a named action.
+  priority: 2
+  depends_on:
+  - web-parity-004
+  created_at: '2026-11-29'
+  plan_file: agent-work/history/20261129_web-parity-006_turn_controls.md
+  references:
+  - agent-work/plans/web-parity-000.md
+  - agent-work/decks/web-parity-mockups.html
+  - agent-work/tickets/web-parity/design-spec.md
+  completed_at: '2026-11-29'
+- id: web-parity-007
+  status: done
+  title: Test and judge
+  subtitle: User stories and blind screenshot judge
+  description: Tester agents compare the dashboard and web app on real sessions and
+    blind judges compare before and after screenshots; clear problems are fixed and
+    the rest are listed.
+  priority: 2
+  created_at: '2026-11-29'
+  depends_on:
+  - web-parity-005
+  - web-parity-006
+  - web-parity-008
+  plan_file: agent-work/history/20261129_web-parity-007_test_and_judge.md
+  references:
+  - agent-work/plans/web-parity-000.md
+  - agent-work/decks/web-parity-mockups.html
+  - agent-work/tickets/web-parity/design-spec.md
+  completed_at: '2026-11-29'
+- id: web-parity-008
+  status: done
+  title: Session actions
+  subtitle: Manage sessions from the web
+  description: From the web app the user renames a session, moves it to a group, restarts
+    or forks it, deletes it after a confirm step, and undoes the last lifecycle, group
+    or read change.
+  priority: 2
+  created_at: '2026-11-29'
+  depends_on:
+  - web-parity-004
+  plan_file: agent-work/history/20261129_web-parity-008_session_actions.md
+  references:
+  - agent-work/plans/web-parity-000.md
+  - agent-work/decks/web-parity-mockups.html
+  - agent-work/tickets/web-parity/design-spec.md
+  completed_at: '2026-11-29'
+- id: web-021
+  status: pending
+  title: Help sheet focus
+  subtitle: Focus Help opened from bell
+  description: Help opened from the bell sheet moves keyboard focus into the Help
+    sheet instead of leaving it on the dialog.
+  priority: 3
+  created_at: '2026-11-29'
+  discovered_from: web-parity-001
+- id: web-022
+  status: pending
+  title: Answer form focus
+  subtitle: Advance focus after option click
+  description: In the chat answer form a Space or click on an option moves focus to
+    the next question or to Send, as a digit key does.
+  priority: 3
+  created_at: '2026-11-29'
+  discovered_from: web-parity-001
+- id: web-023
+  status: pending
+  title: Unfolded SUB line
+  subtitle: No SUB line beside open tree
+  description: A web list row whose subagent tree is unfolded does not also lead with
+    its running subagent, as the dashboard does not.
+  priority: 3
+  created_at: '2026-11-29'
+  discovered_from: web-parity-003
+- id: web-024
+  status: pending
+  title: List fold keys
+  subtitle: Arrow keys fold subagent trees
+  description: In the web list the left and right arrow keys fold and unfold the open
+    session's subagent tree, and with Shift every tree, as in the dashboard.
+  priority: 3
+  created_at: '2026-11-29'
+  discovered_from: web-parity-003
+- id: web-025
+  status: pending
+  title: Fork request guard
+  subtitle: One fork per repeated request
+  description: The web server creates one fork when the same fork request arrives
+    twice, so a retry after a lost response cannot make a second session.
+  priority: 3
+  created_at: '2026-11-29'
+  discovered_from: web-parity-008
+- id: workflow-board-004
+  status: pending
+  title: Board lane key
+  subtitle: Reserve the other-active lane key
+  description: A producer workflow step whose id is other-active no longer collides
+    with the board synthetic OTHER ACTIVE lane in the dashboard or the web app.
+  priority: 3
+  created_at: '2026-11-29'
+  discovered_from: web-parity-005
+- id: fork-compact-004
+  status: pending
+  title: Fork compact wait
+  subtitle: Report slow fork compaction truthfully
+  description: Fork and compact reports a timeout while the fork still compacts, and
+    a retry on a compacted source leaves an error row, in the dashboard and the web
+    (web-parity-007 finding L13).
+  priority: 2
+  created_at: '2026-11-29'
+- id: web-026
+  status: pending
+  title: Context after compact
+  subtitle: Show context use after compaction
+  description: Context percent disappears from the dashboard card and the web readout
+    after a compaction until the next turn, because the extension omits contextUsage
+    (web-parity-007 finding L12).
+  priority: 3
+  created_at: '2026-11-29'
+- id: subagents-002
+  status: pending
+  title: Read subagent answer
+  subtitle: Dashboard shows a subagent conversation
+  description: The dashboard cannot show a subagent answer, while the web reads it
+    through the read-only child bridge, so the dashboard could show the same conversation
+    (web-parity-007 finding L14).
+  priority: 3
+  created_at: '2026-11-29'
+- id: web-027
+  status: pending
+  title: Summary list label
+  subtitle: Show long list labels whole
+  description: "The web summary cuts a producer list label longer than six characters,\
+    \ such as PHASE 2 to PHAS\u2026, in the fixed label column (found in web-parity-007\
+    \ review)."
+  priority: 3
+  created_at: '2026-11-29'
+- id: cleanup-010
+  status: pending
+  title: Add flag guard
+  subtitle: Refuse flags as add folder
+  description: pi-hub add takes any first argument as the folder, so add --help creates
+    a session in a folder named --help instead of printing usage (found in web-parity-007
+    testing).
+  priority: 3
+  created_at: '2026-11-29'
+- id: web-028
+  status: pending
+  title: Kept view state
+  subtitle: Keep each conversation behind views
+  description: The web page keeps one conversation behind the board or usage view,
+    so Chat A, Board, Chat B, Usage and three Backs loses the loaded history and scroll
+    position of Chat A (whole-epic review of web-parity).
+  priority: 3
+  created_at: '2026-11-29'
+- id: web-029
+  status: pending
+  title: Actions beyond list
+  subtitle: Palette actions for unlisted sessions
+  description: A session opened directly that is outside the capped Backlog or Archived
+    list gets no palette actions, and its summary Restart key opens a palette with
+    no restart step (whole-epic review of web-parity).
+  priority: 3
+  created_at: '2026-11-29'
+- id: web-030
+  status: pending
+  title: Snapshot ages
+  subtitle: Compute row ages on the page
+  description: Row ages and quota staleness in the fleet snapshot change with the
+    clock, so an unchanged fleet republishes each minute and rebuilds the browser
+    list, which existed before web-parity (whole-epic review of web-parity).
+  priority: 3
+  created_at: '2026-11-29'
+- id: web-031
+  status: pending
+  title: Palette session filter
+  subtitle: Palette search honours list filters
+  description: Palette session search ignores the applied list filters, so with a
+    group filter a typed title can return a session that the list and the board hide
+    (whole-epic review of web-parity).
+  priority: 3
+  created_at: '2026-11-29'
+- id: web-032
+  status: pending
+  title: Shared compact action
+  subtitle: Web uses the catalog Compact
+  description: The web still builds its own Compact entry after the dashboard catalog
+    gained one, so the label, hint and busy refusal text exist twice and already differ
+    (whole-epic review of web-parity).
+  priority: 3
+  created_at: '2026-11-29'

@@ -31,6 +31,13 @@ for (const width of [30, 80, 120, 160]) {
     assert.match(text, /Pin next free slot(?: · [^\n│]*?)?\s+P/);
     assert.match(text, /Focus slot 4(?: · [^\n│]*?)?\s+Alt\+4/);
     assert.match(text, /Summarize\s+(?:· send \/summary\s+)?Ctrl\+O/);
+    // Keyless actions keep a row with an empty key column.
+    for (const label of ["Stop turn", "Compact"]) {
+      const row = text.split("\n").find(line => line.startsWith(`│  ${label}`));
+      assert.ok(row, label);
+      // One column: the key column stays empty, so the row ends in spaces before the frame.
+      if (width < 160) assert.match(row, / │$/u, label);
+    }
     assert.equal(text.match(/via : palette/g)?.length, 1);
     assert.doesNotMatch(text, /unavailable:|C-m|C-j|Alt\+N|Ctrl\+…|Alt\+…/);
     for (const line of lines) assert.ok(visibleWidth(line) <= width, line);

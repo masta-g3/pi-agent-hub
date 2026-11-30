@@ -1,0 +1,314 @@
+{
+ "list-390": {
+  "j1": {
+   "clearer": "after",
+   "minimal": "after",
+   "daily": "after",
+   "why": {
+    "clearer": "The Needs You, Active, and Quiet sections all fit on screen, so I can see what needs an answer and what is already running.",
+    "minimal": "The second question uses a single preview row instead of another stack of answer cards.",
+    "daily": "I can answer Pick Format inline without losing sight of One Question or the active sessions."
+   },
+   "worst_after": "The unlabeled clusters of dots under the Hub title are hard to decode.",
+   "worst_before": "Two expanded question forms push the Active and Quiet sections below the screen."
+  },
+  "j2": {
+   "clearer": "after",
+   "minimal": "after",
+   "daily": "after",
+   "why": {
+    "clearer": "B shows both waiting sessions, the Active and Quiet sections, and the '5 sessions' count on one phone screen.",
+    "minimal": "B collapses the second question to one row with an Answer button, while A expands both forms in full.",
+    "daily": "On B I can see every session at once and still answer the first question inline."
+   },
+   "worst_after": "'Type an answer' looks like plain text, not like an input field.",
+   "worst_before": "Both question forms are fully expanded, so no Active or Quiet session is visible."
+  }
+ },
+ "summary-1440": {
+  "j1": {
+   "clearer": "after",
+   "minimal": "after",
+   "daily": "after",
+   "why": {
+    "clearer": "The left column shows both waiting requests and the active sessions, while the right summary starts with the goal and current work.",
+    "minimal": "The right column uses a compact workflow line instead of two rows of raised chips and avoids repeating the task count a third time.",
+    "daily": "I can monitor the whole session list and read the recent log without giving up the wide reply field."
+   },
+   "worst_after": "The right summary's WHERE line uses unexplained abbreviations such as PL and EX.",
+   "worst_before": "The expanded requests fill the left column through the bottom edge, hiding the active session rows."
+  },
+  "j2": {
+   "clearer": "after",
+   "minimal": "after",
+   "daily": "after",
+   "why": {
+    "clearer": "A shows every list section (Needs you, Active, Quiet), the conversation status bar, and a compact summary on one screen.",
+    "minimal": "B's summary repeats the title, the status and the progress in a STEP box, chips and a '5/8 tasks' line, and adds model dropdowns to the composer.",
+    "daily": "A lets me see all sessions and act through keyboard shortcuts without scrolling the list."
+   },
+   "worst_after": "The cryptic WHERE line (\u2713PL \u25cfEX \u00b7RV \u00b7RF \u00b7CM / \u25cfimplement) in the right summary.",
+   "worst_before": "The two fully expanded question cards push the Active and Quiet sessions off the left list."
+  }
+ },
+ "subagent-390": {
+  "j1": {
+   "clearer": "before",
+   "minimal": "before",
+   "daily": "before",
+   "why": {
+    "clearer": "The top breadcrumb shows the full helper-notes name rather than truncating it.",
+    "minimal": "The read-only helper header drops the app-wide question and search controls while keeping Working and Open parent visible.",
+    "daily": "I can confirm which helper I opened before reading its result, and the Open parent button stays easy to find."
+   },
+   "worst_after": "The helper name is cut off in the top breadcrumb.",
+   "worst_before": "The tiny chevron at the far right of the Working strip does not say what it opens."
+  },
+  "j2": {
+   "clearer": "before",
+   "minimal": "before",
+   "daily": "after",
+   "why": {
+    "clearer": "B shows the full subagent name 'helper-notes'; A truncates it to 'helper-n\u2026'.",
+    "minimal": "B drops the badge, search and model from a read-only view where you cannot act on them.",
+    "daily": "A keeps the ?2 jump to waiting questions and shows the subagent's model, which I want everywhere."
+   },
+   "worst_after": "The subagent name is truncated to 'helper-n\u2026' in the header.",
+   "worst_before": "Nothing tells you that two questions wait for you elsewhere."
+  }
+ },
+ "question-390": {
+  "j1": {
+   "clearer": "none",
+   "minimal": "before",
+   "daily": "none",
+   "why": {
+    "clearer": "Both views clip the first question at the top and show the same clearly labeled second question in the middle.",
+    "minimal": "The header drops the question badge that competes with the Question label directly below it.",
+    "daily": "Both show Send answer and the regular chat Send at once, so neither makes the response path feel unambiguous."
+   },
+   "worst_after": "The first question's prompt is out of view and its first option is clipped beneath the Question strip.",
+   "worst_before": "The bright chat Send at the bottom draws more attention than Send answer in the question card."
+  },
+  "j2": {
+   "clearer": "after",
+   "minimal": "before",
+   "daily": "after",
+   "why": {
+    "clearer": "B's ?1 badge and model label show another pending question and the model in use.",
+    "minimal": "A has no badge, search or model label in the header.",
+    "daily": "B lets me jump to the other waiting question right after I answer this one."
+   },
+   "worst_after": "'?1' sits next to '? Question', and it is unclear whether the badge counts this session or another one.",
+   "worst_before": "Two competing send buttons: the outlined 'Send answer' looks disabled next to the bright 'Send' for Reply."
+  }
+ },
+ "chat-390": {
+  "j1": {
+   "clearer": "before",
+   "minimal": "before",
+   "daily": "before",
+   "why": {
+    "clearer": "The top status strip shows five of eight tasks with a bar and count, which is easier to interpret as progress than the bare 8% in A.",
+    "minimal": "The title bar leaves out the unrelated pending-question badge and search shortcut in this single-conversation view.",
+    "daily": "I would rather see how much work is done above the conversation than keep model settings visible while reading."
+   },
+   "worst_after": "The 8% next to EX 2/5 has no context label and could be mistaken for task progress.",
+   "worst_before": "EX 2/5 sits next to 5/8 with no labels to distinguish the two counts."
+  },
+  "j2": {
+   "clearer": "after",
+   "minimal": "before",
+   "daily": "after",
+   "why": {
+    "clearer": "B's ?2 badge shows that other sessions wait for me, and the bar shows the model and effort.",
+    "minimal": "A has only the back button, title, status line and reply box, with no badge, search or model.",
+    "daily": "For supervising agents, seeing the waiting questions from any conversation matters most."
+   },
+   "worst_after": "The bare '8%' next to EX 2/5 has no label.",
+   "worst_before": "Nothing shows that two questions are waiting in other sessions."
+  }
+ },
+ "model-810": {
+  "j1": {
+   "clearer": "before",
+   "minimal": "after",
+   "daily": "before",
+   "why": {
+    "clearer": "The open panel labels MODEL and THINKING separately and marks both selections with familiar controls.",
+    "minimal": "The upper-right picker is compact and does not repeat the model and effort as extra buttons beside Reply.",
+    "daily": "The filter helps me find a model directly, and the lower panel leaves the conversation readable above it."
+   },
+   "worst_after": "The off-to-high row in the popover has no label to say it controls thinking effort.",
+   "worst_before": "The last visible model row is sliced in half immediately above the THINKING section."
+  },
+  "j2": {
+   "clearer": "after",
+   "minimal": "after",
+   "daily": "after",
+   "why": {
+    "clearer": "A's compact popover marks the current model with 'current' at the top and drops down from the model label.",
+    "minimal": "B repeats 'anthropic' on every row and adds a filter box, a Cancel button and section labels.",
+    "daily": "A lets me switch model or effort in fewer taps, with 'All models\u2026' for the rare case."
+   },
+   "worst_after": "The popover cuts through the conversation text mid-word, and it has no Cancel button.",
+   "worst_before": "'anthropic' repeats on every model row, and the last row is clipped by the scroll area."
+  }
+ },
+ "reply-390": {
+  "j1": {
+   "clearer": "after",
+   "minimal": "after",
+   "daily": "after",
+   "why": {
+    "clearer": "The outlined Reply field is easier to spot in the shorter footer because there is no model and context row beneath it.",
+    "minimal": "Mark read and the visible slash shortcuts share one row instead of being stacked above Reply in two rows.",
+    "daily": "The focused composer takes less room from the conversation while keeping the highlighted /execute shortcut within reach."
+   },
+   "worst_after": "The /review shortcut fades at the right edge and looks disabled.",
+   "worst_before": "The focused composer stacks Mark read, shortcuts, Reply, and model status into four rows at the bottom."
+  },
+  "j2": {
+   "clearer": "before",
+   "minimal": "after",
+   "daily": "after",
+   "why": {
+    "clearer": "B shows the task progress bar (5/8) and a labeled CTX bar, while A shows a bare '8%' with no label.",
+    "minimal": "A fits Mark read and the slash commands in one row, while B stacks three rows under the chat, and its new footer repeats the model and context.",
+    "daily": "While the phone keyboard is open, A leaves more room for the conversation and keeps the ?2 shortcut to waiting questions."
+   },
+   "worst_after": "The unlabeled '8%' with a stray caret in the status bar: you cannot tell what it measures.",
+   "worst_before": "Three stacked control rows (Mark read, slash commands, model/CTX footer) take up the bottom third of the screen."
+  }
+ },
+ "working-390": {
+  "j1": {
+   "clearer": "after",
+   "minimal": "before",
+   "daily": "after",
+   "why": {
+    "clearer": "Both say Working at the top, but the bottom field in B explains that a message can steer the run now or queue for later.",
+    "minimal": "The title and status rows keep attention on the running session instead of also showing app-wide requests and search.",
+    "daily": "I prefer seeing how I can intervene in the run from the message field without using the red Stop button."
+   },
+   "worst_after": "The raw shell command in the activity line is truncated, so it gives little sense of the actual counter progress.",
+   "worst_before": "The generic Message placeholder gives no cue for what happens to text during a run."
+  },
+  "j2": {
+   "clearer": "after",
+   "minimal": "before",
+   "daily": "after",
+   "why": {
+    "clearer": "B shows that 2 questions wait elsewhere (?2), plus the context and model, and its placeholder says what typing will do while the agent works.",
+    "minimal": "A shows only the Working status and the Stop button, with no badge, search or model.",
+    "daily": "When supervising, I need to see the waiting questions and know that my message steers or queues."
+   },
+   "worst_after": "The placeholder 'Steer now, or Queue for later' uses jargon, and no visible control lets you choose between steer and queue.",
+   "worst_before": "Nothing tells you that two other questions are waiting for you."
+  }
+ },
+ "summary-810": {
+  "j1": {
+   "clearer": "after",
+   "minimal": "after",
+   "daily": "after",
+   "why": {
+    "clearer": "The open summary leads with Goal and Doing rather than repeating the session name and status before getting to the work.",
+    "minimal": "A single workflow line replaces two rows of raised chips and the separate repeated metrics card.",
+    "daily": "I can see three log events, the helper, and the session actions without leaving the visible summary."
+   },
+   "worst_after": "The WHERE row packs unexplained workflow codes beside the current step.",
+   "worst_before": "The repeated heading and progress details take so much space that the panel ends at the first log entry, with no session actions visible."
+  },
+  "j2": {
+   "clearer": "after",
+   "minimal": "after",
+   "daily": "after",
+   "why": {
+    "clearer": "B's summary opens straight on GOAL/DOING/WHERE/TASKS/LOG/SUB, with the actions underneath; A first repeats the title, the status and a STEP box.",
+    "minimal": "A shows task progress four times (status bar, STEP box, '5/8 tasks', TASKS 5 of 8) and repeats the model in the composer.",
+    "daily": "B has the Compact/Archive/All actions buttons and a 3-line log in less space."
+   },
+   "worst_after": "The cryptic WHERE line '\u2713PL \u25cfEX \u00b7RV \u00b7RF \u00b7CM | \u25cfimplement \u00b7verify \u00b7done'.",
+   "worst_before": "Progress repeated in the status bar, the STEP/TASKS box, the '5/8 tasks' line and the TASKS row."
+  }
+ },
+ "summary-390": {
+  "j1": {
+   "clearer": "after",
+   "minimal": "after",
+   "daily": "after",
+   "why": {
+    "clearer": "Goal, current work, task progress, and recent activity are grouped in order from the top of the sheet.",
+    "minimal": "The sheet skips the repeated session heading and metrics card, and shows workflow steps without raised chips.",
+    "daily": "The shorter sheet leaves part of the conversation visible, and its Close button is fully on screen."
+   },
+   "worst_after": "The WHERE block makes the reader decode PL and EX before they can place the current step.",
+   "worst_before": "The Close button is cut off below the action row at the bottom of the phone."
+  },
+  "j2": {
+   "clearer": "after",
+   "minimal": "after",
+   "daily": "after",
+   "why": {
+    "clearer": "A's summary sheet fits on screen with goal, doing, where, tasks, log, sub and actions, and keeps part of the conversation visible.",
+    "minimal": "B adds a repeated title/status, a STEP/TASKS/CTX/SUB box, chip rows and a '5/8 tasks' line on top of the same data.",
+    "daily": "A shows everything without scrolling, and its Close button is fully visible."
+   },
+   "worst_after": "The cryptic WHERE abbreviations (\u2713PL \u25cfEX \u00b7RV \u00b7RF \u00b7CM).",
+   "worst_before": "Progress is repeated four times, and the Close button is cut off at the bottom."
+  }
+ },
+ "list-1180": {
+  "j1": {
+   "clearer": "after",
+   "minimal": "after",
+   "daily": "after",
+   "why": {
+    "clearer": "The left pane shows the Active group and highlights Project Notes, making it easy to match the selected session to the conversation on the right.",
+    "minimal": "The second request is one preview row, and model controls are not duplicated next to the reply field.",
+    "daily": "I can scan the waiting and active sessions while keeping a full-width reply field in the open conversation."
+   },
+   "worst_after": "The Type an answer text beneath the format options has no visible field outline and is easy to overlook.",
+   "worst_before": "The expanded question cards consume the entire left pane and hide the selected session's row."
+  },
+  "j2": {
+   "clearer": "after",
+   "minimal": "after",
+   "daily": "after",
+   "why": {
+    "clearer": "B collapses the second question to a single row with an Answer button, so the Active and Quiet sessions stay visible.",
+    "minimal": "A repeats the model/effort as dropdowns in the composer and spends the whole list on two question forms.",
+    "daily": "B keeps the whole session list in view and adds the ?2 and search shortcuts."
+   },
+   "worst_after": "The '?2' badge in the conversation header repeats 'NEEDS YOU 2', which is already visible in the list.",
+   "worst_before": "The second question card is fully expanded and pushes every other session off the left list."
+  }
+ },
+ "chat-810": {
+  "j1": {
+   "clearer": "after",
+   "minimal": "after",
+   "daily": "after",
+   "why": {
+    "clearer": "The top-right question badge surfaces the two pending requests without changing the readable Waiting and task-progress strip.",
+    "minimal": "The model and effort appear once in the status strip rather than again as two raised buttons beside Reply.",
+    "daily": "I get a wider reply field without giving up the model readout or access to pending requests."
+   },
+   "worst_after": "The top-right ?2 badge does not say whether the questions belong to this session or to the whole app.",
+   "worst_before": "The model and effort buttons at the bottom repeat the status readout and take space from Reply."
+  },
+  "j2": {
+   "clearer": "after",
+   "minimal": "after",
+   "daily": "after",
+   "why": {
+    "clearer": "A has the ?2 waiting-questions badge and shows the model once, in the status bar.",
+    "minimal": "B shows the model and effort twice: in the status bar and as two dropdowns beside the reply box.",
+    "daily": "A gives a wider reply box and quick access to waiting questions and search."
+   },
+   "worst_after": "The status line packs abbreviations ('EX 2/5', '\u21b31', 'CTX') that a new user cannot decode.",
+   "worst_before": "The duplicate haiku4.5/low dropdowns next to the reply box, which repeat the status bar."
+  }
+ }
+}

@@ -1,0 +1,46 @@
+{
+ "j3": {
+  "p01": {
+   "screen": "summary-1440",
+   "after": "B"
+  },
+  "p02": {
+   "screen": "subagent-390",
+   "after": "A"
+  },
+  "p03": {
+   "screen": "chat-810",
+   "after": "B"
+  },
+  "p04": {
+   "screen": "summary-390",
+   "after": "A"
+  },
+  "p05": {
+   "screen": "working-390",
+   "after": "B"
+  }
+ },
+ "j4": {
+  "p01": {
+   "screen": "subagent-390",
+   "after": "B"
+  },
+  "p02": {
+   "screen": "summary-390",
+   "after": "A"
+  },
+  "p03": {
+   "screen": "summary-1440",
+   "after": "B"
+  },
+  "p04": {
+   "screen": "chat-810",
+   "after": "A"
+  },
+  "p05": {
+   "screen": "working-390",
+   "after": "B"
+  }
+ }
+}

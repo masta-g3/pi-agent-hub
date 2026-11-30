@@ -60,7 +60,7 @@ For keyboard actions, configure [dashboard shortcuts](#dashboard-shortcuts) that
 
 ### Usage snapshot
 
-Press `u` for account limits and usage analytics. `pi-accounts` is the first producer; Hub has no package dependency on it. A producer writes complete JSON snapshots atomically (temporary file, then rename) under `<PI_AGENT_HUB_DIR>/usage/`, or `<PI_CODING_AGENT_DIR>/pi-agent-hub/usage/` when no Hub directory is set. Hub never reads conversations, credentials, or provider quota endpoints for Usage. The producer owns indexing, backfill, prices, and quota fetching.
+Press `u` for account limits and usage analytics; the web app's **Usage** screen shows the same numbers from the same snapshots, through `GET /api/usage`, and stores nothing. `pi-accounts` is the first producer; Hub has no package dependency on it. A producer writes complete JSON snapshots atomically (temporary file, then rename) under `<PI_AGENT_HUB_DIR>/usage/`, or `<PI_CODING_AGENT_DIR>/pi-agent-hub/usage/` when no Hub directory is set. Hub never reads conversations, credentials, or provider quota endpoints for Usage. The producer owns indexing, backfill, prices, and quota fetching.
 
 #### Version 1
 

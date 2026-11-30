@@ -1,13 +1,18 @@
+import { createHash } from "node:crypto";
 import { basename } from "node:path";
 import { interactionTarget } from "../app/session-interaction.js";
 import type { SessionSection } from "../core/session-bucket.js";
 import { plainTerminalText } from "../core/terminal-text.js";
 import type { RuntimeSession, SessionAttentionKind, SessionClosure, SessionStatus, WorkflowLensState } from "../core/types.js";
+import { rowLead } from "../core/row-lead.js";
+import { contextPercent } from "../core/heartbeat.js";
 import { primaryWorktree } from "../core/worktree.js";
+import { ticketDisplay } from "../core/ticket-display.js";
 import { ageLabel } from "../tui/age.js";
 import { effectiveSessionLifecycle } from "../tui/archive-section.js";
 import { modelTag } from "../tui/model-badge.js";
 import { buildDashboardProjection, visibleAttention, type DashboardProjection } from "../tui/render-model.js";
+import { placementReason, statusEvidenceFacts } from "../tui/status-evidence.js";
 
 export type InboxTierName = "needs-you" | "health" | "new" | "active" | "quiet";
 
@@ -40,21 +45,37 @@ export interface InboxSession {
   closure?: SessionClosure;
   steps?: { short: string; state: "done" | "active" | "pending" }[];
   attention?: InboxAttention;
-  statusLine?: string;
+  /** The one status line the dashboard's roster leads with, labelled in its words; plain and bounded. */
+  line?: { label: string; text: string; tone?: "request" | "fault" | "live" };
+  /** The live model's short tag; absent for a stopped session. */
+  modelTag?: string;
+  /** The first direct children, running first, for the list's micro rows; nothing in them moves with the clock. */
+  children?: InboxListChild[];
+  /** Direct children beyond `children`. */
+  moreChildren?: number;
   /** Only while the agent works: the live tool call (none means it is thinking), the run's call count, and when the run began. */
   work?: { tool?: string; calls?: number; since?: number };
   /** A live session's context window: tokens used, window size, and the percent used. */
   contextUse?: { tokens: number; window: number; percent: number };
+  /** The repository the dashboard groups this owner under: a short hash of its path as `key`, never the path. */
+  repo?: { key: string; label: string };
   runningSubagents: number;
   hiddenChildRequests: number;
   canInteract: boolean;
 }
 
+/** One micro row under a parent in the list: the child's DOING, else its task, as `text`. */
+export interface InboxListChild { id: string; name: string; status: SessionStatus; step?: string; text?: string }
+
 /** One child in the card's subagent list: what its producer publishes, plain and bounded. */
 export interface InboxChild { id: string; name: string; status: SessionStatus; task?: string; step?: string; age?: string }
 
 export interface InboxTier { tier: InboxTierName; sessions: InboxSession[] }
-export interface InboxSnapshot { now: number; requestCount: number; tiers: InboxTier[]; backlog: InboxSession[]; archived: InboxSession[] }
+/** One board lane: a canonical workflow step (empty when no parent is on it), or OTHER ACTIVE. Parent ids only. */
+export interface InboxLane { key: string; short?: string; title: string; count: number; sessions: string[] }
+export interface InboxSnapshot { now: number; requestCount: number; tiers: InboxTier[]; backlog: InboxSession[]; archived: InboxSession[]; board?: { lanes: InboxLane[] } }
+/** The dashboard's live details for one session, in its words: present only with runtime evidence. */
+export interface InboxDetails { tmux: string; heartbeat?: string; read?: string; placement: string }
 
 /** The selected session's card: the dashboard card's fields, bounded plain text, absent when empty. */
 export interface InboxCard {
@@ -64,7 +85,6 @@ export interface InboxCard {
   done?: string;
   next?: string;
   stages?: { label: string; state: "done" | "active" | "pending" }[];
-  progress?: { completed: number; total: number; unit?: string };
   pass?: number;
   summary?: string;
   mode?: string;
@@ -73,9 +93,7 @@ export interface InboxCard {
   log: { text: string; at: number }[];
   /** The session's direct children, running first. The row's `runningSubagents` still counts every running descendant. */
   subagents: InboxChild[];
-  /** The full model id and thinking level, for the summary, where two models with one short tag must read apart. */
-  model?: string;
-  /** The model's short tag and its thinking level apart, for the reply box's model and effort keys. */
+  /** The model's short tag and its thinking level apart, for the readout's model key. */
   modelTag?: string;
   thinking?: string;
   repo?: string;
@@ -91,6 +109,11 @@ const CARD_LIST_ITEMS = 12;
 const CARD_LIST_BEFORE = 2;
 const CARD_LOG = 3;
 const CARD_SUBAGENTS = 24;
+const LIST_CHILDREN = 8;
+const LINE_CHARS = 240;
+/** Steps past this many get a board heading only when a parent is on them. */
+const BOARD_EMPTY_STEPS = 12;
+const REQUEST_LABELS: Record<SessionAttentionKind, string> = { question: "ASK", ready: "RDY", blocked: "BLK" };
 /** The phone shows only the newest archived parents; older ones stay in the terminal dashboard. */
 export const INBOX_ARCHIVED_LIMIT = 20;
 
@@ -102,9 +125,15 @@ export function boundedText(value: string | undefined, limit: number): string | 
   return chars.length > limit ? `${chars.slice(0, limit - 1).join("")}…` : text;
 }
 
+/** A parent's title as the page shows it: bounded, or its id when it has none. Delete confirms against this form. */
+export function displayTitle(row: Pick<RuntimeSession, "id" | "title">): string {
+  return boundedText(row.title, TITLE_CHARS) ?? row.id;
+}
+
 /** The phone's view of the fleet: owner trees in the Status cockpit's tiers and order, plus the newest archived parents apart. */
 export function buildInboxSnapshot(sessions: RuntimeSession[], now: number): InboxSnapshot {
   const projection = buildDashboardProjection({ sessions, archiveExpanded: true });
+  const repo = (row: RuntimeSession) => repoOf(projection, row);
   const tiers: InboxTier[] = [];
   const archived: InboxSession[] = [];
   const backlog: { row: RuntimeSession; session: InboxSession }[] = [];
@@ -115,36 +144,133 @@ export function buildInboxSnapshot(sessions: RuntimeSession[], now: number): Inb
     if (!tier || row.kind === "subagent" || projection.cockpitOwnerById.get(row.id) !== row.id) continue;
     const descendants = projection.allTree.descendants(row.id);
     if (tier === "archived") {
-      if (archived.length < INBOX_ARCHIVED_LIMIT) archived.push(inboxSession(row, descendants, now));
+      if (archived.length < INBOX_ARCHIVED_LIMIT) archived.push(inboxSession(row, descendants, now, false, repo(row)));
       continue;
     }
     // Parked work leaves the working tiers on the phone: never counted or announced.
     if (sectionOf(row, projection) === "backlog") {
-      backlog.push({ row, session: inboxSession(row, descendants, now) });
+      backlog.push({ row, session: inboxSession(row, descendants, now, true, repo(row)) });
       continue;
     }
-    const session = inboxSession(row, descendants, now);
+    const session = inboxSession(row, descendants, now, true, repo(row));
     if (session.attention) requestCount += 1;
     const last = tiers.at(-1);
     if (last?.tier === tier) last.sessions.push(session);
     else tiers.push({ tier, sessions: [session] });
   }
   backlog.sort((a, b) => (b.row.bucketChangedAt ?? 0) - (a.row.bucketChangedAt ?? 0));
-  return { now, requestCount, tiers, backlog: backlog.slice(0, INBOX_ARCHIVED_LIMIT).map((entry) => entry.session), archived };
+  const board = boardLanes(projection);
+  return { now, requestCount, tiers, backlog: backlog.slice(0, INBOX_ARCHIVED_LIMIT).map((entry) => entry.session), archived, ...(board ? { board } : {}) };
+}
+
+/**
+ * The dashboard board's lanes as headings and parent ids: one per step of the canonical workflow, empty when no parent
+ * is on it, then OTHER ACTIVE. Cards keep the lane the projection gives them. No canonical workflow, no board.
+ */
+function boardLanes(projection: DashboardProjection): InboxSnapshot["board"] {
+  const { workflow, lanes } = projection.boardProjection;
+  if (!workflow) return undefined;
+  const parents = (rows: readonly RuntimeSession[]) => rows.filter((row) => row.kind !== "subagent").map((row) => row.id);
+  const other = lanes.find((lane) => lane.key === "other-active");
+  return { lanes: [
+    // A producer's step list is not capped: empty headings stop after the first few; a step with cards always shows.
+    ...workflow.steps.flatMap((step, index) => {
+      const lane = lanes.find((item) => item.key === step.id);
+      if (!lane && index >= BOARD_EMPTY_STEPS) return [];
+      const short = boundedText(step.short, 16);
+      return [{ key: boundedText(step.id, 64) ?? "", ...(short ? { short } : {}), title: boundedText((step.label ?? step.id).toUpperCase(), 60) ?? "", count: lane?.parentCount ?? 0, sessions: lane ? parents(lane.rows) : [] }];
+    }),
+    ...(other ? [{ key: other.key, title: other.title, count: other.parentCount, sessions: parents(other.rows) }] : []),
+  ] };
+}
+
+/** The owner's repository as the dashboard's repo grouping names it; the path itself never leaves the server. */
+function repoOf(projection: DashboardProjection, row: RuntimeSession): InboxSession["repo"] {
+  const identity = projection.repoIdentityByOwnerId.get(row.id);
+  if (!identity) return undefined;
+  return { key: createHash("sha256").update(identity.key).digest("hex").slice(0, 12), label: boundedText(identity.label, TITLE_CHARS) ?? "" };
+}
+
+/** The dashboard's `i` facts in its own words: tmux, heartbeat, read state, and the tier with its placement reason. */
+function inboxDetails(row: RuntimeSession, projection: DashboardProjection, now: number): InboxDetails | undefined {
+  const evidence = row.statusEvidence;
+  const placement = projection.cockpitPlacementById.get(row.id);
+  const tier = projection.cockpitTierById.get(row.id);
+  if (!evidence || !placement || !tier) return undefined;
+  const facts = new Map(statusEvidenceFacts(evidence, now).flatMap((field) => field.kind === "fact" ? [[field.label, field.value]] : []));
+  const reason = placementReason(placement, row.id);
+  const text = (value: string | undefined) => boundedText(value, CARD_CHARS);
+  return {
+    tmux: text(facts.get("tmux")) ?? "",
+    ...(text(facts.get("heartbeat")) ? { heartbeat: text(facts.get("heartbeat")) } : {}),
+    // As the dashboard's details: a read state that does not affect the result is left out.
+    ...(evidence.acknowledgement.state !== "not-applicable" && text(facts.get("read")) ? { read: text(facts.get("read")) } : {}),
+    placement: text([tier.replace("-", " "), reason].filter(Boolean).join(" · ")) ?? "",
+  };
 }
 
 const sectionOf = (row: RuntimeSession, projection: DashboardProjection) => effectiveSessionLifecycle(row, projection.allRows, projection.allTree).section;
 
 /** One parent's row and card, without the list's caps, so any parent the page shows can be opened. */
-export function inboxDetail(sessions: RuntimeSession[], id: string, now: number): { session: InboxSession; card: InboxCard } | undefined {
+export function inboxDetail(sessions: RuntimeSession[], id: string, now: number): { session: InboxSession; card: InboxCard; details?: InboxDetails } | undefined {
   const projection = buildDashboardProjection({ sessions, archiveExpanded: true });
   const row = projection.allTree.get(id);
   if (!row || row.kind === "subagent" || projection.cockpitOwnerById.get(row.id) !== row.id) return undefined;
   const descendants = projection.allTree.descendants(row.id);
-  return { session: inboxSession(row, descendants, now), card: inboxCard(row, descendants, sectionOf(row, projection), now) };
+  const section = sectionOf(row, projection);
+  const details = inboxDetails(row, projection, now);
+  return { session: inboxSession(row, descendants, now, section !== "archived", repoOf(projection, row)), card: inboxCard(row, descendants, section, now), ...(details ? { details } : {}) };
 }
 
 const running = (row: RuntimeSession) => row.status === "starting" || row.status === "running";
+
+/** Oldest first, by creation: tree order follows activity, and a child's clock must not reorder the snapshot. */
+const byCreation = (a: RuntimeSession, b: RuntimeSession) => a.createdAt - b.createdAt || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+
+/** A parent's direct children, running first; a nested child belongs to its own parent. */
+function directChildren(row: RuntimeSession, descendants: readonly RuntimeSession[]): RuntimeSession[] {
+  const kids = descendants.filter((child) => child.parentId === row.id).sort(byCreation);
+  return [...kids.filter(running), ...kids.filter((child) => !running(child))];
+}
+
+function listChild(child: RuntimeSession): InboxListChild {
+  const step = boundedText(child.workflow?.steps[child.workflow.activeIndex]?.short, 16);
+  const text = boundedText((child.workflow?.lens ?? child.lens)?.doing ?? child.taskPreview, ITEM_CHARS);
+  return { id: child.id, name: boundedText(child.agentName ?? child.title, 60) ?? child.id, status: child.status, ...(step ? { step } : {}), ...(text ? { text } : {}) };
+}
+
+/** The ticket copy the dashboard shows (`ticketDisplay()`): none for another ticket than the workflow's. */
+function ticketCopyOf(row: RuntimeSession): string | undefined {
+  const ticket = ticketDisplay(row);
+  return ticket.ticketSubtitle ?? ticket.ticketDescription;
+}
+
+/** The row's status line: the dashboard's pick (`rowLead`), in the web's own words and bounds. */
+function statusLine(row: RuntimeSession, descendants: readonly RuntimeSession[], attention: ReturnType<typeof visibleAttention>): InboxSession["line"] {
+  const child = descendants.filter(running).sort(byCreation)[0];
+  const ticketCopy = ticketCopyOf(row);
+  const lead = rowLead({
+    attention,
+    error: row.status === "error" && row.error ? plainTerminalText(row.error) : "",
+    live: running(row),
+    activity: row.activity,
+    doing: (row.workflow?.lens ?? row.lens)?.doing,
+    child: child && { agentName: child.agentName ?? "subagent", ...(child.taskPreview?.trim() ? { taskPreview: child.taskPreview } : {}) },
+    done: row.context?.progress?.done,
+    said: row.context?.attention,
+    task: ticketCopy ?? row.context?.progress?.goal,
+  });
+  if (!lead) return undefined;
+  const [label, value, tone]: [string, string | undefined, "request" | "fault" | "live" | undefined] =
+    lead.kind === "request" ? [REQUEST_LABELS[lead.attention.kind], lead.attention.text, "request"]
+    : lead.kind === "error" ? ["ERR", lead.text, "fault"]
+    : lead.kind === "now" ? ["NOW", `${lead.action.tool}${lead.action.detail ? ` ${lead.action.detail}` : ""}`, "live"]
+    : lead.kind === "sub" ? ["SUB", [lead.child.agentName, lead.child.taskPreview].filter(Boolean).join(" "), undefined]
+    : lead.kind === "said" ? ["SAID", lead.attention.title ?? lead.attention.text, undefined]
+    : [lead.kind.toUpperCase(), lead.text, undefined];
+  const text = boundedText(value, LINE_CHARS);
+  return text ? { label, text, ...(tone ? { tone } : {}) } : undefined;
+}
 
 function inboxChildRow(child: RuntimeSession, now: number): InboxChild {
   const step = child.workflow?.steps[child.workflow.activeIndex];
@@ -166,7 +292,7 @@ function inboxChildRow(child: RuntimeSession, now: number): InboxChild {
  * A child's read-only view: its row and card, and its parent's row for the band. Only when the child's current owner is
  * that parent and the parent is not archived; anything else is not found.
  */
-export function inboxChild(sessions: RuntimeSession[], parentId: string, childId: string, now: number): { parent: InboxSession; session: InboxSession; card: InboxCard } | undefined {
+export function inboxChild(sessions: RuntimeSession[], parentId: string, childId: string, now: number): { parent: InboxSession; session: InboxSession; card: InboxCard; details?: InboxDetails } | undefined {
   const projection = buildDashboardProjection({ sessions, archiveExpanded: true });
   const parent = projection.allTree.get(parentId);
   const child = projection.allTree.get(childId);
@@ -175,10 +301,12 @@ export function inboxChild(sessions: RuntimeSession[], parentId: string, childId
   const descendants = projection.allTree.descendants(child.id);
   // Never a write target: no bridge instance, no interaction.
   const { instanceId: _, ...row } = inboxSession(child, descendants, now);
+  const details = inboxDetails(child, projection, now);
   return {
     parent: inboxSession(parent, projection.allTree.descendants(parent.id), now),
     session: { ...row, title: boundedText(child.agentName ?? child.title, TITLE_CHARS) ?? child.id, canInteract: false },
     card: inboxCard(child, descendants, "active", now),
+    ...(details ? { details } : {}),
   };
 }
 
@@ -193,7 +321,7 @@ function inboxCard(row: RuntimeSession, descendants: readonly RuntimeSession[], 
   const live = row.status === "running" || row.status === "starting";
   const action = (tool: string, detail: string | undefined) => text(`${tool}${detail ? ` ${detail}` : ""}`)!;
   const branch = row.worktreeBranch ?? row.worktreeLifecycle?.repositories?.find((item) => item.role === "primary" && item.state !== "cleaned")?.branch;
-  const ticketCopy = row.context?.ticket?.subtitle ?? row.context?.ticket?.description;
+  const ticketCopy = ticketCopyOf(row);
   return {
     section,
     // A subagent's goal is the task its parent gave it.
@@ -202,9 +330,6 @@ function inboxCard(row: RuntimeSession, descendants: readonly RuntimeSession[], 
     ...optional("done", progress?.done),
     ...optional("next", progress?.next),
     ...(lens?.stages?.length ? { stages: lens.stages.map((stage) => ({ label: text(stage.label, 40) ?? "", state: stage.state })) } : {}),
-    ...(lens?.progress && lens.progress.total > 0 ? { progress: {
-      completed: lens.progress.completed, total: lens.progress.total, ...(text(lens.progress.unit, 40) ? { unit: text(lens.progress.unit, 40) } : {}),
-    } } : {}),
     ...(lens?.pass ? { pass: lens.pass } : {}),
     ...optional("summary", lens?.summary),
     ...optional("mode", row.workflow?.activeMode?.label ?? row.workflow?.activeMode?.short),
@@ -212,8 +337,8 @@ function inboxCard(row: RuntimeSession, descendants: readonly RuntimeSession[], 
     ...(live && row.activity?.current ? { now: action(row.activity.current.tool, row.activity.current.detail) } : {}),
     log: (row.activity?.recent ?? []).slice(0, CARD_LOG).map((item) => ({ text: action(item.tool, item.detail), at: item.at })),
     // Direct children only: each listed row opens under this parent, and a nested one shows in its own parent's card.
-    subagents: (() => { const kids = descendants.filter((child) => child.parentId === row.id); return [...kids.filter(running), ...kids.filter((child) => !running(child))]; })().slice(0, CARD_SUBAGENTS).map((child) => inboxChildRow(child, now)),
-    ...(row.model ? { model: text([row.model.id, row.model.thinking].filter(Boolean).join(" · "), 160), modelTag: text(modelTag(row.model), 40) } : {}),
+    subagents: directChildren(row, descendants).slice(0, CARD_SUBAGENTS).map((child) => inboxChildRow(child, now)),
+    ...(row.model ? { modelTag: text(modelTag(row.model), 40) } : {}),
     ...optional("thinking", row.model?.thinking),
     repo: basename(primaryWorktree(row)?.repoRoot ?? row.cwd),
     ...optional("branch", branch),
@@ -236,16 +361,16 @@ function cardList(list: NonNullable<InboxCard["list"]>): NonNullable<InboxCard["
   };
 }
 
-function inboxSession(row: RuntimeSession, descendants: readonly RuntimeSession[], now: number): InboxSession {
+/** `withChildren` is false for an archived parent: its children are not listed. */
+function inboxSession(row: RuntimeSession, descendants: readonly RuntimeSession[], now: number, withChildren = true, repo?: InboxSession["repo"]): InboxSession {
   const target = interactionTarget(row);
   const attention = visibleAttention(row);
   const text = attention && boundedText(attention.text, TEXT_CHARS);
   const step = row.workflow?.steps[row.workflow.activeIndex];
   const action = row.activity?.current;
   const lensProgress = (row.workflow?.lens ?? row.lens)?.progress;
-  const statusLine = row.status === "error" ? row.error
-    : action ? `${action.tool}${action.detail ? ` ${action.detail}` : ""}`
-    : row.context?.progress?.next ?? row.context?.progress?.done;
+  const line = statusLine(row, descendants, attention);
+  const children = withChildren && row.kind !== "subagent" ? directChildren(row, descendants) : [];
   const optional = <K extends string>(key: K, value: string | undefined, limit = TEXT_CHARS) => {
     const bounded = boundedText(value, limit);
     return bounded ? { [key]: bounded } as Record<K, string> : {};
@@ -254,12 +379,12 @@ function inboxSession(row: RuntimeSession, descendants: readonly RuntimeSession[
     id: row.id,
     ...(row.piSessionId ? { piSessionId: row.piSessionId } : {}),
     ...(target ? { instanceId: target.instanceId } : {}),
-    title: boundedText(row.title, TITLE_CHARS) ?? row.id,
+    title: displayTitle(row),
     group: boundedText(row.group, TITLE_CHARS) ?? "",
     status: row.status,
     ...(row.lastActivityAt === undefined ? {} : { age: ageLabel(Math.max(0, now - row.lastActivityAt), "now") }),
-    ...optional("ticketId", row.workflow?.ticketId ?? row.context?.ticket?.id, TITLE_CHARS),
-    ...optional("subtitle", row.context?.ticket?.subtitle ?? row.context?.ticket?.description, 240),
+    ...optional("ticketId", ticketDisplay(row).ticketId, TITLE_CHARS),
+    ...optional("subtitle", ticketCopyOf(row), 240),
     ...optional("step", step?.label ?? step?.id, TITLE_CHARS),
     ...optional("stepShort", step?.short, 16),
     ...(lensProgress && lensProgress.total > 0 ? { progress: { completed: lensProgress.completed, total: lensProgress.total } } : {}),
@@ -277,15 +402,19 @@ function inboxSession(row: RuntimeSession, descendants: readonly RuntimeSession[
       ...optional("recommendation", attention.recommendation),
       ...optional("artifact", attention.artifact),
     } } : {}),
-    ...optional("statusLine", statusLine, 240),
+    ...(line ? { line } : {}),
+    ...(row.model && row.status !== "stopped" ? optional("modelTag", modelTag(row.model), 40) : {}),
+    ...(children.length ? { children: children.slice(0, LIST_CHILDREN).map(listChild) } : {}),
+    ...(children.length > LIST_CHILDREN ? { moreChildren: children.length - LIST_CHILDREN } : {}),
     ...(row.status === "running" || row.status === "starting" ? { work: {
       ...optional("tool", action && `${action.tool}${action.detail ? ` ${action.detail}` : ""}`, 240),
       ...(row.activity?.calls ? { calls: row.activity.calls } : {}),
       ...(row.statusEvidence?.heartbeat.state === "running" && row.statusEvidence.heartbeat.stateSince !== undefined ? { since: row.statusEvidence.heartbeat.stateSince } : {}),
     } } : {}),
     ...(row.contextUsage && row.status !== "stopped" ? { contextUse: {
-      tokens: row.contextUsage.tokens, window: row.contextUsage.window, percent: Math.min(100, Math.round(row.contextUsage.tokens / row.contextUsage.window * 100)),
+      tokens: row.contextUsage.tokens, window: row.contextUsage.window, percent: contextPercent(row.contextUsage),
     } } : {}),
+    ...(repo ? { repo } : {}),
     runningSubagents: descendants.filter((child) => child.status === "starting" || child.status === "running").length,
     hiddenChildRequests: descendants.filter((child) => visibleAttention(child) !== undefined).length,
     canInteract: target !== undefined,

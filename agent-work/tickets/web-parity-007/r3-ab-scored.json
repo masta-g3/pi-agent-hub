@@ -1,0 +1,68 @@
+{
+ "list-390": {
+  "j5": {
+   "clearer": "after",
+   "minimal": "after",
+   "daily": "after",
+   "why": {
+    "clearer": "The compact One Question row shows the second prompt and its Answer button while leaving the Active and Quiet sections visible below.",
+    "minimal": "In Pick Format, putting each choice description beside its label keeps the same information in shorter cards, and the custom answer has no heavy border.",
+    "daily": "I can read both waiting prompts and decide which to answer without scrolling past two open forms."
+   }
+  },
+  "j6": {
+   "clearer": "after",
+   "minimal": "after",
+   "daily": "after",
+   "why": {
+    "clearer": "A fits both waiting sessions plus the Active and Quiet groups on one phone screen, so the whole state is visible at once; B fills the screen with two expanded question cards and hides everything else.",
+    "minimal": "A collapses the second question to one line with an Answer button and keeps option labels and hints on one line, while B repeats full option cards and spreads metadata over extra lines.",
+    "daily": "A lets me answer the first question inline and still see what the other sessions are doing without scrolling."
+   }
+  }
+ },
+ "summary-810": {
+  "j5": {
+   "clearer": "after",
+   "minimal": "after",
+   "daily": "after",
+   "why": {
+    "clearer": "The summary starts with Goal and Doing, then highlights Write the summary in the task list without making me scan another status dashboard first.",
+    "minimal": "The summary does not repeat the session title, Waiting status, and progress in a second header and metrics strip.",
+    "daily": "I can see the named helper, three recent log entries, and session actions in the summary without losing sight of the conversation below."
+   }
+  },
+  "j6": {
+   "clearer": "after",
+   "minimal": "after",
+   "daily": "after",
+   "why": {
+    "clearer": "B puts goal, doing, workflow position, tasks, a 3-line log and the running subagent in one compact block, while A spreads the same progress over a stats box, two rows of chips and a separate task list.",
+    "minimal": "A shows the task progress (5/8) four times and the model/effort three times (status bar, meta line, composer pickers); B shows each once.",
+    "daily": "B gives more useful facts (fuller log, subagent link, Compact/Archive/All actions, the ?2 shortcut) in less space and leaves more room for the conversation."
+   }
+  }
+ },
+ "subagent-390": {
+  "j5": {
+   "clearer": "none",
+   "minimal": "none",
+   "daily": "after",
+   "why": {
+    "clearer": "Both screens put Working beneath the helper name and Thinking just below its reply, so the activity state is equally easy to spot.",
+    "minimal": "B adds a search control and model information at the top, but neither adds decoration or repeats the transcript.",
+    "daily": "The search icon in the top bar gives me a visible way to find a detail if the helper conversation gets long."
+   }
+  },
+  "j6": {
+   "clearer": "none",
+   "minimal": "before",
+   "daily": "none",
+   "why": {
+    "clearer": "Both show the same breadcrumb, Working status, conversation, Thinking indicator and Read only / Open parent footer; the differences are minor.",
+    "minimal": "B drops the model label 'haiku4.5 low' and the search icon, which a read-only helper view rarely needs.",
+    "daily": "A's search icon is useful for reading a long helper transcript and B is slightly calmer, so neither is clearly better for daily use."
+   }
+  }
+ }
+}

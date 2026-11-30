@@ -3,6 +3,7 @@ import { glyphs, icons, meterCell } from "./glyphs.js";
 import { quotaSegment } from "./usage-view.js";
 import { sliceByColumn, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { plainTerminalText } from "../core/terminal-text.js";
+import { rowLead } from "../core/row-lead.js";
 import type { SessionAction, WorkflowLens, WorkflowModeDisplay, WorkflowRuntimeSnapshot } from "../core/types.js";
 import { alwaysExpanded, type CockpitTier, type RenderModel, type RenderSession, type RenderWorkspace } from "./render-model.js";
 import { ageLabel } from "./age.js";
@@ -1916,30 +1917,43 @@ function inboxMetadataLine(session: RenderSession, width: number, terminalWidth:
   const hidden = session.hiddenChildRequestCount ? ` ?${session.hiddenChildRequestCount}` : "";
   const budget = Math.max(0, width - displayWidth(hidden));
   const branchName = session.worktreeBranch ?? session.worktreeLifecycle?.repositories?.find(item => item.role === "primary" && item.state !== "cleaned")?.branch;
-  const group = includeGroup ? styles.muted(truncate(groupText(session.group), Math.min(24 + groupText("").length, budget))) : "";
+  const groupLimit = Math.min(24 + groupText("").length, budget);
+  const group = includeGroup ? styles.muted(truncate(groupText(session.group), groupLimit)) : "";
   const repo = terminalWidth >= 40 ? repoNameSignal(session, styles, repoMode) : "";
   const branch = includeBranch && terminalWidth >= 40 && branchName ? worktreeBranchLabel(session, branchName, styles) : "";
   let left = group;
+  // Context use comes last and only when no earlier part was dropped or cut.
+  let dropped = includeGroup && displayWidth(groupText(session.group)) > groupLimit;
   for (const part of [repo, branch]) {
     if (!part) continue;
     if (displayWidth(left) + displayWidth(part) + 1 <= budget) left += ` ${part}`;
-    else break;
+    else { dropped = true; break; }
   }
   if (repoMode && terminalWidth >= 100) {
     const tier = COCKPIT_ROW_LABELS[session.cockpitTier];
     if (displayWidth(left) + tier.length + 1 <= budget) left += ` ${cockpitTone(session.cockpitTier, styles)(tier)}`;
+    else dropped = true;
   }
+  if (displayWidth(left) > budget) dropped = true;
   left = truncate(left, budget) + styles.warning(hidden);
   const running = includeCounts && session.runningSubagentCount ? ` ${glyphs.subagents}${session.runningSubagentCount}` : "";
   if (displayWidth(left) + displayWidth(running) <= width) left += styles.live(running);
+  else dropped = true;
   const repos = includeCounts && session.repoCount > 1 ? ` ${glyphs.repos} ${session.repoCount}` : "";
   if (displayWidth(left) + displayWidth(repos) <= width) left += styles.muted(repos);
+  else dropped = true;
   // The model takes only the room left after every other signal.
   const model = session.model ? ` ${modelCardText(session.model)}` : "";
-  if (model && displayWidth(left) + displayWidth(model) <= width) left += styles.muted(model);
+  if (displayWidth(left) + displayWidth(model) <= width) left += styles.muted(model);
+  else dropped = true;
+  const context = session.contextPercent === undefined ? "" : ` ${glyphs.pendingStep} ctx ${session.contextPercent}%`;
+  if (context && !dropped && displayWidth(left) + displayWidth(context) <= width) left += (session.contextPercent! >= CONTEXT_HIGH_PERCENT ? styles.warning : styles.muted)(context);
   // Parts join with a leading separator; drop it when no identity precedes them.
   return trimLeadingSeparator(left);
 }
+
+/** At or over this percent of the context window used, the card's ctx reads in the warning role, as on the web. */
+const CONTEXT_HIGH_PERCENT = 80;
 
 interface KeyItem { key: string; label: string; commandId?: string }
 
@@ -2004,11 +2018,13 @@ const SHORT_KEY_LABELS: [string, string][] = [["Pin next free slot", "Pin"], ["A
 
 function cardKeyRows(workspace: RenderWorkspace, width: number, styles: LayoutStyles, wrap = true): KeyRow[] {
   const commands = [...new Map([...workspace.actions, workspace.evidenceCommand, workspace.moreCommand].map(command => [command.id, command])).values()];
-  const items = commands.map((command) => ({
-    key: formatKey(command.displayKey ?? ""),
+  // An action without a key is its own keycap. No-break spaces keep its label one item when `keyItems()` re-reads
+  // the framed card's key line: such a part does not match there, so it stays whole as the key.
+  const items = commands.map((command) => command.displayKey ? {
+    key: formatKey(command.displayKey),
     label: command.id === workspace.moreCommand.id ? "All actions" : command.label,
     commandId: command.id,
-  }));
+  } : { key: command.label.replaceAll(" ", "\u00a0"), label: "", commandId: command.id });
   let rows = layoutKeyRows(items, width, styles, wrap);
   let shortened = items;
   for (const [full, short] of SHORT_KEY_LABELS) {
@@ -2494,13 +2510,18 @@ function rosterLines(session: RenderSession, width: number, styles: LayoutStyles
     return { line: right ? twoColumn(left, right, width) : left, priority };
   };
   const lines: FieldLine[] = [];
-  const attention = session.attention;
   const live = session.displayStatus === "running";
-  const error = session.displayStatus === "error" && session.error ? plainAttentionText(session.error) : "";
-  const action = live ? session.activity?.current ?? session.activity?.recent?.[0] : undefined;
-  const doing = lensOf(session)?.doing;
-  const child = session.boardExpanded ? undefined : session.runningSubagent;
-  const task = session.ticketSubtitle ?? session.ticketDescription ?? session.progress?.goal;
+  const lead = rowLead({
+    attention: session.attention,
+    error: session.displayStatus === "error" && session.error ? plainAttentionText(session.error) : "",
+    live,
+    activity: session.activity,
+    doing: lensOf(session)?.doing,
+    child: session.boardExpanded ? undefined : session.runningSubagent,
+    done: session.progress?.done,
+    said: session.context?.attention,
+    task: session.ticketSubtitle ?? session.ticketDescription ?? session.progress?.goal,
+  });
   // Wrapped text keeps its cap: the last kept line ends in an ellipsis when more follows.
   // Only the first line shares its row with the progress; later lines take the full value width.
   const fullWidth = Math.max(4, width - FIELD_INDENT.length);
@@ -2514,21 +2535,22 @@ function rosterLines(session: RenderSession, width: number, styles: LayoutStyles
     const [head = "", ...rest] = cap > 1 ? wrapped(text, cap) : [truncate(text, valueWidth)];
     lines.push(first(label, tone, ink(head), priority), ...rest.map((line) => ({ line: `${FIELD_INDENT}${ink(line)}`, priority: 3 })));
   };
-  if (attention && wrap) {
+  if (lead?.kind === "request" && wrap) {
+    const attention = lead.attention;
     prose(requestLabel(attention.kind), styles.warning, plainAttentionText(attention.text), styles.text, 0, wrap.text);
     if (attention.recommendation && wrap.recommendation) {
       lines.push(...wrapped(`${glyphs.right} ${plainAttentionText(attention.recommendation)}`, wrap.recommendation, 2, fullWidth).map((line) => ({ line: `${FIELD_INDENT}${styles.muted(line)}`, priority: 4 })));
     }
   // On one line the list names a request; the selected session's card states it whole.
-  } else if (attention) prose(requestLabel(attention.kind), styles.warning, plainAttentionText(attention.title ?? attention.text), styles.text, 0, 1);
-  else if (error) prose("ERR", styles.error, error, styles.text, 0, wrap?.text ?? 1);
-  else if (doing) prose("DOING", live ? styles.live : styles.muted, plainAttentionText(doing), styles.text, 1, wrap?.other ?? 1);
-  else if (action) lines.push(first("NOW", styles.live, actionText(action, valueWidth, styles, styles.text), 1));
-  else if (child) lines.push(first("SUB", styles.live, truncate([styles.text(child.agentName), child.taskPreview && styles.muted(plainAttentionText(child.taskPreview))].filter(Boolean).join(" "), valueWidth), 1));
-  else if (session.progress?.done) prose("DONE", styles.muted, plainAttentionText(session.progress.done), styles.text, 2, wrap?.other ?? 1);
+  } else if (lead?.kind === "request") prose(requestLabel(lead.attention.kind), styles.warning, plainAttentionText(lead.attention.title ?? lead.attention.text), styles.text, 0, 1);
+  else if (lead?.kind === "error") prose("ERR", styles.error, lead.text, styles.text, 0, wrap?.text ?? 1);
+  else if (lead?.kind === "doing") prose("DOING", live ? styles.live : styles.muted, plainAttentionText(lead.text), styles.text, 1, wrap?.other ?? 1);
+  else if (lead?.kind === "now") lines.push(first("NOW", styles.live, actionText(lead.action, valueWidth, styles, styles.text), 1));
+  else if (lead?.kind === "sub") lines.push(first("SUB", styles.live, truncate([styles.text(lead.child.agentName), lead.child.taskPreview && styles.muted(plainAttentionText(lead.child.taskPreview))].filter(Boolean).join(" "), valueWidth), 1));
+  else if (lead?.kind === "done") prose("DONE", styles.muted, plainAttentionText(lead.text), styles.text, 2, wrap?.other ?? 1);
   // A quiet agent still says something useful: the handoff you already read, else the task it works on.
-  else if (session.context?.attention) prose("SAID", styles.muted, plainAttentionText(session.context.attention.title ?? session.context.attention.text), styles.muted, 2, wrap?.other ?? 1);
-  else if (task) prose("TASK", styles.muted, plainAttentionText(task), styles.muted, 2, wrap?.other ?? 1);
+  else if (lead?.kind === "said") prose("SAID", styles.muted, plainAttentionText(lead.attention.title ?? lead.attention.text), styles.muted, 2, wrap?.other ?? 1);
+  else if (lead?.kind === "task") prose("TASK", styles.muted, plainAttentionText(lead.text), styles.muted, 2, wrap?.other ?? 1);
   else if (right) lines.push({ line: twoColumn("", right, width), priority: 2 });
   if (session.deliveryResult && options.receipt !== false) lines.push({ line: receiptLine(session, width, styles), priority: 0 });
   return lines;

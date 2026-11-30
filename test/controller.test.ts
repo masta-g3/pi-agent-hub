@@ -559,13 +559,15 @@ test("exact request acknowledgement advances idle read state only for current pr
   });
 });
 
-test("acknowledgement with an expected conversation leaves a replaced conversation unchanged", async () => {
+test("acknowledgement with an expected conversation refuses a replaced conversation or a stale request and changes nothing", async () => {
   await withTempSessionsDir(async () => {
     const registry = { version: 1 as const, sessions: [session("waiting", { id: "api", piSessionId: "pi-new" })] };
     await updateRegistry(() => registry);
     const controller = new SessionsController(registry, async () => "present");
 
-    await controller.acknowledgeSession("api", 200, undefined, false, { piSessionId: "pi-old" });
+    await assert.rejects(controller.acknowledgeSession("api", 200, undefined, false, { piSessionId: "pi-old" }), /Request changed; reload the page/);
+    await assert.rejects(controller.acknowledgeSession("api", 200, "req-gone", true, { piSessionId: "pi-new" }), /Request changed; reload the page/);
+    assert.equal(await controller.acknowledgeSession("api", 200, "req-gone", true), undefined, "without expected a stale request stays a no-op");
     assert.equal(controller.snapshot().registry.sessions[0]?.status, "waiting");
     assert.equal(controller.snapshot().registry.sessions[0]?.acknowledgedAt, undefined);
 

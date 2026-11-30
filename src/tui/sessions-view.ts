@@ -1158,6 +1158,7 @@ export class SessionsView implements Component {
       renameSession: Boolean(this.actions.renameSession),
       syncPiName: true,
       sendMessage: Boolean(this.actions.sendMessage),
+      stopTurn: Boolean(this.actions.stopTurn),
       runConfiguredShortcut: Boolean(this.actions.runDashboardShortcut),
       answerQuestion: Boolean(this.actions.submitAnswer),
       copyPath: Boolean(this.actions.copy),
@@ -1364,6 +1365,8 @@ export class SessionsView implements Component {
       if (action.startsWith("dismiss-result:")) { this.deliveryResults.delete(command.targetSessionId); return; }
       if (action.startsWith("answer:")) { this.openQuestion(); return; }
       if (action.startsWith("copy-path:")) { this.copyHandoffPath(command.targetSessionId); return; }
+      if (action.startsWith("stop-turn:")) { this.writeBound(command, "Stop requested", target => this.actions.stopTurn!(target)); return; }
+      if (action.startsWith("compact:")) { this.writeBound(command, "Compact", target => this.actions.sendMessage!(target, "/compact", "send")); return; }
       const slot = action.match(/^slot-([1-4])$/)?.[1];
       if (slot) {
         this.closeConversation();
@@ -1726,11 +1729,23 @@ export class SessionsView implements Component {
   /** `>`: send the next workflow step's skill through the same guarded write and receipt as Reply. */
   private sendNextSkill(): void {
     const selected = this.controller.selected();
-    const target = selected && this.actions.interactionTarget?.(selected);
-    const command = selected && this.dashboardCommands().find(candidate => candidate.id === `action:${selected.id}:next-skill`);
     const skill = selected && nextSkill(selected.workflow, this.interaction.state?.skills ?? []);
-    if (!selected || !target || !command?.enabled || !skill) { this.message = command?.disabledReason ?? "next workflow step unavailable"; return; }
-    void this.writeInteraction(target, `Sent /${skill}`, () => this.actions.sendMessage!(target, `/skill:${skill}`, "send"))
+    if (!skill) {
+      this.message = (selected && this.dashboardCommands().find(candidate => candidate.id === `action:${selected.id}:next-skill`)?.disabledReason) ?? "next workflow step unavailable";
+      return;
+    }
+    this.writeBound(this.dashboardCommands().find(candidate => candidate.id === `action:${selected!.id}:next-skill`), `Sent /${skill}`, target => this.actions.sendMessage!(target, `/skill:${skill}`, "send"));
+  }
+
+  /**
+   * A one-shot card write to a fresh catalog command's session, behind its guard and the shared exact-target receipt.
+   * `writeInteraction` then refuses the write if that session's bridge identity changed.
+   */
+  private writeBound(command: DashboardCommand | undefined, what: string, write: (target: InteractionTarget) => unknown): void {
+    const session = command?.targetSessionId ? this.controller.snapshot().sessions.find(row => row.id === command.targetSessionId) : undefined;
+    const target = session && this.actions.interactionTarget?.(session);
+    if (!target || !command?.enabled) { this.message = command?.disabledReason ?? "session is no longer available"; return; }
+    void this.writeInteraction(target, what, () => write(target))
       .catch(() => this.reconcileCardPanel())
       .finally(() => this.actions.requestRender?.());
   }

@@ -1,0 +1,32 @@
+{
+  "p01": {
+    "clearer": "B",
+    "clearer_why": "B puts goal, doing, workflow position, tasks, a 3-line log and the running subagent in one compact block, while A spreads the same progress over a stats box, two rows of chips and a separate task list.",
+    "minimal": "B",
+    "minimal_why": "A shows the task progress (5/8) four times and the model/effort three times (status bar, meta line, composer pickers); B shows each once.",
+    "daily": "B",
+    "daily_why": "B gives more useful facts (fuller log, subagent link, Compact/Archive/All actions, the ?2 shortcut) in less space and leaves more room for the conversation.",
+    "worst_thing_in_A": "Redundant progress display: status bar, STEP/TASKS/CTX/SUB box, PL/EX/RV/RF/CM and implement/verify/done chip rows, plus '5/8 tasks' and 'TASKS 5 of 8' all repeat the same state in the top half of the screen.",
+    "worst_thing_in_B": "The yellow '?2 >' badge in the top-right header has no label, so its meaning (2 questions waiting elsewhere?) is not obvious."
+  },
+  "p02": {
+    "clearer": "A",
+    "clearer_why": "A fits both waiting sessions plus the Active and Quiet groups on one phone screen, so the whole state is visible at once; B fills the screen with two expanded question cards and hides everything else.",
+    "minimal": "A",
+    "minimal_why": "A collapses the second question to one line with an Answer button and keeps option labels and hints on one line, while B repeats full option cards and spreads metadata over extra lines.",
+    "daily": "A",
+    "daily_why": "A lets me answer the first question inline and still see what the other sessions are doing without scrolling.",
+    "worst_thing_in_A": "The first question card has no visible submit/Next control; 'Type an answer' looks like plain text, not an input field, and 'Add a note' floats below it.",
+    "worst_thing_in_B": "Both questions are fully expanded, pushing the Active and Quiet session groups completely off the screen."
+  },
+  "p03": {
+    "clearer": "none",
+    "clearer_why": "Both show the same breadcrumb, Working status, conversation, Thinking indicator and Read only / Open parent footer; the differences are minor.",
+    "minimal": "B",
+    "minimal_why": "B drops the model label 'haiku4.5 low' and the search icon, which a read-only helper view rarely needs.",
+    "daily": "none",
+    "daily_why": "A's search icon is useful for reading a long helper transcript and B is slightly calmer, so neither is clearly better for daily use.",
+    "worst_thing_in_A": "The monospace 'haiku4.5 low' label at the right of the status bar is low-value detail in a read-only helper view and clashes with the rest of the type.",
+    "worst_thing_in_B": "The lone ▾ caret at the far right of the status bar is detached from 'Working' and gives no hint of what it opens."
+  }
+}

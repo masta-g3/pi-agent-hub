@@ -1,0 +1,52 @@
+{
+  "p01": {
+    "clearer": "B",
+    "clearer_why": "The left column shows both requests and the active sessions at once, while the strip under Project Notes puts Waiting and 5/8 progress next to the conversation title.",
+    "minimal": "B",
+    "minimal_why": "The right summary drops the repeated title and standalone progress card, and shows the workflow stages as text instead of two rows of button-shaped badges.",
+    "daily": "B",
+    "daily_why": "I can keep reading Project Notes while checking what Slow Counter is doing and what the second request asks, without scrolling past a second open form.",
+    "worst_thing_in_A": "The two expanded question forms fill the left column and push the active session list out of view.",
+    "worst_thing_in_B": "The right-hand WHERE row uses cryptic stage codes such as PL, EX, RV, RF and CM."
+  },
+  "p02": {
+    "clearer": "B",
+    "clearer_why": "The full Project Notes / helper-notes breadcrumb tells me immediately which parent session this read-only conversation belongs to.",
+    "minimal": "B",
+    "minimal_why": "The top bar keeps the full breadcrumb and back control without crowding them with the request badge and search icon on this read-only screen.",
+    "daily": "B",
+    "daily_why": "I would rather see the full parent name at the top while keeping the same Open parent button at the bottom.",
+    "worst_thing_in_A": "The request badge and search icon squeeze the parent name down to 'Project N...' in the header.",
+    "worst_thing_in_B": "The green dot at the far right of the title bar gives an unlabeled signal directly above the labeled Working dot."
+  },
+  "p03": {
+    "clearer": "none",
+    "clearer_why": "Both versions put Waiting, step 2/5, task progress 5/8 and context usage 8% in the strip just below the title.",
+    "minimal": "B",
+    "minimal_why": "The bottom composer no longer repeats model and effort settings already shown in the top strip.",
+    "daily": "B",
+    "daily_why": "The bottom Reply field is wider, and the request badge and search icon stay within reach at the top without taking up typing space.",
+    "worst_thing_in_A": "The model and effort appear in the top status strip and again as two large controls beside Reply at the bottom.",
+    "worst_thing_in_B": "The green bent arrow with a 1 in the status strip has no label explaining that it counts a helper agent."
+  },
+  "p04": {
+    "clearer": "A",
+    "clearer_why": "The sheet opens with Goal and Doing and leads straight into the highlighted current task and recent activity, instead of making me scan metrics and stage badges first.",
+    "minimal": "A",
+    "minimal_why": "The sheet avoids repeating the session title and Waiting status and shows the task count once instead of three times inside the sheet.",
+    "daily": "A",
+    "daily_why": "The smaller sheet leaves some conversation visible, shows all three recent log entries, and keeps Close fully on screen.",
+    "worst_thing_in_A": "The WHERE row packs unlabeled stage codes such as PL and EX alongside another row of workflow steps.",
+    "worst_thing_in_B": "The Close button is cut off at the bottom of the phone screen."
+  },
+  "p05": {
+    "clearer": "B",
+    "clearer_why": "Both show Working at the top, but the bottom prompt in B makes it clear that I can steer the agent now or queue a message for later.",
+    "minimal": "A",
+    "minimal_why": "The top of the phone shows the session name and Working without the extra request badge, search shortcut, context readout, and model text competing with that state.",
+    "daily": "B",
+    "daily_why": "The composer tells me I can send input while the agent is busy, so the red Stop button does not look like my only way to intervene.",
+    "worst_thing_in_A": "The generic 'Message' placeholder beside Stop does not explain what happens to a message while the agent is working.",
+    "worst_thing_in_B": "The live activity under 'Starting the counter now' is a clipped shell command rather than a readable counter update."
+  }
+}

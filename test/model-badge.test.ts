@@ -6,7 +6,7 @@ import { modelBadge, modelTag, modelVendor } from "../src/tui/model-badge.js";
 import { nerdModelIcons as nerd } from "../src/tui/glyphs.js";
 import { buildRenderModel, type BuildRenderModelInput } from "../src/tui/render-model.js";
 import { renderSessions } from "../src/tui/layout.js";
-import { darkTheme, stripAnsi } from "../src/tui/theme.js";
+import { darkTheme, stripAnsi, styleToken } from "../src/tui/theme.js";
 
 test("model tags shorten realistic ids and keep unknown ids bounded", () => {
   const cases: [string, string, string][] = [
@@ -118,5 +118,77 @@ test("the badge never changes any other signal on fleet, board or card rows", ()
       assert.ok(visibleWidth(line) <= width);
       assert.equal(strip(line), strip(without[index]!), `${grouping} ${width}: ${line}`);
     });
+  }
+});
+
+test("the card's model line ends with context use, in the warning role from 80 percent", () => {
+  const cardLine = (values: Partial<RuntimeSession>, width = 120) => {
+    const layout = render([session("sel", { model: opus, ...values })], { width });
+    // The card sits beside the list; its metadata line starts with the repo name.
+    const line = layout.lines.find(line => /│\s+repo\b/u.test(stripAnsi(line)));
+    assert.ok(line, `no metadata line at ${width}`);
+    for (const each of layout.lines) assert.ok(visibleWidth(each) <= width);
+    return line;
+  };
+  const low = cardLine({ contextUsage: { tokens: 86_000, window: 200_000 } });
+  assert.match(stripAnsi(low), /repo opus5\.5 · medium · claude-code · ctx 43%/);
+  assert.ok(low.includes(styleToken(darkTheme, "muted", " · ctx 43%")));
+  const high = cardLine({ contextUsage: { tokens: 160_000, window: 200_000 } });
+  assert.ok(high.includes(styleToken(darkTheme, "warning", " · ctx 80%")));
+  assert.doesNotMatch(stripAnsi(cardLine({})), /ctx/);
+  assert.doesNotMatch(stripAnsi(cardLine({ status: "stopped", contextUsage: { tokens: 1, window: 2 } })), /ctx/);
+  // Roster rows never show it.
+  const layout = render([session("sel", { model: opus, contextUsage: { tokens: 86_000, window: 200_000 } }), session("other", { contextUsage: { tokens: 86_000, window: 200_000 } })]);
+  assert.doesNotMatch(lineOf(layout, "other"), /ctx/);
+});
+
+test("context use drops before repo, model and effort on a narrow card", () => {
+  for (let width = 30; width <= 160; width += 1) {
+    const usage = { contextUsage: { tokens: 86_000, window: 200_000 } };
+    const strip = (lines: string[]) => lines.map(line => stripAnsi(line).replace(/ · ctx 43%/u, "").trimEnd());
+    const withCtx = render([session("sel", { model: opus, ...usage })], { width }).lines;
+    const without = render([session("sel", { model: opus })], { width }).lines;
+    for (const line of withCtx) assert.ok(visibleWidth(line) <= width, `${width}: ${line}`);
+    assert.deepEqual(strip(withCtx), strip(without), `${width}`);
+  }
+});
+
+test("context use never shows once the model part has dropped", () => {
+  const long = { provider: "a-very-long-provider-name-for-a-router", id: "claude-opus-5-5", thinking: "medium" };
+  for (let width = 30; width <= 160; width += 1) {
+    const layout = render([session("sel", { model: long, contextUsage: { tokens: 1, window: 100 } })], { width });
+    for (const line of layout.lines.map(stripAnsi)) if (line.includes("ctx 1%")) assert.match(line, /a-very-long-provider-name-for-a-router · ctx 1%/u, `${width}: ${line}`);
+  }
+  // With no model reported, context use still shows.
+  assert.ok(render([session("sel", { contextUsage: { tokens: 1, window: 100 } })]).lines.some(line => stripAnsi(line).includes("ctx 1%")));
+});
+
+test("context use never shows beside a group cut to its cap", () => {
+  const group = "a-group-name-well-past-its-24-cell-cap";
+  let cut = 0;
+  for (let width = 30; width <= 160; width += 1) {
+    const lines = render([session("sel", { group, title: "A title long enough to keep the group off the title row", contextUsage: { tokens: 1, window: 100 } })], { width }).lines.map(stripAnsi);
+    for (const line of lines) if (/a-group-name\S*…/u.test(line)) {
+      cut += 1;
+      assert.doesNotMatch(line, /ctx 1%/u, `${width}: ${line}`);
+    }
+  }
+  assert.ok(cut > 0, "the fixture cuts the group on some card");
+});
+
+test("context use never shows once a repo, branch or group part has dropped", () => {
+  const usage = { contextUsage: { tokens: 1, window: 100 } };
+  const rows = [
+    session("sel", { cwd: "/tmp/a-really-long-repository-name-for-testing", worktreeBranch: "feature/a-really-long-branch-name", group: "a-long-group-name", ...usage }),
+  ];
+  for (let width = 30; width <= 160; width += 1) {
+    const withCtx = render(rows, { width }).lines.map(stripAnsi);
+    const without = render([{ ...rows[0]!, contextUsage: undefined }], { width }).lines.map(stripAnsi);
+    const index = withCtx.findIndex(line => line.includes("ctx 1%"));
+    if (index < 0) continue;
+    // Shown only as a pure addition: the line without it is the line the card draws without usage.
+    assert.equal(withCtx[index]!.replace(/ · ctx 1%/u, "").trimEnd(), without[index]!.trimEnd(), `${width}`);
+    // Below 40 columns the card never shows the repo, so there is nothing to drop.
+    if (width >= 40) assert.match(withCtx[index]!, /a-really-long-repository-name-for-testing/u, `${width}`);
   }
 });

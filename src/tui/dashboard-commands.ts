@@ -48,6 +48,7 @@ export interface DashboardCommandCapabilities {
   renameSession?: boolean;
   syncPiName?: boolean;
   sendMessage?: boolean;
+  stopTurn?: boolean;
   runConfiguredShortcut?: boolean;
   skills?: boolean;
   mcp?: boolean;
@@ -113,6 +114,8 @@ interface ActionSpec {
   footerLabel?: string;
   hint: string;
   keys: string[];
+  /** Palette search matches the label only, so a later action's hint never takes Enter's first result from an earlier entry. */
+  labelSearch?: boolean;
   available(session: RuntimeSession, input: DashboardCommandInput): Availability;
 }
 
@@ -159,6 +162,10 @@ const actionSpecs: ActionSpec[] = [
   { name: "mark-read", label: "Mark read", hint: "acknowledge the selected waiting session", keys: ["a"], available: markReadAvailability },
   { name: "reorder-up", label: "Move up", hint: "reorder inside the current priority tie", keys: ["K", "Shift+Up"], available: reorderAvailability },
   { name: "reorder-down", label: "Move down", hint: "reorder inside the current priority tie", keys: ["J", "Shift+Down"], available: reorderAvailability },
+  // Last, so palette search keeps every earlier action first; no direct keys, since reserving one would break
+  // existing configured shortcuts that use it.
+  { name: "stop-turn", label: "Stop turn", hint: "interrupt the agent's turn; Pi stays open", keys: [], labelSearch: true, available: stopTurnAvailability },
+  { name: "compact", label: "Compact", hint: "summarize the conversation to free context", keys: [], labelSearch: true, available: compactAvailability },
 ];
 
 export interface DashboardHelpSection {
@@ -171,7 +178,7 @@ export interface DashboardHelpSection {
 export function dashboardHelpSections(shortcuts: readonly DashboardShortcut[] = []): DashboardHelpSection[] {
   const isFollowFocus = (spec: ActionSpec) => spec.name === "focus-follow";
   const isPin = (spec: ActionSpec) => spec.name === "pin" || spec.name === "close-pin" || spec.name.startsWith("slot-") || spec.name.startsWith("size-");
-  const reference = (spec: ActionSpec) => ({ label: spec.label, hint: spec.hint, displayKey: formatKey(spec.keys[0]!) });
+  const reference = (spec: ActionSpec) => ({ label: spec.label, hint: spec.hint, displayKey: spec.keys[0] === undefined ? undefined : formatKey(spec.keys[0]) });
   const views = viewCommands({ sessions: [] }).map(command => ({
     ...command, label: command.helpLabel ?? command.label, hint: command.helpHint ?? command.hint,
   }));
@@ -202,10 +209,12 @@ export function buildDashboardCommands(input: DashboardCommandInput): DashboardC
       enabled: !input.interactionBlockedReason, disabledReason: input.interactionBlockedReason, searchText: "dismiss result receipt delivery",
     }));
     for (const spec of actionSpecs) {
-      if (spec.name === "focus-follow" && !(input.pinState?.following && isLive(selected))) continue;
+      if (spec.labelSearch || (spec.name === "focus-follow" && !(input.pinState?.following && isLive(selected)))) continue;
       commands.push(actionCommand(spec, selected, input));
     }
     for (const [index, shortcut] of (input.configuredShortcuts ?? []).entries()) commands.push(configuredCommand(shortcut, index, selected, input));
+    // After configured shortcuts too, so a shortcut with the same words keeps the palette's first result.
+    for (const spec of actionSpecs) if (spec.labelSearch) commands.push(actionCommand(spec, selected, input));
   } else {
     commands.push(projectCommand("skills", `Skills${glyphs.ellipsis}`, "edit dashboard-project skills", "s", input.capabilities?.skills === true, "Skills catalog unavailable", input.interactionBlockedReason));
     commands.push(projectCommand("mcp", `MCP${glyphs.ellipsis}`, "edit dashboard-project MCP servers", "m", input.capabilities?.mcp === true, "MCP catalog unavailable", input.interactionBlockedReason));
@@ -268,10 +277,11 @@ export function selectWorkspaceCommands(
   } else if (session.bucket === "backlog") {
     actionNames = ["open", "restore", "archive"];
   } else if (session.status === "idle" || session.status === "waiting") {
-    actionNames = ["next-skill", "open", "send", "archive"];
+    // Hub status can read waiting while the bound bridge still works; Stop turn shows only when enabled.
+    actionNames = ["next-skill", "open", "send", "stop-turn", "archive"];
   } else {
     // A working agent can be steered from its card; Reply leads the secondary actions.
-    actionNames = ["open", "send", "pin", "archive"];
+    actionNames = ["open", "send", "stop-turn", "pin", "archive"];
   }
 
   const actionsByName = new Map(
@@ -373,9 +383,12 @@ export function dashboardFooter(width: number, options: { coaching?: boolean; re
   return items.join(` ${glyphs.pendingStep} `);
 }
 
+/** Card writes that share one exact-target receipt; a second one waits for the first to settle. */
+const BRIDGE_WRITES = new Set(["send", "stop-turn", "compact"]);
+
 function actionCommand(spec: ActionSpec, session: RuntimeSession, input: DashboardCommandInput): DashboardCommand {
   const availability = input.interactionBlockedReason ? disabled(input.interactionBlockedReason)
-    : spec.name === "send" && input.deliveryResult === "submitting" ? disabled("write is submitting") : spec.available(session, input);
+    : BRIDGE_WRITES.has(spec.name) && input.deliveryResult === "submitting" ? disabled("write is submitting") : spec.available(session, input);
   const closed = sessionClosure(session) !== undefined;
   const isPinned = input.pinState?.slots.includes(session.id) === true;
   const currentSlot = input.pinState?.slots?.findIndex((id) => id === session.id);
@@ -399,7 +412,9 @@ function actionCommand(spec: ActionSpec, session: RuntimeSession, input: Dashboa
     : spec.name === "restore" && closed ? "clear the closure and return to Active without restarting Pi"
     : spec.hint;
   // Request-bound IDs keep a stale click from copying a newer handoff's evidence.
-  const requestSuffix = spec.name === "copy-path" ? `:${encodeURIComponent(session.context?.attention?.requestId ?? "")}` : "";
+  const requestSuffix = spec.name === "copy-path" ? `:${encodeURIComponent(session.context?.attention?.requestId ?? "")}`
+    // Bridge-bound IDs keep a stale palette or card submission from reaching a restarted Pi under the same row.
+    : spec.labelSearch ? `:${encodeURIComponent(session.piSessionId ?? "")}:${encodeURIComponent(session.interaction?.instanceId ?? "")}` : "";
   return makeCommand({
     id: `action:${session.id}:${spec.name}${requestSuffix}`,
     group: "actions",
@@ -410,7 +425,7 @@ function actionCommand(spec: ActionSpec, session: RuntimeSession, input: Dashboa
     targetSessionId: session.id,
     enabled: availability.enabled,
     disabledReason: availability.reason,
-    searchText: `${spec.keys.join(" ")} ${label} ${hint}`,
+    searchText: spec.labelSearch ? label : `${spec.keys.join(" ")} ${label} ${hint}`,
   });
 }
 
@@ -643,13 +658,33 @@ function openAvailability(session: RuntimeSession, input: DashboardCommandInput)
   return input.capabilities?.restart === true ? enabled() : disabled("restart transport unavailable");
 }
 
+/** A live parent whose bound bridge reports message delivery; Reply, Stop turn and Compact all need it. */
+function bridgeAvailability(name: keyof DashboardCommandCapabilities, reason: string): ActionSpec["available"] {
+  return (session, input) => {
+    const live = liveMainCapability(name, reason)(session, input);
+    if (!live.enabled) return live;
+    if (!session.piSessionId || !session.interaction) return disabled("Reload Pi in this session to enable message delivery");
+    if (!input.interactionState) return disabled("Checking Pi message delivery; try again shortly");
+    if (!input.interactionState.messageDelivery) return disabled("Reload Pi in this session to enable message delivery");
+    return enabled();
+  };
+}
+
 function sendAvailability(session: RuntimeSession, input: DashboardCommandInput): Availability {
-  const live = liveMainCapability("sendMessage", "send transport unavailable")(session, input);
-  if (!live.enabled) return live;
-  if (!session.piSessionId || !session.interaction) return disabled("Reload Pi in this session to enable message delivery");
-  if (!input.interactionState) return disabled("Checking Pi message delivery; try again shortly");
-  if (!input.interactionState.messageDelivery) return disabled("Reload Pi in this session to enable message delivery");
-  return enabled();
+  return bridgeAvailability("sendMessage", "send transport unavailable")(session, input);
+}
+
+function stopTurnAvailability(session: RuntimeSession, input: DashboardCommandInput): Availability {
+  const bridge = bridgeAvailability("stopTurn", "stop transport unavailable")(session, input);
+  if (!bridge.enabled) return bridge;
+  return input.interactionState?.messageDelivery === "busy" ? enabled() : disabled("Pi is not working");
+}
+
+/** Compact goes through Reply's send path; Pi runs `/compact` only while idle. */
+function compactAvailability(session: RuntimeSession, input: DashboardCommandInput): Availability {
+  const send = sendAvailability(session, input);
+  if (!send.enabled) return send;
+  return input.interactionState?.messageDelivery === "idle" ? enabled() : disabled("Pi is busy");
 }
 
 function nextSkillAvailability(session: RuntimeSession, input: DashboardCommandInput): Availability {

@@ -168,17 +168,31 @@ export class SessionsController {
     await this.acknowledgeSession(selected.id, now);
   }
 
-  /** `expected.piSessionId` rejects a replaced conversation inside the mutation, for callers that acted on an older view. */
+  /**
+   * `expected.piSessionId` rejects a replaced conversation inside the mutation, and a request that is no longer current,
+   * for callers that acted on an older view; without it both are a silent no-op.
+   */
   async acknowledgeSession(id: string, now = Date.now(), requestId?: string, dismiss = false, expected?: { piSessionId?: string }): Promise<RegistryChange | undefined> {
     if (requestId !== undefined) {
       const runtime = this.sessionsWithMetadata().find((session) => session.id === id);
-      if ((runtime?.status !== "waiting" && runtime?.status !== "idle") || runtime.context?.attention?.requestId !== requestId) return undefined;
+      if ((runtime?.status !== "waiting" && runtime?.status !== "idle") || runtime.context?.attention?.requestId !== requestId) {
+        if (expected) throw new Error("Request changed; reload the page");
+        return undefined;
+      }
     }
-    return this.mutateRegistry((latest) => ({
-      ...latest,
-      sessions: latest.sessions.map((session) => session.id === id && (!expected || session.piSessionId === expected.piSessionId)
-        ? markAcknowledged(session, now, requestId !== undefined, dismiss ? requestId : undefined) : session),
-    }));
+    let failure: string | undefined;
+    const change = await this.mutateRegistry((latest) => {
+      if (expected && latest.sessions.find((session) => session.id === id)?.piSessionId !== expected.piSessionId) {
+        failure = "Request changed; reload the page";
+        return latest;
+      }
+      return {
+        ...latest,
+        sessions: latest.sessions.map((session) => session.id === id ? markAcknowledged(session, now, requestId !== undefined, dismiss ? requestId : undefined) : session),
+      };
+    });
+    if (failure) throw new Error(failure);
+    return change;
   }
 
   async touchSession(id: string, now = Date.now()): Promise<void> {
@@ -188,11 +202,14 @@ export class SessionsController {
     }));
   }
 
-  async moveSessionToGroup(id: string, group: string, now = Date.now()): Promise<RegistryChange> {
+  /** `expected` rejects a missing, replaced or subagent latest row inside the mutation, as `moveSessionToBucket` does. */
+  async moveSessionToGroup(id: string, group: string, now = Date.now(), expected?: ParentTarget): Promise<RegistryChange> {
     const normalized = normalizeGroup(group);
-    return this.mutateRegistry((latest) => {
+    let failure: string | undefined;
+    const change = await this.mutateRegistry((latest) => {
       const selected = latest.sessions.find((session) => session.id === id);
-      if (!selected || selected.group === normalized) return latest;
+      failure = expected ? parentTargetFailure(selected, expected, "move") : undefined;
+      if (failure || !selected || selected.group === normalized) return latest;
       const section = sessionSection(selected);
       const order = nextOrderInGroup(latest.sessions, normalized, section);
       return {
@@ -204,6 +221,8 @@ export class SessionsController {
         }),
       };
     });
+    if (failure) throw new Error(failure);
+    return change;
   }
 
   async reorderSelected(delta: -1 | 1): Promise<void> {
