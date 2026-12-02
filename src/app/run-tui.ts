@@ -1,5 +1,7 @@
 import { interactionTarget, loadSessionInteractionState, loadSessionConversation, submitSessionAnswer, runSessionShortcut, sendSessionMessage, stopSessionRun } from "./session-interaction.js";
 import { execFile, spawn } from "node:child_process";
+import { statSync } from "node:fs";
+import { resolve } from "node:path";
 import { appendFile } from "node:fs/promises";
 import { plainTerminalText } from "../core/terminal-text.js";
 import { ProcessTerminal, TuiMainScreen } from "@earendil-works/pi-tui";
@@ -738,6 +740,9 @@ export async function runTui(): Promise<void> {
       update: (id, cwds) => updateSessionFavorite(id, cwds),
       rename: (id, name) => renameSessionFavorite(id, name),
       remove: (id) => removeSessionFavorite(id),
+    },
+    isDirectory(path) {
+      return statSync(resolve(path), { throwIfNoEntry: false })?.isDirectory() ?? false;
     },
     newFormContext() {
       return buildNewFormContext({

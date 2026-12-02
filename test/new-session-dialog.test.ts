@@ -25,6 +25,15 @@ test('Enter creates from text fields and activates non-text controls',()=>{
  assert.equal(created.length,3);
 });
 
+test('create keeps the dialog open with an error for a missing directory',()=>{
+ const created:unknown[]=[];
+ const ctx={actions:{newFormContext:()=>({cwd:'/code/missing'}),isDirectory:()=>false,createSession:(input:unknown)=>created.push(input)},setMessage:()=>{},runAction:(fn:()=>unknown)=>fn()} as unknown as NewSessionDialogContext;
+ const kept=handleNewSessionInput(openNewSessionDialog(ctx),'\r',ctx) as NewSessionDialog;
+ assert.equal(created.length,0);
+ assert.equal(kept.form.focus,'repo:0');
+ assert.match(kept.form.fields['repo:0'].error??'',/not an existing directory/);
+});
+
 test('create reveals the created session after success',()=>{
  const revealed:string[]=[];
  const ctx={actions:{newFormContext:()=>({cwd:'/code/web'}),createSession:()=>'created-id'},setMessage:()=>{},revealSession:(id:string)=>revealed.push(id),runAction:(fn:()=>unknown,_pending:string,onSuccess?:(result:unknown)=>void)=>onSuccess?.(fn())} as unknown as NewSessionDialogContext;

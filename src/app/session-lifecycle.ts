@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { constants } from "node:fs";
+import { constants, statSync } from "node:fs";
 import { access, rm, unlink } from "node:fs/promises";
 import { FORK_COMPACT_ENV, PRIMARY_CWD_ENV, SESSION_ID_ENV, STATE_ENV, SUBAGENT_PROMPT_APPEND_ENV, WORKTREE_GUIDANCE_ENV } from "../core/names.js";
 import { resolve } from "node:path";
@@ -74,6 +74,9 @@ const FORK_COMPACT_POLL_MS = 50;
 async function addManagedSessionImpl(input: SessionInput): Promise<ManagedSession> {
   const originalCwd = resolve(input.cwd);
   const originalAdditionalCwds = input.additionalCwds ?? [];
+  for (const cwd of [originalCwd, ...originalAdditionalCwds]) {
+    if (!statSync(resolve(cwd), { throwIfNoEntry: false })?.isDirectory()) throw new Error(`Not an existing directory: ${cwd}`);
+  }
   let record = createSessionRecord({ cwd: originalCwd, group: input.group, additionalCwds: input.additionalCwds });
   try {
     if (input.worktree) {

@@ -126,7 +126,7 @@ function handleNewFormInput(dialog: NewSessionDialog, data: string, ctx: NewSess
 }
 
 function createSession(dialog: NewSessionDialog, ctx: NewSessionDialogContext): NewSessionDialog | undefined {
-  const result = validateNewForm(dialog.form);
+  const result = validateNewForm(dialog.form, ctx.actions.isDirectory);
   if (!result.ok) return { ...dialog, actionFocus: undefined, optionsExpanded: dialog.optionsExpanded || !isRepoKey(result.state.focus), form: result.state };
   ctx.runAction(() => ctx.actions.createSession?.(submission(result.state)), "creating session...", (id) => revealCreated(ctx, id));
   return undefined;

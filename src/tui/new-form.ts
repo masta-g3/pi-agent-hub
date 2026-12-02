@@ -1,5 +1,6 @@
 import { glyphs } from "./glyphs.js";
-import { basename } from "node:path";
+import { homedir } from "node:os";
+import { basename, join } from "node:path";
 import { normalizeGroup } from "../core/registry.js";
 import type { SessionFavorite } from "../core/session-favorites.js";
 import { charLength, editKey } from "./text-input.js";
@@ -111,14 +112,18 @@ export interface ValidationResult {
   state: NewFormState;
 }
 
-export function validateNewForm(state: NewFormState): ValidationResult {
+/** `isDirectory` checks each typed directory; omit it to validate only the form shape. */
+export function validateNewForm(state: NewFormState, isDirectory?: (path: string) => boolean): ValidationResult {
   const fields = { ...state.fields };
   let firstInvalid: FieldKey | undefined;
   for (const key of state.order) {
     const field = fields[key];
-    const trimmed = field.value.trim();
+    const trimmed = isRepoKey(key) ? expandHome(field.value.trim()) : field.value.trim();
     if (!trimmed && !isOptionalRepoKey(key)) {
       fields[key] = { ...field, error: `${field.label} is required` };
+      firstInvalid ??= key;
+    } else if (trimmed && isRepoKey(key) && isDirectory && !isDirectory(trimmed)) {
+      fields[key] = { ...field, error: `${trimmed} is not an existing directory` };
       firstInvalid ??= key;
     } else {
       fields[key] = { ...field, error: undefined, value: trimmed, cursor: Math.min(field.cursor ?? charLength(trimmed), charLength(trimmed)) };
@@ -265,6 +270,10 @@ function uniqueWithFirst(first: string, items: string[]): string[] {
     out.push(value);
   }
   return out;
+}
+
+function expandHome(path: string): string {
+  return path === "~" ? homedir() : path.startsWith("~/") ? join(homedir(), path.slice(2)) : path;
 }
 
 function projectBasename(path: string): string {

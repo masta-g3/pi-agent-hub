@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { homedir } from "node:os";
 import { addRepo, createNewForm, cycleCwdSuggestion, editNewForm, removeFocusedRepo, setFocus, setRepoValue, submission, toggleWorktree, validateNewForm, type NewFormState } from "../src/tui/new-form.js";
 
 const LEFT = "\u001b[D";
@@ -53,6 +54,22 @@ test("new form cycles and picks repo values", () => {
   assert.equal(state.fields.group.value, "web");
   const moved = editNewForm(setFocus(state, "repo:0"), LEFT)!;
   assert.equal(moved.fields["repo:0"].cursor, state.fields["repo:0"].value.length - 1);
+});
+
+test("new form rejects a directory that does not exist and keeps focus on it", () => {
+  let state = addRepo(createNewForm({ cwd: "/repo/api" }));
+  state = typeText(state, "/repo/missing");
+  const result = validateNewForm(state, (path) => path === "/repo/api");
+  assert.equal(result.ok, false);
+  assert.equal(result.state.focus, "repo:1");
+  assert.match(result.state.fields["repo:1"].error ?? "", /not an existing directory/);
+  assert.equal(result.state.fields["repo:0"].error, undefined);
+});
+
+test("new form expands ~ before checking a directory", () => {
+  const result = validateNewForm(setRepoValue(createNewForm({ cwd: "/repo/api" }), "repo:0", "~"), (path) => path === homedir());
+  assert.equal(result.ok, true);
+  assert.equal(submission(result.state).cwd, homedir());
 });
 
 function typeText(state: NewFormState, text: string): NewFormState {

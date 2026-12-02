@@ -231,6 +231,7 @@ export interface SessionsViewActions {
   acknowledge?: () => unknown;
   acknowledgeSession?: (sessionId: string, requestId?: string, dismiss?: boolean) => unknown;
   newFormContext?: () => NewFormContext;
+  isDirectory?: (path: string) => boolean;
   favorites?: FavoritesActions;
   skills?: (target: ProjectPickerTarget) => PickerItem[] | Promise<PickerItem[]>;
   applySkills?: (items: PickerItem[], target: ProjectPickerTarget) => void | Promise<void>;
@@ -284,7 +285,7 @@ export type PromptDialogContext = Omit<DialogContext, "actions">;
 export type FormDialogContext = DialogContextFor<Partial<Pick<SessionLifecycleActions, "forkSession" | "changeGroup" | "renameSession" | "renameGroup">> & Partial<Pick<NavigationActions, "sendMessage">> & Pick<SessionsViewActions, "interactionTarget">>;
 export type ConfirmDialogContext = DialogContextFor<Partial<Pick<SessionLifecycleActions, "deleteSession" | "closeSubagents" | "discardWorktree" | "finishWorktree" | "restart" | "restartNew" | "restartAll" | "archiveSession">>>;
 export type PickerDialogContext = DialogContextFor<Partial<Pick<SkillsActions, "pickerTarget" | "skillPoolDir" | "skillPoolDirExtraCount" | "saveSkillPoolDir" | "applySkills">> & Partial<Pick<McpActions, "applyMcpServers">>>;
-export type NewSessionDialogContext = DialogContextFor<Partial<Pick<SessionLifecycleActions, "createSession">> & { newFormContext?: () => NewFormContext; favorites?: FavoritesActions }>;
+export type NewSessionDialogContext = DialogContextFor<Partial<Pick<SessionLifecycleActions, "createSession">> & { newFormContext?: () => NewFormContext; isDirectory?: (path: string) => boolean; favorites?: FavoritesActions }>;
 export type ThemeDialogContext = DialogContextFor<Partial<Pick<ThemeActions, "previewDashboardTheme" | "cancelDashboardTheme" | "applyDashboardTheme">>>;
 
 /** Select and reveal a session created by a dialog action, when the action returned its id. */
