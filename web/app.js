@@ -2208,7 +2208,7 @@ function cardBody(live, card, memo, showSubs, details) {
   const place = [card.repo, card.branch && `⎇ ${card.branch}`].filter(Boolean).join(" · ");
   if (rail.length || place) fields.push(field("WHERE", h("p", { class: "card-where" },
     // Each part draws its own separator before it; the one that starts a line is clipped, so none ends or starts one.
-    rail.length && h("span", { class: "where-rail" }, rail.map((part) => h("span", { class: "where-part" }, part))),
+    rail.length ? h("span", { class: "where-rail" }, rail.map((part) => h("span", { class: "where-part" }, part))) : undefined,
     place && h("span", { class: "where-place muted" }, place))));
   if (card.list) {
     const list = card.list;

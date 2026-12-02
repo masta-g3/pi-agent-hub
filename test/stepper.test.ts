@@ -1,9 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { visibleWidth } from "@earendil-works/pi-tui";
-import { fitStepper } from "../src/core/stepper.js";
+import { fitRun, fitStepper, runParts } from "../src/core/stepper.js";
 import { unicode } from "../src/tui/glyphs.js";
-import type { WorkflowLensStage } from "../src/core/types.js";
+import type { WorkflowLensRun, WorkflowLensStage } from "../src/core/types.js";
 
 type State = WorkflowLensStage["state"];
 const node = (label: string, state: State, completed?: number, total?: number): WorkflowLensStage =>
@@ -100,4 +100,57 @@ test("a stepper without an active node shows every node in its state", () => {
   assert.equal(text([node("archive", "done"), node("commit", "done")], 40), "✓ archive  ✓ commit");
   assert.equal(text([node("a", "pending"), node("b", "pending")], 40, "compact"), "··");
   assert.equal(text([node("tasks", "active", 3, 9), gate("pending", 0, 2)], 40, "compact"), "◉ tasks 3/9 ◇ 0/2");
+});
+
+type RunState = WorkflowLensRun["nodes"][number]["state"];
+const ticket = (label: string, state: RunState) => ({ label, state });
+const pr = (label = "PR #41") => ({ label, state: "pending" as const, gate: true as const });
+const runOf = (...nodes: WorkflowLensRun["nodes"]): WorkflowLensRun => ({ label: "RUN", nodes });
+const id = (index: number) => String(index + 1).padStart(3, "0");
+const runText = (run: WorkflowLensRun, room: number) => fitRun(run, room, unicode).map((part) => part.text).join("");
+
+const SIX = runOf(ticket("001", "done"), ticket("002", "done"), ticket("003 EX", "active"), ticket("004 RV", "active"), ticket("005", "attention"), ticket("006", "pending"), pr());
+const TWENTY_FOUR = runOf(...Array.from({ length: 24 }, (_, index) => ticket(index === 10 || index === 12 ? `${id(index)} EX` : index === 11 ? `${id(index)} RV` : id(index),
+  index < 10 ? "done" : index < 13 ? "active" : index < 15 ? "attention" : "pending")), pr());
+const TURNS = runOf(...Array.from({ length: 24 }, (_, index) => ticket(id(index), (["done", "active", "pending", "attention"] as const)[index % 4]!)), pr());
+const RUNNING = runOf(...Array.from({ length: 24 }, (_, index) => ticket(id(index), "active")), pr());
+
+test("a run fits one line by giving up the gate label, the step shorts, the kept labels, then node order", () => {
+  const pinned: Array<[WorkflowLensRun, number[], string]> = [
+    [SIX, [37], "✓✓ ◉ 003 EX ◉ 004 RV ! 005 · ◇ PR #41"],
+    [SIX, [35], "✓✓ ◉ 003 EX ◉ 004 RV ! 005 · ◇"],
+    [SIX, [28, 25], "✓✓ ◉ 003 ◉ 004 ! 005 · ◇"],
+    [TWENTY_FOUR, [47], "✓10 ◉ 011 EX ◉ 012 RV ◉ 013 EX ! 014 ! 015 ·9 ◇"],
+    [TWENTY_FOUR, [40], "✓10 ◉ 011 ◉ 012 ◉ 013 ! 014 ! 015 ·9 ◇"],
+    [TWENTY_FOUR, [37, 35, 28, 25], "✓10 ◉◉◉ !! ·9 ◇"],
+    [TURNS, [49], "✓ ◉ · ! ✓ ◉ · ! ✓ ◉ · ! ✓ ◉ · ! ✓ ◉ · ! ✓ ◉ · ! ◇"],
+    [TURNS, [37, 35, 28, 25], "✓6 ◉!◉!◉!◉!◉!◉! ·6 ◇"],
+    [RUNNING, [28], "◉◉◉◉◉◉◉◉◉◉◉◉◉◉◉◉◉◉◉◉◉◉◉◉ ◇"],
+    [RUNNING, [25], "◉24 ◇"],
+  ];
+  for (const [run, rooms, line] of pinned) for (const room of rooms) assert.equal(runText(run, room), line, `${room}`);
+  // The last rung counts every state, in the order done, running, parked, queued.
+  const mixed = runOf(...TURNS.nodes.slice(0, 24).map((node, index) => ({ ...node, state: index % 4 === 1 ? "attention" as const : index % 4 === 3 ? "active" as const : node.state })), pr());
+  assert.equal(runText(mixed, 12), "✓6 ◉6 !6 ·6 ◇");
+  for (const run of [SIX, TWENTY_FOUR, TURNS, RUNNING, mixed]) {
+    for (let room = 60; room >= 25; room -= 1) assert.ok(visibleWidth(runText(run, room)) <= room, `${room}: ${runText(run, room)}`);
+  }
+});
+
+test("a run's joined marks are one node each, and each kept mark keeps its own tone", () => {
+  const parts = fitRun(TWENTY_FOUR, 37, unicode);
+  assert.deepEqual(parts.filter((part) => part.start).map((part) => part.text.trim()), ["✓10", "◉◉◉", "!!", "·9", "◇"]);
+  const turns = fitRun(TURNS, 37, unicode);
+  const kept = turns.slice(1, -2);
+  assert.deepEqual(kept.map((part) => [part.text, part.tone, Boolean(part.start)]), [
+    [" ◉", "accent", true], ["!", "strong", false], ["◉", "accent", false], ["!", "strong", false], ["◉", "accent", false], ["!", "strong", false],
+    ["◉", "accent", false], ["!", "strong", false], ["◉", "accent", false], ["!", "strong", false], ["◉", "accent", false], ["!", "strong", false],
+  ]);
+});
+
+test("the card form shows every node with its label, two cells apart, each starting a node", () => {
+  const parts = runParts(SIX, unicode);
+  assert.equal(parts.map((part) => part.text).join(""), "✓ 001  ✓ 002  ◉ 003 EX  ◉ 004 RV  ! 005  · 006  ◇ PR #41");
+  assert.equal(parts.filter((part) => part.start).length, 7);
+  assert.equal(runParts(TWENTY_FOUR, unicode).filter((part) => part.start).length, 25);
 });

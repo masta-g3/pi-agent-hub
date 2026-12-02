@@ -12,7 +12,7 @@ import { publishThemeCommand } from "../src/core/theme-command.js";
 import { nameCommandPath, publishNameCommand } from "../src/core/name-command.js";
 import { writeJsonAtomic } from "../src/core/atomic-json.js";
 import type { Heartbeat } from "../src/core/types.js";
-import { ORCHESTRATION_EPIC_ENTRY, ORCHESTRATION_PLANNING_ENTRY, ORCHESTRATION_TICKET_ENTRY } from "./fixtures/orchestration.js";
+import { ORCHESTRATION_EPIC_ENTRY, ORCHESTRATION_PLANNING_ENTRY, ORCHESTRATION_RUN_ENTRY, ORCHESTRATION_TICKET_ENTRY } from "./fixtures/orchestration.js";
 
 const EXTENSION_KEY = Symbol.for("pi-agent-hub.extension.loaded");
 const FORK_ATTEMPT = "571b5a3d-55fa-4c90-b5cc-fc2f907785d1";
@@ -1316,11 +1316,12 @@ test("tool details drop a leading cd and stay one bounded line; conversation too
 });
 
 test("piAgentHubExtension bridges a lens-only orchestration entry without a workflow position", async () => {
-  for (const data of [ORCHESTRATION_EPIC_ENTRY, ORCHESTRATION_TICKET_ENTRY]) {
+  for (const data of [ORCHESTRATION_EPIC_ENTRY, ORCHESTRATION_TICKET_ENTRY, ORCHESTRATION_RUN_ENTRY]) {
     const heartbeat = await heartbeatWithSessionManager({ getBranch: () => [WORKFLOW_ENTRY, { type: "custom", customType: "workflow-runtime", data }] });
     assert.equal(heartbeat.workflow, undefined);
     assert.equal(heartbeat.lens?.doing, data.lens.doing);
     assert.equal(heartbeat.lens?.summary, data.lens.summary);
+    assert.deepEqual(heartbeat.lens?.run, "run" in data.lens ? data.lens.run : undefined);
     assert.deepEqual(heartbeat.orchestration?.ticketIds, data.orchestration.tickets.map(ticket => ticket.id));
   }
   // The parent's own step can run while the run stays published.

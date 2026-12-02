@@ -40,6 +40,9 @@ export interface WorkflowLensCount { completed: number; total: number }
 /** A node of the active step: `progress` is its own count, and a gate is a check that ends the step. */
 export interface WorkflowLensStage { label: string; state: "done" | "active" | "pending"; progress?: WorkflowLensCount; gate?: true }
 
+/** An orchestrator's run: one node per ticket in call order, and the pull request as a last gate node. */
+export interface WorkflowLensRun { label: string; nodes: { label: string; state: "done" | "active" | "pending" | "attention"; gate?: true }[] }
+
 /** What the active step is doing, its nodes, and one list; every field is optional and step-agnostic. */
 export interface WorkflowLens {
   doing?: string;
@@ -50,6 +53,8 @@ export interface WorkflowLens {
   summary?: string;
   /** `progress` counts the whole list, hidden items included, for its head meter. */
   list?: { label: string; head?: string; items: { state: WorkflowLensState; text: string }[]; before: number; after: number; progress?: WorkflowLensCount };
+  /** Drawn as a stepper under its own label; WHERE then keeps only the count. */
+  run?: WorkflowLensRun;
 }
 
 /** The ticket ids of an orchestration run a producer publishes, independent of its workflow position. */

@@ -2281,7 +2281,7 @@
   plan_file: agent-work/history/20261129_card-lens-006_step_nodes.md
   completed_at: '2026-11-29'
 - id: card-lens-007
-  status: pending
+  status: done
   title: Orchestrator Step Nodes
   subtitle: Run tickets as stepper nodes
   description: An orchestrator card and list row show the run tickets as stepper nodes,
@@ -2289,3 +2289,24 @@
   priority: 3
   created_at: '2026-11-29'
   discovered_from: card-lens-006
+  plan_file: agent-work/history/20261130_card-lens-007_orchestrator_step_nodes.md
+  completed_at: '2026-11-30'
+- id: card-lens-008
+  status: pending
+  title: Narrow Stepper Clip
+  subtitle: Long steppers fit narrow rows
+  description: A list row stepper for a plan with many phases fits a 340-point phone
+    and the 900-point sidebar with a scrollbar, without clipping its last node.
+  priority: 3
+  created_at: '2026-11-30'
+  discovered_from: card-lens-007
+- id: card-lens-009
+  status: pending
+  title: Orchestration Fixture Drift
+  subtitle: Fixtures match published Rules lenses
+  description: The orchestration test fixtures match what Rules publishes, including
+    the planning entry whose Plan stages still end in ready instead of the confirm
+    gate.
+  priority: 3
+  created_at: '2026-11-30'
+  discovered_from: card-lens-007

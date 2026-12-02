@@ -38,6 +38,7 @@ const browser = await chromium.launch(process.env.PLAYWRIGHT_CHROME ? { executab
 const { createWebServer } = await import(pathToFileURL(join(repo, "dist/src/web/server.js")).href);
 const { readConversation } = await import(pathToFileURL(join(repo, "dist/src/core/conversation.js")).href);
 const { DELIVERY_UNCONFIRMED } = await import(pathToFileURL(join(repo, "dist/src/core/session-interaction.js")).href);
+const { ORCHESTRATION_RUN_ENTRY } = await import(pathToFileURL(join(repo, "dist/test/fixtures/orchestration.js")).href);
 const { applySessionUndo } = await import(pathToFileURL(join(repo, "dist/src/core/session-undo.js")).href);
 
 // ---- in-memory fleet ----
@@ -4504,6 +4505,55 @@ check("step nodes: a board card shows its nodes from the card's edge, wrapped, n
     assert.equal(await page.locator(".board .lane", { hasText: "EX" }).first().locator(".step-name").count(), 0);
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), true, `no sideways scroll at ${width}`);
     if (process.env.SHOTS) await page.screenshot({ path: join(process.env.SHOTS, `steps-board-${width}.png`) });
+  }
+});
+
+check("step nodes: an orchestrator's run leads its row and its summary shows every ticket id, never clipped", async (page) => {
+  const lens = ORCHESTRATION_RUN_ENTRY.lens;
+  // A dense run keeps its gate in the narrowest row: a 340px phone and the 900px sidebar.
+  const dense = { run: { label: "RUN", nodes: [...Array.from({ length: 22 }, (_, index) => ({ label: String(index + 1).padStart(3, "0"), state: "active" })),
+    { label: "023", state: "attention" }, { label: "024", state: "pending" }, { label: "PR #41", state: "pending", gate: true }] } };
+  for (const width of [340, 900]) {
+    // Enough rows to scroll, so a classic scrollbar takes its width too.
+    reset([session("dense", { title: "Dense run", group: "web", status: "running", lens: dense }), ...Array.from({ length: 30 }, (_, index) => session(`q${index}`, { title: `Quiet ${index}`, group: "web", status: "running" }))]);
+    await page.setViewportSize({ width, height: 800 });
+    await open(page);
+    const nodes = page.locator(".row", { hasText: "Dense run" }).locator(".step-nodes");
+    await nodes.waitFor();
+    const cut = await nodes.evaluate((el) => [...el.querySelectorAll(".sp-node")].some((node) => node.getBoundingClientRect().right > el.getBoundingClientRect().right + 0.5));
+    assert.equal(cut, false, `dense run at ${width}`);
+    assert.deepEqual(await nodes.locator(".sp-node").allTextContents(), ["◉22", "!", "·", "◇"]);
+  }
+  for (const viewport of [VIEWPORT, WIDE]) {
+    reset([session("run", { title: "Web parity epic", group: "web", status: "running", lastActivityAt: Date.now() - 60_000, lens })]);
+    await page.setViewportSize(viewport);
+    await open(page);
+    const row = page.locator(".row", { hasText: "Web parity epic" });
+    await row.locator(".step-nodes").waitFor();
+    assert.equal(await row.locator(".row-label").textContent(), "RUN");
+    assert.deepEqual(await row.locator(".sp-node").allTextContents(), ["✓✓", "◉ 003", "◉ 004", "! 005", "·", "◇"]);
+    const fit = await row.locator(".step-nodes").evaluate((nodes) => ({ cut: [...nodes.querySelectorAll(".sp-node")].some((node) => node.getBoundingClientRect().right > nodes.getBoundingClientRect().right + 0.5),
+      lines: new Set([...nodes.querySelectorAll(".sp-node")].map((node) => Math.round(node.getBoundingClientRect().top))).size }));
+    assert.deepEqual(fit, { cut: false, lines: 1 }, `row at ${viewport.width}`);
+    await open(page, "/#/s/run");
+    // A phone opens the summary as a sheet, a wider page as a drop-down.
+    await page.locator(".ro-summary").click();
+    const sheet = viewport.width < TABLET ? card(page) : host(page);
+    const field = sheet.locator(".card-field", { has: page.locator(".step-name") });
+    await field.waitFor();
+    assert.equal(await field.locator(".card-label").textContent(), "RUN");
+    assert.deepEqual(await field.locator(".sp-node").allTextContents(), ["✓ 001", "✓ 002", "◉ 003 EX", "◉ 004 RV", "! 005", "· 006", "◇ PR #41"]);
+    const cut = await field.evaluate((el) => {
+      const edge = el.querySelector(".card-value").getBoundingClientRect().right;
+      return [...el.querySelectorAll(".sp-node")].some((node) => node.getBoundingClientRect().right > edge + 0.5);
+    });
+    assert.equal(cut, false, `summary at ${viewport.width}`);
+    // WHERE keeps no summary text: the nodes say it.
+    const where = await sheet.locator(".card-field", { hasText: "WHERE" }).textContent();
+    // A lens-only run has no rail: WHERE names only the place.
+    assert.match(where, /^WHERE\s*tmp$/u);
+    if (process.env.SHOTS) await page.screenshot({ path: join(process.env.SHOTS, `run-${viewport.width}.png`) });
+    await page.keyboard.press("Escape");
   }
 });
 
