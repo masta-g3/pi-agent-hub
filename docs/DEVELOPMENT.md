@@ -58,7 +58,7 @@ A running `pi-hub web` serves the installed `web/` files fresh on each request, 
 This repo includes lightweight local hooks in `.githooks/`:
 
 - `pre-commit` runs `npm run typecheck` so commits fail on TypeScript errors without rebuilding `dist`.
-- `pre-push` runs `npm test`, which rebuilds and runs the full Node test suite.
+- `pre-push` clears Git's hook-local variables such as `GIT_DIR`, then runs `npm test`, which rebuilds and runs the full Node test suite. Without that step, test fixtures that create temporary repos would write to this repo or a linked worktree.
 
 Enable them once per clone:
 
@@ -107,7 +107,15 @@ npm run test:web                              # build, then every browser check
 node scripts/web-check.mjs "Earlier messages" # only checks whose name contains the text; needs a current build
 ```
 
-`scripts/web-check.mjs` serves the real page from the built server over an in-memory fleet, with no registry, tmux, or Pi, and drives it in Chrome at 390 × 844 with touch. Checks for the tablet layout resize to the tablet step, 760 wide; checks for the list beside the session resize to 1180 × 820, and those that need a mouse or `Enter` to send open their own context without touch through `desktop()`. It is not part of `npm test` and adds no dependency. It uses the Playwright in `PLAYWRIGHT_PATH`, else in this repository's `node_modules`, else in Pi's package directory, and the installed Chrome or the executable in `PLAYWRIGHT_CHROME`. Without Playwright or a browser it prints `WARNING: web check skipped` and exits 0, so read its output before relying on a pass. Run it after any change under `web/` or `src/web/`, and add a check with each page behavior. Check a button that must survive a finger with `press()` (pointer down, a short wait, up), not `click()` or `tap()`: those have no duration, so they pass when the button moves between down and up, as a focus change can make the dock do. Drive keys the same way: `dispatchEvent()` and `KeyboardEvent` never trigger the browser's own activation, so a synthetic `repeat` event cannot show what a held key does to a focused button; call `keyboard.down()` several times, then `keyboard.up()`. `getByLabel()` matches part of a name: give a new control a label that no existing check's label is part of, or use `{ exact: true }`. A harness dependency that answers a fixed value for a field the page also shows from the session (such as one `thinking` level for every session's model list) makes two parts of one screen disagree; answer from the session's row instead. Every sheet and the palette share one `<dialog>`, whose `close` event arrives a task after `close()`: its handler must do nothing when the dialog is open again, or it clears the sheet opened in between; a check that closes one sheet and opens another at once catches it only now and then, so repeat it before trusting a pass. For screenshots, `SHOTS=<dir> node scripts/web-check.mjs screenshots` runs the screenshot checks (`list screenshots`, `palette screenshots`, `view screenshots` for the board, usage and repo grouping), each over a fixed fleet in both schemes; without `SHOTS` they do nothing. Give each new screen a row in the screenshot check for its area rather than writing a separate capture script. Where a fixture stands for a complete rollup that two parts of a screen total (for usage, each day's project rows and model rows), make the totals agree, or the image shows a disagreement that reads as a bug.
+`scripts/web-check.mjs` serves the real page from the built server over an in-memory fleet, with no registry, tmux, or Pi, and drives it in Chrome at 390 × 844 with touch. Checks for the tablet layout resize to the tablet step, 760 wide; checks for the list beside the session resize to 1180 × 820, and those that need a mouse or `Enter` to send open their own context without touch through `desktop()`. It is not part of `npm test` and adds no dependency.
+
+It uses the Playwright in `PLAYWRIGHT_PATH`, else in this repository's `node_modules`, else in Pi's package directory, and the installed Chrome or the executable in `PLAYWRIGHT_CHROME`. Without Playwright or a browser it prints `WARNING: web check skipped` and exits 0, so read its output before relying on a pass. Run it after any change under `web/` or `src/web/`, and add a check with each page behavior.
+
+Check a button that must survive a finger with `press()` (pointer down, a short wait, up), not `click()` or `tap()`: those have no duration, so they pass when the button moves between down and up, as a focus change can make the dock do. Drive keys the same way: `dispatchEvent()` and `KeyboardEvent` never trigger the browser's own activation, so a synthetic `repeat` event cannot show what a held key does to a focused button; call `keyboard.down()` several times, then `keyboard.up()`. `getByLabel()` matches part of a name: give a new control a label that no existing check's label is part of, or use `{ exact: true }`.
+
+A test stub that answers a fixed value for a field the page also shows from the session (such as one `thinking` level for every session's model list) makes two parts of one screen disagree; answer from the session's row instead. Every sheet and the palette share one `<dialog>`, whose `close` event arrives a task after `close()`: its handler must do nothing when the dialog is open again, or it clears the sheet opened in between; a check that closes one sheet and opens another at once catches it only now and then, so repeat it before trusting a pass.
+
+For screenshots, `SHOTS=<dir> node scripts/web-check.mjs screenshots` runs the screenshot checks (`list screenshots`, `palette screenshots`, `view screenshots` for the board, usage and repo grouping), each over a fixed fleet in both schemes; without `SHOTS` they do nothing. Give each new screen a row in the screenshot check for its area rather than writing a separate capture script. Where a fixture stands for a complete rollup that two parts of a screen total (for usage, each day's project rows and model rows), make the totals agree, or the image shows a disagreement that reads as a bug.
 
 `npm test` covers the real guards of web lifecycle writes (restart, fork, delete, group, undo); the browser checks cover their controls and receipts over stubbed writes. `test/web-writes.test.ts` runs the real `webWrites()`, server routes and app functions over a temp Hub directory with a stub `tmux` that logs every call, so no test reaches your registry or tmux server. Each destructive route has two race tests: the conversation replaced after the HTTP check and before the queued step, and replaced after the web's own check and before the app function's last check, as another Hub process would. Both must end with nothing stopped, launched or removed. Check a new guard by removing it once and seeing its test fail.
 
@@ -146,10 +154,11 @@ npm publish --dry-run
 
 ## Smoke test with temp state
 
+`scripts/smoke.sh` runs `doctor` and `list` against fresh temporary state. For manual checks, set the same variables yourself:
+
 ```bash
 TMP=$(mktemp -d)
 PI_CODING_AGENT_DIR="$TMP/agent" PI_AGENT_HUB_DIR="$TMP/sessions" node dist/cli.js doctor
-PI_CODING_AGENT_DIR="$TMP/agent" PI_AGENT_HUB_DIR="$TMP/sessions" node dist/cli.js list
 ```
 
 For interactive tests on an isolated tmux server, create a bootstrap session, set the server-global state paths, then launch Hub on that same socket before it creates managed sessions:
@@ -158,7 +167,7 @@ For interactive tests on an isolated tmux server, create a bootstrap session, se
 tmux -L pi-hub-smoke new-session -d -s bootstrap
 tmux -L pi-hub-smoke set-environment -g PI_CODING_AGENT_DIR "$TMP/agent"
 tmux -L pi-hub-smoke set-environment -g PI_AGENT_HUB_DIR "$TMP/sessions"
-tmux -L pi-hub-smoke new-session -d -s pi-agent-hub -c "$PWD" "node dist/src/cli.js tui"
+tmux -L pi-hub-smoke new-session -d -s pi-agent-hub -c "$PWD" "node dist/cli.js tui"
 tmux -L pi-hub-smoke kill-session -t bootstrap
 tmux -L pi-hub-smoke attach-session -t pi-agent-hub
 ```

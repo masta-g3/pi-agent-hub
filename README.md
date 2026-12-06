@@ -52,7 +52,7 @@ Use `Enter` to open Pi, `Ctrl+Q` to return, and `i` for Details. Inside Pi, `Alt
 | Key | Action |
 | --- | --- |
 | `n` | Create a Pi session |
-| `Enter` | Open/switch to the selected session, or restart it if stopped |
+| `Enter` | Open/switch to the selected session, or restart it if stopped or failed |
 | `Ctrl+Q` | Return from a managed session or live pin |
 | `o` | Turn follow view on or off |
 | `1`–`4` / `P` | Pin into an exact free slot / the first free slot |
@@ -148,19 +148,20 @@ pi-hub list
 pi-hub explain <session-id-or-unique-prefix>
 pi-hub add . -g default
 pi-hub add ./api --add-cwd ../web --add-cwd ../shared
-pi-hub delete <session-id>
+pi-hub start|stop|restart|delete <session-id>
+pi-hub fork <session-id> [-g group]
 pi-hub mcp-pool      # run the pooled MCP socket daemon
-pi-hub web           # serve the web app on 127.0.0.1
+pi-hub web [--port N]  # serve the web app on 127.0.0.1 (default 4747)
 pi-hub config get
 pi-hub config set session-prelude '<shell snippet>'
 pi-hub config unset session-prelude
-pi-hub config set worktree-default true
+pi-hub config set worktree-default true|false
 pi-hub config unset worktree-default
 ```
 
 `explain` shows why a session has its status and section. It changes nothing.
 
-`web` serves the [web app](docs/FEATURES.md#web-app) on localhost. Publish it to your devices with Tailscale Serve; see [Web app setup](docs/CONFIG.md#web-app).
+`web` serves the [web app](docs/WEB.md) on localhost. Publish it to your devices with Tailscale Serve; see [Web app setup](docs/CONFIG.md#web-app).
 
 `add --add-cwd` gives one session several repos through a folder of links. Skills and MCP stay with the primary repo.
 
@@ -183,6 +184,7 @@ Use `Alt+1`–`Alt+4` to focus pins. `Alt+←` and `Alt+→` also move between p
 ## Documentation
 
 - [Features](docs/FEATURES.md): daily workflow, keys, session organization, pins, and worktrees.
+- [Web app](docs/WEB.md): the `pi-hub web` page for phone, tablet, and desktop.
 - [Configuration](docs/CONFIG.md): optional integrations, global config, themes, skills, MCP, and state paths.
 - [Development](docs/DEVELOPMENT.md): local setup, tests, package checks, and release workflow.
 - [Structure](docs/STRUCTURE.md): project layout and architecture for contributors.

@@ -143,14 +143,17 @@ Accounts deduplicate by producer + account ID, keeping the newest `fetchedAt`, t
 ## Runtime state
 
 - Global state: `PI_AGENT_HUB_DIR` or `<PI_CODING_AGENT_DIR>/pi-agent-hub` or `~/.pi/agent/pi-agent-hub`
-- Config: `config.json` (`skills.poolDirs`, `mcp.catalogPath`, optional managed-session `session.prelude`, `session.worktreeDefault`, dashboard theme sync/override, dashboard shortcuts, optional attention bell)
+- Config: `config.json` (`skills.poolDirs`, `mcp.catalogPath`, optional managed-session `session.prelude`, `session.worktreeDefault`, dashboard theme sync/override, shortcuts, attention bell and notifications, follow view default, and web app autostart)
 - Registry: `registry.json`
 - Heartbeats: `heartbeats/<session-id>.json`
 - Optional usage input: `usage/*.json` (producer-owned; read-only and transient in Hub)
 - Latest one-time managed-session theme request: `theme-command.json`
 - Multi-repo workspaces: `workspaces/<session-id>`
-- Hub-owned Git worktrees: `worktrees/<repo-name>/<session-id-prefix>-<branch-slug>`
+- Hub-owned Git worktrees: `worktrees/<repo-name>/<first-12-session-id-chars>-<branch-slug>`
 - Recent repo history: `repo-history.json`
+- Dashboard view preferences: `ui-state.json`
+- Running web app servers: `web/<pid>.json`
+- Interaction bridge sockets: `interactions/<session-id>.sock`
 - Phone inbox push keys and device subscriptions: `web-push.json`
 - Named new-session directory favorites: `session-favorites.json`
 - Dashboard tmux session: `pi-agent-hub`
@@ -252,7 +255,7 @@ Hub's extension can also display workflow state from a compatible producer, such
 }
 ```
 
-The producer owns step order, ids, short codes, and optional labels. `activeStep`, finite `updatedAt`, and a nonempty `steps` array are required; each step needs a unique nonblank `id` and nonblank `short`, while `label` and `ticketId` are optional. `updatedAt` is the producer's state-change timestamp, so it can advance during one workflow step—for example, when a focus turn completes—independently of heartbeat cadence. Missing or malformed base workflow metadata silently removes the rail and canonical lane placement without affecting process state; an Active session still appears in `OTHER ACTIVE`. A producer must publish `steps` and `updatedAt` for workflow lanes. Hub has no built-in step list.
+The producer owns step order, ids, short codes, and optional labels. `activeStep`, finite `updatedAt`, and a nonempty `steps` array are required; each step needs a unique nonblank `id` and nonblank `short`, while `label` and `ticketId` are optional. `updatedAt` is the producer's state-change timestamp, so it can advance during one workflow step, such as when a focus turn completes, independently of heartbeat cadence. Missing or malformed base workflow metadata silently removes the rail and canonical lane placement without affecting process state; an Active session still appears in `OTHER ACTIVE`. A producer must publish `steps` and `updatedAt` for workflow lanes. Hub has no built-in step list.
 
 `activity` and `lens` are independent optional producer projections. A valid activity (`id`, `label`, optional positive `pass`) names the work on a board card whose lens has no stages. Hub does not read a producer's `plan` field: position inside a step comes from the lens. Counts are nonnegative integers up to 10,000 with `completed` at most `total`. Malformed optional projections are omitted without hiding a valid base rail.
 
@@ -365,7 +368,7 @@ pi-hub config unset worktree-default
 
 ### Web app
 
-`pi-hub web [--port N]` serves the [web app](FEATURES.md#web-app) on `127.0.0.1` only (default port 4747). Hub has no login of its own: publish the page to your own devices with [Tailscale Serve](https://tailscale.com/kb/1312/serve), which adds HTTPS and limits access to your tailnet.
+`pi-hub web [--port N]` serves the [web app](WEB.md) on `127.0.0.1` only (default port 4747). Hub has no login of its own: publish the page to your own devices with [Tailscale Serve](https://tailscale.com/kb/1312/serve), which adds HTTPS and limits access to your tailnet.
 
 ```bash
 pi-hub web                    # keep this running, for example in a tmux window
@@ -377,7 +380,7 @@ Anyone who can open the page can make your agents act, change their model, resum
 
 To get notifications on an iPhone, open the `https://…ts.net` address in Safari, choose **Share → Add to Home Screen**, open Hub from the Home Screen, then tap the bell, then **Turn on notifications**. iOS offers notifications only to Home Screen web apps. Other browsers can subscribe from a normal tab.
 
-The dashboard can start and stop the server: see [Web app](FEATURES.md#web-app). It runs `pi-hub web` in the tmux session `pi-hub-web`, from your home directory, with the dashboard's resolved `PI_CODING_AGENT_DIR` and `PI_AGENT_HUB_DIR`, so the server reads the same state. If that tmux session already exists without a running server, Start refuses; attach with `tmux attach -t pi-hub-web` to see why. Stop sends `SIGTERM` to every running server in the state directory and waits for each to exit.
+The dashboard can start and stop the server: see [Start from the dashboard](WEB.md#start-from-the-dashboard). It runs `pi-hub web` in the tmux session `pi-hub-web`, from your home directory, with the dashboard's resolved `PI_CODING_AGENT_DIR` and `PI_AGENT_HUB_DIR`, so the server reads the same state. If that tmux session already exists without a running server, Start refuses; attach with `tmux attach -t pi-hub-web` to see why. Stop sends `SIGTERM` to every running server in the state directory and waits for each to exit.
 
 Each running server writes `web/<pid>.json` under the global state directory (`pid`, `port`, a random `instanceId`, `startedAt`) and removes it on shutdown. The dashboard counts a server as running only when the pid is alive and `GET /api/instance` on its port returns the same `instanceId`, so a stale record or a reused pid never reads as running or gets signalled. A record whose pid is dead is deleted on the next read.
 
@@ -412,7 +415,7 @@ The lowercase `b` dashboard command toggles Backlog in the saved lifecycle selec
 }
 ```
 
-Supported key spelling includes plain single characters, `C-x`/`ctrl+x`, and `M-x`/`alt+x`. Built-in dashboard and tmux focus/return keys are reserved, including `1`–`4` exact slot assignment, `M-1`–`M-4` (`Alt+1`–`Alt+4`) slot focus, `P` next-free/focus, `o` follow view, `x` selected-pin close, `+`/`-` resize, `M-q` (`Alt+Q`, reserved for Pi message editing), `C-q` return, the intent palette `:`, theme settings `t`, and fleet grouping `v`; conflicting entries are rejected rather than shadowing Hub behavior. `Ctrl+N` is intentionally configurable in normal dashboard mode, but forms and the command palette keep precedence for their own cycling/navigation behavior. Every built-in dashboard key is reserved, including `F` (Fork and compact), `S` (workflow board), and `o` (follow view); `O` and `L` are available for explicit configured sends. Move any configured `v`, `o`, or `z` send to a free key before starting the dashboard; `v` is reserved for fleet grouping, `o` for follow view, and `z` for Undo. Shifted digit characters such as `!` are also available. `send` must be one nonblank line; this is not a shell-command or macro facility.
+Supported key spelling includes plain single characters, `C-x`/`ctrl+x`, and `M-x`/`alt+x`. Built-in dashboard and tmux focus/return keys are reserved, including `1`–`4` exact slot assignment, `M-1`–`M-4` (`Alt+1`–`Alt+4`) slot focus, `P` next-free/focus, `o` follow view, `x` selected-pin close, `+`/`-` resize, `M-q` (`Alt+Q`, reserved for Pi message editing), `C-q` return, the intent palette `:`, theme settings `t`, and fleet grouping `v`; conflicting entries are rejected rather than shadowing Hub behavior. `Ctrl+N` is configurable in normal dashboard mode, but forms and the command palette keep precedence for their own cycling/navigation behavior. Every built-in dashboard key is reserved, including `F` (Fork and compact), `S` (workflow board), and `o` (follow view); `O` and `L` are available for explicit configured sends. Move any configured `v`, `o`, or `z` send to a free key before starting the dashboard; `v` is reserved for fleet grouping, `o` for follow view, and `z` for Undo. Shifted digit characters such as `!` are also available. `send` must be one nonblank line; this is not a shell-command or macro facility.
 
 Legacy `syncPiNameAfterMs` values remain readable but schedule no delayed copy. Native Pi name changes trigger an immediate heartbeat. `/session-name-refresh` is producer-provided and can be configured as an ordinary one-line text send.
 

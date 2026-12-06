@@ -6,33 +6,33 @@
 
 The daily loop is `]` Next request, `Tab` Answer or `p` Reply, then `]` again. `Enter` opens Pi, `i` toggles Details, and `Alt+W` opens the next request from inside Pi. Pins and follow view are opt-in for hands-on work. Pi runs the agents; tmux keeps them alive. Hub also organizes sessions and attaches project-local Skills and MCP.
 
-## Target User
+## Target user
 
 The primary user is a Pi power user who runs multiple coding-agent sessions at once and wants one terminal dashboard to supervise them. In practice, the maintainer is the main user and their workflow should be prioritized.
 
-Secondary users are other Pi users who install the npm/Pi package and want the same tmux-backed session dashboard. External adoption is useful, but the product should not become generic at the expense of the maintainer's high-leverage daily use case.
+Secondary users are other Pi users who install the npm/Pi package and want the same tmux-backed session dashboard. External adoption is useful, but the product should not become generic at the expense of the maintainer's daily workflow.
 
-## Project Type
+## Project type
 
-This is a TypeScript npm package, CLI/TUI, and Pi extension. It is local-first tooling that composes with Pi, tmux, project Skills, MCP configuration, and optional Pi extension metadata.
+This is a TypeScript npm package, CLI/TUI, Pi extension, and local web server (`pi-hub web`). It is local-first tooling that composes with Pi, tmux, project Skills, MCP configuration, and optional Pi extension metadata.
 
-## Project Stage
+## Project stage
 
 `pi-agent-hub` is a daily-use public package with a small external audience. It should evolve quickly when changes improve the maintainer's real workflow while preserving the project's small Pi-native center.
 
-## Success Criteria
+## Success criteria
 
 The project is successful when:
 
 - The user supervises agents from one list where they ask, hand off results, and get replies without opening each session.
 - `pi-hub` is the fastest, most reliable way for the primary user to manage many Pi sessions from one terminal.
 - Session state is understandable, recoverable, and does not surprise the user.
-- Pi remains the agent runtime and tmux remains the durable process substrate.
+- Pi remains the agent runtime, and tmux keeps sessions alive.
 - Features reduce dashboard friction without adding enterprise-style abstractions.
 - Extensibility is available where it naturally fits Pi: extensions, dashboard shortcuts, Skills, MCP, metadata, and workflow-stage signals.
 - Multi-repo and worktree support enable agent work without taking broad ownership of source repositories.
 
-## Operating Assumptions
+## Operating assumptions
 
 - The tool is local-first and terminal-first.
 - Users already have Pi, Node.js, and tmux available.
@@ -43,7 +43,7 @@ The project is successful when:
 - Compatibility with Pi concepts matters more than abstract portability to other agent systems.
 - Small, clear implementation should win over broad framework/platform design unless the maintainer's workflow clearly needs more structure.
 
-## Out of Scope
+## Out of scope
 
 `pi-agent-hub` should not be framed or built as:
 
@@ -63,7 +63,7 @@ Use these terms consistently:
 - **Dashboard**: the `pi-hub` terminal UI for viewing and controlling managed sessions.
 - **Request**: an explicit agent question, ready handoff, or blocker.
 - **Reply**: text sent from the selected card through Pi's bridge, using Send, Steer, or Queue.
-- **Phone inbox**: the `pi-hub web` page for answering requests and replying from a phone over Tailscale; a companion to the dashboard, not a second dashboard.
+- **Web app**: the `pi-hub web` page for answering, replying, and reading sessions from a phone, tablet, or desktop browser. It is served on localhost and published with Tailscale Serve. The dashboard labels it **Phone inbox**. It is a companion to the dashboard, not a second dashboard.
 - **Registry**: Hub's local record of managed sessions.
 - **Heartbeat**: live state reported from the Pi extension into Hub state.
 - **Group**: a simple session label used for dashboard organization.
@@ -74,4 +74,4 @@ Use these terms consistently:
 - **Hub-owned worktree**: an explicit worktree created under Hub state for an isolated session branch.
 - **Workflow rail / stage lane**: optional display of workflow-stage metadata reported by Pi extensions.
 
-Avoid language that implies Hub is the runtime, an Agent Deck derivative, or a general Git manager. Prefer “Pi-native hub,” “dashboard,” “managed session,” and “tmux-backed” over broader framings like “agent platform” unless discussing future extensibility carefully.
+Avoid language that implies Hub is the runtime, an Agent Deck derivative, or a general Git manager. Prefer "Pi-native hub", "dashboard", "managed session", and "tmux-backed" over broader terms such as "agent platform".
