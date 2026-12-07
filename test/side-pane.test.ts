@@ -20,12 +20,13 @@ import {
 } from "../src/app/side-pane.js";
 import type { TmuxExec } from "../src/core/tmux.js";
 import type { CommandResult } from "../src/core/types.js";
+import { runTmuxChain } from "./fixtures/tmux-chain.js";
 
 interface Call { command: string; args: string[] }
 
 function fakeTmux(handler: (call: Call) => CommandResult | Promise<CommandResult>): TmuxExec & { calls: Call[] } {
   const calls: Call[] = [];
-  return { calls, async exec(command, args) { const call = { command, args }; calls.push(call); return handler(call); } };
+  return { calls, async exec(command, args) { calls.push({ command, args }); return runTmuxChain(args, (part) => handler({ command, args: part })); } };
 }
 
 function sidePaneExec(panes: string, clients: string): TmuxExec & { calls: Call[] } {

@@ -44,6 +44,9 @@ export class SessionsController {
   private tmuxFailure: string | undefined;
   /** The tmux target and Pi conversation each session's cached live metadata came from. */
   private metadataSources = new Map<string, { tmuxSession: string; piSessionId?: string }>();
+  /** Rows with live metadata and their ordered visible rows, rebuilt only after the registry, metadata or filter changes. */
+  private rowsCache?: { source: readonly ManagedSession[]; revision: number; sessions: RuntimeSession[]; filter?: string; visible?: RuntimeSession[] };
+  private metadataRevision = 0;
   private selectedId: string | undefined;
   private explicitSelection = false;
   private filter: string | undefined;
@@ -91,17 +94,16 @@ export class SessionsController {
           if (!observation || observation.presence === "unknown") return [session];
           appliedObservationIds.add(session.id);
           const computed = computeStatus({ session, tmux: observation, heartbeat: observation.heartbeat, now });
-          let updated = applyComputedStatus(session, computed, now, observation.heartbeat);
           const heartbeatPiId = observation.heartbeat?.piSessionId;
           const rejectedHeartbeat = Boolean(heartbeatPiId && heartbeatPiId === session.rejectedWorktreePiSessionId);
           const mismatchedHeartbeat = Boolean(heartbeatPiId && session.piSessionId && heartbeatPiId !== session.piSessionId);
-          if (rejectedHeartbeat || mismatchedHeartbeat) {
-            updated = { ...updated, piSessionId: session.piSessionId, rejectedWorktreePiSessionId: session.rejectedWorktreePiSessionId };
-          } else {
-            updated = applyObservedWorktreeLifecycle(updated, session, observation.heartbeat?.context?.worktree, observation.heartbeat, now);
-          }
+          // Another conversation's identity (id, file, name, worktree) never lands, so a settled row compares equal and is not rewritten.
+          const foreign = rejectedHeartbeat || mismatchedHeartbeat;
+          const heartbeat = foreign && observation.heartbeat ? { ...observation.heartbeat, piSessionId: undefined, piSessionFile: undefined } : observation.heartbeat;
+          let updated = applyComputedStatus(session, computed, now, heartbeat);
+          if (!foreign) updated = applyObservedWorktreeLifecycle(updated, session, observation.heartbeat?.context?.worktree, observation.heartbeat, now);
           observedEvidence.set(session.id, { fingerprint: statusEvidenceFingerprint(updated), evidence: computed.evidence });
-          const piName = typeof observation.heartbeat?.piSessionName === "string" ? observation.heartbeat.piSessionName.trim() : "";
+          const piName = !foreign && typeof observation.heartbeat?.piSessionName === "string" ? observation.heartbeat.piSessionName.trim() : "";
           const title = piName && isFreshHeartbeat(observation.heartbeat, now) && session.updatedAt === observation.observedUpdatedAt && piName !== updated.title
             ? piName
             : undefined;
@@ -143,11 +145,13 @@ export class SessionsController {
       }
     }
     for (const id of this.metadataSources.keys()) if (!latestById.has(id)) this.clearLiveMetadata(id);
+    this.metadataRevision += 1;
     for (const session of prunedSessions) await removeDashboardState(session);
     this.repairSelection();
   }
 
   private clearLiveMetadata(id: string): void {
+    this.metadataRevision += 1;
     this.metadataSources.delete(id);
     this.sessionContexts.delete(id);
     this.workflowModes.delete(id);
@@ -197,18 +201,12 @@ export class SessionsController {
    * for callers that acted on an older view; without it both are a silent no-op.
    */
   async acknowledgeSession(id: string, now = Date.now(), requestId?: string, dismiss = false, expected?: { piSessionId?: string }): Promise<RegistryChange | undefined> {
-    const runtime = this.sessionsWithMetadata().find((session) => session.id === id);
-    const stale = requestId !== undefined
-      ? (runtime?.status !== "waiting" && runtime?.status !== "idle") || runtime.context?.attention?.requestId !== requestId
-      // A caller that showed no request must not read one that arrived since.
-      : expected !== undefined && runtime !== undefined && visibleAttention(runtime)?.requestId !== undefined;
-    if (stale) {
+    const read = this.readPlan(id, requestId, dismiss, expected !== undefined);
+    if (!read) {
       if (expected) throw new Error("Request changed; reload the page");
       return undefined;
     }
-    // An idle row is read only for a request it shows; a handoff opened by any path records its ID.
-    const allowIdle = requestId !== undefined || (runtime !== undefined && visibleAttention(runtime) !== undefined);
-    const readId = runtime ? readRequestId(runtime, requestId, dismiss) : undefined;
+    const { allowIdle, readId } = read;
     let failure: string | undefined;
     const change = await this.mutateRegistry((latest) => {
       if (expected && latest.sessions.find((session) => session.id === id)?.piSessionId !== expected.piSessionId) {
@@ -224,11 +222,34 @@ export class SessionsController {
     return change;
   }
 
-  async touchSession(id: string, now = Date.now()): Promise<void> {
+  /**
+   * Records the user's own interaction. With `read`, the same registry write also marks the session read, as
+   * `acknowledgeSession` would; a request that is no longer current is not read, and the touch still lands.
+   */
+  async touchSession(id: string, now = Date.now(), read?: { requestId?: string }): Promise<void> {
+    const plan = read ? this.readPlan(id, read.requestId, false, false) : undefined;
     await this.mutateRegistry((latest) => ({
       ...latest,
-      sessions: latest.sessions.map((session) => session.id === id ? markInteracted(session, now) : session),
+      sessions: latest.sessions.map((session) => {
+        if (session.id !== id) return session;
+        const touched = markInteracted(session, now);
+        return plan ? markAcknowledged(touched, now, plan.allowIdle, plan.readId) : touched;
+      }),
     }));
+  }
+
+  /** How a read of `id` applies, or `undefined` when the request it names is no longer current. */
+  private readPlan(id: string, requestId: string | undefined, dismiss: boolean, guarded: boolean): { allowIdle: boolean; readId?: string } | undefined {
+    const runtime = this.sessionsWithMetadata().find((session) => session.id === id);
+    const stale = requestId !== undefined
+      ? (runtime?.status !== "waiting" && runtime?.status !== "idle") || runtime.context?.attention?.requestId !== requestId
+      // A caller that showed no request must not read one that arrived since.
+      : guarded && runtime !== undefined && visibleAttention(runtime)?.requestId !== undefined;
+    if (stale) return undefined;
+    // An idle row is read only for a request it shows; a handoff opened by any path records its ID.
+    const allowIdle = requestId !== undefined || (runtime !== undefined && visibleAttention(runtime) !== undefined);
+    const readId = runtime ? readRequestId(runtime, requestId, dismiss) : undefined;
+    return { allowIdle, ...(readId ? { readId } : {}) };
   }
 
   /** `expected` rejects a missing, replaced or subagent latest row inside the mutation, as `moveSessionToBucket` does. */
@@ -428,10 +449,23 @@ export class SessionsController {
   }
 
   private visibleSessions(): RuntimeSession[] {
-    return visibleSessions(this.sessionsWithMetadata(), this.filter);
+    const sessions = this.sessionsWithMetadata();
+    const cache = this.rowsCache!;
+    if (!cache.visible || cache.filter !== this.filter) Object.assign(cache, { filter: this.filter, visible: visibleSessions(sessions, this.filter) });
+    return cache.visible!;
   }
 
   private sessionsWithMetadata(): RuntimeSession[] {
+    const rows = this.registry.sessions;
+    const cache = this.rowsCache;
+    // Row identity, not the array, decides: a row edit replaces its object, and any array edit changes some slot.
+    if (cache && cache.revision === this.metadataRevision && cache.source.length === rows.length && rows.every((row, index) => row === cache.source[index])) return cache.sessions;
+    const sessions = this.buildSessionsWithMetadata();
+    this.rowsCache = { source: [...rows], revision: this.metadataRevision, sessions };
+    return sessions;
+  }
+
+  private buildSessionsWithMetadata(): RuntimeSession[] {
     return this.registry.sessions.map((session) => {
       // Live metadata shows only under the tmux target and conversation it came from.
       const source = this.metadataSources.get(session.id);

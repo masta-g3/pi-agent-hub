@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { DefaultResourceLoader, SettingsManager, type Theme as PiTheme } from "@earendil-works/pi-coding-agent";
+import type { SettingsManager, Theme as PiTheme } from "@earendil-works/pi-coding-agent";
 import { homedir } from "node:os";
 import { basename, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -125,8 +125,18 @@ export function detectTerminalAppearance(env: NodeJS.ProcessEnv = process.env): 
   return luminance(ansi256Rgb(background)) >= 0.5 ? "light" : "dark";
 }
 
+/** The Pi package takes most of a cold start to load, so only the theme functions that need it load it. */
+const piPackage = () => import("@earendil-works/pi-coding-agent");
+
+async function globalPiSettings(env: NodeJS.ProcessEnv, pi?: Awaited<ReturnType<typeof piPackage>>): Promise<SettingsManager> {
+  const { SettingsManager } = pi ?? await piPackage();
+  return SettingsManager.create(sessionsStateDir(env), agentDir(env), { projectTrusted: false });
+}
+
 export async function loadGlobalThemeCatalog(env: NodeJS.ProcessEnv = process.env): Promise<DashboardThemeCatalog> {
-  const settings = SettingsManager.create(sessionsStateDir(env), agentDir(env), { projectTrusted: false });
+  const pi = await piPackage();
+  const settings = await globalPiSettings(env, pi);
+  const { DefaultResourceLoader } = pi;
   const loadErrors = settings.drainErrors();
   if (loadErrors.length) throw settingsError(loadErrors);
   const loader = new DefaultResourceLoader({
@@ -158,7 +168,7 @@ export async function loadGlobalThemeCatalog(env: NodeJS.ProcessEnv = process.en
 }
 
 export async function readGlobalPiThemeSetting(env: NodeJS.ProcessEnv = process.env): Promise<string | undefined> {
-  const settings = SettingsManager.create(sessionsStateDir(env), agentDir(env), { projectTrusted: false });
+  const settings = await globalPiSettings(env);
   const errors = settings.drainErrors();
   if (errors.length) throw settingsError(errors);
   return settings.getThemeSetting();
@@ -171,7 +181,7 @@ export async function saveGlobalPiTheme(
 ): Promise<void> {
   const trimmed = setting.trim();
   if (!trimmed || (trimmed.includes("/") && !parseAutomaticTheme(trimmed))) throw new Error("invalid Pi theme setting");
-  const settings = options.settingsManager ?? SettingsManager.create(sessionsStateDir(env), agentDir(env), { projectTrusted: false });
+  const settings = options.settingsManager ?? await globalPiSettings(env);
   const loadErrors = settings.drainErrors();
   if (loadErrors.length) throw settingsError(loadErrors);
   settings.setTheme(trimmed);

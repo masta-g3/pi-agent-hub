@@ -2408,7 +2408,7 @@
   plan_file: agent-work/history/20261206_audit-006_pin_return_keys.md
   completed_at: '2026-12-06'
 - id: audit-007
-  status: pending
+  status: done
   title: Idle cost
   subtitle: Less idle work, faster Enter
   description: An idle dashboard stops rewriting the registry and spawning processes
@@ -2425,7 +2425,8 @@
   references:
   - agent-work/plans/audit-000.md
   - agent-work/quality-audit/report.md
-  plan_file: agent-work/plans/audit-007.md
+  plan_file: agent-work/history/20261207_audit-007_idle_cost.md
+  completed_at: '2026-12-07'
 - id: audit-008
   status: done
   title: Web list drafts

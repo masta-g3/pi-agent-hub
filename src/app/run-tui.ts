@@ -287,7 +287,8 @@ export function startThemeRefreshLoop(options: ThemeRefreshLoopOptions): () => v
       }
     })().finally(() => { inFlight = undefined; });
   };
-  const timer = setInterval(run, options.intervalMs ?? 1_000);
+  // Appearance polling spawns `defaults`; a light/dark switch may take this long to reach the dashboard.
+  const timer = setInterval(run, options.intervalMs ?? 5_000);
   return () => {
     stopped = true;
     clearInterval(timer);
@@ -525,8 +526,7 @@ export async function runTui(): Promise<void> {
     sessions: () => controller.snapshot().sessions,
     selectedSessionId: () => view?.selectedSessionTarget,
     revealSession: (sessionId) => view.revealSession(sessionId),
-    acknowledgeSession: async (sessionId, requestId) => { await mutateRegistry(() => controller.acknowledgeSession(sessionId, Date.now(), requestId)); },
-    touchSession: (sessionId) => mutateRegistry(() => controller.touchSession(sessionId)),
+    touchSession: (sessionId, read) => mutateRegistry(() => controller.touchSession(sessionId, Date.now(), read)),
     activeAttentionRequestId: currentAttentionRequestId,
     configureManagedSession: applyManagedSessionTheme,
     syncManagedSessionStatusBars,
@@ -581,10 +581,8 @@ export async function runTui(): Promise<void> {
       const attach = attachSessionCommand(tmuxSession);
       spawn(attach.command, attach.args, { stdio: "inherit" });
     },
-    switchInsideTmux: async (tmuxSession) => {
-      await touchByTmuxSession(tmuxSession);
-      return sidePanes!.handoff(tmuxSession);
-    },
+    // The handoff records the touch and any read in one registry write.
+    switchInsideTmux: (tmuxSession) => sidePanes!.handoff(tmuxSession),
     pinSidePane: (sessionId) => sidePanes!.pin(sessionId),
     assignSidePaneSlot: (sessionId, slot) => sidePanes!.assign(sessionId, slot),
     focusSidePaneSlot: async (slot) => {
@@ -839,7 +837,8 @@ export async function runTui(): Promise<void> {
   }, theme);
   stopThemeLoop = noColor() ? undefined : startThemeRefreshLoop({
     initialTheme: theme,
-    suspended: () => themePreviewActive,
+    // Another pane in the window has the keyboard: the next poll after focus returns picks up any change.
+    suspended: () => themePreviewActive || sidePanes?.snapshot().dashboardFocus === "unfocused",
     async load() {
       terminalAppearance = await readDashboardAppearance();
       themePreference = await effectiveDashboardThemePreference();
