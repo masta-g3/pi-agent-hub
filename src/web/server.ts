@@ -79,7 +79,7 @@ export interface WebServerDeps {
     options(): NewSessionOptions;
     create(input: { cwd: string; group: string }): Promise<string>;
   };
-  /** Archive (with an optional outcome), Backlog and Restore; labels only, never stopping tmux or Pi. */
+  /** Archive (with an optional outcome), Backlog and Restore; labels only, except that Archive ends failed and stopped subagents. */
   lifecycle?: {
     archive(sessionId: string, closure: SessionClosure | undefined, expected: LifecycleTarget): Promise<RegistryChange | undefined | void>;
     backlog(sessionId: string, expected: LifecycleTarget): Promise<RegistryChange | undefined | void>;

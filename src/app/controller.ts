@@ -4,7 +4,7 @@ import { removeMultiRepoWorkspace } from "../core/multi-repo.js";
 import { heartbeatPath, usageDir } from "../core/paths.js";
 import { readUsageDir, type UsageData, type UsageCache } from "../core/usage.js";
 import { nameCommandPath } from "../core/name-command.js";
-import { loadRegistry, normalizeGroup, renameGroup as renameRegistryGroup, updateRegistry } from "../core/registry.js";
+import { loadRegistry, normalizeGroup, renameGroup as renameRegistryGroup, updateRegistry, withRegistryLock } from "../core/registry.js";
 import { nextUpdatedAt } from "../core/session-version.js";
 import { applySessionUndo, type RegistryChange, type SessionUndo } from "../core/session-undo.js";
 import { ARCHIVE_PRUNE_AFTER_MS, closeBucket, moveToBucket, restoreBucket, sessionClosure, sessionSection, type SessionSection } from "../core/session-bucket.js";
@@ -12,8 +12,8 @@ import { nextOrderInGroup } from "../core/session-order.js";
 import { createSessionTreeIndex, orderedSessionRows, isSubagentSession, sessionCascadeIds } from "../core/session-tree.js";
 import { readPiSessionName } from "../core/pi-session-name.js";
 import { readRequestId, visibleAttention } from "../core/unread.js";
-import { applyComputedStatus, computeStatus, isFreshHeartbeat, markAcknowledged, markInteracted } from "../core/status.js";
-import { sessionPresence, sessionPresenceSnapshot, type TmuxPresence, type TmuxPresenceResult } from "../core/tmux.js";
+import { applyComputedStatus, computeStatus, isFreshHeartbeat, markAcknowledged, markInteracted, readHeartbeat } from "../core/status.js";
+import { killSession, realTmuxExec, sessionPresence, sessionPresenceSnapshot, type TmuxExec, type TmuxPresence, type TmuxPresenceResult } from "../core/tmux.js";
 import type { SessionsRegistry, ManagedSession, RuntimeSession, PiAgentHubContextV1, RuntimeStatusEvidence, SessionBucket, SessionClosure, WorkflowModeDisplay, WorktreeLifecycleSnapshot } from "../core/types.js";
 import { observeSessions, type SessionObservation } from "./session-observation.js";
 
@@ -52,6 +52,8 @@ export class SessionsController {
     registry: SessionsRegistry = { version: 1, sessions: [] },
     private presence: typeof sessionPresence = sessionPresence,
     private presenceSnapshot: (names: readonly string[]) => Promise<Map<string, TmuxPresenceResult>> = (names) => sessionPresenceSnapshot(names),
+    /** Ends the tmux sessions of an archived parent's failed and stopped subagents. */
+    private tmux: TmuxExec = realTmuxExec,
   ) {
     this.registry = registry;
     this.selectedId = visibleSessions(registry.sessions, undefined)[0]?.id;
@@ -259,16 +261,18 @@ export class SessionsController {
     const wasSelected = this.selectedId === id;
     const oldIndex = this.visibleSessions().findIndex((session) => session.id === id);
     let failure: string | undefined;
+    let dead: ManagedSession[] = [];
     const change = await this.mutateRegistry((latest) => {
       const current = latest.sessions.find((session) => session.id === id);
       failure = expected ? parentTargetFailure(current, expected, "archive") ?? (sessionClosure(current!) ? "session is closed; Reopen it first" : undefined) : undefined;
       if (failure || !current || isSubagentSession(current) || sessionClosure(current)) return latest;
+      if (bucket === "archived" && sessionSection(current) !== "archived") dead = deadSubagents(latest.sessions, id);
       const ids = sessionCascadeIds(latest.sessions, id);
       return { ...latest, sessions: latest.sessions.map((session) => ids.has(session.id) ? moveToBucket(session, bucket, now) : session) };
     });
     if (failure) throw new Error(failure);
     if (wasSelected && bucket === "archived") this.selectedId = selectionAboveArchivedRow(this.visibleSessions(), oldIndex) ?? this.selectedId;
-    return change;
+    return this.closeDeadSubagents(change, dead);
   }
 
   /** Closes the exact parent conversation; `expected.piSessionId` guards against restart-new replacement. */
@@ -276,11 +280,13 @@ export class SessionsController {
     const wasSelected = this.selectedId === id;
     const oldIndex = this.visibleSessions().findIndex((session) => session.id === id);
     let failure: string | undefined;
+    let dead: ManagedSession[] = [];
     const change = await this.mutateRegistry((latest) => {
       const current = latest.sessions.find((session) => session.id === id);
       failure = parentTargetFailure(current, expected, "close")
         ?? (current!.closure !== undefined && current!.closure !== closure ? "session is already closed; reopen it before changing the outcome" : undefined);
       if (failure || current!.closure !== undefined) return latest;
+      dead = deadSubagents(latest.sessions, id);
       const ids = sessionCascadeIds(latest.sessions, id);
       return {
         ...latest,
@@ -289,7 +295,43 @@ export class SessionsController {
     });
     if (failure) throw new Error(failure);
     if (wasSelected) this.selectedId = selectionAboveArchivedRow(this.visibleSessions(), oldIndex) ?? this.selectedId;
-    return change;
+    return this.closeDeadSubagents(change, dead);
+  }
+
+  /**
+   * Runs after the archive is saved. Each kill rechecks the exact child under the registry lock, where
+   * pi-tmux-subagents also marks a resumed child `starting`, so a child that started again is left alone.
+   * A child whose fresh heartbeat says it is working again is left alone too. The archive is already saved, so a
+   * failed kill never fails it: a child gone anyway counts as closed, one still there keeps its row and stays in the undo.
+   * Closed children leave the change, so its undo never refuses because their rows were pruned.
+   */
+  private async closeDeadSubagents(change: RegistryChange, dead: readonly ManagedSession[]): Promise<RegistryChange> {
+    const closed = new Set<string>();
+    for (const child of dead) {
+      const target = `=${child.tmuxSession}`;
+      try {
+        const presence = await sessionPresence(target, this.tmux);
+        // Gone on its own: the next refresh prunes its row, so the undo must not name it.
+        if (presence === "missing") closed.add(child.id);
+        if (presence !== "present") continue;
+        await withRegistryLock(async () => {
+          const latest = (await loadRegistry()).sessions.find((session) => session.id === child.id);
+          if (!latest || latest.tmuxSession !== child.tmuxSession || latest.parentId !== child.parentId || !isDeadSubagent(latest)) return;
+          const heartbeat = await readHeartbeat(child.id);
+          if (isFreshHeartbeat(heartbeat, Date.now()) && heartbeat.state !== "error") return;
+          try {
+            await killSession(target, this.tmux);
+          } catch {
+            if (await sessionPresence(target, this.tmux) !== "missing") return;
+          }
+          closed.add(child.id);
+        });
+      } catch {
+        // Cleanup after a saved archive: the child stays as it was, its row keeps its tmux session and the undo names it.
+      }
+    }
+    if (!closed.size) return change;
+    return { before: change.before.filter((session) => !closed.has(session.id)), after: change.after.filter((session) => !closed.has(session.id)) };
   }
 
   /**
@@ -457,6 +499,12 @@ function selectionAboveArchivedRow(sessions: RuntimeSession[], oldIndex: number)
 
 function visibleSessions(sessions: RuntimeSession[], filter: string | undefined): RuntimeSession[] {
   return orderedSessionRows(sessions, filter);
+}
+
+const isDeadSubagent = (session: ManagedSession) => isSubagentSession(session) && (session.status === "error" || session.status === "stopped");
+
+function deadSubagents(sessions: ManagedSession[], parentId: string): ManagedSession[] {
+  return createSessionTreeIndex(sessions).descendants(parentId).filter(isDeadSubagent);
 }
 
 function expiredArchivedCascadeIds(

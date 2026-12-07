@@ -2868,6 +2868,7 @@ function renderPalette() {
         item.on && h("span", { class: "pal-on" }, "✓", h("span", { class: "sr" }, " applied")),
         item.reason ? h("span", { class: "pal-why" }, item.reason) : item.key && h("kbd", { class: "pal-key" }, item.key)));
     });
+    if (entry.step === "archive") nodes.push(h("p", { class: "pal-note" }, "Ends failed and stopped subagents; Pi and running ones keep going."));
     if (!items.length && (entry.actions || !entry.shown || entry.text.trim())) nodes.push(h("p", { class: "pal-note notice" }, "No matches"));
     entry.list.replaceChildren(...nodes);
     entry.list.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: "nearest" });

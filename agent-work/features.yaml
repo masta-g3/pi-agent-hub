@@ -2455,7 +2455,7 @@
   plan_file: agent-work/history/20261206_audit-009_web_chat_pushes.md
   completed_at: '2026-12-06'
 - id: audit-010
-  status: pending
+  status: done
   title: State cleanup
   subtitle: Close dead subagents, sweep orphans
   description: Archive closes failed and stopped subagents, orphan state files older
@@ -2469,7 +2469,8 @@
   references:
   - agent-work/plans/audit-000.md
   - agent-work/quality-audit/report.md
-  plan_file: agent-work/plans/audit-010.md
+  plan_file: agent-work/history/20261206_audit-010_state_cleanup.md
+  completed_at: '2026-12-06'
 - id: inbox-010
   status: pending
   title: Unknown delivery retry

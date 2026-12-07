@@ -18,6 +18,8 @@ import { clearWebStatus, writeWebStatus } from "../core/web-status.js";
 import { createPushSender, createRequestNotifier } from "./push.js";
 import { displayTitle } from "./inbox.js";
 import { createWebServer, webAssetsDir, type LifecycleTarget, type WebServerDeps } from "./server.js";
+import { stateSweeper } from "../app/state-sweep.js";
+import { cleanupRetiredSessionMetadata } from "../app/state-migration.js";
 
 export const DEFAULT_WEB_PORT = 4747;
 const NEW_SESSION_REPOS = 20;
@@ -31,6 +33,7 @@ export async function runWeb(options: { port?: number } = {}): Promise<void> {
   process.once("SIGINT", () => shutdown.abort());
   process.once("SIGTERM", () => shutdown.abort());
   const instanceId = randomUUID();
+  await cleanupRetiredSessionMetadata();
   const controller = new SessionsController();
   await controller.refresh();
 
@@ -87,7 +90,10 @@ export async function runWeb(options: { port?: number } = {}): Promise<void> {
     instanceId,
     push,
   });
+  const sweepState = stateSweeper();
   const afterRefresh = () => {
+    // Beside archive pruning: at most hourly, off the refresh path, so a slow probe never delays a tick.
+    void sweepState().catch((error: unknown) => console.error(`${CLI_COMMAND} web: state cleanup failed: ${error instanceof Error ? error.message : String(error)}`));
     web.publish();
     notifier.observe(controller.snapshot().sessions);
   };
@@ -241,7 +247,7 @@ export function webWrites(deps: {
     }),
     // The entry is taken out first, inside the queue: two requests with one token apply it once, and a refused undo stays spent.
     undo: (take) => lifecycle(() => controller.undoChange(take())),
-    // Labels only: tmux and Pi keep running. The terminal dashboard closes a pin when it sees the archive.
+    // Labels only, except that Archive ends failed and stopped subagents. The terminal dashboard closes a pin when it sees the archive.
     lifecycle: {
       archive: (id, closure: SessionClosure | undefined, expected) => lifecycle(() =>
         closure ? controller.closeSession(id, closure, target(expected)) : controller.moveSessionToBucket(id, "archived", undefined, target(expected))),

@@ -165,6 +165,8 @@ Accounts deduplicate by producer + account ID, keeping the newest `fetchedAt`, t
 - MCP pool socket: `<global-state>/pool/pool.sock`
 - Temporary tmux return binding state: `return-key/active.json` and `return-key/previous.tmux`
 
+A dashboard process (the TUI or `pi-hub web`) cleans the state directory once at start and then at most once an hour. It removes a heartbeat or interaction socket only when it is older than a day and no registry row has its ID. It keeps a heartbeat unless tmux answers and lists no session for it under Hub's or `pi-tmux-subagents`' name (a tmux server that is not running counts as cannot check), and a socket that answers or does not refuse at once. It also removes interrupted `*.tmp` writes older than a day from the state directory and `heartbeats/`, unless the process ID in the file name is still running. It never follows a symlinked `heartbeats/` or `interactions/` directory. It never touches registry backups, `backups/`, `cleanup-backups/`, `workspaces/`, `worktrees/`, `usage/`, `web/`, Pi conversations, or anything outside the state directory. The retired `session-metadata/` and `session-summary/` directories are removed at start. `pi-hub doctor` repairs, unlocks and removes nothing (it only creates the state directory if missing): it prints `registry` (row count, or the read error with a non-zero exit), `lock` (age and whether its owner is alive), `tmux missing` (rows with no tmux session) and `orphans` (what a cleanup would remove now).
+
 ### Generic session context
 
 A Pi extension can append a custom entry with `customType: "pi-agent-hub-context"`. Each entry is a complete snapshot. Version 1 requires `version: 1` and a finite `updatedAt` timestamp. Ticket and attention are optional:

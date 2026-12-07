@@ -37,6 +37,7 @@ import { addManagedSession, forkManagedSession, restartManagedSession, restartMa
 import { renameManagedSession, syncManagedSessionStatusBars } from "./session-commands.js";
 import { discardWorktreeSession, finishWorktreeSession } from "./worktree-session.js";
 import { cleanupRetiredSessionMetadata } from "./state-migration.js";
+import { stateSweeper } from "./state-sweep.js";
 import { primaryWorktree, sessionWorktrees } from "../core/worktree.js";
 import type { ManagedSession, RuntimeSession, SessionClosure } from "../core/types.js";
 import { otherRequestCounts } from "../tui/render-model.js";
@@ -314,7 +315,7 @@ export async function persistDashboardThemeSelection(setting: string, syncPi: bo
   if (syncPi) await deps.publish(setting);
 }
 
-/** Every Archive choice shares one guarded pin cleanup; it never stops tmux, Pi, or child sessions. */
+/** Every Archive choice shares one guarded pin cleanup; it never stops Pi or running children, and the controller ends failed and stopped ones. */
 export async function archiveDashboardSession(
   controller: Pick<SessionsController, "closeSession" | "moveSessionToBucket">,
   detach: (tmuxSession: string) => Promise<unknown>,
@@ -443,8 +444,11 @@ export async function runTui(): Promise<void> {
   const attentionCounts = { counts: new Map<string, number>(), resetAt: Date.now() };
   let attentionCountSync = Promise.resolve();
   let lastSeen = { archived: archivedSessionIds(controller.snapshot().registry.sessions), paneIds: new Set<string>() };
+  const sweepState = stateSweeper();
   const afterRefresh = async () => {
     void view.refreshInteraction();
+    // Beside archive pruning: at most hourly, off the refresh path, so a slow probe never delays a tick.
+    void sweepState().catch((error: unknown) => view.setMessage(`State cleanup failed: ${errorMessage(error)}`));
     await readWebPorts();
     const observation = observeAttentionDelivery(attentionState, controller.snapshot().sessions);
     attentionState = observation.state;

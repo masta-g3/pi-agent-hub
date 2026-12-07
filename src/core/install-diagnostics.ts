@@ -78,6 +78,9 @@ export function formatCliInstallDoctor(status: CliInstallStatus): string[] {
     lines.push("cli warning: PATH may resolve a stale global dashboard CLI before Pi's package bin.");
     lines.push(...status.fix.map((line) => `fix: ${line}`));
   }
+  if (status.status === "pi-package-missing") {
+    lines.push(`cli note: no Pi npm install of ${APP_NAME}; a direct path to this checkout in Pi settings works too, so this is fine for that setup.`);
+  }
   return lines;
 }
 

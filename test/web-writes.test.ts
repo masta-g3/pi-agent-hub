@@ -253,3 +253,17 @@ test("a restart that fails after its target check still starts the settle window
     assert.equal(calls, 1);
   }, "missing");
 });
+
+test("the web's Archive ends failed and stopped subagents only, and its Undo still restores the parent", async () => {
+  const child = (id: string, status: ManagedSession["status"]) => row({ id, title: id, tmuxSession: `pi-agent-hub-${id}`, status, kind: "subagent", parentId: "s1", piSessionId: undefined });
+  await withWeb([row(), child("err", "error"), child("stop", "stopped"), child("run", "running")], async (world) => {
+    // A present pane without a heartbeat refreshes a stopped row to starting; pi-tmux-subagents writes it stopped again.
+    await updateRegistry((registry) => ({ ...registry, sessions: registry.sessions.map((item) => item.id === "stop" ? { ...item, status: "stopped" as const } : item) }));
+    const archived = await world.post("/api/sessions/s1/archive", { piSessionId: "pi-1", section: "active" });
+    assert.equal(archived.body.status, "accepted");
+    const kills = (await world.log()).split("\n").filter((line) => line.startsWith("kill-session"));
+    assert.deepEqual(kills, ["kill-session -t =pi-agent-hub-err", "kill-session -t =pi-agent-hub-stop"]);
+    assert.equal((await world.post("/api/undo", { token: archived.body.undo.token })).body.status, "accepted");
+    assert.equal((await loadRegistry()).sessions.find((item) => item.id === "s1")!.bucket, undefined);
+  });
+});
