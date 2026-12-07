@@ -32,7 +32,7 @@ import { DASHBOARD_SESSION, dashboardEnv } from "./dashboard.js";
 import { CLI_FILE, phoneInboxAddress, startWebInbox, stopWebInbox } from "./web-inbox.js";
 import { readWebStatuses } from "../core/web-status.js";
 import { consumeDashboardAction, type DashboardAction } from "./dashboard-action.js";
-import { deleteManagedSession, deleteManagedSubagentSessions } from "./delete-session.js";
+import { closeSubagentRows, deleteManagedSession, deleteManagedSubagentSessions } from "./delete-session.js";
 import { addManagedSession, forkManagedSession, restartManagedSession, restartManagedSessionFresh } from "./session-lifecycle.js";
 import { renameManagedSession, syncManagedSessionStatusBars } from "./session-commands.js";
 import { discardWorktreeSession, finishWorktreeSession } from "./worktree-session.js";
@@ -642,6 +642,9 @@ export async function runTui(): Promise<void> {
     },
     closeSubagents(sessionId) {
       return mutateRegistry(async () => { await deleteManagedSubagentSessions(sessionId); });
+    },
+    closeIdleSubagents(sessionIds) {
+      return mutateRegistry(async () => { await closeSubagentRows(sessionIds); });
     },
     discardWorktree(sessionId) {
       return mutateRegistry(async () => { await discardWorktreeSession(sessionId); });

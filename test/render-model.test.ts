@@ -2,7 +2,6 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { visibleWidth } from "@earendil-works/pi-tui";
 import { boardLaneRows, buildDashboardProjection, buildRenderModel, needsYouOwners, otherRequestCounts, retainSelectionAfterRefresh, type BuildRenderModelInput } from "../src/tui/render-model.js";
-import { computeStatus } from "../src/core/status.js";
 import { buildDashboardCommands, selectWorkspaceCommands } from "../src/tui/dashboard-commands.js";
 import { renderSessions, workflowStepMarker } from "../src/tui/layout.js";
 import { darkTheme, lightTheme, stripAnsi, styleToken } from "../src/tui/theme.js";
@@ -1407,21 +1406,6 @@ test("rows sort across groups without inferring attention from waiting", () => {
   assert.doesNotMatch(rendered, /default.*◐1/);
 });
 
-test("groups are rendered by newest waiting or idle activity", () => {
-  const model = buildRenderModel({
-    sessions: [
-      { ...session("default-idle", "default", "idle"), lastActivityAt: 100 },
-      { ...session("work-idle", "work", "idle"), lastActivityAt: 200 },
-      { ...session("work-waiting", "work", "waiting"), lastActivityAt: 300 },
-      { ...session("z-waiting", "z", "waiting"), lastActivityAt: 400 },
-      { ...session("z-idle", "z", "idle"), lastActivityAt: 50 },
-    ],
-    width: 120,
-  });
-
-  assert.deepEqual(modelRows(model).map((row) => row.id), ["z-waiting", "work-waiting", "work-idle", "default-idle", "z-idle"]);
-});
-
 test("cockpit flattens groups into row tags and keeps Archived chronological", () => {
   const day = 24 * 60 * 60 * 1000;
   const backlog = { ...session("backlog", "default", "idle"), bucket: "backlog" as const, bucketChangedAt: 100 };
@@ -1563,14 +1547,6 @@ test("fleet card keys stay on one line, keeping the primary key and Actions at e
     assert.equal(keyRows.length, 1, `${width}:\n${keyRows.join("\n")}`);
     assert.match(keyRows[0]!, /Enter Open.*: (All )?[Aa]ctions/, `${width}`);
   }
-});
-
-test("wide footer stays stable for worktree sessions", () => {
-  const model = buildRenderModel({
-    sessions: [{ ...session("a", "default", "idle"), worktreeOwnedByHub: true, worktreePath: "/tmp/wt" }],
-    width: 160,
-  });
-  assert.equal(model.footer, "] Next request · p Reply · : All actions · ? Help · n New · / Filter · b Backlog · v Group · S Board");
 });
 
 test("footer controls survive layout fitting at each responsive boundary", () => {

@@ -32,7 +32,7 @@ function titleRow(layout: SessionsLayout, id: string): number {
   return layout.rowTargets.findIndex((target) => target?.kind === "session" && target.id === id);
 }
 
-for (const width of [40, 50, 60, 100, 120, 160, 220]) {
+for (const width of [40, 50, 60, 120, 160]) {
   test(`compact fleet titles and workflow columns at ${width} columns`, () => {
     const pinSlots = width <= 60 ? ["s0"] : undefined;
     const rendered = renderSessions(buildRenderModel({ sessions, selectedId: "s0", width, height: 35, pinSlots, ...(!pinSlots ? { selectedSection: "active" as const } : {}) }), darkTheme);

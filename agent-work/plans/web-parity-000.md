@@ -50,6 +50,24 @@ Inputs: `agent-work/tickets/web-parity/parity-map.md` (what is wrong and missing
 
 Run order: 001, 002, 003, 004, 008, 005, 006, 007.
 
+## Second wave (2026-12-06): parity audit gaps
+
+Input: `agent-work/parity-audit/summary.md` (ranked), with evidence in `workflow.md`, `fleet.md`, `card.md`. Integration branch `web-parity-integration` from `main`, one draft PR to `main`, tickets run one at a time.
+
+- `web-parity-009` Web step detail: activity with pass, active mode, finished-step check; wider web search.
+- `web-parity-010` Web open stamp: opening a session on the web touches it once (NEW clears, recency updates).
+- `web-parity-011` Answers and markers: Recommended badge and catch-all on web answers; worktree, orchestrated ticket, repo count and child request marks on rows.
+- `web-parity-012` Board and summary: board recap fidelity, summary consistency, heading request cues.
+
+Run order: 009, 010, 011, 012.
+
+Covered elsewhere, not in this wave: Mark read chip rule (`audit-001`), catalog Stop turn/Compact on the web (`web-032`), list rebuild (`audit-008`).
+
+### Second-wave decisions
+
+- New row facts are live-only snapshot fields where the dashboard treats them as live (mode), bounded through `boundedText()`/`plainTerminalText()`, and never persisted.
+- Each fact once still holds: a fact the readout owns is not repeated in the summary.
+
 ## Not yet specified
 
 - Model and effort in the dashboard. Replies to subagents. A live "compacting" or "reloaded" state (`web-016`).

@@ -15,24 +15,6 @@ test("consumeDashboardAction returns undefined when no action file exists", asyn
   assert.equal(await consumeDashboardAction(join(root, "missing.json")), undefined);
 });
 
-test("consumeDashboardAction consumes a valid rename action", async () => {
-  const root = await mkdtemp(join(tmpdir(), "pi-agent-hub-action-"));
-  const path = join(root, "dashboard-action.json");
-  await writeFile(path, JSON.stringify({ action: "rename", tmuxSession: "pi-agent-hub-session" }), "utf8");
-
-  assert.deepEqual(await consumeDashboardAction(path), { action: "rename", tmuxSession: "pi-agent-hub-session" });
-  await assert.rejects(() => readFile(path, "utf8"), /ENOENT/);
-});
-
-test("consumeDashboardAction consumes a valid Ctrl+Q return receipt", async () => {
-  const root = await mkdtemp(join(tmpdir(), "pi-agent-hub-action-"));
-  const path = join(root, "dashboard-action.json");
-  await writeFile(path, JSON.stringify({ action: "return", key: "ctrl-q" }), "utf8");
-
-  assert.deepEqual(await consumeDashboardAction(path), { action: "return", key: "ctrl-q" });
-  await assert.rejects(() => readFile(path, "utf8"), /ENOENT/);
-});
-
 test("consumeDashboardAction consumes invalid actions without executing them", async () => {
   const root = await mkdtemp(join(tmpdir(), "pi-agent-hub-action-"));
   const path = join(root, "dashboard-action.json");

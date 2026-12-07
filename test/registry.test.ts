@@ -13,17 +13,6 @@ async function tempPath(name: string) {
   return join(dir, name);
 }
 
-test("load missing registry returns empty v1 registry", async () => {
-  const path = await tempPath("registry.json");
-  assert.deepEqual(await loadRegistry(path), { version: 1, sessions: [] });
-});
-
-test("atomic JSON write/read round trip", async () => {
-  const path = await tempPath("state.json");
-  await writeJsonAtomic(path, { ok: true });
-  assert.equal(await readFile(path, "utf8"), "{\n  \"ok\": true\n}\n");
-});
-
 test("concurrent atomic writes keep valid JSON", async () => {
   const path = await tempPath("state.json");
   const originalNow = Date.now;

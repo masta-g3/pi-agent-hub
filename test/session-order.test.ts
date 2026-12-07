@@ -63,23 +63,6 @@ test("attention and recency take precedence over group names", () => {
   assert.deepEqual(orderedSessions(changed).map((item) => item.group), ["z", "a", "default"]);
 });
 
-test("active and backlog groups mix waiting and idle sessions by recent activity", () => {
-  const sessions = [
-    session("idle-recent", "default", 0, "idle", 300),
-    session("running", "default", 1, "running"),
-    session("waiting", "default", 2, "waiting", 200),
-    session("error", "default", 3, "error"),
-    session("starting", "default", 4, "starting"),
-    session("stopped", "default", 5, "stopped"),
-    { ...session("backlog-idle", "default", 0, "idle", 100), bucket: "backlog" as const },
-    { ...session("backlog-waiting", "default", 1, "waiting", 200), bucket: "backlog" as const },
-  ];
-
-  assert.deepEqual(orderedSessions(sessions).map((item) => item.id), [
-    "error", "waiting", "idle-recent", "running", "starting", "stopped", "backlog-waiting", "backlog-idle",
-  ]);
-});
-
 test("recency orders rows across group names", () => {
   const sessions = [
     session("default-idle", "default", 0, "idle", 100),

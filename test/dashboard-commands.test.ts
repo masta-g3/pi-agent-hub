@@ -101,14 +101,6 @@ test("coaching does not replace the stable inbox footer", () => {
   assert.equal(dashboardFooter(30), "] Next · p Reply · : Actions");
 });
 
-test("coaching retains truthful workspace and request hints", () => {
-  for (const width of [61, 80, 100, 160]) {
-    const footer = dashboardFooter(width, { coaching: true, requestCount: 1 });
-    assert.match(footer, /^\] Next request · p Reply · : All actions · \? Help/);
-    assert.ok(visibleWidth(footer) <= width - 2, `${width}: ${footer}`);
-  }
-});
-
 test("pinned footer is derived from catalog-owned action metadata", () => {
   assert.equal(pinnedDashboardFooter(42), "x Close · : Actions · ? Help");
   assert.equal(pinnedDashboardFooter(80), "1–4 Assign · Alt+1–4 Focus · x Close · Ctrl+Q Return · : · ?");

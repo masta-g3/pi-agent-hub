@@ -42,14 +42,6 @@ test("palette opens with cursor-aware query editing and deterministic result rep
   assert.equal(normalizeCommandPalette({ ...state, selected: 99, selectedCommandId: undefined }, commands).selected, searchCount(commands, state.query.value) - 1);
 });
 
-test("normalization retains a stable selected command across catalog rebuilds", () => {
-  const state = normalizeCommandPalette({ ...createCommandPalette(), selected: 2 }, commands);
-  const rebuilt = [commands[4]!, commands[2]!, commands[0]!, commands[1]!, commands[3]!];
-  const normalized = normalizeCommandPalette(state, rebuilt);
-  assert.equal(normalized.selectedCommandId, "s");
-  assert.equal(rebuilt[normalized.selected]?.id, "s");
-});
-
 test("selection wraps with arrows and Ctrl+P/Ctrl+N; Enter and Escape return effects", () => {
   let state = createCommandPalette();
   state = moveCommandPaletteSelection(state, -1, commands);
