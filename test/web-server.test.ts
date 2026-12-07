@@ -72,6 +72,7 @@ async function withServer(fn: (h: Harness) => Promise<void>, sessions: RuntimeSe
     },
     async acknowledge(id, requestId, dismiss, expected) { h.calls.push(`ack:${id}:${requestId}:${dismiss}:${expected.piSessionId}`); return h.change; },
     async touch(id) { h.calls.push(`touch:${id}`); },
+    async open(id, expected) { h.calls.push(`open:${id}:${expected.piSessionId}`); },
     get shortcuts() { return h.shortcuts ?? [{ key: "c", send: "/skill:commit", label: "Commit" }]; },
     async runShortcut(target, key, send) { h.calls.push(`shortcut:${target.instanceId}:${key}:${send}`); if (h.fail) throw h.fail; },
     async stop(target) { h.calls.push(`stop:${target.instanceId}`); if (h.fail) throw h.fail; },
@@ -309,6 +310,33 @@ test("replies report accepted, unknown or rejected and never acknowledge on fail
     assert.deepEqual(await rejected.json(), { status: "rejected", error: "Question was answered elsewhere" });
     assert.equal(h.calls.some((call) => call.startsWith("ack") || call.startsWith("touch")), false);
   });
+});
+
+test("open stamps only the parent and conversation the page displayed", async () => {
+  const child = asking({ id: "kid", kind: "subagent", parentId: "ask", piSessionId: "pi-kid" });
+  await withServer(async (h) => {
+    const opened = await h.post("/api/sessions/ask/open", { piSessionId: "pi-1" });
+    assert.equal(opened.status, 200);
+    assert.deepEqual(await opened.json(), { status: "accepted" });
+    assert.deepEqual(h.calls, ["open:ask:pi-1"]);
+    h.calls.length = 0;
+
+    assert.equal((await h.post("/api/sessions/ask/open", { piSessionId: "pi-old" })).status, 409);
+    assert.equal((await h.post("/api/sessions/ask/open", {})).status, 409);
+    assert.equal((await h.post("/api/sessions/ask/open", { piSessionId: 7 })).status, 400);
+    assert.equal((await h.post("/api/sessions/kid/open", { piSessionId: "pi-kid" })).status, 404);
+    assert.equal((await fetch(`${h.base}/api/sessions/ask/open`)).status, 404);
+    // Reading the session is never activity.
+    await (await fetch(`${h.base}/api/sessions/ask`)).json();
+    assert.deepEqual(h.calls, ["read:inst-1:{}"]);
+
+    // A session with no Pi conversation yet matches only an absent displayed id.
+    h.calls.length = 0;
+    h.sessions = [asking({ piSessionId: undefined })];
+    assert.equal((await h.post("/api/sessions/ask/open", {})).status, 200);
+    assert.equal((await h.post("/api/sessions/ask/open", { piSessionId: "pi-1" })).status, 409);
+    assert.deepEqual(h.calls, ["open:ask:undefined"]);
+  }, [asking(), child]);
 });
 
 test("mark read dismisses only the request and conversation the card displayed", async () => {
