@@ -209,6 +209,29 @@ test("session detail returns formatted questions and the newest page of the conv
   });
 });
 
+test("pending options drop explicit Recommended markers and flag a single trailing catch-all as the dashboard does", async () => {
+  await withServer(async (h) => {
+    const question = (options: { label: string; description: string; preview?: string }[], multiSelect?: boolean) =>
+      ({ question: "Which?", header: "Pick", options, ...(multiSelect === undefined ? {} : { multiSelect }) });
+    const catchAll = { label: "Tell me what to change", description: "" };
+    h.state = { ...STATE, pending: [{ toolCallId: "call-1", params: { questions: [
+      question([{ label: "Integration (Recommended)", description: "serial" }, { label: "Main", description: "direct [Recommended]" }, catchAll]),
+      question([{ label: "A", description: "a" }, catchAll], true),
+      question([{ label: "A", description: "a" }, { ...catchAll, preview: "p" }]),
+      question([{ label: "A", description: "a" }, { label: "B", description: "b" }]),
+    ] } }] };
+    const [first, multi, previewed, plain] = (await (await fetch(`${h.base}/api/sessions/ask?conversation=0`)).json() as any).interaction.pending[0].questions;
+    assert.deepEqual(first.options, [
+      { label: "Integration", description: "serial", recommended: true },
+      { label: "Main", description: "direct", recommended: true },
+      { label: "Tell me what to change", description: "" },
+    ]);
+    assert.equal(first.catchAll, true);
+    for (const other of [multi, previewed, plain]) assert.equal("catchAll" in other, false);
+    assert.equal(plain.options[0].recommended, undefined);
+  });
+});
+
 test("earlier messages are read from the displayed branch and cursor only", async () => {
   await withServer(async (h) => {
     const earlier = await fetch(`${h.base}/api/sessions/ask/conversation?before=1&branch=b`);

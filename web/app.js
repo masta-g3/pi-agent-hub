@@ -483,14 +483,34 @@ const stepLabel = (item) => {
 /** The step label as a span: the mode is a control's state, so it reads in accent. */
 const stepSpan = (item, cls = "step mono") => h("span", { class: `${cls}${item.mode ? " mode" : ""}` }, stepLabel(item));
 
-/** The title line's right side, in the dashboard's order: `↳N`, hidden child requests, model tag, step short, age. */
-function titleFacts(session, withStep = true) {
+/** The dashboard's worktree marker and the word WHERE names it by. */
+const WORKTREE_MARKS = { active: ["⎇", "", "worktree"], merge: ["⇡", "merge", "worktree awaiting merge"], check: ["⚠", "check", "worktree needs a check"] };
+const worktreeGlyph = (kind) => h("span", { class: `wt-mark${kind === "check" ? " warn" : ""}`, role: "img", "aria-label": WORKTREE_MARKS[kind][2], title: WORKTREE_MARKS[kind][2] }, WORKTREE_MARKS[kind][0]);
+
+/**
+ * The dashboard's title markers, right after the title: the worktree's state, `⊛` for an orchestrator, `⧉N`
+ * repositories, then `new` unless the row sits under the NEW heading, which already says it.
+ */
+function titleMarkers(session, underNew) {
+  return [
+    session.worktree && worktreeGlyph(session.worktree),
+    session.orchestrator && h("span", { class: "mark", role: "img", "aria-label": "orchestrator", title: "orchestrator" }, "⊛"),
+    session.repoCount && h("span", { class: "mark mono", role: "img", "aria-label": `${session.repoCount} repositories`, title: `${session.repoCount} repositories` }, `⧉${session.repoCount}`),
+    session.unopened && !underNew && h("span", { class: "new", title: "not opened yet" }, "new"),
+  ];
+}
+
+/**
+ * The title line's right side, in the dashboard's order: `↳N`, hidden child requests, model tag, step short, age.
+ * `hidden` counts child requests the reader cannot see: a request on a shown micro row is not counted again.
+ */
+function titleFacts(session, withStep = true, hidden = session.hiddenChildRequests) {
   // A stepper line names the step, so the title does not repeat it; a mode it does not name stays, as on the dashboard.
   const closure = withStep && session.closure && CLOSURE_LABELS[session.closure];
   const step = withStep && !closure && (!session.stepper || session.mode) && stepLabel(session);
   return [
     session.runningSubagents ? h("span", { class: "live mono" }, `↳${session.runningSubagents}`) : undefined,
-    session.hiddenChildRequests ? h("span", { class: "request" }, `?${session.hiddenChildRequests} child`) : undefined,
+    hidden > 0 ? h("span", { class: "request" }, `?${hidden} child`) : undefined,
     session.modelTag && h("span", { class: "tag mono" }, session.modelTag),
     closure ? h("span", { class: "step" }, closure) : step && stepSpan(session),
     session.age && h("span", { class: "age" }, session.age),
@@ -576,21 +596,24 @@ function microRow(parent, child) {
   const word = STATUS_WORDS[child.status] ?? child.status;
   return h("li", {}, h("a", { class: "micro", href: `#/s/${parent.id}/a/${child.id}`, "data-focus": `child:${parent.id}:${child.id}`, onclick: (event) => openChildFromList(event, parent.id, child.id) },
     h("span", { class: "branch", "aria-hidden": "true" }, "└"),
-    h("span", { class: `glyph${live ? " live" : child.status === "error" ? " fault" : ""}`, title: word, "aria-hidden": "true" }, STATUS_GLYPHS[child.status] ?? "·"),
-    h("span", { class: "sr" }, `${word}, `),
-    h("span", { class: "micro-name" }, child.name),
+    // The child's own request replaces its state glyph, as on the dashboard's micro row.
+    child.attention ? h("span", { class: "glyph request", title: KIND_LABELS[child.attention], "aria-hidden": "true" }, KIND_GLYPHS[child.attention])
+      : h("span", { class: `glyph${live ? " live" : child.status === "error" ? " fault" : ""}`, title: word, "aria-hidden": "true" }, STATUS_GLYPHS[child.status] ?? "·"),
+    h("span", { class: "sr" }, `${child.attention ? KIND_LABELS[child.attention] : word}, `),
+    // A runner of one of the parent's tickets is named by it.
+    h("span", { class: "micro-name" }, child.ticket ? `⊛ ${child.ticket}` : child.name),
     child.step && stepSpan(child),
     child.text && h("span", { class: "micro-text" }, child.text)));
 }
 
-/** A child matches what its micro row shows: name and text. */
-const childMatches = (child, query) => [child.name, child.text].filter(Boolean).join("\n").toLowerCase().includes(query);
+/** A child matches what its micro row shows: name, runner ticket and text. */
+const childMatches = (child, query) => [child.name, child.ticket, child.text].filter(Boolean).join("\n").toLowerCase().includes(query);
 
 /**
  * `board`: a board card, the same row without its step (the lane is the step), its group (the subheading) or
- * subagents; `"unnamed"` for a lane that names no step.
+ * subagents; `"unnamed"` for a lane that names no step. `underNew`: the row sits under the NEW heading.
  */
-function listRow(session, openCard, board = false) {
+function listRow(session, openCard, board = false, underNew = false) {
   const attention = session.attention;
   const fault = session.status === "error";
   const live = session.status === "running" || session.status === "starting";
@@ -610,7 +633,8 @@ function listRow(session, openCard, board = false) {
   // As on the dashboard's roster: the group tells same-titled sessions apart once there is more than one.
   const group = !board && session.group && (attention || manyGroups()) && h("span", { class: "group" }, session.group);
   const main = h("a", { class: `row-main${answer ? " has-key" : ""}`, href: `#/s/${session.id}`, "data-focus": `row:${session.id}`, "aria-current": open ? "page" : undefined, onclick: openFromList },
-    h("div", { class: "head" }, glyph, h("span", { class: "title" }, session.title), group, h("span", { class: "fill" }), titleFacts(session, !board),
+    h("div", { class: "head" }, glyph, h("span", { class: "title" }, session.title), titleMarkers(session, underNew), group, h("span", { class: "fill" }),
+      titleFacts(session, !board, session.hiddenChildRequests - shown.filter((child) => child.attention).length),
       // Stacked lanes keep each card's place in the workflow as printed text; columns are the place.
       board && session.steps?.length ? h("span", { class: "board-rail mono" }, session.steps.map((step) => `${STEP_MARKS[step.state]}${step.short}`).join(" ")) : undefined),
     // The stepper asks the question itself, so the row does not repeat it.
@@ -635,8 +659,8 @@ function listRow(session, openCard, board = false) {
 }
 
 /**
- * The title line gives way as the list narrows: the model tag, then the step, then the group, then the age, until the
- * title keeps twelve characters (or all of a shorter one).
+ * The title line gives way as the list narrows: the model tag, then the step, then the group, then the age, then `new`
+ * and the other title markers, until the title keeps twelve characters (or all of a shorter one).
  */
 function fitRows(root) {
   const heads = [...root.querySelectorAll(".row .head")];
@@ -648,9 +672,11 @@ function fitRows(root) {
   measure.remove();
   const roomy = (el) => el.clientWidth + 0.5 >= Math.min(el.scrollWidth, twelve);
   // Reads and writes are batched across rows for each step: one layout per step, not one per row.
-  for (const head of heads) head.classList.remove("drop-tag", "drop-step", "drop-group", "drop-age");
+  // The title markers go last, `new` first, as the dashboard keeps them past the title's truncation.
+  const drops = ["drop-tag", "drop-step", "drop-group", "drop-age", "drop-new", "drop-marks"];
+  for (const head of heads) head.classList.remove(...drops);
   let crowded = heads;
-  for (const drop of ["drop-tag", "drop-step", "drop-group", "drop-age"]) {
+  for (const drop of drops) {
     crowded = crowded.filter((head) => !roomy(head.querySelector(".title")));
     if (!crowded.length) break;
     for (const head of crowded) head.classList.add(drop);
@@ -741,6 +767,11 @@ function noteControl(entry, focus) {
       enterKeyHint: "done", "data-role": "note", "data-focus": focus, oninput: (event) => { entry.notes = event.target.value; } }));
 }
 
+/** The dashboard's `[Recommended]`: the server strips an explicit marker from the option and flags it. */
+const recommendedBadge = (option) => option.recommended && h("span", { class: "badge" }, "Recommended");
+/** A lone trailing catch-all stays a choice, with the typed answer on its row, as the dashboard's question panel does. */
+const catchAllRow = (option, typed) => h("div", { class: "catch-row" }, option, typed);
+
 /**
  * The list card's answer stepper: one question at a time, dots for progress. A single choice moves on by itself;
  * nothing is sent until Send, after the last question. Answers live in the same form as the chat's.
@@ -783,7 +814,7 @@ function inlineActions(session) {
       // The last answer puts focus on Send, so Enter sends; any other choice moves on, as it always has.
       if (answersFor(request, form)) { inline.step = count - 1; render(); focusKey(`send:${session.id}`); }
       else if (last) render(); else next();
-    } }, h("span", { class: "opt-label" }, option.label), option.description && h("span", { class: "opt-desc" }, option.description), index < 9 && hint(String(index + 1)));
+    } }, h("span", { class: "opt-label" }, option.label), recommendedBadge(option), option.description && h("span", { class: "opt-desc" }, option.description), index < 9 && hint(String(index + 1)));
   });
   const typed = h("input", { class: "field", type: "text", autocomplete: "off", value: entry.text, placeholder: "Type an answer", "aria-label": "Type an answer",
     "data-focus": `typed:${session.id}:${step}`, "data-role": "typed", enterKeyHint: last ? "done" : "next", disabled: busy,
@@ -815,11 +846,11 @@ function inlineActions(session) {
     question.conditions.length ? h("ul", { class: "conditions" }, question.conditions.map((condition) => h("li", {}, condition))) : undefined,
     question.context && h("p", { class: "notice pre" }, question.context),
     question.multiSelect && h("div", { class: "opt-hint" }, "Choose any"),
-    h("div", { class: "opts" }, options),
+    h("div", { class: "opts" }, question.catchAll ? [...options.slice(0, -1), catchAllRow(options.at(-1), h("span", { class: "typed" }, typed, hint("t")))] : options),
     question.options.some((option) => option.preview || option.hasPreview) && h("a", { class: "opt-more", href: `#/s/${session.id}`, "data-focus": `previews:${session.id}`, onclick: openFromList }, "See previews in chat ›"),
     h("div", { class: "step-foot" },
       step > 0 ? h("button", { class: "link-btn", type: "button", "aria-label": "Back", "data-focus": `back:${session.id}`, onclick: () => go(step - 1) }, "‹") : undefined,
-      h("span", { class: "typed" }, typed, hint("t")),
+      question.catchAll ? h("span", { class: "grow" }) : h("span", { class: "typed" }, typed, hint("t")),
       last
         // Answers cannot be undone, so sending is always its own tap, Enter on Send, or Enter in a typed answer.
         ? h("button", { class: "send", type: "button", disabled: busy || !answers, "data-focus": `send:${session.id}`, onclick: send }, sendLabel, hint("Enter"))
@@ -1088,7 +1119,7 @@ function listView(root) {
           render();
         } }, label, h("span", { class: "tier-toggle" }, collapsed ? "▸" : "▾"))
       : h("h2", { class: "tier-head", "data-tier": tier.tier, "data-focus": `tier:${tier.tier}`, tabIndex: -1 }, label));
-    if (!collapsed) list.append(h("ul", {}, tier.sessions.map((session) => listRow(session, openCard))));
+    if (!collapsed) list.append(h("ul", {}, tier.sessions.map((session) => listRow(session, openCard, false, tier.tier === "new"))));
   }
   return [band, list, keyFooter()];
 }
@@ -1177,7 +1208,7 @@ function questionForm(session, request) {
         } });
       inputs.push(input);
       return h("label", { class: "option" }, input, h("span", { class: "grow" },
-        h("span", { class: "option-label" }, option.label),
+        h("span", { class: "option-label" }, option.label), recommendedBadge(option),
         option.description && h("div", { class: "option-desc" }, option.description),
         option.preview && h("pre", { class: "preview" }, option.preview)), optionIndex < 9 && hint(String(optionIndex + 1)));
     });
@@ -1187,7 +1218,7 @@ function questionForm(session, request) {
       question.conditions.length ? h("ul", { class: "conditions" }, question.conditions.map((condition) => h("li", {}, condition))) : undefined,
       question.context && h("p", { class: "notice pre" }, question.context),
       question.multiSelect && h("div", { class: "label" }, "Choose any"),
-      options, h("span", { class: "typed" }, typed, hint("t")),
+      question.catchAll ? [...options.slice(0, -1), catchAllRow(options.at(-1), h("span", { class: "typed" }, typed, hint("t")))] : [...options, h("span", { class: "typed" }, typed, hint("t"))],
       noteControl(entry, `note:${base}:${questionIndex}`));
   }));
   return root;
@@ -2247,7 +2278,13 @@ function cardBody(live, card, memo, showSubs, details) {
     card.stages?.length && h("span", { class: "rail", "aria-label": "Stages" }, marks(card.stages, "label")),
     [card.pass && `pass ${card.pass}`, card.summary].filter(Boolean).join(" · ") || undefined,
   ].filter(Boolean);
-  const place = [card.repo, card.branch && `⎇ ${card.branch}`].filter(Boolean).join(" · ");
+  // As the dashboard's card: the repo with `⧉N`, then the worktree's glyph, its merge or check word, and the branch.
+  const worktree = card.branch && WORKTREE_MARKS[card.worktree ?? "active"];
+  const place = (card.repo || card.branch) && [
+    card.repo && [card.repo, card.repoCount ? ` ⧉${card.repoCount}` : ""],
+    card.repo && card.branch && " · ",
+    card.branch && [worktreeGlyph(card.worktree ?? "active"), worktree[1] ? ` ${worktree[1]}` : "", ` ${card.branch}`],
+  ];
   if (rail.length || place) fields.push(field("WHERE", h("p", { class: "card-where" },
     // Each part draws its own separator before it; the one that starts a line is clipped, so none ends or starts one.
     rail.length ? h("span", { class: "where-rail" }, rail.map((part) => h("span", { class: "where-part" }, part))) : undefined,

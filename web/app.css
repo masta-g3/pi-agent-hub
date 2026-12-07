@@ -282,8 +282,14 @@ kbd {
 /* The live mode names the step in accent, as on the dashboard's roster. */
 .head > .step.mode, .micro .step.mode, .ro-step .mode { color: var(--accent); }
 /* Set by `fitRows()` in web/app.js as the title measures: the model tag, the step, the group, then the age. */
+/* The dashboard's title markers after the title: worktree, orchestrator and repo count muted (a worktree check in warning), `new` in accent. */
+.head > .wt-mark, .head > .mark, .head > .new { flex: none; color: var(--muted); font-size: var(--t-sm); }
+.head > .mark.mono { font-size: var(--t-xs); }
+.wt-mark.warn { color: var(--warning); }
+.head > .new { color: var(--accent); font-size: var(--t-xs); font-weight: 600; }
 .head > .fit-probe { flex: none; position: absolute; visibility: hidden; }
-.head.drop-tag > .tag, .head.drop-step > .step, .head.drop-group > .group, .head.drop-age > .age { display: none; }
+.head.drop-tag > .tag, .head.drop-step > .step, .head.drop-group > .group, .head.drop-age > .age,
+.head.drop-new > .new, .head.drop-marks > .wt-mark, .head.drop-marks > .mark { display: none; }
 /* A phone list leaves the model to the readout, as the mockup's 390 list does. */
 @media (max-width: 759px) { .head > .tag { display: none; } }
 .disclose {
@@ -353,8 +359,9 @@ kbd {
 .opt { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; min-height: var(--tap); padding: var(--s2) var(--s3); text-align: left; }
 /* The list's stepper: one line per option, its label then the muted description. */
 .stepper .opt { flex-direction: row; align-items: baseline; gap: var(--s2); min-width: 0; white-space: nowrap; overflow: hidden; }
-.stepper .opt-label { flex: none; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
-.stepper .opt-desc { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+/* The label gives way before the badge, so a long label never clips Recommended. */
+.stepper .opt-label { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.stepper .opt-desc { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .opt[aria-pressed="true"] .opt-desc { color: inherit; opacity: 0.85; }
 .opt:disabled { opacity: 0.6; }
 .opt-label { font-weight: 600; }
@@ -378,6 +385,15 @@ kbd {
   .typed .hint { position: absolute; top: 50%; right: var(--s3); transform: translateY(-50%); }
 }
 .option .grow { flex: 1; min-width: 0; }
+/* The dashboard's `[Recommended]`: a word in the control color beside the label; on a chosen option it takes the option's text color. */
+.badge { flex: none; color: var(--accent); font-size: var(--t-xs); font-weight: 600; letter-spacing: 0.02em; }
+.option .badge { margin-left: var(--s2); }
+.opt[aria-pressed="true"] .badge { color: inherit; }
+/* A lone trailing catch-all shares its row with the typed answer. */
+.catch-row { display: flex; gap: var(--s2); align-items: stretch; min-width: 0; }
+.catch-row > .opt, .catch-row > .option { flex: none; max-width: 50%; }
+.catch-row > .typed { flex: 1; min-width: 0; align-self: center; }
+.step-foot > .grow { flex: 1; }
 .step-foot { display: flex; align-items: center; gap: var(--s2); }
 .step-foot .typed { flex: 1; min-width: 0; }
 .step-foot .link-btn { padding: 0; min-width: var(--tap); }

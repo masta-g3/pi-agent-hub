@@ -589,3 +589,50 @@ test("the board's empty headings stop after twelve steps, while a step with card
   const snapshot = buildInboxSnapshot([session("a", { workflow: { steps, activeIndex: 30, updatedAt: 1 } })], NOW);
   assert.deepEqual(snapshot.board!.lanes.map((lane) => lane.key), [...steps.slice(0, 12).map((step) => step.id), "s30"]);
 });
+
+test("a parent row carries its worktree state, orchestrator mark, repo count and unopened flag as the dashboard's title markers", () => {
+  const lifecycle = (state: "active" | "awaiting-merge" | "check-needed" | "cleaned") => ({ version: 1 as const, recordId: "r", producer: "rules", revision: 1, updatedAt: 1,
+    repositories: [{ sourcePath: "/src", worktreePath: "/work", branch: "feat", role: "primary" as const, state, ...(state === "cleaned" ? { verifiedAt: 1 } : {}) }] });
+  const rows = buildInboxSnapshot([
+    session("active", { worktreeLifecycle: lifecycle("active") }),
+    session("merge", { worktreeLifecycle: lifecycle("awaiting-merge") }),
+    session("check", { worktreeLifecycle: lifecycle("check-needed") }),
+    session("cleaned", { worktreeLifecycle: lifecycle("cleaned") }),
+    session("legacy", { worktreeBranch: "old" }),
+    session("orch", { orchestration: { ticketIds: ["web-001"] } }),
+    session("multi", { additionalCwds: ["/tmp/docs", "/tmp/api"] }),
+    session("single", { additionalCwds: [] }),
+    session("fresh", { unopened: true }),
+    session("parked", { unopened: true, bucket: "backlog", bucketChangedAt: NOW }),
+  ], NOW);
+  const byId = new Map([...rows.tiers.flatMap((tier) => tier.sessions), ...rows.backlog].map((row) => [row.id, row]));
+  assert.deepEqual(["active", "merge", "check", "cleaned", "legacy", "orch"].map((id) => byId.get(id)!.worktree), ["active", "merge", "check", undefined, "active", undefined]);
+  assert.equal(byId.get("orch")!.orchestrator, true);
+  assert.equal("orchestrator" in byId.get("active")!, false);
+  assert.equal(byId.get("multi")!.repoCount, 3);
+  assert.equal("repoCount" in byId.get("single")!, false);
+  assert.equal(byId.get("fresh")!.unopened, true);
+  // As the dashboard: only an Active parent is new.
+  assert.equal("unopened" in byId.get("parked")!, false);
+  const card = inboxDetail([session("m", { worktreeLifecycle: lifecycle("awaiting-merge"), additionalCwds: ["/tmp/docs"] })], "m", NOW)!.card;
+  assert.deepEqual([card.worktree, card.branch, card.repoCount], ["merge", "feat", 2]);
+  assert.deepEqual([inboxDetail([session("p")], "p", NOW)!.card.worktree, inboxDetail([session("p")], "p", NOW)!.card.repoCount], [undefined, undefined]);
+});
+
+test("a micro row names a runner by its ticket and carries the child's own request", () => {
+  const runner = (id: string, ticketId: string, overrides: Partial<RuntimeSession> = {}) => session(id, { kind: "subagent", parentId: "orch", agentName: "ticket-runner", status: "running",
+    workflow: { steps: [{ id: "review", short: "RV" }], activeIndex: 0, updatedAt: 1, ticketId }, ...overrides });
+  const rows = buildInboxSnapshot([
+    session("orch", { status: "running", orchestration: { ticketIds: ["audit-003"] } }),
+    runner("r1", "AUDIT-003"),
+    runner("r2", "other-009"),
+    asking("asker", { kind: "blocked" }, { kind: "subagent", parentId: "orch", agentName: "helper" }),
+    runner("nested", "audit-003", { parentId: "r1" }),
+  ], NOW);
+  const children = rows.tiers.flatMap((tier) => tier.sessions)[0]!.children!;
+  const byId = new Map(children.map((child) => [child.id, child]));
+  assert.equal(byId.get("r1")!.ticket, "audit-003");
+  assert.equal("ticket" in byId.get("r2")!, false, "a ticket outside the parent's run is a plain helper");
+  assert.equal(byId.get("asker")!.attention, "blocked");
+  assert.equal("attention" in byId.get("r1")!, false);
+});
