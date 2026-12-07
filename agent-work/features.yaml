@@ -2310,3 +2310,166 @@
   priority: 3
   created_at: '2026-11-30'
   discovered_from: card-lens-007
+- id: audit-001
+  status: pending
+  title: Unread request rule
+  subtitle: One shared rule for unread requests
+  description: Mark read works on every visible request, a read handoff stays read
+    when the agent republishes it, and the dashboard, sort order and web share one
+    unread rule.
+  priority: 1
+  created_at: '2026-12-06'
+  references:
+  - agent-work/plans/audit-000.md
+  - agent-work/quality-audit/report.md
+  plan_file: agent-work/plans/audit-001.md
+- id: audit-002
+  status: pending
+  title: Registry write safety
+  subtitle: Shared lock name and crash recovery
+  description: Hub and pi-tmux-subagents share one registry lock, a lock left by a
+    dead process is taken over, writes survive power loss, and refresh failures show
+    in the dashboard.
+  priority: 1
+  created_at: '2026-12-06'
+  references:
+  - agent-work/plans/audit-000.md
+  - agent-work/quality-audit/report.md
+  plan_file: agent-work/plans/audit-002.md
+- id: audit-003
+  status: pending
+  title: Truthful row states
+  subtitle: Correct rows after exit and reboot
+  description: A quit Pi or a reboot reads stopped, a hung Pi keeps its state with
+    a not-reporting marker, and a failed launch keeps its pane and exit status.
+  priority: 2
+  created_at: '2026-12-06'
+  depends_on:
+  - audit-001
+  references:
+  - agent-work/plans/audit-000.md
+  - agent-work/quality-audit/report.md
+  plan_file: agent-work/plans/audit-003.md
+- id: audit-004
+  status: pending
+  title: Extension fault safety
+  subtitle: Hub faults never break Pi
+  description: A failed heartbeat write never exits Pi, the heartbeat starts even
+    when the interaction bridge cannot, and MCP startup never blocks or leaks.
+  priority: 1
+  created_at: '2026-12-06'
+  references:
+  - agent-work/plans/audit-000.md
+  - agent-work/quality-audit/report.md
+  plan_file: agent-work/plans/audit-004.md
+- id: audit-005
+  status: pending
+  title: Dashboard friction
+  subtitle: Messages, filters, palette, coaching, Help
+  description: Refusals clear on navigation, filters are not lost silently, palette
+    search ranks labels first, coaching ends, K and J reorder is removed, and Help
+    matches the product.
+  priority: 2
+  created_at: '2026-12-06'
+  depends_on:
+  - audit-001
+  - audit-003
+  references:
+  - agent-work/plans/audit-000.md
+  - agent-work/quality-audit/report.md
+  plan_file: agent-work/plans/audit-005.md
+- id: web-033
+  status: pending
+  title: Tailnet login allowlist
+  subtitle: Limit web writes by Tailscale login
+  description: An optional web.allowedLogins setting refuses requests whose Tailscale-User-Login
+    header is not listed, so a shared tailnet cannot drive agents (quality audit,
+    web finding 5).
+  priority: 3
+  created_at: '2026-12-06'
+  references:
+  - agent-work/quality-audit/lenses/web.md
+- id: audit-006
+  status: pending
+  title: Pin return keys
+  subtitle: Keys survive handoff and second client
+  description: Pin keys rebind after a full-screen open and return, and one client
+    returning does not remove another client return key.
+  priority: 1
+  created_at: '2026-12-06'
+  references:
+  - agent-work/plans/audit-000.md
+  - agent-work/quality-audit/report.md
+  plan_file: agent-work/plans/audit-006.md
+- id: audit-007
+  status: pending
+  title: Idle cost
+  subtitle: Less idle work, faster Enter
+  description: An idle dashboard stops rewriting the registry and spawning processes
+    every second, Enter runs fewer tmux calls, startup loads Pi lazily, and a frame
+    renders each row once.
+  priority: 2
+  created_at: '2026-12-06'
+  depends_on:
+  - audit-002
+  - audit-003
+  - audit-005
+  - audit-006
+  - audit-010
+  references:
+  - agent-work/plans/audit-000.md
+  - agent-work/quality-audit/report.md
+  plan_file: agent-work/plans/audit-007.md
+- id: audit-008
+  status: pending
+  title: Web list drafts
+  subtitle: Stable list rows, drafts kept
+  description: The web list patches only changed rows, the composer box survives busy
+    and idle changes, and drafts, typed answers and notes survive a page reload.
+  priority: 2
+  created_at: '2026-12-06'
+  references:
+  - agent-work/plans/audit-000.md
+  - agent-work/quality-audit/report.md
+  plan_file: agent-work/plans/audit-008.md
+- id: audit-009
+  status: pending
+  title: Web chat pushes
+  subtitle: Skip unchanged chat, close pushes
+  description: An open chat downloads its page only when the conversation changed,
+    and a push notification closes once its request is no longer open.
+  priority: 2
+  created_at: '2026-12-06'
+  depends_on:
+  - audit-008
+  references:
+  - agent-work/plans/audit-000.md
+  - agent-work/quality-audit/report.md
+  plan_file: agent-work/plans/audit-009.md
+- id: audit-010
+  status: pending
+  title: State cleanup
+  subtitle: Close dead subagents, sweep orphans
+  description: Archive closes failed and stopped subagents, orphan state files older
+    than a day are swept, a failed fork rolls back, and doctor reports registry, lock
+    and orphan problems.
+  priority: 2
+  created_at: '2026-12-06'
+  depends_on:
+  - audit-002
+  - audit-003
+  references:
+  - agent-work/plans/audit-000.md
+  - agent-work/quality-audit/report.md
+  plan_file: agent-work/plans/audit-010.md
+- id: inbox-010
+  status: pending
+  title: Unknown delivery retry
+  subtitle: Reopen answer form after timeout
+  description: After an answer times out with Delivery unknown, Tab reopens a usable
+    form when the question is still pending, and the client timeout has margin over
+    the bridge wait (quality audit, daily-loop finding 5).
+  priority: 2
+  created_at: '2026-12-06'
+  references:
+  - agent-work/quality-audit/lenses/daily-loop.md
