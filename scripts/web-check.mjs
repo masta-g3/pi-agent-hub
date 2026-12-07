@@ -994,6 +994,47 @@ check("a pending question shows once, as the answer form", async (page) => {
   await page.locator(".turn.is-question").waitFor({ timeout: 3_000 });
 });
 
+/** A question with an explicit Recommended marker and a single trailing catch-all, as the dashboard folds it. */
+const MARKED = { toolCallId: "call-m", params: { questions: [{ question: "Which approach?", header: "Approach", options: [
+  { label: "Integration branch, serial, one ticket at a time (Recommended)", description: "Serial" }, { label: "Directly on main", description: "" }, { label: "Tell me what to change", description: "" }] }] } };
+/** The typed field shares the catch-all option's row: their boxes overlap vertically. */
+async function sameRow(option, typed) {
+  const [a, b] = [await option.boundingBox(), await typed.boundingBox()];
+  assert.ok(a && b && b.y < a.y + a.height && a.y < b.y + b.height, `typed field on the catch-all's row: ${JSON.stringify([a, b])}`);
+}
+
+for (const [where, chat] of [["list card", false], ["chat form", true]]) {
+  check(`the ${where} shows a Recommended badge and keeps the catch-all on the typed answer's row`, async (page) => {
+    for (const typing of [false, true]) {
+      reset([session("a", { status: "waiting", ...attention("question", "r1", "Which approach?") })]);
+      world.pending.set("a", [MARKED]);
+      say("a", "user", "Start");
+      if (chat) await openChat(page); else await open(page);
+      const form = page.locator(chat ? "#app .question" : ".stepper");
+      await form.getByText("Integration branch, serial, one ticket at a time", { exact: true }).waitFor();
+      assert.equal(await page.getByText(/\(Recommended\)/u).count(), 0, "no raw marker");
+      assert.deepEqual(await form.locator(".badge").allTextContents(), ["Recommended"]);
+      const catchAll = chat ? form.locator(".option", { hasText: "Tell me what to change" }) : form.getByRole("button", { name: /^Tell me what to change/u });
+      const typed = form.getByLabel("Type an answer");
+      await sameRow(catchAll, typed);
+      // A long label gives way before the badge on a phone.
+      if (!chat) {
+        await page.setViewportSize({ width: 340, height: 800 });
+        const badge = form.locator(".badge");
+        const [box, option] = [await badge.boundingBox(), await badge.locator("xpath=..").boundingBox()];
+        assert.ok(box && option && box.width > 0 && box.x + box.width <= option.x + option.width, `badge inside its option: ${JSON.stringify([box, option])}`);
+        await page.setViewportSize(VIEWPORT);
+      }
+      if (typing) await typed.fill("Use a release branch"); else await catchAll.click();
+      await page.getByRole("button", { name: "Send answer" }).click();
+      await page.getByText(/^Accepted/u).waitFor();
+      assert.deepEqual(world.calls.filter((call) => call.startsWith("answer:")), [typing
+        ? 'answer:a:call-m:[{"questionIndex":0,"kind":"custom","text":"Use a release branch"}]'
+        : 'answer:a:call-m:[{"questionIndex":0,"kind":"option","optionIndex":2}]']);
+    }
+  });
+}
+
 check("typed text and focus in the composer survive live updates", async (page) => {
   reset([session("a")]);
   fill("a", 3);
@@ -3049,15 +3090,16 @@ check("a parent's gutter key unfolds its subagents; a micro row opens the child 
   await page.waitForFunction(() => !document.querySelector(".micro"));
 });
 
-check("a waiting subagent says Waiting in its micro row and the panel, with no stripe or plate", async (page) => {
+check("a waiting subagent shows its request in its micro row and Waiting in the panel, with no stripe or plate", async (page) => {
   reset(LIST_KIDS());
   await open(page);
   const parent = rowOf(page, "Project Notes");
   await press(page, parent.getByRole("button", { name: "Project Notes: subagents" }));
   const waiting = microsOf(page, "Project Notes").filter({ hasText: "asker" });
   await waiting.waitFor();
-  assert.equal(await waiting.locator(".sr").textContent(), "Waiting, ");
-  assert.equal(await waiting.locator(".glyph").textContent(), "◐");
+  // As the dashboard's micro row: the child's own request replaces its state glyph.
+  assert.equal(await waiting.locator(".sr").textContent(), "Question, ");
+  assert.equal(await waiting.locator(".glyph.request").textContent(), "?");
   const [stripe, plate] = await waiting.evaluate((el) => [getComputedStyle(el).borderLeftWidth, getComputedStyle(el).backgroundColor]);
   assert.equal(stripe, "0px");
   assert.equal(plate, "rgba(0, 0, 0, 0)");
@@ -4062,6 +4104,73 @@ check("a phone gets no board: the palette says why and #/board shows the list", 
   await open(page, "/#/board");
   await page.locator(".row .title", { hasText: "Spec web" }).waitFor();
   assert.equal(await lanes(page).count(), 0);
+});
+
+const LIFECYCLE = (state) => ({ worktreeLifecycle: { version: 1, recordId: "r", producer: "rules", revision: 1, updatedAt: 1,
+  repositories: [{ sourcePath: "/src/hub", worktreePath: "/work/hub", branch: "feat/markers", role: "primary", state }] } });
+const MARKED_FLEET = () => [
+  session("hub", { title: "Hub Quality Audit", status: "running", cwd: "/src/hub", unopened: true, orchestration: { ticketIds: ["audit-003"] }, additionalCwds: ["/src/docs"],
+    workflow: FLOW(1), ...LIFECYCLE("awaiting-merge") }),
+  session("runner", { kind: "subagent", parentId: "hub", status: "running", agentName: "ticket-runner", piSessionId: undefined, interaction: undefined,
+    workflow: { ...FLOW(2), ticketId: "audit-003" } }),
+  session("asker", { kind: "subagent", parentId: "hub", status: "waiting", agentName: "helper", piSessionId: undefined, interaction: undefined, ...attention("blocked", "r-kid", "Which CDN?") }),
+  // Nested under the runner: never a micro row of the parent, so its request stays hidden.
+  session("nested", { kind: "subagent", parentId: "runner", status: "waiting", agentName: "deep", piSessionId: undefined, interaction: undefined, ...attention("question", "r-deep", "Deep?") }),
+  session("check", { title: "Check Pending", status: "running", cwd: "/src/web", ...LIFECYCLE("check-needed") }),
+];
+const hubHead = (page) => page.locator(".row", { hasText: "Hub Quality Audit" }).locator(".head");
+
+check("rows show the dashboard's title markers; new only outside the NEW heading; micro rows name runners and child requests; WHERE names merge", async (page) => {
+  reset(MARKED_FLEET());
+  await open(page);
+  await hubHead(page).waitFor();
+  // Under the NEW heading the heading says new; the markers follow the title, before the fill.
+  assert.deepEqual(await hubHead(page).evaluate((head) => [...head.children].map((el) => el.className).slice(0, 6)), ["glyph live", "title", "wt-mark", "mark", "mark mono", "fill"]);
+  assert.deepEqual(await hubHead(page).locator("[role=img]").evaluateAll((all) => all.map((el) => [el.textContent, el.getAttribute("aria-label")])),
+    [["⇡", "worktree awaiting merge"], ["⊛", "orchestrator"], ["⧉2", "2 repositories"]]);
+  assert.equal(await page.locator(".row", { hasText: "Check Pending" }).locator(".wt-mark.warn").textContent(), "⚠");
+  // Folded: both child requests are hidden.
+  assert.equal(await hubHead(page).locator(".request").textContent(), "?2 child");
+  await page.getByRole("button", { name: "Hub Quality Audit: subagents" }).click();
+  const micro = page.locator(".micro-list .micro");
+  await micro.first().waitFor();
+  assert.deepEqual(await micro.locator(".micro-name").allTextContents(), ["⊛ audit-003", "helper"]);
+  assert.equal(await micro.nth(1).locator(".glyph.request").textContent(), "!");
+  // The shown child's request is no longer counted; the nested one still is.
+  assert.equal(await hubHead(page).locator(".request").textContent(), "?1 child");
+  // A runner is found by the ticket its micro row shows: folded, the search reveals only the matching child.
+  await page.getByRole("button", { name: "Hub Quality Audit: subagents" }).click();
+  await searchFor(page, "audit-003");
+  assert.deepEqual(await micro.locator(".micro-name").allTextContents(), ["⊛ audit-003"]);
+  // Repo grouping has no NEW heading, so the row says new; so does a board card.
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await open(page);
+  await hubHead(page).waitFor();
+  assert.equal(await hubHead(page).locator(".new").count(), 0);
+  await page.keyboard.press("v");
+  await page.locator(".repo-head").first().waitFor();
+  assert.equal(await hubHead(page).locator(".new").textContent(), "new");
+  await open(page, "/#/board");
+  await lanes(page).first().waitFor();
+  assert.equal(await page.locator(".board .row", { hasText: "Hub Quality Audit" }).locator(".new").textContent(), "new");
+  // WHERE names the worktree's state and the repo count.
+  await page.setViewportSize(VIEWPORT);
+  await open(page, "/#/s/hub");
+  await page.locator(".ro-summary").click();
+  assert.equal((await card(page).locator(".where-place").textContent()).trim(), "hub ⧉2 · ⇡ merge feat/markers");
+  await page.keyboard.press("Escape");
+  // At 340 the title keeps its readable minimum and the line does not scroll sideways.
+  await page.setViewportSize({ width: 340, height: 800 });
+  await open(page);
+  await hubHead(page).waitFor();
+  const fit = await hubHead(page).evaluate((head) => {
+    const title = head.querySelector(".title");
+    const probe = document.createElement("span");
+    probe.className = "title fit-probe"; probe.textContent = "0".repeat(12); head.append(probe);
+    const twelve = probe.getBoundingClientRect().width; probe.remove();
+    return { room: title.clientWidth + 0.5 >= Math.min(title.scrollWidth, twelve), over: head.scrollWidth - head.clientWidth, page: document.documentElement.scrollWidth - innerWidth };
+  });
+  assert.deepEqual(fit, { room: true, over: 0, page: 0 });
 });
 
 check("v groups the list by repo with counts; the chip removes it; search still narrows; tier order holds inside a repo", async (page) => {

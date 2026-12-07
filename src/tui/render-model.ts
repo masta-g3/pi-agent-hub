@@ -544,7 +544,8 @@ function cockpitPlacementFor(
   return { tier: "quiet", placement: { kind: "quiet", ...ownerFields } };
 }
 
-function isUnopened(session: RuntimeSession, rows: RuntimeSession[], tree: SessionTreeIndex<RuntimeSession>): boolean {
+/** The dashboard's `new`: an Active parent the user has not opened since it was created. */
+export function isUnopened(session: RuntimeSession, rows: RuntimeSession[], tree: SessionTreeIndex<RuntimeSession>): boolean {
   return session.kind !== "subagent" && session.unopened === true
     && effectiveSessionLifecycle(session, rows, tree).section === "active";
 }
@@ -1205,11 +1206,15 @@ export function visibleAttention(session: RuntimeSession): SessionAttention | un
   return attention;
 }
 
-/** Only a direct child that works one of its parent's run tickets is a runner; nested helpers stay plain. */
 function orchestratedTicket(session: RuntimeSession, tree: SessionTreeIndex<RuntimeSession>): Pick<RenderSession, "orchestratedTicket"> {
-  const ticketId = session.kind === "subagent" && session.parentId ? session.workflow?.ticketId?.toLowerCase() : undefined;
-  if (!ticketId) return {};
-  return tree.get(session.parentId!)?.orchestration?.ticketIds.includes(ticketId) ? { orchestratedTicket: ticketId } : {};
+  const ticketId = session.parentId ? runnerTicket(session, tree.get(session.parentId)) : undefined;
+  return ticketId ? { orchestratedTicket: ticketId } : {};
+}
+
+/** Only a direct child that works one of its parent's run tickets is a runner, named by that ticket; nested helpers stay plain. */
+export function runnerTicket(session: RuntimeSession, parent: RuntimeSession | undefined): string | undefined {
+  const ticketId = session.kind === "subagent" && parent && session.parentId === parent.id ? session.workflow?.ticketId?.toLowerCase() : undefined;
+  return ticketId && parent!.orchestration?.ticketIds.includes(ticketId) ? ticketId : undefined;
 }
 
 function displayStatusFor(status: SessionStatus): RenderSession["displayStatus"] {

@@ -10,7 +10,7 @@ import { nextSkill, workflowSkillSteps } from "../core/skill-reply.js";
 import type { SessionSection } from "../core/session-bucket.js";
 import type { RuntimeSession, SessionBucket, SessionClosure } from "../core/types.js";
 import { accountStale, aggregateUsage, mergeUsageBuckets, USAGE_PERIODS, usagePace, windowExpired, type UsageData, type UsagePeriod } from "../core/usage.js";
-import { formatQuestionText } from "../tui/question-dialog.js";
+import { coLocateCatchAll, displayOption, formatQuestionText } from "../core/question-text.js";
 import { visibleAttention } from "../tui/render-model.js";
 import { sessionUndo, type RegistryChange, type SessionUndo, type UndoKind } from "../core/session-undo.js";
 import { archiveRefusal, nextSkillRefusal, registryActionRefusal, webActions } from "./commands.js";
@@ -560,7 +560,12 @@ export function createWebServer(deps: WebServerDeps): WebServer {
             toolCallId: request.toolCallId,
             questions: request.params.questions.map((question) => {
               const { ask, conditions, context } = formatQuestionText(question.question);
-              return { ...question, ask, conditions, context };
+              // The dashboard's option text: explicit Recommended markers become a flag, and a lone trailing catch-all shares the typed row.
+              const options = question.options.map((option) => {
+                const { label, description, recommended } = displayOption(option);
+                return { ...option, label, description, ...(recommended ? { recommended: true } : {}) };
+              });
+              return { ...question, options, ask, conditions, context, ...(coLocateCatchAll(question) ? { catchAll: true } : {}) };
             }),
           })),
         },

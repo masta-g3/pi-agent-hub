@@ -14,7 +14,8 @@ import { ticketDisplay } from "../core/ticket-display.js";
 import { ageLabel } from "../tui/age.js";
 import { effectiveSessionLifecycle } from "../tui/archive-section.js";
 import { modelTag } from "../tui/model-badge.js";
-import { buildDashboardProjection, visibleAttention, type DashboardProjection } from "../tui/render-model.js";
+import { buildDashboardProjection, isUnopened, runnerTicket, visibleAttention, type DashboardProjection } from "../tui/render-model.js";
+import { worktreeMarker } from "../core/worktree-lifecycle.js";
 import { placementReason, statusEvidenceFacts } from "../tui/status-evidence.js";
 
 export type InboxTierName = "needs-you" | "health" | "new" | "active" | "quiet";
@@ -75,6 +76,11 @@ export interface InboxSession {
   contextUse?: { tokens: number; window: number; percent: number };
   /** The repository the dashboard groups this owner under: a short hash of its path as `key`, never the path. */
   repo?: { key: string; label: string };
+  /** The dashboard's title markers: the worktree's state (`⎇`, `⇡` awaiting merge, `⚠` check), an orchestrator's `⊛`, `⧉N` repositories (only above one), and `new`. */
+  worktree?: WorktreeKind;
+  orchestrator?: true;
+  repoCount?: number;
+  unopened?: true;
   runningSubagents: number;
   hiddenChildRequests: number;
   canInteract: boolean;
@@ -86,7 +92,14 @@ export interface InboxSession {
 /** The dashboard's stepper, already fitted: a row of toned text parts, each node starting at a `start` part. */
 export interface InboxStepper { label: string; parts: StepperPart[] }
 
-export interface InboxListChild { id: string; name: string; status: SessionStatus; step?: string; mode?: string; stepDone?: true; text?: string }
+/** `ticket` names a runner of one of the parent's run tickets (`⊛ <ticket>`); `attention` is the child's own visible request. */
+export interface InboxListChild { id: string; name: string; status: SessionStatus; step?: string; mode?: string; stepDone?: true; text?: string; ticket?: string; attention?: SessionAttentionKind }
+/** The worktree marker's state, as the dashboard draws it: `⎇` active, `⇡` awaiting merge, `⚠` check. */
+export type WorktreeKind = "active" | "merge" | "check";
+const WORKTREE_KINDS = { "⎇": "active", "⇡": "merge", "⚠": "check" } as const;
+const worktreeKind = (row: RuntimeSession): WorktreeKind | undefined => { const marker = worktreeMarker(row); return marker && WORKTREE_KINDS[marker]; };
+/** `⧉N`: a multi-repo session's repository count, only above one. */
+const repoCountOf = (row: RuntimeSession) => { const count = 1 + (row.additionalCwds?.length ?? 0); return count > 1 ? { repoCount: count } : {}; };
 
 /** One child in the card's subagent list: what its producer publishes, plain and bounded. */
 export interface InboxChild { id: string; name: string; status: SessionStatus; task?: string; step?: string; age?: string }
@@ -123,6 +136,9 @@ export interface InboxCard {
   thinking?: string;
   repo?: string;
   branch?: string;
+  /** WHERE names the state the row marker hints at: `⇡ merge <branch>`, `⚠ check <branch>`. */
+  worktree?: WorktreeKind;
+  repoCount?: number;
 }
 
 const TITLE_CHARS = 120;
@@ -181,15 +197,15 @@ export function buildInboxSnapshot(sessions: RuntimeSession[], now: number): Inb
     if (!tier || row.kind === "subagent" || projection.cockpitOwnerById.get(row.id) !== row.id) continue;
     const descendants = projection.allTree.descendants(row.id);
     if (tier === "archived") {
-      if (archived.length < INBOX_ARCHIVED_LIMIT) archived.push(inboxSession(row, descendants, now, false, repo(row)));
+      if (archived.length < INBOX_ARCHIVED_LIMIT) archived.push(inboxSession(row, descendants, now, projection, false, repo(row)));
       continue;
     }
     // Parked work leaves the working tiers on the phone: never counted or announced.
     if (sectionOf(row, projection) === "backlog") {
-      backlog.push({ row, session: inboxSession(row, descendants, now, true, repo(row)) });
+      backlog.push({ row, session: inboxSession(row, descendants, now, projection, true, repo(row)) });
       continue;
     }
-    const session = inboxSession(row, descendants, now, true, repo(row));
+    const session = inboxSession(row, descendants, now, projection, true, repo(row));
     if (session.attention) requestCount += 1;
     const last = tiers.at(-1);
     if (last?.tier === tier) last.sessions.push(session);
@@ -256,7 +272,7 @@ export function inboxDetail(sessions: RuntimeSession[], id: string, now: number)
   const descendants = projection.allTree.descendants(row.id);
   const section = sectionOf(row, projection);
   const details = inboxDetails(row, projection, now);
-  return { session: inboxSession(row, descendants, now, section !== "archived", repoOf(projection, row)), card: inboxCard(row, descendants, section, now), ...(details ? { details } : {}) };
+  return { session: inboxSession(row, descendants, now, projection, section !== "archived", repoOf(projection, row)), card: inboxCard(row, descendants, section, now), ...(details ? { details } : {}) };
 }
 
 const running = (row: RuntimeSession) => row.status === "starting" || row.status === "running";
@@ -270,10 +286,13 @@ function directChildren(row: RuntimeSession, descendants: readonly RuntimeSessio
   return [...kids.filter(running), ...kids.filter((child) => !running(child))];
 }
 
-function listChild(child: RuntimeSession): InboxListChild {
+function listChild(child: RuntimeSession, parent: RuntimeSession): InboxListChild {
   const step = boundedText(child.workflow?.steps[child.workflow.activeIndex]?.short, 16);
   const text = boundedText((child.workflow?.lens ?? child.lens)?.doing ?? child.taskPreview, ITEM_CHARS);
-  return { id: child.id, name: boundedText(child.agentName ?? child.title, 60) ?? child.id, status: child.status, ...(step ? { step, ...stepFacts(child) } : {}), ...(text ? { text } : {}) };
+  const ticket = boundedText(runnerTicket(child, parent), 60);
+  const attention = visibleAttention(child)?.kind;
+  return { id: child.id, name: boundedText(child.agentName ?? child.title, 60) ?? child.id, status: child.status, ...(step ? { step, ...stepFacts(child) } : {}), ...(text ? { text } : {}),
+    ...(ticket ? { ticket } : {}), ...(attention ? { attention } : {}) };
 }
 
 /**
@@ -375,10 +394,10 @@ export function inboxChild(sessions: RuntimeSession[], parentId: string, childId
   if (projection.cockpitOwnerById.get(parent.id) !== parent.id || sectionOf(parent, projection) === "archived") return undefined;
   const descendants = projection.allTree.descendants(child.id);
   // Never a write target: no bridge instance, no interaction.
-  const { instanceId: _, ...row } = inboxSession(child, descendants, now);
+  const { instanceId: _, ...row } = inboxSession(child, descendants, now, projection);
   const details = inboxDetails(child, projection, now);
   return {
-    parent: inboxSession(parent, projection.allTree.descendants(parent.id), now),
+    parent: inboxSession(parent, projection.allTree.descendants(parent.id), now, projection),
     session: { ...row, title: boundedText(child.agentName ?? child.title, TITLE_CHARS) ?? child.id, canInteract: false },
     card: inboxCard(child, descendants, "active", now),
     ...(details ? { details } : {}),
@@ -421,6 +440,8 @@ function inboxCard(row: RuntimeSession, descendants: readonly RuntimeSession[], 
     ...optional("thinking", row.model?.thinking),
     repo: basename(primaryWorktree(row)?.repoRoot ?? row.cwd),
     ...optional("branch", branch),
+    ...(worktreeKind(row) ? { worktree: worktreeKind(row) } : {}),
+    ...repoCountOf(row),
   };
 }
 
@@ -442,7 +463,7 @@ function cardList(list: NonNullable<InboxCard["list"]>): NonNullable<InboxCard["
 }
 
 /** `withChildren` is false for an archived parent: its children are not listed. */
-function inboxSession(row: RuntimeSession, descendants: readonly RuntimeSession[], now: number, withChildren = true, repo?: InboxSession["repo"]): InboxSession {
+function inboxSession(row: RuntimeSession, descendants: readonly RuntimeSession[], now: number, projection: DashboardProjection, withChildren = true, repo?: InboxSession["repo"]): InboxSession {
   const target = interactionTarget(row);
   const attention = visibleAttention(row);
   const text = attention && boundedText(attention.text, TEXT_CHARS);
@@ -491,7 +512,7 @@ function inboxSession(row: RuntimeSession, descendants: readonly RuntimeSession[
     ...(line ? { line } : {}),
     ...(stepper ? { stepper } : {}),
     ...(row.model && row.status !== "stopped" ? optional("modelTag", modelTag(row.model), 40) : {}),
-    ...(children.length ? { children: children.slice(0, LIST_CHILDREN).map(listChild) } : {}),
+    ...(children.length ? { children: children.slice(0, LIST_CHILDREN).map((child) => listChild(child, row)) } : {}),
     ...(children.length > LIST_CHILDREN ? { moreChildren: children.length - LIST_CHILDREN } : {}),
     ...(row.status === "running" || row.status === "starting" ? { work: {
       ...optional("tool", action && `${action.tool}${action.detail ? ` ${action.detail}` : ""}`, 240),
@@ -502,6 +523,10 @@ function inboxSession(row: RuntimeSession, descendants: readonly RuntimeSession[
       tokens: row.contextUsage.tokens, window: row.contextUsage.window, percent: contextPercent(row.contextUsage),
     } } : {}),
     ...(repo ? { repo } : {}),
+    ...(row.kind !== "subagent" && worktreeKind(row) ? { worktree: worktreeKind(row) } : {}),
+    ...(row.kind !== "subagent" && row.orchestration?.ticketIds.length ? { orchestrator: true as const } : {}),
+    ...(row.kind !== "subagent" ? repoCountOf(row) : {}),
+    ...(isUnopened(row, projection.allRows, projection.allTree) ? { unopened: true as const } : {}),
     runningSubagents: descendants.filter((child) => child.status === "starting" || child.status === "running").length,
     hiddenChildRequests: descendants.filter((child) => visibleAttention(child) !== undefined).length,
     canInteract: target !== undefined,
