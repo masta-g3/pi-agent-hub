@@ -2496,6 +2496,7 @@
   created_at: '2026-12-06'
   references:
   - agent-work/parity-audit/fleet.md
+  plan_file: agent-work/plans/web-parity-010.md
 - id: web-parity-011
   status: pending
   title: Answers and markers
