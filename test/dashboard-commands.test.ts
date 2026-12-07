@@ -51,9 +51,13 @@ test("catalog has deterministic group order, target-bound IDs, and all direct al
   const catalogBindings = new Set(commands.flatMap((command) => command.bindings.map((binding) => binding.key)));
   for (const binding of [
     "Enter", "C-m", "C-j", "r", "p", "R", "e", "N", "M-n", "f", "F", "g", "G", "A", "B", "b", "U",
-    "d", "w", "s", "m", "P", "1", "2", "3", "4", "x", "+", "-", "i", "a", "K", "Shift+Up", "J", "Shift+Down",
+    "d", "w", "s", "m", "P", "1", "2", "3", "4", "x", "+", "-", "i", "a",
     "/", "n", "t", "v", "S", ":", "?", "q", "M-1", "M-2", "M-3", "M-4",
   ]) assert.ok(catalogBindings.has(binding), `missing binding ${binding}`);
+  for (const removed of ["K", "J", "Shift+Up", "Shift+Down"]) assert.equal(catalogBindings.has(removed), false, `reorder binding ${removed}`);
+  assert.equal(commands.some((command) => /reorder|Move (up|down)/u.test(`${command.id} ${command.label}`)), false);
+  const help = dashboardHelpSections().flatMap((section) => section.commands);
+  assert.equal(help.some((command) => /reorder|Move (up|down)/u.test(`${command.label} ${command.hint}`)), false);
   assert.equal(commands.some((command) => command.id === "view:density"), false);
 });
 
@@ -313,12 +317,6 @@ test("fleet grouping command uses v and is disabled on the workflow board", () =
   const disabled = board.find((command) => command.id === "view:fleet-grouping");
   assert.equal(disabled?.enabled, false);
   assert.equal(disabled?.disabledReason, "return to the fleet first");
-});
-
-test("repo fleet disables manual session reorder", () => {
-  const selected = session("alpha");
-  const commands = buildDashboardCommands({ sessions: [selected], selectedId: selected.id, grouping: "project", fleetGrouping: "repo" });
-  assert.equal(commands.find((command) => command.id === "action:alpha:reorder-up")?.disabledReason, "switch to Status grouping to reorder");
 });
 
 test("session search composes bounded matchesFilter context and preserves fleet order", () => {
@@ -612,34 +610,36 @@ test("every established key still resolves to its old command", () => {
     A: "action:keys:archive", B: "action:keys:backlog", U: "action:keys:restore", d: "action:keys:delete", w: "action:keys:finish-worktree",
     s: "action:keys:skills", m: "action:keys:mcp", P: "action:keys:pin", "1": "action:keys:slot-1", x: "action:keys:close-pin", "+": "action:keys:size-increase",
     "-": "action:keys:size-decrease", i: "action:keys:info", C: "action:keys:message", y: "action:keys:copy-path:", a: "action:keys:mark-read",
-    K: "action:keys:reorder-up", J: "action:keys:reorder-down", c: "view:conversation", o: "view:follow", ":": "view:palette", "?": "view:help",
+    c: "view:conversation", o: "view:follow", ":": "view:palette", "?": "view:help",
     n: "action:new", t: "view:theme", S: "view:grouping", v: "view:fleet-grouping", b: "view:backlog", "]": "view:next-request", z: "view:undo",
     u: "view:usage", q: "view:quit", "/": "filter:open",
   };
   for (const [key, id] of Object.entries(expected)) assert.equal(commandForKey(commands, key)?.id, id, key);
   assert.equal(commandForKey(commands, "!"), undefined);
+  for (const key of ["K", "J", "\u001b[1;2A", "\u001b[1;2B"]) assert.equal(commandForKey(commands, key), undefined, key);
 });
 
-test("Stop turn and Compact never take the palette's first result from an earlier entry", () => {
+test("palette search ranks label prefix, then label word, then hint or key, in catalog order inside a rank", () => {
   const selected = session("order", { piSessionId: "pi", interaction: { version: 1, instanceId: "instance" } });
   const shortcuts = [{ key: "C-o", label: "Summarize", send: "/summary" }, { key: "C-s", label: "Stop build", send: "/stop" }, { key: "C-t", label: "Stop turn", send: "/halt" }];
   for (const messageDelivery of ["busy", "idle"] as const) {
     const all = buildDashboardCommands({ sessions: [selected], selectedId: selected.id, capabilities: { ...allCapabilities, stopTurn: true, webInbox: true },
       configuredShortcuts: shortcuts, pinState: emptyPinState, interactionState: { questionProtocol: false, pending: [], messageDelivery } });
-    const isNew = (command: DashboardCommand) => /:(stop-turn|compact):/u.test(command.id);
-    const established = all.filter((command) => !isNew(command));
-    const first = (commands: DashboardCommand[], query: string) => searchDashboardCommands(commands, query)[0]?.id;
-    // Every word of every established entry, plus the queries most likely to collide.
-    const queries = new Set([...established.flatMap((command) => command.searchText.split(/\s+/u)), "stop", "compact", "summarize", "context", "interrupt", "turn"]);
-    for (const query of queries) {
-      if (first(established, query) !== undefined) assert.equal(first(all, query), first(established, query), `${messageDelivery} ${query}`);
-    }
-    assert.equal(first(all, "compact"), "action:order:fork-compact");
-    assert.equal(first(all, "summarize"), "shortcut:order:0:C-o:pi:instance");
-    // Their own names still find them.
-    // A configured shortcut with the same label stays first; without one, the label finds the action.
-    assert.equal(first(all, "stop turn"), "shortcut:order:2:C-t:pi:instance");
-    assert.ok(searchDashboardCommands(all, "stop turn").some((command) => command.id === "action:order:stop-turn:pi:instance"));
-    assert.ok(searchDashboardCommands(all, "compact").some((command) => command.id === "action:order:compact:pi:instance"));
+    const ids = (query: string) => searchDashboardCommands(all, query).map((command) => command.id);
+    assert.equal(ids("stop")[0], "action:order:stop-turn:pi:instance", messageDelivery);
+    assert.equal(ids("comp")[0], "action:order:compact:pi:instance", messageDelivery);
+    assert.equal(ids("compact")[0], "action:order:compact:pi:instance", messageDelivery);
+    // A label word outranks a hint: "Fork and compact…" before entries that mention compact only in a hint.
+    assert.equal(ids("compact")[1], "action:order:fork-compact");
+    // A hint-only word still finds its action.
+    assert.ok(ids("interrupt").includes("action:order:stop-turn:pi:instance"));
+    assert.equal(ids("summarize")[0], "shortcut:order:0:C-o:pi:instance");
+    // A configured shortcut with a built-in's label stays reachable beside it.
+    assert.deepEqual(ids("stop turn").slice(0, 2), ["action:order:stop-turn:pi:instance", "shortcut:order:2:C-t:pi:instance"]);
+    assert.ok(ids("stop").includes("shortcut:order:1:C-s:pi:instance"));
   }
+  // Stop turn and Compact IDs stay bound to the exact conversation and bridge instance.
+  const bound = buildDashboardCommands({ sessions: [selected], selectedId: selected.id, capabilities: { ...allCapabilities, stopTurn: true }, pinState: emptyPinState });
+  assert.ok(bound.some((command) => command.id === "action:order:stop-turn:pi:instance"));
+  assert.ok(bound.some((command) => command.id === "action:order:compact:pi:instance"));
 });
