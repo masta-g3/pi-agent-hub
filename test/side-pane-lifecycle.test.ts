@@ -4,6 +4,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createSidePaneLifecycle } from "../src/app/side-pane-lifecycle.js";
+import { restoreSwitchReturnBinding } from "../src/core/tmux.js";
 import { darkTmuxChrome } from "../src/core/chrome.js";
 import type { TmuxExec } from "../src/core/tmux.js";
 import type { CommandResult, ManagedSession } from "../src/core/types.js";
@@ -170,6 +171,8 @@ async function harness(t: TestContext, options: {
   revealResult?: boolean;
   selected?: string;
   follow?: boolean;
+  /** Leave the binding state dirs to their defaults, as run-tui does. */
+  defaultBindingDirs?: boolean;
 } = {}) {
   const root = await mkdtemp(join(tmpdir(), "pi-hub-named-lifecycle-"));
   const sessions = options.sessions ?? [session("api"), session("docs")];
@@ -189,7 +192,8 @@ async function harness(t: TestContext, options: {
     configureManagedSession: async (item, visible) => { events.push(`managed:${item.id}:${visible}`); },
     syncManagedSessionStatusBars: async (hidden) => { events.push(`sync:${[...hidden].join(",")}`); },
     currentChrome: () => darkTmuxChrome, render: () => { events.push("render"); },
-    sidebarBindingStateDir: join(root, "sidebar"), switchBindingStateDir: join(root, "switch"), presenceIntervalMs: 10,
+    ...(options.defaultBindingDirs ? {} : { sidebarBindingStateDir: join(root, "sidebar"), switchBindingStateDir: join(root, "switch") }),
+    presenceIntervalMs: 10,
   });
   lifecycle.start();
   await waitFor(() => events.includes("inspect"));
@@ -811,4 +815,26 @@ test("retarget succeeds when the previously shown session vanished", async (t) =
   };
   await value.lifecycle.retarget("docs");
   assert.equal(value.tmux.panes[0]?.session, "pi-agent-hub-docs");
+});
+
+test("pin keys come back after a full-screen open and return with the default binding state dirs", async (t) => {
+  // The default dirs live under PI_AGENT_HUB_DIR; point it at a test-owned directory.
+  const stateDir = await mkdtemp(join(tmpdir(), "pi-hub-default-dirs-"));
+  const previousStateDir = process.env.PI_AGENT_HUB_DIR;
+  process.env.PI_AGENT_HUB_DIR = stateDir;
+  const value = await harness(t, { defaultBindingDirs: true, initial: [{ session: "pi-agent-hub-api" }] });
+  // Registered after harness(), so lifecycle.stop() cleans up under stateDir before it is restored and removed.
+  t.after(async () => {
+    if (previousStateDir === undefined) delete process.env.PI_AGENT_HUB_DIR;
+    else process.env.PI_AGENT_HUB_DIR = previousStateDir;
+    await rm(stateDir, { recursive: true, force: true });
+  });
+  await waitFor(() => value.tmux.commands.some((command) => command.startsWith("bind-key -n M-1 ")));
+  assert.equal(await value.lifecycle.handoff("pi-agent-hub-docs"), true);
+  assert.ok(value.tmux.commands.includes("unbind-key -T root M-1"), "handoff hands the keys to the full-screen binding");
+  // The return script's cleanup after the last client returns.
+  await restoreSwitchReturnBinding({}, value.tmux);
+  const restoredAt = value.tmux.commands.length;
+  const reboundAfterReturn = (key: string) => value.tmux.commands.slice(restoredAt).some((command) => command.startsWith(`bind-key -n ${key} `));
+  await waitFor(() => ["M-1", "M-4", "M-Left", "M-Right", "C-q"].every(reboundAfterReturn));
 });
