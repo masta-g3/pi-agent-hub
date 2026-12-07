@@ -2437,7 +2437,7 @@
   plan_file: agent-work/history/20261206_audit-008_web_list_drafts.md
   completed_at: '2026-12-06'
 - id: audit-009
-  status: pending
+  status: done
   title: Web chat pushes
   subtitle: Skip unchanged chat, close pushes
   description: An open chat downloads its page only when the conversation changed,
@@ -2449,7 +2449,8 @@
   references:
   - agent-work/plans/audit-000.md
   - agent-work/quality-audit/report.md
-  plan_file: agent-work/plans/audit-009.md
+  plan_file: agent-work/history/20261206_audit-009_web_chat_pushes.md
+  completed_at: '2026-12-06'
 - id: audit-010
   status: pending
   title: State cleanup

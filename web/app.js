@@ -247,6 +247,7 @@ function connect() {
     state.stale = false;
     dropReplaced();
     loadInlineQuestions();
+    void closeSpentNotifications();
     render();
     if (wasStale && route()) void loadDetail();
     // The usage screen's Limits follow the band's quota: a changed quota reads them again, an unrelated fleet change does not.
@@ -254,6 +255,24 @@ function connect() {
     if (limits !== shownLimits) { shownLimits = limits; if (pageView() === "usage") void loadUsage(); }
   });
   events.addEventListener("ping", () => { state.lastEventAt = Date.now(); });
+}
+
+/**
+ * A request answered or marked read anywhere leaves this device's notifications: each one tagged `<sessionId>:<requestId>`
+ * (src/web/push.ts) whose request the live, unfiltered snapshot no longer shows open is closed. The service worker has
+ * no snapshot of its own, so the page does this when a snapshot arrives and when it becomes visible.
+ */
+async function closeSpentNotifications() {
+  if (!state.snapshot || state.stale) return;
+  const registration = await navigator.serviceWorker?.getRegistration();
+  if (!registration) return;
+  const notifications = await registration.getNotifications();
+  // Read after the awaits, so a snapshot that arrived meanwhile decides. A backlogged or archived request is still open.
+  if (state.stale) return;
+  const open = new Set(rows().filter((row) => row.attention?.requestId).map((row) => `${row.id}:${row.attention.requestId}`));
+  for (const notification of notifications) {
+    if (notification.tag && !open.has(notification.tag)) notification.close();
+  }
 }
 
 function watchConnection() {
@@ -327,7 +346,10 @@ async function loadDetail() {
       let data;
       let missing = false;
       const child = childRoute();
-      try { data = await getJson(child ? `/api/sessions/${route()}/agents/${child}` : `/api/sessions/${id}`); }
+      // The newest page this transcript holds, for this bridge: an unchanged conversation then comes back without items.
+      const held = state.chat?.id === id && state.chat.revision !== undefined ? state.chat : undefined;
+      const since = held ? `?since=${encodeURIComponent(`${held.branchId}:${held.revision}`)}` : "";
+      try { data = await getJson(child ? `/api/sessions/${route()}/agents/${child}${since}` : `/api/sessions/${id}${since}`); }
       catch (error) { if (error.status !== 404) continue; missing = true; }
       if (token !== detailToken || viewKey() !== id) continue;
       const had = chatForms();
@@ -357,6 +379,12 @@ function applyDetail(id, data) {
   }
   if (!data.conversation) return;
   const chat = state.chat;
+  if (data.conversation.unchanged) {
+    // This transcript's own token: it is still current, and only the rest of the detail is new. Any other (a transcript
+    // replaced while the read was out) holds no page yet, so the next poll asks for one.
+    if (chat.branchId !== data.conversation.branchId || chat.revision !== data.conversation.revision) chat.revision = undefined;
+    return;
+  }
   const branchId = chat.branchId;
   const appended = acceptPage(chat, data.conversation);
   // A reply sent on a branch the session has left will not be recorded on this one.
@@ -3499,7 +3527,9 @@ document.addEventListener("keydown", (event) => {
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) return;
   // Returning to the app: do not wait for the stale timer to notice a stream that died in the background.
+  // A new stream's first snapshot closes spent notifications; a live stream's snapshot is current.
   if (Date.now() - state.lastEventAt > STALE_MS / 2) connect();
+  else void closeSpentNotifications();
   if (route()) void loadDetail();
 });
 setInterval(() => {

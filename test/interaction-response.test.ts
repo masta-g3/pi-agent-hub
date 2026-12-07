@@ -16,7 +16,7 @@ test("client rejects malformed state, history and acceptance payloads before the
     socket.end(JSON.stringify({ ...request, ok: true, result }) + "\n");
   }));
   await new Promise<void>((resolve) => server.listen(path, resolve));
-  const request = (kind: InteractionRequest["kind"]) => requestSessionInteraction({ version: 1, id: "request", managedId: "managed", piSessionId: "pi", instanceId: "instance", kind } as InteractionRequest, env);
+  const request = (kind: InteractionRequest["kind"], extra: Record<string, unknown> = {}) => requestSessionInteraction({ version: 1, id: "request", managedId: "managed", piSessionId: "pi", instanceId: "instance", kind, ...extra } as InteractionRequest, env);
   try {
     for (const value of [{}, { pending: [], questionProtocol: "yes" }, { questionProtocol: false, pending: [], questionUnavailableReason: 42 }, { questionProtocol: true, pending: [{ toolCallId: "call", params: { questions: [{ header: "h", question: "Q?", options: [] }] } }] }]) {
       result = value;
@@ -33,6 +33,15 @@ test("client rejects malformed state, history and acceptance payloads before the
     // An extension from before message times sends none; a current one sends epoch milliseconds.
     result = { branchId: "b", revision: "r", items: [{ id: "i", role: "assistant", text: "Hi" }, { id: "j", role: "user", text: "Yo", at: 1_700_000_000_000 }] };
     assert.deepEqual(await request("read"), result);
+    // An extension from before `since` ignores it and sends the full page, which is accepted as before.
+    assert.deepEqual(await request("read", { since: "b:r" }), result);
+    // Unchanged answers only the token the read sent, and carries nothing else.
+    result = { branchId: "b", revision: "r", unchanged: true };
+    assert.deepEqual(await request("read", { since: "b:r" }), result);
+    await assert.rejects(request("read"), /Invalid interaction response/);
+    await assert.rejects(request("read", { since: "b:other" }), /Invalid interaction response/);
+    result = { branchId: "b", revision: "r", unchanged: true, items: [] };
+    await assert.rejects(request("read", { since: "b:r" }), /Invalid interaction response/);
     result = { accepted: false };
     await assert.rejects(request("submit-answer"), /Invalid interaction response/);
     result = { accepted: true };
