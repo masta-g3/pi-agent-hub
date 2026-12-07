@@ -57,7 +57,7 @@ const QUESTION = { toolCallId: "call-1", params: { questions: [{ question: "Whic
 
 function reset(sessions) {
   world = {
-    sessions, branches: new Map(), pending: new Map(), busy: new Set(), calls: [], hold: undefined, fail: undefined, extraItems: [],
+    sessions, branches: new Map(), pending: new Map(), busy: new Set(), calls: [], opens: [], hold: undefined, fail: undefined, extraItems: [],
     skills: [], noShortcuts: false, usage: undefined, record: false, said: new Map(), modelError: undefined, bridges: new Map(),
     models: [
       { provider: "anthropic", id: "claude-opus-4-5", name: "Claude Opus 4.5", levels: ["off", "minimal", "low", "medium", "high", "xhigh"] },
@@ -144,6 +144,8 @@ web = createWebServer({
     return written(() => { world.sessions = world.sessions.map((row) => row.id === id ? { ...row, acknowledgedAt: Date.now(), ...(requestId ? { dismissedRequestId: requestId } : {}) } : row); });
   },
   async touch() {},
+  // Kept apart from `calls`: the user's own opens stamp quietly beside every other check's writes.
+  async open(id, expected) { world.opens.push(`${id}:${expected.piSessionId}`); },
   // Read at each detail, so a check can run without one.
   get shortcuts() { return world.noShortcuts ? [] : [{ key: "c", send: "/skill:commit", label: "Commit" }]; },
   async runShortcut(target, key, send) { world.calls.push(`shortcut:${target.managedId}:${key}:${send}`); },
@@ -2760,6 +2762,89 @@ const KIDS = () => [
   session("k3", { kind: "subagent", parentId: "a", status: "stopped", agentName: "old-scout", taskPreview: "done long ago", piSessionId: undefined, interaction: undefined }),
 ];
 const subs = (page) => page.locator(".subs-panel:visible");
+
+check("the user's own open stamps once with the displayed conversation; reload, Back, Forward and refreshes never stamp", async (page) => {
+  reset([session("a", { title: "Alpha", status: "running" }), session("b", { title: "Beta", status: "running" })]);
+  await open(page);
+  // Phone: a row navigates through its own link.
+  await rowOf(page, "Alpha").locator(".row-main").click();
+  await page.locator(".band-name", { hasText: "Alpha" }).waitFor();
+  await assertSoon(() => assert.deepEqual(world.opens, ["a:pi-a"]));
+  // Reload, Back, Forward, a restored URL and the detail poll are reads.
+  await page.reload();
+  await page.locator(".band-name", { hasText: "Alpha" }).waitFor();
+  await page.goBack();
+  await rowOf(page, "Beta").waitFor();
+  await page.goForward();
+  await page.locator(".band-name", { hasText: "Alpha" }).waitFor();
+  await open(page, "/#/s/b");
+  await page.locator(".band-name", { hasText: "Beta" }).waitFor();
+  await page.waitForTimeout(1_800);
+  assert.deepEqual(world.opens, ["a:pi-a"]);
+
+  // Split: a row switches sessions through `openSession()`, with the row's own conversation.
+  world.opens = [];
+  await desktop(page, async (wide) => {
+    await open(wide, "/#/s/a");
+    await wide.locator("#app .band-name", { hasText: "Alpha" }).waitFor();
+    change(() => { world.sessions = world.sessions.map((row) => row.id === "b" ? { ...row, piSessionId: "pi-b2" } : row); });
+    await wide.locator("#side .row-main", { hasText: "Beta" }).click();
+    await wide.locator("#app .band-name", { hasText: "Beta" }).waitFor();
+    await assertSoon(() => assert.deepEqual(world.opens, ["b:pi-b2"]));
+  });
+});
+
+check("a micro row opens its subagent without a stamp, and Open parent stamps the parent", async (page) => {
+  reset(LIST_KIDS());
+  await open(page);
+  await press(page, rowOf(page, "Project Notes").getByRole("button", { name: "Project Notes: subagents" }));
+  await press(page, microsOf(page, "Project Notes").first());
+  await page.waitForURL(/#\/s\/p\/a\/k1$/u);
+  await page.getByText("Read only").waitFor();
+  await page.waitForTimeout(200);
+  assert.deepEqual(world.opens, []);
+  await page.getByRole("button", { name: "Open parent" }).click();
+  await page.locator(".band-name", { hasText: "Project Notes" }).waitFor();
+  await assertSoon(() => assert.deepEqual(world.opens, ["p:pi-p"]));
+});
+
+check("a palette session entry, the next request and a board card each stamp once; a fork the list does not show yet is not stamped", async (page) => {
+  reset([session("a", { title: "Auth fix" }), session("b", { title: "Billing" }), session("q", { title: "First ask", status: "waiting", ...attention("ready", "r1", "One") })]);
+  await open(page, "/#/s/a");
+  await reply(page).waitFor();
+  assert.deepEqual(world.opens, [], "a restored URL does not stamp");
+  await page.locator(".chat-band").getByRole("button", { name: "Search" }).click();
+  await palField(page).fill("bill");
+  await palItem(page, /Billing/u).click();
+  await page.locator(".band-name", { hasText: "Billing" }).waitFor();
+  await assertSoon(() => assert.deepEqual(world.opens, ["b:pi-b"]));
+  await press(page, page.locator(".chat-band .next-request"));
+  await page.locator(".band-name", { hasText: "First ask" }).waitFor();
+  await assertSoon(() => assert.deepEqual(world.opens, ["b:pi-b", "q:pi-q"]));
+
+  world.opens = [];
+  reset(BOARD_FLEET());
+  await page.setViewportSize({ width: 810, height: 900 });
+  await open(page, "/#/board");
+  await lanes(page).nth(1).getByText("Project Notes").click();
+  await page.locator(".chat-band .band-name", { hasText: "Project Notes" }).waitFor();
+  await assertSoon(() => assert.deepEqual(world.opens, ["notes:pi-notes"]));
+
+  // The fork route answers before the snapshot lists the fork: no stamp is sent for a row the page cannot name.
+  world.opens = [];
+  reset([session("a", { title: "Project Notes" })]);
+  await page.setViewportSize(VIEWPORT);
+  await open(page, "/#/s/a");
+  await reply(page).waitFor();
+  stall();
+  await page.locator(".chat-band").getByRole("button", { name: "Search" }).click();
+  await palItem(page, /^Fork…/u).click();
+  await palette(page).getByRole("button", { name: "Fork", exact: true }).click();
+  await page.waitForFunction(() => /^#\/s\/fork\d+$/u.test(location.hash));
+  resume();
+  await page.waitForTimeout(300);
+  assert.deepEqual(world.opens, []);
+});
 
 check("↳N opens the subagent list; a child opens read only with its readout and conversation, and back returns", async (page) => {
   reset([session("a", { status: "running" }), ...KIDS()]);

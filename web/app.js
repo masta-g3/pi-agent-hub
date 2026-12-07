@@ -982,8 +982,24 @@ function stepSession(delta) {
 /** The state of a session's history entry opened from the list or the board: Back steps back, and names the board. */
 const entryFrom = () => ({ fromList: true, ...(pageView() === "board" ? { fromBoard: true } : {}) });
 
+/** Opens in flight, one per session. */
+const stamping = new Set();
+
+/**
+ * The user's own open of a parent counts as interaction, as attaching does in the dashboard: it leaves NEW and moves up
+ * in recency. Only for the row the snapshot displays, so a fork the list does not show yet is skipped rather than guessed.
+ * Quiet: an open is not a write the reader asked for, so a refusal shows nothing. Reload, Back and refreshes never call this.
+ */
+function stampOpen(id) {
+  const row = rows().find((session) => session.id === id);
+  if (!row || stamping.has(id)) return;
+  stamping.add(id);
+  void post(`/api/sessions/${id}/open`, { piSessionId: row.piSessionId }).finally(() => stamping.delete(id));
+}
+
 /** From a session, the new one takes its history entry, so Back still leads to the list. */
 function openSession(id) {
+  stampOpen(id);
   // The open session keeps its transcript and place; from one of its subagents the row returns to it.
   if (id === route() && !childRoute()) return;
   if (route()) history.replaceState(history.state, "", `#/s/${id}`);
@@ -1743,7 +1759,7 @@ function renderDetail() {
     sync(dock, [
       ["pill", "pill", chat?.newMessages && (() => h("button", { class: "pill", type: "button", onclick: goToEnd }, "New messages ↓"))],
       ["readonly", parent.id, () => h("div", { class: "readonly" }, h("span", { class: "live mono", "aria-hidden": "true" }, "↳"), h("span", { class: "grow" }, "Read only"),
-        h("button", { class: "btn", type: "button", onclick: openParent }, "Open parent"))],
+        h("button", { class: "btn", type: "button", onclick: (event) => { stampOpen(route()); openParent(event); } }, "Open parent"))],
     ]);
     followTranscript(body);
     renderCardSheet();
@@ -2960,6 +2976,7 @@ function openFromList(event) {
   const href = event.currentTarget.getAttribute("href");
   // Beside the chat a row switches sessions without stacking entries; from the board, `openSession()` decides the history entry.
   if (split() || pageView() === "board") { openSession(href.slice(4)); return; }
+  stampOpen(href.slice(4));
   history.pushState({ fromList: true }, "", href);
   onRoute();
 }

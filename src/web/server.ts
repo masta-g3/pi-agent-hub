@@ -57,6 +57,8 @@ export interface WebServerDeps {
   /** Resolves with the registry change when the row changed, so the web can offer Undo. */
   acknowledge(sessionId: string, requestId: string | undefined, dismiss: boolean, expected: { piSessionId?: string }): Promise<RegistryChange | void>;
   touch(sessionId: string): Promise<void>;
+  /** The user's own open of a parent: stamps it inside the registry lock only while it is the conversation the page displayed. */
+  open(sessionId: string, expected: { piSessionId?: string }): Promise<void>;
   /** Configured dashboard shortcuts, offered as buttons and run through the guarded shortcut request. */
   shortcuts?: readonly WebShortcut[];
   runShortcut?(target: InteractionTarget, key: string, send: string): Promise<void>;
@@ -220,7 +222,7 @@ export function createWebServer(deps: WebServerDeps): WebServer {
     if (!origin) throw new HttpError(403, "Host not allowed");
     const url = new URL(req.url ?? "/", origin);
     const path = url.pathname;
-    const sessionRoute = /^\/api\/sessions\/([a-zA-Z0-9_-]{1,128})(?:\/(answer|reply|read|conversation|next|shortcut|stop|resume|restart|fork|rename|group|delete|archive|backlog|restore|model|models))?$/u.exec(path);
+    const sessionRoute = /^\/api\/sessions\/([a-zA-Z0-9_-]{1,128})(?:\/(answer|reply|read|open|conversation|next|shortcut|stop|resume|restart|fork|rename|group|delete|archive|backlog|restore|model|models))?$/u.exec(path);
 
     // A subagent's read-only view: a GET under its parent, and never a target of any write route.
     const childRoute = /^\/api\/sessions\/([a-zA-Z0-9_-]{1,128})\/agents\/([a-zA-Z0-9_-]{1,128})(\/conversation)?$/u.exec(path);
@@ -426,6 +428,13 @@ export function createWebServer(deps: WebServerDeps): WebServer {
         return write(res, () => remove(session.id, title, expected), async () => {}, undefined, true);
       }
       throw new HttpError(404, "Not found");
+    }
+
+    if (sessionRoute[2] === "open") {
+      if (body.piSessionId !== undefined && typeof body.piSessionId !== "string") throw new HttpError(400, "Invalid target");
+      const expected = { piSessionId: body.piSessionId as string | undefined };
+      if (session.piSessionId !== expected.piSessionId) throw new HttpError(409, "Session changed; reload the page");
+      return write(res, () => deps.open(session.id, expected), async () => {}, undefined, true);
     }
 
     if (sessionRoute[2] === "read") {

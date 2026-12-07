@@ -195,11 +195,18 @@ export class SessionsController {
     return change;
   }
 
-  async touchSession(id: string, now = Date.now()): Promise<void> {
-    await this.mutateRegistry((latest) => ({
-      ...latest,
-      sessions: latest.sessions.map((session) => session.id === id ? markInteracted(session, now) : session),
-    }));
+  /** `expected` (the web open) refuses a missing, replaced or subagent latest row inside the mutation. */
+  async touchSession(id: string, now = Date.now(), expected?: ParentTarget): Promise<void> {
+    let failure: string | undefined;
+    await this.mutateRegistry((latest) => {
+      failure = expected ? parentTargetFailure(latest.sessions.find((session) => session.id === id), expected, "open") : undefined;
+      if (failure) return latest;
+      return {
+        ...latest,
+        sessions: latest.sessions.map((session) => session.id === id ? markInteracted(session, now) : session),
+      };
+    });
+    if (failure) throw new Error(failure);
   }
 
   /** `expected` rejects a missing, replaced or subagent latest row inside the mutation, as `moveSessionToBucket` does. */
