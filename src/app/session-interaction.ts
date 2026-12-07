@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { RuntimeSession } from "../core/types.js";
-import type { ConversationPage } from "../core/conversation.js";
+import type { ConversationPage, ConversationRead } from "../core/conversation.js";
 import { requestSessionInteraction, type AnswerInput, type InteractionIdentity, type InteractionRequest, type InteractionTarget, type MessageDelivery, type SessionInteractionState, type SessionModels, type ThinkingLevelName } from "../core/session-interaction.js";
 export type { AnswerInput, InteractionTarget, PendingQuestion, SessionInteractionState } from "../core/session-interaction.js";
 
@@ -12,8 +12,11 @@ const envelope = (target: InteractionTarget) => ({ ...target, version: 1 as cons
 export async function loadSessionInteractionState(target: InteractionTarget): Promise<SessionInteractionState> {
   return await requestSessionInteraction({ ...envelope(target), kind: "state" }) as SessionInteractionState;
 }
-export async function loadSessionConversation(target: InteractionTarget, options: { before?: string; branchId?: string; limit?: number } = {}): Promise<ConversationPage> {
-  return await requestSessionInteraction({ ...envelope(target), kind: "read", ...options }) as ConversationPage;
+/** With `since`, the answer may be unchanged instead of a page; without it, it is always a page. */
+export async function loadSessionConversation(target: InteractionTarget, options?: { before?: string; branchId?: string; limit?: number }): Promise<ConversationPage>;
+export async function loadSessionConversation(target: InteractionTarget, options?: { before?: string; branchId?: string; limit?: number; since?: string }): Promise<ConversationRead>;
+export async function loadSessionConversation(target: InteractionTarget, options: { before?: string; branchId?: string; limit?: number; since?: string } = {}): Promise<ConversationRead> {
+  return await requestSessionInteraction({ ...envelope(target), kind: "read", ...options }) as ConversationRead;
 }
 export async function submitSessionAnswer(target: InteractionTarget, toolCallId: string, answers: AnswerInput[]): Promise<void> {
   await requestSessionInteraction({ ...envelope(target), kind: "submit-answer", toolCallId, answers });

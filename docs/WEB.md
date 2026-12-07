@@ -18,7 +18,7 @@ Below 760 points, as on a phone, the list and a session each take the screen. Sh
 - The 20 newest archived sessions sit in a folded **ARCHIVED** section at the end. Backlogged sessions sit in a folded **BACKLOG** section before it; they are not counted as requests.
 - From 900 points wide, the open session is marked in the list, and choosing another one switches without leaving the list. The button beside **Hub** hides the list, and the same button in the session header brings it back; the choice is kept on that device. Sheets open as centered dialogs from 700 points, and a click outside one closes it.
 - `]` opens the next session with a request after the open one, in list order, and wraps; with none, a short line says so. In the chat band, **?N ›** in the warning color shows while other sessions have requests and does the same; `]` does nothing in a subagent's view, and below 760 points that view leaves **?N ›** out so both names fit; **Next request** in **All actions** still works there. Both count only the rows the list shows, after filters and folded tiers, as the dashboard's next request counts visible rows.
-- The bell subscribes the device to a notification for each new request. Tapping a notification opens that session.
+- The bell subscribes the device to a notification for each new request. Tapping a notification opens that session. Once a request is answered or marked read anywhere, its notification goes away the next time the page receives an update or comes to the front; notifications for open requests stay.
 
 ### Answer a question
 

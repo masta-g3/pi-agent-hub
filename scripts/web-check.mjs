@@ -58,7 +58,7 @@ const QUESTION = { toolCallId: "call-1", params: { questions: [{ question: "Whic
 function reset(sessions) {
   world = {
     sessions, branches: new Map(), pending: new Map(), busy: new Set(), calls: [], hold: undefined, fail: undefined, extraItems: [],
-    skills: [], noShortcuts: false, usage: undefined, record: false, said: new Map(), modelError: undefined, bridges: new Map(),
+    skills: [], noShortcuts: false, reads: [], usage: undefined, record: false, said: new Map(), modelError: undefined, bridges: new Map(),
     models: [
       { provider: "anthropic", id: "claude-opus-4-5", name: "Claude Opus 4.5", levels: ["off", "minimal", "low", "medium", "high", "xhigh"] },
       { provider: "anthropic", id: "claude-sonnet-5", levels: ["off", "low", "medium", "high"] },
@@ -106,8 +106,12 @@ web = createWebServer({
       if (world.readDelayMs) await new Promise((resolve) => setTimeout(resolve, world.readDelayMs));
       if (options.before && world.failEarlier) throw world.failEarlier;
       if (options.branchId !== undefined && options.branchId !== "branch") throw new Error("Conversation branch changed");
-      const page = readConversation(world.branches.get(target.managedId) ?? [], { branchId: "branch", before: options.before, limit: 20 });
-      return options.before ? page : { ...page, items: [...page.items, ...world.extraItems] };
+      const read = readConversation(world.branches.get(target.managedId) ?? [], { branchId: "branch", before: options.before, limit: 20 });
+      const page = options.before ? read : { ...read, items: [...read.items, ...world.extraItems] };
+      // As the bridge does: the newest page the reader already holds comes back without items.
+      const result = options.since !== undefined && options.since === `${page.branchId}:${page.revision}` ? { branchId: page.branchId, revision: page.revision, unchanged: true } : page;
+      world.reads.push({ id: target.managedId, options, result });
+      return result;
     } finally { world.openReads -= 1; }
   },
   async submitAnswer(target, toolCallId, answers) {
@@ -408,6 +412,45 @@ check("the chat chip and the palette offer Mark read for the same sessions", asy
     await page.keyboard.press("Escape");
     await palette(page).waitFor({ state: "detached" });
   }
+});
+
+/** A service worker registration whose notifications the check lists and watches close; the page reads it as the real one. */
+async function stubNotifications(page) {
+  await page.addInitScript(() => {
+    // The page loads after about:blank, which has no service worker container.
+    if (!navigator.serviceWorker) return;
+    window.shown = [];
+    window.closedTags = [];
+    window.notify = (tag) => window.shown.push({ tag, close() { window.closedTags.push(tag); window.shown = window.shown.filter((n) => n !== this); } });
+    navigator.serviceWorker.getRegistration = async () => ({ getNotifications: async () => [...window.shown] });
+  });
+}
+
+check("a snapshot closes notifications for requests no longer open, and keeps the rest", async (page) => {
+  reset([session("ask", { status: "waiting", ...attention("question", "r1", "Which layout?") }), session("hand", { status: "waiting", ...attention("ready", "r2", "Plan is ready") })]);
+  await stubNotifications(page);
+  await open(page);
+  await page.locator(".fleet-row").first().waitFor();
+  await page.evaluate(() => { window.notify("ask:r1"); window.notify("hand:r2"); window.notify("hand:r0"); });
+  // r1 is answered elsewhere: the next snapshot no longer shows it open.
+  change(() => { world.sessions = world.sessions.map((row) => row.id === "ask" ? { ...row, dismissedRequestId: "r1", status: "idle" } : row); });
+  await page.waitForFunction(() => window.closedTags.includes("ask:r1"));
+  assert.deepEqual((await page.evaluate(() => window.closedTags)).sort(), ["ask:r1", "hand:r0"]);
+  assert.deepEqual(await page.evaluate(() => window.shown.map((n) => n.tag)), ["hand:r2"]);
+});
+
+check("becoming visible closes notifications for requests no longer open", async (page) => {
+  reset([session("hand", { status: "waiting", ...attention("ready", "r2", "Plan is ready") })]);
+  await stubNotifications(page);
+  await open(page);
+  await page.locator(".fleet-row").first().waitFor();
+  await page.waitForTimeout(300);
+  // A push for a request already read elsewhere arrived while the page was in the background.
+  await page.evaluate(() => { window.notify("hand:r2"); window.notify("gone:r9"); });
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await page.waitForFunction(() => window.closedTags.length > 0);
+  assert.deepEqual(await page.evaluate(() => window.closedTags), ["gone:r9"]);
+  assert.deepEqual(await page.evaluate(() => window.shown.map((n) => n.tag)), ["hand:r2"]);
 });
 
 check("a silent stream shows Reconnecting, blocks Send, then recovers", async (page) => {
@@ -781,6 +824,33 @@ check("a new message appears on the open screen and the view follows it", async 
   await page.waitForTimeout(100);
   assert.ok(await fromEnd(page) <= 2, "the view follows a new message");
   assert.equal(new URL(page.url()).hash, "#/s/a");
+});
+
+check("an unchanged conversation's poll carries since and gets no items, and a new message still arrives", async (page) => {
+  reset([session("a")]);
+  fill("a", 30);
+  await openChat(page);
+  await scrollTo(page, 300);
+  const details = [];
+  page.on("response", async (response) => { if (/\/api\/sessions\/a(\?|$)/u.test(response.url())) details.push({ url: response.url(), body: await response.json() }); });
+  world.reads.length = 0;
+  await page.waitForTimeout(3_400);
+  const polls = world.reads.filter((read) => !read.options.before);
+  assert.ok(polls.length >= 2, `polled ${polls.length} times`);
+  for (const read of polls) {
+    assert.match(read.options.since ?? "", /^branch:[0-9a-f]{24}$/u, "the poll names the page it holds");
+    assert.equal(read.result.unchanged, true);
+  }
+  assert.ok(details.length >= 2 && details.every(({ url, body }) => url.includes("since=") && body.conversation.unchanged && !("items" in body.conversation)), JSON.stringify(details.map((d) => d.url)));
+  assert.ok(details.every(({ body }) => Buffer.byteLength(JSON.stringify(body.conversation)) < 1024));
+  assert.equal(await turns(page).count(), 20, "the transcript stays");
+  assert.equal(await page.evaluate(() => window.scrollY), 300, "the reader keeps their place");
+  // A new message changes the revision: the next poll returns the page and shows it.
+  say("a", "assistant", "After the quiet");
+  await page.locator(".pill").waitFor({ timeout: 3_000 });
+  await scrollTo(page, 100_000);
+  await turnWith(page, "After the quiet").waitFor();
+  assert.equal(world.reads.filter((read) => !read.options.before && !read.result.unchanged).length >= 1, true);
 });
 
 check("a new message taller than the screen is shown from its first line", async (page) => {

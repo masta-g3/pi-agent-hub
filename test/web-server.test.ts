@@ -58,7 +58,8 @@ async function withServer(fn: (h: Harness) => Promise<void>, sessions: RuntimeSe
     async loadConversation(target, options) {
       h.calls.push(`read:${target.instanceId}:${JSON.stringify(options ?? {})}`);
       if (h.fail) throw h.fail;
-      return options?.before
+      if (options && "since" in options && (h as unknown as { unchanged?: boolean }).unchanged) return { branchId: "b", revision: "r", unchanged: true as const };
+      return options && "before" in options
         ? { branchId: "b", revision: "r", items: [{ id: "0", role: "user", text: "Earlier" }] }
         : { branchId: "b", revision: "r", before: "1", items: [{ id: "1", role: "assistant", text: "Hello", toolCallId: "x", at: 1_700_000_000_000 }, { id: "2", role: "user", text: "Long", truncated: true }] };
     },
@@ -205,6 +206,31 @@ test("session detail returns formatted questions and the newest page of the conv
     ] });
     assert.equal((await (await fetch(`${h.base}/api/sessions/ask?conversation=0`)).json() as any).conversation, undefined);
     assert.equal((await fetch(`${h.base}/api/sessions/missing`)).status, 404);
+  });
+});
+
+test("an open chat's poll forwards since, and an unchanged conversation comes back without items", async () => {
+  await withServer(async (h) => {
+    const deps = h as unknown as { unchanged?: boolean };
+    deps.unchanged = true;
+    const body = await (await fetch(`${h.base}/api/sessions/ask?since=b%3Ar`)).json() as any;
+    assert.deepEqual(h.calls, ['read:inst-1:{"since":"b:r"}']);
+    assert.deepEqual(body.conversation, { branchId: "b", revision: "r", unchanged: true });
+    assert.ok(Buffer.byteLength(JSON.stringify(body.conversation)) < 1024);
+    // The rest of the detail still comes fresh: the pending question and delivery state.
+    assert.equal(body.interaction.pending[0].toolCallId, "call-1");
+    // A changed conversation, or an extension that ignores since, answers with the page.
+    deps.unchanged = false;
+    assert.equal((await (await fetch(`${h.base}/api/sessions/ask?since=b%3Ar`)).json() as any).conversation.items.length, 2);
+    // A child view forwards it too.
+    h.calls.length = 0;
+    h.sessions = [asking(), CHILD];
+    await fetch(`${h.base}/api/sessions/ask/agents/kid?since=b%3Ar`);
+    assert.ok(h.calls.includes('read:inst-kid:{"since":"b:r"}'), h.calls.join("\n"));
+    // An overlong token is refused before any read.
+    h.calls.length = 0;
+    assert.equal((await fetch(`${h.base}/api/sessions/ask?since=${"x".repeat(257)}`)).status, 400);
+    assert.deepEqual(h.calls, []);
   });
 });
 

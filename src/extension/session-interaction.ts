@@ -4,7 +4,7 @@ import { createConnection, createServer, type Socket } from "node:net";
 import { dirname } from "node:path";
 import { isErrno } from "../core/atomic-json.js";
 import { effectiveDashboardShortcuts } from "../core/config.js";
-import { conversationText, lastAssistantText, questionCallArguments, readConversation } from "../core/conversation.js";
+import { conversationText, conversationToken, lastAssistantText, questionCallArguments, readConversation } from "../core/conversation.js";
 import { LAST_MESSAGE_CHARS, SKILL_DESCRIPTION_CHARS, SKILL_LIST_MAX, SKILL_NAME, OPTION_PREVIEW_BYTE_CAP, INTERACTION_BYTE_CAP, INTERACTION_TIMEOUT_MS, DELIVERY_UNCONFIRMED, interactionSocketPath, isObject, isWriteRequest, parseInteractionRequest, parsePendingQuestions, sameInteractionTarget, sessionModels, thinkingLevels, type InteractionRequest, type InteractionResponse, type InteractionResult, type InteractionTarget, type PendingQuestion, type PiModelInfo, type SessionInteractionState, type SessionSkill, type ThinkingLevelName } from "../core/session-interaction.js";
 
 function boundedPreview(source: string, bytes: number): string | undefined {
@@ -186,7 +186,10 @@ export async function startSessionInteraction(adapter: InteractionAdapter) {
       if (request.branchId !== undefined && request.branchId !== branchId) throw new Error("Conversation branch changed");
       const branch = [...adapter.getBranch()];
       checkRequest();
-      return readConversation(branch, { branchId: generation, before: request.before, limit: request.limit });
+      const page = readConversation(branch, { branchId: generation, before: request.before, limit: request.limit });
+      // The reader already holds this newest page: answer without the items, so nothing large is serialised.
+      if (request.since === conversationToken(page)) return { branchId: page.branchId, revision: page.revision, unchanged: true };
+      return page;
     }
     if (request.kind === "state") {
       const pending = structuredClone(pendingQuestions());
