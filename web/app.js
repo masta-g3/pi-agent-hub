@@ -472,15 +472,27 @@ function receiptLine(sessionId) {
 
 const manyGroups = () => new Set(rows().map((row) => row.group)).size > 1;
 
+/**
+ * The step as the dashboard's roster names it (`rosterStep()`): the live mode's short in the step short's place, checked
+ * when the producer marks the step complete. A row's `step` is the label, kept only without a short; a child's is its short.
+ */
+const stepLabel = (item) => {
+  const name = item.mode ?? (item.stepShort || item.step);
+  return name && `${name}${item.stepDone ? "✓" : ""}`;
+};
+/** The step label as a span: the mode is a control's state, so it reads in accent. */
+const stepSpan = (item, cls = "step mono") => h("span", { class: `${cls}${item.mode ? " mode" : ""}` }, stepLabel(item));
+
 /** The title line's right side, in the dashboard's order: `↳N`, hidden child requests, model tag, step short, age. */
 function titleFacts(session, withStep = true) {
-  // A stepper line names the step, so the title does not repeat it.
-  const step = withStep && (session.closure ? CLOSURE_LABELS[session.closure] : !session.stepper && (session.stepShort || session.step));
+  // A stepper line names the step, so the title does not repeat it; a mode it does not name stays, as on the dashboard.
+  const closure = withStep && session.closure && CLOSURE_LABELS[session.closure];
+  const step = withStep && !closure && (!session.stepper || session.mode) && stepLabel(session);
   return [
     session.runningSubagents ? h("span", { class: "live mono" }, `↳${session.runningSubagents}`) : undefined,
     session.hiddenChildRequests ? h("span", { class: "request" }, `?${session.hiddenChildRequests} child`) : undefined,
     session.modelTag && h("span", { class: "tag mono" }, session.modelTag),
-    step && h("span", { class: `step${session.closure ? "" : " mono"}` }, step),
+    closure ? h("span", { class: "step" }, closure) : step && stepSpan(session),
     session.age && h("span", { class: "age" }, session.age),
   ];
 }
@@ -492,7 +504,12 @@ function meter(completed, total, warn = false) {
     Array.from({ length: METER_CELLS }, (_, index) => h("i", { class: index < filled ? "on" : undefined })));
 }
 
-const taskCount = (progress) => `${progress.completed}/${progress.total}`;
+/** `n/m`, and the lens's unit for a session without a workflow rail, as the dashboard's WHERE: `2/6 committed`. */
+const taskUnit = (progress, session) => progress.unit && session && !session.steps?.length ? progress.unit : undefined;
+const taskCount = (progress, session) => {
+  const unit = taskUnit(progress, session);
+  return [`${progress.completed}/${progress.total}`, unit && h("span", { class: "unit" }, ` ${unit}`)];
+};
 
 /** A lens list's head meter: one cell per item, in its state, when the items are the whole list; else the eight-cell meter. */
 const LIST_CELLS = { done: "on", active: "on now", attention: "on ask", skipped: "on skip" };
@@ -537,8 +554,11 @@ function statusRow(session, ask, board) {
     board ? undefined : h("span", { class: "row-label step-name" }, session.stepper.label),
     h("span", { class: "row-value text" }, board === "unnamed" ? h("span", { class: "step-name inline" }, session.stepper.label) : undefined, stepperNodes(session.stepper, board ? "wrap" : "compact")));
   const line = session.line;
-  const progress = session.progress && h("span", { class: "row-tasks", role: "img", "aria-label": `${session.progress.completed} of ${session.progress.total} done` },
-    meter(session.progress.completed, session.progress.total), h("span", { class: "count", "aria-hidden": "true" }, taskCount(session.progress)));
+  const unit = session.progress && taskUnit(session.progress, session);
+  const progress = session.progress && h("span", { class: "row-tasks", role: "img", "aria-label": `${session.progress.completed} of ${session.progress.total} ${unit ?? "done"}` },
+    meter(session.progress.completed, session.progress.total), h("span", { class: "count", "aria-hidden": "true" }, taskCount(session.progress, session)));
+  // A board card with nothing else to say recaps the producer's activity, as the dashboard's board does.
+  if (board && !line && session.activity) return h("div", { class: "status-line" }, h("span", { class: "row-value text recap" }, h("span", { class: "one-line" }, session.activity)), progress);
   // A working agent with nothing else to say is thinking, as the chat's activity line says.
   const thinking = !line && session.work && h("span", { class: "row-value thinking" }, "Thinking");
   if (!line && !thinking && !progress) return undefined;
@@ -559,7 +579,7 @@ function microRow(parent, child) {
     h("span", { class: `glyph${live ? " live" : child.status === "error" ? " fault" : ""}`, title: word, "aria-hidden": "true" }, STATUS_GLYPHS[child.status] ?? "·"),
     h("span", { class: "sr" }, `${word}, `),
     h("span", { class: "micro-name" }, child.name),
-    child.step && h("span", { class: "step mono" }, child.step),
+    child.step && stepSpan(child),
     child.text && h("span", { class: "micro-text" }, child.text)));
 }
 
@@ -635,11 +655,13 @@ function fitRows(root) {
     if (!crowded.length) break;
     for (const head of crowded) head.classList.add(drop);
   }
-  // The task meter ends the status line only while the value keeps as much room.
-  const lines = [...root.querySelectorAll(".status-line:has(.row-tasks)")];
-  for (const line of lines) line.classList.remove("drop-tasks");
-  const tight = lines.filter((line) => { const value = line.querySelector(".row-value > :first-child"); return value && !roomy(value); });
-  for (const line of tight) line.classList.add("drop-tasks");
+  // The task meter ends the status line only while the value keeps as much room; its unit goes first.
+  let lines = [...root.querySelectorAll(".status-line:has(.row-tasks)")];
+  for (const line of lines) line.classList.remove("drop-unit", "drop-tasks");
+  for (const drop of ["drop-unit", "drop-tasks"]) {
+    lines = lines.filter((line) => { const value = line.querySelector(".row-value > :first-child"); return value && !roomy(value); });
+    for (const line of lines) line.classList.add(drop);
+  }
 }
 
 const answered = (question, entry) => Boolean(entry.text.trim()) || (question.multiSelect ? entry.selected.size > 0 : entry.option !== undefined);
@@ -805,9 +827,12 @@ function inlineActions(session) {
     noteControl(entry, `note:${session.id}:${step}`));
 }
 
-/** One search over what a row shows: title, group, ticket, subtitle, step and request. */
+/**
+ * One search over what a row shows, plus the dashboard filter's terms (`search`: repos, agent and task, ticket copy,
+ * the producer's activity, lens DOING and stage labels).
+ */
 function matches(session, query) {
-  const haystack = [session.title, session.group, session.ticketId, session.subtitle, session.step, session.attention?.text].filter(Boolean).join("\n").toLowerCase();
+  const haystack = [session.title, session.group, session.ticketId, session.subtitle, session.step, session.attention?.text, ...session.search].filter(Boolean).join("\n").toLowerCase();
   return haystack.includes(query);
 }
 
@@ -1486,11 +1511,10 @@ const tokenCount = (n) => n >= 1e6 ? `${+(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `$
 const stateTone = (session) => session.attention ? "request" : session.status;
 const stateWord = (session) => session.attention ? KIND_LABELS[session.attention.kind] : STATUS_WORDS[session.status] ?? session.status;
 
-/** The workflow position: the active step's short code and its place, `RV` and `3/5`. */
+/** The workflow position: the step label (`stepLabel()`) and its place, `RV` and `3/5`, kept when the step is complete. */
 function stepPosition(session) {
-  const at = session.steps?.findIndex((step) => step.state === "active") ?? -1;
-  const name = session.stepShort || session.step;
-  return name ? { name, at: at >= 0 ? at + 1 : undefined, of: session.steps?.length } : undefined;
+  const name = stepLabel(session);
+  return name ? { name, mode: Boolean(session.mode), at: session.stepAt, of: session.steps?.length } : undefined;
 }
 
 /**
@@ -1531,9 +1555,11 @@ function syncReadout(root, session, card, key, writable) {
   sync(summary, [
     ["state", JSON.stringify([stateTone(session), stateWord(session), session.status, session.attention?.kind]), () => h("span", { class: "ro-seg ro-state", "data-fact": "state" },
       h("span", { class: `ro-glyph is-${stateTone(session)}`, "aria-hidden": "true" }, session.attention ? KIND_GLYPHS[session.attention.kind] : STATUS_GLYPHS[session.status]), stateWord(session))],
-    ["step", JSON.stringify(step ?? null), step && (() => h("span", { class: "ro-seg ro-step mono", "data-fact": "step" }, step.name, step.at && h("span", { class: "ro-pos" }, ` ${step.at}/${step.of}`)))],
-    ["tasks", JSON.stringify(session.progress ?? null), session.progress && (() => h("span", { class: "ro-seg ro-tasks", "data-fact": "tasks" },
-      h("span", { class: "ro-cells" }, meter(session.progress.completed, session.progress.total)), h("span", { class: "count" }, taskCount(session.progress))))],
+    // The readout owns the mode: its short here, its full name as the title.
+    ["step", JSON.stringify([step ?? null, step?.mode && card?.mode]), step && (() => h("span", { class: "ro-seg ro-step mono", "data-fact": "step", title: step.mode ? card?.mode : undefined },
+      step.mode ? h("span", { class: "mode" }, step.name) : step.name, step.at && step.of && h("span", { class: "ro-pos" }, ` ${step.at}/${step.of}`)))],
+    ["tasks", JSON.stringify([session.progress ?? null, Boolean(session.steps?.length)]), session.progress && (() => h("span", { class: "ro-seg ro-tasks", "data-fact": "tasks" },
+      h("span", { class: "ro-cells" }, meter(session.progress.completed, session.progress.total)), h("span", { class: "count" }, taskCount(session.progress, session))))],
     ["ctx", JSON.stringify(use ?? null), use && (() => h("span", { class: `ro-seg ro-ctx${high ? " warn" : ""}`, "data-fact": "context", title: `Context window: ${tokenCount(use.tokens)} of ${tokenCount(use.window)} tokens` },
       h("span", { class: "ro-label" }, "CTX"), h("span", { class: "ro-ctx-cells" }, meter(use.percent, 100, high)), h("span", { class: "count" }, `${use.percent}%`)))],
     ["chev", String(dropped), () => h("span", { class: "ro-chev", "aria-hidden": "true" }, dropped ? "▴" : "▾")],
@@ -2203,7 +2229,7 @@ function cardBody(live, card, memo, showSubs, details) {
   const rail = [
     live.steps?.length && h("span", { class: "rail", "aria-label": "Workflow" }, marks(live.steps, "short")),
     card.stages?.length && h("span", { class: "rail", "aria-label": "Stages" }, marks(card.stages, "label")),
-    [card.pass && `pass ${card.pass}`, card.summary, card.mode].filter(Boolean).join(" · ") || undefined,
+    [card.pass && `pass ${card.pass}`, card.summary].filter(Boolean).join(" · ") || undefined,
   ].filter(Boolean);
   const place = [card.repo, card.branch && `⎇ ${card.branch}`].filter(Boolean).join(" · ");
   if (rail.length || place) fields.push(field("WHERE", h("p", { class: "card-where" },
