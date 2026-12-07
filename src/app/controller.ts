@@ -11,6 +11,7 @@ import { ARCHIVE_PRUNE_AFTER_MS, closeBucket, moveToBucket, restoreBucket, sessi
 import { assignGroupOrder, compareSessionPriority, nextOrderInGroup, orderedSessions } from "../core/session-order.js";
 import { createSessionTreeIndex, orderedSessionRows, isSubagentSession, sessionCascadeIds } from "../core/session-tree.js";
 import { readPiSessionName } from "../core/pi-session-name.js";
+import { readRequestId, visibleAttention } from "../core/unread.js";
 import { applyComputedStatus, computeStatus, isFreshHeartbeat, markAcknowledged, markInteracted } from "../core/status.js";
 import { sessionPresence, sessionPresenceSnapshot, type TmuxPresence, type TmuxPresenceResult } from "../core/tmux.js";
 import type { SessionsRegistry, ManagedSession, RuntimeSession, PiAgentHubContextV1, RuntimeStatusEvidence, SessionBucket, SessionClosure, WorkflowModeDisplay, WorktreeLifecycleSnapshot } from "../core/types.js";
@@ -173,13 +174,18 @@ export class SessionsController {
    * for callers that acted on an older view; without it both are a silent no-op.
    */
   async acknowledgeSession(id: string, now = Date.now(), requestId?: string, dismiss = false, expected?: { piSessionId?: string }): Promise<RegistryChange | undefined> {
-    if (requestId !== undefined) {
-      const runtime = this.sessionsWithMetadata().find((session) => session.id === id);
-      if ((runtime?.status !== "waiting" && runtime?.status !== "idle") || runtime.context?.attention?.requestId !== requestId) {
-        if (expected) throw new Error("Request changed; reload the page");
-        return undefined;
-      }
+    const runtime = this.sessionsWithMetadata().find((session) => session.id === id);
+    const stale = requestId !== undefined
+      ? (runtime?.status !== "waiting" && runtime?.status !== "idle") || runtime.context?.attention?.requestId !== requestId
+      // A caller that showed no request must not read one that arrived since.
+      : expected !== undefined && runtime !== undefined && visibleAttention(runtime)?.requestId !== undefined;
+    if (stale) {
+      if (expected) throw new Error("Request changed; reload the page");
+      return undefined;
     }
+    // An idle row is read only for a request it shows; a handoff opened by any path records its ID.
+    const allowIdle = requestId !== undefined || (runtime !== undefined && visibleAttention(runtime) !== undefined);
+    const readId = runtime ? readRequestId(runtime, requestId, dismiss) : undefined;
     let failure: string | undefined;
     const change = await this.mutateRegistry((latest) => {
       if (expected && latest.sessions.find((session) => session.id === id)?.piSessionId !== expected.piSessionId) {
@@ -188,7 +194,7 @@ export class SessionsController {
       }
       return {
         ...latest,
-        sessions: latest.sessions.map((session) => session.id === id ? markAcknowledged(session, now, requestId !== undefined, dismiss ? requestId : undefined) : session),
+        sessions: latest.sessions.map((session) => session.id === id ? markAcknowledged(session, now, allowIdle, readId) : session),
       };
     });
     if (failure) throw new Error(failure);

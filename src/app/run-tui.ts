@@ -513,7 +513,8 @@ export async function runTui(): Promise<void> {
     dashboardEnv,
     ownPane: () => process.env.TMUX_PANE,
     insideTmux: () => Boolean(process.env.TMUX),
-    sessions: () => controller.snapshot().registry.sessions,
+    // Runtime rows: pin focus reads a request the row shows, as Enter does.
+    sessions: () => controller.snapshot().sessions,
     selectedSessionId: () => view?.selectedSessionTarget,
     revealSession: (sessionId) => view.revealSession(sessionId),
     acknowledgeSession: async (sessionId, requestId) => { await mutateRegistry(() => controller.acknowledgeSession(sessionId, Date.now(), requestId)); },

@@ -262,6 +262,21 @@ test("existing idle pin acknowledges only the exact active delivered request", a
   before(value.events, "ack:api:req-2", "focus:%2");
 });
 
+test("pin focus reads an idle row's unread handoff after its announcement expired", async (t) => {
+  const handoff = { ...session("api", "idle"), acknowledgedAt: 5, context: { version: 1 as const, updatedAt: 10, attention: { requestId: "req-r", kind: "ready" as const, text: "Review" } } };
+  const value = await harness(t, { sessions: [handoff], initial: [{ session: "pi-agent-hub-api" }] });
+  await waitFor(() => value.lifecycle.snapshot().pins.length === 1);
+  value.events.length = 0;
+  assert.deepEqual(await value.lifecycle.pin("api"), { kind: "focused", session: "pi-agent-hub-api", slot: 1 });
+  before(value.events, "reveal:api", "ack:api");
+
+  const read = { ...handoff, dismissedRequestId: "req-r" };
+  value.sessions.splice(0, 1, read);
+  value.events.length = 0;
+  await value.lifecycle.pin("api");
+  assert.equal(value.events.some((event) => event.startsWith("ack:")), false, "nothing unread, nothing to read");
+});
+
 test("new pin does not acknowledge and keeps cockpit focus", async (t) => {
   const waiting = session("api", "waiting");
   const value = await harness(t, { sessions: [waiting] });

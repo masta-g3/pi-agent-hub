@@ -323,7 +323,21 @@ test("mark read dismisses only the request and conversation the card displayed",
     h.calls.length = 0;
     h.sessions = [asking({ context: undefined })];
     assert.equal((await h.post("/api/sessions/ask/read", { piSessionId: "pi-1" })).status, 200);
-    assert.deepEqual(h.calls, ["ack:ask:undefined:false:pi-1"]);
+    assert.deepEqual(h.calls, ["ack:ask:undefined:true:pi-1"]);
+  });
+});
+
+test("mark read follows the dashboard rule: it refuses a row already read and accepts a new blocker on a row read before", async () => {
+  await withServer(async (h) => {
+    h.sessions = [asking({ status: "idle", acknowledgedAt: 50, context: undefined })];
+    const read = await h.post("/api/sessions/ask/read", { piSessionId: "pi-1" });
+    assert.equal(read.status, 409);
+    assert.match(((await read.json()) as { error: string }).error, /no unread attention/);
+    assert.deepEqual(h.calls, []);
+
+    h.sessions = [asking({ status: "idle", acknowledgedAt: 50, context: { version: 1, updatedAt: 10, attention: { requestId: "req-b", kind: "blocked", text: "Need access" } } })];
+    assert.equal((await h.post("/api/sessions/ask/read", { piSessionId: "pi-1", requestId: "req-b" })).status, 200);
+    assert.deepEqual(h.calls, ["ack:ask:req-b:true:pi-1"]);
   });
 });
 

@@ -189,7 +189,7 @@ test("reorderSelected stays within the selected priority and activity tie", asyn
       sessions: [
         session("error", { id: "error", title: "error", order: 0 }),
         session("idle", { id: "idle-a", title: "idle-a", order: 1, lastActivityAt: 200 }),
-        session("waiting", { id: "idle-b", title: "idle-b", order: 2, lastActivityAt: 100, acknowledgedAt: 50 }),
+        session("idle", { id: "idle-b", title: "idle-b", order: 2, lastActivityAt: 100, acknowledgedAt: 50 }),
       ],
     };
     await updateRegistry(() => registry);
