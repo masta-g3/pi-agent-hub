@@ -9,12 +9,20 @@ export function startRefreshLoop(
   controller: SessionsController,
   tui: { requestRender(): void },
   afterRefresh?: (snapshot: ReturnType<SessionsController["snapshot"]>) => void | Promise<void>,
+  /** Receives each failed tick's message, and `undefined` after a tick succeeds. */
+  reportFailure?: (message: string | undefined) => void,
 ): RefreshLoopHandle {
   let inFlight: Promise<void> | undefined;
 
   const tick = async () => {
-    await controller.refresh();
-    await afterRefresh?.(controller.snapshot());
+    try {
+      await controller.refresh();
+      await afterRefresh?.(controller.snapshot());
+    } catch (error) {
+      reportFailure?.(error instanceof Error ? error.message : String(error));
+      throw error;
+    }
+    reportFailure?.(undefined);
     tui.requestRender();
   };
 

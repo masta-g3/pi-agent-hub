@@ -53,6 +53,7 @@ Use this section while developing. Move entries into a versioned section before 
 - Stop intercepting `Alt+↑`/`Alt+↓` while pins are open, so Pi's `Alt+↑` edits the last queued message again. Spatial focus keeps `Alt+←`/`Alt+→`.
 - Resolve pin focus through live pane identity instead of stale slot targets.
 - Keep fresh attention requests visible after earlier requests were acknowledged.
+- Stop losing registry rows when Hub and `pi-tmux-subagents` write at once: both lock `registry.lock` again. A lock left by a crashed Hub process no longer blocks writes, a failing refresh shows `Refresh failed: …` in the dashboard, and an unreadable `registry.json` names itself and its `registry.json.prev` copy. After upgrading, restart every dashboard and `pi-hub web`.
 
 ## 1.2.0 - 2026-05-26
 

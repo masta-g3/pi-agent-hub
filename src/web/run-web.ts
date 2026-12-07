@@ -92,13 +92,18 @@ export async function runWeb(options: { port?: number } = {}): Promise<void> {
     notifier.observe(controller.snapshot().sessions);
   };
   const render = { requestRender() {} };
+  let lastRefreshFailure: string | undefined;
+  const reportRefreshFailure = (message: string | undefined) => {
+    if (message !== undefined && message !== lastRefreshFailure) console.error(`${CLI_COMMAND} web: refresh failed: ${message}`);
+    lastRefreshFailure = message;
+  };
   const mutate = createRegistryMutator({
     async pause() {
       const loop = stopLoop;
       stopLoop = undefined;
       await loop?.stop();
     },
-    resume() { if (!stopped) stopLoop = startRefreshLoop(controller, render, afterRefresh); },
+    resume() { if (!stopped) stopLoop = startRefreshLoop(controller, render, afterRefresh, reportRefreshFailure); },
     async refresh() { await controller.refresh(); afterRefresh(); },
     render() {},
   });
@@ -117,7 +122,7 @@ export async function runWeb(options: { port?: number } = {}): Promise<void> {
       web.server.once("error", reject);
       web.server.listen(port, "127.0.0.1", () => {
         // Started before any request can reach the mutator, whose resume would otherwise start a second loop.
-        stopLoop = startRefreshLoop(controller, render, afterRefresh);
+        stopLoop = startRefreshLoop(controller, render, afterRefresh, reportRefreshFailure);
         resolve();
       });
     }),
