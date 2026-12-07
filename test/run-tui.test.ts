@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { applyDashboardAction, attentionExternalMessage, buildNewFormContext, archiveDashboardSession, archivedSessionIds, newlyArchivedPins, createViewStateWriter, dashboardOwnsTmuxSession, deliverAttentionBatch, normalizeSessionsViewState, persistDashboardThemeSelection, processDashboardAction, liveChromeTargets, restartAllTargets, startDashboardActionLoop, syncAttentionCounts, clearAttentionCounts, terminalNotification } from "../src/app/run-tui.js";
+import { DASHBOARD_TUI_COMMAND, applyDashboardAction, attentionExternalMessage, buildNewFormContext, archiveDashboardSession, archivedSessionIds, newlyArchivedPins, createViewStateWriter, dashboardOwnsTmuxSession, deliverAttentionBatch, normalizeSessionsViewState, persistDashboardThemeSelection, processDashboardAction, liveChromeTargets, restartAllTargets, startDashboardActionLoop, syncAttentionCounts, clearAttentionCounts, terminalNotification } from "../src/app/run-tui.js";
 import { completeAttentionTrip, COCKPIT_RELEASE_CUE, normalizeCockpitOnboarding, releaseCueVisible, startAttentionTrip } from "../src/tui/cockpit-onboarding.js";
 import { createRegistryMutator } from "../src/app/refresh-loop.js";
 import type { AttentionDeliveryEntry } from "../src/app/attention-delivery.js";
@@ -8,7 +8,7 @@ import type { TmuxClient } from "../src/core/tmux.js";
 import type { ManagedSession } from "../src/core/types.js";
 import { SessionsController } from "../src/app/controller.js";
 import { loadRegistry, updateRegistry } from "../src/core/registry.js";
-import { mkdtemp, rm } from "node:fs/promises";
+import { access, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -620,4 +620,10 @@ test("only pins of sessions archived since the last refresh close, each by the p
   assert.deepEqual(newlyArchivedPins({ archived: current, paneIds }, current, pins), []);
   // A pin opened since the last refresh, after or alongside the archive, stays.
   assert.deepEqual(newlyArchivedPins({ archived: previous, paneIds: new Set(["%2", "%4"]) }, current, pins), []);
+});
+
+test("the return keys recreate the dashboard with this CLI file, not a bare pi-agent-hub tui", async () => {
+  const cli = join(process.cwd(), "dist", "src", "cli.js");
+  assert.equal(DASHBOARD_TUI_COMMAND, `'${process.execPath}' '${cli}' tui`);
+  await access(cli);
 });

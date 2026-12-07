@@ -374,6 +374,8 @@ export interface SwitchClientOptions {
   nextRequestKey?: string;
   /** Let a tap on the managed status bar's return hint act like the return key. */
   statusClickReturn?: boolean;
+  /** Dashboard pane that receives the return key pressed in the dashboard session (pin Ctrl+Q). */
+  sidebarPane?: string;
   actionPath?: string;
   returnSession?: {
     name: string;
@@ -434,34 +436,33 @@ export async function switchClientWithReturn(
   const actionPath = options.actionPath ?? join(stateDir, "dashboard-action.json");
 
   await mkdir(stateDir, { recursive: true });
-  await restoreSwitchReturnBinding({ stateDir, refuseLiveForeignOwner: true }, exec);
+  // Another client of this dashboard is still full screen: keep the bindings saved by the first handoff, so the
+  // user's own bindings (not Hub's) are what the last return restores.
+  const existing = await readJsonOr<ActiveReturnBinding | undefined>(activePath, undefined);
+  const reused = existing?.ownerPid === process.pid;
+  if (!reused) await restoreSwitchReturnBinding({ stateDir, refuseLiveForeignOwner: true }, exec);
 
   const controlSession = await currentTmuxSession(exec);
   const controlClient = await currentTmuxClient(exec);
   const returnKeys = [returnKey];
-  const keyBindings: SavedKeyBinding[] = [];
-  for (const key of returnKeys) {
-    await writeFile(restorePath, await currentKeyBinding(key, exec), "utf8");
-    keyBindings.push({ key, restorePath });
-  }
-  if (options.renameKey) {
-    const renameRestorePath = join(stateDir, "rename.previous.tmux");
-    const previousRenameBinding = await currentKeyBinding(options.renameKey, exec);
-    await writeFile(renameRestorePath, previousRenameBinding, "utf8");
-    keyBindings.push({ key: options.renameKey, restorePath: renameRestorePath });
-  }
-  if (options.nextRequestKey) {
-    const nextRequestRestorePath = join(stateDir, "next-request.previous.tmux");
-    await writeFile(nextRequestRestorePath, await currentKeyBinding(options.nextRequestKey, exec), "utf8");
-    keyBindings.push({ key: options.nextRequestKey, restorePath: nextRequestRestorePath });
-  }
-  let previousStatusClick = "";
-  if (options.statusClickReturn) {
-    const statusClickRestorePath = join(stateDir, "status-click.previous.tmux");
-    previousStatusClick = await currentKeyBinding(STATUS_CLICK_KEY, exec);
-    await writeFile(statusClickRestorePath, previousStatusClick, "utf8");
-    keyBindings.push({ key: STATUS_CLICK_KEY, restorePath: statusClickRestorePath });
-  }
+  const keyBindings: SavedKeyBinding[] = reused ? [...savedKeyBindings(existing)] : [];
+  const saveKeyBinding = async (key: string, path: string) => {
+    const saved = keyBindings.find((binding) => binding.key === key);
+    if (saved) return await readFile(saved.restorePath, "utf8").catch((error: unknown) => {
+      if (isErrno(error, "ENOENT")) return "";
+      throw error;
+    });
+    const previous = await currentKeyBinding(key, exec);
+    await writeFile(path, previous, "utf8");
+    keyBindings.push({ key, restorePath: path });
+    return previous;
+  };
+  for (const key of returnKeys) await saveKeyBinding(key, restorePath);
+  if (options.renameKey) await saveKeyBinding(options.renameKey, join(stateDir, "rename.previous.tmux"));
+  if (options.nextRequestKey) await saveKeyBinding(options.nextRequestKey, join(stateDir, "next-request.previous.tmux"));
+  const previousStatusClick = options.statusClickReturn
+    ? await saveKeyBinding(STATUS_CLICK_KEY, join(stateDir, "status-click.previous.tmux"))
+    : "";
 
   const active: ActiveReturnBinding = {
     ownerPid: process.pid,
@@ -473,64 +474,33 @@ export async function switchClientWithReturn(
   };
   await writeFile(activePath, `${JSON.stringify(active, null, 2)}\n`, "utf8");
 
+  const script = (action: ReturnAction, extra: { passthroughKey?: string; dashboardKey?: string } = {}) => returnBindingScript({
+    controlSession,
+    activePath,
+    managedPrefix,
+    keyBindings,
+    returnSession: options.returnSession,
+    actionPath,
+    action,
+    ...extra,
+    sidebarPane: options.sidebarPane,
+  });
   let targetPresized = false;
   let switched = false;
   try {
     for (const key of returnKeys) {
-      await exec.exec("tmux", ["bind-key", "-n", key, "run-shell", returnBindingScript({
-        controlSession,
-        activePath,
-        managedPrefix,
-        keyBindings,
-        returnSession: options.returnSession,
-        action: {
-          path: actionPath,
-          json: JSON.stringify({ action: "return", key: "ctrl-q" }),
-        },
-      })]);
+      await exec.exec("tmux", ["bind-key", "-n", key, "run-shell", script("return", { dashboardKey: key })]);
     }
     if (options.renameKey) {
-      await exec.exec("tmux", ["bind-key", "-n", options.renameKey, "run-shell", returnBindingScript({
-        controlSession,
-        activePath,
-        managedPrefix,
-        keyBindings,
-        returnSession: options.returnSession,
-        action: {
-          path: actionPath,
-          json: JSON.stringify({ action: "rename", tmuxSession: options.targetSession }),
-        },
-      })]);
+      await exec.exec("tmux", ["bind-key", "-n", options.renameKey, "run-shell", script("rename")]);
     }
     if (options.nextRequestKey) {
-      await exec.exec("tmux", ["bind-key", "-n", options.nextRequestKey, "run-shell", returnBindingScript({
-        controlSession,
-        activePath,
-        managedPrefix,
-        keyBindings,
-        returnSession: options.returnSession,
-        action: {
-          path: actionPath,
-          json: JSON.stringify({ action: "next-request", tmuxSession: options.targetSession }),
-        },
-        passthroughKey: options.nextRequestKey,
-      })]);
+      await exec.exec("tmux", ["bind-key", "-n", options.nextRequestKey, "run-shell", script("next-request", { passthroughKey: options.nextRequestKey })]);
     }
     if (options.statusClickReturn) {
-      const script = returnBindingScript({
-        controlSession,
-        activePath,
-        managedPrefix,
-        keyBindings,
-        returnSession: options.returnSession,
-        action: {
-          path: actionPath,
-          json: JSON.stringify({ action: "return", key: "ctrl-q" }),
-        },
-      });
       const otherClick = boundCommand(previousStatusClick, STATUS_CLICK_KEY);
       await exec.exec("tmux", ["bind-key", "-n", STATUS_CLICK_KEY, "if-shell", "-F", `#{==:#{mouse_status_range},${RETURN_STATUS_RANGE}}`,
-        `run-shell ${tmuxQuote(script)}`, ...(otherClick ? [otherClick] : [])]);
+        `run-shell ${tmuxQuote(script("return"))}`, ...(otherClick ? [otherClick] : [])]);
     }
     try {
       const size = await clientSize(controlClient, exec);
@@ -544,7 +514,8 @@ export async function switchClientWithReturn(
     if (targetPresized) await resetSessionWindowSize(options.targetSession, exec);
   } catch (error) {
     if (targetPresized && !switched) await resetSessionWindowSize(options.targetSession, exec).catch(() => {});
-    if (!switched) {
+    // A reused binding still serves the client that is full screen; only a binding made here is rolled back.
+    if (!switched && !reused) {
       try {
         await restoreSwitchReturnBinding({ stateDir, onlyOwnerPid: process.pid }, exec);
       } catch (restoreError) {
@@ -598,13 +569,16 @@ export async function installSidebarReturnBinding(options: {
   sidebarPane: string;
   stateDir?: string;
   returnKey?: string;
+  /** False while a full-screen return binding owns the return key. */
+  includeReturnKey?: boolean;
 }, exec: TmuxExec = realTmuxExec): Promise<void> {
   const stateDir = options.stateDir ?? join(sessionsStateDir(), "sidebar-return");
   const activePath = join(stateDir, "active.json");
   await withFileLock(activePath, async () => {
     const restorePath = join(stateDir, "previous.tmux");
     const returnKey = options.returnKey ?? "C-q";
-    const keys = [...new Set([returnKey, "M-1", "M-2", "M-3", "M-4", "M-Left", "M-Right"])];
+    const focusKeys = ["M-1", "M-2", "M-3", "M-4", "M-Left", "M-Right"];
+    const keys = options.includeReturnKey === false ? focusKeys : [...new Set([returnKey, ...focusKeys])];
     await removeSidebarReturnBindingUnlocked({ stateDir, refuseLiveForeignOwner: true }, exec);
     const previous = await Promise.all(keys.map((key) => currentKeyBinding(key, exec)));
     await writeFile(restorePath, previous.filter(Boolean).join("\n"), "utf8");
@@ -625,7 +599,7 @@ export async function installSidebarReturnBinding(options: {
       `send-keys ${key}`,
     ]);
     try {
-      await bindIntent(returnKey);
+      if (keys.includes(returnKey)) await bindIntent(returnKey);
       for (const slot of [1, 2, 3, 4]) await bindIntent(`M-${slot}`, `Escape '${slot}'`);
       // Alt+Up/Down stay with Pi, which uses Alt+Up to edit queued messages.
       const arrows = { Left: "D", Right: "C" } as const;
@@ -683,20 +657,28 @@ export async function reconcileSidebarReturnBinding(options: {
   stateDir?: string;
   switchStateDir?: string;
 }, exec: TmuxExec = realTmuxExec): Promise<void> {
-  const switchBinding = await inspectSwitchReturnBinding({ stateDir: options.switchStateDir });
-  if (switchBinding.active && !switchBinding.stale) return;
-  if (switchBinding.active) {
+  let switchBinding = await inspectSwitchReturnBinding({ stateDir: options.switchStateDir });
+  if (switchBinding.active && switchBinding.stale) {
     await restoreSwitchReturnBinding({ stateDir: options.switchStateDir, onlyOwnerPid: switchBinding.ownerPid }, exec);
-    if ((await inspectSwitchReturnBinding({ stateDir: options.switchStateDir })).active) return;
+    switchBinding = await inspectSwitchReturnBinding({ stateDir: options.switchStateDir });
+    if (switchBinding.active) return;
   }
+  if (switchBinding.active && switchBinding.ownerPid !== process.pid) return;
+  // While this dashboard's full-screen binding serves another client, it owns Ctrl+Q (and routes it to the
+  // sidebar pane in the dashboard session); the sidebar binds only its focus keys under it.
+  const includeReturnKey = !switchBinding.active;
 
   const sidebarBinding = await inspectSidebarReturnBinding({ stateDir: options.stateDir });
   if (options.desired) {
-    if (sidebarBinding.active && !sidebarBinding.stale) return;
+    // Reinstall only to add the return key once the full-screen binding is gone; removing a set that holds it
+    // would restore the key's older binding over the full-screen one.
+    if (sidebarBinding.active && !sidebarBinding.stale && (sidebarBinding.ownerPid !== process.pid || !includeReturnKey
+      || (sidebarBinding.keys ?? [sidebarBinding.returnKey]).includes(sidebarBinding.returnKey))) return;
     await installSidebarReturnBinding({
       dashboardSession: options.dashboardSession,
       sidebarPane: options.sidebarPane,
       stateDir: options.stateDir,
+      includeReturnKey,
     }, exec);
     return;
   }
@@ -719,7 +701,7 @@ export async function restoreSwitchReturnBinding(
     throw new Error(`tmux return binding is already active for pid ${active.ownerPid}`);
   }
 
-  const keyBindings = active.keyBindings ?? [{ key: active.returnKey, restorePath: active.restorePath }];
+  const keyBindings = savedKeyBindings(active);
   for (const binding of keyBindings) {
     try {
       await exec.exec("tmux", ["unbind-key", "-T", "root", binding.key]);
@@ -740,6 +722,16 @@ export async function restoreSwitchReturnBinding(
   await rm(activePath, { force: true });
 }
 
+function savedKeyBindings(active: ActiveReturnBinding): SavedKeyBinding[] {
+  return active.keyBindings ?? [{ key: active.returnKey, restorePath: active.restorePath }];
+}
+
+type ReturnAction = "return" | "rename" | "next-request";
+
+/**
+ * Root bindings are server-global, so the script acts only on the client that pressed the key: tmux expands
+ * `#{client_name}`, `#{session_name}` and `#{pane_id}` for that client when the binding runs.
+ */
 function returnBindingScript(input: {
   controlSession: string;
   activePath: string;
@@ -751,11 +743,12 @@ function returnBindingScript(input: {
     command: string;
     env?: Record<string, string>;
   };
-  action?: {
-    path: string;
-    json: string;
-  };
+  actionPath: string;
+  action: ReturnAction;
   passthroughKey?: string;
+  /** Key sent to `sidebarPane` when pressed in the dashboard session. */
+  dashboardKey?: string;
+  sidebarPane?: string;
 }): string {
   const prefixPattern = shellCasePrefix(input.managedPrefix);
   const restorePaths = input.keyBindings.map((binding) => binding.restorePath);
@@ -764,14 +757,29 @@ function returnBindingScript(input: {
     ...restorePaths.map((path) => `test -s ${shellQuote(path)} && tmux source-file ${shellQuote(path)}`),
     `rm -f ${[...restorePaths, input.activePath].map(shellQuote).join(" ")}`,
   ].join("; ");
-  const action = input.action ? `printf %s ${shellQuote(input.action.json)} > ${shellQuote(input.action.path)}; ` : "";
+  const writeAction = input.action === "return"
+    ? `printf %s ${shellQuote(JSON.stringify({ action: "return", key: "ctrl-q" }))}`
+    : `printf ${shellQuote(`{"action":"${input.action}","tmuxSession":"%s"}`)} "$S"`;
+  // Clients still full screen in a managed session. Pin and follow panes are nested clients whose tty is a
+  // pane tty; they never wait on this binding.
+  const fullScreenRemains = `tmux list-clients -F '#{client_tty} #{client_session}' | while read -r t s; do case "$s" in ${prefixPattern}*) echo "$t";; esac; done`
+    + ` | grep -qvxF "$(tmux list-panes -a -F '#{pane_tty}')"`;
   const returnCommand = input.returnSession ? commandWithEnv(input.returnSession.command, input.returnSession.env) : "";
+  // `=` matches the name exactly; a bare `pi-agent-hub` would prefix-match a managed session once the dashboard is gone.
+  const controlTarget = shellQuote(`=${input.controlSession}`);
   const ensureReturnSession = input.returnSession?.name === input.controlSession
-    ? `tmux has-session -t ${shellQuote(input.controlSession)} 2>/dev/null || tmux new-session -d -s ${shellQuote(input.controlSession)} -c ${shellQuote(input.returnSession.cwd)} ${shellQuote(returnCommand)} 2>/dev/null || true; `
+    ? `tmux has-session -t ${controlTarget} 2>/dev/null || tmux new-session -d -s ${shellQuote(input.controlSession)} -c ${shellQuote(input.returnSession.cwd)} ${shellQuote(returnCommand)} 2>/dev/null || true; `
     : "";
-  return `S=$(tmux display-message -p '#{session_name}'); case "$S" in ${prefixPattern}*) `
-    + `${ensureReturnSession}if tmux switch-client -t ${shellQuote(input.controlSession)} 2>/dev/null; then ${action}${restore}; fi;;`
-    + `${input.passthroughKey ? ` *) tmux send-keys ${shellQuote(input.passthroughKey)};;` : ""} esac`;
+  const dashboardBranch = input.dashboardKey && input.sidebarPane
+    ? ` ${shellQuote(input.controlSession)}) tmux send-keys -t ${shellQuote(input.sidebarPane)} ${shellQuote(input.dashboardKey)};;`
+    : "";
+  const script = `case "$S" in ${prefixPattern}*) `
+    + `${ensureReturnSession}if tmux switch-client -c "$C" -t ${controlTarget} 2>/dev/null; then `
+    + `${writeAction} > ${shellQuote(input.actionPath)}; ${fullScreenRemains} || { ${restore}; }; fi;;`
+    + dashboardBranch
+    + `${input.passthroughKey ? ` *) tmux send-keys -t "$P" ${shellQuote(input.passthroughKey)};;` : ""} esac`;
+  // run-shell expands formats, so every literal `#` is doubled.
+  return `C=#{q:client_name}; S=#{q:session_name}; P=#{q:pane_id}; ${tmuxFormatText(script)}`;
 }
 
 /** The command part of one `list-keys` line, so a wrapper binding can still run it. */

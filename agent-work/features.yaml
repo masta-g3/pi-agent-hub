@@ -2393,7 +2393,7 @@
   references:
   - agent-work/quality-audit/lenses/web.md
 - id: audit-006
-  status: pending
+  status: done
   title: Pin return keys
   subtitle: Keys survive handoff and second client
   description: Pin keys rebind after a full-screen open and return, and one client
@@ -2403,7 +2403,8 @@
   references:
   - agent-work/plans/audit-000.md
   - agent-work/quality-audit/report.md
-  plan_file: agent-work/plans/audit-006.md
+  plan_file: agent-work/history/20261206_audit-006_pin_return_keys.md
+  completed_at: '2026-12-06'
 - id: audit-007
   status: pending
   title: Idle cost

@@ -1,12 +1,15 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
+import { promisify } from "node:util";
 import { access, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { darkTmuxChrome } from "../src/core/chrome.js";
 import { attachSessionCommand, cliTuiCommand, clientSessionByTty, clientSessionsByTty, clientSize, configureDashboardStatusBar, configureManagedSessionStatusBar, currentTmuxClient, currentTmuxSession, displayClientMessage, inspectSidebarReturnBinding, inspectSwitchReturnBinding, installSidebarReturnBinding, killPane, listSessions, listTmuxClients, listWindowPanes, presizeSessionWindow, reconcileSidebarReturnBinding, removeSidebarReturnBinding, resetSessionWindowSize, resizePaneWidth, restoreSwitchReturnBinding, selectPane, sessionPresence, sessionPresenceSnapshot, setDashboardMouse, setSessionAttentionCount, setSessionStatusBarVisible, setPaneSlot, setPaneTitle, setWindowPaneBorderStatus, shellQuote, splitPaneAttach, splitWindowAttach, switchClient, switchClientTo, switchClientWithReturn, type TmuxExec } from "../src/core/tmux.js";
 import type { CommandResult } from "../src/core/types.js";
+
+const execFileAsync = promisify(execFile);
 
 interface Call {
   command: string;
@@ -464,7 +467,7 @@ test("sidebar binding install failure rolls back the whole binding set", async (
   assert.deepEqual(await inspectSidebarReturnBinding({ stateDir }), { active: false });
 });
 
-test("sidebar return reconciliation yields to full-screen bindings and self-heals afterward", async () => {
+test("sidebar return reconciliation leaves Ctrl+Q to its own full-screen binding and self-heals afterward", async () => {
   const stateDir = await mkdtemp(join(tmpdir(), "pi-agent-hub-sidebar-return-"));
   const switchStateDir = await mkdtemp(join(tmpdir(), "pi-agent-hub-return-"));
   const exec = fakeTmux((call) => ({ stdout: call.args[0] === "list-keys" ? "" : "", stderr: "" }));
@@ -483,7 +486,10 @@ test("sidebar return reconciliation yields to full-screen bindings and self-heal
     stateDir,
     switchStateDir,
   }, exec);
-  assert.equal(exec.calls.length, 0);
+  const focusKeys = ["M-1", "M-2", "M-3", "M-4", "M-Left", "M-Right"];
+  assert.deepEqual(exec.calls.filter((call) => call.args[0] === "bind-key").map((call) => call.args[2]), focusKeys,
+    "pin focus keys work while another client is full screen; Ctrl+Q stays with the full-screen binding");
+  exec.calls.length = 0;
 
   await rm(join(switchStateDir, "active.json"));
   await reconcileSidebarReturnBinding({
@@ -493,7 +499,7 @@ test("sidebar return reconciliation yields to full-screen bindings and self-heal
     stateDir,
     switchStateDir,
   }, exec);
-  assert.equal(exec.calls.some((call) => call.args[0] === "bind-key"), true);
+  assert.deepEqual(exec.calls.filter((call) => call.args[0] === "bind-key").map((call) => call.args[2]), ["C-q", ...focusKeys]);
 
   await reconcileSidebarReturnBinding({
     desired: false,
@@ -612,10 +618,9 @@ test("switchClientWithReturn installs rename action binding when requested", asy
     ["bind-key", "-n", "M-r", "run-shell"],
   ]);
   const renameScript = bindCalls.find((call) => call.args[2] === "M-r")?.args[4] ?? "";
-  assert.match(renameScript, /\"action\":\"rename\"/);
-  assert.match(renameScript, /\"tmuxSession\":\"pi-agent-hub-target\"/);
+  assert.match(renameScript, /\{"action":"rename","tmuxSession":"%s"\}' "\$S"/, "names the pressing client's session");
   assert.match(renameScript, /dashboard-action\.json/);
-  assert.match(renameScript, /tmux switch-client -t 'control'/);
+  assert.match(renameScript, /tmux switch-client -c "\$C" -t '=control'/);
   assert.match(renameScript, /unbind-key -T root 'C-q'/);
   assert.doesNotMatch(renameScript, /unbind-key -T root 'M-q'/);
   assert.match(renameScript, /unbind-key -T root 'M-r'/);
@@ -640,9 +645,9 @@ test("switchClientWithReturn installs a forwarding next-request binding and rest
     ["bind-key", "-n", "M-w", "run-shell"],
   ]);
   const nextScript = bindCalls.find((call) => call.args[2] === "M-w")?.args[4] ?? "";
-  assert.match(nextScript, /"action":"next-request","tmuxSession":"pi-agent-hub-target"/);
-  assert.match(nextScript, /tmux switch-client -t 'control'/);
-  assert.match(nextScript, /\*\) tmux send-keys 'M-w';;/);
+  assert.match(nextScript, /"action":"next-request","tmuxSession":"%s"/);
+  assert.match(nextScript, /tmux switch-client -c "\$C" -t '=control'/);
+  assert.match(nextScript, /\*\) tmux send-keys -t "\$P" 'M-w';;/);
   assert.match(nextScript, /unbind-key -T root 'M-w'/);
   assert.match(nextScript, /next-request\.previous\.tmux/);
   assert.equal(await readFile(join(stateDir, "next-request.previous.tmux"), "utf8"), "bind-key -T root M-w copy-mode\n");
@@ -665,8 +670,8 @@ test("switchClientWithReturn makes the status-bar return hint clickable and keep
 
   const mouse = exec.calls.find((call) => call.args[0] === "bind-key" && call.args[2] === "MouseDown1Status")?.args ?? [];
   assert.deepEqual(mouse.slice(0, 6), ["bind-key", "-n", "MouseDown1Status", "if-shell", "-F", "#{==:#{mouse_status_range},pi-hub-return}"]);
-  assert.match(mouse[6] ?? "", /^run-shell "S=\\\$\(tmux display-message/);
-  assert.match(mouse[6] ?? "", /switch-client -t 'control'/);
+  assert.match(mouse[6] ?? "", /^run-shell "C=#\{q:client_name\}; S=#\{q:session_name\}/);
+  assert.match(mouse[6] ?? "", /switch-client -c \\"\\\$C\\" -t '=control'/);
   assert.match(mouse[6] ?? "", /unbind-key -T root 'MouseDown1Status'/);
   assert.equal(mouse[7], "select-window -t =", "other status clicks keep the previous binding");
   assert.equal(await readFile(join(stateDir, "status-click.previous.tmux"), "utf8"), "bind-key -T root MouseDown1Status select-window -t =\n");
@@ -700,11 +705,11 @@ test("switchClientWithReturn can self-heal a missing return session before clean
   }, exec);
 
   const script = exec.calls.find((call) => call.args[0] === "bind-key")?.args[4] ?? "";
-  assert.match(script, /tmux has-session -t 'pi-agent-hub-dashboard'/);
+  assert.match(script, /tmux has-session -t '=pi-agent-hub-dashboard'/);
   assert.match(script, /tmux new-session -d -s 'pi-agent-hub-dashboard' -c '\/repo\/example-service'/);
   assert.match(script, /PI_CODING_AGENT_DIR=.*\/tmp\/pi agent/);
   assert.match(script, /PI_AGENT_HUB_DIR=.*\/tmp\/pi-agent-hub/);
-  assert.match(script, /if tmux switch-client -t 'pi-agent-hub-dashboard'/);
+  assert.match(script, /if tmux switch-client -c "\$C" -t '=pi-agent-hub-dashboard'/);
   assert.match(script, /tmux unbind-key -T root 'C-q'/);
   assert.match(script, /then .*rm -f .*previous\.tmux.*active\.json.*; fi/);
 });
@@ -869,4 +874,105 @@ test("switchClientWithReturn restores stale active binding before rebinding", as
   assert.deepEqual(exec.calls.slice(0, 2).map((call) => call.args[0]), ["unbind-key", "source-file"]);
   const active = JSON.parse(await readFile(join(stateDir, "active.json"), "utf8")) as { targetSession: string };
   assert.equal(active.targetSession, "pi-agent-hub-target");
+});
+
+/** Runs a generated return script the way tmux would for one pressing client, against a stub `tmux` on PATH. */
+async function runReturnScript(script: string, input: {
+  client: string; session: string; pane: string;
+  clients: ReadonlyArray<readonly [tty: string, session: string]>;
+  paneTtys: readonly string[];
+}): Promise<string[]> {
+  const dir = await mkdtemp(join(tmpdir(), "pi-agent-hub-return-run-"));
+  try {
+    const stub = join(dir, "tmux");
+    await writeFile(stub, [
+      "#!/bin/sh",
+      `printf '%s\\n' "$*" >> '${join(dir, "log")}'`,
+      "case \"$1\" in",
+      `  list-clients) cat '${join(dir, "clients")}';;`,
+      `  list-panes) cat '${join(dir, "panes")}';;`,
+      "esac",
+      "exit 0",
+    ].join("\n"), { mode: 0o755 });
+    await writeFile(join(dir, "clients"), input.clients.map(([tty, session]) => `${tty} ${session}\n`).join(""));
+    await writeFile(join(dir, "panes"), input.paneTtys.map((tty) => `${tty}\n`).join(""));
+    await writeFile(join(dir, "log"), "");
+    // tmux format expansion for the pressing client, then `##` → `#`.
+    const expanded = script
+      .replaceAll("#{q:client_name}", input.client)
+      .replaceAll("#{q:session_name}", input.session)
+      .replaceAll("#{q:pane_id}", input.pane)
+      .replaceAll("##", "#");
+    await execFileAsync("/bin/sh", ["-c", expanded], { env: { ...process.env, PATH: `${dir}:${process.env.PATH}` } });
+    return (await readFile(join(dir, "log"), "utf8")).split("\n").filter(Boolean);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
+async function twoClientHandoff() {
+  const stateDir = await mkdtemp(join(tmpdir(), "pi-agent-hub-return-"));
+  let bound = false;
+  const exec = fakeTmux((call) => {
+    if (call.args[0] === "display-message" && call.args[2] === "#{session_name}") return { stdout: "pi-agent-hub\n", stderr: "" };
+    if (call.args[0] === "display-message" && call.args[2] === "#{client_name}") return { stdout: "/dev/ttysB\n", stderr: "" };
+    if (call.args[0] === "list-keys") {
+      const key = call.args.at(-1)!;
+      return { stdout: bound ? `bind-key -T root ${key} run-shell hub\n` : `bind-key -T root ${key} display-message user-${key}\n`, stderr: "" };
+    }
+    if (call.args[0] === "bind-key") bound = true;
+    return { stdout: "", stderr: "" };
+  });
+  const options = { stateDir, renameKey: "M-r", nextRequestKey: "M-w", statusClickReturn: true, sidebarPane: "%1" };
+  await switchClientWithReturn({ ...options, targetSession: "pi-agent-hub-a" }, exec);
+  exec.calls.length = 0;
+  await switchClientWithReturn({ ...options, targetSession: "pi-agent-hub-b" }, exec);
+  const scripts = new Map(exec.calls.filter((call) => call.args[0] === "bind-key").map((call) => [call.args[2]!, call.args.slice(3)]));
+  return { stateDir, exec, scripts, script: (key: string) => scripts.get(key)?.[1] ?? "" };
+}
+
+test("a second handoff keeps the user's saved bindings instead of saving Hub's own", async () => {
+  const { stateDir, exec } = await twoClientHandoff();
+  assert.equal(exec.calls.some((call) => call.args[0] === "list-keys" || call.args[0] === "unbind-key"), false);
+  assert.equal(await readFile(join(stateDir, "previous.tmux"), "utf8"), "bind-key -T root C-q display-message user-C-q\n");
+  assert.equal(await readFile(join(stateDir, "rename.previous.tmux"), "utf8"), "bind-key -T root M-r display-message user-M-r\n");
+  assert.equal(await readFile(join(stateDir, "status-click.previous.tmux"), "utf8"), "bind-key -T root MouseDown1Status display-message user-MouseDown1Status\n");
+  const active = JSON.parse(await readFile(join(stateDir, "active.json"), "utf8")) as { targetSession: string; keyBindings: { key: string }[] };
+  assert.equal(active.targetSession, "pi-agent-hub-b");
+  assert.deepEqual(active.keyBindings.map((binding) => binding.key), ["C-q", "M-r", "M-w", "MouseDown1Status"]);
+});
+
+test("return keys act on the pressing client, and the binding stays until the last full-screen client returns", async () => {
+  const { stateDir, scripts, script } = await twoClientHandoff();
+  // Client A returned already; B is still in its session. A pin's nested client (pane tty) does not count.
+  const afterA = { clients: [["/dev/ttysA", "pi-agent-hub"], ["/dev/ttysB", "pi-agent-hub-b"], ["/dev/ttys050", "pi-agent-hub-c"]] as const, paneTtys: ["/dev/ttys040", "/dev/ttys050"] };
+
+  const first = await runReturnScript(script("C-q"), { client: "/dev/ttysA", session: "pi-agent-hub-a", pane: "%5", ...afterA });
+  assert.ok(first.includes("switch-client -c /dev/ttysA -t =pi-agent-hub"), "switches the pressing client");
+  assert.equal(first.some((line) => line.startsWith("unbind-key") || line.startsWith("source-file")), false, "B keeps its keys");
+  await access(join(stateDir, "active.json"));
+  assert.equal(await readFile(join(stateDir, "dashboard-action.json"), "utf8"), '{"action":"return","key":"ctrl-q"}');
+
+  const rename = await runReturnScript(script("M-r"), { client: "/dev/ttysB", session: "pi-agent-hub-b", pane: "%6", ...afterA });
+  assert.ok(rename.includes("switch-client -c /dev/ttysB -t =pi-agent-hub"));
+  assert.equal(await readFile(join(stateDir, "dashboard-action.json"), "utf8"), '{"action":"rename","tmuxSession":"pi-agent-hub-b"}', "renames B's own session");
+  const next = await runReturnScript(script("M-w"), { client: "/dev/ttysA", session: "pi-agent-hub-a", pane: "%5", ...afterA });
+  assert.equal(await readFile(join(stateDir, "dashboard-action.json"), "utf8"), '{"action":"next-request","tmuxSession":"pi-agent-hub-a"}');
+  assert.ok(next.includes("switch-client -c /dev/ttysA -t =pi-agent-hub"));
+  const outside = await runReturnScript(script("M-w"), { client: "/dev/ttysA", session: "work", pane: "%7", ...afterA });
+  assert.deepEqual(outside, ["send-keys -t %7 M-w"], "passes through to the pressing client's pane");
+  const inDashboard = await runReturnScript(script("C-q"), { client: "/dev/ttysA", session: "pi-agent-hub", pane: "%2", ...afterA });
+  assert.deepEqual(inDashboard, ["send-keys -t %1 C-q"], "a pin's Ctrl+Q still reaches the cockpit");
+
+  const click = scripts.get("MouseDown1Status") ?? [];
+  assert.equal(click[4], "display-message user-MouseDown1Status", "other status clicks run the user's binding, not Hub's");
+  const tap = (click[3] ?? "").replace(/^run-shell "/, "").replace(/"$/, "").replace(/\\(["\\$])/g, "$1");
+
+  const last = await runReturnScript(tap, { client: "/dev/ttysB", session: "pi-agent-hub-b", pane: "%6",
+    clients: [["/dev/ttysA", "pi-agent-hub"], ["/dev/ttysB", "pi-agent-hub"], ["/dev/ttys050", "pi-agent-hub-c"]], paneTtys: afterA.paneTtys });
+  assert.ok(last.includes("switch-client -c /dev/ttysB -t =pi-agent-hub"));
+  for (const key of ["C-q", "M-r", "M-w", "MouseDown1Status"]) assert.ok(last.includes(`unbind-key -T root ${key}`), key);
+  assert.ok(last.includes(`source-file ${join(stateDir, "previous.tmux")}`), "restores the user's original binding");
+  await assert.rejects(() => access(join(stateDir, "active.json")), { code: "ENOENT" });
+  await assert.rejects(() => access(join(stateDir, "previous.tmux")), { code: "ENOENT" });
 });

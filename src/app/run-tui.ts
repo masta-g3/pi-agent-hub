@@ -26,10 +26,10 @@ import type { RegistryChange } from "../core/session-undo.js";
 import { dashboardFilterFromState, dashboardFilterState, parseDashboardFilter, serializeDashboardFilter } from "../core/dashboard-filter.js";
 import { loadRepoHistory, mergeRepoCwds, rankedRepoCwds } from "../core/repo-history.js";
 import { loadSessionFavorites, saveSessionFavorite, updateSessionFavorite, renameSessionFavorite, removeSessionFavorite } from "../core/session-favorites.js";
-import { attachSessionCommand, configureDashboardStatusBar, configureManagedSessionStatusBar, currentTmuxSession, displayClientMessage, hasTmux, listTmuxClients, realTmuxExec, setDashboardMouse, setSessionAttentionCount, type TmuxClient } from "../core/tmux.js";
+import { attachSessionCommand, cliTuiCommand, configureDashboardStatusBar, configureManagedSessionStatusBar, currentTmuxSession, displayClientMessage, hasTmux, listTmuxClients, realTmuxExec, setDashboardMouse, setSessionAttentionCount, type TmuxClient } from "../core/tmux.js";
 import { createSidePaneLifecycle, type SidePaneLifecycle } from "./side-pane-lifecycle.js";
 import { DASHBOARD_SESSION, dashboardEnv } from "./dashboard.js";
-import { phoneInboxAddress, startWebInbox, stopWebInbox } from "./web-inbox.js";
+import { CLI_FILE, phoneInboxAddress, startWebInbox, stopWebInbox } from "./web-inbox.js";
 import { readWebStatuses } from "../core/web-status.js";
 import { consumeDashboardAction, type DashboardAction } from "./dashboard-action.js";
 import { deleteManagedSession, deleteManagedSubagentSessions } from "./delete-session.js";
@@ -349,6 +349,9 @@ export function newlyArchivedPins(
     .map(({ tmuxSession, paneId }) => ({ tmuxSession, paneId }));
 }
 
+/** Recreates the dashboard from the return keys; runs this CLI file, never a `pi-hub` found on the tmux PATH. */
+export const DASHBOARD_TUI_COMMAND = cliTuiCommand({ nodePath: process.execPath, cliPath: CLI_FILE });
+
 export async function runTui(): Promise<void> {
   const cwd = process.cwd();
   await cleanupRetiredSessionMetadata();
@@ -510,7 +513,7 @@ export async function runTui(): Promise<void> {
   sidePanes = createSidePaneLifecycle({
     dashboardSession: DASHBOARD_SESSION,
     dashboardCwd: cwd,
-    dashboardCommand: "pi-agent-hub tui",
+    dashboardCommand: DASHBOARD_TUI_COMMAND,
     dashboardEnv,
     ownPane: () => process.env.TMUX_PANE,
     insideTmux: () => Boolean(process.env.TMUX),
