@@ -2510,3 +2510,13 @@
   priority: 3
   created_at: '2026-12-06'
   discovered_from: audit-006
+- id: session-prelude-002
+  status: pending
+  title: Fish prelude
+  subtitle: Prelude script works under fish
+  description: The session prelude wrapper uses POSIX status checks inside the login
+    shell, so a configured prelude fails under fish and Pi never starts (found in
+    audit-003).
+  priority: 3
+  created_at: '2026-12-06'
+  discovered_from: audit-003
