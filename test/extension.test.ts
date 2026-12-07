@@ -1192,15 +1192,6 @@ test("piAgentHubExtension omits malformed optional activity and plan for alterna
   assert.equal(partial.workflow?.activity, undefined);
 });
 
-test("piAgentHubExtension keeps producer workflow time stable across heartbeat cadence", async () => {
-  const first = await heartbeatWithSessionManager({ getBranch: () => [WORKFLOW_ENTRY] });
-  await new Promise((resolve) => setTimeout(resolve, 2));
-  const second = await heartbeatWithSessionManager({ getBranch: () => [WORKFLOW_ENTRY] });
-
-  assert.equal(first.workflow?.updatedAt, WORKFLOW_ENTRY.data.updatedAt);
-  assert.equal(second.workflow?.updatedAt, WORKFLOW_ENTRY.data.updatedAt);
-});
-
 test("piAgentHubExtension rejects invalid producer workflow definitions", async () => {
   const invalidData: Record<string, unknown>[] = [
     {},

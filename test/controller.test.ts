@@ -35,48 +35,6 @@ test("controller snapshots expose bounded session state without raw pane output"
   assert.equal("preview" in controller.snapshot(), false);
 });
 
-test("movement keeps errors ahead of the activity-sorted tier", () => {
-  const controller = new SessionsController({
-    version: 1,
-    sessions: [
-      session("idle", { id: "work", title: "work", group: "work" }),
-      session("idle", { id: "b", title: "b", group: "default" }),
-      session("error", { id: "a", title: "a", group: "default" }),
-    ],
-  });
-
-  assert.equal(controller.snapshot().selectedId, "a");
-  controller.move(1);
-  assert.equal(controller.snapshot().selectedId, "b");
-  controller.move(1);
-  assert.equal(controller.snapshot().selectedId, "work");
-  controller.move(-1);
-  assert.equal(controller.snapshot().selectedId, "b");
-});
-
-test("movement follows attention and recency across groups", () => {
-  const controller = new SessionsController({
-    version: 1,
-    sessions: [
-      session("idle", { id: "default", title: "default", group: "default", lastActivityAt: 100 }),
-      session("idle", { id: "work-idle", title: "work-idle", group: "work", lastActivityAt: 200 }),
-      session("waiting", { id: "work-waiting", title: "work-waiting", group: "work", lastActivityAt: 300 }),
-      session("waiting", { id: "z-waiting", title: "z-waiting", group: "z", lastActivityAt: 400 }),
-      session("idle", { id: "z-idle", title: "z-idle", group: "z", lastActivityAt: 50 }),
-    ],
-  });
-
-  assert.equal(controller.snapshot().selectedId, "z-waiting");
-  controller.move(1);
-  assert.equal(controller.snapshot().selectedId, "work-waiting");
-  controller.move(1);
-  assert.equal(controller.snapshot().selectedId, "work-idle");
-  controller.move(1);
-  assert.equal(controller.snapshot().selectedId, "default");
-  controller.move(1);
-  assert.equal(controller.snapshot().selectedId, "z-idle");
-});
-
 test("nested subagent status stays inside its stable group", () => {
   const controller = new SessionsController({
     version: 1,

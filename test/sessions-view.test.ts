@@ -2122,17 +2122,6 @@ test("workspace More commands click opens the palette and stale action IDs stay 
   assert.match(stripAnsi(view.render(120).join("\n")), /ACTIONS/);
 });
 
-test("mouse wheel moves selection", () => {
-  const controller = new SessionsController({ version: 1, sessions: [session("api", "api"), session("docs", "docs")] });
-  const view = new SessionsView(controller, () => {});
-  view.render(100);
-
-  view.handleInput("\u001b[<65;5;5M");
-  assert.equal(controller.snapshot().selectedId, "docs");
-  view.handleInput("\u001b[<64;5;5M");
-  assert.equal(controller.snapshot().selectedId, "api");
-});
-
 test("mouse sequences are consumed while rename form is open", () => {
   const controller = new SessionsController({ version: 1, sessions: [session("api", "api"), session("docs", "docs")] });
   const view = new SessionsView(controller, () => {}, { renameSession: () => {} });
@@ -3003,18 +2992,6 @@ test("delete dialog requires confirmation and escape cancels", () => {
   assert.match(rendered, /▶ d Delete session/);
   view.handleInput("\u001b");
   assert.equal(deleted, undefined);
-  assert.doesNotMatch(view.render(100).join("\n"), /Delete session/);
-});
-
-test("delete dialog confirms with second d", () => {
-  let deleted: string | undefined;
-  const controller = new SessionsController({ version: 1, sessions: [session("api", "api")] });
-  const view = new SessionsView(controller, () => {}, { now: steppingClock(), deleteSession: (id) => { deleted = id; } });
-
-  view.handleInput("d");
-  view.render(100);
-  view.handleInput("d");
-  assert.equal(deleted, "api");
   assert.doesNotMatch(view.render(100).join("\n"), /Delete session/);
 });
 

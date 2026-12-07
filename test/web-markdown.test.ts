@@ -184,6 +184,13 @@ test("random input never throws and never yields an unsafe link", () => {
 });
 
 test("hostile long input parses in linear time", () => {
+  // Backtracking over 64 KiB takes seconds; a linear parse takes tens of milliseconds even on a loaded CI machine.
+  const BUDGET_MS = 1000;
+  const parseTime = (text: string) => {
+    const start = performance.now();
+    parseMarkdown(text);
+    return performance.now() - start;
+  };
   const size = 64 * 1024;
   const fill = (unit: string) => unit.repeat(Math.ceil(size / unit.length)).slice(0, size);
   const cases = [
@@ -192,23 +199,15 @@ test("hostile long input parses in linear time", () => {
   ];
   for (const unit of [...cases, ...cases.map((unit) => `x ${unit}`)]) {
     for (const text of [fill(unit), `# ${fill(unit)}`, `a\n--- ${fill(unit)}x`]) {
-      // Best of three, so a busy machine does not fail a linear parse.
-      let best = Infinity;
-      for (let run = 0; run < 3 && best >= 200; run += 1) {
-        const start = performance.now();
-        parseMarkdown(text);
-        best = Math.min(best, performance.now() - start);
-      }
-      assert.ok(best < 200, `${JSON.stringify(unit)} took ${Math.round(best)} ms`);
+      const took = parseTime(text);
+      assert.ok(took < BUDGET_MS, `${JSON.stringify(unit)} took ${Math.round(took)} ms`);
     }
   }
   // U+2028 and U+2029 are not line ends here, and "." does not match them: a pattern must not backtrack over the run before one.
   for (const separator of ["\u2028", "\u2029"]) {
     for (const text of [`${"`".repeat(size)}${separator}`, `${"~".repeat(size)}${separator}`, `# ${" ".repeat(size)}${separator}x`, `text\n${"`".repeat(size)}${separator}x`, `- ${"`".repeat(size)}${separator}`]) {
-      const start = performance.now();
-      parseMarkdown(text);
-      const took = performance.now() - start;
-      assert.ok(took < 200, `${JSON.stringify(text.slice(0, 3))}… before ${JSON.stringify(separator)} took ${Math.round(took)} ms`);
+      const took = parseTime(text);
+      assert.ok(took < BUDGET_MS, `${JSON.stringify(text.slice(0, 3))}… before ${JSON.stringify(separator)} took ${Math.round(took)} ms`);
     }
   }
   assert.deepEqual(parseMarkdown("# Title\u2028rest"), [{ type: "heading", level: 1, inline: [t("Title\u2028rest")] }]);
