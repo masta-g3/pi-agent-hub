@@ -4,6 +4,24 @@ import { startRefreshLoop } from "../src/app/refresh-loop.js";
 import { SessionsController } from "../src/app/controller.js";
 import { SessionsView } from "../src/tui/sessions-view.js";
 import { stripAnsi } from "../src/tui/theme.js";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { updateRegistry } from "../src/core/registry.js";
+import type { TmuxPresenceResult } from "../src/core/types.js";
+
+async function withTempSessionsDir(fn: () => Promise<void>): Promise<void> {
+  const oldDir = process.env.PI_AGENT_HUB_DIR;
+  const dir = await mkdtemp(join(tmpdir(), "pi-agent-hub-refresh-loop-"));
+  process.env.PI_AGENT_HUB_DIR = dir;
+  try {
+    await fn();
+  } finally {
+    if (oldDir === undefined) delete process.env.PI_AGENT_HUB_DIR;
+    else process.env.PI_AGENT_HUB_DIR = oldDir;
+    await rm(dir, { recursive: true, force: true });
+  }
+}
 
 function deferred() {
   let resolve!: () => void;
@@ -108,4 +126,27 @@ test("a failing refresh is shown on the dashboard until the next good refresh cl
   await loop.refresh();
   assert.doesNotMatch(stripAnsi(view.render(100).join("\n")), /Refresh failed/);
   await loop.stop();
+});
+
+test("a tmux query that fails keeps the rows and shows the failure until tmux answers again", async () => {
+  await withTempSessionsDir(async () => {
+    const registry = { version: 1 as const, sessions: [{ id: "api", title: "api", cwd: "/tmp/api", group: "default", tmuxSession: "pi-agent-hub-api", status: "running" as const, createdAt: 1, updatedAt: 1 }] };
+    await updateRegistry(() => registry);
+    let answer: Map<string, TmuxPresenceResult> | undefined;
+    const controller = new SessionsController(registry, undefined, async (names) => answer ?? new Map(names.map((name) => [name, { presence: "unknown" as const, error: "tmux list-sessions failed: server not responding" }])));
+    const view = new SessionsView(controller, () => {});
+    const loop = startRefreshLoop(controller, { requestRender: () => {} }, undefined, (message) => view.setRefreshFailure(message));
+    try {
+      await loop.refresh();
+      assert.equal(controller.snapshot().sessions[0]?.status, "running");
+      assert.match(stripAnsi(view.render(100).join("\n")), /Refresh failed: tmux list-sessions failed: server not responding/);
+
+      answer = new Map([["pi-agent-hub-api", { presence: "missing" }]]);
+      await loop.refresh();
+      assert.equal(controller.snapshot().sessions[0]?.status, "stopped");
+      assert.doesNotMatch(stripAnsi(view.render(100).join("\n")), /Refresh failed/);
+    } finally {
+      await loop.stop();
+    }
+  });
 });

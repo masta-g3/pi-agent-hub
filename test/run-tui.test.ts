@@ -282,6 +282,9 @@ test("restartAllTargets includes only active parent sessions", () => {
   const subagent = { ...session("subagent", "/repo/active", "one"), kind: "subagent" as const, parentId: active.id };
 
   assert.deepEqual(restartAllTargets([active, backlog, archived, subagent]), [active]);
+  // A Pi the user quit, or every row after a reboot, reads stopped: Restart all still covers it.
+  const stopped = { ...session("stopped", "/repo/stopped", "one"), status: "stopped" as const };
+  assert.deepEqual(restartAllTargets([stopped]), [stopped]);
 });
 
 test("liveChromeTargets restyles live parents and subagents only", () => {
@@ -554,7 +557,7 @@ test("dashboard archive detaches only the exact pin for every choice and preserv
 test("syncAttentionCounts writes only changed counts and retries failed or reset writes", async () => {
   const request = { version: 1 as const, updatedAt: 2, attention: { requestId: "r", kind: "question" as const, text: "Choose" } };
   const base = (id: string) => ({ ...session(id, "/repo", "g"), tmuxSession: `t-${id}`, statusEvidence: {
-    observedAt: 1, reason: "fallback-idle" as const, tmux: { state: "present" as const }, heartbeat: { freshness: "missing" as const },
+    observedAt: 1, reason: "heartbeat-missing" as const, tmux: { state: "present" as const }, heartbeat: { freshness: "missing" as const },
     acknowledgement: { state: "not-applicable" as const }, workflow: { source: "absent" as const },
   } });
   const waiting = [{ ...base("a"), status: "waiting" as const, context: request }, { ...base("b"), status: "idle" as const }];

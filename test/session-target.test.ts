@@ -104,7 +104,7 @@ test("fork calls started once, after the tmux session exists and before the stat
     assert.equal(settled, "waiting");
     assert.equal(seen.length, 1);
     assert.match(seen[0]!.log, /new-session/);
-    assert.doesNotMatch(seen[0]!.log, /set-option/);
+    assert.doesNotMatch(seen[0]!.log, /^set-option/m);
     assert.equal((await loadRegistry()).sessions.some((item) => item.id === seen[0]!.id), true);
     const attemptId = (await commands()).match(/PI_AGENT_HUB_FORK_COMPACT='([^']+)'/)?.[1];
     await mkdir(join(root, "hub", "heartbeats"), { recursive: true });

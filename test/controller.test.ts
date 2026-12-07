@@ -252,35 +252,122 @@ test("removeSession removes child rows with their parent", () => {
 
 test("runtime status evidence is transient and follows causal session changes", async () => {
   await withTempSessionsDir(async () => {
-    const registry = { version: 1 as const, sessions: [session("running", { id: "api" })] };
+    const registry = { version: 1 as const, sessions: [session("waiting", { id: "api" })] };
     await updateRegistry(() => registry);
     const controller = new SessionsController(registry, async () => "present");
 
     await controller.refresh(100);
-    assert.equal(controller.snapshot().sessions[0]?.statusEvidence?.reason, "fallback-waiting");
+    assert.equal(controller.snapshot().sessions[0]?.statusEvidence?.reason, "heartbeat-missing");
     const persisted = await readFile(join(process.env.PI_AGENT_HUB_DIR!, "registry.json"), "utf8");
     assert.doesNotMatch(persisted, /statusEvidence|observedAt/);
 
     await controller.moveSessionToGroup("api", "work", 101);
-    assert.equal(controller.snapshot().sessions[0]?.statusEvidence?.reason, "fallback-waiting");
+    assert.equal(controller.snapshot().sessions[0]?.statusEvidence?.reason, "heartbeat-missing");
 
     await controller.acknowledgeSession("api", 102);
     assert.equal(controller.snapshot().sessions[0]?.status, "idle");
     assert.equal(controller.snapshot().sessions[0]?.statusEvidence, undefined);
 
     await controller.refresh(103);
-    assert.equal(controller.snapshot().sessions[0]?.statusEvidence?.reason, "fallback-idle");
+    assert.equal(controller.snapshot().sessions[0]?.statusEvidence?.reason, "heartbeat-missing");
+    assert.equal(controller.snapshot().sessions[0]?.statusEvidence?.acknowledgement.state, "read");
   });
 });
 
-test("refresh preserves unknown tmux failures as errors instead of stopped", async () => {
+test("a failed tmux query changes no row field, keeps live metadata and prunes nothing", async () => {
+  await withTempSessionsDir(async () => {
+    const now = 1_000_000;
+    const archivedAt = now - 8 * 24 * 60 * 60 * 1000;
+    const registry = { version: 1 as const, sessions: [
+      session("running", { id: "api" }),
+      session("idle", { id: "child", kind: "subagent" as const, parentId: "api", agentName: "scout" }),
+      session("stopped", { id: "old", title: "old", bucket: "archived" as const, bucketChangedAt: archivedAt }),
+    ] };
+    await updateRegistry(() => registry);
+    await mkdir(join(process.env.PI_AGENT_HUB_DIR!, "heartbeats"), { recursive: true });
+    await writeFile(heartbeatPath("api"), `${JSON.stringify({
+      managedSessionId: "api", cwd: "/tmp/api", state: "running", stateSince: now - 1_000, updatedAt: now,
+      interaction: { version: 1, instanceId: "bridge-1" },
+      activity: { current: { tool: "bash", detail: "npm test" }, calls: 1 },
+      model: { provider: "anthropic", id: "claude" },
+    })}\n`, "utf8");
+    let presence: TmuxPresence = "present";
+    const controller = new SessionsController(registry, async () => presence);
+    await controller.refresh(now);
+    const before = controller.snapshot().sessions.find((row) => row.id === "api")!;
+    assert.equal(before.status, "running");
+    assert.equal(before.interaction?.instanceId, "bridge-1");
+    assert.equal(before.model?.id, "claude");
+    assert.equal(before.statusEvidence?.reason, "heartbeat-active");
+    const persisted = await readFile(join(process.env.PI_AGENT_HUB_DIR!, "registry.json"), "utf8");
+
+    presence = "unknown";
+    await controller.refresh(now + 1);
+    const after = controller.snapshot();
+    // The registry round-trips through JSON, which drops undefined fields.
+    const plain = (value: unknown) => JSON.parse(JSON.stringify(value));
+    assert.deepEqual(plain(after.sessions.find((row) => row.id === "api")), plain(before));
+    assert.deepEqual(after.registry.sessions.map((row) => row.id), ["api", "child", "old"]);
+    assert.equal(await readFile(join(process.env.PI_AGENT_HUB_DIR!, "registry.json"), "utf8"), persisted);
+  });
+});
+
+test("a conversation replaced by another process drops the old Pi's live metadata even on a failed tmux query", async () => {
+  await withTempSessionsDir(async () => {
+    const now = 1_000_000;
+    const registry = { version: 1 as const, sessions: [session("waiting", { id: "api", piSessionId: "pi-old" })] };
+    await updateRegistry(() => registry);
+    await mkdir(join(process.env.PI_AGENT_HUB_DIR!, "heartbeats"), { recursive: true });
+    await writeFile(heartbeatPath("api"), `${JSON.stringify({
+      managedSessionId: "api", piSessionId: "pi-old", cwd: "/tmp/api", state: "waiting", stateSince: now - 1_000, updatedAt: now,
+      interaction: { version: 1, instanceId: "bridge-old" },
+      context: { version: 1, updatedAt: now, attention: { requestId: "req-old", kind: "question", text: "Old question?" } },
+    })}\n`, "utf8");
+    let presence: TmuxPresence = "present";
+    const controller = new SessionsController(registry, async () => presence);
+    await controller.refresh(now);
+    assert.equal(controller.snapshot().sessions[0]?.interaction?.instanceId, "bridge-old");
+
+    // Another Hub process restarts the row into a new conversation; this dashboard's next tmux query fails.
+    await updateRegistry((latest) => ({ ...latest, sessions: latest.sessions.map((row) => ({ ...row, piSessionId: "pi-new", status: "starting" as const, updatedAt: row.updatedAt + 1 })) }));
+    presence = "unknown";
+    await controller.refresh(now + 1);
+    const row = controller.snapshot().sessions[0]!;
+    assert.deepEqual([row.piSessionId, row.status], ["pi-new", "starting"]);
+    assert.equal(row.interaction, undefined);
+    assert.equal(row.context, undefined);
+
+    // Same again for a row moved to another tmux session before the failed query: the observation names the new target too.
+    presence = "present";
+    await updateRegistry((latest) => ({ ...latest, sessions: latest.sessions.map((item) => ({ ...item, piSessionId: "pi-old", updatedAt: item.updatedAt + 1 })) }));
+    await controller.refresh(now + 2);
+    assert.equal(controller.snapshot().sessions[0]?.interaction?.instanceId, "bridge-old");
+    await updateRegistry((latest) => ({ ...latest, sessions: latest.sessions.map((item) => ({ ...item, tmuxSession: "pi-agent-hub-moved", updatedAt: item.updatedAt + 1 })) }));
+    presence = "unknown";
+    await controller.refresh(now + 3);
+    assert.equal(controller.snapshot().sessions[0]?.interaction, undefined);
+
+    // A heartbeat from another conversation than the row's (rejected) leaves nothing a later failed query keeps.
+    presence = "present";
+    await updateRegistry((latest) => ({ ...latest, sessions: latest.sessions.map((item) => ({ ...item, piSessionId: "pi-replacement", updatedAt: item.updatedAt + 1 })) }));
+    await controller.refresh(now + 4);
+    presence = "unknown";
+    await controller.refresh(now + 5);
+    assert.equal(controller.snapshot().sessions[0]?.interaction, undefined);
+    assert.equal(controller.snapshot().sessions[0]?.context, undefined);
+  });
+});
+
+test("a gone tmux session reads stopped, outside Health", async () => {
   await withTempSessionsDir(async () => {
     const registry = { version: 1 as const, sessions: [session("running", { id: "api" })] };
     await updateRegistry(() => registry);
-    const controller = new SessionsController(registry, async () => "unknown");
+    const controller = new SessionsController(registry, async () => "missing");
     await controller.refresh(10);
-    assert.equal(controller.snapshot().registry.sessions[0]?.status, "error");
-    assert.match(controller.snapshot().registry.sessions[0]?.error ?? "", /presence was not observed|tmux session is missing/);
+    const row = controller.snapshot().sessions[0]!;
+    assert.equal(row.status, "stopped");
+    assert.equal(row.error, undefined);
+    assert.equal(row.statusEvidence?.reason, "tmux-missing");
   });
 });
 
@@ -304,7 +391,7 @@ test("refresh prunes subagent rows whose tmux sessions are gone", async () => {
 
 test("stable refreshes do not rewrite the registry", async () => {
   await withTempSessionsDir(async () => {
-    const registry = { version: 1 as const, sessions: [session("running", { id: "api" })] };
+    const registry = { version: 1 as const, sessions: [session("waiting", { id: "api" })] };
     await updateRegistry(() => registry);
     const controller = new SessionsController(registry, async () => "present");
 
@@ -319,7 +406,7 @@ test("stable refreshes do not rewrite the registry", async () => {
   });
 });
 
-test("refresh rejects mismatched heartbeat identity and falls back to tmux", async () => {
+test("refresh rejects mismatched heartbeat identity and keeps the last state", async () => {
   await withTempSessionsDir(async () => {
     const now = 1_000;
     const registry = { version: 1 as const, sessions: [session("running", { id: "api" })] };
@@ -333,7 +420,7 @@ test("refresh rejects mismatched heartbeat identity and falls back to tmux", asy
 
     await controller.refresh(now);
 
-    assert.equal(controller.snapshot().registry.sessions[0]?.status, "waiting");
+    assert.equal(controller.snapshot().registry.sessions[0]?.status, "running");
     assert.equal(controller.snapshot().registry.sessions[0]?.error, undefined);
   });
 });
@@ -792,6 +879,21 @@ test("refresh reuses the main presence snapshot for expired archive pruning", as
 
     assert.deepEqual(controller.snapshot().registry.sessions.map((item) => item.id), ["active", "archived-present", "child-present"]);
     assert.equal(calls, 5);
+  });
+});
+
+test("a kept exited pane blocks archive pruning and keeps its row in error", async () => {
+  await withTempSessionsDir(async () => {
+    const sevenDays = 7 * 24 * 60 * 60 * 1000;
+    const registry = { version: 1 as const, sessions: [session("running", { id: "exited", title: "exited", bucket: "archived", bucketChangedAt: 1 })] };
+    await updateRegistry(() => registry);
+    const controller = new SessionsController(registry, undefined, async (names) => new Map(names.map((name) => [name, { presence: "present" as const, exitStatus: 2 }])));
+
+    await controller.refresh(1 + sevenDays);
+
+    const row = controller.snapshot().sessions[0]!;
+    assert.deepEqual([row.id, row.status, row.error], ["exited", "error", "Pi exited with status 2"]);
+    assert.deepEqual(row.statusEvidence?.tmux, { state: "present", exitStatus: 2 });
   });
 });
 

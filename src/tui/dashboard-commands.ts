@@ -135,7 +135,7 @@ const slotActionSpecs: ActionSpec[] = [1, 2, 3, 4].map((slot) => ({
 const actionSpecs: ActionSpec[] = [
   // Listed only while following a live row, so Enter types into the follow pane before `open` claims it.
   { name: "focus-follow", label: "Type in follow pane", hint: "move the keyboard into the follow pane; Ctrl+Q returns", keys: ["Enter", "C-m", "C-j"], available: focusFollowAvailability },
-  { name: "open", label: "Open in Pi", footerLabel: "Open in Pi", hint: "attach to the session; stopped sessions restart", keys: ["Enter", "C-m", "C-j"], available: openAvailability },
+  { name: "open", label: "Open in Pi", footerLabel: "Open in Pi", hint: "attach to the session; stopped sessions restart; a failed launch opens its kept pane", keys: ["Enter", "C-m", "C-j"], available: openAvailability },
   { name: "restart", label: `Restart choices${glyphs.ellipsis}`, hint: "resume, start a new conversation, or restart Active sessions", keys: ["r"], available: mainCapability("restart", "restart unavailable") },
   { name: "send", label: "Reply", hint: "send, steer now, or queue for later from this card", keys: ["p"], available: sendAvailability },
   { name: "next-skill", label: "Next skill", hint: "send the next workflow step's skill once the current step is complete", keys: [">"], available: nextSkillAvailability },
@@ -263,6 +263,10 @@ export function selectWorkspaceCommands(
     }
   } else if (session.kind === "subagent") {
     actionNames = ["open", "info"];
+  } else if (hasKeptPane(session)) {
+    guidance = "Open to read Pi's output; r restarts.";
+    guidanceAction = "open";
+    actionNames = ["open", "info", "archive"];
   } else if (session.status === "error") {
     guidance = "Check Details before restarting.";
     guidanceAction = "info";
@@ -394,8 +398,10 @@ function actionCommand(spec: ActionSpec, session: RuntimeSession, input: Dashboa
   const isPinned = input.pinState?.slots.includes(session.id) === true;
   const currentSlot = input.pinState?.slots?.findIndex((id) => id === session.id);
   const isQuestion = (session.status === "waiting" || session.status === "idle") && session.context?.attention?.kind === "question" || Boolean(input.interactionState?.pending.length || input.interactionState?.questionUnavailableReason);
-  const label = spec.name === "open" && session.kind !== "subagent" && (session.status === "error" || session.status === "stopped")
+  const label = spec.name === "open" && restartsOnOpen(session)
     ? "Restart"
+    : spec.name === "open" && hasKeptPane(session)
+      ? "Open"
     : spec.name === "open" && (isQuestion || input.conversation)
       ? "Open in Pi"
     : spec.name === "restore" && closed
@@ -654,7 +660,7 @@ function sessionHint(session: RuntimeSession): string {
 }
 
 function openAvailability(session: RuntimeSession, input: DashboardCommandInput): Availability {
-  if (isLive(session) || subagentAttachable(session)) return input.capabilities?.openSession === true ? enabled() : disabled("session transport unavailable");
+  if (isLive(session) || subagentAttachable(session) || hasKeptPane(session)) return input.capabilities?.openSession === true ? enabled() : disabled("session transport unavailable");
   if (session.kind === "subagent") return disabled("subagent session ended");
   return input.capabilities?.restart === true ? enabled() : disabled("restart transport unavailable");
 }
@@ -872,6 +878,16 @@ function liveMainCapability(name: keyof DashboardCommandCapabilities, reason: st
 
 function isLive(session: RuntimeSession): boolean {
   return session.status !== "stopped" && session.status !== "error";
+}
+
+/** A failed launch whose pane the wrapper kept: Open attaches to read it, and only Restart replaces it. */
+export function hasKeptPane(session: RuntimeSession): boolean {
+  return session.status === "error" && session.statusEvidence?.tmux.exitStatus !== undefined;
+}
+
+/** A parent that is not running and has no pane to show: Open (Enter) restarts it. */
+export function restartsOnOpen(session: RuntimeSession): boolean {
+  return session.kind !== "subagent" && !isLive(session) && !hasKeptPane(session);
 }
 
 // Hub never restarts subagents; a red subagent whose tmux session still exists stays attachable.

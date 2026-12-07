@@ -202,6 +202,13 @@ test("subagent Open attaches to live tmux and never offers Restart", () => {
   const parentOpen = buildDashboardCommands({ sessions: [parent], selectedId: parent.id, capabilities: allCapabilities })
     .find((command) => command.id === "action:parent:open")!;
   assert.deepEqual([parentOpen.label, parentOpen.enabled], ["Restart", true]);
+  const exited = session("exited", { status: "error", error: "Pi exited with status 3", statusEvidence: { ...subagentEvidence("present")!, reason: "pi-exited", tmux: { state: "present", exitStatus: 3 } } });
+  const exitedOpen = buildDashboardCommands({ sessions: [exited], selectedId: exited.id, capabilities: allCapabilities })
+    .find((command) => command.id === "action:exited:open")!;
+  assert.deepEqual([exitedOpen.label, exitedOpen.enabled, exitedOpen.bindings.map((binding) => binding.key)[0]], ["Open", true, "Enter"]);
+  const noTransport = buildDashboardCommands({ sessions: [exited], selectedId: exited.id, capabilities: { ...allCapabilities, openSession: false } })
+    .find((command) => command.id === "action:exited:open")!;
+  assert.equal(noTransport.disabledReason, "session transport unavailable");
 });
 
 test("attention view commands are exact, unbound, and stateful", () => {
@@ -342,6 +349,7 @@ test("workspace selection keeps guidance exceptional and aligns the primary acti
     { name: "ready", values: { status: "waiting", context: { version: 1, updatedAt: 2, attention: { kind: "ready", text: "Review the result" } } }, actions: ["open", "send", "mark-read"], primaryLabel: "Open in Pi" },
     { name: "blocked", values: { status: "waiting", context: { version: 1, updatedAt: 2, attention: { kind: "blocked", text: "Need access" } } }, actions: ["send", "open", "mark-read"], primaryLabel: "Reply" },
     { name: "error", values: { status: "error" }, guidance: "Check Details before restarting.", actions: ["info", "open", "archive"], primaryLabel: "Details" },
+    { name: "exited", values: { status: "error", error: "Pi exited with status 3", statusEvidence: { ...subagentEvidence("present")!, reason: "pi-exited", tmux: { state: "present", exitStatus: 3 } } }, guidance: "Open to read Pi's output; r restarts.", actions: ["open", "info", "archive"], primaryLabel: "Open" },
     { name: "stopped", values: { status: "stopped", bucket: "backlog" }, guidance: "Restart to continue.", actions: ["open", "restore", "archive"], primaryLabel: "Restart" },
     { name: "subagent", values: { kind: "subagent", parentId: "owner", status: "idle" }, actions: ["open", "info"], primaryLabel: "Open in Pi" },
     { name: "subagent-error", values: { kind: "subagent", parentId: "owner", status: "error", statusEvidence: subagentEvidence("present") }, actions: ["open", "info"], primaryLabel: "Open in Pi" },

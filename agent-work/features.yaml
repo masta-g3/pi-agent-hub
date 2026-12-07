@@ -1099,7 +1099,7 @@
   created_at: '2026-10-06'
   discovered_from: dashboard-polish-001
 - id: dashboard-visibility-003
-  status: pending
+  status: superseded
   title: Tmux activity fallback
   subtitle: Wire or remove dead activity rule
   description: computeStatus checks tmux.recentActivityMs but no production code sets
@@ -2339,7 +2339,7 @@
   plan_file: agent-work/history/20261206_audit-002_registry_write_safety.md
   completed_at: '2026-12-06'
 - id: audit-003
-  status: pending
+  status: done
   title: Truthful row states
   subtitle: Correct rows after exit and reboot
   description: A quit Pi or a reboot reads stopped, a hung Pi keeps its state with
@@ -2351,7 +2351,8 @@
   references:
   - agent-work/plans/audit-000.md
   - agent-work/quality-audit/report.md
-  plan_file: agent-work/plans/audit-003.md
+  plan_file: agent-work/history/20261206_audit-003_truthful_row_states.md
+  completed_at: '2026-12-06'
 - id: audit-004
   status: done
   title: Extension fault safety

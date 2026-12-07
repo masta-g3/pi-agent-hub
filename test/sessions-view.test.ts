@@ -121,7 +121,7 @@ test("narrow workspace keeps evidence behind i and Enter opens directly", async 
     status: "waiting" as const,
     statusEvidence: computeStatus({
       session: { ...base, status: "waiting" },
-      tmux: { exists: true },
+      tmux: { presence: "present" },
       heartbeat: { managedSessionId: base.id, cwd: base.cwd, state: "waiting", stateSince: now - 3_000, updatedAt: now - 7_000 },
       now,
     }).evidence,
@@ -172,7 +172,7 @@ test("info waits for matching evidence from a refresh", async () => {
       await refresh;
       current = {
         ...base,
-        statusEvidence: computeStatus({ session: base, tmux: { exists: true }, now }).evidence,
+        statusEvidence: computeStatus({ session: base, tmux: { presence: "present" }, now }).evidence,
       };
       registry = { version: 1, sessions: [current] };
     },
@@ -205,7 +205,7 @@ test("narrow workspace closes when selection changes outside the gated screen", 
   const now = 100_000;
   const sessions = ["api", "docs"].map((id) => {
     const base = session(id, id);
-    return { ...base, statusEvidence: computeStatus({ session: base, tmux: { exists: true }, now }).evidence };
+    return { ...base, statusEvidence: computeStatus({ session: base, tmux: { presence: "present" }, now }).evidence };
   });
   const controller = new SessionsController({ version: 1, sessions });
   const view = new SessionsView(controller, () => {}, { now: () => now });
@@ -220,7 +220,7 @@ test("narrow workspace closes when selection changes outside the gated screen", 
 test("workspace evidence follows width changes and wide Escape still clears filtering", () => {
   const now = 100_000;
   const base = session("api", "api");
-  const explained = { ...base, statusEvidence: computeStatus({ session: base, tmux: { exists: true }, now }).evidence };
+  const explained = { ...base, statusEvidence: computeStatus({ session: base, tmux: { presence: "present" }, now }).evidence };
   const controller = new SessionsController({ version: 1, sessions: [explained] });
   const view = new SessionsView(controller, () => {}, { now: () => now });
 
@@ -379,7 +379,7 @@ test("filter editor is visible with an empty draft and slash leaves narrow works
 
 test("slash closes narrow evidence state without clearing wide evidence", () => {
   const base = session("api", "api");
-  const current = { ...base, statusEvidence: computeStatus({ session: base, tmux: { exists: true }, now: 100_000 }).evidence };
+  const current = { ...base, statusEvidence: computeStatus({ session: base, tmux: { presence: "present" }, now: 100_000 }).evidence };
   for (const width of [60, 120]) {
     const view = new SessionsView(new SessionsController({ version: 1, sessions: [current] }), () => {});
     view.render(width);
@@ -1578,7 +1578,7 @@ test("Enter on a red subagent with live tmux attaches instead of restarting", ()
     ...base,
     statusEvidence: computeStatus({
       session: base,
-      tmux: { exists: true },
+      tmux: { presence: "present" },
       heartbeat: { managedSessionId: base.id, cwd: base.cwd, state: "error", stateSince: now - 3_000, updatedAt: now - 1_000, message: "model failed" },
       now,
     }).evidence,
@@ -2608,6 +2608,34 @@ test("enter on stopped session restarts instead of switching to missing tmux ses
 
     assert.deepEqual(restarted, ["api"]);
     assert.deepEqual(switched, []);
+  } finally {
+    if (oldTmux === undefined) delete process.env.TMUX;
+    else process.env.TMUX = oldTmux;
+  }
+});
+
+test("enter on a failed launch opens its kept pane instead of restarting", async () => {
+  const oldTmux = process.env.TMUX;
+  process.env.TMUX = "/tmp/tmux";
+  try {
+    const now = 10_000;
+    const base = { ...session("api", "api"), status: "running" as const };
+    const decision = computeStatus({ session: base, tmux: { presence: "present", exitStatus: 3 }, now });
+    const exited = { ...base, status: decision.status, error: decision.error, statusEvidence: decision.evidence };
+    const restarted: string[] = [];
+    const switched: string[] = [];
+    const controller = new SessionsController({ version: 1, sessions: [exited] });
+    const view = new SessionsView(controller, () => {}, {
+      now: () => now,
+      restart: async (id) => { restarted.push(id); },
+      switchInsideTmux: (tmuxSession) => { switched.push(tmuxSession); },
+    });
+
+    view.handleInput("\r");
+    await new Promise((resolve) => setImmediate(resolve));
+
+    assert.deepEqual(restarted, []);
+    assert.deepEqual(switched, [exited.tmuxSession]);
   } finally {
     if (oldTmux === undefined) delete process.env.TMUX;
     else process.env.TMUX = oldTmux;

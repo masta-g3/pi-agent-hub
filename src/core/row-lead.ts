@@ -6,6 +6,8 @@ export interface RowLeadFacts {
   attention?: SessionAttention;
   /** The session reports an error: its fault text, already plain; empty means none. */
   error?: string;
+  /** Pi stopped reporting while its pane lives: how long ago it last reported, as the front end words an age. */
+  stale?: string;
   /** The agent works now (starting or running). */
   live: boolean;
   activity?: SessionActivity;
@@ -29,6 +31,7 @@ export interface RowLeadFacts {
 export type RowLead =
   | { kind: "request"; attention: SessionAttention }
   | { kind: "error"; text: string }
+  | { kind: "stale"; age: string }
   | { kind: "stepper" }
   | { kind: "doing"; text: string }
   | { kind: "next"; text: string }
@@ -39,7 +42,7 @@ export type RowLead =
   | { kind: "task"; text: string };
 
 /**
- * The one precedence for a list row's status: the request, the fault, the stepper, the lens DOING, the progress
+ * The one precedence for a list row's status: the request, the fault, a Pi that stopped reporting, the stepper, the lens DOING, the progress
  * note (what comes next while the agent rests, else what was done), the live (or last) tool call, the running
  * subagent, a handoff already read, then the task. The agent's own note outranks its tool call.
  */
@@ -47,6 +50,7 @@ export function rowLead(facts: RowLeadFacts): RowLead | undefined {
   const action = facts.live ? facts.activity?.current ?? facts.activity?.recent?.[0] : undefined;
   if (facts.attention) return { kind: "request", attention: facts.attention };
   if (facts.error) return { kind: "error", text: facts.error };
+  if (facts.stale) return { kind: "stale", age: facts.stale };
   if (facts.stepper) return { kind: "stepper" };
   if (facts.doing) return { kind: "doing", text: facts.doing };
   // NEXT predicts the turn after the note; once the agent works again it is stale.

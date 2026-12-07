@@ -293,12 +293,14 @@ function stepperOf(row: RuntimeSession, cells: number, form: "full" | "compact")
 }
 
 /** The row's status line: the dashboard's pick (`rowLead`), in the web's own words and bounds. */
-function statusLine(row: RuntimeSession, descendants: readonly RuntimeSession[], attention: ReturnType<typeof visibleAttention>): InboxSession["line"] {
+function statusLine(row: RuntimeSession, descendants: readonly RuntimeSession[], attention: ReturnType<typeof visibleAttention>, now: number): InboxSession["line"] {
   const child = descendants.filter(running).sort(byCreation)[0];
   const ticketCopy = ticketCopyOf(row);
+  const silentSince = row.statusEvidence?.reason === "heartbeat-stale" ? row.statusEvidence.heartbeat.updatedAt : undefined;
   const lead = rowLead({
     attention,
     error: row.status === "error" && row.error ? plainTerminalText(row.error) : "",
+    ...(silentSince === undefined ? {} : { stale: ageLabel(Math.max(0, now - silentSince)) }),
     live: running(row),
     activity: row.activity,
     stepper: Boolean(workflowStepper(row.workflow) || lensRun(row)),
@@ -314,6 +316,7 @@ function statusLine(row: RuntimeSession, descendants: readonly RuntimeSession[],
   const [label, value, tone]: [string, string | undefined, "request" | "fault" | "live" | undefined] =
     lead.kind === "request" ? [REQUEST_LABELS[lead.attention.kind], lead.attention.text, "request"]
     : lead.kind === "error" ? ["ERR", lead.text, "fault"]
+    : lead.kind === "stale" ? ["STALE", `not reporting ${lead.age}`, undefined]
     : lead.kind === "now" ? ["NOW", `${lead.action.tool}${lead.action.detail ? ` ${lead.action.detail}` : ""}`, "live"]
     : lead.kind === "sub" ? ["SUB", [lead.child.agentName, lead.child.taskPreview].filter(Boolean).join(" "), undefined]
     : lead.kind === "said" ? ["SAID", lead.attention.title ?? lead.attention.text, undefined]
@@ -423,7 +426,7 @@ function inboxSession(row: RuntimeSession, descendants: readonly RuntimeSession[
   const step = row.workflow?.steps[row.workflow.activeIndex];
   const action = row.activity?.current;
   const lensProgress = (row.workflow?.lens ?? row.lens)?.progress;
-  const line = statusLine(row, descendants, attention);
+  const line = statusLine(row, descendants, attention, now);
   // A request or a fault takes the status line, as on the dashboard; otherwise a stepper leads it.
   const stepper = line ? undefined : stepperOf(row, ROW_STEPPER_CELLS, "compact");
   const children = withChildren && row.kind !== "subagent" ? directChildren(row, descendants) : [];

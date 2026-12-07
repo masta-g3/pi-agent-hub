@@ -9,7 +9,7 @@ export function startRefreshLoop(
   controller: SessionsController,
   tui: { requestRender(): void },
   afterRefresh?: (snapshot: ReturnType<SessionsController["snapshot"]>) => void | Promise<void>,
-  /** Receives each failed tick's message, and `undefined` after a tick succeeds. */
+  /** Receives each failed tick's message (a thrown refresh or a failed tmux query), and `undefined` after a clean tick. */
   reportFailure?: (message: string | undefined) => void,
 ): RefreshLoopHandle {
   let inFlight: Promise<void> | undefined;
@@ -22,7 +22,8 @@ export function startRefreshLoop(
       reportFailure?.(error instanceof Error ? error.message : String(error));
       throw error;
     }
-    reportFailure?.(undefined);
+    // A failed tmux query keeps every row as it was, so it is reported here rather than shown on the rows.
+    reportFailure?.(controller.observationFailure);
     tui.requestRender();
   };
 

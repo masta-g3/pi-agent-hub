@@ -185,17 +185,36 @@ test("clientSessionByTty reads one tty from the client map", async () => {
 });
 
 test("listSessions and sessionPresenceSnapshot classify one list-sessions result", async () => {
-  const exec = fakeTmux(() => ({ stdout: "api\nother\n", stderr: "" }));
-  assert.deepEqual(await listSessions(exec), new Set(["api", "other"]));
+  const exec = fakeTmux(() => ({ stdout: "api\t\nother\t\n", stderr: "" }));
+  assert.deepEqual(await listSessions(exec), new Map([["api", {}], ["other", {}]]));
   assert.deepEqual(await sessionPresenceSnapshot(["api", "missing"], exec), new Map([
     ["api", { presence: "present" }], ["missing", { presence: "missing" }],
   ]));
-  assert.deepEqual(exec.calls.map((call) => call.args[0]), ["list-sessions", "list-sessions"]);
+  assert.deepEqual(exec.calls.map((call) => call.args), [
+    ["list-sessions", "-F", "#{session_name}\t#{@pi_hub_exit}"],
+    ["list-sessions", "-F", "#{session_name}\t#{@pi_hub_exit}"],
+  ]);
+});
+
+test("one list-sessions call carries each kept pane's exit status, even for names with tabs or spaces", async () => {
+  const exec = fakeTmux(() => ({ stdout: "failed\t3\nclean\t\nodd\tname with space\t127\n", stderr: "" }));
+  assert.deepEqual(await sessionPresenceSnapshot(["failed", "clean", "odd\tname with space", "gone"], exec), new Map([
+    ["failed", { presence: "present", exitStatus: 3 }],
+    ["clean", { presence: "present" }],
+    ["odd\tname with space", { presence: "present", exitStatus: 127 }],
+    ["gone", { presence: "missing" }],
+  ]));
+  assert.equal(exec.calls.length, 1);
 });
 
 test("sessionPresenceSnapshot maps no-server to missing and retains unknown errors", async () => {
   const noServer = fakeTmux(() => { throw new Error("tmux list-sessions failed: no server running"); });
   assert.deepEqual(await sessionPresenceSnapshot(["api"], noServer), new Map([["api", { presence: "missing" }]]));
+  // After a reboot the socket file is gone; that is no server, not a failed query.
+  const noSocket = fakeTmux(() => { throw new Error("tmux list-sessions failed: error connecting to /private/tmp/tmux-501/default (No such file or directory)"); });
+  assert.deepEqual(await sessionPresenceSnapshot(["api"], noSocket), new Map([["api", { presence: "missing" }]]));
+  const refused = fakeTmux(() => { throw new Error("tmux list-sessions failed: error connecting to /private/tmp/tmux-501/default (Connection refused)"); });
+  assert.equal((await sessionPresenceSnapshot(["api"], refused)).get("api")?.presence, "unknown");
   const unknown = fakeTmux(() => { throw new Error("tmux list-sessions failed: permission denied"); });
   assert.deepEqual(await sessionPresenceSnapshot(["api"], unknown), new Map([["api", { presence: "unknown", error: "tmux list-sessions failed: permission denied" }]]));
 });

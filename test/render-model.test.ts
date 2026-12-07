@@ -2599,7 +2599,7 @@ test("Execute board cards keep the nodes and task count width-safe", () => {
 test("needsYouOwners lists explicit owner requests in dashboard order and otherRequestCounts excludes self", () => {
   const request = (requestId: string) => ({ version: 1 as const, updatedAt: 2, attention: { requestId, kind: "question" as const, text: "Choose" } });
   const tmux = (state: "present" | "missing") => ({ statusEvidence: {
-    observedAt: 1, reason: "fallback-idle" as const, tmux: { state }, heartbeat: { freshness: "missing" as const },
+    observedAt: 1, reason: "heartbeat-missing" as const, tmux: { state }, heartbeat: { freshness: "missing" as const },
     acknowledgement: { state: "not-applicable" as const }, workflow: { source: "absent" as const },
   } });
   const sessions: RuntimeSession[] = [

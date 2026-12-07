@@ -41,74 +41,91 @@ async function createRepo(root: string, name: string): Promise<string> {
   return repo;
 }
 
-test("managedPiCommand keeps the existing plain command without prelude", () => {
-  assert.equal(managedPiCommand({ piArgs: ["--extension", "/tmp/ext path/index.js"] }), "pi '--extension' '/tmp/ext path/index.js'");
-});
-
-test("managedPiCommand wraps prelude before exec and gates on its final status", () => {
-  const command = managedPiCommand({
-    shell: "/bin/zsh",
-    prelude: "echo setup",
-    piArgs: ["--extension", "/tmp/ext path/index.js"],
-  });
-
-  assert.match(command, /^'\/bin\/zsh' -lc '/);
-  assert.match(command, /echo setup/);
-  assert.match(command, /__pi_agent_hub_prelude_status=\$\?/);
-  assert.match(command, /exit \$__pi_agent_hub_prelude_status/);
-  assert.match(command, /exec pi '\\''--extension'\\'' '\\''\/tmp\/ext path\/index\.js'\\'''$/);
-  assert.ok(command.indexOf("echo setup") < command.indexOf("__pi_agent_hub_prelude_status=$?"));
-  assert.ok(command.indexOf("__pi_agent_hub_prelude_status=$?") < command.indexOf("exec pi"));
-});
-
-test("managedPiCommand shell-quotes prelude and Pi args", async () => {
+/**
+ * Runs a managed launch command under `sh` with stub `pi` and `tmux` on PATH. With `input`, the wrapper's key prompt
+ * must appear while the process still runs; only then is `input` written, so the test proves the wrapper waited.
+ */
+async function runManagedCommand(command: string, options: { pi?: string; input?: string; env?: Record<string, string> } = {}): Promise<{ code: number | null; stdout: string; stderr: string; tmux: string[]; piRan: string[]; waitedForKey: boolean }> {
   const root = await mkdtemp(join(tmpdir(), "pi-agent-hub-command-"));
   const bin = join(root, "bin");
-  const output = join(root, "args.txt");
+  const piLog = join(root, "pi.log");
+  const tmuxLog = join(root, "tmux.log");
   await mkdir(bin);
-  await writeFile(join(bin, "pi"), "#!/bin/sh\nprintf '%s\\n' \"$MARK\" > \"$OUTPUT\"\nprintf '%s\\n' \"$@\" >> \"$OUTPUT\"\n", "utf8");
+  await writeFile(join(bin, "pi"), `#!/bin/sh\nprintf '%s\\n' "$MARK" "$@" > ${JSON.stringify(piLog)}\n${options.pi ?? "exit 0"}\n`, "utf8");
+  await writeFile(join(bin, "tmux"), `#!/bin/sh\nprintf '%s\\n' "$*" >> ${JSON.stringify(tmuxLog)}\n`, "utf8");
   await chmod(join(bin, "pi"), 0o755);
+  await chmod(join(bin, "tmux"), 0o755);
+  try {
+    const child = spawn("/bin/sh", ["-c", command], {
+      env: { ...process.env, PATH: `${bin}:${process.env.PATH ?? ""}`, TMUX_PANE: "%7", ...options.env },
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    const stdout: Buffer[] = [];
+    const stderr: Buffer[] = [];
+    let exited = false;
+    let waitedForKey = false;
+    const closed = new Promise<number | null>((resolve, reject) => {
+      // Only a hang reaches this timeout.
+      const timer = setTimeout(() => { child.kill(); reject(new Error("managed command did not exit")); }, 5_000);
+      child.on("close", (value) => { exited = true; clearTimeout(timer); resolve(value); });
+    });
+    child.stderr.on("data", (chunk: Buffer) => stderr.push(chunk));
+    child.stdout.on("data", (chunk: Buffer) => {
+      stdout.push(chunk);
+      if (options.input !== undefined && !waitedForKey && /Press Enter to close\./.test(Buffer.concat(stdout).toString("utf8"))) {
+        // The prompt is printed right before `read`; a wrapper that did not wait would already be exiting.
+        setTimeout(() => { waitedForKey = !exited; child.stdin.end(options.input); }, 100);
+      }
+    });
+    if (options.input === undefined) child.stdin.end();
+    const code = await closed;
+    const read = async (path: string) => (await readFile(path, "utf8").catch(() => "")).split("\n").filter(Boolean);
+    return { code, stdout: Buffer.concat(stdout).toString("utf8"), stderr: Buffer.concat(stderr).toString("utf8"), tmux: await read(tmuxLog), piRan: await read(piLog), waitedForKey };
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+}
 
-  const command = managedPiCommand({
-    shell: "/bin/sh",
-    prelude: "export MARK='setup ok'",
-    piArgs: ["--resume", "/tmp/it's saved.jsonl"],
-  });
-  const child = spawn("/bin/sh", ["-lc", command], {
-    env: { ...process.env, PATH: `${bin}:${process.env.PATH ?? ""}`, OUTPUT: output },
-    stdio: ["ignore", "ignore", "pipe"],
-  });
-  const stderr: Buffer[] = [];
-  child.stderr.on("data", (chunk: Buffer) => stderr.push(chunk));
-  const code = await new Promise<number | null>((resolve) => child.on("close", resolve));
-
-  assert.equal(code, 0, Buffer.concat(stderr).toString("utf8"));
-  assert.deepEqual((await readFile(output, "utf8")).trimEnd().split("\n"), ["setup ok", "--resume", "/tmp/it's saved.jsonl"]);
+test("managedPiCommand runs Pi under a POSIX sh wrapper and closes at once on a clean exit", async () => {
+  const command = managedPiCommand({ piArgs: ["--extension", "/tmp/ext path/index.js"] });
+  assert.match(command, /^\/bin\/sh -c '/);
+  const result = await runManagedCommand(command);
+  assert.equal(result.code, 0, result.stderr);
+  assert.deepEqual(result.piRan, ["--extension", "/tmp/ext path/index.js"]);
+  assert.deepEqual(result.tmux, []);
+  assert.equal(result.stdout, "");
 });
 
-test("managedPiCommand does not start Pi when prelude exits nonzero", async () => {
-  const root = await mkdtemp(join(tmpdir(), "pi-agent-hub-command-"));
-  const bin = join(root, "bin");
-  const output = join(root, "args.txt");
-  await mkdir(bin);
-  await writeFile(join(bin, "pi"), `#!/bin/sh\necho ran > ${JSON.stringify(output)}\n`, "utf8");
-  await chmod(join(bin, "pi"), 0o755);
+test("managedPiCommand keeps the pane and records the status when Pi exits non-zero", async () => {
+  for (const prelude of [undefined, "export MARK=ok"]) {
+    const command = managedPiCommand({ shell: "/bin/sh", prelude, piArgs: ["--help"] });
+    const result = await runManagedCommand(command, { pi: "exit 3", input: "\n" });
+    assert.equal(result.waitedForKey, true, "the wrapper waits for a key");
+    assert.equal(result.code, 3, result.stderr);
+    assert.deepEqual(result.tmux, ["set-option -t %7 @pi_hub_exit 3"]);
+    if (!prelude) assert.doesNotMatch(command, /\n/, "without a prelude the launch is one line");
+    assert.match(result.stdout, /Pi exited with status 3\. Press Enter to close\./);
+    assert.deepEqual(result.piRan, prelude ? ["ok", "--help"] : ["--help"]);
+  }
+});
 
-  const command = managedPiCommand({ shell: "/bin/sh", prelude: "false", piArgs: ["--help"] });
-  const child = spawn("/bin/sh", ["-lc", command], {
-    env: { ...process.env, PATH: `${bin}:${process.env.PATH ?? ""}` },
-    stdio: ["ignore", "ignore", "pipe"],
-  });
-  const stderr: Buffer[] = [];
-  child.stderr.on("data", (chunk: Buffer) => stderr.push(chunk));
-  const code = await new Promise<number | null>((resolve) => child.on("close", resolve));
+test("managedPiCommand runs the prelude in the login shell and gates Pi on its status", async () => {
+  const command = managedPiCommand({ shell: "/bin/zsh", prelude: "echo setup", piArgs: ["--help"] });
+  assert.match(command, / '\/bin\/zsh' -lc '/);
+  const quoted = await runManagedCommand(managedPiCommand({ shell: "/bin/sh", prelude: "export MARK='setup ok'", piArgs: ["--resume", "/tmp/it's saved.jsonl"] }));
+  assert.equal(quoted.code, 0, quoted.stderr);
+  assert.deepEqual(quoted.piRan, ["setup ok", "--resume", "/tmp/it's saved.jsonl"]);
 
-  assert.equal(code, 1, Buffer.concat(stderr).toString("utf8"));
-  await assert.rejects(() => readFile(output, "utf8"), /ENOENT/);
+  const failed = await runManagedCommand(managedPiCommand({ shell: "/bin/sh", prelude: "echo broken prelude; exit 5", piArgs: ["--help"] }), { input: "\n" });
+  assert.equal(failed.code, 5, failed.stderr);
+  assert.deepEqual(failed.piRan, [], "Pi does not start after a failing prelude");
+  assert.deepEqual(failed.tmux, ["set-option -t %7 @pi_hub_exit 5"]);
+  assert.match(failed.stdout, /broken prelude[\s\S]*Pi exited with status 5/);
 });
 
 test("managedPiCommand treats whitespace-only prelude as unset", () => {
-  assert.equal(managedPiCommand({ prelude: "   ", piArgs: ["--help"] }), "pi '--help'");
+  assert.equal(managedPiCommand({ prelude: "   ", piArgs: ["--help"] }), managedPiCommand({ piArgs: ["--help"] }));
+  assert.doesNotMatch(managedPiCommand({ prelude: "   ", piArgs: ["--help"] }), / -lc /);
 });
 
 test("renameManagedSession sets the native name without typing into Pi or mutating the cached title", async () => {
@@ -413,6 +430,35 @@ test("startManagedSession aborts when workspace identity changes during preparat
     else process.env.PI_AGENT_HUB_DIR = oldDir;
     if (oldPath === undefined) delete process.env.PATH;
     else process.env.PATH = oldPath;
+  }
+});
+
+test("Restart kills a kept exited pane before it launches the same conversation", async () => {
+  const oldDir = process.env.PI_AGENT_HUB_DIR;
+  const oldPath = process.env.PATH;
+  const root = await mkdtemp(join(tmpdir(), "pi-agent-hub-restart-exited-"));
+  const bin = join(root, "bin");
+  const log = join(root, "tmux.log");
+  const alive = join(root, "alive");
+  await mkdir(bin);
+  await writeFile(alive, "yes", "utf8");
+  await writeFile(join(bin, "tmux"), `#!/bin/sh\necho "$@" >> ${JSON.stringify(log)}\nif [ "$1" = "has-session" ]; then [ -f ${JSON.stringify(alive)} ] && exit 0 || exit 1; fi\nif [ "$1" = "kill-session" ]; then rm -f ${JSON.stringify(alive)}; exit 0; fi\nif [ "$1" = "new-session" ]; then touch ${JSON.stringify(alive)}; exit 0; fi\nexit 0\n`, "utf8");
+  await chmod(join(bin, "tmux"), 0o755);
+  process.env.PI_AGENT_HUB_DIR = root;
+  process.env.PATH = `${bin}:${oldPath ?? ""}`;
+  try {
+    await seedRegistry({ version: 1, sessions: [session({ status: "error", error: "Pi exited with status 3", sessionFile: join(root, "saved.jsonl") })] });
+    await writeFile(join(root, "saved.jsonl"), "", "utf8");
+
+    await restartManagedSession("source-session");
+
+    const commands = (await readFile(log, "utf8")).split("\n").filter(Boolean).map((line) => line.split(" ")[0]);
+    assert.ok(commands.indexOf("kill-session") >= 0 && commands.indexOf("kill-session") < commands.indexOf("new-session"), commands.join(","));
+    assert.match(await readFile(log, "utf8"), /new-session .*--session.*saved\.jsonl/);
+  } finally {
+    if (oldDir === undefined) delete process.env.PI_AGENT_HUB_DIR; else process.env.PI_AGENT_HUB_DIR = oldDir;
+    if (oldPath === undefined) delete process.env.PATH; else process.env.PATH = oldPath;
+    await rm(root, { recursive: true, force: true });
   }
 });
 

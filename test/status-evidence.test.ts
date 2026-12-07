@@ -57,22 +57,23 @@ test("result relevance keeps exceptional causes and suppresses routine conclusio
 
 test("status evidence wording covers missing and stale heartbeat fallbacks", () => {
   const base = session("api", { status: "running" });
-  const missingDecision = computeStatus({ session: base, tmux: { exists: true }, now });
+  const missingDecision = computeStatus({ session: base, tmux: { presence: "present" }, now });
   const missing = { ...base, status: missingDecision.status, statusEvidence: missingDecision.evidence };
   const staleHeartbeat = { managedSessionId: base.id, cwd: base.cwd, state: "waiting" as const, stateSince: 1, updatedAt: now - 61_000 };
-  const staleDecision = computeStatus({ session: base, tmux: { exists: true }, heartbeat: staleHeartbeat, now });
+  const staleDecision = computeStatus({ session: base, tmux: { presence: "present" }, heartbeat: staleHeartbeat, now });
   const stale = { ...base, status: staleDecision.status, statusEvidence: staleDecision.evidence };
 
-  assert.ok(values([missing], base.id).some((value) => /no heartbeat · using tmux fallback/.test(value)));
-  assert.ok(values([missing], base.id).some((value) => value === "waiting · quiet · heartbeat unavailable; previous running state became waiting"));
+  assert.ok(values([missing], base.id).some((value) => value === "no heartbeat"));
+  assert.ok(values([missing], base.id).some((value) => value === "running · active · no heartbeat yet; previous state kept"));
   assert.ok(values([stale], base.id).some((value) => /heartbeat stale · 1m old · Pi state waiting/.test(value)));
+  assert.ok(values([stale], base.id).some((value) => value === "running · active · Pi is not reporting; last known state kept"));
 });
 
 test("status evidence does not explain a running owner by repeating its status", () => {
   const base = session("active", { status: "running" });
   const decision = computeStatus({
     session: base,
-    tmux: { exists: true },
+    tmux: { presence: "present" },
     heartbeat: { managedSessionId: base.id, cwd: base.cwd, state: "running", stateSince: 1, updatedAt: now },
     now,
   });
@@ -94,7 +95,7 @@ test("status evidence names active descendants and inherited quiet placement", (
     ...childBase,
     statusEvidence: computeStatus({
       session: childBase,
-      tmux: { exists: true },
+      tmux: { presence: "present" },
       heartbeat: { managedSessionId: childBase.id, cwd: childBase.cwd, state: "error" as const, stateSince: now, updatedAt: now, message: "failed" },
       now,
     }).evidence,
@@ -109,15 +110,21 @@ test("status evidence explains unopened placement", () => {
 });
 
 test("status evidence explains Health, Archived, and retained workflow independently", () => {
-  const errorBase = session("broken", { status: "error", error: "failed" });
-  const broken = { ...errorBase, statusEvidence: computeStatus({ session: errorBase, tmux: { exists: false }, now }).evidence };
-  assert.ok(values([broken], broken.id).some((value) => value === "error · health · tmux session is missing; owner reported an error"));
+  const errorBase = session("broken", { status: "running" });
+  const exited = computeStatus({ session: errorBase, tmux: { presence: "present", exitStatus: 3 }, now });
+  const broken = { ...errorBase, status: exited.status, error: exited.error, statusEvidence: exited.evidence };
+  assert.ok(values([broken], broken.id).some((value) => value === "pane kept after Pi exited with status 3"));
+  assert.ok(values([broken], broken.id).some((value) => value === "error · health · Pi exited with status 3; the pane is kept; owner reported an error"));
+
+  const goneDecision = computeStatus({ session: errorBase, tmux: { presence: "missing" }, now });
+  const gone = { ...errorBase, status: goneDecision.status, statusEvidence: goneDecision.evidence };
+  assert.ok(values([gone], gone.id).some((value) => value === "stopped · quiet · tmux session is gone; restart to continue"));
 
   const archived = session("archived", { status: "stopped", bucket: "archived", bucketChangedAt: 1 });
   assert.ok(values([archived], archived.id).some((value) => value === "stopped · archived · lifecycle archived"));
 
   const workflow = { steps: [{ id: "review", short: "RV", label: "Review" }], activeIndex: 0, updatedAt: 1 };
   const retainedBase = session("retained", { status: "waiting", workflow });
-  const retained = { ...retainedBase, statusEvidence: computeStatus({ session: retainedBase, tmux: { exists: true }, now }).evidence };
+  const retained = { ...retainedBase, statusEvidence: computeStatus({ session: retainedBase, tmux: { presence: "present" }, now }).evidence };
   assert.ok(values([retained], retained.id).some((value) => value === "producer step 1/1 · Review · retained from last fresh heartbeat"));
 });

@@ -40,6 +40,10 @@ export class SessionsController {
   /** Live-only detail from fresh heartbeats: recent tool calls, the model and its context use. */
   private liveDetails = new Map<string, Pick<RuntimeSession, "activity" | "model" | "contextUsage">>();
   private statusEvidence = new Map<string, { fingerprint: string; evidence: RuntimeStatusEvidence }>();
+  /** Why the last tick's tmux query failed; rows keep their state meanwhile, so the refresh loop reports it. */
+  private tmuxFailure: string | undefined;
+  /** The tmux target and Pi conversation each session's cached live metadata came from. */
+  private metadataSources = new Map<string, { tmuxSession: string; piSessionId?: string }>();
   private selectedId: string | undefined;
   private explicitSelection = false;
   private filter: string | undefined;
@@ -60,6 +64,7 @@ export class SessionsController {
     const observations = await observeSessions(this.registry.sessions, this.presence === sessionPresence
       ? { presenceSnapshot: this.presenceSnapshot }
       : { presence: this.presence });
+    this.tmuxFailure = [...observations.values()].find((observation) => observation.presence === "unknown")?.error;
 
     let prunedSessions: ManagedSession[] = [];
     const appliedObservationIds = new Set<string>();
@@ -80,9 +85,10 @@ export class SessionsController {
         sessions: latest.sessions.flatMap((session) => {
           if (prunedIds.has(session.id)) return [];
           const observation = matchingObservation(session, observations);
-          if (!observation) return [session];
+          // A failed tmux query changes nothing: the row, its evidence and its live metadata stay as last applied.
+          if (!observation || observation.presence === "unknown") return [session];
           appliedObservationIds.add(session.id);
-          const computed = computeStatus({ session, tmux: { exists: observation.presence === "present", error: observation.error }, heartbeat: observation.heartbeat, now });
+          const computed = computeStatus({ session, tmux: observation, heartbeat: observation.heartbeat, now });
           let updated = applyComputedStatus(session, computed, now, observation.heartbeat);
           const heartbeatPiId = observation.heartbeat?.piSessionId;
           const rejectedHeartbeat = Boolean(heartbeatPiId && heartbeatPiId === session.rejectedWorktreePiSessionId);
@@ -112,6 +118,8 @@ export class SessionsController {
     for (const [id, observation] of observations) {
       const latest = latestById.get(id);
       if (appliedObservationIds.has(id)) {
+        // Labelled with the conversation the heartbeat came from, so a rejected or mismatched Pi's metadata never outlives a tick.
+        if (latest) this.metadataSources.set(id, { tmuxSession: latest.tmuxSession, piSessionId: observation.heartbeat?.piSessionId ?? latest.piSessionId });
         const context = observation.heartbeat?.context;
         if (context) this.sessionContexts.set(id, context);
         else this.sessionContexts.delete(id);
@@ -126,15 +134,28 @@ export class SessionsController {
         const fresh = observation.presence === "present" && isFreshHeartbeat(observation.heartbeat, now) ? observation.heartbeat : undefined;
         if (fresh?.activity || fresh?.model || fresh?.contextUsage) this.liveDetails.set(id, { ...(fresh.activity ? { activity: fresh.activity } : {}), ...(fresh.model ? { model: fresh.model } : {}), ...(fresh.contextUsage ? { contextUsage: fresh.contextUsage } : {}) });
         else this.liveDetails.delete(id);
-      } else if (!latest || latest.tmuxSession !== observation.tmuxSession) {
-        this.sessionContexts.delete(id);
-        this.workflowModes.delete(id);
-        this.liveDetails.delete(id);
-        this.interactions.delete(id);
+      } else {
+        // A row another process retargeted or gave a new conversation must not keep the old Pi's bridge or request.
+        const source = this.metadataSources.get(id);
+        if (!latest || !source || latest.tmuxSession !== source.tmuxSession || latest.piSessionId !== source.piSessionId) this.clearLiveMetadata(id);
       }
     }
+    for (const id of this.metadataSources.keys()) if (!latestById.has(id)) this.clearLiveMetadata(id);
     for (const session of prunedSessions) await removeDashboardState(session);
     this.repairSelection();
+  }
+
+  private clearLiveMetadata(id: string): void {
+    this.metadataSources.delete(id);
+    this.sessionContexts.delete(id);
+    this.workflowModes.delete(id);
+    this.liveDetails.delete(id);
+    this.interactions.delete(id);
+  }
+
+  /** The last tick's tmux query error, if it failed; `undefined` after a tick that reached tmux. */
+  get observationFailure(): string | undefined {
+    return this.tmuxFailure;
   }
 
   snapshot(): SessionsSnapshot {
@@ -357,10 +378,7 @@ export class SessionsController {
     const wasSelected = this.selectedId === id;
     const ids = sessionCascadeIds(this.registry.sessions, id);
     for (const removedId of ids) {
-      this.sessionContexts.delete(removedId);
-      this.workflowModes.delete(removedId);
-      this.liveDetails.delete(removedId);
-      this.interactions.delete(removedId);
+      this.clearLiveMetadata(removedId);
       this.statusEvidence.delete(removedId);
     }
     this.registry = { ...this.registry, sessions: this.registry.sessions.filter((session) => !ids.has(session.id)) };
@@ -402,10 +420,13 @@ export class SessionsController {
 
   private sessionsWithMetadata(): RuntimeSession[] {
     return this.registry.sessions.map((session) => {
-      const context = this.sessionContexts.get(session.id);
-      const activeMode = this.workflowModes.get(session.id);
-      const interaction = this.interactions.get(session.id);
-      const live = this.liveDetails.get(session.id);
+      // Live metadata shows only under the tmux target and conversation it came from.
+      const source = this.metadataSources.get(session.id);
+      const current = source?.tmuxSession === session.tmuxSession && source.piSessionId === session.piSessionId;
+      const context = current ? this.sessionContexts.get(session.id) : undefined;
+      const activeMode = current ? this.workflowModes.get(session.id) : undefined;
+      const interaction = current ? this.interactions.get(session.id) : undefined;
+      const live = current ? this.liveDetails.get(session.id) : undefined;
       const workflow = session.workflow && activeMode ? { ...session.workflow, activeMode } : session.workflow;
       const evidence = this.statusEvidence.get(session.id);
       const statusEvidence = evidence?.fingerprint === statusEvidenceFingerprint(session) ? evidence.evidence : undefined;

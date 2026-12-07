@@ -216,6 +216,15 @@ test("a group move for a conversation replaced after the HTTP check changes noth
   });
 });
 
+test("a Pi quit outside Hub reads stopped, and the web's Resume accepts it", async () => {
+  await withWeb([row({ status: "running" })], async (world) => {
+    // The refresh in withWeb saw no tmux session, so the running row reads stopped; Resume accepts only stopped or error.
+    assert.equal((await loadRegistry()).sessions[0]!.status, "stopped");
+    const resumed = await world.post("/api/sessions/s1/resume", { piSessionId: "pi-1" });
+    assert.equal(resumed.status, 200, JSON.stringify(resumed.body));
+  }, "missing");
+});
+
 test("a long refusal reaches the page bounded", async () => {
   await withWeb([row({ status: "stopped" })], async (world) => {
     world.beforeApp = async () => { throw new Error(`Cannot resume ${"x".repeat(500)}`); };
