@@ -2485,6 +2485,7 @@
   references:
   - agent-work/parity-audit/summary.md
   - agent-work/parity-audit/workflow.md
+  plan_file: agent-work/plans/web-parity-009.md
 - id: web-parity-010
   status: pending
   title: Web open stamp
