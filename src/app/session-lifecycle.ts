@@ -18,7 +18,7 @@ import { nextUpdatedAt } from "../core/session-version.js";
 import { nameCommandPath } from "../core/name-command.js";
 import { nextOrderInGroup } from "../core/session-order.js";
 import { isSubagentSession, sessionCascadeIds } from "../core/session-tree.js";
-import { configureManagedSessionStatusBar, killSession, newSession, sessionExists, shellQuote } from "../core/tmux.js";
+import { configureManagedSessionStatusBar, EXIT_STATUS_OPTION, killSession, newSession, sessionExists, shellQuote } from "../core/tmux.js";
 import { loadManagedSessionTheme } from "../tui/theme.js";
 import type { ManagedSession, ManagedWorktree, SessionsRegistry, WorktreeLifecycleOutcome, WorktreeLifecycleRepository, WorktreeLifecycleSnapshot } from "../core/types.js";
 
@@ -634,18 +634,33 @@ function lifecycleSnapshot(session: ManagedSession, repositories: WorktreeLifecy
   };
 }
 
+/**
+ * The managed launch: Pi, after the optional prelude in the user's login shell. A clean exit closes the tmux
+ * session; a non-zero one (Pi's or the prelude's) records its status on the session's `@pi_hub_exit` option and
+ * keeps the pane, with its output, until a key is pressed. The wrapper is POSIX `sh` run by `/bin/sh`, so the
+ * user's login shell only ever runs the prelude script, and Pi stays in the pane's foreground process group.
+ */
 export function managedPiCommand(input: { piArgs: string[]; prelude?: string; shell?: string }): string {
   const piCommand = `pi ${input.piArgs.map(shellQuote).join(" ")}`;
   const prelude = input.prelude?.trim();
-  if (!prelude) return piCommand;
   const shell = input.shell || process.env.SHELL || "/bin/sh";
-  const script = [
-    prelude,
-    "__pi_agent_hub_prelude_status=$?",
-    "if [ $__pi_agent_hub_prelude_status -ne 0 ]; then exit $__pi_agent_hub_prelude_status; fi",
-    `exec ${piCommand}`,
-  ].join("\n");
-  return `${shellQuote(shell)} -lc ${shellQuote(script)}`;
+  const run = prelude
+    ? `${shellQuote(shell)} -lc ${shellQuote([
+      prelude,
+      "__pi_agent_hub_prelude_status=$?",
+      "if [ $__pi_agent_hub_prelude_status -ne 0 ]; then exit $__pi_agent_hub_prelude_status; fi",
+      `exec ${piCommand}`,
+    ].join("\n"))}`
+    : piCommand;
+  // The command to run arrives as the wrapper's arguments, so it keeps its own quoting.
+  const wrapper = [
+    "\"$@\"",
+    "status=$?",
+    // A crashed Pi can leave the tty raw, where Enter sends CR and `read` would never return.
+    `if [ $status -ne 0 ]; then tmux set-option -t "$TMUX_PANE" ${EXIT_STATUS_OPTION} $status; stty sane 2>/dev/null; echo; echo "Pi exited with status $status. Press Enter to close."; read -r key; fi`,
+    "exit $status",
+  ].join("; ");
+  return `/bin/sh -c ${shellQuote(wrapper)} pi-agent-hub ${run}`;
 }
 
 export async function addManagedSession(input: SessionInput): Promise<ManagedSession> {

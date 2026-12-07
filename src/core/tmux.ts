@@ -7,7 +7,9 @@ import { tmuxChromeFromTheme, type ChromeThemeTokens, type TmuxChrome } from "./
 import { MANAGED_SESSION_PREFIX } from "./names.js";
 import { sessionsStateDir } from "./paths.js";
 import { plainTerminalText } from "./terminal-text.js";
-import type { CommandResult } from "./types.js";
+import type { CommandResult, TmuxPresence, TmuxPresenceResult } from "./types.js";
+
+export type { TmuxPresence, TmuxPresenceResult } from "./types.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -43,16 +45,23 @@ export async function hasTmux(exec: TmuxExec = realTmuxExec): Promise<boolean> {
   }
 }
 
-export type TmuxPresence = "present" | "missing" | "unknown";
+/** The session option the managed launch wrapper sets to Pi's non-zero exit status while it keeps the pane open. */
+export const EXIT_STATUS_OPTION = "@pi_hub_exit";
 
-export interface TmuxPresenceResult {
-  presence: TmuxPresence;
-  error?: string;
-}
+// No server, and a socket that does not exist (the state after a reboot), both confirm every session is gone.
+const NO_SERVER = /no server running|error connecting to .*\(No such file or directory\)/i;
 
-export async function listSessions(exec: TmuxExec = realTmuxExec): Promise<Set<string>> {
-  const result = await exec.exec("tmux", ["list-sessions", "-F", "#{session_name}"]);
-  return new Set(result.stdout.split(/\r?\n/).map((name) => name.trim()).filter(Boolean));
+/** Every tmux session by name, with the exit status the launch wrapper recorded, if any. */
+export async function listSessions(exec: TmuxExec = realTmuxExec): Promise<Map<string, { exitStatus?: number }>> {
+  const result = await exec.exec("tmux", ["list-sessions", "-F", `#{session_name}\t#{${EXIT_STATUS_OPTION}}`]);
+  return new Map(result.stdout.split(/\r?\n/).flatMap((line) => {
+    // The exit field is digits or empty, so the last tab ends the name even if the name holds a tab.
+    const split = line.lastIndexOf("\t");
+    const name = (split < 0 ? line : line.slice(0, split)).trim();
+    const exit = split < 0 ? "" : line.slice(split + 1).trim();
+    if (!name) return [];
+    return [[name, /^\d+$/.test(exit) ? { exitStatus: Number(exit) } : {}] as const];
+  }));
 }
 
 export async function sessionPresenceSnapshot(
@@ -61,10 +70,13 @@ export async function sessionPresenceSnapshot(
 ): Promise<Map<string, TmuxPresenceResult>> {
   try {
     const listed = await listSessions(exec);
-    return new Map(names.map((name) => [name, { presence: listed.has(name) ? "present" : "missing" }]));
+    return new Map(names.map((name): [string, TmuxPresenceResult] => {
+      const found = listed.get(name);
+      return [name, found ? { presence: "present", ...found } : { presence: "missing" }];
+    }));
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    const presence: TmuxPresence = /no server running|no server/i.test(message) ? "missing" : "unknown";
+    const presence: TmuxPresence = NO_SERVER.test(message) ? "missing" : "unknown";
     return new Map(names.map((name) => [name, { presence, ...(presence === "unknown" ? { error: message } : {}) }]));
   }
 }
@@ -75,7 +87,7 @@ export async function sessionPresence(name: string, exec: TmuxExec = realTmuxExe
     return "present";
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    return /can't find session|no server running/i.test(message) ? "missing" : "unknown";
+    return /can't find session/i.test(message) || NO_SERVER.test(message) ? "missing" : "unknown";
   }
 }
 

@@ -2573,7 +2573,7 @@ const WHOLE_STATUS: StatusLines = { text: 5, recommendation: 2, other: 2 };
 const BRIEF_STATUS: StatusLines = { text: 2, recommendation: 0, other: 1 };
 
 /**
- * A module's status: the request, the fault, the stepper (the current workflow step's nodes under its
+ * A module's status: the request, the fault, "not reporting" for a silent Pi, the stepper (the current workflow step's nodes under its
  * name), the lens DOING, the progress note's NEXT then DONE, the live tool call, the running subagent, a
  * handoff already read, then the task, in that order. It takes one line, cut to fit, with a request shown
  * by its name. With `wrap` caps, a request or fault instead wraps whole, a request adds its recommendation,
@@ -2583,7 +2583,7 @@ const BRIEF_STATUS: StatusLines = { text: 2, recommendation: 0, other: 1 };
 function rosterLines(session: RenderSession, width: number, styles: LayoutStyles, options: { meter?: boolean; wrap?: StatusLines; receipt?: boolean } = {}): FieldLine[] {
   const attention = session.attention;
   const error = session.displayStatus === "error" && session.error ? plainAttentionText(session.error) : "";
-  const stepper = attention || error ? "" : stepperLine(session, width, styles, "compact");
+  const stepper = attention || error || session.notReportingAge ? "" : stepperLine(session, width, styles, "compact");
   const right = options.meter && !stepper ? rosterProgress(session, styles, width) : "";
   const valueWidth = Math.max(4, width - FIELD_INDENT.length - (right ? displayWidth(right) + 2 : 0));
   // Requests and faults keep priority 0, so short windows keep them on every row; live work comes next.
@@ -2596,6 +2596,7 @@ function rosterLines(session: RenderSession, width: number, styles: LayoutStyles
   const lead = rowLead({
     attention,
     error,
+    stale: session.notReportingAge,
     live,
     activity: session.activity,
     stepper: Boolean(stepper),
@@ -2628,6 +2629,7 @@ function rosterLines(session: RenderSession, width: number, styles: LayoutStyles
   // On one line the list names a request; the selected session's card states it whole.
   } else if (lead?.kind === "request") prose(requestLabel(lead.attention.kind), styles.warning, plainAttentionText(lead.attention.title ?? lead.attention.text), styles.text, 0, 1);
   else if (lead?.kind === "error") prose("ERR", styles.error, lead.text, styles.text, 0, wrap?.text ?? 1);
+  else if (lead?.kind === "stale") lines.push(first("STALE", styles.muted, styles.muted(`not reporting ${lead.age}`), 1));
   // Only a positioned stepper names the workflow step, so only its title row leaves the step short out.
   else if (lead?.kind === "stepper") lines.push({ line: stepper, priority: 1, ...(workflowStepper(session.workflow) ? { stepper: true as const } : {}) });
   else if (lead?.kind === "doing") prose("DOING", live ? styles.live : styles.muted, plainAttentionText(lead.text), styles.text, 1, wrap?.other ?? 1);

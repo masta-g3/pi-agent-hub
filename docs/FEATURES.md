@@ -224,6 +224,11 @@ Named filters share the same filter state. For example, `lifecycle:archived,back
 
 Status describes runtime state, not workflow completion or a request for input. Pi prompts report waiting while open; compaction reports running while in progress.
 
+- **Stopped** means the tmux session is gone: you quit Pi, killed the session, or the machine rebooted. The card says "Restart to continue", and `Enter` resumes the same conversation. Stopped sessions stay out of HEALTH.
+- **Error** means Pi reported an error, or Pi (or `session.prelude`) exited with a non-zero status. When Pi or the prelude exits non-zero, the tmux pane stays open with its output and "Press Enter to close". The row reads "Pi exited with status N", `Enter` opens that pane, and `r` restarts.
+- **Not reporting** (`STALE not reporting 3m`, muted): the pane lives, but Pi has not written a heartbeat for over a minute. The row keeps its last state; staleness never makes a session `waiting`. The web list shows the same line.
+- If Hub cannot query tmux, every row keeps its previous state and the dashboard shows the tmux error until a refresh succeeds.
+
 Status view groups complete session trees into these sections:
 
 | Section | What belongs here |
@@ -247,7 +252,7 @@ The title line holds the title, its markers, `↳N`, `⧉N` for multiple repos a
 
 While the window has rows to spare, a request or an error reads whole in the list, with the agent's `→` recommendation under it, and other statuses wrap to a second line. As the list fills, every row shortens together: requests to two lines, then one line each, where a request shows by its short name, such as `ASK    Sample result · How should its results be treated?` or `RDY    PR #6 ready: 5 of 7 merged`. The selected agent's card always shows the whole request and the task.
 
-The status line says the one thing that matters most right now, in this order: a request (`ASK`, `RDY` or `BLK`), `ERR` with the error, the step's own steps under the step's name, `DOING` with what the workflow step is doing, the agent's progress note (`NEXT` while it rests, else `DONE`), `NOW` with the tool call in progress such as `NOW    bash   npm test`, `SUB` for a collapsed tree's running subagent, `SAID` with a handoff you already read, or `TASK` with its ticket. A line that shows the step's own steps replaces the step's short name in the title and the task meter at the line's end. Short windows drop quiet notes before live work, and live work before requests and errors. When the workflow reports progress, such as tasks done during Execute, the status line ends with a meter and count such as `▰▰▰▱▱▱▱▱ 6/15`. Selecting an agent never changes its rows. The pinned sidebar shows the same rows, with no workflow step grid; each row names its own step.
+The status line says the one thing that matters most right now, in this order: a request (`ASK`, `RDY` or `BLK`), `ERR` with the error, `STALE not reporting 3m` when Pi has stopped reporting, the step's own steps under the step's name, `DOING` with what the workflow step is doing, the agent's progress note (`NEXT` while it rests, else `DONE`), `NOW` with the tool call in progress such as `NOW    bash   npm test`, `SUB` for a collapsed tree's running subagent, `SAID` with a handoff you already read, or `TASK` with its ticket. A line that shows the step's own steps replaces the step's short name in the title and the task meter at the line's end. Short windows drop quiet notes before live work, and live work before requests and errors. When the workflow reports progress, such as tasks done during Execute, the status line ends with a meter and count such as `▰▰▰▱▱▱▱▱ 6/15`. Selecting an agent never changes its rows. The pinned sidebar shows the same rows, with no workflow step grid; each row names its own step.
 
 A parent you have not opened yet shows a `new` badge after its title until your first open, pin focus, answer, or send; Status omits it under the `NEW` heading, and Repo, board, and pinned views keep it.
 
@@ -318,7 +323,7 @@ Sync is on by default. Confirmation updates Pi's global default and applies it t
 
 `pi-hub` uses one tmux session named `pi-agent-hub`. Outside tmux, it creates or attaches to that session. Inside tmux, it switches the current client to it. `pi-hub tui` runs directly without that wrapper.
 
-`Enter` switches to the selected live session and shows the equivalent tmux command. A stopped or error session restarts instead. Opening a waiting session marks it read. `q` quits the dashboard, not its managed agents.
+`Enter` switches to the selected live session and shows the equivalent tmux command. A stopped or error session restarts instead, except after a non-zero exit: `Enter` opens the kept pane. Opening a waiting session marks it read. `q` quits the dashboard, not its managed agents.
 
 ### Sidebar workspace
 

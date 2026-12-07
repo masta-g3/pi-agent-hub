@@ -4,7 +4,6 @@ import type { ManagedSession, SessionStatus, Heartbeat, RuntimeStatusEvidence, R
 
 export const HEARTBEAT_INTERVAL_MS = 15_000;
 export const HEARTBEAT_STALE_MS = 60_000;
-export const TMUX_ACTIVE_MS = 5_000;
 
 export interface ComputedStatus {
   status: SessionStatus;
@@ -23,30 +22,23 @@ export function computeStatus(input: StatusInput): StatusDecision {
     evidence: statusEvidence(input, reason),
   });
 
-  if (!tmux.exists) {
-    if (session.status === "stopped") return decision("stopped", "tmux-stopped");
-    return tmux.error
-      ? decision("error", "tmux-unknown", tmux.error)
-      : decision("error", "tmux-missing", "tmux session is missing");
-  }
+  // A failed query says nothing about the session: the last applied state stands.
+  if (tmux.presence === "unknown") return decision(session.status, "tmux-unknown", session.error);
+  // Quit, reboot or kill: nothing failed that Restart cannot continue.
+  if (tmux.presence === "missing") return decision("stopped", "tmux-missing");
+  // The launch wrapper keeps the pane of a Pi that exited non-zero and records its status.
+  if (tmux.exitStatus !== undefined) return decision("error", "pi-exited", `Pi exited with status ${tmux.exitStatus}`);
 
-  const fallbackFromTmux = (): StatusDecision => {
-    if (tmux.recentActivityMs !== undefined && tmux.recentActivityMs < TMUX_ACTIVE_MS) {
-      return decision("running", "fallback-active");
-    }
-    if (session.status === "starting") return decision("starting", "fallback-starting");
-    if (session.status === "running") return decision("waiting", "fallback-waiting");
-    return session.acknowledgedAt
-      ? decision("idle", "fallback-idle")
-      : decision("waiting", "fallback-waiting");
-  };
+  // With the pane alive and no fresh word from Pi, its last state stands; a row last stopped is starting again.
+  const lastKnown = (reason: RuntimeStatusReason): StatusDecision => session.status === "stopped"
+    ? decision("starting", reason)
+    : decision(session.status, reason, session.status === "error" ? session.error : undefined);
 
-  if (!heartbeat) return fallbackFromTmux();
-  if (heartbeat.state === "error") return decision("error", "heartbeat-error", heartbeat.message ?? "Pi session reported an error");
+  if (!heartbeat) return lastKnown("heartbeat-missing");
   if (heartbeat.state === "shutdown") return decision("stopped", "heartbeat-shutdown");
-
-  const stale = now - heartbeat.updatedAt > HEARTBEAT_STALE_MS;
-  if (stale) return fallbackFromTmux();
+  // An old error heartbeat must not fail a restarted Pi that has not reported yet.
+  if (now - heartbeat.updatedAt > HEARTBEAT_STALE_MS) return lastKnown("heartbeat-stale");
+  if (heartbeat.state === "error") return decision("error", "heartbeat-error", heartbeat.message ?? "Pi session reported an error");
   if (heartbeat.state === "running" || heartbeat.state === "starting") return decision("running", "heartbeat-active");
 
   const lastAgentEnd = heartbeat.stateSince;
@@ -64,17 +56,20 @@ function statusEvidence(input: StatusInput, reason: RuntimeStatusReason): Runtim
     stateSince: heartbeat.stateSince,
     ...(heartbeat.message ? { message: heartbeat.message } : {}),
   } : { freshness: "missing" };
-  const readState = reason === "heartbeat-unread" || (reason === "fallback-waiting" && session.status !== "running" && session.acknowledgedAt === undefined)
+  const kept = reason === "heartbeat-missing" || reason === "heartbeat-stale";
+  const readState = reason === "heartbeat-unread" || (kept && session.status === "waiting")
     ? "unread"
-    : (reason === "heartbeat-read" || reason === "fallback-idle")
+    : reason === "heartbeat-read" || (kept && session.status === "idle")
       ? "read"
       : "not-applicable";
   return {
     observedAt: now,
     reason,
-    tmux: tmux.exists
-      ? { state: "present" }
-      : tmux.error ? { state: "unknown", error: tmux.error } : { state: "missing" },
+    tmux: {
+      state: tmux.presence,
+      ...(tmux.error ? { error: tmux.error } : {}),
+      ...(tmux.exitStatus !== undefined ? { exitStatus: tmux.exitStatus } : {}),
+    },
     heartbeat: heartbeatEvidence,
     acknowledgement: {
       state: readState,

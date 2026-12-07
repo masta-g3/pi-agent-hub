@@ -48,6 +48,8 @@ export interface RenderSession {
   archiveRetentionIn?: string;
   lastActivityAt?: number;
   activityAge?: string;
+  /** How long Pi has not reported while its pane lives; absent while it reports or its pane is gone. */
+  notReportingAge?: string;
   status: SessionStatus;
   statusEvidence?: RuntimeSession["statusEvidence"];
   displayStatus: "running" | "waiting" | "idle" | "error" | "stopped";
@@ -1129,6 +1131,7 @@ function toRenderSession(session: RuntimeSession, selected: boolean, sessions: R
     ...archiveTiming,
     lastActivityAt: session.lastActivityAt,
     activityAge: activityAge(session.lastActivityAt, now),
+    ...notReporting(session.statusEvidence, now),
     status: session.status,
     statusEvidence: session.statusEvidence,
     displayStatus,
@@ -1187,6 +1190,11 @@ function archiveTimingFor(section: SessionSection, changedAt: number | undefined
     archivedAge: ageLabel(elapsed, "now"),
     archiveRetentionIn: remaining <= 0 ? "now" : remaining < 60_000 ? "<1m" : ageLabel(remaining, "now"),
   };
+}
+
+function notReporting(evidence: RuntimeSession["statusEvidence"], now: number | undefined): Pick<RenderSession, "notReportingAge"> {
+  const since = evidence?.reason === "heartbeat-stale" ? evidence.heartbeat.updatedAt : undefined;
+  return since === undefined || now === undefined ? {} : { notReportingAge: ageLabel(Math.max(0, now - since)) };
 }
 
 function activityAge(lastActivityAt: number | undefined, now: number | undefined): string | undefined {

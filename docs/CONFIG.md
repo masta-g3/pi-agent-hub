@@ -441,6 +441,8 @@ pi-hub config unset session-prelude
 
 On macOS, a machine-local keychain prelude can be configured the same way when needed.
 
+If the prelude exits non-zero, Pi does not start; the tmux pane stays open with the prelude's output, and the row reads "Pi exited with status N" until you press Enter in that pane (open it with `Enter` on the row) or restart it with `r`.
+
 The dashboard itself and direct `pi-hub tui` runs do not run `session.prelude`.
 
 ## Skills configuration
