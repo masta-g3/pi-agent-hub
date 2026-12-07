@@ -253,6 +253,7 @@ kbd {
 .tier-count { color: var(--muted); font-weight: 400; font-variant-numeric: tabular-nums; }
 .tier-count.request { color: var(--warning); font-weight: 700; }
 .tier-count.fault { color: var(--error); font-weight: 700; }
+.tier-head .sep { color: var(--muted); font-weight: 400; }
 .tier-toggle { order: 3; color: var(--muted); font-size: var(--t-xs); }
 
 /* A row is the dashboard's module: a title line, then one labelled status line. The gutter holds a parent's subagent
@@ -876,19 +877,34 @@ body.view-board #app { max-width: none; }
 
 /* Board: lanes stacked from the tablet step, as columns across the full width from 1200. */
 .board { flex: 1; display: flex; flex-direction: column; gap: var(--s2); padding: var(--s2) var(--safe-r) calc(var(--safe-b) + var(--s5)) var(--safe-l); }
-.lane { min-width: 0; }
+.lane { min-width: 0; container-type: inline-size; }
+/* A lane too narrow for the meter keeps the count, which is the reading; the cells only show it. */
+@container (max-width: 179px) { .board-line .row-tasks .meter { display: none; } }
 .lane-head {
   display: flex; align-items: center; gap: var(--s2); min-height: var(--tap); padding: 0 var(--s4);
   font: 700 var(--t-label)/var(--lh) var(--sans); letter-spacing: 0.08em; color: var(--text);
 }
 .lane-head::after { content: ""; flex: 1; border-top: var(--hairline) solid var(--rule); }
 .lane-name { font-size: var(--t-xs); letter-spacing: 0; }
+.lane-title.has-short { display: none; }
+/* A board card's ticket: one muted line under its title, from the title's edge. */
+/* A board card's recap keeps a readable width: the meter moves under it in a narrow lane rather than squeezing it. */
+.status-line.board-line { flex-wrap: wrap; row-gap: 2px; }
+.status-line.board-line > .row-value { flex: 1 1 12ch; }
+.status-line.board-line > .row-tasks { flex: 0 1 auto; min-width: 0; flex-wrap: wrap; }
+.ticket-line { margin-top: 2px; padding-left: calc(var(--glyph) + var(--s2)); color: var(--muted); font-size: var(--t-sm); }
 .gsub { padding: var(--s2) var(--s4) var(--s1) calc(var(--s4) + var(--s2)); color: var(--muted); font-size: var(--t-xs); }
 /* Low priority: it gives way before the title, cut at its end. */
 .board-rail { flex: 0 4 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--muted); font-size: var(--t-xs); white-space: pre; }
 @media (min-width: 1200px) {
   .board { flex-direction: row; align-items: flex-start; gap: var(--s5); padding-left: calc(var(--safe-l) + var(--s3)); padding-right: calc(var(--safe-r) + var(--s3)); }
+  /* An occupied lane keeps a readable card; columns that cannot all fit wrap to a second row. */
+  .board { flex-wrap: wrap; row-gap: var(--s3); }
   .lane { flex: 1 1 0; }
+  .lane:not(.empty-lane) { min-width: 180px; }
+  /* An empty lane keeps a readable heading at half that; a long step name ends in an ellipsis. */
+  .lane.empty-lane { min-width: 90px; }
+  .lane-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   /* An empty lane is a position in the pipeline: it keeps its heading at half width. */
   .lane.empty-lane { flex-grow: 0.5; }
   .lane-head { padding: 0 var(--s1); }
@@ -896,6 +912,8 @@ body.view-board #app { max-width: none; }
   .lane-head { border-bottom: var(--hairline) solid var(--rule); }
   .board .gsub { padding-left: var(--s2); }
   .board .board-rail { display: none; }
+  .board .lane-name { display: none; }
+  .board .lane-title.has-short { display: inline; }
 }
 
 /* Usage: one scrolling column. Numbers are tabular; data has no borders. */

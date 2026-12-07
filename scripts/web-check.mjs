@@ -3989,7 +3989,8 @@ const BOARD_FLEET = () => [
   session("slow", { title: "Slow Counter", group: "beta", status: "running", cwd: "/src/web", activity: { current: { tool: "bash", detail: "sleep 5", at: 1 } } }),
 ];
 const lanes = (page) => page.locator(".board .lane");
-const laneHeads = (page) => page.locator(".board .lane-head").evaluateAll((heads) => heads.map((head) => head.textContent.replace(/\s+/gu, " ").trim()));
+// What the heading shows: columns name the step, stacked lanes its short.
+const laneHeads = (page) => page.locator(".board .lane-head").evaluateAll((heads) => heads.map((head) => head.innerText.replace(/\s+/gu, " ").trim()));
 
 check("S shows the board: lanes as columns from 1200 with counts and an empty lane's heading; a card opens its session and Back returns", async (page) => {
   await desktop(page, async (wide) => {
@@ -4000,7 +4001,7 @@ check("S shows the board: lanes as columns from 1200 with counts and an empty la
     await wide.keyboard.press("S");
     await lanes(wide).first().waitFor();
     assert.equal(new URL(wide.url()).hash, "#/board");
-    assert.deepEqual(await laneHeads(wide), ["PL 1", "EX 2", "RV 0", "OTHER ACTIVE 1"]);
+    assert.deepEqual(await laneHeads(wide), ["PLAN 1", "EXECUTE 2", "REVIEW 0", "OTHER ACTIVE 1"]);
     assert.equal(await wide.locator("#side").isVisible(), false, "the list pane hides while the board shows");
     // Columns across the width; the empty lane is narrower.
     const boxes = await lanes(wide).evaluateAll((all) => all.map((lane) => lane.getBoundingClientRect()));
@@ -4184,13 +4185,14 @@ check("v groups the list by repo with counts; the chip removes it; search still 
     await wide.keyboard.press("v");
     await wide.locator(".repo-head").first().waitFor();
     const heads = await wide.locator(".repo-head").evaluateAll((all) => all.map((head) => head.textContent.replace(/\s+/gu, " ").trim()));
-    assert.deepEqual(heads, ["hub ×1", "web ?1"]);
+    // The dashboard's words: parents, then how many ask; a fault shows on its own row.
+    assert.deepEqual(heads, ["hub 3", "web 2 · 1 needs you"]);
     assert.equal(await wide.locator(".tier-head:not(.repo-head)").count(), 0, "repo headings replace the tier headings");
     const hub = new Set(["Broken", "Spec web", "Project Notes"]);
     assert.deepEqual(await wide.locator("#side .list .row .title").allTextContents(), [...tierOrder.filter((title) => hub.has(title)), ...tierOrder.filter((title) => !hub.has(title))]);
     await searchFor(wide, "slow");
     assert.deepEqual(await wide.locator("#side .list .row .title").allTextContents(), ["Slow Counter"]);
-    assert.deepEqual(await wide.locator(".repo-head").evaluateAll((all) => all.map((head) => head.textContent.trim())), ["web"]);
+    assert.deepEqual(await wide.locator(".repo-head").evaluateAll((all) => all.map((head) => head.textContent.trim())), ["web 1"]);
     await removeChip(wide, "Search: slow");
     await removeChip(wide, "Group by repo");
     await wide.locator(".tier-head:not(.repo-head)").first().waitFor();
@@ -4816,7 +4818,9 @@ check("step nodes: a board card shows its nodes from the card's edge, wrapped, n
     }));
     // The lane names the step, so a card has no label column: its nodes start under its title.
     for (const row of fit) assert.deepEqual([row.labels, row.cut, row.indent], [0, false, 0], `${row.text} at ${width}`);
-    assert.ok(fit.some((row) => row.text === "✓12 ◉ Phase n… 3/7 ·18 ◇ 0/5"), JSON.stringify(fit.map((row) => row.text)));
+    // The board's full form, as the dashboard's board card draws it: labels kept where they fit.
+    assert.ok(fit.some((row) => row.text === "✓12 ◉ Phase number 13 3/7 ·18 ◇ 0/5"), JSON.stringify(fit.map((row) => row.text)));
+    assert.ok(fit.some((row) => row.text === "✓ review ◉ fix 2/4 pass 2 ◇ accept 5/5"), JSON.stringify(fit.map((row) => row.text)));
     // A step's lane names it. OTHER ACTIVE names none, so a card there leads its nodes with its own step's name.
     assert.equal(await page.locator(".board .lane", { hasText: "EX" }).first().locator(".step-name").count(), 0);
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), true, `no sideways scroll at ${width}`);
@@ -4873,6 +4877,161 @@ check("step nodes: an orchestrator's run leads its row and its summary shows eve
   }
 });
 
+check("a board card shows its ticket line, the full stepper with the meter, count and unit, and a run keeps its label in a step lane", async (page) => {
+  const stages = [{ label: "Types", state: "done" }, { label: "Render", state: "active", progress: { completed: 3, total: 7 } }, { label: "Docs", state: "pending" }];
+  const run = { label: "RUN", nodes: [{ label: "001", state: "done" }, { label: "002", state: "active" }, { label: "003", state: "pending" }] };
+  reset([
+    session("full", { title: "Board card", group: "hub", status: "running", context: { version: 1, updatedAt: 10, ticket: { id: "web-012", subtitle: "Board and summary" } },
+      workflow: { ...FLOW(1), lens: { stages, progress: { completed: 3, total: 8, unit: "tasks" } } } }),
+    session("run", { title: "Run card", group: "hub", status: "running", workflow: { ...FLOW(1), lens: { run } } }),
+    // Its ticket copy is the row's TASK: the board names it once, on the ticket line.
+    session("task", { title: "Task card", group: "hub", context: { version: 1, updatedAt: 10, ticket: { id: "web-013", subtitle: "Only the task" } }, workflow: FLOW(0) }),
+  ]);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await open(page, "/#/board");
+  const card = (title) => page.locator(".board .row", { has: page.locator(".title", { hasText: title }) });
+  await card("Board card").locator(".step-nodes").waitFor();
+  // Columns name the step in full.
+  assert.deepEqual(await laneHeads(page), ["PLAN 1", "EXECUTE 2", "REVIEW 0"]);
+  const full = card("Board card");
+  assert.equal(await full.locator(".ticket-line").textContent(), "web-012 · Board and summary");
+  assert.deepEqual(await full.locator(".sp-node").allTextContents(), ["✓ Types", "◉ Render 3/7", "· Docs"]);
+  assert.equal(await full.locator(".row-tasks .count").textContent(), "3/8 tasks");
+  assert.equal(await full.locator(".row-tasks").isVisible(), true);
+  // A run in a step lane names itself before its nodes.
+  assert.equal(await card("Run card").locator(".step-name.inline").textContent(), "RUN");
+  // A live tool call does not replace the producer's recap on a board card.
+  change(() => { world.sessions = [...world.sessions, session("live", { title: "Live recap", group: "hub", status: "running", activity: { current: { tool: "read", detail: "README.md", at: Date.now() } },
+    workflow: { ...FLOW(0), activity: { id: "wr", label: "Writing plan" }, lens: { progress: { completed: 1, total: 4, unit: "tasks" } } } })]; });
+  await assertSoon(async () => assert.equal(await card("Live recap").locator(".recap").textContent(), "Writing plan"));
+  const task = card("Task card");
+  assert.equal(await task.locator(".ticket-line").textContent(), "web-013 · Only the task");
+  assert.equal(await task.locator(".status-line").count(), 0);
+  // Stacked lanes keep the short, with the step's name for assistive tech and the pointer.
+  await page.setViewportSize({ width: 900, height: 900 });
+  await assertSoon(async () => assert.deepEqual(await laneHeads(page), ["PL 2", "EX 2", "RV 0"]));
+  assert.equal(await page.locator(".board .lane-name").nth(1).getAttribute("title"), "EXECUTE");
+  assert.equal(await page.locator(".board .lane-name").nth(1).getAttribute("aria-label"), "EXECUTE");
+  // Many columns: the meter wraps under the nodes with its unit rather than squeezing them or dropping.
+  const many = Array.from({ length: 10 }, (_, index) => ({ id: `s${index}`, short: `S${index}`, label: `Step ${index}` }));
+  change(() => { world.sessions = world.sessions.map((row) => row.workflow ? { ...row, workflow: { ...row.workflow, steps: many } } : row); });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await assertSoon(async () => assert.equal(await page.locator(".board .lane").count(), 10));
+  const narrow = await full.locator(".status-line").evaluate((line) => ({ value: line.querySelector(".row-value").getBoundingClientRect().width, tasks: getComputedStyle(line.querySelector(".row-tasks")).display, unit: getComputedStyle(line.querySelector(".unit")).display }));
+  assert.ok(narrow.value >= 60, `nodes keep their width: ${narrow.value}`);
+  assert.ok(narrow.tasks !== "none" && narrow.unit !== "none", JSON.stringify(narrow));
+  // Twelve lanes at 1200, seven occupied: columns wrap to a second row, and no card spills or scrolls sideways.
+  const twelve = Array.from({ length: 12 }, (_, index) => ({ id: `t${index}`, short: `T${index}`, label: `Step ${index}` }));
+  // Five lanes stay empty: their headings keep a readable width too.
+  change(() => { world.sessions = twelve.slice(0, 7).map((_, index) => session(`t${index}`, { title: `Card ${index}`, status: "running", workflow: { steps: twelve, activeIndex: index, updatedAt: 1, lens: { stages, progress: { completed: 3, total: 8, unit: "tasks" } } } })); });
+  await page.setViewportSize({ width: 1200, height: 900 });
+  await assertSoon(async () => assert.equal(await page.locator(".board .row").count(), 7));
+  const spill = await page.evaluate(() => ({ page: document.documentElement.scrollWidth - innerWidth, rows: Math.max(...[...document.querySelectorAll(".board .row")].map((row) => row.scrollWidth - row.clientWidth)),
+    tops: new Set([...document.querySelectorAll(".board .lane")].map((lane) => Math.round(lane.getBoundingClientRect().top))).size }));
+  assert.deepEqual([spill.page, spill.rows], [0, 0]);
+  const empty = await page.locator(".board .lane.empty-lane").evaluateAll((all) => Math.min(...all.map((lane) => lane.getBoundingClientRect().width)));
+  assert.ok(empty >= 90, `empty lane width ${empty}`);
+  assert.ok(spill.tops > 1, "columns wrap");
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), true);
+});
+
+check("the summary hides DONE under a ready request and NEXT under any request, says Thinking…, shows the whole fault and names the idle age", async (page) => {
+  const notes = { context: { version: 1, updatedAt: 10, progress: { done: "Read the renderer", next: "Compare the fields", updatedAt: 10 } } };
+  const withNotes = (extra) => ({ ...notes, context: { ...notes.context, ...extra.context } });
+  const long = `pi exited: ${"stack frame ".repeat(40)}end of trace`;
+  reset([
+    session("rdy", { title: "Handoff", status: "waiting", ...withNotes({ context: { attention: { requestId: "r1", kind: "ready", text: "Plan ready" } } }) }),
+    session("ask", { title: "Asking", status: "waiting", ...withNotes({ context: { attention: { requestId: "r2", kind: "question", text: "Which one?" } } }) }),
+    session("pq", { title: "Pending form", status: "idle", ...notes }),
+    session("think", { title: "Thinking", status: "running" }),
+    session("err", { title: "Broken", status: "error", error: long }),
+    session("quiet", { title: "Quiet", status: "idle", lastActivityAt: Date.now() - 3 * 3_600_000 }),
+  ]);
+  world.pending.set("pq", [QUESTION]);
+  // A questionnaire wins over a ready marker, as on the dashboard card: DONE stays.
+  change(() => { world.sessions = [...world.sessions, session("rdyq", { title: "Ready with form", status: "waiting", ...withNotes({ context: { attention: { requestId: "r3", kind: "ready", text: "Done" } } }) })]; });
+  world.pending.set("rdyq", [QUESTION]);
+  const labels = () => card(page).locator(".card-field > .card-label").allTextContents();
+  const summary = async (id) => {
+    await open(page, `/#/s/${id}`);
+    await page.locator(".ro-summary").click();
+    await card(page).locator(".card-body").waitFor();
+  };
+  await summary("rdy");
+  await assertSoon(async () => assert.deepEqual((await labels()).filter((label) => label === "DONE" || label === "NEXT"), []));
+  // The request clears with the summary open: both notes return.
+  change(() => { world.sessions = world.sessions.map((row) => row.id === "rdy" ? { ...row, status: "idle", ...notes } : row); });
+  await assertSoon(async () => assert.deepEqual((await labels()).filter((label) => label === "DONE" || label === "NEXT"), ["DONE", "NEXT"]));
+  await page.keyboard.press("Escape");
+  await summary("ask");
+  await assertSoon(async () => assert.deepEqual((await labels()).filter((label) => label === "DONE" || label === "NEXT"), ["DONE"]));
+  await page.keyboard.press("Escape");
+  // A questionnaire the bridge holds is a question, even without the row's request.
+  await summary("pq");
+  await assertSoon(async () => assert.deepEqual((await labels()).filter((label) => label === "DONE" || label === "NEXT"), ["DONE"]));
+  world.pending.delete("pq");
+  await assertSoon(async () => assert.deepEqual((await labels()).filter((label) => label === "DONE" || label === "NEXT"), ["DONE", "NEXT"]));
+  await page.keyboard.press("Escape");
+  await summary("rdyq");
+  await assertSoon(async () => assert.deepEqual((await labels()).filter((label) => label === "DONE" || label === "NEXT"), ["DONE"]));
+  await page.keyboard.press("Escape");
+  await summary("think");
+  assert.equal(await card(page).locator(".card-field", { hasText: "NOW" }).locator(".card-value").textContent(), "Thinking…");
+  await page.keyboard.press("Escape");
+  await summary("quiet");
+  assert.equal(await card(page).locator(".notice").textContent(), "Idle 3h · nothing reported yet");
+  await page.keyboard.press("Escape");
+  await open(page, "/#/s/err");
+  const fault = page.locator(".block.fault .pre");
+  await fault.waitFor();
+  assert.equal(await fault.textContent(), long);
+});
+
+check("tier and repo headings show hidden child requests; SUB hides over open micro rows; an error row has no task meter", async (page) => {
+  const kid = (id, parentId, extra = {}) => session(id, { kind: "subagent", parentId, status: "running", agentName: `kid-${id}`, taskPreview: "map checks", piSessionId: undefined, interaction: undefined, ...extra });
+  reset([
+    session("p1", { title: "Parent one", status: "running", cwd: "/src/hub" }),
+    kid("k1", "p1"),
+    kid("k2", "p1", { status: "waiting", ...attention("blocked", "rk2", "Which CDN?") }),
+    session("p2", { title: "Parent two", status: "running", cwd: "/src/web" }),
+    kid("k3", "p2", { status: "waiting", ...attention("question", "rk3", "Deep?") }),
+    session("bad", { title: "Broken", status: "error", error: "boom", cwd: "/src/web", lens: { progress: { completed: 2, total: 5 } } }),
+  ]);
+  await open(page);
+  const active = page.locator('.tier-head[data-tier="active"]');
+  await active.waitFor();
+  assert.equal(await active.locator(".request").textContent(), "?2 child");
+  // The parent's line names its running subagent while folded, and leaves it to the micro rows once open.
+  const p1 = rowOf(page, "Parent one");
+  assert.equal(await p1.locator(".row-label").textContent(), "SUB");
+  await page.getByRole("button", { name: "Parent one: subagents" }).click();
+  await microsOf(page, "Parent one").first().waitFor();
+  // The line falls to what the row shows without a SUB: a working parent is thinking.
+  assert.deepEqual(await p1.locator(".row-label").allTextContents(), ["NOW"]);
+  // The open child's request shows on its micro row, so the heading counts only the hidden one.
+  assert.equal(await active.locator(".request").textContent(), "?1 child");
+  // Folded, the tier shows no micro rows: every child request is hidden again.
+  await active.click();
+  await assertSoon(async () => assert.equal(await active.locator(".request").textContent(), "?2 child"));
+  await active.click();
+  const bad = rowOf(page, "Broken");
+  assert.equal(await bad.locator(".row-label").textContent(), "ERR");
+  assert.equal(await bad.locator(".row-tasks").count(), 0);
+  // Repo headings use the dashboard's words.
+  await page.keyboard.press("v");
+  await page.locator(".repo-head").first().waitFor();
+  assert.deepEqual(await page.locator(".repo-head").evaluateAll((all) => all.map((head) => head.textContent.replace(/\s+/gu, " ").trim())), ["hub 1", "web 2 · ?1 child"]);
+  // A long repo name gives way before the counts; nothing scrolls sideways at 340.
+  change(() => { world.sessions = world.sessions.map((row) => row.cwd === "/src/web" ? { ...row, cwd: "/src/a-very-long-repository-name-for-phones", ...(row.id === "p2" ? attention("question", "rp2", "Ship?") : {}), status: row.id === "p2" ? "waiting" : row.status } : row); });
+  await page.setViewportSize({ width: 340, height: 800 });
+  const longHead = page.locator(".repo-head", { hasText: "a-very-long" });
+  await assertSoon(async () => assert.match(await longHead.textContent(), /needs you/u));
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), true, "no sideways scroll at 340");
+  const box = await longHead.evaluate((head) => ({ over: head.scrollWidth - head.clientWidth, height: head.getBoundingClientRect().height }));
+  assert.equal(box.over, 0);
+  assert.ok(box.height >= 44, `heading height ${box.height}`);
+});
+
 check("step nodes: an OTHER ACTIVE board card names its own step before its nodes", async (page) => {
   const other = { steps: [{ id: "draft", short: "DR", label: "Draft" }, { id: "ship", short: "SH", label: "Ship" }], activeIndex: 1, updatedAt: 1,
     lens: { stages: [{ label: "pack", state: "done" }, { label: "sign", state: "active", progress: { completed: 1, total: 2 } }] } };
@@ -4882,7 +5041,7 @@ check("step nodes: an OTHER ACTIVE board card names its own step before its node
   const card = page.locator(".board .lane", { hasText: "OTHER ACTIVE" }).locator(".row", { hasText: "Other pipeline" });
   await card.locator(".step-nodes").waitFor();
   assert.equal(await card.locator(".step-name.inline").textContent(), "SHIP");
-  assert.deepEqual(await card.locator(".sp-node").allTextContents(), ["✓", "◉ sign 1/2"]);
+  assert.deepEqual(await card.locator(".sp-node").allTextContents(), ["✓ pack", "◉ sign 1/2"]);
   assert.equal(await card.locator(".row-label").count(), 0);
 });
 

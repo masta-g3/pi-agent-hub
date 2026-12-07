@@ -636,3 +636,43 @@ test("a micro row names a runner by its ticket and carries the child's own reque
   assert.equal(byId.get("asker")!.attention, "blocked");
   assert.equal("attention" in byId.get("r1")!, false);
 });
+
+test("a board card carries the full-form stepper only for rows in board lanes, and every stepper names its kind", () => {
+  const lens = (parseWorkflowEntry(ORCHESTRATION_RUN_ENTRY) as { lens: NonNullable<RuntimeSession["lens"]> }).lens;
+  const snapshot = buildInboxSnapshot([
+    stepped("board"),
+    session("run", { status: "running", workflow: { ...flow(1), lens: { ...lens } } }),
+    session("plain", { status: "running", lens: { stages: NODES, run: lens.run } }),
+    stepped("parked", { bucket: "backlog", bucketChangedAt: NOW }),
+  ], NOW);
+  const rows = new Map([...snapshot.tiers.flatMap((tier) => tier.sessions), ...snapshot.backlog].map((row) => [row.id, row]));
+  const board = rows.get("board")!;
+  assert.equal(board.stepper!.kind, "step");
+  assert.equal(board.boardStepper!.kind, "step");
+  assert.equal(board.boardStepper!.label, "EXECUTE");
+  // The board's own width: every node keeps its label, unlike the 28-cell row form.
+  assert.equal(stepperText(board.boardStepper), "✓ Types  ◉ Render 3/7  · Docs  ◇ accept 0/5");
+  // A run on a card in a step lane keeps its kind, so the page labels it.
+  assert.equal(rows.get("run")!.boardStepper!.kind, "run");
+  assert.equal(rows.get("run")!.stepper!.kind, "run");
+  // Only a row the board shows carries it.
+  assert.ok(snapshot.board!.lanes.some((lane) => lane.sessions.includes("plain")));
+  assert.equal(rows.get("parked")!.boardStepper, undefined);
+  // A request takes the card's line, so no stepper is sent for it.
+  const asked = buildInboxSnapshot([stepped("ask", { status: "waiting", acknowledgedAt: undefined, context: { version: 1, updatedAt: 10, attention: { requestId: "r", kind: "question", text: "Ship?" } } })], NOW);
+  assert.equal(asked.tiers[0]!.sessions[0]!.boardStepper, undefined);
+});
+
+test("detail carries the whole fault beyond the row's bound; the row line stays at 240", () => {
+  const error = `boom ${"x".repeat(600)}`;
+  const detail = inboxDetail([session("err", { status: "error", error })], "err", NOW)!;
+  assert.equal(detail.card.error, error);
+  assert.equal([...detail.session.line!.text].length, 240);
+  assert.equal(inboxDetail([session("ok", { error: "old" })], "ok", NOW)!.card.error, undefined);
+});
+
+test("an archived row's age is the time since it was archived", () => {
+  const snapshot = buildInboxSnapshot([session("gone", { bucket: "archived", bucketChangedAt: NOW - 2 * 3_600_000, lastActivityAt: NOW - 5 * 86_400_000 })], NOW);
+  assert.equal(snapshot.archived[0]!.age, "2h");
+  assert.equal(inboxDetail([session("gone", { bucket: "archived", bucketChangedAt: NOW - 2 * 3_600_000, lastActivityAt: NOW - 5 * 86_400_000 })], "gone", NOW)!.session.age, "2h");
+});

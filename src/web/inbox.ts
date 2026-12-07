@@ -64,6 +64,8 @@ export interface InboxSession {
   line?: { label: string; text: string; tone?: "request" | "fault" | "live" };
   /** The current workflow step's nodes under its name, in the dashboard's list-row form; it names the step, so the row's title leaves the step out. */
   stepper?: InboxStepper;
+  /** Board cards only: the stepper in the dashboard board's full form, fitted to a board card; absent when a request or fault takes the line. */
+  boardStepper?: InboxStepper;
   /** The live model's short tag; absent for a stopped session. */
   modelTag?: string;
   /** The first direct children, running first, for the list's micro rows; nothing in them moves with the clock. */
@@ -90,7 +92,7 @@ export interface InboxSession {
 
 /** One micro row under a parent in the list: the child's DOING, else its task, as `text`. */
 /** The dashboard's stepper, already fitted: a row of toned text parts, each node starting at a `start` part. */
-export interface InboxStepper { label: string; parts: StepperPart[] }
+export interface InboxStepper { kind: "step" | "run"; label: string; parts: StepperPart[] }
 
 /** `ticket` names a runner of one of the parent's run tickets (`⊛ <ticket>`); `attention` is the child's own visible request. */
 export interface InboxListChild { id: string; name: string; status: SessionStatus; step?: string; mode?: string; stepDone?: true; text?: string; ticket?: string; attention?: SessionAttentionKind }
@@ -118,6 +120,8 @@ export interface InboxCard {
   doing?: string;
   done?: string;
   next?: string;
+  /** An errored session's whole fault, bounded at the text limit rather than the row line's. */
+  error?: string;
   /** The current workflow step's nodes with every label, as the dashboard card draws them. */
   stepper?: InboxStepper;
   /** A lens without a stepper keeps its stages, pass and summary on WHERE. */
@@ -164,6 +168,8 @@ const ROW_STEPPER_CELLS = 28;
  */
 const ROW_RUN_CELLS = 25;
 const CARD_STEPPER_CELLS = 72;
+/** A board card's room for the full-form stepper, as the dashboard's 44-cell board column holds it; a run is fitted to it too. */
+const BOARD_STEPPER_CELLS = 44;
 /** Steps past this many get a board heading only when a parent is on them. */
 const BOARD_EMPTY_STEPS = 12;
 const REQUEST_LABELS: Record<SessionAttentionKind, string> = { question: "ASK", ready: "RDY", blocked: "BLK" };
@@ -187,6 +193,8 @@ export function displayTitle(row: Pick<RuntimeSession, "id" | "title">): string 
 export function buildInboxSnapshot(sessions: RuntimeSession[], now: number): InboxSnapshot {
   const projection = buildDashboardProjection({ sessions, archiveExpanded: true });
   const repo = (row: RuntimeSession) => repoOf(projection, row);
+  const board = boardLanes(projection);
+  const onBoard = new Set(board?.lanes.flatMap((lane) => lane.sessions));
   const tiers: InboxTier[] = [];
   const archived: InboxSession[] = [];
   const backlog: { row: RuntimeSession; session: InboxSession }[] = [];
@@ -205,14 +213,13 @@ export function buildInboxSnapshot(sessions: RuntimeSession[], now: number): Inb
       backlog.push({ row, session: inboxSession(row, descendants, now, projection, true, repo(row)) });
       continue;
     }
-    const session = inboxSession(row, descendants, now, projection, true, repo(row));
+    const session = inboxSession(row, descendants, now, projection, true, repo(row), onBoard.has(row.id));
     if (session.attention) requestCount += 1;
     const last = tiers.at(-1);
     if (last?.tier === tier) last.sessions.push(session);
     else tiers.push({ tier, sessions: [session] });
   }
   backlog.sort((a, b) => (b.row.bucketChangedAt ?? 0) - (a.row.bucketChangedAt ?? 0));
-  const board = boardLanes(projection);
   return { now, requestCount, tiers, backlog: backlog.slice(0, INBOX_ARCHIVED_LIMIT).map((entry) => entry.session), archived, ...(board ? { board } : {}) };
 }
 
@@ -322,18 +329,20 @@ const lensRun = (row: RuntimeSession) => workflowStepper(row.workflow) ? undefin
 
 /**
  * The stepper the dashboard draws for this session, fitted to `cells`; producer labels are plain and bounded. A
- * lens run is fitted to one line for the row and sent whole for the card, which wraps between nodes.
+ * lens run is fitted to one line for a row (at most `ROW_RUN_CELLS`) and a board card, and sent whole for the card,
+ * which wraps between nodes.
  */
-function stepperOf(row: RuntimeSession, cells: number, form: "full" | "compact"): InboxStepper | undefined {
+function stepperOf(row: RuntimeSession, cells: number, form: "full" | "compact" | "board"): InboxStepper | undefined {
   const stepper = workflowStepper(row.workflow);
   const run = lensRun(row);
   if (run) {
     const plain = { label: boundedText(run.label, 16) ?? "", nodes: run.nodes.map((node) => ({ ...node, label: boundedText(node.label, 24) ?? "" })) };
-    return { label: plain.label, parts: form === "full" ? runParts(plain, unicode) : fitRun(plain, Math.min(cells, ROW_RUN_CELLS), unicode) };
+    const parts = form === "full" ? runParts(plain, unicode) : fitRun(plain, form === "board" ? cells : Math.min(cells, ROW_RUN_CELLS), unicode);
+    return { kind: "run", label: plain.label, parts };
   }
   if (!stepper) return undefined;
   const stages = stepper.stages.map((stage) => ({ ...stage, label: boundedText(stage.label, 40) ?? "" }));
-  return { label: boundedText(stepper.label, TITLE_CHARS) ?? "", parts: fitStepper(stages, stepper.pass, cells, form, unicode) };
+  return { kind: "step", label: boundedText(stepper.label, TITLE_CHARS) ?? "", parts: fitStepper(stages, stepper.pass, cells, form === "compact" ? "compact" : "full", unicode) };
 }
 
 /** The row's status line: the dashboard's pick (`rowLead`), in the web's own words and bounds. */
@@ -425,6 +434,7 @@ function inboxCard(row: RuntimeSession, descendants: readonly RuntimeSession[], 
     ...optional("doing", lens?.doing || activityLabel(row.workflow?.activity)),
     ...optional("done", progress?.done),
     ...optional("next", progress?.next),
+    ...(row.status === "error" && text(row.error, TEXT_CHARS) ? { error: text(row.error, TEXT_CHARS) } : {}),
     ...(stepper ? { stepper } : {
       ...(lens?.stages?.length ? { stages: lens.stages.map((stage) => ({ label: text(stage.label, 40) ?? "", state: stage.state })) } : {}),
       ...(lens?.pass ? { pass: lens.pass } : {}),
@@ -462,8 +472,8 @@ function cardList(list: NonNullable<InboxCard["list"]>): NonNullable<InboxCard["
   };
 }
 
-/** `withChildren` is false for an archived parent: its children are not listed. */
-function inboxSession(row: RuntimeSession, descendants: readonly RuntimeSession[], now: number, projection: DashboardProjection, withChildren = true, repo?: InboxSession["repo"]): InboxSession {
+/** `withChildren` is false for an archived parent: its children are not listed. `onBoard`: a board lane shows the row. */
+function inboxSession(row: RuntimeSession, descendants: readonly RuntimeSession[], now: number, projection: DashboardProjection, withChildren = true, repo?: InboxSession["repo"], onBoard = false): InboxSession {
   const target = interactionTarget(row);
   const attention = visibleAttention(row);
   const text = attention && boundedText(attention.text, TEXT_CHARS);
@@ -473,6 +483,10 @@ function inboxSession(row: RuntimeSession, descendants: readonly RuntimeSession[
   const line = statusLine(row, descendants, attention);
   // A request or a fault takes the status line, as on the dashboard; otherwise a stepper leads it.
   const stepper = line ? undefined : stepperOf(row, ROW_STEPPER_CELLS, "compact");
+  const boardStepper = stepper && onBoard ? stepperOf(row, BOARD_STEPPER_CELLS, "board") : undefined;
+  // As the dashboard's archived rows: an archived parent's age is the time since it was archived.
+  const lifecycle = effectiveSessionLifecycle(row, projection.allRows, projection.allTree);
+  const ageFrom = lifecycle.section === "archived" && lifecycle.bucketChangedAt !== undefined ? lifecycle.bucketChangedAt : row.lastActivityAt;
   const children = withChildren && row.kind !== "subagent" ? directChildren(row, descendants) : [];
   const optional = <K extends string>(key: K, value: string | undefined, limit = TEXT_CHARS) => {
     const bounded = boundedText(value, limit);
@@ -485,7 +499,7 @@ function inboxSession(row: RuntimeSession, descendants: readonly RuntimeSession[
     title: displayTitle(row),
     group: boundedText(row.group, TITLE_CHARS) ?? "",
     status: row.status,
-    ...(row.lastActivityAt === undefined ? {} : { age: ageLabel(Math.max(0, now - row.lastActivityAt), "now") }),
+    ...(ageFrom === undefined ? {} : { age: ageLabel(Math.max(0, now - ageFrom), "now") }),
     ...optional("ticketId", ticketDisplay(row).ticketId, TITLE_CHARS),
     ...optional("subtitle", ticketCopyOf(row), 240),
     ...optional("step", step?.label ?? step?.id, TITLE_CHARS),
@@ -511,6 +525,7 @@ function inboxSession(row: RuntimeSession, descendants: readonly RuntimeSession[
     } } : {}),
     ...(line ? { line } : {}),
     ...(stepper ? { stepper } : {}),
+    ...(boardStepper ? { boardStepper } : {}),
     ...(row.model && row.status !== "stopped" ? optional("modelTag", modelTag(row.model), 40) : {}),
     ...(children.length ? { children: children.slice(0, LIST_CHILDREN).map((child) => listChild(child, row)) } : {}),
     ...(children.length > LIST_CHILDREN ? { moreChildren: children.length - LIST_CHILDREN } : {}),
