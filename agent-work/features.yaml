@@ -2519,3 +2519,4 @@
   created_at: '2026-12-06'
   references:
   - agent-work/parity-audit/summary.md
+  plan_file: agent-work/plans/web-parity-012.md
