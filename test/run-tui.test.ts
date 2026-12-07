@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { DASHBOARD_TUI_COMMAND, applyDashboardAction, attentionExternalMessage, buildNewFormContext, archiveDashboardSession, archivedSessionIds, newlyArchivedPins, createViewStateWriter, dashboardOwnsTmuxSession, deliverAttentionBatch, normalizeSessionsViewState, persistDashboardThemeSelection, processDashboardAction, liveChromeTargets, restartAllTargets, startDashboardActionLoop, syncAttentionCounts, clearAttentionCounts, terminalNotification } from "../src/app/run-tui.js";
-import { completeAttentionTrip, COCKPIT_RELEASE_CUE, normalizeCockpitOnboarding, releaseCueVisible, startAttentionTrip } from "../src/tui/cockpit-onboarding.js";
+import { completeReturnTrip, COCKPIT_RELEASE_CUE, dismissCoaching, normalizeCockpitOnboarding, releaseCueVisible, startReturnTrip } from "../src/tui/cockpit-onboarding.js";
 import { createRegistryMutator } from "../src/app/refresh-loop.js";
 import type { AttentionDeliveryEntry } from "../src/app/attention-delivery.js";
 import type { TmuxClient } from "../src/core/tmux.js";
@@ -153,6 +153,14 @@ test("view state normalizes the JSON-safe lifecycle filter and cockpit collapse 
     grouping: "project",
     filter: { text: "release", lifecycle: ["backlog", "archived"] },
   });
+  assert.deepEqual(normalizeSessionsViewState({ filter: { lifecycle: ["active"], status: "error", group: "my api" } }), {
+    grouping: "project",
+    filter: { lifecycle: ["active"], status: "error", group: "my api" },
+  });
+  assert.deepEqual(normalizeSessionsViewState({ filter: { lifecycle: ["active"], status: "future", group: 3 } }), {
+    grouping: "project",
+    filter: { lifecycle: ["active"] },
+  });
   assert.deepEqual(normalizeSessionsViewState({ grouping: "unknown", fleetGrouping: "unknown", density: "compact" }), { grouping: "project" });
   assert.deepEqual(normalizeSessionsViewState({ fleetGrouping: "status" }), { grouping: "project" });
 });
@@ -173,22 +181,25 @@ test("view state normalizes bounded onboarding and release cue fields", () => {
     dismissedReleaseCueId: COCKPIT_RELEASE_CUE.id,
   }), {
     grouping: "stage",
-    cockpitOnboarding: { cohort: "new", phase: "awaiting-return", sessionId: "api", requestId: "req/1" },
+    cockpitOnboarding: { cohort: "new", phase: "awaiting-return", sessionId: "api" },
     dismissedReleaseCueId: COCKPIT_RELEASE_CUE.id,
   });
   assert.deepEqual(normalizeSessionsViewState({
     grouping: "project",
-    cockpitOnboarding: { cohort: "new", phase: "awaiting-return", sessionId: "api", requestId: "x".repeat(65) },
+    cockpitOnboarding: { cohort: "new", phase: "awaiting-return", sessionId: "x".repeat(65) },
     dismissedReleaseCueId: 42,
   }), { grouping: "project" });
 });
 
-test("cockpit onboarding transitions retain one exact request and one cue id", () => {
+test("cockpit onboarding transitions retain one opened session and one cue id", () => {
   const learning = normalizeCockpitOnboarding({ cohort: "new", phase: "learning" });
-  const waiting = startAttentionTrip(learning, { sessionId: "api", requestId: "req/1" });
-  assert.deepEqual(waiting, { cohort: "new", phase: "awaiting-return", sessionId: "api", requestId: "req/1" });
-  assert.equal(startAttentionTrip(waiting, { sessionId: "web", requestId: "req/2" }), waiting);
-  assert.deepEqual(completeAttentionTrip(waiting), { cohort: "new", phase: "complete" });
+  const waiting = startReturnTrip(learning, "api");
+  assert.deepEqual(waiting, { cohort: "new", phase: "awaiting-return", sessionId: "api" });
+  assert.equal(startReturnTrip(waiting, "web"), waiting);
+  assert.deepEqual(completeReturnTrip(waiting), { cohort: "new", phase: "complete" });
+  assert.equal(completeReturnTrip(learning), learning);
+  assert.deepEqual(dismissCoaching(learning), { cohort: "new", phase: "complete" });
+  assert.deepEqual(dismissCoaching(waiting), { cohort: "new", phase: "complete" });
   assert.equal(releaseCueVisible(undefined, undefined), true);
   assert.equal(releaseCueVisible(undefined, COCKPIT_RELEASE_CUE.id), false);
   assert.equal(releaseCueVisible(learning, undefined), false);

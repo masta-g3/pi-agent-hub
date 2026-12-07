@@ -15,7 +15,7 @@ import { ageLabel } from "./age.js";
 import type { CollapsibleSection } from "./dialog.js";
 import type { TextInputState } from "./text-input.js";
 import { dashboardFooter, followDashboardFooter, pinnedDashboardFooter, type WorkspaceCommandSelection } from "./dashboard-commands.js";
-import { COCKPIT_RELEASE_CUE, coachingActive, releaseCueVisible, type CockpitOnboardingState } from "./cockpit-onboarding.js";
+import { coachingActive, guidanceCue, type CockpitOnboardingState } from "./cockpit-onboarding.js";
 
 export type CockpitTier = "needs-you" | "health" | "new" | "active" | "quiet" | "archived";
 
@@ -246,6 +246,8 @@ export interface RenderModel {
   selected?: RenderSession;
   workspace?: RenderWorkspace;
   footer: string;
+  /** A status message that leads the footer band; the view sets it after building the model. */
+  footerNotice?: string;
   filter?: string;
   filterEditing?: TextInputState;
   grouping: "project" | "stage";
@@ -558,7 +560,7 @@ export function alwaysExpanded(tier: CockpitTier): tier is "needs-you" | "new" {
 }
 
 const COCKPIT_TIER_ORDER: CockpitTier[] = ["needs-you", "health", "new", "active", "quiet", "archived"];
-const COCKPIT_TIER_LABELS: Record<CockpitTier, string> = {
+export const COCKPIT_TIER_LABELS: Record<CockpitTier, string> = {
   "needs-you": "NEEDS YOU",
   health: "HEALTH",
   new: "NEW",
@@ -650,8 +652,7 @@ export function buildRenderModel(input: BuildRenderModelInput): RenderModel {
   const pinMode = pinned.size > 0 && !input.pinsHidden;
   const guidanceVisible = !input.guidanceHidden && !board && fleetGrouping === "status" && !pinMode && !filterActive;
   const coach = guidanceVisible && coachingActive(input.cockpitOnboarding);
-  const showReleaseCue = guidanceVisible && input.releaseCueEnabled === true
-    && releaseCueVisible(input.cockpitOnboarding, input.dismissedReleaseCueId);
+  const cue = guidanceVisible ? guidanceCue(input.cockpitOnboarding, input.dismissedReleaseCueId, input.releaseCueEnabled === true) : undefined;
   const subagentStats = descendantSubagentStats(input.sessions, createSessionTreeIndex(input.sessions));
   const attentiveDescendantIds = descendantAttentionIds(input.sessions, cockpitOwnerById);
   const visibleIds = new Set(visible.map((session) => session.id));
@@ -773,7 +774,7 @@ export function buildRenderModel(input: BuildRenderModelInput): RenderModel {
     attentionAnnouncements: input.attentionAnnouncements ?? [],
     guidance: {
       coach,
-      ...(showReleaseCue ? { releaseCue: { ...COCKPIT_RELEASE_CUE, selected: input.releaseCueSelected ?? false } } : {}),
+      ...(cue ? { releaseCue: { ...cue, selected: input.releaseCueSelected ?? false } } : {}),
     },
     ...(pinned.size ? {
       pinSummary: { count: pinned.size, constrained: !input.pinsHidden && (input.pinConstrained ?? false), hidden: input.pinsHidden ?? false,

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { assignGroupOrder, nextOrderInGroup, orderedSessions } from "../src/core/session-order.js";
+import { nextOrderInGroup, orderedSessions } from "../src/core/session-order.js";
 import type { ManagedSession } from "../src/core/types.js";
 
 function session(id: string, group = "default", order?: number, status: ManagedSession["status"] = "idle", lastActivityAt?: number): ManagedSession {
@@ -97,13 +97,6 @@ test("nextOrderInGroup appends after unordered siblings", () => {
   assert.equal(nextOrderInGroup([session("a", "default", 2), session("b")], "default"), 3);
 });
 
-test("assignGroupOrder maps swapped display order back to registry rows", () => {
-  const sessions = [session("a"), session("work", "work"), session("b"), session("c")];
-  const next = assignGroupOrder(sessions, ["b", "a", "c"], "default", "active", 1);
-  assert.deepEqual(next.map((item) => [item.id, item.order]), [["a", 1], ["work", undefined], ["b", 0], ["c", 2]]);
-  assert.deepEqual(next.map((item) => [item.id, item.updatedAt]), [["a", 2], ["work", 1], ["b", 2], ["c", 2]]);
-});
-
 test("orderedSessions sorts by section before project groups", () => {
   const sessions = [
     session("archived", "default", 0),
@@ -148,7 +141,4 @@ test("group order helpers are scoped by section", () => {
 
   assert.equal(nextOrderInGroup(sessions, "default", "active"), 1);
   assert.equal(nextOrderInGroup(sessions, "default", "backlog"), 2);
-
-  const next = assignGroupOrder(sessions, ["backlog-b", "backlog-a"], "default", "backlog");
-  assert.deepEqual(next.map((item) => [item.id, item.order]), [["active-a", 0], ["backlog-a", 1], ["backlog-b", 0]]);
 });

@@ -146,13 +146,13 @@ test("release cue follows project-mode suppression rules", () => {
   ]) assert.equal(model.guidance.releaseCue, undefined);
 });
 
-test("release cue is version-scoped and never co-renders with coaching", () => {
+test("release cue is version-scoped and coaching takes its place while it runs", () => {
   const active = session("api", "app", "running");
   assert.equal(buildRenderModel({ sessions: [active], width: 120, releaseCueEnabled: true, dismissedReleaseCueId: "cockpit-inbox-loop-v1" }).guidance.releaseCue, undefined);
   assert.equal(buildRenderModel({ sessions: [active], width: 120, releaseCueEnabled: true, dismissedReleaseCueId: "cockpit-daily-loop-v1" }).guidance.releaseCue?.id, "cockpit-inbox-loop-v1");
   const coached = buildRenderModel({ sessions: [active], width: 120, cockpitOnboarding: { cohort: "new", phase: "learning" } });
   assert.equal(coached.guidance.coach, true);
-  assert.equal(coached.guidance.releaseCue, undefined);
+  assert.equal(coached.guidance.releaseCue?.id, "cockpit-coaching-v1");
 });
 
 test("repo identity uses primary source paths and disambiguates duplicate basenames across the full fleet", () => {
