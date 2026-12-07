@@ -2353,7 +2353,7 @@
   - agent-work/quality-audit/report.md
   plan_file: agent-work/plans/audit-003.md
 - id: audit-004
-  status: pending
+  status: done
   title: Extension fault safety
   subtitle: Hub faults never break Pi
   description: A failed heartbeat write never exits Pi, the heartbeat starts even
@@ -2363,7 +2363,8 @@
   references:
   - agent-work/plans/audit-000.md
   - agent-work/quality-audit/report.md
-  plan_file: agent-work/plans/audit-004.md
+  plan_file: agent-work/history/20261206_audit-004_extension_fault_safety.md
+  completed_at: '2026-12-06'
 - id: audit-005
   status: pending
   title: Dashboard friction

@@ -6,18 +6,24 @@ import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import type { McpServerConfig } from "./config.js";
 
 export interface DirectMcpClient {
-  listTools(): Promise<Array<{ name: string; description?: string; inputSchema?: unknown }>>;
+  listTools(options?: { signal?: AbortSignal }): Promise<Array<{ name: string; description?: string; inputSchema?: unknown }>>;
   callTool(name: string, args: unknown): Promise<unknown>;
   close(): Promise<void>;
 }
 
-export async function createDirectMcpClient(serverId: string, config: McpServerConfig): Promise<DirectMcpClient> {
+/** Connects within the SDK's request deadline; a failed or aborted start closes the transport so no server process is left. */
+export async function createDirectMcpClient(serverId: string, config: McpServerConfig, options: { signal?: AbortSignal } = {}): Promise<DirectMcpClient> {
   const transport = createTransport(config);
   const client = new Client({ name: `${MANAGED_SESSION_PREFIX}${serverId}`, version: "0.1.0" });
-  await client.connect(transport);
+  try {
+    await client.connect(transport, { signal: options.signal });
+  } catch (error) {
+    await transport.close();
+    throw error;
+  }
   return {
-    async listTools() {
-      const result = await client.listTools();
+    async listTools(listOptions) {
+      const result = await client.listTools(undefined, { signal: listOptions?.signal });
       return result.tools.map((tool) => ({
         name: tool.name,
         description: tool.description,
