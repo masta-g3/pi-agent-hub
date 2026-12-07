@@ -10,13 +10,12 @@ import { CLI_COMMAND } from "./core/names.js";
 import { registryPath, sessionsStateDir } from "./core/paths.js";
 import { loadRegistry } from "./core/registry.js";
 import { dashboardEnv, openDashboard } from "./app/dashboard.js";
-import { runTui } from "./app/run-tui.js";
 import { deleteManagedSession } from "./app/delete-session.js";
 import { explainSession } from "./app/explain-session.js";
 import { addManagedSession, forkManagedSession, restartManagedSession, startManagedSession, stopManagedSession } from "./app/session-lifecycle.js";
 import { startMcpPool } from "./mcp/pool-daemon.js";
 import { inspectState } from "./app/state-doctor.js";
-import { DEFAULT_WEB_PORT, runWeb } from "./web/run-web.js";
+import { DEFAULT_WEB_PORT } from "./web/port.js";
 
 const command = process.argv[2] ?? "dashboard";
 const args = process.argv.slice(3);
@@ -29,7 +28,8 @@ async function main() {
       return;
     case "tui":
       await warnIfStaleCli(command);
-      await runTui();
+      // The dashboard and web graphs load the Pi package; other subcommands skip them.
+      await (await import("./app/run-tui.js")).runTui();
       return;
     case "web":
       await web(args);
@@ -116,7 +116,7 @@ async function web(argv: string[]) {
   const value = flag(argv, "--port");
   const port = value === undefined ? DEFAULT_WEB_PORT : Number(value);
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error(`Usage: ${CLI_COMMAND} web [--port N]`);
-  await runWeb({ port });
+  await (await import("./web/run-web.js")).runWeb({ port });
 }
 
 async function list() {

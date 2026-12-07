@@ -4,15 +4,21 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createSidePaneLifecycle } from "../src/app/side-pane-lifecycle.js";
-import { restoreSwitchReturnBinding } from "../src/core/tmux.js";
+import { restoreSwitchReturnBinding, sessionPresenceSnapshot } from "../src/core/tmux.js";
+import { SessionsController } from "../src/app/controller.js";
+import { createRegistryMutator } from "../src/app/refresh-loop.js";
+import { updateRegistry } from "../src/core/registry.js";
 import { darkTmuxChrome } from "../src/core/chrome.js";
 import type { TmuxExec } from "../src/core/tmux.js";
 import type { CommandResult, ManagedSession } from "../src/core/types.js";
+import { runTmuxChain } from "./fixtures/tmux-chain.js";
 
 interface FakePane { id: string; tty: string; session: string; slot?: 1 | 2 | 3 | 4; title?: string; active: boolean }
 
 class NamedPaneTmux implements TmuxExec {
   readonly commands: string[] = [];
+  /** One entry per tmux process, however many `;`-chained commands it ran. */
+  readonly invocations: string[] = [];
   readonly events: string[] = [];
   readonly panes: FakePane[];
   ownActive = true;
@@ -51,6 +57,11 @@ class NamedPaneTmux implements TmuxExec {
 
   async exec(command: string, args: string[]): Promise<CommandResult> {
     assert.equal(command, "tmux");
+    this.invocations.push(args.join(" "));
+    return runTmuxChain(args, (part) => this.run(part), () => this.follow);
+  }
+
+  private async run(args: string[]): Promise<CommandResult> {
     this.commands.push(args.join(" "));
     const action = args[0];
     if (action === "list-panes") {
@@ -187,8 +198,13 @@ async function harness(t: TestContext, options: {
     ownPane: () => "%1", insideTmux: () => true, sessions: () => sessions, exec: tmux, selectedSessionId: () => selected,
     revealSession: (id) => { events.push(`reveal:${id}`); return options.revealResult ?? true; },
     activeAttentionRequestId: (id) => options.activeRequestIds?.get(id),
-    touchSession: async (id) => { touched.push(id); },
-    acknowledgeSession: async (id, requestId) => { events.push(`ack:${id}${requestId ? `:${requestId}` : ""}`); const found = sessions.find((item) => item.id === id); if (found) found.status = "idle"; },
+    touchSession: async (id, read) => {
+      touched.push(id);
+      if (!read) return;
+      events.push(`ack:${id}${read.requestId ? `:${read.requestId}` : ""}`);
+      const found = sessions.find((item) => item.id === id);
+      if (found) found.status = "idle";
+    },
     configureManagedSession: async (item, visible) => { events.push(`managed:${item.id}:${visible}`); },
     syncManagedSessionStatusBars: async (hidden) => { events.push(`sync:${[...hidden].join(",")}`); },
     currentChrome: () => darkTmuxChrome, render: () => { events.push("render"); },
@@ -837,4 +853,71 @@ test("pin keys come back after a full-screen open and return with the default bi
   const restoredAt = value.tmux.commands.length;
   const reboundAfterReturn = (key: string) => value.tmux.commands.slice(restoredAt).some((command) => command.startsWith(`bind-key -n ${key} `));
   await waitFor(() => ["M-1", "M-4", "M-Left", "M-Right", "C-q"].every(reboundAfterReturn));
+});
+
+test("a settled presence tick spawns one tmux process with one pin and with follow view", async (t) => {
+  const settledTick = async (value: Awaited<ReturnType<typeof harness>>) => {
+    await waitFor(() => value.lifecycle.snapshot().pins.length === 1);
+    // Settled: a whole tick ran only the inspection (titles, footers and bindings already in place).
+    await waitFor(() => {
+      const inspects = value.tmux.invocations.flatMap((call, index) => call.startsWith("list-panes") ? [index] : []);
+      return inspects.length >= 3 && inspects.at(-1)! - inspects.at(-2)! === 1;
+    });
+    const start = value.tmux.invocations.length;
+    const inspections = value.events.filter((event) => event === "inspect").length;
+    await waitFor(() => value.events.filter((event) => event === "inspect").length >= inspections + 3);
+    const ticks = value.events.filter((event) => event === "inspect").length - inspections;
+    return (value.tmux.invocations.length - start) / ticks;
+  };
+  const pinned = await harness(t, { initial: [{ session: "pi-agent-hub-api" }] });
+  assert.equal(await settledTick(pinned), 1);
+  const followed = await harness(t, { selected: "api" });
+  await followed.lifecycle.follow("api");
+  assert.equal(followed.lifecycle.snapshot().following, true);
+  assert.equal(await settledTick(followed), 1);
+});
+
+test("a settled inside-tmux open with no pins writes the registry once and runs at most 12 tmux processes", async (t) => {
+  const stateDir = await mkdtemp(join(tmpdir(), "pi-hub-open-count-"));
+  const previousStateDir = process.env.PI_AGENT_HUB_DIR;
+  process.env.PI_AGENT_HUB_DIR = stateDir;
+  t.after(async () => {
+    if (previousStateDir === undefined) delete process.env.PI_AGENT_HUB_DIR;
+    else process.env.PI_AGENT_HUB_DIR = previousStateDir;
+    await rm(stateDir, { recursive: true, force: true });
+  });
+  const rows = [session("api", "waiting"), session("docs")];
+  await updateRegistry(() => ({ version: 1, sessions: rows }));
+  const tmux = new NamedPaneTmux();
+  const exec: TmuxExec = { exec: (command, args) => args[0] === "list-sessions"
+    ? (tmux.invocations.push(args.join(" ")), Promise.resolve({ stdout: rows.map((row) => `${row.tmuxSession}\t\n`).join(""), stderr: "" }))
+    : tmux.exec(command, args) };
+  const controller = new SessionsController({ version: 1, sessions: rows }, undefined, (names) => sessionPresenceSnapshot(names, exec), exec);
+  await controller.refresh();
+  let mutations = 0;
+  // run-tui's wiring: every registry mutation pauses the loop, writes, then runs one full refresh.
+  const mutate = createRegistryMutator({ pause: async () => {}, resume() {}, refresh: () => controller.refresh(), render() {} });
+  const lifecycle = createSidePaneLifecycle({
+    dashboardSession: "pi-agent-hub", dashboardCwd: "/repo", dashboardCommand: "pi-hub tui", dashboardEnv: () => ({}),
+    ownPane: () => "%1", insideTmux: () => true, sessions: () => controller.snapshot().sessions, exec, selectedSessionId: () => undefined,
+    revealSession: () => true,
+    touchSession: (id, read) => mutate(async () => { mutations += 1; await controller.touchSession(id, Date.now(), read); }),
+    configureManagedSession: async (item) => { await exec.exec("tmux", ["set-option", "-t", item.tmuxSession, "status", "on"]); },
+    syncManagedSessionStatusBars: async () => {}, currentChrome: () => darkTmuxChrome, render() {},
+    sidebarBindingStateDir: join(stateDir, "sidebar"), switchBindingStateDir: join(stateDir, "switch"), presenceIntervalMs: 60_000,
+  });
+  lifecycle.start();
+  await waitFor(() => tmux.events.includes("inspect"));
+  t.after(() => lifecycle.stop());
+  const start = tmux.invocations.length;
+
+  assert.equal(await lifecycle.handoff("pi-agent-hub-api"), true);
+
+  const opened = tmux.invocations.slice(start);
+  assert.ok(tmux.events.includes("switch:pi-agent-hub-api"));
+  assert.equal(mutations, 1, "one registry write records the open and the read");
+  const api = controller.snapshot().registry.sessions.find((row) => row.id === "api")!;
+  assert.equal(api.status, "idle");
+  assert.equal(api.unopened, undefined);
+  assert.ok(opened.length <= 12, `${opened.length} tmux processes:\n${opened.join("\n")}`);
 });

@@ -317,6 +317,42 @@ test("stable refreshes do not rewrite the registry", async () => {
   });
 });
 
+test("a settled heartbeat from another conversation never rewrites the registry, while a real status change still does", async () => {
+  await withTempSessionsDir(async () => {
+    const now = 1_000_000;
+    const registry = { version: 1 as const, sessions: [session("idle", { id: "api", piSessionId: "pi-confirmed", sessionFile: "/tmp/confirmed.jsonl", acknowledgedAt: now })] };
+    await updateRegistry(() => registry);
+    await mkdir(join(process.env.PI_AGENT_HUB_DIR!, "heartbeats"), { recursive: true });
+    const writeHeartbeat = (state: string) => writeFile(heartbeatPath("api"), `${JSON.stringify({
+      managedSessionId: "api", cwd: "/tmp/api", piSessionId: "pi-other", piSessionFile: "/tmp/other.jsonl", piSessionName: "Other conversation",
+      state, stateSince: now - 10, updatedAt: now,
+    })}\n`, "utf8");
+    await writeHeartbeat("waiting");
+    const controller = new SessionsController(registry, async () => "present");
+    await controller.refresh(now);
+    const path = join(process.env.PI_AGENT_HUB_DIR!, "registry.json");
+    const settled = await readFile(path, "utf8");
+    const first = await stat(path, { bigint: true });
+
+    await controller.refresh(now + 1_000);
+    await controller.refresh(now + 2_000);
+
+    const second = await stat(path, { bigint: true });
+    assert.equal(await readFile(path, "utf8"), settled);
+    assert.equal(second.ino, first.ino);
+    assert.equal(second.mtimeNs, first.mtimeNs);
+    const row = controller.snapshot().registry.sessions[0]!;
+    assert.equal(row.piSessionId, "pi-confirmed");
+    assert.equal(row.sessionFile, "/tmp/confirmed.jsonl");
+    assert.equal(row.title, "api");
+
+    await writeHeartbeat("running");
+    await controller.refresh(now + 3_000);
+    assert.equal(controller.snapshot().registry.sessions[0]?.status, "running");
+    assert.notEqual(await readFile(path, "utf8"), settled);
+  });
+});
+
 test("refresh rejects mismatched heartbeat identity and keeps the last state", async () => {
   await withTempSessionsDir(async () => {
     const now = 1_000;

@@ -15,7 +15,6 @@ import {
   setWindowPaneBorderStatus,
   switchClientWithReturn,
   togglePaneZoom,
-  windowFollowFlag,
   windowZoomed,
   type TmuxExec,
 } from "../core/tmux.js";
@@ -84,9 +83,11 @@ export interface SidePaneLifecycleDependencies {
   /** Exact selected session id, or undefined for synthetic dashboard selections. */
   selectedSessionId(): string | undefined;
   revealSession(sessionId: string): boolean | void;
-  acknowledgeSession(sessionId: string, requestId?: string): Promise<void>;
-  /** Records the user's own focus of a pin, including mouse and spatial focus observed here. */
-  touchSession(sessionId: string): Promise<void>;
+  /**
+   * Records the user's own focus of a pin, including mouse and spatial focus observed here. With `read`, the
+   * same registry write marks the session read for that request, as an acknowledgement would.
+   */
+  touchSession(sessionId: string, read?: { requestId?: string }): Promise<void>;
   activeAttentionRequestId?(sessionId: string): string | undefined;
   configureManagedSession(session: ManagedSession, visible: boolean): Promise<void>;
   syncManagedSessionStatusBars(hiddenSessions: ReadonlySet<string>): Promise<void>;
@@ -248,7 +249,7 @@ export function createSidePaneLifecycle(deps: SidePaneLifecycleDependencies): Si
     const session = sessionById(sessionId);
     if (!session || !isLive(session) || deps.selectedSessionId() !== sessionId) return false;
     const status = await sidePaneStatus({ ownPane }, exec);
-    if (status.pins.length !== 1 || pinsHidden(status) || !await windowFollowFlag(ownPane, exec)) return false;
+    if (status.pins.length !== 1 || pinsHidden(status) || !status.follow) return false;
     if (!await retargetFollowPane({ ownPane, target: session.tmuxSession }, exec)) return false;
     // retargetFollowPane already swapped both footers; presence must not toggle them again.
     openTmuxSessions = [session.tmuxSession];
@@ -292,7 +293,7 @@ export function createSidePaneLifecycle(deps: SidePaneLifecycleDependencies): Si
     const restored = Boolean(ownPane && status?.own && await reconcileHiddenPins(ownPane, status));
     if (restored) status = await sidePaneStatus({ ownPane: ownPane! }, exec);
     let following = false;
-    if (ownPane && status?.pins.length === 1) following = await windowFollowFlag(ownPane, exec);
+    if (ownPane && status?.pins.length === 1) following = status.follow;
     else if (ownPane && snapshot.following) await setWindowFollowFlag(ownPane, false, exec);
     if (ownPane && status && following && restored && !hiddenPins) {
       const selected = deps.selectedSessionId();
@@ -335,10 +336,7 @@ export function createSidePaneLifecycle(deps: SidePaneLifecycleDependencies): Si
     if (activeSessionId && activeSessionId !== snapshot.activeSessionId && activeSessionId !== retargeted) {
       const active = sessionById(activeSessionId);
       const requestId = active ? deps.activeAttentionRequestId?.(active.id) : undefined;
-      if (active && deps.revealSession(active.id) !== false) {
-        await deps.touchSession(active.id);
-        if (isUnread(active) || requestId) await deps.acknowledgeSession(active.id, requestId);
-      }
+      if (active && deps.revealSession(active.id) !== false) await deps.touchSession(active.id, readFor(active, requestId));
     }
     const next: SidePaneLifecycleSnapshot = {
       pins,
@@ -381,9 +379,7 @@ export function createSidePaneLifecycle(deps: SidePaneLifecycleDependencies): Si
   };
   const revealAndAcknowledge = async (session: RuntimeSession): Promise<boolean> => {
     if (deps.revealSession(session.id) === false) return false;
-    await deps.touchSession(session.id);
-    const requestId = deps.activeAttentionRequestId?.(session.id);
-    if (isUnread(session) || requestId) await deps.acknowledgeSession(session.id, requestId);
+    await deps.touchSession(session.id, readFor(session, deps.activeAttentionRequestId?.(session.id)));
     return true;
   };
   const afterMutation = async <T>(result: T, configured?: ManagedSession): Promise<T> => {
@@ -423,7 +419,7 @@ export function createSidePaneLifecycle(deps: SidePaneLifecycleDependencies): Si
     if (!session) throw new Error("session not found");
     const ownPane = ownPaneOrThrow();
     const before = await sidePaneStatus({ ownPane }, exec);
-    if (!follow && before.pins.length === 1 && await windowFollowFlag(ownPane, exec)) throw new Error("leave follow view first (o)");
+    if (!follow && before.pins.length === 1 && before.follow) throw new Error("leave follow view first (o)");
     const existing = before.pins.find((pin) => pin.session === session.tmuxSession);
     if (existing && (slot === undefined || existing.slot === slot)) {
       if (pinsHidden(before)) {
@@ -474,7 +470,7 @@ export function createSidePaneLifecycle(deps: SidePaneLifecycleDependencies): Si
   const place = (sessionId: string, slot?: SidePaneSlot) => trackIntent(withPausedPresence(() => placeNow(sessionId, slot)));
   const followStatus = async (ownPane: string) => {
     const status = await sidePaneStatus({ ownPane }, exec);
-    const following = status.pins.length === 1 && await windowFollowFlag(ownPane, exec);
+    const following = status.pins.length === 1 && status.follow;
     return { status, following };
   };
 
@@ -694,6 +690,11 @@ function startPresenceRefreshLoop(options: { ownPane: string | undefined; load()
   const timer = setInterval(run, options.intervalMs ?? 500);
   run();
   return async () => { stopped = true; clearInterval(timer); await inFlight; };
+}
+
+/** A focused session is read when it shows unread work or an announced request. */
+function readFor(session: RuntimeSession, requestId: string | undefined): { requestId?: string } | undefined {
+  return isUnread(session) || requestId ? { ...(requestId ? { requestId } : {}) } : undefined;
 }
 
 function isLive(session: RuntimeSession): boolean {

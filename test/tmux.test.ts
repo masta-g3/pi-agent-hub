@@ -6,7 +6,8 @@ import { access, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { darkTmuxChrome } from "../src/core/chrome.js";
-import { attachSessionCommand, cliTuiCommand, clientSessionByTty, clientSessionsByTty, clientSize, configureDashboardStatusBar, configureManagedSessionStatusBar, currentTmuxClient, currentTmuxSession, displayClientMessage, inspectSidebarReturnBinding, inspectSwitchReturnBinding, installSidebarReturnBinding, killPane, listSessions, listTmuxClients, listWindowPanes, presizeSessionWindow, reconcileSidebarReturnBinding, removeSidebarReturnBinding, resetSessionWindowSize, resizePaneWidth, restoreSwitchReturnBinding, selectPane, sessionPresence, sessionPresenceSnapshot, setDashboardMouse, setSessionAttentionCount, setSessionStatusBarVisible, setPaneSlot, setPaneTitle, setWindowPaneBorderStatus, shellQuote, splitPaneAttach, splitWindowAttach, switchClient, switchClientTo, switchClientWithReturn, type TmuxExec } from "../src/core/tmux.js";
+import { attachSessionCommand, cliTuiCommand, clientSize, configureDashboardStatusBar, configureManagedSessionStatusBar, currentTmuxClient, currentTmuxSession, displayClientMessage, inspectSidebarReturnBinding, inspectSwitchReturnBinding, installSidebarReturnBinding, killPane, listSessions, inspectWindow, listTmuxClients, presizeSessionWindow, reconcileSidebarReturnBinding, removeSidebarReturnBinding, resetSessionWindowSize, resizePaneWidth, restoreSwitchReturnBinding, selectPane, sessionPresence, sessionPresenceSnapshot, setDashboardMouse, setSessionAttentionCount, setSessionStatusBarVisible, setPaneSlot, setPaneTitle, setWindowPaneBorderStatus, shellQuote, splitPaneAttach, splitWindowAttach, switchClient, switchClientTo, switchClientWithReturn, type TmuxExec } from "../src/core/tmux.js";
+import { runTmuxChain } from "./fixtures/tmux-chain.js";
 import type { CommandResult } from "../src/core/types.js";
 
 const execFileAsync = promisify(execFile);
@@ -16,16 +17,31 @@ interface Call {
   args: string[];
 }
 
-function fakeTmux(handler: (call: Call) => CommandResult | Promise<CommandResult>): TmuxExec & { calls: Call[] } {
+/** `calls` holds each tmux process as invoked; `commands` holds each `;`-chained command on its own. */
+function fakeTmux(handler: (call: Call) => CommandResult | Promise<CommandResult>): TmuxExec & { calls: Call[]; commands: Call[] } {
   const calls: Call[] = [];
+  const commands: Call[] = [];
   return {
     calls,
+    commands,
     async exec(command, args) {
-      const call = { command, args };
-      calls.push(call);
-      return handler(call);
+      calls.push({ command, args });
+      if (!args.includes(";")) {
+        commands.push({ command, args });
+        return handler({ command, args });
+      }
+      return runTmuxChain(args, (part) => {
+        const call = { command, args: part };
+        commands.push(call);
+        return handler(call);
+      });
     },
   };
+}
+
+/** A `list-keys -T root` table holding the given bindings. */
+function rootTable(...lines: string[]): CommandResult {
+  return { stdout: lines.map((line) => `${line}\n`).join(""), stderr: "" };
 }
 
 test("dashboard tui command uses current node and CLI file", () => {
@@ -54,14 +70,31 @@ test("shellQuote uses POSIX single quote escaping", () => {
   assert.equal(shellQuote("pkg's path"), "'pkg'\\''s path'");
 });
 
-test("listWindowPanes parses pane geometry and titles for the current window", async () => {
-  const exec = fakeTmux(() => ({ stdout: "%1\t/dev/ttys001\t1\t0\t0\t42\t60\t160\t60\t\tSidebar title\n%2\t/dev/ttys002\t0\t43\t12\t117\t48\t160\t60\t3\tPanel with spaces\tand tabs\n%3\t/dev/ttys003\t0\tnope\t10\t40\t20\t160\t60\t\tIgnored\n%4\t/dev/ttys004\t0\t20\t20\tnope\t20\t160\t60\t\tIgnored\n", stderr: "" }));
+test("inspectWindow reads panes, the follow flag and client sessions in one tmux call", async () => {
+  const calls: Call[] = [];
+  const exec: TmuxExec & { calls: Call[] } = { calls, async exec(command, args) { calls.push({ command, args }); return { stdout: [
+    "pane\t1\t%1\t/dev/ttys001\t1\t0\t0\t42\t60\t160\t60\t\tSidebar title",
+    "pane\t1\t%2\t/dev/ttys002\t0\t43\t12\t117\t48\t160\t60\t3\tPanel with spaces\tand tabs",
+    "pane\t1\t%3\t/dev/ttys003\t0\tnope\t10\t40\t20\t160\t60\t\tIgnored",
+    "client\tclient-a\t/dev/ttys002\tpi-agent-hub-api\t%3\tattached",
+    "client\tclient-b\t/dev/ttys004\tsession with spaces\t%8\tattached",
+    "invalid",
+  ].join("\n"), stderr: "" }; } };
 
-  assert.deepEqual(await listWindowPanes("%1", exec), [
-    { id: "%1", tty: "/dev/ttys001", active: true, left: 0, top: 0, width: 42, height: 60, windowWidth: 160, windowHeight: 60, title: "Sidebar title" },
-    { id: "%2", tty: "/dev/ttys002", active: false, left: 43, top: 12, width: 117, height: 48, windowWidth: 160, windowHeight: 60, slot: 3, title: "Panel with spaces\tand tabs" },
-  ]);
-  assert.deepEqual(exec.calls, [{ command: "tmux", args: ["list-panes", "-t", "%1", "-F", "#{pane_id}\t#{pane_tty}\t#{pane_active}\t#{pane_left}\t#{pane_top}\t#{pane_width}\t#{pane_height}\t#{window_width}\t#{window_height}\t#{@pi_hub_slot}\t#{pane_title}"] }]);
+  assert.deepEqual(await inspectWindow("%1", exec), {
+    panes: [
+      { id: "%1", tty: "/dev/ttys001", active: true, left: 0, top: 0, width: 42, height: 60, windowWidth: 160, windowHeight: 60, title: "Sidebar title" },
+      { id: "%2", tty: "/dev/ttys002", active: false, left: 43, top: 12, width: 117, height: 48, windowWidth: 160, windowHeight: 60, slot: 3, title: "Panel with spaces\tand tabs" },
+    ],
+    clientSessions: new Map([["/dev/ttys002", "pi-agent-hub-api"], ["/dev/ttys004", "session with spaces"]]),
+    follow: true,
+  });
+  assert.deepEqual(exec.calls, [{ command: "tmux", args: [
+    "list-panes", "-t", "%1", "-F", "pane\t#{@pi_hub_follow}\t#{pane_id}\t#{pane_tty}\t#{pane_active}\t#{pane_left}\t#{pane_top}\t#{pane_width}\t#{pane_height}\t#{window_width}\t#{window_height}\t#{@pi_hub_slot}\t#{pane_title}",
+    ";", "list-clients", "-F", "client\t#{client_name}\t#{client_tty}\t#{client_session}\t#{pane_id}\t#{client_flags}",
+  ] }]);
+  const unset = fakeTmux(() => ({ stdout: "pane\t\t%1\t/dev/ttys001\t1\t0\t0\t42\t60\t160\t60\t\t\n", stderr: "" }));
+  assert.equal((await inspectWindow("%1", unset)).follow, false);
 });
 
 test("setPaneSlot writes transient pane-local slot metadata", async () => {
@@ -163,25 +196,6 @@ test("displayClientMessage targets one client for six seconds with literal-safe 
   const exec = fakeTmux(() => ({ stdout: "", stderr: "" }));
   await displayClientMessage("client-a", "API #{session_name}\u001b]0;secret\u0007\u001b[31m\nneeds you", exec);
   assert.deepEqual(exec.calls, [{ command: "tmux", args: ["display-message", "-d", "6000", "-c", "client-a", "API ##{session_name} needs you"] }]);
-});
-
-test("clientSessionsByTty derives session names from the shared client projection", async () => {
-  const exec = fakeTmux(() => ({ stdout: "client-a\t/dev/ttys001\tpi-agent-hub-api\t%3\tattached\nclient-b\t/dev/ttys002\tsession with spaces\t%8\tattached\n", stderr: "" }));
-
-  assert.deepEqual(await clientSessionsByTty(exec), new Map([
-    ["/dev/ttys001", "pi-agent-hub-api"],
-    ["/dev/ttys002", "session with spaces"],
-  ]));
-  assert.deepEqual(exec.calls, [
-    { command: "tmux", args: ["list-clients", "-F", "#{client_name}\t#{client_tty}\t#{client_session}\t#{pane_id}\t#{client_flags}"] },
-  ]);
-});
-
-test("clientSessionByTty reads one tty from the client map", async () => {
-  const exec = fakeTmux(() => ({ stdout: "client-a\t/dev/ttys001\tpi-agent-hub-api\t%3\tattached\nclient-b\t/dev/ttys002\tsession with spaces\t%8\tattached\n", stderr: "" }));
-
-  assert.equal(await clientSessionByTty("/dev/ttys002", exec), "session with spaces");
-  assert.equal(await clientSessionByTty("/dev/ttys003", exec), undefined);
 });
 
 test("listSessions and sessionPresenceSnapshot classify one list-sessions result", async () => {
@@ -402,13 +416,13 @@ test("currentTmuxClient reads and trims the current tmux client", async () => {
 test("sidebar bindings deliver guarded spatial and return intents to the exact cockpit pane then restore prior bindings", async () => {
   const stateDir = await mkdtemp(join(tmpdir(), "pi-agent-hub-sidebar-return-"));
   const exec = fakeTmux((call) => {
-    if (call.args[0] === "list-keys") return { stdout: `bind-key -T root ${call.args.at(-1)} send-prefix\n`, stderr: "" };
+    if (call.args[0] === "list-keys") return rootTable(...["C-q", "M-1", "M-2", "M-3", "M-4", "M-Left", "M-Right", "M-x"].map((key) => `bind-key -T root ${key} send-prefix`));
     return { stdout: "", stderr: "" };
   });
 
   await installSidebarReturnBinding({ dashboardSession: "pi-agent-hub", sidebarPane: "%1", stateDir }, exec);
 
-  const binds = exec.calls.filter((call) => call.args[0] === "bind-key");
+  const binds = exec.commands.filter((call) => call.args[0] === "bind-key");
   const keys = ["C-q", "M-1", "M-2", "M-3", "M-4", "M-Left", "M-Right"];
   assert.deepEqual(binds.map((call) => call.args[2]), keys);
   const delivered = ["C-q", "Escape '1'", "Escape '2'", "Escape '3'", "Escape '4'", "Escape '[1;3D'", "Escape '[1;3C'"];
@@ -422,6 +436,9 @@ test("sidebar bindings deliver guarded spatial and return intents to the exact c
   const status = await inspectSidebarReturnBinding({ stateDir });
   assert.deepEqual(status.active && status.keys, keys);
   assert.match(await readFile(join(stateDir, "previous.tmux"), "utf8"), /M-Right/);
+  assert.doesNotMatch(await readFile(join(stateDir, "previous.tmux"), "utf8"), /M-x/, "saves only the keys it binds");
+  assert.equal(exec.calls.filter((call) => call.args[0] === "list-keys").length, 1, "one table read");
+  assert.equal(exec.calls.filter((call) => call.args.includes("bind-key")).length, 1, "one bind invocation");
 
   await removeSidebarReturnBinding({ stateDir }, exec);
 
@@ -506,9 +523,10 @@ test("sidebar return reconciliation leaves Ctrl+Q to its own full-screen binding
     switchStateDir,
   }, exec);
   const focusKeys = ["M-1", "M-2", "M-3", "M-4", "M-Left", "M-Right"];
-  assert.deepEqual(exec.calls.filter((call) => call.args[0] === "bind-key").map((call) => call.args[2]), focusKeys,
+  assert.deepEqual(exec.commands.filter((call) => call.args[0] === "bind-key").map((call) => call.args[2]), focusKeys,
     "pin focus keys work while another client is full screen; Ctrl+Q stays with the full-screen binding");
   exec.calls.length = 0;
+  exec.commands.length = 0;
 
   await rm(join(switchStateDir, "active.json"));
   await reconcileSidebarReturnBinding({
@@ -518,7 +536,7 @@ test("sidebar return reconciliation leaves Ctrl+Q to its own full-screen binding
     stateDir,
     switchStateDir,
   }, exec);
-  assert.deepEqual(exec.calls.filter((call) => call.args[0] === "bind-key").map((call) => call.args[2]), ["C-q", ...focusKeys]);
+  assert.deepEqual(exec.commands.filter((call) => call.args[0] === "bind-key").map((call) => call.args[2]), ["C-q", ...focusKeys]);
 
   await reconcileSidebarReturnBinding({
     desired: false,
@@ -591,16 +609,17 @@ test("switchClientWithReturn installs return binding then switches client", asyn
     if (subcommand === "display-message" && call.args[2] === "#{session_name}") return { stdout: "control\n", stderr: "" };
     if (subcommand === "display-message" && call.args[2] === "#{client_name}") return { stdout: "/dev/ttys011\n", stderr: "" };
     if (subcommand === "display-message" && call.args[2] === "-c") return { stdout: "160 60\n", stderr: "" };
-    if (subcommand === "list-keys") return { stdout: "bind-key -T root C-q send-prefix\n", stderr: "" };
+    if (subcommand === "list-keys") return rootTable("bind-key -T root C-q send-prefix", "bind-key -T root M-x copy-mode");
     return { stdout: "", stderr: "" };
   });
 
   await switchClientWithReturn({ targetSession: "pi-agent-hub-target", stateDir }, exec);
+  assert.equal(await readFile(join(stateDir, "previous.tmux"), "utf8"), "bind-key -T root C-q send-prefix\n");
 
   assert.deepEqual(exec.calls.map((call) => call.args[0] === "bind-key" ? call.args.slice(0, 4) : call.args), [
     ["display-message", "-p", "#{session_name}"],
     ["display-message", "-p", "#{client_name}"],
-    ["list-keys", "-T", "root", "C-q"],
+    ["list-keys", "-T", "root"],
     ["bind-key", "-n", "C-q", "run-shell"],
     ["display-message", "-p", "-c", "/dev/ttys011", "#{client_width} #{client_height}"],
     ["resize-window", "-t", "pi-agent-hub-target", "-x", "160", "-y", "59"],
@@ -631,7 +650,7 @@ test("switchClientWithReturn installs rename action binding when requested", asy
 
   await switchClientWithReturn({ targetSession: "pi-agent-hub-target", stateDir, renameKey: "M-r" }, exec);
 
-  const bindCalls = exec.calls.filter((call) => call.args[0] === "bind-key");
+  const bindCalls = exec.commands.filter((call) => call.args[0] === "bind-key");
   assert.deepEqual(bindCalls.map((call) => call.args.slice(0, 4)), [
     ["bind-key", "-n", "C-q", "run-shell"],
     ["bind-key", "-n", "M-r", "run-shell"],
@@ -651,13 +670,13 @@ test("switchClientWithReturn installs a forwarding next-request binding and rest
     const subcommand = call.args[0];
     if (subcommand === "display-message" && call.args[2] === "#{session_name}") return { stdout: "control\n", stderr: "" };
     if (subcommand === "display-message" && call.args[2] === "#{client_name}") return { stdout: "/dev/ttys011\n", stderr: "" };
-    if (subcommand === "list-keys" && call.args[3] === "M-w") return { stdout: "bind-key -T root M-w copy-mode\n", stderr: "" };
+    if (subcommand === "list-keys") return rootTable("bind-key -r -T root M-w copy-mode");
     return { stdout: "", stderr: "" };
   });
 
   await switchClientWithReturn({ targetSession: "pi-agent-hub-target", stateDir, renameKey: "M-r", nextRequestKey: "M-w" }, exec);
 
-  const bindCalls = exec.calls.filter((call) => call.args[0] === "bind-key");
+  const bindCalls = exec.commands.filter((call) => call.args[0] === "bind-key");
   assert.deepEqual(bindCalls.map((call) => call.args.slice(0, 4)), [
     ["bind-key", "-n", "C-q", "run-shell"],
     ["bind-key", "-n", "M-r", "run-shell"],
@@ -669,7 +688,9 @@ test("switchClientWithReturn installs a forwarding next-request binding and rest
   assert.match(nextScript, /\*\) tmux send-keys -t "\$P" 'M-w';;/);
   assert.match(nextScript, /unbind-key -T root 'M-w'/);
   assert.match(nextScript, /next-request\.previous\.tmux/);
-  assert.equal(await readFile(join(stateDir, "next-request.previous.tmux"), "utf8"), "bind-key -T root M-w copy-mode\n");
+  assert.equal(await readFile(join(stateDir, "next-request.previous.tmux"), "utf8"), "bind-key -r -T root M-w copy-mode\n");
+  assert.equal(await readFile(join(stateDir, "rename.previous.tmux"), "utf8"), "", "an unbound key saves nothing to restore");
+  assert.equal(exec.calls.filter((call) => call.args.includes("bind-key")).length, 1, "one bind invocation");
   const returnScript = bindCalls.find((call) => call.args[2] === "C-q")?.args[4] ?? "";
   assert.match(returnScript, /unbind-key -T root 'M-w'/);
   assert.doesNotMatch(returnScript, /\*\);/);
@@ -681,13 +702,13 @@ test("switchClientWithReturn makes the status-bar return hint clickable and keep
     const subcommand = call.args[0];
     if (subcommand === "display-message" && call.args[2] === "#{session_name}") return { stdout: "control\n", stderr: "" };
     if (subcommand === "display-message" && call.args[2] === "#{client_name}") return { stdout: "/dev/ttys011\n", stderr: "" };
-    if (subcommand === "list-keys" && call.args[3] === "MouseDown1Status") return { stdout: "bind-key -T root MouseDown1Status select-window -t =\n", stderr: "" };
+    if (subcommand === "list-keys") return rootTable("bind-key    -T root MouseDown1StatusLeft      select-window -t =", "bind-key -T root MouseDown1Status select-window -t =");
     return { stdout: "", stderr: "" };
   });
 
   await switchClientWithReturn({ targetSession: "pi-agent-hub-target", stateDir, statusClickReturn: true }, exec);
 
-  const mouse = exec.calls.find((call) => call.args[0] === "bind-key" && call.args[2] === "MouseDown1Status")?.args ?? [];
+  const mouse = exec.commands.find((call) => call.args[0] === "bind-key" && call.args[2] === "MouseDown1Status")?.args ?? [];
   assert.deepEqual(mouse.slice(0, 6), ["bind-key", "-n", "MouseDown1Status", "if-shell", "-F", "#{==:#{mouse_status_range},pi-hub-return}"]);
   assert.match(mouse[6] ?? "", /^run-shell "C=#\{q:client_name\}; S=#\{q:session_name\}/);
   assert.match(mouse[6] ?? "", /switch-client -c \\"\\\$C\\" -t '=control'/);
@@ -738,12 +759,13 @@ test("switchClientWithReturn handles absent previous binding", async () => {
   const exec = fakeTmux((call) => {
     if (call.args[0] === "display-message" && call.args[2] === "#{session_name}") return { stdout: "control\n", stderr: "" };
     if (call.args[0] === "display-message" && call.args[2] === "#{client_name}") return { stdout: "/dev/ttys011\n", stderr: "" };
-    if (call.args[0] === "list-keys") throw new Error("unknown key: C-q");
+    if (call.args[0] === "list-keys") return rootTable("bind-key -T root C-qq send-prefix");
     return { stdout: "", stderr: "" };
   });
 
   await switchClientWithReturn({ targetSession: "pi-agent-hub-target", stateDir }, exec);
 
+  assert.equal(await readFile(join(stateDir, "previous.tmux"), "utf8"), "", "another key that shares a prefix is not C-q");
   assert.equal(exec.calls.some((call) => call.args[0] === "bind-key"), true);
   assert.equal(exec.calls.some((call) => call.args[0] === "switch-client"), true);
 });
@@ -936,8 +958,7 @@ async function twoClientHandoff() {
     if (call.args[0] === "display-message" && call.args[2] === "#{session_name}") return { stdout: "pi-agent-hub\n", stderr: "" };
     if (call.args[0] === "display-message" && call.args[2] === "#{client_name}") return { stdout: "/dev/ttysB\n", stderr: "" };
     if (call.args[0] === "list-keys") {
-      const key = call.args.at(-1)!;
-      return { stdout: bound ? `bind-key -T root ${key} run-shell hub\n` : `bind-key -T root ${key} display-message user-${key}\n`, stderr: "" };
+      return rootTable(...["C-q", "M-r", "M-w", "MouseDown1Status"].map((key) => bound ? `bind-key -T root ${key} run-shell hub` : `bind-key -T root ${key} display-message user-${key}`));
     }
     if (call.args[0] === "bind-key") bound = true;
     return { stdout: "", stderr: "" };
@@ -945,8 +966,9 @@ async function twoClientHandoff() {
   const options = { stateDir, renameKey: "M-r", nextRequestKey: "M-w", statusClickReturn: true, sidebarPane: "%1" };
   await switchClientWithReturn({ ...options, targetSession: "pi-agent-hub-a" }, exec);
   exec.calls.length = 0;
+  exec.commands.length = 0;
   await switchClientWithReturn({ ...options, targetSession: "pi-agent-hub-b" }, exec);
-  const scripts = new Map(exec.calls.filter((call) => call.args[0] === "bind-key").map((call) => [call.args[2]!, call.args.slice(3)]));
+  const scripts = new Map(exec.commands.filter((call) => call.args[0] === "bind-key").map((call) => [call.args[2]!, call.args.slice(3)]));
   return { stateDir, exec, scripts, script: (key: string) => scripts.get(key)?.[1] ?? "" };
 }
 

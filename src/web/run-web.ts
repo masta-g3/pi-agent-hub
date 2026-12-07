@@ -19,9 +19,9 @@ import { createPushSender, createRequestNotifier } from "./push.js";
 import { displayTitle } from "./inbox.js";
 import { createWebServer, webAssetsDir, type LifecycleTarget, type WebServerDeps } from "./server.js";
 import { stateSweeper } from "../app/state-sweep.js";
+import { DEFAULT_WEB_PORT } from "./port.js";
 import { cleanupRetiredSessionMetadata } from "../app/state-migration.js";
 
-export const DEFAULT_WEB_PORT = 4747;
 const NEW_SESSION_REPOS = 20;
 const RESUME_SETTLE_MS = 60_000;
 

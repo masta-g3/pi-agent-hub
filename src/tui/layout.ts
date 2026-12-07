@@ -1013,13 +1013,16 @@ function renderSessionList(model: RenderModel, width: number, styles: LayoutStyl
     // Detail lines start under the state glyph. A module's status line is fitted before its title, because
     // a stepper line names the workflow step and the title then leaves the step short out.
     const detailIndent = gutterColumn ? 5 : 4;
+    const plated = rowStyles !== styles;
+    const rosterOptions = { meter: true, wrap, receipt: !model.pinMode };
     const details = !frame && card && !oneLine && (!model.compactRows || model.pinMode)
-      ? rosterLines(session, Math.max(1, width - detailIndent), rowStyles, { meter: true, wrap, receipt: !model.pinMode }) : [];
+      ? memoRow(styles, session, ["roster", width - detailIndent, plated, rosterOptions], () => rosterLines(session, Math.max(1, width - detailIndent), rowStyles, rosterOptions)) : [];
     const rowOptions = { board, repoMode: model.fleetGrouping === "repo" && !board, terminalWidth: model.width, childLast, gutterColumn, titleFirst, oneLine: oneLine || card, card, workflowCell: cell };
+    const titleRow = (options: SessionRowOptions) => memoRow(styles, session, ["row", width, plated, options], () => renderSessionRow(session, width, rowStyles, options));
     const stepped = details.some((detail) => detail.stepper);
-    const row = renderSessionRow(session, width, rowStyles, { ...rowOptions, stepNamed: stepped });
+    const row = titleRow({ ...rowOptions, stepNamed: stepped });
     pushLine(frame?.top ?? row, { kind: "session", id: session.id }, session);
-    if (stepped) lineMeta[lines.length - 1]!.titleWithStep = renderSessionRow(session, width, rowStyles, rowOptions);
+    if (stepped) lineMeta[lines.length - 1]!.titleWithStep = titleRow(rowOptions);
     contextIndexes.set(lines.length - 1, context);
     const pushDetail = (indent: number, detail: FieldLine) => {
       pushLine(`${" ".repeat(indent)}${detail.line}`, { kind: "session-continuation", id: session.id }, session);
@@ -1246,6 +1249,24 @@ function renderSessionList(model: RenderModel, width: number, styles: LayoutStyl
       priorityIndexes: priorityIndexes.map(shift) };
   }
   return result;
+}
+
+/**
+ * A row's title and status lines depend only on the session, the width, the styles and the row options, so
+ * they are fitted once per `renderSessions` call (its styles object) and reused on every ladder rung.
+ */
+const rowMemos = new WeakMap<LayoutStyles, WeakMap<RenderSession, Map<string, unknown>>>();
+
+function memoRow<T>(styles: LayoutStyles, session: RenderSession, key: unknown[], compute: () => T): T {
+  let bySession = rowMemos.get(styles);
+  if (!bySession) rowMemos.set(styles, bySession = new WeakMap());
+  let entries = bySession.get(session);
+  if (!entries) bySession.set(session, entries = new Map());
+  const id = JSON.stringify(key);
+  if (entries.has(id)) return entries.get(id) as T;
+  const value = compute();
+  entries.set(id, value);
+  return value;
 }
 
 /** Every non-archived tier renders instrument-panel modules; archived rows stay one line. */

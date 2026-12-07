@@ -143,3 +143,25 @@ test("pi-hub doctor reports the registry, the lock, rows missing from tmux and o
   assert.match(broken.stdout, /registry: +unreadable: Cannot read .*registry\.json: the file is empty/);
   assert.match(broken.stdout, /lock: +present/);
 });
+
+test("non-dashboard subcommands never load the Pi coding-agent package", async () => {
+  const root = await mkdtemp(join(tmpdir(), "pi-agent-hub-cli-lazy-"));
+  // Reports every resolution of the Pi package on stderr, so a static or dynamic load shows up.
+  const hook = `import { registerHooks } from "node:module"; registerHooks({ resolve(specifier, context, next) { if (specifier.startsWith("@earendil-works/pi-coding-agent")) process.stderr.write("LOADED pi-coding-agent\\n"); return next(specifier, context); } });`;
+  const run = async (args: string[]) => {
+    const { TMUX: _tmux, TMUX_PANE: _pane, ...inherited } = process.env;
+    const child = spawn(process.execPath, ["--import", `data:text/javascript,${encodeURIComponent(hook)}`, "dist/cli.js", ...args], {
+      cwd: process.cwd(), env: { ...inherited, TMUX_TMPDIR: tmuxDir, PI_AGENT_HUB_DIR: root }, stdio: ["ignore", "pipe", "pipe"],
+    });
+    const stderr: Buffer[] = [];
+    child.stderr.on("data", (chunk: Buffer) => stderr.push(chunk));
+    child.stdout.resume();
+    const code = await new Promise<number | null>((resolve) => child.on("close", resolve));
+    return { code, stderr: Buffer.concat(stderr).toString("utf8") };
+  };
+  for (const args of [["--help"], ["list"], ["config", "get"]]) {
+    const result = await run(args);
+    assert.equal(result.code, 0, `${args.join(" ")}: ${result.stderr}`);
+    assert.doesNotMatch(result.stderr, /LOADED pi-coding-agent/, args.join(" "));
+  }
+});
