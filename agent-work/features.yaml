@@ -2480,3 +2480,33 @@
   created_at: '2026-12-06'
   references:
   - agent-work/quality-audit/lenses/daily-loop.md
+- id: fork-compact-005
+  status: pending
+  title: Fork start faults
+  subtitle: Bridge or MCP failure keeps fork
+  description: In the fork-and-compact start path a bridge or MCP failure still marks
+    the fork compaction failed, while a normal start shows a notice and continues
+    (found in audit-004).
+  priority: 3
+  created_at: '2026-12-06'
+  discovered_from: audit-004
+- id: web-034
+  status: pending
+  title: Chat revision cache
+  subtitle: Skip branch rebuild on unchanged polls
+  description: The extension still rebuilds and hashes the whole branch on every chat
+    poll, about 10 to 17 ms in the agent process; a cache keyed by the branch leaf
+    entry would remove it (found in audit-009).
+  priority: 3
+  created_at: '2026-12-06'
+  discovered_from: audit-009
+- id: ctrl-q-dashboard-003
+  status: pending
+  title: Return binding race
+  subtitle: Open during last return keeps keys
+  description: A full-screen open that lands while another client last return deletes
+    the saved bindings can leave the user without their own root keys; needs one lock
+    shared by the return script and dashboard (found in audit-006).
+  priority: 3
+  created_at: '2026-12-06'
+  discovered_from: audit-006
