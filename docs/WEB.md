@@ -42,6 +42,7 @@ Below 760 points, as on a phone, the list and a session each take the screen. Sh
 - Message times need a session started or reloaded with this version of Hub.
 - Back returns to the list where you left it.
 - Each send shows **Submitting**, then **Accepted**, **Rejected**, or **Delivery unknown**. Nothing is sent twice on its own. A send to a session that restarted since the page loaded is rejected. An answer goes only to the question shown, and Mark read only clears the request shown.
+- Reply drafts and answers in progress (typed answers, chosen options and notes) survive a reload in the same tab. They are gone once accepted, or when the session starts a new conversation.
 - After 10 seconds without data the page shows **Reconnecting** and disables sending.
 
 ### Reply box

@@ -2423,7 +2423,7 @@
   - agent-work/quality-audit/report.md
   plan_file: agent-work/plans/audit-007.md
 - id: audit-008
-  status: pending
+  status: done
   title: Web list drafts
   subtitle: Stable list rows, drafts kept
   description: The web list patches only changed rows, the composer box survives busy
@@ -2433,7 +2433,8 @@
   references:
   - agent-work/plans/audit-000.md
   - agent-work/quality-audit/report.md
-  plan_file: agent-work/plans/audit-008.md
+  plan_file: agent-work/history/20261206_audit-008_web_list_drafts.md
+  completed_at: '2026-12-06'
 - id: audit-009
   status: pending
   title: Web chat pushes
