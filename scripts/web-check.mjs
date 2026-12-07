@@ -1366,6 +1366,32 @@ check("a write's start and end keep the reply box and its buttons, so typing and
   await assertSoon(() => assert.deepEqual(sends(), ["send:a:followUp:later on"]));
 });
 
+check("the reply box stays the same node when the agent goes busy or idle; text, caret and focus stay and the buttons change", async (page) => {
+  reset([session("a")]);
+  world.skills = [{ name: "review", description: "Review finished work" }];
+  await open(page, "/#/s/a");
+  await reply(page).click();
+  await page.keyboard.type("half done");
+  await reply(page).evaluate((box) => { box.hubTag = true; box.setSelectionRange(2, 4); });
+  assert.equal(await reply(page).getAttribute("placeholder"), "Reply");
+  change(() => { world.busy.add("a"); world.sessions = [session("a", { status: "running" })]; });
+  await page.getByRole("button", { name: "Steer" }).waitFor();
+  assert.deepEqual(await reply(page).evaluate((box) => [box.hubTag, box.value, box.selectionStart, box.selectionEnd, document.activeElement === box, box.placeholder]),
+    [true, "half done", 2, 4, true, "Steer now, or Queue for later"]);
+  assert.equal(await page.getByRole("button", { name: "Send" }).count(), 0);
+  // Busy: / lists skills only, and Enter with a hardware keyboard would steer.
+  await reply(page).fill("/re");
+  await page.getByRole("option", { name: /\/review/u }).waitFor();
+  assert.equal(await page.getByRole("option", { name: /\/reload/u }).count(), 0, "no Pi command while busy");
+  await reply(page).fill("half done");
+  change(() => { world.busy.delete("a"); world.sessions = [session("a")]; });
+  await page.getByRole("button", { name: "Send" }).waitFor();
+  assert.equal(await page.getByRole("button", { name: "Steer" }).count(), 0);
+  assert.deepEqual(await reply(page).evaluate((box) => [box.hubTag, box.value, document.activeElement === box, box.placeholder]), [true, "half done", true, "Reply"]);
+  await reply(page).fill("/re");
+  await page.getByRole("option", { name: /\/reload/u }).waitFor();
+});
+
 check("/ offers Pi's compact and reload while idle, and sends them as typed", async (page) => {
   reset([session("a")]);
   world.skills = [{ name: "review", description: "Review finished work" }];
@@ -1958,7 +1984,8 @@ check("the palette follows the device scheme, and controls are keycaps", async (
       await themed.getByRole("button", { name: "Send" }).waitFor();
       assert.equal(await token(themed, "--page"), page_);
       assert.equal(await token(themed, "--accent"), accent);
-      assert.match(await themed.getByRole("button", { name: "Send" }).evaluate((el) => getComputedStyle(el).boxShadow), /(inset 0px -2px 0px|0px -2px 0px 0px inset)/u, "the primary key has its skirt");
+      // Send is disabled until the first snapshot arrives, and its skirt then eases in.
+      await assertSoon(async () => assert.match(await themed.getByRole("button", { name: "Send" }).evaluate((el) => getComputedStyle(el).boxShadow), /(inset 0px -2px 0px|0px -2px 0px 0px inset)/u, "the primary key has its skirt"));
       for (const removed of ["--r-field", "--r-btn", "--t-xl"]) assert.equal(await token(themed, removed), "", `${removed} is gone`);
     });
   }
@@ -3013,6 +3040,140 @@ check("beside the chat, the questionnaire the chat shows is not also the open li
   await page.locator("#side .row", { hasText: "Second" }).locator(".stepper").waitFor();
   assert.equal(await page.locator("#side .stepper").count(), 1);
   assert.equal(await page.locator("#side .row", { hasText: "First" }).locator(".answer-key").count(), 0, "no key beside its own chat");
+});
+
+/** A running row whose snapshot changes with each tool call, as a heartbeat does. */
+const WORKER = (calls) => session("w", { title: "Worker", status: "running", activity: { current: { tool: "bash", detail: `step ${calls}`, at: calls }, calls } });
+const nextCall = async (page) => {
+  const calls = (world.sessions.find((row) => row.id === "w").activity.calls) + 1;
+  change(() => { world.sessions = world.sessions.map((row) => row.id === "w" ? WORKER(calls) : row); });
+  await rowOf(page, "Worker").getByText(`step ${calls}`).waitFor();
+};
+const tagged = (locator) => locator.evaluate((el) => el.hubTag === true);
+
+check("a snapshot that changes one session rebuilds only its row, and a press held across it lands", async (page) => {
+  reset([ASK("q", "Asker"), WORKER(1), session("x", { title: "Steady", status: "running" })]);
+  world.pending.set("q", [ONE_Q("q")]);
+  await open(page);
+  await rowOf(page, "Asker").locator(".stepper").waitFor();
+  await page.evaluate(() => { for (const el of document.querySelectorAll(".row-main, .tier-head, .stepper .opt")) el.hubTag = true; });
+  await nextCall(page);
+  assert.equal(await tagged(rowOf(page, "Steady").locator(".row-main")), true, "an unchanged row keeps its node");
+  assert.equal(await tagged(rowOf(page, "Asker").locator(".row-main")), true, "the open card's row keeps its node");
+  assert.equal(await tagged(rowOf(page, "Asker").getByRole("button", { name: /^Beta/u })), true, "the card's options keep their nodes");
+  assert.equal(await tagged(page.locator(".tier-head").first()), true, "tier headings keep their nodes");
+  assert.equal(await tagged(rowOf(page, "Worker").locator(".row-main")), false, "the changed row is rebuilt");
+  await press(page, rowOf(page, "Asker").getByRole("button", { name: /^Beta/u }), () => nextCall(page));
+  assert.equal(await rowOf(page, "Asker").getByRole("button", { name: /^Beta/u }).getAttribute("aria-pressed"), "true", "the press landed");
+  assert.equal(await rowOf(page, "Asker").getByRole("button", { name: "Send answer" }).isDisabled(), false);
+});
+
+check("text typed into a list card's answer survives another session's snapshot in the same input, with its caret", async (page) => {
+  reset([ASK("q", "Asker"), WORKER(1)]);
+  world.pending.set("q", [ONE_Q("q")]);
+  await open(page);
+  const typed = rowOf(page, "Asker").getByLabel("Type an answer");
+  await typed.click();
+  await page.keyboard.type("Ship it");
+  await typed.evaluate((input) => { input.hubTag = true; input.setSelectionRange(1, 4); });
+  await nextCall(page);
+  assert.deepEqual(await typed.evaluate((input) => [input.hubTag, input.value, input.selectionStart, input.selectionEnd, document.activeElement === input]), [true, "Ship it", 1, 4, true]);
+  await typed.evaluate((input) => input.setSelectionRange(7, 7));
+  await page.keyboard.type(" today");
+  await nextCall(page);
+  assert.equal(await typed.inputValue(), "Ship it today");
+  assert.equal(await tagged(typed), true);
+});
+
+check("a focused row that a snapshot moves keeps its focus and node", async (page) => {
+  reset([session("a", { title: "Upper", status: "running", lastActivityAt: 20 }), session("b", { title: "Lower", status: "running", lastActivityAt: 10 })]);
+  await open(page);
+  const lower = rowOf(page, "Lower").locator(".row-main");
+  await lower.focus();
+  await lower.evaluate((el) => { el.hubTag = true; });
+  // `b` becomes the newer one and sorts above `a`: the patch moves one of the two kept rows.
+  change(() => { world.sessions = [session("a", { title: "Upper", status: "running", lastActivityAt: 20 }), session("b", { title: "Lower", status: "running", lastActivityAt: 30 })]; });
+  await assertSoon(async () => assert.deepEqual(await page.locator(".row .title").allTextContents(), ["Lower", "Upper"]));
+  assert.deepEqual(await page.evaluate(() => [document.activeElement?.dataset.focus, document.activeElement?.hubTag]), ["row:b", true]);
+  change(() => { world.sessions = [session("a", { title: "Upper", status: "running", lastActivityAt: 40 }), session("b", { title: "Lower", status: "running", lastActivityAt: 30 })]; });
+  await assertSoon(async () => assert.deepEqual(await page.locator(".row .title").allTextContents(), ["Upper", "Lower"]));
+  assert.equal(await page.evaluate(() => document.activeElement?.dataset.focus), "row:b");
+});
+
+const TWO_Q = (id) => ({ toolCallId: `call-${id}`, params: { questions: [ONE_Q(id).params.questions[0], { question: `Second for ${id}`, header: "More", options: [{ label: "Yes", description: "" }, { label: "No", description: "" }] }] } });
+/** The page's stored drafts and forms, by key. */
+const storedKeys = (page) => page.evaluate(() => Object.keys(sessionStorage).filter((key) => key.startsWith("hub.")));
+
+check("a reply draft, a typed answer, a chosen option and a note survive a reload in the same tab, up to the last keystroke", async (page) => {
+  reset([ASK("q", "Asker"), session("a", { title: "Writer" })]);
+  world.pending.set("q", [TWO_Q("q")]);
+  await open(page);
+  const card = rowOf(page, "Asker").locator(".stepper");
+  await card.getByRole("button", { name: /^Beta/u }).click();
+  await card.getByText("2/2 More").waitFor();
+  await card.getByLabel("Type an answer").click();
+  await page.keyboard.type("Ship it");
+  await card.getByText("Add a note").click();
+  await card.getByLabel("Note").click();
+  // Reloaded at once: the last keys are saved as the page goes, not by a timer.
+  await page.keyboard.type("careful");
+  await page.reload();
+  await card.getByText("1/2 Pick").waitFor();
+  assert.equal(await card.getByRole("button", { name: /^Beta/u }).getAttribute("aria-pressed"), "true", "the chosen option");
+  await card.getByRole("button", { name: "Question 2" }).click();
+  assert.equal(await card.getByLabel("Type an answer").inputValue(), "Ship it");
+  assert.equal(await card.getByLabel("Note").inputValue(), "careful");
+  assert.equal(await card.locator("details.note").evaluate((note) => note.open), true);
+  await page.goto(`${base}/#/s/a`);
+  await reply(page).click();
+  await page.keyboard.type("half a thought");
+  await page.reload();
+  await reply(page).waitFor();
+  assert.equal(await reply(page).inputValue(), "half a thought");
+});
+
+check("a sent reply and an accepted answer do not come back after a reload", async (page) => {
+  reset([ASK("q", "Asker"), session("a", { title: "Writer" })]);
+  world.pending.set("q", [ONE_Q("q")]);
+  // The answer's acknowledgement dismisses the request, as the registry would.
+  world.undoable = true;
+  await open(page);
+  await rowOf(page, "Asker").getByRole("button", { name: /^Gamma/u }).click();
+  await rowOf(page, "Asker").getByRole("button", { name: "Send answer" }).click();
+  // Accepted, the request is dismissed and its row leaves NEEDS YOU, receipt and all.
+  await assertSoon(() => assert.ok(world.calls.includes("ack:q:r-q")));
+  await rowOf(page, "Asker").locator(".stepper").waitFor({ state: "detached" });
+  await page.goto(`${base}/#/s/a`);
+  await reply(page).fill("hello agent");
+  await page.getByRole("button", { name: "Send" }).click();
+  await page.getByText(/^Accepted/u).waitFor();
+  await page.reload();
+  await reply(page).waitFor();
+  assert.equal(await reply(page).inputValue(), "");
+  // The same questionnaire asked again opens empty.
+  world.pending.set("q", [ONE_Q("q")]);
+  change(() => { world.sessions = [ASK("q", "Asker", attention("question", "r-q2", "Asker?")), session("a", { title: "Writer" })]; });
+  await page.goto(`${base}/`);
+  await rowOf(page, "Asker").locator(".stepper").waitFor();
+  assert.equal(await rowOf(page, "Asker").locator('.opt[aria-pressed="true"]').count(), 0);
+  assert.deepEqual(await storedKeys(page), []);
+});
+
+check("a draft and an answer form for a replaced conversation are dropped", async (page) => {
+  reset([ASK("q", "Asker"), session("a", { title: "Writer" })]);
+  world.pending.set("q", [ONE_Q("q")]);
+  await open(page);
+  await rowOf(page, "Asker").getByLabel("Type an answer").fill("Ship it");
+  await page.goto(`${base}/#/s/a`);
+  await reply(page).fill("half a thought");
+  await page.goto(`${base}/`);
+  await assertSoon(async () => assert.equal((await storedKeys(page)).length, 2));
+  const conversations = { q: "pi-q-new", a: "pi-a-new" };
+  change(() => { world.sessions = world.sessions.map((row) => ({ ...row, piSessionId: conversations[row.id] })); });
+  await assertSoon(async () => assert.deepEqual(await storedKeys(page), []));
+  await page.goto(`${base}/#/s/a`);
+  await reply(page).waitFor();
+  assert.equal(await reply(page).inputValue(), "");
 });
 
 check("with search text the meter row says how many sessions are hidden", async (page) => {
