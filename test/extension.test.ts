@@ -1422,14 +1422,16 @@ test("a failing heartbeat write never becomes an unhandled rejection, and writes
     assert.equal(h.notices.filter((notice) => /heartbeat writes are failing/.test(notice)).length, 1, "one notice per outage, not per tick");
     await chmod(dir, 0o700);
     t.mock.timers.tick(HEARTBEAT_INTERVAL_MS);
-    await h.settle();
+    // The write is real file I/O; under a loaded suite it can outlast a fixed number of event-loop turns.
+    for (let i = 0; i < 100 && !(await h.exists()); i += 1) await h.settle();
     assert.equal(await h.exists(), true);
     // A new outage after a recovery is reported again.
     await rm(h.file);
     await chmod(dir, 0o500);
     t.mock.timers.tick(HEARTBEAT_INTERVAL_MS);
-    await h.settle();
-    assert.equal(h.notices.filter((notice) => /heartbeat writes are failing/.test(notice)).length, 2);
+    const failing = () => h.notices.filter((notice) => /heartbeat writes are failing/.test(notice)).length;
+    for (let i = 0; i < 100 && failing() < 2; i += 1) await h.settle();
+    assert.equal(failing(), 2);
   } finally {
     await chmod(dir, 0o700);
     await h.close();
