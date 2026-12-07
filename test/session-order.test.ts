@@ -28,10 +28,11 @@ test("duplicate persisted orders keep registry order", () => {
   assert.deepEqual(orderedSessions(sessions).map((item) => item.id), ["b", "a", "c"]);
 });
 
-test("errors and unacknowledged waiting rows stay on top, then rows sort by last interaction", () => {
+test("errors and waiting rows stay on top, then rows sort by last interaction", () => {
   const sessions = [
     session("idle", "default", 0, "idle", 500),
     session("running", "default", 1, "running", 400),
+    // Opened an hour ago, turn just ended: the reducer made it waiting again, so it sorts with unread rows.
     { ...session("acknowledged-waiting", "default", 2, "waiting", 300), acknowledgedAt: 50 },
     session("unread-old", "default", 3, "waiting", 100),
     session("unread-new", "default", 4, "waiting", 200),
@@ -41,7 +42,7 @@ test("errors and unacknowledged waiting rows stay on top, then rows sort by last
   ];
 
   assert.deepEqual(orderedSessions(sessions).map((item) => item.id), [
-    "error", "unread-new", "unread-old", "idle", "stopped-recent", "running", "acknowledged-waiting", "stopped-never",
+    "error", "acknowledged-waiting", "unread-new", "unread-old", "idle", "stopped-recent", "running", "stopped-never",
   ]);
 });
 

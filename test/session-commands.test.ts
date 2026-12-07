@@ -437,6 +437,7 @@ test("restartManagedSessionFresh clears saved Pi state and starts a new tmux ses
         sessionFile: join(root, "saved.jsonl"),
         piSessionId: "pi-session",
         acknowledgedAt: 123,
+        dismissedRequestId: "req-old",
         error: "previous error",
         activeTheme: { name: "custom", tokens: { accent: "#ff00ff" } },
         closure: "done",
@@ -459,6 +460,7 @@ test("restartManagedSessionFresh clears saved Pi state and starts a new tmux ses
     assert.equal(restarted.sessionFile, undefined);
     assert.equal(restarted.piSessionId, undefined);
     assert.equal(restarted.acknowledgedAt, undefined);
+    assert.equal(restarted.dismissedRequestId, undefined, "a new conversation starts with no read request");
     assert.equal(restarted.error, undefined);
     assert.equal(restarted.activeTheme, undefined);
     assert.equal(restarted.closure, undefined);

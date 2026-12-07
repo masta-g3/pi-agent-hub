@@ -104,6 +104,20 @@ test("a dismissed request is not shown and a stopped row cannot be written to", 
   assert.equal(snapshot.requestCount, 0);
 });
 
+test("list and detail rows carry the dashboard's unread value", () => {
+  const sessions = [
+    asking("blocker", { kind: "blocked" }, { status: "idle", acknowledgedAt: 50 }),
+    session("read", { status: "idle", acknowledgedAt: 50 }),
+    asking("dismissed", { kind: "ready" }, { status: "idle", acknowledgedAt: 50, dismissedRequestId: "req-dismissed" }),
+    session("ended", { status: "waiting", acknowledgedAt: 50 }),
+  ];
+  const rows = buildInboxSnapshot(sessions, NOW).tiers.flatMap((tier) => tier.sessions);
+  const unread = (id: string) => rows.find((row) => row.id === id)!.unread;
+  assert.deepEqual(["blocker", "read", "dismissed", "ended"].map(unread), [true, false, false, true]);
+  assert.equal(inboxDetail(sessions, "blocker", NOW)!.session.unread, true);
+  assert.equal(inboxDetail(sessions, "read", NOW)!.session.unread, false);
+});
+
 test("a subagent request is counted on its owner, not listed", () => {
   const parent = session("parent", { status: "running" });
   const child = asking("kid", {}, { kind: "subagent", parentId: "parent" });

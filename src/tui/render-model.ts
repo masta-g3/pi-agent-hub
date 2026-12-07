@@ -3,6 +3,7 @@ import { glyphs, worktreeGlyph } from "./glyphs.js";
 import { basename, dirname, parse, resolve, sep } from "node:path";
 import { ARCHIVE_PRUNE_AFTER_MS, sessionClosure, type SessionSection } from "../core/session-bucket.js";
 import { orderedSessions } from "../core/session-order.js";
+import { visibleAttention } from "../core/unread.js";
 import { contextPercent } from "../core/heartbeat.js";
 import { ticketDisplay } from "../core/ticket-display.js";
 import { createSessionTreeIndex, orderedSessionRows, sessionDepth, type SessionTreeIndex } from "../core/session-tree.js";
@@ -1191,18 +1192,6 @@ function archiveTimingFor(section: SessionSection, changedAt: number | undefined
 function activityAge(lastActivityAt: number | undefined, now: number | undefined): string | undefined {
   if (lastActivityAt === undefined || now === undefined) return undefined;
   return ageLabel(Math.max(0, now - lastActivityAt), "now");
-}
-
-export function visibleAttention(session: RuntimeSession): SessionAttention | undefined {
-  if (session.status !== "waiting" && session.status !== "idle") return undefined;
-  const attention = session.context?.attention;
-  // Reading an open question or blocker does not answer it; only an explicit mark-read of that exact request does.
-  if (attention?.requestId && (attention.kind === "question" || attention.kind === "blocked")) {
-    return session.dismissedRequestId === attention.requestId ? undefined : attention;
-  }
-  if (session.acknowledgedAt !== undefined && session.context !== undefined
-    && session.acknowledgedAt >= session.context.updatedAt) return undefined;
-  return attention;
 }
 
 /** Only a direct child that works one of its parent's run tickets is a runner; nested helpers stay plain. */

@@ -18,6 +18,7 @@ import {
   type TmuxExec,
 } from "../core/tmux.js";
 import type { ManagedSession, RuntimeSession } from "../core/types.js";
+import { isUnread } from "../core/unread.js";
 import {
   assignSidePaneSlot,
   closeSidePane,
@@ -330,7 +331,7 @@ export function createSidePaneLifecycle(deps: SidePaneLifecycleDependencies): Si
       const requestId = active ? deps.activeAttentionRequestId?.(active.id) : undefined;
       if (active && deps.revealSession(active.id) !== false) {
         await deps.touchSession(active.id);
-        if (active.status === "waiting" || requestId) await deps.acknowledgeSession(active.id, requestId);
+        if (isUnread(active) || requestId) await deps.acknowledgeSession(active.id, requestId);
       }
     }
     const next: SidePaneLifecycleSnapshot = {
@@ -372,11 +373,11 @@ export function createSidePaneLifecycle(deps: SidePaneLifecycleDependencies): Si
     if (!ownPane) throw new Error("side pane needs tmux — run pi-hub");
     return ownPane;
   };
-  const revealAndAcknowledge = async (session: ManagedSession): Promise<boolean> => {
+  const revealAndAcknowledge = async (session: RuntimeSession): Promise<boolean> => {
     if (deps.revealSession(session.id) === false) return false;
     await deps.touchSession(session.id);
     const requestId = deps.activeAttentionRequestId?.(session.id);
-    if (session.status === "waiting" || requestId) await deps.acknowledgeSession(session.id, requestId);
+    if (isUnread(session) || requestId) await deps.acknowledgeSession(session.id, requestId);
     return true;
   };
   const afterMutation = async <T>(result: T, configured?: ManagedSession): Promise<T> => {

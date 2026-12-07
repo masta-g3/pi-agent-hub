@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { buildRenderModel, visibleAttention } from "../src/tui/render-model.js";
+import { buildRenderModel } from "../src/tui/render-model.js";
+import { visibleAttention } from "../src/core/unread.js";
 import { sliceByColumn } from "@earendil-works/pi-tui";
 import { renderSessions, type SessionsLayout } from "../src/tui/layout.js";
 import { buildDashboardCommands, selectWorkspaceCommands } from "../src/tui/dashboard-commands.js";
@@ -44,7 +45,7 @@ test("an open question or blocker stays in NEEDS YOU after being read; only mark
   assert.equal(visibleAttention({ ...read, dismissedRequestId: "req-1" }), undefined);
   assert.equal(visibleAttention({ ...blocked, dismissedRequestId: "req-1" })?.kind, "blocked", "dismissal is bound to its exact request");
   const ready: RuntimeSession = { ...read, context: { ...read.context!, attention: { kind: "ready", text: "Done", requestId: "req-r" } } };
-  assert.equal(visibleAttention(ready), undefined, "a read handoff still leaves NEEDS YOU");
+  assert.equal(visibleAttention({ ...ready, dismissedRequestId: "req-r" }), undefined, "a read handoff leaves NEEDS YOU by its exact ID");
 });
 
 test("mark-read records the exact dismissed request; plain reading does not", () => {

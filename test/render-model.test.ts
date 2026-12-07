@@ -1396,7 +1396,8 @@ test("rows sort across groups without inferring attention from waiting", () => {
   const model = buildRenderModel({ sessions, width: 120 });
 
   const rows = modelRows(model);
-  assert.deepEqual(rows.map((row) => row.id), ["z-waiting", "default-waiting", "work-waiting", "default-idle"]);
+  // A turn that ended after an earlier read is unread again: it sorts with the other waiting rows.
+  assert.deepEqual(rows.map((row) => row.id), ["work-waiting", "z-waiting", "default-waiting", "default-idle"]);
   assert.equal(rows.find((row) => row.id === "default-waiting")?.needsAttention, false);
   assert.equal(rows.find((row) => row.id === "work-waiting")?.needsAttention, false);
 

@@ -389,6 +389,27 @@ check("Mark read sends the request shown after it changed", async (page) => {
   assert.deepEqual(world.calls, ["ack:a:r2"]);
 });
 
+check("the chat chip and the palette offer Mark read for the same sessions", async (page) => {
+  // Opened before: `a` has a new blocker since, `b` has nothing new.
+  reset([
+    session("a", { acknowledgedAt: 50, ...attention("blocked", "b1", "Need access") }),
+    session("b", { acknowledgedAt: 50 }),
+  ]);
+  for (const [id, offered] of [["a", true], ["b", false]]) {
+    await open(page, `/#/s/${id}`);
+    await reply(page).waitFor();
+    if (offered) await page.getByRole("button", { name: "Mark read" }).waitFor();
+    assert.equal(await page.locator(".dock").getByRole("button", { name: "Mark read" }).count(), offered ? 1 : 0, `chip for ${id}`);
+    await page.getByRole("button", { name: `Session ${id}, session card` }).click();
+    await card(page).getByRole("button", { name: /^All actions/u }).click();
+    const entry = palItem(page, /^Mark read/u);
+    await entry.waitFor();
+    assert.equal(await entry.getAttribute("aria-disabled"), offered ? null : "true", `palette for ${id}`);
+    await page.keyboard.press("Escape");
+    await palette(page).waitFor({ state: "detached" });
+  }
+});
+
 check("a silent stream shows Reconnecting, blocks Send, then recovers", async (page) => {
   reset([session("a")]);
   await open(page, "/#/s/a");

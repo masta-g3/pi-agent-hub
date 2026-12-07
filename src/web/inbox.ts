@@ -13,7 +13,8 @@ import { ticketDisplay } from "../core/ticket-display.js";
 import { ageLabel } from "../tui/age.js";
 import { effectiveSessionLifecycle } from "../tui/archive-section.js";
 import { modelTag } from "../tui/model-badge.js";
-import { buildDashboardProjection, visibleAttention, type DashboardProjection } from "../tui/render-model.js";
+import { buildDashboardProjection, type DashboardProjection } from "../tui/render-model.js";
+import { isUnread, visibleAttention } from "../core/unread.js";
 import { placementReason, statusEvidenceFacts } from "../tui/status-evidence.js";
 
 export type InboxTierName = "needs-you" | "health" | "new" | "active" | "quiet";
@@ -47,6 +48,8 @@ export interface InboxSession {
   closure?: SessionClosure;
   steps?: { short: string; state: "done" | "active" | "pending" }[];
   attention?: InboxAttention;
+  /** Mark read has something to do: the dashboard's own rule, so the chat chip and the palette agree. */
+  unread: boolean;
   /**
    * The one status line the dashboard's roster leads with, labelled in its words; plain and bounded. Absent when the
    * row leads with its `stepper`.
@@ -455,6 +458,7 @@ function inboxSession(row: RuntimeSession, descendants: readonly RuntimeSession[
       ...optional("recommendation", attention.recommendation),
       ...optional("artifact", attention.artifact),
     } } : {}),
+    unread: isUnread(row),
     ...(line ? { line } : {}),
     ...(stepper ? { stepper } : {}),
     ...(row.model && row.status !== "stopped" ? optional("modelTag", modelTag(row.model), 40) : {}),
