@@ -1,4 +1,5 @@
 export {
+  closeSubagentRows,
   deleteManagedSession,
   deleteManagedSubagentSessions,
   removeSessions,

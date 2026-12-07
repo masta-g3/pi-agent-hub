@@ -15,7 +15,7 @@ import { dashboardFilterState, parseDashboardFilter, serializeDashboardFilter } 
 import { formatKey } from "./dashboard-shortcuts.js";
 import type { DashboardShortcut } from "../core/dashboard-shortcuts.js";
 import { effectiveSessionLifecycle } from "./archive-section.js";
-import { buildDashboardCommands, commandForKey, dashboardHelpSections, selectWorkspaceCommands, type DashboardCommand, type DashboardCommandCapabilities } from "./dashboard-commands.js";
+import { buildDashboardCommands, commandForKey, dashboardHelpSections, idleSubagentIds, selectWorkspaceCommands, type DashboardCommand, type DashboardCommandCapabilities } from "./dashboard-commands.js";
 import {
   createCommandPalette,
   handleCommandPaletteInput,
@@ -1153,6 +1153,7 @@ export class SessionsView implements Component {
       openSession: Boolean(this.actions.attachOutsideTmux || this.actions.switchInsideTmux),
       restart: Boolean(this.actions.restart),
       deleteSession: Boolean(this.actions.deleteSession),
+      closeIdleSubagents: Boolean(this.actions.closeIdleSubagents),
       finishWorktree: Boolean(this.actions.finishWorktree),
       forkSession: Boolean(this.actions.forkSession),
       renameSession: Boolean(this.actions.renameSession),
@@ -1389,6 +1390,7 @@ export class SessionsView implements Component {
         case "backlog": this.backlogSelected(); return;
         case "restore": this.restoreSelectedBucket(); return;
         case "delete": this.startDeleteDialog(); return;
+        case "close-idle-subagents": this.closeIdleSubagents(command.targetSessionId); return;
         case "finish-worktree": this.startFinishDialog(); return;
         case "skills": this.startPicker("skills"); return;
         case "mcp": this.startPicker("mcp"); return;
@@ -1418,6 +1420,7 @@ export class SessionsView implements Component {
       case "project:skills": this.startPicker("skills"); return;
       case "project:mcp": this.startPicker("mcp"); return;
       case "action:new": this.startNewDialog(); return;
+      case "action:close-idle-subagents-all": this.closeIdleSubagents(); return;
       case "view:conversation": this.toggleConversation(); return;
       case "view:follow": this.toggleFollow(command.targetSessionId); return;
       case "view:theme": this.startThemeDialog(); return;
@@ -2760,6 +2763,17 @@ export class SessionsView implements Component {
           : this.controller.reorderSession(selected.id, delta),
       "reordering session...",
     );
+  }
+
+  /** Reads the latest status at run time, so a child that started meanwhile keeps running. */
+  private closeIdleSubagents(ownerId?: string) {
+    const ids = idleSubagentIds(this.controller.snapshot().sessions, ownerId);
+    if (!ids.length || !this.actions.closeIdleSubagents) {
+      this.message = "no idle subagents";
+      return;
+    }
+    this.runAction(() => this.actions.closeIdleSubagents!(ids), "closing idle subagents...",
+      () => { this.message = `closed ${ids.length} idle ${ids.length === 1 ? "subagent" : "subagents"}`; });
   }
 
   private backlogSelected() {

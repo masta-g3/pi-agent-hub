@@ -428,6 +428,16 @@ async function deleteManagedSubagentSessionsImpl(id: string, options: DeleteMana
   return { id: session.id, title: session.title, count: sessions.length };
 }
 
+// The dashboard picks idle children from live status; only subagent rows still present are closed.
+async function closeSubagentRowsImpl(ids: readonly string[], options: DeleteManagedSessionOptions = {}): Promise<number> {
+  const env = options.env ?? process.env;
+  const path = registryPath(env);
+  const wanted = new Set(ids);
+  const sessions = (await loadRegistry(path)).sessions.filter((item) => wanted.has(item.id) && isSubagentSession(item));
+  await removeSessions(sessions, path, env);
+  return sessions.length;
+}
+
 export function resolveSession(registry: import("../core/types.js").SessionsRegistry, id: string | undefined): ManagedSession {
   if (!id) throw new Error("Missing session id");
   const session = registry.sessions.find((item) => item.id === id || item.id.startsWith(id));
@@ -680,6 +690,10 @@ export async function deleteManagedSession(id: string, options: DeleteManagedSes
 
 export async function deleteManagedSubagentSessions(id: string, options: DeleteManagedSessionOptions = {}): Promise<DeletedSubagentSessions> {
   return withLifecycleContext("delete managed subagents", id, () => deleteManagedSubagentSessionsImpl(id, options));
+}
+
+export async function closeSubagentRows(ids: readonly string[], options: DeleteManagedSessionOptions = {}): Promise<number> {
+  return withLifecycleContext("close idle subagents", ids.join(","), () => closeSubagentRowsImpl(ids, options));
 }
 
 export async function finishWorktreeSession(id: string, options: FinishWorktreeSessionOptions = {}): Promise<FinishedWorktreeSession> {

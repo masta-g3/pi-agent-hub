@@ -83,7 +83,8 @@ Hub works without the optional integrations. See [Configuration](CONFIG.md#optio
 | `Space` | Toggle the selected tree on the workflow board |
 | `r` | Restart choices: `r` resume selected, `n` new conversation, `a` restart all Active parents |
 | `R` | Rename the selected live, unlinked session |
-| `d` | Delete or forget the selected session; in the dialog, `s` closes only its subagents |
+| `d` | Delete or forget the selected session; in the dialog, `s` closes only its subagents, running ones included |
+| `X` | Close the selected session's idle subagents (waiting, idle, error or stopped); running and starting ones stay. **Close idle subagents (all sessions)** in `:` does the same across the fleet |
 | `f` | Fork the selected session through the group-selection form |
 | `F` | Choose a group, fork, clear inherited ticket/workflow metadata, and compact |
 | `a` | Mark the selected session read; this also clears an open question or blocker from `NEEDS YOU` |

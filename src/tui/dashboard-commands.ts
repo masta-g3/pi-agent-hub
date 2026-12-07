@@ -2,7 +2,7 @@ import { glyphs } from "./glyphs.js";
 import { visibleWidth } from "@earendil-works/pi-tui";
 import { answerUnavailableReason, type SessionInteractionState } from "../core/session-interaction.js";
 import type { DashboardShortcut } from "../core/dashboard-shortcuts.js";
-import { matchesFilter } from "../core/session-tree.js";
+import { createSessionTreeIndex, matchesFilter } from "../core/session-tree.js";
 import { sessionClosure } from "../core/session-bucket.js";
 import { parseDashboardFilter } from "../core/dashboard-filter.js";
 import { nextSkill } from "../core/skill-reply.js";
@@ -43,6 +43,7 @@ export interface DashboardCommandCapabilities {
   openSession?: boolean;
   restart?: boolean;
   deleteSession?: boolean;
+  closeIdleSubagents?: boolean;
   finishWorktree?: boolean;
   forkSession?: boolean;
   renameSession?: boolean;
@@ -148,6 +149,7 @@ const actionSpecs: ActionSpec[] = [
   { name: "backlog", label: "Backlog", hint: "move to Backlog without stopping Pi", keys: ["B"], available: backlogAvailability },
   { name: "restore", label: "Restore active", hint: "return this session to Active", keys: ["U"], available: restoreAvailability },
   { name: "delete", label: `Delete${glyphs.ellipsis}`, hint: "remove the Hub session record", keys: ["d"], available: capability("deleteSession", "delete unavailable") },
+  { name: "close-idle-subagents", label: "Close idle subagents", hint: "stop finished, waiting and failed subagents under this session; running ones stay", keys: ["X"], available: closeIdleSubagentsAvailability },
   { name: "finish-worktree", label: `Finish worktree${glyphs.ellipsis}`, hint: "finish or discard the Hub-owned worktree", keys: ["w"], available: worktreeAvailability },
   { name: "skills", label: `Skills${glyphs.ellipsis}`, hint: "edit project skills", keys: ["s"], available: mainCapability("skills", "Skills catalog unavailable") },
   { name: "mcp", label: `MCP${glyphs.ellipsis}`, hint: "edit project MCP servers", keys: ["m"], available: mainCapability("mcp", "MCP catalog unavailable") },
@@ -563,6 +565,15 @@ function viewCommands(input: DashboardCommandInput): DashboardCommand[] {
       disabledReason: "nothing to undo",
       searchText: "z undo revert last change backlog archive restore reopen read group",
     }),
+    makeCommand({
+      id: "action:close-idle-subagents-all",
+      group: "views",
+      label: "Close idle subagents (all sessions)",
+      hint: "stop finished, waiting and failed subagents in every session; running ones stay",
+      enabled: input.capabilities?.closeIdleSubagents === true && idleSubagentIds(input.sessions).length > 0,
+      disabledReason: input.capabilities?.closeIdleSubagents === true ? "no idle subagents" : "close subagents unavailable",
+      searchText: "close idle subagents all sessions stop clean up children",
+    }),
     makeCommand({ id: "view:usage", group: "views", label: "Usage", hint: "account limits, token history and API-equivalent cost estimates", displayKey: "u", bindings: [{ key: "u" }], enabled: true, searchText: "u usage quota limits tokens costs analytics" }),
     makeCommand({ id: "view:help", group: "views", label: "Help", hint: "show all dashboard shortcuts", displayKey: "?", bindings: [{ key: "?" }], enabled: true, searchText: "? help shortcuts" }),
     makeCommand({ id: "view:quit", group: "views", label: "Quit", hint: "close the dashboard", displayKey: "q", bindings: [{ key: "q" }], enabled: true, searchText: "q quit close dashboard" }),
@@ -845,6 +856,18 @@ function reorderAvailability(session: RuntimeSession, input: DashboardCommandInp
   if (input.filter !== undefined) return disabled("clear filter to reorder");
   if (session.bucket === "archived") return disabled("Archived is sorted by archive time");
   return enabled();
+}
+
+/** Subagents under `ownerId`, or in the whole fleet, that are not starting or running. */
+export function idleSubagentIds(sessions: readonly RuntimeSession[], ownerId?: string): string[] {
+  const rows = ownerId === undefined ? sessions : createSessionTreeIndex(sessions).descendants(ownerId);
+  return rows.filter((session) => session.kind === "subagent" && session.status !== "starting" && session.status !== "running").map((session) => session.id);
+}
+
+function closeIdleSubagentsAvailability(session: RuntimeSession, input: DashboardCommandInput): Availability {
+  if (session.kind === "subagent") return disabled("select the parent session");
+  if (input.capabilities?.closeIdleSubagents !== true) return disabled("close subagents unavailable");
+  return idleSubagentIds(input.sessions, session.id).length ? enabled() : disabled("no idle subagents");
 }
 
 function mainAvailability(session: RuntimeSession): Availability {
