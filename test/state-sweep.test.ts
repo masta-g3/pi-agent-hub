@@ -60,7 +60,7 @@ test("old orphans go; young, registered, live, excluded and unconfirmed files st
     const sock = (id: string) => join(dir, "interactions", `${id}.sock`);
     const gone = [
       await file(hb("orphan"), OLD),
-      await file(join(dir, "registry.json.123.456.tmp"), OLD),
+      await file(join(dir, "registry.json.999999998.456.tmp"), OLD),
       await file(join(dir, "heartbeats", "x.json.999999999.1.tmp"), OLD),
       await file(join(dir, "heartbeats", "y.json.999999999.00000000-0000-4000-8000-000000000000.tmp"), OLD),
     ];
