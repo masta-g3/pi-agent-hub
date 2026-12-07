@@ -2515,7 +2515,7 @@
   plan_file: agent-work/history/20261206_web-parity-011_answers_and_markers.md
   completed_at: '2026-12-06'
 - id: web-parity-012
-  status: pending
+  status: done
   title: Board and summary
   subtitle: Board recap and summary consistency
   description: Web board cards show ticket line, full stepper, progress unit and lane
@@ -2525,4 +2525,31 @@
   created_at: '2026-12-06'
   references:
   - agent-work/parity-audit/summary.md
-  plan_file: agent-work/plans/web-parity-012.md
+  plan_file: agent-work/history/20261207_web-parity-012_board_and_summary.md
+  completed_at: '2026-12-07'
+- id: web-parity-013
+  status: pending
+  title: Folded unread cue
+  subtitle: Folded web tiers show unread count
+  description: "Folded ACTIVE and QUIET tier headings on the web show the dashboard's\
+    \ \u25D0N unread cue, computed from the shared isUnread rule from audit-001."
+  priority: 3
+  created_at: '2026-12-07'
+  depends_on:
+  - audit-001
+  discovered_from: web-parity-012
+  references:
+  - agent-work/plans/web-parity-012.md
+- id: web-parity-014
+  status: pending
+  title: Flaky parse test
+  subtitle: Make markdown timing test load proof
+  description: The web-markdown test hostile long input parses in linear time fails
+    under machine load and blocks pushes through the pre-push npm test hook; make
+    it load independent without losing the linear-time guard.
+  priority: 2
+  created_at: '2026-12-07'
+  discovered_from: web-parity-010
+  references:
+  - test/web-markdown.test.ts
+  - .githooks/pre-push
