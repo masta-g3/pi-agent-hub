@@ -2473,3 +2473,49 @@
   created_at: '2026-12-06'
   references:
   - agent-work/quality-audit/lenses/daily-loop.md
+- id: web-parity-009
+  status: pending
+  title: Web step detail
+  subtitle: Activity, mode, check on web
+  description: Web rows, readout, board and child rows show the step activity with
+    its pass, the active mode and the finished-step check, and web search finds activity,
+    DOING, stages and repo.
+  priority: 2
+  created_at: '2026-12-06'
+  references:
+  - agent-work/parity-audit/summary.md
+  - agent-work/parity-audit/workflow.md
+- id: web-parity-010
+  status: pending
+  title: Web open stamp
+  subtitle: Opening on web stamps session
+  description: Opening a session on the web touches it once, as the dashboard does,
+    so its NEW flag clears and recency updates on both front ends, while page loads
+    stay side-effect free.
+  priority: 2
+  created_at: '2026-12-06'
+  references:
+  - agent-work/parity-audit/fleet.md
+- id: web-parity-011
+  status: pending
+  title: Answers and markers
+  subtitle: Recommended badges and row markers
+  description: Web answer options show Recommended badges and fold the catch-all into
+    the typed answer; rows show worktree, orchestrated ticket, repo count and child
+    request marks.
+  priority: 2
+  created_at: '2026-12-06'
+  references:
+  - agent-work/parity-audit/card.md
+  - agent-work/parity-audit/fleet.md
+- id: web-parity-012
+  status: pending
+  title: Board and summary
+  subtitle: Board recap and summary consistency
+  description: Web board cards show ticket line, full stepper, progress unit and lane
+    names; the summary hides DONE and NEXT under a request, says Thinking, shows whole
+    faults; headings show child requests.
+  priority: 3
+  created_at: '2026-12-06'
+  references:
+  - agent-work/parity-audit/summary.md
