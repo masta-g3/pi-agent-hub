@@ -34,6 +34,7 @@ type PiContext = {
     theme?: PiTheme;
     getEditorText?: () => string;
     getTheme?: (name: string) => Theme | undefined;
+    notify?: (message: string, type?: "info" | "warning" | "error") => void;
     setTheme?: (theme: string | Theme) => unknown;
   };
   model?: PiModelInfo;
@@ -50,6 +51,10 @@ type PiContext = {
 };
 
 const EXTENSION_KEY = Symbol.for("pi-agent-hub.extension.loaded");
+
+/** Timer work: a failed heartbeat write is retried on the next tick and must never reach Pi as an unhandled rejection, which ends the process. `heartbeat()` reports the failure. */
+function background(work: Promise<unknown>): void { void work.catch(() => undefined); }
+const errorText = (error: unknown) => error instanceof Error ? error.message : String(error);
 type PiAgentHubGlobal = typeof globalThis & { [EXTENSION_KEY]?: true };
 
 // statusLineBg and selectedBg are background tokens Pi's getFgAnsi cannot
@@ -105,6 +110,7 @@ export default function piAgentHubExtension(pi: ExtensionAPI, dependencies: {
   let lifecycleRevision = 0;
   let promptSnapshot: { state: Heartbeat["state"]; stateSince: number; ownedRevision: number } | undefined;
   let heartbeatWrite: Promise<void> = Promise.resolve();
+  let heartbeatFailing = false;
   // Tool names and one short argument only; the dashboard shows what the agent is doing, never tool output.
   const running = new Map<string, SessionAction>();
   let recentActions: SessionAction[] = [];
@@ -115,13 +121,14 @@ export default function piAgentHubExtension(pi: ExtensionAPI, dependencies: {
     activityCtx = ctx;
     activityTimer ??= setTimeout(() => {
       activityTimer = undefined;
-      if (activityCtx) void heartbeat(currentState, activityCtx);
+      if (activityCtx) background(heartbeat(currentState, activityCtx));
     }, ACTIVITY_HEARTBEAT_DELAY_MS);
   };
   let lastThemeRevision: string | undefined;
   let lastNameRevision: string | undefined;
   let acceptingNameCommands = false;
   let mcpCleanup: (() => Promise<void>) | undefined;
+  let mcpAbort: AbortController | undefined;
   let interaction: Awaited<ReturnType<typeof startSessionInteraction>> | undefined;
 
   async function applyThemeCommand(ctx: PiContext): Promise<boolean> {
@@ -221,7 +228,11 @@ export default function piAgentHubExtension(pi: ExtensionAPI, dependencies: {
         ...(usage && typeof usage.tokens === "number" && usage.contextWindow > 0 ? { contextUsage: { tokens: usage.tokens, window: usage.contextWindow } } : {}),
       } satisfies Heartbeat);
     });
-    heartbeatWrite = write.catch(() => undefined);
+    // One notice per outage: callers that Pi does not await drop the error, and every tick would repeat it.
+    heartbeatWrite = write.then(() => { heartbeatFailing = false; }, (error: unknown) => {
+      if (!heartbeatFailing) ctx.ui?.notify?.(`Hub heartbeat writes are failing, so Hub shows this session as not reporting: ${errorText(error)}`, "warning");
+      heartbeatFailing = true;
+    });
     await write;
   }
 
@@ -285,36 +296,46 @@ export default function piAgentHubExtension(pi: ExtensionAPI, dependencies: {
         else interaction = started;
       }
     };
+    const notify = (message: string) => { if (active()) piCtx.ui?.notify?.(message, "warning"); };
+    const abort = new AbortController();
+    mcpAbort = abort;
     const startMcp = async () => {
-      const cleanup = await (dependencies.registerMcp ?? registerMcpTools)(pi, piCtx.cwd);
+      // Shutdown aborts the servers still connecting; the generation check closes the ones that finished late.
+      const cleanup = await (dependencies.registerMcp ?? registerMcpTools)(pi, piCtx.cwd, { signal: abort.signal, notify });
       if (!active()) await cleanup();
       else mcpCleanup = cleanup;
     };
     const startHeartbeat = async () => {
-      // A resumed conversation has waited since its last message, a fork since its creation; a restart is not activity.
-      await publishLifecycle("waiting", piCtx, undefined, resumedAt(piCtx));
-      if (!active()) return;
-      heartbeatTimer = setInterval(() => void heartbeat(currentState, piCtx), HEARTBEAT_INTERVAL_MS);
+      // Armed before the first write, so a failed first write is retried by the next tick.
+      if (heartbeatTimer) clearInterval(heartbeatTimer);
+      if (commandTimer) clearInterval(commandTimer);
+      for (const timer of startupHeartbeatTimers) clearTimeout(timer);
+      heartbeatTimer = setInterval(() => background(heartbeat(currentState, piCtx)), HEARTBEAT_INTERVAL_MS);
       acceptingNameCommands = true;
       commandTimer = setInterval(() => {
         void applyNameCommand(piCtx);
-        void applyThemeCommand(piCtx).then((applied) => applied ? heartbeat(currentState, piCtx) : undefined);
+        background(applyThemeCommand(piCtx).then((applied) => applied ? heartbeat(currentState, piCtx) : undefined));
       }, COMMAND_INTERVAL_MS);
-      startupHeartbeatTimers = STARTUP_HEARTBEAT_DELAYS_MS.map((delay) => setTimeout(() => void refreshHeartbeat(piCtx), delay));
+      startupHeartbeatTimers = STARTUP_HEARTBEAT_DELAYS_MS.map((delay) => setTimeout(() => background(refreshHeartbeat(piCtx)), delay));
+      // A resumed conversation has waited since its last message, a fork since its creation; a restart is not activity.
+      await publishLifecycle("waiting", piCtx, undefined, resumedAt(piCtx));
     };
 
     if (!forkCompactPending) {
-      await startInteraction();
+      // The bridge only adds card answers and replies: without it the session still reports to Hub.
+      await startInteraction().catch((error: unknown) => notify(`Hub card answers and replies are unavailable: ${errorText(error)}`));
       if (!active()) return;
+      // MCP servers can take long or hang; they never hold up the session.
+      void startMcp().catch((error: unknown) => notify(`MCP tools are unavailable: ${errorText(error)}`));
       await startHeartbeat();
-      if (active()) await startMcp();
       return;
     }
     delete process.env[FORK_COMPACT_ENV];
     forkCompactPending = false;
     if (forkAttempt) forkCompactOperation = { kind: "fork-compact", phase: "running", id: forkAttempt };
+    // Also the target of Pi's compaction callbacks, which Pi does not await.
     const fail = async (error: Error) => {
-      if (active()) await failForkCompaction(piCtx, error);
+      if (active()) await failForkCompaction(piCtx, error).catch(() => undefined);
     };
     const pending = () => active() && forkCompactOperation?.phase === "running";
     // Pi awaits startup handlers in order. Neither the reset gate nor service
@@ -337,7 +358,7 @@ export default function piAgentHubExtension(pi: ExtensionAPI, dependencies: {
           if (forkResetReady(piCtx.sessionManager?.getBranch?.() ?? [], forkAttempt)) {
             piCtx.compact({
               customInstructions: FORK_COMPACT_INSTRUCTIONS,
-              onComplete: () => completeForkCompaction(piCtx, pending),
+              onComplete: () => completeForkCompaction(piCtx, pending).catch(() => undefined),
               onError: fail,
             });
           } else if (Date.now() >= deadline) {
@@ -422,7 +443,7 @@ export default function piAgentHubExtension(pi: ExtensionAPI, dependencies: {
     clearCompaction();
     await publishLifecycle("waiting", ctx as PiContext);
     for (const timer of settledHeartbeatTimers) clearTimeout(timer);
-    settledHeartbeatTimers = SETTLED_HEARTBEAT_DELAYS_MS.map((delay) => setTimeout(() => void heartbeat(currentState, ctx as PiContext), delay));
+    settledHeartbeatTimers = SETTLED_HEARTBEAT_DELAYS_MS.map((delay) => setTimeout(() => background(heartbeat(currentState, ctx as PiContext)), delay));
   });
   pi.on("session_before_compact", async (_event, ctx) => {
     if (process.env.PI_TMUX_SUBAGENTS_JOB_ID) return;
@@ -432,7 +453,7 @@ export default function piAgentHubExtension(pi: ExtensionAPI, dependencies: {
     lifecycleRevision += 1;
     compactionWatchdog = setTimeout(() => {
       if (compactionSnapshot !== snapshot) return;
-      void restoreCompaction(ctx as PiContext);
+      background(restoreCompaction(ctx as PiContext));
     }, HEARTBEAT_STALE_MS);
     await heartbeat("running", ctx as PiContext, undefined, snapshot.stateSince);
   });
@@ -462,6 +483,8 @@ export default function piAgentHubExtension(pi: ExtensionAPI, dependencies: {
   pi.on("session_shutdown", async (_event, ctx) => {
     startupGeneration += 1;
     acceptingNameCommands = false;
+    mcpAbort?.abort();
+    mcpAbort = undefined;
     try {
       await interaction?.close();
       interaction = undefined;

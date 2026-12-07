@@ -494,7 +494,9 @@ The `m` picker writes project MCP state for the selected session's primary cwd, 
 
 In multi-repo sessions, Skills/MCP state applies to the primary repo only; the runtime workspace exposes that state through its `.pi` symlink.
 
-Servers with `pool: true` require `pi-hub mcp-pool`; they are not started automatically.
+Each managed session connects its enabled servers in the background, one at a time, after it starts. A slow server never delays the session, but it delays the servers after it. A server that fails or does not answer within the MCP SDK's 60-second request deadline is skipped, and Pi shows one notice naming every server that failed; the others still register their tools.
+
+Servers with `pool: true` require `pi-hub mcp-pool`; they are not started automatically. Without a running pool, the notice says to run it.
 
 ```bash
 pi-hub mcp-pool

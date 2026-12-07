@@ -20,6 +20,10 @@ export interface RegisterMcpToolsOptions {
   poolSocketPath?: string;
   createClient?: typeof createDirectMcpClient;
   createPoolClient?: (socketPath: string) => Pick<McpPoolClient, "listTools" | "callTool">;
+  /** Shutdown: stops servers still connecting and registers nothing more. */
+  signal?: AbortSignal;
+  /** Called once with the servers that failed to start. */
+  notify?: (message: string) => void;
 }
 
 export async function registerMcpTools(pi: PiToolApi, cwd: string, options: RegisterMcpToolsOptions = {}): Promise<() => Promise<void>> {
@@ -29,15 +33,29 @@ export async function registerMcpTools(pi: PiToolApi, cwd: string, options: Regi
   const createPoolClient = options.createPoolClient ?? ((socketPath) => new McpPoolClient(socketPath));
   const clients: DirectMcpClient[] = [];
   const usedNames = new Set<string>();
+  const failures: string[] = [];
+  const signal = options.signal;
 
+  // Each server starts on its own: one that fails or hangs past the SDK's deadline never blocks or leaks the others.
   for (const serverId of project.enabledServers) {
-    const server = catalog.servers[serverId];
-    if (!server) throw new Error(`MCP server ${serverId} is enabled but missing from catalog`);
-    const client = server.type === "stdio" && server.pool
-      ? pooledClient(serverId, createPoolClient(options.poolSocketPath ?? `${sessionsStateDir()}/pool/pool.sock`))
-      : await createClient(serverId, server);
+    let client: DirectMcpClient | undefined;
+    let tools: Awaited<ReturnType<DirectMcpClient["listTools"]>>;
+    try {
+      signal?.throwIfAborted();
+      const server = catalog.servers[serverId];
+      if (!server) throw new Error("enabled but missing from catalog");
+      client = server.type === "stdio" && server.pool
+        ? pooledClient(serverId, createPoolClient(options.poolSocketPath ?? `${sessionsStateDir()}/pool/pool.sock`))
+        : await createClient(serverId, server, { signal });
+      tools = await client.listTools({ signal });
+      signal?.throwIfAborted();
+    } catch (error) {
+      // A close failure must not stop the remaining servers or leak the ones already connected.
+      await client?.close().catch(() => undefined);
+      if (!signal?.aborted) failures.push(`${serverId} (${error instanceof Error ? error.message : String(error)})`);
+      continue;
+    }
     clients.push(client);
-    const tools = await client.listTools();
     for (const tool of tools) {
       const name = toPiToolName(serverId, tool.name, usedNames);
       usedNames.add(name);
@@ -53,6 +71,7 @@ export async function registerMcpTools(pi: PiToolApi, cwd: string, options: Regi
       });
     }
   }
+  if (failures.length) options.notify?.(`MCP servers failed to start: ${failures.join(", ")}`);
 
   return async () => {
     await Promise.all(clients.map((client) => client.close()));
