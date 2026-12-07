@@ -2474,7 +2474,7 @@
   references:
   - agent-work/quality-audit/lenses/daily-loop.md
 - id: web-parity-009
-  status: pending
+  status: done
   title: Web step detail
   subtitle: Activity, mode, check on web
   description: Web rows, readout, board and child rows show the step activity with
@@ -2485,8 +2485,10 @@
   references:
   - agent-work/parity-audit/summary.md
   - agent-work/parity-audit/workflow.md
+  plan_file: agent-work/history/20261206_web-parity-009_web_step_detail.md
+  completed_at: '2026-12-06'
 - id: web-parity-010
-  status: pending
+  status: done
   title: Web open stamp
   subtitle: Opening on web stamps session
   description: Opening a session on the web touches it once, as the dashboard does,
@@ -2496,6 +2498,8 @@
   created_at: '2026-12-06'
   references:
   - agent-work/parity-audit/fleet.md
+  plan_file: agent-work/history/20261206_web-parity-010_web_open_stamp.md
+  completed_at: '2026-12-06'
 - id: web-parity-011
   status: pending
   title: Answers and markers
