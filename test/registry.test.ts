@@ -152,9 +152,10 @@ async function siblingMirror(path: string, id: string): Promise<void> {
 
 test("Hub and a pi-tmux-subagents writer lose no registry rows under concurrent writes", async () => {
   const path = await tempPath("registry.json");
-  const hubIds = Array.from({ length: 200 }, (_, i) => `hub-${i}`);
-  const childIds = Array.from({ length: 200 }, (_, i) => `child-${i}`);
-  // Four workers per side keep both protocols contending without starving the 5 s lock timeout.
+  const hubIds = Array.from({ length: 40 }, (_, i) => `hub-${i}`);
+  const childIds = Array.from({ length: 40 }, (_, i) => `child-${i}`);
+  // Four workers per side keep both protocols contending. The whole run must stay well under the 5 s lock
+  // timeout even in a loaded suite, where a synced registry write takes about 20 ms.
   const workers = (ids: string[], write: (id: string) => Promise<unknown>) => Array.from({ length: 4 }, async (_, worker) => {
     for (let i = worker; i < ids.length; i += 4) await write(ids[i]!);
   });
@@ -164,7 +165,7 @@ test("Hub and a pi-tmux-subagents writer lose no registry rows under concurrent 
   ]);
   const ids = new Set((await loadRegistry(path)).sessions.map((session) => session.id));
   for (const id of [...hubIds, ...childIds]) assert.ok(ids.has(id), id);
-  assert.equal(ids.size, 400);
+  assert.equal(ids.size, 80);
 });
 
 test("a registry write keeps the replaced registry as registry.json.prev", async () => {

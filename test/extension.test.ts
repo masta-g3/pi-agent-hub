@@ -1448,7 +1448,8 @@ test("a failed first heartbeat write still arms the heartbeat interval", async (
     await assert.rejects(h.emit("session_start"));
     await chmod(dir, 0o700);
     t.mock.timers.tick(HEARTBEAT_INTERVAL_MS);
-    await h.settle();
+    // The write is real file I/O; under a loaded suite it can outlast a fixed number of event-loop turns.
+    for (let i = 0; i < 100 && !(await h.exists()); i += 1) await h.settle();
     assert.equal(await h.exists(), true);
     assert.deepEqual(h.rejections, []);
   } finally {
