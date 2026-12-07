@@ -1292,21 +1292,22 @@ test("strict targets compare the Pi id exactly inside the lock, and a guarded Re
   });
 });
 
-/** A tmux stub: every session in `live` exists; kill-session removes it. `onHas` runs before a has-session answer. */
+/** A tmux stub: every session in `live` exists; kill-session removes it. `onHas` runs before a presence answer. */
 function archiveTmux(live: Set<string>, onHas?: (name: string) => Promise<void>) {
+  const presence = async (target: string): Promise<TmuxPresence> => {
+    const name = target.replace(/^=/, "");
+    await onHas?.(name);
+    return live.has(name) ? "present" : "missing";
+  };
   const kills: string[] = [];
   const exec = {
     async exec(_command: string, args: string[]) {
       const name = args[args.indexOf("-t") + 1]!.replace(/^=/, "");
-      if (args[0] === "has-session") {
-        await onHas?.(name);
-        if (!live.has(name)) throw new Error(`can't find session: ${name}`);
-      }
       if (args[0] === "kill-session") { kills.push(args[2]!); live.delete(name); }
       return { stdout: "", stderr: "" };
     },
   };
-  return { exec, kills };
+  return { exec, kills, presence };
 }
 
 function archiveTree(): ManagedSession[] {
@@ -1342,7 +1343,7 @@ test("a refused archive kills nothing, and a child that started again before the
       if (name !== "pi-agent-hub-err") return;
       await updateRegistry((latest) => ({ ...latest, sessions: latest.sessions.map((item) => item.id === "err" ? { ...item, status: "running" as const, updatedAt: item.updatedAt + 1 } : item) }));
     });
-    const controller = new SessionsController({ version: 1, sessions }, async () => "present", undefined, tmux.exec);
+    const controller = new SessionsController({ version: 1, sessions }, tmux.presence, undefined, tmux.exec);
     await assert.rejects(() => controller.closeSession("parent", "done", { piSessionId: "pi-other" }, 100), /changed/);
     assert.deepEqual(tmux.kills, []);
 
@@ -1358,7 +1359,7 @@ test("Archive, refresh, Undo restores the parent after its closed subagents are 
     await updateRegistry(() => ({ version: 1, sessions }));
     const live = new Set(sessions.map((item) => item.tmuxSession));
     const tmux = archiveTmux(live);
-    const controller = new SessionsController({ version: 1, sessions }, async (name) => live.has(name) ? "present" : "missing", undefined, tmux.exec);
+    const controller = new SessionsController({ version: 1, sessions }, tmux.presence, undefined, tmux.exec);
     const change = await controller.moveSessionToBucket("parent", "archived", 100);
     await controller.refresh(200);
     assert.deepEqual((await loadRegistry()).sessions.map((item) => item.id), ["parent", "run", "start"]);
@@ -1396,7 +1397,7 @@ test("a stopped child that exits on its own before the kill is left out of the u
     await updateRegistry(() => ({ version: 1, sessions }));
     const live = new Set(sessions.map((item) => item.tmuxSession).filter((name) => name !== "pi-agent-hub-stop"));
     const tmux = archiveTmux(live);
-    const controller = new SessionsController({ version: 1, sessions }, async (name) => live.has(name) ? "present" : "missing", undefined, tmux.exec);
+    const controller = new SessionsController({ version: 1, sessions }, tmux.presence, undefined, tmux.exec);
     const change = await controller.moveSessionToBucket("parent", "archived", 100);
     assert.deepEqual(tmux.kills, ["=pi-agent-hub-err"]);
     await controller.refresh(200);

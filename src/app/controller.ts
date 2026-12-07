@@ -331,7 +331,7 @@ export class SessionsController {
     for (const child of dead) {
       const target = `=${child.tmuxSession}`;
       try {
-        const presence = await sessionPresence(target, this.tmux);
+        const presence = await this.presence(target, this.tmux);
         // Gone on its own: the next refresh prunes its row, so the undo must not name it.
         if (presence === "missing") closed.add(child.id);
         if (presence !== "present") continue;
@@ -343,7 +343,7 @@ export class SessionsController {
           try {
             await killSession(target, this.tmux);
           } catch {
-            if (await sessionPresence(target, this.tmux) !== "missing") return;
+            if (await this.presence(target, this.tmux) !== "missing") return;
           }
           closed.add(child.id);
         });

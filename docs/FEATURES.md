@@ -339,7 +339,7 @@ Use `1`–`4` to assign a live session to an exact free slot, or `P` for the low
 Press `o` with a live session selected, no pins open, and at least 100 columns. One pane opens beside the list and shows the selected session. When you stop moving the selection for about 200 ms, the pane switches to the new session. Keyboard focus stays in the list.
 
 - `Enter` or double-click on a live row moves typing into the pane, like focusing a pin. It marks a waiting session read. `Ctrl+Q` returns to the list.
-- `Enter` on a stopped or error row restarts it, as usual. The pane keeps the last live session, and its title names the selected row's state.
+- `Enter` on a stopped or error row restarts it, as usual; an error row that kept its pane after Pi exited non-zero opens that pane instead. The pane keeps the last live session, and its title names the selected row's state.
 - The Open action in the selected-session controls or `:` palette still opens Pi full screen.
 - Switching the pane never marks a session read, changes its order, or counts as interaction.
 - Follow view and pins do not mix: `o` asks you to close pins first, and pin keys ask you to leave follow view first.

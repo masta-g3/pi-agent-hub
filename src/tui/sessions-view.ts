@@ -241,6 +241,11 @@ export class SessionsView implements Component {
     this.baseTheme = theme;
   }
 
+  /** The status text shown on the card, footer and conversation: message, then flash, then refresh failure. */
+  private get statusNotice(): string | undefined {
+    return this.message ?? this.flash?.text ?? this.refreshFailure;
+  }
+
   /** The quiet variant while another pane in the window has the keyboard. */
   private get theme(): SessionsTheme | undefined {
     if (!this.unfocused || !this.baseTheme) return this.baseTheme;
@@ -648,7 +653,7 @@ export class SessionsView implements Component {
         : undefined,
       workspaceEvidenceVisible: workspaceSelected?.id === this.workspaceEvidenceSessionId,
       workspaceFullScreen: this.grouping === "stage" && width < 120 && workspaceSelected !== undefined && workspaceSelected.id === this.workspaceSessionId,
-      cardPanel: this.cardPanel ? { ...this.cardPanel.panel, kind: answering ? "answer" : "reply", statusLine: this.message ?? this.flash?.text ?? this.refreshFailure } : undefined,
+      cardPanel: this.cardPanel ? { ...this.cardPanel.panel, kind: answering ? "answer" : "reply", statusLine: this.statusNotice } : undefined,
       deliveryResults: new Map([...this.deliveryResults].map(([id, result]) => [id, result.text])),
       deliveryEmphasis: new Set([...this.deliveryResults].flatMap(([id, result]) => result.emphasis ? [id] : [])),
       selectedQuestion: this.interaction.state?.questionProtocol && sameInteractionTarget(this.interaction.target, selected && this.actions.interactionTarget?.(selected)) ? questionSummary(this.interaction.state.pending[0]?.params.questions[0]) : undefined,
@@ -685,7 +690,7 @@ export class SessionsView implements Component {
       guidanceHidden: Boolean(this.dialog) || this.conversationOpen,
     });
     if (this.conversationOpen) { model.showWorkspace = false; model.workspace = undefined; model.footer = ""; }
-    const notice = this.message ?? this.flash?.text ?? this.refreshFailure;
+    const notice = this.statusNotice;
     model.footerNotice = notice;
     const layout = renderSessions(model, this.theme);
     this.rowTargets = layout.rowTargets;
@@ -883,7 +888,7 @@ export class SessionsView implements Component {
     const workingAt = this.conversationWorking ? (this.actions.now?.() ?? Date.now()) : undefined;
     const transcript = target ? this.conversationReader.render(width, transcriptHeight - (workingAt === undefined ? 0 : 1), this.theme) : [];
     const layout = renderConversationPane({ width, height, title, transcript, transcriptHeight, workingAt,
-      status: this.message ?? this.flash?.text ?? this.refreshFailure ?? reason ?? (this.conversationReader.newMessages ? `New messages ${glyphs.down} ${glyphs.pendingStep} End Latest` : `${this.conversationFocus === "fleet" ? "Fleet focused" : "Conversation focused"} ${glyphs.pendingStep} Tab Focus ${glyphs.pendingStep} PgUp/PgDn Read ${glyphs.pendingStep} c Hide`), actions, focusedAction: this.conversationFocus }, this.theme);
+      status: this.statusNotice ?? reason ?? (this.conversationReader.newMessages ? `New messages ${glyphs.down} ${glyphs.pendingStep} End Latest` : `${this.conversationFocus === "fleet" ? "Fleet focused" : "Conversation focused"} ${glyphs.pendingStep} Tab Focus ${glyphs.pendingStep} PgUp/PgDn Read ${glyphs.pendingStep} c Hide`), actions, focusedAction: this.conversationFocus }, this.theme);
     this.conversationActionRows = layout.actionRows;
     return [...fleet, ...layout.lines];
   }
