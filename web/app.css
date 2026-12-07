@@ -282,13 +282,13 @@ kbd {
 .head > .age { min-width: 3ch; text-align: right; }
 /* The live mode names the step in accent, as on the dashboard's roster. */
 .head > .step.mode, .micro .step.mode, .ro-step .mode { color: var(--accent); }
-/* Set by `fitRows()` in web/app.js as the title measures: the model tag, the step, the group, then the age. */
 /* The dashboard's title markers after the title: worktree, orchestrator and repo count muted (a worktree check in warning), `new` in accent. */
 .head > .wt-mark, .head > .mark, .head > .new { flex: none; color: var(--muted); font-size: var(--t-sm); }
 .head > .mark.mono { font-size: var(--t-xs); }
 .wt-mark.warn { color: var(--warning); }
 .head > .new { color: var(--accent); font-size: var(--t-xs); font-weight: 600; }
 .head > .fit-probe { flex: none; position: absolute; visibility: hidden; }
+/* Set by `fitRows()` in web/app.js as the title measures, in order: the model tag, the step, the group, the age, `new`, then the other title markers. */
 .head.drop-tag > .tag, .head.drop-step > .step, .head.drop-group > .group, .head.drop-age > .age,
 .head.drop-new > .new, .head.drop-marks > .wt-mark, .head.drop-marks > .mark { display: none; }
 /* A phone list leaves the model to the readout, as the mockup's 390 list does. */
@@ -887,11 +887,11 @@ body.view-board #app { max-width: none; }
 .lane-head::after { content: ""; flex: 1; border-top: var(--hairline) solid var(--rule); }
 .lane-name { font-size: var(--t-xs); letter-spacing: 0; }
 .lane-title.has-short { display: none; }
-/* A board card's ticket: one muted line under its title, from the title's edge. */
 /* A board card's recap keeps a readable width: the meter moves under it in a narrow lane rather than squeezing it. */
 .status-line.board-line { flex-wrap: wrap; row-gap: 2px; }
 .status-line.board-line > .row-value { flex: 1 1 12ch; }
 .status-line.board-line > .row-tasks { flex: 0 1 auto; min-width: 0; flex-wrap: wrap; }
+/* A board card's ticket: one muted line under its title, from the title's edge. */
 .ticket-line { margin-top: 2px; padding-left: calc(var(--glyph) + var(--s2)); color: var(--muted); font-size: var(--t-sm); }
 .gsub { padding: var(--s2) var(--s4) var(--s1) calc(var(--s4) + var(--s2)); color: var(--muted); font-size: var(--t-xs); }
 /* Low priority: it gives way before the title, cut at its end. */
@@ -902,11 +902,9 @@ body.view-board #app { max-width: none; }
   .board { flex-wrap: wrap; row-gap: var(--s3); }
   .lane { flex: 1 1 0; }
   .lane:not(.empty-lane) { min-width: 180px; }
-  /* An empty lane keeps a readable heading at half that; a long step name ends in an ellipsis. */
-  .lane.empty-lane { min-width: 90px; }
+  /* An empty lane is a position in the pipeline: it keeps a readable heading at half the width and flex; a long step name ends in an ellipsis. */
+  .lane.empty-lane { min-width: 90px; flex-grow: 0.5; }
   .lane-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  /* An empty lane is a position in the pipeline: it keeps its heading at half width. */
-  .lane.empty-lane { flex-grow: 0.5; }
   .lane-head { padding: 0 var(--s1); }
   .lane-head::after { display: none; }
   .lane-head { border-bottom: var(--hairline) solid var(--rule); }

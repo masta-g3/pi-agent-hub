@@ -90,7 +90,6 @@ export interface InboxSession {
   search: string[];
 }
 
-/** One micro row under a parent in the list: the child's DOING, else its task, as `text`. */
 /** The dashboard's stepper, already fitted: a row of toned text parts, each node starting at a `start` part. */
 export interface InboxStepper { kind: "step" | "run"; label: string; parts: StepperPart[] }
 

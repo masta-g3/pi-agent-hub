@@ -2306,8 +2306,8 @@ function cardBody(live, card, memo, showSubs, details, { request, thinking, quie
   // Kept although the activity line names the live tool too: the summary can be open with the conversation scrolled away.
   if (card.now) fields.push(field("NOW", h("span", { class: "live" }, card.now)));
   else if (thinking) fields.push(field("NOW", "Thinking…"));
-  // Reported facts end here: the place and Details below are Hub's own.
-  const reported = fields.length > 0 || Boolean(card.stages?.length || card.pass || card.summary || live.steps?.length || card.list || card.log.length || card.subagents.length);
+  // Hub's own fields (a WHERE with only the place, and Details) are not reports; `reported` skips them below.
+  const hubOwned = new Set();
   // WHERE: one printed line, no boxes. The rail and stages, the lens's own words, then repo and branch.
   const marks = (items, name) => items.map((item, index) => [index ? " " : "", h("span", { class: `rail-mark is-${item.state}` }, `${STEP_MARKS[item.state]}${item[name]}`)]);
   const rail = [
@@ -2326,6 +2326,7 @@ function cardBody(live, card, memo, showSubs, details, { request, thinking, quie
     // Each part draws its own separator before it; the one that starts a line is clipped, so none ends or starts one.
     rail.length ? h("span", { class: "where-rail" }, rail.map((part) => h("span", { class: "where-part" }, part))) : undefined,
     place && h("span", { class: "where-place muted" }, place))));
+  if (!rail.length && place) hubOwned.add(fields.at(-1));
   if (card.list) {
     const list = card.list;
     const shown = listWindow(list, memo.list);
@@ -2358,7 +2359,9 @@ function cardBody(live, card, memo, showSubs, details, { request, thinking, quie
     fields.push(h("div", { class: "card-field" },
       h("button", { class: "card-label sub-key details-key", type: "button", "aria-expanded": String(Boolean(memo.details)), onclick: () => toggleDetails(memo) }, `Details ${memo.details ? "▾" : "▸"}`),
       h("div", { class: "card-value" }, memo.details ? h("span", { class: "muted details-line" }, detailsLine(details)) : undefined)));
+    hubOwned.add(fields.at(-1));
   }
+  const reported = fields.some((node) => !hubOwned.has(node));
   const lifecycle = card.section === "archived" ? `Archived${live.closure ? ` · ${CLOSURE_LABELS[live.closure]}` : ""}` : card.section === "backlog" ? "Backlog" : undefined;
   const context = [live.ticketId, live.subtitle].filter(Boolean).join(" · ");
   return [
