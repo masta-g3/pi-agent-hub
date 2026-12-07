@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { basename, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { loadStore, updateStore, type JsonStore } from "./atomic-json.js";
 import { multiRepoWorkspaceDir, normalizeAdditionalCwds } from "./multi-repo.js";
 import { MANAGED_SESSION_PREFIX } from "./names.js";
@@ -12,6 +12,9 @@ export const emptyRegistry = (): SessionsRegistry => ({ version: 1, sessions: []
 function registryStore(path: string): JsonStore<SessionsRegistry> {
   return {
     path,
+    // Shared with pi-tmux-subagents, which locks the same directory with a bare mkdir.
+    lockPath: join(dirname(path), "registry.lock"),
+    durable: true,
     empty: emptyRegistry,
     parse: (registry) => {
       if (registry.version !== 1 || !Array.isArray(registry.sessions)) {

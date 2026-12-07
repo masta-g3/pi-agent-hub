@@ -471,6 +471,7 @@ export async function runTui(): Promise<void> {
       ...(attentionNotifyEnabled ? { notify: (tty: string, message: string) => appendFile(tty, terminalNotification(message)) } : {}),
     });
   };
+  const reportRefreshFailure = (message: string | undefined) => view?.setRefreshFailure(message);
   const refreshDashboard = async () => {
     await controller.refresh();
     await afterRefresh();
@@ -501,7 +502,7 @@ export async function runTui(): Promise<void> {
       await loop?.stop();
     },
     resume() {
-      if (!stopped) stopLoop = startRefreshLoop(controller, tui, afterRefresh);
+      if (!stopped) stopLoop = startRefreshLoop(controller, tui, afterRefresh, reportRefreshFailure);
     },
     refresh: refreshDashboard,
     render: () => tui.requestRender(),
@@ -859,7 +860,7 @@ export async function runTui(): Promise<void> {
   tui.start();
   terminal.write(MOUSE_ENABLE);
   if (process.env.TMUX) void setDashboardMouse({ name: DASHBOARD_SESSION, enabled: true }).catch(() => {});
-  stopLoop = startRefreshLoop(controller, tui, afterRefresh);
+  stopLoop = startRefreshLoop(controller, tui, afterRefresh, reportRefreshFailure);
   // Once per dashboard start; a server that exits later is not restarted. A failure only shows a message.
   if (webAutostartEnabled && !webPorts.length && await hasTmux(realTmuxExec)) {
     void startWebInbox().then(readWebPorts).catch((error: unknown) => {

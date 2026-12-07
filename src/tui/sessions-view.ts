@@ -1,3 +1,4 @@
+import { plainTerminalText } from "../core/terminal-text.js";
 import { glyphs } from "./glyphs.js";
 import { sessionUndo, type RegistryChange, type SessionUndo, type UndoKind } from "../core/session-undo.js";
 import { createUsageView, handleUsageInput, renderUsageView } from "./usage-view.js";
@@ -130,6 +131,8 @@ export class SessionsView implements Component {
   private helpPageSize = 1;
   private helpMaxScroll = 0;
   private message: string | undefined;
+  /** Set while dashboard refreshes fail; cleared by the next successful refresh, never by Esc. */
+  private refreshFailure: string | undefined;
   private flash: { text: string; expiresAt: number } | undefined;
   /** Most recent recorded B/A/U/a/g change; in memory only, replaced by the next one. */
   private undo: SessionUndo | undefined;
@@ -263,6 +266,10 @@ export class SessionsView implements Component {
 
   setMessage(message: string | undefined): void {
     this.message = message;
+  }
+
+  setRefreshFailure(message: string | undefined): void {
+    this.refreshFailure = message === undefined ? undefined : `Refresh failed: ${plainTerminalText(message)}`;
   }
 
   setAttentionAnnouncements(announcements: readonly AttentionAnnouncement[]): void {
@@ -637,7 +644,7 @@ export class SessionsView implements Component {
         : undefined,
       workspaceEvidenceVisible: workspaceSelected?.id === this.workspaceEvidenceSessionId,
       workspaceFullScreen: this.grouping === "stage" && width < 120 && workspaceSelected !== undefined && workspaceSelected.id === this.workspaceSessionId,
-      cardPanel: this.cardPanel ? { ...this.cardPanel.panel, kind: answering ? "answer" : "reply", statusLine: this.message ?? this.flash?.text } : undefined,
+      cardPanel: this.cardPanel ? { ...this.cardPanel.panel, kind: answering ? "answer" : "reply", statusLine: this.message ?? this.flash?.text ?? this.refreshFailure } : undefined,
       deliveryResults: new Map([...this.deliveryResults].map(([id, result]) => [id, result.text])),
       deliveryEmphasis: new Set([...this.deliveryResults].flatMap(([id, result]) => result.emphasis ? [id] : [])),
       selectedQuestion: this.interaction.state?.questionProtocol && sameInteractionTarget(this.interaction.target, selected && this.actions.interactionTarget?.(selected)) ? questionSummary(this.interaction.state.pending[0]?.params.questions[0]) : undefined,
@@ -692,7 +699,8 @@ export class SessionsView implements Component {
     this.workspaceStartX = layout.workspaceStartX;
     this.listWidth = layout.listWidth;
     this.listScrollTop = layout.listScrollTop;
-    if (!this.dialog && !this.message && !this.flash && !this.conversationOpen) {
+    const notice = this.message ?? this.flash?.text ?? this.refreshFailure;
+    if (!this.dialog && !notice && !this.conversationOpen) {
       this.footerRow = layout.footerRow;
       this.footerItems = layout.footerItems;
     }
@@ -710,11 +718,7 @@ export class SessionsView implements Component {
       const selectedRow = layout.rowTargets.findIndex((target) => target?.kind === "session" && target.id === selected?.id);
       if (overlay.bounds && selectedRow >= overlay.bounds.start && selectedRow <= overlay.bounds.end) this.selectedRowAnimating = false;
     }
-    const final = this.conversationOpen || model.workspace?.panel ? withFooter : this.message
-      ? replaceFooter(withFooter, this.message, this.theme)
-      : this.flash
-        ? replaceFooter(withFooter, this.flash.text, this.theme)
-        : withFooter;
+    const final = this.conversationOpen || model.workspace?.panel || !notice ? withFooter : replaceFooter(withFooter, notice, this.theme);
     return limitRows(final, height, width, this.theme);
   }
 
@@ -873,7 +877,7 @@ export class SessionsView implements Component {
     const workingAt = this.conversationWorking ? (this.actions.now?.() ?? Date.now()) : undefined;
     const transcript = target ? this.conversationReader.render(width, transcriptHeight - (workingAt === undefined ? 0 : 1), this.theme) : [];
     const layout = renderConversationPane({ width, height, title, transcript, transcriptHeight, workingAt,
-      status: this.message ?? this.flash?.text ?? reason ?? (this.conversationReader.newMessages ? `New messages ${glyphs.down} ${glyphs.pendingStep} End Latest` : `${this.conversationFocus === "fleet" ? "Fleet focused" : "Conversation focused"} ${glyphs.pendingStep} Tab Focus ${glyphs.pendingStep} PgUp/PgDn Read ${glyphs.pendingStep} c Hide`), actions, focusedAction: this.conversationFocus }, this.theme);
+      status: this.message ?? this.flash?.text ?? this.refreshFailure ?? reason ?? (this.conversationReader.newMessages ? `New messages ${glyphs.down} ${glyphs.pendingStep} End Latest` : `${this.conversationFocus === "fleet" ? "Fleet focused" : "Conversation focused"} ${glyphs.pendingStep} Tab Focus ${glyphs.pendingStep} PgUp/PgDn Read ${glyphs.pendingStep} c Hide`), actions, focusedAction: this.conversationFocus }, this.theme);
     this.conversationActionRows = layout.actionRows;
     return [...fleet, ...layout.lines];
   }
