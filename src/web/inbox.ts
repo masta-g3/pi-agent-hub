@@ -5,7 +5,8 @@ import type { SessionSection } from "../core/session-bucket.js";
 import { plainTerminalText } from "../core/terminal-text.js";
 import type { RuntimeSession, SessionAttentionKind, SessionClosure, SessionStatus, WorkflowLensState } from "../core/types.js";
 import { rowLead } from "../core/row-lead.js";
-import { fitRun, fitStepper, runParts, workflowStepper, type StepperPart } from "../core/stepper.js";
+import { activityLabel, fitRun, fitStepper, runParts, workflowStepper, type StepperPart } from "../core/stepper.js";
+import { searchableValues } from "../core/dashboard-filter.js";
 import { unicode } from "../tui/glyphs.js";
 import { contextPercent } from "../core/heartbeat.js";
 import { primaryWorktree } from "../core/worktree.js";
@@ -41,8 +42,16 @@ export interface InboxSession {
   step?: string;
   /** The active step's short code, for the list row. */
   stepShort?: string;
-  /** The producer lens's progress, only with a positive total. */
-  progress?: { completed: number; total: number };
+  /** The live mode's short, which the row names in the step short's place; absent for a stopped session. */
+  mode?: string;
+  /** The producer marks the current step complete. */
+  stepDone?: true;
+  /** The current step's place, from 1; kept when the step is complete. */
+  stepAt?: number;
+  /** The producer's activity in the dashboard board's words (`activityLabel()`). */
+  activity?: string;
+  /** The producer lens's progress, only with a positive total, and its unit. */
+  progress?: { completed: number; total: number; unit?: string };
   /** Archived parents only: the explicit outcome. */
   closure?: SessionClosure;
   steps?: { short: string; state: "done" | "active" | "pending" }[];
@@ -69,13 +78,15 @@ export interface InboxSession {
   runningSubagents: number;
   hiddenChildRequests: number;
   canInteract: boolean;
+  /** The dashboard filter's terms (`searchableValues()`), each bounded on its own; the page matches each apart. */
+  search: string[];
 }
 
 /** One micro row under a parent in the list: the child's DOING, else its task, as `text`. */
 /** The dashboard's stepper, already fitted: a row of toned text parts, each node starting at a `start` part. */
 export interface InboxStepper { label: string; parts: StepperPart[] }
 
-export interface InboxListChild { id: string; name: string; status: SessionStatus; step?: string; text?: string }
+export interface InboxListChild { id: string; name: string; status: SessionStatus; step?: string; mode?: string; stepDone?: true; text?: string }
 
 /** One child in the card's subagent list: what its producer publishes, plain and bounded. */
 export interface InboxChild { id: string; name: string; status: SessionStatus; task?: string; step?: string; age?: string }
@@ -125,6 +136,7 @@ const CARD_LOG = 3;
 const CARD_SUBAGENTS = 24;
 const LIST_CHILDREN = 8;
 const LINE_CHARS = 240;
+const SEARCH_CHARS = 120;
 /**
  * Cells a stepper is fitted to. A list row keeps one line, so it takes what a 360px phone's row holds beside the
  * label column; a card wraps between nodes, so it takes every label of a short plan.
@@ -261,7 +273,23 @@ function directChildren(row: RuntimeSession, descendants: readonly RuntimeSessio
 function listChild(child: RuntimeSession): InboxListChild {
   const step = boundedText(child.workflow?.steps[child.workflow.activeIndex]?.short, 16);
   const text = boundedText((child.workflow?.lens ?? child.lens)?.doing ?? child.taskPreview, ITEM_CHARS);
-  return { id: child.id, name: boundedText(child.agentName ?? child.title, 60) ?? child.id, status: child.status, ...(step ? { step } : {}), ...(text ? { text } : {}) };
+  return { id: child.id, name: boundedText(child.agentName ?? child.title, 60) ?? child.id, status: child.status, ...(step ? { step, ...stepFacts(child) } : {}), ...(text ? { text } : {}) };
+}
+
+/**
+ * The current step's mode and check, as the dashboard's `rosterStep()` draws them: the mode only while the session is
+ * not stopped (`activeWorkflowMode()`), the check only when the producer marks the step complete.
+ */
+function stepFacts(row: RuntimeSession): { mode?: string; stepDone?: true } {
+  const workflow = row.workflow;
+  if (!workflow?.steps[workflow.activeIndex]) return {};
+  const mode = row.status === "stopped" ? undefined : boundedText(workflow.activeMode?.short, 16);
+  return { ...(mode ? { mode } : {}), ...(workflow.currentStepComplete === true ? { stepDone: true as const } : {}) };
+}
+
+/** The dashboard filter's terms, each bounded apart so one long field cannot crowd out repo or stage terms. */
+function searchTerms(row: RuntimeSession): string[] {
+  return [...new Set(searchableValues(row).flatMap((value) => boundedText(value, SEARCH_CHARS) ?? []))];
 }
 
 /** The ticket copy the dashboard shows (`ticketDisplay()`): none for another ticket than the workflow's. */
@@ -374,7 +402,8 @@ function inboxCard(row: RuntimeSession, descendants: readonly RuntimeSession[], 
     section,
     // A subagent's goal is the task its parent gave it.
     ...(ticketCopy ? {} : optional("goal", progress?.goal ?? (row.kind === "subagent" ? row.taskPreview : undefined))),
-    ...optional("doing", lens?.doing),
+    // As the board's recap: the producer's activity when its lens says nothing.
+    ...optional("doing", lens?.doing || activityLabel(row.workflow?.activity)),
     ...optional("done", progress?.done),
     ...optional("next", progress?.next),
     ...(stepper ? { stepper } : {
@@ -440,7 +469,11 @@ function inboxSession(row: RuntimeSession, descendants: readonly RuntimeSession[
     ...optional("subtitle", ticketCopyOf(row), 240),
     ...optional("step", step?.label ?? step?.id, TITLE_CHARS),
     ...optional("stepShort", step?.short, 16),
-    ...(lensProgress && lensProgress.total > 0 ? { progress: { completed: lensProgress.completed, total: lensProgress.total } } : {}),
+    ...(step ? { ...stepFacts(row), stepAt: row.workflow!.activeIndex + 1 } : {}),
+    ...optional("activity", activityLabel(row.workflow?.activity), TITLE_CHARS),
+    ...(lensProgress && lensProgress.total > 0 ? { progress: {
+      completed: lensProgress.completed, total: lensProgress.total, ...optional("unit", lensProgress.unit, 24),
+    } } : {}),
     ...(row.closure ? { closure: row.closure } : {}),
     ...(row.workflow?.steps.length ? { steps: row.workflow.steps.map((item, index) => ({
       short: boundedText(item.short, 16) ?? "",
@@ -472,5 +505,6 @@ function inboxSession(row: RuntimeSession, descendants: readonly RuntimeSession[
     runningSubagents: descendants.filter((child) => child.status === "starting" || child.status === "running").length,
     hiddenChildRequests: descendants.filter((child) => visibleAttention(child) !== undefined).length,
     canInteract: target !== undefined,
+    search: searchTerms(row),
   };
 }

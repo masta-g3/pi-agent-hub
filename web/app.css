@@ -279,6 +279,8 @@ kbd {
 .head > .request { color: var(--warning); }
 .head > .tag, .head > .step, .head > .age { color: var(--muted); }
 .head > .age { min-width: 3ch; text-align: right; }
+/* The live mode names the step in accent, as on the dashboard's roster. */
+.head > .step.mode, .micro .step.mode, .ro-step .mode { color: var(--accent); }
 /* Set by `fitRows()` in web/app.js as the title measures: the model tag, the step, the group, then the age. */
 .head > .fit-probe { flex: none; position: absolute; visibility: hidden; }
 .head.drop-tag > .tag, .head.drop-step > .step, .head.drop-group > .group, .head.drop-age > .age { display: none; }
@@ -299,7 +301,7 @@ kbd {
 .row-value.live { color: var(--success); font-family: var(--mono); font-size: var(--t-xs); }
 .row-value .rec { color: var(--muted); }
 .row-tasks { flex: none; display: inline-flex; align-items: center; gap: var(--s1); color: var(--text); }
-.status-line.drop-tasks .row-tasks { display: none; }
+.status-line.drop-tasks .row-tasks, .status-line.drop-unit .row-tasks .unit { display: none; }
 .one-line { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 /* A workflow step's nodes under its name (the dashboard's stepper; `.stepper` here is the answer form). A list row keeps one line; a card wraps between nodes. */
 .step-name { color: var(--accent); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
