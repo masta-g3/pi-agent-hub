@@ -57,7 +57,7 @@ const QUESTION = { toolCallId: "call-1", params: { questions: [{ question: "Whic
 
 function reset(sessions) {
   world = {
-    sessions, branches: new Map(), pending: new Map(), busy: new Set(), calls: [], hold: undefined, fail: undefined, extraItems: [],
+    sessions, branches: new Map(), pending: new Map(), busy: new Set(), calls: [], opens: [], hold: undefined, fail: undefined, extraItems: [],
     skills: [], noShortcuts: false, usage: undefined, record: false, said: new Map(), modelError: undefined, bridges: new Map(),
     models: [
       { provider: "anthropic", id: "claude-opus-4-5", name: "Claude Opus 4.5", levels: ["off", "minimal", "low", "medium", "high", "xhigh"] },
@@ -144,6 +144,8 @@ web = createWebServer({
     return written(() => { world.sessions = world.sessions.map((row) => row.id === id ? { ...row, acknowledgedAt: Date.now(), ...(requestId ? { dismissedRequestId: requestId } : {}) } : row); });
   },
   async touch() {},
+  // Kept apart from `calls`: the user's own opens stamp quietly beside every other check's writes.
+  async open(id, expected) { world.opens.push(`${id}:${expected.piSessionId}`); },
   // Read at each detail, so a check can run without one.
   get shortcuts() { return world.noShortcuts ? [] : [{ key: "c", send: "/skill:commit", label: "Commit" }]; },
   async runShortcut(target, key, send) { world.calls.push(`shortcut:${target.managedId}:${key}:${send}`); },
@@ -670,6 +672,109 @@ check("a list row shows its step's nodes under the step's name, or an 8-cell tas
   assert.equal(await page.locator("[style]").count(), 0, "no inline style attribute");
 });
 
+/** The computed color of `var(--accent)` on this page. */
+const accentColor = (page) => page.evaluate(() => {
+  const probe = document.createElement("i"); probe.style.color = "var(--accent)"; document.body.append(probe);
+  const value = getComputedStyle(probe).color; probe.remove();
+  return value;
+});
+const MODE_STEPS = [{ id: "plan-md", short: "PL" }, { id: "execute", short: "EX" }, { id: "review", short: "RV" }];
+const AUTO = { id: "auto", short: "AUTO", label: "Autopilot" };
+
+check("a live mode names the step in accent on the title, readout and micro row, checked when the step is complete", async (page) => {
+  const done = { steps: MODE_STEPS, activeIndex: 1, updatedAt: 1, activeMode: AUTO, currentStepComplete: true };
+  reset([
+    session("m", { title: "Mode row", status: "running", workflow: done }),
+    // With a stepper the title still names the mode, as the dashboard keeps it.
+    session("n", { title: "Mode nodes", status: "running", workflow: { ...done, currentStepComplete: false, lens: { stages: LENS.stages } } }),
+    session("s", { title: "Stopped mode", status: "stopped", workflow: done }),
+    session("k", { kind: "subagent", parentId: "m", status: "running", agentName: "kid", piSessionId: undefined, interaction: undefined, workflow: { ...done, activeMode: { id: "fix", short: "FIX" }, currentStepComplete: false } }),
+  ]);
+  await open(page);
+  // The stopped row sits in the folded QUIET tier.
+  await page.getByRole("button", { name: /^QUIET/u }).click();
+  const accent = await accentColor(page);
+  const step = rowOf(page, "Mode row").locator(".head > .step");
+  assert.equal(await step.textContent(), "AUTO✓");
+  assert.equal(await step.evaluate((el) => getComputedStyle(el).color), accent);
+  assert.equal(await rowOf(page, "Mode nodes").locator(".head > .step").textContent(), "AUTO");
+  await rowOf(page, "Mode nodes").locator(".step-nodes").waitFor();
+  // A stopped session has no live mode: the step short, checked, in the muted tone.
+  const stopped = rowOf(page, "Stopped mode").locator(".head > .step");
+  assert.equal(await stopped.textContent(), "EX✓");
+  assert.notEqual(await stopped.evaluate((el) => getComputedStyle(el).color), accent);
+  await press(page, rowOf(page, "Mode row").getByRole("button", { name: "Mode row: subagents" }));
+  const micro = microsOf(page, "Mode row").first().locator(".step");
+  assert.equal(await micro.textContent(), "FIX");
+  assert.equal(await micro.evaluate((el) => getComputedStyle(el).color), accent);
+  // The readout keeps the step's place when the step is complete.
+  await open(page, "/#/s/m");
+  const ro = page.locator(".readout [data-fact=step]");
+  await ro.waitFor();
+  assert.equal(await ro.textContent(), "AUTO✓ 2/3");
+  assert.equal(await ro.locator(".mode").evaluate((el) => getComputedStyle(el).color), accent);
+  await open(page, "/#/s/s");
+  await page.locator(".readout [data-fact=step]").waitFor();
+  assert.equal(await page.locator(".readout [data-fact=step]").textContent(), "EX✓ 2/3");
+});
+
+check("a board card without step nodes or a status line shows the producer's activity with its pass", async (page) => {
+  const quiet = (id, title, activeIndex, activity) => session(id, { title, status: "running", workflow: { steps: MODE_STEPS, activeIndex, updatedAt: 1, activity } });
+  reset([quiet("a", "Hub Quality Audit", 2, { id: "rv", label: "Reviewing changes", pass: 2 }), quiet("b", "First pass", 0, { id: "wr", label: "Writing plan", pass: 1 }),
+    session("c", { title: "Asks", status: "waiting", ...attention("question", "rq", "Which one?"), workflow: { steps: MODE_STEPS, activeIndex: 1, updatedAt: 1, activity: { id: "x", label: "Hidden" } } })]);
+  await page.setViewportSize({ width: 1200, height: 900 });
+  await open(page, "/#/board");
+  const card = (title) => page.locator(".board .row", { has: page.locator(".title", { hasText: title }) });
+  await card("Hub Quality Audit").locator(".recap").waitFor();
+  assert.equal(await card("Hub Quality Audit").locator(".status-line").textContent(), "Reviewing changes (pass 2)");
+  assert.equal(await card("First pass").locator(".status-line").textContent(), "Writing plan");
+  // A recap is still text: no live flash, and it starts at the card's edge like a status value.
+  const recap = await card("First pass").locator(".recap").evaluate((el) => ({ animation: getComputedStyle(el).animationName, offset: el.querySelector(".one-line").getBoundingClientRect().left - el.getBoundingClientRect().left }));
+  assert.deepEqual(recap, { animation: "none", offset: 0 });
+  // A request keeps the line.
+  assert.equal(await card("Asks").locator(".recap").count(), 0);
+  assert.equal(await card("Asks").locator(".row-value").first().textContent(), "Which one?");
+  // The list row keeps its own status line: no activity there.
+  await open(page);
+  await rowOf(page, "Hub Quality Audit").waitFor();
+  assert.equal(await page.locator(".recap").count(), 0);
+});
+
+check("the readout and the row's task count name the lens unit when there is no workflow rail", async (page) => {
+  reset([session("u", { title: "Run", status: "running", lens: { doing: "Running tickets", progress: { completed: 2, total: 6, unit: "committed" } } }),
+    session("w", { title: "Railed", status: "running", workflow: { ...WORKFLOW, lens: { ...LENS, stages: undefined } } })]);
+  await page.setViewportSize({ width: TABLET, height: 900 });
+  await open(page);
+  await rowOf(page, "Run").locator(".row-tasks .unit").waitFor();
+  assert.equal(await rowOf(page, "Run").locator(".row-tasks .count").textContent(), "2/6 committed");
+  assert.equal(await rowOf(page, "Run").locator(".row-tasks").getAttribute("aria-label"), "2 of 6 committed");
+  assert.equal(await rowOf(page, "Railed").locator(".row-tasks .count").textContent(), "3/8");
+  // A phone row keeps the count and drops the unit before the meter.
+  await page.setViewportSize(VIEWPORT);
+  await rowOf(page, "Run").locator(".row-tasks .unit").waitFor({ state: "hidden" });
+  assert.equal(await rowOf(page, "Run").locator(".row-tasks").isVisible(), true);
+  await open(page, "/#/s/u");
+  await page.locator(".readout [data-fact=tasks]").waitFor();
+  assert.equal(await page.locator(".readout [data-fact=tasks] .count").textContent(), "2/6 committed");
+});
+
+check("search finds a row by repo name, lens DOING, a stage label or the activity, as the dashboard filter does", async (page) => {
+  reset([
+    session("r", { title: "Repo row", status: "running", cwd: "/src/zebra-repo" }),
+    session("d", { title: "Doing row", status: "running", workflow: { ...WORKFLOW, lens: { doing: "Polishing gizmos" } } }),
+    session("g", { title: "Stage row", status: "running", workflow: { ...WORKFLOW, lens: { stages: [{ label: "calibrate", state: "active" }] } } }),
+    session("a", { title: "Activity row", status: "running", workflow: { ...WORKFLOW, activity: { id: "x", label: "Juggling" } } }),
+  ]);
+  await open(page);
+  await rowOf(page, "Repo row").waitFor();
+  for (const [term, title] of [["zebra", "Repo row"], ["gizmos", "Doing row"], ["calibrate", "Stage row"], ["juggling", "Activity row"]]) {
+    await searchFor(page, term);
+    await rowOf(page, title).waitFor();
+    assert.deepEqual(await page.locator(".row .title").allTextContents(), [title], term);
+    await removeChip(page, `Search: ${term}`);
+  }
+});
+
 check("card and skill text cannot become HTML", async (page) => {
   const evil = "<img src=x onerror=\"window.hacked = 1\">\u001b[31m";
   reset([session("a", { workflow: { ...WORKFLOW, lens: { ...LENS, doing: `${evil}${"z".repeat(400)}`, list: { ...LENS.list, items: [{ state: "active", text: evil }] } } } })]);
@@ -888,6 +993,47 @@ check("a pending question shows once, as the answer form", async (page) => {
   // Once answered, the question is history.
   await page.locator(".turn.is-question").waitFor({ timeout: 3_000 });
 });
+
+/** A question with an explicit Recommended marker and a single trailing catch-all, as the dashboard folds it. */
+const MARKED = { toolCallId: "call-m", params: { questions: [{ question: "Which approach?", header: "Approach", options: [
+  { label: "Integration branch, serial, one ticket at a time (Recommended)", description: "Serial" }, { label: "Directly on main", description: "" }, { label: "Tell me what to change", description: "" }] }] } };
+/** The typed field shares the catch-all option's row: their boxes overlap vertically. */
+async function sameRow(option, typed) {
+  const [a, b] = [await option.boundingBox(), await typed.boundingBox()];
+  assert.ok(a && b && b.y < a.y + a.height && a.y < b.y + b.height, `typed field on the catch-all's row: ${JSON.stringify([a, b])}`);
+}
+
+for (const [where, chat] of [["list card", false], ["chat form", true]]) {
+  check(`the ${where} shows a Recommended badge and keeps the catch-all on the typed answer's row`, async (page) => {
+    for (const typing of [false, true]) {
+      reset([session("a", { status: "waiting", ...attention("question", "r1", "Which approach?") })]);
+      world.pending.set("a", [MARKED]);
+      say("a", "user", "Start");
+      if (chat) await openChat(page); else await open(page);
+      const form = page.locator(chat ? "#app .question" : ".stepper");
+      await form.getByText("Integration branch, serial, one ticket at a time", { exact: true }).waitFor();
+      assert.equal(await page.getByText(/\(Recommended\)/u).count(), 0, "no raw marker");
+      assert.deepEqual(await form.locator(".badge").allTextContents(), ["Recommended"]);
+      const catchAll = chat ? form.locator(".option", { hasText: "Tell me what to change" }) : form.getByRole("button", { name: /^Tell me what to change/u });
+      const typed = form.getByLabel("Type an answer");
+      await sameRow(catchAll, typed);
+      // A long label gives way before the badge on a phone.
+      if (!chat) {
+        await page.setViewportSize({ width: 340, height: 800 });
+        const badge = form.locator(".badge");
+        const [box, option] = [await badge.boundingBox(), await badge.locator("xpath=..").boundingBox()];
+        assert.ok(box && option && box.width > 0 && box.x + box.width <= option.x + option.width, `badge inside its option: ${JSON.stringify([box, option])}`);
+        await page.setViewportSize(VIEWPORT);
+      }
+      if (typing) await typed.fill("Use a release branch"); else await catchAll.click();
+      await page.getByRole("button", { name: "Send answer" }).click();
+      await page.getByText(/^Accepted/u).waitFor();
+      assert.deepEqual(world.calls.filter((call) => call.startsWith("answer:")), [typing
+        ? 'answer:a:call-m:[{"questionIndex":0,"kind":"custom","text":"Use a release branch"}]'
+        : 'answer:a:call-m:[{"questionIndex":0,"kind":"option","optionIndex":2}]']);
+    }
+  });
+}
 
 check("typed text and focus in the composer survive live updates", async (page) => {
   reset([session("a")]);
@@ -2327,25 +2473,17 @@ check("with the summary open at 390, 760 and 1440, state, step, tasks, context a
     assert.deepEqual(await factOwners(page), { state: ["readout"], step: ["readout"], tasks: ["readout"], context: ["readout"], model: ["readout"] }, `at ${width}`);
     // The summary repeats none of them, in words either.
     const text = await summary.locator(".card-body").textContent();
-    for (const repeat of ["Working", "5/8", "43%", "opus4.5", "claude-opus-4-5", "STEP", "TASKS", "CTX", "CONTEXT", "SAID"]) assert.equal(text.includes(repeat), false, `${repeat} in the summary at ${width}`);
+    for (const repeat of ["Working", "5/8", "43%", "opus4.5", "claude-opus-4-5", "STEP", "TASKS", "CTX", "CONTEXT", "SAID", "FOC", "Focus"]) assert.equal(text.includes(repeat), false, `${repeat} in the summary at ${width}`);
+    // The readout owns the mode: its short in the step's place, its name as the title.
+    const step = page.locator(".readout [data-fact=step]");
+    assert.equal(await step.locator(".mode").textContent(), "FOC");
+    assert.equal(await step.getAttribute("title"), "Focus");
     // WHERE is printed text: no element inside it has a border.
     const where = summary.locator(".card-field", { hasText: "WHERE" });
-    assert.match(await where.textContent(), /✓PL ●EX ·RV.*Focus.*tmp · ⎇ main/u);
+    assert.match(await where.textContent(), /✓PL ●EX ·RV.*tmp · ⎇ main/u);
     // The step's nodes are the stepper's, under the step's name, not WHERE's; they replace a lens summary too.
     assert.equal(await where.getByText("build").count(), 0);
     assert.equal(await summary.locator(".card-field", { has: page.locator(".step-name") }).textContent(), "EX◉ build· verify");
-    // A separator shows only between parts on one line, never at a line's end or start, also when the stages wrap.
-    for (const narrow of [undefined, "110px"]) {
-      const lines = await where.locator(".card-where").evaluate(async (el, w) => {
-        if (w) { el.style.width = w; await new Promise((done) => requestAnimationFrame(done)); }
-        const edge = el.getBoundingClientRect().left;
-        const parts = [...el.querySelectorAll(".where-part")].map((part) => { const box = part.getBoundingClientRect(); return { top: Math.round(box.top), left: box.left }; });
-        el.style.width = "";
-        return parts.map((part, index) => ({ starts: index === 0 || part.top !== parts[index - 1].top, sepShown: part.left >= edge - 0.5 }));
-      }, narrow);
-      for (const line of lines) assert.equal(line.sepShown, !line.starts, `separator at ${width} ${narrow ?? ""}: ${JSON.stringify(lines)}`);
-      if (narrow) assert.ok(lines.filter((line) => line.starts).length > 1, "the parts wrapped");
-    }
     // A part longer than the line wraps inside itself: nothing is cut off.
     const cut = await where.locator(".card-where").evaluate(async (el) => {
       el.style.width = "120px";
@@ -2361,6 +2499,33 @@ check("with the summary open at 390, 760 and 1440, state, step, tasks, context a
     // Labels sit in one fixed column.
     const columns = await summary.locator(".card-field > .card-label").evaluateAll((labels) => [...new Set(labels.map((label) => Math.round(label.nextElementSibling.getBoundingClientRect().left)))]);
     assert.equal(columns.length, 1, `one value column at ${width}: ${columns}`);
+    if (width < TABLET) await page.keyboard.press("Escape");
+  }
+});
+
+check("WHERE shows a separator only between parts on one line, never at a line's end or start, also when the stages wrap", async (page) => {
+  // A lens without a workflow position keeps its stages, pass and summary on WHERE: two parts.
+  reset([session("a", { status: "running", lens: { ...LENS, list: undefined, pass: 2, summary: "phase 1/2 · build" }, worktreeBranch: "main" })]);
+  for (const width of [390, TABLET, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    await open(page, "/#/s/a");
+    await page.locator(".ro-summary").waitFor();
+    if (width < 1440) await page.locator(".ro-summary").click();
+    const summary = width < TABLET ? card(page) : host(page);
+    const where = summary.locator(".card-field", { hasText: "WHERE" });
+    await where.waitFor();
+    // A separator shows only between parts on one line, never at a line's end or start, also when the stages wrap.
+    for (const narrow of [undefined, "110px"]) {
+      const lines = await where.locator(".card-where").evaluate(async (el, w) => {
+        if (w) { el.style.width = w; await new Promise((done) => requestAnimationFrame(done)); }
+        const edge = el.getBoundingClientRect().left;
+        const parts = [...el.querySelectorAll(".where-part")].map((part) => { const box = part.getBoundingClientRect(); return { top: Math.round(box.top), left: box.left }; });
+        el.style.width = "";
+        return parts.map((part, index) => ({ starts: index === 0 || part.top !== parts[index - 1].top, sepShown: part.left >= edge - 0.5 }));
+      }, narrow);
+      for (const line of lines) assert.equal(line.sepShown, !line.starts, `separator at ${width} ${narrow ?? ""}: ${JSON.stringify(lines)}`);
+      if (narrow) assert.ok(lines.filter((line) => line.starts).length > 1, "the parts wrapped");
+    }
     if (width < TABLET) await page.keyboard.press("Escape");
   }
 });
@@ -2639,6 +2804,89 @@ const KIDS = () => [
 ];
 const subs = (page) => page.locator(".subs-panel:visible");
 
+check("the user's own open stamps once with the displayed conversation; reload, Back, Forward and refreshes never stamp", async (page) => {
+  reset([session("a", { title: "Alpha", status: "running" }), session("b", { title: "Beta", status: "running" })]);
+  await open(page);
+  // Phone: a row navigates through its own link.
+  await rowOf(page, "Alpha").locator(".row-main").click();
+  await page.locator(".band-name", { hasText: "Alpha" }).waitFor();
+  await assertSoon(() => assert.deepEqual(world.opens, ["a:pi-a"]));
+  // Reload, Back, Forward, a restored URL and the detail poll are reads.
+  await page.reload();
+  await page.locator(".band-name", { hasText: "Alpha" }).waitFor();
+  await page.goBack();
+  await rowOf(page, "Beta").waitFor();
+  await page.goForward();
+  await page.locator(".band-name", { hasText: "Alpha" }).waitFor();
+  await open(page, "/#/s/b");
+  await page.locator(".band-name", { hasText: "Beta" }).waitFor();
+  await page.waitForTimeout(1_800);
+  assert.deepEqual(world.opens, ["a:pi-a"]);
+
+  // Split: a row switches sessions through `openSession()`, with the row's own conversation.
+  world.opens = [];
+  await desktop(page, async (wide) => {
+    await open(wide, "/#/s/a");
+    await wide.locator("#app .band-name", { hasText: "Alpha" }).waitFor();
+    change(() => { world.sessions = world.sessions.map((row) => row.id === "b" ? { ...row, piSessionId: "pi-b2" } : row); });
+    await wide.locator("#side .row-main", { hasText: "Beta" }).click();
+    await wide.locator("#app .band-name", { hasText: "Beta" }).waitFor();
+    await assertSoon(() => assert.deepEqual(world.opens, ["b:pi-b2"]));
+  });
+});
+
+check("a micro row opens its subagent without a stamp, and Open parent stamps the parent", async (page) => {
+  reset(LIST_KIDS());
+  await open(page);
+  await press(page, rowOf(page, "Project Notes").getByRole("button", { name: "Project Notes: subagents" }));
+  await press(page, microsOf(page, "Project Notes").first());
+  await page.waitForURL(/#\/s\/p\/a\/k1$/u);
+  await page.getByText("Read only").waitFor();
+  await page.waitForTimeout(200);
+  assert.deepEqual(world.opens, []);
+  await page.getByRole("button", { name: "Open parent" }).click();
+  await page.locator(".band-name", { hasText: "Project Notes" }).waitFor();
+  await assertSoon(() => assert.deepEqual(world.opens, ["p:pi-p"]));
+});
+
+check("a palette session entry, the next request and a board card each stamp once; a fork the list does not show yet is not stamped", async (page) => {
+  reset([session("a", { title: "Auth fix" }), session("b", { title: "Billing" }), session("q", { title: "First ask", status: "waiting", ...attention("ready", "r1", "One") })]);
+  await open(page, "/#/s/a");
+  await reply(page).waitFor();
+  assert.deepEqual(world.opens, [], "a restored URL does not stamp");
+  await page.locator(".chat-band").getByRole("button", { name: "Search" }).click();
+  await palField(page).fill("bill");
+  await palItem(page, /Billing/u).click();
+  await page.locator(".band-name", { hasText: "Billing" }).waitFor();
+  await assertSoon(() => assert.deepEqual(world.opens, ["b:pi-b"]));
+  await press(page, page.locator(".chat-band .next-request"));
+  await page.locator(".band-name", { hasText: "First ask" }).waitFor();
+  await assertSoon(() => assert.deepEqual(world.opens, ["b:pi-b", "q:pi-q"]));
+
+  world.opens = [];
+  reset(BOARD_FLEET());
+  await page.setViewportSize({ width: 810, height: 900 });
+  await open(page, "/#/board");
+  await lanes(page).nth(1).getByText("Project Notes").click();
+  await page.locator(".chat-band .band-name", { hasText: "Project Notes" }).waitFor();
+  await assertSoon(() => assert.deepEqual(world.opens, ["notes:pi-notes"]));
+
+  // The fork route answers before the snapshot lists the fork: no stamp is sent for a row the page cannot name.
+  world.opens = [];
+  reset([session("a", { title: "Project Notes" })]);
+  await page.setViewportSize(VIEWPORT);
+  await open(page, "/#/s/a");
+  await reply(page).waitFor();
+  stall();
+  await page.locator(".chat-band").getByRole("button", { name: "Search" }).click();
+  await palItem(page, /^Fork…/u).click();
+  await palette(page).getByRole("button", { name: "Fork", exact: true }).click();
+  await page.waitForFunction(() => /^#\/s\/fork\d+$/u.test(location.hash));
+  resume();
+  await page.waitForTimeout(300);
+  assert.deepEqual(world.opens, []);
+});
+
 check("↳N opens the subagent list; a child opens read only with its readout and conversation, and back returns", async (page) => {
   reset([session("a", { status: "running" }), ...KIDS()]);
   world.busy.add("a");
@@ -2842,15 +3090,16 @@ check("a parent's gutter key unfolds its subagents; a micro row opens the child 
   await page.waitForFunction(() => !document.querySelector(".micro"));
 });
 
-check("a waiting subagent says Waiting in its micro row and the panel, with no stripe or plate", async (page) => {
+check("a waiting subagent shows its request in its micro row and Waiting in the panel, with no stripe or plate", async (page) => {
   reset(LIST_KIDS());
   await open(page);
   const parent = rowOf(page, "Project Notes");
   await press(page, parent.getByRole("button", { name: "Project Notes: subagents" }));
   const waiting = microsOf(page, "Project Notes").filter({ hasText: "asker" });
   await waiting.waitFor();
-  assert.equal(await waiting.locator(".sr").textContent(), "Waiting, ");
-  assert.equal(await waiting.locator(".glyph").textContent(), "◐");
+  // As the dashboard's micro row: the child's own request replaces its state glyph.
+  assert.equal(await waiting.locator(".sr").textContent(), "Question, ");
+  assert.equal(await waiting.locator(".glyph.request").textContent(), "?");
   const [stripe, plate] = await waiting.evaluate((el) => [getComputedStyle(el).borderLeftWidth, getComputedStyle(el).backgroundColor]);
   assert.equal(stripe, "0px");
   assert.equal(plate, "rgba(0, 0, 0, 0)");
@@ -3855,6 +4104,73 @@ check("a phone gets no board: the palette says why and #/board shows the list", 
   await open(page, "/#/board");
   await page.locator(".row .title", { hasText: "Spec web" }).waitFor();
   assert.equal(await lanes(page).count(), 0);
+});
+
+const LIFECYCLE = (state) => ({ worktreeLifecycle: { version: 1, recordId: "r", producer: "rules", revision: 1, updatedAt: 1,
+  repositories: [{ sourcePath: "/src/hub", worktreePath: "/work/hub", branch: "feat/markers", role: "primary", state }] } });
+const MARKED_FLEET = () => [
+  session("hub", { title: "Hub Quality Audit", status: "running", cwd: "/src/hub", unopened: true, orchestration: { ticketIds: ["audit-003"] }, additionalCwds: ["/src/docs"],
+    workflow: FLOW(1), ...LIFECYCLE("awaiting-merge") }),
+  session("runner", { kind: "subagent", parentId: "hub", status: "running", agentName: "ticket-runner", piSessionId: undefined, interaction: undefined,
+    workflow: { ...FLOW(2), ticketId: "audit-003" } }),
+  session("asker", { kind: "subagent", parentId: "hub", status: "waiting", agentName: "helper", piSessionId: undefined, interaction: undefined, ...attention("blocked", "r-kid", "Which CDN?") }),
+  // Nested under the runner: never a micro row of the parent, so its request stays hidden.
+  session("nested", { kind: "subagent", parentId: "runner", status: "waiting", agentName: "deep", piSessionId: undefined, interaction: undefined, ...attention("question", "r-deep", "Deep?") }),
+  session("check", { title: "Check Pending", status: "running", cwd: "/src/web", ...LIFECYCLE("check-needed") }),
+];
+const hubHead = (page) => page.locator(".row", { hasText: "Hub Quality Audit" }).locator(".head");
+
+check("rows show the dashboard's title markers; new only outside the NEW heading; micro rows name runners and child requests; WHERE names merge", async (page) => {
+  reset(MARKED_FLEET());
+  await open(page);
+  await hubHead(page).waitFor();
+  // Under the NEW heading the heading says new; the markers follow the title, before the fill.
+  assert.deepEqual(await hubHead(page).evaluate((head) => [...head.children].map((el) => el.className).slice(0, 6)), ["glyph live", "title", "wt-mark", "mark", "mark mono", "fill"]);
+  assert.deepEqual(await hubHead(page).locator("[role=img]").evaluateAll((all) => all.map((el) => [el.textContent, el.getAttribute("aria-label")])),
+    [["⇡", "worktree awaiting merge"], ["⊛", "orchestrator"], ["⧉2", "2 repositories"]]);
+  assert.equal(await page.locator(".row", { hasText: "Check Pending" }).locator(".wt-mark.warn").textContent(), "⚠");
+  // Folded: both child requests are hidden.
+  assert.equal(await hubHead(page).locator(".request").textContent(), "?2 child");
+  await page.getByRole("button", { name: "Hub Quality Audit: subagents" }).click();
+  const micro = page.locator(".micro-list .micro");
+  await micro.first().waitFor();
+  assert.deepEqual(await micro.locator(".micro-name").allTextContents(), ["⊛ audit-003", "helper"]);
+  assert.equal(await micro.nth(1).locator(".glyph.request").textContent(), "!");
+  // The shown child's request is no longer counted; the nested one still is.
+  assert.equal(await hubHead(page).locator(".request").textContent(), "?1 child");
+  // A runner is found by the ticket its micro row shows: folded, the search reveals only the matching child.
+  await page.getByRole("button", { name: "Hub Quality Audit: subagents" }).click();
+  await searchFor(page, "audit-003");
+  assert.deepEqual(await micro.locator(".micro-name").allTextContents(), ["⊛ audit-003"]);
+  // Repo grouping has no NEW heading, so the row says new; so does a board card.
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await open(page);
+  await hubHead(page).waitFor();
+  assert.equal(await hubHead(page).locator(".new").count(), 0);
+  await page.keyboard.press("v");
+  await page.locator(".repo-head").first().waitFor();
+  assert.equal(await hubHead(page).locator(".new").textContent(), "new");
+  await open(page, "/#/board");
+  await lanes(page).first().waitFor();
+  assert.equal(await page.locator(".board .row", { hasText: "Hub Quality Audit" }).locator(".new").textContent(), "new");
+  // WHERE names the worktree's state and the repo count.
+  await page.setViewportSize(VIEWPORT);
+  await open(page, "/#/s/hub");
+  await page.locator(".ro-summary").click();
+  assert.equal((await card(page).locator(".where-place").textContent()).trim(), "hub ⧉2 · ⇡ merge feat/markers");
+  await page.keyboard.press("Escape");
+  // At 340 the title keeps its readable minimum and the line does not scroll sideways.
+  await page.setViewportSize({ width: 340, height: 800 });
+  await open(page);
+  await hubHead(page).waitFor();
+  const fit = await hubHead(page).evaluate((head) => {
+    const title = head.querySelector(".title");
+    const probe = document.createElement("span");
+    probe.className = "title fit-probe"; probe.textContent = "0".repeat(12); head.append(probe);
+    const twelve = probe.getBoundingClientRect().width; probe.remove();
+    return { room: title.clientWidth + 0.5 >= Math.min(title.scrollWidth, twelve), over: head.scrollWidth - head.clientWidth, page: document.documentElement.scrollWidth - innerWidth };
+  });
+  assert.deepEqual(fit, { room: true, over: 0, page: 0 });
 });
 
 check("v groups the list by repo with counts; the chip removes it; search still narrows; tier order holds inside a repo", async (page) => {

@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { formatQuestionText, createQuestionDialog, handleQuestionInput, renderQuestionPanel } from "../src/tui/question-dialog.js";
+import { createQuestionDialog, handleQuestionInput, renderQuestionPanel } from "../src/tui/question-dialog.js";
+import { formatQuestionText } from "../src/core/question-text.js";
 import type { PendingQuestion } from "../src/core/session-interaction.js";
 
 const target = { managedId: "s", piSessionId: "pi", instanceId: "instance" };
