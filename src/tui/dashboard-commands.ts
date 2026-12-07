@@ -4,6 +4,7 @@ import { answerUnavailableReason, type SessionInteractionState } from "../core/s
 import type { DashboardShortcut } from "../core/dashboard-shortcuts.js";
 import { matchesFilter } from "../core/session-tree.js";
 import { sessionClosure } from "../core/session-bucket.js";
+import { isUnread } from "../core/unread.js";
 import { parseDashboardFilter } from "../core/dashboard-filter.js";
 import { nextSkill } from "../core/skill-reply.js";
 import type { RuntimeSession, SessionStatus } from "../core/types.js";
@@ -732,11 +733,7 @@ function restoreAvailability(session: RuntimeSession): Availability {
 }
 
 function markReadAvailability(session: RuntimeSession, input: DashboardCommandInput): Availability {
-  const activeRequest = input.attentionRequests?.some((request) => request.sessionId === session.id);
-  const unreadAttention = (session.status === "waiting" || session.status === "idle")
-    && session.acknowledgedAt === undefined && session.context?.attention !== undefined;
-  const waitingUnread = session.status === "waiting" && session.acknowledgedAt === undefined;
-  if (!unreadAttention && !waitingUnread && !activeRequest) return disabled("session has no unread attention");
+  if (!isUnread(session)) return disabled("session has no unread attention");
   return input.capabilities?.acknowledge === true ? enabled() : disabled("acknowledge unavailable");
 }
 

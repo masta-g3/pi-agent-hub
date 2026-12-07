@@ -220,6 +220,7 @@ async function restartManagedSessionFreshImpl(id: string, expected?: ExpectedSes
         ...(session.piSessionId ? { rejectedWorktreePiSessionId: session.piSessionId } : {}),
         worktreeLifecycle: session.worktreeOwnedByHub === true ? session.worktreeLifecycle : undefined,
         acknowledgedAt: undefined,
+        dismissedRequestId: undefined,
         error: undefined,
         activeTheme: undefined,
         closure: undefined,

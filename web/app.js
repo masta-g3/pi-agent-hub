@@ -1701,7 +1701,7 @@ function renderDetail() {
     state.answerFocus = undefined;
     body.querySelector(".block .option input")?.focus();
   }
-  const canRead = Boolean(session.attention) || session.status === "waiting";
+  const canRead = session.unread;
   const next = open ? interaction?.nextSkill : undefined;
   const shortcuts = open ? interaction?.shortcuts ?? [] : [];
   // Mark read binds the conversation and request it shows, so a new request must rebuild the button.

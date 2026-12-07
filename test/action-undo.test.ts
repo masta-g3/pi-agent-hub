@@ -190,3 +190,120 @@ test("z stays literal in the filter, palette, and reply editor", async () => {
   assert.deepEqual(sent, ["z"]);
   assert.equal((await saved("web"))?.bucket, "backlog");
 });
+
+async function beat(id: string, now: number, stateSince: number, attention?: Record<string, unknown>, contextUpdatedAt = now): Promise<void> {
+  await mkdir(heartbeatDir(), { recursive: true });
+  await writeFile(heartbeatPath(id), `${JSON.stringify({
+    managedSessionId: id, cwd: `/tmp/${id}`, piSessionId: "pi-1", state: "waiting", stateSince, updatedAt: now,
+    ...(attention ? { context: { version: 1, updatedAt: contextUpdatedAt, attention } } : {}),
+  })}\n`, "utf8");
+}
+
+test("a session opened before can mark a new question or blocker read, and it leaves NEEDS YOU", async () => {
+  for (const kind of ["question", "blocked"] as const) {
+    const now = Date.now();
+    // Opened at 50, turn ended at 10: the row is idle, and the producer has since asked something new.
+    await beat("api", now, 10, { requestId: `req-${kind}`, kind, text: "Need a decision" });
+    const { controller, view } = await setup([session("api", { piSessionId: "pi-1", acknowledgedAt: 50 })]);
+    await controller.refresh(now);
+    controller.selectSession("api");
+    assert.equal(controller.selected()?.status, "idle");
+    assert.match(text(view), /NEEDS YOU/);
+
+    view.handleInput("a");
+    await until(() => /z Undo · Marked read → api/.test(text(view)));
+    assert.equal((await saved("api"))?.dismissedRequestId, `req-${kind}`);
+    assert.doesNotMatch(text(view), /NEEDS YOU/);
+  }
+});
+
+test("opening a handoff records its ID, so a republished handoff stays read and a new ID shows again", async () => {
+  const now = Date.now();
+  await beat("api", now, 10, { requestId: "req-1", kind: "ready", text: "Review the result" });
+  const { controller, view, calls } = await setup([session("api", { status: "waiting", piSessionId: "pi-1" })]);
+  await controller.refresh(now);
+  controller.selectSession("api");
+  assert.match(text(view), /NEEDS YOU/);
+
+  view.handleInput("\r");
+  await until(() => calls.some((call) => call.startsWith("switch:") || call.startsWith("attach:")));
+  assert.equal((await saved("api"))?.dismissedRequestId, "req-1");
+
+  // Same request, newer context time (a progress note): still read.
+  await beat("api", now + 5_000, 10, { requestId: "req-1", kind: "ready", text: "Review the result", progress: "checks passed" }, now + 5_000);
+  await controller.refresh(now + 5_000);
+  assert.doesNotMatch(text(view), /NEEDS YOU/);
+
+  await beat("api", now + 6_000, 10, { requestId: "req-2", kind: "ready", text: "Review the second result" }, now + 6_000);
+  await controller.refresh(now + 6_000);
+  assert.match(text(view), /NEEDS YOU/);
+});
+
+test("Enter reads an idle handoff without an ID", async () => {
+  const now = Date.now();
+  await beat("api", now, 10, { kind: "ready", text: "Review the result" });
+  const { controller, view, calls } = await setup([session("api", { piSessionId: "pi-1", acknowledgedAt: 50 })]);
+  await controller.refresh(now);
+  controller.selectSession("api");
+  assert.match(text(view), /NEEDS YOU/);
+  view.handleInput("\r");
+  await until(() => calls.some((call) => call.startsWith("switch:") || call.startsWith("attach:")));
+  assert.ok(calls.includes("ack:api"));
+  assert.doesNotMatch(text(view), /NEEDS YOU/);
+});
+
+test("a Mark read that showed no request refuses one that arrived since", async () => {
+  const now = Date.now();
+  await beat("api", now, 10, { requestId: "req-new", kind: "ready", text: "Arrived after the page loaded" });
+  const { controller } = await setup([session("api", { status: "waiting", piSessionId: "pi-1" })]);
+  await controller.refresh(now);
+  await assert.rejects(controller.acknowledgeSession("api", now + 1, undefined, true, { piSessionId: "pi-1" }), /Request changed/);
+  assert.equal((await saved("api"))?.dismissedRequestId, undefined);
+  assert.equal((await saved("api"))?.acknowledgedAt, undefined);
+});
+
+test("opening a question or blocker does not dismiss it", async () => {
+  const now = Date.now();
+  await beat("api", now, 10, { requestId: "req-b", kind: "blocked", text: "Need access" });
+  const { controller, view, calls } = await setup([session("api", { status: "waiting", piSessionId: "pi-1" })]);
+  await controller.refresh(now);
+  controller.selectSession("api");
+  view.handleInput("\r");
+  await until(() => calls.some((call) => call.startsWith("switch:") || call.startsWith("attach:")));
+  assert.equal((await saved("api"))?.dismissedRequestId, undefined);
+  assert.match(text(view), /NEEDS YOU/);
+});
+
+test("Mark read hides a request without an ID on an idle row", async () => {
+  const now = Date.now();
+  await beat("api", now, 10, { kind: "ready", text: "Review the result" });
+  const { controller, view } = await setup([session("api", { piSessionId: "pi-1", acknowledgedAt: 50 })]);
+  await controller.refresh(now);
+  controller.selectSession("api");
+  assert.equal(controller.selected()?.status, "idle");
+  assert.match(text(view), /NEEDS YOU/);
+
+  view.handleInput("a");
+  await until(() => /z Undo · Marked read → api/.test(text(view)));
+  assert.equal((await saved("api"))?.dismissedRequestId, undefined);
+  assert.doesNotMatch(text(view), /NEEDS YOU/);
+});
+
+test("Mark read, then the same request republished, then Undo restores the request", async () => {
+  const now = Date.now();
+  await beat("api", now, 10, { requestId: "req-1", kind: "ready", text: "Review the result" });
+  const { controller, view } = await setup([session("api", { status: "waiting", piSessionId: "pi-1" })]);
+  await controller.refresh(now);
+  controller.selectSession("api");
+
+  view.handleInput("a");
+  await until(() => /z Undo · Marked read → api/.test(text(view)));
+  await beat("api", now + 5_000, 10, { requestId: "req-1", kind: "ready", text: "Review the result" }, now + 5_000);
+  await controller.refresh(now + 5_000);
+  assert.doesNotMatch(text(view), /NEEDS YOU/);
+
+  view.handleInput("z");
+  await until(() => /Undone · Marked read → api/.test(text(view)));
+  assert.equal((await saved("api"))?.dismissedRequestId, undefined);
+  assert.match(text(view), /NEEDS YOU/);
+});

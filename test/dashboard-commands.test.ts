@@ -251,6 +251,16 @@ test("unread idle attention remains acknowledgeable without a live announcement"
   assert.equal(command?.enabled, true);
 });
 
+test("a session read before can mark a new question, blocker or handoff read, and not one already read", () => {
+  for (const kind of ["question", "blocked", "ready"] as const) {
+    const selected = session("seen", { status: "idle", acknowledgedAt: 50, context: { version: 1, updatedAt: 20, attention: { requestId: "req-new", kind, text: "New" } } });
+    const enabledFor = (row: typeof selected) => buildDashboardCommands({ sessions: [row], selectedId: row.id, capabilities: allCapabilities })
+      .find((item) => item.id === "action:seen:mark-read")?.enabled;
+    assert.equal(enabledFor(selected), true, kind);
+    assert.equal(enabledFor({ ...selected, dismissedRequestId: "req-new" }), false, kind);
+  }
+});
+
 test("ordinary idle rows remain non-acknowledgeable without an active request", () => {
   const selected = session("idle", { status: "idle" });
   const commands = buildDashboardCommands({ sessions: [selected], selectedId: selected.id, capabilities: allCapabilities });

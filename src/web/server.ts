@@ -11,7 +11,7 @@ import type { SessionSection } from "../core/session-bucket.js";
 import type { RuntimeSession, SessionBucket, SessionClosure } from "../core/types.js";
 import { accountStale, aggregateUsage, mergeUsageBuckets, USAGE_PERIODS, usagePace, windowExpired, type UsageData, type UsagePeriod } from "../core/usage.js";
 import { formatQuestionText } from "../tui/question-dialog.js";
-import { visibleAttention } from "../tui/render-model.js";
+import { visibleAttention } from "../core/unread.js";
 import { sessionUndo, type RegistryChange, type SessionUndo, type UndoKind } from "../core/session-undo.js";
 import { archiveRefusal, nextSkillRefusal, registryActionRefusal, webActions } from "./commands.js";
 import { boundedText, buildInboxSnapshot, displayTitle, inboxChild, inboxDetail } from "./inbox.js";
@@ -433,7 +433,9 @@ export function createWebServer(deps: WebServerDeps): WebServer {
       const shownPi = typeof body.piSessionId === "string" ? body.piSessionId : undefined;
       // An old card must not dismiss a newer request or another conversation.
       if (session.piSessionId !== shownPi || visibleAttention(session)?.requestId !== shownRequest) throw new HttpError(409, "Request changed; reload the page");
-      return write(res, () => deps.acknowledge(session.id, shownRequest, shownRequest !== undefined, { piSessionId: shownPi }), async () => {}, undoable("read", session, "Marked read"));
+      refuse(session, "mark-read");
+      // An explicit Mark read: it records the request shown, or none, never one inferred later.
+      return write(res, () => deps.acknowledge(session.id, shownRequest, true, { piSessionId: shownPi }), async () => {}, undoable("read", session, "Marked read"));
     }
 
     const target = boundTarget(session, body);
