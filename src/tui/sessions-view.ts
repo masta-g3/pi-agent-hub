@@ -626,6 +626,7 @@ export class SessionsView implements Component {
       webPorts: this.actions.webInbox?.ports(),
       selectedId: snapshot.selectedId,
       visibleRequestCount: this.visibleRequestIds().length,
+      stallMinutes: this.actions.stallMinutes,
       width,
       compactRows: this.conversationOpen,
       filter,

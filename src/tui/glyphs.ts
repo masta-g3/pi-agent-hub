@@ -14,7 +14,7 @@ export const unicode = {
   quoteLeft: "“", quoteRight: "”", dash: "—", range: "–", artifact: "▤", favorite: "★",
   quotaFilled: "▰", quotaEmpty: "▱", series: "█▓▒░", heatmap: "·░▒▓█", tinyBar: "▁", warning: "⚠", approximate: "≈", chartCursor: "▲", deltaDown: "▼", enter: "↵",
   chevronLeft: "‹", chevronRight: "›", atLeast: "≥", note: "✎",
-  requestReady: "✓", requestQuestion: "?", requestBlocked: "!", ticket: "#",
+  requestReady: "✓", requestQuestion: "?", requestBlocked: "!", ticket: "#", stalled: "▲", failed: "×",
 } as const;
 
 type GlyphSet = { readonly [Key in keyof typeof unicode]: string };
@@ -33,7 +33,7 @@ export const ascii: GlyphSet = {
   quoteLeft: '"', quoteRight: '"', dash: "--", range: "-", artifact: "#", favorite: "*",
   quotaFilled: "#", quotaEmpty: "-", series: "#=-.", heatmap: ".:-=#", tinyBar: ".", warning: "!", approximate: "~", chartCursor: "^", deltaDown: "v", enter: "Enter",
   chevronLeft: "<", chevronRight: ">", atLeast: ">=", note: "*",
-  requestReady: "v", requestQuestion: "?", requestBlocked: "!", ticket: "#",
+  requestReady: "v", requestQuestion: "?", requestBlocked: "!", ticket: "#", stalled: "^", failed: "x",
 };
 
 /**
@@ -47,7 +47,7 @@ export const nerd: GlyphSet = {
   spinner: "\u{EE06}\u{EE07}\u{EE08}\u{EE09}\u{EE0A}\u{EE0B}",
   ready: "\u{F42E}", requestReady: "\u{F4A4}", requestQuestion: "\u{F420}", requestBlocked: "\u{F479}",
   expanded: "\u{F47C}", collapsed: "\u{F460}", activeStep: "\u{F192}", ticket: "\u{F412}",
-  worktree: "\u{F418}", worktreeMerge: "\u{F419}", worktreeCheck: "\u{F421}", orchestration: "\u{F52E}",
+  worktree: "\u{F418}", worktreeMerge: "\u{F419}", worktreeCheck: "\u{F421}",
   repos: "\u{F401}", subagents: "\u{EBBA}", artifact: "\u{F4A5}", note: "\u{F448}", favorite: "\u{F51F}",
   pinned: "\u{EBA0}", pin: "\u{EB2B}", abandoned: "\u{F468}", warning: "\u{F421}",
 };

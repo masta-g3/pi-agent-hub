@@ -99,7 +99,7 @@ test("stopped orchestrators and runners keep their markers", () => {
 });
 
 test("the marker outlives title truncation, yields to nothing else, and never overflows", () => {
-  const strip = (line: string) => line.replace(/ ⊛(?= |$)/g, "").replace(/\s+/g, " ").trimEnd();
+  const strip = (line: string) => line.replace(/ ⊛(\d+\/\d+)?(?= |$)/g, "").replace(/\s+/g, " ").trimEnd();
   let sawTruncatedTitle = false;
   for (let width = 30; width <= 160; width += 1) for (const grouping of ["project", "stage"] as const) {
     const parent = orchestrator({ title: "A long orchestrator title that has to be cut", unopened: true, worktreePath: "/tmp/wt", worktreeBranch: "feature" });
@@ -108,14 +108,15 @@ test("the marker outlives title truncation, yields to nothing else, and never ov
     const withMarker = render([session("first"), parent, child], input);
     const line = lineOf(withMarker, "orch");
     for (const each of withMarker.lines) assert.ok(visibleWidth(each) <= width, `${grouping} ${width}: ${stripAnsi(each)}`);
-    assert.match(line, /⎇ ⊛/, `${grouping} ${width}: ${line}`);
+    assert.match(line, /⎇ ⊛\d+\/\d+/, `${grouping} ${width}: ${line}`);
     if (line.includes("…")) sawTruncatedTitle = true;
     const { orchestration: _orchestration, ...unmarked } = parent;
     const without = render([session("first"), unmarked, child], input).lines.map(stripAnsi);
     const rowIndex = (id: string) => withMarker.rowTargets.findIndex(target => target?.kind === "session" && target.id === id);
     withMarker.lines.map(stripAnsi).forEach((each, index) => {
-      // Only the parent title and runner rows change; the title row may cut one more title cell for the marker.
-      if (index === rowIndex("orch") || index === rowIndex("r1")) return;
+      // Only the parent's rows and runner rows change: the title gains its badge and the status line becomes the run.
+      const target = withMarker.rowTargets[index];
+      if (index === rowIndex("r1") || (target && "id" in target && target.id === "orch")) return;
       assert.equal(strip(each), strip(without[index]!), `${grouping} ${width}: ${each}`);
     });
   }
@@ -126,9 +127,9 @@ test("new yields before the orchestration marker", () => {
   let sawDroppedNew = false;
   for (const width of [30, 44, 80, 120, 160]) for (const view of [{ fleetGrouping: "repo" as const }, { grouping: "stage" as const }]) {
     const line = lineOf(render([orchestrator({ title: "Long title ".repeat(40), unopened: true })], { width, ...view }), "orch");
-    assert.match(line, /Long.*… ⊛/, `${width}: ${line}`);
+    assert.match(line, /Long.*… ⊛\d+\/\d+/, `${width}: ${line}`);
     sawDroppedNew ||= !line.includes(" new");
   }
   assert.ok(sawDroppedNew);
-  assert.match(lineOf(render([orchestrator({ title: "Short", unopened: true })], { fleetGrouping: "repo" }), "orch"), /Short ⊛ new/);
+  assert.match(lineOf(render([orchestrator({ title: "Short", unopened: true })], { fleetGrouping: "repo" }), "orch"), /Short ⊛\d+\/\d+ new/);
 });

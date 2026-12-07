@@ -295,7 +295,9 @@ Unlike the mode, the lens is work state: `registry.json` keeps it with the base 
 
 An entry without `activeStep` but with a valid `lens` is a lens-only snapshot, such as an orchestrator's run: Hub carries it as the heartbeat's and the session's top-level `lens`, beside an absent workflow, and keeps it in `registry.json` the same way. The card shows its DOING, a `WHERE` line without a rail (stages, a count naming its `unit`, such as `2/6 committed`, then the summary), and its list, when supplied. Hub invents no step position: the session has no rail, no workflow lane, and stays in `OTHER ACTIVE` on the board. Rules publishes this shape from `set_orchestration`.
 
-An entry can also carry `orchestration: { tickets: [{ id, … }] }`, with or without `activeStep`. Hub reads only the ticket ids: 1–24 unique ids like `web-002`, each at most 80 characters, compared in lowercase; any malformed or repeated id drops the whole field without touching the workflow or lens. The heartbeat carries them as `orchestration: { ticketIds }`, and `registry.json` keeps them like the lens until a fresh heartbeat omits them. A session with ticket ids gets the `⊛` title marker; a direct subagent child whose workflow `ticketId` is one of them shows `⊛ <ticket-id>` in place of its agent name.
+An entry can also carry `orchestration: { tickets: [{ id, … }] }`, with or without `activeStep`. Hub reads only the ticket ids: 1–24 unique ids like `web-002`, each at most 80 characters, compared in lowercase; any malformed or repeated id drops the whole field without touching the workflow or lens. The heartbeat carries them as `orchestration: { ticketIds }`, and `registry.json` keeps them like the lens until a fresh heartbeat omits them. A session with ticket ids gets the `⊛` title badge; a direct subagent child whose workflow `ticketId` is one of them shows `⊛ <ticket-id>` in place of its agent name.
+
+The lens `run` may also carry `tickets` (1–32 entries of `{ id, state, since, title?, step?, blocker?, commit? }`, with `state` one of `queued`, `running`, `gated`, `parked`, `committed`, `since` a millisecond time, and `step` a step short) and `pr: { label, state? }` with `state` one of `open`, `checks-failed`, `merged`. Any malformed ticket drops `tickets` but keeps the nodes. With them, the badge counts committed tickets, the row names the ticket that has waited longest in its step, and the card shows a ticket table; without them Hub reads the same facts from the nodes and the ticket ids, with no times. A direct runner child whose workflow reports a later step than the ticket's overrides the step, and a runner in error marks its ticket failed.
 
 Optional `currentStepComplete: true` marks the current workflow position complete. Earlier positions also show checks; later ones stay pending. These markers show position, not proof that each step ran. Completion does not change runtime status or move the session to another lane.
 
@@ -333,6 +335,7 @@ Optional global config lives at `config.json` under the global state directory:
     "attentionNotify": false,
     "followDefault": false,
     "webAutostart": false,
+    "stallMinutes": { "EX": 45 },
     "shortcuts": [
       {
         "key": "C-n",
@@ -359,6 +362,8 @@ pi-hub config unset worktree-default
 `dashboard.attentionBell` enables a best-effort BEL when a fresh request is delivered externally. It defaults to `false`. Use the unbound **Attention bell: On/Off** action in the `:` palette to persist the setting. BEL remains silent when any attached client is already showing Hub or a request in the fresh batch. Text delivery to other eligible clients still proceeds.
 
 ### Follow view default
+
+`dashboard.stallMinutes` sets how many minutes an orchestrated ticket may stay in one step before its row marks it stalled, by step short. Defaults are `PL` 20, `EX` 30, `RV` 15, `RF` 10 and `CM` 10; each override must be a whole number above 0 for one of those steps, or the config fails to load with an error naming the field. The dashboard reads it at start.
 
 `dashboard.followDefault` opens follow view (`o`) when the dashboard starts and reopens it after the followed session is archived, stopped, or deleted. It defaults to `false`. Use the unbound **Follow view by default: On/Off** action in the `:` palette to persist the setting; the change applies to the running dashboard at once. Pressing `o` to leave follow view keeps it closed until you press `o` again.
 

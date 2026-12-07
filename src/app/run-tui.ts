@@ -17,7 +17,7 @@ import { dashboardThemeForSetting, readDashboardAppearance, effectiveDashboardTh
 import { loadProjectSkillsState, setProjectSkills } from "../skills/attach.js";
 import { listSkillPool } from "../skills/catalog.js";
 import { loadMcpCatalog, loadProjectMcpState, setProjectMcpServers } from "../mcp/config.js";
-import { effectiveDashboardAttentionBell, effectiveDashboardAttentionNotify, effectiveDashboardFollowDefault, effectiveDashboardShortcuts, effectiveDashboardThemePreference, effectiveDashboardWebAutostart, effectiveSkillPoolDirs, effectiveWorktreeDefault, setDashboardAttentionBell, setDashboardFollowDefault, setDashboardThemePreference, setDashboardWebAutostart, setSkillPoolDirs } from "../core/config.js";
+import { effectiveDashboardAttentionBell, effectiveDashboardAttentionNotify, effectiveDashboardFollowDefault, effectiveStallMinutes, effectiveDashboardShortcuts, effectiveDashboardThemePreference, effectiveDashboardWebAutostart, effectiveSkillPoolDirs, effectiveWorktreeDefault, setDashboardAttentionBell, setDashboardFollowDefault, setDashboardThemePreference, setDashboardWebAutostart, setSkillPoolDirs } from "../core/config.js";
 import { publishThemeCommand } from "../core/theme-command.js";
 import { projectStateCwd } from "../core/multi-repo.js";
 import { tmuxChromeFromTheme } from "../core/chrome.js";
@@ -389,6 +389,7 @@ export async function runTui(): Promise<void> {
   const dashboardShortcuts = await effectiveDashboardShortcuts();
   let attentionBellEnabled = await effectiveDashboardAttentionBell();
   let followDefaultEnabled = await effectiveDashboardFollowDefault();
+  const stallMinutes = await effectiveStallMinutes();
   let webAutostartEnabled = await effectiveDashboardWebAutostart();
   let webPorts: number[] = [];
   let webStatusError: string | undefined;
@@ -690,6 +691,7 @@ export async function runTui(): Promise<void> {
     stopTurn: stopSessionRun,
     afterInteractionWrite: (target) => touchSession(target.managedId),
     dashboardShortcuts,
+    stallMinutes,
     async runDashboardShortcut(sessionId, shortcut) {
       const session = controller.snapshot().sessions.find(row => row.id === sessionId);
       const target = session && interactionTarget(session);

@@ -249,6 +249,8 @@ export interface SessionsViewActions {
   sendMessage?: NavigationActions["sendMessage"];
   stopTurn?: NavigationActions["stopTurn"];
   dashboardShortcuts?: readonly DashboardShortcut[];
+  /** Minutes an orchestrated ticket may stay in one step before it reads as stalled. */
+  stallMinutes?: import("../core/run-view.js").StallMinutes;
   runDashboardShortcut?: (sessionId: string, shortcut: DashboardShortcut) => unknown;
   copy?: (text: string) => void;
   now?: () => number;

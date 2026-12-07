@@ -280,7 +280,36 @@ function parseLensRun(value: unknown): WorkflowLens["run"] {
   // The pull request is the one gate, and it ends the run.
   const gates = nodes.flatMap((node, index) => node?.gate ? [index] : []);
   if (!nodes.every(Boolean) || gates.length > 1 || (gates.length && gates[0] !== nodes.length - 1)) return undefined;
-  return { label, nodes: nodes as NonNullable<WorkflowLens["run"]>["nodes"] };
+  const tickets = parseRunTickets(value.tickets);
+  const pr = parseRunPr(value.pr);
+  return { label, nodes: nodes as NonNullable<WorkflowLens["run"]>["nodes"], ...(tickets ? { tickets } : {}), ...(pr ? { pr } : {}) };
+}
+
+const RUN_TICKET_STATES = ["queued", "running", "gated", "parked", "committed"] as const;
+const RUN_PR_STATES = ["open", "checks-failed", "merged"] as const;
+
+/** Any malformed ticket drops the list, so a table never shows part of the run; the nodes stay. */
+function parseRunTickets(value: unknown): NonNullable<WorkflowLens["run"]>["tickets"] {
+  if (!Array.isArray(value) || !value.length || value.length > LENS_STAGES_MAX) return undefined;
+  const tickets = value.map((ticket) => {
+    if (!isObject(ticket)) return undefined;
+    const id = actionText(ticket.id, ORCHESTRATION_ID_MAX);
+    const state = RUN_TICKET_STATES.find((item) => item === ticket.state);
+    if (!id || !state || !nonnegativeFinite(ticket.since)) return undefined;
+    const title = actionText(ticket.title, 80);
+    const step = actionText(ticket.step, 4);
+    const blocker = actionText(ticket.blocker, 60);
+    const commit = actionText(ticket.commit, 16);
+    return { id, state, since: ticket.since, ...(title ? { title } : {}), ...(step ? { step } : {}), ...(blocker ? { blocker } : {}), ...(commit ? { commit } : {}) };
+  });
+  return tickets.every(Boolean) ? tickets as NonNullable<NonNullable<WorkflowLens["run"]>["tickets"]> : undefined;
+}
+
+function parseRunPr(value: unknown): NonNullable<WorkflowLens["run"]>["pr"] {
+  if (!isObject(value)) return undefined;
+  const label = actionText(value.label, 24);
+  const state = RUN_PR_STATES.find((item) => item === value.state);
+  return label ? { label, ...(state ? { state } : {}) } : undefined;
 }
 
 function parseLensStage(value: unknown): NonNullable<WorkflowLens["stages"]>[number] | undefined {

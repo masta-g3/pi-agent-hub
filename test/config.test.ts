@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { configPath, effectiveDashboardFollowDefault, setDashboardFollowDefault, effectiveDashboardWebAutostart, setDashboardWebAutostart, effectiveDashboardAttentionBell, effectiveDashboardAttentionNotify, effectiveDashboardShortcuts, effectiveDashboardThemePreference, effectiveMcpCatalogPath, effectiveSessionPrelude, effectiveSkillPoolDirs, effectiveWorktreeDefault, setDashboardAttentionBell, setDashboardThemePreference, setSessionPrelude, setSkillPoolDirs, setWorktreeDefault, unsetSessionPrelude, unsetWorktreeDefault } from "../src/core/config.js";
+import { configPath, effectiveStallMinutes, effectiveDashboardFollowDefault, setDashboardFollowDefault, effectiveDashboardWebAutostart, setDashboardWebAutostart, effectiveDashboardAttentionBell, effectiveDashboardAttentionNotify, effectiveDashboardShortcuts, effectiveDashboardThemePreference, effectiveMcpCatalogPath, effectiveSessionPrelude, effectiveSkillPoolDirs, effectiveWorktreeDefault, setDashboardAttentionBell, setDashboardThemePreference, setSessionPrelude, setSkillPoolDirs, setWorktreeDefault, unsetSessionPrelude, unsetWorktreeDefault } from "../src/core/config.js";
 import { loadMcpCatalog } from "../src/mcp/config.js";
 import { listSkillPool } from "../src/skills/catalog.js";
 
@@ -36,6 +36,18 @@ test("follow view is opt-in and the saved preference overrides the default", asy
   assert.equal(await effectiveDashboardFollowDefault(env), true);
   await setDashboardFollowDefault(false, env);
   assert.equal(await effectiveDashboardFollowDefault(env), false);
+});
+
+test("stall limits default per step, and overrides must be whole positive minutes for known steps", async () => {
+  const root = await mkdtemp(join(tmpdir(), "pi-agent-hub-stall-config-"));
+  const env = { PI_AGENT_HUB_DIR: root };
+  assert.deepEqual(await effectiveStallMinutes(env), { PL: 20, EX: 30, RV: 15, RF: 10, CM: 10 });
+  await writeFile(configPath(env), JSON.stringify({ version: 1, dashboard: { stallMinutes: { EX: 45 } } }));
+  assert.deepEqual(await effectiveStallMinutes(env), { PL: 20, EX: 45, RV: 15, RF: 10, CM: 10 });
+  for (const stallMinutes of [{ RV: 0 }, { RF: 2.5 }, { XX: 5 }]) {
+    await writeFile(configPath(env), JSON.stringify({ version: 1, dashboard: { stallMinutes } }));
+    await assert.rejects(effectiveStallMinutes(env), /dashboard\.stallMinutes/);
+  }
 });
 
 test("phone inbox autostart is opt-in, saved, and validated", async () => {
