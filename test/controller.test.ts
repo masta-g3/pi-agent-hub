@@ -130,95 +130,6 @@ test("moveSessionToGroup appends only when changing groups", async () => {
   });
 });
 
-test("reorderSelected swaps selected session within its group and clamps at borders", async () => {
-  await withTempSessionsDir(async () => {
-    const registry = {
-      version: 1 as const,
-      sessions: [
-        session("idle", { id: "a", title: "a", order: 0 }),
-        session("idle", { id: "b", title: "b", order: 1 }),
-        session("idle", { id: "c", title: "c", order: 2 }),
-        session("idle", { id: "work", title: "work", group: "work", order: 0 }),
-      ],
-    };
-    await updateRegistry(() => registry);
-    const controller = new SessionsController(registry);
-
-    controller.move(1);
-    assert.equal(controller.snapshot().selectedId, "b");
-
-    await controller.reorderSelected(-1);
-    assert.deepEqual(controller.snapshot().registry.sessions.filter((item) => item.group === "default").map((item) => [item.id, item.order]), [["a", 1], ["b", 0], ["c", 2]]);
-    assert.equal(controller.snapshot().selectedId, "b");
-
-    await controller.reorderSelected(-1);
-    assert.deepEqual(controller.snapshot().registry.sessions.filter((item) => item.group === "default").map((item) => [item.id, item.order]), [["a", 1], ["b", 0], ["c", 2]]);
-
-    await controller.reorderSelected(1);
-    await controller.reorderSelected(1);
-    assert.deepEqual(controller.snapshot().registry.sessions.filter((item) => item.group === "default").map((item) => [item.id, item.order]), [["a", 0], ["b", 2], ["c", 1]]);
-    assert.deepEqual(controller.snapshot().registry.sessions.filter((item) => item.group === "work").map((item) => [item.id, item.order]), [["work", 0]]);
-  });
-});
-
-test("reorderSession keeps its explicit target when selection changes", async () => {
-  await withTempSessionsDir(async () => {
-    const registry = {
-      version: 1 as const,
-      sessions: [
-        session("idle", { id: "a", title: "a", order: 0 }),
-        session("idle", { id: "b", title: "b", order: 1 }),
-        session("idle", { id: "c", title: "c", order: 2 }),
-      ],
-    };
-    await updateRegistry(() => registry);
-    const controller = new SessionsController(registry);
-    controller.selectSession("b");
-
-    await controller.reorderSession("a", 1);
-
-    assert.equal(controller.snapshot().selectedId, "b");
-    assert.deepEqual(controller.snapshot().registry.sessions.map((item) => [item.id, item.order]), [["a", 1], ["b", 0], ["c", 2]]);
-  });
-});
-
-test("reorderSelected stays within the selected priority and activity tie", async () => {
-  await withTempSessionsDir(async () => {
-    const registry = {
-      version: 1 as const,
-      sessions: [
-        session("error", { id: "error", title: "error", order: 0 }),
-        session("idle", { id: "idle-a", title: "idle-a", order: 1, lastActivityAt: 200 }),
-        session("idle", { id: "idle-b", title: "idle-b", order: 2, lastActivityAt: 100, acknowledgedAt: 50 }),
-      ],
-    };
-    await updateRegistry(() => registry);
-    const controller = new SessionsController(registry);
-
-    controller.move(1);
-    assert.equal(controller.snapshot().selectedId, "idle-a");
-    await controller.reorderSelected(-1);
-    await controller.reorderSelected(1);
-    assert.deepEqual(controller.snapshot().registry.sessions.map((item) => [item.id, item.order]), [["error", 0], ["idle-a", 1], ["idle-b", 2]]);
-  });
-});
-
-test("reorderSelected ignores archived sessions", async () => {
-  await withTempSessionsDir(async () => {
-    const controller = new SessionsController({
-      version: 1,
-      sessions: [
-        session("idle", { id: "new", title: "new", bucket: "archived", bucketChangedAt: 200, order: 1 }),
-        session("idle", { id: "old", title: "old", bucket: "archived", bucketChangedAt: 100, order: 0 }),
-      ],
-    });
-
-    await controller.reorderSelected(1);
-
-    assert.deepEqual(controller.snapshot().registry.sessions.map((item) => [item.id, item.order]), [["new", 1], ["old", 0]]);
-  });
-});
-
 async function withTempSessionsDir(fn: () => Promise<void>): Promise<void> {
   const oldDir = process.env.PI_AGENT_HUB_DIR;
   process.env.PI_AGENT_HUB_DIR = await mkdtemp(join(tmpdir(), "pi-agent-hub-controller-"));
@@ -916,25 +827,6 @@ test("moving parent group moves direct child rows too", async () => {
   });
 });
 
-test("reorderSelected ignores subagent rows", async () => {
-  await withTempSessionsDir(async () => {
-    const controller = new SessionsController({
-      version: 1,
-      sessions: [
-        session("idle", { id: "parent", title: "parent", order: 0 }),
-        session("running", { id: "child", title: "child", kind: "subagent", parentId: "parent", agentName: "scout" }),
-        session("idle", { id: "sibling", title: "sibling", order: 1 }),
-      ],
-    });
-
-    controller.move(1);
-    assert.equal(controller.snapshot().selectedId, "child");
-    await controller.reorderSelected(1);
-
-    assert.deepEqual(controller.snapshot().registry.sessions.filter((item) => item.kind !== "subagent").map((item) => [item.id, item.order]), [["parent", 0], ["sibling", 1]]);
-  });
-});
-
 test("syncPiName renames a session from latest Pi session_info", async () => {
   await withTempSessionsDir(async () => {
     const file = join(process.env.PI_AGENT_HUB_DIR!, "session.jsonl");
@@ -959,7 +851,7 @@ test("syncPiName renames a session from latest Pi session_info", async () => {
   });
 });
 
-test("acknowledge reorder and group rename transform the latest registry", async () => {
+test("acknowledge and group rename transform the latest registry", async () => {
   await withTempSessionsDir(async () => {
     const a = session("waiting", { id: "a", title: "a", group: "default", order: 0 });
     const b = session("idle", { id: "b", title: "b", group: "default", order: 1 });
@@ -972,14 +864,11 @@ test("acknowledge reorder and group rename transform the latest registry", async
     }));
 
     await controller.acknowledgeSession("a", 50);
-    await controller.reorderSelected(1);
     await controller.renameGroup("default", "work");
 
     const latest = controller.snapshot().registry.sessions;
     assert.equal(latest.find((item) => item.id === "a")?.title, "latest a");
     assert.equal(latest.find((item) => item.id === "a")?.status, "idle");
-    assert.equal(latest.find((item) => item.id === "a")?.order, 1);
-    assert.equal(latest.find((item) => item.id === "b")?.order, 0);
     assert.deepEqual(latest.map((item) => item.group), ["work", "work", "work"]);
   });
 });

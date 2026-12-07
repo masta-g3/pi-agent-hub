@@ -8,7 +8,7 @@ import { loadRegistry, normalizeGroup, renameGroup as renameRegistryGroup, updat
 import { nextUpdatedAt } from "../core/session-version.js";
 import { applySessionUndo, type RegistryChange, type SessionUndo } from "../core/session-undo.js";
 import { ARCHIVE_PRUNE_AFTER_MS, closeBucket, moveToBucket, restoreBucket, sessionClosure, sessionSection, type SessionSection } from "../core/session-bucket.js";
-import { assignGroupOrder, compareSessionPriority, nextOrderInGroup, orderedSessions } from "../core/session-order.js";
+import { nextOrderInGroup } from "../core/session-order.js";
 import { createSessionTreeIndex, orderedSessionRows, isSubagentSession, sessionCascadeIds } from "../core/session-tree.js";
 import { readPiSessionName } from "../core/pi-session-name.js";
 import { readRequestId, visibleAttention } from "../core/unread.js";
@@ -252,35 +252,6 @@ export class SessionsController {
     });
     if (failure) throw new Error(failure);
     return change;
-  }
-
-  async reorderSelected(delta: -1 | 1): Promise<void> {
-    const selected = this.selected();
-    if (!selected) return;
-    await this.reorderSession(selected.id, delta);
-  }
-
-  async reorderSession(sessionId: string, delta: -1 | 1): Promise<void> {
-    if (this.filter) return;
-    const selected = this.registry.sessions.find((session) => session.id === sessionId);
-    if (!selected || isSubagentSession(selected)) return;
-    if (sessionSection(selected) === "archived") return;
-    await this.mutateRegistry((latest) => {
-      const current = latest.sessions.find((session) => session.id === sessionId);
-      if (!current || isSubagentSession(current)) return latest;
-      const section = sessionSection(current);
-      if (section === "archived") return latest;
-      const group = orderedSessions(latest.sessions).filter((session) => session.group === current.group && sessionSection(session) === section && !isSubagentSession(session));
-      const cohort = group.filter((session) => compareSessionPriority(session, current) === 0);
-      const cohortIndex = cohort.findIndex((session) => session.id === current.id);
-      const target = cohort[cohortIndex + delta];
-      if (cohortIndex < 0 || !target) return latest;
-      const ids = group.map((session) => session.id);
-      const index = ids.indexOf(current.id);
-      const targetIndex = ids.indexOf(target.id);
-      [ids[index], ids[targetIndex]] = [ids[targetIndex]!, ids[index]!];
-      return { ...latest, sessions: assignGroupOrder(latest.sessions, ids, current.group, section, Date.now()) };
-    });
   }
 
   /** `expected` opts into the Archive chooser guard: a missing, replaced or closed latest parent rejects instead of no-op. */

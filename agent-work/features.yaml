@@ -2367,7 +2367,7 @@
   plan_file: agent-work/history/20261206_audit-004_extension_fault_safety.md
   completed_at: '2026-12-06'
 - id: audit-005
-  status: pending
+  status: done
   title: Dashboard friction
   subtitle: Messages, filters, palette, coaching, Help
   description: Refusals clear on navigation, filters are not lost silently, palette
@@ -2381,7 +2381,8 @@
   references:
   - agent-work/plans/audit-000.md
   - agent-work/quality-audit/report.md
-  plan_file: agent-work/plans/audit-005.md
+  plan_file: agent-work/history/20261206_audit-005_dashboard_friction.md
+  completed_at: '2026-12-06'
 - id: web-033
   status: pending
   title: Tailnet login allowlist

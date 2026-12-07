@@ -687,9 +687,6 @@ export async function runTui(): Promise<void> {
     renameGroup(from, to) {
       return mutateRegistry(() => controller.renameGroup(from, to));
     },
-    reorderSession(sessionId, delta) {
-      return mutateRegistry(() => controller.reorderSession(sessionId, delta));
-    },
     async sendMessage(target, text, delivery) {
       await sendSessionMessage(target, text, delivery);
     },
