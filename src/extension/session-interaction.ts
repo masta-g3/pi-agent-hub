@@ -1,11 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { chmod, lstat, mkdir, unlink } from "node:fs/promises";
-import { createConnection, createServer, type Socket } from "node:net";
+import { createServer, type Socket } from "node:net";
 import { dirname } from "node:path";
 import { isErrno } from "../core/atomic-json.js";
 import { effectiveDashboardShortcuts } from "../core/config.js";
 import { conversationText, conversationToken, lastAssistantText, questionCallArguments, readConversation } from "../core/conversation.js";
-import { LAST_MESSAGE_CHARS, SKILL_DESCRIPTION_CHARS, SKILL_LIST_MAX, SKILL_NAME, OPTION_PREVIEW_BYTE_CAP, INTERACTION_BYTE_CAP, INTERACTION_TIMEOUT_MS, DELIVERY_UNCONFIRMED, interactionSocketPath, isObject, isWriteRequest, parseInteractionRequest, parsePendingQuestions, sameInteractionTarget, sessionModels, thinkingLevels, type InteractionRequest, type InteractionResponse, type InteractionResult, type InteractionTarget, type PendingQuestion, type PiModelInfo, type SessionInteractionState, type SessionSkill, type ThinkingLevelName } from "../core/session-interaction.js";
+import { LAST_MESSAGE_CHARS, SKILL_DESCRIPTION_CHARS, SKILL_LIST_MAX, SKILL_NAME, OPTION_PREVIEW_BYTE_CAP, INTERACTION_BYTE_CAP, INTERACTION_TIMEOUT_MS, DELIVERY_UNCONFIRMED, interactionSocketPath, isObject, probeSocket, isWriteRequest, parseInteractionRequest, parsePendingQuestions, sameInteractionTarget, sessionModels, thinkingLevels, type InteractionRequest, type InteractionResponse, type InteractionResult, type InteractionTarget, type PendingQuestion, type PiModelInfo, type SessionInteractionState, type SessionSkill, type ThinkingLevelName } from "../core/session-interaction.js";
 
 function boundedPreview(source: string, bytes: number): string | undefined {
   if (bytes < 2) return;
@@ -75,13 +75,7 @@ export async function startSessionInteraction(adapter: InteractionAdapter) {
   try {
     const old = await lstat(path);
     if (!old.isSocket()) throw new Error("Interaction endpoint occupied by a non-socket");
-    const stale = await new Promise<boolean>((resolve, reject) => {
-      const probe = createConnection(path);
-      const timer = setTimeout(() => { probe.destroy(); reject(new Error("Interaction endpoint occupied")); }, 250);
-      probe.on("connect", () => { clearTimeout(timer); probe.destroy(); resolve(false); });
-      probe.on("error", (error) => { clearTimeout(timer); probe.destroy(); if (isErrno(error, "ECONNREFUSED")) resolve(true); else reject(error); });
-    });
-    if (!stale) throw new Error("Interaction endpoint occupied");
+    if (await probeSocket(path) !== "refused") throw new Error("Interaction endpoint occupied");
     const current = await lstat(path);
     if (current.ino !== old.ino || current.dev !== old.dev) throw new Error("Interaction endpoint changed");
     await unlink(path);

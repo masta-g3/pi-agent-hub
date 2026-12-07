@@ -1366,3 +1366,116 @@ test("strict targets compare the Pi id exactly inside the lock, and a guarded Re
     assert.equal(restored.bucket, undefined);
   });
 });
+
+/** A tmux stub: every session in `live` exists; kill-session removes it. `onHas` runs before a has-session answer. */
+function archiveTmux(live: Set<string>, onHas?: (name: string) => Promise<void>) {
+  const kills: string[] = [];
+  const exec = {
+    async exec(_command: string, args: string[]) {
+      const name = args[args.indexOf("-t") + 1]!.replace(/^=/, "");
+      if (args[0] === "has-session") {
+        await onHas?.(name);
+        if (!live.has(name)) throw new Error(`can't find session: ${name}`);
+      }
+      if (args[0] === "kill-session") { kills.push(args[2]!); live.delete(name); }
+      return { stdout: "", stderr: "" };
+    },
+  };
+  return { exec, kills };
+}
+
+function archiveTree(): ManagedSession[] {
+  const child = (id: string, status: ManagedSession["status"]) => session(status, { id, title: id, kind: "subagent", parentId: "parent", agentName: "scout" });
+  return [session("idle", { id: "parent", title: "parent", piSessionId: "pi-1" }), child("err", "error"), child("stop", "stopped"), child("run", "running"), child("start", "starting")];
+}
+
+for (const [name, archive] of [
+  ["Archive only", (controller: SessionsController) => controller.moveSessionToBucket("parent", "archived", 100)],
+  ["Done", (controller: SessionsController) => controller.closeSession("parent", "done", { piSessionId: "pi-1" }, 100)],
+] as const) {
+  test(`${name} ends the tmux sessions of failed and stopped subagents and leaves running ones alone`, async () => {
+    await withTempSessionsDir(async () => {
+      const sessions = archiveTree();
+      await updateRegistry(() => ({ version: 1, sessions }));
+      const live = new Set(sessions.map((item) => item.tmuxSession));
+      const tmux = archiveTmux(live);
+      const controller = new SessionsController({ version: 1, sessions }, async () => "present", undefined, tmux.exec);
+      const change = await archive(controller);
+      assert.deepEqual(tmux.kills, ["=pi-agent-hub-err", "=pi-agent-hub-stop"]);
+      // The closed children are left out of the change, so its undo record never names them.
+      assert.deepEqual(change!.before.map((item) => item.id), ["parent", "run", "start"]);
+    });
+  });
+}
+
+test("a refused archive kills nothing, and a child that started again before the kill is left alone", async () => {
+  await withTempSessionsDir(async () => {
+    const sessions = archiveTree();
+    await updateRegistry(() => ({ version: 1, sessions }));
+    const live = new Set(sessions.map((item) => item.tmuxSession));
+    const tmux = archiveTmux(live, async (name) => {
+      if (name !== "pi-agent-hub-err") return;
+      await updateRegistry((latest) => ({ ...latest, sessions: latest.sessions.map((item) => item.id === "err" ? { ...item, status: "running" as const, updatedAt: item.updatedAt + 1 } : item) }));
+    });
+    const controller = new SessionsController({ version: 1, sessions }, async () => "present", undefined, tmux.exec);
+    await assert.rejects(() => controller.closeSession("parent", "done", { piSessionId: "pi-other" }, 100), /changed/);
+    assert.deepEqual(tmux.kills, []);
+
+    const change = await controller.closeSession("parent", "done", { piSessionId: "pi-1" }, 100);
+    assert.deepEqual(tmux.kills, ["=pi-agent-hub-stop"]);
+    assert.deepEqual(change.before.map((item) => item.id), ["parent", "err", "run", "start"]);
+  });
+});
+
+test("Archive, refresh, Undo restores the parent after its closed subagents are pruned", async () => {
+  await withTempSessionsDir(async () => {
+    const sessions = archiveTree();
+    await updateRegistry(() => ({ version: 1, sessions }));
+    const live = new Set(sessions.map((item) => item.tmuxSession));
+    const tmux = archiveTmux(live);
+    const controller = new SessionsController({ version: 1, sessions }, async (name) => live.has(name) ? "present" : "missing", undefined, tmux.exec);
+    const change = await controller.moveSessionToBucket("parent", "archived", 100);
+    await controller.refresh(200);
+    assert.deepEqual((await loadRegistry()).sessions.map((item) => item.id), ["parent", "run", "start"]);
+
+    await controller.undoChange(sessionUndo("lifecycle", change, "parent", "parent", "Archived")!, 300);
+    const restored = await loadRegistry();
+    assert.deepEqual(restored.sessions.map((item) => [item.id, item.bucket]), [["parent", undefined], ["run", undefined], ["start", undefined]]);
+  });
+});
+
+test("Archive leaves a failed child that is working again, and a kill that fails keeps the archive and the child", async () => {
+  await withTempSessionsDir(async () => {
+    const sessions = archiveTree();
+    await updateRegistry(() => ({ version: 1, sessions }));
+    // The `err` child took another turn: its fresh heartbeat says running while its row still says error.
+    await mkdir(join(process.env.PI_AGENT_HUB_DIR!, "heartbeats"), { recursive: true });
+    await writeFile(heartbeatPath("err"), JSON.stringify({ managedSessionId: "err", cwd: "/tmp", state: "running", stateSince: Date.now(), updatedAt: Date.now() }), "utf8");
+    const live = new Set(sessions.map((item) => item.tmuxSession));
+    const tmux = archiveTmux(live);
+    const exec = { async exec(command: string, args: string[]) {
+      if (args[0] === "kill-session" && args[2] === "=pi-agent-hub-stop") throw new Error("tmux kill-session failed: server busy");
+      return tmux.exec.exec(command, args);
+    } };
+    const controller = new SessionsController({ version: 1, sessions }, async () => "present", undefined, exec);
+    const change = await controller.moveSessionToBucket("parent", "archived", 100);
+    assert.deepEqual(tmux.kills, []);
+    assert.equal((await loadRegistry()).sessions.find((item) => item.id === "parent")!.bucket, "archived");
+    assert.deepEqual(change!.before.map((item) => item.id), ["parent", "err", "stop", "run", "start"]);
+  });
+});
+
+test("a stopped child that exits on its own before the kill is left out of the undo", async () => {
+  await withTempSessionsDir(async () => {
+    const sessions = archiveTree();
+    await updateRegistry(() => ({ version: 1, sessions }));
+    const live = new Set(sessions.map((item) => item.tmuxSession).filter((name) => name !== "pi-agent-hub-stop"));
+    const tmux = archiveTmux(live);
+    const controller = new SessionsController({ version: 1, sessions }, async (name) => live.has(name) ? "present" : "missing", undefined, tmux.exec);
+    const change = await controller.moveSessionToBucket("parent", "archived", 100);
+    assert.deepEqual(tmux.kills, ["=pi-agent-hub-err"]);
+    await controller.refresh(200);
+    await controller.undoChange(sessionUndo("lifecycle", change, "parent", "parent", "Archived")!, 300);
+    assert.equal((await loadRegistry()).sessions.find((item) => item.id === "parent")!.bucket, undefined);
+  });
+});

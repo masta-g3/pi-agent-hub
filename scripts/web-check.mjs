@@ -612,6 +612,7 @@ check("Archive asks for an outcome in the palette, posts once and offers Restore
   await page.getByRole("button", { name: "Archive…" }).click();
   // The summary's sheet gives way to the palette's outcome step.
   await palette(page).getByText("Archive as").waitFor();
+  await palette(page).getByText("Ends failed and stopped subagents; Pi and running ones keep going.").waitFor();
   await palItem(page, "Done").click();
   await page.locator(".dock").getByText(/^Accepted/u).waitFor();
   assert.deepEqual(world.calls, ["archive:a:done:pi-a"]);

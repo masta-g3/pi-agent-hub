@@ -92,6 +92,18 @@ export type InteractionResult = SessionInteractionState | ConversationRead | Ses
 export type InteractionResponse = Partial<InteractionTarget> & { managedId: string; version: 1; id: string } & ({ ok: true; result: InteractionResult } | { ok: false; error: string });
 export const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 const identifier = (value: unknown): value is string => typeof value === "string" && /^[a-zA-Z0-9_-]{1,128}$/.test(value);
+/**
+ * Connects once and closes: `refused` is a socket nobody listens on, the only kind safe to remove.
+ * A successful connect is `answered`, no answer within `timeoutMs` is `timeout`; other errors reject.
+ */
+export function probeSocket(path: string, timeoutMs = 250): Promise<"refused" | "answered" | "timeout"> {
+  return new Promise((resolve, reject) => {
+    const probe = createConnection(path);
+    const timer = setTimeout(() => { probe.destroy(); resolve("timeout"); }, timeoutMs);
+    probe.on("connect", () => { clearTimeout(timer); probe.destroy(); resolve("answered"); });
+    probe.on("error", (error: NodeJS.ErrnoException) => { clearTimeout(timer); probe.destroy(); if (error.code === "ECONNREFUSED") resolve("refused"); else reject(error); });
+  });
+}
 export function interactionSocketPath(managedId: string, env: NodeJS.ProcessEnv = process.env): string {
   if (!identifier(managedId)) throw new Error("Invalid managed session identity");
   const path = join(sessionsStateDir(env), "interactions", `${managedId}.sock`);

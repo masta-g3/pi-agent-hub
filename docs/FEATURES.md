@@ -435,7 +435,7 @@ Groups are labels, not project records. `g` moves a session to a label, creating
 
 Within Status sections, errors and unread waits come first across all groups; every other session follows by last interaction, newest-first, whatever its runtime status. Your own open, pin focus, answer, or send counts as interaction. `K` / `J` breaks exact priority/activity ties only, and is unavailable while filtering or in Repo/board views. Archived always uses archive time.
 
-Backlog and Archive do not stop tmux or Pi. Archiving closes the session's pin; Backlog does not. An archive from the phone page closes the pin at the dashboard's next refresh; a pin you open on an archived session afterwards stays. Children follow their parent's lifecycle and cannot move independently.
+Backlog and Archive do not stop Pi. Archive closes the tmux sessions of the parent's failed and stopped subagents, skipping any that started working again; running ones keep going, and Undo does not restart the closed ones. Archiving closes the session's pin; Backlog does not. An archive from the phone page closes the pin at the dashboard's next refresh; a pin you open on an archived session afterwards stays. Children follow their parent's lifecycle and cannot move independently.
 
 After `B`, `A`, `U`, `a`, or `g`, the footer names the change, such as `z Undo · Backlog → Checkout flow`. `z` reverses only the most recent of these changes, for the session and its children, then selects and reveals the session without opening it. It stays available until the next such change or a dashboard restart, and is never saved. If the session changed since, now runs a different Pi conversation, or was removed, `z` changes nothing and says so. Undo does not reopen a pin that Archive closed.
 
@@ -445,7 +445,7 @@ Configured [dashboard shortcuts](CONFIG.md#dashboard-shortcuts) send one-line te
 
 ### Session closure
 
-Press `A` on an open parent to choose `d` **Done**, `x` **Abandoned**, or `a` **Archive only**; `Esc` cancels. Every choice archives the session and closes its pin without stopping Pi or running children. It does not complete the workflow, edit the ticket, or delete conversations or worktrees. Archive only records no outcome, and workflow completion never closes a session. On an open archived parent, `A` can still record Done or Abandoned; Archive only changes nothing.
+Press `A` on an open parent to choose `d` **Done**, `x` **Abandoned**, or `a` **Archive only**; `Esc` cancels. Every choice archives the session, closes its pin and ends its failed and stopped subagents, without stopping Pi or running children. It does not complete the workflow, edit the ticket, or delete conversations or worktrees. Archive only records no outcome, and workflow completion never closes a session. On an open archived parent, `A` can still record Done or Abandoned; Archive only changes nothing.
 
 Press `U` on a closed parent to clear its outcome and return it to Active. `A` and `B` are unavailable until you reopen, so changing an outcome means Reopen, then Archive again. Closure survives dashboard restart and refresh. Opening or resuming the conversation keeps it closed; choosing a new conversation in Restart choices clears the old outcome but keeps its bucket. Archive and Reopen are also available in the command palette and selected-session controls.
 

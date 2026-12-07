@@ -87,9 +87,9 @@ export async function loadStore<T>(store: JsonStore<T>): Promise<T> {
   return (await readStore(store)).value;
 }
 
-const OWNER = /^(\d+)\.[\da-f-]{36}\.owner$/;
+export const OWNER = /^(\d+)\.[\da-f-]{36}\.owner$/;
 
-function processIsAlive(pid: number): boolean {
+export function processIsAlive(pid: number): boolean {
   try {
     process.kill(pid, 0);
     return true;

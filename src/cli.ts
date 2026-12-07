@@ -15,6 +15,7 @@ import { deleteManagedSession } from "./app/delete-session.js";
 import { explainSession } from "./app/explain-session.js";
 import { addManagedSession, forkManagedSession, restartManagedSession, startManagedSession, stopManagedSession } from "./app/session-lifecycle.js";
 import { startMcpPool } from "./mcp/pool-daemon.js";
+import { inspectState } from "./app/state-doctor.js";
 import { DEFAULT_WEB_PORT, runWeb } from "./web/run-web.js";
 
 const command = process.argv[2] ?? "dashboard";
@@ -221,13 +222,17 @@ async function doctor() {
   await access(dir, constants.W_OK);
   const ext = extensionPath();
   console.log(`sessions dir: ${dir}`);
-  console.log(`registry:   ${registryPath()}`);
+  console.log(`registry file: ${registryPath()}`);
   console.log(`config:     ${configPath()}`);
   console.log(`session prelude: ${(await effectiveSessionPrelude()) ? "configured" : "none"}`);
   console.log(`skill dirs: ${(await effectiveSkillPoolDirs()).join(", ")}`);
   console.log(`mcp:        ${await effectiveMcpCatalogPath()}`);
   console.log(`writable:   ok`);
   console.log(`tmux:       ${(await hasTmux()) ? "ok" : "missing"}`);
+  // The sweep's own presence check, so the counts match what it would remove.
+  const state = await inspectState();
+  for (const line of state.lines) console.log(line);
+  if (!state.ok) process.exitCode = 1;
   for (const line of formatCliInstallDoctor(await inspectCliInstall({ currentFile: currentCliFile() }))) console.log(line);
   const returnKey = await inspectSwitchReturnBinding();
   if (returnKey.active) {

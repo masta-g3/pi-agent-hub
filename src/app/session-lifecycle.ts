@@ -246,10 +246,12 @@ async function forkManagedSessionImpl(sourceId: string, input: ForkInput = {}): 
   });
   // Checked again after the read-only preparation, right before the workspace is written.
   if (input.expected) assertExpectedSession(await loadRegistry(), sourceId, input.expected, false);
-  record = await ensureMultiRepoWorkspace(record);
-  // Read before the last check, so nothing but the launch follows it.
-  const prelude = input.expected ? await effectiveSessionPrelude() : undefined;
+  const compactAttemptId = input.compact ? randomUUID() : undefined;
+  // Until the launch succeeds a failure leaves nothing, as create does: no row, no workspace, no tmux session.
   try {
+    record = await ensureMultiRepoWorkspace(record);
+    // Read before the last check, so nothing but the launch follows it.
+    const prelude = await effectiveSessionPrelude();
     await updateRegistry((latest) => {
       // Checked again with the record's registration: nothing is launched for a source another process replaced.
       assertExpectedSession(latest, sourceId, input.expected, false);
@@ -259,24 +261,25 @@ async function forkManagedSessionImpl(sourceId: string, input: ForkInput = {}): 
       record.order = nextOrderInGroup(latest.sessions, record.group);
       return { ...latest, sessions: [...latest.sessions, record] };
     });
+    const piArgs = buildPiArgs({ extensionPath: extensionPath(), forkFrom: sourceFile, name: record.title });
+    await newSession({
+      name: record.tmuxSession,
+      cwd: effectiveSessionCwd(record),
+      command: managedPiCommand({ piArgs, prelude }),
+      env: {
+        [SESSION_ID_ENV]: record.id,
+        [STATE_ENV]: sessionsStateDir(),
+        [PRIMARY_CWD_ENV]: record.cwd,
+        ...(compactAttemptId ? { [FORK_COMPACT_ENV]: compactAttemptId } : {}),
+      },
+    });
   } catch (error) {
-    // A refused guarded fork leaves nothing: not even the new record's multi-repo workspace.
-    if (error instanceof SessionTargetChanged) await removeMultiRepoWorkspace(record);
+    // The launch is the last step here: a failed new-session owns no tmux session, and one by that name is someone else's.
+    const rollbackError = await rollbackStartedRecord(record, false).catch((cleanupError: unknown) => cleanupError);
+    if (rollbackError) throw new Error(`${errorMessage(error)}; rollback failed: ${errorMessage(rollbackError)}`);
     throw error;
   }
-  const piArgs = buildPiArgs({ extensionPath: extensionPath(), forkFrom: sourceFile, name: record.title });
-  const compactAttemptId = input.compact ? randomUUID() : undefined;
-  await newSession({
-    name: record.tmuxSession,
-    cwd: effectiveSessionCwd(record),
-    command: managedPiCommand({ piArgs, prelude: input.expected ? prelude : await effectiveSessionPrelude() }),
-    env: {
-      [SESSION_ID_ENV]: record.id,
-      [STATE_ENV]: sessionsStateDir(),
-      [PRIMARY_CWD_ENV]: record.cwd,
-      ...(compactAttemptId ? { [FORK_COMPACT_ENV]: compactAttemptId } : {}),
-    },
-  });
+  // The fork exists from here: a later failure (status bar, compaction) keeps it.
   input.started?.(record);
   await configureManagedSessionStatusBar({ name: record.tmuxSession, title: record.title, cwd: record.cwd, theme: await loadManagedSessionTheme(record) });
   if (compactAttemptId) await waitForForkCompaction(record.id, compactAttemptId);
@@ -299,10 +302,12 @@ async function waitForForkCompaction(sessionId: string, attemptId: string): Prom
   throw new Error(`fork compaction timed out for ${sessionId} (last phase: ${phase ?? "none"})`);
 }
 
-async function rollbackStartedRecord(record: ManagedSession): Promise<void> {
+/** `launched: false` skips tmux entirely, for a fork whose launch never succeeded. */
+async function rollbackStartedRecord(record: ManagedSession, launched = true): Promise<void> {
   const errors: unknown[] = [];
   try {
-    if (await sessionExists(record.tmuxSession)) await killSession(record.tmuxSession);
+    // Exact name: a prefix match must never kill another session.
+    if (launched && await sessionExists(`=${record.tmuxSession}`)) await killSession(`=${record.tmuxSession}`);
   } catch (error) {
     errors.push(error);
   }

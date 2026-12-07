@@ -4491,7 +4491,7 @@ test("A opens a target-bound Archive chooser where d, x and a archive without fa
   assert.match(chooser, /d\s+Done/);
   assert.match(chooser, /x\s+Abandoned/);
   assert.match(chooser, /a\s+Archive only/);
-  assert.match(chooser, /Does not stop Pi or running children/);
+  assert.match(chooser, /Ends failed and stopped subagents; Pi and running ones keep going/);
   view.handleInput("z");
   view.handleInput("\x1b");
   assert.deepEqual(events, []);

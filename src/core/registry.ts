@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { basename, dirname, join, resolve } from "node:path";
-import { loadStore, updateStore, type JsonStore } from "./atomic-json.js";
+import { loadStore, updateStore, withLockDir, type JsonStore } from "./atomic-json.js";
 import { multiRepoWorkspaceDir, normalizeAdditionalCwds } from "./multi-repo.js";
 import { MANAGED_SESSION_PREFIX } from "./names.js";
 import { registryPath } from "./paths.js";
@@ -13,7 +13,7 @@ function registryStore(path: string): JsonStore<SessionsRegistry> {
   return {
     path,
     // Shared with pi-tmux-subagents, which locks the same directory with a bare mkdir.
-    lockPath: join(dirname(path), "registry.lock"),
+    lockPath: registryLockPath(path),
     durable: true,
     empty: emptyRegistry,
     parse: (registry) => {
@@ -24,6 +24,15 @@ function registryStore(path: string): JsonStore<SessionsRegistry> {
     },
     snapshot: (registry) => JSON.stringify(registry),
   };
+}
+
+export function registryLockPath(path = registryPath()): string {
+  return join(dirname(path), "registry.lock");
+}
+
+/** Holds the registry lock without writing: for a check that must not race a registry change. */
+export function withRegistryLock<T>(fn: () => Promise<T>, path = registryPath()): Promise<T> {
+  return withLockDir(registryLockPath(path), fn);
 }
 
 export async function loadRegistry(path = registryPath()): Promise<SessionsRegistry> {

@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
-import { chmod, mkdir, mkdtemp, readFile, readlink, realpath, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readdir, readFile, readlink, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
@@ -656,6 +656,38 @@ test("forkManagedSession surfaces the matching compact failure and leaves the ch
 
     await assert.rejects(forkTask, /Rules reset receipt missing; enable or update Rules and retry/);
     assert.equal((await loadRegistry()).sessions.some((item) => item.id === child.id), true);
+    assert.doesNotMatch(await readFile(log, "utf8"), /kill-session/);
+  } finally {
+    if (oldDir === undefined) delete process.env.PI_AGENT_HUB_DIR; else process.env.PI_AGENT_HUB_DIR = oldDir;
+    if (oldPath === undefined) delete process.env.PATH; else process.env.PATH = oldPath;
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("forkManagedSession rolls back a fork whose tmux launch fails: no row, no workspace", async () => {
+  const oldDir = process.env.PI_AGENT_HUB_DIR;
+  const oldPath = process.env.PATH;
+  const root = await mkdtemp(join(tmpdir(), "pi-agent-hub-fork-launch-fail-"));
+  const bin = join(root, "bin");
+  const log = join(root, "tmux.log");
+  const history = join(root, "saved.jsonl");
+  const primary = join(root, "primary");
+  const additional = join(root, "additional");
+  await mkdir(bin);
+  await mkdir(primary);
+  await mkdir(additional);
+  await writeFile(history, "{}\n", "utf8");
+  // new-session fails because a session by that name already exists.
+  await writeFile(join(bin, "tmux"), `#!/bin/sh\necho "$@" >> ${JSON.stringify(log)}\ncase "$1" in new-session) echo "duplicate session" >&2; exit 1;; esac\nexit 0\n`, "utf8");
+  await chmod(join(bin, "tmux"), 0o755);
+  process.env.PI_AGENT_HUB_DIR = join(root, "hub");
+  process.env.PATH = `${bin}:${oldPath ?? ""}`;
+  try {
+    await seedRegistry({ version: 1, sessions: [session({ cwd: primary, additionalCwds: [additional], sessionFile: history })] });
+    await assert.rejects(() => forkManagedSession("source-session"), /duplicate session/);
+    assert.deepEqual((await loadRegistry()).sessions.map((item) => item.id), ["source-session"]);
+    assert.deepEqual(await readdir(join(root, "hub", "workspaces")).catch(() => []), []);
+    // A session by that name is someone else's: the rollback never kills it.
     assert.doesNotMatch(await readFile(log, "utf8"), /kill-session/);
   } finally {
     if (oldDir === undefined) delete process.env.PI_AGENT_HUB_DIR; else process.env.PI_AGENT_HUB_DIR = oldDir;
