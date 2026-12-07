@@ -2508,6 +2508,7 @@
   references:
   - agent-work/parity-audit/card.md
   - agent-work/parity-audit/fleet.md
+  plan_file: agent-work/plans/web-parity-011.md
 - id: web-parity-012
   status: pending
   title: Board and summary
