@@ -1,16 +1,20 @@
-/* Every color, size, shape and duration on the page comes from this block. Look: "Panel and readout". */
+/* Every color, size, shape and duration on the page comes from this block. Look: "Quiet instrument". */
 :root {
   color-scheme: light dark;
-  /* Light: aluminium. Neutral housing, one recessed display (--lcd), petrol for controls. */
-  --page: #e9e9e6; --band: #dadad6; --plate: #f6f6f4; --lcd: #d8dcd4; --lcd-text: #1f2a1f;
-  --text: #1c1c1a; --muted: #5a5a55; --rule: #c3c3bd; --accent: #225e66; --on-accent: #ffffff;
-  --success: #3a7a26; --warning: #875600; --error: #a2372e;
+  /* Light: three surface steps (page, band, plate), one recessed display (--lcd), petrol for controls. */
+  --page: #ececea; --band: #f7f7f5; --plate: #ffffff; --lcd: #dde3da; --lcd-text: #1f2a1f;
+  --text: #1c1c1a; --muted: #5a5a55; --rule: #d3d3cd; --edge: #878780; --accent: #225e66; --on-accent: #ffffff;
+  --success: #2f6a1e; --warning: #7d4f00; --error: #a2372e;
   --warning-wash: #efe3c3; --error-wash: #f0d9d4; --you-wash: #d6dfdf;
-  --key: #f6f6f4; --key-skirt: #b9b9b3; --shadow: rgb(0 0 0 / 0.18);
+  /* Inline code and paths: a soft tint, never the readout's surface. */
+  --code: var(--plate);
+  --key-skirt: #b9b9b3; --shadow: rgb(0 0 0 / 0.18);
+  /* Hover and press tint a control on any surface it sits on, so they read on a plate as on the page. */
+  --hover: color-mix(in srgb, var(--text) 7%, transparent); --press: color-mix(in srgb, var(--text) 14%, transparent);
   --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
   --mono: ui-monospace, "SF Mono", Menlo, monospace;
-  --t-label: 11px; --t-xs: 12px; --t-sm: 13px; --t-md: 15px; --t-input: 16px; --t-prose: 15px; --t-lg: 17px; --t-title: 20px;
-  --lh: 1.35; --lh-prose: 1.5; --lh-code: 1.45; --measure: 68ch; --label-track: 0.06em;
+  --t-xs: 12px; --t-sm: 13px; --t-md: 15px; --t-input: 16px; --t-prose: 15px; --t-lg: 17px; --t-title: 20px;
+  --lh: 1.35; --lh-prose: 1.5; --lh-code: 1.45; --measure: 68ch;
   --s1: 4px; --s2: 8px; --s3: 12px; --s4: 16px; --s5: 24px;
   --r-cap: 4px; --r-key: 6px; --r-plate: 8px; --r-input: 10px; --r-sheet: 14px; --r-bubble: 14px; --r-tail: 4px;
   --tap: 44px; --glyph: 20px; --stripe: 3px; --hairline: 1px; --skirt: 2px; --column: 720px;
@@ -24,11 +28,11 @@
 @media (prefers-color-scheme: dark) {
   /* Dark: anthracite. */
   :root {
-    --page: #1f2023; --band: #28292d; --plate: #2b2c31; --lcd: #151619; --lcd-text: #d9e0d4;
-    --text: #e4e4df; --muted: #a2a29b; --rule: #3c3d43; --accent: #74b6bc; --on-accent: #0f2225;
+    --page: #1b1c1f; --band: #232428; --plate: #2d2e34; --lcd: #0f1213; --lcd-text: #cfe0d2;
+    --text: #e4e4df; --muted: #a2a29b; --rule: #34353b; --edge: #76777f; --accent: #74b6bc; --on-accent: #0f2225;
     --success: #8fc86c; --warning: #e6b45c; --error: #f08274;
     --warning-wash: #3a3324; --error-wash: #3d2826; --you-wash: #2f3d40;
-    --key: #34353b; --key-skirt: #121316; --shadow: rgb(0 0 0 / 0.45);
+    --key-skirt: #5b5c64; --shadow: rgb(0 0 0 / 0.45);
   }
 }
 /* The tablet step, `TABLET` in web/app.js: every `(min-width: 760px)` below is the same value. */
@@ -55,38 +59,48 @@ button { cursor: pointer; }
 .muted { color: var(--muted); }
 .live { color: var(--success); }
 .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-/* A field label: small capitals in the muted tone, as the dashboard card prints them. */
-.label, .card-label, .ro-label {
-  color: var(--muted); font: 700 var(--t-label)/var(--lh) var(--sans); letter-spacing: var(--label-track); text-transform: uppercase;
-}
+/* A field label: a sentence-case word in the muted tone. */
+.label, .card-label, .ro-label { color: var(--muted); font: 500 var(--t-xs)/var(--lh) var(--sans); }
 
-/* Keycaps: every control looks pressable. Data never has a border. */
+/* Controls are flat: a thin edge, no fill, no skirt. A press darkens. Data never has a border. */
 .btn, .send, .chip, .opt, .option, .quota {
-  border: var(--hairline) solid var(--rule); border-radius: var(--r-key); background: var(--key); color: var(--text);
-  box-shadow: inset 0 calc(var(--skirt) * -1) 0 var(--key-skirt);
+  border: var(--hairline) solid var(--edge); border-radius: var(--r-key); background: transparent; color: var(--text);
+  transition: background-color var(--d-hover) var(--ease), border-color var(--d-hover) var(--ease);
 }
-.btn, .send, .chip, .opt, .quota {
-  transition: background-color var(--d-hover) var(--ease), border-color var(--d-hover) var(--ease), box-shadow var(--d-press) var(--ease), transform var(--d-press) var(--ease);
-}
-.btn:active:not(:disabled), .send:active:not(:disabled), .chip:active:not(:disabled), .opt:active:not(:disabled), .quota:active {
-  transform: translateY(1px); box-shadow: inset 0 0 0 transparent;
-}
-.btn, .send { min-height: var(--tap); min-width: var(--tap); padding: var(--s2) var(--s4); font-weight: 600; font-size: var(--t-sm); }
+.btn:active:not(:disabled), .send:active:not(:disabled), .chip:active:not(:disabled), .opt:active:not(:disabled), .option:active, .quota:active { background: var(--press); }
+.btn, .send { min-height: var(--tap); min-width: var(--tap); padding: var(--s2) var(--s4); font-weight: 500; font-size: var(--t-sm); }
 .btn { text-align: left; }
-.btn.primary, .send, .chip.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
-.btn[aria-pressed="true"], .opt[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--on-accent); box-shadow: none; }
-.btn.quiet { background: transparent; box-shadow: none; font-weight: 400; }
-.send.ghost { background: transparent; border-color: var(--rule); color: var(--text); }
-.send.stop { background: transparent; border-color: var(--error); color: var(--error); box-shadow: none; }
-.btn:disabled, .send:disabled, .chip:disabled, .chip.primary:disabled {
-  background: transparent; border-color: var(--rule); color: var(--muted); box-shadow: none; cursor: default;
+/* One filled control per screen. `.primary` marks the candidates (Send, Resume, an answer form's submit, a sheet's submit);
+   by precedence an open dialog owns the fill, then a session's first enabled answer submit, then Send; the list's inline
+   answer submit fills only while no session shows beside it. The others stay outlined; no control is hidden or disabled.
+   The rules below only switch a candidate's fill variables, so a losing candidate is a plain flat control again. */
+:is(.btn, .send).primary { --fill-bg: var(--accent); --fill-edge: var(--accent); --fill-text: var(--on-accent); }
+:is(.btn, .send).primary:not(:disabled) { background: var(--fill-bg); border-color: var(--fill-edge); color: var(--fill-text); font-weight: 600; }
+:is(.btn, .send).primary:active:not(:disabled) { background: var(--fill-press, var(--fill-bg)); }
+body:has(dialog[open]) :is(#side, #stage) :is(.btn, .send).primary,
+#app:has(.block > .primary:not(:disabled)) .dock :is(.btn, .send).primary,
+.block > .primary:not(:disabled) ~ :is(.btn, .send).primary,
+body.split:has(#app .chat-band) #side :is(.btn, .send).primary {
+  --fill-bg: transparent; --fill-edge: var(--edge); --fill-text: var(--text); --fill-hover: var(--hover); --fill-press: var(--press);
 }
+/* Its own rule: a browser without popovers drops only this one. */
+body:has(.model-pop:popover-open) :is(#side, #stage) :is(.btn, .send).primary {
+  --fill-bg: transparent; --fill-edge: var(--edge); --fill-text: var(--text); --fill-hover: var(--hover); --fill-press: var(--press);
+}
+/* Next: /skill and the picked step: an accent key, never filled. */
+.chip.primary { border-color: var(--accent); color: var(--accent); }
+/* A chosen option: an accent edge, no fill. */
+.btn[aria-pressed="true"], .opt[aria-pressed="true"] { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+.btn.quiet { border-color: transparent; color: var(--accent); }
+.send.stop { border-color: var(--error); color: var(--error); }
+.btn:disabled, .send:disabled, .chip:disabled, .chip.primary:disabled { border-color: var(--rule); color: var(--muted); cursor: default; }
+.btn.quiet:disabled { border-color: transparent; }
 .send[hidden] { display: none; }
-.chip { flex: none; min-height: var(--tap); padding: 0 var(--s3); font-size: var(--t-sm); font-weight: 600; white-space: nowrap; }
-.chip.primary { font-weight: 600; }
+.chip { flex: none; min-height: var(--tap); padding: 0 var(--s3); font-size: var(--t-sm); font-weight: 500; white-space: nowrap; }
+/* Keyboard hints are the one raised shape left. */
 kbd {
   font: var(--t-xs)/var(--lh) var(--mono); padding: 2px var(--s2); white-space: nowrap; color: var(--text);
-  border: var(--hairline) solid var(--rule); border-radius: var(--r-cap); background: var(--key); box-shadow: inset 0 calc(var(--skirt) * -1) 0 var(--key-skirt);
+  border: var(--hairline) solid var(--edge); border-radius: var(--r-cap); background: transparent; box-shadow: inset 0 calc(var(--skirt) * -1) 0 var(--key-skirt);
 }
 .link-btn {
   background: none; border: 0; padding: 0 var(--s2); min-height: var(--tap); min-width: var(--tap);
@@ -121,16 +135,19 @@ kbd {
 .stale { color: var(--error); font-size: var(--t-sm); padding-bottom: var(--s1); }
 .back {
   flex: none; display: inline-flex; align-items: center; justify-content: center; min-height: var(--tap); min-width: var(--tap);
-  margin-left: calc(var(--s3) * -1); color: var(--accent); font-size: 32px; font-weight: 300; line-height: 1;
+  margin-left: calc(var(--s3) * -1); color: var(--accent); line-height: 1;
 }
 .chat-band { padding-bottom: 0; border-bottom: var(--hairline) solid var(--rule); }
+/* Band and dialog icons: one stroke set from `icon()` in web/app.js, muted at rest, in a 44px box. */
 .icon-btn {
-  flex: none; min-height: var(--tap); min-width: var(--tap); padding: 0; border: 0; background: none;
-  color: var(--accent); font-size: var(--t-title); line-height: 1; transition: color var(--d-hover) var(--ease);
+  flex: none; display: inline-flex; align-items: center; justify-content: center; min-height: var(--tap); min-width: var(--tap); padding: 0; border: 0; background: none;
+  color: var(--muted); line-height: 1; transition: color var(--d-hover) var(--ease);
 }
 .icon-btn[aria-pressed="true"] { color: var(--text); }
-.icon-btn:disabled { color: var(--muted); }
-.icon-btn.find { font-size: 26px; font-weight: 700; }
+.icon-btn:disabled { color: var(--rule); }
+.icon { width: var(--glyph); height: var(--glyph); flex: none; }
+/* Inside a line of text (a chevron, a chip's remove mark) the same icon takes the text's size, so the line keeps its height. */
+:is(.ro-chev, .tier-toggle, .disclose, .chip-x) .icon { width: 1em; height: 1em; vertical-align: -0.125em; }
 .quota { flex: none; min-height: var(--tap); padding: 0 var(--s3); color: var(--muted); font: var(--t-sm)/1 var(--mono); font-variant-numeric: tabular-nums; }
 .quota.low { color: var(--warning); border-color: var(--warning); }
 
@@ -149,8 +166,8 @@ kbd {
   border: 0; background: none; color: var(--text); font-size: var(--t-xs); white-space: nowrap;
 }
 .chip-face {
-  display: inline-flex; align-items: center; gap: var(--s1); padding: 1px var(--s1) 1px var(--s2); border: var(--hairline) solid var(--rule); border-radius: var(--r-cap);
-  background: var(--key); box-shadow: inset 0 calc(var(--skirt) * -1) 0 var(--key-skirt); font-weight: 600; line-height: var(--lh);
+  display: inline-flex; align-items: center; gap: var(--s1); padding: 1px var(--s1) 1px var(--s2); border: var(--hairline) solid var(--edge); border-radius: var(--r-cap);
+  font-weight: 500; line-height: var(--lh);
 }
 .chip-x { color: var(--muted); font-size: var(--t-sm); line-height: 1; }
 /* A long typed search stays inside its row: the label ends in an ellipsis; the button's name keeps it whole. */
@@ -244,15 +261,16 @@ kbd {
 /* List */
 .list { flex: 1; padding: 0 var(--safe-r) calc(var(--safe-b) + var(--s5)) var(--safe-l); }
 .empty { color: var(--muted); padding: var(--s5) var(--s4); }
+/* A tier heading: the word in text weight 600, its count muted (or in its tone), then a rule. */
 .tier-head {
   display: flex; align-items: center; gap: var(--s2); width: 100%; min-height: var(--tap);
   margin-top: var(--s2); padding: 0 var(--s4); background: none; border: 0; text-align: left;
-  font: 700 var(--t-label)/var(--lh) var(--sans); letter-spacing: 0.08em; color: var(--text);
+  font: 600 var(--t-sm)/var(--lh) var(--sans); color: var(--text);
 }
 .tier-head::after { content: ""; flex: 1; border-top: var(--hairline) solid var(--rule); }
 .tier-count { color: var(--muted); font-weight: 400; font-variant-numeric: tabular-nums; }
-.tier-count.request { color: var(--warning); font-weight: 700; }
-.tier-count.fault { color: var(--error); font-weight: 700; }
+.tier-count.request { color: var(--warning); font-weight: 600; }
+.tier-count.fault { color: var(--error); font-weight: 600; }
 .tier-head .sep { color: var(--muted); font-weight: 400; }
 .tier-toggle { order: 3; color: var(--muted); font-size: var(--t-xs); }
 
@@ -300,10 +318,13 @@ kbd {
   color: var(--accent); font: var(--t-md)/calc(var(--t-md) * var(--lh)) var(--mono);
 }
 .status-line { display: flex; align-items: baseline; gap: var(--s2); margin-top: 2px; padding-left: calc(var(--glyph) + var(--s2)); font-size: var(--t-sm); min-width: 0; }
-.row-label { flex: none; width: var(--label-col); color: var(--muted); font: 600 var(--t-label)/var(--lh) var(--sans); letter-spacing: var(--label-track); }
+.row-label { flex: none; width: var(--label-col); color: var(--muted); font: 600 var(--t-xs)/var(--lh) var(--sans); }
+/* Amber marks a request on the stripe, the glyph and the label; the request's words stay text. */
+.status-line:has(> .row-value.request) > .row-label { color: var(--warning); }
+.status-line:has(> .row-value.fault) > .row-label { color: var(--error); }
 .row-value { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; color: var(--muted); }
 .row-value.text { color: var(--text); }
-.row-value.request { color: var(--warning); }
+.row-value.request { color: var(--text); }
 .row-value.fault { color: var(--error); }
 .row-value.live { color: var(--success); font-family: var(--mono); font-size: var(--t-xs); }
 .row-value .rec { color: var(--muted); }
@@ -312,7 +333,7 @@ kbd {
 .one-line { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 /* A workflow step's nodes under its name (the dashboard's stepper; `.stepper` here is the answer form). A list row keeps one line; a card wraps between nodes. */
 .step-name { color: var(--accent); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.step-name.inline { font: 600 var(--t-label)/var(--lh) var(--sans); letter-spacing: var(--label-track); }
+.step-name.inline { font: 600 var(--t-xs)/var(--lh) var(--sans); }
 .step-nodes { display: flex; column-gap: 1ch; min-width: 0; overflow: hidden; font: var(--t-xs)/var(--lh) var(--mono); font-variant-numeric: tabular-nums; }
 .step-nodes.full, .step-nodes.wrap { flex-wrap: wrap; row-gap: 2px; }
 .step-nodes.full { column-gap: 2ch; }
@@ -329,10 +350,10 @@ kbd {
 /* The Answer key opens the session's conversation; a keycap face inside a full-height hit box. */
 .answer-key { grid-column: 2; grid-row: 1; align-self: end; display: inline-flex; align-items: center; min-height: var(--tap); padding: 0 var(--s4) 0 var(--s1); border: 0; background: none; }
 .key-face {
-  display: inline-flex; align-items: center; min-height: 28px; padding: 0 var(--s3); border: var(--hairline) solid var(--rule); border-radius: var(--r-key);
-  background: var(--key); box-shadow: inset 0 calc(var(--skirt) * -1) 0 var(--key-skirt); color: var(--text); font-size: var(--t-xs); font-weight: 600;
+  display: inline-flex; align-items: center; min-height: 28px; padding: 0 var(--s3); border: var(--hairline) solid var(--edge); border-radius: var(--r-key);
+  color: var(--text); font-size: var(--t-xs); font-weight: 600; transition: background-color var(--d-hover) var(--ease);
 }
-.answer-key:active .key-face { transform: translateY(1px); box-shadow: none; }
+.answer-key:active .key-face, .next-request:active .key-face { background: var(--press); }
 /* Subagent micro rows: one line each, no plate, a full-height hit box. */
 .micro-host { border-left: var(--stripe) solid transparent; }
 .micro-list { margin-top: calc(var(--s1) * -1); padding-bottom: var(--s1); }
@@ -363,14 +384,13 @@ kbd {
 /* The label gives way before the badge, so a long label never clips Recommended. */
 .stepper .opt-label { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .stepper .opt-desc { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.opt[aria-pressed="true"] .opt-desc { color: inherit; opacity: 0.85; }
 .opt:disabled { opacity: 0.6; }
 .opt-label { font-weight: 600; }
 .opt-desc { color: var(--muted); font-size: var(--t-sm); }
 .opt-hint { color: var(--muted); font-size: var(--t-xs); }
 .opt-more { align-self: flex-start; display: inline-flex; align-items: center; min-height: var(--tap); color: var(--accent); font-size: var(--t-sm); font-weight: 600; }
 /* Answer key hints: on a fine pointer each keeps its space and shows while the pointer or focus is in the card. */
-.hint { display: none; flex: none; color: var(--muted); background: var(--page); box-shadow: none; visibility: hidden; }
+.hint { display: none; flex: none; color: var(--muted); visibility: hidden; }
 .typed { position: relative; display: block; }
 .note > summary { gap: var(--s2); }
 .note .field { margin-top: var(--s1); }
@@ -379,7 +399,7 @@ kbd {
   [data-answer]:hover .hint, [data-answer]:focus-within .hint { visibility: visible; }
   .opt { position: relative; padding-right: calc(var(--s3) + 3ch); }
   .opt .hint { position: absolute; top: var(--s2); right: var(--s3); }
-  .opt[aria-pressed="true"] .hint, .send .hint { color: var(--on-accent); background: transparent; border-color: currentColor; }
+  :is(.btn, .send).primary:not(:disabled) .hint { color: inherit; border-color: currentColor; }
   .stepper .send { display: inline-flex; align-items: center; gap: var(--s2); }
   .send:disabled .hint { color: var(--muted); }
   .typed .field { padding-right: calc(var(--s3) + 3ch); }
@@ -389,7 +409,6 @@ kbd {
 /* The dashboard's `[Recommended]`: a word in the control color beside the label; on a chosen option it takes the option's text color. */
 .badge { flex: none; color: var(--accent); font-size: var(--t-xs); font-weight: 600; letter-spacing: 0.02em; }
 .option .badge { margin-left: var(--s2); }
-.opt[aria-pressed="true"] .badge { color: inherit; }
 /* A lone trailing catch-all shares its row with the typed answer. */
 .catch-row { display: flex; gap: var(--s2); align-items: stretch; min-width: 0; }
 .catch-row > .opt, .catch-row > .option { flex: none; max-width: 50%; }
@@ -407,11 +426,16 @@ kbd {
 .detail { flex: 1; padding: var(--s3) calc(var(--safe-r) + var(--s4)) var(--s4) calc(var(--safe-l) + var(--s4)); display: flex; flex-direction: column; gap: var(--s4); }
 .block { background: var(--plate); border-radius: var(--r-plate); border-left: var(--stripe) solid var(--warning); padding: var(--s3); display: flex; flex-direction: column; gap: var(--s3); }
 .block.fault { border-left-color: var(--error); }
-.block-head { font-weight: 700; }
+/* Only the head and the stripe carry the request tone. */
+.block-head { font-weight: 600; color: var(--warning); }
+.block.fault .block-head { color: var(--error); }
 .block-head .glyph { display: inline-block; margin-right: var(--s1); text-align: left; }
 .block .chip { align-self: flex-start; margin-top: var(--s2); }
 .pre { white-space: pre-wrap; }
 .path { font: var(--t-sm)/var(--lh) var(--mono); user-select: all; }
+/* On a plate the code tint steps down to the page, so it still reads as a tint. */
+.block, .card-host.open, dialog { --code: var(--page); }
+.block .path { width: fit-content; max-width: 100%; padding: 1px var(--s1); border-radius: var(--r-cap); background: var(--code); }
 .notice { color: var(--muted); }
 .question { display: flex; flex-direction: column; gap: var(--s2); padding-top: var(--s3); border-top: var(--hairline) solid var(--rule); }
 .question:first-of-type { border-top: 0; padding-top: 0; }
@@ -419,10 +443,12 @@ kbd {
 .conditions { padding-left: var(--s4); list-style: disc; }
 .option { display: flex; gap: var(--s3); align-items: flex-start; min-height: var(--tap); padding: var(--s2) var(--s3); cursor: pointer; }
 .option:has(input:checked) { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+/* An option never shrinks below its text: a long path wraps inside it instead of being cut by the next one. */
+.option { flex: none; }
 .option input { flex: none; width: 20px; height: 20px; margin: 2px 0 0; accent-color: var(--accent); }
 .option-label { font-weight: 600; }
 .option-desc { color: var(--muted); font-size: var(--t-sm); }
-.preview { margin-top: var(--s1); padding: var(--s2); background: var(--lcd); color: var(--lcd-text); border-radius: var(--r-cap); font: var(--t-xs)/var(--lh) var(--mono); overflow-x: auto; white-space: pre; overflow-wrap: normal; }
+.preview { margin-top: var(--s1); padding: var(--s2); background: var(--code); color: var(--text); border-radius: var(--r-cap); font: var(--t-xs)/var(--lh) var(--mono); overflow-x: auto; white-space: pre; overflow-wrap: normal; }
 .field {
   width: 100%; min-height: var(--tap); padding: var(--s2) var(--s3); font-size: var(--t-input);
   background: var(--plate); border: var(--hairline) solid var(--rule); border-radius: var(--r-input);
@@ -472,7 +498,7 @@ details > summary { min-height: var(--tap); display: flex; align-items: center; 
 .attach-kind { color: var(--accent); font-family: var(--mono); }
 .attach-body {
   margin-top: var(--s2); max-height: 40dvh; overflow: auto; padding: var(--s2); border-radius: var(--r-cap);
-  background: var(--lcd); color: var(--lcd-text); font: var(--t-xs)/var(--lh-code) var(--mono); white-space: pre-wrap;
+  background: var(--code); color: var(--text); font: var(--t-xs)/var(--lh-code) var(--mono); white-space: pre-wrap;
 }
 .activity { display: flex; align-items: center; gap: var(--s2); color: var(--muted); font-size: var(--t-xs); min-width: 0; animation: flash 0.6s var(--ease); }
 .activity-text { flex: 1; font-family: var(--mono); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
@@ -504,8 +530,8 @@ details > summary { min-height: var(--tap); display: flex; align-items: center; 
 .md ol { list-style: decimal; }
 .md li > :is(ul, ol, .md-code, .md-table, p, blockquote) { margin-top: var(--s1); }
 .md a { color: var(--accent); text-decoration: underline; text-underline-offset: 2px; }
-.md code { font-family: var(--mono); font-size: 0.87em; background: var(--lcd); color: var(--lcd-text); padding: 1px var(--s1); border-radius: var(--r-cap); }
-.md-code { background: var(--lcd); color: var(--lcd-text); border-radius: var(--r-plate); min-width: 0; }
+.md code { font-family: var(--mono); font-size: 0.87em; background: var(--code); padding: 1px var(--s1); border-radius: var(--r-cap); }
+.md-code { background: var(--code); border-radius: var(--r-plate); min-width: 0; }
 .md-lang { padding: var(--s2) var(--s3) 0; color: var(--muted); font-size: var(--t-xs); }
 .md-code pre { padding: var(--s3); overflow-x: auto; white-space: pre; overflow-wrap: normal; font: var(--t-sm)/var(--lh-code) var(--mono); }
 .md-code code { font-size: inherit; background: none; padding: 0; }
@@ -541,8 +567,8 @@ details > summary { min-height: var(--tap); display: flex; align-items: center; 
 .pill {
   position: absolute; bottom: 100%; left: 50%; transform: translateX(-50%); margin-bottom: var(--s2);
   min-height: var(--tap); padding: 0 var(--s4); white-space: nowrap;
-  background: var(--key); border: var(--hairline) solid var(--rule); border-radius: var(--r-key); color: var(--accent); font-weight: 600;
-  box-shadow: inset 0 calc(var(--skirt) * -1) 0 var(--key-skirt), 0 2px 8px var(--shadow);
+  background: var(--plate); border: var(--hairline) solid var(--edge); border-radius: var(--r-key); color: var(--accent); font-weight: 600;
+  box-shadow: 0 2px 8px var(--shadow);
 }
 .closed { display: flex; align-items: center; gap: var(--s2); }
 .closed .grow { flex: 1; }
@@ -605,6 +631,9 @@ dialog:focus-visible { outline: none; }
 .key-caps { flex: none; display: inline-flex; gap: var(--s1); }
 .key-control { font-weight: 600; }
 .keys .muted { text-align: right; }
+/* Help's words break between words only; the page's `anywhere` would split a control's name mid-word on touch. */
+.keys li > span { overflow-wrap: break-word; min-width: 0; }
+.keys .key-control { flex: 0 1 40%; }
 
 /* The dashboard's key footer: a fine pointer from 1200 wide only, at the foot of the list pane. */
 .key-foot { display: none; }
@@ -637,7 +666,8 @@ dialog[open]:has(> .palette) { display: flex; flex-direction: column; padding: 0
   display: flex; flex-wrap: wrap; align-items: center; column-gap: var(--s2); row-gap: 2px; width: 100%; min-height: var(--tap); padding: var(--s1) var(--s4) var(--s1) var(--s5);
   border: 0; background: none; color: var(--text); font-size: var(--t-sm); text-align: left; cursor: pointer;
 }
-.pal-item[aria-selected="true"] { background: var(--lcd); color: var(--lcd-text); }
+/* The dialog is a plate: the selected row steps down to the page with an accent edge, as the skill list's does. */
+.pal-item[aria-selected="true"] { background: var(--page); box-shadow: inset var(--stripe) 0 0 var(--accent); }
 .pal-item.off { color: var(--muted); cursor: default; }
 .pal-item .glyph { width: auto; font-size: var(--t-sm); }
 .pal-label { flex: none; max-width: 60%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -801,8 +831,9 @@ body.split .back.up, body.split .back.to-board { display: inline-flex; }
 #side { display: none; }
 @media (hover: hover) {
   .row-main:hover .title { color: var(--accent); }
-  .btn:hover:not(:disabled):not(.primary), .chip:hover:not(:disabled):not(.primary), .opt:hover:not(:disabled):not([aria-pressed="true"]),
-  .quota:hover, .option:hover, .send.ghost:hover:not(:disabled) { border-color: var(--accent); }
+  .btn:hover:not(:disabled, :active, .primary), .send:hover:not(:disabled, :active, .primary), .chip:hover:not(:disabled, :active), .opt:hover:not(:disabled, :active),
+  .quota:hover:not(:active), .option:hover:not(:active), .answer-key:hover:not(:active) .key-face, .next-request:hover:not(:active) .key-face { background: var(--hover); }
+  :is(.btn, .send).primary:hover:not(:disabled, :active) { background: var(--fill-hover, var(--fill-bg)); }
   .skill:hover { background: var(--page); }
   .fleet-group:hover { background: var(--plate); }
 }
@@ -830,7 +861,6 @@ body.split #side .conn { display: none; }
 /* The open session: plated, with the accent stripe, unless a request or fault already owns the stripe. */
 body.split #side .row:has(> [aria-current="page"]) { background: var(--plate); }
 body.split #side .row:not(.plate):has(> [aria-current="page"]) { border-left-color: var(--accent); }
-body.split #side .plate:has(> [aria-current="page"]) { box-shadow: inset 0 0 0 1px var(--accent); }
 .idle { align-items: center; justify-content: center; text-align: center; gap: var(--s1); }
 .idle .empty { padding: 0; }
 
@@ -847,7 +877,12 @@ body.split #side .plate:has(> [aria-current="page"]) { box-shadow: inset 0 0 0 1
   .meter i, .readout .meter i { forced-color-adjust: none; border: 1px solid CanvasText; background: Canvas; }
   .meter i.on, .readout .meter i.on, .meter.warn i.on { background: CanvasText; }
   .readout { border: var(--hairline) solid CanvasText; }
-  .btn, .send, .chip, .opt, .option, .quota { box-shadow: none; }
+  .btn, .send, .chip, .opt, .option, .quota, .key-face, .chip-face { border-color: ButtonText; }
+  /* The filled control and a chosen option keep their mark as a Highlight edge; the precedence rules above still outline the rest. */
+  .pal-item[aria-selected="true"] { outline: 2px solid Highlight; outline-offset: -2px; }
+  /* Only the winning candidate keeps a Highlight edge: the precedence rules above reset the losers' edge variable. */
+  :is(.btn, .send).primary { --fill-edge: Highlight; }
+  .btn[aria-pressed="true"], .opt[aria-pressed="true"], .option:has(input:checked) { border-color: Highlight; }
 }
 
 /* Session actions inside the palette: Delete last, under a rule, in the error tone; a step's own body replaces the list. */
@@ -859,7 +894,7 @@ body.split #side .plate:has(> [aria-current="page"]) { box-shadow: inset 0 0 0 1
 .pal-step-now { font-size: var(--t-sm); margin-top: calc(var(--s2) * -1); }
 .pal-choices { display: flex; flex-wrap: wrap; gap: var(--s2); }
 .pal-step-keys { display: flex; justify-content: flex-end; gap: var(--s2); }
-.btn.danger { background: var(--error); border-color: var(--error); color: var(--on-accent); }
+.btn.danger { border-color: var(--error); color: var(--error); }
 /* Inline in the receipt's line, with a finger-sized hit box around it that does not move the line. */
 .receipt .undo-key { position: relative; min-height: 0; min-width: 0; padding: 0; font-size: inherit; }
 .receipt .undo-key::after { content: ""; position: absolute; inset: -14px -10px; }
@@ -873,7 +908,7 @@ body.split #side .plate:has(> [aria-current="page"]) { box-shadow: inset 0 0 0 1
 .view-close.back { margin-left: calc(var(--s3) * -1); border: 0; background: none; padding: 0; cursor: pointer; }
 body.view-board #app { max-width: none; }
 /* Repo headings replace the tier headings: the name in muted bold, its request and fault counts beside it. */
-.repo-head { color: var(--muted); letter-spacing: 0; text-transform: none; font-size: var(--t-sm); }
+.repo-head { color: var(--muted); }
 
 /* Board: lanes stacked from the tablet step, as columns across the full width from 1200. */
 .board { flex: 1; display: flex; flex-direction: column; gap: var(--s2); padding: var(--s2) var(--safe-r) calc(var(--safe-b) + var(--s5)) var(--safe-l); }
@@ -882,10 +917,10 @@ body.view-board #app { max-width: none; }
 @container (max-width: 179px) { .board-line .row-tasks .meter { display: none; } }
 .lane-head {
   display: flex; align-items: center; gap: var(--s2); min-height: var(--tap); padding: 0 var(--s4);
-  font: 700 var(--t-label)/var(--lh) var(--sans); letter-spacing: 0.08em; color: var(--text);
+  font: 600 var(--t-sm)/var(--lh) var(--sans); color: var(--text);
 }
 .lane-head::after { content: ""; flex: 1; border-top: var(--hairline) solid var(--rule); }
-.lane-name { font-size: var(--t-xs); letter-spacing: 0; }
+.lane-name { font-size: var(--t-xs); }
 .lane-title.has-short { display: none; }
 /* A board card's recap keeps a readable width: the meter moves under it in a narrow lane rather than squeezing it. */
 .status-line.board-line { flex-wrap: wrap; row-gap: 2px; }
@@ -921,15 +956,17 @@ body.view-board #app { max-width: none; }
   .view-band .band-row { flex-wrap: wrap; }
   .view-band .periods { order: 9; flex: 1 0 100%; padding-bottom: var(--skirt); }
 }
-.chip.period { min-height: var(--tap); min-width: var(--tap); padding: 0 var(--s2); font-size: var(--t-xs); }
-.chip.period[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--on-accent); box-shadow: none; }
+.chip.period { min-height: var(--tap); min-width: var(--tap); padding: 0 var(--s2); font-size: var(--t-sm); }
+/* Period keys read as tabs: muted words, the chosen one on a plate. */
+.chip.period { border-color: transparent; color: var(--muted); font-weight: 500; }
+.chip.period[aria-pressed="true"] { background: var(--plate); color: var(--text); font-weight: 600; }
 .usage { flex: 1; display: flex; flex-direction: column; gap: var(--s2); padding: var(--s3) calc(var(--safe-r) + var(--s4)) calc(var(--safe-b) + var(--s5)) calc(var(--safe-l) + var(--s4)); font-variant-numeric: tabular-nums; min-width: 0; }
 .usage-head {
   display: flex; align-items: baseline; gap: var(--s2); margin-top: var(--s3); padding-bottom: var(--s1); border-bottom: var(--hairline) solid var(--rule);
-  font: 700 var(--t-label)/var(--lh) var(--sans); letter-spacing: 0.08em; text-transform: uppercase;
+  font: 600 var(--t-sm)/var(--lh) var(--sans);
 }
 .usage-head > :first-child { flex: 1; }
-.usage-spend-total { font: 400 var(--t-sm)/var(--lh) var(--sans); letter-spacing: 0; text-transform: none; text-align: right; }
+.usage-spend-total { font-weight: 400; text-align: right; }
 .usage-limits { display: grid; grid-template-columns: auto auto auto 1fr; gap: var(--s1) var(--s3); align-items: center; font-size: var(--t-sm); }
 .usage-limit { display: contents; }
 .usage-account { font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -957,7 +994,7 @@ body.view-board #app { max-width: none; }
 .usage .num { text-align: right; white-space: nowrap; }
 .usage-foot { margin-top: var(--s3); font-size: var(--t-xs); }
 .usage .link { color: var(--accent); text-decoration: underline; text-underline-offset: 2px; }
-@media (max-width: 459px) { .usage th, .usage td { padding-right: var(--s1); } .usage thead th { font-size: var(--t-label); } }
+@media (max-width: 459px) { .usage th, .usage td { padding-right: var(--s1); } .usage thead th { font-size: var(--t-xs); } }
 
 /* Details in the summary: a quiet key, then one muted line. */
 .details-key, .log-key { white-space: nowrap; }

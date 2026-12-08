@@ -240,7 +240,7 @@ function boardLanes(projection: DashboardProjection): InboxSnapshot["board"] {
       const lane = lanes.find((item) => item.key === step.id);
       if (!lane && index >= BOARD_EMPTY_STEPS) return [];
       const short = boundedText(step.short, 16);
-      return [{ key: boundedText(step.id, 64) ?? "", ...(short ? { short } : {}), title: boundedText((step.label ?? step.id).toUpperCase(), 60) ?? "", count: lane?.parentCount ?? 0, sessions: lane ? parents(lane.rows) : [] }];
+      return [{ key: boundedText(step.id, 64) ?? "", ...(short ? { short } : {}), title: boundedText(step.label ?? step.id, 60) ?? "", count: lane?.parentCount ?? 0, sessions: lane ? parents(lane.rows) : [] }];
     }),
     ...(other ? [{ key: other.key, title: other.title, count: other.parentCount, sessions: parents(other.rows) }] : []),
   ] };

@@ -2637,7 +2637,7 @@
   references:
   - agent-work/web-ux-research/SYNTHESIS.md
 - id: web-quiet-001
-  status: pending
+  status: done
   title: Quiet surface
   subtitle: Flat controls and amber budget
   description: 'Restyle the web page to the Quiet instrument look: flat controls with
@@ -2648,7 +2648,8 @@
   references:
   - agent-work/decks/web-quiet-instrument.html
   - agent-work/web-ux-research/SYNTHESIS.md
-  plan_file: agent-work/plans/web-quiet-001.md
+  plan_file: agent-work/history/20261208_web-quiet-001_quiet_surface.md
+  completed_at: '2026-12-08'
 - id: web-quiet-002
   status: pending
   title: Rows in words

@@ -539,9 +539,9 @@ test("the board puts every card in the lane the dashboard's projection gives it,
   const projection = buildDashboardProjection({ sessions, archiveExpanded: true });
   const parentsOf = (key: string) => projection.boardProjection.lanes.find((lane) => lane.key === key)?.rows.filter((row) => row.kind !== "subagent").map((row) => row.id) ?? [];
   assert.deepEqual(snapshot.board!.lanes.map((lane) => [lane.key, lane.short, lane.title, lane.count, lane.sessions]), [
-    ["plan-md", "PL", "PLAN", 1, parentsOf("plan-md")],
-    ["execute", "EX", "EXECUTE", 2, parentsOf("execute")],
-    ["review", "RV", "REVIEW", 0, []],
+    ["plan-md", "PL", "Plan", 1, parentsOf("plan-md")],
+    ["execute", "EX", "execute", 2, parentsOf("execute")],
+    ["review", "RV", "review", 0, []],
     ["other-active", undefined, "OTHER ACTIVE", 1, ["plain"]],
   ]);
   const listed = new Set(snapshot.tiers.flatMap((tier) => tier.sessions.map((row) => row.id)));
