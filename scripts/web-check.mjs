@@ -692,7 +692,7 @@ check("the chat header opens the session card with its live fields", async (page
   await sheet.getByText("Wiring the skill composer").waitFor();
   for (const text of ["●exe", "✓plan", "Completion list", "edit web/app.js", "scout"]) await sheet.getByText(text, { exact: false }).first().waitFor();
   // The step's nodes sit under the step's name; finished tool calls are folded until asked for.
-  assert.equal(await sheet.locator(".card-field", { has: page.locator(".step-name") }).textContent(), "EXE◉ build· verify");
+  assert.equal(await sheet.locator(".card-field", { has: page.locator(".step-name") }).textContent(), "exe◉ build· verify");
   assert.equal(await sheet.getByText("read web/app.css").count(), 0);
   await sheet.getByRole("button", { name: "Log" }).click();
   await sheet.getByText("read web/app.css").waitFor();
@@ -816,7 +816,7 @@ check("a list row shows its step's nodes under the step's name, or an 8-cell tas
   // With nodes: the stepper takes the status line, names the step, and carries its own counts.
   const row = page.locator(".row", { hasText: "Session a" });
   await row.locator(".step-nodes").waitFor();
-  assert.equal(await row.locator(".status-line .step-name").textContent(), "EXE");
+  assert.equal(await row.locator(".status-line .step-name").textContent(), "exe", "the producer's spelling");
   assert.deepEqual(await row.locator(".sp-node").allTextContents(), ["◉ build", "·"]);
   assert.equal(await row.locator(".head .step").count(), 0, "the stepper names the step, so the title does not");
   assert.equal(await row.locator(".meter").count(), 0);
@@ -2573,8 +2573,10 @@ check("the fleet line counts each tier in words in tier order, and a tap brings 
   assert.equal(await quota.evaluate((el) => getComputedStyle(el).color), await resolved(page, "--muted"));
   for (const width of [390, 320]) {
     await page.setViewportSize({ width, height: 700 });
-    const fit = await page.evaluate(() => { const left = document.querySelector(".quota-left"); return { left: left.scrollWidth <= left.clientWidth + 0.5 && left.getBoundingClientRect().right <= innerWidth, over: document.documentElement.scrollWidth - innerWidth }; });
-    assert.deepEqual(fit, { left: true, over: 0 }, `at ${width}`);
+    const fit = await page.evaluate(() => { const left = document.querySelector(".quota-left"); const q = document.querySelector(".fleet-row .quota"); const g = document.querySelector(".fleet-group");
+      return { left: left.scrollWidth <= left.clientWidth + 0.5 && left.getBoundingClientRect().right <= innerWidth, over: document.documentElement.scrollWidth - innerWidth, same: Math.abs(q.getBoundingClientRect().top - g.getBoundingClientRect().top) < 2 }; });
+    // At 390 the name gives way so the reading stays beside the counts; at 320 it may wrap under them.
+    assert.deepEqual(fit, { left: true, over: 0, same: width === 390 ? true : fit.same }, `at ${width}`);
   }
   await page.setViewportSize(VIEWPORT);
   // A folded tier unfolds, then scrolls under the band.
@@ -2597,7 +2599,7 @@ check("the open session row has the accent stripe beside its chat", async (page)
   reset([session("a", { status: "running" }), session("b", { status: "running" })]);
   await page.setViewportSize(WIDE);
   await open(page, "/#/s/a");
-  const open_ = page.locator('#side .row:has(> [aria-current="page"])');
+  const open_ = page.locator('#side .row:has(> .row-main[aria-current="page"])');
   await open_.waitFor();
   const [stripe, accent] = await open_.evaluate((el) => {
     const probe = document.createElement("i"); probe.style.color = "var(--accent)"; document.body.append(probe);
@@ -2875,7 +2877,7 @@ check("the summary shows GOAL, the stepper, DOING, WHERE and the list window at 
   assert.equal((await items()).length, 6);
   // The stepper: the step's nodes under its name, before DOING.
   const labels = await sheet.locator(".card-field > .card-label").allTextContents();
-  assert.deepEqual(labels.slice(0, 3), ["Goal", "EXE", "Doing"]);
+  assert.deepEqual(labels.slice(0, 3), ["Goal", "exe", "Doing"]);
   assert.deepEqual(await sheet.locator(".step-nodes .sp-node").allTextContents(), ["◉ build", "· verify"]);
   // LOG: folded at rest, as on the dashboard card; its key shows the three calls the server sends.
   const log = sheet.getByRole("button", { name: "Log" });
@@ -3421,7 +3423,7 @@ check("SUB in the summary opens the list, with OTHER open when nothing runs; in 
   await subs(page).getByText("old-scout").click();
   await page.waitForURL(/#\/s\/a\/a\/k3$/u);
   await page.getByText("Read only").waitFor();
-  const row = page.locator('#side .row:has(> [aria-current="page"])');
+  const row = page.locator('#side .row:has(> .row-main[aria-current="page"])');
   assert.equal(await row.locator(".title").textContent(), "Session a");
 });
 
@@ -4833,7 +4835,7 @@ check("rows in words: each row leads with its state word in its tone; amber only
   assert.deepEqual(amberText, ["Ready"]);
   // A stepper line keeps the step's name and its nodes; without a mode the title names no step, with one it keeps the mode.
   const stepper = rowOf(page, "Stepper row");
-  assert.equal(await stepper.locator(".status-line .step-name").textContent(), "EXECUTE");
+  assert.equal(await stepper.locator(".status-line .step-name").textContent(), "Execute", "the producer's spelling");
   assert.equal(await stepper.locator(".state-word").count(), 0);
   assert.equal(await stepper.locator(".head > .step").count(), 0);
   assert.equal(await rowOf(page, "Mode stepper").locator(".head > .step").textContent(), "AUTO");
@@ -4852,16 +4854,17 @@ check("rows in words: parent rows carry no glyph, model tag, repo count or workt
   await open(page);
   const row = rowOf(page, "Hub Quality");
   await row.locator(".head").waitFor();
-  await page.waitForTimeout(200);
   assert.equal(await row.locator(".row-main .glyph").count(), 0, "no state glyph");
   assert.equal(await row.locator(".head").evaluate((head) => /[⧉⊛⎇⇡⚠]|haiku/u.test(head.textContent)), false, `no markers: ${await row.locator(".head").textContent()}`);
-  // Before this change the same title was 152.66px wide at 390.
-  const width = await row.locator(".title").evaluate((el) => el.getBoundingClientRect().width);
-  assert.ok(width > 160, `the title is ${width}px`);
-  // The orchestrator mark and the worktree move to the summary's Where line.
-  await open(page, "/#/s/hub");
-  await page.locator(".ro-summary").click();
-  assert.equal((await card(page).locator(".where-place").textContent()).trim(), "hub ⧉2 · ⊛ orchestrator · ⇡ merge feat/markers");
+  // Before this change the same title was 152.66px wide at 390 (the Where line keeps the markers: see the title-markers check).
+  await assertSoon(async () => { const width = await row.locator(".title").evaluate((el) => el.getBoundingClientRect().width); assert.ok(width > 160, `the title is ${width}px`); });
+  // A request row's hidden child requests read muted: amber stays on the stripe and the word.
+  change(() => { world.sessions = [{ ...world.sessions[0], status: "waiting", ...attention("ready", "r-hub", "Done") }, world.sessions[1],
+    session("kid", { kind: "subagent", parentId: "hub", status: "waiting", agentName: "kid", piSessionId: undefined, interaction: undefined, ...attention("question", "r-kid", "Kid?") })]; });
+  const child = row.locator(".head > .child-asks");
+  await child.waitFor();
+  assert.equal(await child.textContent(), "?1 child");
+  assert.equal(await child.evaluate((el) => getComputedStyle(el).color), await resolved(page, "--muted"));
 });
 
 check("rows in words: the state dot is live while the agent works, text while a turn is unread, absent otherwise", async (page) => {
@@ -4937,6 +4940,22 @@ check("rows in words: Inbox, Board and Usage tabs mark the current view; Board s
     await page.locator(".band-title").waitFor();
     assert.deepEqual(await tabs(page), ["Inbox*", "Board", "Usage"]);
   }
+  // A view opened from another view: Inbox goes to the list, not back to the first view.
+  await page.setViewportSize({ width: 1200, height: 800 });
+  await open(page);
+  await page.locator(".band .tab", { hasText: "Board" }).click();
+  await lanes(page).first().waitFor();
+  await page.keyboard.press("u");
+  await page.waitForURL(/#\/usage$/u);
+  await page.locator(".band .tab", { hasText: "Inbox" }).click();
+  await page.locator(".band-title").waitFor();
+  assert.equal(new URL(page.url()).hash, "#/");
+  // A board card has no disclosure key, so its glyph starts at the card's edge.
+  await open(page, "/#/board");
+  const cardRow = page.locator(".board .row").first();
+  await cardRow.locator(".glyph").waitFor();
+  const [cardBox, glyphBox] = await Promise.all([cardRow.boundingBox(), cardRow.locator(".glyph").boundingBox()]);
+  assert.ok(glyphBox.x - cardBox.x < 24, `glyph ${glyphBox.x - cardBox.x}px from the card's edge`);
   // A view opened from a conversation: Inbox goes to the list, not back to the conversation.
   await page.setViewportSize(VIEWPORT);
   await open(page, "/#/s/notes");
@@ -5542,13 +5561,13 @@ check("step nodes: every workflow step's row and summary fit at 390 and 1180 wit
     }));
     // The rows were active within the same millisecond or two, so their order among themselves is not fixed.
     assert.deepEqual(rows.map((row) => `${row.label} ${row.text}`).sort(), [
-      "PLAN ✓✓✓ ◉ critic pass 2 ◇",
-      "EXECUTE ✓✓ ◉ Render 3/7 · ◇ 0/5",
-      "EXECUTE ✓✓✓✓ ◈ accept 3/5",
-      "EXECUTE ✓12 ◉ Phase n… 3/7 ·18 ◇ 0/5",
-      "REVIEW ✓ ◉ fix 2/4 pass 2 ◇ 5/5",
-      "REFLECT ✓ ◉ update 1/3",
-      "COMMIT ✓ ◉ commit ·",
+      "Plan ✓✓✓ ◉ critic pass 2 ◇",
+      "Execute ✓✓ ◉ Render 3/7 · ◇ 0/5",
+      "Execute ✓✓✓✓ ◈ accept 3/5",
+      "Execute ✓12 ◉ Phase n… 3/7 ·18 ◇ 0/5",
+      "Review ✓ ◉ fix 2/4 pass 2 ◇ 5/5",
+      "Reflect ✓ ◉ update 1/3",
+      "Commit ✓ ◉ commit ·",
     ].sort(), `rows at ${viewport.width}`);
     for (const row of rows) assert.deepEqual([row.cut, row.tall], [false, false], `${row.label} ${row.text} at ${viewport.width}`);
     // A request takes the line, so that row names its step in the title again; a chat without a workflow shows its note.
@@ -5563,7 +5582,7 @@ check("step nodes: every workflow step's row and summary fit at 390 and 1180 wit
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), true, `no sideways scroll at ${viewport.width}`);
   }
   // The summary: every node whole, wrapping between nodes, values in one column.
-  for (const [id, label, first] of [["plan", "PLAN", "✓ inspect"], ["execute", "EXECUTE", "✓ Types"], ["gate", "EXECUTE", "✓ Types"], ["many", "EXECUTE", "✓✓✓✓✓✓✓✓✓✓✓✓"], ["review", "REVIEW", "✓ review"], ["reflect", "REFLECT", "✓ review"], ["commit", "COMMIT", "✓ archive"]]) {
+  for (const [id, label, first] of [["plan", "Plan", "✓ inspect"], ["execute", "Execute", "✓ Types"], ["gate", "Execute", "✓ Types"], ["many", "Execute", "✓✓✓✓✓✓✓✓✓✓✓✓"], ["review", "Review", "✓ review"], ["reflect", "Reflect", "✓ review"], ["commit", "Commit", "✓ archive"]]) {
     await page.setViewportSize(VIEWPORT);
     await open(page, `/#/s/${id}`);
     await page.locator(".ro-summary").click();
@@ -5874,7 +5893,7 @@ check("step nodes: an OTHER ACTIVE board card names its own step before its node
   await open(page, "/#/board");
   const card = page.locator(".board .lane", { hasText: "Other active" }).locator(".row", { hasText: "Other pipeline" });
   await card.locator(".step-nodes").waitFor();
-  assert.equal(await card.locator(".step-name.inline").textContent(), "SHIP");
+  assert.equal(await card.locator(".step-name.inline").textContent(), "Ship");
   assert.deepEqual(await card.locator(".sp-node").allTextContents(), ["✓ pack", "◉ sign 1/2"]);
   assert.equal(await card.locator(".state-word").count(), 0);
 });

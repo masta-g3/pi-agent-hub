@@ -256,7 +256,7 @@ test("a row with a workflow stepper leads with the step's nodes under its name, 
     stepped("review", {}, { stages: [{ label: "review", state: "done" }, { label: "fix", state: "active", progress: { completed: 2, total: 4 } }], pass: 2 }),
   ], NOW).tiers.flatMap((tier) => tier.sessions).map((row) => [row.id, row]));
   const row = rows.get("step")!;
-  assert.equal(row.stepper!.label, "EXECUTE");
+  assert.equal(row.stepper!.label, "Execute", "the producer's spelling, not the terminal's capitals");
   assert.equal(stepperText(row.stepper), "✓ ◉ Render 3/7 · ◇ 0/5");
   // The stepper replaces the status line; the row still carries the step short and the count for the readout.
   assert.equal(row.line, undefined);
@@ -296,7 +296,7 @@ test("a row without a stepper leads with the agent's own note before its tool ca
 test("the card carries the stepper with every label, the list's count, and stages only for a lens without a step", () => {
   const list = { label: "TASKS", items: [{ state: "done" as const, text: "One" }, { state: "active" as const, text: "Two" }, { state: "pending" as const, text: "Three" }], before: 0, after: 0, progress: { completed: 1, total: 3 } };
   const card = inboxDetail([stepped("card", {}, { list, pass: 2 })], "card", NOW)!.card;
-  assert.equal(card.stepper!.label, "EXECUTE");
+  assert.equal(card.stepper!.label, "Execute");
   assert.equal(stepperText(card.stepper), "✓ Types  ◉ Render 3/7 pass 2  · Docs  ◇ accept 0/5");
   // The stepper carries the nodes and the pass, so the card does not send them a second time.
   assert.deepEqual([card.stages, card.pass], [undefined, undefined]);
@@ -677,7 +677,7 @@ test("a board card carries the full-form stepper only for rows in board lanes, a
   const board = rows.get("board")!;
   assert.equal(board.stepper!.kind, "step");
   assert.equal(board.boardStepper!.kind, "step");
-  assert.equal(board.boardStepper!.label, "EXECUTE");
+  assert.equal(board.boardStepper!.label, "Execute");
   // The board's own width: every node keeps its label, unlike the 28-cell row form.
   assert.equal(stepperText(board.boardStepper), "✓ Types  ◉ Render 3/7  · Docs  ◇ accept 0/5");
   // A run on a card in a step lane keeps its kind, so the page labels it.

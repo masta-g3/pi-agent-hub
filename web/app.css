@@ -157,7 +157,8 @@ kbd {
 .tab[aria-current="page"] { color: var(--text); font-weight: 600; cursor: default; background: linear-gradient(var(--plate), var(--plate)) center / 100% 28px no-repeat; }
 /* The quota: a muted reading at the end of the fleet line, still a key to Usage; low, its number in warning. */
 .quota {
-  flex: 1 1 auto; min-width: 0; max-width: 100%; justify-content: flex-end; display: inline-flex; align-items: center; min-height: var(--tap); padding: 0 var(--s1); border: 0;
+  /* Sized for the percent reading alone, so the account's name shortens before the reading wraps under the counts. */
+  flex: 1 1 0; min-width: calc(10ch + var(--s1) * 2); max-width: 100%; justify-content: flex-end; display: inline-flex; align-items: center; min-height: var(--tap); padding: 0 var(--s1); border: 0;
   color: var(--muted); font-size: var(--t-sm); white-space: nowrap; font-variant-numeric: tabular-nums;
 }
 .quota-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
@@ -296,6 +297,8 @@ kbd {
    a parent's subagent disclosure; rows without children keep it blank, so titles align. */
 /* The gutter is as wide as the disclosure key's 44px hit box, so a tap on the title's start never folds subagents. */
 .row, .micro-host { --gutter: calc(var(--tap) - var(--s4) + var(--stripe)); --indent: var(--gutter); }
+/* A board card has no disclosure key: its glyph starts at the card's edge. */
+.board .row { --gutter: 0px; }
 .row { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) auto; border-left: var(--stripe) solid transparent; }
 .row > * { grid-column: 1 / -1; }
 .row > .row-main.has-key { grid-column: 1; }
@@ -316,6 +319,7 @@ kbd {
 .head > .live, .head > .request, .head > .step, .head > .age { flex: none; font-size: var(--t-sm); font-variant-numeric: tabular-nums; }
 .head > .live { color: var(--success); }
 .head > .request { color: var(--warning); }
+.head > .child-asks { flex: none; color: var(--muted); font-size: var(--t-sm); font-variant-numeric: tabular-nums; }
 .head > .step, .head > .age { color: var(--muted); }
 .head > .age { min-width: 3ch; text-align: right; }
 /* The live mode names the step in accent, as on the dashboard's roster. */

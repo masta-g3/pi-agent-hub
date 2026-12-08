@@ -346,7 +346,9 @@ function stepperOf(row: RuntimeSession, cells: number, form: "full" | "compact" 
   }
   if (!stepper) return undefined;
   const stages = stepper.stages.map((stage) => ({ ...stage, label: boundedText(stage.label, 40) ?? "" }));
-  return { kind: "step", label: boundedText(stepper.label, TITLE_CHARS) ?? "", parts: fitStepper(stages, stepper.pass, cells, form === "compact" ? "compact" : "full", unicode) };
+  // The web shows the producer's own spelling; `workflowStepper()` capitalizes it for the terminal's label column.
+  const step = row.workflow!.steps[row.workflow!.activeIndex]!;
+  return { kind: "step", label: boundedText(step.label ?? step.short, TITLE_CHARS) ?? "", parts: fitStepper(stages, stepper.pass, cells, form === "compact" ? "compact" : "full", unicode) };
 }
 
 /** The row's status line: the dashboard's pick (`rowLead`), in the web's own bounds; the page words it by its kind. */

@@ -597,7 +597,8 @@ function titleFacts(session, withStep = true, hidden = session.hiddenChildReques
   const dot = !withStep ? undefined : session.status === "running" || session.status === "starting" ? ["live", "Working"] : session.unread && !session.attention ? ["unread", "Unread"] : undefined;
   return [
     session.runningSubagents ? h("span", { class: "live mono" }, `↳${session.runningSubagents}`) : undefined,
-    hidden > 0 ? h("span", { class: "request" }, `?${hidden} child`) : undefined,
+    // Amber marks a request row only on its stripe and word, so there the hidden child count reads muted.
+    hidden > 0 ? h("span", { class: session.attention ? "child-asks" : "request" }, `?${hidden} child`) : undefined,
     closure ? h("span", { class: "step" }, closure) : step && h("span", { class: `step${session.mode ? " mode" : ""}` }, step),
     dot && h("span", { class: `state-dot ${dot[0]}`, role: "img", "aria-label": dot[1], title: dot[1] }),
     session.age && h("span", { class: "age" }, session.age),
@@ -3214,7 +3215,10 @@ function openView(view) {
     if (state.kept) history.replaceState({ ...history.state, kept: token }, "", location.hash);
   }
   if (state.palette) closePalette();
-  history.pushState({ view: true }, "", `#/${view}`);
+  // The entry records whether the list sits right behind it, so the Inbox tab can step back to it.
+  // Only the list's own URL counts: a narrow `#/board` link also shows the list, but Back would return to the board.
+  const fromInbox = location.hash === "" || location.hash === "#/" || location.hash === "#";
+  history.pushState({ view: true, ...(fromInbox ? { fromInbox: true } : {}) }, "", `#/${view}`);
   onRoute();
 }
 
@@ -3226,14 +3230,16 @@ function showView(view) {
   const now = pageView() ?? (route() ? undefined : "inbox");
   if (view === now) return;
   if (!pageView()) { if (view !== "inbox") openView(view); return; }
-  // Inbox is the list, also for a view opened from a conversation: one step back when the list opened the view.
+  // Inbox is the list, also for a view opened from a conversation or another view: one step back only when the list
+  // opened this view, else the view's entry becomes the list.
   if (view === "inbox") {
-    if (history.state?.view && !state.kept) { history.back(); return; }
+    if (history.state?.fromInbox) { history.back(); return; }
     history.replaceState(null, "", "#/");
     onRoute();
     return;
   }
   if (view === "board" && !pad.matches) return;
+  // The replaced entry keeps its origin, so Back and the Inbox tab still lead where the first view came from.
   history.replaceState(history.state, "", `#/${view}`);
   onRoute();
 }

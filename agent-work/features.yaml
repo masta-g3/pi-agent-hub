@@ -2651,7 +2651,7 @@
   plan_file: agent-work/history/20261208_web-quiet-001_quiet_surface.md
   completed_at: '2026-12-08'
 - id: web-quiet-002
-  status: in_progress
+  status: done
   title: Rows in words
   subtitle: State words and visible navigation
   description: Give web list rows one state word (Ready, Asks, Blocked, Working) with
@@ -2664,7 +2664,8 @@
   references:
   - agent-work/decks/web-quiet-instrument.html
   - agent-work/web-ux-research/SYNTHESIS.md
-  plan_file: agent-work/plans/web-quiet-002.md
+  plan_file: agent-work/history/20261208_web-quiet-002_rows_in_words.md
+  completed_at: '2026-12-08'
 - id: web-quiet-003
   status: pending
   title: Compact requests
