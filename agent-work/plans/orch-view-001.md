@@ -88,16 +88,16 @@ const rank = (step?: string) => { const i = step ? order.indexOf(step) : -1; ret
 
 - [x] Code critic pass on the final diff; fix clear, high-impact findings.
 - [x] Remove `agent-work/workflow-display-install.md` from the branch (install notes are not durable docs) and confirm no stray artifacts.
-- [ ] Record `awaiting-merge` on the worktree record.
-- [ ] Push both branches; open one PR each with `gh pr create --base main` (use `write-pr`). The Hub PR links the Rules PR: Hub reads the new fields but works without them.
+- [x] Record `awaiting-merge` on the worktree record.
+- [x] Push both branches; open one PR each with `gh pr create --base main` (use `write-pr`). The Hub PR links the Rules PR: Hub reads the new fields but works without them.
 
 ## Acceptance Criteria
 
-- [ ] Both branches contain the latest `main` and merge without conflicts. *(Phase 2; `git merge-tree` / PR mergeable state.)*
-- [ ] Hub has no built-in list of step names: step order comes from the producer's `steps`, unknown steps sort last, a runner is ahead only under a known order, and `stallMinutes` accepts any 1–16 character step short (a custom key stalls a matching ticket) while rejecting non-whole or non-positive minutes. *(Phase 1 tests; `rg 'STEP_ORDER' src` finds nothing.)*
-- [ ] Hub `npm test` and `npm run package:check` pass; Rules node tests and pytest pass. *(Phase 3.)*
-- [ ] Rendering the live fleet with the branch build at 50, 80 and 131 columns and the board at 140 keeps every line inside the pane. *(Phase 3 width check.)*
-- [ ] One PR per repository targets `main`. *(Phase 4; `gh pr view`.)*
+- [x] Both branches contain the latest `main` and merge without conflicts. *(Phase 2; `git merge-tree` / PR mergeable state.)*
+- [x] Hub has no built-in list of step names: step order comes from the producer's `steps`, unknown steps sort last, a runner is ahead only under a known order, and `stallMinutes` accepts any 1–16 character step short (a custom key stalls a matching ticket) while rejecting non-whole or non-positive minutes. *(Phase 1 tests; `rg 'STEP_ORDER' src` finds nothing.)*
+- [x] Hub `npm test` and `npm run package:check` pass; Rules node tests and pytest pass. *(Phase 3.)*
+- [x] Rendering the live fleet with the branch build at 50, 80 and 131 columns and the board at 140 keeps every line inside the pane. *(Phase 3 width check.)*
+- [x] One PR per repository targets `main`. *(Phase 4; `gh pr view`.)*
 
 ## Discovered Work
 
