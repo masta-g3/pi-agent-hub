@@ -74,15 +74,15 @@ const rank = (step?: string) => { const i = step ? order.indexOf(step) : -1; ret
 
 ### Phase 2: Catch up
 
-- [ ] Merge `main` into hub `orch-view-001` (1 new commit, f3600ba) and resolve any conflict keeping both sides.
-- [ ] Confirm rules `orch-view-001` is current with `main`.
+- [x] Merge `main` into hub `orch-view-001` (1 new commit, f3600ba) and resolve any conflict keeping both sides.
+- [x] Confirm rules `orch-view-001` is current with `main`.
 
 ### Phase 3: Verify
 
-- [ ] Hub `npm test`, then `npm run package:check` (not concurrently).
-- [ ] Rules: `node --experimental-strip-types --test tests/workflow_runtime.test.mjs` and `uv run pytest -q` (with `PI_AGENT_HUB_PRIMARY_CWD` and `PI_AGENT_HUB_FORK_COMPACT` unset).
-- [ ] Render the live fleet through the branch build at 50, 80 and 131 columns and the board at 140; check every line fits the pane and no frame exceeds its height.
-- [ ] Pack the branch to a tarball in the worktree's parent directory. Reinstall globally only with your approval.
+- [x] Hub `npm test`, then `npm run package:check` (not concurrently).
+- [x] Rules: `node --experimental-strip-types --test tests/workflow_runtime.test.mjs` and `uv run pytest -q` (with `PI_AGENT_HUB_PRIMARY_CWD` and `PI_AGENT_HUB_FORK_COMPACT` unset).
+- [x] Render the live fleet through the branch build at 50, 80 and 131 columns and the board at 140; check every line fits the pane and no frame exceeds its height.
+- [x] Pack the branch to a tarball in the worktree's parent directory. Reinstall globally only with your approval.
 
 ### Phase 4: Pull requests
 

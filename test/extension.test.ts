@@ -1312,7 +1312,8 @@ test("piAgentHubExtension bridges a lens-only orchestration entry without a work
     assert.equal(heartbeat.workflow, undefined);
     assert.equal(heartbeat.lens?.doing, data.lens.doing);
     assert.equal(heartbeat.lens?.summary, data.lens.summary);
-    assert.deepEqual(heartbeat.lens?.run, "run" in data.lens ? data.lens.run : undefined);
+    // The run keeps the producer's step order from the entry's steps.
+    assert.deepEqual(heartbeat.lens?.run, "run" in data.lens ? { ...data.lens.run, stepOrder: data.steps.map((step) => step.short) } : undefined);
     assert.deepEqual(heartbeat.orchestration?.ticketIds, data.orchestration.tickets.map(ticket => ticket.id));
   }
   // The parent's own step can run while the run stays published.
