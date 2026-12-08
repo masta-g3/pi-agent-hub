@@ -2,7 +2,7 @@
 <html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Orchestration display: what you see, what you should see</title>
+<title>Orchestration display: built, and what comes next</title>
 <style>
 :root{
   --base:#1e1e2e; --mantle:#181825; --crust:#11111b; --surface:#313244; --overlay:#585b70;
@@ -78,7 +78,7 @@ table.fit td:first-child{color:var(--text);font:14px var(--mono);white-space:now
 </style>
 <body>
 <nav id="toc">
-  <a href="#s0">Answer</a><a href="#s1">Today</a><a href="#s2">60 minutes</a><a href="#s3">Key</a><a href="#s4">Row</a><a href="#s5">Card</a><a href="#s6">Sizes</a><a href="#s7">Board & children</a><a href="#s8">Data</a><a href="#s9">Later</a><a href="#s10">Decide</a>
+  <a href="#s0">Answer</a><a href="#s1">Today</a><a href="#s2">60 minutes</a><a href="#s3">Key</a><a href="#s4">Row</a><a href="#s5">Card</a><a href="#s6">Sizes</a><a href="#s7">Board & children</a><a href="#s8">Data</a><a href="#s9">Next</a><a href="#s10">Status</a>
 </nav>
 
 <section id="s0">
@@ -230,26 +230,35 @@ run: { doing, tickets[],
 </section>
 
 <section id="s9">
-  <h2>Later: the same grammar for every session</h2>
-  <p>Nothing here is special to orchestrators except the word RUN. A single workflow session maps onto the same parts, so the second pass reuses the layout and fitting code.</p>
-  <table class="fit">
-    <tr><th>Part</th><th>Orchestrator</th><th>Workflow session (later)</th><th>Plain session (later)</th></tr>
-    <tr><td>gauge</td><td>tickets committed</td><td>lens progress (tasks, criteria)</td><td>none</td></tr>
-    <tr><td>exception</td><td>worst ticket, time in step</td><td>time in current step over limit</td><td>failed tool or long silence</td></tr>
-    <tr><td>age</td><td>last ticket move</td><td>last step or lens change</td><td>last turn</td></tr>
-    <tr><td>table</td><td>tickets</td><td>lens list items</td><td>none</td></tr>
-    <tr><td>STEPS</td><td>ticket counts per step</td><td>the workflow rail</td><td>none</td></tr>
+  <h2>Next: every workflow session gets the same row</h2>
+  <p>The orchestrator version is built and installed. Carrying it to the other sessions reuses the badge, gauge, warning slot and age. It needs one new fact from Rules: <strong>when the current step started</strong>. Nothing records that today.</p>
+  <div class="pair">
+    <div><div class="tag now">TODAY · workflow session, 50 cols</div><div class="term" id="wf-today"></div></div>
+    <div><div class="tag next">NEXT · same session</div><div class="term" id="wf-next"></div></div>
+  </div>
+  <table class="fit" style="margin-top:24px">
+    <tr><th>Part</th><th>Orchestrator · built</th><th>Workflow session · next</th><th>Plain session · next</th></tr>
+    <tr><td>badge</td><td><code class="a">⊛4/10</code> tickets</td><td><code class="a">3/7</code> lens progress</td><td>none</td></tr>
+    <tr><td>gauge</td><td>one cell per ticket</td><td>one cell per list item</td><td>none</td></tr>
+    <tr><td>warning</td><td><code class="w">▲ 003 RV 36m</code></td><td><code class="w">▲ PL 48m</code> step over its limit</td><td>none</td></tr>
+    <tr><td>age</td><td>last ticket move</td><td>last step or list change</td><td>last tool call</td></tr>
+    <tr><td>card</td><td>ticket table</td><td>WHERE + time in step</td><td>unchanged</td></tr>
   </table>
+  <div class="decide" style="margin-top:26px">
+    <div><h3>Rules · small</h3><p>Stamp <code>stepSince</code> when a step starts (about 10 lines, same as ticket <code>since</code>).</p></div>
+    <div><h3>Hub · medium</h3><p>One run-view function for both runs and single workflows; the layout parts are already built.</p></div>
+    <div><h3>Web · separate ticket</h3><p>Move the parts beside <code>rowLead()</code> so the web list can share them.</p></div>
+    <div><h3>Guardrails</h3><p>A stall is a warning tone only: never a request, never NEEDS YOU, never a notification. Sorting stays on your own use.</p></div>
+  </div>
 </section>
 
 <section id="s10">
-  <h2>What to decide</h2>
-  <p>After you approve, I write the plan. Implementation should wait until audit-005 (Dashboard friction) merges, because it touches the same row code.</p>
+  <h2>Status and next action</h2>
   <div class="decide">
-    <div><h3>1. Gauge glyph</h3><p>Squares <code>■□</code> (shown here, match the board) or the existing capped Nerd meter. Squares let each cell carry its own tone; the capped meter cannot show a warning cell.</p></div>
-    <div><h3>2. Orchestrator marker <span style="color:var(--ok);font-weight:400">· decided</span></h3><p>A <code>⊛4/10</code> badge after the title, in accent, in every state. It replaces the branch-shaped icon and the separate <code>↳N</code>; the card keeps <code>↳N</code>.</p></div>
-    <div><h3>3. Failed children</h3><p>Show <code class="e">×N</code> on the owner row (shown). It is a count, not a promotion: the row stays in its tier.</p></div>
-    <div><h3>4. Stall limits</h3><p>The defaults above, per step, in <code>config.json</code>. Change any now if they feel wrong.</p></div>
+    <div><h3>Done <span style="color:var(--ok);font-weight:400">· installed</span></h3><p>Orchestrator badge, gauge, warning slot, <code class="e">×N</code>, ticket table and board line. Merged with main, 2135 tests pass.</p></div>
+    <div><h3>Now</h3><p>Restart <code>pi-hub</code>, <code>/reload</code> orchestrators, use it for a day.</p></div>
+    <div><h3>Then · ticket 1</h3><p>Workflow sessions: Rules <code>stepSince</code> and the shared run view.</p></div>
+    <div><h3>Then · ticket 2</h3><p>Web parity for all of it.</p></div>
   </div>
 </section>
 
@@ -413,6 +422,23 @@ put("kids-next", lines([
   `  ├ {g|${I.run}} 006 {a|RV} {s|10m}  Acceptance criteria met`,
   `  │└ {g|${I.run}} code-critic  {s|reviewing 006}`,
   `  └ {w|◐} 009 {a|RF} {w|idle 10m}  waiting for input`,
+]));
+
+
+// ---- section 9: workflow sessions
+put("wf-today", lines([
+  lr(`  {d|${I.col}} {g|${I.run}} {b|Folded unread cue}`, `{s|pi-agent-hub}  {s|3m}`),
+  `    {a|EXECUTE}  {t|Heading cue 0/2} {o|·} {o|◇ 0/4}`,
+  ` `,
+  lr(`  {d|${I.col}} {g|${I.run}} {b|Map Trail Mode}`, `{s|homepage}  {s|2h}`),
+  `    {a|PLAN}     {t|✓✓✓} {a|◉ critic pass 10} {o|·}`,
+]));
+put("wf-next", lines([
+  lr(`  {d|${I.col}} {g|${I.run}} {b|Folded unread cue} {a|0/4}`, `{s|3m}`),
+  `    {a|EXECUTE}  {a|■}{o|□□□}  {s|EX 12m}`,
+  ` `,
+  lr(`  {d|${I.col}} {g|${I.run}} {b|Map Trail Mode}`, `{s|9m}`),
+  `    {a|PLAN}     {t|✓✓✓} {a|◉ critic 10}  {w|▲ PL 48m}`,
 ]));
 
 // ---- nav: arrow keys move sections, toc highlights
