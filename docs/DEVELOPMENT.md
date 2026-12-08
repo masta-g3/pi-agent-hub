@@ -107,7 +107,7 @@ npm run test:web                              # build, then every browser check
 node scripts/web-check.mjs "Earlier messages" # only checks whose name contains the text; needs a current build
 ```
 
-`scripts/web-check.mjs` serves the real page from the built server over an in-memory fleet, with no registry, tmux, or Pi, and drives it in Chrome at 390 × 844 with touch. Checks for the tablet layout resize to the tablet step, 760 wide; checks for the list beside the session resize to 1180 × 820, and those that need a mouse or `Enter` to send open their own context without touch through `desktop()`. It is not part of `npm test` and adds no dependency.
+`scripts/web-check.mjs` serves the real page from the built server over an in-memory fleet, with no registry, tmux, or Pi, and drives it in Chrome at 390 × 844 with touch. After it finds Playwright, it clears inherited Hub variables as `npm test` does, so it gives the same result inside a Hub session. Checks for the tablet layout resize to the tablet step, 760 wide; checks for the list beside the session resize to 1180 × 820, and those that need a mouse or `Enter` to send open their own context without touch through `desktop()`. It is not part of `npm test` and adds no dependency.
 
 It uses the Playwright in `PLAYWRIGHT_PATH`, else in this repository's `node_modules`, else in Pi's package directory, and the installed Chrome or the executable in `PLAYWRIGHT_CHROME`. Without Playwright or a browser it prints `WARNING: web check skipped` and exits 0, so read its output before relying on a pass. Run it after any change under `web/` or `src/web/`, and add a check with each page behavior.
 
