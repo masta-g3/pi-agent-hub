@@ -34,7 +34,7 @@
 - The web's board lanes, repo identity and live-details wording come from the dashboard's `buildDashboardProjection()` (`boardProjection`, `repoIdentityByOwnerId`) and `statusEvidenceFacts()`/`placementReason()`; never add a second board, repo or wording model on the web side.
 - A list row's status-line precedence lives only in `rowLead()` (`src/core/row-lead.ts`), and the stepper's node fitting only in `src/core/stepper.ts` (`fitStepper()` for a workflow step, `fitRun()` and `runParts()` for a lens run); the dashboard and the web app share both, and each keeps its own formatting. The web server fits the stepper; the page only draws the parts it receives.
 - The web palette and its direct keys offer a dashboard catalog action only through `WEB_ACTIONS` in `src/web/commands.ts` (served by `GET /api/commands`), matched on exact catalog names; a new catalog action is not a web action until it is added there, with any web-only guard shared by its palette entry and its route.
-- Style the web page (`web/`) by the **Web page look** entry in `docs/STRUCTURE.md` (tokens, controls, meters, readout), not the TUI rules above; it shares only the dashboard's words, glyphs and color roles.
+- Style the web page (`web/`) by the **Web page look** entry in `docs/STRUCTURE.md` (tokens, controls, meters, readout), not the TUI rules above; it shares the dashboard's facts, precedence and color roles, and words them in plain language.
 - For themed footers, prefer Pi `statusLineBg` before `border` so Catppuccin border/accent colors do not become unreadable full-bar backgrounds.
 
 ## Persistence, Skills, and MCP

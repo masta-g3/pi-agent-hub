@@ -40,7 +40,7 @@ export interface InboxSession {
   age?: string;
   ticketId?: string;
   subtitle?: string;
-  /** Producer label of the active step, and every step's short code with its positional state. */
+  /** Producer label of the active step (its id only without a short), and every step's short code with its positional state. */
   step?: string;
   /** The active step's short code, for the list row. */
   stepShort?: string;
@@ -61,10 +61,10 @@ export interface InboxSession {
   /** Mark read has something to do: the dashboard's own rule, so the chat chip and the palette agree. */
   unread: boolean;
   /**
-   * The one status line the dashboard's roster leads with, labelled in its words; plain and bounded. Absent when the
-   * row leads with its `stepper`.
+   * The one status line the dashboard's roster leads with (`rowLead()`), by its kind, which the page words; plain and
+   * bounded. Absent when the row leads with its `stepper`.
    */
-  line?: { label: string; text: string; tone?: "request" | "fault" | "live" };
+  line?: { kind: InboxLineKind; text: string; tone?: "request" | "fault" | "live" };
   /** The current workflow step's nodes under its name, in the dashboard's list-row form; it names the step, so the row's title leaves the step out. */
   stepper?: InboxStepper;
   /** Board cards only: the stepper in the dashboard board's full form, fitted to a board card; absent when a request or fault takes the line. */
@@ -92,6 +92,9 @@ export interface InboxSession {
   /** The dashboard filter's terms (`searchableValues()`), each bounded on its own; the page matches each apart. */
   search: string[];
 }
+
+/** What a status line leads with: `rowLead()`'s kind, a request by its kind. */
+export type InboxLineKind = `request-${SessionAttentionKind}` | "error" | "stale" | "doing" | "next" | "done" | "now" | "sub" | "said" | "task";
 
 /** The dashboard's stepper, already fitted: a row of toned text parts, each node starting at a `start` part. */
 export interface InboxStepper { kind: "step" | "run"; label: string; parts: StepperPart[] }
@@ -174,7 +177,6 @@ const CARD_STEPPER_CELLS = 72;
 const BOARD_STEPPER_CELLS = 44;
 /** Steps past this many get a board heading only when a parent is on them. */
 const BOARD_EMPTY_STEPS = 12;
-const REQUEST_LABELS: Record<SessionAttentionKind, string> = { question: "ASK", ready: "RDY", blocked: "BLK" };
 /** The phone shows only the newest archived parents; older ones stay in the terminal dashboard. */
 export const INBOX_ARCHIVED_LIMIT = 20;
 
@@ -344,10 +346,12 @@ function stepperOf(row: RuntimeSession, cells: number, form: "full" | "compact" 
   }
   if (!stepper) return undefined;
   const stages = stepper.stages.map((stage) => ({ ...stage, label: boundedText(stage.label, 40) ?? "" }));
-  return { kind: "step", label: boundedText(stepper.label, TITLE_CHARS) ?? "", parts: fitStepper(stages, stepper.pass, cells, form === "compact" ? "compact" : "full", unicode) };
+  // The web shows the producer's own spelling; `workflowStepper()` capitalizes it for the terminal's label column.
+  const step = row.workflow!.steps[row.workflow!.activeIndex]!;
+  return { kind: "step", label: boundedText(step.label ?? step.short, TITLE_CHARS) ?? "", parts: fitStepper(stages, stepper.pass, cells, form === "compact" ? "compact" : "full", unicode) };
 }
 
-/** The row's status line: the dashboard's pick (`rowLead`), in the web's own words and bounds. */
+/** The row's status line: the dashboard's pick (`rowLead`), in the web's own bounds; the page words it by its kind. */
 function statusLine(row: RuntimeSession, descendants: readonly RuntimeSession[], attention: ReturnType<typeof visibleAttention>, now: number): InboxSession["line"] {
   const child = descendants.filter(running).sort(byCreation)[0];
   const ticketCopy = ticketCopyOf(row);
@@ -368,16 +372,16 @@ function statusLine(row: RuntimeSession, descendants: readonly RuntimeSession[],
   });
   // The row draws its `stepper` in this line's place.
   if (!lead || lead.kind === "stepper") return undefined;
-  const [label, value, tone]: [string, string | undefined, "request" | "fault" | "live" | undefined] =
-    lead.kind === "request" ? [REQUEST_LABELS[lead.attention.kind], lead.attention.text, "request"]
-    : lead.kind === "error" ? ["ERR", lead.text, "fault"]
-    : lead.kind === "stale" ? ["STALE", `not reporting ${lead.age}`, undefined]
-    : lead.kind === "now" ? ["NOW", `${lead.action.tool}${lead.action.detail ? ` ${lead.action.detail}` : ""}`, "live"]
-    : lead.kind === "sub" ? ["SUB", [lead.child.agentName, lead.child.taskPreview].filter(Boolean).join(" "), undefined]
-    : lead.kind === "said" ? ["SAID", lead.attention.title ?? lead.attention.text, undefined]
-    : [lead.kind.toUpperCase(), lead.text, undefined];
+  const [kind, value, tone]: [InboxLineKind, string | undefined, "request" | "fault" | "live" | undefined] =
+    lead.kind === "request" ? [`request-${lead.attention.kind}`, lead.attention.text, "request"]
+    : lead.kind === "error" ? ["error", lead.text, "fault"]
+    : lead.kind === "stale" ? ["stale", `not reporting ${lead.age}`, undefined]
+    : lead.kind === "now" ? ["now", `${lead.action.tool}${lead.action.detail ? ` ${lead.action.detail}` : ""}`, "live"]
+    : lead.kind === "sub" ? ["sub", [lead.child.agentName, lead.child.taskPreview].filter(Boolean).join(" "), undefined]
+    : lead.kind === "said" ? ["said", lead.attention.title ?? lead.attention.text, undefined]
+    : [lead.kind, lead.text, undefined];
   const text = boundedText(value, LINE_CHARS);
-  return text ? { label, text, ...(tone ? { tone } : {}) } : undefined;
+  return text ? { kind, text, ...(tone ? { tone } : {}) } : undefined;
 }
 
 function inboxChildRow(child: RuntimeSession, now: number): InboxChild {
@@ -507,7 +511,8 @@ function inboxSession(row: RuntimeSession, descendants: readonly RuntimeSession[
     ...(ageFrom === undefined ? {} : { age: ageLabel(Math.max(0, now - ageFrom), "now") }),
     ...optional("ticketId", ticketDisplay(row).ticketId, TITLE_CHARS),
     ...optional("subtitle", ticketCopyOf(row), 240),
-    ...optional("step", step?.label ?? step?.id, TITLE_CHARS),
+    // The producer's label names the step; the id only stands in when there is no short either.
+    ...optional("step", step?.label ?? (step?.short ? undefined : step?.id), TITLE_CHARS),
     ...optional("stepShort", step?.short, 16),
     ...(step ? { ...stepFacts(row), stepAt: row.workflow!.activeIndex + 1 } : {}),
     ...optional("activity", activityLabel(row.workflow?.activity), TITLE_CHARS),

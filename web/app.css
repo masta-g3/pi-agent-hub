@@ -18,7 +18,7 @@
   --s1: 4px; --s2: 8px; --s3: 12px; --s4: 16px; --s5: 24px;
   --r-cap: 4px; --r-key: 6px; --r-plate: 8px; --r-input: 10px; --r-sheet: 14px; --r-bubble: 14px; --r-tail: 4px;
   --tap: 44px; --glyph: 20px; --stripe: 3px; --hairline: 1px; --skirt: 2px; --column: 720px;
-  --cell-w: 7px; --cell-h: 10px; --readout-h: var(--tap); --label-col: 8ch;
+  --cell-w: 7px; --cell-h: 10px; --readout-h: var(--tap); --label-col: 8ch; --dot: 7px;
   --ease: cubic-bezier(0.2, 0, 0, 1);
   --d-press: 90ms; --d-hover: 120ms; --d-pop: 160ms; --d-sheet: 240ms; --d-readout: 200ms; --d-meter: 300ms;
   --composer-max: min(calc(var(--t-input) * var(--lh) * 6 + var(--s2) * 2), 30dvh);
@@ -148,14 +148,28 @@ kbd {
 .icon { width: var(--glyph); height: var(--glyph); flex: none; }
 /* Inside a line of text (a chevron, a chip's remove mark) the same icon takes the text's size, so the line keeps its height. */
 :is(.ro-chev, .tier-toggle, .disclose, .chip-x) .icon { width: 1em; height: 1em; vertical-align: -0.125em; }
-.quota { flex: none; min-height: var(--tap); padding: 0 var(--s3); color: var(--muted); font: var(--t-sm)/1 var(--mono); font-variant-numeric: tabular-nums; }
-.quota.low { color: var(--warning); border-color: var(--warning); }
+/* The band's tabs: flat text keys after the title, the current view in text on a plate. Each face sits in a 44px hit box. */
+.tabs { display: flex; align-items: center; min-width: 0; }
+.tab {
+  flex: none; display: inline-flex; align-items: center; min-height: var(--tap); padding: 0 var(--s2); border: 0; border-radius: var(--r-key); background: none;
+  color: var(--muted); font-size: var(--t-sm); font-weight: 500; white-space: nowrap; transition: color var(--d-hover) var(--ease);
+}
+.tab[aria-current="page"] { color: var(--text); font-weight: 600; cursor: default; background: linear-gradient(var(--plate), var(--plate)) center / 100% 28px no-repeat; }
+/* The quota: a muted reading at the end of the fleet line, still a key to Usage; low, its number in warning. */
+.quota {
+  /* Sized for the percent reading alone, so the account's name shortens before the reading wraps under the counts. */
+  flex: 1 1 0; min-width: calc(10ch + var(--s1) * 2); max-width: 100%; justify-content: flex-end; display: inline-flex; align-items: center; min-height: var(--tap); padding: 0 var(--s1); border: 0;
+  color: var(--muted); font-size: var(--t-sm); white-space: nowrap; font-variant-numeric: tabular-nums;
+}
+.quota-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.quota-left { flex: none; white-space: pre; }
+.quota.low { color: var(--warning); }
 
-/* Fleet meter: one mark per session, grouped in tier order. Each group is a key to its tier. */
-/* Its own row under the title, so every group keeps its hit box beside the band's other keys. */
+/* Fleet counts: `6 need you · 1 working · 2 quiet` in tier order, each count a key to its tier. */
+/* Their own row under the title, so every count keeps its hit box beside the band's other keys. */
 .fleet-row { display: flex; align-items: center; gap: var(--s2); margin: calc(var(--s2) * -1) 0 0 calc(var(--s1) * -1); }
 .fleet { display: flex; flex-wrap: wrap; align-items: center; min-width: 0; }
-.fleet-count { margin-left: auto; flex: none; color: var(--muted); font-size: var(--t-xs); font-variant-numeric: tabular-nums; }
+.fleet-count { flex: none; color: var(--muted); font-size: var(--t-xs); font-variant-numeric: tabular-nums; }
 /* Applied filters: small removable keys right after the count, on its line. Each face sits in a 44px hit box made of
    padding; on a phone they wrap under the meter, still inside the meter row. */
 .fleet-row { flex-wrap: wrap; column-gap: 0; }
@@ -184,17 +198,22 @@ kbd {
 }
 .page-status[hidden] { display: none; }
 .fleet-group {
-  flex: none; min-height: var(--tap); min-width: var(--tap); padding: 0 var(--s1); border: 0; background: none;
-  font: var(--t-sm)/1 var(--mono); letter-spacing: 0.1em; font-variant-numeric: tabular-nums; color: var(--text); white-space: nowrap;
+  flex: none; display: inline-flex; align-items: center; min-height: var(--tap); min-width: var(--tap); padding: 0 var(--s1); border: 0; background: none;
+  font-size: var(--t-sm); font-variant-numeric: tabular-nums; color: var(--muted); white-space: nowrap;
 }
-.fleet-group.needs-you { color: var(--warning); }
-.fleet-group.health { color: var(--error); }
-.fleet-group.quiet { color: var(--muted); }
+/* The number carries the tier's tone; the word stays muted. */
+.fleet-group b { font-weight: 600; color: var(--text); margin-right: 0.25em; }
+.fleet-group b.request { color: var(--warning); }
+.fleet-group b.fault { color: var(--error); }
+.fleet-group b.live { color: var(--success); }
 
 /* The band's key row is one row at every phone width: items never wrap; the title gives way first. */
 .band-row > * { flex-shrink: 0; white-space: nowrap; }
 .band-row > .band-fill, .band-row > .band-id { flex-shrink: 1; min-width: 0; }
-@media (max-width: 374px) {
+/* A narrow phone cannot hold the tabs beside the band's keys: they take their own row under them. */
+@media (max-width: 359px) {
+  .band-row:has(> .tabs) { flex-wrap: wrap; }
+  .band-row > .tabs { order: 9; flex: 1 0 100%; margin: calc(var(--s2) * -1) 0 0 calc(var(--s2) * -1); }
 }
 
 /* Chat header: the title opens the session card; under it, the readout. */
@@ -274,9 +293,12 @@ kbd {
 .tier-head .sep { color: var(--muted); font-weight: 400; }
 .tier-toggle { order: 3; color: var(--muted); font-size: var(--t-xs); }
 
-/* A row is the dashboard's module: a title line, then one labelled status line. The gutter holds a parent's subagent
-   disclosure; rows without children keep it blank, so titles align. */
-.row, .micro-host { --gutter: 14px; --indent: calc(var(--gutter) + var(--glyph) + var(--s2)); }
+/* A row is the dashboard's module: a title line, then one status line that starts with its state word. The gutter holds
+   a parent's subagent disclosure; rows without children keep it blank, so titles align. */
+/* The gutter is as wide as the disclosure key's 44px hit box, so a tap on the title's start never folds subagents. */
+.row, .micro-host { --gutter: calc(var(--tap) - var(--s4) + var(--stripe)); --indent: var(--gutter); }
+/* A board card has no disclosure key: its glyph starts at the card's edge. */
+.board .row { --gutter: 0px; }
 .row { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) auto; border-left: var(--stripe) solid transparent; }
 .row > * { grid-column: 1 / -1; }
 .row > .row-main.has-key { grid-column: 1; }
@@ -286,6 +308,7 @@ kbd {
 .plate { background: var(--plate); border-left-color: var(--warning); }
 .plate.fault { background: none; border-left-color: var(--error); }
 .head { display: flex; align-items: baseline; gap: var(--s2); min-width: 0; white-space: nowrap; }
+/* Micro rows, the readout's state, the request card and the palette keep a state glyph; parent rows say it in a word. */
 .glyph { flex: none; width: var(--glyph); font-size: var(--t-md); text-align: center; color: var(--muted); }
 .glyph.request { color: var(--warning); font-weight: 700; }
 .glyph.fault { color: var(--error); font-weight: 700; }
@@ -293,47 +316,51 @@ kbd {
 .title { flex: 0 1 auto; min-width: 0; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; transition: color var(--d-hover) var(--ease); }
 .head .group { flex: 0 0 auto; max-width: 40%; overflow: hidden; text-overflow: ellipsis; color: var(--muted); font-size: var(--t-sm); }
 .head .fill { flex: 1 1 0; min-width: 0; }
-.head > .live, .head > .request, .head > .tag, .head > .step, .head > .age { flex: none; font-size: var(--t-xs); font-variant-numeric: tabular-nums; }
+.head > .live, .head > .request, .head > .step, .head > .age { flex: none; font-size: var(--t-sm); font-variant-numeric: tabular-nums; }
 .head > .live { color: var(--success); }
 .head > .request { color: var(--warning); }
-.head > .tag, .head > .step, .head > .age { color: var(--muted); }
+.head > .child-asks { flex: none; color: var(--muted); font-size: var(--t-sm); font-variant-numeric: tabular-nums; }
+.head > .step, .head > .age { color: var(--muted); }
 .head > .age { min-width: 3ch; text-align: right; }
 /* The live mode names the step in accent, as on the dashboard's roster. */
 .head > .step.mode, .micro .step.mode, .ro-step .mode { color: var(--accent); }
-/* The dashboard's title markers after the title: worktree, orchestrator and repo count muted (a worktree check in warning), `new` in accent. */
-.head > .wt-mark, .head > .mark, .head > .new { flex: none; color: var(--muted); font-size: var(--t-sm); }
-.head > .mark.mono { font-size: var(--t-xs); }
+/* The state dot before the age: live work pulses in the live tone; an unread turn is a text-coloured dot. */
+.head > .state-dot { flex: none; align-self: center; width: var(--dot); height: var(--dot); border-radius: 50%; background: var(--text); }
+.head > .state-dot.live { background: var(--success); animation: pulse 1.2s ease-in-out infinite; }
 .wt-mark.warn { color: var(--warning); }
-.head > .new { color: var(--accent); font-size: var(--t-xs); font-weight: 600; }
+.head > .new { flex: none; color: var(--accent); font-size: var(--t-xs); font-weight: 600; }
 .head > .fit-probe { flex: none; position: absolute; visibility: hidden; }
-/* Set by `fitRows()` in web/app.js as the title measures, in order: the model tag, the step, the group, the age, `new`, then the other title markers. */
-.head.drop-tag > .tag, .head.drop-step > .step, .head.drop-group > .group, .head.drop-age > .age,
-.head.drop-new > .new, .head.drop-marks > .wt-mark, .head.drop-marks > .mark { display: none; }
-/* A phone list leaves the model to the readout, as the mockup's 390 list does. */
-@media (max-width: 759px) { .head > .tag { display: none; } }
+/* Set by `fitRows()` in web/app.js as the title measures, in order: the step, the group, the age, then `new`. */
+.head.drop-step > .step, .head.drop-group > .group, .head.drop-age > .age, .head.drop-new > .new { display: none; }
 .disclose {
   position: absolute; z-index: 1; top: 0; left: 0; display: flex; align-items: flex-start; width: var(--tap); height: var(--tap);
   padding: var(--s2) 0 0 calc(var(--s4) - var(--stripe) - var(--s1)); border: 0; background: none;
   /* A control, so accent. The system sans draws ▸ ▾ at half size; the mono face draws them at the glyph's height. */
   color: var(--accent); font: var(--t-md)/calc(var(--t-md) * var(--lh)) var(--mono);
 }
-.status-line { display: flex; align-items: baseline; gap: var(--s2); margin-top: 2px; padding-left: calc(var(--glyph) + var(--s2)); font-size: var(--t-sm); min-width: 0; }
-.row-label { flex: none; width: var(--label-col); color: var(--muted); font: 600 var(--t-xs)/var(--lh) var(--sans); }
-/* Amber marks a request on the stripe, the glyph and the label; the request's words stay text. */
-.status-line:has(> .row-value.request) > .row-label { color: var(--warning); }
-.status-line:has(> .row-value.fault) > .row-label { color: var(--error); }
+.status-line { display: flex; align-items: baseline; gap: var(--s2); margin-top: 2px; font-size: var(--t-sm); min-width: 0; }
 .row-value { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; color: var(--muted); }
 .row-value.text { color: var(--text); }
-.row-value.request { color: var(--text); }
-.row-value.fault { color: var(--error); }
-.row-value.live { color: var(--success); font-family: var(--mono); font-size: var(--t-xs); }
+/* A tool call: its words in the code face, muted; the word before it carries the live tone. */
+.row-value.tool .line-text { font-family: var(--mono); font-size: var(--t-xs); }
 .row-value .rec { color: var(--muted); }
+/* The state word leads the line. Amber marks a request only on the stripe and this word; the request's words stay text. */
+.state-word { font-weight: 500; color: var(--muted); }
+.state-word.request, .state-word.fault, .state-word.live { font-weight: 600; }
+.state-word.request { color: var(--warning); }
+.state-word.fault { color: var(--error); }
+.state-word.live { color: var(--success); }
 .row-tasks { flex: none; display: inline-flex; align-items: center; gap: var(--s1); color: var(--text); }
 .status-line.drop-tasks .row-tasks, .status-line.drop-unit .row-tasks .unit { display: none; }
 .one-line { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 /* A workflow step's nodes under its name (the dashboard's stepper; `.stepper` here is the answer form). A list row keeps one line; a card wraps between nodes. */
 .step-name { color: var(--accent); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .step-name.inline { font: 600 var(--t-xs)/var(--lh) var(--sans); }
+/* A row's stepper: the step's name, then its nodes, on one line. */
+.row-value.step-line { flex-direction: row; align-items: baseline; gap: var(--s2); }
+/* The server fitted the nodes to the row: a long step name gives way first. */
+.row-value.step-line > .step-name { flex: 0 1000 auto; min-width: 3ch; font-size: var(--t-sm); }
+.row-value.step-line > .step-nodes { flex: 0 1 auto; }
 .step-nodes { display: flex; column-gap: 1ch; min-width: 0; overflow: hidden; font: var(--t-xs)/var(--lh) var(--mono); font-variant-numeric: tabular-nums; }
 .step-nodes.full, .step-nodes.wrap { flex-wrap: wrap; row-gap: 2px; }
 .step-nodes.full { column-gap: 2ch; }
@@ -904,6 +931,9 @@ body.split .chat-band .band-row { padding-left: var(--s1); }
 /* The list's band is as narrow as a small phone's. */
 body.split #side .band { padding-left: calc(var(--safe-l) + var(--s3)); padding-right: var(--s3); }
 body.split #side .band-title { font-size: var(--t-lg); }
+/* The 340px sidebar cannot hold the tabs beside its keys: they take their own row under them. */
+body.split #side .band-row { flex-wrap: wrap; }
+body.split #side .band-row > .tabs { order: 9; flex: 1 0 100%; margin: calc(var(--s2) * -1) 0 0 calc(var(--s2) * -1); }
 body.split #side .conn { display: none; }
 /* The open session: plated, with the accent stripe, unless a request or fault already owns the stripe. */
 body.split #side .row:has(> [aria-current="page"]) { background: var(--plate); }
@@ -913,7 +943,7 @@ body.split #side .row:not(.plate):has(> [aria-current="page"]) { border-left-col
 
 /* Motion answers a touch only; with reduced motion nothing moves or pulses. */
 @media (prefers-reduced-motion: reduce) {
-  .dots i, .activity, dialog[open], .skills { animation: none; }
+  .dots i, .activity, dialog[open], .skills, .head > .state-dot.live { animation: none; }
 }
 
 /* High-contrast modes draw no backgrounds: stripes and selection become borders, meters keep their number. */
@@ -924,6 +954,7 @@ body.split #side .row:not(.plate):has(> [aria-current="page"]) { border-left-col
   .meter i, .readout .meter i { forced-color-adjust: none; border: 1px solid CanvasText; background: Canvas; }
   .meter i.on, .readout .meter i.on, .meter.warn i.on { background: CanvasText; }
   .readout { border: var(--hairline) solid CanvasText; }
+  .head > .state-dot { forced-color-adjust: none; background: CanvasText; }
   .btn, .send, .chip, .opt, .option, .quota, .key-face, .chip-face { border-color: ButtonText; }
   /* The filled control and a chosen option keep their mark as a Highlight edge; the precedence rules above still outline the rest. */
   .pal-item[aria-selected="true"] { outline: 2px solid Highlight; outline-offset: -2px; }
@@ -948,7 +979,8 @@ body.split #side .row:not(.plate):has(> [aria-current="page"]) { border-left-col
 
 /* Views: the board and usage are full screens of their own; the list pane hides while one shows. */
 .view-band .band-row { gap: var(--s2); }
-.view-band .band-name { flex: 0 1 auto; margin-right: auto; }
+.view-band .band-name { flex: none; }
+.view-band .tabs { margin-right: auto; }
 /* The board's filters take their own row under its keys once applied, so Search and Close never leave the band. */
 .view-band .band-row:has(> .board-chips) { flex-wrap: wrap; }
 .view-band .board-chips { order: 9; flex: 1 0 100%; padding-bottom: var(--skirt); }
@@ -974,7 +1006,9 @@ body.view-board #app { max-width: none; }
 .status-line.board-line > .row-value { flex: 1 1 12ch; }
 .status-line.board-line > .row-tasks { flex: 0 1 auto; min-width: 0; flex-wrap: wrap; }
 /* A board card's ticket: one muted line under its title, from the title's edge. */
-.ticket-line { margin-top: 2px; padding-left: calc(var(--glyph) + var(--s2)); color: var(--muted); font-size: var(--t-sm); }
+.ticket-line { margin-top: 2px; color: var(--muted); font-size: var(--t-sm); }
+/* A board card keeps its state glyph before the title; its lines start under the title. */
+.board .ticket-line, .board .status-line { padding-left: calc(var(--glyph) + var(--s2)); }
 .gsub { padding: var(--s2) var(--s4) var(--s1) calc(var(--s4) + var(--s2)); color: var(--muted); font-size: var(--t-xs); }
 /* Low priority: it gives way before the title, cut at its end. */
 .board-rail { flex: 0 4 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--muted); font-size: var(--t-xs); white-space: pre; }
