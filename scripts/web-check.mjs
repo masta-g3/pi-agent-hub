@@ -63,7 +63,7 @@ function reset(sessions) {
       { provider: "anthropic", id: "claude-opus-4-5", name: "Claude Opus 4.5", levels: ["off", "minimal", "low", "medium", "high", "xhigh"] },
       { provider: "anthropic", id: "claude-sonnet-5", levels: ["off", "low", "medium", "high"] },
       { provider: "openai", id: "gpt-plain", levels: ["off"] },
-    ], failEarlier: undefined, readDelayMs: 0, openReads: 0, maxOpenReads: 0, next: 0, undoable: false, forkNote: undefined, actionError: undefined,
+    ], failEarlier: undefined, oldBridge: false, readDelayMs: 0, openReads: 0, maxOpenReads: 0, next: 0, undoable: false, forkNote: undefined, actionError: undefined,
   };
   web?.publish();
 }
@@ -73,6 +73,20 @@ function say(id, role, text, at = Date.now()) {
   const branch = world.branches.get(id) ?? [];
   world.branches.set(id, branch);
   const entry = { type: "message", id: `m${world.next += 1}`, timestamp: new Date(at).toISOString(), message: { role, content: [{ type: "text", text }] } };
+  branch.push(entry);
+  return entry;
+}
+
+/**
+ * An agent message on the way to tool calls, as Pi records it: its text (may be empty), then each `[name, args]` call.
+ * The page sees each call as a tool line unless `world.oldBridge` reads the page as an extension that predates them.
+ */
+function work(id, text, calls = [["bash", { command: "npm test" }]], at = Date.now()) {
+  const branch = world.branches.get(id) ?? [];
+  world.branches.set(id, branch);
+  const number = world.next += 1;
+  const entry = { type: "message", id: `m${number}`, timestamp: new Date(at).toISOString(), message: { role: "assistant",
+    content: [...text ? [{ type: "text", text }] : [], ...calls.map(([name, args], index) => ({ type: "toolCall", id: `c${number}-${index}`, name, arguments: args }))] } };
   branch.push(entry);
   return entry;
 }
@@ -106,7 +120,7 @@ web = createWebServer({
       if (world.readDelayMs) await new Promise((resolve) => setTimeout(resolve, world.readDelayMs));
       if (options.before && world.failEarlier) throw world.failEarlier;
       if (options.branchId !== undefined && options.branchId !== "branch") throw new Error("Conversation branch changed");
-      const read = readConversation(world.branches.get(target.managedId) ?? [], { branchId: "branch", before: options.before, limit: 20 });
+      const read = readConversation(world.branches.get(target.managedId) ?? [], { branchId: "branch", before: options.before, limit: 20, ...(world.oldBridge ? {} : { tools: true, cwd: "/repo" }) });
       const page = options.before ? read : { ...read, items: [...read.items, ...world.extraItems] };
       // As the bridge does: the newest page the reader already holds comes back without items.
       const result = options.since !== undefined && options.since === `${page.branchId}:${page.revision}` ? { branchId: page.branchId, revision: page.revision, unchanged: true } : page;
@@ -395,7 +409,86 @@ check("Mark read sends the request shown after it changed", async (page) => {
   assert.deepEqual(world.calls, ["ack:a:r2"]);
 });
 
-check("the chat chip and the palette offer Mark read for the same sessions", async (page) => {
+check("the request card is the turn's footer: head, Recommends, Evidence and its keys, without repeating the reply", async (page) => {
+  const ready = (text) => session("a", { status: "waiting", context: { version: 1, updatedAt: 10, attention: { requestId: "r1", kind: "ready", text,
+    recommendation: "Press q in the dashboard, run pi-hub, then /reload.", artifact: "/Users/me/.local/share/agent-worktrees/x/hub/agent-work/workflow-display-install.md" } } });
+  reset([ready("Hub and Rules are installed from the branch.")]);
+  say("a", "user", "install it so I can test");
+  say("a", "assistant", "**Hub and Rules** are installed from the branch.\n\nTo test, press q.");
+  await page.addInitScript(() => { window.copied = []; Object.defineProperty(navigator, "clipboard", { value: { writeText: async (text) => { window.copied.push(text); } } }); });
+  await openChat(page);
+  const block = page.locator(".block");
+  await block.locator(".block-head", { hasText: "Ready for you" }).waitFor();
+  // The reply above already says it: the card leaves it out.
+  assert.equal(await block.getByText("Hub and Rules are installed from the branch.").count(), 0);
+  assert.match(await block.locator(".rec").textContent(), /^Recommends: Press q/u);
+  // Evidence: the last two segments, the whole path in the title; Copy writes the whole path.
+  const path = block.locator(".ev .path");
+  assert.equal(await path.textContent(), "…/agent-work/workflow-display-install.md");
+  assert.equal(await path.getAttribute("title"), "/Users/me/.local/share/agent-worktrees/x/hub/agent-work/workflow-display-install.md");
+  assert.equal(await block.locator(".ev a").count(), 0, "a file path is not a link");
+  await block.getByRole("button", { name: /^Copy/u }).click();
+  assert.deepEqual(await page.evaluate(() => window.copied), ["/Users/me/.local/share/agent-worktrees/x/hub/agent-work/workflow-display-install.md"]);
+  // Use as reply and Mark read in one row at the card's end.
+  const acts = await block.locator(".block-acts button").allTextContents();
+  assert.deepEqual(acts, ["Use as reply", "Mark read"]);
+  const tops = await block.locator(".block-acts button").evaluateAll((all) => all.map((el) => Math.round(el.getBoundingClientRect().top)));
+  assert.equal(new Set(tops).size, 1, "one row");
+  await block.getByRole("button", { name: "Use as reply" }).click();
+  assert.equal(await reply(page).inputValue(), "Press q in the dashboard, run pi-hub, then /reload.");
+  // Different words: the card shows them, also when the reply holds them only inside a longer sentence.
+  change(() => { world.sessions = [ready("Something the reply never said.")]; });
+  await block.getByText("Something the reply never said.").waitFor();
+  change(() => { world.sessions = [ready("Press q")]; });
+  await block.getByText("Press q", { exact: true }).waitFor();
+  // An http(s) Evidence is a link.
+  change(() => { world.sessions = [{ ...ready("x"), context: { version: 1, updatedAt: 11, attention: { requestId: "r2", kind: "ready", text: "x", artifact: "https://example.com/runs/42/report" } } }]; });
+  await block.locator(".ev a.path", { hasText: "…/42/report" }).waitFor();
+});
+
+check("Mark read on the card sends the same write as before and shows Undo; an unread session without a request gets a Mark read footer", async (page) => {
+  reset([session("a", { status: "waiting", ...attention("ready", "r1", "Ready one") })]);
+  world.undoable = true;
+  say("a", "assistant", "Done.");
+  await openChat(page);
+  await page.locator(".block").getByRole("button", { name: "Mark read" }).click();
+  await page.locator(".receipt").getByRole("button", { name: "Undo" }).waitFor();
+  assert.deepEqual(world.calls, ["ack:a:r1"]);
+  assert.equal(await page.locator(".strip").count(), 0, "no strip above the composer");
+  // Unread, no request, no question, no fault: a footer with only Mark read, bound to the displayed conversation.
+  reset([session("b", { status: "waiting", acknowledgedAt: 1, lastActivityAt: 50 })]);
+  say("b", "assistant", "Finished the turn.");
+  await openChat(page, "b");
+  const footer = page.locator(".block.read");
+  await footer.waitFor();
+  assert.deepEqual(await footer.locator("button").allTextContents(), ["Mark read"]);
+  assert.equal(await footer.locator(".block-head").count(), 0);
+  await footer.getByRole("button", { name: "Mark read" }).click();
+  await page.getByText(/^Accepted/u).waitFor();
+  assert.deepEqual(world.calls, ["ack:b:undefined"]);
+});
+
+check("Next and configured shortcuts sit inside the composer and send their writes", async (page) => {
+  reset([session("a", { workflow: { steps: [{ id: "execute", short: "EX" }, { id: "review", short: "RV" }], activeIndex: 0, currentStepComplete: true, updatedAt: 1 } })]);
+  world.skills = [{ name: "review", description: "" }];
+  await open(page, "/#/s/a");
+  const compose = page.locator(".compose");
+  const next = compose.getByRole("button", { name: "Next: /review" });
+  await next.waitFor();
+  // The same row as Send, Next first, the shortcut a muted text key.
+  const row = await page.evaluate(() => {
+    const top = (el) => Math.round(el.getBoundingClientRect().top + el.getBoundingClientRect().height / 2);
+    const [nextKey, commit] = document.querySelectorAll(".compose-keys button");
+    const send = document.querySelector(".composer .send");
+    return { same: top(nextKey) === top(send) && top(commit) === top(send), names: [nextKey.textContent, commit.textContent], below: nextKey.getBoundingClientRect().top >= document.querySelector(".dock textarea").getBoundingClientRect().bottom, muted: getComputedStyle(commit).borderTopColor === "rgba(0, 0, 0, 0)" };
+  });
+  assert.deepEqual(row, { same: true, names: ["Next: /review", "Commit"], below: true, muted: true });
+  await next.click();
+  await page.getByText(/^Accepted/u).waitFor();
+  assert.deepEqual(sends(), ["send:a:send:/skill:review"]);
+});
+
+check("the request card and the palette offer Mark read for the same sessions", async (page) => {
   // Opened before: `a` has a new blocker since, `b` has nothing new.
   reset([
     session("a", { acknowledgedAt: 50, ...attention("blocked", "b1", "Need access") }),
@@ -405,7 +498,8 @@ check("the chat chip and the palette offer Mark read for the same sessions", asy
     await open(page, `/#/s/${id}`);
     await reply(page).waitFor();
     if (offered) await page.getByRole("button", { name: "Mark read" }).waitFor();
-    assert.equal(await page.locator(".dock").getByRole("button", { name: "Mark read" }).count(), offered ? 1 : 0, `chip for ${id}`);
+    assert.equal(await page.locator(".block").getByRole("button", { name: "Mark read" }).count(), offered ? 1 : 0, `card key for ${id}`);
+    assert.equal(await page.locator(".dock").getByRole("button", { name: "Mark read" }).count(), 0, "no strip above the composer");
     await page.getByRole("button", { name: `Session ${id}, session card` }).click();
     await card(page).getByRole("button", { name: /^All actions/u }).click();
     const entry = palItem(page, /^Mark read/u);
@@ -1150,7 +1244,7 @@ check("an activity line shows only while the agent works", async (page) => {
   await openChat(page);
   await page.locator(".activity").waitFor();
   assert.match(await page.locator(".activity-text").textContent(), /^bash npm test$/u);
-  assert.match(await page.locator(".activity-count").textContent(), /^14 tools · 2m$/u);
+  assert.match(await page.locator(".activity-count").textContent(), /^Working 2m · 14 tools$/u);
   // A new call rebuilds the line, which flashes once.
   await page.evaluate(() => { document.querySelector(".activity").hubKept = true; });
   change(() => { world.sessions = [running({ current: { tool: "read", detail: "a.ts", at: 2 }, calls: 15 })]; });
@@ -1335,14 +1429,14 @@ check("a message written before a tool call is quieter than the turn's final rep
   say("a", "assistant", "Fixed.");
   await openChat(page);
   await turnWith(page, "Fixed.").waitFor();
-  await page.getByRole("button", { name: "1 note" }).click();
+  await page.getByRole("button", { name: /1 note/u }).click();
   await turnWith(page, "Running tests first.").waitFor();
   assert.deepEqual(await page.locator(".turn.is-assistant").evaluateAll((all) => all.map((turn) => turn.classList.contains("interim"))), [true, false]);
   const sizes = await page.evaluate(() => [...document.querySelectorAll(".turn.is-assistant .turn-body")].map((body) => getComputedStyle(body).fontSize));
   assert.ok(parseFloat(sizes[0]) < parseFloat(sizes[1]), JSON.stringify(sizes));
 });
 
-check("notes written between tool calls fold into one line per turn; the newest shows while it works", async (page) => {
+check("notes and tool calls fold into one turn line per turn; the running line keeps the newest note", async (page) => {
   const note = (id, text) => world.branches.get("a").push({ type: "message", id, timestamp: new Date().toISOString(), message: { role: "assistant",
     content: [{ type: "text", text }, { type: "toolCall", id: `t-${id}`, name: "bash", arguments: {} }] } });
   reset([session("a", { status: "running" })]);
@@ -1350,25 +1444,97 @@ check("notes written between tool calls fold into one line per turn; the newest 
   note("n1", "Reading the layout.");
   note("n2", "Running tests first.");
   await openChat(page);
-  // While the agent works, the newest note stays readable under the fold.
-  await page.getByRole("button", { name: "1 earlier note" }).waitFor();
+  // While the agent works, the newest note stays readable under the running line.
+  await page.locator(".turn-line.running", { hasText: "Working" }).waitFor();
   assert.equal(await turnWith(page, "Running tests first.").isVisible(), true);
   assert.equal(await turnWith(page, "Reading the layout.").isVisible(), false);
   change(() => { say("a", "assistant", "Fixed."); world.sessions = [session("a")]; });
   await turnWith(page, "Fixed.").waitFor();
-  await page.getByRole("button", { name: "2 notes" }).waitFor();
+  const line = page.getByRole("button", { name: /^Worked <1m · 2 tools · 2 notes/u });
+  await line.waitFor();
   assert.equal(await turnWith(page, "Running tests first.").isVisible(), false);
-  // Opening a fold keeps it open through live updates; each turn folds on its own.
-  await page.getByRole("button", { name: "2 notes" }).click();
+  // Opening a line keeps it open through live updates; each turn has its own.
+  await line.click();
   await turnWith(page, "Reading the layout.").waitFor();
-  assert.equal(await page.getByRole("button", { name: "2 notes" }).count(), 0);
+  assert.equal(await line.getAttribute("aria-expanded"), "true");
   say("a", "user", "Again");
   note("n3", "Checking once more.");
   say("a", "assistant", "Done.");
   await turnWith(page, "Done.").waitFor({ timeout: 10_000 });
   assert.equal(await turnWith(page, "Reading the layout.").isVisible(), true);
   assert.equal(await turnWith(page, "Checking once more.").isVisible(), false);
-  assert.equal(await page.getByRole("button", { name: "1 note" }).count(), 1);
+  assert.equal(await page.getByRole("button", { name: /1 tool · 1 note/u }).count(), 1);
+  // Opened again, the line closes: its notes fold away.
+  await line.click();
+  await page.waitForFunction(() => ![...document.querySelectorAll(".turn")].some((turn) => turn.textContent.includes("Reading the layout.")));
+});
+
+check("a finished turn reads Worked 6m · 41 tools · 8 notes, closed; open, it lists notes and tool lines in order", async (page) => {
+  reset([session("a")]);
+  const start = Date.now() - 7 * 60_000;
+  say("a", "user", "install it so I can test", start);
+  // 8 notes; 41 tool calls: two calls with no note, one note before 32 calls (30 sent, 2 counted), seven notes with one call each.
+  work("a", "", [["bash", { command: "git merge main" }], ["bash", { command: "npm test" }]], start + 1000);
+  work("a", "Tests pass; building the package.", [["bash", { command: "npm install -g ./pi-agent-hub.tgz" }], ...Array.from({ length: 31 }, (_, index) => ["read", { path: `/repo/src/f${index}.ts` }])], start + 2000);
+  for (let index = 0; index < 7; index += 1) work("a", `Note ${index + 2}`, [["edit", { path: `/repo/web/e${index}.js`, oldText: "SECRET-OLD" }]], start + 3000 + index);
+  say("a", "assistant", "To test: press q in the dashboard.", start + 6 * 60_000 + 30_000);
+  await openChat(page);
+  const line = page.locator(".turn-head").first();
+  await line.waitFor();
+  assert.equal((await line.textContent()).trim(), "Worked 6m · 41 tools · 8 notes");
+  assert.equal(await line.getAttribute("aria-expanded"), "false");
+  assert.equal(await page.locator(".tool-run").count(), 0, "closed by default");
+  await line.click();
+  await page.locator(".tool-run").first().waitFor();
+  // Time order: two calls with no note before them, the note, its calls; capped at twelve lines.
+  const shown = await page.evaluate(() => [...document.querySelectorAll(".tool-run li, .turn.interim .turn-body")].map((el) => el.textContent.replace(/\s+/gu, " ").trim()));
+  assert.deepEqual(shown.slice(0, 5), ["bashgit merge main", "bashnpm test", "Tests pass; building the package.", "bashnpm install -g ./pi-agent-hub.tgz", "readsrc/f0.ts"]);
+  assert.equal(shown.length, 12);
+  assert.equal(JSON.stringify(shown).includes("SECRET"), false);
+  const tool = await page.locator(".tool-name").first().evaluate((el) => getComputedStyle(el).fontFamily);
+  assert.match(tool, /mono|Menlo/iu);
+  // `N more ›` reveals the lines the page holds; the two calls the bridge only counted are a plain line, not a key.
+  await page.getByRole("button", { name: "36 more ›" }).click();
+  await page.locator(".tool-more", { hasText: "and 2 more tool calls" }).waitFor();
+  assert.equal(await page.getByRole("button", { name: /more ›$/u }).count(), 0);
+  await turnWith(page, "Note 8").waitFor();
+});
+
+check("an older bridge shows the turn line without a tool count; a turn without notes or tools has none", async (page) => {
+  reset([session("a")]);
+  world.oldBridge = true;
+  const start = Date.now() - 7 * 60_000;
+  say("a", "user", "go", start);
+  for (let index = 0; index < 8; index += 1) work("a", `Note ${index + 1}`, [["bash", { command: "ls" }]], start + 1000 + index);
+  say("a", "assistant", "Done.", start + 6 * 60_000 + 10_000);
+  say("a", "user", "and this?");
+  say("a", "assistant", "Yes.");
+  await openChat(page);
+  await turnWith(page, "Yes.").waitFor();
+  assert.deepEqual((await page.locator(".turn-head").allTextContents()).map((text) => text.trim()), ["Worked 6m · 8 notes"]);
+});
+
+check("a running turn shows its line in running form with the newest note under it", async (page) => {
+  reset([session("a", { status: "running", activity: { current: { tool: "bash", detail: "npm test", at: 1 }, calls: 13 } })]);
+  say("a", "user", "go");
+  work("a", "First look.", [["read", { path: "/repo/a.ts" }]]);
+  work("a", "Now testing.", [["bash", { command: "npm test" }]]);
+  await openChat(page);
+  const running = page.locator(".turn-line.running");
+  await running.waitFor();
+  assert.match(await running.locator(".activity-count").textContent(), /^Working( \d+s)? · 13 tools$/u);
+  assert.equal(await running.locator(".dots").count(), 1);
+  assert.equal(await turnWith(page, "Now testing.").isVisible(), true);
+  assert.equal(await turnWith(page, "First look.").isVisible(), false);
+  assert.equal(await page.locator(".turn-line").count(), 1, "one line, not a line and a separate activity row");
+  // Opened past its 12-line cap, the newest note still shows once, below the list.
+  for (let index = 0; index < 14; index += 1) work("a", "", [["read", { path: `/repo/f${index}.ts` }]]);
+  work("a", "Newest thought.", [["bash", { command: "npm test" }]]);
+  await turnWith(page, "Newest thought.").waitFor();
+  await running.locator(".turn-head").click();
+  await page.getByRole("button", { name: /more ›$/u }).waitFor();
+  assert.equal(await turnWith(page, "Newest thought.").count(), 1);
+  assert.equal(await turnWith(page, "Newest thought.").isVisible(), true);
 });
 
 check("opening a fold keeps it in place and focused; earlier pages keep the reading position with folds", async (page) => {
@@ -1383,16 +1549,17 @@ check("opening a fold keeps it in place and focused; earlier pages keep the read
   }
   await openChat(page);
   await turnWith(page, "Answer 11").waitFor();
-  const folds = await page.locator(".notes").count();
-  const fold = page.locator(".notes").last();
+  const folds = await page.locator(".turn-head[aria-expanded=false]").count();
+  const fold = page.locator(".turn-head").last();
   const before = (await fold.boundingBox()).y;
   await fold.click();
   const opened = turnWith(page, "Note 11 one");
   await opened.waitFor();
-  // The fold gives way to its notes: the first note sits where the fold was, and takes focus.
-  assert.equal(await page.locator(".notes").count(), folds - 1);
-  assert.ok(Math.abs((await opened.boundingBox()).y - before) < 2, "the first note appears under the finger");
-  assert.equal(await opened.evaluate((el) => el === document.activeElement), true);
+  // The line stays under the finger and keeps focus; its notes open below it.
+  assert.equal(await page.locator(".turn-head[aria-expanded=false]").count(), folds - 1);
+  assert.ok(Math.abs((await fold.boundingBox()).y - before) < 2, "the line stays under the finger");
+  assert.equal(await fold.evaluate((el) => el === document.activeElement), true);
+  assert.ok((await opened.boundingBox()).y > before);
   // The first loaded item can be a folded note; the view must not jump when earlier messages arrive.
   await scrollTo(page, 0);
   const reading = page.locator(".turn").first();
@@ -1504,60 +1671,55 @@ check("a press on Stop, Send, Queue, Steer or a dock chip sends whether the repl
   await press(page, page.getByRole("button", { name: "Send" }));
   await assertSoon(() => assert.equal(sends().at(-1), "send:a:send:again"));
   assert.equal(await reply(page).evaluate((box) => document.activeElement === box), true, "the box keeps focus");
-  // A chip in the dock keeps the box's focus too, so the chip stays put.
-  change(() => { world.sessions = [session("a", { status: "waiting", model: { provider: "anthropic", id: "claude-opus-4-5", thinking: "high" }, ...attention("ready", "r1", "Ready") })]; });
-  const read = page.getByRole("button", { name: "Mark read" });
-  await read.waitFor();
+  // A key in the composer row keeps the box's focus too, so the key stays put.
+  change(() => { world.sessions = [session("a", { model: { provider: "anthropic", id: "claude-opus-4-5", thinking: "high" } })]; });
+  const commit = page.locator(".dock").getByRole("button", { name: "Commit" });
+  await commit.waitFor();
   await reply(page).focus();
-  await press(page, read);
-  await assertSoon(() => assert.ok(world.calls.includes("ack:a:r1")));
+  await press(page, commit);
+  await assertSoon(() => assert.ok(world.calls.includes("shortcut:a:c:/skill:commit")));
+  assert.equal(await reply(page).evaluate((box) => document.activeElement === box), true, "the box keeps focus");
 });
 
-/** The dock's rows on a phone: the composer row and, when it shows, the one strip; each strip key's top, to catch a wrap. */
+/** The dock's rows on a phone, and the composer's key row: each key's top, to catch a wrap. */
 const dockRows = (page) => page.evaluate(() => {
   const dock = document.querySelector(".dock");
   const shown = [...dock.querySelectorAll(":scope > *, .compose > *")].filter((el) => el.getClientRects().length && getComputedStyle(el).position !== "absolute" && !el.classList.contains("compose"));
-  const strip = dock.querySelector(".strip");
-  const keys = strip && !strip.hidden ? [...strip.querySelectorAll("button")] : [];
-  return { rows: shown.map((el) => el.className.split(" ")[0]), tops: [...new Set(keys.map((key) => Math.round(key.getBoundingClientRect().top)))], strip: strip && !strip.hidden ? strip.getBoundingClientRect().height : 0, key: keys[0]?.getBoundingClientRect().height ?? 0, first: keys[0]?.textContent };
+  const keys = [...dock.querySelectorAll(".compose-keys button")];
+  return { rows: shown.map((el) => el.className.split(" ")[0]), tops: [...new Set(keys.map((key) => Math.round(key.getBoundingClientRect().top)))], keys: keys.map((key) => key.textContent) };
 });
 
-check("on a phone the reply area is the composer row plus at most one strip that never wraps, Mark read first", async (page) => {
+check("on a phone the reply area is the box and one key row that never wraps; no strip above it", async (page) => {
   reset([session("a", { workflow: { ...WORKFLOW, lens: undefined } })]);
   world.skills = [{ name: "plan-md" }, { name: "execute" }, { name: "review" }];
   world.noShortcuts = true;
   await open(page, "/#/s/a");
   await reply(page).waitFor();
-  // Nothing to show: the composer row alone.
-  assert.deepEqual((await dockRows(page)).rows, ["composer"]);
-  // A request to mark read: one strip.
+  assert.deepEqual((await dockRows(page)).rows, ["reply-field", "composer"]);
+  // A request to mark read: Mark read is on the card, the dock keeps its rows.
   change(() => { world.sessions = [session("a", { status: "waiting", workflow: { ...WORKFLOW, lens: undefined }, ...attention("ready", "r1", "Ready") })]; });
-  await page.getByRole("button", { name: "Mark read" }).waitFor();
-  let rows = await dockRows(page);
-  assert.deepEqual(rows.rows, ["chips", "composer"]);
-  assert.equal(rows.first, "Mark read");
-  assert.equal(await page.locator(".strip").evaluate((strip) => strip.innerText.replace(/\s+/gu, " ").trim()), "Mark read", "keys only, no stray text");
-  // The empty box focused: the steps join the same strip, after Mark read, on one line.
+  await page.locator(".block").getByRole("button", { name: "Mark read" }).waitFor();
+  assert.deepEqual((await dockRows(page)).rows, ["reply-field", "composer"]);
+  assert.equal(await page.locator(".strip").count(), 0);
+  // The empty box focused: the steps join the key row, on one line.
   await reply(page).focus();
   await page.getByRole("group", { name: "Workflow steps" }).getByRole("button", { name: "/execute" }).waitFor();
-  rows = await dockRows(page);
-  assert.deepEqual(rows.rows, ["chips", "composer"], JSON.stringify(rows));
-  assert.equal(rows.first, "Mark read", "Mark read first");
+  let rows = await dockRows(page);
+  assert.deepEqual(rows.rows, ["reply-field", "composer"], JSON.stringify(rows));
   assert.equal(rows.tops.length, 1, `one line: ${rows.tops}`);
-  assert.ok(Math.abs(rows.strip - rows.key) <= 3, `as tall as one key: ${rows.strip} vs ${rows.key}`);
-  assert.deepEqual(await page.locator(".strip button").allTextContents(), ["Mark read", "/plan-md", "/execute", "/review"]);
+  assert.deepEqual(rows.keys, ["/plan-md", "/execute", "/review"]);
+  // Each key keeps a 44px hit box.
+  for (const height of await page.locator(".compose-keys button, .composer .send").evaluateAll((all) => all.map((el) => el.getBoundingClientRect().height))) assert.ok(height >= 44, String(height));
   // The skill list floats above and adds no row.
   await reply(page).fill("/re");
   await page.getByRole("option", { name: /\/review/u }).waitFor();
-  assert.deepEqual((await dockRows(page)).rows, ["chips", "composer"]);
-  // It floats above the whole dock, so the strip stays uncovered and Mark read stays tappable.
-  const [list, strip] = await Promise.all([page.locator(".skills").boundingBox(), page.locator(".strip").boundingBox()]);
-  assert.ok(list.y + list.height <= strip.y + 0.5, `list above the strip: ${list.y + list.height} vs ${strip.y}`);
-  // A press on Mark read with the box focused still sends, and the box keeps focus.
+  assert.deepEqual((await dockRows(page)).rows, ["reply-field", "composer"]);
+  // A press on a step with the box focused fills it, and the box keeps focus.
   await reply(page).fill("");
   await reply(page).focus();
-  await press(page, page.getByRole("button", { name: "Mark read" }));
-  await assertSoon(() => assert.ok(world.calls.includes("ack:a:r1")));
+  await press(page, page.getByRole("button", { name: "/review" }));
+  assert.equal(await reply(page).inputValue(), "/review ");
+  assert.equal(await reply(page).evaluate((box) => document.activeElement === box), true);
 });
 
 check("a write's start and end keep the reply box and its buttons, so typing and a press survive them", async (page) => {
@@ -2626,19 +2788,25 @@ check("the readout opens the summary as a sheet on a phone, in place from the ta
   assert.ok(place.card.left >= place.chat.right, "to the right of the transcript");
   await page.keyboard.press("i");
   assert.equal(await page.evaluate(() => document.activeElement?.classList.contains("card-host")), true, "i moves focus to the card");
-  // At 1180 the list leaves no room; hiding it brings the margin in.
-  await page.setViewportSize({ width: 1180, height: 820 });
-  await page.locator(".readout").waitFor();
-  assert.equal(await host(page).count(), 0, "the drop-down was closed, so nothing shows");
+  // Below a 1440 window the summary opens from the readout, also with the list hidden: prose keeps its measure.
+  for (const width of [1180, 1200]) {
+    await page.setViewportSize({ width, height: 820 });
+    await page.locator(".readout").waitFor();
+    assert.equal(await host(page).count(), 0, `the drop-down was closed, so nothing shows at ${width}`);
+  }
   await reply(page).fill("keep this draft");
   const transcript = await page.locator(".transcript").elementHandle();
   await page.keyboard.press("Escape");
   await page.keyboard.press(`${MOD_KEY}+b`);
-  await host(page).waitFor();
-  assert.equal(await inMargin(page), true);
+  await page.waitForFunction(() => !document.querySelector("#side .tier-head"));
+  assert.equal(await host(page).count(), 0, "hiding the list brings no margin below 1440");
+  await page.locator(".ro-summary").click();
+  await host(page).getByText("Item four").waitFor();
+  assert.equal(await inMargin(page), false, "it opens under the readout");
   assert.equal(await page.locator(".readout").isVisible(), true);
   assert.equal(await transcript.evaluate((el) => el.isConnected), true, "the transcript is kept");
   assert.equal(await reply(page).inputValue(), "keep this draft");
+  await page.locator(".ro-summary").click();
   await page.keyboard.press(`${MOD_KEY}+b`);
   await host(page).waitFor({ state: "detached" });
   assert.equal(await transcript.evaluate((el) => el.isConnected), true, "the transcript is kept");
@@ -5647,15 +5815,35 @@ check("view screenshots", async (page) => {
 
 check("session screenshots", async (page) => {
   if (!process.env.SHOTS) return;
-  for (const scheme of ["light", "dark"]) for (const [vp, n] of [[VIEWPORT, 390], [{ width: 1440, height: 900 }, 1440]]) {
-    reset([session("a", { status: "waiting", context: { version: 1, updatedAt: 10, attention: { requestId: "r1", kind: "ready", text: "Hub and Rules are installed from the branch.", recommendation: "Press q in the dashboard, run pi-hub, then /reload.", artifact: "/Users/me/work/agent-work/install.md" } } }), session("b", { status: "running" })]);
-    say("a", "user", "install it so I can test");
-    say("a", "assistant", "**To test**\n\n1. Press `q` in the dashboard, then run `pi-hub`.\n2. Run `/reload` in each session.\n\n```\nnpm test\n```");
-    const context = await page.context().browser().newContext({ viewport: vp, colorScheme: scheme, hasTouch: n === 390 });
+  const ready = { requestId: "r1", kind: "ready", text: "Hub and Rules are installed from the branch.", recommendation: "Press q in the dashboard, run pi-hub, then /reload each orchestrator session.",
+    artifact: "/Users/me/.local/share/agent-worktrees/orch-view-001/hub/agent-work/workflow-display-install.md" };
+  const finished = () => {
+    const start = Date.now() - 7 * 60_000;
+    say("a", "user", "install it so I can test", start);
+    work("a", "", [["bash", { command: "git merge main" }], ["bash", { command: "npm test" }]], start + 1000);
+    work("a", "Tests pass; building the package.", [["bash", { command: "npm pack" }], ["bash", { command: "npm install -g ./pi-agent-hub-1.2.0.tgz" }], ...Array.from({ length: 30 }, (_, index) => ["read", { path: `/repo/src/f${index}.ts` }])], start + 2000);
+    for (let index = 0; index < 7; index += 1) work("a", ["Rules installed too.", "Checking the reload path.", "Orchestrators reload cleanly.", "Writing the install notes.", "Notes written.", "Last test run.", "All green."][index], [["edit", { path: `/repo/web/e${index}.js` }]], start + 3000 + index);
+    say("a", "assistant", "**To test**\n\n1. Press `q` in the dashboard, then run `pi-hub`. Your sessions keep running.\n2. Run `/reload` in each orchestrator session.\n\nHub and Rules are installed from the branch. The branch is not pushed and has no PR. That waits until you have tested it.", start + 6 * 60_000 + 30_000);
+  };
+  const shots = [
+    // Finished turn with the request footer, line closed; the composer at rest.
+    ["closed", () => { reset([session("a", { status: "waiting", context: { version: 1, updatedAt: 10, attention: ready }, workflow: { steps: [{ id: "execute", short: "EX" }, { id: "review", short: "RV" }], activeIndex: 0, currentStepComplete: true, updatedAt: 1 } })]); world.skills = [{ name: "review" }]; finished(); },
+      async (p) => { await p.locator(".block").waitFor(); }],
+    // The same turn opened.
+    ["open", () => { reset([session("a", { status: "waiting", context: { version: 1, updatedAt: 10, attention: ready } })]); finished(); },
+      async (p) => { await p.locator(".turn-head").first().click(); await p.locator(".tool-run").first().waitFor(); await p.locator(".turn-head").first().scrollIntoViewIfNeeded(); }],
+    // A running turn; the composer while the agent works.
+    ["running", () => { reset([session("a", { status: "running", activity: { current: { tool: "bash", detail: "npm test", at: 1 }, calls: 13 } })]); world.busy.add("a");
+      say("a", "user", "fix the flaky test"); work("a", "Reading the test first.", [["read", { path: "/repo/test/lock.test.ts" }]]); work("a", "Running it in a loop to reproduce.", [["bash", { command: "for i in 1 2 3; do npm test; done" }]]); },
+      async (p) => { await p.locator(".turn-line.running").waitFor(); }],
+  ];
+  for (const [name, setup, show] of shots) for (const scheme of ["light", "dark"]) for (const [vp, n] of [[VIEWPORT, 390], [{ width: 1440, height: 900 }, 1440]]) {
+    setup();
+    const context = await page.context().browser().newContext({ viewport: vp, colorScheme: scheme, hasTouch: n === 390, deviceScaleFactor: 1 });
     const p = await context.newPage();
     await open(p, "/#/s/a");
-    await p.locator(".block").waitFor(); await p.waitForTimeout(300);
-    await p.screenshot({ path: join(process.env.SHOTS, `session-${n}-${scheme}.png`) });
+    await show(p); await p.waitForTimeout(300);
+    await p.screenshot({ path: join(process.env.SHOTS, `session-${name}-${n}-${scheme}.png`) });
     await context.close();
   }
 });

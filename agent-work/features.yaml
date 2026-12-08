@@ -2679,7 +2679,7 @@
   - agent-work/decks/web-quiet-instrument.html
   - agent-work/web-ux-research/SYNTHESIS.md
 - id: web-quiet-004
-  status: pending
+  status: done
   title: Turn summary
   subtitle: Turn line with tool names
   description: Give each transcript turn a folded line with time worked, tool names
@@ -2692,6 +2692,8 @@
   references:
   - agent-work/decks/web-quiet-instrument.html
   - agent-work/web-ux-research/SYNTHESIS.md
+  plan_file: agent-work/history/20261208_web-quiet-004_turn_summary.md
+  completed_at: '2026-12-08'
 - id: web-quiet-005
   status: pending
   title: Phone flow

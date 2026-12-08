@@ -61,7 +61,9 @@ async function withServer(fn: (h: Harness) => Promise<void>, sessions: RuntimeSe
       if (options && "since" in options && (h as unknown as { unchanged?: boolean }).unchanged) return { branchId: "b", revision: "r", unchanged: true as const };
       return options && "before" in options
         ? { branchId: "b", revision: "r", items: [{ id: "0", role: "user", text: "Earlier" }] }
-        : { branchId: "b", revision: "r", before: "1", items: [{ id: "1", role: "assistant", text: "Hello", toolCallId: "x", at: 1_700_000_000_000 }, { id: "2", role: "user", text: "Long", truncated: true }] };
+        : { branchId: "b", revision: "r", before: "1", items: [{ id: "1", role: "assistant", text: "Hello", toolCallId: "x", at: 1_700_000_000_000 }, { id: "2", role: "user", text: "Long", truncated: true },
+          // The route copies a tool line's name and short argument only.
+          { id: "3", role: "assistant", text: "", interim: true, tools: [{ tool: "bash", detail: "npm test", output: "SECRET" } as never, { tool: "read" }], moreTools: 4 }] };
     },
     async submitAnswer(target, toolCallId, answers) {
       h.calls.push(`answer:${target.instanceId}:${toolCallId}:${JSON.stringify(answers)}`);
@@ -204,6 +206,7 @@ test("session detail returns formatted questions and the newest page of the conv
     assert.equal(body.interaction.pending[0].questions[0].context, "Context first.");
     assert.deepEqual(body.conversation, { branchId: "b", revision: "r", before: "1", items: [
       { id: "1", role: "assistant", text: "Hello", toolCallId: "x", at: 1_700_000_000_000 }, { id: "2", role: "user", text: "Long", truncated: true },
+      { id: "3", role: "assistant", text: "", interim: true, tools: [{ tool: "bash", detail: "npm test" }, { tool: "read" }], moreTools: 4 },
     ] });
     assert.equal((await (await fetch(`${h.base}/api/sessions/ask?conversation=0`)).json() as any).conversation, undefined);
     assert.equal((await fetch(`${h.base}/api/sessions/missing`)).status, 404);
@@ -245,7 +248,7 @@ test("an open chat's poll forwards since, and an unchanged conversation comes ba
     assert.equal(body.interaction.pending[0].toolCallId, "call-1");
     // A changed conversation, or an extension that ignores since, answers with the page.
     deps.unchanged = false;
-    assert.equal((await (await fetch(`${h.base}/api/sessions/ask?since=b%3Ar`)).json() as any).conversation.items.length, 2);
+    assert.equal((await (await fetch(`${h.base}/api/sessions/ask?since=b%3Ar`)).json() as any).conversation.items.length, 3);
     // A child view forwards it too.
     h.calls.length = 0;
     h.sessions = [asking(), CHILD];

@@ -637,3 +637,65 @@ test("set-model accepts the current model outside the scoped list, and reports a
     assert.deepEqual(calls.slice(1), ["model:b"], "no effort applied to another model");
   } finally { await f.close(); }
 });
+
+test("tool lines travel only on a read that asks for them, fit the page and frame at their bounds, and never carry output", async () => {
+  const at = "2026-11-28T18:00:00.000Z";
+  // Escaping doubles the size of a quote: the worst case for the page and frame bounds.
+  const long = "\"".repeat(400);
+  const calls = Array.from({ length: 41 }, (_, index) => ({ type: "toolCall", id: `c${index}`, name: `mcp__srv__${"\"".repeat(60)}`, arguments: { command: long } }));
+  const branch: unknown[] = Array.from({ length: 20 }, (_, index) => ({ type: "message", id: `a${index}`, timestamp: at, message: { role: "assistant", content: [{ type: "text", text: "\"".repeat(300) }, ...calls.map((c) => ({ ...c, id: `${c.id}-${index}` }))] } }));
+  branch.push({ type: "message", id: "r1", timestamp: at, message: { role: "toolResult", toolName: "bash", toolCallId: "c0-19", content: [{ type: "text", text: "SENTINEL-RESULT" }], details: { stdout: "SENTINEL-RESULT" } } });
+  const f = await fixture({ getBranch: () => branch, cwd: "/repo" });
+  type Item = { id: string; tools?: { tool: string; detail?: string }[]; moreTools?: number };
+  type Read = { branchId: string; revision: string; unchanged?: true; items?: Item[]; before?: string };
+  try {
+    const plain = await f.request({ kind: "read", limit: 20 }) as Read;
+    assert.equal(JSON.stringify(plain).includes("\"tools\""), false, "a read without the flag is today's page");
+    const page = await f.request({ kind: "read", limit: 20, tools: true }) as Read;
+    assert.ok(page.items!.length > 0);
+    assert.equal(page.items!.at(-1)!.tools!.length, 30);
+    assert.equal(page.items!.at(-1)!.moreTools, 11);
+    const json = JSON.stringify(page);
+    assert.ok(Buffer.byteLength(json) <= 240 * 1024 + 1024, "the page stays inside its bound");
+    assert.equal(json.includes("SENTINEL-RESULT"), false);
+    // A tool-only change answers a held since with a new page.
+    const since = `${page.branchId}:${page.revision}`;
+    assert.deepEqual(await f.request({ kind: "read", limit: 20, tools: true, since }), { branchId: page.branchId, revision: page.revision, unchanged: true });
+    (branch[19] as { message: { content: unknown[] } }).message.content.push({ type: "toolCall", id: "late", name: "read", arguments: { path: "/repo/late.ts" } });
+    const changed = await f.request({ kind: "read", limit: 20, tools: true, since }) as Read;
+    assert.equal(changed.unchanged, undefined);
+    assert.equal(changed.items!.at(-1)!.moreTools, 12);
+    assert.equal(parseInteractionRequest({ ...f.server.target, version: 1, id: "r", kind: "read", tools: false }), undefined);
+    // A tool named like an Object property is still a plain name.
+    branch.splice(0, branch.length, { type: "message", id: "odd", timestamp: at, message: { role: "assistant", content: [{ type: "toolCall", id: "o1", name: "constructor", arguments: {} }] } });
+    assert.deepEqual((await f.request({ kind: "read", limit: 20, tools: true }) as Read).items!.at(-1)!.tools, [{ tool: "constructor" }]);
+  } finally { await f.close(); }
+});
+
+test("the read check accepts tool lines and pages without them, and refuses wrong shapes", async () => {
+  const dir = await mkdtemp("/tmp/hc14.");
+  const env = { PI_AGENT_HUB_DIR: dir };
+  const path = interactionSocketPath("managed", env);
+  await import("node:fs/promises").then((fs) => fs.mkdir(path.slice(0, path.lastIndexOf("/")), { recursive: true }));
+  let answer: unknown;
+  const { createServer } = await import("node:net");
+  const server = createServer((socket) => socket.once("data", (chunk) => {
+    const request = JSON.parse(chunk.toString()) as { id: string };
+    socket.end(JSON.stringify({ version: 1, id: request.id, managedId: "managed", piSessionId: "pi", instanceId: "inst", ok: true, result: answer }) + "\n");
+  }));
+  await new Promise<void>((resolve) => server.listen(path, resolve));
+  const read = (items: unknown[]) => { answer = { branchId: "b", revision: "r", items }; return requestSessionInteraction({ version: 1, id: "r", managedId: "managed", piSessionId: "pi", instanceId: "inst", kind: "read", tools: true }, env); };
+  const note = { id: "a", role: "assistant", text: "", interim: true };
+  try {
+    await read([{ ...note, tools: [{ tool: "bash", detail: "npm test" }, { tool: "read" }], moreTools: 3 }]);
+    await read([{ id: "a", role: "assistant", text: "older bridge" }]);
+    // Tool lines never answer a read that did not ask for them.
+    answer = { branchId: "b", revision: "r", items: [{ ...note, tools: [{ tool: "bash" }] }] };
+    await assert.rejects(requestSessionInteraction({ version: 1, id: "r", managedId: "managed", piSessionId: "pi", instanceId: "inst", kind: "read" }, env), /Invalid interaction response/);
+    for (const bad of [
+      { tools: "bash" }, { tools: [{ detail: "x" }] }, { tools: [{ tool: "" }] }, { tools: [{ tool: "x".repeat(41) }] },
+      { tools: [{ tool: "bash", detail: "x".repeat(101) }] }, { tools: Array.from({ length: 31 }, () => ({ tool: "bash" })) },
+      { moreTools: 0 }, { moreTools: 1.5 }, { moreTools: "2" },
+    ]) await assert.rejects(read([{ ...note, ...bad }]), /Invalid interaction response/, JSON.stringify(bad).slice(0, 60));
+  } finally { await new Promise((resolve) => server.close(resolve)); await rm(dir, { recursive: true, force: true }); }
+});

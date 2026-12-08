@@ -13,9 +13,9 @@ export async function loadSessionInteractionState(target: InteractionTarget): Pr
   return await requestSessionInteraction({ ...envelope(target), kind: "state" }) as SessionInteractionState;
 }
 /** With `since`, the answer may be unchanged instead of a page; without it, it is always a page. */
-export async function loadSessionConversation(target: InteractionTarget, options?: { before?: string; branchId?: string; limit?: number }): Promise<ConversationPage>;
-export async function loadSessionConversation(target: InteractionTarget, options?: { before?: string; branchId?: string; limit?: number; since?: string }): Promise<ConversationRead>;
-export async function loadSessionConversation(target: InteractionTarget, options: { before?: string; branchId?: string; limit?: number; since?: string } = {}): Promise<ConversationRead> {
+export async function loadSessionConversation(target: InteractionTarget, options?: { before?: string; branchId?: string; limit?: number; tools?: true }): Promise<ConversationPage>;
+export async function loadSessionConversation(target: InteractionTarget, options?: { before?: string; branchId?: string; limit?: number; since?: string; tools?: true }): Promise<ConversationRead>;
+export async function loadSessionConversation(target: InteractionTarget, options: { before?: string; branchId?: string; limit?: number; since?: string; tools?: true } = {}): Promise<ConversationRead> {
   return await requestSessionInteraction({ ...envelope(target), kind: "read", ...options }) as ConversationRead;
 }
 export async function submitSessionAnswer(target: InteractionTarget, toolCallId: string, answers: AnswerInput[]): Promise<void> {
