@@ -114,8 +114,10 @@ function conversationPage(page: ConversationRead) {
     branchId: page.branchId,
     revision: page.revision,
     ...(page.before === undefined ? {} : { before: page.before }),
-    items: page.items.map(({ id, role, text, truncated, toolCallId, at, interim }) => ({
+    items: page.items.map(({ id, role, text, truncated, toolCallId, at, interim, tools, moreTools }) => ({
       id, role, text, ...(truncated ? { truncated } : {}), ...(interim ? { interim } : {}), ...(toolCallId === undefined ? {} : { toolCallId }), ...(at === undefined ? {} : { at }),
+      // A tool line's name and short argument only, copied field by field.
+      ...(tools ? { tools: tools.map(({ tool, detail }) => ({ tool, ...(detail === undefined ? {} : { detail }) })) } : {}), ...(moreTools ? { moreTools } : {}),
     })),
   };
 }

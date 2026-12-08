@@ -1,7 +1,8 @@
 import { createConnection } from "node:net";
 import { join } from "node:path";
 import { sessionsStateDir } from "./paths.js";
-import { CONVERSATION_ROLES, conversationToken, type ConversationRead } from "./conversation.js";
+import { CONVERSATION_ROLES, conversationToken, TOOL_LINES_MAX, type ConversationRead } from "./conversation.js";
+import { ACTION_DETAIL_MAX, ACTION_TOOL_MAX } from "./tool-action.js";
 
 export const INTERACTION_BYTE_CAP = 256 * 1024;
 export const OPTION_PREVIEW_BYTE_CAP = 8 * 1024;
@@ -73,8 +74,11 @@ export function answerUnavailableReason(state?: SessionInteractionState): string
   return state.questionUnavailableReason ?? (!state.questionProtocol || !state.pending.length ? "Direct answering unavailable" : undefined);
 }
 export type InteractionRequest = InteractionTarget & { version: 1; id: string } & (
-  /** `since` is the token of the newest page the reader holds; it is never sent with an older-page cursor. */
-  { kind: "state" } | { kind: "read"; before?: string; branchId?: string; limit?: number; since?: string }
+  /**
+   * `since` is the token of the newest page the reader holds; it is never sent with an older-page cursor. `tools` asks
+   * for tool lines (name and one short argument); an extension that predates it ignores it and answers notes only.
+   */
+  { kind: "state" } | { kind: "read"; before?: string; branchId?: string; limit?: number; since?: string; tools?: true }
   | { kind: "submit-answer"; toolCallId: string; answers: AnswerInput[] }
   | { kind: "run-shortcut"; key: string; expectedSend: string }
   | { kind: "send-message"; text: string; delivery: MessageDelivery }
@@ -124,7 +128,7 @@ export function parseInteractionRequest(value: unknown): InteractionRequest | un
   if (value.kind === "state" || value.kind === "stop" || value.kind === "models"
     || value.kind === "set-model" && modelId(value.provider) && modelId(value.model) && (value.thinking === undefined || (THINKING_LEVELS as readonly unknown[]).includes(value.thinking))
     || value.kind === "read" && (value.before === undefined || text(value.before)) && (value.branchId === undefined || text(value.branchId)) && (value.limit === undefined || Number.isInteger(value.limit) && Number(value.limit) > 0 && Number(value.limit) <= 20)
-      && (value.since === undefined || text(value.since) && value.before === undefined)
+      && (value.since === undefined || text(value.since) && value.before === undefined) && (value.tools === undefined || value.tools === true)
     || value.kind === "send-message" && typeof value.text === "string" && Boolean(value.text.trim()) && typeof value.delivery === "string" && ["send", "steer", "followUp"].includes(value.delivery)
     || value.kind === "run-shortcut" && text(value.key) && text(value.expectedSend)
     || value.kind === "submit-answer" && text(value.toolCallId) && Array.isArray(value.answers) && value.answers.length <= 4 && value.answers.every(isAnswerInput)) return value as unknown as InteractionRequest;
@@ -186,6 +190,11 @@ function isSessionSkill(value: unknown): value is SessionSkill {
     && (value.description === undefined || typeof value.description === "string" && [...value.description].length <= SKILL_DESCRIPTION_CHARS);
 }
 
+function isToolLine(value: unknown): boolean {
+  return isObject(value) && typeof value.tool === "string" && Boolean(value.tool) && [...value.tool].length <= ACTION_TOOL_MAX
+    && (value.detail === undefined || typeof value.detail === "string" && [...value.detail].length <= ACTION_DETAIL_MAX);
+}
+
 function validResult(request: InteractionRequest, value: unknown): value is InteractionResult {
   if (!isObject(value)) return false;
   const kind = request.kind;
@@ -203,7 +212,11 @@ function validResult(request: InteractionRequest, value: unknown): value is Inte
     && value.items.every((item) => isObject(item) && typeof item.id === "string" && typeof item.text === "string"
       && (CONVERSATION_ROLES as readonly unknown[]).includes(item.role) && (item.truncated === undefined || typeof item.truncated === "boolean")
       && (item.toolCallId === undefined || typeof item.toolCallId === "string") && (item.interim === undefined || item.interim === true)
-      && (item.at === undefined || Number.isFinite(item.at)));
+      && (item.at === undefined || Number.isFinite(item.at))
+      // Tool lines only answer a read that asked for them.
+      && (request.tools === true || item.tools === undefined && item.moreTools === undefined)
+      && (item.tools === undefined || Array.isArray(item.tools) && item.tools.length <= TOOL_LINES_MAX && item.tools.every(isToolLine))
+      && (item.moreTools === undefined || Number.isInteger(item.moreTools) && Number(item.moreTools) > 0));
   if (kind === "models") return (value.current === undefined || isObject(value.current) && modelId(value.current.provider) && modelId(value.current.id))
     && (value.thinking === undefined || typeof value.thinking === "string") && Array.isArray(value.models) && value.models.length <= MODEL_LIST_MAX
     && value.models.every((entry) => isObject(entry) && modelId(entry.provider) && modelId(entry.id) && (entry.name === undefined || typeof entry.name === "string" && [...entry.name].length <= MODEL_NAME_CHARS)

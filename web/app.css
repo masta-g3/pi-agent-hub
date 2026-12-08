@@ -14,7 +14,7 @@
   --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
   --mono: ui-monospace, "SF Mono", Menlo, monospace;
   --t-xs: 12px; --t-sm: 13px; --t-md: 15px; --t-input: 16px; --t-prose: 15px; --t-lg: 17px; --t-title: 20px;
-  --lh: 1.35; --lh-prose: 1.5; --lh-code: 1.45; --measure: 68ch;
+  --lh: 1.35; --lh-prose: 1.5; --lh-code: 1.45; --measure: 70ch;
   --s1: 4px; --s2: 8px; --s3: 12px; --s4: 16px; --s5: 24px;
   --r-cap: 4px; --r-key: 6px; --r-plate: 8px; --r-input: 10px; --r-sheet: 14px; --r-bubble: 14px; --r-tail: 4px;
   --tap: 44px; --glyph: 20px; --stripe: 3px; --hairline: 1px; --skirt: 2px; --column: 720px;
@@ -430,7 +430,18 @@ kbd {
 .block-head { font-weight: 600; color: var(--warning); }
 .block.fault .block-head { color: var(--error); }
 .block-head .glyph { display: inline-block; margin-right: var(--s1); text-align: left; }
-.block .chip { align-self: flex-start; margin-top: var(--s2); }
+/* An unread turn with no request: only its Mark read row, no plate or stripe. */
+.block.read { background: none; border-left-color: transparent; padding: 0; }
+.block .rec .label { font-size: inherit; }
+.ev { display: flex; flex-wrap: wrap; align-items: center; column-gap: var(--s2); min-width: 0; }
+.ev .label { font-size: var(--t-sm); }
+/* The path and Copy stay on one line; the path gives way with an ellipsis, its whole value in its title. */
+.ev-value { display: flex; align-items: center; gap: var(--s2); min-width: 0; max-width: 100%; }
+.ev .path { user-select: text; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.copy-key { flex: none; }
+.ev a.path { color: var(--accent); text-decoration: underline; text-underline-offset: 2px; }
+.copy-key { font-size: var(--t-sm); font-weight: 500; }
+.block-acts { display: flex; flex-wrap: wrap; gap: var(--s2); }
 .pre { white-space: pre-wrap; }
 .path { font: var(--t-sm)/var(--lh) var(--mono); user-select: all; }
 /* On a plate the code tint steps down to the page, so it still reads as a tint. */
@@ -471,6 +482,9 @@ details > summary { min-height: var(--tap); display: flex; align-items: center; 
 .stamp { align-self: center; color: var(--muted); font-size: var(--t-xs); font-variant-numeric: tabular-nums; padding-bottom: var(--s2); }
 .turn-role { color: var(--muted); font-size: var(--t-xs); font-weight: 600; }
 .turn-body { max-width: var(--measure); font-size: var(--t-prose); line-height: var(--lh-prose); min-width: 0; }
+/* Agent prose keeps its measure; code blocks and tables may use the whole column. */
+.turn.is-assistant .turn-body.md { max-width: none; }
+.turn.is-assistant .md > :not(.md-code, .md-table) { max-width: var(--measure); }
 .turn.is-user, .turn.is-answer { align-items: flex-end; }
 .turn.is-user .turn-body, .turn.is-answer .turn-body {
   max-width: 85%; padding: var(--s2) var(--s3); background: var(--you-wash);
@@ -500,8 +514,34 @@ details > summary { min-height: var(--tap); display: flex; align-items: center; 
   margin-top: var(--s2); max-height: 40dvh; overflow: auto; padding: var(--s2); border-radius: var(--r-cap);
   background: var(--code); color: var(--text); font: var(--t-xs)/var(--lh-code) var(--mono); white-space: pre-wrap;
 }
-.activity { display: flex; align-items: center; gap: var(--s2); color: var(--muted); font-size: var(--t-xs); min-width: 0; animation: flash 0.6s var(--ease); }
-.activity-text { flex: 1; font-family: var(--mono); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+/* The line that starts a turn: `Worked 6m · 41 tools · 8 notes`, a rule to the edge; open, it lists notes and tool lines. */
+.turn-line { display: flex; flex-direction: column; min-width: 0; }
+.turn-head {
+  display: flex; align-items: center; gap: var(--s2); width: 100%; min-height: var(--tap); padding: 0; border: 0; background: none;
+  color: var(--muted); font-size: var(--t-sm); text-align: left; min-width: 0;
+}
+.turn-head::after { content: ""; flex: 1 1 var(--s5); min-width: var(--s5); border-top: var(--hairline) solid var(--rule); }
+.turn-head:focus { outline: none; }
+.turn-head:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.turn-sum { flex: 0 1 auto; min-width: 0; }
+.turn-sum b, .activity-count b { color: var(--text); font-weight: 600; }
+.turn-chev { flex: none; display: inline-flex; order: 1; }
+.turn-chev .icon { width: 16px; height: 16px; }
+.tool-run {
+  display: flex; flex-direction: column; gap: 2px; padding-left: var(--s3); border-left: var(--hairline) solid var(--rule);
+  font: var(--t-xs)/var(--lh-code) var(--mono); min-width: 0;
+}
+.tool-run li { display: flex; gap: var(--s2); min-width: 0; }
+.tool-name { flex: none; color: var(--muted); }
+.tool-detail { color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.tool-more { color: var(--muted); font-family: var(--sans); }
+.more-lines {
+  align-self: flex-start; min-height: var(--tap); padding: 0 var(--s3); border: 0; background: none;
+  color: var(--accent); font-size: var(--t-xs); font-weight: 500;
+}
+.activity { display: flex; align-items: center; gap: var(--s2); color: var(--muted); font-size: var(--t-sm); min-width: 0; animation: flash 0.6s var(--ease); }
+.turn-line.running > .activity { min-height: var(--tap); }
+.activity-text { flex: 1; padding-left: var(--s2); border-left: var(--hairline) solid var(--rule); font-family: var(--mono); font-size: var(--t-xs); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .activity-text.thinking, .row-value.thinking { font-style: italic; font-family: var(--sans); }
 .activity-count { flex: none; font-variant-numeric: tabular-nums; }
 @keyframes flash { from { color: var(--success); } }
@@ -510,14 +550,6 @@ details > summary { min-height: var(--tap); display: flex; align-items: center; 
 .dots i:nth-child(2) { animation-delay: 0.2s; }
 .dots i:nth-child(3) { animation-delay: 0.4s; }
 @keyframes pulse { 0%, 80%, 100% { opacity: 0.3; } 40% { opacity: 1; } }
-
-/* Notes the agent wrote between tool calls, folded to one quiet line per turn: text, not a bubble */
-.notes {
-  align-self: flex-start; display: flex; flex-direction: column; align-items: flex-start; gap: var(--s1);
-  min-height: var(--tap); padding: 0; border: 0; background: none; color: var(--muted); font-size: var(--t-xs); font-style: italic;
-}
-.notes .stamp { align-self: center; font-style: normal; }
-.notes-label { min-height: var(--tap); display: inline-flex; align-items: center; }
 
 /* Markdown in agent turns */
 .md { display: flex; flex-direction: column; gap: var(--s3); }
@@ -553,14 +585,26 @@ details > summary { min-height: var(--tap); display: flex; align-items: center; 
 .dock .receipt { padding: 0 var(--s2); }
 .dock .notice { font-size: var(--t-sm); padding: 0 var(--s2); }
 .chips { display: flex; gap: var(--s2); overflow-x: auto; scrollbar-width: none; padding-bottom: var(--skirt); }
-/* The one strip above the box: Mark read, Next and shortcuts, then the steps. One row; it scrolls with a fade at the end
+/* The composer: one box holding the reply field and, under it, a quiet row of keys with the send buttons at the right. */
+.compose {
+  display: flex; flex-direction: column; gap: var(--s1); padding: var(--s1);
+  background: var(--plate); border: var(--hairline) solid var(--edge); border-radius: var(--r-input);
+  transition: border-color var(--d-hover) var(--ease);
+}
+.compose:focus-within { border-color: var(--accent); }
+.compose .field { border-color: transparent; background: transparent; }
+.compose .field:focus { border-color: transparent; }
+.composer { display: flex; align-items: center; gap: var(--s2); min-width: 0; }
+/* Next and the steps keep an accent edge; shortcuts read as muted text keys. One row; it scrolls with a fade at the end
    (a mask reads only alpha, so any opaque token draws it). */
-.strip { flex-wrap: nowrap; -webkit-mask-image: linear-gradient(90deg, var(--text) 85%, transparent); mask-image: linear-gradient(90deg, var(--text) 85%, transparent); }
-.strip[hidden] { display: none; }
+.compose-keys {
+  flex: 1; min-width: 0; flex-wrap: nowrap; padding-bottom: 0;
+  -webkit-mask-image: linear-gradient(90deg, var(--text) 85%, transparent); mask-image: linear-gradient(90deg, var(--text) 85%, transparent);
+}
+.compose-keys:not(:has(button)) { -webkit-mask-image: none; mask-image: none; }
 .strip-slot { display: contents; }
-.strip .chip { min-height: var(--tap); }
-.compose { display: flex; flex-direction: column; gap: var(--s2); }
-.composer { display: flex; align-items: flex-end; gap: var(--s2); }
+.compose-keys .chip:not(.primary) { border-color: transparent; color: var(--muted); padding: 0 var(--s2); }
+.compose-keys .chip:not(.primary):disabled { color: var(--muted); opacity: 0.6; }
 .dock textarea { flex: 1; display: block; resize: none; max-height: var(--composer-max); line-height: var(--lh); padding: var(--s2) var(--s3); }
 .send { flex: none; padding: 0 var(--s4); }
 .composer .send + .send, .composer .ghost { padding: 0 var(--s3); }
@@ -710,9 +754,11 @@ dialog[open]:has(> .card-sheet) { display: flex; flex-direction: column; overflo
 dialog .card-sheet { flex: 0 1 auto; min-height: 0; }
 /* The space the chat has: the window, minus the list when it shows. #app is capped, so the wrapper is measured. */
 #stage { container: stage / inline-size; }
-/* Without :has() the page cannot become the grid, so the summary stays the drop-down. */
+/* Without :has() the page cannot become the grid, so the summary stays the drop-down. Below a 1440 window it opens
+   from the readout even when hiding the list leaves room, so prose keeps its measure. */
 @supports selector(:has(*)) {
-@container stage (min-width: calc(68ch + 24px + 300px + 32px)) {
+@media (min-width: 1440px) {
+@container stage (min-width: calc(70ch + 24px + 300px + 32px)) {
   /* The margin: the chat widens to hold its measure and the card; the readout stays above both. */
   #app:has(> .card-host), body.split #app:has(> .card-host) {
     max-width: calc(var(--column-wide) + var(--s5) + var(--card-w)); display: grid;
@@ -727,6 +773,7 @@ dialog .card-sheet { flex: 0 1 auto; min-height: 0; }
     max-height: calc(100dvh - var(--band-h, 0px) - var(--s3) * 2); overflow: hidden;
     padding: 0 calc(var(--safe-r) + var(--s4)) var(--s3) 0; background: none; border: 0; box-shadow: none;
   }
+}
 }
 }
 

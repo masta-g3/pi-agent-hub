@@ -106,3 +106,73 @@ test("text that only resembles a block stays as typed", () => {
     assert.deepEqual(splitPrompt(text), { attachments: [], text });
   }
 });
+
+// ---- tool lines in the read ----
+
+const call = (id: string, name: string, args: Record<string, unknown>) => ({ type: "toolCall", id, name, arguments: args });
+const text = (value: string) => ({ type: "text", text: value });
+const said = (id: string, ...content: unknown[]) => ({ type: "message", id, timestamp: "2026-12-08T10:00:00.000Z", message: { role: "assistant", content } });
+const result = (id: string, toolCallId: string, output: string) => ({ type: "message", id, message: { role: "toolResult", toolName: "bash", toolCallId, content: [text(output)], details: { stdout: output } } });
+const withTools = (entries: unknown[], before?: string) => readConversation(entries, { branchId: "b1", tools: true, cwd: "/repo", ...(before ? { before } : {}) });
+
+test("tool calls attach to the note they follow, in block order, named with one short argument", () => {
+  const entries = [
+    { type: "message", id: "u1", message: { role: "user", content: "go" } },
+    said("a1", text("Running the tests."), call("c1", "bash", { command: "cd /repo && npm test\necho done" }), call("c2", "read", { path: "/repo/src/a.ts" }), text("Then building."), call("c3", "tmux_subagent", { agent: "scout", task: "look" })),
+    result("r1", "c1", "SECRET-OUTPUT-1"),
+    said("a2", call("c4", "edit", { path: "/elsewhere/b.ts", oldText: "SECRET-ARG" })),
+    said("a3", text("Done.")),
+  ];
+  const page = withTools(entries);
+  assert.deepEqual(page.items.map((item) => [item.id, item.text, item.interim, item.tools]), [
+    ["u1", "go", undefined, undefined],
+    ["a1", "Running the tests.", true, [{ tool: "bash", detail: "npm test" }, { tool: "read", detail: "src/a.ts" }]],
+    // A later part of the message keeps its own id; a tool run with no text before it joins the note it follows.
+    ["a1:t1", "Then building.", true, [{ tool: "agent", detail: "scout look" }, { tool: "edit", detail: "/elsewhere/b.ts" }]],
+    ["a3", "Done.", undefined, undefined],
+  ]);
+  const json = JSON.stringify(page);
+  assert.equal(json.includes("SECRET-OUTPUT"), false, "no tool result reaches the page");
+  assert.equal(json.includes("SECRET-ARG"), false, "no argument past the short detail reaches the page");
+  // Without the flag the page is exactly today's notes-only projection.
+  const plain = readConversation(entries, { branchId: "b1" });
+  assert.equal(JSON.stringify(plain).includes("\"tools\""), false);
+  assert.deepEqual(plain.items.map((item) => item.id), ["u1", "a1", "a3"]);
+});
+
+test("a tool run with no note before it is one empty interim item; requests and handoffs are not work", () => {
+  const entries = [
+    { type: "message", id: "u1", message: { role: "user", content: "go" } },
+    said("a1", call("c1", "bash", { command: "ls" }), call("h1", "hand_off", { kind: "ready" }), call("q1", "ask_user_question", { questions: [] })),
+    said("a2", call("c2", "bash", { command: "pwd" })),
+  ];
+  const items = withTools(entries).items;
+  assert.deepEqual(items.map((item) => [item.id, item.text, item.interim, item.tools]), [
+    ["u1", "go", undefined, undefined],
+    ["a1:w0", "", true, [{ tool: "bash", detail: "ls" }, { tool: "bash", detail: "pwd" }]],
+  ]);
+  assert.equal(items[1]!.at, Date.parse("2026-12-08T10:00:00.000Z"));
+  // A message that starts with a tool call: its first text still keeps the entry's id.
+  const lead = withTools([said("a1", call("c1", "bash", { command: "ls" }), text("Found it."), call("c2", "bash", { command: "pwd" }))]).items;
+  assert.deepEqual(lead.map((item) => [item.id, item.text, item.tools]), [["a1:w0", "", [{ tool: "bash", detail: "ls" }]], ["a1", "Found it.", [{ tool: "bash", detail: "pwd" }]]]);
+  // A reply that only hands off is the turn's answer, not a note; the notes-only read keeps its old shape.
+  const handed = [said("a1", text("All done."), call("h1", "hand_off", { kind: "ready" }))];
+  assert.equal(withTools(handed).items[0]!.interim, undefined);
+  // A handoff-only message adds nothing.
+  assert.equal(withTools([said("a1", call("h1", "hand_off", {}))]).items.length, 0);
+});
+
+test("an item carries at most thirty tool lines and counts the rest", () => {
+  const calls = Array.from({ length: 41 }, (_, index) => call(`c${index}`, "bash", { command: `step ${index}` }));
+  const [note] = withTools([said("a1", text("Working."), ...calls)]).items;
+  assert.equal(note!.tools!.length, 30);
+  assert.equal(note!.tools![29]!.detail, "step 29");
+  assert.equal(note!.moreTools, 11);
+});
+
+test("a tool-only change moves the revision", () => {
+  const entries: unknown[] = [said("a1", text("Working."), call("c1", "bash", { command: "ls" }))];
+  const first = withTools(entries).revision;
+  (entries[0] as { message: { content: unknown[] } }).message.content.push(call("c2", "bash", { command: "pwd" }));
+  assert.notEqual(withTools(entries).revision, first);
+});
