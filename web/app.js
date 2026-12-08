@@ -78,7 +78,7 @@ const state = {
   undo: undefined,             // the last undoable change this page made: { token, label, sessionId, until }; page memory, never stored
   byRepo: false,               // the list grouped by repository; page memory
   kept: undefined,             // the conversation a page view was opened from: { id, detail, chat, sent, y }, restored on return
-  usage: { period: "30d", data: undefined, error: undefined }, // the usage screen's period and its last read; page memory
+  usage: { period: "30d", data: undefined }, // the usage screen's period and its last read; page memory
 };
 
 const app = document.getElementById("app");
@@ -457,10 +457,14 @@ function applyDetail(id, data) {
   if (said) announce(`${ROLE_LABELS.assistant}: ${said.text}`);
 }
 
-async function loadEarlier() {
+let earlierToken = 0;
+/** Retry on an earlier page lets go of one still out: its late answer is ignored. */
+const retryEarlier = () => loadEarlier(true);
+async function loadEarlier(again = false) {
   const chat = state.chat;
-  if (!chat?.before || state.earlier) return;
+  if (!chat?.before || (state.earlier && !again)) return;
   const { branchId, before } = chat;
+  const token = earlierToken += 1;
   state.earlier = true;
   render(false);
   let page;
@@ -471,11 +475,15 @@ async function loadEarlier() {
     ? `/api/sessions/${route()}/agents/${childRoute()}/conversation?before=${encodeURIComponent(before)}&branch=${encodeURIComponent(branchId)}&piSessionId=${encodeURIComponent(identity.piSessionId)}&instanceId=${encodeURIComponent(identity.instanceId)}`
     : `/api/sessions/${chat.id}/conversation?before=${encodeURIComponent(before)}&branch=${encodeURIComponent(branchId)}`;
   let failure;
+  // Past the wait it says so, with Retry, as the session read does.
+  const slow = setTimeout(() => { if (token === earlierToken && state.chat === chat && !state.readFail) readFailed(chat.id, "Still loading…", retryEarlier); }, READ_WAIT_MS);
   try { page = await getJson(path); }
   catch (error) { refused = error.status === 409; failure = error; }
+  finally { clearTimeout(slow); }
+  if (token !== earlierToken) return;
   state.earlier = false;
-  if (failure && !refused && state.chat === chat) state.readFail = { id: chat.id, text: `Could not load earlier messages · ${failure.message}`, retry: loadEarlier };
-  else if (page && state.readFail?.retry === loadEarlier) state.readFail = undefined;
+  if (failure && !refused && state.chat === chat) state.readFail = { id: chat.id, text: `Could not load earlier messages · ${failure.message}`, retry: retryEarlier };
+  else if (page && state.readFail?.retry === retryEarlier) state.readFail = undefined;
   // Apply only to the transcript and cursor the page was requested for.
   const current = state.chat === chat && chat.branchId === branchId && chat.before === before;
   if (current && refused) {
@@ -571,9 +579,9 @@ function advanceAfter(origin) {
   const open = new Set(requestRows().map((row) => row.id));
   const next = origin.next.find((id) => open.has(id));
   if (!next) return;
-  openSession(next);
-  state.carried = { from: origin.id, to: next };
-  render(false);
+  // The receipt lands with the route: a navigation queued behind a closing sheet's step back would otherwise clear it.
+  const go = () => { openSession(next); state.carried = { from: origin.id, to: next }; render(false); };
+  if (!afterSheet(go)) go();
 }
 
 let undoTimer;
@@ -634,6 +642,7 @@ async function undoLast() {
   render();
   // `z` and the palette reach a change on another session: the short line names it, as its dock is not in view.
   if (viewKey() !== undo.sessionId) showStatus(`${undo.title} · ${receipt.text}`);
+  else announce(`Receipt: ${receipt.text}`);
   if (viewKey() === undo.sessionId) void loadDetail();
   return answer.kind;
 }
@@ -663,7 +672,8 @@ function receiptLine(sessionId, named = false) {
   // An undoable change reads "<what happened> · Undo" while its token is fresh.
   const undo = receipt.undo && state.undo?.token === receipt.undo ? state.undo : undefined;
   const title = named && rows().find((row) => row.id === sessionId)?.title;
-  return h("div", { class: `receipt ${receipt.kind}`, role: "status" }, title && `${title} · `, receipt.text,
+  // Not a live region: the page's announcer speaks each receipt once.
+  return h("div", { class: `receipt ${receipt.kind}` }, title && `${title} · `, receipt.text,
     undo && [" · ", h("button", { class: "link-btn undo-key", type: "button", "data-focus": `undo:${sessionId}`, onclick: () => undoLast() }, "Undo")]);
 }
 
@@ -1648,7 +1658,7 @@ function requestBlock(session, interaction, card, { reply, canRead, blocked } = 
     reuse && h("button", { class: "btn", type: "button", onclick: () => {
       // Prefill only: nothing is sent until Send.
       setDraft(draftKey(session), reuse);
-      const box = document.querySelector(".dock textarea");
+      const box = showComposer(session.id);
       if (box) { box.value = reuse; box.dispatchEvent(new Event("input")); box.focus(); }
     } }, "Use as reply"),
     canRead && h("button", { class: "btn read-key", type: "button", disabled: blocked, title: "Mark read (a)", onclick: () => markRead(session) }, "Mark read"))]);
@@ -1860,6 +1870,16 @@ function composer(session, interaction, blocked, keys) {
 }
 
 /**
+ * The open session's reply box, shown: below 760 a docked form gives way to it as `Reply instead` does, keeping its
+ * page, answers and notes for `Answer instead`.
+ */
+function showComposer(id) {
+  const form = app.hubParts?.get("body")?.el.querySelector(".block .qform");
+  if (form && !pad.matches && !state.replyInstead.has(`${id}:${form.dataset.tool}`)) { state.replyInstead.add(`${id}:${form.dataset.tool}`); render(false); }
+  return document.querySelector(".dock textarea");
+}
+
+/**
  * Below 760 a session's dock owns its thumb keys: the open form's Back, count and key docked at the foot with the
  * composer hidden, `Reply instead` / `Answer instead` to switch between them (the page, answers, notes and the reply
  * draft stay), and `Next · N` for the other requests. From 760 the form's row stays inline and the band holds `?N ›`.
@@ -1881,10 +1901,10 @@ function syncDockBar(dock, body, session, open) {
   const others = requestRows().filter((row) => row.id !== session.id).length;
   const mode = phone && form && open ? (docked ? "Reply instead" : "Answer instead") : undefined;
   const toggle = () => {
-    if (docked) state.replyInstead.add(formId); else state.replyInstead.delete(formId);
+    if (docked) { showComposer(session.id)?.focus(); return; }
+    state.replyInstead.delete(formId);
     render(false);
-    if (docked) dock.querySelector("textarea")?.focus();
-    else focusChoiceOf(formId, form.hubPage);
+    focusChoiceOf(formId, form.hubPage);
   };
   sync(dock.hubParts.get("bar").el, [
     ["mode", JSON.stringify([mode, formId, form?.hubPage]), mode && (() => h("button", { class: "link-btn mode-key", type: "button", onclick: toggle }, mode))],
@@ -2292,7 +2312,7 @@ function renderDetail() {
     // The band names the session; this line adds the ticket, like a chat's info line.
     ["intro", context, context && (() => h("p", { class: "intro" }, context))],
     chat?.before && !unavailable
-      ? ["earlier", String(state.earlier), () => h("button", { class: "earlier", type: "button", disabled: state.earlier, onclick: loadEarlier }, "Earlier messages")]
+      ? ["earlier", String(state.earlier), () => h("button", { class: "earlier", type: "button", disabled: state.earlier, onclick: () => loadEarlier() }, "Earlier messages")]
       : ["start", `${Boolean(chat?.before)}:${turns.length}`, !chat?.before && turns.length && (() => h("p", { class: "start" }, "Start of conversation"))],
     ...turns,
     ...(chat ? state.sent : []).map((reply) => [`l:${reply.localId}`, reply.status, () => localTurn(reply)]),
@@ -2971,7 +2991,7 @@ function runAction(action, shown) {
   const run = {
     // The chat shows the form; the first option takes focus once it is there.
     answer: () => answerSession(shown.id),
-    send: () => document.querySelector(".dock textarea")?.focus(),
+    send: () => showComposer(shown.id)?.focus(),
     "next-skill": () => write(session, "next", { ...bound, skill: action.skill }),
     shortcut: () => write(session, "shortcut", { ...bound, index: action.index, send: action.send }),
     "mark-read": () => write(session, "read", { piSessionId: shown.piSessionId, requestId: shown.requestId }, undefined, { onAccepted: undoable(shown.id), advance: true, spend: shown.requestId }),
@@ -2992,7 +3012,7 @@ async function directKey(name) {
   // A write in flight for this session holds its keys, also the ones that only open a step.
   if (!row || keyBusy || state.pending.has(row.id)) return;
   // The reply box is there only while the bridge takes replies: focus it at once, so the next keys are text.
-  if (name === "send" && document.querySelector(".dock textarea")) { document.querySelector(".dock textarea").focus(); return; }
+  if (name === "send" && document.querySelector(".dock textarea")) { showComposer(row.id).focus(); return; }
   const shown = shownTarget(row);
   let actions;
   // One key at a time, from the lookup to the action: a second press while it reads does nothing.
@@ -3413,7 +3433,7 @@ function renderView(view) {
   } else {
     const entry = state.usage;
     sync(app, [["band", JSON.stringify([state.stale, view, entry.period, pad.matches]), () => viewBand("usage", periodKeys(entry))],
-      ["usage", JSON.stringify([entry.period, entry.data ?? null, entry.error]), () => usageView(entry)]]);
+      ["usage", JSON.stringify([entry.period, entry.data ?? null, state.readFail?.id === "usage" ? state.readFail.text : ""]), () => usageView(entry)]]);
   }
 }
 
@@ -3448,18 +3468,25 @@ function boardView() {
 /** The period keys in the band: they change Spend, Models and Projects, never Limits. */
 function periodKeys(entry) {
   return h("span", { class: "periods", role: "group", "aria-label": "Period" }, USAGE_PERIODS.map(([period, label]) => h("button", { class: "chip period", type: "button",
-    "aria-pressed": String(entry.period === period), onclick: () => { if (entry.period !== period) { entry.period = period; entry.error = undefined; render(false); void loadUsage(); } } }, label)));
+    "aria-pressed": String(entry.period === period), onclick: () => { if (entry.period !== period) { entry.period = period; if (state.readFail?.id === "usage") state.readFail = undefined; render(false); void loadUsage(); } } }, label)));
 }
 
 let usageToken = 0;
+/** The session read's honest loading state, as the view `usage`: a newer read or Retry supersedes an older answer. */
 async function loadUsage() {
   const entry = state.usage;
   const token = usageToken += 1;
+  const slow = setTimeout(() => { if (token === usageToken && !state.readFail) readFailed("usage", "Still loading…", loadUsage); }, READ_WAIT_MS);
   try {
     const data = await getJson(`/api/usage?period=${entry.period}`);
-    if (token === usageToken) { entry.data = data; entry.error = undefined; }
+    if (token !== usageToken) return;
+    entry.data = data;
+    if (state.readFail?.id === "usage") state.readFail = undefined;
     // A failed read keeps the last data; the period it was for still shows only its Limits.
-  } catch (error) { if (token === usageToken) entry.error = error.message; }
+  } catch (error) {
+    if (token !== usageToken) return;
+    if (pageView() === "usage") state.readFail = { id: "usage", text: `Could not load · ${error.message}`, retry: loadUsage };
+  } finally { clearTimeout(slow); }
   if (pageView() === "usage") render(false);
 }
 
@@ -3477,9 +3504,9 @@ const dollars = (n) => `$${n.toLocaleString("en-US", { minimumFractionDigits: 2,
 function usageView(entry) {
   const data = entry.data;
   const main = (...children) => h("main", { class: "usage" }, ...children);
-  const retry = () => h("button", { class: "btn", type: "button", onclick: () => { entry.error = undefined; render(false); void loadUsage(); } }, "Retry");
-  if (entry.error && !data) return main(h("div", { class: "read-state" }, h("p", { class: "notice grow" }, `Could not load · ${entry.error}`), retry()));
-  if (!data) return main(h("p", { class: "notice" }, "Loading usage…"));
+  // A failed or slow read says why, with Retry, beside the data already shown.
+  const fail = readState("usage")[2]?.();
+  if (!data) return main(fail ?? h("p", { class: "notice" }, "Loading usage…"));
   if (!data.limits && !data.total) return main(h("p", { class: "notice" }, "No usage data. Install pi-accounts to publish it. ", h("a", { class: "link", href: CONFIG_USAGE, target: "_blank", rel: "noreferrer" }, "Usage snapshot")));
   const heading = (name, right) => h("h2", { class: "usage-head" }, h("span", {}, name), right);
   const table = (cls, head, items) => h("table", { class: cls }, h("thead", {}, h("tr", {}, head.map((label, index) => h("th", { scope: "col", class: index ? "num" : undefined }, label)))),
@@ -3490,6 +3517,7 @@ function usageView(entry) {
   const current = data.period === entry.period;
   const max = Math.max(0, ...(data.buckets ?? []).map((bucket) => bucket.cost));
   return main(
+    fail,
     limits.length ? [heading("Limits"), h("div", { class: "usage-limits" }, limits.map((account) => account.windows.length ? account.windows.map((window, index) => h("div", { class: `usage-limit${window.left <= QUOTA_LOW ? " low" : ""}` },
       h("span", { class: "usage-account" }, index ? "" : `${account.stale ? "~" : ""}${account.label}`),
       h("span", { class: "usage-window mono" }, window.label),
@@ -3497,7 +3525,7 @@ function usageView(entry) {
       h("span", { class: "usage-reset muted" }, [window.resetAt && window.resetAt > Date.now() ? `resets in ${untilLabel(window.resetAt - Date.now())}` : undefined,
         paceWords(window)].filter(Boolean).join(" · "))))
       : h("div", { class: "usage-limit" }, h("span", { class: "usage-account" }, account.label), h("span", { class: "usage-reset usage-none muted" }, "No quota windows."))))] : undefined,
-    data.total && !current ? (entry.error ? h("div", { class: "read-state" }, h("p", { class: "notice grow" }, `Could not load · ${entry.error}`), retry()) : h("p", { class: "notice" }, "Loading…")) : undefined,
+    data.total && !current && !fail ? h("p", { class: "notice" }, "Loading…") : undefined,
     data.total && current ? [
       heading("Spend", h("span", { class: "usage-spend-total" }, dollars(data.total.cost), data.total.savings !== undefined ? h("span", { class: "muted" }, ` · cache saved ${dollars(data.total.savings)}`) : undefined)),
       // One strip of cells, one per bucket: no canvas, no inline style. Each cell's height is one of eight steps.

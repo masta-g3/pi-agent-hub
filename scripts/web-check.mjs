@@ -5764,6 +5764,47 @@ check("phone dock: a multi-question form docks its key with a count, hides the c
   await reply(page).waitFor();
 });
 
+check("phone dock: Use as reply, the palette's Reply and p reveal the hidden composer, and Answer instead returns to the same page", async (page) => {
+  reset([session("ask", { status: "waiting", context: { version: 1, updatedAt: 10, attention: { requestId: "r1", kind: "question", text: "Three questions", recommendation: "Pick bubbles." } } })]);
+  world.pending.set("ask", [{ toolCallId: "call-3", params: { questions: THREE } }]);
+  await open(page, "/#/s/ask");
+  const dock = page.locator(".dock");
+  await dock.getByRole("button", { name: "Next question" }).waitFor();
+  await page.locator(".qform").getByRole("radio", { name: /Bubbles/u }).check();
+  await dock.getByRole("button", { name: "Next question" }).click();
+  await page.locator(".qform").getByText("Question 2 of 3 · Extras").waitFor();
+  assert.equal(await reply(page).isVisible(), false, "the composer hides while the form is docked");
+  // Use as reply: the composer shows with the recommendation, focused.
+  await page.locator(".block").getByRole("button", { name: "Use as reply" }).click();
+  await reply(page).waitFor();
+  assert.equal(await reply(page).inputValue(), "Pick bubbles.");
+  assert.equal(await reply(page).evaluate((box) => box === document.activeElement), true, "the reply box has focus");
+  await blurReply(page);
+  // Answer instead: the same page, the choice kept, and the draft kept.
+  await sessionBar(page).getByRole("button", { name: "Answer instead" }).click();
+  await page.locator(".qform").getByText("Question 2 of 3 · Extras").waitFor();
+  assert.equal(await reply(page).isVisible(), false);
+  await page.locator(".qform").getByRole("button", { name: "Back" }).or(dock.getByRole("button", { name: "Back" })).first().click();
+  assert.equal(await page.locator(".qform").getByRole("radio", { name: /Bubbles/u }).isChecked(), true, "the choice is kept");
+  await dock.getByRole("button", { name: "Next question" }).click();
+  await page.locator(".qform").getByText("Question 2 of 3 · Extras").waitFor();
+  // The palette's Reply: the composer shows and has focus, the draft kept.
+  await page.locator(".chat-band").getByRole("button", { name: "Search" }).click();
+  await palItem(page, /^Reply/u).click();
+  await reply(page).waitFor();
+  assert.equal(await reply(page).inputValue(), "Pick bubbles.", "the draft is kept");
+  await assertSoon(async () => assert.equal(await reply(page).evaluate((box) => box === document.activeElement), true, "the reply box has focus"));
+  await blurReply(page);
+  await sessionBar(page).getByRole("button", { name: "Answer instead" }).click();
+  await page.locator(".qform").getByText("Question 2 of 3 · Extras").waitFor();
+  // p with a hardware keyboard: the same.
+  await page.evaluate(() => document.activeElement?.blur());
+  await page.keyboard.press("p");
+  await reply(page).waitFor();
+  assert.equal(await reply(page).evaluate((box) => box === document.activeElement), true, "p focuses the reply box");
+  assert.equal(await reply(page).inputValue(), "Pick bubbles.");
+});
+
 const releaseDetail = (fail) => { const held = world.detailHeld; world.detailHeld = []; for (const answer of held) answer(fail); };
 const readState = (page) => page.locator(".read-state");
 
@@ -5829,6 +5870,101 @@ check("honest loading: a read held past its wait says Still loading, Retry reads
   await page.locator(".usage").getByText(/No usage data/u).waitFor();
 });
 
+check("act and advance from the palette while its sheet's step back is still out carries the receipt and Undo onto the next request", async (page) => {
+  reset([session("a", { status: "waiting", lastActivityAt: 30, ...attention("ready", "ra", "First done") }), session("b", { status: "waiting", lastActivityAt: 20, ...attention("ready", "rb", "Second done") })]);
+  world.undoable = true;
+  await open(page, "/#/s/a");
+  await page.locator(".block").getByRole("button", { name: "Mark read" }).waitFor();
+  // The palette's step back lands only after the write is accepted.
+  await page.evaluate(() => { const back = history.back.bind(history); history.back = () => setTimeout(back, 400); });
+  await page.locator(".chat-band").getByRole("button", { name: "Search" }).click();
+  await palItem(page, /^Mark read/u).click();
+  await page.waitForURL(/#\/s\/b$/u);
+  const receipt = page.locator(".dock .receipt", { hasText: "Session a · Marked read" });
+  await receipt.getByRole("button", { name: "Undo" }).waitFor();
+  await receipt.getByRole("button", { name: "Undo" }).click();
+  await assertSoon(() => assert.ok(world.calls.includes("undo:Marked read")));
+  await page.waitForTimeout(300);
+  assert.equal(await hashOf(page), "#/s/b", "Undo does not navigate back");
+});
+
+check("Earlier messages held past its wait says Still loading with Retry over the history; a failed one shows its reason and Retry", async (page) => {
+  await page.clock.install();
+  reset([session("a")]);
+  fill("a", 65);
+  await openChat(page);
+  await scrollTo(page, 0);
+  await page.getByRole("button", { name: "Earlier messages" }).click();
+  await page.waitForFunction(() => document.querySelectorAll(".turn").length === 40);
+  await scrollTo(page, 0);
+  // The next page is held at the server.
+  let release;
+  let hold = true;
+  // Only the first request is held; unroute would release it.
+  await page.route("**/conversation?before=*", async (route) => {
+    if (hold) { hold = false; await new Promise((resolve) => { release = resolve; }); await route.fulfill({ status: 500, body: "{}" }); } else await route.continue();
+  });
+  await page.getByRole("button", { name: "Earlier messages" }).click();
+  await assertSoon(() => assert.ok(release));
+  await page.clock.runFor(8_100);
+  await readState(page).getByText("Still loading…").waitFor();
+  assert.equal(await turns(page).count(), 40, "the history stays");
+  // The fake clock also holds animation frames, which a click waits on.
+  await page.clock.resume();
+  await readState(page).getByRole("button", { name: "Retry" }).click();
+  await page.waitForFunction(() => document.querySelectorAll(".turn").length === 60);
+  assert.equal(await readState(page).count(), 0, "success clears the state");
+  // The first answer, late, is ignored.
+  release();
+  await page.waitForTimeout(500);
+  assert.equal(await turns(page).count(), 60);
+  assert.equal(await readState(page).count(), 0, "the late failure is ignored");
+  // A failed one says why, with Retry.
+  world.failEarlier = new Error("Session interaction timed out");
+  await scrollTo(page, 0);
+  await page.getByRole("button", { name: "Earlier messages" }).click();
+  await readState(page).getByText(/^Could not load earlier messages/u).waitFor();
+  world.failEarlier = undefined;
+  await readState(page).getByRole("button", { name: "Retry" }).click();
+  await page.waitForFunction(() => document.querySelectorAll(".turn").length === 65);
+});
+
+check("Usage keeps its data on a failed or slow refresh, beside the reason and Retry, and ignores a superseded answer", async (page) => {
+  await page.clock.install();
+  reset([session("a")]);
+  world.usage = USAGE_DATA();
+  await open(page, "/#/usage");
+  await usage(page).locator(".usage-spend-total").waitFor();
+  // A changed quota reads Usage again for the same period. The fake clock never runs past the stream's stale wait.
+  const requota = (left) => change(() => { world.usage.accounts[0].windows[0].remainingPercent = left; });
+  // A failed refresh: the data stays, with the reason and Retry.
+  world.usageStatus = 503;
+  requota(71);
+  await usage(page).locator(".read-state").getByText("Could not load · HTTP 503").waitFor();
+  assert.equal(await usage(page).locator(".usage-spend-total").count(), 1, "the data stays");
+  world.usageStatus = 0;
+  await usage(page).locator(".read-state").getByRole("button", { name: "Retry" }).click();
+  await usage(page).locator(".read-state").waitFor({ state: "detached" });
+  // A refresh held past its wait: Still loading and Retry beside the data; Retry's answer wins over the late one.
+  let release;
+  let hold = true;
+  await page.route("**/api/usage*", async (route) => {
+    if (hold) { hold = false; await new Promise((resolve) => { release = resolve; }); await route.fulfill({ status: 500, body: "{}" }); } else await route.continue();
+  });
+  requota(70);
+  await assertSoon(() => assert.ok(release));
+  await page.clock.runFor(8_100);
+  await usage(page).locator(".read-state").getByText("Still loading…").waitFor();
+  assert.equal(await usage(page).locator(".usage-spend-total").count(), 1, "the data stays");
+  await page.clock.resume();
+  await usage(page).locator(".read-state").getByRole("button", { name: "Retry" }).click();
+  await usage(page).locator(".read-state").waitFor({ state: "detached" });
+  release();
+  await page.waitForTimeout(500);
+  assert.equal(await usage(page).locator(".read-state").count(), 0, "the late failure is ignored");
+  assert.equal(await usage(page).locator(".usage-spend-total").count(), 1);
+});
+
 check("text size: at a 200% root font size on a 390 phone nothing scrolls sideways and the session title shows", async (page) => {
   reset([session("a", { title: "Logistics Prospect Search", status: "waiting", ...attention("ready", "r1", "Plan is ready") }), session("b", { title: "Another one", status: "running" })]);
   await page.addInitScript(() => { document.addEventListener("DOMContentLoaded", () => { document.documentElement.style.fontSize = "200%"; }); });
@@ -5856,6 +5992,11 @@ check("landmarks: one main in the split view, and a polite status node announces
   const live = page.locator('[aria-live="polite"]');
   assert.equal(await live.count(), 1, "one live node");
   await assertSoon(async () => assert.match(await live.textContent(), /Accepted/u));
+  // One owner speaks the receipt: an implicit live region (role status or alert) holding it would speak it again.
+  const speakers = await page.evaluate(() => [...document.querySelectorAll('[aria-live]:not([aria-live="off"]), [role="status"], [role="alert"], [role="log"]')]
+    .filter((el) => /Accepted/u.test(el.textContent)).length);
+  assert.equal(speakers, 1, "the receipt is announced once");
+  await page.locator(".dock .receipt", { hasText: /^Accepted/u }).waitFor();
   assert.equal(await page.locator('.transcript[aria-live]').count(), 0);
   // A new agent turn is announced too.
   say("a", "assistant", "Fresh reply");
