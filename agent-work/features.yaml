@@ -2664,6 +2664,7 @@
   references:
   - agent-work/decks/web-quiet-instrument.html
   - agent-work/web-ux-research/SYNTHESIS.md
+  plan_file: agent-work/plans/web-quiet-002.md
 - id: web-quiet-003
   status: pending
   title: Compact requests
