@@ -69,8 +69,8 @@ Scope limits: no offline cache or service-worker change, no swipe actions on row
 
 ### Phase 2: Sheets
 
-- [ ] Failing web checks: (d) open the summary sheet, `page.goBack()`: the sheet closes and the route is unchanged; the same for the palette and Help; close by the Close key then go back: the route goes to the list (no stale entry); open palette then a sheet from it, one Back closes it; repeat the open/close/open sequence 5 times to catch the late `close` event; (e) a touch drag down on the summary sheet's grabber (CDP touch input) closes it, a short drag does not, and a drag that starts in the sheet's scrolling body scrolls and does not close; navigate from the palette to a session and from New session success: the destination route stays (a pending back never undoes it), and one Back from there does not reopen the sheet; reload with a sheet open: same route, no sheet; (f) focusing the composer at 390 hides the readout, blur restores it.
-- [ ] Implement 4–6.
+- [x] Failing web checks: (d) open the summary sheet, `page.goBack()`: the sheet closes and the route is unchanged; the same for the palette and Help; close by the Close key then go back: the route goes to the list (no stale entry); open palette then a sheet from it, one Back closes it; repeat the open/close/open sequence 5 times to catch the late `close` event; (e) a touch drag down on the summary sheet's grabber (CDP touch input) closes it, a short drag does not, and a drag that starts in the sheet's scrolling body scrolls and does not close; navigate from the palette to a session and from New session success: the destination route stays (a pending back never undoes it), and one Back from there does not reopen the sheet; reload with a sheet open: same route, no sheet; (f) focusing the composer at 390 hides the readout, blur restores it.
+- [x] Implement 4–6.
 
 ### Phase 3: States
 
@@ -98,6 +98,11 @@ Scope limits: no offline cache or service-worker change, no swipe actions on row
 - The form's Back, `N of M answered` and its key are one group (`.q-send`) that `syncDockBar()` moves between the form's foot and the dock; one form renderer, no copy. A single-question form docks its `Send answer` too (plainest: one rule for every form).
 - `Reply instead` is page memory per questionnaire (`state.replyInstead`); the form state and the draft were already kept.
 - On a phone with a form docked, nothing is filled until the form can send (Send is hidden with the composer); the one-filled check was updated to say so.
+- Sheet history: `openSheet()` pushes one `sheet`-marked entry on the same URL; `leaveSheet(then)` is the one dismiss path (Close, Esc, outside tap, drag all reach it through the dialog's `close` event); `popstate` closes the sheet when Back leaves its entry; `openSession()`, `openView()`, `openChild()`, New session's success and a notification tap wait for the step back before navigating. `onRoute()` (a real route change) closes the dialog without stepping back. A reload strips the mark from the current entry.
+- A page being unloaded (`pagehide`) never steps back, so a link or reload with a sheet open is not undone. The checks' `open()` waits for a pending step back before navigating (only checks, not the page).
+- Drag: one `grabber()` element per sheet (not on the full-screen palette, not on centred dialogs from 700), `touch-action: none` on it only, threshold min(120px, a quarter of the sheet), springs back below it, `pointercancel` settles. The model sheet's own swipe code and the card sheet's `::before` handle are gone. Reduced motion already zeroes `--d-sheet`.
+- Chrome gives way: CSS only (`:has(.dock textarea:focus)`) hides the readout and the dock's bar below 760. `visualViewport` sets `--kb` (keyboard height) and the dock's sticky `bottom` uses it; without the API it is 0. Verified only with a faked `visualViewport.height` in Chrome.
+- Old checks that click the readout right after typing now blur the reply box first (the readout hides while it has focus).
 - Old checks that found the form keys inside `.qform` at 390, or the band's Search and `?N ›` at 390, now look in the dock; their assertions are unchanged.
 
 ## Discovered Work

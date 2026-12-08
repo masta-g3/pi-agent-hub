@@ -839,7 +839,6 @@ body.split .back.up, body.split .back.to-board { display: inline-flex; }
 
 /* Session card sheet */
 .card-sheet, .card-body { display: flex; flex-direction: column; gap: var(--s3); }
-.card-sheet::before { content: ""; align-self: center; width: 36px; height: 4px; border-radius: 2px; background: var(--rule); margin-top: calc(var(--s2) * -1); }
 .card-lifecycle, .card-context { font-size: var(--t-sm); }
 /* WHERE is printed text, not keys: data has no borders. Repo and branch wrap under the rail in a narrow card. */
 .card-where { container: where / inline-size; display: flex; flex-wrap: wrap; column-gap: var(--s3); row-gap: 2px; overflow: hidden; }
@@ -902,7 +901,7 @@ body.split .back.up, body.split .back.to-board { display: inline-flex; }
 /* Tablets and desktops: a sheet is a centered dialog, not a drawer from the bottom edge. */
 @media (min-width: 700px) {
   dialog { width: min(100% - var(--s5) * 2, 560px); margin: auto; border-radius: var(--r-sheet); padding: var(--s5); box-shadow: 0 8px 24px var(--shadow); }
-  .card-sheet::before { display: none; }
+  .grabber { display: none; }
 }
 
 /* From 900px the session list stays beside the open session. The window still scrolls the chat; the list scrolls itself. */
@@ -1107,4 +1106,16 @@ body.view-board #app { max-width: none; }
 }
 @media (min-width: 760px) {
   .list-dock, .dock-bar { display: none; }
+}
+
+/* A sheet's grabber: the one place a drag starts, so the body keeps its own scroll. A centered dialog has none. */
+.grabber { display: flex; justify-content: center; align-items: flex-start; height: var(--s5); margin: calc(var(--s4) * -1) calc(var(--s4) * -1) 0; padding-top: var(--s2); touch-action: none; cursor: grab; }
+.grabber-bar { width: 36px; height: 4px; border-radius: 2px; background: var(--rule); }
+dialog { transition: transform var(--d-sheet) var(--ease); }
+dialog.dragging { transition: none; }
+/* Chrome gives way on a phone: while the reply box has focus the readout and the dock's bar hide, and the dock rides
+   above an on-screen keyboard the visual viewport reports (`--kb`, set in web/app.js; 0 without the API). */
+@media (max-width: 759px) {
+  body:has(.dock textarea:focus) :is(.chat-band .readout, .dock-bar) { display: none; }
+  .dock { bottom: var(--kb, 0px); }
 }

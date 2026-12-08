@@ -1177,6 +1177,7 @@ function stampOpen(id) {
 
 /** From a session, the new one takes its history entry, so Back still leads to the list. */
 function openSession(id) {
+  if (inSheetEntry()) { leaveSheet(() => openSession(id)); return; }
   stampOpen(id);
   // The open session keeps its transcript and place; from one of its subagents the row returns to it.
   if (id === route() && !childRoute()) return;
@@ -2140,7 +2141,7 @@ function renderDetail() {
     if (state.sheet?.id === detail.id && settings.open && settings.getAttribute("aria-label") === CARD_SHEET) {
       if (!placed.hubMargin) cardMemo(detail.id).drop = true;
       placed.classList.toggle("open", Boolean(state.cards.get(detail.id)?.drop));
-      settings.close();
+      leaveSheet();
       state.sheet = undefined;
     }
     if (placed.hubMargin || placed.classList.contains("open")) syncCard(placed, "place");
@@ -2329,13 +2330,8 @@ async function openModels(session) {
     placeModelPop();
     if (!modelPop.matches(":popover-open")) modelPop.showPopover();
   } else {
-    entry.open = openSheet(MODEL_SHEET, () => {
-      // A swipe down closes the sheet, as Esc and a tap outside do.
-      let from;
-      return h("div", { class: "sheet model-panel", onkeydown: modelKeys,
-        onpointerdown: (event) => { from = event.pointerType === "touch" ? [event.clientX, event.clientY] : undefined; },
-        onpointerup: (event) => { if (from && event.clientY - from[1] > 80 && Math.abs(event.clientX - from[0]) < event.clientY - from[1]) closeModels(); from = undefined; } });
-    });
+    // Its grabber drags it down, as Esc and a tap outside close it.
+    entry.open = openSheet(MODEL_SHEET, () => h("div", { class: "sheet model-panel", onkeydown: modelKeys }));
   }
   renderModels();
   try {
@@ -2368,7 +2364,7 @@ function closeModels() {
   // Focus goes back to the key that opened the panel, unless the reader moved it elsewhere (an outside tap keeps its target).
   const back = !document.activeElement || document.activeElement === document.body || modelPop.contains(document.activeElement) || settings.contains(document.activeElement);
   if (entry?.host === "pop" && modelPop.matches(":popover-open")) modelPop.hidePopover();
-  if (entry?.host === "sheet" && entry.open?.()) settings.close();
+  if (entry?.host === "sheet" && entry.open?.()) leaveSheet();
   if (back) document.querySelector(".readout .ro-model")?.focus({ preventScroll: true });
 }
 
@@ -2453,7 +2449,7 @@ function renderModels() {
   // Across the tablet step the panel's host changes: close rather than leave a popover on a phone or a sheet on a tablet.
   if (entry.host !== panelHost()) { closeModels(); return; }
   if (entry.host === "pop") placeModelPop();
-  const root = entry.host === "pop" ? modelPop : settings.firstChild;
+  const root = entry.host === "pop" ? modelPop : settings.lastChild;
   const busy = state.detail?.data?.interaction?.messageDelivery === "busy";
   const data = entry.data;
   const { chosen, level, changed } = modelChoice(entry);
@@ -2527,7 +2523,7 @@ function closeSubs() {
   const entry = state.subs;
   state.subs = undefined;
   if (entry?.host === "pop" && subsPop.matches(":popover-open")) subsPop.hidePopover();
-  if (entry?.host === "sheet" && entry.open?.()) settings.close();
+  if (entry?.host === "sheet" && entry.open?.()) leaveSheet();
 }
 
 function renderSubs() {
@@ -2536,7 +2532,7 @@ function renderSubs() {
   const detail = state.detail;
   if (route() !== entry.id || childRoute() || detail?.id !== entry.id) { closeSubs(); return; }
   if (entry.host === "sheet" && !entry.open?.()) { state.subs = undefined; return; }
-  const root = entry.host === "pop" ? subsPop : settings.firstChild;
+  const root = entry.host === "pop" ? subsPop : settings.lastChild;
   const children = detail.data?.card?.subagents ?? [];
   const running = children.filter((child) => child.status === "running" || child.status === "starting");
   const done = children.filter((child) => !running.includes(child));
@@ -2585,6 +2581,7 @@ function openAllSubs(id) {
 /** A subagent's read-only view takes the parent's history entry, so Back and Open parent both return to it. */
 function openChild(parentId, childId) {
   closeSubs();
+  if (inSheetEntry()) { leaveSheet(() => openChild(parentId, childId)); return; }
   history.pushState({ fromParent: true }, "", `#/s/${parentId}/a/${childId}`);
   onRoute();
 }
@@ -2656,7 +2653,7 @@ function renderCardSheet() {
   if ((sheet.shown && !settings.open) || detail?.id !== sheet.id || (settings.open && settings.getAttribute("aria-label") !== CARD_SHEET)) { state.sheet = undefined; return; }
   if (!detail.data?.card) {
     // The session is gone: its card must not stay open with live buttons.
-    if (detail.missing) { if (settings.open && settings.getAttribute("aria-label") === CARD_SHEET) settings.close(); state.sheet = undefined; }
+    if (detail.missing) { if (settings.open && settings.getAttribute("aria-label") === CARD_SHEET) leaveSheet(); state.sheet = undefined; }
     return;
   }
   if (!sheet.shown || !settings.open || settings.getAttribute("aria-label") !== CARD_SHEET) {
@@ -2664,7 +2661,7 @@ function renderCardSheet() {
     settings.scrollTop = 0;
     sheet.shown = true;
   }
-  syncCard(settings.firstChild, "sheet");
+  syncCard(settings.lastChild, "sheet");
 }
 
 /**
@@ -2694,7 +2691,7 @@ function syncCard(root, host) {
     ["receipt", JSON.stringify(state.receipts.get(detail.id) ?? null), host === "sheet" && state.receipts.has(detail.id) && (() => receiptLine(live.id))],
     // A subagent's card changes nothing: only the sheet's Close.
     ["actions", JSON.stringify([card.section, shown.piSessionId, shown.instanceId, shown.closure, shown.status, blocked, idle, host, Boolean(parent)]), () => parent
-      ? (host === "sheet" ? h("div", { class: "card-actions" }, h("div", { class: "card-buttons" }, h("button", { class: "btn quiet", type: "button", onclick: () => settings.close() }, "Close"))) : h("div"))
+      ? (host === "sheet" ? h("div", { class: "card-actions" }, h("div", { class: "card-buttons" }, h("button", { class: "btn quiet", type: "button", onclick: () => leaveSheet() }, "Close"))) : h("div"))
       : cardActions(live, shown, card, { blocked, idle, host })],
   ]);
   // The heartbeat's age changes on every read: only the line's text follows it, so the Details key keeps focus.
@@ -2819,7 +2816,7 @@ function cardBody(live, card, memo, showSubs, details, { request, thinking, quie
  * outcome step, the one place Archive's outcomes are chosen.
  */
 function cardActions(live, shown, card, { blocked, idle, host }) {
-  const close = host === "sheet" && h("button", { class: "btn quiet", type: "button", onclick: () => settings.close() }, "Close");
+  const close = host === "sheet" && h("button", { class: "btn quiet", type: "button", onclick: () => leaveSheet() }, "Close");
   const key = (label, onclick, title) => h("button", { class: "btn", type: "button", disabled: blocked, title, onclick }, label);
   const first = resumable(shown) ? key("Restart…", () => openPalette({ step: "restart" }), "Restart (r)")
     : idle ? key("Compact", () => write(live, "reply", { ...target(shown), text: "/compact", delivery: "send" }, "Compact"), "Summarize the conversation to free context") : undefined;
@@ -2973,7 +2970,7 @@ function fetchActions(entry) {
 }
 
 function closePalette() {
-  if (state.palette && settings.open && settings.getAttribute("aria-label") === PALETTE) settings.close();
+  if (state.palette && settings.open && settings.getAttribute("aria-label") === PALETTE) leaveSheet();
   state.palette = undefined;
 }
 
@@ -2988,7 +2985,7 @@ function paletteShell(entry) {
     onkeydown: (event) => paletteKeys(event, entry) });
   Object.assign(entry, { input, chips, list, foot });
   // Touch has no Esc: a Close key at the field's end.
-  const close = h("button", { class: "link-btn pal-close", type: "button", onclick: () => settings.close() }, "Close");
+  const close = h("button", { class: "link-btn pal-close", type: "button", onclick: () => leaveSheet() }, "Close");
   const field = h("div", { class: "pal-field" }, chips, input, close);
   entry.field = field;
   return h("div", { class: "sheet palette" }, field, list, foot);
@@ -3266,6 +3263,7 @@ const CONFIG_USAGE = "https://github.com/masta-g3/pi-agent-hub/blob/main/docs/CO
  * replies shown before Pi records them, scroll), so Back, Esc, Close and the view's key return to it with its draft.
  */
 function openView(view) {
+  if (inSheetEntry()) { leaveSheet(() => openView(view)); return; }
   // A write in flight holds its conversation, as the direct keys do: its answer may open another screen.
   if (route() && (keyBusy || state.pending.has(route()))) return;
   if (pageView() === view) { closeView(); return; }
@@ -3622,7 +3620,9 @@ function onRoute() {
   // A receipt carried by act and advance belongs to the screen it landed on; leaving the list's pane lets go of its request.
   state.carried = undefined;
   state.paneHeld = undefined;
-  if (state.sheet && settings.open) settings.close();
+  // A new route leaves any sheet's entry behind it: close without stepping back.
+  sheetPushed = false;
+  if (settings.open) closeDialog();
   state.sheet = undefined;
   // The palette acts on the session it was opened for; another screen closes it.
   if (state.palette) closePalette();
@@ -3676,6 +3676,8 @@ settings.addEventListener("close", () => {
   // The event comes a task after the close: a sheet opened since then is not the one that closed.
   if (settings.open) return;
   sheetToken += 1; state.sheet = undefined;
+  // However it closed (Close, Esc, a tap outside, a drag), its history entry goes with it.
+  leaveSheet();
   const palette = state.palette;
   state.palette = undefined;
   if (state.models?.host === "sheet") state.models = undefined;
@@ -3699,22 +3701,100 @@ settings.addEventListener("click", (event) => {
   const close = pressedOutside && outsideSheet(event);
   // A key press on a button is a click at 0,0: it must not count as outside later.
   pressedOutside = false;
-  if (close) settings.close();
+  if (close) leaveSheet();
 });
 
-/** One bottom sheet at a time; its body is rebuilt by `build`. Returns a check that is true while this sheet stays open. */
+/**
+ * Sheet history has one owner. Opening a sheet or the palette pushes one entry marked `sheet` on the current route;
+ * another sheet replacing it reuses that entry. Back off the entry closes the sheet (`popstate`; the route did not
+ * change, so no `hashchange` runs and the chat stays as it is). Closing any other way consumes the entry once through
+ * `leaveSheet()`, and a navigation from inside a sheet waits for that step back, so a late back never undoes it.
+ */
+/** The dialog's own close; everything else closes a sheet through `leaveSheet()`. */
+const closeDialog = () => settings.close();
+let unloading = false;
+window.addEventListener("pagehide", () => { unloading = true; });
+window.addEventListener("pageshow", () => { unloading = false; });
+let sheetPushed = false;       // the current history entry is this page's sheet entry
+let backPending = false;       // a `history.back()` that consumes it is in flight
+let afterBack;                 // a navigation waiting for that back
+const inSheetEntry = () => sheetPushed || backPending;
+
+function pushSheetEntry() {
+  history.pushState({ ...history.state, sheet: true }, "", location.href);
+  sheetPushed = true;
+}
+
+/** Close the sheet and consume its entry, then run `then` (a navigation) once the route is back where the sheet opened. */
+function leaveSheet(then) {
+  if (settings.open) closeDialog();
+  // A page on its way out closes its dialog too: stepping back then would undo the navigation that is leaving.
+  if (sheetPushed && history.state?.sheet && !unloading) {
+    sheetPushed = false;
+    backPending = true;
+    afterBack = then;
+    history.back();
+    return;
+  }
+  sheetPushed = false;
+  if (backPending) { if (then) afterBack = then; return; }
+  then?.();
+}
+
+window.addEventListener("popstate", () => {
+  if (backPending) {
+    backPending = false;
+    const run = afterBack;
+    afterBack = undefined;
+    if (run) run();
+    // A sheet opened while the back was in flight gets its own entry now.
+    else if (settings.open) pushSheetEntry();
+    return;
+  }
+  // Back (or Forward) off the sheet's entry closes it; `hashchange` owns any change of route.
+  if (sheetPushed && !history.state?.sheet) { sheetPushed = false; if (settings.open) closeDialog(); }
+});
+
+// A reload on a sheet's entry shows the route without the sheet; the mark goes, so Back never tries to close one.
+if (history.state?.sheet) { const { sheet: _, ...rest } = history.state; history.replaceState(rest, "", location.href); }
+
+/**
+ * A downward drag on a sheet's grabber past a threshold closes it; less springs back. Only the grabber takes the
+ * gesture (`touch-action: none` there), so the sheet's body keeps its native scroll.
+ */
+function grabber() {
+  const el = h("div", { class: "grabber", "aria-hidden": "true" }, h("span", { class: "grabber-bar" }));
+  let from;
+  const settle = () => { from = undefined; settings.classList.remove("dragging"); settings.style.transform = ""; };
+  el.addEventListener("pointerdown", (event) => { from = event.clientY; el.setPointerCapture(event.pointerId); settings.classList.add("dragging"); });
+  el.addEventListener("pointermove", (event) => { if (from !== undefined) settings.style.transform = `translateY(${Math.max(0, event.clientY - from)}px)`; });
+  el.addEventListener("pointerup", (event) => {
+    if (from === undefined) return;
+    const far = event.clientY - from > Math.min(120, settings.offsetHeight / 4);
+    settle();
+    if (far) leaveSheet();
+  });
+  el.addEventListener("pointercancel", settle);
+  return el;
+}
+
+/**
+ * One bottom sheet at a time; its body is rebuilt by `build` and is the dialog's last child, after its grabber (none
+ * on the full-screen palette). Returns a check that is true while this sheet stays open.
+ */
 function openSheet(name, build) {
   if (settings.getAttribute("aria-label") !== name || !settings.open) sheetToken += 1;
   const token = sheetToken;
   // One layer: another sheet replaces the palette.
   if (name !== PALETTE) state.palette = undefined;
   settings.setAttribute("aria-label", name);
-  settings.replaceChildren(build());
+  settings.replaceChildren(...name === PALETTE ? [] : [grabber()], build());
   if (!settings.open) settings.showModal();
+  if (!sheetPushed && !backPending) pushSheetEntry();
   return () => token === sheetToken && settings.open;
 }
 
-const closeButton = () => h("button", { class: "btn quiet", type: "button", onclick: () => settings.close() }, "Close");
+const closeButton = () => h("button", { class: "btn quiet", type: "button", onclick: () => leaveSheet() }, "Close");
 
 const HELP = "Help";
 /**
@@ -3858,9 +3938,7 @@ async function openNewSession() {
       if (status === 200 && result.id) {
         // The user moved on while it started; the new session is in the list.
         if (!current()) return;
-        settings.close();
-        history.pushState(entryFrom(), "", `#/s/${result.id}`);
-        onRoute();
+        leaveSheet(() => { history.pushState(entryFrom(), "", `#/s/${result.id}`); onRoute(); });
         return;
       }
       // Accepted without an id means the response was cut off: the session may exist.
@@ -3921,8 +3999,20 @@ async function openSettings() {
 }
 
 navigator.serviceWorker?.addEventListener("message", (event) => {
-  if (typeof event.data?.url === "string" && event.data.url.startsWith("/#/")) location.hash = event.data.url.slice(2);
+  // A tap on a notification: any open sheet and its entry go first.
+  if (typeof event.data?.url === "string" && event.data.url.startsWith("/#/")) { const hash = event.data.url.slice(2); leaveSheet(() => { location.hash = hash; }); }
 });
+
+/**
+ * The on-screen keyboard's height as the visual viewport reports it, for the phone dock (`--kb`). Without the API, or
+ * with no keyboard, it is 0 and nothing moves.
+ */
+const viewport = window.visualViewport;
+if (viewport) {
+  const keyboard = () => document.documentElement.style.setProperty("--kb", `${Math.max(0, Math.round(innerHeight - viewport.height - viewport.offsetTop))}px`);
+  viewport.addEventListener("resize", keyboard);
+  viewport.addEventListener("scroll", keyboard);
+}
 
 // The page restores the list's place itself; the browser's restore would race the rebuild.
 history.scrollRestoration = "manual";

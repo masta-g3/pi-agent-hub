@@ -283,6 +283,8 @@ async function searchFor(page, text) {
 const removeChip = (page, label) => page.locator(".fleet-row").getByRole("button", { name: `Remove ${label}` }).click();
 
 async function open(page, path = "/") {
+  // A sheet just closed steps back off its history entry a moment later: let that land before navigating away.
+  if (page.url().startsWith(base)) await page.waitForFunction(() => document.querySelector("dialog[open]") || !history.state?.sheet).catch(() => {});
   await page.goto("about:blank");
   await page.goto(`${base}${path}`);
 }
@@ -3451,6 +3453,7 @@ check("on a phone the model panel is a bottom sheet capped at 60dvh, and the rep
   await reply(page).click();
   assert.equal(await page.locator(".dock").getByRole("button", { name: /Model|Effort|opus/u }).count(), 0, "no model control in the dock");
   assert.equal(await page.locator(".dock .tools, .dock .model-keys").count(), 0);
+  await blurReply(page);
   await page.locator(".ro-model").click();
   await card(page).locator(".model-panel").getByRole("radio", { name: /claude-opus-4-5/u }).waitFor();
   const sheet = await card(page).evaluate(async (el) => { await Promise.all(el.getAnimations().map((run) => run.finished)); return { max: getComputedStyle(el).maxHeight, bottom: el.getBoundingClientRect().bottom }; });
@@ -5343,6 +5346,8 @@ check("F2: Steer, Queue, Stop and Compact name the action in the receipt with th
   await reply(page).fill("plain");
   await page.getByRole("button", { name: "Send" }).click();
   await assertSoon(async () => assert.match(await receipt.textContent(), /^Accepted · [^·]+$/u));
+  // The readout gives way while the reply box has focus on a phone.
+  await blurReply(page);
   await page.locator(".ro-summary").click();
   await card(page).getByRole("button", { name: "Compact" }).click();
   await card(page).getByText(/^Accepted · Compact · /u).waitFor();
@@ -5730,6 +5735,8 @@ check("phone dock: a multi-question form docks its key with a count, hides the c
   await sessionBar(page).getByRole("button", { name: "Reply instead" }).click();
   await reply(page).waitFor();
   await reply(page).fill("a draft");
+  // The bar gives way while the reply box has focus.
+  await reply(page).evaluate((box) => box.blur());
   await page.locator(".transcript .qform").getByRole("button", { name: "Next question" }).waitFor();
   assert.equal(await dock.getByRole("button", { name: "Next question" }).count(), 0);
   await sessionBar(page).getByRole("button", { name: "Answer instead" }).click();
@@ -5744,6 +5751,200 @@ check("phone dock: a multi-question form docks its key with a count, hides the c
   await page.setViewportSize({ width: TABLET, height: 900 });
   await page.locator(".transcript .qform").getByRole("button", { name: "Next question" }).waitFor();
   await reply(page).waitFor();
+});
+
+const sheet = (page) => page.locator("dialog[open]");
+const historyLength = (page) => page.evaluate(() => history.length);
+const sheetGone = (page) => sheet(page).waitFor({ state: "detached" });
+
+check("sheets and Back: Back closes the summary, the palette and Help and keeps the route; Close leaves no stale entry", async (page) => {
+  reset([session("a", { status: "running" }), session("b", { status: "running" })]);
+  fill("a", 4);
+  await open(page);
+  await page.getByText("Session a", { exact: true }).click();
+  await page.waitForURL(/#\/s\/a$/u);
+  await reply(page).fill("kept draft");
+  // The readout gives way while the box has focus.
+  await reply(page).evaluate((box) => box.blur());
+  await turns(page).first().waitFor();
+  const openers = {
+    summary: () => page.locator(".ro-summary").click(),
+    palette: () => page.locator(".chat-band").getByRole("button", { name: "Search" }).click(),
+    help: async () => { await page.locator(".chat-band").getByRole("button", { name: "Search" }).click(); await palItem(page, /^Help/u).click(); },
+  };
+  for (const [name, openIt] of Object.entries(openers)) {
+    await openIt();
+    await sheet(page).waitFor();
+    assert.equal(await page.evaluate(() => history.state?.sheet), true, `${name} adds a sheet entry`);
+    await page.goBack();
+    await sheetGone(page);
+    assert.equal(new URL(page.url()).hash, "#/s/a", `${name}: the route stays`);
+    assert.equal(await reply(page).inputValue(), "kept draft", `${name}: the draft stays`);
+    assert.equal(await turns(page).count(), 4, `${name}: the transcript stays`);
+  }
+  // Closed by its Close key: the entry is consumed, so one Back reaches the list.
+  for (let round = 0; round < 5; round += 1) {
+    await page.locator(".ro-summary").click();
+    await sheet(page).locator(".card-body").waitFor();
+    await sheet(page).getByRole("button", { name: "Close" }).first().click();
+    await sheetGone(page);
+    // The late close event of the last sheet must not close or drop the next one.
+    await page.locator(".chat-band").getByRole("button", { name: "Search" }).click();
+    await palette(page).waitFor();
+    await page.keyboard.press("Escape");
+    await sheetGone(page);
+  }
+  await page.waitForTimeout(200);
+  assert.equal(new URL(page.url()).hash, "#/s/a");
+  await page.goBack();
+  await page.waitForURL((url) => url.hash === "#/" || url.hash === "");
+  await page.getByText("Session b").waitFor();
+  // Palette, then a sheet from it: one Back closes it.
+  await page.goForward();
+  await page.waitForURL(/#\/s\/a$/u);
+  await openers.help();
+  await sheet(page).locator(".help").waitFor();
+  await page.goBack();
+  await sheetGone(page);
+  assert.equal(new URL(page.url()).hash, "#/s/a");
+});
+
+check("sheets and Back: navigating from a sheet keeps its destination, and Back from there does not reopen the sheet", async (page) => {
+  reset([session("a", { title: "Auth fix", status: "running" }), session("b", { title: "Billing" }), session("q1", { title: "First ask", status: "waiting", ...attention("ready", "r1", "One") }), session("q2", { title: "Second ask", status: "waiting", ...attention("ready", "r2", "Two") })]);
+  world.undoable = true;
+  await open(page);
+  await page.getByText("Auth fix").click();
+  await page.waitForURL(/#\/s\/a$/u);
+  // A palette session: the destination stays after the sheet entry is consumed.
+  await page.locator(".chat-band").getByRole("button", { name: "Search" }).click();
+  await palField(page).fill("bill");
+  await palItem(page, /Billing/u).click();
+  await page.locator(".band-name", { hasText: "Billing" }).waitFor();
+  await page.waitForTimeout(300);
+  assert.equal(new URL(page.url()).hash, "#/s/b");
+  assert.equal(await sheet(page).count(), 0);
+  await page.goBack();
+  await page.waitForURL((url) => url.hash === "#/" || url.hash === "");
+  await page.waitForTimeout(200);
+  assert.equal(await sheet(page).count(), 0, "Back does not reopen the palette");
+  // New session's success.
+  await listDock(page).getByRole("button", { name: "New session" }).click();
+  await page.getByRole("radio", { name: /beta/u }).check();
+  await page.getByRole("button", { name: "Start session" }).click();
+  await page.locator(".band-name", { hasText: "New · beta" }).waitFor();
+  await page.waitForTimeout(300);
+  assert.equal(new URL(page.url()).hash, "#/s/fresh");
+  await page.goBack();
+  await page.waitForURL((url) => url.hash === "#/" || url.hash === "");
+  await page.waitForTimeout(200);
+  assert.equal(await sheet(page).count(), 0, "Back does not reopen New session");
+  // A notification tap while a sheet is open.
+  await page.getByRole("button", { name: "Notifications" }).click();
+  await sheet(page).waitFor();
+  await page.evaluate(() => navigator.serviceWorker.dispatchEvent(new MessageEvent("message", { data: { url: "/#/s/q2" } })));
+  await page.locator(".band-name", { hasText: "Second ask" }).waitFor();
+  await page.waitForTimeout(300);
+  assert.equal(new URL(page.url()).hash, "#/s/q2");
+  assert.equal(await sheet(page).count(), 0);
+  await page.goBack();
+  await page.waitForURL((url) => url.hash === "#/" || url.hash === "");
+  await page.waitForTimeout(200);
+  assert.equal(await sheet(page).count(), 0, "Back does not reopen the bell's sheet");
+  // Act and advance: Mark read opens the next request; Back from there returns to the list.
+  await rowOf(page, "First ask").locator(".row-main").click();
+  await page.waitForURL(/#\/s\/q1$/u);
+  await page.locator(".block").getByRole("button", { name: "Mark read" }).click();
+  await page.waitForURL(/#\/s\/q2$/u);
+  await page.goBack();
+  await page.waitForURL((url) => url.hash === "#/" || url.hash === "");
+  await page.getByText("Auth fix").waitFor();
+  // A deep link opened cold, with a sheet: Back closes the sheet, then leaves the session.
+  await open(page, "/#/s/a");
+  await reply(page).waitFor();
+  await page.locator(".ro-summary").click();
+  await sheet(page).locator(".card-body").waitFor();
+  await page.goBack();
+  await sheetGone(page);
+  assert.equal(new URL(page.url()).hash, "#/s/a");
+  // A reload with the sheet's entry current lands on the same route with no sheet.
+  await page.locator(".ro-summary").click();
+  await sheet(page).locator(".card-body").waitFor();
+  await page.reload();
+  await reply(page).waitFor();
+  await page.waitForTimeout(300);
+  assert.equal(new URL(page.url()).hash, "#/s/a");
+  assert.equal(await sheet(page).count(), 0);
+  assert.equal(await page.evaluate(() => history.state?.sheet), undefined, "no sheet mark is left on the entry");
+});
+
+/** A finger drag by CDP touch input: down at `from`, moves in steps, then up. */
+async function touchDrag(page, from, dy) {
+  const cdp = await page.context().newCDPSession(page);
+  const point = (y) => [{ x: from.x, y }];
+  await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: point(from.y) });
+  for (let step = 1; step <= 8; step += 1) {
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: point(from.y + dy * step / 8) });
+    await page.waitForTimeout(16);
+  }
+  await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  await cdp.detach();
+}
+const centerOf = async (locator) => { const box = await locator.boundingBox(); return { x: box.x + box.width / 2, y: box.y + box.height / 2 }; };
+
+check("sheets and Back: a drag down on a grabber closes the sheet; a short drag or a drag in its body does not", async (page) => {
+  reset([SUMMARY()]);
+  await open(page, "/#/s/a");
+  await page.locator(".ro-summary").click();
+  const grabber = sheet(page).locator(".grabber");
+  await grabber.waitFor();
+  assert.equal(await grabber.evaluate((el) => getComputedStyle(el).touchAction), "none");
+  // Short: it springs back.
+  await touchDrag(page, await centerOf(grabber), 30);
+  await page.waitForTimeout(400);
+  assert.equal(await sheet(page).count(), 1, "a short drag keeps the sheet");
+  assert.equal(await sheet(page).evaluate((el) => el.style.transform || "none"), "none", "it springs back");
+  // From the body: the body scrolls, the sheet stays.
+  await touchDrag(page, await centerOf(sheet(page).locator(".card-body")), 200);
+  await page.waitForTimeout(400);
+  assert.equal(await sheet(page).count(), 1, "a drag in the body keeps the sheet");
+  // Long: it closes, and the entry is consumed.
+  await touchDrag(page, await centerOf(grabber), 220);
+  await sheetGone(page);
+  await page.waitForTimeout(200);
+  assert.equal(new URL(page.url()).hash, "#/s/a");
+  // Every sheet with a grabber drags; the palette, a full screen, has none.
+  await page.locator(".chat-band").getByRole("button", { name: "Search" }).click();
+  await palette(page).waitFor();
+  assert.equal(await sheet(page).locator(".grabber").count(), 0);
+  await palItem(page, /^Help/u).click();
+  const helpGrab = sheet(page).locator(".grabber");
+  await helpGrab.waitFor();
+  await touchDrag(page, await centerOf(helpGrab), 220);
+  await sheetGone(page);
+});
+
+check("chrome gives way: on a phone the readout and the dock's key rows hide while the reply box has focus", async (page) => {
+  reset([session("a", { contextUsage: { tokens: 50_000, window: 200_000 } }), session("q", { status: "waiting", ...attention("ready", "r1", "One") })]);
+  await open(page, "/#/s/a");
+  await page.locator(".readout").waitFor();
+  await sessionBar(page).getByRole("button", { name: /^Next request/u }).waitFor();
+  await reply(page).focus();
+  await assertSoon(async () => assert.equal(await page.locator(".readout").isVisible(), false));
+  assert.equal(await sessionBar(page).isVisible(), false, "the dock's bar hides");
+  await page.getByRole("button", { name: "Send" }).waitFor();
+  await reply(page).evaluate((box) => box.blur());
+  await page.locator(".readout").waitFor();
+  await sessionBar(page).waitFor();
+  // A keyboard reported by the visual viewport lifts the dock above it.
+  await page.evaluate(() => { const vv = window.visualViewport; Object.defineProperty(vv, "height", { configurable: true, get: () => innerHeight - 300 }); vv.dispatchEvent(new Event("resize")); });
+  await reply(page).focus();
+  await assertSoon(async () => assert.ok(await page.locator(".dock .compose").evaluate((el) => innerHeight - el.getBoundingClientRect().bottom) >= 300, "the composer sits above the keyboard"));
+  // From 760 the readout stays.
+  await reply(page).evaluate((box) => box.blur());
+  await page.setViewportSize({ width: TABLET, height: 900 });
+  await reply(page).focus();
+  await page.waitForTimeout(150);
+  assert.equal(await page.locator(".readout").isVisible(), true);
 });
 
 // ---- list screenshots: `SHOTS=<dir> node scripts/web-check.mjs "list screenshots"` ----
