@@ -298,14 +298,12 @@ async function getJson(path, signal) {
   return response.json();
 }
 
-/** A request's key for `state.spent`: the producer's ID, else its kind and text, so one without an ID is spent too. */
-const requestKey = (attention) => attention && (attention.requestId ?? `${attention.kind}:${attention.text}`);
 /** A spent request leaves `state.spent` once the snapshot no longer shows it open. */
 function dropSpent() {
-  const open = new Set(rows().filter((row) => row.attention).map((row) => `${row.id}:${requestKey(row.attention)}`));
+  const open = new Set(rows().filter((row) => row.attention?.requestId).map((row) => `${row.id}:${row.attention.requestId}`));
   for (const key of state.spent) if (!open.has(key)) state.spent.delete(key);
 }
-const spentRequest = (row) => Boolean(row.attention && state.spent.has(`${row.id}:${requestKey(row.attention)}`));
+const spentRequest = (row) => Boolean(row.attention?.requestId && state.spent.has(`${row.id}:${row.attention.requestId}`));
 
 /**
  * A question row's questionnaire, read once per request with the bounded `?conversation=0` read: the row's question
@@ -358,9 +356,9 @@ function retryRead() {
   state.readFail = undefined;
   render(false);
   if (retry) { void retry(); return; }
-  // A call during a read marks it stale and reads again once it ends; letting go of the stuck one ends it now.
-  void loadDetail();
+  // Let go of a stuck read first; the call then reads again, at once or as soon as that read ends.
   detailAbort?.abort();
+  void loadDetail();
 }
 const readState = (id) => {
   const fail = state.readFail?.id === id ? state.readFail : undefined;
@@ -402,7 +400,7 @@ async function loadDetail() {
         if (controller.signal.aborted) continue;
         if (error.status !== 404) { if (current()) readFailed(id, `Could not load · ${error.message}`); continue; }
         missing = true;
-      } finally { clearTimeout(slow); }
+      } finally { clearTimeout(slow); if (detailAbort === controller) detailAbort = undefined; }
       if (!current()) continue;
       if (state.readFail?.id === id && !state.readFail.retry) state.readFail = undefined;
       if (missing || !data.session) state.detail = { id, missing: true };
@@ -425,11 +423,14 @@ function applyDetail(id, data) {
   // A parent whose bridge failed this once, on the conversation the screen shows: the last good transcript, reply
   // box and draft stay, and the reason shows with Retry. A stopped session's reason is the dock's, as before.
   const last = state.detail?.id === id ? state.detail.data : undefined;
-  if (!data.parent && data.unavailable && data.session.canInteract && last?.interaction && state.chat?.id === id && last.session.piSessionId === data.session.piSessionId) {
+  // Only for the same bridge instance: a replaced bridge waits for a good read before anything can be sent to it.
+  const bridgeFailed = !data.parent && data.unavailable && data.session.canInteract;
+  if (bridgeFailed && last?.interaction && state.chat?.id === id && last.session.piSessionId === data.session.piSessionId && last.session.instanceId === data.session.instanceId) {
     state.detail = { id, data: { ...data, interaction: last.interaction, unavailable: undefined } };
     state.readFail = { id, text: `Conversation unavailable · ${data.unavailable}` };
     return;
   }
+  if (bridgeFailed) state.readFail = { id, text: `Conversation unavailable · ${data.unavailable}` };
   state.detail = { id, data };
   // A child's bridge is named by the identity the server read for this view.
   const piSessionId = data.identity ? `${data.identity.piSessionId}:${data.identity.instanceId}` : data.session.piSessionId;
@@ -639,7 +640,7 @@ async function undoLast() {
 
 const target = (session) => ({ piSessionId: session.piSessionId, instanceId: session.instanceId });
 const markRead = (session) => write(session, "read", { piSessionId: session.piSessionId, requestId: session.attention?.requestId }, undefined,
-  { onAccepted: undoable(session.id), advance: true, spend: requestKey(session.attention) });
+  { onAccepted: undoable(session.id), advance: true, spend: session.attention?.requestId });
 const resumable = (session) => session.status === "stopped" || session.status === "error";
 
 // ---- shared pieces ----
@@ -1024,7 +1025,7 @@ function answerKeys(card) {
 async function sendAnswers(session, request, requestId) {
   const current = answersFor(request, formFor(session, request));
   if (!current) return undefined;
-  const sent = await write(session, "answer", { ...target(session), toolCallId: request.toolCallId, requestId, answers: current }, undefined, { advance: true, spend: requestId ?? requestKey(session.attention) });
+  const sent = await write(session, "answer", { ...target(session), toolCallId: request.toolCallId, requestId, answers: current }, undefined, { advance: true, spend: requestId });
   if (sent !== "accepted") return sent;
   dropForm(formKey(session, request));
   if (state.asks.get(session.id)?.request?.toolCallId === request.toolCallId) state.asks.delete(session.id);
@@ -1242,7 +1243,7 @@ function stampOpen(id) {
 
 /** From a session, the new one takes its history entry, so Back still leads to the list. */
 function openSession(id) {
-  if (inSheetEntry()) { leaveSheet(() => openSession(id)); return; }
+  if (afterSheet(() => openSession(id))) return;
   stampOpen(id);
   // The open session keeps its transcript and place; from one of its subagents the row returns to it.
   if (id === route() && !childRoute()) return;
@@ -1886,7 +1887,7 @@ function syncDockBar(dock, body, session, open) {
     else focusChoiceOf(formId, form.hubPage);
   };
   sync(dock.hubParts.get("bar").el, [
-    ["mode", mode ?? "", mode && (() => h("button", { class: "link-btn mode-key", type: "button", onclick: toggle }, mode))],
+    ["mode", JSON.stringify([mode, formId, form?.hubPage]), mode && (() => h("button", { class: "link-btn mode-key", type: "button", onclick: toggle }, mode))],
     ["fill", "", () => h("span", { class: "band-fill" })],
     ["next", String(others), phone && others > 0 && (() => h("button", { class: "btn next-key", type: "button", "aria-label": `Next request, ${others} waiting`, title: "Next request (])", onclick: openNextRequest }, `Next · ${others}`))],
   ]);
@@ -2153,6 +2154,8 @@ function backLink(parent) {
   if (parent) return h("a", { class: "back up", href: `#/s/${parent.id}`, "aria-label": `Back to ${parent.title}`, onclick: openParent }, icon("back"));
   const board = Boolean(history.state?.fromBoard);
   return h("a", { class: `back${board ? " to-board" : ""}`, href: board ? "#/board" : "#/", "aria-label": board ? "Back to board" : "Back to inbox", onclick: (event) => {
+    // A sheet's entry still being stepped off: follow the link once it has.
+    if (inSheetEntry()) { event.preventDefault(); const link = event.currentTarget; afterSheet(() => link.click()); return; }
     // Opened from the list: step back, so the list returns where it was and Back does not loop.
     if (!history.state?.fromList) return;
     event.preventDefault();
@@ -2635,6 +2638,7 @@ function openChildFromList(event, parentId, childId) {
   if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
   event.preventDefault();
   const href = `#/s/${parentId}/a/${childId}`;
+  if (afterSheet(() => openChildFromList({ button: 0, preventDefault() {} }, parentId, childId))) return;
   if (split() && route()) history.replaceState(null, "", href);
   else history.pushState({ fromList: true }, "", href);
   onRoute();
@@ -2650,13 +2654,14 @@ function openAllSubs(id) {
 /** A subagent's read-only view takes the parent's history entry, so Back and Open parent both return to it. */
 function openChild(parentId, childId) {
   closeSubs();
-  if (inSheetEntry()) { leaveSheet(() => openChild(parentId, childId)); return; }
+  if (afterSheet(() => openChild(parentId, childId))) return;
   history.pushState({ fromParent: true }, "", `#/s/${parentId}/a/${childId}`);
   onRoute();
 }
 
 function openParent(event) {
   event?.preventDefault?.();
+  if (afterSheet(() => openParent())) return;
   const id = route();
   if (!id) return;
   if (history.state?.fromParent) { history.back(); return; }
@@ -2925,7 +2930,7 @@ const sectionNow = (id) => state.snapshot?.archived?.some((row) => row.id === id
 /** The open parent's row, never a subagent's view. */
 const openRow = () => route() && !childRoute() ? rows().find((row) => row.id === route()) : undefined;
 /** What an action binds: the conversation, request and lifecycle shown when it was listed. */
-const shownTarget = (row) => ({ id: row.id, title: row.title, group: row.group, piSessionId: row.piSessionId, instanceId: row.instanceId, requestId: row.attention?.requestId, requestKey: requestKey(row.attention), section: sectionNow(row.id), closure: row.closure });
+const shownTarget = (row) => ({ id: row.id, title: row.title, group: row.group, piSessionId: row.piSessionId, instanceId: row.instanceId, requestId: row.attention?.requestId, section: sectionNow(row.id), closure: row.closure });
 const sameShown = (a, b) => a.piSessionId === b.piSessionId && a.instanceId === b.instanceId && a.section === b.section && a.closure === b.closure;
 const loadActions = (id) => getJson(`/api/commands?session=${encodeURIComponent(id)}`).then((data) => data.actions);
 
@@ -2969,7 +2974,7 @@ function runAction(action, shown) {
     send: () => document.querySelector(".dock textarea")?.focus(),
     "next-skill": () => write(session, "next", { ...bound, skill: action.skill }),
     shortcut: () => write(session, "shortcut", { ...bound, index: action.index, send: action.send }),
-    "mark-read": () => write(session, "read", { piSessionId: shown.piSessionId, requestId: shown.requestId }, undefined, { onAccepted: undoable(shown.id), advance: true, spend: shown.requestKey }),
+    "mark-read": () => write(session, "read", { piSessionId: shown.piSessionId, requestId: shown.requestId }, undefined, { onAccepted: undoable(shown.id), advance: true, spend: shown.requestId }),
     backlog: () => write(session, "backlog", { piSessionId: shown.piSessionId, section: shown.section }, undefined, { onAccepted: undoable(shown.id) }),
     restore: () => write(session, "restore", { piSessionId: shown.piSessionId, bucket: shown.section, ...(shown.closure ? { closure: shown.closure } : {}) }, undefined, { onAccepted: undoable(shown.id) }),
     "web:undo": () => undoLast(),
@@ -3332,7 +3337,7 @@ const CONFIG_USAGE = "https://github.com/masta-g3/pi-agent-hub/blob/main/docs/CO
  * replies shown before Pi records them, scroll), so Back, Esc, Close and the view's key return to it with its draft.
  */
 function openView(view) {
-  if (inSheetEntry()) { leaveSheet(() => openView(view)); return; }
+  if (afterSheet(() => openView(view))) return;
   // A write in flight holds its conversation, as the direct keys do: its answer may open another screen.
   if (route() && (keyBusy || state.pending.has(route()))) return;
   if (pageView() === view) { closeView(); return; }
@@ -3356,6 +3361,7 @@ function openView(view) {
  * from a view the tab replaces the view's history entry, so tabs never stack entries.
  */
 function showView(view) {
+  if (afterSheet(() => showView(view))) return;
   const now = pageView() ?? (route() ? undefined : "inbox");
   if (view === now) return;
   if (!pageView()) { if (view !== "inbox") openView(view); return; }
@@ -3375,6 +3381,7 @@ function showView(view) {
 
 /** Back to the screen the view was opened from: one history step when the view pushed it, else the list. */
 function closeView() {
+  if (afterSheet(closeView)) return;
   if (history.state?.view) { history.back(); return; }
   history.replaceState(null, "", "#/");
   onRoute();
@@ -3667,7 +3674,11 @@ function render(listToo = true) {
 function openFromList(event) {
   if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
   event.preventDefault();
-  const href = event.currentTarget.getAttribute("href");
+  openListHref(event.currentTarget.getAttribute("href"));
+}
+
+function openListHref(href) {
+  if (afterSheet(() => openListHref(href))) return;
   // Beside the chat a row switches sessions without stacking entries; from the board, `openSession()` decides the history entry.
   if (split() || pageView() === "board") { openSession(href.slice(4)); return; }
   stampOpen(href.slice(4));
@@ -3790,6 +3801,8 @@ let sheetPushed = false;       // the current history entry is this page's sheet
 let backPending = false;       // a `history.back()` that consumes it is in flight
 let afterBack;                 // a navigation waiting for that back
 const inSheetEntry = () => sheetPushed || backPending;
+/** A navigation while a sheet's entry is current or being stepped off: run it once the step back has landed. */
+const afterSheet = (run) => { if (!inSheetEntry()) return false; leaveSheet(run); return true; };
 
 function pushSheetEntry() {
   history.pushState({ ...history.state, sheet: true }, "", location.href);
@@ -3826,8 +3839,8 @@ window.addEventListener("popstate", () => {
   if (sheetPushed && !history.state?.sheet) { sheetPushed = false; if (settings.open) closeDialog(); }
 });
 
-// A reload on a sheet's entry shows the route without the sheet; the mark goes, so Back never tries to close one.
-if (history.state?.sheet) { const { sheet: _, ...rest } = history.state; history.replaceState(rest, "", location.href); }
+// A reload on a sheet's entry shows the route without the sheet and steps back off the entry, so no dead Back is left.
+if (history.state?.sheet) { backPending = true; history.back(); }
 
 /**
  * A downward drag on a sheet's grabber past a threshold closes it; less springs back. Only the grabber takes the

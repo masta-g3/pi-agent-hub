@@ -5740,6 +5740,7 @@ check("phone dock: a multi-question form docks its key with a count, hides the c
   await nextQ.click();
   await page.locator(".qform").getByText("Question 2 of 3 · Extras").waitFor();
   await dock.getByRole("button", { name: "Back" }).waitFor();
+  // The switch acts on the form shown now, after its page was rebuilt.
   // Reply instead: the composer returns, the form's keys go inline, and the draft is kept.
   await sessionBar(page).getByRole("button", { name: "Reply instead" }).click();
   await reply(page).waitFor();
@@ -5772,8 +5773,12 @@ check("honest loading: a failed read shows its reason and Retry; Retry with the 
   await open(page, "/#/s/a");
   await readState(page).getByText("Could not load · HTTP 500").waitFor();
   const retry = readState(page).getByRole("button", { name: "Retry" });
-  world.detailStatus = 0;
+  // Retry while the server still fails: the reason shows again (the retry was not aborted by itself).
+  world.calls = [];
   await retry.click();
+  await readState(page).getByText("Could not load · HTTP 500").waitFor();
+  world.detailStatus = 0;
+  await readState(page).getByRole("button", { name: "Retry" }).click();
   await turnWith(page, "Hello there").waitFor();
   assert.equal(await readState(page).count(), 0, "success clears the state");
 });
@@ -5854,17 +5859,6 @@ check("landmarks: one main in the split view, and a polite status node announces
   // A new agent turn is announced too.
   say("a", "assistant", "Fresh reply");
   await assertSoon(async () => assert.match(await live.textContent(), /Fresh reply/u), 5_000);
-});
-
-check("a request without a producer ID is spent after Mark read, so a late snapshot does not offer it again", async (page) => {
-  reset([session("n", { title: "No id", status: "waiting", ...attention("ready", undefined, "Plan without an id") }), session("q", { title: "With id", status: "waiting", ...attention("ready", "r2", "Two") })]);
-  await open(page, "/#/s/n");
-  await page.locator(".block").getByRole("button", { name: "Mark read" }).click();
-  await page.waitForURL(/#\/s\/q$/u);
-  // The stub keeps the request in every snapshot: it stays spent here, so no Next key offers it.
-  change(() => { world.sessions = [...world.sessions]; });
-  await page.waitForTimeout(300);
-  assert.equal(await sessionBar(page).getByRole("button", { name: /^Next request/u }).count(), 0);
 });
 
 const sheet = (page) => page.locator("dialog[open]");
@@ -5989,6 +5983,17 @@ check("sheets and Back: navigating from a sheet keeps its destination, and Back 
   assert.equal(new URL(page.url()).hash, "#/s/a");
   assert.equal(await sheet(page).count(), 0);
   assert.equal(await page.evaluate(() => history.state?.sheet), undefined, "no sheet mark is left on the entry");
+  // And no dead entry: one Back leaves the session.
+  await page.goBack();
+  await page.waitForURL((url) => !url.hash.startsWith("#/s/a"));
+  // A row tapped right after a sheet closes opens, and is not undone by the sheet's step back.
+  await open(page);
+  await page.getByRole("button", { name: "Notifications" }).click();
+  await sheet(page).waitFor();
+  await page.evaluate(() => { document.querySelector("dialog[open]").close(); [...document.querySelectorAll("main.list .row-main")].find((el) => el.textContent.includes("Auth fix")).click(); });
+  await page.locator(".band-name", { hasText: "Auth fix" }).waitFor();
+  await page.waitForTimeout(300);
+  assert.equal(new URL(page.url()).hash, "#/s/a");
 });
 
 /** A finger drag by CDP touch input: down at `from`, moves in steps, then up. */
