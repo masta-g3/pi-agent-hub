@@ -2711,7 +2711,7 @@
   - agent-work/decks/web-quiet-instrument.html
   - agent-work/web-ux-research/SYNTHESIS.md
 - id: web-quiet-006
-  status: pending
+  status: done
   title: Terminal glyph meanings
   subtitle: One glyph per meaning in terminal
   description: Give the terminal dashboard the web single-meaning glyphs so a ready
@@ -2724,7 +2724,8 @@
   references:
   - agent-work/decks/web-quiet-instrument.html
   - agent-work/web-ux-research/SYNTHESIS.md
-  plan_file: agent-work/plans/web-quiet-006.md
+  plan_file: agent-work/history/20261208_web-quiet-006_terminal_ready_glyph.md
+  completed_at: '2026-12-08'
 - id: web-035
   status: pending
   title: CSS parse check
