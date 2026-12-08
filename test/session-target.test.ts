@@ -100,11 +100,14 @@ test("fork calls started once, after the tmux session exists and before the stat
       started: (record) => { seen.push({ id: record.id, log: readFileSync(log, "utf8") }); },
     });
     // The compaction never reports here, so the fork waits; `started` has already been called.
-    const settled = await Promise.race([fork.then(() => "done", () => "failed"), new Promise((resolve) => setTimeout(() => resolve("waiting"), 300))]);
+    // Registry writes fsync, so under a loaded suite the launch can take well over a fixed window: wait for `started`.
+    const outcome = fork.then(() => "done", () => "failed");
+    for (let i = 0; i < 200 && seen.length === 0; i += 1) await new Promise((resolve) => setTimeout(resolve, 25));
+    const settled = await Promise.race([outcome, new Promise((resolve) => setTimeout(() => resolve("waiting"), 300))]);
     assert.equal(settled, "waiting");
     assert.equal(seen.length, 1);
     assert.match(seen[0]!.log, /new-session/);
-    assert.doesNotMatch(seen[0]!.log, /set-option/);
+    assert.doesNotMatch(seen[0]!.log, /^set-option/m);
     assert.equal((await loadRegistry()).sessions.some((item) => item.id === seen[0]!.id), true);
     const attemptId = (await commands()).match(/PI_AGENT_HUB_FORK_COMPACT='([^']+)'/)?.[1];
     await mkdir(join(root, "hub", "heartbeats"), { recursive: true });

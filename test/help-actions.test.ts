@@ -99,7 +99,7 @@ for (const width of [80, 160]) {
     for (let page = 0; page < 50; page += 1) view.handleInput("\u001b[6~");
     const last = view.render(width).map(stripAnsi);
     assert.equal(last.length, 12);
-    assert.match(last.at(-3)!, /with pins, Enter Open directly and i Toggle details/);
+    assert.match(last.at(-3)!, /Archived trees are removed after 7 days/);
     assert.match(last.at(-2)!, /PgUp\/PgDn Scroll · Esc Back/);
     for (let page = 0; page < 50; page += 1) view.handleInput("\u001b[5~");
     assert.deepEqual(view.render(width).map(stripAnsi), first);
@@ -133,3 +133,17 @@ for (const width of [40, 100, 120, 160]) {
     });
   }
 }
+
+test("Help explains the five tiers, the meter and request kinds in plain words, without reorder", () => {
+  const view = new SessionsView(new SessionsController({ version: 1, sessions: [selected] }), () => {}, { terminalRows: () => 300 });
+  view.handleInput("?");
+  const text = stripAnsi(view.render(120).join("\n"));
+  for (const tier of ["● NEEDS YOU", "× HEALTH", "◉ NEW", "◐ ACTIVE", "· QUIET"]) assert.ok(text.includes(tier), tier);
+  assert.match(text, /header meter: one dot per parent tree/);
+  assert.match(text, /ASK question .* BLK blocker .* RDY ready handoff/);
+  assert.match(text, /Ctrl\+Y Create .*Ctrl\+F Favorites .*Ctrl\+S Save favorite/);
+  assert.match(text, /Ctrl\+G Group .*Ctrl\+L Worktree branch/);
+  assert.doesNotMatch(text, /cockpit|producer|canonical|reorder|Move up|Move down/i);
+  // Pin keys appear once, in the catalog's Pins section.
+  assert.equal(text.match(/Close pin/g)?.length, 1);
+});

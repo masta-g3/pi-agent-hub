@@ -25,6 +25,21 @@ export interface ConversationPage {
   before?: string;
 }
 
+/**
+ * A newest-page read whose `since` named this branch and revision: the transcript the reader holds is current, so no
+ * items are sent. An extension that predates `since` always answers with the page.
+ */
+export interface ConversationUnchanged {
+  branchId: string;
+  revision: string;
+  unchanged: true;
+}
+
+export type ConversationRead = ConversationPage | ConversationUnchanged;
+
+/** The token a reader sends as `since` for the newest page it accepted. */
+export const conversationToken = (page: { branchId: string; revision: string }) => `${page.branchId}:${page.revision}`;
+
 const ITEM_BYTES = 64 * 1024;
 const PAGE_BYTES = 240 * 1024;
 const SHORTENED = "\n\nContent shortened — Open in Pi";

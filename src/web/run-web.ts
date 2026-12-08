@@ -18,8 +18,10 @@ import { clearWebStatus, writeWebStatus } from "../core/web-status.js";
 import { createPushSender, createRequestNotifier } from "./push.js";
 import { displayTitle } from "./inbox.js";
 import { createWebServer, webAssetsDir, type LifecycleTarget, type WebServerDeps } from "./server.js";
+import { stateSweeper } from "../app/state-sweep.js";
+import { DEFAULT_WEB_PORT } from "./port.js";
+import { cleanupRetiredSessionMetadata } from "../app/state-migration.js";
 
-export const DEFAULT_WEB_PORT = 4747;
 const NEW_SESSION_REPOS = 20;
 const RESUME_SETTLE_MS = 60_000;
 
@@ -31,6 +33,7 @@ export async function runWeb(options: { port?: number } = {}): Promise<void> {
   process.once("SIGINT", () => shutdown.abort());
   process.once("SIGTERM", () => shutdown.abort());
   const instanceId = randomUUID();
+  await cleanupRetiredSessionMetadata();
   const controller = new SessionsController();
   await controller.refresh();
 
@@ -87,18 +90,26 @@ export async function runWeb(options: { port?: number } = {}): Promise<void> {
     instanceId,
     push,
   });
+  const sweepState = stateSweeper();
   const afterRefresh = () => {
+    // Beside archive pruning: at most hourly, off the refresh path, so a slow probe never delays a tick.
+    void sweepState().catch((error: unknown) => console.error(`${CLI_COMMAND} web: state cleanup failed: ${error instanceof Error ? error.message : String(error)}`));
     web.publish();
     notifier.observe(controller.snapshot().sessions);
   };
   const render = { requestRender() {} };
+  let lastRefreshFailure: string | undefined;
+  const reportRefreshFailure = (message: string | undefined) => {
+    if (message !== undefined && message !== lastRefreshFailure) console.error(`${CLI_COMMAND} web: refresh failed: ${message}`);
+    lastRefreshFailure = message;
+  };
   const mutate = createRegistryMutator({
     async pause() {
       const loop = stopLoop;
       stopLoop = undefined;
       await loop?.stop();
     },
-    resume() { if (!stopped) stopLoop = startRefreshLoop(controller, render, afterRefresh); },
+    resume() { if (!stopped) stopLoop = startRefreshLoop(controller, render, afterRefresh, reportRefreshFailure); },
     async refresh() { await controller.refresh(); afterRefresh(); },
     render() {},
   });
@@ -117,7 +128,7 @@ export async function runWeb(options: { port?: number } = {}): Promise<void> {
       web.server.once("error", reject);
       web.server.listen(port, "127.0.0.1", () => {
         // Started before any request can reach the mutator, whose resume would otherwise start a second loop.
-        stopLoop = startRefreshLoop(controller, render, afterRefresh);
+        stopLoop = startRefreshLoop(controller, render, afterRefresh, reportRefreshFailure);
         resolve();
       });
     }),
@@ -207,7 +218,7 @@ export function webWrites(deps: {
   return {
     // Kept when the refresh after it fails, like the lifecycle writes, so its undo receipt is not lost.
     acknowledge: (id, requestId, dismiss, expected) => lifecycle(() => controller.acknowledgeSession(id, Date.now(), requestId, dismiss, expected)),
-    open: (id, expected) => mutate(() => controller.touchSession(id, now(), { piSessionId: expected.piSessionId, strict: true })),
+    open: (id, expected) => mutate(() => controller.touchSession(id, now(), undefined, { piSessionId: expected.piSessionId, strict: true })),
     resume: (id, expected) => restart(id, "resume", expected, true),
     restart: (id, mode, expected) => restart(id, mode, expected, false),
     fork: (id, input, expected) => lifecycle(async () => {
@@ -237,7 +248,7 @@ export function webWrites(deps: {
     }),
     // The entry is taken out first, inside the queue: two requests with one token apply it once, and a refused undo stays spent.
     undo: (take) => lifecycle(() => controller.undoChange(take())),
-    // Labels only: tmux and Pi keep running. The terminal dashboard closes a pin when it sees the archive.
+    // Labels only, except that Archive ends failed and stopped subagents. The terminal dashboard closes a pin when it sees the archive.
     lifecycle: {
       archive: (id, closure: SessionClosure | undefined, expected) => lifecycle(() =>
         closure ? controller.closeSession(id, closure, target(expected)) : controller.moveSessionToBucket(id, "archived", undefined, target(expected))),

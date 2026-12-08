@@ -36,6 +36,8 @@ export interface AttentionDeliveryRoute {
 
 interface Candidate extends Omit<AttentionDeliveryEntry, "announcedAt" | "expiresAt"> {
   acknowledgedAt?: number;
+  /** Already read by its exact ID, for example on the web before this dashboard saw it: never announced. */
+  dismissed: boolean;
 }
 
 export function createAttentionDeliveryState(sessions: readonly RuntimeSession[], now = Date.now()): AttentionDeliveryState {
@@ -68,6 +70,7 @@ export function observeAttentionDelivery(
   for (const candidate of candidates) {
     if (seen.has(candidate.key)) continue;
     seen.set(candidate.key, now);
+    if (candidate.dismissed) continue;
     const entry: AttentionDeliveryEntry = {
       ...deliveryPresentation(candidate),
       announcedAt: now,
@@ -130,6 +133,7 @@ function deliveryCandidates(sessions: readonly RuntimeSession[]): Candidate[] {
       title: session.title,
       ...(owner && owner.id !== session.id ? { ownerTitle: owner.title } : {}),
       ...(session.acknowledgedAt === undefined ? {} : { acknowledgedAt: session.acknowledgedAt }),
+      dismissed: session.dismissedRequestId === attention.requestId,
     });
   }
   return candidates;
@@ -140,7 +144,7 @@ function compareNewestRequest(left: AttentionDeliveryEntry, right: AttentionDeli
 }
 
 function deliveryPresentation(candidate: Candidate): Omit<AttentionDeliveryEntry, "announcedAt" | "expiresAt"> {
-  const { acknowledgedAt: _acknowledgedAt, ...presentation } = candidate;
+  const { acknowledgedAt: _acknowledgedAt, dismissed: _dismissed, ...presentation } = candidate;
   return presentation;
 }
 

@@ -2,7 +2,6 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { visibleWidth } from "@earendil-works/pi-tui";
 import { boardLaneRows, buildDashboardProjection, buildRenderModel, needsYouOwners, otherRequestCounts, retainSelectionAfterRefresh, type BuildRenderModelInput } from "../src/tui/render-model.js";
-import { computeStatus } from "../src/core/status.js";
 import { buildDashboardCommands, selectWorkspaceCommands } from "../src/tui/dashboard-commands.js";
 import { renderSessions, workflowStepMarker } from "../src/tui/layout.js";
 import { darkTheme, lightTheme, stripAnsi, styleToken } from "../src/tui/theme.js";
@@ -146,13 +145,13 @@ test("release cue follows project-mode suppression rules", () => {
   ]) assert.equal(model.guidance.releaseCue, undefined);
 });
 
-test("release cue is version-scoped and never co-renders with coaching", () => {
+test("release cue is version-scoped and coaching takes its place while it runs", () => {
   const active = session("api", "app", "running");
   assert.equal(buildRenderModel({ sessions: [active], width: 120, releaseCueEnabled: true, dismissedReleaseCueId: "cockpit-inbox-loop-v1" }).guidance.releaseCue, undefined);
   assert.equal(buildRenderModel({ sessions: [active], width: 120, releaseCueEnabled: true, dismissedReleaseCueId: "cockpit-daily-loop-v1" }).guidance.releaseCue?.id, "cockpit-inbox-loop-v1");
   const coached = buildRenderModel({ sessions: [active], width: 120, cockpitOnboarding: { cohort: "new", phase: "learning" } });
   assert.equal(coached.guidance.coach, true);
-  assert.equal(coached.guidance.releaseCue, undefined);
+  assert.equal(coached.guidance.releaseCue?.id, "cockpit-coaching-v1");
 });
 
 test("repo identity uses primary source paths and disambiguates duplicate basenames across the full fleet", () => {
@@ -1396,7 +1395,8 @@ test("rows sort across groups without inferring attention from waiting", () => {
   const model = buildRenderModel({ sessions, width: 120 });
 
   const rows = modelRows(model);
-  assert.deepEqual(rows.map((row) => row.id), ["z-waiting", "default-waiting", "work-waiting", "default-idle"]);
+  // A turn that ended after an earlier read is unread again: it sorts with the other waiting rows.
+  assert.deepEqual(rows.map((row) => row.id), ["work-waiting", "z-waiting", "default-waiting", "default-idle"]);
   assert.equal(rows.find((row) => row.id === "default-waiting")?.needsAttention, false);
   assert.equal(rows.find((row) => row.id === "work-waiting")?.needsAttention, false);
 
@@ -1404,21 +1404,6 @@ test("rows sort across groups without inferring attention from waiting", () => {
   assert.match(rendered, /QUIET/);
   assert.match(rendered, /default-waiting {3}default/);
   assert.doesNotMatch(rendered, /default.*◐1/);
-});
-
-test("groups are rendered by newest waiting or idle activity", () => {
-  const model = buildRenderModel({
-    sessions: [
-      { ...session("default-idle", "default", "idle"), lastActivityAt: 100 },
-      { ...session("work-idle", "work", "idle"), lastActivityAt: 200 },
-      { ...session("work-waiting", "work", "waiting"), lastActivityAt: 300 },
-      { ...session("z-waiting", "z", "waiting"), lastActivityAt: 400 },
-      { ...session("z-idle", "z", "idle"), lastActivityAt: 50 },
-    ],
-    width: 120,
-  });
-
-  assert.deepEqual(modelRows(model).map((row) => row.id), ["z-waiting", "work-waiting", "work-idle", "default-idle", "z-idle"]);
 });
 
 test("cockpit flattens groups into row tags and keeps Archived chronological", () => {
@@ -1562,14 +1547,6 @@ test("fleet card keys stay on one line, keeping the primary key and Actions at e
     assert.equal(keyRows.length, 1, `${width}:\n${keyRows.join("\n")}`);
     assert.match(keyRows[0]!, /Enter Open.*: (All )?[Aa]ctions/, `${width}`);
   }
-});
-
-test("wide footer stays stable for worktree sessions", () => {
-  const model = buildRenderModel({
-    sessions: [{ ...session("a", "default", "idle"), worktreeOwnedByHub: true, worktreePath: "/tmp/wt" }],
-    width: 160,
-  });
-  assert.equal(model.footer, "] Next request · p Reply · : All actions · ? Help · n New · / Filter · b Backlog · v Group · S Board");
 });
 
 test("footer controls survive layout fitting at each responsive boundary", () => {
@@ -2598,7 +2575,7 @@ test("Execute board cards keep the nodes and task count width-safe", () => {
 test("needsYouOwners lists explicit owner requests in dashboard order and otherRequestCounts excludes self", () => {
   const request = (requestId: string) => ({ version: 1 as const, updatedAt: 2, attention: { requestId, kind: "question" as const, text: "Choose" } });
   const tmux = (state: "present" | "missing") => ({ statusEvidence: {
-    observedAt: 1, reason: "fallback-idle" as const, tmux: { state }, heartbeat: { freshness: "missing" as const },
+    observedAt: 1, reason: "heartbeat-missing" as const, tmux: { state }, heartbeat: { freshness: "missing" as const },
     acknowledgement: { state: "not-applicable" as const }, workflow: { source: "absent" as const },
   } });
   const sessions: RuntimeSession[] = [

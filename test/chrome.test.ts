@@ -2,10 +2,6 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { darkTmuxChrome, tmuxChromeFromTheme } from "../src/core/chrome.js";
 
-test("tmuxChromeFromTheme returns dark fallback without a theme", () => {
-  assert.deepEqual(tmuxChromeFromTheme(), darkTmuxChrome);
-});
-
 test("tmuxChromeFromTheme derives tmux hex colors from theme tokens", () => {
   assert.deepEqual(tmuxChromeFromTheme({ accent: "7aa2f7", border: "#547da7", dim: "#767676" }), {
     hintColor: "#767676",

@@ -1,14 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { applyDashboardAction, attentionExternalMessage, buildNewFormContext, archiveDashboardSession, archivedSessionIds, newlyArchivedPins, createViewStateWriter, dashboardOwnsTmuxSession, deliverAttentionBatch, normalizeSessionsViewState, persistDashboardThemeSelection, processDashboardAction, liveChromeTargets, restartAllTargets, startDashboardActionLoop, syncAttentionCounts, clearAttentionCounts, terminalNotification } from "../src/app/run-tui.js";
-import { completeAttentionTrip, COCKPIT_RELEASE_CUE, normalizeCockpitOnboarding, releaseCueVisible, startAttentionTrip } from "../src/tui/cockpit-onboarding.js";
+import { DASHBOARD_TUI_COMMAND, applyDashboardAction, attentionExternalMessage, buildNewFormContext, archiveDashboardSession, archivedSessionIds, newlyArchivedPins, createViewStateWriter, dashboardOwnsTmuxSession, deliverAttentionBatch, normalizeSessionsViewState, persistDashboardThemeSelection, processDashboardAction, liveChromeTargets, restartAllTargets, startDashboardActionLoop, syncAttentionCounts, clearAttentionCounts, terminalNotification } from "../src/app/run-tui.js";
+import { completeReturnTrip, COCKPIT_RELEASE_CUE, dismissCoaching, normalizeCockpitOnboarding, releaseCueVisible, startReturnTrip } from "../src/tui/cockpit-onboarding.js";
 import { createRegistryMutator } from "../src/app/refresh-loop.js";
 import type { AttentionDeliveryEntry } from "../src/app/attention-delivery.js";
 import type { TmuxClient } from "../src/core/tmux.js";
 import type { ManagedSession } from "../src/core/types.js";
 import { SessionsController } from "../src/app/controller.js";
 import { loadRegistry, updateRegistry } from "../src/core/registry.js";
-import { mkdtemp, rm } from "node:fs/promises";
+import { access, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -153,6 +153,14 @@ test("view state normalizes the JSON-safe lifecycle filter and cockpit collapse 
     grouping: "project",
     filter: { text: "release", lifecycle: ["backlog", "archived"] },
   });
+  assert.deepEqual(normalizeSessionsViewState({ filter: { lifecycle: ["active"], status: "error", group: "my api" } }), {
+    grouping: "project",
+    filter: { lifecycle: ["active"], status: "error", group: "my api" },
+  });
+  assert.deepEqual(normalizeSessionsViewState({ filter: { lifecycle: ["active"], status: "future", group: 3 } }), {
+    grouping: "project",
+    filter: { lifecycle: ["active"] },
+  });
   assert.deepEqual(normalizeSessionsViewState({ grouping: "unknown", fleetGrouping: "unknown", density: "compact" }), { grouping: "project" });
   assert.deepEqual(normalizeSessionsViewState({ fleetGrouping: "status" }), { grouping: "project" });
 });
@@ -173,22 +181,25 @@ test("view state normalizes bounded onboarding and release cue fields", () => {
     dismissedReleaseCueId: COCKPIT_RELEASE_CUE.id,
   }), {
     grouping: "stage",
-    cockpitOnboarding: { cohort: "new", phase: "awaiting-return", sessionId: "api", requestId: "req/1" },
+    cockpitOnboarding: { cohort: "new", phase: "awaiting-return", sessionId: "api" },
     dismissedReleaseCueId: COCKPIT_RELEASE_CUE.id,
   });
   assert.deepEqual(normalizeSessionsViewState({
     grouping: "project",
-    cockpitOnboarding: { cohort: "new", phase: "awaiting-return", sessionId: "api", requestId: "x".repeat(65) },
+    cockpitOnboarding: { cohort: "new", phase: "awaiting-return", sessionId: "x".repeat(65) },
     dismissedReleaseCueId: 42,
   }), { grouping: "project" });
 });
 
-test("cockpit onboarding transitions retain one exact request and one cue id", () => {
+test("cockpit onboarding transitions retain one opened session and one cue id", () => {
   const learning = normalizeCockpitOnboarding({ cohort: "new", phase: "learning" });
-  const waiting = startAttentionTrip(learning, { sessionId: "api", requestId: "req/1" });
-  assert.deepEqual(waiting, { cohort: "new", phase: "awaiting-return", sessionId: "api", requestId: "req/1" });
-  assert.equal(startAttentionTrip(waiting, { sessionId: "web", requestId: "req/2" }), waiting);
-  assert.deepEqual(completeAttentionTrip(waiting), { cohort: "new", phase: "complete" });
+  const waiting = startReturnTrip(learning, "api");
+  assert.deepEqual(waiting, { cohort: "new", phase: "awaiting-return", sessionId: "api" });
+  assert.equal(startReturnTrip(waiting, "web"), waiting);
+  assert.deepEqual(completeReturnTrip(waiting), { cohort: "new", phase: "complete" });
+  assert.equal(completeReturnTrip(learning), learning);
+  assert.deepEqual(dismissCoaching(learning), { cohort: "new", phase: "complete" });
+  assert.deepEqual(dismissCoaching(waiting), { cohort: "new", phase: "complete" });
   assert.equal(releaseCueVisible(undefined, undefined), true);
   assert.equal(releaseCueVisible(undefined, COCKPIT_RELEASE_CUE.id), false);
   assert.equal(releaseCueVisible(learning, undefined), false);
@@ -282,6 +293,9 @@ test("restartAllTargets includes only active parent sessions", () => {
   const subagent = { ...session("subagent", "/repo/active", "one"), kind: "subagent" as const, parentId: active.id };
 
   assert.deepEqual(restartAllTargets([active, backlog, archived, subagent]), [active]);
+  // A Pi the user quit, or every row after a reboot, reads stopped: Restart all still covers it.
+  const stopped = { ...session("stopped", "/repo/stopped", "one"), status: "stopped" as const };
+  assert.deepEqual(restartAllTargets([stopped]), [stopped]);
 });
 
 test("liveChromeTargets restyles live parents and subagents only", () => {
@@ -554,7 +568,7 @@ test("dashboard archive detaches only the exact pin for every choice and preserv
 test("syncAttentionCounts writes only changed counts and retries failed or reset writes", async () => {
   const request = { version: 1 as const, updatedAt: 2, attention: { requestId: "r", kind: "question" as const, text: "Choose" } };
   const base = (id: string) => ({ ...session(id, "/repo", "g"), tmuxSession: `t-${id}`, statusEvidence: {
-    observedAt: 1, reason: "fallback-idle" as const, tmux: { state: "present" as const }, heartbeat: { freshness: "missing" as const },
+    observedAt: 1, reason: "heartbeat-missing" as const, tmux: { state: "present" as const }, heartbeat: { freshness: "missing" as const },
     acknowledgement: { state: "not-applicable" as const }, workflow: { source: "absent" as const },
   } });
   const waiting = [{ ...base("a"), status: "waiting" as const, context: request }, { ...base("b"), status: "idle" as const }];
@@ -620,4 +634,10 @@ test("only pins of sessions archived since the last refresh close, each by the p
   assert.deepEqual(newlyArchivedPins({ archived: current, paneIds }, current, pins), []);
   // A pin opened since the last refresh, after or alongside the archive, stays.
   assert.deepEqual(newlyArchivedPins({ archived: previous, paneIds: new Set(["%2", "%4"]) }, current, pins), []);
+});
+
+test("the return keys recreate the dashboard with this CLI file, not a bare pi-agent-hub tui", async () => {
+  const cli = join(process.cwd(), "dist", "src", "cli.js");
+  assert.equal(DASHBOARD_TUI_COMMAND, `'${process.execPath}' '${cli}' tui`);
+  await access(cli);
 });

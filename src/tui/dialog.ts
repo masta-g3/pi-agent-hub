@@ -58,8 +58,6 @@ export interface SessionLifecycleActions {
   renameSession: (sessionId: string, title: string) => unknown;
   syncPiName: (sessionId: string) => SyncPiNameResult | Promise<SyncPiNameResult>;
   renameGroup: (from: string, to: string) => unknown;
-  reorderSelected: (delta: -1 | 1) => unknown;
-  reorderSession: (sessionId: string, delta: -1 | 1) => unknown;
   acknowledge: () => unknown;
   acknowledgeSession: (sessionId: string, requestId?: string, dismiss?: boolean) => unknown;
 }
@@ -214,6 +212,7 @@ export interface SessionsViewActions {
   restartAll?: () => unknown;
   deleteSession?: (sessionId: string) => void | Promise<void>;
   closeSubagents?: (sessionId: string) => void | Promise<void>;
+  closeIdleSubagents?: (sessionIds: readonly string[]) => void | Promise<void>;
   discardWorktree?: (sessionId: string) => void | Promise<void>;
   finishWorktree?: (sessionId: string) => void | Promise<void>;
   createSession?: (input: NewFormSubmission) => unknown;
@@ -226,8 +225,6 @@ export interface SessionsViewActions {
   renameSession?: (sessionId: string, title: string) => unknown;
   syncPiName?: (sessionId: string) => SyncPiNameResult | Promise<SyncPiNameResult>;
   renameGroup?: (from: string, to: string) => unknown;
-  reorderSelected?: (delta: -1 | 1) => unknown;
-  reorderSession?: (sessionId: string, delta: -1 | 1) => unknown;
   acknowledge?: () => unknown;
   acknowledgeSession?: (sessionId: string, requestId?: string, dismiss?: boolean) => unknown;
   newFormContext?: () => NewFormContext;

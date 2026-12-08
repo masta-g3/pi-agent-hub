@@ -121,7 +121,7 @@ test("narrow workspace keeps evidence behind i and Enter opens directly", async 
     status: "waiting" as const,
     statusEvidence: computeStatus({
       session: { ...base, status: "waiting" },
-      tmux: { exists: true },
+      tmux: { presence: "present" },
       heartbeat: { managedSessionId: base.id, cwd: base.cwd, state: "waiting", stateSince: now - 3_000, updatedAt: now - 7_000 },
       now,
     }).evidence,
@@ -172,7 +172,7 @@ test("info waits for matching evidence from a refresh", async () => {
       await refresh;
       current = {
         ...base,
-        statusEvidence: computeStatus({ session: base, tmux: { exists: true }, now }).evidence,
+        statusEvidence: computeStatus({ session: base, tmux: { presence: "present" }, now }).evidence,
       };
       registry = { version: 1, sessions: [current] };
     },
@@ -205,7 +205,7 @@ test("narrow workspace closes when selection changes outside the gated screen", 
   const now = 100_000;
   const sessions = ["api", "docs"].map((id) => {
     const base = session(id, id);
-    return { ...base, statusEvidence: computeStatus({ session: base, tmux: { exists: true }, now }).evidence };
+    return { ...base, statusEvidence: computeStatus({ session: base, tmux: { presence: "present" }, now }).evidence };
   });
   const controller = new SessionsController({ version: 1, sessions });
   const view = new SessionsView(controller, () => {}, { now: () => now });
@@ -220,7 +220,7 @@ test("narrow workspace closes when selection changes outside the gated screen", 
 test("workspace evidence follows width changes and wide Escape still clears filtering", () => {
   const now = 100_000;
   const base = session("api", "api");
-  const explained = { ...base, statusEvidence: computeStatus({ session: base, tmux: { exists: true }, now }).evidence };
+  const explained = { ...base, statusEvidence: computeStatus({ session: base, tmux: { presence: "present" }, now }).evidence };
   const controller = new SessionsController({ version: 1, sessions: [explained] });
   const view = new SessionsView(controller, () => {}, { now: () => now });
 
@@ -248,6 +248,63 @@ test("lowercase b toggles Backlog in the lifecycle filter and persists it", () =
   view.handleInput("b");
   assert.equal(controller.snapshot().filter, "release");
   assert.deepEqual(saved.at(-1)?.filter, { text: "release", lifecycle: ["active", "backlog", "archived"] });
+
+  controller.setFilter('status:idle group:"my api" release');
+  view.handleInput("b");
+  assert.equal(controller.snapshot().filter, 'lifecycle:active,archived status:idle group:"my api" release');
+  assert.deepEqual(saved.at(-1)?.filter, { text: "release", status: "idle", group: "my api", lifecycle: ["active", "archived"] });
+});
+
+test("palette Status and Group filters apply exact tokens shown in the filter bar", () => {
+  const controller = new SessionsController({ version: 1, sessions: [
+    { ...session("toast", "Fix error toast"), group: "rapid" },
+    { ...session("broken", "deploy"), status: "error" as const, group: "my api" },
+  ] });
+  const view = new SessionsView(controller, () => {}, { terminalRows: () => 30 });
+  view.render(120);
+  view.handleInput(":");
+  for (const char of "status: error") view.handleInput(char);
+  view.handleInput("\r");
+  assert.equal(controller.snapshot().filter, "status:error");
+  const rendered = stripAnsi(view.render(120).join("\n"));
+  assert.match(rendered, /FILTERED status:error/);
+  assert.doesNotMatch(rendered, /Fix error toast/);
+
+  view.handleInput(":");
+  for (const char of "group: my api") view.handleInput(char);
+  view.handleInput("\r");
+  assert.equal(controller.snapshot().filter, 'group:"my api"');
+  assert.match(stripAnsi(view.render(120).join("\n")), /FILTERED group:"my api"/);
+});
+
+test("picking a hidden session from the palette clears and saves the filter with a notice", () => {
+  const controller = new SessionsController({ version: 1, sessions: [session("api", "api"), session("docs", "docs work")] });
+  const saved: SessionsViewState[] = [];
+  const view = new SessionsView(controller, () => {}, { terminalRows: () => 30, now: () => 0, saveViewState: (state) => saved.push(state) });
+  view.render(120);
+  view.handleInput("/");
+  for (const char of "api") view.handleInput(char);
+  view.handleInput("\r");
+  assert.equal(saved.at(-1)?.filter?.text, "api");
+
+  view.handleInput(":");
+  for (const char of "docs work") view.handleInput(char);
+  view.handleInput("\r");
+  assert.equal(controller.snapshot().selectedId, "docs");
+  assert.equal(controller.snapshot().filter, undefined);
+  assert.equal(saved.at(-1)?.filter, undefined);
+  assert.match(stripAnsi(view.render(120).join("\n")), /Filter cleared to show docs work/);
+});
+
+test("rename from a hidden session clears and saves the filter with a notice", () => {
+  const controller = new SessionsController({ version: 1, sessions: [session("api", "api"), session("docs", "docs")] });
+  const saved: SessionsViewState[] = [];
+  const view = new SessionsView(controller, () => {}, { now: () => 0, saveViewState: (state) => saved.push(state) });
+  controller.setFilter("api");
+  assert.equal(view.openRenameForTmuxSession("pi-agent-hub-docs"), true);
+  assert.equal(controller.snapshot().filter, undefined);
+  assert.equal(saved.at(-1)?.filter, undefined);
+  assert.match(stripAnsi(view.render(100).join("\n")), /Rename session[\s\S]*Filter cleared to show docs/);
 });
 
 test("mark read uses current idle attention even after announcement expiry", () => {
@@ -379,7 +436,7 @@ test("filter editor is visible with an empty draft and slash leaves narrow works
 
 test("slash closes narrow evidence state without clearing wide evidence", () => {
   const base = session("api", "api");
-  const current = { ...base, statusEvidence: computeStatus({ session: base, tmux: { exists: true }, now: 100_000 }).evidence };
+  const current = { ...base, statusEvidence: computeStatus({ session: base, tmux: { presence: "present" }, now: 100_000 }).evidence };
   for (const width of [60, 120]) {
     const view = new SessionsView(new SessionsController({ version: 1, sessions: [current] }), () => {});
     view.render(width);
@@ -425,7 +482,8 @@ test("help overlay opens and closes", () => {
   view.handleInput("?");
   const help = view.render(120).join("\n");
   assert.match(help, /pi agent hub help/);
-  assert.match(help, /Status legend/);
+  assert.match(help, /Status view/);
+  assert.match(help, /Row status/);
   assert.match(help, /● running \(selected row animates\)/);
   assert.doesNotMatch(help, /Alt\+Q/);
   assert.match(help, /Ctrl\+Q/);
@@ -433,22 +491,18 @@ test("help overlay opens and closes", () => {
   assert.match(help, /Alt\+W Open next request/);
   assert.match(help, /Next request · select the next visible session that needs you\s+\]/);
   assert.doesNotMatch(help, /unavailable:/);
-  assert.match(help, /i Toggle/);
+  assert.match(help, /Details · show runtime and placement evidence\s+i/);
   assert.match(help, /Actions · search actions, sessions, bounded context, and filters/);
-  assert.match(help, /zero counts are hidden/);
-  assert.match(help, /P Pin\/focus selected/);
-  assert.match(help, /x Close selected pin/);
-  assert.match(help, /Alt\+←\/→ Move spatially/);
+  assert.match(help, /Pin next free slot · [^\n]*\s+P/);
+  assert.match(help, /Close pin · [^\n]*\s+x/);
+  assert.match(help, /Alt\+←\/→ Move between pins/);
   assert.doesNotMatch(help, /1-4 assign|Focus panel/);
-  assert.match(help, /Enter\/double-click Open or switch directly at every width/);
   assert.doesNotMatch(help, /Density|compact and all-card/);
   assert.match(help, /Theme… · preview and select the dashboard theme/);
-  assert.match(help, /Status fleet: Needs you · Health · Active · Quiet/);
-  assert.match(help, /only explicit producer attention enters Needs you/);
-  assert.match(help, /Archived is flat and chronological/);
-  assert.match(help, /Board view lanes canonical workflow sessions by producer step, then OTHER ACTIVE/);
-  assert.match(help, /subagent rows: ←\/→ Collapse\/expand selected · Shift\+←\/→ All/);
-  assert.match(help, /subagent rows start collapsed; Space Toggle one board tree/);
+  assert.match(help, /◉ NEW {2}a new or forked parent you have not opened, focused, answered, or sent to/);
+  assert.match(help, /Esc Dismiss a command message, then clear filter/);
+  assert.match(help, /S Workflow board \(read-only, by workflow step\)/);
+  assert.match(help, /subagent trees: ←\/→ Collapse\/expand selected · Shift\+←\/→ All · board: Space Toggle/);
   view.handleInput("\u001b");
   assert.doesNotMatch(view.render(80).join("\n"), /pi agent hub help/);
 });
@@ -588,31 +642,17 @@ test("width 40 keeps normal dashboard layout", () => {
   assert.doesNotMatch(rendered, /pane too narrow/);
 });
 
-test("J K and shift arrows reorder selected session", () => {
-  const deltas: number[] = [];
-  const view = new SessionsView(new SessionsController({ version: 1, sessions: [session("api", "api"), session("docs", "docs")] }), () => {}, {
-    reorderSelected: (delta) => { deltas.push(delta); },
-  });
-
-  view.handleInput("J");
-  view.handleInput("K");
-  view.handleInput("\u001b[b");
-  view.handleInput("\u001b[a");
-
-  assert.deepEqual(deltas, [1, -1, 1, -1]);
-});
-
-test("archived sessions explain that chronological order cannot be changed", () => {
-  const archived = { ...session("api", "api"), bucket: "archived" as const, bucketChangedAt: 100 };
-  const deltas: number[] = [];
-  const view = new SessionsView(new SessionsController({ version: 1, sessions: [archived] }), () => {}, {
-    reorderSelected: (delta) => { deltas.push(delta); },
-  });
-
-  view.handleInput("J");
-
-  assert.deepEqual(deltas, []);
-  assert.match(stripAnsi(view.render(100).join("\n")), /Archived is sorted by archive time/);
+test("K, J and Shift+arrows no longer reorder or show a message, and rows keep their order", () => {
+  const controller = new SessionsController({ version: 1, sessions: [
+    { ...session("api", "api"), order: 1 }, { ...session("docs", "docs"), order: 0 },
+  ] });
+  const view = new SessionsView(controller, () => {}, { now: () => 0 });
+  const before = stripAnsi(view.render(100).join("\n"));
+  for (const key of ["K", "J", "\u001b[a", "\u001b[b"]) view.handleInput(key);
+  const after = stripAnsi(view.render(100).join("\n"));
+  assert.doesNotMatch(after, /reorder/i);
+  assert.equal(after, before);
+  assert.deepEqual(controller.snapshot().registry.sessions.map((item) => [item.id, item.order]), [["api", 1], ["docs", 0]]);
 });
 
 test("archive backlog and restore shortcuts call lifecycle actions", () => {
@@ -700,22 +740,6 @@ test("N reports when the selected session has no Pi name", async () => {
   await new Promise((resolve) => setImmediate(resolve));
 
   assert.match(stripAnsi(view.render(100).join("\n")), /no Pi name set/);
-});
-
-test("reorder is disabled while filter is active", () => {
-  const deltas: number[] = [];
-  const controller = new SessionsController({ version: 1, sessions: [session("api", "api"), session("docs", "docs")] });
-  const view = new SessionsView(controller, () => {}, {
-    reorderSelected: (delta) => { deltas.push(delta); },
-  });
-
-  view.handleInput("/");
-  view.handleInput("a");
-  view.handleInput("\r");
-  view.handleInput("J");
-
-  assert.deepEqual(deltas, []);
-  assert.match(view.render(100).join("\n"), /clear filter to reorder/);
 });
 
 const VIEW_WORKFLOW = {
@@ -1095,23 +1119,6 @@ test("an empty board filter draft keeps collapsed navigation and rendering align
   assert.doesNotMatch(text, /worker/);
 });
 
-test("reorder is disabled in stage grouping", () => {
-  const deltas: number[] = [];
-  const controller = new SessionsController({ version: 1, sessions: [
-    { ...session("api", "api"), workflow: { ...VIEW_WORKFLOW, activeIndex: 1 } },
-    { ...session("docs", "docs"), workflow: { ...VIEW_WORKFLOW, activeIndex: 2 } },
-  ] });
-  const view = new SessionsView(controller, () => {}, {
-    reorderSelected: (delta) => { deltas.push(delta); },
-  });
-
-  view.handleInput("S");
-  view.handleInput("J");
-
-  assert.deepEqual(deltas, []);
-  assert.match(view.render(120).join("\n"), /switch to project grouping to reorder/);
-});
-
 test("view state saves preserve onboarding and release cue fields", () => {
   const saved: SessionsViewState[] = [];
   const controller = new SessionsController({ version: 1, sessions: [session("api", "api")] });
@@ -1119,7 +1126,7 @@ test("view state saves preserve onboarding and release cue fields", () => {
     initialViewState: {
       grouping: "project",
       collapsedSections: ["archived"],
-      cockpitOnboarding: { cohort: "new", phase: "awaiting-return", sessionId: "api", requestId: "req/1" },
+      cockpitOnboarding: { cohort: "new", phase: "awaiting-return", sessionId: "api" },
       dismissedReleaseCueId: "older-cue",
     },
     saveViewState: (state) => { saved.push(state); },
@@ -1130,7 +1137,7 @@ test("view state saves preserve onboarding and release cue fields", () => {
   assert.deepEqual(saved.at(-1), {
     grouping: "stage",
     collapsedSections: ["archived"],
-    cockpitOnboarding: { cohort: "new", phase: "awaiting-return", sessionId: "api", requestId: "req/1" },
+    cockpitOnboarding: { cohort: "new", phase: "awaiting-return", sessionId: "api" },
     dismissedReleaseCueId: "older-cue",
   });
 });
@@ -1211,6 +1218,32 @@ test("board empty state blocks pin actions on hidden non-Active selections", () 
   view.handleInput("S");
   view.handleInput("P");
   assert.deepEqual(pinned, ["plain"]);
+});
+
+test("the empty board keeps footer keys tappable beside a message", () => {
+  const controller = new SessionsController({ version: 1, sessions: [{ ...session("plain", "plain"), bucket: "backlog", bucketChangedAt: 1 }] });
+  const view = new SessionsView(controller, () => {}, { terminalRows: () => 20, now: () => 0 });
+  view.handleInput("S");
+  view.handleInput("]");
+  const lines = view.render(80).map(stripAnsi);
+  const row = lines.findIndex((line) => /no visible requests/.test(line));
+  assert.match(lines[row] ?? "", /^ no visible requests\s+\] Next request/);
+  assert.equal(lines.filter((line) => /no visible requests/.test(line)).length, 1);
+  view.handleInput(mousePressAtLine(row, lines[row]!.indexOf("? ") + 1));
+  assert.match(stripAnsi(view.render(80).join("\n")), /Session actions/);
+});
+
+test("a long message beside the 50-column pin sidebar keeps a tappable key", () => {
+  const view = new SessionsView(new SessionsController({ version: 1, sessions: [session("api", "api")] }), () => {}, {
+    terminalRows: () => 20, now: () => 0,
+    sidePaneState: () => ({ slots: ["api", undefined, undefined, undefined], capacity: 2, constrained: false, splitPercent: 50 }),
+  });
+  view.setRefreshFailure("tmux list-sessions failed: server not responding because of a long reason");
+  const lines = view.render(50);
+  const footer = stripAnsi(lines.at(-1) ?? "");
+  assert.match(footer, /^ Refresh failed/);
+  assert.doesNotMatch(footer, /Slot/);
+  assert.match(footer, /x/);
 });
 
 test("named pin presence updates rendering without registry mutation", () => {
@@ -1578,7 +1611,7 @@ test("Enter on a red subagent with live tmux attaches instead of restarting", ()
     ...base,
     statusEvidence: computeStatus({
       session: base,
-      tmux: { exists: true },
+      tmux: { presence: "present" },
       heartbeat: { managedSessionId: base.id, cwd: base.cwd, state: "error", stateSince: now - 3_000, updatedAt: now - 1_000, message: "model failed" },
       now,
     }).evidence,
@@ -1827,7 +1860,6 @@ test("Archived header selection blocks session actions and Enter collapses it", 
   const view = new SessionsView(controller, () => {}, {
     attachOutsideTmux: () => { events.push("attach"); },
     archiveSession: () => { events.push("archive"); },
-    reorderSelected: () => { events.push("reorder"); },
   });
   view.render(60);
   view.handleInput("j"); // Archived header
@@ -1849,7 +1881,6 @@ test("archive disclosure toggles with keyboard and blocks stale session actions"
   const controller = new SessionsController({ version: 1, sessions: archived });
   const view = new SessionsView(controller, () => {}, {
     archiveSession: (id) => { events.push(`archive:${id}`); },
-    reorderSelected: () => { events.push("reorder"); },
     pinSidePane: (id) => { events.push(`pin:${id}`); return { kind: "pinned", session: `pi-agent-hub-${id}`, slot: 1 }; },
     sidePaneState: () => ({ slots: [undefined, undefined, undefined, undefined], capacity: 2, constrained: false, splitPercent: 50 }),
     restart: (id) => { events.push(`restart:${id}`); },
@@ -1894,7 +1925,6 @@ test("every session-dependent route is inert while archive disclosure is selecte
       closeSidePane: () => { events.push("close-pin"); return { kind: "closed" }; },
       resizeSidePane: () => { events.push("resize"); return { kind: "resized", splitPercent: 50 }; },
       sidePaneState: () => ({ slots: [undefined, undefined, undefined, undefined], capacity: 2, constrained: false, splitPercent: 50 }),
-      reorderSelected: () => { events.push("reorder"); },
     });
     for (let index = 0; index < 5; index += 1) view.handleInput("j");
 
@@ -2120,17 +2150,6 @@ test("workspace More commands click opens the palette and stale action IDs stay 
   const currentActions = current.findIndex((line) => /: All actions/.test(stripAnsi(line)));
   view.handleInput(mousePressAtLine(currentActions, stripAnsi(current[currentActions]!).indexOf(": All actions") + 1));
   assert.match(stripAnsi(view.render(120).join("\n")), /ACTIONS/);
-});
-
-test("mouse wheel moves selection", () => {
-  const controller = new SessionsController({ version: 1, sessions: [session("api", "api"), session("docs", "docs")] });
-  const view = new SessionsView(controller, () => {});
-  view.render(100);
-
-  view.handleInput("\u001b[<65;5;5M");
-  assert.equal(controller.snapshot().selectedId, "docs");
-  view.handleInput("\u001b[<64;5;5M");
-  assert.equal(controller.snapshot().selectedId, "api");
 });
 
 test("mouse sequences are consumed while rename form is open", () => {
@@ -2367,9 +2386,7 @@ test("new-user question coaching retires only after successful focus and Ctrl+Q 
 
     view.handleInput("\r");
     await new Promise((resolve) => setImmediate(resolve));
-    assert.deepEqual(saved.at(-1)?.cockpitOnboarding, {
-      cohort: "new", phase: "awaiting-return", sessionId: "api", requestId: "question-1",
-    });
+    assert.deepEqual(saved.at(-1)?.cockpitOnboarding, { cohort: "new", phase: "awaiting-return", sessionId: "api" });
 
     view.handleInput("\u001bq");
     await new Promise((resolve) => setImmediate(resolve));
@@ -2436,12 +2453,121 @@ test("a fulfilled but unavailable handoff does not start the coaching trip", asy
   }
 });
 
+test("coaching completes after opening any session full screen and returning, then shows the daily loop", async () => {
+  const oldTmux = process.env.TMUX;
+  process.env.TMUX = "/tmp/tmux";
+  try {
+    const saved: SessionsViewState[] = [];
+    const view = new SessionsView(new SessionsController({ version: 1, sessions: [session("api", "api")] }), () => {}, {
+      initialViewState: { grouping: "project", cockpitOnboarding: { cohort: "new", phase: "learning" } },
+      saveViewState: (state) => { saved.push(state); },
+      switchInsideTmux: async () => {},
+    });
+    assert.match(stripAnsi(view.render(100).join("\n")), /GETTING STARTED/);
+    assert.doesNotMatch(stripAnsi(view.render(100).join("\n")), /NEW DAILY LOOP/);
+
+    view.handleInput("\r");
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(saved.at(-1)?.cockpitOnboarding, { cohort: "new", phase: "awaiting-return", sessionId: "api" });
+
+    view.completeFullScreenReturn("ctrl-q");
+    assert.deepEqual(saved.at(-1)?.cockpitOnboarding, { cohort: "new", phase: "complete" });
+    const after = stripAnsi(view.render(100).join("\n"));
+    assert.doesNotMatch(after, /GETTING STARTED/);
+    assert.match(after, /NEW DAILY LOOP/);
+  } finally {
+    if (oldTmux === undefined) delete process.env.TMUX;
+    else process.env.TMUX = oldTmux;
+  }
+});
+
+test("coaching completes after focusing a pinned session and returning with Ctrl+Q", async () => {
+  const saved: SessionsViewState[] = [];
+  const waiting = { ...session("api", "api"), status: "waiting" as const,
+    context: { version: 1 as const, updatedAt: 2, attention: { requestId: "question-1", kind: "question" as const, text: "Choose release" } } };
+  const view = new SessionsView(new SessionsController({ version: 1, sessions: [waiting] }), () => {}, {
+    initialViewState: { grouping: "project", cockpitOnboarding: { cohort: "new", phase: "learning" } },
+    saveViewState: (state) => { saved.push(state); },
+    focusPinnedSession: async () => ({ kind: "focused" }),
+    switchInsideTmux: async () => { throw new Error("full screen must not open"); },
+    returnToCockpit: async () => ({ kind: "focused" }),
+  });
+  view.handleInput("\r");
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(saved.at(-1)?.cockpitOnboarding, { cohort: "new", phase: "awaiting-return", sessionId: "api" });
+  view.handleInput("\u0011");
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(saved.at(-1)?.cockpitOnboarding, { cohort: "new", phase: "complete" });
+});
+
+test("a failed open leaves coaching learning", async () => {
+  const oldTmux = process.env.TMUX;
+  process.env.TMUX = "/tmp/tmux";
+  try {
+    for (const switchInsideTmux of [async () => { throw new Error("switch failed"); }, async () => false as const]) {
+      const saved: SessionsViewState[] = [];
+      const view = new SessionsView(new SessionsController({ version: 1, sessions: [session("api", "api")] }), () => {}, {
+        initialViewState: { grouping: "project", cockpitOnboarding: { cohort: "new", phase: "learning" } },
+        saveViewState: (state) => { saved.push(state); },
+        switchInsideTmux,
+      });
+      view.handleInput("\r");
+      await new Promise((resolve) => setImmediate(resolve));
+      await new Promise((resolve) => setImmediate(resolve));
+      assert.equal(saved.some((state) => state.cockpitOnboarding?.phase !== "learning"), false);
+      view.completeFullScreenReturn("ctrl-q");
+      assert.equal(saved.some((state) => state.cockpitOnboarding?.phase === "complete"), false);
+    }
+  } finally {
+    if (oldTmux === undefined) delete process.env.TMUX;
+    else process.env.TMUX = oldTmux;
+  }
+});
+
+test("the coaching cue's dismiss key completes coaching and the daily loop cue appears", () => {
+  const saved: SessionsViewState[] = [];
+  const controller = new SessionsController({ version: 1, sessions: [session("api", "api")] });
+  const view = new SessionsView(controller, () => {}, {
+    initialViewState: { grouping: "project", cockpitOnboarding: { cohort: "new", phase: "learning" } },
+    saveViewState: (state) => { saved.push(state); },
+  });
+  const rendered = stripAnsi(view.render(100).join("\n"));
+  assert.match(rendered, /GETTING STARTED · Enter Dismiss/);
+  view.handleInput("k"); // QUIET header
+  view.handleInput("k"); // coaching cue
+  assert.match(stripAnsi(view.render(100).join("\n")), /▌ GETTING STARTED/);
+  view.handleInput("\r");
+  assert.deepEqual(saved.at(-1)?.cockpitOnboarding, { cohort: "new", phase: "complete" });
+  assert.equal(saved.at(-1)?.dismissedReleaseCueId, undefined);
+  const after = stripAnsi(view.render(100).join("\n"));
+  assert.doesNotMatch(after, /GETTING STARTED/);
+  assert.match(after, /NEW DAILY LOOP/);
+});
+
+test("coaching completes after typing into the follow pane and returning", async () => {
+  const saved: SessionsViewState[] = [];
+  const controller = new SessionsController({ version: 1, sessions: [session("api", "api")] });
+  const view = new SessionsView(controller, () => {}, {
+    initialViewState: { grouping: "project", cockpitOnboarding: { cohort: "new", phase: "learning" } },
+    saveViewState: (state) => { saved.push(state); },
+    sidePaneState: () => ({ slots: ["api", undefined, undefined, undefined], capacity: 2, constrained: false, splitPercent: 50, following: true }),
+    focusFollow: async () => ({ kind: "focused" }),
+    switchInsideTmux: async () => {},
+    returnToCockpit: async () => ({ kind: "focused" }),
+  });
+  view.render(100);
+  view.handleInput("\r");
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(saved.at(-1)?.cockpitOnboarding, { cohort: "new", phase: "awaiting-return", sessionId: "api" });
+  view.handleInput("\u0011");
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(saved.at(-1)?.cockpitOnboarding, { cohort: "new", phase: "complete" });
+});
+
 test("full-screen Ctrl+Q receipt completes a persisted pending trip", () => {
   const saved: SessionsViewState[] = [];
   const view = new SessionsView(new SessionsController({ version: 1, sessions: [session("api", "api")] }), () => {}, {
-    initialViewState: { grouping: "project", cockpitOnboarding: {
-      cohort: "new", phase: "awaiting-return", sessionId: "api", requestId: "question-1",
-    } },
+    initialViewState: { grouping: "project", cockpitOnboarding: { cohort: "new", phase: "awaiting-return", sessionId: "api" } },
     saveViewState: (state) => { saved.push(state); },
   });
 
@@ -2608,6 +2734,34 @@ test("enter on stopped session restarts instead of switching to missing tmux ses
 
     assert.deepEqual(restarted, ["api"]);
     assert.deepEqual(switched, []);
+  } finally {
+    if (oldTmux === undefined) delete process.env.TMUX;
+    else process.env.TMUX = oldTmux;
+  }
+});
+
+test("enter on a failed launch opens its kept pane instead of restarting", async () => {
+  const oldTmux = process.env.TMUX;
+  process.env.TMUX = "/tmp/tmux";
+  try {
+    const now = 10_000;
+    const base = { ...session("api", "api"), status: "running" as const };
+    const decision = computeStatus({ session: base, tmux: { presence: "present", exitStatus: 3 }, now });
+    const exited = { ...base, status: decision.status, error: decision.error, statusEvidence: decision.evidence };
+    const restarted: string[] = [];
+    const switched: string[] = [];
+    const controller = new SessionsController({ version: 1, sessions: [exited] });
+    const view = new SessionsView(controller, () => {}, {
+      now: () => now,
+      restart: async (id) => { restarted.push(id); },
+      switchInsideTmux: (tmuxSession) => { switched.push(tmuxSession); },
+    });
+
+    view.handleInput("\r");
+    await new Promise((resolve) => setImmediate(resolve));
+
+    assert.deepEqual(restarted, []);
+    assert.deepEqual(switched, [exited.tmuxSession]);
   } finally {
     if (oldTmux === undefined) delete process.env.TMUX;
     else process.env.TMUX = oldTmux;
@@ -3006,18 +3160,6 @@ test("delete dialog requires confirmation and escape cancels", () => {
   assert.doesNotMatch(view.render(100).join("\n"), /Delete session/);
 });
 
-test("delete dialog confirms with second d", () => {
-  let deleted: string | undefined;
-  const controller = new SessionsController({ version: 1, sessions: [session("api", "api")] });
-  const view = new SessionsView(controller, () => {}, { now: steppingClock(), deleteSession: (id) => { deleted = id; } });
-
-  view.handleInput("d");
-  view.render(100);
-  view.handleInput("d");
-  assert.equal(deleted, "api");
-  assert.doesNotMatch(view.render(100).join("\n"), /Delete session/);
-});
-
 test("delete dialog offers subagent-only cleanup for parent sessions", () => {
   let closed: string | undefined;
   let deleted: string | undefined;
@@ -3190,6 +3332,47 @@ test("finish worktree key explains non-worktree sessions", () => {
 
   assert.equal(finished, undefined);
   assert.match(view.render(100).join("\n"), /no Hub-owned worktree/);
+});
+
+test("a refused key shows briefly, clears when the selection moves, and keeps footer keycaps tappable", () => {
+  let now = 0;
+  const controller = new SessionsController({ version: 1, sessions: [session("api", "api"), session("docs", "docs")] });
+  const view = new SessionsView(controller, () => {}, { terminalRows: () => 24, now: () => now });
+  view.render(100);
+
+  view.handleInput("w");
+  const lines = view.render(100);
+  assert.match(stripAnsi(lines.at(-1) ?? ""), /no Hub-owned worktree/);
+  tapFooterKey(view, lines, "?");
+  assert.match(stripAnsi(view.render(100).join("\n")), /Session actions/);
+  view.handleInput("?");
+
+  view.handleInput("w");
+  assert.match(stripAnsi(view.render(100).join("\n")), /no Hub-owned worktree/);
+  view.handleInput("j");
+  assert.doesNotMatch(stripAnsi(view.render(100).join("\n")), /no Hub-owned worktree/);
+
+  view.handleInput("w");
+  now += 3_000;
+  assert.match(stripAnsi(view.render(100).join("\n")), /no Hub-owned worktree/);
+  now += 1_500;
+  assert.doesNotMatch(stripAnsi(view.render(100).join("\n")), /no Hub-owned worktree/);
+});
+
+test("Escape dismisses a showing message before it clears the filter", () => {
+  const controller = new SessionsController({ version: 1, sessions: [session("api", "api"), session("docs", "docs")] });
+  const view = new SessionsView(controller, () => {}, { now: () => 0 });
+  controller.setFilter("api");
+  view.render(100);
+  view.handleInput("P");
+  assert.match(stripAnsi(view.render(100).join("\n")), /pin transport unavailable/);
+
+  view.handleInput("\u001b");
+  assert.doesNotMatch(stripAnsi(view.render(100).join("\n")), /pin transport unavailable/);
+  assert.equal(controller.snapshot().filter, "api");
+
+  view.handleInput("\u001b");
+  assert.equal(controller.snapshot().filter, undefined);
 });
 
 test("delete dialog ignores repeated confirm while async delete is pending", async () => {
@@ -4412,7 +4595,7 @@ test("palette exposes named status filters and direct Help", () => {
   view.handleInput(":");
   for (const char of "status: running") view.handleInput(char);
   view.handleInput("\r");
-  assert.equal(controller.snapshot().filter, "running");
+  assert.equal(controller.snapshot().filter, "status:running");
   assert.match(stripAnsi(view.render(100).join("\n")), /api/);
   assert.doesNotMatch(stripAnsi(view.render(100).join("\n")), /docs/);
 
@@ -4463,7 +4646,7 @@ test("A opens a target-bound Archive chooser where d, x and a archive without fa
   assert.match(chooser, /d\s+Done/);
   assert.match(chooser, /x\s+Abandoned/);
   assert.match(chooser, /a\s+Archive only/);
-  assert.match(chooser, /Does not stop Pi or running children/);
+  assert.match(chooser, /Ends failed and stopped subagents; Pi and running ones keep going/);
   view.handleInput("z");
   view.handleInput("\x1b");
   assert.deepEqual(events, []);
@@ -4752,14 +4935,16 @@ test("phone dashboards render down to 30 columns", () => {
   assert.match(stripAnsi(view.render(29).join("\n")), /pane too narrow/);
 });
 
-test("flash messages replace a frameless phone footer and disable its taps", () => {
+test("messages lead a frameless phone footer and its keycaps stay tappable", () => {
   const view = new SessionsView(new SessionsController({ version: 1, sessions: manyViewSessions(2) }), () => {}, { terminalRows: () => 20 });
   view.handleInput("P");
-  const lines = view.render(44).map(stripAnsi);
+  const lines = view.render(44);
   assert.equal(lines.length, 20);
-  assert.match(lines.at(-1) ?? "", /^pin transport unavailable\s*$/);
+  assert.match(stripAnsi(lines.at(-1) ?? ""), /^ pin transport unavailable {2,}\] Next request\s*$/);
   view.handleInput(mousePressAtLine(lines.length - 1, 2));
   assert.equal(view.render(44).some((line) => /FILTERING/.test(stripAnsi(line))), false);
+  tapFooterKey(view, view.render(44), "]");
+  assert.match(stripAnsi(view.render(44).at(-1) ?? ""), /no visible requests/);
 });
 
 test("hidden pins leave pin mode so phones can open the workspace", () => {

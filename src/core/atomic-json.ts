@@ -1,9 +1,13 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
-import { dirname } from "node:path";
+import { mkdir, open, readdir, readFile, rename, rmdir, unlink, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
 
 export interface JsonStore<T> {
   path: string;
+  /** Lock directory for `updateStore`; defaults to `${path}.lock`. */
+  lockPath?: string;
+  /** Fsync each write and keep the replaced valid file as `${path}.prev`. */
+  durable?: boolean;
   empty: () => T;
   parse?: (value: T) => T;
   snapshot?: (value: T) => string;
@@ -27,21 +31,114 @@ export async function readJsonOr<T>(path: string, fallback: T, signal?: AbortSig
   }
 }
 
-export async function writeJsonAtomic(path: string, value: unknown): Promise<void> {
-  await mkdir(dirname(path), { recursive: true });
+export async function writeJsonAtomic(path: string, value: unknown, options: { durable?: boolean } = {}): Promise<void> {
+  await writeTextAtomic(path, `${JSON.stringify(value, null, 2)}\n`, options.durable ?? false);
+}
+
+async function writeTextAtomic(path: string, text: string, durable: boolean): Promise<void> {
+  const dir = dirname(path);
+  await mkdir(dir, { recursive: true });
   const tmp = `${path}.${process.pid}.${Date.now()}.${randomUUID()}.tmp`;
-  await writeFile(tmp, `${JSON.stringify(value, null, 2)}\n`, "utf8");
+  if (!durable) {
+    await writeFile(tmp, text, "utf8");
+    await rename(tmp, path);
+    return;
+  }
+  // Without both syncs a power loss can persist the rename before the data and leave an empty file.
+  const file = await open(tmp, "w");
+  try {
+    await file.writeFile(text, "utf8");
+    await file.sync();
+  } finally {
+    await file.close();
+  }
   await rename(tmp, path);
+  const directory = await open(dir, "r");
+  try {
+    await directory.sync();
+  } finally {
+    await directory.close();
+  }
+}
+
+const prevPath = (path: string) => `${path}.prev`;
+
+async function readStore<T>(store: JsonStore<T>): Promise<{ value: T; text?: string }> {
+  let text: string;
+  try {
+    text = await readFile(store.path, "utf8");
+  } catch (error) {
+    if (!isErrno(error, "ENOENT")) throw error;
+    const value = store.empty();
+    return { value: store.parse ? store.parse(value) : value };
+  }
+  try {
+    if (!text.trim()) throw new Error("the file is empty");
+    const value = JSON.parse(text) as T;
+    return { value: store.parse ? store.parse(value) : value, text };
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    const previous = store.durable ? ` The previous copy is ${prevPath(store.path)}; nothing was restored automatically.` : "";
+    throw new Error(`Cannot read ${store.path}: ${reason}.${previous}`);
+  }
 }
 
 export async function loadStore<T>(store: JsonStore<T>): Promise<T> {
-  const value = await readJsonOr<T>(store.path, store.empty());
-  return store.parse ? store.parse(value) : value;
+  return (await readStore(store)).value;
 }
 
-export async function withFileLock<T>(path: string, fn: () => Promise<T>, timeoutMs = 5000): Promise<T> {
-  await mkdir(dirname(path), { recursive: true });
-  const lockDir = `${path}.lock`;
+export const OWNER = /^(\d+)\.[\da-f-]{36}\.owner$/;
+
+export function processIsAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return !isErrno(error, "ESRCH");
+  }
+}
+
+/**
+ * Removes a lock whose every owner file names a dead process. A lock without an owner file
+ * (another program's, or one still being published) is never removed. `unlink` fails for all but
+ * one recoverer, and only that one removes the directory, so it can never remove a newer lock.
+ */
+async function recoverDeadLock(lockDir: string): Promise<{ recovered: boolean; owners: string[] }> {
+  let owners: string[];
+  try {
+    owners = await readdir(lockDir);
+  } catch (error) {
+    if (isErrno(error, "ENOENT")) return { recovered: true, owners: [] };
+    throw error;
+  }
+  const pids = owners.map((owner) => Number(OWNER.exec(owner)?.[1]));
+  if (!owners.length || pids.some((pid) => !Number.isSafeInteger(pid) || pid <= 0 || processIsAlive(pid))) return { recovered: false, owners };
+  try {
+    for (const owner of owners) await unlink(join(lockDir, owner));
+    await rmdir(lockDir);
+  } catch (error) {
+    if (isErrno(error, "ENOENT") || isErrno(error, "ENOTEMPTY") || isErrno(error, "EEXIST")) return { recovered: false, owners };
+    throw error;
+  }
+  return { recovered: true, owners };
+}
+
+function lockTimeout(lockDir: string, owners: string[]): Error {
+  const pid = owners.map((owner) => OWNER.exec(owner)?.[1]).find(Boolean);
+  const holder = pid
+    ? `held by process ${pid}`
+    : "no owner recorded; if no pi-hub or pi-tmux-subagents process is writing, remove the directory";
+  return new Error(`Timed out waiting for file lock: ${lockDir} (${holder})`);
+}
+
+export function withFileLock<T>(path: string, fn: () => Promise<T>, timeoutMs = 5000): Promise<T> {
+  return withLockDir(`${path}.lock`, fn, timeoutMs);
+}
+
+/** Holds `lockDir` with a `<pid>.<uuid>.owner` file inside, taking it over only from a dead owner. */
+export async function withLockDir<T>(lockDir: string, fn: () => Promise<T>, timeoutMs = 5000): Promise<T> {
+  await mkdir(dirname(lockDir), { recursive: true });
+  const ownerFile = join(lockDir, `${process.pid}.${randomUUID()}.owner`);
   const started = Date.now();
   while (true) {
     try {
@@ -49,14 +146,24 @@ export async function withFileLock<T>(path: string, fn: () => Promise<T>, timeou
       break;
     } catch (error) {
       if (!isErrno(error, "EEXIST")) throw error;
-      if (Date.now() - started > timeoutMs) throw new Error(`Timed out waiting for file lock: ${lockDir}`);
+      const { recovered, owners } = await recoverDeadLock(lockDir);
+      if (recovered) continue;
+      if (Date.now() - started > timeoutMs) throw lockTimeout(lockDir, owners);
       await new Promise((resolve) => setTimeout(resolve, 25));
     }
   }
   try {
+    await writeFile(ownerFile, "", { flag: "wx" });
+  } catch (error) {
+    await rmdir(lockDir).catch(() => {});
+    throw error;
+  }
+  try {
     return await fn();
   } finally {
-    await rm(lockDir, { recursive: true, force: true });
+    // A missing token means someone else removed this lock; the directory may now be another holder's.
+    const owned = await unlink(ownerFile).then(() => true, (error: unknown) => { if (isErrno(error, "ENOENT")) return false; throw error; });
+    if (owned) await rmdir(lockDir).catch((error: unknown) => { if (!isErrno(error, "ENOENT")) throw error; });
   }
 }
 
@@ -64,12 +171,14 @@ export async function updateStore<T>(
   store: JsonStore<T>,
   mutate: (value: T) => T | void | Promise<T | void>,
 ): Promise<T> {
-  return withFileLock(store.path, async () => {
-    const value = await loadStore(store);
+  return withLockDir(store.lockPath ?? `${store.path}.lock`, async () => {
+    const { value, text } = await readStore(store);
     const before = store.snapshot?.(value);
     const next = (await mutate(value)) ?? value;
     if (before !== undefined && before === store.snapshot?.(next)) return next;
-    await writeJsonAtomic(store.path, next);
+    // The copy is the exact text just parsed, written durably like the registry itself.
+    if (store.durable && text !== undefined) await writeTextAtomic(prevPath(store.path), text, true);
+    await writeJsonAtomic(store.path, next, { durable: store.durable });
     return next;
   });
 }

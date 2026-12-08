@@ -54,7 +54,7 @@ function observedRuntimeSession(session: ManagedSession, observation: SessionObs
   if (!observation) return session;
   const computed = computeStatus({
     session,
-    tmux: { exists: observation.presence === "present", error: observation.error },
+    tmux: observation,
     heartbeat: observation.heartbeat,
     now,
   });

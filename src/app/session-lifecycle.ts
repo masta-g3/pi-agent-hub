@@ -18,7 +18,7 @@ import { nextUpdatedAt } from "../core/session-version.js";
 import { nameCommandPath } from "../core/name-command.js";
 import { nextOrderInGroup } from "../core/session-order.js";
 import { isSubagentSession, sessionCascadeIds } from "../core/session-tree.js";
-import { configureManagedSessionStatusBar, killSession, newSession, sessionExists, shellQuote } from "../core/tmux.js";
+import { configureManagedSessionStatusBar, EXIT_STATUS_OPTION, killSession, newSession, sessionExists, shellQuote } from "../core/tmux.js";
 import { loadManagedSessionTheme } from "../tui/theme.js";
 import type { ManagedSession, ManagedWorktree, SessionsRegistry, WorktreeLifecycleOutcome, WorktreeLifecycleRepository, WorktreeLifecycleSnapshot } from "../core/types.js";
 
@@ -220,6 +220,7 @@ async function restartManagedSessionFreshImpl(id: string, expected?: ExpectedSes
         ...(session.piSessionId ? { rejectedWorktreePiSessionId: session.piSessionId } : {}),
         worktreeLifecycle: session.worktreeOwnedByHub === true ? session.worktreeLifecycle : undefined,
         acknowledgedAt: undefined,
+        dismissedRequestId: undefined,
         error: undefined,
         activeTheme: undefined,
         closure: undefined,
@@ -245,10 +246,12 @@ async function forkManagedSessionImpl(sourceId: string, input: ForkInput = {}): 
   });
   // Checked again after the read-only preparation, right before the workspace is written.
   if (input.expected) assertExpectedSession(await loadRegistry(), sourceId, input.expected, false);
-  record = await ensureMultiRepoWorkspace(record);
-  // Read before the last check, so nothing but the launch follows it.
-  const prelude = input.expected ? await effectiveSessionPrelude() : undefined;
+  const compactAttemptId = input.compact ? randomUUID() : undefined;
+  // Until the launch succeeds a failure leaves nothing, as create does: no row, no workspace, no tmux session.
   try {
+    record = await ensureMultiRepoWorkspace(record);
+    // Read before the last check, so nothing but the launch follows it.
+    const prelude = await effectiveSessionPrelude();
     await updateRegistry((latest) => {
       // Checked again with the record's registration: nothing is launched for a source another process replaced.
       assertExpectedSession(latest, sourceId, input.expected, false);
@@ -258,24 +261,25 @@ async function forkManagedSessionImpl(sourceId: string, input: ForkInput = {}): 
       record.order = nextOrderInGroup(latest.sessions, record.group);
       return { ...latest, sessions: [...latest.sessions, record] };
     });
+    const piArgs = buildPiArgs({ extensionPath: extensionPath(), forkFrom: sourceFile, name: record.title });
+    await newSession({
+      name: record.tmuxSession,
+      cwd: effectiveSessionCwd(record),
+      command: managedPiCommand({ piArgs, prelude }),
+      env: {
+        [SESSION_ID_ENV]: record.id,
+        [STATE_ENV]: sessionsStateDir(),
+        [PRIMARY_CWD_ENV]: record.cwd,
+        ...(compactAttemptId ? { [FORK_COMPACT_ENV]: compactAttemptId } : {}),
+      },
+    });
   } catch (error) {
-    // A refused guarded fork leaves nothing: not even the new record's multi-repo workspace.
-    if (error instanceof SessionTargetChanged) await removeMultiRepoWorkspace(record);
+    // The launch is the last step here: a failed new-session owns no tmux session, and one by that name is someone else's.
+    const rollbackError = await rollbackStartedRecord(record, false).catch((cleanupError: unknown) => cleanupError);
+    if (rollbackError) throw new Error(`${errorMessage(error)}; rollback failed: ${errorMessage(rollbackError)}`);
     throw error;
   }
-  const piArgs = buildPiArgs({ extensionPath: extensionPath(), forkFrom: sourceFile, name: record.title });
-  const compactAttemptId = input.compact ? randomUUID() : undefined;
-  await newSession({
-    name: record.tmuxSession,
-    cwd: effectiveSessionCwd(record),
-    command: managedPiCommand({ piArgs, prelude: input.expected ? prelude : await effectiveSessionPrelude() }),
-    env: {
-      [SESSION_ID_ENV]: record.id,
-      [STATE_ENV]: sessionsStateDir(),
-      [PRIMARY_CWD_ENV]: record.cwd,
-      ...(compactAttemptId ? { [FORK_COMPACT_ENV]: compactAttemptId } : {}),
-    },
-  });
+  // The fork exists from here: a later failure (status bar, compaction) keeps it.
   input.started?.(record);
   await configureManagedSessionStatusBar({ name: record.tmuxSession, title: record.title, cwd: record.cwd, theme: await loadManagedSessionTheme(record) });
   if (compactAttemptId) await waitForForkCompaction(record.id, compactAttemptId);
@@ -298,10 +302,12 @@ async function waitForForkCompaction(sessionId: string, attemptId: string): Prom
   throw new Error(`fork compaction timed out for ${sessionId} (last phase: ${phase ?? "none"})`);
 }
 
-async function rollbackStartedRecord(record: ManagedSession): Promise<void> {
+/** `launched: false` skips tmux entirely, for a fork whose launch never succeeded. */
+async function rollbackStartedRecord(record: ManagedSession, launched = true): Promise<void> {
   const errors: unknown[] = [];
   try {
-    if (await sessionExists(record.tmuxSession)) await killSession(record.tmuxSession);
+    // Exact name: a prefix match must never kill another session.
+    if (launched && await sessionExists(`=${record.tmuxSession}`)) await killSession(`=${record.tmuxSession}`);
   } catch (error) {
     errors.push(error);
   }
@@ -426,6 +432,16 @@ async function deleteManagedSubagentSessionsImpl(id: string, options: DeleteMana
   const sessions = registry.sessions.filter((item) => ids.has(item.id));
   await removeSessions(sessions, path, env);
   return { id: session.id, title: session.title, count: sessions.length };
+}
+
+// The dashboard picks idle children from live status; only subagent rows still present are closed.
+async function closeSubagentRowsImpl(ids: readonly string[], options: DeleteManagedSessionOptions = {}): Promise<number> {
+  const env = options.env ?? process.env;
+  const path = registryPath(env);
+  const wanted = new Set(ids);
+  const sessions = (await loadRegistry(path)).sessions.filter((item) => wanted.has(item.id) && isSubagentSession(item));
+  await removeSessions(sessions, path, env);
+  return sessions.length;
 }
 
 export function resolveSession(registry: import("../core/types.js").SessionsRegistry, id: string | undefined): ManagedSession {
@@ -633,18 +649,33 @@ function lifecycleSnapshot(session: ManagedSession, repositories: WorktreeLifecy
   };
 }
 
+/**
+ * The managed launch: Pi, after the optional prelude in the user's login shell. A clean exit closes the tmux
+ * session; a non-zero one (Pi's or the prelude's) records its status on the session's `@pi_hub_exit` option and
+ * keeps the pane, with its output, until a key is pressed. The wrapper is POSIX `sh` run by `/bin/sh`, so the
+ * user's login shell only ever runs the prelude script, and Pi stays in the pane's foreground process group.
+ */
 export function managedPiCommand(input: { piArgs: string[]; prelude?: string; shell?: string }): string {
   const piCommand = `pi ${input.piArgs.map(shellQuote).join(" ")}`;
   const prelude = input.prelude?.trim();
-  if (!prelude) return piCommand;
   const shell = input.shell || process.env.SHELL || "/bin/sh";
-  const script = [
-    prelude,
-    "__pi_agent_hub_prelude_status=$?",
-    "if [ $__pi_agent_hub_prelude_status -ne 0 ]; then exit $__pi_agent_hub_prelude_status; fi",
-    `exec ${piCommand}`,
-  ].join("\n");
-  return `${shellQuote(shell)} -lc ${shellQuote(script)}`;
+  const run = prelude
+    ? `${shellQuote(shell)} -lc ${shellQuote([
+      prelude,
+      "__pi_agent_hub_prelude_status=$?",
+      "if [ $__pi_agent_hub_prelude_status -ne 0 ]; then exit $__pi_agent_hub_prelude_status; fi",
+      `exec ${piCommand}`,
+    ].join("\n"))}`
+    : piCommand;
+  // The command to run arrives as the wrapper's arguments, so it keeps its own quoting.
+  const wrapper = [
+    "\"$@\"",
+    "status=$?",
+    // A crashed Pi can leave the tty raw, where Enter sends CR and `read` would never return.
+    `if [ $status -ne 0 ]; then tmux set-option -t "$TMUX_PANE" ${EXIT_STATUS_OPTION} $status; stty sane 2>/dev/null; echo; echo "Pi exited with status $status. Press Enter to close."; read -r key; fi`,
+    "exit $status",
+  ].join("; ");
+  return `/bin/sh -c ${shellQuote(wrapper)} pi-agent-hub ${run}`;
 }
 
 export async function addManagedSession(input: SessionInput): Promise<ManagedSession> {
@@ -680,6 +711,10 @@ export async function deleteManagedSession(id: string, options: DeleteManagedSes
 
 export async function deleteManagedSubagentSessions(id: string, options: DeleteManagedSessionOptions = {}): Promise<DeletedSubagentSessions> {
   return withLifecycleContext("delete managed subagents", id, () => deleteManagedSubagentSessionsImpl(id, options));
+}
+
+export async function closeSubagentRows(ids: readonly string[], options: DeleteManagedSessionOptions = {}): Promise<number> {
+  return withLifecycleContext("close idle subagents", ids.join(","), () => closeSubagentRowsImpl(ids, options));
 }
 
 export async function finishWorktreeSession(id: string, options: FinishWorktreeSessionOptions = {}): Promise<FinishedWorktreeSession> {

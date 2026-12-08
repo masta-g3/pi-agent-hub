@@ -94,6 +94,20 @@ test("rows carry the exact write target, request, step, status line and subagent
   assert.equal("statusLine" in running, false);
 });
 
+test("a Pi that stopped reporting shows \"not reporting\" after a request or fault, like the dashboard", () => {
+  const evidence = (updatedAt: number): RuntimeSession["statusEvidence"] => ({
+    observedAt: NOW, reason: "heartbeat-stale", tmux: { state: "present" },
+    heartbeat: { freshness: "stale", state: "running", updatedAt }, acknowledgement: { state: "not-applicable" }, workflow: { source: "absent" },
+  });
+  const rows = new Map(buildInboxSnapshot([
+    session("hung", { status: "running", statusEvidence: evidence(NOW - 180_000), activity: { current: { tool: "bash", detail: "npm test", at: NOW - 200_000 }, calls: 1 } }),
+    session("failing", { status: "error", error: "provider down", statusEvidence: evidence(NOW - 180_000) }),
+  ], NOW).tiers.flatMap((tier) => tier.sessions).map((row) => [row.id, row]));
+  assert.deepEqual(rows.get("hung")!.line, { label: "STALE", text: "not reporting 3m" });
+  assert.equal(rows.get("hung")!.status, "running");
+  assert.deepEqual(rows.get("failing")!.line, { label: "ERR", text: "provider down", tone: "fault" });
+});
+
 test("a dismissed request is not shown and a stopped row cannot be written to", () => {
   const dismissed = asking("ask", {}, { status: "idle", acknowledgedAt: 20, dismissedRequestId: "req-ask" });
   const stopped = session("stopped", { status: "stopped", piSessionId: "pi", interaction: { version: 1, instanceId: "inst" } });
@@ -102,6 +116,20 @@ test("a dismissed request is not shown and a stopped row cannot be written to", 
   assert.equal(rows.find((row) => row.id === "ask")!.attention, undefined);
   assert.equal(rows.find((row) => row.id === "stopped")!.canInteract, false);
   assert.equal(snapshot.requestCount, 0);
+});
+
+test("list and detail rows carry the dashboard's unread value", () => {
+  const sessions = [
+    asking("blocker", { kind: "blocked" }, { status: "idle", acknowledgedAt: 50 }),
+    session("read", { status: "idle", acknowledgedAt: 50 }),
+    asking("dismissed", { kind: "ready" }, { status: "idle", acknowledgedAt: 50, dismissedRequestId: "req-dismissed" }),
+    session("ended", { status: "waiting", acknowledgedAt: 50 }),
+  ];
+  const rows = buildInboxSnapshot(sessions, NOW).tiers.flatMap((tier) => tier.sessions);
+  const unread = (id: string) => rows.find((row) => row.id === id)!.unread;
+  assert.deepEqual(["blocker", "read", "dismissed", "ended"].map(unread), [true, false, false, true]);
+  assert.equal(inboxDetail(sessions, "blocker", NOW)!.session.unread, true);
+  assert.equal(inboxDetail(sessions, "read", NOW)!.session.unread, false);
 });
 
 test("a subagent request is counted on its owner, not listed", () => {

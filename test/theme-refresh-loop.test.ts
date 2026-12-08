@@ -139,3 +139,26 @@ test("theme refresh loop does not apply in-flight themes after stop", async () =
 
   assert.deepEqual(applied, []);
 });
+
+test("theme refresh loop polls at most once per 5 s and never while suspended (dashboard unfocused)", (t) => {
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  let loads = 0;
+  let unfocused = false;
+  const stop = startThemeRefreshLoop({
+    initialTheme: darkTheme,
+    suspended: () => unfocused,
+    load: async () => { loads += 1; return darkTheme; },
+    apply: () => {},
+  });
+  try {
+    t.mock.timers.tick(4_999);
+    assert.equal(loads, 0);
+    t.mock.timers.tick(1);
+    assert.equal(loads, 1);
+    unfocused = true;
+    t.mock.timers.tick(20_000);
+    assert.equal(loads, 1);
+  } finally {
+    stop();
+  }
+});

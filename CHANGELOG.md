@@ -46,6 +46,12 @@ Use this section while developing. Move entries into a versioned section before 
 - Keep the dashboard responsive while compact forks prepare; expose retry and cancellation for failed preparation.
 - Send configured commands through Pi's guarded input pipeline instead of simulated keystrokes.
 - Require Pi 0.99.x (0.99.2 minimum); the dashboard uses pi-tui `TuiMainScreen`.
+- Remove `K`/`J` and `Shift+↑`/`Shift+↓` manual row reordering; rows sort by priority and activity alone. These keys are no longer reserved, so configured dashboard shortcuts may use them.
+- Rank `:` palette results by name: a name that starts with the search, then a name word, then other matches, so `stop` finds **Stop turn** and `comp` finds **Compact** first.
+- The palette's **Status:** and **Group:** filters apply exact `status:` and `group:` tokens (quote a group with spaces: `group:"my api"`), which combine with text and `lifecycle:` and are saved with the filter.
+- First-run coaching ends after the first open and return of any session, or with the `GETTING STARTED` cue's `Enter Dismiss`; the daily-loop cue follows.
+- An unavailable key's reason shows in the footer for about four seconds or until the selection moves, and footer keys stay tappable while any message shows. The first `Esc` dismisses a message; the next clears the filter. Choosing a filtered-out session from `:` clears and saves the filter and says so.
+- Help explains the five Status tiers, the header meter and request kinds in plain words.
 - Removed unused public exports `McpTool`, `PiToolDefinition`, `buildPiCommand`, `sessionDir`, `tmuxMissing`, and `mcpCatalogPath`; removed the unused singular worktree-removal wrapper. The SemVer decision for the narrowed package surface remains deferred to publishing.
 
 ### Fixed
@@ -53,6 +59,7 @@ Use this section while developing. Move entries into a versioned section before 
 - Stop intercepting `Alt+↑`/`Alt+↓` while pins are open, so Pi's `Alt+↑` edits the last queued message again. Spatial focus keeps `Alt+←`/`Alt+→`.
 - Resolve pin focus through live pane identity instead of stale slot targets.
 - Keep fresh attention requests visible after earlier requests were acknowledged.
+- Stop losing registry rows when Hub and `pi-tmux-subagents` write at once: both lock `registry.lock` again. A lock left by a crashed Hub process no longer blocks writes, a failing refresh shows `Refresh failed: …` in the dashboard, and an unreadable `registry.json` names itself and its `registry.json.prev` copy. After upgrading, restart every dashboard and `pi-hub web`.
 
 ## 1.2.0 - 2026-05-26
 

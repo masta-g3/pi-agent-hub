@@ -583,6 +583,29 @@ test("every item shape the conversation reader produces passes the request path,
   } finally { await f.close(); }
 });
 
+test("a read whose since names the newest page answers unchanged without items, and any change returns the page", async () => {
+  const at = "2026-11-28T18:00:00.000Z";
+  const branch: unknown[] = [{ type: "message", id: "u1", timestamp: at, message: { role: "user", content: "start" } }];
+  const f = await fixture({ getBranch: () => branch });
+  type Read = { branchId: string; revision: string; unchanged?: true; items?: unknown[] };
+  try {
+    const first = await f.request({ kind: "read", limit: 20 }) as Read;
+    const since = `${first.branchId}:${first.revision}`;
+    assert.deepEqual(await f.request({ kind: "read", limit: 20, since }), { branchId: first.branchId, revision: first.revision, unchanged: true });
+    branch.push({ type: "message", id: "a1", timestamp: at, message: { role: "assistant", content: "reply" } });
+    const changed = await f.request({ kind: "read", limit: 20, since }) as Read;
+    assert.equal(changed.unchanged, undefined);
+    assert.deepEqual(changed.items!.map((item) => (item as { id: string }).id), ["u1", "a1"]);
+    // A token from a branch the session has left is answered with the newest page, not refused.
+    f.server.branchChanged();
+    const moved = await f.request({ kind: "read", limit: 20, since: `${changed.branchId}:${changed.revision}` }) as Read;
+    assert.notEqual(moved.branchId, changed.branchId);
+    assert.equal(moved.items!.length, 2);
+    // since names the newest page only: it never travels with an older-page cursor.
+    assert.equal(parseInteractionRequest({ ...f.server.target, version: 1, id: "r", kind: "read", before: "u1", since }), undefined);
+  } finally { await f.close(); }
+});
+
 test("a read-only bridge answers state, read and identify, and rejects every write kind without calling Pi", async () => {
   const f = await fixture({ readOnly: true, isIdle: () => false });
   try {

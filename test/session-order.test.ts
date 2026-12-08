@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { assignGroupOrder, nextOrderInGroup, orderedSessions } from "../src/core/session-order.js";
+import { nextOrderInGroup, orderedSessions } from "../src/core/session-order.js";
 import type { ManagedSession } from "../src/core/types.js";
 
 function session(id: string, group = "default", order?: number, status: ManagedSession["status"] = "idle", lastActivityAt?: number): ManagedSession {
@@ -28,10 +28,11 @@ test("duplicate persisted orders keep registry order", () => {
   assert.deepEqual(orderedSessions(sessions).map((item) => item.id), ["b", "a", "c"]);
 });
 
-test("errors and unacknowledged waiting rows stay on top, then rows sort by last interaction", () => {
+test("errors and waiting rows stay on top, then rows sort by last interaction", () => {
   const sessions = [
     session("idle", "default", 0, "idle", 500),
     session("running", "default", 1, "running", 400),
+    // Opened an hour ago, turn just ended: the reducer made it waiting again, so it sorts with unread rows.
     { ...session("acknowledged-waiting", "default", 2, "waiting", 300), acknowledgedAt: 50 },
     session("unread-old", "default", 3, "waiting", 100),
     session("unread-new", "default", 4, "waiting", 200),
@@ -41,7 +42,7 @@ test("errors and unacknowledged waiting rows stay on top, then rows sort by last
   ];
 
   assert.deepEqual(orderedSessions(sessions).map((item) => item.id), [
-    "error", "unread-new", "unread-old", "idle", "stopped-recent", "running", "acknowledged-waiting", "stopped-never",
+    "error", "acknowledged-waiting", "unread-new", "unread-old", "idle", "stopped-recent", "running", "stopped-never",
   ]);
 });
 
@@ -62,23 +63,6 @@ test("attention and recency take precedence over group names", () => {
   assert.deepEqual(orderedSessions(changed).map((item) => item.group), ["z", "a", "default"]);
 });
 
-test("active and backlog groups mix waiting and idle sessions by recent activity", () => {
-  const sessions = [
-    session("idle-recent", "default", 0, "idle", 300),
-    session("running", "default", 1, "running"),
-    session("waiting", "default", 2, "waiting", 200),
-    session("error", "default", 3, "error"),
-    session("starting", "default", 4, "starting"),
-    session("stopped", "default", 5, "stopped"),
-    { ...session("backlog-idle", "default", 0, "idle", 100), bucket: "backlog" as const },
-    { ...session("backlog-waiting", "default", 1, "waiting", 200), bucket: "backlog" as const },
-  ];
-
-  assert.deepEqual(orderedSessions(sessions).map((item) => item.id), [
-    "error", "waiting", "idle-recent", "running", "starting", "stopped", "backlog-waiting", "backlog-idle",
-  ]);
-});
-
 test("recency orders rows across group names", () => {
   const sessions = [
     session("default-idle", "default", 0, "idle", 100),
@@ -94,13 +78,6 @@ test("recency orders rows across group names", () => {
 test("nextOrderInGroup appends after unordered siblings", () => {
   assert.equal(nextOrderInGroup([session("a"), session("b"), session("c", "work", 4)], "default"), 2);
   assert.equal(nextOrderInGroup([session("a", "default", 2), session("b")], "default"), 3);
-});
-
-test("assignGroupOrder maps swapped display order back to registry rows", () => {
-  const sessions = [session("a"), session("work", "work"), session("b"), session("c")];
-  const next = assignGroupOrder(sessions, ["b", "a", "c"], "default", "active", 1);
-  assert.deepEqual(next.map((item) => [item.id, item.order]), [["a", 1], ["work", undefined], ["b", 0], ["c", 2]]);
-  assert.deepEqual(next.map((item) => [item.id, item.updatedAt]), [["a", 2], ["work", 1], ["b", 2], ["c", 2]]);
 });
 
 test("orderedSessions sorts by section before project groups", () => {
@@ -147,7 +124,4 @@ test("group order helpers are scoped by section", () => {
 
   assert.equal(nextOrderInGroup(sessions, "default", "active"), 1);
   assert.equal(nextOrderInGroup(sessions, "default", "backlog"), 2);
-
-  const next = assignGroupOrder(sessions, ["backlog-b", "backlog-a"], "default", "backlog");
-  assert.deepEqual(next.map((item) => [item.id, item.order]), [["active-a", 0], ["backlog-a", 1], ["backlog-b", 0]]);
 });

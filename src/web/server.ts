@@ -4,14 +4,14 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { interactionTarget } from "../app/session-interaction.js";
-import type { ConversationPage } from "../core/conversation.js";
+import type { ConversationRead } from "../core/conversation.js";
 import { DELIVERY_UNCONFIRMED, isObject, parseInteractionRequest, sameInteractionTarget, type AnswerInput, type InteractionIdentity, type InteractionTarget, type MessageDelivery, type SessionInteractionState, type SessionModels, type ThinkingLevelName } from "../core/session-interaction.js";
 import { nextSkill, workflowSkillSteps } from "../core/skill-reply.js";
 import type { SessionSection } from "../core/session-bucket.js";
 import type { RuntimeSession, SessionBucket, SessionClosure } from "../core/types.js";
 import { accountStale, aggregateUsage, mergeUsageBuckets, USAGE_PERIODS, usagePace, windowExpired, type UsageData, type UsagePeriod } from "../core/usage.js";
 import { coLocateCatchAll, displayOption, formatQuestionText } from "../core/question-text.js";
-import { visibleAttention } from "../tui/render-model.js";
+import { visibleAttention } from "../core/unread.js";
 import { sessionUndo, type RegistryChange, type SessionUndo, type UndoKind } from "../core/session-undo.js";
 import { archiveRefusal, nextSkillRefusal, registryActionRefusal, webActions } from "./commands.js";
 import { boundedText, buildInboxSnapshot, displayTitle, inboxChild, inboxDetail } from "./inbox.js";
@@ -43,8 +43,11 @@ export interface WebServerDeps {
   sessions(): RuntimeSession[];
   now?: () => number;
   loadState(target: InteractionTarget): Promise<SessionInteractionState>;
-  /** The newest page of the live branch, or the page before a cursor on the branch the page displays. */
-  loadConversation(target: InteractionTarget, options?: { before: string; branchId: string }): Promise<ConversationPage>;
+  /**
+   * The newest page of the live branch, or the page before a cursor on the branch the page displays. With `since`, the
+   * newest read answers unchanged, without items, when that token still names the newest page.
+   */
+  loadConversation(target: InteractionTarget, options?: { before: string; branchId: string } | { since: string }): Promise<ConversationRead>;
   submitAnswer(target: InteractionTarget, toolCallId: string, answers: AnswerInput[]): Promise<void>;
   sendMessage(target: InteractionTarget, text: string, delivery: MessageDelivery): Promise<void>;
   /** Abort the running agent turn. */
@@ -78,7 +81,7 @@ export interface WebServerDeps {
     options(): NewSessionOptions;
     create(input: { cwd: string; group: string }): Promise<string>;
   };
-  /** Archive (with an optional outcome), Backlog and Restore; labels only, never stopping tmux or Pi. */
+  /** Archive (with an optional outcome), Backlog and Restore; labels only, except that Archive ends failed and stopped subagents. */
   lifecycle?: {
     archive(sessionId: string, closure: SessionClosure | undefined, expected: LifecycleTarget): Promise<RegistryChange | undefined | void>;
     backlog(sessionId: string, expected: LifecycleTarget): Promise<RegistryChange | undefined | void>;
@@ -105,7 +108,8 @@ const unavailableReason = (session: RuntimeSession) => session.status === "stopp
   : session.status === "starting" ? "Session is starting" : "Restart this session to reply from Hub";
 
 /** Only the fields the page renders; an item an older extension sent has no time. */
-function conversationPage(page: ConversationPage) {
+function conversationPage(page: ConversationRead) {
+  if ("unchanged" in page) return { branchId: page.branchId, revision: page.revision, unchanged: true as const };
   return {
     branchId: page.branchId,
     revision: page.revision,
@@ -118,6 +122,14 @@ function conversationPage(page: ConversationPage) {
 
 class HttpError extends Error {
   constructor(readonly status: number, message: string) { super(message); }
+}
+
+/** The newest-page token the page holds; the bridge answers unchanged while it still names the newest page. */
+function sinceParam(url: URL): string | undefined {
+  const since = url.searchParams.get("since");
+  if (since === null) return undefined;
+  if (!since || since.length > CURSOR_CHARS) throw new HttpError(400, "Invalid conversation token");
+  return since;
 }
 
 const STATIC_FILES: Record<string, { file: string; type: string }> = {
@@ -229,7 +241,7 @@ export function createWebServer(deps: WebServerDeps): WebServer {
     if (childRoute) {
       if (req.method !== "GET" || !deps.identify) throw new HttpError(404, "Not found");
       const [, parentId, childId, paging] = childRoute;
-      if (!paging) return json(res, 200, await childView(parentId!, childId!));
+      if (!paging) return json(res, 200, await childView(parentId!, childId!, sinceParam(url)));
       const before = url.searchParams.get("before");
       const branchId = url.searchParams.get("branch");
       if (!before || !branchId || before.length > CURSOR_CHARS || branchId.length > CURSOR_CHARS) throw new HttpError(400, "Invalid conversation cursor");
@@ -241,7 +253,7 @@ export function createWebServer(deps: WebServerDeps): WebServer {
       catch (error) { throw new HttpError(503, error instanceof Error ? error.message : "Session interaction unavailable"); }
       // The bridge the page read from, or a refusal: never a replacement's conversation under the old one.
       if (!sameInteractionTarget({ managedId: childId!, ...identity }, shown)) throw new HttpError(409, "Session changed; reload the page");
-      let page: ConversationPage;
+      let page: ConversationRead;
       try { page = await deps.loadConversation(shown, { before, branchId }); }
       catch (error) {
         const message = error instanceof Error ? error.message : "Session interaction unavailable";
@@ -281,7 +293,7 @@ export function createWebServer(deps: WebServerDeps): WebServer {
       }
       if (sessionRoute && !sessionRoute[2]) {
         const session = findSession(sessionRoute[1]!);
-        return json(res, 200, await detail(session, url.searchParams.get("conversation") !== "0"));
+        return json(res, 200, await detail(session, url.searchParams.get("conversation") !== "0", sinceParam(url)));
       }
       if (sessionRoute?.[2] === "models" && deps.loadModels) {
         const session = findSession(sessionRoute[1]!);
@@ -296,7 +308,7 @@ export function createWebServer(deps: WebServerDeps): WebServer {
         const session = findSession(sessionRoute[1]!);
         const target = interactionTarget(session);
         if (!target) throw new HttpError(503, unavailableReason(session));
-        let page: ConversationPage;
+        let page: ConversationRead;
         try { page = await deps.loadConversation(target, { before, branchId }); }
         catch (error) {
           const message = error instanceof Error ? error.message : "Session interaction unavailable";
@@ -442,7 +454,9 @@ export function createWebServer(deps: WebServerDeps): WebServer {
       const shownPi = typeof body.piSessionId === "string" ? body.piSessionId : undefined;
       // An old card must not dismiss a newer request or another conversation.
       if (session.piSessionId !== shownPi || visibleAttention(session)?.requestId !== shownRequest) throw new HttpError(409, "Request changed; reload the page");
-      return write(res, () => deps.acknowledge(session.id, shownRequest, shownRequest !== undefined, { piSessionId: shownPi }), async () => {}, undoable("read", session, "Marked read"));
+      refuse(session, "mark-read");
+      // An explicit Mark read: it records the request shown, or none, never one inferred later.
+      return write(res, () => deps.acknowledge(session.id, shownRequest, true, { piSessionId: shownPi }), async () => {}, undoable("read", session, "Marked read"));
     }
 
     const target = boundTarget(session, body);
@@ -510,7 +524,7 @@ export function createWebServer(deps: WebServerDeps): WebServer {
   };
 
   /** Row, card and newest page only: never the questionnaire, shortcuts, skills or steps. */
-  const childView = async (parentId: string, childId: string) => {
+  const childView = async (parentId: string, childId: string, since?: string) => {
     const shown = inboxChild(deps.sessions(), parentId, childId, now());
     if (!shown) throw new HttpError(404, "Session not found");
     const base = { parent: shown.parent, session: shown.session, card: shown.card, ...(shown.details ? { details: shown.details } : {}) };
@@ -519,12 +533,12 @@ export function createWebServer(deps: WebServerDeps): WebServer {
     let identity: InteractionIdentity;
     try { identity = await deps.identify!(childId); } catch { return notAvailable; }
     try {
-      const conversation = await deps.loadConversation({ managedId: childId, ...identity });
+      const conversation = await deps.loadConversation({ managedId: childId, ...identity }, since === undefined ? undefined : { since });
       return { ...base, identity, conversation: conversationPage(conversation) };
     } catch { return notAvailable; }
   };
 
-  const detail = async (session: RuntimeSession, withConversation: boolean) => {
+  const detail = async (session: RuntimeSession, withConversation: boolean, since?: string) => {
     // The row and card come from the registry, so a stopped session or a failed bridge still shows them.
     const shown = inboxDetail(deps.sessions(), session.id, now());
     if (!shown) throw new HttpError(404, "Session not found");
@@ -534,7 +548,7 @@ export function createWebServer(deps: WebServerDeps): WebServer {
     const target = interactionTarget(session);
     if (!target) return { session: row, card, ...details, unavailable: unavailableReason(session) };
     try {
-      const [state, conversation] = await Promise.all([deps.loadState(target), withConversation ? deps.loadConversation(target) : undefined]);
+      const [state, conversation] = await Promise.all([deps.loadState(target), withConversation ? deps.loadConversation(target, since === undefined ? undefined : { since }) : undefined]);
       const skills = (state.skills ?? []).map((skill) => ({
         name: skill.name.slice(0, SKILL_NAME_CHARS),
         ...(boundedText(skill.description, SKILL_DESCRIPTION_CHARS) ? { description: boundedText(skill.description, SKILL_DESCRIPTION_CHARS) } : {}),

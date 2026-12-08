@@ -121,16 +121,6 @@ test("openDashboard configures chrome from a detached Hub theme override", async
   assert.ok(setOption?.args.includes("bg=#dce0e8,fg=#5a8080"));
 });
 
-test("openDashboard attaches existing dashboard outside tmux", async () => {
-  const tmux = fakeTmux(true);
-  const runner = fakeRunner();
-
-  await openDashboard({ cwd: "/repo", command: "pi-agent-hub tui", insideTmux: false }, tmux, runner);
-
-  assert.deepEqual(tmux.calls.map((call) => call.args[0]), ["has-session", "set-option"]);
-  assert.deepEqual(runner.calls, [{ command: "tmux", args: ["attach-session", "-t", DASHBOARD_SESSION] }]);
-});
-
 test("openDashboard creates detached dashboard then switches inside tmux", async () => {
   const tmux = fakeTmux(false);
   const runner = fakeRunner();

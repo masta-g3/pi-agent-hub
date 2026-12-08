@@ -3,11 +3,10 @@ import { readHeartbeat } from "../core/status.js";
 import { sessionPresence, sessionPresenceSnapshot, type TmuxPresence, type TmuxPresenceResult } from "../core/tmux.js";
 import type { Heartbeat, ManagedSession } from "../core/types.js";
 
-export interface SessionObservation {
+/** One session's tmux result for this tick, passed to `computeStatus()` as is, plus its heartbeat. */
+export interface SessionObservation extends TmuxPresenceResult {
   tmuxSession: string;
   observedUpdatedAt: number;
-  presence: TmuxPresence;
-  error?: string;
   heartbeat?: Heartbeat;
 }
 
@@ -70,6 +69,7 @@ function observation(session: ManagedSession, result: TmuxPresenceResult, heartb
     observedUpdatedAt: session.updatedAt,
     presence: result.presence,
     ...(result.error ? { error: result.error } : {}),
+    ...(result.exitStatus !== undefined ? { exitStatus: result.exitStatus } : {}),
     ...(heartbeat ? { heartbeat } : {}),
   };
 }

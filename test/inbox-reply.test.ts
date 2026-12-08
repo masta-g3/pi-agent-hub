@@ -349,7 +349,8 @@ for (const [name, change, reason] of [
 });
 
 // "compact" lists Fork and compact first, so Compact is one row down.
-const palette = (view: SessionsView, query: string) => { view.handleInput(":"); type(view, query); if (query === "compact") view.handleInput("\u001b[B"); view.handleInput("\r"); };
+// Ranking puts the exact label first, so Enter runs it without moving the cursor.
+const palette = (view: SessionsView, query: string) => { view.handleInput(":"); type(view, query); view.handleInput("\r"); };
 
 test("Stop turn from the palette stops the exact busy parent once; the card lists it after Reply", async () => {
   const { view, sent, stops, controller } = await setup({ busy: true });
