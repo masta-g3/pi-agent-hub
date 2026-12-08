@@ -3127,10 +3127,13 @@ function deleteStep(entry) {
       // Any read in flight for the removed session is void.
       detailToken += 1;
       // The session is gone: back to the list, with a line that says what happened.
-      if (route() === shown.id) {
+      // A sheet opened meanwhile goes first, so its step back cannot land on the deleted session.
+      const leave = () => {
+        if (route() !== shown.id) return;
         if (history.state?.fromList) history.back();
         else { history.replaceState(null, "", "#/"); onRoute(); }
-      }
+      };
+      if (route() === shown.id && !afterSheet(leave)) leave();
       showStatus(`Deleted · ${shown.title}`);
       return undefined;
     } });
@@ -3800,6 +3803,14 @@ window.addEventListener("pageshow", () => { unloading = false; });
 let sheetPushed = false;       // the current history entry is this page's sheet entry
 let backPending = false;       // a `history.back()` that consumes it is in flight
 let afterBack;                 // a navigation waiting for that back
+let backTimer;                 // the bound on that wait
+/**
+ * A browser can swallow a back (no `popstate`): after this long the wait ends. A same-page back lands within a task or
+ * two, so the bound only meets a swallowed one; the entry it left then loses its mark and is an ordinary route entry.
+ * A back that was only slow and lands after the bound steps the reader back one in-app entry: recoverable with
+ * Forward, never a trap. The page does not guess which Back was the late one.
+ */
+const BACK_WAIT_MS = 600;
 const inSheetEntry = () => sheetPushed || backPending;
 /** A navigation while a sheet's entry is current or being stepped off: run it once the step back has landed. */
 const afterSheet = (run) => { if (!inSheetEntry()) return false; leaveSheet(run); return true; };
@@ -3818,6 +3829,7 @@ function leaveSheet(then) {
     backPending = true;
     afterBack = then;
     history.back();
+    backTimer = setTimeout(backLanded, BACK_WAIT_MS);
     return;
   }
   sheetPushed = false;
@@ -3825,22 +3837,27 @@ function leaveSheet(then) {
   then?.();
 }
 
+/** The sheet's step back landed, or its wait ran out: run the queued navigation, once. */
+function backLanded() {
+  clearTimeout(backTimer);
+  if (!backPending) return;
+  backPending = false;
+  if (history.state?.sheet) { const { sheet: _, ...rest } = history.state; history.replaceState(rest, "", location.href); }
+  const run = afterBack;
+  afterBack = undefined;
+  if (run) run();
+  // A sheet opened while the back was in flight gets its own entry now.
+  else if (settings.open && !sheetPushed) pushSheetEntry();
+}
+
 window.addEventListener("popstate", () => {
-  if (backPending) {
-    backPending = false;
-    const run = afterBack;
-    afterBack = undefined;
-    if (run) run();
-    // A sheet opened while the back was in flight gets its own entry now.
-    else if (settings.open) pushSheetEntry();
-    return;
-  }
+  if (backPending) { backLanded(); return; }
   // Back (or Forward) off the sheet's entry closes it; `hashchange` owns any change of route.
   if (sheetPushed && !history.state?.sheet) { sheetPushed = false; if (settings.open) closeDialog(); }
 });
 
 // A reload on a sheet's entry shows the route without the sheet and steps back off the entry, so no dead Back is left.
-if (history.state?.sheet) { backPending = true; history.back(); }
+if (history.state?.sheet) { backPending = true; history.back(); backTimer = setTimeout(backLanded, BACK_WAIT_MS); }
 
 /**
  * A downward drag on a sheet's grabber past a threshold closes it; less springs back. Only the grabber takes the

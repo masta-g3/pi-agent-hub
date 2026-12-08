@@ -199,6 +199,7 @@ web = createWebServer({
   },
   async deleteSession(id, title, expected) {
     world.calls.push(`delete:${id}:${title}:${expected.piSessionId}`);
+    if (world.hold === null) await held();
     failing();
     change(() => { world.sessions = world.sessions.filter((row) => row.id !== id && row.parentId !== id); });
   },
@@ -6009,6 +6010,171 @@ async function touchDrag(page, from, dy) {
   await cdp.detach();
 }
 const centerOf = async (locator) => { const box = await locator.boundingBox(); return { x: box.x + box.width / 2, y: box.y + box.height / 2 }; };
+
+check("sheets and Back: from a cold deep link, closing a sheet any way never leaves the session or a dead Back", async (page) => {
+  reset([SUMMARY(), session("b", { status: "running" })]);
+  // A fresh tab whose first entry is the session.
+  const context = await page.context().browser().newContext({ viewport: VIEWPORT, hasTouch: true });
+  const cold = await context.newPage();
+  cold.setDefaultTimeout(8_000);
+  const errors = [];
+  cold.on("pageerror", (error) => errors.push(error.message));
+  try {
+    await cold.goto(`${base}/#/s/a`);
+    await cold.locator(".readout").waitFor();
+    // Make the session the tab's only entry, as a link opened cold is.
+    await cold.evaluate(() => { history.replaceState(null, "", location.href); });
+    const start = await historyLength(cold);
+    const summary = () => cold.locator(".ro-summary").click();
+    const closers = {
+      close: async () => { await sheet(cold).getByRole("button", { name: "Close" }).first().click(); },
+      escape: async () => { await cold.keyboard.press("Escape"); },
+      outside: async () => { await cold.mouse.click(195, 20); },
+      drag: async () => { await touchDrag(cold, await centerOf(sheet(cold).locator(".grabber")), 220); },
+      back: async () => { await cold.goBack(); },
+    };
+    for (const [how, close] of Object.entries(closers)) {
+      await summary();
+      await sheet(cold).locator(".card-body").waitFor();
+      await close();
+      await sheetGone(cold);
+      await cold.waitForTimeout(800);
+      assert.equal(new URL(cold.url()).origin, base, `${how}: still in Hub`);
+      assert.equal(new URL(cold.url()).hash, "#/s/a", `${how}: still on the session`);
+      assert.equal(await cold.evaluate(() => history.state?.sheet), undefined, `${how}: no sheet entry left`);
+      assert.ok(await historyLength(cold) <= start + 1, `${how}: at most the forward entry Back left, never a dead one before it`);
+      // One Back from here leaves Hub's session entry: there is no entry in between that does nothing.
+      const before = await cold.evaluate(() => history.length);
+      assert.equal(before >= start, true);
+      await cold.locator(".readout").waitFor();
+    }
+    // Close at history length 1: a tab whose only entry is the session.
+    const solo = await context.newPage();
+    solo.on("pageerror", (error) => errors.push(error.message));
+    const cdp = await context.newCDPSession(solo);
+    await solo.goto(`${base}/#/s/a`);
+    await cdp.send("Page.resetNavigationHistory");
+    assert.equal(await solo.evaluate(() => history.length), 1, "one entry");
+    await solo.locator(".readout").waitFor();
+    for (const how of ["close", "escape"]) {
+      await solo.locator(".ro-summary").click();
+      await solo.locator("dialog[open] .card-body").waitFor();
+      if (how === "close") await solo.locator("dialog[open]").getByRole("button", { name: "Close" }).first().click(); else await solo.keyboard.press("Escape");
+      await solo.locator("dialog[open]").waitFor({ state: "detached" });
+      await solo.waitForTimeout(800);
+      assert.equal(new URL(solo.url()).hash, "#/s/a", `${how} at length 1: still on the session`);
+      assert.equal(await solo.evaluate(() => history.state?.sheet), undefined);
+      // A Back from the session's own entry would leave the tab's history: the entry before it is none.
+      const { currentIndex } = await cdp.send("Page.getNavigationHistory");
+      assert.equal(currentIndex, 0, `${how} at length 1: the session is the current, first entry`);
+    }
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});
+
+check("sheets and Back: a step back the browser swallows still lets the queued navigation and the next sheet run", async (page) => {
+  reset([session("a", { title: "Auth fix", status: "running" }), session("b", { title: "Billing", status: "running" })]);
+  await open(page, "/#/s/a");
+  await page.locator(".readout").waitFor();
+  // The browser drops every back: no popstate ever comes.
+  await page.evaluate(() => { history.back = () => {}; });
+  await page.locator(".chat-band").getByRole("button", { name: "Search" }).click();
+  await palField(page).fill("bill");
+  await palItem(page, /Billing/u).click();
+  await page.locator(".band-name", { hasText: "Billing" }).waitFor({ timeout: 2_000 });
+  // The next sheet still opens and closes, and gets its own entry.
+  await page.locator(".ro-summary").click();
+  await sheet(page).waitFor();
+  assert.equal(await page.evaluate(() => history.state?.sheet), true, "a new sheet entry");
+  await sheet(page).getByRole("button", { name: "Close" }).first().click();
+  await sheetGone(page);
+  await page.waitForTimeout(800);
+  await page.locator(".chat-band").getByRole("button", { name: "Search" }).click();
+  await palette(page).waitFor();
+  await palField(page).fill("auth");
+  await palItem(page, /Auth fix/u).click();
+  await page.locator(".band-name", { hasText: "Auth fix" }).waitFor({ timeout: 2_000 });
+  // A back that was only slow, landing after the wait ended, steps back one entry inside Hub: never out, never stuck.
+  await open(page, "/#/s/a");
+  await page.locator(".readout").waitFor();
+  await page.evaluate(() => { const back = history.back.bind(history); history.back = () => setTimeout(back, 1_000); });
+  await page.locator(".chat-band").getByRole("button", { name: "Search" }).click();
+  await palField(page).fill("bill");
+  await palItem(page, /Billing/u).click();
+  await page.locator(".band-name", { hasText: "Billing" }).waitFor({ timeout: 2_000 });
+  await page.waitForTimeout(1_500);
+  assert.equal(new URL(page.url()).origin, base, "still in Hub");
+  assert.match(new URL(page.url()).hash, /^#\/s\/(a|b)$/u, "on a session");
+  await page.locator(".readout").waitFor();
+  // Forward and Back still move: no entry does nothing.
+  await page.locator(".chat-band").getByRole("button", { name: "Search" }).click();
+  await palette(page).waitFor();
+  await page.keyboard.press("Escape");
+  await sheetGone(page);
+});
+
+check("delete with a sheet opened while it runs: the sheet closes and the page returns to the list", async (page) => {
+  reset([session("a", { title: "Auth fix", status: "running" }), session("b", { title: "Billing", status: "running" })]);
+  await open(page);
+  await page.getByText("Auth fix").click();
+  await page.waitForURL(/#\/s\/a$/u);
+  world.hold = null;
+  await page.locator(".chat-band").getByRole("button", { name: "Search" }).click();
+  await palItem(page, /^Delete…/u).click();
+  await palette(page).getByRole("button", { name: "Delete", exact: true }).click();
+  await sheetGone(page);
+  await page.locator(".ro-summary").click();
+  await sheet(page).waitFor();
+  world.hold?.();
+  world.hold = undefined;
+  await page.waitForURL((url) => !url.hash.startsWith("#/s/a"));
+  await page.waitForTimeout(800);
+  assert.equal(new URL(page.url()).hash.startsWith("#/s/a"), false, "not left on the deleted session");
+  assert.equal(await sheet(page).count(), 0);
+  assert.equal(new URL(page.url()).origin, base);
+});
+
+check("phone dock: with a form docked every action stays reachable at 360x740 and at 200% text", async (page) => {
+  for (const big of [false, true]) {
+    reset([session("ask", { title: "Logistics Prospect Search", status: "waiting", ...attention("question", "r1", "Three questions") }), session("q", { status: "waiting", ...attention("ready", "r2", "Two") })]);
+    world.pending.set("ask", [{ toolCallId: "call-3", params: { questions: THREE } }]);
+    say("ask", "assistant", "Here is where I stand.");
+    await page.setViewportSize({ width: 360, height: 740 });
+    if (big) await page.addInitScript(() => { document.addEventListener("DOMContentLoaded", () => { document.documentElement.style.fontSize = "200%"; }); });
+    await open(page, "/#/s/ask");
+    await page.locator(".dock-form .form-key").waitFor();
+    const reach = async (locator, what) => {
+      await locator.scrollIntoViewIfNeeded();
+      const hit = await locator.evaluate((el) => {
+        const box = el.getBoundingClientRect();
+        const x = Math.min(innerWidth - 1, Math.max(0, box.left + Math.min(box.width / 2, 20)));
+        const y = box.top + box.height / 2;
+        const top = document.elementFromPoint(x, y);
+        return { inView: box.bottom > 0 && box.top < innerHeight, mine: Boolean(top && (top === el || el.contains(top))) };
+      });
+      assert.ok(hit.inView && hit.mine, `${what} is reachable${big ? " at 200%" : ""}: ${JSON.stringify(hit)}`);
+    };
+    const form = page.locator(".transcript .qform");
+    await reach(form.getByRole("radio").first(), "the first option");
+    await reach(form.getByLabel("Type an answer"), "the typed answer");
+    await reach(form.getByRole("button", { name: "Add a note" }), "Add a note");
+    await reach(page.locator(".block").getByRole("button", { name: "Mark read" }), "Mark read");
+    await reach(page.getByText("Here is where I stand."), "the last message");
+    await reach(page.locator(".dock-form .form-key"), "the form's key");
+    await reach(sessionBar(page).getByRole("button", { name: "Reply instead" }), "Reply instead");
+    await reach(sessionBar(page).getByRole("button", { name: /^Next request/u }), "Next");
+    await reach(page.getByLabel("Back to inbox"), "Back to the list");
+    await reach(page.locator(".ro-summary"), "the summary");
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "no sideways scroll");
+    // And they work: the summary opens, Back returns to the list.
+    await page.locator(".ro-summary").click();
+    await sheet(page).locator(".card-body").waitFor();
+    await page.keyboard.press("Escape");
+    await sheetGone(page);
+    await page.getByLabel("Back to inbox").click();
+    await page.waitForURL((url) => !url.hash.startsWith("#/s/"));
+  }
+});
 
 check("sheets and Back: a drag down on a grabber closes the sheet; a short drag or a drag in its body does not", async (page) => {
   reset([SUMMARY()]);
