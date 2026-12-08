@@ -74,8 +74,8 @@ Scope limits: no offline cache or service-worker change, no swipe actions on row
 
 ### Phase 3: States
 
-- [ ] Failing web checks: (g) with Playwright's clock: an HTTP failure shows `Could not load` with the reason and `Retry`, and Retry with the stub healthy shows the session; a `200` with the conversation unavailable shows its reason and Retry while the card and draft stay; a read held past the wait shows `Still loading…`, Retry runs a new read, and the late first result is ignored; (h) with `html` font-size 200% at 390: no sideways scroll on the list and a session, the band title is visible; (i) one `main` landmark in split view; a status node with `aria-live="polite"` receives the receipt text.
-- [ ] Implement 7–9. `npm run test:web` whole.
+- [x] Failing web checks: (g) with Playwright's clock: an HTTP failure shows `Could not load` with the reason and `Retry`, and Retry with the stub healthy shows the session; a `200` with the conversation unavailable shows its reason and Retry while the card and draft stay; a read held past the wait shows `Still loading…`, Retry runs a new read, and the late first result is ignored; (h) with `html` font-size 200% at 390: no sideways scroll on the list and a session, the band title is visible; (i) one `main` landmark in split view; a status node with `aria-live="polite"` receives the receipt text.
+- [x] Implement 7–9. `npm run test:web` whole.
 
 ### Phase 4: Look
 
@@ -103,6 +103,12 @@ Scope limits: no offline cache or service-worker change, no swipe actions on row
 - Drag: one `grabber()` element per sheet (not on the full-screen palette, not on centred dialogs from 700), `touch-action: none` on it only, threshold min(120px, a quarter of the sheet), springs back below it, `pointercancel` settles. The model sheet's own swipe code and the card sheet's `::before` handle are gone. Reduced motion already zeroes `--d-sheet`.
 - Chrome gives way: CSS only (`:has(.dock textarea:focus)`) hides the readout and the dock's bar below 760. `visualViewport` sets `--kb` (keyboard height) and the dock's sticky `bottom` uses it; without the API it is 0. Verified only with a faked `visualViewport.height` in Chrome.
 - Old checks that click the readout right after typing now blur the reply box first (the readout hides while it has focus).
+- Honest loading: one `state.readFail` per view (`{ id, text, retry? }`) drawn by `readState()` as a line with Retry under what is shown. `loadDetail()` reports non-404 failures, says `Still loading…` after 8 s, and Retry aborts the stuck read (an `AbortController` passed to `getJson()`) and reads again; a stale answer was already dropped by `detailToken`. A parent whose bridge fails once on the shown conversation keeps its last interaction, transcript, composer and draft and shows `Conversation unavailable · <reason>`; a subagent does the same over its last good transcript. `loadEarlier()` shows its failure with a Retry that calls it again (409 unchanged). Usage shows `Could not load · <reason>` with Retry. Used Chrome's real timers with an 8 s wait, not Playwright's clock (a held server request is simpler and tests the same path).
+- `Reconnecting` is now `--warning` (`.stale`); Offline keeps `--error` on the connection dot.
+- Type tokens are rem over `html { font-size: 100% }`; `conn-dot` keeps its 10px glyph size (a dot, not text).
+- Small defects: tap highlight off with a `--plate` `:active` on rows, micro rows, tier heads and palette items. Help already broke between words only (ticket 001). Beside a session the list is a `section` named "Session list" in the `#side` aside, so the split view has one `main`. One fixed `.sr` `aria-live="polite"` node announces each receipt (`Receipt: …`) and each new agent reply; the transcript is not live.
+- `--kb` ignores less than 100px of covered height (toolbars and rounding), so the dock never lifts by a pixel without a keyboard.
+- Optional fix taken: `requestKey()` keys `state.spent` by the producer's request ID or else kind and text, so a request without an ID is spent after Mark read; one check (it failed on the old code).
 - Old checks that found the form keys inside `.qform` at 390, or the band's Search and `?N ›` at 390, now look in the dock; their assertions are unchanged.
 
 ## Discovered Work

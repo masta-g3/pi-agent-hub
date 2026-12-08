@@ -15,7 +15,8 @@
   --hover: color-mix(in srgb, var(--text) 7%, transparent); --press: color-mix(in srgb, var(--text) 14%, transparent);
   --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
   --mono: ui-monospace, "SF Mono", Menlo, monospace;
-  --t-xs: 12px; --t-sm: 13px; --t-md: 15px; --t-input: 16px; --t-prose: 15px; --t-lg: 17px; --t-title: 20px;
+  /* Type follows the reader's text size: rem over a 16px root. Spacing, hit boxes and meter cells stay px. */
+  --t-xs: 0.75rem; --t-sm: 0.8125rem; --t-md: 0.9375rem; --t-input: 1rem; --t-prose: 0.9375rem; --t-lg: 1.0625rem; --t-title: 1.25rem;
   --lh: 1.35; --lh-prose: 1.5; --lh-code: 1.45; --measure: 70ch;
   --s1: 4px; --s2: 8px; --s3: 12px; --s4: 16px; --s5: 24px;
   --r-cap: 4px; --r-key: 6px; --r-plate: 8px; --r-input: 10px; --r-sheet: 14px; --r-bubble: 14px; --r-tail: 4px;
@@ -38,14 +39,14 @@
   }
 }
 /* The tablet step, `TABLET` in web/app.js: every `(min-width: 760px)` below is the same value. */
-@media (min-width: 760px) { :root { --t-prose: 16px; } }
+@media (min-width: 760px) { :root { --t-prose: 1rem; } }
 @media (prefers-reduced-motion: reduce) {
   :root { --d-press: 0ms; --d-hover: 0ms; --d-pop: 0ms; --d-sheet: 0ms; --d-readout: 0ms; --d-meter: 0ms; }
 }
 
 * { box-sizing: border-box; }
 /* The page keeps a reader's place itself, the same way in every browser. */
-html { -webkit-text-size-adjust: 100%; overflow-anchor: none; }
+html { font-size: 100%; -webkit-text-size-adjust: 100%; overflow-anchor: none; }
 body {
   margin: 0; background: var(--page); color: var(--text);
   font: var(--t-md)/var(--lh) var(--sans); overflow-wrap: anywhere;
@@ -133,7 +134,7 @@ kbd {
 .conn-dot { font-size: 10px; }
 .conn.on .conn-dot { color: var(--success); }
 .conn.off .conn-dot { color: var(--error); }
-.stale { color: var(--error); font-size: var(--t-sm); padding-bottom: var(--s1); }
+.stale { color: var(--warning); font-size: var(--t-sm); padding-bottom: var(--s1); }
 .back {
   flex: none; display: inline-flex; align-items: center; justify-content: center; min-height: var(--tap); min-width: var(--tap);
   margin-left: calc(var(--s3) * -1); color: var(--accent); line-height: 1;
@@ -1119,3 +1120,13 @@ dialog.dragging { transition: none; }
   body:has(.dock textarea:focus) :is(.chat-band .readout, .dock-bar) { display: none; }
   .dock { bottom: var(--kb, 0px); }
 }
+
+/* The live line sits fixed, so it adds no height at the page's end. */
+.announcer { position: fixed; top: 0; left: 0; }
+/* Honest loading: the reason and Retry, under what is already on screen. */
+.read-state { display: flex; align-items: center; gap: var(--s2); padding: 0 var(--s2); }
+.read-state .grow { flex: 1; min-width: 0; }
+.dock .read-state, .detail > .read-state { padding: 0; }
+/* Touch: no grey tap flash on rows, headings and palette items; a press fills the plate instead. */
+:is(.row-main, .micro, .tier-head, .pal-item) { -webkit-tap-highlight-color: transparent; }
+:is(.row-main, .micro, .tier-head, .pal-item):active { background: var(--plate); }

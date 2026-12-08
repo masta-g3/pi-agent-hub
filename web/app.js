@@ -60,6 +60,7 @@ const state = {
   chat: undefined,             // transcript of the open session: { id, piSessionId, ...newTranscript() }
   sent: [],                    // replies shown before Pi records them: { localId, text, delivery, status }
   earlier: false,              // an earlier page is loading
+  readFail: undefined,         // the open view's failed or slow read: { id, text, retry? }; page memory
   reveal: undefined,           // id of the first message the last poll added
   asks: new Map(),             // session id -> a question row's questionnaire read: { requestId, piSessionId, instanceId, interaction?, request? }
   spent: new Set(),            // "id:requestId" answered or marked read here, until the snapshot drops it; page memory
@@ -290,18 +291,21 @@ function watchConnection() {
   if (stale && Date.now() - connectedAt > STALE_MS) connect();
 }
 
-async function getJson(path) {
-  const response = await fetch(path, { signal: AbortSignal.timeout(WRITE_TIMEOUT_MS) });
+async function getJson(path, signal) {
+  const timeout = AbortSignal.timeout(WRITE_TIMEOUT_MS);
+  const response = await fetch(path, { signal: signal ? AbortSignal.any([signal, timeout]) : timeout });
   if (!response.ok) throw Object.assign(new Error(`HTTP ${response.status}`), { status: response.status });
   return response.json();
 }
 
+/** A request's key for `state.spent`: the producer's ID, else its kind and text, so one without an ID is spent too. */
+const requestKey = (attention) => attention && (attention.requestId ?? `${attention.kind}:${attention.text}`);
 /** A spent request leaves `state.spent` once the snapshot no longer shows it open. */
 function dropSpent() {
-  const open = new Set(rows().filter((row) => row.attention?.requestId).map((row) => `${row.id}:${row.attention.requestId}`));
+  const open = new Set(rows().filter((row) => row.attention).map((row) => `${row.id}:${requestKey(row.attention)}`));
   for (const key of state.spent) if (!open.has(key)) state.spent.delete(key);
 }
-const spentRequest = (row) => Boolean(row.attention?.requestId && state.spent.has(`${row.id}:${row.attention.requestId}`));
+const spentRequest = (row) => Boolean(row.attention && state.spent.has(`${row.id}:${requestKey(row.attention)}`));
 
 /**
  * A question row's questionnaire, read once per request with the bounded `?conversation=0` read: the row's question
@@ -335,6 +339,39 @@ function loadAsks() {
 let detailToken = 0;
 let detailLoading = false;
 let detailAgain = false;
+/** The read in flight, so Retry can let go of one that hangs. */
+let detailAbort;
+/** A read still out after this long says so, with Retry. */
+const READ_WAIT_MS = 8_000;
+
+/**
+ * A view's honest loading state (`state.readFail`): a failed read, a conversation the bridge could not read, or a
+ * read still out past its wait, with the reason and Retry. What is already on screen stays. Success clears it.
+ */
+function readFailed(id, text, retry) {
+  if (viewKey() !== id && pageView() !== id) return;
+  state.readFail = { id, text, retry };
+  render(false);
+}
+function retryRead() {
+  const retry = state.readFail?.retry;
+  state.readFail = undefined;
+  render(false);
+  if (retry) { void retry(); return; }
+  // A call during a read marks it stale and reads again once it ends; letting go of the stuck one ends it now.
+  void loadDetail();
+  detailAbort?.abort();
+}
+const readState = (id) => {
+  const fail = state.readFail?.id === id ? state.readFail : undefined;
+  return ["read-state", fail ? fail.text : "", fail && (() => h("div", { class: "read-state" }, h("p", { class: "notice grow" }, fail.text),
+    h("button", { class: "btn", type: "button", onclick: retryRead }, "Retry")))];
+};
+
+/** One polite live line for the newest agent turn and each receipt; the transcript itself is not live. */
+const announcer = h("p", { class: "sr announcer", "aria-live": "polite" });
+document.body.append(announcer);
+const announce = (text) => { announcer.textContent = text.length > 200 ? `${text.slice(0, 200)}…` : text; };
 
 /** One read at a time. A call during a read discards that read's result and reads once more after it. */
 async function loadDetail() {
@@ -354,9 +391,20 @@ async function loadDetail() {
       // The newest page this transcript holds, for this bridge: an unchanged conversation then comes back without items.
       const held = state.chat?.id === id && state.chat.revision !== undefined ? state.chat : undefined;
       const since = held ? `?since=${encodeURIComponent(`${held.branchId}:${held.revision}`)}` : "";
-      try { data = await getJson(child ? `/api/sessions/${route()}/agents/${child}${since}` : `/api/sessions/${id}${since}`); }
-      catch (error) { if (error.status !== 404) continue; missing = true; }
-      if (token !== detailToken || viewKey() !== id) continue;
+      const controller = new AbortController();
+      detailAbort = controller;
+      const current = () => token === detailToken && viewKey() === id;
+      // Any read for this view still out past the wait says so, also one a newer call has marked stale.
+      const slow = setTimeout(() => { if (viewKey() === id && !state.readFail) readFailed(id, "Still loading…"); }, READ_WAIT_MS);
+      try { data = await getJson(child ? `/api/sessions/${route()}/agents/${child}${since}` : `/api/sessions/${id}${since}`, controller.signal); }
+      catch (error) {
+        // Let go of by Retry, which reads again; else the failure and its reason show.
+        if (controller.signal.aborted) continue;
+        if (error.status !== 404) { if (current()) readFailed(id, `Could not load · ${error.message}`); continue; }
+        missing = true;
+      } finally { clearTimeout(slow); }
+      if (!current()) continue;
+      if (state.readFail?.id === id && !state.readFail.retry) state.readFail = undefined;
       if (missing || !data.session) state.detail = { id, missing: true };
       else applyDetail(id, data);
       render(false);
@@ -367,9 +415,19 @@ async function loadDetail() {
 function applyDetail(id, data) {
   // A subagent read that failed this once keeps the bridge and transcript the last good read confirmed.
   if (data.parent && !data.identity && state.chat?.id === id && state.detail?.data?.identity) {
+    const reason = data.unavailable;
     data = { ...data, identity: state.detail.data.identity };
     delete data.unavailable;
     state.detail = { id, data };
+    state.readFail = { id, text: `Conversation unavailable · ${reason}` };
+    return;
+  }
+  // A parent whose bridge failed this once, on the conversation the screen shows: the last good transcript, reply
+  // box and draft stay, and the reason shows with Retry. A stopped session's reason is the dock's, as before.
+  const last = state.detail?.id === id ? state.detail.data : undefined;
+  if (!data.parent && data.unavailable && data.session.canInteract && last?.interaction && state.chat?.id === id && last.session.piSessionId === data.session.piSessionId) {
+    state.detail = { id, data: { ...data, interaction: last.interaction, unavailable: undefined } };
+    state.readFail = { id, text: `Conversation unavailable · ${data.unavailable}` };
     return;
   }
   state.detail = { id, data };
@@ -394,6 +452,8 @@ function applyDetail(id, data) {
   state.sent = branchId !== undefined && branchId !== chat.branchId ? [] : settleSent(state.sent, appended);
   // Not for a first or replaced page: those open at the end.
   if (appended.length && appended.length < chat.items.length) state.reveal = appended[0].id;
+  const said = branchId !== undefined && appended.findLast((item) => item.role === "assistant" && !item.interim && item.text?.trim());
+  if (said) announce(`${ROLE_LABELS.assistant}: ${said.text}`);
 }
 
 async function loadEarlier() {
@@ -409,9 +469,12 @@ async function loadEarlier() {
     // A child's page goes back to the bridge the view was read from; a replaced one is refused, never substituted.
     ? `/api/sessions/${route()}/agents/${childRoute()}/conversation?before=${encodeURIComponent(before)}&branch=${encodeURIComponent(branchId)}&piSessionId=${encodeURIComponent(identity.piSessionId)}&instanceId=${encodeURIComponent(identity.instanceId)}`
     : `/api/sessions/${chat.id}/conversation?before=${encodeURIComponent(before)}&branch=${encodeURIComponent(branchId)}`;
+  let failure;
   try { page = await getJson(path); }
-  catch (error) { refused = error.status === 409; }
+  catch (error) { refused = error.status === 409; failure = error; }
   state.earlier = false;
+  if (failure && !refused && state.chat === chat) state.readFail = { id: chat.id, text: `Could not load earlier messages · ${failure.message}`, retry: loadEarlier };
+  else if (page && state.readFail?.retry === loadEarlier) state.readFail = undefined;
   // Apply only to the transcript and cursor the page was requested for.
   const current = state.chat === chat && chat.branchId === branchId && chat.before === before;
   if (current && refused) {
@@ -469,6 +532,8 @@ async function write(session, action, body, what, { onAccepted, timeout, gone = 
   const receipt = (answer.kind === "accepted" && onAccepted?.(answer.data)) || receiptOf(answer, what);
   state.pending.delete(session.id);
   state.receipts.set(session.id, receipt);
+  // Named, so the spoken line says what it is and never repeats the receipt's own text word for word.
+  announce(`Receipt: ${receipt.text}`);
   // An answered or marked-read request is spent here until the snapshot drops it, so nothing advances back to it.
   if (receipt.kind === "accepted" && spend) state.spent.add(`${session.id}:${spend}`);
   render();
@@ -574,7 +639,7 @@ async function undoLast() {
 
 const target = (session) => ({ piSessionId: session.piSessionId, instanceId: session.instanceId });
 const markRead = (session) => write(session, "read", { piSessionId: session.piSessionId, requestId: session.attention?.requestId }, undefined,
-  { onAccepted: undoable(session.id), advance: true, spend: session.attention?.requestId });
+  { onAccepted: undoable(session.id), advance: true, spend: requestKey(session.attention) });
 const resumable = (session) => session.status === "stopped" || session.status === "error";
 
 // ---- shared pieces ----
@@ -959,7 +1024,7 @@ function answerKeys(card) {
 async function sendAnswers(session, request, requestId) {
   const current = answersFor(request, formFor(session, request));
   if (!current) return undefined;
-  const sent = await write(session, "answer", { ...target(session), toolCallId: request.toolCallId, requestId, answers: current }, undefined, { advance: true, spend: requestId });
+  const sent = await write(session, "answer", { ...target(session), toolCallId: request.toolCallId, requestId, answers: current }, undefined, { advance: true, spend: requestId ?? requestKey(session.attention) });
   if (sent !== "accepted") return sent;
   dropForm(formKey(session, request));
   if (state.asks.get(session.id)?.request?.toolCallId === request.toolCallId) state.asks.delete(session.id);
@@ -1246,7 +1311,8 @@ function syncListView(root) {
   // The band is cheap to draw and reads many states; what it shows is its key. Its chips also hold the filters they remove.
   sync(root, [
     ["list-band", [band.outerHTML, ...state.filters], () => band],
-    ["list", "list", () => h("main", { class: "list" })],
+    // Beside a session the list is a region of the sidebar, so the page keeps one main: the open session's.
+    ["list", root === side ? "side" : "main", () => h(root === side ? "section" : "main", { class: "list", "aria-label": "Session list" })],
     ["list-foot", state.stale, keyFooter],
     ["list-dock", JSON.stringify([requestRows().length, state.stale]), listDock],
   ]);
@@ -2117,7 +2183,7 @@ function renderDetail() {
     session && h("div", { class: "readout" }))];
   if (!session) {
     sync(app, [band, ["empty", String(detail?.missing), () => h("main", { class: "detail" },
-      h("p", { class: "empty" }, detail?.missing ? "This session is no longer in the inbox." : "Loading…"))]]);
+      state.readFail?.id === detail?.id ? undefined : h("p", { class: "empty" }, detail?.missing ? "This session is no longer in the inbox." : "Loading…"))], readState(detail?.id)]);
     renderCardSheet();
     return;
   }
@@ -2229,6 +2295,7 @@ function renderDetail() {
     ["activity", working && !liveLine && JSON.stringify([work.tool, work.calls, work.since]), working && !liveLine && (() => h("div", { class: "turn-line running" }, activityLine(work)))],
     ["request", request ? request.tone : "", request && (() => h("section", { class: `block ${request.tone}` }))],
     ["unavailable", String(Boolean(parent && unavailable)), parent && unavailable && (() => h("p", { class: "notice" }, unavailable))],
+    readState(detail.id),
   ]);
   if (request) sync(body.hubParts.get("request").el, request.parts);
   // Answer from the palette: the form's first choice takes focus once the form is there.
@@ -2856,7 +2923,7 @@ const sectionNow = (id) => state.snapshot?.archived?.some((row) => row.id === id
 /** The open parent's row, never a subagent's view. */
 const openRow = () => route() && !childRoute() ? rows().find((row) => row.id === route()) : undefined;
 /** What an action binds: the conversation, request and lifecycle shown when it was listed. */
-const shownTarget = (row) => ({ id: row.id, title: row.title, group: row.group, piSessionId: row.piSessionId, instanceId: row.instanceId, requestId: row.attention?.requestId, section: sectionNow(row.id), closure: row.closure });
+const shownTarget = (row) => ({ id: row.id, title: row.title, group: row.group, piSessionId: row.piSessionId, instanceId: row.instanceId, requestId: row.attention?.requestId, requestKey: requestKey(row.attention), section: sectionNow(row.id), closure: row.closure });
 const sameShown = (a, b) => a.piSessionId === b.piSessionId && a.instanceId === b.instanceId && a.section === b.section && a.closure === b.closure;
 const loadActions = (id) => getJson(`/api/commands?session=${encodeURIComponent(id)}`).then((data) => data.actions);
 
@@ -2900,7 +2967,7 @@ function runAction(action, shown) {
     send: () => document.querySelector(".dock textarea")?.focus(),
     "next-skill": () => write(session, "next", { ...bound, skill: action.skill }),
     shortcut: () => write(session, "shortcut", { ...bound, index: action.index, send: action.send }),
-    "mark-read": () => write(session, "read", { piSessionId: shown.piSessionId, requestId: shown.requestId }, undefined, { onAccepted: undoable(shown.id), advance: true, spend: shown.requestId }),
+    "mark-read": () => write(session, "read", { piSessionId: shown.piSessionId, requestId: shown.requestId }, undefined, { onAccepted: undoable(shown.id), advance: true, spend: shown.requestKey }),
     backlog: () => write(session, "backlog", { piSessionId: shown.piSessionId, section: shown.section }, undefined, { onAccepted: undoable(shown.id) }),
     restore: () => write(session, "restore", { piSessionId: shown.piSessionId, bucket: shown.section, ...(shown.closure ? { closure: shown.closure } : {}) }, undefined, { onAccepted: undoable(shown.id) }),
     "web:undo": () => undoLast(),
@@ -3398,7 +3465,8 @@ const dollars = (n) => `$${n.toLocaleString("en-US", { minimumFractionDigits: 2,
 function usageView(entry) {
   const data = entry.data;
   const main = (...children) => h("main", { class: "usage" }, ...children);
-  if (entry.error && !data) return main(h("p", { class: "receipt rejected" }, `Unavailable · ${entry.error}`));
+  const retry = () => h("button", { class: "btn", type: "button", onclick: () => { entry.error = undefined; render(false); void loadUsage(); } }, "Retry");
+  if (entry.error && !data) return main(h("div", { class: "read-state" }, h("p", { class: "notice grow" }, `Could not load · ${entry.error}`), retry()));
   if (!data) return main(h("p", { class: "notice" }, "Loading usage…"));
   if (!data.limits && !data.total) return main(h("p", { class: "notice" }, "No usage data. Install pi-accounts to publish it. ", h("a", { class: "link", href: CONFIG_USAGE, target: "_blank", rel: "noreferrer" }, "Usage snapshot")));
   const heading = (name, right) => h("h2", { class: "usage-head" }, h("span", {}, name), right);
@@ -3417,7 +3485,7 @@ function usageView(entry) {
       h("span", { class: "usage-reset muted" }, [window.resetAt && window.resetAt > Date.now() ? `resets in ${untilLabel(window.resetAt - Date.now())}` : undefined,
         paceWords(window)].filter(Boolean).join(" · "))))
       : h("div", { class: "usage-limit" }, h("span", { class: "usage-account" }, account.label), h("span", { class: "usage-reset usage-none muted" }, "No quota windows."))))] : undefined,
-    data.total && !current ? h("p", { class: entry.error ? "receipt rejected" : "notice" }, entry.error ? `Unavailable · ${entry.error}` : "Loading…") : undefined,
+    data.total && !current ? (entry.error ? h("div", { class: "read-state" }, h("p", { class: "notice grow" }, `Could not load · ${entry.error}`), retry()) : h("p", { class: "notice" }, "Loading…")) : undefined,
     data.total && current ? [
       heading("Spend", h("span", { class: "usage-spend-total" }, dollars(data.total.cost), data.total.savings !== undefined ? h("span", { class: "muted" }, ` · cache saved ${dollars(data.total.savings)}`) : undefined)),
       // One strip of cells, one per bucket: no canvas, no inline style. Each cell's height is one of eight steps.
@@ -3617,6 +3685,7 @@ function onRoute() {
   state.chat = kept?.chat;
   state.sent = kept?.sent ?? [];
   state.earlier = false;
+  state.readFail = undefined;
   // A receipt carried by act and advance belongs to the screen it landed on; leaving the list's pane lets go of its request.
   state.carried = undefined;
   state.paneHeld = undefined;
@@ -4009,7 +4078,11 @@ navigator.serviceWorker?.addEventListener("message", (event) => {
  */
 const viewport = window.visualViewport;
 if (viewport) {
-  const keyboard = () => document.documentElement.style.setProperty("--kb", `${Math.max(0, Math.round(innerHeight - viewport.height - viewport.offsetTop))}px`);
+  // Under 100px is a toolbar or rounding, not a keyboard: the dock stays at the bottom edge.
+  const keyboard = () => {
+    const covered = innerHeight - viewport.height - viewport.offsetTop;
+    document.documentElement.style.setProperty("--kb", `${covered >= 100 ? Math.round(covered) : 0}px`);
+  };
   viewport.addEventListener("resize", keyboard);
   viewport.addEventListener("scroll", keyboard);
 }

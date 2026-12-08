@@ -64,6 +64,7 @@ function reset(sessions) {
       { provider: "anthropic", id: "claude-sonnet-5", levels: ["off", "low", "medium", "high"] },
       { provider: "openai", id: "gpt-plain", levels: ["off"] },
     ], failEarlier: undefined, oldBridge: false, readDelayMs: 0, openReads: 0, maxOpenReads: 0, next: 0, undoable: false, forkNote: undefined, actionError: undefined,
+    detailStatus: 0, detailHold: false, detailHeld: [], stateError: undefined,
   };
   web?.publish();
 }
@@ -110,6 +111,7 @@ web = createWebServer({
   staticDir: join(repo, "web"),
   sessions: () => world.sessions,
   async loadState(target) {
+    if (world.stateError) throw new Error(world.stateError);
     return { answerChannel: "rpiv-events", questionProtocol: true, pending: world.pending.get(target.managedId) ?? [], messageDelivery: world.busy.has(target.managedId) ? "busy" : "idle", skills: world.skills,
       ...(world.said.has(target.managedId) ? { lastMessage: world.said.get(target.managedId) } : {}) };
   },
@@ -236,6 +238,13 @@ web = createWebServer({
 const serveUsage = web.server.listeners("request")[0];
 web.server.removeAllListeners("request");
 web.server.on("request", (req, res) => {
+  // A session's detail read: refused with `world.detailStatus`, or held while `world.detailHold` is set until
+  // `releaseDetail(fail)` answers it (a failed late answer shows whether the page used it).
+  if (/^\/api\/sessions\/[^/?]+(\?|$)/u.test(req.url ?? "") && req.method === "GET") {
+    if (world.detailStatus) { res.writeHead(world.detailStatus, { "Content-Type": "application/json" }); res.end(JSON.stringify({ error: "Bridge read failed" })); return; }
+    if (world.detailHold) { world.detailHeld.push((fail) => { if (fail) { res.writeHead(500, { "Content-Type": "application/json" }); res.end(JSON.stringify({ error: "late" })); } else serveUsage(req, res); }); return; }
+  }
+  if (req.url?.startsWith("/api/usage") && world.usageStatus) { res.writeHead(world.usageStatus, { "Content-Type": "application/json" }); res.end("{}"); return; }
   if (req.url?.startsWith("/api/usage") && world.usageDelayMs) setTimeout(() => serveUsage(req, res), world.usageDelayMs);
   else serveUsage(req, res);
 });
@@ -284,7 +293,7 @@ const removeChip = (page, label) => page.locator(".fleet-row").getByRole("button
 
 async function open(page, path = "/") {
   // A sheet just closed steps back off its history entry a moment later: let that land before navigating away.
-  if (page.url().startsWith(base)) await page.waitForFunction(() => document.querySelector("dialog[open]") || !history.state?.sheet).catch(() => {});
+  if (page.url().startsWith(base)) await page.waitForFunction(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done(document.querySelector("dialog[open]") || !history.state?.sheet))))).catch(() => {});
   await page.goto("about:blank");
   await page.goto(`${base}${path}`);
 }
@@ -1486,7 +1495,7 @@ for (const [where, wide] of [["phone", false], ["right pane", true]]) {
       await sameRow(catchAll, typed);
       if (typing) await typed.fill("Use a release branch"); else await catchAll.click();
       await page.getByRole("button", { name: "Send answer" }).click();
-      await page.getByText(/Accepted/u).waitFor();
+      await page.locator(".receipt", { hasText: /Accepted/u }).first().waitFor();
       await page.setViewportSize(VIEWPORT);
       assert.deepEqual(world.calls.filter((call) => call.startsWith("answer:")), [typing
         ? 'answer:a:call-m:[{"questionIndex":0,"kind":"custom","text":"Use a release branch"}]'
@@ -2137,7 +2146,7 @@ check("an answered question does not come back while the request clears", async 
   await open(page);
   await page.getByRole("radio", { name: /Transcript/u }).check();
   await page.getByRole("button", { name: "Send answer" }).click();
-  await page.getByText(/Accepted/u).waitFor();
+  await page.locator(".receipt", { hasText: /Accepted/u }).first().waitFor();
   // The heartbeat still names the request for a moment; other changes rebuild the list meanwhile.
   for (let index = 0; index < 3; index += 1) {
     change(() => { world.sessions = world.sessions.map((row) => row.id === "b" ? { ...row, title: `Renamed ${index}` } : row); });
@@ -5751,6 +5760,111 @@ check("phone dock: a multi-question form docks its key with a count, hides the c
   await page.setViewportSize({ width: TABLET, height: 900 });
   await page.locator(".transcript .qform").getByRole("button", { name: "Next question" }).waitFor();
   await reply(page).waitFor();
+});
+
+const releaseDetail = (fail) => { const held = world.detailHeld; world.detailHeld = []; for (const answer of held) answer(fail); };
+const readState = (page) => page.locator(".read-state");
+
+check("honest loading: a failed read shows its reason and Retry; Retry with the server healthy shows the session", async (page) => {
+  reset([session("a", { status: "running" })]);
+  say("a", "assistant", "Hello there");
+  world.detailStatus = 500;
+  await open(page, "/#/s/a");
+  await readState(page).getByText("Could not load · HTTP 500").waitFor();
+  const retry = readState(page).getByRole("button", { name: "Retry" });
+  world.detailStatus = 0;
+  await retry.click();
+  await turnWith(page, "Hello there").waitFor();
+  assert.equal(await readState(page).count(), 0, "success clears the state");
+});
+
+check("honest loading: a conversation that cannot be read shows why and Retry, and the transcript and draft stay", async (page) => {
+  reset([session("a", { status: "running" })]);
+  say("a", "assistant", "Hello there");
+  await openChat(page);
+  await reply(page).fill("my draft");
+  await blurReply(page);
+  world.stateError = "Session interaction timed out";
+  await readState(page).getByText("Conversation unavailable · Session interaction timed out").waitFor({ timeout: 6_000 });
+  assert.equal(await turnWith(page, "Hello there").count(), 1, "the transcript stays");
+  assert.equal(await reply(page).inputValue(), "my draft", "the draft stays");
+  world.stateError = undefined;
+  await readState(page).getByRole("button", { name: "Retry" }).click();
+  await readState(page).waitFor({ state: "detached" });
+  // A subagent view says it too, over its last good transcript.
+  reset([session("p", { status: "running" }), session("k", { kind: "subagent", parentId: "p", status: "running", agentName: "kid" })]);
+  world.bridges.set("k", "ik");
+  say("k", "assistant", "Child note");
+  await open(page, "/#/s/p/a/k");
+  await turnWith(page, "Child note").waitFor();
+  world.bridges.delete("k");
+  await readState(page).getByText(/^Conversation unavailable/u).waitFor({ timeout: 6_000 });
+  assert.equal(await turnWith(page, "Child note").count(), 1);
+});
+
+check("honest loading: a read held past its wait says Still loading, Retry reads again, and the late first answer is ignored", async (page) => {
+  reset([session("a", { status: "running" })]);
+  say("a", "assistant", "Hello there");
+  world.detailHold = true;
+  await open(page, "/#/s/a");
+  await readState(page).getByText("Still loading…").waitFor({ timeout: 12_000 });
+  world.detailHold = false;
+  await readState(page).getByRole("button", { name: "Retry" }).click();
+  await turnWith(page, "Hello there").waitFor();
+  releaseDetail(true);
+  await page.waitForTimeout(500);
+  assert.equal(await readState(page).count(), 0, "the late failure is ignored");
+  // Usage shares it: a failed read says why and Retry reads again.
+  world.usageStatus = 503;
+  await open(page, "/#/usage");
+  await page.locator(".usage .read-state").getByText("Could not load · HTTP 503").waitFor();
+  world.usageStatus = 0;
+  await page.locator(".usage").getByRole("button", { name: "Retry" }).click();
+  await page.locator(".usage").getByText(/No usage data/u).waitFor();
+});
+
+check("text size: at a 200% root font size on a 390 phone nothing scrolls sideways and the session title shows", async (page) => {
+  reset([session("a", { title: "Logistics Prospect Search", status: "waiting", ...attention("ready", "r1", "Plan is ready") }), session("b", { title: "Another one", status: "running" })]);
+  await page.addInitScript(() => { document.addEventListener("DOMContentLoaded", () => { document.documentElement.style.fontSize = "200%"; }); });
+  await open(page);
+  await page.getByText("Plan is ready").waitFor();
+  assert.equal(await page.evaluate(() => getComputedStyle(document.body).fontSize), "30px", "type follows the root size");
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "the list does not scroll sideways");
+  await open(page, "/#/s/b");
+  await reply(page).waitFor();
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "the session does not scroll sideways");
+  const title = await page.locator(".chat-band .band-name").evaluate((el) => el.getBoundingClientRect().width);
+  assert.ok(title >= 60, `the title keeps room: ${title}`);
+});
+
+check("landmarks: one main in the split view, and a polite status node announces receipts", async (page) => {
+  reset([session("a", { status: "running" }), session("b", { status: "running" })]);
+  await page.setViewportSize(WIDE);
+  await open(page, "/#/s/a");
+  await reply(page).waitFor();
+  assert.equal(await page.locator("main").count(), 1, "one main");
+  assert.equal(await page.locator("#side").getAttribute("aria-label"), "Sessions");
+  await reply(page).fill("hello");
+  await page.getByRole("button", { name: "Send" }).click();
+  await page.getByText(/^Accepted/u).first().waitFor();
+  const live = page.locator('[aria-live="polite"]');
+  assert.equal(await live.count(), 1, "one live node");
+  await assertSoon(async () => assert.match(await live.textContent(), /Accepted/u));
+  assert.equal(await page.locator('.transcript[aria-live]').count(), 0);
+  // A new agent turn is announced too.
+  say("a", "assistant", "Fresh reply");
+  await assertSoon(async () => assert.match(await live.textContent(), /Fresh reply/u), 5_000);
+});
+
+check("a request without a producer ID is spent after Mark read, so a late snapshot does not offer it again", async (page) => {
+  reset([session("n", { title: "No id", status: "waiting", ...attention("ready", undefined, "Plan without an id") }), session("q", { title: "With id", status: "waiting", ...attention("ready", "r2", "Two") })]);
+  await open(page, "/#/s/n");
+  await page.locator(".block").getByRole("button", { name: "Mark read" }).click();
+  await page.waitForURL(/#\/s\/q$/u);
+  // The stub keeps the request in every snapshot: it stays spent here, so no Next key offers it.
+  change(() => { world.sessions = [...world.sessions]; });
+  await page.waitForTimeout(300);
+  assert.equal(await sessionBar(page).getByRole("button", { name: /^Next request/u }).count(), 0);
 });
 
 const sheet = (page) => page.locator("dialog[open]");
