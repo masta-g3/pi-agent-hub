@@ -58,6 +58,8 @@ export interface WorkflowLensRun {
   /** The tickets in call order, when the producer sends them. */
   tickets?: WorkflowLensRunTicket[];
   pr?: { label: string; state?: "open" | "checks-failed" | "merged" };
+  /** The producer's step shorts in workflow order, from its entry's `steps`; Hub keeps no list of its own. */
+  stepOrder?: string[];
 }
 
 /** What the active step is doing, its nodes, and one list; every field is optional and step-agnostic. */

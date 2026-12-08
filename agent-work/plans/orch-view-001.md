@@ -63,14 +63,14 @@ const rank = (step?: string) => { const i = step ? order.indexOf(step) : -1; ret
 
 ### Phase 1: Step order
 
-- [ ] Test first in `test/run-view.test.ts`: with `stepOrder` `["A","B","C"]` and tickets in steps `C`, `A`, STEPS lists `A` before `C` and the gauge's active cells follow the same order; a live runner reporting `B` over a ticket at `A` is ahead; without `stepOrder` the runner is not ahead and the ticket keeps its step; an unknown step sorts last. Update the existing runner-ahead case to pass the order.
-- [ ] Test first in `test/run-view.test.ts` (heartbeat parse): a lens-only entry with `steps` gives `lens.run.stepOrder`; without `steps` the run has none.
-- [ ] Add `stepOrder?: string[]` to `WorkflowLensRun`; set it in `parseWorkflowEntry()`; accept it in `parseLensRun()` for registry and heartbeat round trips.
-- [ ] Use it in `runView()`, `gaugeOrder()` and `runGauge()`; remove `STEP_ORDER`.
-- [ ] Test first in `test/config.test.ts`: `stallMinutes: { XX: 5 }` loads and a run ticket in step `XX` past 5 minutes is stalled; `{ RV: 0 }`, `{ RF: 2.5 }`, a blank key and a key over 4 characters fail with an error naming `dashboard.stallMinutes`.
-- [ ] Relax the key check in `validateConfig()` to 1–4 characters; update its error text.
-- [ ] Update `docs/CONFIG.md` (`stallMinutes` keys, `run.stepOrder`) and `docs/STRUCTURE.md` (`runView()` order source).
-- [ ] `npm run typecheck`; focused tests pass.
+- [x] Test first in `test/run-view.test.ts`: with `stepOrder` `["A","B","C"]` and tickets in steps `C`, `A`, STEPS lists `A` before `C` and the gauge's active cells follow the same order; a live runner reporting `B` over a ticket at `A` is ahead; without `stepOrder` the runner is not ahead and the ticket keeps its step; an unknown step sorts last. Update the existing runner-ahead case to pass the order.
+- [x] Test first in `test/run-view.test.ts` (heartbeat parse): a lens-only entry with `steps` gives `lens.run.stepOrder`; without `steps` the run has none.
+- [x] Add `stepOrder?: string[]` to `WorkflowLensRun`; set it in `parseWorkflowEntry()`; accept it in `parseLensRun()` for registry and heartbeat round trips.
+- [x] Use it in `runView()`, `gaugeOrder()` and `runGauge()`; remove `STEP_ORDER`.
+- [x] Test first in `test/config.test.ts`: `stallMinutes: { XX: 5 }` loads and a run ticket in step `XX` past 5 minutes is stalled; `{ RV: 0 }`, `{ RF: 2.5 }`, a blank key and a key over 4 characters fail with an error naming `dashboard.stallMinutes`.
+- [x] Relax the key check in `validateConfig()` to 1–4 characters; update its error text.
+- [x] Update `docs/CONFIG.md` (`stallMinutes` keys, `run.stepOrder`) and `docs/STRUCTURE.md` (`runView()` order source).
+- [x] `npm run typecheck`; focused tests pass.
 
 ### Phase 2: Catch up
 

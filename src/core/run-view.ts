@@ -45,9 +45,15 @@ export interface RunView {
   pr?: { label: string; state?: "open" | "checks-failed" | "merged" };
   /** Newest ticket move, from the producer or a runner. */
   lastMoveAt?: number;
+  /** The producer's step order, for the gauge. */
+  stepOrder: readonly string[];
 }
 
-const STEP_ORDER = ["PL", "EX", "RV", "RF", "CM"];
+/** A step's place in the producer's order; steps outside it, or without an order, come last. */
+function stepRank(order: readonly string[], step: string | undefined): number {
+  const index = step ? order.indexOf(step) : -1;
+  return index < 0 ? order.length : index;
+}
 
 /** The id's tail after the prefix every ticket shares, else the whole id. */
 function shortIds(ids: readonly string[]): string[] {
@@ -72,6 +78,7 @@ function ticketsFromNodes(run: WorkflowLensRun, ids: readonly string[]): Workflo
  * only at its gates.
  */
 export function runView(run: WorkflowLensRun, now: number, runners: ReadonlyMap<string, RunnerFacts>, limits: StallMinutes = DEFAULT_STALL_MINUTES, ids: readonly string[] = []): RunView {
+  const order = run.stepOrder ?? [];
   const source = run.tickets?.length ? run.tickets : ticketsFromNodes(run, ids);
   const shorts = shortIds(source.map((ticket) => ticket.id));
   let lastMoveAt: number | undefined;
@@ -82,7 +89,9 @@ export function runView(run: WorkflowLensRun, now: number, runners: ReadonlyMap<
     // A live runner that has moved past the producer's step names the step; its time in that step stays unknown
     // until the producer publishes the move, so it cannot read as stalled. A stopped runner's snapshot is history.
     const live = runner && runner.status !== "stopped" && (runner.since ?? 0) > (Number.isFinite(ticket.since) ? ticket.since : 0);
-    const runnerAhead = Boolean(live && runner!.step && STEP_ORDER.indexOf(runner!.step) > STEP_ORDER.indexOf(ticket.step ?? ""));
+    // Only a known producer order can say a step comes later.
+    const runnerAhead = Boolean(live && runner!.step && order.includes(runner!.step) && order.includes(ticket.step ?? "")
+      && stepRank(order, runner!.step) > stepRank(order, ticket.step));
     const step = runnerAhead ? runner!.step : ticket.step;
     const since = runnerAhead ? Number.NaN : ticket.since;
     moved(ticket.since);
@@ -118,17 +127,16 @@ export function runView(run: WorkflowLensRun, now: number, runners: ReadonlyMap<
     : undefined;
   const counts = new Map<string, number>();
   for (const ticket of tickets) if (ticket.kind === "active" || ticket.kind === "failed") counts.set(ticket.step ?? "?", (counts.get(ticket.step ?? "?") ?? 0) + 1);
-  const steps = [...counts].sort(([a], [b]) => (STEP_ORDER.indexOf(a) + 1 || 99) - (STEP_ORDER.indexOf(b) + 1 || 99)).map(([step, count]) => ({ step, count }));
+  const steps = [...counts].sort(([a], [b]) => stepRank(order, a) - stepRank(order, b)).map(([step, count]) => ({ step, count }));
   const gate = run.nodes.find((node) => node.gate);
   const pr = run.pr ?? (gate ? { label: gate.label.replace(/^PR\s*/u, "") || "PR", ...(gate.state === "done" ? { state: "merged" as const } : {}) } : undefined);
-  return { done, total: tickets.length, tickets, ...(exception ? { exception } : {}), steps, ...(pr ? { pr } : {}), ...(lastMoveAt !== undefined ? { lastMoveAt } : {}) };
+  return { done, total: tickets.length, tickets, ...(exception ? { exception } : {}), steps, ...(pr ? { pr } : {}), ...(lastMoveAt !== undefined ? { lastMoveAt } : {}), stepOrder: order };
 }
 
-/** Gauge order: committed, active by step (failed and stalled in place), parked, then queued. */
-export function gaugeOrder(tickets: readonly RunTicketView[]): RunTicketView[] {
+/** Gauge order: committed, active by the producer's step order (failed and stalled in place), parked, then queued. */
+export function gaugeOrder(tickets: readonly RunTicketView[], order: readonly string[] = []): RunTicketView[] {
   const rank = (ticket: RunTicketView) => ticket.kind === "done" ? 0 : ticket.kind === "queued" ? 3 : ticket.kind === "parked" ? 2 : 1;
-  const stepRank = (ticket: RunTicketView) => STEP_ORDER.indexOf(ticket.step ?? "") + 1 || 9;
-  return [...tickets].sort((a, b) => rank(a) - rank(b) || (rank(a) === 1 ? stepRank(a) - stepRank(b) : 0));
+  return [...tickets].sort((a, b) => rank(a) - rank(b) || (rank(a) === 1 ? stepRank(order, a.step) - stepRank(order, b.step) : 0));
 }
 
 /** Minutes as a short age: `36m`, `2h`, `3d`. */

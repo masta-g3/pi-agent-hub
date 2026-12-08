@@ -158,7 +158,9 @@ export function parseWorkflowEntry(value: unknown): WorkflowRuntimeSnapshot | { 
   if (!isObject(value) || "activeIndex" in value) return undefined;
   if (value.activeStep === undefined) {
     const lens = parseWorkflowLens(value.lens);
-    return lens ? { lens } : undefined;
+    // The run keeps the producer's step order, so Hub never needs its own list of step names.
+    const stepOrder = lens?.run ? parseWorkflowSteps(value.steps)?.map((step) => step.short) : undefined;
+    return lens ? { lens: stepOrder ? { ...lens, run: { ...lens.run!, stepOrder } } : lens } : undefined;
   }
   if (typeof value.activeStep !== "string" || !value.activeStep.trim()) return undefined;
   const steps = parseWorkflowSteps(value.steps);
@@ -282,10 +284,14 @@ function parseLensRun(value: unknown): WorkflowLens["run"] {
   if (!nodes.every(Boolean) || gates.length > 1 || (gates.length && gates[0] !== nodes.length - 1)) return undefined;
   const tickets = parseRunTickets(value.tickets);
   const pr = parseRunPr(value.pr);
-  return { label, nodes: nodes as NonNullable<WorkflowLens["run"]>["nodes"], ...(tickets ? { tickets } : {}), ...(pr ? { pr } : {}) };
+  const order = Array.isArray(value.stepOrder) && value.stepOrder.length <= LENS_STAGES_MAX ? value.stepOrder.map((step) => actionText(step, RUN_STEP_MAX)) : undefined;
+  const stepOrder = order?.length && order.every(Boolean) ? order as string[] : undefined;
+  return { label, nodes: nodes as NonNullable<WorkflowLens["run"]>["nodes"], ...(tickets ? { tickets } : {}), ...(pr ? { pr } : {}), ...(stepOrder ? { stepOrder } : {}) };
 }
 
 const RUN_TICKET_STATES = ["queued", "running", "gated", "parked", "committed"] as const;
+/** A run step short, as a ticket and a stall limit name it. */
+export const RUN_STEP_MAX = 4;
 const RUN_PR_STATES = ["open", "checks-failed", "merged"] as const;
 
 /** Any malformed ticket drops the list, so a table never shows part of the run; the nodes stay. */
@@ -297,7 +303,7 @@ function parseRunTickets(value: unknown): NonNullable<WorkflowLens["run"]>["tick
     const state = RUN_TICKET_STATES.find((item) => item === ticket.state);
     if (!id || !state || !nonnegativeFinite(ticket.since)) return undefined;
     const title = actionText(ticket.title, 80);
-    const step = actionText(ticket.step, 4);
+    const step = actionText(ticket.step, RUN_STEP_MAX);
     const blocker = actionText(ticket.blocker, 60);
     const commit = actionText(ticket.commit, 16);
     return { id, state, since: ticket.since, ...(title ? { title } : {}), ...(step ? { step } : {}), ...(blocker ? { blocker } : {}), ...(commit ? { commit } : {}) };

@@ -2,8 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { visibleWidth } from "@earendil-works/pi-tui";
 import type { RuntimeSession, WorkflowLensRun, WorkflowRuntimeSnapshot } from "../src/core/types.js";
-import { runView } from "../src/core/run-view.js";
-import { parseHeartbeat } from "../src/core/heartbeat.js";
+import { gaugeOrder, runView } from "../src/core/run-view.js";
+import { parseHeartbeat, parseWorkflowEntry } from "../src/core/heartbeat.js";
 import { buildRenderModel, type BuildRenderModelInput } from "../src/tui/render-model.js";
 import { renderSessions } from "../src/tui/layout.js";
 import { darkTheme, stripAnsi } from "../src/tui/theme.js";
@@ -14,6 +14,7 @@ const STEPS = [{ id: "plan-md", short: "PL" }, { id: "execute", short: "EX" }, {
 
 const RUN: WorkflowLensRun = {
   label: "RUN",
+  stepOrder: ["PL", "EX", "RV", "RF", "CM"],
   nodes: [
     { label: "001", state: "done" }, { label: "002", state: "done" }, { label: "003 RV", state: "active" },
     { label: "004 EX", state: "active" }, { label: "005", state: "pending" }, { label: "PR #37", state: "pending", gate: true },
@@ -70,12 +71,39 @@ test("a runner past the producer's step names the step; an older producer's node
   assert.equal(ticket.inStepMs, undefined);
   assert.equal(ticket.stalled, false);
 
-  const { tickets: _tickets, pr: _pr, ...older } = RUN;
+  const { tickets: _tickets, pr: _pr, stepOrder: _order, ...older } = RUN;
   const view = runView(older, NOW, new Map([["audit-003", { status: "error" as const }]]), undefined, IDS);
   assert.deepEqual(view.tickets.map((each) => [each.id, each.kind, each.step]), [
     ["audit-001", "done", undefined], ["audit-002", "done", undefined], ["audit-003", "failed", "RV"], ["audit-004", "active", "EX"], ["audit-005", "queued", undefined],
   ]);
   assert.deepEqual(view.pr, { label: "#37" });
+});
+
+test("step order comes from the producer; without it no runner counts as ahead", () => {
+  const ticket = (id: string, step: string) => ({ id, state: "running" as const, step, since: NOW - MIN });
+  const custom: WorkflowLensRun = { label: "RUN", nodes: [{ label: "x", state: "active" }], stepOrder: ["A", "B", "C"],
+    tickets: [ticket("w-001", "C"), ticket("w-002", "A"), ticket("w-003", "Z")] };
+  const view = runView(custom, NOW, new Map([["w-002", { status: "running" as const, step: "B", since: NOW }]]));
+  // Producer order, unknown steps last; the gauge's active cells follow the same order.
+  assert.deepEqual(view.steps.map((each) => each.step), ["B", "C", "Z"]);
+  assert.deepEqual(gaugeOrder(view.tickets, custom.stepOrder).map((each) => each.short), ["002", "001", "003"]);
+  assert.equal(view.tickets.find((each) => each.short === "002")?.step, "B");
+  const { stepOrder: _order, ...unordered } = custom;
+  const plain = runView(unordered, NOW, new Map([["w-002", { status: "running" as const, step: "B", since: NOW }]]));
+  assert.equal(plain.tickets.find((each) => each.short === "002")?.step, "A");
+});
+
+test("a custom step's limit stalls a matching ticket", () => {
+  const run: WorkflowLensRun = { label: "RUN", nodes: [{ label: "1", state: "active" }], tickets: [{ id: "w-001", state: "running", step: "XX", since: NOW - 6 * MIN }] };
+  assert.equal(runView(run, NOW, new Map(), { XX: 5 }).exception?.kind, "stalled");
+  assert.equal(runView(run, NOW, new Map(), { XX: 10 }).exception?.kind, "slowest");
+});
+
+test("a lens-only entry keeps the producer's ordered steps on its run", () => {
+  const steps = [{ id: "a", short: "A" }, { id: "b", short: "B" }];
+  const entry = (extra: Record<string, unknown>) => parseWorkflowEntry({ lens: { run: { label: "RUN", nodes: [{ label: "1", state: "active" }] } }, ...extra });
+  assert.deepEqual((entry({ steps }) as { lens: { run: WorkflowLensRun } }).lens.run.stepOrder, ["A", "B"]);
+  assert.equal((entry({}) as { lens: { run: WorkflowLensRun } }).lens.run.stepOrder, undefined);
 });
 
 test("heartbeats carry run tickets and the pull request; one malformed ticket drops only the table", () => {

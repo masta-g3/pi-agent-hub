@@ -2635,7 +2635,7 @@ function runGauge(run: RunView, room: number, styles: LayoutStyles): string {
     : ticket.kind === "failed" || ticket.kind === "parked" ? styles.error(glyphs.failed)
     : ticket.stalled ? styles.warning(glyphs.stalled)
     : styles.accent(glyphs.progressFilled);
-  const ordered = gaugeOrder(run.tickets);
+  const ordered = gaugeOrder(run.tickets, run.stepOrder);
   if (room >= ordered.length) return ordered.map(cell).join("");
   if (room < 4) return "";
   // Too narrow for a cell per ticket: each kind takes its share of the room, at least one cell when present.
