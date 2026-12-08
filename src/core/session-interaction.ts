@@ -1,7 +1,7 @@
 import { createConnection } from "node:net";
 import { join } from "node:path";
 import { sessionsStateDir } from "./paths.js";
-import { CONVERSATION_ROLES, type ConversationPage } from "./conversation.js";
+import { CONVERSATION_ROLES, conversationToken, type ConversationRead } from "./conversation.js";
 
 export const INTERACTION_BYTE_CAP = 256 * 1024;
 export const OPTION_PREVIEW_BYTE_CAP = 8 * 1024;
@@ -73,7 +73,8 @@ export function answerUnavailableReason(state?: SessionInteractionState): string
   return state.questionUnavailableReason ?? (!state.questionProtocol || !state.pending.length ? "Direct answering unavailable" : undefined);
 }
 export type InteractionRequest = InteractionTarget & { version: 1; id: string } & (
-  { kind: "state" } | { kind: "read"; before?: string; branchId?: string; limit?: number }
+  /** `since` is the token of the newest page the reader holds; it is never sent with an older-page cursor. */
+  { kind: "state" } | { kind: "read"; before?: string; branchId?: string; limit?: number; since?: string }
   | { kind: "submit-answer"; toolCallId: string; answers: AnswerInput[] }
   | { kind: "run-shortcut"; key: string; expectedSend: string }
   | { kind: "send-message"; text: string; delivery: MessageDelivery }
@@ -87,10 +88,22 @@ export type InteractionRequest = InteractionTarget & { version: 1; id: string } 
    */
   | { version: 1; id: string; managedId: string; kind: "identify" };
 export interface InteractionIdentity { piSessionId: string; instanceId: string }
-export type InteractionResult = SessionInteractionState | ConversationPage | SessionModels | InteractionIdentity | { accepted: true };
+export type InteractionResult = SessionInteractionState | ConversationRead | SessionModels | InteractionIdentity | { accepted: true };
 export type InteractionResponse = Partial<InteractionTarget> & { managedId: string; version: 1; id: string } & ({ ok: true; result: InteractionResult } | { ok: false; error: string });
 export const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 const identifier = (value: unknown): value is string => typeof value === "string" && /^[a-zA-Z0-9_-]{1,128}$/.test(value);
+/**
+ * Connects once and closes: `refused` is a socket nobody listens on, the only kind safe to remove.
+ * A successful connect is `answered`, no answer within `timeoutMs` is `timeout`; other errors reject.
+ */
+export function probeSocket(path: string, timeoutMs = 250): Promise<"refused" | "answered" | "timeout"> {
+  return new Promise((resolve, reject) => {
+    const probe = createConnection(path);
+    const timer = setTimeout(() => { probe.destroy(); resolve("timeout"); }, timeoutMs);
+    probe.on("connect", () => { clearTimeout(timer); probe.destroy(); resolve("answered"); });
+    probe.on("error", (error: NodeJS.ErrnoException) => { clearTimeout(timer); probe.destroy(); if (error.code === "ECONNREFUSED") resolve("refused"); else reject(error); });
+  });
+}
 export function interactionSocketPath(managedId: string, env: NodeJS.ProcessEnv = process.env): string {
   if (!identifier(managedId)) throw new Error("Invalid managed session identity");
   const path = join(sessionsStateDir(env), "interactions", `${managedId}.sock`);
@@ -111,6 +124,7 @@ export function parseInteractionRequest(value: unknown): InteractionRequest | un
   if (value.kind === "state" || value.kind === "stop" || value.kind === "models"
     || value.kind === "set-model" && modelId(value.provider) && modelId(value.model) && (value.thinking === undefined || (THINKING_LEVELS as readonly unknown[]).includes(value.thinking))
     || value.kind === "read" && (value.before === undefined || text(value.before)) && (value.branchId === undefined || text(value.branchId)) && (value.limit === undefined || Number.isInteger(value.limit) && Number(value.limit) > 0 && Number(value.limit) <= 20)
+      && (value.since === undefined || text(value.since) && value.before === undefined)
     || value.kind === "send-message" && typeof value.text === "string" && Boolean(value.text.trim()) && typeof value.delivery === "string" && ["send", "steer", "followUp"].includes(value.delivery)
     || value.kind === "run-shortcut" && text(value.key) && text(value.expectedSend)
     || value.kind === "submit-answer" && text(value.toolCallId) && Array.isArray(value.answers) && value.answers.length <= 4 && value.answers.every(isAnswerInput)) return value as unknown as InteractionRequest;
@@ -159,7 +173,7 @@ export function requestSessionInteraction(request: InteractionRequest, env: Node
         const response: unknown = JSON.parse(buffer.subarray(0, newline).toString("utf8"));
         if (!isObject(response) || response.version !== 1 || response.id !== request.id || (request.kind === "identify" ? response.managedId !== request.managedId : !sameInteractionTarget(response as Partial<InteractionTarget>, request))) throw new Error("Session interaction identity mismatch");
         if (response.ok === false && typeof response.error === "string") return finish(new Error(response.error.slice(0, 500)));
-        if (response.ok !== true || !validResult(request.kind, response.result)) throw new Error("Invalid interaction response");
+        if (response.ok !== true || !validResult(request, response.result)) throw new Error("Invalid interaction response");
         finish(undefined, response.result as unknown as InteractionResult);
       } catch (error) { finish(error instanceof Error ? error : new Error("Invalid interaction response")); }
     });
@@ -172,8 +186,12 @@ function isSessionSkill(value: unknown): value is SessionSkill {
     && (value.description === undefined || typeof value.description === "string" && [...value.description].length <= SKILL_DESCRIPTION_CHARS);
 }
 
-function validResult(kind: InteractionRequest["kind"], value: unknown): value is InteractionResult {
+function validResult(request: InteractionRequest, value: unknown): value is InteractionResult {
   if (!isObject(value)) return false;
+  const kind = request.kind;
+  // Unchanged is accepted only as the answer to the token this read sent, and carries nothing else.
+  if (kind === "read" && value.unchanged !== undefined) return value.unchanged === true && typeof value.branchId === "string" && typeof value.revision === "string"
+    && Object.keys(value).length === 3 && request.since !== undefined && request.since === conversationToken(value as { branchId: string; revision: string });
   if (kind === "state") return (value.answerChannel === undefined || value.answerChannel === "rpiv-events") && typeof value.questionProtocol === "boolean" && parsePendingQuestions(value.pending) !== undefined
     && (value.questionUnavailableReason === undefined || typeof value.questionUnavailableReason === "string")
     && (value.shortcutDisabledReason === undefined || typeof value.shortcutDisabledReason === "string")

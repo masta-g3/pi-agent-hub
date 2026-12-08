@@ -158,3 +158,16 @@ test("attention without a request ID and stopped attention never announce", () =
   assert.deepEqual(result.fresh, []);
   assert.deepEqual(result.active, []);
 });
+
+test("a request already read by its exact ID is never announced, and a new ID still is", () => {
+  let state = createAttentionDeliveryState([], 1_000);
+  // Read on the web before this dashboard first saw it.
+  const read = { ...session("api", "req-1", { status: "idle", acknowledgedAt: 1_500 }), dismissedRequestId: "req-1" };
+  const first = observe(state, [read], 2_000);
+  state = first.state;
+  assert.deepEqual(first.fresh, []);
+  assert.deepEqual(first.active, []);
+
+  const next = observe(state, [{ ...session("api", "req-2", { status: "idle", acknowledgedAt: 1_500 }), dismissedRequestId: "req-1" }], 3_000);
+  assert.deepEqual(next.fresh.map((entry) => entry.key), ["api\0req-2"]);
+});

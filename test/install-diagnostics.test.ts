@@ -4,7 +4,7 @@ import { chmod, mkdir, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { mkdtemp } from "node:fs/promises";
-import { formatCliInstallWarning, inspectCliInstall, piBinCandidates, shouldWarnForCommand } from "../src/core/install-diagnostics.js";
+import { formatCliInstallDoctor, formatCliInstallWarning, inspectCliInstall, piBinCandidates, shouldWarnForCommand } from "../src/core/install-diagnostics.js";
 
 async function packageRoot(root: string, version: string): Promise<string> {
   await mkdir(root, { recursive: true });
@@ -131,6 +131,7 @@ test("install diagnostics do not warn when Pi package is missing", async () => {
 
   assert.equal(status.status, "pi-package-missing");
   assert.equal(formatCliInstallWarning(status), undefined);
+  assert.match(formatCliInstallDoctor(status).join("\n"), /cli note: .*direct path .* Pi settings works too/);
 });
 
 test("Windows Pi bin candidates include command shims", () => {

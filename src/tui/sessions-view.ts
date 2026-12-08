@@ -1,3 +1,4 @@
+import { plainTerminalText } from "../core/terminal-text.js";
 import { glyphs } from "./glyphs.js";
 import { sessionUndo, type RegistryChange, type SessionUndo, type UndoKind } from "../core/session-undo.js";
 import { createUsageView, handleUsageInput, renderUsageView } from "./usage-view.js";
@@ -9,13 +10,13 @@ import { collapsedQuestion, createQuestionDialog, handleQuestionInput, renderQue
 import { Key, matchesKey, truncateToWidth, visibleWidth, type Component } from "@earendil-works/pi-tui";
 import { attachPlan } from "../app/actions.js";
 import type { SessionsController, SyncPiNameResult } from "../app/controller.js";
-import type { ManagedSession, RuntimeSession } from "../core/types.js";
+import type { ManagedSession, RuntimeSession, SessionStatus } from "../core/types.js";
 import { projectStateCwd } from "../core/multi-repo.js";
-import { dashboardFilterState, parseDashboardFilter, serializeDashboardFilter } from "../core/dashboard-filter.js";
+import { allDashboardLifecycles, dashboardFilterState, parseDashboardFilter, serializeDashboardFilter } from "../core/dashboard-filter.js";
 import { formatKey } from "./dashboard-shortcuts.js";
 import type { DashboardShortcut } from "../core/dashboard-shortcuts.js";
 import { effectiveSessionLifecycle } from "./archive-section.js";
-import { buildDashboardCommands, commandForKey, dashboardHelpSections, idleSubagentIds, selectWorkspaceCommands, type DashboardCommand, type DashboardCommandCapabilities } from "./dashboard-commands.js";
+import { buildDashboardCommands, commandForKey, dashboardHelpSections, idleSubagentIds, restartsOnOpen, selectWorkspaceCommands, type DashboardCommand, type DashboardCommandCapabilities } from "./dashboard-commands.js";
 import {
   createCommandPalette,
   handleCommandPaletteInput,
@@ -27,8 +28,9 @@ import {
   type CommandPaletteRowTarget,
   type CommandPaletteState,
 } from "./command-palette-dialog.js";
-import { alwaysExpanded, buildDashboardProjection, buildRenderModel, needsYouOwners, visibleAttention, type AttentionAnnouncement, type CockpitTier, type DashboardProjection, type FilterDisclosure, type RenderCardPanel } from "./render-model.js";
-import { MIN_LAYOUT_WIDTH, NARROW_LAYOUT_MAX_WIDTH, renderSessions, wrapWords, type PanelViewport, type CardCommandHit, type FooterItem, type SessionListTarget, type TierChip, type SessionsLayout } from "./layout.js";
+import { isUnread, visibleAttention } from "../core/unread.js";
+import { alwaysExpanded, buildDashboardProjection, buildRenderModel, COCKPIT_TIER_LABELS, needsYouOwners, type AttentionAnnouncement, type CockpitTier, type DashboardProjection, type FilterDisclosure, type RenderCardPanel } from "./render-model.js";
+import { meterGlyph, MIN_LAYOUT_WIDTH, NARROW_LAYOUT_MAX_WIDTH, renderSessions, wrapWords, type PanelViewport, type CardCommandHit, type FooterItem, type SessionListTarget, type TierChip, type SessionsLayout } from "./layout.js";
 import { isMouseSequence, parseMouseEvent, type MouseEvent } from "./mouse.js";
 import { DOWN, PAGE_DOWN, PAGE_UP, UP, hitAt, type DialogHit } from "./dialog-mouse.js";
 import { noColor, quietTheme, stripAnsi, styleToken, type SessionsTheme } from "./theme.js";
@@ -75,11 +77,13 @@ import { handleNewSessionInput, openNewSessionDialog, renderNewSessionDialog } f
 import { handleFavoritesInput, renderFavoritesDialog } from "./session-favorites-dialog.js";
 import { createThemeDialog, handleThemeDialogInput, renderThemeDialog } from "./theme-dialog.js";
 import { handlePhoneInboxInput, renderPhoneInboxDialog, type PhoneInboxDialog } from "./phone-inbox-dialog.js";
-import { completeAttentionTrip, COCKPIT_RELEASE_CUE, releaseCueVisible, startAttentionTrip, type CockpitOnboardingState } from "./cockpit-onboarding.js";
+import { coachingActive, completeReturnTrip, dismissCoaching, guidanceCue, startReturnTrip, type CockpitOnboardingState } from "./cockpit-onboarding.js";
 
 const MIN_RENDER_WIDTH = MIN_LAYOUT_WIDTH;
 const DOUBLE_CLICK_MS = 400;
 const RECEIPT_TTL_MS = 4_000;
+/** How long a disabled command's reason shows; moving the selection clears it sooner. */
+const REFUSAL_TTL_MS = 4_000;
 /** Follow view waits for the selection to settle so held j/k does not retarget per row. */
 const FOLLOW_SETTLE_MS = 200;
 /** Two pane polls: after input the dashboard stays bright until the poll can confirm focus. */
@@ -87,7 +91,7 @@ const FOCUS_INPUT_GRACE_MS = 1_000;
 const BURST_GAP_MS = 150;
 const BURST_QUIET_MS = 600;
 /** Held navigation keys auto-repeat faster than BURST_GAP_MS. */
-const REPEATABLE_KEYS = new Set(["j", "k", "J", "K", "+", "-"]);
+const REPEATABLE_KEYS = new Set(["j", "k", "+", "-"]);
 /** Dialogs whose keys are choices, not text. */
 const COMMAND_DIALOGS = new Set<SessionDialog["kind"]>(["confirm", "archive", "help", "usage", "phoneInbox"]);
 
@@ -130,7 +134,9 @@ export class SessionsView implements Component {
   private helpPageSize = 1;
   private helpMaxScroll = 0;
   private message: string | undefined;
-  private flash: { text: string; expiresAt: number } | undefined;
+  /** Set while dashboard refreshes fail; cleared by the next successful refresh, never by Esc. */
+  private refreshFailure: string | undefined;
+  private flash: { text: string; expiresAt: number; refusal?: boolean } | undefined;
   /** Most recent recorded B/A/U/a/g change; in memory only, replaced by the next one. */
   private undo: SessionUndo | undefined;
   private workspaceSessionId: string | undefined;
@@ -208,8 +214,7 @@ export class SessionsView implements Component {
     this.collapsedSections = new Set(actions.initialViewState?.collapsedSections ?? []);
     const restoredFilter = actions.initialViewState?.filter;
     if (restoredFilter) {
-      const filter = serializeDashboardFilter({ lifecycle: new Set(restoredFilter.lifecycle), ...(restoredFilter.text ? { text: restoredFilter.text } : {}) });
-      controller.setFilter(filter);
+      controller.setFilter(serializeDashboardFilter({ ...restoredFilter, lifecycle: new Set(restoredFilter.lifecycle) }));
     }
     this.cockpitOnboarding = actions.initialViewState?.cockpitOnboarding;
     this.dismissedReleaseCueId = actions.initialViewState?.dismissedReleaseCueId;
@@ -234,6 +239,11 @@ export class SessionsView implements Component {
 
   setTheme(theme: SessionsTheme): void {
     this.baseTheme = theme;
+  }
+
+  /** The status text shown on the card, footer and conversation: message, then flash, then refresh failure. */
+  private get statusNotice(): string | undefined {
+    return this.message ?? this.flash?.text ?? this.refreshFailure;
   }
 
   /** The quiet variant while another pane in the window has the keyboard. */
@@ -263,6 +273,10 @@ export class SessionsView implements Component {
 
   setMessage(message: string | undefined): void {
     this.message = message;
+  }
+
+  setRefreshFailure(message: string | undefined): void {
+    this.refreshFailure = message === undefined ? undefined : `Refresh failed: ${plainTerminalText(message)}`;
   }
 
   setAttentionAnnouncements(announcements: readonly AttentionAnnouncement[]): void {
@@ -403,9 +417,11 @@ export class SessionsView implements Component {
 
     if (matchesKey(data, Key.escape)) {
       this.clearPendingRestart();
-      this.message = undefined;
-      this.clearFlash();
-      if (this.controller.snapshot().filter !== undefined) this.applyFilter(undefined);
+      // A showing message takes the first Escape; the filter clears on the next one.
+      if (this.message !== undefined || this.flash !== undefined) {
+        this.message = undefined;
+        this.clearFlash();
+      } else if (this.controller.snapshot().filter !== undefined) this.applyFilter(undefined);
       return;
     }
 
@@ -637,7 +653,7 @@ export class SessionsView implements Component {
         : undefined,
       workspaceEvidenceVisible: workspaceSelected?.id === this.workspaceEvidenceSessionId,
       workspaceFullScreen: this.grouping === "stage" && width < 120 && workspaceSelected !== undefined && workspaceSelected.id === this.workspaceSessionId,
-      cardPanel: this.cardPanel ? { ...this.cardPanel.panel, kind: answering ? "answer" : "reply", statusLine: this.message ?? this.flash?.text } : undefined,
+      cardPanel: this.cardPanel ? { ...this.cardPanel.panel, kind: answering ? "answer" : "reply", statusLine: this.statusNotice } : undefined,
       deliveryResults: new Map([...this.deliveryResults].map(([id, result]) => [id, result.text])),
       deliveryEmphasis: new Set([...this.deliveryResults].flatMap(([id, result]) => result.emphasis ? [id] : [])),
       selectedQuestion: this.interaction.state?.questionProtocol && sameInteractionTarget(this.interaction.target, selected && this.actions.interactionTarget?.(selected)) ? questionSummary(this.interaction.state.pending[0]?.params.questions[0]) : undefined,
@@ -674,6 +690,8 @@ export class SessionsView implements Component {
       guidanceHidden: Boolean(this.dialog) || this.conversationOpen,
     });
     if (this.conversationOpen) { model.showWorkspace = false; model.workspace = undefined; model.footer = ""; }
+    const notice = this.statusNotice;
+    model.footerNotice = notice;
     const layout = renderSessions(model, this.theme);
     this.rowTargets = layout.rowTargets;
     this.cardCommandHits = layout.cardCommandHits;
@@ -692,7 +710,7 @@ export class SessionsView implements Component {
     this.workspaceStartX = layout.workspaceStartX;
     this.listWidth = layout.listWidth;
     this.listScrollTop = layout.listScrollTop;
-    if (!this.dialog && !this.message && !this.flash && !this.conversationOpen) {
+    if (!this.dialog && !this.conversationOpen) {
       this.footerRow = layout.footerRow;
       this.footerItems = layout.footerItems;
     }
@@ -710,11 +728,8 @@ export class SessionsView implements Component {
       const selectedRow = layout.rowTargets.findIndex((target) => target?.kind === "session" && target.id === selected?.id);
       if (overlay.bounds && selectedRow >= overlay.bounds.start && selectedRow <= overlay.bounds.end) this.selectedRowAnimating = false;
     }
-    const final = this.conversationOpen || model.workspace?.panel ? withFooter : this.message
-      ? replaceFooter(withFooter, this.message, this.theme)
-      : this.flash
-        ? replaceFooter(withFooter, this.flash.text, this.theme)
-        : withFooter;
+    // Layouts without a footer band (empty dashboard, short windows) still show the notice on their last row.
+    const final = this.conversationOpen || model.workspace?.panel || !notice || layout.footerRow !== undefined ? withFooter : replaceFooter(withFooter, notice, this.theme);
     return limitRows(final, height, width, this.theme);
   }
 
@@ -873,7 +888,7 @@ export class SessionsView implements Component {
     const workingAt = this.conversationWorking ? (this.actions.now?.() ?? Date.now()) : undefined;
     const transcript = target ? this.conversationReader.render(width, transcriptHeight - (workingAt === undefined ? 0 : 1), this.theme) : [];
     const layout = renderConversationPane({ width, height, title, transcript, transcriptHeight, workingAt,
-      status: this.message ?? this.flash?.text ?? reason ?? (this.conversationReader.newMessages ? `New messages ${glyphs.down} ${glyphs.pendingStep} End Latest` : `${this.conversationFocus === "fleet" ? "Fleet focused" : "Conversation focused"} ${glyphs.pendingStep} Tab Focus ${glyphs.pendingStep} PgUp/PgDn Read ${glyphs.pendingStep} c Hide`), actions, focusedAction: this.conversationFocus }, this.theme);
+      status: this.statusNotice ?? reason ?? (this.conversationReader.newMessages ? `New messages ${glyphs.down} ${glyphs.pendingStep} End Latest` : `${this.conversationFocus === "fleet" ? "Fleet focused" : "Conversation focused"} ${glyphs.pendingStep} Tab Focus ${glyphs.pendingStep} PgUp/PgDn Read ${glyphs.pendingStep} c Hide`), actions, focusedAction: this.conversationFocus }, this.theme);
     this.conversationActionRows = layout.actionRows;
     return [...fleet, ...layout.lines];
   }
@@ -947,10 +962,16 @@ export class SessionsView implements Component {
       this.message = `session not found: ${tmuxSession}`;
       return false;
     }
-    this.controller.setFilter(undefined);
-    if (!this.controller.selectSession(target.id)) return false;
+    const filterCleared = !this.controller.selectSession(target.id);
+    if (filterCleared && !this.clearFilterToShow(target)) return false;
     this.startRenameSessionDialog(tmuxSession);
-    return this.dialog?.kind === "form" && this.dialog.purpose === "renameSession";
+    if (this.dialog?.kind !== "form" || this.dialog.purpose !== "renameSession") return false;
+    // The form hides the footer, so its help area says the filter was cleared.
+    if (filterCleared) {
+      const field = this.dialog.form.fields.title;
+      this.dialog = { ...this.dialog, form: { ...this.dialog.form, fields: { ...this.dialog.form.fields, title: { ...field, hint: `Filter cleared to show ${target.title}` } } } };
+    }
+    return true;
   }
 
   /** Opens the top NEEDS YOU session other than the origin through the Enter path. */
@@ -1090,6 +1111,15 @@ export class SessionsView implements Component {
     this.listScrollTop = 0;
     this.viewStateRevision += 1;
     this.saveViewState();
+  }
+
+  /** Clears a filter that hides `target`, saved like any other filter change, and says so. */
+  private clearFilterToShow(target: ManagedSession): boolean {
+    if (this.controller.snapshot().filter === undefined) return false;
+    this.applyFilter(undefined);
+    if (!this.controller.selectSession(target.id)) return false;
+    this.flashMessage(`Filter cleared to show ${target.title}`, RECEIPT_TTL_MS);
+    return true;
   }
 
   private startNewDialog() {
@@ -1334,7 +1364,7 @@ export class SessionsView implements Component {
       return;
     }
     if (!command.enabled) {
-      this.message = `${command.disabledReason ?? "command unavailable"}${command.id.endsWith(":send") ? "; Open in Pi" : ""}`;
+      this.flashMessage(`${command.disabledReason ?? "command unavailable"}${command.id.endsWith(":send") ? "; Open in Pi" : ""}`, REFUSAL_TTL_MS, true);
       return;
     }
     if (command.id.startsWith("session:")) {
@@ -1407,8 +1437,6 @@ export class SessionsView implements Component {
             (result) => this.recordUndo("read", command.targetSessionId!, `Marked read ${glyphs.right} ${target?.title ?? command.targetSessionId}`, result));
           return;
         }
-        case "reorder-up": this.reorderSelected(-1); return;
-        case "reorder-down": this.reorderSelected(1); return;
       }
     }
     const focusSlot = command.id.match(/^view:focus-slot-([1-4])$/)?.[1];
@@ -1554,7 +1582,7 @@ export class SessionsView implements Component {
     const lifecycle = new Set(parsed.lifecycle);
     if (lifecycle.has("backlog")) lifecycle.delete("backlog");
     else lifecycle.add("backlog");
-    this.applyFilter(serializeDashboardFilter({ lifecycle, ...(parsed.text ? { text: parsed.text } : {}) }));
+    this.applyFilter(serializeDashboardFilter({ ...parsed, lifecycle }));
   }
 
   private executeFilterCommand(commandId: string): void {
@@ -1565,8 +1593,8 @@ export class SessionsView implements Component {
     let filter: string | undefined;
     if (commandId === "filter:clear") filter = undefined;
     else if (commandId.startsWith("filter:lifecycle:")) filter = `lifecycle:${commandId.slice("filter:lifecycle:".length)}`;
-    else if (commandId.startsWith("filter:status:")) filter = commandId.slice("filter:status:".length);
-    else if (commandId.startsWith("filter:group:")) filter = decodeURIComponent(commandId.slice("filter:group:".length));
+    else if (commandId.startsWith("filter:status:")) filter = serializeDashboardFilter({ lifecycle: allDashboardLifecycles(), status: commandId.slice("filter:status:".length) as SessionStatus });
+    else if (commandId.startsWith("filter:group:")) filter = serializeDashboardFilter({ lifecycle: allDashboardLifecycles(), group: decodeURIComponent(commandId.slice("filter:group:".length)) });
     else {
       this.message = "filter command is not implemented";
       return;
@@ -1591,8 +1619,7 @@ export class SessionsView implements Component {
       return false;
     }
     if (!this.controller.selectSession(targetId)) {
-      this.controller.setFilter(undefined);
-      if (!this.controller.selectSession(targetId)) {
+      if (!this.clearFilterToShow(target)) {
         this.message = "session is no longer available";
         return false;
       }
@@ -1734,7 +1761,7 @@ export class SessionsView implements Component {
     const selected = this.controller.selected();
     const skill = selected && nextSkill(selected.workflow, this.interaction.state?.skills ?? []);
     if (!skill) {
-      this.message = (selected && this.dashboardCommands().find(candidate => candidate.id === `action:${selected.id}:next-skill`)?.disabledReason) ?? "next workflow step unavailable";
+      this.flashMessage((selected && this.dashboardCommands().find(candidate => candidate.id === `action:${selected.id}:next-skill`)?.disabledReason) ?? "next workflow step unavailable", REFUSAL_TTL_MS, true);
       return;
     }
     this.writeBound(this.dashboardCommands().find(candidate => candidate.id === `action:${selected!.id}:next-skill`), `Sent /${skill}`, target => this.actions.sendMessage!(target, `/skill:${skill}`, "send"));
@@ -1747,7 +1774,7 @@ export class SessionsView implements Component {
   private writeBound(command: DashboardCommand | undefined, what: string, write: (target: InteractionTarget) => unknown): void {
     const session = command?.targetSessionId ? this.controller.snapshot().sessions.find(row => row.id === command.targetSessionId) : undefined;
     const target = session && this.actions.interactionTarget?.(session);
-    if (!target || !command?.enabled) { this.message = command?.disabledReason ?? "session is no longer available"; return; }
+    if (!target || !command?.enabled) { this.flashMessage(command?.disabledReason ?? "session is no longer available", REFUSAL_TTL_MS, true); return; }
     void this.writeInteraction(target, what, () => write(target))
       .catch(() => this.reconcileCardPanel())
       .finally(() => this.actions.requestRender?.());
@@ -1941,7 +1968,8 @@ export class SessionsView implements Component {
       // A hidden follow pane cannot take the keyboard; open the session full screen instead.
       success: (result) => {
         const session = this.controller.snapshot().sessions.find((item) => item.id === sessionId);
-        if (result.kind === "unavailable" && session) this.acknowledgeAndAttach(sessionId, questionRequestId(session));
+        if (result.kind === "focused") this.startReturnTrip(sessionId);
+        else if (session) this.acknowledgeAndAttach(sessionId, questionRequestId(session));
       },
       failure: (error) => { this.message = errorMessage(error); },
     });
@@ -2028,11 +2056,11 @@ export class SessionsView implements Component {
   }
 
   private completeAttentionReturn(): void {
-    const next = completeAttentionTrip(this.cockpitOnboarding);
+    const next = completeReturnTrip(this.cockpitOnboarding);
     if (next === this.cockpitOnboarding) return;
     this.cockpitOnboarding = next;
     this.saveViewState();
-    this.flashMessage("first attention round-trip complete");
+    this.flashMessage("first open and return complete");
   }
 
   private handleFleetMouse(event: MouseEvent) {
@@ -2135,7 +2163,7 @@ export class SessionsView implements Component {
       this.viewStateRevision += 1;
       this.saveViewState();
     }
-    this.controller.selectSession(ownerId);
+    this.selectListTarget({ kind: "session", id: ownerId });
     this.listScrollTop = 0;
   }
 
@@ -2277,7 +2305,7 @@ export class SessionsView implements Component {
     this.message = undefined;
     const selected = this.controller.selected();
     if (!selected) return;
-    if (selected.kind !== "subagent" && (selected.status === "stopped" || selected.status === "error")) {
+    if (restartsOnOpen(selected)) {
       if (this.actions.restart) this.runAction(() => this.actions.restart?.(selected.id), "starting session...");
       else this.message = `session ${selected.status}; press r twice to restart`;
       return;
@@ -2291,9 +2319,8 @@ export class SessionsView implements Component {
         setBusy: (busy) => { this.busy = busy; },
         setMessage: (message) => { if (!message || this.message === "locating questionnaire...") this.message = message; },
         success: (result) => {
-          if (result.kind === "focused" && this.currentQuestionRequestId(selected.id) === requestId) {
-            this.startAttentionReturnTrip(selected.id, requestId);
-          } else if (result.kind === "unavailable") this.acknowledgeAndAttach(selected.id, requestId);
+          if (result.kind === "focused") this.startReturnTrip(selected.id);
+          else this.acknowledgeAndAttach(selected.id, requestId);
         },
         failure: (error) => { this.message = errorMessage(error); },
       });
@@ -2308,7 +2335,7 @@ export class SessionsView implements Component {
       this.message = "session is no longer available";
       return;
     }
-    if (selected.kind !== "subagent" && (selected.status === "stopped" || selected.status === "error")) {
+    if (restartsOnOpen(selected)) {
       if (this.actions.restart) this.runAction(() => this.actions.restart?.(selected.id), "starting session...");
       else this.message = `session ${selected.status}; press r twice to restart`;
       return;
@@ -2323,10 +2350,9 @@ export class SessionsView implements Component {
         this.message = "session is no longer available";
         return;
       }
-      const result = this.attachSession(current);
-      this.afterSuccessfulHandoff(result, tripRequestId ? { sessionId, requestId: tripRequestId } : undefined);
+      this.afterSuccessfulHandoff(this.attachSession(current), sessionId);
     };
-    if (selected.status === "waiting" || activeRequest || currentAttentionRequestId) {
+    if (isUnread(selected) || activeRequest) {
       try {
         const result = this.acknowledgeSession(selected.id, tripRequestId ?? currentAttentionRequestId ?? activeRequest?.requestId);
         if (isPromise(result)) {
@@ -2350,28 +2376,21 @@ export class SessionsView implements Component {
     attach();
   }
 
-  private currentQuestionRequestId(sessionId: string): string | undefined {
-    const session = this.controller.snapshot().sessions.find((item) => item.id === sessionId);
-    return session ? questionRequestId(session) : undefined;
-  }
-
-  private startAttentionReturnTrip(sessionId: string, requestId: string): void {
-    const next = startAttentionTrip(this.cockpitOnboarding, { sessionId, requestId });
+  private startReturnTrip(sessionId: string): void {
+    const next = startReturnTrip(this.cockpitOnboarding, sessionId);
     if (next === this.cockpitOnboarding) return;
     this.cockpitOnboarding = next;
     this.saveViewState();
   }
 
-  private afterSuccessfulHandoff(
-    result: boolean | Promise<boolean>,
-    request: { sessionId: string; requestId: string } | undefined,
-  ): void {
-    if (!request || !process.env.TMUX) return;
+  /** Only a switch inside tmux has an observable Ctrl+Q return; an outside attach leaves coaching to its dismiss key. */
+  private afterSuccessfulHandoff(result: boolean | Promise<boolean>, sessionId: string): void {
+    if (!process.env.TMUX) return;
     if (isPromise<boolean>(result)) {
       void result.then((success) => {
-        if (success) this.startAttentionReturnTrip(request.sessionId, request.requestId);
+        if (success) this.startReturnTrip(sessionId);
       });
-    } else if (result) this.startAttentionReturnTrip(request.sessionId, request.requestId);
+    } else if (result) this.startReturnTrip(sessionId);
   }
 
   private acknowledgeSession(sessionId: string, requestId?: string, dismiss = false): unknown {
@@ -2415,22 +2434,23 @@ export class SessionsView implements Component {
   }
 
   private releaseCueAvailable(): boolean {
-    return this.releaseCueEnabled
-      && this.grouping === "project"
+    return this.grouping === "project"
       && this.fleetGrouping === "status"
       && !this.pinMode()
       && !this.controller.snapshot().filter?.trim()
       && !this.workspaceSessionId
-      && releaseCueVisible(this.cockpitOnboarding, this.dismissedReleaseCueId);
+      && guidanceCue(this.cockpitOnboarding, this.dismissedReleaseCueId, this.releaseCueEnabled) !== undefined;
   }
 
   private dismissReleaseCue(): void {
     if (!this.releaseCueAvailable()) return;
-    this.dismissedReleaseCueId = COCKPIT_RELEASE_CUE.id;
+    const coaching = coachingActive(this.cockpitOnboarding);
+    if (coaching) this.cockpitOnboarding = dismissCoaching(this.cockpitOnboarding);
+    else this.dismissedReleaseCueId = guidanceCue(this.cockpitOnboarding, this.dismissedReleaseCueId, this.releaseCueEnabled)!.id;
     this.releaseCueSelected = false;
     this.saveViewState();
     this.normalizeListSelection();
-    this.flashMessage("daily loop guidance dismissed");
+    this.flashMessage(coaching ? "getting started guidance dismissed" : "daily loop guidance dismissed");
   }
 
   private moveSelection(delta: number) {
@@ -2452,7 +2472,10 @@ export class SessionsView implements Component {
   }
 
   private selectListTarget(next: SessionListTarget): boolean {
+    const previous = this.releaseCueSelected ? "cue" : this.archiveDisclosureSelected ? "archive" : this.selectedSection ?? this.selectedRepo ?? this.controller.snapshot().selectedId;
     if ((next.kind === "session" || next.kind === "session-continuation") && !this.controller.selectSession(next.id)) return false;
+    const target = next.kind === "release-cue" ? "cue" : next.kind === "archive-disclosure" ? "archive" : next.kind === "section-header" ? next.section : next.kind === "repo-header" ? next.repoKey : next.id;
+    if (this.flash?.refusal && target !== previous) this.clearFlash();
     this.initialSelectionPending = false;
     this.releaseCueSelected = next.kind === "release-cue";
     this.archiveDisclosureSelected = next.kind === "archive-disclosure";
@@ -2729,42 +2752,6 @@ export class SessionsView implements Component {
     this.normalizeListSelection();
   }
 
-  private reorderSelected(delta: -1 | 1) {
-    this.clearPendingRestart();
-    this.clearFlash();
-    this.message = undefined;
-    if (this.grouping === "stage") {
-      this.message = "switch to project grouping to reorder";
-      return;
-    }
-    if (this.fleetGrouping === "repo") {
-      this.message = "switch to Status grouping to reorder";
-      return;
-    }
-    if (this.controller.snapshot().filter !== undefined) {
-      this.message = "clear filter to reorder";
-      return;
-    }
-    if (this.controller.selected()?.kind === "subagent") {
-      this.message = "subagent rows follow their parent order";
-      return;
-    }
-    if (this.controller.selected()?.bucket === "archived") {
-      this.message = "Archived is sorted by archive time";
-      return;
-    }
-    const selected = this.controller.selected();
-    if (!selected) return;
-    this.runAction(
-      () => this.actions.reorderSession
-        ? this.actions.reorderSession(selected.id, delta)
-        : this.actions.reorderSelected
-          ? this.actions.reorderSelected(delta)
-          : this.controller.reorderSession(selected.id, delta),
-      "reordering session...",
-    );
-  }
-
   /** Reads the latest status at run time, so a child that started meanwhile keeps running. */
   private closeIdleSubagents(ownerId?: string) {
     const ids = idleSubagentIds(this.controller.snapshot().sessions, ownerId);
@@ -2922,9 +2909,10 @@ export class SessionsView implements Component {
     });
   }
 
-  private flashMessage(text: string, ttlMs = 1_500): void {
+  /** A `refusal` explains a disabled command, so it also clears once the selection moves. */
+  private flashMessage(text: string, ttlMs = 1_500, refusal = false): void {
     const now = this.actions.now?.() ?? Date.now();
-    this.flash = { text, expiresAt: now + ttlMs };
+    this.flash = { text, expiresAt: now + ttlMs, ...(refusal ? { refusal } : {}) };
   }
 
   private clearFlash(): void {
@@ -3038,56 +3026,52 @@ function renderHelp(width: number, theme: SessionsTheme | undefined, shortcuts: 
     }
     commandLines.push("");
   }
+  const tier = (id: CockpitTier) => `${meterGlyph(id)} ${COCKPIT_TIER_LABELS[id]}`;
   const referenceLines = [
+    heading("Status view"),
+    `  ${tier("needs-you")}  a waiting or idle parent has a request (question, blocker, or ready handoff)`,
+    `  ${tier("health")}  a parent has a runtime error`,
+    `  ${tier("new")}  a new or forked parent you have not opened, focused, answered, or sent to`,
+    `  ${tier("active")}  a parent or one of its subagents is starting or running`,
+    `  ${tier("quiet")}  other trees that are not archived; ARCHIVED stays last, newest first`,
+    `  header meter: one dot per parent tree, grouped by tier as above; click a group to jump to it`,
+    `  requests: ${glyphs.requestQuestion} ASK question ${glyphs.pendingStep} ${glyphs.requestBlocked} BLK blocker ${glyphs.pendingStep} ${glyphs.requestReady} RDY ready handoff; reading never answers`,
+    "",
+    heading("Row status"),
+    `  ${glyphs.running} running (selected row animates)     ${glyphs.waiting} waiting     ${glyphs.idle} idle     ${glyphs.error} error     ${glyphs.stopped} stopped`,
+    `  ${glyphs.worktree} in a worktree     ${glyphs.worktreeMerge} ready to merge (w Finish)     ${glyphs.worktreeCheck} cleanup needs a check`,
+    "  STALE not reporting: Pi stopped writing its heartbeat; the row keeps its last state",
+    "",
     heading("Navigation"),
-    `  ${glyphs.up}${glyphs.down}/j/k Move selection     Esc Cancel/clear`,
-    "  P Pin/focus selected     x Close selected pin     +/- Resize split",
-    `  Alt+${glyphs.left}/${glyphs.right} Move spatially     Ctrl+Q Return to cockpit`,
-    `  subagent rows: ${glyphs.left}/${glyphs.right} Collapse/expand selected ${glyphs.pendingStep} Shift+${glyphs.left}/${glyphs.right} All`,
-    `  mouse click select ${glyphs.pendingStep} header tier chips jump ${glyphs.pendingStep} double-click open/switch ${glyphs.pendingStep} wheel move`,
+    `  ${glyphs.up}${glyphs.down}/j/k Move     Esc Dismiss a command message, then clear filter     mouse: click select, double-click open`,
+    `  subagent trees: ${glyphs.left}/${glyphs.right} Collapse/expand selected ${glyphs.pendingStep} Shift+${glyphs.left}/${glyphs.right} All ${glyphs.pendingStep} board: Space Toggle`,
+    `  Alt+${glyphs.left}/${glyphs.right} Move between pins     Enter/double-click on a header Fold it`,
+    "",
+    heading("Return from a managed session"),
+    "  Ctrl+Q Return to the dashboard     Alt+R Rename session     Alt+W Open next request",
     "",
     heading("Choice dialogs"),
-    "  Restart: r Selected     n New conversation     a All     Esc Cancel",
-    "  Delete: d Delete/forget     D Discard worktree     s Close subagents     w Finish worktree",
+    "  Restart: r Resume     n New conversation     a All Active     Esc Cancel",
+    "  Delete: d Delete/forget     D Discard worktree     s Close subagents only     w Finish instead",
     `  Group picker: Ctrl+N/Ctrl+P Cycle groups ${glyphs.pendingStep} palette: Ctrl+N/Ctrl+P Move selection`,
     "",
     heading("New-session form"),
-    `  Tab/${glyphs.up}${glyphs.down} Move     Space Toggle Worktree row     Ctrl+T Toggle anywhere     Ctrl+O Choose repo`,
-    "  Ctrl+R Add repo    Ctrl+X Remove extra",
+    `  Enter Create from a text field, or activate the selected control     Tab/${glyphs.up}${glyphs.down} Move`,
+    "  Ctrl+Y Create     Ctrl+F Favorites     Ctrl+S Save favorite",
+    "  Ctrl+R Add directory     Ctrl+X Remove directory     Ctrl+N/Ctrl+P Cycle suggestions     Ctrl+O Recent",
+    "  Ctrl+G Group     Ctrl+T Worktree on/off     Ctrl+L Worktree branch",
     "",
     heading("Pickers and themes"),
-    `  pickers: ${glyphs.left}${glyphs.right}/Tab Switch columns; theme: live preview, Enter Apply, Esc Cancel`,
+    `  pickers: ${glyphs.left}${glyphs.right}/Tab Switch columns ${glyphs.pendingStep} Alt+E Edit skill pool ${glyphs.pendingStep} theme: Enter Apply, Esc Cancel`,
     "",
-    heading("Return from managed sessions and panels"),
-    "  Ctrl+Q Return to cockpit     Alt+R Rename session     Alt+W Open next request",
-    "",
-    heading("Sections and views"),
-    `  Status fleet: Needs you ${glyphs.pendingStep} Health ${glyphs.pendingStep} Active ${glyphs.pendingStep} Quiet; groups appear on session rows`,
-    "  v Toggle flat repo sections; Enter/double-click Fold the selected repo header",
-    "  only explicit producer attention enters Needs you; Backlog stays labeled in Quiet when inactive",
-    "  Archived is flat and chronological; Enter/double-click Reveal older rows",
-    "  Archived cascades auto-remove after 7d once every tmux session is gone",
-    "  S Toggle the read-only producer workflow board",
-    "  Board view lanes canonical workflow sessions by producer step, then OTHER ACTIVE;",
-    "  subagent rows start collapsed; Space Toggle one board tree; filters reveal matches",
-    "  every lane nests project/group labels; Backlog/Archived stay summarized",
-    "",
-    heading("Status legend"),
-    `  ${glyphs.running} running (selected row animates)     ${glyphs.waiting} waiting     ${glyphs.idle} idle     ${glyphs.error} error     ${glyphs.stopped} stopped`,
-    `  ${glyphs.requestReady} ready for you     ${glyphs.requestQuestion} question     ${glyphs.requestBlocked} blocked`,
-    `  ${glyphs.worktree} in a worktree     ${glyphs.worktreeMerge} ready to merge (w Finish)     ${glyphs.worktreeCheck} cleanup needs a check     none once cleanup is verified`,
-    "  zero counts are hidden from tier and top summaries",
-    "",
-    heading("Selected card and Details"),
-    `  selected session: request ${glyphs.pendingStep} task ${glyphs.pendingStep} workflow position ${glyphs.pendingStep} exceptional guidance ${glyphs.pendingStep} actions`,
-    `  ${glyphs.selected} marks the primary action; i Append or hide live Details`,
-    "  Enter/double-click Open or switch directly at every width",
-    "  with pins, Enter Open directly and i Toggle details in the compact decision strip",
+    heading("Views"),
+    "  v Status/Repo grouping     S Workflow board (read-only, by workflow step)",
+    "  Archived shows five recent trees; Enter on the older row shows more",
+    "  Archived trees are removed after 7 days once every tmux session is gone",
   ];
   const border = (text: string) => theme ? styleToken(theme, "border", text) : text;
-  const content = [...commandLines, ...(width <= NARROW_LAYOUT_MAX_WIDTH
-    ? referenceLines.flatMap((line) => line ? wrapWords(stripAnsi(line), inner, inner) : [""])
-    : referenceLines)];
+  // Reference lines wrap only when too wide, so headings keep their color.
+  const content = [...commandLines, ...referenceLines.flatMap((line) => visibleWidth(line) > inner ? wrapWords(stripAnsi(line), inner, inner) : [line])];
   const pageSize = Math.max(1, (height ?? content.length + 4) - 4);
   const maxOffset = Math.max(0, content.length - pageSize);
   const offset = Math.max(0, Math.min(scroll, maxOffset));

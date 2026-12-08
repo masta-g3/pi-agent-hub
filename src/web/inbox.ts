@@ -13,7 +13,8 @@ import { ticketDisplay } from "../core/ticket-display.js";
 import { ageLabel } from "../tui/age.js";
 import { effectiveSessionLifecycle } from "../tui/archive-section.js";
 import { modelTag } from "../tui/model-badge.js";
-import { buildDashboardProjection, visibleAttention, type DashboardProjection } from "../tui/render-model.js";
+import { buildDashboardProjection, type DashboardProjection } from "../tui/render-model.js";
+import { isUnread, visibleAttention } from "../core/unread.js";
 import { placementReason, statusEvidenceFacts } from "../tui/status-evidence.js";
 
 export type InboxTierName = "needs-you" | "health" | "new" | "active" | "quiet";
@@ -47,6 +48,8 @@ export interface InboxSession {
   closure?: SessionClosure;
   steps?: { short: string; state: "done" | "active" | "pending" }[];
   attention?: InboxAttention;
+  /** Mark read has something to do: the dashboard's own rule, so the chat chip and the palette agree. */
+  unread: boolean;
   /**
    * The one status line the dashboard's roster leads with, labelled in its words; plain and bounded. Absent when the
    * row leads with its `stepper`.
@@ -290,12 +293,14 @@ function stepperOf(row: RuntimeSession, cells: number, form: "full" | "compact")
 }
 
 /** The row's status line: the dashboard's pick (`rowLead`), in the web's own words and bounds. */
-function statusLine(row: RuntimeSession, descendants: readonly RuntimeSession[], attention: ReturnType<typeof visibleAttention>): InboxSession["line"] {
+function statusLine(row: RuntimeSession, descendants: readonly RuntimeSession[], attention: ReturnType<typeof visibleAttention>, now: number): InboxSession["line"] {
   const child = descendants.filter(running).sort(byCreation)[0];
   const ticketCopy = ticketCopyOf(row);
+  const silentSince = row.statusEvidence?.reason === "heartbeat-stale" ? row.statusEvidence.heartbeat.updatedAt : undefined;
   const lead = rowLead({
     attention,
     error: row.status === "error" && row.error ? plainTerminalText(row.error) : "",
+    ...(silentSince === undefined ? {} : { stale: ageLabel(Math.max(0, now - silentSince)) }),
     live: running(row),
     activity: row.activity,
     stepper: Boolean(workflowStepper(row.workflow) || lensRun(row)),
@@ -311,6 +316,7 @@ function statusLine(row: RuntimeSession, descendants: readonly RuntimeSession[],
   const [label, value, tone]: [string, string | undefined, "request" | "fault" | "live" | undefined] =
     lead.kind === "request" ? [REQUEST_LABELS[lead.attention.kind], lead.attention.text, "request"]
     : lead.kind === "error" ? ["ERR", lead.text, "fault"]
+    : lead.kind === "stale" ? ["STALE", `not reporting ${lead.age}`, undefined]
     : lead.kind === "now" ? ["NOW", `${lead.action.tool}${lead.action.detail ? ` ${lead.action.detail}` : ""}`, "live"]
     : lead.kind === "sub" ? ["SUB", [lead.child.agentName, lead.child.taskPreview].filter(Boolean).join(" "), undefined]
     : lead.kind === "said" ? ["SAID", lead.attention.title ?? lead.attention.text, undefined]
@@ -420,7 +426,7 @@ function inboxSession(row: RuntimeSession, descendants: readonly RuntimeSession[
   const step = row.workflow?.steps[row.workflow.activeIndex];
   const action = row.activity?.current;
   const lensProgress = (row.workflow?.lens ?? row.lens)?.progress;
-  const line = statusLine(row, descendants, attention);
+  const line = statusLine(row, descendants, attention, now);
   // A request or a fault takes the status line, as on the dashboard; otherwise a stepper leads it.
   const stepper = line ? undefined : stepperOf(row, ROW_STEPPER_CELLS, "compact");
   const children = withChildren && row.kind !== "subagent" ? directChildren(row, descendants) : [];
@@ -455,6 +461,7 @@ function inboxSession(row: RuntimeSession, descendants: readonly RuntimeSession[
       ...optional("recommendation", attention.recommendation),
       ...optional("artifact", attention.artifact),
     } } : {}),
+    unread: isUnread(row),
     ...(line ? { line } : {}),
     ...(stepper ? { stepper } : {}),
     ...(row.model && row.status !== "stopped" ? optional("modelTag", modelTag(row.model), 40) : {}),

@@ -1099,7 +1099,7 @@
   created_at: '2026-10-06'
   discovered_from: dashboard-polish-001
 - id: dashboard-visibility-003
-  status: pending
+  status: superseded
   title: Tmux activity fallback
   subtitle: Wire or remove dead activity rule
   description: computeStatus checks tmux.recentActivityMs but no production code sets
@@ -2311,7 +2311,7 @@
   created_at: '2026-11-30'
   discovered_from: card-lens-007
 - id: audit-001
-  status: pending
+  status: done
   title: Unread request rule
   subtitle: One shared rule for unread requests
   description: Mark read works on every visible request, a read handoff stays read
@@ -2322,9 +2322,10 @@
   references:
   - agent-work/plans/audit-000.md
   - agent-work/quality-audit/report.md
-  plan_file: agent-work/plans/audit-001.md
+  plan_file: agent-work/history/20261206_audit-001_unread_request_rule.md
+  completed_at: '2026-12-06'
 - id: audit-002
-  status: pending
+  status: done
   title: Registry write safety
   subtitle: Shared lock name and crash recovery
   description: Hub and pi-tmux-subagents share one registry lock, a lock left by a
@@ -2335,9 +2336,10 @@
   references:
   - agent-work/plans/audit-000.md
   - agent-work/quality-audit/report.md
-  plan_file: agent-work/plans/audit-002.md
+  plan_file: agent-work/history/20261206_audit-002_registry_write_safety.md
+  completed_at: '2026-12-06'
 - id: audit-003
-  status: pending
+  status: done
   title: Truthful row states
   subtitle: Correct rows after exit and reboot
   description: A quit Pi or a reboot reads stopped, a hung Pi keeps its state with
@@ -2349,9 +2351,10 @@
   references:
   - agent-work/plans/audit-000.md
   - agent-work/quality-audit/report.md
-  plan_file: agent-work/plans/audit-003.md
+  plan_file: agent-work/history/20261206_audit-003_truthful_row_states.md
+  completed_at: '2026-12-06'
 - id: audit-004
-  status: pending
+  status: done
   title: Extension fault safety
   subtitle: Hub faults never break Pi
   description: A failed heartbeat write never exits Pi, the heartbeat starts even
@@ -2361,9 +2364,10 @@
   references:
   - agent-work/plans/audit-000.md
   - agent-work/quality-audit/report.md
-  plan_file: agent-work/plans/audit-004.md
+  plan_file: agent-work/history/20261206_audit-004_extension_fault_safety.md
+  completed_at: '2026-12-06'
 - id: audit-005
-  status: pending
+  status: done
   title: Dashboard friction
   subtitle: Messages, filters, palette, coaching, Help
   description: Refusals clear on navigation, filters are not lost silently, palette
@@ -2377,7 +2381,8 @@
   references:
   - agent-work/plans/audit-000.md
   - agent-work/quality-audit/report.md
-  plan_file: agent-work/plans/audit-005.md
+  plan_file: agent-work/history/20261206_audit-005_dashboard_friction.md
+  completed_at: '2026-12-06'
 - id: web-033
   status: pending
   title: Tailnet login allowlist
@@ -2390,7 +2395,7 @@
   references:
   - agent-work/quality-audit/lenses/web.md
 - id: audit-006
-  status: pending
+  status: done
   title: Pin return keys
   subtitle: Keys survive handoff and second client
   description: Pin keys rebind after a full-screen open and return, and one client
@@ -2400,9 +2405,10 @@
   references:
   - agent-work/plans/audit-000.md
   - agent-work/quality-audit/report.md
-  plan_file: agent-work/plans/audit-006.md
+  plan_file: agent-work/history/20261206_audit-006_pin_return_keys.md
+  completed_at: '2026-12-06'
 - id: audit-007
-  status: pending
+  status: done
   title: Idle cost
   subtitle: Less idle work, faster Enter
   description: An idle dashboard stops rewriting the registry and spawning processes
@@ -2419,9 +2425,10 @@
   references:
   - agent-work/plans/audit-000.md
   - agent-work/quality-audit/report.md
-  plan_file: agent-work/plans/audit-007.md
+  plan_file: agent-work/history/20261207_audit-007_idle_cost.md
+  completed_at: '2026-12-07'
 - id: audit-008
-  status: pending
+  status: done
   title: Web list drafts
   subtitle: Stable list rows, drafts kept
   description: The web list patches only changed rows, the composer box survives busy
@@ -2431,9 +2438,10 @@
   references:
   - agent-work/plans/audit-000.md
   - agent-work/quality-audit/report.md
-  plan_file: agent-work/plans/audit-008.md
+  plan_file: agent-work/history/20261206_audit-008_web_list_drafts.md
+  completed_at: '2026-12-06'
 - id: audit-009
-  status: pending
+  status: done
   title: Web chat pushes
   subtitle: Skip unchanged chat, close pushes
   description: An open chat downloads its page only when the conversation changed,
@@ -2445,9 +2453,10 @@
   references:
   - agent-work/plans/audit-000.md
   - agent-work/quality-audit/report.md
-  plan_file: agent-work/plans/audit-009.md
+  plan_file: agent-work/history/20261206_audit-009_web_chat_pushes.md
+  completed_at: '2026-12-06'
 - id: audit-010
-  status: pending
+  status: done
   title: State cleanup
   subtitle: Close dead subagents, sweep orphans
   description: Archive closes failed and stopped subagents, orphan state files older
@@ -2461,7 +2470,8 @@
   references:
   - agent-work/plans/audit-000.md
   - agent-work/quality-audit/report.md
-  plan_file: agent-work/plans/audit-010.md
+  plan_file: agent-work/history/20261206_audit-010_state_cleanup.md
+  completed_at: '2026-12-06'
 - id: inbox-010
   status: pending
   title: Unknown delivery retry
@@ -2473,6 +2483,46 @@
   created_at: '2026-12-06'
   references:
   - agent-work/quality-audit/lenses/daily-loop.md
+- id: fork-compact-005
+  status: pending
+  title: Fork start faults
+  subtitle: Bridge or MCP failure keeps fork
+  description: In the fork-and-compact start path a bridge or MCP failure still marks
+    the fork compaction failed, while a normal start shows a notice and continues
+    (found in audit-004).
+  priority: 3
+  created_at: '2026-12-06'
+  discovered_from: audit-004
+- id: web-034
+  status: pending
+  title: Chat revision cache
+  subtitle: Skip branch rebuild on unchanged polls
+  description: The extension still rebuilds and hashes the whole branch on every chat
+    poll, about 10 to 17 ms in the agent process; a cache keyed by the branch leaf
+    entry would remove it (found in audit-009).
+  priority: 3
+  created_at: '2026-12-06'
+  discovered_from: audit-009
+- id: ctrl-q-dashboard-003
+  status: pending
+  title: Return binding race
+  subtitle: Open during last return keeps keys
+  description: A full-screen open that lands while another client last return deletes
+    the saved bindings can leave the user without their own root keys; needs one lock
+    shared by the return script and dashboard (found in audit-006).
+  priority: 3
+  created_at: '2026-12-06'
+  discovered_from: audit-006
+- id: session-prelude-002
+  status: pending
+  title: Fish prelude
+  subtitle: Prelude script works under fish
+  description: The session prelude wrapper uses POSIX status checks inside the login
+    shell, so a configured prelude fails under fish and Pi never starts (found in
+    audit-003).
+  priority: 3
+  created_at: '2026-12-06'
+  discovered_from: audit-003
 - id: web-parity-009
   status: pending
   title: Web step detail

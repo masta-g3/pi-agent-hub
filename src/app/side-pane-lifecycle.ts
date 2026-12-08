@@ -1,5 +1,7 @@
 import { stat } from "node:fs/promises";
+import { join } from "node:path";
 import { isErrno } from "../core/atomic-json.js";
+import { sessionsStateDir } from "../core/paths.js";
 import type { TmuxChrome } from "../core/chrome.js";
 import {
   reconcileSidebarReturnBinding,
@@ -13,11 +15,11 @@ import {
   setWindowPaneBorderStatus,
   switchClientWithReturn,
   togglePaneZoom,
-  windowFollowFlag,
   windowZoomed,
   type TmuxExec,
 } from "../core/tmux.js";
 import type { ManagedSession, RuntimeSession } from "../core/types.js";
+import { isUnread } from "../core/unread.js";
 import {
   assignSidePaneSlot,
   closeSidePane,
@@ -81,9 +83,11 @@ export interface SidePaneLifecycleDependencies {
   /** Exact selected session id, or undefined for synthetic dashboard selections. */
   selectedSessionId(): string | undefined;
   revealSession(sessionId: string): boolean | void;
-  acknowledgeSession(sessionId: string, requestId?: string): Promise<void>;
-  /** Records the user's own focus of a pin, including mouse and spatial focus observed here. */
-  touchSession(sessionId: string): Promise<void>;
+  /**
+   * Records the user's own focus of a pin, including mouse and spatial focus observed here. With `read`, the
+   * same registry write marks the session read for that request, as an acknowledgement would.
+   */
+  touchSession(sessionId: string, read?: { requestId?: string }): Promise<void>;
   activeAttentionRequestId?(sessionId: string): string | undefined;
   configureManagedSession(session: ManagedSession, visible: boolean): Promise<void>;
   syncManagedSessionStatusBars(hiddenSessions: ReadonlySet<string>): Promise<void>;
@@ -201,8 +205,8 @@ export function createSidePaneLifecycle(deps: SidePaneLifecycleDependencies): Si
     snapshot = { ...snapshot, dashboardStatusVisible: visible };
   };
   const bindingStateFingerprint = async (desired: boolean, ownPane: string) => {
-    const fileFingerprint = async (dir: string | undefined) => {
-      if (!dir) return "-";
+    // Same defaults as src/core/tmux.ts, so a handoff and its return change the fingerprint.
+    const fileFingerprint = async (dir: string) => {
       try {
         const info = await stat(`${dir}/active.json`);
         return `${info.mtimeMs}:${info.size}`;
@@ -211,14 +215,18 @@ export function createSidePaneLifecycle(deps: SidePaneLifecycleDependencies): Si
         throw error;
       }
     };
-    return [desired ? "1" : "0", ownPane, await fileFingerprint(deps.sidebarBindingStateDir), await fileFingerprint(deps.switchBindingStateDir)].join("|");
+    return [desired ? "1" : "0", ownPane,
+      await fileFingerprint(deps.sidebarBindingStateDir ?? join(sessionsStateDir(), "sidebar-return")),
+      await fileFingerprint(deps.switchBindingStateDir ?? join(sessionsStateDir(), "return-key"))].join("|");
   };
   const reconcileBinding = async (desired: boolean, ownPane: string, force = false) => {
     const fingerprint = await bindingStateFingerprint(desired, ownPane);
     if (!force && fingerprint === bindingFingerprint) return;
     await reconcileSidebarReturnBinding({ desired, dashboardSession: deps.dashboardSession, sidebarPane: ownPane,
       stateDir: deps.sidebarBindingStateDir, switchStateDir: deps.switchBindingStateDir }, exec);
-    bindingFingerprint = await bindingStateFingerprint(desired, ownPane);
+    // Keep the state this pass acted on: a return script that runs meanwhile, or this pass's own install,
+    // changes the files and earns one more pass, which is a no-op once settled.
+    bindingFingerprint = fingerprint;
   };
   const syncFooters = async (previous: readonly string[], next: readonly string[]) => {
     for (const name of previous) if (!next.includes(name)) {
@@ -241,7 +249,7 @@ export function createSidePaneLifecycle(deps: SidePaneLifecycleDependencies): Si
     const session = sessionById(sessionId);
     if (!session || !isLive(session) || deps.selectedSessionId() !== sessionId) return false;
     const status = await sidePaneStatus({ ownPane }, exec);
-    if (status.pins.length !== 1 || pinsHidden(status) || !await windowFollowFlag(ownPane, exec)) return false;
+    if (status.pins.length !== 1 || pinsHidden(status) || !status.follow) return false;
     if (!await retargetFollowPane({ ownPane, target: session.tmuxSession }, exec)) return false;
     // retargetFollowPane already swapped both footers; presence must not toggle them again.
     openTmuxSessions = [session.tmuxSession];
@@ -285,7 +293,7 @@ export function createSidePaneLifecycle(deps: SidePaneLifecycleDependencies): Si
     const restored = Boolean(ownPane && status?.own && await reconcileHiddenPins(ownPane, status));
     if (restored) status = await sidePaneStatus({ ownPane: ownPane! }, exec);
     let following = false;
-    if (ownPane && status?.pins.length === 1) following = await windowFollowFlag(ownPane, exec);
+    if (ownPane && status?.pins.length === 1) following = status.follow;
     else if (ownPane && snapshot.following) await setWindowFollowFlag(ownPane, false, exec);
     if (ownPane && status && following && restored && !hiddenPins) {
       const selected = deps.selectedSessionId();
@@ -328,10 +336,7 @@ export function createSidePaneLifecycle(deps: SidePaneLifecycleDependencies): Si
     if (activeSessionId && activeSessionId !== snapshot.activeSessionId && activeSessionId !== retargeted) {
       const active = sessionById(activeSessionId);
       const requestId = active ? deps.activeAttentionRequestId?.(active.id) : undefined;
-      if (active && deps.revealSession(active.id) !== false) {
-        await deps.touchSession(active.id);
-        if (active.status === "waiting" || requestId) await deps.acknowledgeSession(active.id, requestId);
-      }
+      if (active && deps.revealSession(active.id) !== false) await deps.touchSession(active.id, readFor(active, requestId));
     }
     const next: SidePaneLifecycleSnapshot = {
       pins,
@@ -372,11 +377,9 @@ export function createSidePaneLifecycle(deps: SidePaneLifecycleDependencies): Si
     if (!ownPane) throw new Error("side pane needs tmux — run pi-hub");
     return ownPane;
   };
-  const revealAndAcknowledge = async (session: ManagedSession): Promise<boolean> => {
+  const revealAndAcknowledge = async (session: RuntimeSession): Promise<boolean> => {
     if (deps.revealSession(session.id) === false) return false;
-    await deps.touchSession(session.id);
-    const requestId = deps.activeAttentionRequestId?.(session.id);
-    if (session.status === "waiting" || requestId) await deps.acknowledgeSession(session.id, requestId);
+    await deps.touchSession(session.id, readFor(session, deps.activeAttentionRequestId?.(session.id)));
     return true;
   };
   const afterMutation = async <T>(result: T, configured?: ManagedSession): Promise<T> => {
@@ -400,6 +403,7 @@ export function createSidePaneLifecycle(deps: SidePaneLifecycleDependencies): Si
     if (stopped) return false;
     await removeSidebarReturnBinding({ stateDir: deps.sidebarBindingStateDir, onlyOwnerPid: process.pid }, exec);
     await switchClientWithReturn({ targetSession: tmuxSession, stateDir: deps.switchBindingStateDir, renameKey: "M-r", nextRequestKey: "M-w", statusClickReturn: true,
+      ...(ownPane ? { sidebarPane: ownPane } : {}),
       returnSession: { name: deps.dashboardSession, cwd: deps.dashboardCwd, command: deps.dashboardCommand, env: deps.dashboardEnv() } }, exec);
     return true;
   };
@@ -415,7 +419,7 @@ export function createSidePaneLifecycle(deps: SidePaneLifecycleDependencies): Si
     if (!session) throw new Error("session not found");
     const ownPane = ownPaneOrThrow();
     const before = await sidePaneStatus({ ownPane }, exec);
-    if (!follow && before.pins.length === 1 && await windowFollowFlag(ownPane, exec)) throw new Error("leave follow view first (o)");
+    if (!follow && before.pins.length === 1 && before.follow) throw new Error("leave follow view first (o)");
     const existing = before.pins.find((pin) => pin.session === session.tmuxSession);
     if (existing && (slot === undefined || existing.slot === slot)) {
       if (pinsHidden(before)) {
@@ -466,7 +470,7 @@ export function createSidePaneLifecycle(deps: SidePaneLifecycleDependencies): Si
   const place = (sessionId: string, slot?: SidePaneSlot) => trackIntent(withPausedPresence(() => placeNow(sessionId, slot)));
   const followStatus = async (ownPane: string) => {
     const status = await sidePaneStatus({ ownPane }, exec);
-    const following = status.pins.length === 1 && await windowFollowFlag(ownPane, exec);
+    const following = status.pins.length === 1 && status.follow;
     return { status, following };
   };
 
@@ -686,6 +690,11 @@ function startPresenceRefreshLoop(options: { ownPane: string | undefined; load()
   const timer = setInterval(run, options.intervalMs ?? 500);
   run();
   return async () => { stopped = true; clearInterval(timer); await inFlight; };
+}
+
+/** A focused session is read when it shows unread work or an announced request. */
+function readFor(session: RuntimeSession, requestId: string | undefined): { requestId?: string } | undefined {
+  return isUnread(session) || requestId ? { ...(requestId ? { requestId } : {}) } : undefined;
 }
 
 function isLive(session: RuntimeSession): boolean {

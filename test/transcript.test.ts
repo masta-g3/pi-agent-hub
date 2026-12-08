@@ -161,12 +161,15 @@ test("more than a page of new messages keeps the reader's place when scrolled up
   const entries = branch(10);
   const chat = newTranscript();
   acceptPage(chat, newest(entries));
+  assert.equal(chat.revision, newest(entries).revision, "the newest page taken whole is the token sent as since");
   chat.following = false;
   for (let index = 11; index <= 45; index += 1) entries.push(entry(`m${index}`, index % 2 ? "user" : "assistant", `message ${index}`));
   const result = acceptPage(chat, newest(entries));
   assert.deepEqual(result, []);
   assert.deepEqual(ids(chat), range(1, 10));
   assert.equal(chat.newMessages, true);
+  // The skipped page is not held, so the next poll must not claim it is unchanged.
+  assert.equal(chat.revision, undefined);
   // Going to the end follows again and loads the newest page.
   chat.following = true;
   assert.deepEqual(acceptPage(chat, newest(entries)).map((item) => item.id), range(26, 45));

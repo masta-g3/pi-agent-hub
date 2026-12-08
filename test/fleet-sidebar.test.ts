@@ -62,3 +62,25 @@ test("short lists step every row down together, and on one line a request shows 
   const line = rows({ height: seen.get("2,2")! }, "ready");
   assert.match(line[1]!, /RDY {6}PR #6 mergeable/);
 });
+
+test("a frame that walks the whole status ladder fits each row's title once per shape, not once per rung", () => {
+  const text = "Please decide which of the three approaches we should take for the migration, and say why it matters now.";
+  const sessions = Array.from({ length: 50 }, (_, index) => session(`s${index}`, {
+    title: `Session ${index}`, lastActivityAt: NOW - index * 60_000,
+    ...(index % 5 === 0 ? { status: "waiting" as const, acknowledgedAt: undefined,
+      context: { version: 1 as const, updatedAt: NOW, attention: { kind: "question" as const, requestId: `r${index}`, text, recommendation: "Take two." } } } : {}),
+  }));
+  const model = buildRenderModel({ sessions, selectedId: "s1", width: 160, height: 50, now: NOW, guidanceHidden: true });
+  const rows = model.sections.flatMap((section) => section.groups.flatMap((group) => group.sessions));
+  let titleReads = 0;
+  for (const row of rows) {
+    const title = row.title;
+    Object.defineProperty(row, "title", { get: () => { titleReads += 1; return title; }, enumerable: true });
+  }
+  const layout = renderSessions(model);
+  // 50 modules cannot keep status lines in 50 rows, so every rung (whole, brief, line, dense) was tried.
+  const continuations = layout.rowTargets.filter((target) => target?.kind === "session-continuation").length;
+  assert.ok(continuations < rows.length, `${continuations} status lines`);
+  assert.equal(rows.length, 50);
+  assert.ok(titleReads < rows.length * 4, `${titleReads} title reads for ${rows.length} rows`);
+});

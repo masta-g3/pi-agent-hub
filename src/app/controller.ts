@@ -4,15 +4,16 @@ import { removeMultiRepoWorkspace } from "../core/multi-repo.js";
 import { heartbeatPath, usageDir } from "../core/paths.js";
 import { readUsageDir, type UsageData, type UsageCache } from "../core/usage.js";
 import { nameCommandPath } from "../core/name-command.js";
-import { loadRegistry, normalizeGroup, renameGroup as renameRegistryGroup, updateRegistry } from "../core/registry.js";
+import { loadRegistry, normalizeGroup, renameGroup as renameRegistryGroup, updateRegistry, withRegistryLock } from "../core/registry.js";
 import { nextUpdatedAt } from "../core/session-version.js";
 import { applySessionUndo, type RegistryChange, type SessionUndo } from "../core/session-undo.js";
 import { ARCHIVE_PRUNE_AFTER_MS, closeBucket, moveToBucket, restoreBucket, sessionClosure, sessionSection, type SessionSection } from "../core/session-bucket.js";
-import { assignGroupOrder, compareSessionPriority, nextOrderInGroup, orderedSessions } from "../core/session-order.js";
+import { nextOrderInGroup } from "../core/session-order.js";
 import { createSessionTreeIndex, orderedSessionRows, isSubagentSession, sessionCascadeIds } from "../core/session-tree.js";
 import { readPiSessionName } from "../core/pi-session-name.js";
-import { applyComputedStatus, computeStatus, isFreshHeartbeat, markAcknowledged, markInteracted } from "../core/status.js";
-import { sessionPresence, sessionPresenceSnapshot, type TmuxPresence, type TmuxPresenceResult } from "../core/tmux.js";
+import { readRequestId, visibleAttention } from "../core/unread.js";
+import { applyComputedStatus, computeStatus, isFreshHeartbeat, markAcknowledged, markInteracted, readHeartbeat } from "../core/status.js";
+import { killSession, realTmuxExec, sessionPresence, sessionPresenceSnapshot, type TmuxExec, type TmuxPresence, type TmuxPresenceResult } from "../core/tmux.js";
 import type { SessionsRegistry, ManagedSession, RuntimeSession, PiAgentHubContextV1, RuntimeStatusEvidence, SessionBucket, SessionClosure, WorkflowModeDisplay, WorktreeLifecycleSnapshot } from "../core/types.js";
 import { observeSessions, type SessionObservation } from "./session-observation.js";
 
@@ -39,6 +40,13 @@ export class SessionsController {
   /** Live-only detail from fresh heartbeats: recent tool calls, the model and its context use. */
   private liveDetails = new Map<string, Pick<RuntimeSession, "activity" | "model" | "contextUsage">>();
   private statusEvidence = new Map<string, { fingerprint: string; evidence: RuntimeStatusEvidence }>();
+  /** Why the last tick's tmux query failed; rows keep their state meanwhile, so the refresh loop reports it. */
+  private tmuxFailure: string | undefined;
+  /** The tmux target and Pi conversation each session's cached live metadata came from. */
+  private metadataSources = new Map<string, { tmuxSession: string; piSessionId?: string }>();
+  /** Rows with live metadata and their ordered visible rows, rebuilt only after the registry, metadata or filter changes. */
+  private rowsCache?: { source: readonly ManagedSession[]; revision: number; sessions: RuntimeSession[]; filter?: string; visible?: RuntimeSession[] };
+  private metadataRevision = 0;
   private selectedId: string | undefined;
   private explicitSelection = false;
   private filter: string | undefined;
@@ -47,6 +55,8 @@ export class SessionsController {
     registry: SessionsRegistry = { version: 1, sessions: [] },
     private presence: typeof sessionPresence = sessionPresence,
     private presenceSnapshot: (names: readonly string[]) => Promise<Map<string, TmuxPresenceResult>> = (names) => sessionPresenceSnapshot(names),
+    /** Ends the tmux sessions of an archived parent's failed and stopped subagents. */
+    private tmux: TmuxExec = realTmuxExec,
   ) {
     this.registry = registry;
     this.selectedId = visibleSessions(registry.sessions, undefined)[0]?.id;
@@ -59,6 +69,7 @@ export class SessionsController {
     const observations = await observeSessions(this.registry.sessions, this.presence === sessionPresence
       ? { presenceSnapshot: this.presenceSnapshot }
       : { presence: this.presence });
+    this.tmuxFailure = [...observations.values()].find((observation) => observation.presence === "unknown")?.error;
 
     let prunedSessions: ManagedSession[] = [];
     const appliedObservationIds = new Set<string>();
@@ -79,20 +90,20 @@ export class SessionsController {
         sessions: latest.sessions.flatMap((session) => {
           if (prunedIds.has(session.id)) return [];
           const observation = matchingObservation(session, observations);
-          if (!observation) return [session];
+          // A failed tmux query changes nothing: the row, its evidence and its live metadata stay as last applied.
+          if (!observation || observation.presence === "unknown") return [session];
           appliedObservationIds.add(session.id);
-          const computed = computeStatus({ session, tmux: { exists: observation.presence === "present", error: observation.error }, heartbeat: observation.heartbeat, now });
-          let updated = applyComputedStatus(session, computed, now, observation.heartbeat);
+          const computed = computeStatus({ session, tmux: observation, heartbeat: observation.heartbeat, now });
           const heartbeatPiId = observation.heartbeat?.piSessionId;
           const rejectedHeartbeat = Boolean(heartbeatPiId && heartbeatPiId === session.rejectedWorktreePiSessionId);
           const mismatchedHeartbeat = Boolean(heartbeatPiId && session.piSessionId && heartbeatPiId !== session.piSessionId);
-          if (rejectedHeartbeat || mismatchedHeartbeat) {
-            updated = { ...updated, piSessionId: session.piSessionId, rejectedWorktreePiSessionId: session.rejectedWorktreePiSessionId };
-          } else {
-            updated = applyObservedWorktreeLifecycle(updated, session, observation.heartbeat?.context?.worktree, observation.heartbeat, now);
-          }
+          // Another conversation's identity (id, file, name, worktree) never lands, so a settled row compares equal and is not rewritten.
+          const foreign = rejectedHeartbeat || mismatchedHeartbeat;
+          const heartbeat = foreign && observation.heartbeat ? { ...observation.heartbeat, piSessionId: undefined, piSessionFile: undefined } : observation.heartbeat;
+          let updated = applyComputedStatus(session, computed, now, heartbeat);
+          if (!foreign) updated = applyObservedWorktreeLifecycle(updated, session, observation.heartbeat?.context?.worktree, observation.heartbeat, now);
           observedEvidence.set(session.id, { fingerprint: statusEvidenceFingerprint(updated), evidence: computed.evidence });
-          const piName = typeof observation.heartbeat?.piSessionName === "string" ? observation.heartbeat.piSessionName.trim() : "";
+          const piName = !foreign && typeof observation.heartbeat?.piSessionName === "string" ? observation.heartbeat.piSessionName.trim() : "";
           const title = piName && isFreshHeartbeat(observation.heartbeat, now) && session.updatedAt === observation.observedUpdatedAt && piName !== updated.title
             ? piName
             : undefined;
@@ -111,6 +122,8 @@ export class SessionsController {
     for (const [id, observation] of observations) {
       const latest = latestById.get(id);
       if (appliedObservationIds.has(id)) {
+        // Labelled with the conversation the heartbeat came from, so a rejected or mismatched Pi's metadata never outlives a tick.
+        if (latest) this.metadataSources.set(id, { tmuxSession: latest.tmuxSession, piSessionId: observation.heartbeat?.piSessionId ?? latest.piSessionId });
         const context = observation.heartbeat?.context;
         if (context) this.sessionContexts.set(id, context);
         else this.sessionContexts.delete(id);
@@ -125,15 +138,30 @@ export class SessionsController {
         const fresh = observation.presence === "present" && isFreshHeartbeat(observation.heartbeat, now) ? observation.heartbeat : undefined;
         if (fresh?.activity || fresh?.model || fresh?.contextUsage) this.liveDetails.set(id, { ...(fresh.activity ? { activity: fresh.activity } : {}), ...(fresh.model ? { model: fresh.model } : {}), ...(fresh.contextUsage ? { contextUsage: fresh.contextUsage } : {}) });
         else this.liveDetails.delete(id);
-      } else if (!latest || latest.tmuxSession !== observation.tmuxSession) {
-        this.sessionContexts.delete(id);
-        this.workflowModes.delete(id);
-        this.liveDetails.delete(id);
-        this.interactions.delete(id);
+      } else {
+        // A row another process retargeted or gave a new conversation must not keep the old Pi's bridge or request.
+        const source = this.metadataSources.get(id);
+        if (!latest || !source || latest.tmuxSession !== source.tmuxSession || latest.piSessionId !== source.piSessionId) this.clearLiveMetadata(id);
       }
     }
+    for (const id of this.metadataSources.keys()) if (!latestById.has(id)) this.clearLiveMetadata(id);
+    this.metadataRevision += 1;
     for (const session of prunedSessions) await removeDashboardState(session);
     this.repairSelection();
+  }
+
+  private clearLiveMetadata(id: string): void {
+    this.metadataRevision += 1;
+    this.metadataSources.delete(id);
+    this.sessionContexts.delete(id);
+    this.workflowModes.delete(id);
+    this.liveDetails.delete(id);
+    this.interactions.delete(id);
+  }
+
+  /** The last tick's tmux query error, if it failed; `undefined` after a tick that reached tmux. */
+  get observationFailure(): string | undefined {
+    return this.tmuxFailure;
   }
 
   snapshot(): SessionsSnapshot {
@@ -173,13 +201,12 @@ export class SessionsController {
    * for callers that acted on an older view; without it both are a silent no-op.
    */
   async acknowledgeSession(id: string, now = Date.now(), requestId?: string, dismiss = false, expected?: { piSessionId?: string }): Promise<RegistryChange | undefined> {
-    if (requestId !== undefined) {
-      const runtime = this.sessionsWithMetadata().find((session) => session.id === id);
-      if ((runtime?.status !== "waiting" && runtime?.status !== "idle") || runtime.context?.attention?.requestId !== requestId) {
-        if (expected) throw new Error("Request changed; reload the page");
-        return undefined;
-      }
+    const read = this.readPlan(id, requestId, dismiss, expected !== undefined);
+    if (!read) {
+      if (expected) throw new Error("Request changed; reload the page");
+      return undefined;
     }
+    const { allowIdle, readId } = read;
     let failure: string | undefined;
     const change = await this.mutateRegistry((latest) => {
       if (expected && latest.sessions.find((session) => session.id === id)?.piSessionId !== expected.piSessionId) {
@@ -188,18 +215,41 @@ export class SessionsController {
       }
       return {
         ...latest,
-        sessions: latest.sessions.map((session) => session.id === id ? markAcknowledged(session, now, requestId !== undefined, dismiss ? requestId : undefined) : session),
+        sessions: latest.sessions.map((session) => session.id === id ? markAcknowledged(session, now, allowIdle, readId) : session),
       };
     });
     if (failure) throw new Error(failure);
     return change;
   }
 
-  async touchSession(id: string, now = Date.now()): Promise<void> {
+  /**
+   * Records the user's own interaction. With `read`, the same registry write also marks the session read, as
+   * `acknowledgeSession` would; a request that is no longer current is not read, and the touch still lands.
+   */
+  async touchSession(id: string, now = Date.now(), read?: { requestId?: string }): Promise<void> {
+    const plan = read ? this.readPlan(id, read.requestId, false, false) : undefined;
     await this.mutateRegistry((latest) => ({
       ...latest,
-      sessions: latest.sessions.map((session) => session.id === id ? markInteracted(session, now) : session),
+      sessions: latest.sessions.map((session) => {
+        if (session.id !== id) return session;
+        const touched = markInteracted(session, now);
+        return plan ? markAcknowledged(touched, now, plan.allowIdle, plan.readId) : touched;
+      }),
     }));
+  }
+
+  /** How a read of `id` applies, or `undefined` when the request it names is no longer current. */
+  private readPlan(id: string, requestId: string | undefined, dismiss: boolean, guarded: boolean): { allowIdle: boolean; readId?: string } | undefined {
+    const runtime = this.sessionsWithMetadata().find((session) => session.id === id);
+    const stale = requestId !== undefined
+      ? (runtime?.status !== "waiting" && runtime?.status !== "idle") || runtime.context?.attention?.requestId !== requestId
+      // A caller that showed no request must not read one that arrived since.
+      : guarded && runtime !== undefined && visibleAttention(runtime)?.requestId !== undefined;
+    if (stale) return undefined;
+    // An idle row is read only for a request it shows; a handoff opened by any path records its ID.
+    const allowIdle = requestId !== undefined || (runtime !== undefined && visibleAttention(runtime) !== undefined);
+    const readId = runtime ? readRequestId(runtime, requestId, dismiss) : undefined;
+    return { allowIdle, ...(readId ? { readId } : {}) };
   }
 
   /** `expected` rejects a missing, replaced or subagent latest row inside the mutation, as `moveSessionToBucket` does. */
@@ -225,35 +275,6 @@ export class SessionsController {
     return change;
   }
 
-  async reorderSelected(delta: -1 | 1): Promise<void> {
-    const selected = this.selected();
-    if (!selected) return;
-    await this.reorderSession(selected.id, delta);
-  }
-
-  async reorderSession(sessionId: string, delta: -1 | 1): Promise<void> {
-    if (this.filter) return;
-    const selected = this.registry.sessions.find((session) => session.id === sessionId);
-    if (!selected || isSubagentSession(selected)) return;
-    if (sessionSection(selected) === "archived") return;
-    await this.mutateRegistry((latest) => {
-      const current = latest.sessions.find((session) => session.id === sessionId);
-      if (!current || isSubagentSession(current)) return latest;
-      const section = sessionSection(current);
-      if (section === "archived") return latest;
-      const group = orderedSessions(latest.sessions).filter((session) => session.group === current.group && sessionSection(session) === section && !isSubagentSession(session));
-      const cohort = group.filter((session) => compareSessionPriority(session, current) === 0);
-      const cohortIndex = cohort.findIndex((session) => session.id === current.id);
-      const target = cohort[cohortIndex + delta];
-      if (cohortIndex < 0 || !target) return latest;
-      const ids = group.map((session) => session.id);
-      const index = ids.indexOf(current.id);
-      const targetIndex = ids.indexOf(target.id);
-      [ids[index], ids[targetIndex]] = [ids[targetIndex]!, ids[index]!];
-      return { ...latest, sessions: assignGroupOrder(latest.sessions, ids, current.group, section, Date.now()) };
-    });
-  }
-
   /** `expected` opts into the Archive chooser guard: a missing, replaced or closed latest parent rejects instead of no-op. */
   async moveSessionToBucket(id: string, bucket: SessionBucket, now = Date.now(), expected?: ParentTarget): Promise<RegistryChange | undefined> {
     const selected = this.registry.sessions.find((session) => session.id === id);
@@ -261,16 +282,18 @@ export class SessionsController {
     const wasSelected = this.selectedId === id;
     const oldIndex = this.visibleSessions().findIndex((session) => session.id === id);
     let failure: string | undefined;
+    let dead: ManagedSession[] = [];
     const change = await this.mutateRegistry((latest) => {
       const current = latest.sessions.find((session) => session.id === id);
       failure = expected ? parentTargetFailure(current, expected, "archive") ?? (sessionClosure(current!) ? "session is closed; Reopen it first" : undefined) : undefined;
       if (failure || !current || isSubagentSession(current) || sessionClosure(current)) return latest;
+      if (bucket === "archived" && sessionSection(current) !== "archived") dead = deadSubagents(latest.sessions, id);
       const ids = sessionCascadeIds(latest.sessions, id);
       return { ...latest, sessions: latest.sessions.map((session) => ids.has(session.id) ? moveToBucket(session, bucket, now) : session) };
     });
     if (failure) throw new Error(failure);
     if (wasSelected && bucket === "archived") this.selectedId = selectionAboveArchivedRow(this.visibleSessions(), oldIndex) ?? this.selectedId;
-    return change;
+    return this.closeDeadSubagents(change, dead);
   }
 
   /** Closes the exact parent conversation; `expected.piSessionId` guards against restart-new replacement. */
@@ -278,11 +301,13 @@ export class SessionsController {
     const wasSelected = this.selectedId === id;
     const oldIndex = this.visibleSessions().findIndex((session) => session.id === id);
     let failure: string | undefined;
+    let dead: ManagedSession[] = [];
     const change = await this.mutateRegistry((latest) => {
       const current = latest.sessions.find((session) => session.id === id);
       failure = parentTargetFailure(current, expected, "close")
         ?? (current!.closure !== undefined && current!.closure !== closure ? "session is already closed; reopen it before changing the outcome" : undefined);
       if (failure || current!.closure !== undefined) return latest;
+      dead = deadSubagents(latest.sessions, id);
       const ids = sessionCascadeIds(latest.sessions, id);
       return {
         ...latest,
@@ -291,7 +316,43 @@ export class SessionsController {
     });
     if (failure) throw new Error(failure);
     if (wasSelected) this.selectedId = selectionAboveArchivedRow(this.visibleSessions(), oldIndex) ?? this.selectedId;
-    return change;
+    return this.closeDeadSubagents(change, dead);
+  }
+
+  /**
+   * Runs after the archive is saved. Each kill rechecks the exact child under the registry lock, where
+   * pi-tmux-subagents also marks a resumed child `starting`, so a child that started again is left alone.
+   * A child whose fresh heartbeat says it is working again is left alone too. The archive is already saved, so a
+   * failed kill never fails it: a child gone anyway counts as closed, one still there keeps its row and stays in the undo.
+   * Closed children leave the change, so its undo never refuses because their rows were pruned.
+   */
+  private async closeDeadSubagents(change: RegistryChange, dead: readonly ManagedSession[]): Promise<RegistryChange> {
+    const closed = new Set<string>();
+    for (const child of dead) {
+      const target = `=${child.tmuxSession}`;
+      try {
+        const presence = await this.presence(target, this.tmux);
+        // Gone on its own: the next refresh prunes its row, so the undo must not name it.
+        if (presence === "missing") closed.add(child.id);
+        if (presence !== "present") continue;
+        await withRegistryLock(async () => {
+          const latest = (await loadRegistry()).sessions.find((session) => session.id === child.id);
+          if (!latest || latest.tmuxSession !== child.tmuxSession || latest.parentId !== child.parentId || !isDeadSubagent(latest)) return;
+          const heartbeat = await readHeartbeat(child.id);
+          if (isFreshHeartbeat(heartbeat, Date.now()) && heartbeat.state !== "error") return;
+          try {
+            await killSession(target, this.tmux);
+          } catch {
+            if (await this.presence(target, this.tmux) !== "missing") return;
+          }
+          closed.add(child.id);
+        });
+      } catch {
+        // Cleanup after a saved archive: the child stays as it was, its row keeps its tmux session and the undo names it.
+      }
+    }
+    if (!closed.size) return change;
+    return { before: change.before.filter((session) => !closed.has(session.id)), after: change.after.filter((session) => !closed.has(session.id)) };
   }
 
   /**
@@ -351,10 +412,7 @@ export class SessionsController {
     const wasSelected = this.selectedId === id;
     const ids = sessionCascadeIds(this.registry.sessions, id);
     for (const removedId of ids) {
-      this.sessionContexts.delete(removedId);
-      this.workflowModes.delete(removedId);
-      this.liveDetails.delete(removedId);
-      this.interactions.delete(removedId);
+      this.clearLiveMetadata(removedId);
       this.statusEvidence.delete(removedId);
     }
     this.registry = { ...this.registry, sessions: this.registry.sessions.filter((session) => !ids.has(session.id)) };
@@ -391,15 +449,31 @@ export class SessionsController {
   }
 
   private visibleSessions(): RuntimeSession[] {
-    return visibleSessions(this.sessionsWithMetadata(), this.filter);
+    const sessions = this.sessionsWithMetadata();
+    const cache = this.rowsCache!;
+    if (!cache.visible || cache.filter !== this.filter) Object.assign(cache, { filter: this.filter, visible: visibleSessions(sessions, this.filter) });
+    return cache.visible!;
   }
 
   private sessionsWithMetadata(): RuntimeSession[] {
+    const rows = this.registry.sessions;
+    const cache = this.rowsCache;
+    // Row identity, not the array, decides: a row edit replaces its object, and any array edit changes some slot.
+    if (cache && cache.revision === this.metadataRevision && cache.source.length === rows.length && rows.every((row, index) => row === cache.source[index])) return cache.sessions;
+    const sessions = this.buildSessionsWithMetadata();
+    this.rowsCache = { source: [...rows], revision: this.metadataRevision, sessions };
+    return sessions;
+  }
+
+  private buildSessionsWithMetadata(): RuntimeSession[] {
     return this.registry.sessions.map((session) => {
-      const context = this.sessionContexts.get(session.id);
-      const activeMode = this.workflowModes.get(session.id);
-      const interaction = this.interactions.get(session.id);
-      const live = this.liveDetails.get(session.id);
+      // Live metadata shows only under the tmux target and conversation it came from.
+      const source = this.metadataSources.get(session.id);
+      const current = source?.tmuxSession === session.tmuxSession && source.piSessionId === session.piSessionId;
+      const context = current ? this.sessionContexts.get(session.id) : undefined;
+      const activeMode = current ? this.workflowModes.get(session.id) : undefined;
+      const interaction = current ? this.interactions.get(session.id) : undefined;
+      const live = current ? this.liveDetails.get(session.id) : undefined;
       const workflow = session.workflow && activeMode ? { ...session.workflow, activeMode } : session.workflow;
       const evidence = this.statusEvidence.get(session.id);
       const statusEvidence = evidence?.fingerprint === statusEvidenceFingerprint(session) ? evidence.evidence : undefined;
@@ -459,6 +533,12 @@ function selectionAboveArchivedRow(sessions: RuntimeSession[], oldIndex: number)
 
 function visibleSessions(sessions: RuntimeSession[], filter: string | undefined): RuntimeSession[] {
   return orderedSessionRows(sessions, filter);
+}
+
+const isDeadSubagent = (session: ManagedSession) => isSubagentSession(session) && (session.status === "error" || session.status === "stopped");
+
+function deadSubagents(sessions: ManagedSession[], parentId: string): ManagedSession[] {
+  return createSessionTreeIndex(sessions).descendants(parentId).filter(isDeadSubagent);
 }
 
 function expiredArchivedCascadeIds(

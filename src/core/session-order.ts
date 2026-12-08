@@ -1,5 +1,4 @@
 import { sectionRank, sessionSection } from "./session-bucket.js";
-import { nextUpdatedAt } from "./session-version.js";
 import type { ManagedSession } from "./types.js";
 
 export function orderedSessions<T extends ManagedSession>(sessions: T[]): T[] {
@@ -20,16 +19,17 @@ export function orderedSessions<T extends ManagedSession>(sessions: T[]): T[] {
   });
 }
 
-// Attention first, then recency: errors and unanswered requests stay on top; every other row sorts by last interaction.
-export function sessionPriorityRank(session: Pick<ManagedSession, "status" | "acknowledgedAt">): number {
+// Attention first, then recency: errors and turns that ended since the user last looked stay on top; every other row
+// sorts by last interaction. The status reducer already folds acknowledgement into `waiting`.
+export function sessionPriorityRank(session: Pick<ManagedSession, "status">): number {
   if (session.status === "error") return 0;
-  if (session.status === "waiting" && session.acknowledgedAt === undefined) return 1;
+  if (session.status === "waiting") return 1;
   return 2;
 }
 
 export function compareSessionPriority(
-  a: Pick<ManagedSession, "status" | "acknowledgedAt" | "lastActivityAt">,
-  b: Pick<ManagedSession, "status" | "acknowledgedAt" | "lastActivityAt">,
+  a: Pick<ManagedSession, "status" | "lastActivityAt">,
+  b: Pick<ManagedSession, "status" | "lastActivityAt">,
 ): number {
   const aRank = sessionPriorityRank(a);
   const bRank = sessionPriorityRank(b);
@@ -49,15 +49,6 @@ export function nextOrderInGroup(sessions: ManagedSession[], group: string, sect
   const ranks = orderRanks(sessions);
   const orders = sessions.filter((session) => session.group === group && sessionSection(session) === section).map((session) => ranks.get(session.id) ?? 0);
   return orders.length ? Math.max(...orders) + 1 : 0;
-}
-
-export function assignGroupOrder<T extends ManagedSession>(sessions: T[], orderedIds: string[], group: string, section: ReturnType<typeof sessionSection> = "active", now = Date.now()): T[] {
-  const orderById = new Map(orderedIds.map((id, index) => [id, index]));
-  return sessions.map((session) => {
-    if (session.group !== group || sessionSection(session) !== section) return session;
-    const order = orderById.get(session.id) ?? session.order;
-    return order === session.order ? session : { ...session, order, updatedAt: nextUpdatedAt(session.updatedAt, now) };
-  });
 }
 
 export function groupOrder(a: string, b: string): number {

@@ -876,6 +876,26 @@ test("short windows keep requests and faults before quiet notes", () => {
   assert.match(moduleLines(layout, "failing")[1] ?? "", /ERR {6}provider returned 529/);
 });
 
+test("a Pi that stopped reporting keeps its state and reads \"not reporting\" after a request or fault, before its work", () => {
+  const silent = (id: string, overrides: Partial<RuntimeSession> = {}): RuntimeSession => session(id, {
+    title: `Silent ${id}`, status: "running", workflow: panelWorkflow(1),
+    activity: { current: { tool: "bash", detail: "npm test", at: NOW - 200_000 }, calls: 3 },
+    statusEvidence: {
+      observedAt: NOW, reason: "heartbeat-stale", tmux: { state: "present" },
+      heartbeat: { freshness: "stale", state: "running", updatedAt: NOW - 180_000 },
+      acknowledgement: { state: "not-applicable" }, workflow: { source: "retained" },
+    },
+    ...overrides,
+  });
+  const layout = render([picked, silent("hung"), silent("asking", request("question", "Ship it?")), silent("failing", { status: "error", error: "provider down" })], { width: 130, height: 40 });
+  assert.match(moduleLines(layout, "hung")[1] ?? "", /STALE {4}not reporting 3m/);
+  assert.match(moduleLines(layout, "asking").join("\n"), /ASK/);
+  assert.doesNotMatch(moduleLines(layout, "asking").join("\n"), /not reporting/);
+  assert.match(moduleLines(layout, "failing")[1] ?? "", /ERR {6}provider down/);
+  const fresh = session("fresh", { title: "Fresh", status: "running", statusEvidence: { ...silent("x").statusEvidence!, reason: "heartbeat-active", heartbeat: { freshness: "fresh", state: "running", updatedAt: NOW } } });
+  assert.doesNotMatch(moduleLines(render([picked, fresh], { width: 130, height: 40 }), "fresh").join("\n"), /not reporting/);
+});
+
 test("a running agent between tool calls says Thinking and does not repeat a handoff it has moved past", () => {
   const thinking = session("thinking", { title: "Thinker", status: "running", acknowledgedAt: 2, context: { version: 1, updatedAt: 1, attention: { kind: "ready", text: "Old handoff text." } } });
   const card = cardText(render([thinking, ...panelFleet], { width: 130, height: 40, selectedId: "thinking" }));

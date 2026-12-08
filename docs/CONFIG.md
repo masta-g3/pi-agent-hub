@@ -144,7 +144,7 @@ Accounts deduplicate by producer + account ID, keeping the newest `fetchedAt`, t
 
 - Global state: `PI_AGENT_HUB_DIR` or `<PI_CODING_AGENT_DIR>/pi-agent-hub` or `~/.pi/agent/pi-agent-hub`
 - Config: `config.json` (`skills.poolDirs`, `mcp.catalogPath`, optional managed-session `session.prelude`, `session.worktreeDefault`, dashboard theme sync/override, shortcuts, attention bell and notifications, follow view default, and web app autostart)
-- Registry: `registry.json`
+- Registry: `registry.json`, its lock directory `registry.lock` (shared with `pi-tmux-subagents`), and `registry.json.prev`, the copy Hub keeps before each change. If `registry.json` cannot be read, the error names both files; Hub does not restore the copy for you. If writes time out on a lock that no running Hub or subagent process holds, remove `registry.lock`.
 - Heartbeats: `heartbeats/<session-id>.json`
 - Optional usage input: `usage/*.json` (producer-owned; read-only and transient in Hub)
 - Latest one-time managed-session theme request: `theme-command.json`
@@ -164,6 +164,8 @@ Accounts deduplicate by producer + account ID, keeping the newest `fetchedAt`, t
 - MCP catalog: `<global-state>/mcp.json` by default, configurable in `config.json`
 - MCP pool socket: `<global-state>/pool/pool.sock`
 - Temporary tmux return binding state: `return-key/active.json` and `return-key/previous.tmux`
+
+A dashboard process (the TUI or `pi-hub web`) cleans the state directory once at start and then at most once an hour. It removes a heartbeat or interaction socket only when it is older than a day and no registry row has its ID. It keeps a heartbeat unless tmux answers and lists no session for it under Hub's or `pi-tmux-subagents`' name (a tmux server that is not running counts as cannot check), and a socket that answers or does not refuse at once. It also removes interrupted `*.tmp` writes older than a day from the state directory and `heartbeats/`, unless the process ID in the file name is still running. It never follows a symlinked `heartbeats/` or `interactions/` directory. It never touches registry backups, `backups/`, `cleanup-backups/`, `workspaces/`, `worktrees/`, `usage/`, `web/`, Pi conversations, or anything outside the state directory. The retired `session-metadata/` and `session-summary/` directories are removed at start. `pi-hub doctor` repairs, unlocks and removes nothing (it only creates the state directory if missing): it prints `registry` (row count, or the read error with a non-zero exit), `lock` (age and whether its owner is alive), `tmux missing` (rows with no tmux session) and `orphans` (what a cleanup would remove now).
 
 ### Generic session context
 
@@ -392,7 +394,7 @@ The address dialog reads `tailscale serve status --json` and never changes Serve
 
 ### Dashboard view state
 
-`ui-state.json` stores presentation preferences. `grouping` selects the fleet (`project`) or workflow board (`stage`); optional `fleetGrouping` selects `status` or `repo`, with `status` used when absent. `S` retains that fleet choice across board visits. The dashboard filter is saved as JSON-safe data with `text` and an ordered `lifecycle` array. Lifecycle values are `active`, `backlog`, and `archived`; the selected values match with OR semantics. For example, `lifecycle:archived,backlog release` shows matching Archived or Backlog rows narrowed by `release`. The file also stores independent collapse flags for HEALTH, ACTIVE, QUIET, and ARCHIVED. NEEDS YOU and NEW are always expanded. Repo-section folds and individual subagent disclosure last only for the current dashboard process. Filtered reveals, navigator state and card richness are not persisted. Legacy string filters are normalized when loaded; unknown values are ignored.
+`ui-state.json` stores presentation preferences. `grouping` selects the fleet (`project`) or workflow board (`stage`); optional `fleetGrouping` selects `status` or `repo`, with `status` used when absent. `S` retains that fleet choice across board visits. The dashboard filter is saved as JSON-safe data with `text`, an ordered `lifecycle` array, and optional exact `status` and `group` strings. Lifecycle values are `active`, `backlog`, and `archived`; the selected values match with OR semantics. For example, `lifecycle:archived,backlog release` shows matching Archived or Backlog rows narrowed by `release`, and `status:error group:"my api"` shows rows whose status is `error` in the group `my api`. The file also stores independent collapse flags for HEALTH, ACTIVE, QUIET, and ARCHIVED. NEEDS YOU and NEW are always expanded. Repo-section folds and individual subagent disclosure last only for the current dashboard process. Filtered reveals, navigator state and card richness are not persisted. Legacy string filters are normalized when loaded; unknown values are ignored.
 
 The lowercase `b` dashboard command toggles Backlog in the saved lifecycle selection. It changes visibility only. Uppercase `B` remains the lifecycle action that moves the selected session to Backlog.
 
@@ -440,6 +442,8 @@ pi-hub config unset session-prelude
 ```
 
 On macOS, a machine-local keychain prelude can be configured the same way when needed.
+
+If the prelude exits non-zero, Pi does not start; the tmux pane stays open with the prelude's output, and the row reads "Pi exited with status N" until you press Enter in that pane (open it with `Enter` on the row) or restart it with `r`.
 
 The dashboard itself and direct `pi-hub tui` runs do not run `session.prelude`.
 
@@ -494,7 +498,9 @@ The `m` picker writes project MCP state for the selected session's primary cwd, 
 
 In multi-repo sessions, Skills/MCP state applies to the primary repo only; the runtime workspace exposes that state through its `.pi` symlink.
 
-Servers with `pool: true` require `pi-hub mcp-pool`; they are not started automatically.
+Each managed session connects its enabled servers in the background, one at a time, after it starts. A slow server never delays the session, but it delays the servers after it. A server that fails or does not answer within the MCP SDK's 60-second request deadline is skipped, and Pi shows one notice naming every server that failed; the others still register their tools.
+
+Servers with `pool: true` require `pi-hub mcp-pool`; they are not started automatically. Without a running pool, the notice says to run it.
 
 ```bash
 pi-hub mcp-pool

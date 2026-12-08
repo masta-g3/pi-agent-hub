@@ -88,95 +88,6 @@ test("moveSessionToGroup appends only when changing groups", async () => {
   });
 });
 
-test("reorderSelected swaps selected session within its group and clamps at borders", async () => {
-  await withTempSessionsDir(async () => {
-    const registry = {
-      version: 1 as const,
-      sessions: [
-        session("idle", { id: "a", title: "a", order: 0 }),
-        session("idle", { id: "b", title: "b", order: 1 }),
-        session("idle", { id: "c", title: "c", order: 2 }),
-        session("idle", { id: "work", title: "work", group: "work", order: 0 }),
-      ],
-    };
-    await updateRegistry(() => registry);
-    const controller = new SessionsController(registry);
-
-    controller.move(1);
-    assert.equal(controller.snapshot().selectedId, "b");
-
-    await controller.reorderSelected(-1);
-    assert.deepEqual(controller.snapshot().registry.sessions.filter((item) => item.group === "default").map((item) => [item.id, item.order]), [["a", 1], ["b", 0], ["c", 2]]);
-    assert.equal(controller.snapshot().selectedId, "b");
-
-    await controller.reorderSelected(-1);
-    assert.deepEqual(controller.snapshot().registry.sessions.filter((item) => item.group === "default").map((item) => [item.id, item.order]), [["a", 1], ["b", 0], ["c", 2]]);
-
-    await controller.reorderSelected(1);
-    await controller.reorderSelected(1);
-    assert.deepEqual(controller.snapshot().registry.sessions.filter((item) => item.group === "default").map((item) => [item.id, item.order]), [["a", 0], ["b", 2], ["c", 1]]);
-    assert.deepEqual(controller.snapshot().registry.sessions.filter((item) => item.group === "work").map((item) => [item.id, item.order]), [["work", 0]]);
-  });
-});
-
-test("reorderSession keeps its explicit target when selection changes", async () => {
-  await withTempSessionsDir(async () => {
-    const registry = {
-      version: 1 as const,
-      sessions: [
-        session("idle", { id: "a", title: "a", order: 0 }),
-        session("idle", { id: "b", title: "b", order: 1 }),
-        session("idle", { id: "c", title: "c", order: 2 }),
-      ],
-    };
-    await updateRegistry(() => registry);
-    const controller = new SessionsController(registry);
-    controller.selectSession("b");
-
-    await controller.reorderSession("a", 1);
-
-    assert.equal(controller.snapshot().selectedId, "b");
-    assert.deepEqual(controller.snapshot().registry.sessions.map((item) => [item.id, item.order]), [["a", 1], ["b", 0], ["c", 2]]);
-  });
-});
-
-test("reorderSelected stays within the selected priority and activity tie", async () => {
-  await withTempSessionsDir(async () => {
-    const registry = {
-      version: 1 as const,
-      sessions: [
-        session("error", { id: "error", title: "error", order: 0 }),
-        session("idle", { id: "idle-a", title: "idle-a", order: 1, lastActivityAt: 200 }),
-        session("waiting", { id: "idle-b", title: "idle-b", order: 2, lastActivityAt: 100, acknowledgedAt: 50 }),
-      ],
-    };
-    await updateRegistry(() => registry);
-    const controller = new SessionsController(registry);
-
-    controller.move(1);
-    assert.equal(controller.snapshot().selectedId, "idle-a");
-    await controller.reorderSelected(-1);
-    await controller.reorderSelected(1);
-    assert.deepEqual(controller.snapshot().registry.sessions.map((item) => [item.id, item.order]), [["error", 0], ["idle-a", 1], ["idle-b", 2]]);
-  });
-});
-
-test("reorderSelected ignores archived sessions", async () => {
-  await withTempSessionsDir(async () => {
-    const controller = new SessionsController({
-      version: 1,
-      sessions: [
-        session("idle", { id: "new", title: "new", bucket: "archived", bucketChangedAt: 200, order: 1 }),
-        session("idle", { id: "old", title: "old", bucket: "archived", bucketChangedAt: 100, order: 0 }),
-      ],
-    });
-
-    await controller.reorderSelected(1);
-
-    assert.deepEqual(controller.snapshot().registry.sessions.map((item) => [item.id, item.order]), [["new", 1], ["old", 0]]);
-  });
-});
-
 async function withTempSessionsDir(fn: () => Promise<void>): Promise<void> {
   const oldDir = process.env.PI_AGENT_HUB_DIR;
   process.env.PI_AGENT_HUB_DIR = await mkdtemp(join(tmpdir(), "pi-agent-hub-controller-"));
@@ -210,35 +121,122 @@ test("removeSession removes child rows with their parent", () => {
 
 test("runtime status evidence is transient and follows causal session changes", async () => {
   await withTempSessionsDir(async () => {
-    const registry = { version: 1 as const, sessions: [session("running", { id: "api" })] };
+    const registry = { version: 1 as const, sessions: [session("waiting", { id: "api" })] };
     await updateRegistry(() => registry);
     const controller = new SessionsController(registry, async () => "present");
 
     await controller.refresh(100);
-    assert.equal(controller.snapshot().sessions[0]?.statusEvidence?.reason, "fallback-waiting");
+    assert.equal(controller.snapshot().sessions[0]?.statusEvidence?.reason, "heartbeat-missing");
     const persisted = await readFile(join(process.env.PI_AGENT_HUB_DIR!, "registry.json"), "utf8");
     assert.doesNotMatch(persisted, /statusEvidence|observedAt/);
 
     await controller.moveSessionToGroup("api", "work", 101);
-    assert.equal(controller.snapshot().sessions[0]?.statusEvidence?.reason, "fallback-waiting");
+    assert.equal(controller.snapshot().sessions[0]?.statusEvidence?.reason, "heartbeat-missing");
 
     await controller.acknowledgeSession("api", 102);
     assert.equal(controller.snapshot().sessions[0]?.status, "idle");
     assert.equal(controller.snapshot().sessions[0]?.statusEvidence, undefined);
 
     await controller.refresh(103);
-    assert.equal(controller.snapshot().sessions[0]?.statusEvidence?.reason, "fallback-idle");
+    assert.equal(controller.snapshot().sessions[0]?.statusEvidence?.reason, "heartbeat-missing");
+    assert.equal(controller.snapshot().sessions[0]?.statusEvidence?.acknowledgement.state, "read");
   });
 });
 
-test("refresh preserves unknown tmux failures as errors instead of stopped", async () => {
+test("a failed tmux query changes no row field, keeps live metadata and prunes nothing", async () => {
+  await withTempSessionsDir(async () => {
+    const now = 1_000_000;
+    const archivedAt = now - 8 * 24 * 60 * 60 * 1000;
+    const registry = { version: 1 as const, sessions: [
+      session("running", { id: "api" }),
+      session("idle", { id: "child", kind: "subagent" as const, parentId: "api", agentName: "scout" }),
+      session("stopped", { id: "old", title: "old", bucket: "archived" as const, bucketChangedAt: archivedAt }),
+    ] };
+    await updateRegistry(() => registry);
+    await mkdir(join(process.env.PI_AGENT_HUB_DIR!, "heartbeats"), { recursive: true });
+    await writeFile(heartbeatPath("api"), `${JSON.stringify({
+      managedSessionId: "api", cwd: "/tmp/api", state: "running", stateSince: now - 1_000, updatedAt: now,
+      interaction: { version: 1, instanceId: "bridge-1" },
+      activity: { current: { tool: "bash", detail: "npm test" }, calls: 1 },
+      model: { provider: "anthropic", id: "claude" },
+    })}\n`, "utf8");
+    let presence: TmuxPresence = "present";
+    const controller = new SessionsController(registry, async () => presence);
+    await controller.refresh(now);
+    const before = controller.snapshot().sessions.find((row) => row.id === "api")!;
+    assert.equal(before.status, "running");
+    assert.equal(before.interaction?.instanceId, "bridge-1");
+    assert.equal(before.model?.id, "claude");
+    assert.equal(before.statusEvidence?.reason, "heartbeat-active");
+    const persisted = await readFile(join(process.env.PI_AGENT_HUB_DIR!, "registry.json"), "utf8");
+
+    presence = "unknown";
+    await controller.refresh(now + 1);
+    const after = controller.snapshot();
+    // The registry round-trips through JSON, which drops undefined fields.
+    const plain = (value: unknown) => JSON.parse(JSON.stringify(value));
+    assert.deepEqual(plain(after.sessions.find((row) => row.id === "api")), plain(before));
+    assert.deepEqual(after.registry.sessions.map((row) => row.id), ["api", "child", "old"]);
+    assert.equal(await readFile(join(process.env.PI_AGENT_HUB_DIR!, "registry.json"), "utf8"), persisted);
+  });
+});
+
+test("a conversation replaced by another process drops the old Pi's live metadata even on a failed tmux query", async () => {
+  await withTempSessionsDir(async () => {
+    const now = 1_000_000;
+    const registry = { version: 1 as const, sessions: [session("waiting", { id: "api", piSessionId: "pi-old" })] };
+    await updateRegistry(() => registry);
+    await mkdir(join(process.env.PI_AGENT_HUB_DIR!, "heartbeats"), { recursive: true });
+    await writeFile(heartbeatPath("api"), `${JSON.stringify({
+      managedSessionId: "api", piSessionId: "pi-old", cwd: "/tmp/api", state: "waiting", stateSince: now - 1_000, updatedAt: now,
+      interaction: { version: 1, instanceId: "bridge-old" },
+      context: { version: 1, updatedAt: now, attention: { requestId: "req-old", kind: "question", text: "Old question?" } },
+    })}\n`, "utf8");
+    let presence: TmuxPresence = "present";
+    const controller = new SessionsController(registry, async () => presence);
+    await controller.refresh(now);
+    assert.equal(controller.snapshot().sessions[0]?.interaction?.instanceId, "bridge-old");
+
+    // Another Hub process restarts the row into a new conversation; this dashboard's next tmux query fails.
+    await updateRegistry((latest) => ({ ...latest, sessions: latest.sessions.map((row) => ({ ...row, piSessionId: "pi-new", status: "starting" as const, updatedAt: row.updatedAt + 1 })) }));
+    presence = "unknown";
+    await controller.refresh(now + 1);
+    const row = controller.snapshot().sessions[0]!;
+    assert.deepEqual([row.piSessionId, row.status], ["pi-new", "starting"]);
+    assert.equal(row.interaction, undefined);
+    assert.equal(row.context, undefined);
+
+    // Same again for a row moved to another tmux session before the failed query: the observation names the new target too.
+    presence = "present";
+    await updateRegistry((latest) => ({ ...latest, sessions: latest.sessions.map((item) => ({ ...item, piSessionId: "pi-old", updatedAt: item.updatedAt + 1 })) }));
+    await controller.refresh(now + 2);
+    assert.equal(controller.snapshot().sessions[0]?.interaction?.instanceId, "bridge-old");
+    await updateRegistry((latest) => ({ ...latest, sessions: latest.sessions.map((item) => ({ ...item, tmuxSession: "pi-agent-hub-moved", updatedAt: item.updatedAt + 1 })) }));
+    presence = "unknown";
+    await controller.refresh(now + 3);
+    assert.equal(controller.snapshot().sessions[0]?.interaction, undefined);
+
+    // A heartbeat from another conversation than the row's (rejected) leaves nothing a later failed query keeps.
+    presence = "present";
+    await updateRegistry((latest) => ({ ...latest, sessions: latest.sessions.map((item) => ({ ...item, piSessionId: "pi-replacement", updatedAt: item.updatedAt + 1 })) }));
+    await controller.refresh(now + 4);
+    presence = "unknown";
+    await controller.refresh(now + 5);
+    assert.equal(controller.snapshot().sessions[0]?.interaction, undefined);
+    assert.equal(controller.snapshot().sessions[0]?.context, undefined);
+  });
+});
+
+test("a gone tmux session reads stopped, outside Health", async () => {
   await withTempSessionsDir(async () => {
     const registry = { version: 1 as const, sessions: [session("running", { id: "api" })] };
     await updateRegistry(() => registry);
-    const controller = new SessionsController(registry, async () => "unknown");
+    const controller = new SessionsController(registry, async () => "missing");
     await controller.refresh(10);
-    assert.equal(controller.snapshot().registry.sessions[0]?.status, "error");
-    assert.match(controller.snapshot().registry.sessions[0]?.error ?? "", /presence was not observed|tmux session is missing/);
+    const row = controller.snapshot().sessions[0]!;
+    assert.equal(row.status, "stopped");
+    assert.equal(row.error, undefined);
+    assert.equal(row.statusEvidence?.reason, "tmux-missing");
   });
 });
 
@@ -262,7 +260,7 @@ test("refresh prunes subagent rows whose tmux sessions are gone", async () => {
 
 test("stable refreshes do not rewrite the registry", async () => {
   await withTempSessionsDir(async () => {
-    const registry = { version: 1 as const, sessions: [session("running", { id: "api" })] };
+    const registry = { version: 1 as const, sessions: [session("waiting", { id: "api" })] };
     await updateRegistry(() => registry);
     const controller = new SessionsController(registry, async () => "present");
 
@@ -277,7 +275,43 @@ test("stable refreshes do not rewrite the registry", async () => {
   });
 });
 
-test("refresh rejects mismatched heartbeat identity and falls back to tmux", async () => {
+test("a settled heartbeat from another conversation never rewrites the registry, while a real status change still does", async () => {
+  await withTempSessionsDir(async () => {
+    const now = 1_000_000;
+    const registry = { version: 1 as const, sessions: [session("idle", { id: "api", piSessionId: "pi-confirmed", sessionFile: "/tmp/confirmed.jsonl", acknowledgedAt: now })] };
+    await updateRegistry(() => registry);
+    await mkdir(join(process.env.PI_AGENT_HUB_DIR!, "heartbeats"), { recursive: true });
+    const writeHeartbeat = (state: string) => writeFile(heartbeatPath("api"), `${JSON.stringify({
+      managedSessionId: "api", cwd: "/tmp/api", piSessionId: "pi-other", piSessionFile: "/tmp/other.jsonl", piSessionName: "Other conversation",
+      state, stateSince: now - 10, updatedAt: now,
+    })}\n`, "utf8");
+    await writeHeartbeat("waiting");
+    const controller = new SessionsController(registry, async () => "present");
+    await controller.refresh(now);
+    const path = join(process.env.PI_AGENT_HUB_DIR!, "registry.json");
+    const settled = await readFile(path, "utf8");
+    const first = await stat(path, { bigint: true });
+
+    await controller.refresh(now + 1_000);
+    await controller.refresh(now + 2_000);
+
+    const second = await stat(path, { bigint: true });
+    assert.equal(await readFile(path, "utf8"), settled);
+    assert.equal(second.ino, first.ino);
+    assert.equal(second.mtimeNs, first.mtimeNs);
+    const row = controller.snapshot().registry.sessions[0]!;
+    assert.equal(row.piSessionId, "pi-confirmed");
+    assert.equal(row.sessionFile, "/tmp/confirmed.jsonl");
+    assert.equal(row.title, "api");
+
+    await writeHeartbeat("running");
+    await controller.refresh(now + 3_000);
+    assert.equal(controller.snapshot().registry.sessions[0]?.status, "running");
+    assert.notEqual(await readFile(path, "utf8"), settled);
+  });
+});
+
+test("refresh rejects mismatched heartbeat identity and keeps the last state", async () => {
   await withTempSessionsDir(async () => {
     const now = 1_000;
     const registry = { version: 1 as const, sessions: [session("running", { id: "api" })] };
@@ -291,7 +325,7 @@ test("refresh rejects mismatched heartbeat identity and falls back to tmux", asy
 
     await controller.refresh(now);
 
-    assert.equal(controller.snapshot().registry.sessions[0]?.status, "waiting");
+    assert.equal(controller.snapshot().registry.sessions[0]?.status, "running");
     assert.equal(controller.snapshot().registry.sessions[0]?.error, undefined);
   });
 });
@@ -753,6 +787,21 @@ test("refresh reuses the main presence snapshot for expired archive pruning", as
   });
 });
 
+test("a kept exited pane blocks archive pruning and keeps its row in error", async () => {
+  await withTempSessionsDir(async () => {
+    const sevenDays = 7 * 24 * 60 * 60 * 1000;
+    const registry = { version: 1 as const, sessions: [session("running", { id: "exited", title: "exited", bucket: "archived", bucketChangedAt: 1 })] };
+    await updateRegistry(() => registry);
+    const controller = new SessionsController(registry, undefined, async (names) => new Map(names.map((name) => [name, { presence: "present" as const, exitStatus: 2 }])));
+
+    await controller.refresh(1 + sevenDays);
+
+    const row = controller.snapshot().sessions[0]!;
+    assert.deepEqual([row.id, row.status, row.error], ["exited", "error", "Pi exited with status 2"]);
+    assert.deepEqual(row.statusEvidence?.tmux, { state: "present", exitStatus: 2 });
+  });
+});
+
 test("moving parent group moves direct child rows too", async () => {
   await withTempSessionsDir(async () => {
     const registry = {
@@ -769,25 +818,6 @@ test("moving parent group moves direct child rows too", async () => {
 
     assert.equal(controller.snapshot().registry.sessions.find((item) => item.id === "parent")?.group, "work");
     assert.equal(controller.snapshot().registry.sessions.find((item) => item.id === "child")?.group, "work");
-  });
-});
-
-test("reorderSelected ignores subagent rows", async () => {
-  await withTempSessionsDir(async () => {
-    const controller = new SessionsController({
-      version: 1,
-      sessions: [
-        session("idle", { id: "parent", title: "parent", order: 0 }),
-        session("running", { id: "child", title: "child", kind: "subagent", parentId: "parent", agentName: "scout" }),
-        session("idle", { id: "sibling", title: "sibling", order: 1 }),
-      ],
-    });
-
-    controller.move(1);
-    assert.equal(controller.snapshot().selectedId, "child");
-    await controller.reorderSelected(1);
-
-    assert.deepEqual(controller.snapshot().registry.sessions.filter((item) => item.kind !== "subagent").map((item) => [item.id, item.order]), [["parent", 0], ["sibling", 1]]);
   });
 });
 
@@ -815,7 +845,7 @@ test("syncPiName renames a session from latest Pi session_info", async () => {
   });
 });
 
-test("acknowledge reorder and group rename transform the latest registry", async () => {
+test("acknowledge and group rename transform the latest registry", async () => {
   await withTempSessionsDir(async () => {
     const a = session("waiting", { id: "a", title: "a", group: "default", order: 0 });
     const b = session("idle", { id: "b", title: "b", group: "default", order: 1 });
@@ -828,14 +858,11 @@ test("acknowledge reorder and group rename transform the latest registry", async
     }));
 
     await controller.acknowledgeSession("a", 50);
-    await controller.reorderSelected(1);
     await controller.renameGroup("default", "work");
 
     const latest = controller.snapshot().registry.sessions;
     assert.equal(latest.find((item) => item.id === "a")?.title, "latest a");
     assert.equal(latest.find((item) => item.id === "a")?.status, "idle");
-    assert.equal(latest.find((item) => item.id === "a")?.order, 1);
-    assert.equal(latest.find((item) => item.id === "b")?.order, 0);
     assert.deepEqual(latest.map((item) => item.group), ["work", "work", "work"]);
   });
 });
@@ -1220,5 +1247,119 @@ test("strict targets compare the Pi id exactly inside the lock, and a guarded Re
     const restored = (await loadRegistry()).sessions[0]!;
     assert.equal(restored.closure, undefined);
     assert.equal(restored.bucket, undefined);
+  });
+});
+
+/** A tmux stub: every session in `live` exists; kill-session removes it. `onHas` runs before a presence answer. */
+function archiveTmux(live: Set<string>, onHas?: (name: string) => Promise<void>) {
+  const presence = async (target: string): Promise<TmuxPresence> => {
+    const name = target.replace(/^=/, "");
+    await onHas?.(name);
+    return live.has(name) ? "present" : "missing";
+  };
+  const kills: string[] = [];
+  const exec = {
+    async exec(_command: string, args: string[]) {
+      const name = args[args.indexOf("-t") + 1]!.replace(/^=/, "");
+      if (args[0] === "kill-session") { kills.push(args[2]!); live.delete(name); }
+      return { stdout: "", stderr: "" };
+    },
+  };
+  return { exec, kills, presence };
+}
+
+function archiveTree(): ManagedSession[] {
+  const child = (id: string, status: ManagedSession["status"]) => session(status, { id, title: id, kind: "subagent", parentId: "parent", agentName: "scout" });
+  return [session("idle", { id: "parent", title: "parent", piSessionId: "pi-1" }), child("err", "error"), child("stop", "stopped"), child("run", "running"), child("start", "starting")];
+}
+
+for (const [name, archive] of [
+  ["Archive only", (controller: SessionsController) => controller.moveSessionToBucket("parent", "archived", 100)],
+  ["Done", (controller: SessionsController) => controller.closeSession("parent", "done", { piSessionId: "pi-1" }, 100)],
+] as const) {
+  test(`${name} ends the tmux sessions of failed and stopped subagents and leaves running ones alone`, async () => {
+    await withTempSessionsDir(async () => {
+      const sessions = archiveTree();
+      await updateRegistry(() => ({ version: 1, sessions }));
+      const live = new Set(sessions.map((item) => item.tmuxSession));
+      const tmux = archiveTmux(live);
+      const controller = new SessionsController({ version: 1, sessions }, async () => "present", undefined, tmux.exec);
+      const change = await archive(controller);
+      assert.deepEqual(tmux.kills, ["=pi-agent-hub-err", "=pi-agent-hub-stop"]);
+      // The closed children are left out of the change, so its undo record never names them.
+      assert.deepEqual(change!.before.map((item) => item.id), ["parent", "run", "start"]);
+    });
+  });
+}
+
+test("a refused archive kills nothing, and a child that started again before the kill is left alone", async () => {
+  await withTempSessionsDir(async () => {
+    const sessions = archiveTree();
+    await updateRegistry(() => ({ version: 1, sessions }));
+    const live = new Set(sessions.map((item) => item.tmuxSession));
+    const tmux = archiveTmux(live, async (name) => {
+      if (name !== "pi-agent-hub-err") return;
+      await updateRegistry((latest) => ({ ...latest, sessions: latest.sessions.map((item) => item.id === "err" ? { ...item, status: "running" as const, updatedAt: item.updatedAt + 1 } : item) }));
+    });
+    const controller = new SessionsController({ version: 1, sessions }, tmux.presence, undefined, tmux.exec);
+    await assert.rejects(() => controller.closeSession("parent", "done", { piSessionId: "pi-other" }, 100), /changed/);
+    assert.deepEqual(tmux.kills, []);
+
+    const change = await controller.closeSession("parent", "done", { piSessionId: "pi-1" }, 100);
+    assert.deepEqual(tmux.kills, ["=pi-agent-hub-stop"]);
+    assert.deepEqual(change.before.map((item) => item.id), ["parent", "err", "run", "start"]);
+  });
+});
+
+test("Archive, refresh, Undo restores the parent after its closed subagents are pruned", async () => {
+  await withTempSessionsDir(async () => {
+    const sessions = archiveTree();
+    await updateRegistry(() => ({ version: 1, sessions }));
+    const live = new Set(sessions.map((item) => item.tmuxSession));
+    const tmux = archiveTmux(live);
+    const controller = new SessionsController({ version: 1, sessions }, tmux.presence, undefined, tmux.exec);
+    const change = await controller.moveSessionToBucket("parent", "archived", 100);
+    await controller.refresh(200);
+    assert.deepEqual((await loadRegistry()).sessions.map((item) => item.id), ["parent", "run", "start"]);
+
+    await controller.undoChange(sessionUndo("lifecycle", change, "parent", "parent", "Archived")!, 300);
+    const restored = await loadRegistry();
+    assert.deepEqual(restored.sessions.map((item) => [item.id, item.bucket]), [["parent", undefined], ["run", undefined], ["start", undefined]]);
+  });
+});
+
+test("Archive leaves a failed child that is working again, and a kill that fails keeps the archive and the child", async () => {
+  await withTempSessionsDir(async () => {
+    const sessions = archiveTree();
+    await updateRegistry(() => ({ version: 1, sessions }));
+    // The `err` child took another turn: its fresh heartbeat says running while its row still says error.
+    await mkdir(join(process.env.PI_AGENT_HUB_DIR!, "heartbeats"), { recursive: true });
+    await writeFile(heartbeatPath("err"), JSON.stringify({ managedSessionId: "err", cwd: "/tmp", state: "running", stateSince: Date.now(), updatedAt: Date.now() }), "utf8");
+    const live = new Set(sessions.map((item) => item.tmuxSession));
+    const tmux = archiveTmux(live);
+    const exec = { async exec(command: string, args: string[]) {
+      if (args[0] === "kill-session" && args[2] === "=pi-agent-hub-stop") throw new Error("tmux kill-session failed: server busy");
+      return tmux.exec.exec(command, args);
+    } };
+    const controller = new SessionsController({ version: 1, sessions }, async () => "present", undefined, exec);
+    const change = await controller.moveSessionToBucket("parent", "archived", 100);
+    assert.deepEqual(tmux.kills, []);
+    assert.equal((await loadRegistry()).sessions.find((item) => item.id === "parent")!.bucket, "archived");
+    assert.deepEqual(change!.before.map((item) => item.id), ["parent", "err", "stop", "run", "start"]);
+  });
+});
+
+test("a stopped child that exits on its own before the kill is left out of the undo", async () => {
+  await withTempSessionsDir(async () => {
+    const sessions = archiveTree();
+    await updateRegistry(() => ({ version: 1, sessions }));
+    const live = new Set(sessions.map((item) => item.tmuxSession).filter((name) => name !== "pi-agent-hub-stop"));
+    const tmux = archiveTmux(live);
+    const controller = new SessionsController({ version: 1, sessions }, tmux.presence, undefined, tmux.exec);
+    const change = await controller.moveSessionToBucket("parent", "archived", 100);
+    assert.deepEqual(tmux.kills, ["=pi-agent-hub-err"]);
+    await controller.refresh(200);
+    await controller.undoChange(sessionUndo("lifecycle", change, "parent", "parent", "Archived")!, 300);
+    assert.equal((await loadRegistry()).sessions.find((item) => item.id === "parent")!.bucket, undefined);
   });
 });

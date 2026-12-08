@@ -10,15 +10,13 @@ export type StatusEvidenceField =
 export function hasUsefulStatusResult(session: RenderSession): boolean {
   if (["archived", "owner-error", "descendant-active"].includes(session.cockpitPlacement.kind)) return true;
   const reason = session.statusEvidence?.reason;
-  return reason === "tmux-stopped"
-    || reason === "tmux-missing"
+  return reason === "tmux-missing"
     || reason === "tmux-unknown"
+    || reason === "pi-exited"
     || reason === "heartbeat-error"
     || reason === "heartbeat-shutdown"
-    || reason === "fallback-active"
-    || reason === "fallback-starting"
-    || reason === "fallback-waiting"
-    || reason === "fallback-idle";
+    || reason === "heartbeat-missing"
+    || reason === "heartbeat-stale";
 }
 
 export function statusEvidenceFields(session: RenderSession, now: number): StatusEvidenceField[] {
@@ -45,16 +43,19 @@ export function statusEvidenceFacts(evidence: RuntimeStatusEvidence | undefined,
 }
 
 function tmuxField(tmux: NonNullable<RenderSession["statusEvidence"]>["tmux"]): StatusEvidenceField {
+  if (tmux.state === "present" && tmux.exitStatus !== undefined) {
+    return { kind: "fact", label: "tmux", marker: glyphs.error, tone: "error", value: `pane kept after Pi exited with status ${tmux.exitStatus}` };
+  }
   if (tmux.state === "present") return { kind: "fact", label: "tmux", marker: glyphs.ready, tone: "success", value: "tmux session present" };
   if (tmux.state === "unknown") {
     return { kind: "fact", label: "tmux", marker: glyphs.error, tone: "error", value: `tmux did not answer${tmux.error ? ` ${glyphs.pendingStep} ${tmux.error}` : ""}` };
   }
-  return { kind: "fact", label: "tmux", marker: glyphs.error, tone: "error", value: "tmux session missing" };
+  return { kind: "fact", label: "tmux", marker: glyphs.pendingStep, tone: "dim", value: "tmux session missing" };
 }
 
 function heartbeatField(heartbeat: NonNullable<RenderSession["statusEvidence"]>["heartbeat"], now: number): StatusEvidenceField {
   if (heartbeat.freshness === "missing") {
-    return { kind: "fact", label: "heartbeat", marker: glyphs.error, tone: "error", value: `no heartbeat ${glyphs.pendingStep} using tmux fallback` };
+    return { kind: "fact", label: "heartbeat", marker: glyphs.error, tone: "error", value: "no heartbeat" };
   }
   const age = heartbeat.updatedAt === undefined ? "unknown age" : `${ageLabel(Math.max(0, now - heartbeat.updatedAt))} old`;
   const state = heartbeat.state ? ` ${glyphs.pendingStep} Pi state ${heartbeat.state}` : "";
@@ -85,18 +86,14 @@ function workflowField(workflow: RuntimeStatusEvidence["workflow"] | undefined):
 
 function runtimeReason(evidence: RuntimeStatusEvidence): string {
   switch (evidence.reason) {
-    case "tmux-stopped": return "registered session is stopped and tmux is absent";
-    case "tmux-missing": return "tmux session is missing";
-    case "tmux-unknown": return "tmux observation failed";
+    case "tmux-missing": return "tmux session is gone; restart to continue";
+    case "tmux-unknown": return "tmux observation failed; previous state kept";
+    case "pi-exited": return `Pi exited with status ${evidence.tmux.exitStatus}; the pane is kept`;
     case "heartbeat-error": return "Pi heartbeat reported an error";
     case "heartbeat-shutdown": return "Pi heartbeat reported shutdown";
     case "heartbeat-active": return `fresh heartbeat reports ${evidence.heartbeat.state === "starting" ? "starting" : "running"}`;
-    case "fallback-active": return "heartbeat unavailable; recent tmux activity indicates running";
-    case "fallback-starting": return "heartbeat unavailable; previous starting state retained";
-    case "fallback-waiting": return evidence.acknowledgement.state === "unread"
-      ? "heartbeat unavailable; unread result remains waiting"
-      : "heartbeat unavailable; previous running state became waiting";
-    case "fallback-idle": return "heartbeat unavailable; latest result was already read";
+    case "heartbeat-missing": return "no heartbeat yet; previous state kept";
+    case "heartbeat-stale": return "Pi is not reporting; last known state kept";
     case "heartbeat-unread": return "fresh heartbeat reports an unread result";
     case "heartbeat-read": return "fresh heartbeat result was already read";
   }

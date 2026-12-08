@@ -82,17 +82,19 @@ function wrapShell(width: number, body: string[], height: number | undefined): s
   return fitBody(body, height).map((line) => pad(line, width));
 }
 
-function footerLines(width: number, footer: string, styles: LayoutStyles): string[] {
-  return [footerLayout(footer, width, styles).line];
+function footerLines(width: number, footer: string, styles: LayoutStyles, notice?: string): string[] {
+  return [footerLayout(footer, width, styles, 1, notice).line];
 }
 
 interface FooterLayout { line: string; items: FooterItem[] }
 
 /**
  * Footer items render as keycaps on the band. Whole trailing items drop instead of cutting a label mid-word;
- * item `x` values are 1-based columns relative to `x`.
+ * item `x` values are 1-based columns relative to `x`. A notice leads the band and the keycaps move to its
+ * right end, so they stay tappable: items drop until the whole notice fits, but the first item stays while
+ * the notice keeps half the band.
  */
-function footerLayout(footer: string, width: number, styles: LayoutStyles, x = 1): FooterLayout {
+function footerLayout(footer: string, width: number, styles: LayoutStyles, x = 1, notice?: string): FooterLayout {
   const gap = "   ";
   const parts = footer.split(` ${glyphs.pendingStep} `).map((part) => {
     const match = /^(\S+)((?: .*)?)$/u.exec(part);
@@ -101,11 +103,30 @@ function footerLayout(footer: string, width: number, styles: LayoutStyles, x = 1
     return { key, text: keyItemText(key, label.replace(/^ /u, ""), styles) };
   });
   const lineOf = (items: typeof parts) => ` ${items.map((item) => item.text).join(gap)}`;
+  const tappable = (key: string) => key === "Enter" || key === "Esc" || [...key].length === 1;
+  if (notice) {
+    // Beside a notice only tappable keys stay, so the room goes to keys that still work.
+    for (let index = parts.length - 1; index >= 0; index -= 1) if (!tappable(parts[index]!.key)) parts.splice(index, 1);
+    const text = ` ${plainTerminalText(stripAnsi(notice))}`;
+    const room = (items: typeof parts) => items.length ? width - displayWidth(lineOf(items)) - gap.length + 1 : width;
+    while (parts.length > 1 && room(parts) < displayWidth(text)) parts.pop();
+    if (parts.length && room(parts) < Math.min(displayWidth(text), Math.ceil(width / 2))) parts.pop();
+    const shown = truncate(text, room(parts));
+    let offset = width - (parts.length ? displayWidth(lineOf(parts)) - 1 : 0);
+    const items: FooterItem[] = [];
+    for (const part of parts) {
+      items.push({ key: part.key, x: x + offset, width: displayWidth(part.text) });
+      offset += displayWidth(part.text) + gap.length;
+    }
+    const tail = parts.length ? lineOf(parts).slice(1) : "";
+    const line = `${styles.text(shown)}${" ".repeat(Math.max(0, width - displayWidth(shown) - displayWidth(tail)))}${tail}`;
+    return { line: styles.band(pad(line, width)), items };
+  }
   while (parts.length > 1 && displayWidth(lineOf(parts)) > width) parts.pop();
   const items: FooterItem[] = [];
   let offset = 1;
   for (const part of parts) {
-    if (part.key === "Enter" || part.key === "Esc" || [...part.key].length === 1) items.push({ key: part.key, x: x + offset, width: displayWidth(part.text) });
+    if (tappable(part.key)) items.push({ key: part.key, x: x + offset, width: displayWidth(part.text) });
     offset += displayWidth(part.text) + gap.length;
   }
   return { line: styles.band(pad(lineOf(parts), width)), items: items.filter((item) => item.x - x + item.width <= width) };
@@ -157,15 +178,17 @@ export function renderSessions(model: RenderModel, theme?: SessionsTheme): Sessi
   if (model.noBoardSessions) {
     const announcement = renderAttentionAnnouncement(model, width, styles, !model.height || model.height >= 10);
     const summary = renderTopSummary(model, width, styles);
-    const body = [summary.line, ...filterLines, ...announcement.lines, ...noBoardLines(width, model, styles), ...(model.footer ? footerLines(width, model.footer, styles) : [])];
+    const footer = model.footer ? footerLayout(model.footer, width, styles, 1, model.footerNotice) : undefined;
+    const body = [summary.line, ...filterLines, ...announcement.lines, ...noBoardLines(width, model, styles), ...(footer ? [footer.line] : [])];
     const layout = emptyLayout(wrapShell(width, body, model.height));
+    if (footer && body.length <= layout.lines.length) Object.assign(layout, { footerRow: body.length - 1, footerItems: footer.items });
     for (let i = 0; i < announcement.targets.length; i += 1) layout.announcementRowTargets[1 + filterLines.length + i] = announcement.targets[i];
     if (summary.quota && layout.lines.length > 0) layout.usageHit = { row: 0, x: 1 + summary.quota.x, width: summary.quota.width };
     if (summary.web && layout.lines.length > 0) layout.webHit = { row: 0, x: 1 + summary.web.x, width: summary.web.width };
     return layout;
   }
   if (model.grouping === "stage" && model.showWorkspace && model.workspace?.fullScreen) {
-    return renderWorkspaceScreen(model.workspace, width, model.height, model.now, styles);
+    return renderWorkspaceScreen(model.workspace, width, model.height, model.now, styles, model.footerNotice);
   }
 
   const syntheticSelection = model.sections.some((section) => section.selected || section.archiveDisclosure?.selected);
@@ -269,7 +292,7 @@ export function renderSessions(model: RenderModel, theme?: SessionsTheme): Sessi
     }
   }
   body.push(...decision.lines);
-  if (footerVisible) body.push(...footerLines(width, model.footer, styles));
+  if (footerVisible) body.push(...footerLines(width, model.footer, styles, model.footerNotice));
   const lines = wrapShell(width, body, model.height);
   const rowTargets = lines.map(() => undefined as SessionListTarget | undefined);
   const workspaceRowTargets = lines.map(() => undefined as string | undefined);
@@ -308,7 +331,7 @@ export function renderSessions(model: RenderModel, theme?: SessionsTheme): Sessi
     listScrollTop: windowedLeft.top,
     ...(side && card ? { pane: { x: listStartX + listWidth + 1, targets: lines.map((_, row) => pane[row - listStart] ? card.targets.find(Boolean) : undefined) } } : {}),
     ...(footerRow !== undefined ? { footerRow } : {}),
-    footerItems: footerRow !== undefined ? footerLayout(model.footer, width, styles, 1).items : [],
+    footerItems: footerRow !== undefined ? footerLayout(model.footer, width, styles, 1, model.footerNotice).items : [],
   };
 }
 
@@ -474,7 +497,7 @@ function plainAttentionText(value: string): string {
   return plainTerminalText(stripAnsi(value));
 }
 
-function renderWorkspaceScreen(workspace: RenderWorkspace, width: number, height: number | undefined, now: number, styles: LayoutStyles): SessionsLayout {
+function renderWorkspaceScreen(workspace: RenderWorkspace, width: number, height: number | undefined, now: number, styles: LayoutStyles, notice?: string): SessionsLayout {
   const footerRows = workspace.panel ? 0 : 1;
   const bodyRows = height && height > 0 ? Math.max(footerRows, height) : undefined;
   const contentRows = bodyRows === undefined ? undefined : Math.max(0, bodyRows - footerRows);
@@ -483,7 +506,7 @@ function renderWorkspaceScreen(workspace: RenderWorkspace, width: number, height
   const content = contentRows === undefined
     ? rendered.lines
     : [...rendered.lines.slice(0, contentRows), ...Array.from({ length: Math.max(0, contentRows - rendered.lines.length) }, () => "")];
-  const lines = wrapShell(width, [...content, ...(workspace.panel ? [] : footerLines(width, footer, styles))], undefined);
+  const lines = wrapShell(width, [...content, ...(workspace.panel ? [] : footerLines(width, footer, styles, notice))], undefined);
   const workspaceRowTargets = lines.map(() => undefined as string | undefined);
   for (let i = 0; i < content.length; i += 1) workspaceRowTargets[i] = rendered.targets[i];
   return {
@@ -499,7 +522,7 @@ function renderWorkspaceScreen(workspace: RenderWorkspace, width: number, height
     listWidth: 0,
     listScrollTop: 0,
     ...(workspace.panel ? {} : { footerRow: lines.length - 1 }),
-    footerItems: workspace.panel ? [] : footerLayout(footer, width, styles, 1).items,
+    footerItems: workspace.panel ? [] : footerLayout(footer, width, styles, 1, notice).items,
   };
 }
 
@@ -701,6 +724,10 @@ const METER_CELLS: Record<CockpitTier, { glyph: keyof typeof glyphs; tone: "warn
   quiet: { glyph: "pendingStep", tone: "dim" },
   archived: { glyph: "pendingStep", tone: "dim" },
 };
+/** The glyph one tier's owners take in the header fleet meter; Help's legend reads it too. */
+export function meterGlyph(tier: CockpitTier): string {
+  return icons?.tiers[tier] ?? glyphs[METER_CELLS[tier].glyph];
+}
 /** A tier with more owners than this shows its glyph and count instead of one cell per owner. */
 const METER_GROUP_CELLS = 10;
 
@@ -729,7 +756,7 @@ function renderHeaderSummary(model: RenderModel, width: number, styles: LayoutSt
   let shape: (typeof shapes)[number] = shapes[0];
   const group = (entry: (typeof entries)[number]) => {
     const cell = METER_CELLS[entry.tier];
-    const glyph = icons?.tiers[entry.tier] ?? glyphs[cell.glyph];
+    const glyph = meterGlyph(entry.tier);
     const form = shape(entry.ownerCount);
     const text = form === "cells" ? glyph.repeat(entry.ownerCount) : form === "short" ? `${glyph}${entry.ownerCount}` : `${entry.ownerCount}`;
     return styles[cell.tone](text);
@@ -986,13 +1013,16 @@ function renderSessionList(model: RenderModel, width: number, styles: LayoutStyl
     // Detail lines start under the state glyph. A module's status line is fitted before its title, because
     // a stepper line names the workflow step and the title then leaves the step short out.
     const detailIndent = gutterColumn ? 5 : 4;
+    const plated = rowStyles !== styles;
+    const rosterOptions = { meter: true, wrap, receipt: !model.pinMode };
     const details = !frame && card && !oneLine && (!model.compactRows || model.pinMode)
-      ? rosterLines(session, Math.max(1, width - detailIndent), rowStyles, { meter: true, wrap, receipt: !model.pinMode }) : [];
+      ? memoRow(styles, session, ["roster", width - detailIndent, plated, rosterOptions], () => rosterLines(session, Math.max(1, width - detailIndent), rowStyles, rosterOptions)) : [];
     const rowOptions = { board, repoMode: model.fleetGrouping === "repo" && !board, terminalWidth: model.width, childLast, gutterColumn, titleFirst, oneLine: oneLine || card, card, workflowCell: cell };
+    const titleRow = (options: SessionRowOptions) => memoRow(styles, session, ["row", width, plated, options], () => renderSessionRow(session, width, rowStyles, options));
     const stepped = details.some((detail) => detail.stepper);
-    const row = renderSessionRow(session, width, rowStyles, { ...rowOptions, stepNamed: stepped });
+    const row = titleRow({ ...rowOptions, stepNamed: stepped });
     pushLine(frame?.top ?? row, { kind: "session", id: session.id }, session);
-    if (stepped) lineMeta[lines.length - 1]!.titleWithStep = renderSessionRow(session, width, rowStyles, rowOptions);
+    if (stepped) lineMeta[lines.length - 1]!.titleWithStep = titleRow(rowOptions);
     contextIndexes.set(lines.length - 1, context);
     const pushDetail = (indent: number, detail: FieldLine) => {
       pushLine(`${" ".repeat(indent)}${detail.line}`, { kind: "session-continuation", id: session.id }, session);
@@ -1219,6 +1249,24 @@ function renderSessionList(model: RenderModel, width: number, styles: LayoutStyl
       priorityIndexes: priorityIndexes.map(shift) };
   }
   return result;
+}
+
+/**
+ * A row's title and status lines depend only on the session, the width, the styles and the row options, so
+ * they are fitted once per `renderSessions` call (its styles object) and reused on every ladder rung.
+ */
+const rowMemos = new WeakMap<LayoutStyles, WeakMap<RenderSession, Map<string, unknown>>>();
+
+function memoRow<T>(styles: LayoutStyles, session: RenderSession, key: unknown[], compute: () => T): T {
+  let bySession = rowMemos.get(styles);
+  if (!bySession) rowMemos.set(styles, bySession = new WeakMap());
+  let entries = bySession.get(session);
+  if (!entries) bySession.set(session, entries = new Map());
+  const id = JSON.stringify(key);
+  if (entries.has(id)) return entries.get(id) as T;
+  const value = compute();
+  entries.set(id, value);
+  return value;
 }
 
 /** Every non-archived tier renders instrument-panel modules; archived rows stay one line. */
@@ -2573,7 +2621,7 @@ const WHOLE_STATUS: StatusLines = { text: 5, recommendation: 2, other: 2 };
 const BRIEF_STATUS: StatusLines = { text: 2, recommendation: 0, other: 1 };
 
 /**
- * A module's status: the request, the fault, the stepper (the current workflow step's nodes under its
+ * A module's status: the request, the fault, "not reporting" for a silent Pi, the stepper (the current workflow step's nodes under its
  * name), the lens DOING, the progress note's NEXT then DONE, the live tool call, the running subagent, a
  * handoff already read, then the task, in that order. It takes one line, cut to fit, with a request shown
  * by its name. With `wrap` caps, a request or fault instead wraps whole, a request adds its recommendation,
@@ -2583,7 +2631,7 @@ const BRIEF_STATUS: StatusLines = { text: 2, recommendation: 0, other: 1 };
 function rosterLines(session: RenderSession, width: number, styles: LayoutStyles, options: { meter?: boolean; wrap?: StatusLines; receipt?: boolean } = {}): FieldLine[] {
   const attention = session.attention;
   const error = session.displayStatus === "error" && session.error ? plainAttentionText(session.error) : "";
-  const stepper = attention || error ? "" : stepperLine(session, width, styles, "compact");
+  const stepper = attention || error || session.notReportingAge ? "" : stepperLine(session, width, styles, "compact");
   const right = options.meter && !stepper ? rosterProgress(session, styles, width) : "";
   const valueWidth = Math.max(4, width - FIELD_INDENT.length - (right ? displayWidth(right) + 2 : 0));
   // Requests and faults keep priority 0, so short windows keep them on every row; live work comes next.
@@ -2596,6 +2644,7 @@ function rosterLines(session: RenderSession, width: number, styles: LayoutStyles
   const lead = rowLead({
     attention,
     error,
+    stale: session.notReportingAge,
     live,
     activity: session.activity,
     stepper: Boolean(stepper),
@@ -2628,6 +2677,7 @@ function rosterLines(session: RenderSession, width: number, styles: LayoutStyles
   // On one line the list names a request; the selected session's card states it whole.
   } else if (lead?.kind === "request") prose(requestLabel(lead.attention.kind), styles.warning, plainAttentionText(lead.attention.title ?? lead.attention.text), styles.text, 0, 1);
   else if (lead?.kind === "error") prose("ERR", styles.error, lead.text, styles.text, 0, wrap?.text ?? 1);
+  else if (lead?.kind === "stale") lines.push(first("STALE", styles.muted, styles.muted(`not reporting ${lead.age}`), 1));
   // Only a positioned stepper names the workflow step, so only its title row leaves the step short out.
   else if (lead?.kind === "stepper") lines.push({ line: stepper, priority: 1, ...(workflowStepper(session.workflow) ? { stepper: true as const } : {}) });
   else if (lead?.kind === "doing") prose("DOING", live ? styles.live : styles.muted, plainAttentionText(lead.text), styles.text, 1, wrap?.other ?? 1);

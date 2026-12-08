@@ -1,7 +1,6 @@
 import {
-  clientSessionsByTty,
+  inspectWindow,
   killPane,
-  listWindowPanes,
   presizeSessionWindow,
   realTmuxExec,
   resetSessionWindowSize,
@@ -48,6 +47,8 @@ export interface PinLayout extends PaneRectangle {}
 export interface SidePaneStatus {
   pins: Pin[];
   shared: boolean;
+  /** The window's follow-view flag, read in the same tmux call as its panes. */
+  follow: boolean;
   duplicatePaneIds: string[];
   activeSessionId?: string;
   own?: WindowPane;
@@ -70,6 +71,7 @@ export type SpatialDirection = "left" | "right";
 
 interface InspectedWindow {
   own?: WindowPane;
+  follow: boolean;
   /** The window holds panes besides the dashboard, managed or not. */
   shared: boolean;
   pins: Pin[];
@@ -191,6 +193,7 @@ export async function sidePaneStatus(options: { ownPane: string }, exec: TmuxExe
   return {
     pins: inspected.pins,
     shared: inspected.shared,
+    follow: inspected.follow,
     duplicatePaneIds: inspected.duplicatePaneIds,
     ...(active ? { activeSessionId: active.session } : {}),
     ...(own ? { own, windowWidth: own.windowWidth, windowHeight: own.windowHeight } : {}),
@@ -400,11 +403,10 @@ function deriveSplitPercent(pins: readonly Pin[], own?: WindowPane): number {
 }
 
 async function inspectSidePaneWindow(ownPane: string, exec: TmuxExec): Promise<InspectedWindow> {
-  const panes = await listWindowPanes(ownPane, exec);
+  const { panes, clientSessions: clients, follow } = await inspectWindow(ownPane, exec);
   const own = panes.find((pane) => pane.id === ownPane);
   const candidates = panes.filter((pane) => pane.id !== ownPane);
-  if (!candidates.length) return { own, shared: false, pins: [], duplicatePaneIds: [] };
-  const clients = await clientSessionsByTty(exec);
+  if (!candidates.length) return { own, follow, shared: false, pins: [], duplicatePaneIds: [] };
   const managed = candidates.flatMap((pane) => {
     const session = clients.get(pane.tty);
     return session?.startsWith(MANAGED_SESSION_PREFIX) ? [{ pane, session }] : [];
@@ -445,7 +447,7 @@ async function inspectSidePaneWindow(ownPane: string, exec: TmuxExec): Promise<I
     active: item.pane.active,
     rect: { left: item.pane.left, top: item.pane.top, width: item.pane.width, height: item.pane.height },
   }] : []).sort((a, b) => a.slot - b.slot);
-  return { own, shared: true, pins, duplicatePaneIds };
+  return { own, follow, shared: true, pins, duplicatePaneIds };
 }
 
 /** Below 120 columns any pair stacks; otherwise slots above 2 use the 1/3 and 2/4 columns. */

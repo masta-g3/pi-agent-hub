@@ -4,6 +4,7 @@ import { answerUnavailableReason, type SessionInteractionState } from "../core/s
 import type { DashboardShortcut } from "../core/dashboard-shortcuts.js";
 import { createSessionTreeIndex, matchesFilter } from "../core/session-tree.js";
 import { sessionClosure } from "../core/session-bucket.js";
+import { isUnread } from "../core/unread.js";
 import { parseDashboardFilter } from "../core/dashboard-filter.js";
 import { nextSkill } from "../core/skill-reply.js";
 import type { RuntimeSession, SessionStatus } from "../core/types.js";
@@ -115,8 +116,8 @@ interface ActionSpec {
   footerLabel?: string;
   hint: string;
   keys: string[];
-  /** Palette search matches the label only, so a later action's hint never takes Enter's first result from an earlier entry. */
-  labelSearch?: boolean;
+  /** The command ID carries the Pi conversation and bridge instance, so a stale submission never reaches a restarted Pi. */
+  bridgeBound?: boolean;
   available(session: RuntimeSession, input: DashboardCommandInput): Availability;
 }
 
@@ -135,7 +136,7 @@ const slotActionSpecs: ActionSpec[] = [1, 2, 3, 4].map((slot) => ({
 const actionSpecs: ActionSpec[] = [
   // Listed only while following a live row, so Enter types into the follow pane before `open` claims it.
   { name: "focus-follow", label: "Type in follow pane", hint: "move the keyboard into the follow pane; Ctrl+Q returns", keys: ["Enter", "C-m", "C-j"], available: focusFollowAvailability },
-  { name: "open", label: "Open in Pi", footerLabel: "Open in Pi", hint: "attach to the session; stopped sessions restart", keys: ["Enter", "C-m", "C-j"], available: openAvailability },
+  { name: "open", label: "Open in Pi", footerLabel: "Open in Pi", hint: "attach to the session; stopped sessions restart; a failed launch opens its kept pane", keys: ["Enter", "C-m", "C-j"], available: openAvailability },
   { name: "restart", label: `Restart choices${glyphs.ellipsis}`, hint: "resume, start a new conversation, or restart Active sessions", keys: ["r"], available: mainCapability("restart", "restart unavailable") },
   { name: "send", label: "Reply", hint: "send, steer now, or queue for later from this card", keys: ["p"], available: sendAvailability },
   { name: "next-skill", label: "Next skill", hint: "send the next workflow step's skill once the current step is complete", keys: [">"], available: nextSkillAvailability },
@@ -158,16 +159,13 @@ const actionSpecs: ActionSpec[] = [
   { name: "close-pin", label: "Close pin", footerLabel: "Close", hint: "close this session's pinned pane without stopping Pi", keys: ["x"], available: closePinAvailability },
   { name: "size-increase", label: "Size +", footerLabel: "Size", hint: "increase the main pinned-pane split", keys: ["+"], available: resizeAvailability },
   { name: "size-decrease", label: "Size -", footerLabel: "Size", hint: "decrease the main pinned-pane split", keys: ["-"], available: resizeAvailability },
-  { name: "info", label: "Details", hint: "show runtime and cockpit evidence", keys: ["i"], available: () => enabled() },
+  { name: "info", label: "Details", hint: "show runtime and placement evidence", keys: ["i"], available: () => enabled() },
   { name: "message", label: "Full message", hint: "show or fold the agent's whole latest message in its card", keys: ["C"], available: mainAvailability },
   { name: "copy-path", label: "Copy path", hint: "copy the handoff evidence path", keys: ["y"], available: copyPathAvailability },
   { name: "mark-read", label: "Mark read", hint: "acknowledge the selected waiting session", keys: ["a"], available: markReadAvailability },
-  { name: "reorder-up", label: "Move up", hint: "reorder inside the current priority tie", keys: ["K", "Shift+Up"], available: reorderAvailability },
-  { name: "reorder-down", label: "Move down", hint: "reorder inside the current priority tie", keys: ["J", "Shift+Down"], available: reorderAvailability },
-  // Last, so palette search keeps every earlier action first; no direct keys, since reserving one would break
-  // existing configured shortcuts that use it.
-  { name: "stop-turn", label: "Stop turn", hint: "interrupt the agent's turn; Pi stays open", keys: [], labelSearch: true, available: stopTurnAvailability },
-  { name: "compact", label: "Compact", hint: "summarize the conversation to free context", keys: [], labelSearch: true, available: compactAvailability },
+  // No direct keys, since reserving one would break existing configured shortcuts that use it.
+  { name: "stop-turn", label: "Stop turn", hint: "interrupt the agent's turn; Pi stays open", keys: [], bridgeBound: true, available: stopTurnAvailability },
+  { name: "compact", label: "Compact", hint: "summarize the conversation to free context", keys: [], bridgeBound: true, available: compactAvailability },
 ];
 
 export interface DashboardHelpSection {
@@ -211,12 +209,10 @@ export function buildDashboardCommands(input: DashboardCommandInput): DashboardC
       enabled: !input.interactionBlockedReason, disabledReason: input.interactionBlockedReason, searchText: "dismiss result receipt delivery",
     }));
     for (const spec of actionSpecs) {
-      if (spec.labelSearch || (spec.name === "focus-follow" && !(input.pinState?.following && isLive(selected)))) continue;
+      if (spec.name === "focus-follow" && !(input.pinState?.following && isLive(selected))) continue;
       commands.push(actionCommand(spec, selected, input));
     }
     for (const [index, shortcut] of (input.configuredShortcuts ?? []).entries()) commands.push(configuredCommand(shortcut, index, selected, input));
-    // After configured shortcuts too, so a shortcut with the same words keeps the palette's first result.
-    for (const spec of actionSpecs) if (spec.labelSearch) commands.push(actionCommand(spec, selected, input));
   } else {
     commands.push(projectCommand("skills", `Skills${glyphs.ellipsis}`, "edit dashboard-project skills", "s", input.capabilities?.skills === true, "Skills catalog unavailable", input.interactionBlockedReason));
     commands.push(projectCommand("mcp", `MCP${glyphs.ellipsis}`, "edit dashboard-project MCP servers", "m", input.capabilities?.mcp === true, "MCP catalog unavailable", input.interactionBlockedReason));
@@ -264,6 +260,10 @@ export function selectWorkspaceCommands(
     }
   } else if (session.kind === "subagent") {
     actionNames = ["open", "info"];
+  } else if (hasKeptPane(session)) {
+    guidance = "Open to read Pi's output; r restarts.";
+    guidanceAction = "open";
+    actionNames = ["open", "info", "archive"];
   } else if (session.status === "error") {
     guidance = "Check Details before restarting.";
     guidanceAction = "info";
@@ -310,13 +310,29 @@ export function selectWorkspaceCommands(
   return { ...(guidance && guidanceIsActionable ? { guidance } : {}), actions, evidenceCommand, moreCommand };
 }
 
+/**
+ * Matches rank by where the query hits: a label prefix, then the start of a label word, then anything else
+ * (hint, key, session fields). The sort is stable, so catalog order holds inside each rank.
+ */
 export function searchDashboardCommands(commands: readonly DashboardCommand[], query: string): DashboardCommand[] {
   const normalized = query.trim().toLowerCase();
   if (!normalized) return [...commands];
-  return commands.filter((command) => {
-    const session = sessionSearchTargets.get(command);
-    return command.searchText.includes(normalized) || Boolean(session && matchesFilter(session, normalized));
-  });
+  return commands
+    .filter((command) => {
+      const session = sessionSearchTargets.get(command);
+      return command.searchText.includes(normalized) || Boolean(session && matchesFilter(session, normalized));
+    })
+    .map((command) => ({ command, rank: labelMatchRank(command.label.toLowerCase(), normalized) }))
+    .sort((a, b) => a.rank - b.rank)
+    .map(({ command }) => command);
+}
+
+function labelMatchRank(label: string, query: string): number {
+  if (label.startsWith(query)) return 0;
+  for (let index = label.indexOf(query, 1); index > 0; index = label.indexOf(query, index + 1)) {
+    if (!/[\p{L}\p{N}]/u.test(label[index - 1]!)) return 1;
+  }
+  return 2;
 }
 
 export function commandForKey(commands: readonly DashboardCommand[], data: string): DashboardCommand | undefined {
@@ -395,8 +411,10 @@ function actionCommand(spec: ActionSpec, session: RuntimeSession, input: Dashboa
   const isPinned = input.pinState?.slots.includes(session.id) === true;
   const currentSlot = input.pinState?.slots?.findIndex((id) => id === session.id);
   const isQuestion = (session.status === "waiting" || session.status === "idle") && session.context?.attention?.kind === "question" || Boolean(input.interactionState?.pending.length || input.interactionState?.questionUnavailableReason);
-  const label = spec.name === "open" && session.kind !== "subagent" && (session.status === "error" || session.status === "stopped")
+  const label = spec.name === "open" && restartsOnOpen(session)
     ? "Restart"
+    : spec.name === "open" && hasKeptPane(session)
+      ? "Open"
     : spec.name === "open" && (isQuestion || input.conversation)
       ? "Open in Pi"
     : spec.name === "restore" && closed
@@ -416,7 +434,7 @@ function actionCommand(spec: ActionSpec, session: RuntimeSession, input: Dashboa
   // Request-bound IDs keep a stale click from copying a newer handoff's evidence.
   const requestSuffix = spec.name === "copy-path" ? `:${encodeURIComponent(session.context?.attention?.requestId ?? "")}`
     // Bridge-bound IDs keep a stale palette or card submission from reaching a restarted Pi under the same row.
-    : spec.labelSearch ? `:${encodeURIComponent(session.piSessionId ?? "")}:${encodeURIComponent(session.interaction?.instanceId ?? "")}` : "";
+    : spec.bridgeBound ? `:${encodeURIComponent(session.piSessionId ?? "")}:${encodeURIComponent(session.interaction?.instanceId ?? "")}` : "";
   return makeCommand({
     id: `action:${session.id}:${spec.name}${requestSuffix}`,
     group: "actions",
@@ -427,7 +445,7 @@ function actionCommand(spec: ActionSpec, session: RuntimeSession, input: Dashboa
     targetSessionId: session.id,
     enabled: availability.enabled,
     disabledReason: availability.reason,
-    searchText: spec.labelSearch ? label : `${spec.keys.join(" ")} ${label} ${hint}`,
+    searchText: `${spec.keys.join(" ")} ${label} ${hint}`,
   });
 }
 
@@ -664,7 +682,7 @@ function sessionHint(session: RuntimeSession): string {
 }
 
 function openAvailability(session: RuntimeSession, input: DashboardCommandInput): Availability {
-  if (isLive(session) || subagentAttachable(session)) return input.capabilities?.openSession === true ? enabled() : disabled("session transport unavailable");
+  if (isLive(session) || subagentAttachable(session) || hasKeptPane(session)) return input.capabilities?.openSession === true ? enabled() : disabled("session transport unavailable");
   if (session.kind === "subagent") return disabled("subagent session ended");
   return input.capabilities?.restart === true ? enabled() : disabled("restart transport unavailable");
 }
@@ -743,11 +761,7 @@ function restoreAvailability(session: RuntimeSession): Availability {
 }
 
 function markReadAvailability(session: RuntimeSession, input: DashboardCommandInput): Availability {
-  const activeRequest = input.attentionRequests?.some((request) => request.sessionId === session.id);
-  const unreadAttention = (session.status === "waiting" || session.status === "idle")
-    && session.acknowledgedAt === undefined && session.context?.attention !== undefined;
-  const waitingUnread = session.status === "waiting" && session.acknowledgedAt === undefined;
-  if (!unreadAttention && !waitingUnread && !activeRequest) return disabled("session has no unread attention");
+  if (!isUnread(session)) return disabled("session has no unread attention");
   return input.capabilities?.acknowledge === true ? enabled() : disabled("acknowledge unavailable");
 }
 
@@ -848,16 +862,6 @@ function worktreeAvailability(session: RuntimeSession, input: DashboardCommandIn
   return input.capabilities?.finishWorktree === true ? enabled() : disabled("worktree finish unavailable");
 }
 
-function reorderAvailability(session: RuntimeSession, input: DashboardCommandInput): Availability {
-  const main = mainAvailability(session);
-  if (!main.enabled) return main;
-  if (input.grouping === "stage") return disabled("switch to project grouping to reorder");
-  if (input.fleetGrouping === "repo") return disabled("switch to Status grouping to reorder");
-  if (input.filter !== undefined) return disabled("clear filter to reorder");
-  if (session.bucket === "archived") return disabled("Archived is sorted by archive time");
-  return enabled();
-}
-
 /** Subagents under `ownerId`, or in the whole fleet, that are not starting or running. */
 export function idleSubagentIds(sessions: readonly RuntimeSession[], ownerId?: string): string[] {
   const rows = ownerId === undefined ? sessions : createSessionTreeIndex(sessions).descendants(ownerId);
@@ -898,6 +902,16 @@ function liveMainCapability(name: keyof DashboardCommandCapabilities, reason: st
 
 function isLive(session: RuntimeSession): boolean {
   return session.status !== "stopped" && session.status !== "error";
+}
+
+/** A failed launch whose pane the wrapper kept: Open attaches to read it, and only Restart replaces it. */
+export function hasKeptPane(session: RuntimeSession): boolean {
+  return session.status === "error" && session.statusEvidence?.tmux.exitStatus !== undefined;
+}
+
+/** A parent that is not running and has no pane to show: Open (Enter) restarts it. */
+export function restartsOnOpen(session: RuntimeSession): boolean {
+  return session.kind !== "subagent" && !isLive(session) && !hasKeptPane(session);
 }
 
 // Hub never restarts subagents; a red subagent whose tmux session still exists stays attachable.

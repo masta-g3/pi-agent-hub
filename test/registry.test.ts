@@ -1,9 +1,10 @@
-import { mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { writeJsonAtomic } from "../src/core/atomic-json.js";
+import { spawnSync } from "node:child_process";
+import { loadStore, writeJsonAtomic } from "../src/core/atomic-json.js";
 import { createSessionRecord, loadRegistry, normalizeGroup, removeSession, renameGroup, updateRegistry } from "../src/core/registry.js";
 import { nextUpdatedAt } from "../src/core/session-version.js";
 
@@ -110,4 +111,85 @@ test("updatedAt advances when requested times are equal", () => {
 
 test("group names are flat labels", () => {
   assert.throws(() => normalizeGroup("work/api"), /flat labels/);
+});
+
+/** The pi-tmux-subagents registry writer: a bare mkdir lock, read-modify-write, rm -r. */
+async function siblingMirror(path: string, id: string): Promise<void> {
+  const lockDir = join(dirname(path), "registry.lock");
+  const started = Date.now();
+  while (true) {
+    try {
+      await mkdir(lockDir);
+      break;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      if (Date.now() - started > 20_000) throw new Error(`sibling timed out: ${lockDir}`);
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+  }
+  try {
+    let registry = { version: 1, sessions: [] as unknown[] };
+    try { registry = JSON.parse(await readFile(path, "utf8")); } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+    registry.sessions.push({ ...createSessionRecord({ cwd: "/tmp/child", now: 1 }), id, kind: "subagent" });
+    const tmp = `${path}.${process.pid}.${id}.tmp`;
+    await writeFile(tmp, `${JSON.stringify(registry, null, 2)}\n`, "utf8");
+    await rename(tmp, path);
+  } finally {
+    await rm(lockDir, { recursive: true, force: true });
+  }
+}
+
+test("Hub and a pi-tmux-subagents writer lose no registry rows under concurrent writes", async () => {
+  const path = await tempPath("registry.json");
+  const hubIds = Array.from({ length: 40 }, (_, i) => `hub-${i}`);
+  const childIds = Array.from({ length: 40 }, (_, i) => `child-${i}`);
+  // Four workers per side keep both protocols contending. The whole run must stay well under the 5 s lock
+  // timeout even in a loaded suite, where a synced registry write takes about 20 ms.
+  const workers = (ids: string[], write: (id: string) => Promise<unknown>) => Array.from({ length: 4 }, async (_, worker) => {
+    for (let i = worker; i < ids.length; i += 4) await write(ids[i]!);
+  });
+  await Promise.all([
+    ...workers(hubIds, (id) => updateRegistry((latest) => ({ ...latest, sessions: [...latest.sessions, { ...createSessionRecord({ cwd: "/tmp/a", now: 1 }), id }] }), path)),
+    ...workers(childIds, (id) => siblingMirror(path, id)),
+  ]);
+  const ids = new Set((await loadRegistry(path)).sessions.map((session) => session.id));
+  for (const id of [...hubIds, ...childIds]) assert.ok(ids.has(id), id);
+  assert.equal(ids.size, 80);
+});
+
+test("a registry write keeps the replaced registry as registry.json.prev", async () => {
+  const path = await tempPath("registry.json");
+  const a = createSessionRecord({ cwd: "/tmp/a", now: 1 });
+  const b = createSessionRecord({ cwd: "/tmp/b", now: 1 });
+  await updateRegistry(() => ({ version: 1, sessions: [a] }), path);
+  await assert.rejects(() => readFile(`${path}.prev`, "utf8"), { code: "ENOENT" });
+  const first = await readFile(path, "utf8");
+
+  await updateRegistry((latest) => ({ ...latest, sessions: [...latest.sessions, b] }), path);
+
+  assert.equal(await readFile(`${path}.prev`, "utf8"), first);
+  assert.deepEqual((await loadRegistry(path)).sessions.map((session) => session.id), [a.id, b.id]);
+});
+
+for (const [name, content] of [["empty", ""], ["truncated", '{"version":1,"sessions":[{"id"'], ["null", "null\n"]] as const) {
+  test(`a ${name} registry names the file and its previous copy without restoring it`, async () => {
+    const path = await tempPath("registry.json");
+    await writeFile(path, content, "utf8");
+    await writeFile(`${path}.prev`, '{"version":1,"sessions":[]}\n', "utf8");
+
+    const expected = (error: Error) => error.message.includes(path) && error.message.includes(`${path}.prev`);
+    await assert.rejects(() => loadRegistry(path), expected);
+    await assert.rejects(() => updateRegistry((latest) => latest, path), expected);
+    assert.equal(await readFile(path, "utf8"), content);
+
+    const cli = spawnSync(process.execPath, ["dist/cli.js", "list"], { env: { ...process.env, PI_AGENT_HUB_DIR: dirname(path) }, encoding: "utf8" });
+    assert.equal(cli.status, 1);
+    assert.ok(cli.stderr.includes(path) && cli.stderr.includes(`${path}.prev`), cli.stderr);
+  });
+}
+
+test("a non-registry store names its file when it cannot be parsed", async () => {
+  const path = await tempPath("state.json");
+  await writeFile(path, "{", "utf8");
+  await assert.rejects(() => loadStore({ path, empty: () => ({}) }), (error: Error) => error.message.includes(path) && !error.message.includes(".prev"));
 });
