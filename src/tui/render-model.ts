@@ -3,6 +3,7 @@ import { glyphs, worktreeGlyph } from "./glyphs.js";
 import { basename, dirname, parse, resolve, sep } from "node:path";
 import { ARCHIVE_PRUNE_AFTER_MS, sessionClosure, type SessionSection } from "../core/session-bucket.js";
 import { orderedSessions } from "../core/session-order.js";
+import { visibleAttention } from "../core/unread.js";
 import { contextPercent } from "../core/heartbeat.js";
 import { ticketDisplay } from "../core/ticket-display.js";
 import { runView, type RunnerFacts, type RunView, type StallMinutes } from "../core/run-view.js";
@@ -15,7 +16,7 @@ import { ageLabel } from "./age.js";
 import type { CollapsibleSection } from "./dialog.js";
 import type { TextInputState } from "./text-input.js";
 import { dashboardFooter, followDashboardFooter, pinnedDashboardFooter, type WorkspaceCommandSelection } from "./dashboard-commands.js";
-import { COCKPIT_RELEASE_CUE, coachingActive, releaseCueVisible, type CockpitOnboardingState } from "./cockpit-onboarding.js";
+import { coachingActive, guidanceCue, type CockpitOnboardingState } from "./cockpit-onboarding.js";
 
 export type CockpitTier = "needs-you" | "health" | "new" | "active" | "quiet" | "archived";
 
@@ -48,6 +49,8 @@ export interface RenderSession {
   archiveRetentionIn?: string;
   lastActivityAt?: number;
   activityAge?: string;
+  /** How long Pi has not reported while its pane lives; absent while it reports or its pane is gone. */
+  notReportingAge?: string;
   status: SessionStatus;
   statusEvidence?: RuntimeSession["statusEvidence"];
   displayStatus: "running" | "waiting" | "idle" | "error" | "stopped";
@@ -248,6 +251,8 @@ export interface RenderModel {
   selected?: RenderSession;
   workspace?: RenderWorkspace;
   footer: string;
+  /** A status message that leads the footer band; the view sets it after building the model. */
+  footerNotice?: string;
   filter?: string;
   filterEditing?: TextInputState;
   grouping: "project" | "stage";
@@ -549,7 +554,8 @@ function cockpitPlacementFor(
   return { tier: "quiet", placement: { kind: "quiet", ...ownerFields } };
 }
 
-function isUnopened(session: RuntimeSession, rows: RuntimeSession[], tree: SessionTreeIndex<RuntimeSession>): boolean {
+/** The dashboard's `new`: an Active parent the user has not opened since it was created. */
+export function isUnopened(session: RuntimeSession, rows: RuntimeSession[], tree: SessionTreeIndex<RuntimeSession>): boolean {
   return session.kind !== "subagent" && session.unopened === true
     && effectiveSessionLifecycle(session, rows, tree).section === "active";
 }
@@ -560,7 +566,7 @@ export function alwaysExpanded(tier: CockpitTier): tier is "needs-you" | "new" {
 }
 
 const COCKPIT_TIER_ORDER: CockpitTier[] = ["needs-you", "health", "new", "active", "quiet", "archived"];
-const COCKPIT_TIER_LABELS: Record<CockpitTier, string> = {
+export const COCKPIT_TIER_LABELS: Record<CockpitTier, string> = {
   "needs-you": "NEEDS YOU",
   health: "HEALTH",
   new: "NEW",
@@ -654,8 +660,7 @@ export function buildRenderModel(input: BuildRenderModelInput): RenderModel {
   const pinMode = pinned.size > 0 && !input.pinsHidden;
   const guidanceVisible = !input.guidanceHidden && !board && fleetGrouping === "status" && !pinMode && !filterActive;
   const coach = guidanceVisible && coachingActive(input.cockpitOnboarding);
-  const showReleaseCue = guidanceVisible && input.releaseCueEnabled === true
-    && releaseCueVisible(input.cockpitOnboarding, input.dismissedReleaseCueId);
+  const cue = guidanceVisible ? guidanceCue(input.cockpitOnboarding, input.dismissedReleaseCueId, input.releaseCueEnabled === true) : undefined;
   const subagentStats = descendantSubagentStats(input.sessions, createSessionTreeIndex(input.sessions));
   const attentiveDescendantIds = descendantAttentionIds(input.sessions, cockpitOwnerById);
   const visibleIds = new Set(visible.map((session) => session.id));
@@ -777,7 +782,7 @@ export function buildRenderModel(input: BuildRenderModelInput): RenderModel {
     attentionAnnouncements: input.attentionAnnouncements ?? [],
     guidance: {
       coach,
-      ...(showReleaseCue ? { releaseCue: { ...COCKPIT_RELEASE_CUE, selected: input.releaseCueSelected ?? false } } : {}),
+      ...(cue ? { releaseCue: { ...cue, selected: input.releaseCueSelected ?? false } } : {}),
     },
     ...(pinned.size ? {
       pinSummary: { count: pinned.size, constrained: !input.pinsHidden && (input.pinConstrained ?? false), hidden: input.pinsHidden ?? false,
@@ -1140,6 +1145,7 @@ function toRenderSession(session: RuntimeSession, selected: boolean, sessions: R
     ...archiveTiming,
     lastActivityAt: session.lastActivityAt,
     activityAge: activityAge(ageAt, now),
+    ...notReporting(session.statusEvidence, now),
     status: session.status,
     statusEvidence: session.statusEvidence,
     displayStatus,
@@ -1202,21 +1208,14 @@ function archiveTimingFor(section: SessionSection, changedAt: number | undefined
   };
 }
 
+function notReporting(evidence: RuntimeSession["statusEvidence"], now: number | undefined): Pick<RenderSession, "notReportingAge"> {
+  const since = evidence?.reason === "heartbeat-stale" ? evidence.heartbeat.updatedAt : undefined;
+  return since === undefined || now === undefined ? {} : { notReportingAge: ageLabel(Math.max(0, now - since)) };
+}
+
 function activityAge(lastActivityAt: number | undefined, now: number | undefined): string | undefined {
   if (lastActivityAt === undefined || now === undefined) return undefined;
   return ageLabel(Math.max(0, now - lastActivityAt), "now");
-}
-
-export function visibleAttention(session: RuntimeSession): SessionAttention | undefined {
-  if (session.status !== "waiting" && session.status !== "idle") return undefined;
-  const attention = session.context?.attention;
-  // Reading an open question or blocker does not answer it; only an explicit mark-read of that exact request does.
-  if (attention?.requestId && (attention.kind === "question" || attention.kind === "blocked")) {
-    return session.dismissedRequestId === attention.requestId ? undefined : attention;
-  }
-  if (session.acknowledgedAt !== undefined && session.context !== undefined
-    && session.acknowledgedAt >= session.context.updatedAt) return undefined;
-  return attention;
 }
 
 /** The run of an orchestrator without a workflow position, with each direct runner child's own step and state. */
@@ -1243,9 +1242,14 @@ function orchestratorRun(session: RuntimeSession, tree: SessionTreeIndex<Runtime
 
 /** Only a direct child that works one of its parent's run tickets is a runner; nested helpers stay plain. */
 function orchestratedTicket(session: RuntimeSession, tree: SessionTreeIndex<RuntimeSession>): Pick<RenderSession, "orchestratedTicket"> {
-  const ticketId = session.kind === "subagent" && session.parentId ? session.workflow?.ticketId?.toLowerCase() : undefined;
-  if (!ticketId) return {};
-  return tree.get(session.parentId!)?.orchestration?.ticketIds.includes(ticketId) ? { orchestratedTicket: ticketId } : {};
+  const ticketId = session.parentId ? runnerTicket(session, tree.get(session.parentId)) : undefined;
+  return ticketId ? { orchestratedTicket: ticketId } : {};
+}
+
+/** Only a direct child that works one of its parent's run tickets is a runner, named by that ticket; nested helpers stay plain. */
+export function runnerTicket(session: RuntimeSession, parent: RuntimeSession | undefined): string | undefined {
+  const ticketId = session.kind === "subagent" && parent && session.parentId === parent.id ? session.workflow?.ticketId?.toLowerCase() : undefined;
+  return ticketId && parent!.orchestration?.ticketIds.includes(ticketId) ? ticketId : undefined;
 }
 
 function displayStatusFor(status: SessionStatus): RenderSession["displayStatus"] {

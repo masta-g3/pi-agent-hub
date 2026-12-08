@@ -58,7 +58,8 @@ async function withServer(fn: (h: Harness) => Promise<void>, sessions: RuntimeSe
     async loadConversation(target, options) {
       h.calls.push(`read:${target.instanceId}:${JSON.stringify(options ?? {})}`);
       if (h.fail) throw h.fail;
-      return options?.before
+      if (options && "since" in options && (h as unknown as { unchanged?: boolean }).unchanged) return { branchId: "b", revision: "r", unchanged: true as const };
+      return options && "before" in options
         ? { branchId: "b", revision: "r", items: [{ id: "0", role: "user", text: "Earlier" }] }
         : { branchId: "b", revision: "r", before: "1", items: [{ id: "1", role: "assistant", text: "Hello", toolCallId: "x", at: 1_700_000_000_000 }, { id: "2", role: "user", text: "Long", truncated: true }] };
     },
@@ -72,6 +73,7 @@ async function withServer(fn: (h: Harness) => Promise<void>, sessions: RuntimeSe
     },
     async acknowledge(id, requestId, dismiss, expected) { h.calls.push(`ack:${id}:${requestId}:${dismiss}:${expected.piSessionId}`); return h.change; },
     async touch(id) { h.calls.push(`touch:${id}`); },
+    async open(id, expected) { h.calls.push(`open:${id}:${expected.piSessionId}`); },
     get shortcuts() { return h.shortcuts ?? [{ key: "c", send: "/skill:commit", label: "Commit" }]; },
     async runShortcut(target, key, send) { h.calls.push(`shortcut:${target.instanceId}:${key}:${send}`); if (h.fail) throw h.fail; },
     async stop(target) { h.calls.push(`stop:${target.instanceId}`); if (h.fail) throw h.fail; },
@@ -208,6 +210,54 @@ test("session detail returns formatted questions and the newest page of the conv
   });
 });
 
+test("pending options drop explicit Recommended markers and flag a single trailing catch-all as the dashboard does", async () => {
+  await withServer(async (h) => {
+    const question = (options: { label: string; description: string; preview?: string }[], multiSelect?: boolean) =>
+      ({ question: "Which?", header: "Pick", options, ...(multiSelect === undefined ? {} : { multiSelect }) });
+    const catchAll = { label: "Tell me what to change", description: "" };
+    h.state = { ...STATE, pending: [{ toolCallId: "call-1", params: { questions: [
+      question([{ label: "Integration (Recommended)", description: "serial" }, { label: "Main", description: "direct [Recommended]" }, catchAll]),
+      question([{ label: "A", description: "a" }, catchAll], true),
+      question([{ label: "A", description: "a" }, { ...catchAll, preview: "p" }]),
+      question([{ label: "A", description: "a" }, { label: "B", description: "b" }]),
+    ] } }] };
+    const [first, multi, previewed, plain] = (await (await fetch(`${h.base}/api/sessions/ask?conversation=0`)).json() as any).interaction.pending[0].questions;
+    assert.deepEqual(first.options, [
+      { label: "Integration", description: "serial", recommended: true },
+      { label: "Main", description: "direct", recommended: true },
+      { label: "Tell me what to change", description: "" },
+    ]);
+    assert.equal(first.catchAll, true);
+    for (const other of [multi, previewed, plain]) assert.equal("catchAll" in other, false);
+    assert.equal(plain.options[0].recommended, undefined);
+  });
+});
+
+test("an open chat's poll forwards since, and an unchanged conversation comes back without items", async () => {
+  await withServer(async (h) => {
+    const deps = h as unknown as { unchanged?: boolean };
+    deps.unchanged = true;
+    const body = await (await fetch(`${h.base}/api/sessions/ask?since=b%3Ar`)).json() as any;
+    assert.deepEqual(h.calls, ['read:inst-1:{"since":"b:r"}']);
+    assert.deepEqual(body.conversation, { branchId: "b", revision: "r", unchanged: true });
+    assert.ok(Buffer.byteLength(JSON.stringify(body.conversation)) < 1024);
+    // The rest of the detail still comes fresh: the pending question and delivery state.
+    assert.equal(body.interaction.pending[0].toolCallId, "call-1");
+    // A changed conversation, or an extension that ignores since, answers with the page.
+    deps.unchanged = false;
+    assert.equal((await (await fetch(`${h.base}/api/sessions/ask?since=b%3Ar`)).json() as any).conversation.items.length, 2);
+    // A child view forwards it too.
+    h.calls.length = 0;
+    h.sessions = [asking(), CHILD];
+    await fetch(`${h.base}/api/sessions/ask/agents/kid?since=b%3Ar`);
+    assert.ok(h.calls.includes('read:inst-kid:{"since":"b:r"}'), h.calls.join("\n"));
+    // An overlong token is refused before any read.
+    h.calls.length = 0;
+    assert.equal((await fetch(`${h.base}/api/sessions/ask?since=${"x".repeat(257)}`)).status, 400);
+    assert.deepEqual(h.calls, []);
+  });
+});
+
 test("earlier messages are read from the displayed branch and cursor only", async () => {
   await withServer(async (h) => {
     const earlier = await fetch(`${h.base}/api/sessions/ask/conversation?before=1&branch=b`);
@@ -311,6 +361,33 @@ test("replies report accepted, unknown or rejected and never acknowledge on fail
   });
 });
 
+test("open stamps only the parent and conversation the page displayed", async () => {
+  const child = asking({ id: "kid", kind: "subagent", parentId: "ask", piSessionId: "pi-kid" });
+  await withServer(async (h) => {
+    const opened = await h.post("/api/sessions/ask/open", { piSessionId: "pi-1" });
+    assert.equal(opened.status, 200);
+    assert.deepEqual(await opened.json(), { status: "accepted" });
+    assert.deepEqual(h.calls, ["open:ask:pi-1"]);
+    h.calls.length = 0;
+
+    assert.equal((await h.post("/api/sessions/ask/open", { piSessionId: "pi-old" })).status, 409);
+    assert.equal((await h.post("/api/sessions/ask/open", {})).status, 409);
+    assert.equal((await h.post("/api/sessions/ask/open", { piSessionId: 7 })).status, 400);
+    assert.equal((await h.post("/api/sessions/kid/open", { piSessionId: "pi-kid" })).status, 404);
+    assert.equal((await fetch(`${h.base}/api/sessions/ask/open`)).status, 404);
+    // Reading the session is never activity.
+    await (await fetch(`${h.base}/api/sessions/ask`)).json();
+    assert.deepEqual(h.calls, ["read:inst-1:{}"]);
+
+    // A session with no Pi conversation yet matches only an absent displayed id.
+    h.calls.length = 0;
+    h.sessions = [asking({ piSessionId: undefined })];
+    assert.equal((await h.post("/api/sessions/ask/open", {})).status, 200);
+    assert.equal((await h.post("/api/sessions/ask/open", { piSessionId: "pi-1" })).status, 409);
+    assert.deepEqual(h.calls, ["open:ask:undefined"]);
+  }, [asking(), child]);
+});
+
 test("mark read dismisses only the request and conversation the card displayed", async () => {
   await withServer(async (h) => {
     assert.equal((await h.post("/api/sessions/ask/read", { piSessionId: "pi-1", requestId: "req-old" })).status, 409);
@@ -323,7 +400,21 @@ test("mark read dismisses only the request and conversation the card displayed",
     h.calls.length = 0;
     h.sessions = [asking({ context: undefined })];
     assert.equal((await h.post("/api/sessions/ask/read", { piSessionId: "pi-1" })).status, 200);
-    assert.deepEqual(h.calls, ["ack:ask:undefined:false:pi-1"]);
+    assert.deepEqual(h.calls, ["ack:ask:undefined:true:pi-1"]);
+  });
+});
+
+test("mark read follows the dashboard rule: it refuses a row already read and accepts a new blocker on a row read before", async () => {
+  await withServer(async (h) => {
+    h.sessions = [asking({ status: "idle", acknowledgedAt: 50, context: undefined })];
+    const read = await h.post("/api/sessions/ask/read", { piSessionId: "pi-1" });
+    assert.equal(read.status, 409);
+    assert.match(((await read.json()) as { error: string }).error, /no unread attention/);
+    assert.deepEqual(h.calls, []);
+
+    h.sessions = [asking({ status: "idle", acknowledgedAt: 50, context: { version: 1, updatedAt: 10, attention: { requestId: "req-b", kind: "blocked", text: "Need access" } } })];
+    assert.equal((await h.post("/api/sessions/ask/read", { piSessionId: "pi-1", requestId: "req-b" })).status, 200);
+    assert.deepEqual(h.calls, ["ack:ask:req-b:true:pi-1"]);
   });
 });
 

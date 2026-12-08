@@ -1,13 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import piAgentHubExtension from "../src/extension/index.js";
 import { FORK_COMPACT_ENV, KIND_ENV, PRIMARY_CWD_ENV, SESSION_ID_ENV, STATE_ENV, WORKTREE_GUIDANCE_ENV } from "../src/core/names.js";
 import { WORKTREE_GUIDANCE_MAX_LENGTH } from "../src/core/worktree-context.js";
 import { heartbeatPath } from "../src/core/paths.js";
-import { HEARTBEAT_STALE_MS } from "../src/core/status.js";
+import { HEARTBEAT_INTERVAL_MS, HEARTBEAT_STALE_MS } from "../src/core/status.js";
 import { publishThemeCommand } from "../src/core/theme-command.js";
 import { nameCommandPath, publishNameCommand } from "../src/core/name-command.js";
 import { writeJsonAtomic } from "../src/core/atomic-json.js";
@@ -1355,6 +1355,136 @@ test("a mirrored subagent starts the bridge read only, survives a failing socket
   } finally {
     for (const key of keys) { if (previous[key] === undefined) delete process.env[key]; else process.env[key] = previous[key]; }
     delete (globalThis as Record<symbol, unknown>)[EXTENSION_KEY];
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+async function faultHarness(t: { mock: { timers: { enable(options: { apis: ("setInterval" | "setTimeout")[] }): void } } }, root: string, id: string, dependencies: Parameters<typeof piAgentHubExtension>[1] = {}) {
+  const keys = [SESSION_ID_ENV, STATE_ENV, KIND_ENV, FORK_COMPACT_ENV, "PI_TMUX_SUBAGENTS_JOB_ID"] as const;
+  const previous = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
+  for (const key of keys) delete process.env[key];
+  process.env[SESSION_ID_ENV] = id;
+  process.env[STATE_ENV] = root;
+  delete (globalThis as Record<symbol, unknown>)[EXTENSION_KEY];
+  t.mock.timers.enable({ apis: ["setInterval", "setTimeout"] });
+  const rejections: unknown[] = [];
+  const probe = (reason: unknown) => { rejections.push(reason); };
+  process.on("unhandledRejection", probe);
+  const handlers = new Map<string, (event: unknown, ctx: unknown) => Promise<void>>();
+  const notices: string[] = [];
+  const pi = { on(name: string, handler: (event: unknown, ctx: unknown) => Promise<void>) { handlers.set(name, handler); }, registerTool() {}, events: { on: () => () => {}, emit() {} }, getCommands: () => [] };
+  const ctx = {
+    cwd: root, hasUI: false, isIdle: () => true, hasPendingMessages: () => false,
+    ui: { getEditorText: () => "", notify: (message: string) => { notices.push(message); } },
+    sessionManager: { getSessionId: () => "conversation", getBranch: () => [] },
+  };
+  piAgentHubExtension(pi as unknown as Parameters<typeof piAgentHubExtension>[0], { registerMcp: async () => async () => {}, ...dependencies });
+  const file = heartbeatPath(id, { PI_AGENT_HUB_DIR: root });
+  const settle = async () => { for (let i = 0; i < 50; i += 1) await new Promise<void>((resolve) => setImmediate(resolve)); };
+  return {
+    handlers, ctx, notices, rejections, file, settle,
+    emit: (event: string) => handlers.get(event)!({}, ctx),
+    async exists() { try { await readFile(file, "utf8"); return true; } catch { return false; } },
+    async close() {
+      await handlers.get("session_shutdown")?.({}, ctx).catch(() => undefined);
+      await settle();
+      process.off("unhandledRejection", probe);
+      for (const key of keys) { if (previous[key] === undefined) delete process.env[key]; else process.env[key] = previous[key]; }
+      delete (globalThis as Record<symbol, unknown>)[EXTENSION_KEY];
+    },
+  };
+}
+
+test("a failing heartbeat write never becomes an unhandled rejection, and writes resume once the directory is writable", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "pi-agent-hub-extension-fault-"));
+  const h = await faultHarness(t, root, "fault-tick");
+  const dir = dirname(h.file);
+  try {
+    await h.emit("session_start");
+    assert.equal(await h.exists(), true);
+    await rm(h.file);
+    await chmod(dir, 0o500);
+    t.mock.timers.tick(HEARTBEAT_INTERVAL_MS);
+    await h.emit("agent_settled").catch(() => undefined);
+    t.mock.timers.tick(6_000);
+    await h.settle();
+    assert.equal(await h.exists(), false);
+    assert.deepEqual(h.rejections, []);
+    assert.equal(h.notices.filter((notice) => /heartbeat writes are failing/.test(notice)).length, 1, "one notice per outage, not per tick");
+    await chmod(dir, 0o700);
+    t.mock.timers.tick(HEARTBEAT_INTERVAL_MS);
+    // The write is real file I/O; under a loaded suite it can outlast a fixed number of event-loop turns.
+    for (let i = 0; i < 100 && !(await h.exists()); i += 1) await h.settle();
+    assert.equal(await h.exists(), true);
+    // A new outage after a recovery is reported again.
+    await rm(h.file);
+    await chmod(dir, 0o500);
+    t.mock.timers.tick(HEARTBEAT_INTERVAL_MS);
+    const failing = () => h.notices.filter((notice) => /heartbeat writes are failing/.test(notice)).length;
+    for (let i = 0; i < 100 && failing() < 2; i += 1) await h.settle();
+    assert.equal(failing(), 2);
+  } finally {
+    await chmod(dir, 0o700);
+    await h.close();
+    t.mock.timers.reset();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("a failed first heartbeat write still arms the heartbeat interval", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "pi-agent-hub-extension-fault-"));
+  const h = await faultHarness(t, root, "fault-first");
+  const dir = dirname(h.file);
+  try {
+    await mkdir(dir, { recursive: true });
+    await chmod(dir, 0o500);
+    await assert.rejects(h.emit("session_start"));
+    await chmod(dir, 0o700);
+    t.mock.timers.tick(HEARTBEAT_INTERVAL_MS);
+    // The write is real file I/O; under a loaded suite it can outlast a fixed number of event-loop turns.
+    for (let i = 0; i < 100 && !(await h.exists()); i += 1) await h.settle();
+    assert.equal(await h.exists(), true);
+    assert.deepEqual(h.rejections, []);
+  } finally {
+    await chmod(dir, 0o700);
+    await h.close();
+    t.mock.timers.reset();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("a parent whose interaction bridge cannot start still heartbeats and shows one notice", async (t) => {
+  // Over the 103-byte Unix socket limit, so the real bridge refuses to start.
+  const root = join(await mkdtemp(join(tmpdir(), "pi-agent-hub-extension-fault-")), "x".repeat(100));
+  await mkdir(root, { recursive: true });
+  const h = await faultHarness(t, root, "fault-bridge");
+  try {
+    await h.emit("session_start");
+    const heartbeat = JSON.parse(await readFile(h.file, "utf8")) as Heartbeat;
+    assert.equal(heartbeat.state, "waiting");
+    assert.equal(heartbeat.interaction, undefined);
+    assert.equal(h.notices.length, 1);
+    assert.match(h.notices[0]!, /card answers and replies are unavailable: .*too long/);
+  } finally {
+    await h.close();
+    t.mock.timers.reset();
+    await rm(dirname(root), { recursive: true, force: true });
+  }
+});
+
+test("MCP startup never holds up session_start, and shutdown stops servers still connecting", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "pi-agent-hub-extension-mcp-"));
+  let signal: AbortSignal | undefined;
+  const h = await faultHarness(t, root, "mcp-hang", { registerMcp: (_pi, _cwd, options) => { signal = options?.signal; return new Promise(() => {}); } });
+  try {
+    await h.emit("session_start");
+    assert.equal((JSON.parse(await readFile(h.file, "utf8")) as Heartbeat).state, "waiting");
+    assert.equal(signal?.aborted, false);
+    await h.emit("session_shutdown");
+    assert.equal(signal?.aborted, true);
+  } finally {
+    await h.close();
+    t.mock.timers.reset();
     await rm(root, { recursive: true, force: true });
   }
 });

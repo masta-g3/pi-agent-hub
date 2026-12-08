@@ -112,7 +112,7 @@ export function renderArchiveDialog(dialog: ArchiveDialog, width: number, ctx: C
     choice("a", "Archive only", target?.bucket === "archived" ? "Already archived" : "No outcome recorded", "text"),
     "",
     ...wrapTextWithAnsi("Moves to Archived. Keeps workflow and conversation.", innerWidth),
-    ...wrapTextWithAnsi("Does not stop Pi or running children. U reopens.", innerWidth),
+    ...wrapTextWithAnsi("Ends failed and stopped subagents; Pi and running ones keep going. U reopens.", innerWidth),
     hintLine("Esc Cancel", ctx.theme),
   ];
   if (hits) {

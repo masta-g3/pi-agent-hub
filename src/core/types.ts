@@ -222,23 +222,21 @@ export interface ManagedSession {
 }
 
 export type RuntimeStatusReason =
-  | "tmux-stopped"
   | "tmux-missing"
   | "tmux-unknown"
+  | "pi-exited"
   | "heartbeat-error"
   | "heartbeat-shutdown"
   | "heartbeat-active"
-  | "fallback-active"
-  | "fallback-starting"
-  | "fallback-waiting"
-  | "fallback-idle"
+  | "heartbeat-missing"
+  | "heartbeat-stale"
   | "heartbeat-unread"
   | "heartbeat-read";
 
 export interface RuntimeStatusEvidence {
   observedAt: number;
   reason: RuntimeStatusReason;
-  tmux: { state: "present" | "missing" | "unknown"; error?: string };
+  tmux: { state: TmuxPresence; error?: string; exitStatus?: number };
   heartbeat: {
     freshness: "fresh" | "stale" | "missing";
     state?: Heartbeat["state"];
@@ -317,15 +315,18 @@ export interface ContextUsage {
   window: number;
 }
 
-export interface TmuxState {
-  exists: boolean;
-  recentActivityMs?: number;
+export type TmuxPresence = "present" | "missing" | "unknown";
+
+/** One tick's tmux observation of a session; `exitStatus` is set while the launch wrapper keeps a failed Pi's pane. */
+export interface TmuxPresenceResult {
+  presence: TmuxPresence;
   error?: string;
+  exitStatus?: number;
 }
 
 export interface StatusInput {
   session: ManagedSession;
-  tmux: TmuxState;
+  tmux: TmuxPresenceResult;
   heartbeat?: Heartbeat;
   now: number;
 }

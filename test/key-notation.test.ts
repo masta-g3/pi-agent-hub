@@ -61,7 +61,7 @@ for (const width of [80, 160]) {
     assert.equal((text.match(/Open in Pi(?: · [^\n│]*?)?\s+Enter/g) ?? []).length, 1);
     assert.match(text, /Custom(?: · send \/custom)?\s+Ctrl\+O/);
     assert.doesNotMatch(text, /C-m|C-j|M-n|Alt\+N|R\/e/);
-    assert.match(text, /subagent rows/);
+    assert.match(text, /subagent trees/);
   });
 
   test(`${width}-column rendered footer, palette, workspace, and dialog hints use one notation`, () => {

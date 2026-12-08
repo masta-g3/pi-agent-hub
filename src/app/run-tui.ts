@@ -26,10 +26,10 @@ import type { RegistryChange } from "../core/session-undo.js";
 import { dashboardFilterFromState, dashboardFilterState, parseDashboardFilter, serializeDashboardFilter } from "../core/dashboard-filter.js";
 import { loadRepoHistory, mergeRepoCwds, rankedRepoCwds } from "../core/repo-history.js";
 import { loadSessionFavorites, saveSessionFavorite, updateSessionFavorite, renameSessionFavorite, removeSessionFavorite } from "../core/session-favorites.js";
-import { attachSessionCommand, configureDashboardStatusBar, configureManagedSessionStatusBar, currentTmuxSession, displayClientMessage, hasTmux, listTmuxClients, realTmuxExec, setDashboardMouse, setSessionAttentionCount, type TmuxClient } from "../core/tmux.js";
+import { attachSessionCommand, cliTuiCommand, configureDashboardStatusBar, configureManagedSessionStatusBar, currentTmuxSession, displayClientMessage, hasTmux, listTmuxClients, realTmuxExec, setDashboardMouse, setSessionAttentionCount, type TmuxClient } from "../core/tmux.js";
 import { createSidePaneLifecycle, type SidePaneLifecycle } from "./side-pane-lifecycle.js";
 import { DASHBOARD_SESSION, dashboardEnv } from "./dashboard.js";
-import { phoneInboxAddress, startWebInbox, stopWebInbox } from "./web-inbox.js";
+import { CLI_FILE, phoneInboxAddress, startWebInbox, stopWebInbox } from "./web-inbox.js";
 import { readWebStatuses } from "../core/web-status.js";
 import { consumeDashboardAction, type DashboardAction } from "./dashboard-action.js";
 import { closeSubagentRows, deleteManagedSession, deleteManagedSubagentSessions } from "./delete-session.js";
@@ -37,6 +37,7 @@ import { addManagedSession, forkManagedSession, restartManagedSession, restartMa
 import { renameManagedSession, syncManagedSessionStatusBars } from "./session-commands.js";
 import { discardWorktreeSession, finishWorktreeSession } from "./worktree-session.js";
 import { cleanupRetiredSessionMetadata } from "./state-migration.js";
+import { stateSweeper } from "./state-sweep.js";
 import { primaryWorktree, sessionWorktrees } from "../core/worktree.js";
 import type { ManagedSession, RuntimeSession, SessionClosure } from "../core/types.js";
 import { otherRequestCounts } from "../tui/render-model.js";
@@ -286,7 +287,8 @@ export function startThemeRefreshLoop(options: ThemeRefreshLoopOptions): () => v
       }
     })().finally(() => { inFlight = undefined; });
   };
-  const timer = setInterval(run, options.intervalMs ?? 1_000);
+  // Appearance polling spawns `defaults`; a light/dark switch may take this long to reach the dashboard.
+  const timer = setInterval(run, options.intervalMs ?? 5_000);
   return () => {
     stopped = true;
     clearInterval(timer);
@@ -314,7 +316,7 @@ export async function persistDashboardThemeSelection(setting: string, syncPi: bo
   if (syncPi) await deps.publish(setting);
 }
 
-/** Every Archive choice shares one guarded pin cleanup; it never stops tmux, Pi, or child sessions. */
+/** Every Archive choice shares one guarded pin cleanup; it never stops Pi or running children, and the controller ends failed and stopped ones. */
 export async function archiveDashboardSession(
   controller: Pick<SessionsController, "closeSession" | "moveSessionToBucket">,
   detach: (tmuxSession: string) => Promise<unknown>,
@@ -348,6 +350,9 @@ export function newlyArchivedPins(
   return pins.filter((pin) => current.has(pin.sessionId) && !previous.archived.has(pin.sessionId) && previous.paneIds.has(pin.paneId))
     .map(({ tmuxSession, paneId }) => ({ tmuxSession, paneId }));
 }
+
+/** Recreates the dashboard from the return keys; runs this CLI file, never a `pi-hub` found on the tmux PATH. */
+export const DASHBOARD_TUI_COMMAND = cliTuiCommand({ nodePath: process.execPath, cliPath: CLI_FILE });
 
 export async function runTui(): Promise<void> {
   const cwd = process.cwd();
@@ -441,8 +446,11 @@ export async function runTui(): Promise<void> {
   const attentionCounts = { counts: new Map<string, number>(), resetAt: Date.now() };
   let attentionCountSync = Promise.resolve();
   let lastSeen = { archived: archivedSessionIds(controller.snapshot().registry.sessions), paneIds: new Set<string>() };
+  const sweepState = stateSweeper();
   const afterRefresh = async () => {
     void view.refreshInteraction();
+    // Beside archive pruning: at most hourly, off the refresh path, so a slow probe never delays a tick.
+    void sweepState().catch((error: unknown) => view.setMessage(`State cleanup failed: ${errorMessage(error)}`));
     await readWebPorts();
     const observation = observeAttentionDelivery(attentionState, controller.snapshot().sessions);
     attentionState = observation.state;
@@ -472,6 +480,7 @@ export async function runTui(): Promise<void> {
       ...(attentionNotifyEnabled ? { notify: (tty: string, message: string) => appendFile(tty, terminalNotification(message)) } : {}),
     });
   };
+  const reportRefreshFailure = (message: string | undefined) => view?.setRefreshFailure(message);
   const refreshDashboard = async () => {
     await controller.refresh();
     await afterRefresh();
@@ -502,7 +511,7 @@ export async function runTui(): Promise<void> {
       await loop?.stop();
     },
     resume() {
-      if (!stopped) stopLoop = startRefreshLoop(controller, tui, afterRefresh);
+      if (!stopped) stopLoop = startRefreshLoop(controller, tui, afterRefresh, reportRefreshFailure);
     },
     refresh: refreshDashboard,
     render: () => tui.requestRender(),
@@ -510,15 +519,15 @@ export async function runTui(): Promise<void> {
   sidePanes = createSidePaneLifecycle({
     dashboardSession: DASHBOARD_SESSION,
     dashboardCwd: cwd,
-    dashboardCommand: "pi-agent-hub tui",
+    dashboardCommand: DASHBOARD_TUI_COMMAND,
     dashboardEnv,
     ownPane: () => process.env.TMUX_PANE,
     insideTmux: () => Boolean(process.env.TMUX),
-    sessions: () => controller.snapshot().registry.sessions,
+    // Runtime rows: pin focus reads a request the row shows, as Enter does.
+    sessions: () => controller.snapshot().sessions,
     selectedSessionId: () => view?.selectedSessionTarget,
     revealSession: (sessionId) => view.revealSession(sessionId),
-    acknowledgeSession: async (sessionId, requestId) => { await mutateRegistry(() => controller.acknowledgeSession(sessionId, Date.now(), requestId)); },
-    touchSession: (sessionId) => mutateRegistry(() => controller.touchSession(sessionId)),
+    touchSession: (sessionId, read) => mutateRegistry(() => controller.touchSession(sessionId, Date.now(), read)),
     activeAttentionRequestId: currentAttentionRequestId,
     configureManagedSession: applyManagedSessionTheme,
     syncManagedSessionStatusBars,
@@ -573,10 +582,8 @@ export async function runTui(): Promise<void> {
       const attach = attachSessionCommand(tmuxSession);
       spawn(attach.command, attach.args, { stdio: "inherit" });
     },
-    switchInsideTmux: async (tmuxSession) => {
-      await touchByTmuxSession(tmuxSession);
-      return sidePanes!.handoff(tmuxSession);
-    },
+    // The handoff records the touch and any read in one registry write.
+    switchInsideTmux: (tmuxSession) => sidePanes!.handoff(tmuxSession),
     pinSidePane: (sessionId) => sidePanes!.pin(sessionId),
     assignSidePaneSlot: (sessionId, slot) => sidePanes!.assign(sessionId, slot),
     focusSidePaneSlot: async (slot) => {
@@ -681,9 +688,6 @@ export async function runTui(): Promise<void> {
     },
     renameGroup(from, to) {
       return mutateRegistry(() => controller.renameGroup(from, to));
-    },
-    reorderSession(sessionId, delta) {
-      return mutateRegistry(() => controller.reorderSession(sessionId, delta));
     },
     async sendMessage(target, text, delivery) {
       await sendSessionMessage(target, text, delivery);
@@ -838,7 +842,8 @@ export async function runTui(): Promise<void> {
   }, theme);
   stopThemeLoop = noColor() ? undefined : startThemeRefreshLoop({
     initialTheme: theme,
-    suspended: () => themePreviewActive,
+    // Another pane in the window has the keyboard: the next poll after focus returns picks up any change.
+    suspended: () => themePreviewActive || sidePanes?.snapshot().dashboardFocus === "unfocused",
     async load() {
       terminalAppearance = await readDashboardAppearance();
       themePreference = await effectiveDashboardThemePreference();
@@ -864,7 +869,7 @@ export async function runTui(): Promise<void> {
   tui.start();
   terminal.write(MOUSE_ENABLE);
   if (process.env.TMUX) void setDashboardMouse({ name: DASHBOARD_SESSION, enabled: true }).catch(() => {});
-  stopLoop = startRefreshLoop(controller, tui, afterRefresh);
+  stopLoop = startRefreshLoop(controller, tui, afterRefresh, reportRefreshFailure);
   // Once per dashboard start; a server that exits later is not restarted. A failure only shows a message.
   if (webAutostartEnabled && !webPorts.length && await hasTmux(realTmuxExec)) {
     void startWebInbox().then(readWebPorts).catch((error: unknown) => {

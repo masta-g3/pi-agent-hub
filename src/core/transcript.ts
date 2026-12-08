@@ -5,6 +5,11 @@ import type { ConversationItem, ConversationPage } from "./conversation.js";
 
 export interface Transcript {
   branchId?: string;
+  /**
+   * Revision of the newest page the transcript holds, set only when it took that page whole; the phone sends it back
+   * as `since`. A skipped gap or a cleared transcript has none, so the next read returns a page.
+   */
+  revision?: string;
   /** Cursor for the next older page; absent at the start of the conversation. */
   before?: string;
   items: ConversationItem[];
@@ -15,7 +20,7 @@ export interface Transcript {
 }
 
 export function newTranscript(): Transcript {
-  return { branchId: undefined, before: undefined, items: [], following: true, newMessages: false };
+  return { branchId: undefined, revision: undefined, before: undefined, items: [], following: true, newMessages: false };
 }
 
 export function clearTranscript(transcript: Transcript): void {
@@ -40,7 +45,7 @@ export function acceptPage(transcript: Transcript, page: ConversationPage, older
   if (!older && transcript.items.length && added.length && added.length === page.items.length) {
     // More than a page arrived since the last poll. A gap is never spliced into the transcript:
     // a reader keeps their place, and a follower restarts at the newest page.
-    if (!transcript.following) { transcript.newMessages = true; return []; }
+    if (!transcript.following) { transcript.newMessages = true; transcript.revision = undefined; return []; }
     clearTranscript(transcript);
     added = page.items;
   }
@@ -59,6 +64,7 @@ export function acceptPage(transcript: Transcript, page: ConversationPage, older
   }
   transcript.branchId = page.branchId;
   if (older) return [];
+  transcript.revision = page.revision;
   if (added.length && !transcript.following) transcript.newMessages = true;
   return added;
 }

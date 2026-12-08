@@ -18,7 +18,8 @@ Inputs: `agent-work/quality-audit/report.md` (the ten changes) and `agent-work/q
 - **tmux session gone** (quit, reboot, kill): the row is `stopped` with "Restart to continue", not an error. A single failed tmux query keeps the previous state.
 - **Dead subagents:** archiving a parent ends the tmux sessions of its subagents in `error` or `stopped` state. Running subagents are left alone.
 - **Orphan files:** about once an hour a dashboard process removes heartbeat, socket and `.tmp` files that have no registry row and are older than one day, and removes the retired `session-summary/` directory once. Registry backups, workspaces, worktrees and Pi conversations are never touched.
-- **Registry lock:** Hub returns to `<state>/registry.lock`, the name `pi-tmux-subagents` uses.
+- **Registry lock:** Hub returns to `<state>/registry.lock`, the name `pi-tmux-subagents` uses. Hub takes over a lock only when its owner is a dead Hub process; a lock without an owner (the sibling's) is never removed, and the dashboard shows the failure with the lock path.
+- **Render speed:** `audit-007` must prove less work per frame with identical output and report measured times; 2× at 200 rows is a target, not a gate. Skipping the redraw on unchanged ticks is not planned.
 - **`K`/`J` reorder:** removed from keys, Help, palette and docs. Saved order stays only as a tie-breaker.
 - **Coaching:** ends on the first open-and-return of any session, or by a dismiss key shown on the coaching block.
 - **Palette "Status:" and "Group:" filters:** exact `status:` and `group:` filter tokens.

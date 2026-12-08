@@ -94,8 +94,6 @@ Hub works without the optional integrations. See [Configuration](CONFIG.md#optio
 | `w` | Finish the selected hub-owned worktree session |
 | `N` | Sync the Hub title from Pi's saved name |
 | `g` / `G` | Move a session to a group / rename its group |
-| `K` / `J` | Reorder tied Active/Backlog rows within their group in Status view |
-| `Shift+↑` / `Shift+↓` | Same as `K` / `J` |
 | `s` / `m` | Pick project skills / MCP servers |
 | `Alt+E` | Edit the skill pool path inside the skills picker |
 | `t` | Preview and configure the dashboard theme |
@@ -104,11 +102,11 @@ Hub works without the optional integrations. See [Configuration](CONFIG.md#optio
 | `S` | Visit the workflow board or return to the chosen fleet grouping |
 | Click / double-click | Select / open a session; double-click folds a section header. In dialogs, click selects, double-click confirms, and footer hints are tappable; Delete and Finish choices need keys |
 
-Session actions apply to the exact selected row. Section headers are not sessions. Unavailable actions appear with a reason in `:`.
+Session actions apply to the exact selected row. Section headers are not sessions. Unavailable actions appear with a reason in `:`. A key whose action is unavailable shows that reason in the footer for about four seconds, or until you move the selection; real failures stay until the next command or `Esc`. Footer keys that still fit stay tappable while a message shows.
 
 **Stop turn** and **Compact** have no key; use `:`. **Stop turn** can also appear on a working parent's card, after **Reply**. It interrupts the agent's turn without stopping Pi or tmux and needs no confirmation; it is unavailable with "Pi is not working" while the agent is idle. **Compact** sends `/compact` while the agent is idle and is unavailable with "Pi is busy" while it works. Both show the card's receipt, and a refusal from Pi shows as **Rejected** with Pi's reason. Both are disabled for subagents.
 
-Press `?` for a static reference grouped into Session actions, Pins, Views, and Filters, followed by navigation, choice dialogs, the new-session form, pickers, return keys, the status legend, and card fields. Help uses base action names and primary keys even when no session is selected; it does not show availability. Keys stay aligned on the right. At 160+ columns, sections use two columns. Palette-only filters have no key and share the note `via : palette`. Use `↑` / `↓` or `PgUp` / `PgDn` to scroll, and `Esc` to return.
+Press `?` for a static reference grouped into Session actions, Pins, Views, and Filters, followed by the Status view tiers with their header-meter dots and request kinds, the row status legend, navigation, return keys, choice dialogs, the new-session form, pickers, and views. Help uses base action names and primary keys even when no session is selected; it does not show availability. Keys stay aligned on the right. At 160+ columns, sections use two columns. Palette-only filters have no key and share the note `via : palette`. Use `↑` / `↓` or `PgUp` / `PgDn` to scroll, and `Esc` to return.
 
 ## Usage
 
@@ -189,7 +187,7 @@ Repository identity comes from the primary source path. Hub-owned worktrees stay
 
 Select a repo header and press `Enter`, or double-click it, to fold the section. Header counts show parent sessions and requests; hidden child requests have a separate count. Filters temporarily reveal matching repos. Hub saves the Status/Repo choice, but repo folds reset on dashboard launch.
 
-`S` visits the workflow board and returns to your chosen fleet view. `v` and manual row reordering are unavailable on the board; reordering is also unavailable in Repo view.
+`S` visits the workflow board and returns to your chosen fleet view. `v` is unavailable on the board.
 
 ## Fork and compact
 
@@ -201,17 +199,17 @@ Normal `f` forks retain ticket ownership and do not request this reset.
 
 ## Intent palette
 
-Press `:` to search built-in actions, configured shortcuts, current sessions, and named filters. Session search includes names, repos, groups, tasks, tickets, requests, and workflow context. It never searches raw pane output or Pi conversation content.
+Press `:` to search built-in actions, configured shortcuts, current sessions, and named filters. Session search includes names, repos, groups, tasks, tickets, requests, and workflow context. It never searches raw pane output or Pi conversation content. Names that start with your search come first. Next come names with a word that starts with it. Other matches come last. So `stop` puts **Stop turn** first and `comp` puts **Compact** first.
 
-Selecting a session result reveals and selects it in Hub. It does not open, restart, or mark it read. Press `Enter` afterward to open it. Disabled actions stay visible with a reason. `Esc` closes the palette without clearing the dashboard filter.
+Selecting a session result reveals and selects it in Hub. It does not open, restart, or mark it read. Press `Enter` afterward to open it. If the current filter hides that session, Hub clears the filter, says `Filter cleared to show <name>`, and saves the cleared filter. Disabled actions stay visible with a reason. `Esc` closes the palette without clearing the dashboard filter.
 
 ## Session filters
 
 Use `/` for a live text filter. The `FILTERING` bar above results shows input focus. `Enter` applies the draft and returns to navigation; an empty draft clears the filter. `Esc` cancels editing and restores the filter that was active before the edit.
 
-Applied filters show a `FILTERED` bar, including filters restored on launch. When space allows, `N hidden` counts owner trees excluded by the filter, not folded or offscreen rows; the workflow board counts only Active trees. Use `/` to edit or `Esc` to clear from the normal dashboard. With no registered sessions, a restored filter offers only `Esc` to clear.
+Applied filters show a `FILTERED` bar, including filters restored on launch. When space allows, `N hidden` counts owner trees excluded by the filter, not folded or offscreen rows; the workflow board counts only Active trees. Use `/` to edit or `Esc` to clear from the normal dashboard. If a command message shows in the footer, the first `Esc` dismisses it and the next one clears the filter. A refresh error stays until a refresh succeeds. With no registered sessions, a restored filter offers only `Esc` to clear.
 
-Named filters share the same filter state. For example, `lifecycle:archived,backlog release` finds matching text in either lifecycle bucket. Lowercase `b` changes Backlog visibility; uppercase `B` moves the session to Backlog. Hub saves the text and lifecycle filter.
+Named filters share the same filter state. For example, `lifecycle:archived,backlog release` finds matching text in either lifecycle bucket. `status:error` matches the runtime status exactly, and `group:api` matches the group name exactly; quote a group with spaces, as in `group:"my api"`. The palette's **Status:** and **Group:** filters apply these tokens, and the `FILTERED` bar shows them. Tokens combine with each other and with free text. Lowercase `b` changes Backlog visibility and keeps the other tokens; uppercase `B` moves the session to Backlog. Hub saves the text, lifecycle, status and group filter.
 
 ## Status vocabulary
 
@@ -224,6 +222,11 @@ Named filters share the same filter state. For example, `lifecycle:archived,back
 ```
 
 Status describes runtime state, not workflow completion or a request for input. Pi prompts report waiting while open; compaction reports running while in progress.
+
+- **Stopped** means the tmux session is gone: you quit Pi, killed the session, or the machine rebooted. The card says "Restart to continue", and `Enter` resumes the same conversation. Stopped sessions stay out of HEALTH.
+- **Error** means Pi reported an error, or Pi (or `session.prelude`) exited with a non-zero status. When Pi or the prelude exits non-zero, the tmux pane stays open with its output and "Press Enter to close". The row reads "Pi exited with status N", `Enter` opens that pane, and `r` restarts.
+- **Not reporting** (`STALE not reporting 3m`, muted): the pane lives, but Pi has not written a heartbeat for over a minute. The row keeps its last state; staleness never makes a session `waiting`. The web list shows the same line.
+- If Hub cannot query tmux, every row keeps its previous state and the dashboard shows the tmux error until a refresh succeeds.
 
 Status view groups complete session trees into these sections:
 
@@ -248,7 +251,7 @@ The title line holds the title, its markers, `↳N`, `⧉N` for multiple repos a
 
 While the window has rows to spare, a request or an error reads whole in the list, with the agent's `→` recommendation under it, and other statuses wrap to a second line. As the list fills, every row shortens together: requests to two lines, then one line each, where a request shows by its short name, such as `ASK    Sample result · How should its results be treated?` or `RDY    PR #6 ready: 5 of 7 merged`. The selected agent's card always shows the whole request and the task.
 
-The status line says the one thing that matters most right now, in this order: a request (`ASK`, `RDY` or `BLK`), `ERR` with the error, the step's own steps under the step's name, `DOING` with what the workflow step is doing, the agent's progress note (`NEXT` while it rests, else `DONE`), `NOW` with the tool call in progress such as `NOW    bash   npm test`, `SUB` for a collapsed tree's running subagent, `SAID` with a handoff you already read, or `TASK` with its ticket. A line that shows the step's own steps replaces the step's short name in the title and the task meter at the line's end. Short windows drop quiet notes before live work, and live work before requests and errors. When the workflow reports progress, such as tasks done during Execute, the status line ends with a meter and count such as `▰▰▰▱▱▱▱▱ 6/15`. Selecting an agent never changes its rows. The pinned sidebar shows the same rows, with no workflow step grid; each row names its own step.
+The status line says the one thing that matters most right now, in this order: a request (`ASK`, `RDY` or `BLK`), `ERR` with the error, `STALE not reporting 3m` when Pi has stopped reporting, the step's own steps under the step's name, `DOING` with what the workflow step is doing, the agent's progress note (`NEXT` while it rests, else `DONE`), `NOW` with the tool call in progress such as `NOW    bash   npm test`, `SUB` for a collapsed tree's running subagent, `SAID` with a handoff you already read, or `TASK` with its ticket. A line that shows the step's own steps replaces the step's short name in the title and the task meter at the line's end. Short windows drop quiet notes before live work, and live work before requests and errors. When the workflow reports progress, such as tasks done during Execute, the status line ends with a meter and count such as `▰▰▰▱▱▱▱▱ 6/15`. Selecting an agent never changes its rows. The pinned sidebar shows the same rows, with no workflow step grid; each row names its own step.
 
 A parent you have not opened yet shows a `new` badge after its title until your first open, pin focus, answer, or send; Status omits it under the `NEW` heading, and Repo, board, and pinned views keep it.
 
@@ -296,13 +299,13 @@ Optional extension attention uses `✓` for a ready handoff, `?` for a question,
 
 While you work inside a managed session, its bottom bar shows `⚑ N need you · alt+w next` when other sessions need you. `Alt+W` opens the top one, the same way `Enter` does from the dashboard.
 
-Opening or explicitly focusing a waiting session marks it read. Pin creation, search results, and opening details do not. Use `a` to mark it read manually. Reading does not answer: an open question or blocker stays in `NEEDS YOU` until you answer it, the agent moves on, or you press `a`. A read handoff leaves `NEEDS YOU`.
+Opening or explicitly focusing a waiting session marks it read. Pin creation, search results, and opening details do not. Use `a` to mark it read manually; it works on any session with a request you have not read, even one you opened before. Reading does not answer: an open question or blocker stays in `NEEDS YOU` until you answer it, the agent moves on, or you press `a`. A read handoff leaves `NEEDS YOU`. A request stays read while the agent keeps publishing it; a new request shows again. A session whose turn ended since you last opened it sorts with the other unread rows.
 
 Fresh requests with producer-supplied IDs can show a six-second notification band and a tmux message when you are elsewhere. Click the band or choose **Locate newest request** in `:` to reveal the session without opening it. **Attention bell** and desktop notifications (`dashboard.attentionNotify`, see [Configuration](CONFIG.md#desktop-notifications)) are optional and off by default. Requests already present when Hub starts do not announce themselves again.
 
 Managed parent sessions always receive a dashboard agent note that asks them to use `ask_user_question` and `hand_off` when available, with context, a recommendation, and handoff evidence.
 
-An empty first-run dashboard teaches create, open a request, and return with `Ctrl+Q`. That coaching ends after the first successful request round trip. The dismissible daily-loop cue teaches `Tab`, `p`, `Enter`, safe `Esc`, and `Alt+W`.
+An empty first-run dashboard teaches create, open, and return with `Ctrl+Q`, with a `GETTING STARTED` cue. Coaching ends after you open a session with `Enter` and return with `Ctrl+Q`, or when you select the cue and press `Enter` to dismiss it. Hub counts a successful full-screen switch inside tmux, or, for a pinned question, a switch to its pin. A failed open does not count. If you attach from outside tmux, use Dismiss. The dismissible daily-loop cue then teaches `Tab`, `p`, `Enter`, safe `Esc`, and `Alt+W`.
 
 ### Workflow board
 
@@ -326,7 +329,7 @@ Sync is on by default. Confirmation updates Pi's global default and applies it t
 
 `pi-hub` uses one tmux session named `pi-agent-hub`. Outside tmux, it creates or attaches to that session. Inside tmux, it switches the current client to it. `pi-hub tui` runs directly without that wrapper.
 
-`Enter` switches to the selected live session and shows the equivalent tmux command. A stopped or error session restarts instead. Opening a waiting session marks it read. `q` quits the dashboard, not its managed agents.
+`Enter` switches to the selected live session and shows the equivalent tmux command. A stopped or error session restarts instead, except after a non-zero exit: `Enter` opens the kept pane. Opening a waiting session marks it read. `q` quits the dashboard, not its managed agents.
 
 ### Sidebar workspace
 
@@ -344,7 +347,7 @@ Use `1`–`4` to assign a live session to an exact free slot, or `P` for the low
 Press `o` with a live session selected, no pins open, and at least 100 columns. One pane opens beside the list and shows the selected session. When you stop moving the selection for about 200 ms, the pane switches to the new session. Keyboard focus stays in the list.
 
 - `Enter` or double-click on a live row moves typing into the pane, like focusing a pin. It marks a waiting session read. `Ctrl+Q` returns to the list.
-- `Enter` on a stopped or error row restarts it, as usual. The pane keeps the last live session, and its title names the selected row's state.
+- `Enter` on a stopped or error row restarts it, as usual; an error row that kept its pane after Pi exited non-zero opens that pane instead. The pane keeps the last live session, and its title names the selected row's state.
 - The Open action in the selected-session controls or `:` palette still opens Pi full screen.
 - Switching the pane never marks a session read, changes its order, or counts as interaction.
 - Follow view and pins do not mix: `o` asks you to close pins first, and pin keys ask you to leave follow view first.
@@ -360,7 +363,7 @@ Slot numbers keep their 2×2 positions: 1/2 are top-left/top-right and 3/4 are b
 
 When the dashboard shares its window with pins, follow view, or your own split, it fades while another pane has the keyboard. Text turns muted, bold and the selected-row tint go away, and the spinner stops. Warning and error colors stay, so a new request or failure still stands out. The dashboard brightens within about half a second of focus returning, and at once when you press a key or click in it.
 
-In that shared window, keys typed at typing speed are ignored. If a second letter arrives within 150 ms of a shortcut, Hub drops it, closes whatever the first key opened, and shows `Typing in the dashboard — keys ignored`. Keys stay ignored until you pause for 0.6 s. Held `j`/`k`/`J`/`K`/`+`/`-` keep repeating, and typing into an open text field is never affected. The first key of a burst still runs; Delete and Finish also cancel when confirmed within 0.5 s or on any other key.
+In that shared window, keys typed at typing speed are ignored. If a second letter arrives within 150 ms of a shortcut, Hub drops it, closes whatever the first key opened, and shows `Typing in the dashboard — keys ignored`. Keys stay ignored until you pause for 0.6 s. Held `j`/`k`/`+`/`-` keep repeating, and typing into an open text field is never affected. The first key of a burst still runs; Delete and Finish also cancel when confirmed within 0.5 s or on any other key.
 
 Shrinking the terminal preserves pins and slot numbers. Hub blocks new pins and resizing when the layout is too small; closing pins still works. Pin creation keeps dashboard focus and does not mark a request read. Explicit focus does.
 
@@ -436,9 +439,9 @@ Normal Hub forks retain the ticket. Native Pi forks clear it in the child. See [
 
 Groups are labels, not project records. `g` moves a session to a label, creating it if needed; `Ctrl+N` / `Ctrl+P` cycles known groups in the dialog. `G` renames the group for every session using it.
 
-Within Status sections, errors and unread waits come first across all groups; every other session follows by last interaction, newest-first, whatever its runtime status. Your own open, pin focus, answer, or send counts as interaction. `K` / `J` breaks exact priority/activity ties only, and is unavailable while filtering or in Repo/board views. Archived always uses archive time.
+Within Status sections, errors and unread waits come first across all groups; every other session follows by last interaction, newest-first, whatever its runtime status. Your own open, pin focus, answer, or send counts as interaction. Rows cannot be reordered by hand. Archived always uses archive time.
 
-Backlog and Archive do not stop tmux or Pi. Archiving closes the session's pin; Backlog does not. An archive from the phone page closes the pin at the dashboard's next refresh; a pin you open on an archived session afterwards stays. Children follow their parent's lifecycle and cannot move independently.
+Backlog and Archive do not stop Pi. Archive closes the tmux sessions of the parent's failed and stopped subagents, skipping any that started working again; running ones keep going, and Undo does not restart the closed ones. Archiving closes the session's pin; Backlog does not. An archive from the phone page closes the pin at the dashboard's next refresh; a pin you open on an archived session afterwards stays. Children follow their parent's lifecycle and cannot move independently.
 
 After `B`, `A`, `U`, `a`, or `g`, the footer names the change, such as `z Undo · Backlog → Checkout flow`. `z` reverses only the most recent of these changes, for the session and its children, then selects and reveals the session without opening it. It stays available until the next such change or a dashboard restart, and is never saved. If the session changed since, now runs a different Pi conversation, or was removed, `z` changes nothing and says so. Undo does not reopen a pin that Archive closed.
 
@@ -448,7 +451,7 @@ Configured [dashboard shortcuts](CONFIG.md#dashboard-shortcuts) send one-line te
 
 ### Session closure
 
-Press `A` on an open parent to choose `d` **Done**, `x` **Abandoned**, or `a` **Archive only**; `Esc` cancels. Every choice archives the session and closes its pin without stopping Pi or running children. It does not complete the workflow, edit the ticket, or delete conversations or worktrees. Archive only records no outcome, and workflow completion never closes a session. On an open archived parent, `A` can still record Done or Abandoned; Archive only changes nothing.
+Press `A` on an open parent to choose `d` **Done**, `x` **Abandoned**, or `a` **Archive only**; `Esc` cancels. Every choice archives the session, closes its pin and ends its failed and stopped subagents, without stopping Pi or running children. It does not complete the workflow, edit the ticket, or delete conversations or worktrees. Archive only records no outcome, and workflow completion never closes a session. On an open archived parent, `A` can still record Done or Abandoned; Archive only changes nothing.
 
 Press `U` on a closed parent to clear its outcome and return it to Active. `A` and `B` are unavailable until you reopen, so changing an outcome means Reopen, then Archive again. Closure survives dashboard restart and refresh. Opening or resuming the conversation keeps it closed; choosing a new conversation in Restart choices clears the old outcome but keeps its bucket. Archive and Reopen are also available in the command palette and selected-session controls.
 

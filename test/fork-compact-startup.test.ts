@@ -1,8 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { chmod, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import piAgentHubExtension from "../src/extension/index.js";
 import { FORK_COMPACT_ENV, KIND_ENV, SESSION_ID_ENV, STATE_ENV } from "../src/core/names.js";
 import { isErrno } from "../src/core/atomic-json.js";
@@ -67,9 +67,10 @@ async function harness(dependencies: Dependencies = {}, marker = attempt) {
     ...dependencies,
   });
   const emit = (event: string) => handlers.get(event)?.({}, ctx);
-  const read = async () => JSON.parse(await readFile(join(root, "heartbeats/child.json"), "utf8")) as Heartbeat;
+  const file = join(root, "heartbeats/child.json");
+  const read = async () => JSON.parse(await readFile(file, "utf8")) as Heartbeat;
   return {
-    branch, compactions, emit, read,
+    branch, compactions, emit, read, file,
     changeSession: () => { sessionId = "replacement"; },
     failCompactionRequest: () => { throwCompact = true; },
     async close() {
@@ -203,4 +204,18 @@ test("invalid launch marker fails rather than falling back to unverified compact
     assert.equal(h.compactions.length, 0);
     assert.match((await h.read()).message ?? "", /Invalid fork reset token/);
   } finally { await h.close(); }
+});
+
+test("deferred compaction callbacks swallow a failed heartbeat write, since Pi does not await them", async () => {
+  for (const callback of ["onComplete", "onError"] as const) {
+    const h = await harness();
+    const dir = dirname(h.file);
+    try {
+      h.branch.push(...resetEntries());
+      await h.emit("session_start");
+      await until(() => h.compactions.length === 1);
+      await chmod(dir, 0o500);
+      await assert.doesNotReject(callback === "onComplete" ? h.compactions[0].onComplete() : h.compactions[0].onError(new Error("model compaction failed")));
+    } finally { await chmod(dir, 0o700); await h.close(); }
+  }
 });

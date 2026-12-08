@@ -120,6 +120,22 @@ for (const [name, path, body] of [
   });
 }
 
+test("open clears NEW and stamps activity, and refuses a conversation replaced before the queued stamp", async () => {
+  await withWeb([row({ status: "idle", unopened: true, lastActivityAt: 5 })], async (world) => {
+    world.beforeQueued = replace;
+    assert.deepEqual((await world.post("/api/sessions/s1/open", { piSessionId: "pi-1" })).body, { status: "rejected", error: "session conversation changed; open cancelled" });
+    let stored = (await loadRegistry()).sessions[0]!;
+    assert.equal(stored.unopened, true);
+    assert.equal(stored.lastActivityAt, 5);
+
+    assert.deepEqual((await world.post("/api/sessions/s1/open", { piSessionId: "pi-2" })).body, { status: "accepted" });
+    stored = (await loadRegistry()).sessions[0]!;
+    assert.equal(stored.unopened, undefined);
+    assert.equal(stored.lastActivityAt, world.clock);
+    assert.equal(await world.log(), "");
+  });
+});
+
 test("a second restart or a resume inside the settle window is refused, in either order", async () => {
   for (const [first, second] of [["restart", "resume"], ["resume", "restart"], ["restart", "restart"]] as const) {
     await withWeb([row({ status: "stopped" })], async (world) => {
@@ -216,6 +232,15 @@ test("a group move for a conversation replaced after the HTTP check changes noth
   });
 });
 
+test("a Pi quit outside Hub reads stopped, and the web's Resume accepts it", async () => {
+  await withWeb([row({ status: "running" })], async (world) => {
+    // The refresh in withWeb saw no tmux session, so the running row reads stopped; Resume accepts only stopped or error.
+    assert.equal((await loadRegistry()).sessions[0]!.status, "stopped");
+    const resumed = await world.post("/api/sessions/s1/resume", { piSessionId: "pi-1" });
+    assert.equal(resumed.status, 200, JSON.stringify(resumed.body));
+  }, "missing");
+});
+
 test("a long refusal reaches the page bounded", async () => {
   await withWeb([row({ status: "stopped" })], async (world) => {
     world.beforeApp = async () => { throw new Error(`Cannot resume ${"x".repeat(500)}`); };
@@ -243,4 +268,18 @@ test("a restart that fails after its target check still starts the settle window
     assert.deepEqual((await world.post("/api/sessions/s1/restart", { piSessionId: "pi-1", mode: "resume" })).body, { status: "rejected", error: "Session is starting; try again in a minute" });
     assert.equal(calls, 1);
   }, "missing");
+});
+
+test("the web's Archive ends failed and stopped subagents only, and its Undo still restores the parent", async () => {
+  const child = (id: string, status: ManagedSession["status"]) => row({ id, title: id, tmuxSession: `pi-agent-hub-${id}`, status, kind: "subagent", parentId: "s1", piSessionId: undefined });
+  await withWeb([row(), child("err", "error"), child("stop", "stopped"), child("run", "running")], async (world) => {
+    // A present pane without a heartbeat refreshes a stopped row to starting; pi-tmux-subagents writes it stopped again.
+    await updateRegistry((registry) => ({ ...registry, sessions: registry.sessions.map((item) => item.id === "stop" ? { ...item, status: "stopped" as const } : item) }));
+    const archived = await world.post("/api/sessions/s1/archive", { piSessionId: "pi-1", section: "active" });
+    assert.equal(archived.body.status, "accepted");
+    const kills = (await world.log()).split("\n").filter((line) => line.startsWith("kill-session"));
+    assert.deepEqual(kills, ["kill-session -t =pi-agent-hub-err", "kill-session -t =pi-agent-hub-stop"]);
+    assert.equal((await world.post("/api/undo", { token: archived.body.undo.token })).body.status, "accepted");
+    assert.equal((await loadRegistry()).sessions.find((item) => item.id === "s1")!.bucket, undefined);
+  });
 });

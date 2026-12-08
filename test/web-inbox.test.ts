@@ -94,6 +94,20 @@ test("rows carry the exact write target, request, step, status line and subagent
   assert.equal("statusLine" in running, false);
 });
 
+test("a Pi that stopped reporting shows \"not reporting\" after a request or fault, like the dashboard", () => {
+  const evidence = (updatedAt: number): RuntimeSession["statusEvidence"] => ({
+    observedAt: NOW, reason: "heartbeat-stale", tmux: { state: "present" },
+    heartbeat: { freshness: "stale", state: "running", updatedAt }, acknowledgement: { state: "not-applicable" }, workflow: { source: "absent" },
+  });
+  const rows = new Map(buildInboxSnapshot([
+    session("hung", { status: "running", statusEvidence: evidence(NOW - 180_000), activity: { current: { tool: "bash", detail: "npm test", at: NOW - 200_000 }, calls: 1 } }),
+    session("failing", { status: "error", error: "provider down", statusEvidence: evidence(NOW - 180_000) }),
+  ], NOW).tiers.flatMap((tier) => tier.sessions).map((row) => [row.id, row]));
+  assert.deepEqual(rows.get("hung")!.line, { label: "STALE", text: "not reporting 3m" });
+  assert.equal(rows.get("hung")!.status, "running");
+  assert.deepEqual(rows.get("failing")!.line, { label: "ERR", text: "provider down", tone: "fault" });
+});
+
 test("a dismissed request is not shown and a stopped row cannot be written to", () => {
   const dismissed = asking("ask", {}, { status: "idle", acknowledgedAt: 20, dismissedRequestId: "req-ask" });
   const stopped = session("stopped", { status: "stopped", piSessionId: "pi", interaction: { version: 1, instanceId: "inst" } });
@@ -102,6 +116,20 @@ test("a dismissed request is not shown and a stopped row cannot be written to", 
   assert.equal(rows.find((row) => row.id === "ask")!.attention, undefined);
   assert.equal(rows.find((row) => row.id === "stopped")!.canInteract, false);
   assert.equal(snapshot.requestCount, 0);
+});
+
+test("list and detail rows carry the dashboard's unread value", () => {
+  const sessions = [
+    asking("blocker", { kind: "blocked" }, { status: "idle", acknowledgedAt: 50 }),
+    session("read", { status: "idle", acknowledgedAt: 50 }),
+    asking("dismissed", { kind: "ready" }, { status: "idle", acknowledgedAt: 50, dismissedRequestId: "req-dismissed" }),
+    session("ended", { status: "waiting", acknowledgedAt: 50 }),
+  ];
+  const rows = buildInboxSnapshot(sessions, NOW).tiers.flatMap((tier) => tier.sessions);
+  const unread = (id: string) => rows.find((row) => row.id === id)!.unread;
+  assert.deepEqual(["blocker", "read", "dismissed", "ended"].map(unread), [true, false, false, true]);
+  assert.equal(inboxDetail(sessions, "blocker", NOW)!.session.unread, true);
+  assert.equal(inboxDetail(sessions, "read", NOW)!.session.unread, false);
 });
 
 test("a subagent request is counted on its owner, not listed", () => {
@@ -159,6 +187,49 @@ test("rows carry the step short, lens progress and an archived outcome", () => {
   assert.deepEqual(rows.get("lens")!.progress, { completed: 3, total: 8 });
   assert.equal(rows.get("empty")!.progress, undefined);
   assert.equal(rows.get("done")!.closure, "done");
+});
+
+test("rows carry the producer's activity, the live mode, the step's check and place, and the lens unit", () => {
+  const steps = [{ id: "plan-md", short: "PL" }, { id: "execute", short: "EX" }, { id: "review", short: "RV" }];
+  const workflow = (extra: Record<string, unknown> = {}) => ({ steps, activeIndex: 1, updatedAt: 1, activeMode: { id: "auto", short: "AUTO", label: "Auto" },
+    activity: { id: "write", label: "Writing plan", pass: 2 }, currentStepComplete: true, lens: { progress: { completed: 2, total: 6, unit: "committed\u001b[31m" } }, ...extra });
+  const rows = new Map(buildInboxSnapshot([
+    session("live", { status: "running", workflow: workflow() }),
+    session("stopped", { status: "stopped", workflow: workflow({ activity: { id: "write", label: "Writing plan", pass: 1 }, currentStepComplete: false }) }),
+    session("kid", { kind: "subagent", parentId: "live", status: "running", agentName: "scout", workflow: workflow() }),
+    session("kidstop", { kind: "subagent", parentId: "live", status: "stopped", agentName: "critic", workflow: workflow({ currentStepComplete: undefined }) }),
+  ], NOW).tiers.flatMap((tier) => tier.sessions).map((row) => [row.id, row]));
+  const live = rows.get("live")!;
+  assert.equal(live.activity, "Writing plan (pass 2)");
+  assert.equal(live.mode, "AUTO");
+  assert.equal(live.stepDone, true);
+  assert.equal(live.stepAt, 2);
+  assert.deepEqual(live.progress, { completed: 2, total: 6, unit: "committed" });
+  const stopped = rows.get("stopped")!;
+  assert.equal(stopped.activity, "Writing plan");
+  assert.equal(stopped.mode, undefined);
+  assert.equal(stopped.stepDone, undefined);
+  assert.equal(stopped.stepAt, 2);
+  const kids = new Map(live.children!.map((child) => [child.id, child]));
+  assert.deepEqual([kids.get("kid")!.mode, kids.get("kid")!.stepDone], ["AUTO", true]);
+  assert.deepEqual([kids.get("kidstop")!.mode, kids.get("kidstop")!.stepDone], [undefined, undefined]);
+});
+
+test("rows carry the terminal filter's search terms, each bounded on its own", () => {
+  const long = "x".repeat(500);
+  const row = buildInboxSnapshot([session("s", { cwd: "/src/hub-repo", additionalCwds: ["/src/side-repo"], context: { version: 1, updatedAt: 1, ticket: { id: "T-1", description: long } },
+    workflow: { steps: [{ id: "execute", short: "EX" }], activeIndex: 0, updatedAt: 1, activity: { id: "rv", label: "Reviewing changes" },
+      lens: { doing: "Fitting rows", stages: [{ label: "Inspect code", state: "done" }, { label: "Write tests", state: "active" }] } } })], NOW).tiers[0]!.sessions[0]!;
+  for (const term of ["hub-repo", "side-repo", "Fitting rows", "Inspect code", "Write tests", "Reviewing changes"]) assert.ok(row.search!.includes(term), term);
+  assert.ok(row.search!.every((value) => value.length > 0 && [...value].length <= 120));
+  assert.ok(row.search!.some((value) => value.startsWith("xxx")));
+});
+
+test("the card's DOING falls back to the producer's activity when the lens publishes none", () => {
+  const card = (lens: Record<string, unknown>) => inboxDetail([session("s", { workflow: { steps: [{ id: "execute", short: "EX" }], activeIndex: 0, updatedAt: 1,
+    activity: { id: "rv", label: "Reviewing changes", pass: 3 }, lens } })], "s", NOW)!.card;
+  assert.equal(card({}).doing, "Reviewing changes (pass 3)");
+  assert.equal(card({ doing: "Fitting rows" }).doing, "Fitting rows");
 });
 
 const NODES = [
@@ -251,7 +322,7 @@ test("an orchestrator's run leads its row as ticket nodes and fills the summary 
   assert.equal(card.stepper!.parts.filter((part) => part.start).length, 7);
   // The nodes say what the summary would; the count stays on the readout.
   assert.deepEqual([card.summary, card.stages, card.pass], [undefined, undefined, undefined]);
-  assert.deepEqual(row.progress, { completed: 2, total: 6 });
+  assert.deepEqual(row.progress, { completed: 2, total: 6, unit: "committed" });
   // A dense run keeps its gate within the 25 cells the narrowest row holds.
   const dense = { label: "RUN", nodes: [...Array.from({ length: 22 }, (_, index) => ({ label: String(index + 1).padStart(3, "0"), state: "active" as const })),
     { label: "023", state: "attention" as const }, { label: "024", state: "pending" as const }, { label: "PR #41", state: "pending" as const, gate: true as const }] };
@@ -545,4 +616,91 @@ test("the board's empty headings stop after twelve steps, while a step with card
   const steps = Array.from({ length: 40 }, (_, index) => ({ id: `s${index}`, short: `S${index}` }));
   const snapshot = buildInboxSnapshot([session("a", { workflow: { steps, activeIndex: 30, updatedAt: 1 } })], NOW);
   assert.deepEqual(snapshot.board!.lanes.map((lane) => lane.key), [...steps.slice(0, 12).map((step) => step.id), "s30"]);
+});
+
+test("a parent row carries its worktree state, orchestrator mark, repo count and unopened flag as the dashboard's title markers", () => {
+  const lifecycle = (state: "active" | "awaiting-merge" | "check-needed" | "cleaned") => ({ version: 1 as const, recordId: "r", producer: "rules", revision: 1, updatedAt: 1,
+    repositories: [{ sourcePath: "/src", worktreePath: "/work", branch: "feat", role: "primary" as const, state, ...(state === "cleaned" ? { verifiedAt: 1 } : {}) }] });
+  const rows = buildInboxSnapshot([
+    session("active", { worktreeLifecycle: lifecycle("active") }),
+    session("merge", { worktreeLifecycle: lifecycle("awaiting-merge") }),
+    session("check", { worktreeLifecycle: lifecycle("check-needed") }),
+    session("cleaned", { worktreeLifecycle: lifecycle("cleaned") }),
+    session("legacy", { worktreeBranch: "old" }),
+    session("orch", { orchestration: { ticketIds: ["web-001"] } }),
+    session("multi", { additionalCwds: ["/tmp/docs", "/tmp/api"] }),
+    session("single", { additionalCwds: [] }),
+    session("fresh", { unopened: true }),
+    session("parked", { unopened: true, bucket: "backlog", bucketChangedAt: NOW }),
+  ], NOW);
+  const byId = new Map([...rows.tiers.flatMap((tier) => tier.sessions), ...rows.backlog].map((row) => [row.id, row]));
+  assert.deepEqual(["active", "merge", "check", "cleaned", "legacy", "orch"].map((id) => byId.get(id)!.worktree), ["active", "merge", "check", undefined, "active", undefined]);
+  assert.equal(byId.get("orch")!.orchestrator, true);
+  assert.equal("orchestrator" in byId.get("active")!, false);
+  assert.equal(byId.get("multi")!.repoCount, 3);
+  assert.equal("repoCount" in byId.get("single")!, false);
+  assert.equal(byId.get("fresh")!.unopened, true);
+  // As the dashboard: only an Active parent is new.
+  assert.equal("unopened" in byId.get("parked")!, false);
+  const card = inboxDetail([session("m", { worktreeLifecycle: lifecycle("awaiting-merge"), additionalCwds: ["/tmp/docs"] })], "m", NOW)!.card;
+  assert.deepEqual([card.worktree, card.branch, card.repoCount], ["merge", "feat", 2]);
+  assert.deepEqual([inboxDetail([session("p")], "p", NOW)!.card.worktree, inboxDetail([session("p")], "p", NOW)!.card.repoCount], [undefined, undefined]);
+});
+
+test("a micro row names a runner by its ticket and carries the child's own request", () => {
+  const runner = (id: string, ticketId: string, overrides: Partial<RuntimeSession> = {}) => session(id, { kind: "subagent", parentId: "orch", agentName: "ticket-runner", status: "running",
+    workflow: { steps: [{ id: "review", short: "RV" }], activeIndex: 0, updatedAt: 1, ticketId }, ...overrides });
+  const rows = buildInboxSnapshot([
+    session("orch", { status: "running", orchestration: { ticketIds: ["audit-003"] } }),
+    runner("r1", "AUDIT-003"),
+    runner("r2", "other-009"),
+    asking("asker", { kind: "blocked" }, { kind: "subagent", parentId: "orch", agentName: "helper" }),
+    runner("nested", "audit-003", { parentId: "r1" }),
+  ], NOW);
+  const children = rows.tiers.flatMap((tier) => tier.sessions)[0]!.children!;
+  const byId = new Map(children.map((child) => [child.id, child]));
+  assert.equal(byId.get("r1")!.ticket, "audit-003");
+  assert.equal("ticket" in byId.get("r2")!, false, "a ticket outside the parent's run is a plain helper");
+  assert.equal(byId.get("asker")!.attention, "blocked");
+  assert.equal("attention" in byId.get("r1")!, false);
+});
+
+test("a board card carries the full-form stepper only for rows in board lanes, and every stepper names its kind", () => {
+  const lens = (parseWorkflowEntry(ORCHESTRATION_RUN_ENTRY) as { lens: NonNullable<RuntimeSession["lens"]> }).lens;
+  const snapshot = buildInboxSnapshot([
+    stepped("board"),
+    session("run", { status: "running", workflow: { ...flow(1), lens: { ...lens } } }),
+    session("plain", { status: "running", lens: { stages: NODES, run: lens.run } }),
+    stepped("parked", { bucket: "backlog", bucketChangedAt: NOW }),
+  ], NOW);
+  const rows = new Map([...snapshot.tiers.flatMap((tier) => tier.sessions), ...snapshot.backlog].map((row) => [row.id, row]));
+  const board = rows.get("board")!;
+  assert.equal(board.stepper!.kind, "step");
+  assert.equal(board.boardStepper!.kind, "step");
+  assert.equal(board.boardStepper!.label, "EXECUTE");
+  // The board's own width: every node keeps its label, unlike the 28-cell row form.
+  assert.equal(stepperText(board.boardStepper), "✓ Types  ◉ Render 3/7  · Docs  ◇ accept 0/5");
+  // A run on a card in a step lane keeps its kind, so the page labels it.
+  assert.equal(rows.get("run")!.boardStepper!.kind, "run");
+  assert.equal(rows.get("run")!.stepper!.kind, "run");
+  // Only a row the board shows carries it.
+  assert.ok(snapshot.board!.lanes.some((lane) => lane.sessions.includes("plain")));
+  assert.equal(rows.get("parked")!.boardStepper, undefined);
+  // A request takes the card's line, so no stepper is sent for it.
+  const asked = buildInboxSnapshot([stepped("ask", { status: "waiting", acknowledgedAt: undefined, context: { version: 1, updatedAt: 10, attention: { requestId: "r", kind: "question", text: "Ship?" } } })], NOW);
+  assert.equal(asked.tiers[0]!.sessions[0]!.boardStepper, undefined);
+});
+
+test("detail carries the whole fault beyond the row's bound; the row line stays at 240", () => {
+  const error = `boom ${"x".repeat(600)}`;
+  const detail = inboxDetail([session("err", { status: "error", error })], "err", NOW)!;
+  assert.equal(detail.card.error, error);
+  assert.equal([...detail.session.line!.text].length, 240);
+  assert.equal(inboxDetail([session("ok", { error: "old" })], "ok", NOW)!.card.error, undefined);
+});
+
+test("an archived row's age is the time since it was archived", () => {
+  const snapshot = buildInboxSnapshot([session("gone", { bucket: "archived", bucketChangedAt: NOW - 2 * 3_600_000, lastActivityAt: NOW - 5 * 86_400_000 })], NOW);
+  assert.equal(snapshot.archived[0]!.age, "2h");
+  assert.equal(inboxDetail([session("gone", { bucket: "archived", bucketChangedAt: NOW - 2 * 3_600_000, lastActivityAt: NOW - 5 * 86_400_000 })], "gone", NOW)!.session.age, "2h");
 });
