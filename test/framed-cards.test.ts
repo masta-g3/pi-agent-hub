@@ -56,12 +56,12 @@ test("every selected parent is a striped roster module with its card beside or b
     // The roster module keeps the selection: its title row and status line carry the stripe and the session target.
     const module = moduleRows(layout);
     assert.ok(module.length >= 2 && module.every((row) => row.startsWith(STRIPE)), `${width}:\n${module.join("\n")}`);
-    assert.match(module[0]!, /✓ Selected request/);
+    assert.match(module[0]!, /⚑ Selected request/);
     const pane = paneRows(layout);
     assert.equal(Boolean(pane), width >= 100, `${width}: side pane`);
     if (pane) {
       // The pane reads off the base background: no stripe, identity on its first row, keys on its last.
-      assert.match(pane[0]!, /^ +✓ Selected request {2}cards$/, `${width}:\n${pane.join("\n")}`);
+      assert.match(pane[0]!, /^ +⚑ Selected request {2}cards$/, `${width}:\n${pane.join("\n")}`);
       assert.ok(!pane.some((row) => row.includes(STRIPE)), pane.join("\n"));
       assert.match(pane.at(-1)!, /Open in Pi/, `${width}:\n${pane.join("\n")}`);
       assert.ok(layout.cardCommandHits.length > 0 && layout.cardCommandHits.every((hit) => hit.x > layout.listWidth + 1));
@@ -70,7 +70,7 @@ test("every selected parent is a striped roster module with its card beside or b
       assert.doesNotMatch(pane[0]!, /PL|EX|◉/);
       assert.ok(pane.some((row) => /WHERE {4}PL✓ EX◉/.test(row)), pane.join("\n"));
     } else {
-      const top = rows.findIndex(row => row.startsWith(`${STRIPE} ✓ Selected request`));
+      const top = rows.findIndex(row => row.startsWith(`${STRIPE} ⚑ Selected request`));
       assert.ok(top >= dockStart(layout), rows.join("\n"));
       const card = cardRows(layout);
       assert.ok(card.includes(top));

@@ -2625,3 +2625,157 @@
   created_at: '2026-12-06'
   plan_file: agent-work/history/20261207_orch-view-001_orchestrator_run_display.md
   completed_at: '2026-12-07'
+- id: changes-001
+  status: pending
+  title: Changed files view
+  subtitle: Changed files with read-only diff
+  description: Show what a session changed (file list, line counts, read-only diff)
+    on the web session screen and the terminal card, after deciding whether the data
+    comes from a producer snapshot or from Hub reading Git.
+  priority: 3
+  created_at: '2026-12-07'
+  references:
+  - agent-work/web-ux-research/SYNTHESIS.md
+- id: web-quiet-001
+  status: done
+  title: Quiet surface
+  subtitle: Flat controls and amber budget
+  description: 'Restyle the web page to the Quiet instrument look: flat controls with
+    one filled button per screen, sentence-case labels, amber on stripe and state
+    word only, one icon set, three dark surfaces and AA contrast.'
+  priority: 1
+  created_at: '2026-12-07'
+  references:
+  - agent-work/decks/web-quiet-instrument.html
+  - agent-work/web-ux-research/SYNTHESIS.md
+  plan_file: agent-work/history/20261208_web-quiet-001_quiet_surface.md
+  completed_at: '2026-12-08'
+- id: web-quiet-002
+  status: done
+  title: Rows in words
+  subtitle: State words and visible navigation
+  description: Give web list rows one state word (Ready, Asks, Blocked, Working) with
+    single-meaning glyphs and the title first, label the fleet counts, and add visible
+    Inbox, Board and Usage tabs.
+  priority: 1
+  created_at: '2026-12-07'
+  depends_on:
+  - web-quiet-001
+  references:
+  - agent-work/decks/web-quiet-instrument.html
+  - agent-work/web-ux-research/SYNTHESIS.md
+  plan_file: agent-work/history/20261208_web-quiet-002_rows_in_words.md
+  completed_at: '2026-12-08'
+- id: web-quiet-003
+  status: done
+  title: Compact requests
+  subtitle: Compact asks and act-and-advance
+  description: Show a question in the list as two lines with an Answer key, show the
+    first request in the desktop right pane without stamping it open, rank questions
+    and blockers above handoffs on both surfaces, and advance after acting.
+  priority: 1
+  created_at: '2026-12-07'
+  depends_on:
+  - web-quiet-002
+  references:
+  - agent-work/decks/web-quiet-instrument.html
+  - agent-work/web-ux-research/SYNTHESIS.md
+  plan_file: agent-work/history/20261208_web-quiet-003_compact_requests.md
+  completed_at: '2026-12-08'
+- id: web-quiet-004
+  status: done
+  title: Turn summary
+  subtitle: Turn line with tool names
+  description: Give each transcript turn a folded line with time worked, tool names
+    and notes, make the request card the turn footer with an evidence link and Mark
+    read, and open the summary from the readout below 1440.
+  priority: 2
+  created_at: '2026-12-07'
+  depends_on:
+  - web-quiet-001
+  references:
+  - agent-work/decks/web-quiet-instrument.html
+  - agent-work/web-ux-research/SYNTHESIS.md
+  plan_file: agent-work/history/20261208_web-quiet-004_turn_summary.md
+  completed_at: '2026-12-08'
+- id: web-quiet-005
+  status: done
+  title: Phone flow
+  subtitle: Thumb dock and sheet behaviour
+  description: On phones put Next request, Search and New at the thumb, page questions
+    one per screen with a docked send, let Back and drag close sheets, collapse chrome
+    while typing, show Retry on failed reads and follow system text size.
+  priority: 2
+  created_at: '2026-12-07'
+  depends_on:
+  - web-quiet-003
+  references:
+  - agent-work/decks/web-quiet-instrument.html
+  - agent-work/web-ux-research/SYNTHESIS.md
+  plan_file: agent-work/history/20261208_web-quiet-005_phone_flow.md
+  completed_at: '2026-12-08'
+- id: web-quiet-006
+  status: done
+  title: Terminal glyph meanings
+  subtitle: One glyph per meaning in terminal
+  description: Give the terminal dashboard the web single-meaning glyphs so a ready
+    request and a completed step no longer share a mark, and assess plain state words
+    in the six-cell label column.
+  priority: 3
+  created_at: '2026-12-07'
+  depends_on:
+  - web-quiet-002
+  references:
+  - agent-work/decks/web-quiet-instrument.html
+  - agent-work/web-ux-research/SYNTHESIS.md
+  plan_file: agent-work/history/20261208_web-quiet-006_terminal_ready_glyph.md
+  completed_at: '2026-12-08'
+- id: web-035
+  status: pending
+  title: CSS parse check
+  subtitle: Fail when browser drops rules
+  description: Add a web check that fails when the browser drops a rule from web/app.css,
+    since a stray line after a comment silently removed the filled-button rule during
+    web-quiet-001 review.
+  priority: 3
+  created_at: '2026-12-08'
+  discovered_from: web-quiet-001
+- id: docs-001
+  status: pending
+  title: Split web entry
+  subtitle: Split oversized web docs paragraph
+  description: Split the single 45 KB web paragraph in docs/STRUCTURE.md into per-topic
+    sub-bullets, as web-quiet-001 did for the Web page look entry, so parallel tickets
+    stop conflicting on one line.
+  priority: 3
+  created_at: '2026-12-08'
+  discovered_from: web-quiet-004
+- id: tui-001
+  status: pending
+  title: Stepper label case
+  subtitle: Uppercase stepper label in terminal
+  description: Make workflowStepper() in src/core/stepper.ts return the producer label
+    as spelled and uppercase it in the terminal renderer, so other consumers such
+    as the web server stop re-reading the label.
+  priority: 3
+  created_at: '2026-12-08'
+  discovered_from: web-quiet-002
+- id: docs-002
+  status: pending
+  title: README image refresh
+  subtitle: Re-render README images after restyle
+  description: Re-render the three README images in assets/ after the web-quiet epic,
+    since they still show the old web look and a check mark on a ready request.
+  priority: 3
+  created_at: '2026-12-08'
+  discovered_from: web-quiet-006
+- id: web-036
+  status: pending
+  title: iPhone phone checks
+  subtitle: Check phone flow on iPhone
+  description: 'Check on a real iPhone the four phone-flow items that touch emulation
+    could not verify: Safari keyboard and reply box, safe-area spacing, the Home Screen
+    Back gesture, and dragging a sheet handle.'
+  priority: 2
+  created_at: '2026-12-08'
+  discovered_from: web-quiet-005

@@ -24,6 +24,8 @@ function boundedPreview(source: string, bytes: number): string | undefined {
 
 export interface InteractionAdapter {
   managedId: string; piSessionId: string; env?: NodeJS.ProcessEnv;
+  /** The session's working directory, so a tool line names a path inside it relative to it. */
+  cwd?: string;
   events: { on(name: string, fn: (data: unknown) => void): () => void; emit(name: string, data: unknown): void };
   getPiSessionId(): string | undefined;
   getBranch(): readonly unknown[];
@@ -180,7 +182,7 @@ export async function startSessionInteraction(adapter: InteractionAdapter) {
       if (request.branchId !== undefined && request.branchId !== branchId) throw new Error("Conversation branch changed");
       const branch = [...adapter.getBranch()];
       checkRequest();
-      const page = readConversation(branch, { branchId: generation, before: request.before, limit: request.limit });
+      const page = readConversation(branch, { branchId: generation, before: request.before, limit: request.limit, ...(request.tools ? { tools: true, cwd: adapter.cwd } : {}) });
       // The reader already holds this newest page: answer without the items, so nothing large is serialised.
       if (request.since === conversationToken(page)) return { branchId: page.branchId, revision: page.revision, unchanged: true };
       return page;

@@ -1,6 +1,7 @@
 import { visibleWidth } from "@earendil-works/pi-tui";
 import { readJsonOr } from "./atomic-json.js";
 import { plainTerminalText } from "./terminal-text.js";
+import { ACTION_DETAIL_MAX, ACTION_TOOL_MAX } from "./tool-action.js";
 import { heartbeatPath } from "./paths.js";
 import { parseSessionContext } from "./session-context.js";
 import type {
@@ -108,8 +109,6 @@ export function parseHeartbeatModel(value: unknown): HeartbeatModel | undefined 
 
 export const ACTIVITY_RECENT_MAX = 6;
 const ACTIVITY_CALLS_MAX = 1_000_000;
-const ACTION_TOOL_MAX = 40;
-export const ACTION_DETAIL_MAX = 100;
 
 function parseAction(value: unknown): SessionAction | undefined {
   if (!isObject(value) || !nonnegativeFinite(value.at)) return undefined;

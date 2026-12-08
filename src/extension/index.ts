@@ -6,12 +6,12 @@ import { join } from "node:path";
 import { FORK_COMPACT_ENV, KIND_ENV, PARENT_ID_ENV, SESSION_ID_ENV, STATE_ENV, WORKTREE_GUIDANCE_ENV } from "../core/names.js";
 import { WORKTREE_GUIDANCE_MAX_LENGTH } from "../core/worktree-context.js";
 import { sessionsStateDir } from "../core/paths.js";
-import { plainTerminalText } from "../core/terminal-text.js";
+import { actionDetail, actionTool, CONVERSATION_TOOLS } from "../core/tool-action.js";
 import { loadThemeCommand } from "../core/theme-command.js";
 import { loadNameCommand, NAME_COMMAND_TIMEOUT_MS } from "../core/name-command.js";
 import { colorFromAnsi } from "../core/theme-color.js";
 import { HEARTBEAT_INTERVAL_MS, HEARTBEAT_STALE_MS } from "../core/status.js";
-import { ACTION_DETAIL_MAX, ACTIVITY_RECENT_MAX, parseEntryOrchestration, parseWorkflowEntry } from "../core/heartbeat.js";
+import { ACTIVITY_RECENT_MAX, parseEntryOrchestration, parseWorkflowEntry } from "../core/heartbeat.js";
 import { registerMcpTools } from "../mcp/register-tools.js";
 import { parseSessionContext } from "../core/session-context.js";
 import { writeJsonAtomic } from "../core/atomic-json.js";
@@ -270,7 +270,7 @@ export default function piAgentHubExtension(pi: ExtensionAPI, dependencies: {
       if (managedId && piSessionId
         && piCtx.sessionManager?.getBranch && piCtx.isIdle && piCtx.hasPendingMessages && piCtx.ui?.getEditorText && pi.events) {
         const start = (dependencies.startInteraction ?? startSessionInteraction)({
-          managedId, piSessionId, events: pi.events, readOnly: child,
+          managedId, piSessionId, events: pi.events, readOnly: child, cwd: piCtx.cwd,
           getPiSessionId: () => piCtx.sessionManager?.getSessionId?.(),
           getBranch: () => piCtx.sessionManager!.getBranch!() ?? [],
           isIdle: () => piCtx.isIdle!(), hasPendingMessages: () => piCtx.hasPendingMessages!(),
@@ -424,7 +424,7 @@ export default function piAgentHubExtension(pi: ExtensionAPI, dependencies: {
     if (event.parentToolCallId || CONVERSATION_TOOLS.has(event.toolName)) return;
     const detail = actionDetail(event.toolName, event.args, (ctx as PiContext).cwd);
     runCalls += 1;
-    running.set(event.toolCallId, { tool: (TOOL_LABELS[event.toolName] ?? event.toolName.replace(/^mcp__.*__/u, "")).slice(0, 40), ...(detail ? { detail } : {}), at: Date.now() });
+    running.set(event.toolCallId, { tool: actionTool(event.toolName), ...(detail ? { detail } : {}), at: Date.now() });
     publishActivity(ctx as PiContext);
   });
   pi.on("tool_execution_end", (event, ctx) => {
@@ -510,33 +510,6 @@ export default function piAgentHubExtension(pi: ExtensionAPI, dependencies: {
 }
 
 const ACTIVITY_HEARTBEAT_DELAY_MS = 750;
-const PATH_TOOLS = new Set(["read", "edit", "write"]);
-/** Short names for common tools, so they fit the dashboard's tool column. */
-const TOOL_LABELS: Record<string, string> = { tmux_subagent: "agent", web_search: "search", fetch_content: "fetch" };
-const CONVERSATION_TOOLS = new Set(["ask_user_question", "hand_off"]);
-
-/** One short argument that says what a tool call is for: a path, a command's first line, or its first text field. */
-export function actionDetail(toolName: string, args: unknown, cwd: string): string | undefined {
-  if (!args || typeof args !== "object" || Array.isArray(args)) return undefined;
-  const input = args as Record<string, unknown>;
-  const text = (value: unknown) => typeof value === "string" && value.trim() ? value : undefined;
-  let detail: string | undefined;
-  if (PATH_TOOLS.has(toolName)) {
-    const path = text(input.path) ?? text(input.file_path);
-    detail = path?.startsWith(`${cwd}/`) ? path.slice(cwd.length + 1) : path;
-  } else if (toolName === "bash") {
-    // The first line, without a leading `cd <dir> &&` that only says where the command runs.
-    detail = text(input.command)?.split(/\r?\n/u).find((line) => line.trim())?.replace(/^\s*cd\s+(?:"[^"]*"|'[^']*'|\S+)\s*(?:&&|;)\s*/u, "");
-  } else {
-    detail = ["action", "agent", "label", "query", "url", "name", "task", "message", "prompt"].map((key) => text(input[key])).filter(Boolean).slice(0, 2).join(" ")
-      || text(Object.values(input).find((value) => typeof value === "string" && value.trim()));
-  }
-  const clean = detail && plainTerminalText(detail);
-  if (!clean) return undefined;
-  const chars = [...clean];
-  return chars.length <= ACTION_DETAIL_MAX ? clean : `${chars.slice(0, ACTION_DETAIL_MAX - 1).join("")}…`;
-}
-
 /** The positioned workflow, or a lens the producer published without a step, and any orchestration run beside either. */
 function workflowFields(ctx: PiContext): { workflow?: WorkflowRuntimeSnapshot; lens?: WorkflowLens; orchestration?: SessionOrchestration } {
   const data = workflowEntryData(ctx);

@@ -4831,6 +4831,19 @@ test("] cycles visible request rows without opening or acknowledging", () => {
   assert.deepEqual(events, []);
 });
 
+test("] visits blockers before a newer ready handoff", () => {
+  const ready = { ...requestSession("ready", 40), context: { version: 1, updatedAt: 2, attention: { requestId: "req-ready", kind: "ready", text: "Done" } } } as ManagedSession;
+  const controller = new SessionsController({ version: 1, sessions: [session("plain", "plain"), ready, requestSession("a", 30)] });
+  const view = new SessionsView(controller, () => {}, {});
+  view.render(120);
+  controller.selectSession("plain");
+
+  view.handleInput("]");
+  assert.equal(controller.selected()?.id, "a");
+  view.handleInput("]");
+  assert.equal(controller.selected()?.id, "ready");
+});
+
 test("] keeps the filter and reports when no request row is visible", () => {
   const controller = new SessionsController({ version: 1, sessions: [session("plain", "plain"), requestSession("a", 30)] });
   const view = new SessionsView(controller, () => {}, {});

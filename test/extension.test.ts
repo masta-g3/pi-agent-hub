@@ -1298,7 +1298,7 @@ async function waitForHeartbeat(root: string, sessionId: string, predicate: (hea
 }
 
 test("tool details drop a leading cd and stay one bounded line; conversation tools are not work", async () => {
-  const { actionDetail } = await import("../src/extension/index.js");
+  const { actionDetail } = await import("../src/core/tool-action.js");
   assert.equal(actionDetail("bash", { command: "cd /repo/x && npm test -- --watch\necho done" }, "/repo"), "npm test -- --watch");
   assert.equal(actionDetail("bash", { command: "cd \"/a b\"; git status" }, "/repo"), "git status");
   assert.equal(actionDetail("bash", { command: "ls -la" }, "/repo"), "ls -la");

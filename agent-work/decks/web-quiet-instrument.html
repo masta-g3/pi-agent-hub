@@ -1,0 +1,404 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hub web: Quiet instrument proposal</title>
+<style>
+:root {
+  color-scheme: dark;
+  --page: #1b1c1f; --surface: #232428; --raised: #2d2e34; --lcd: #0f1213; --lcd-text: #cfe0d2;
+  --text: #e6e6e1; --muted: #9c9c95; --rule: #34353b; --edge: #5b5c64;
+  --accent: #7fbcc2; --on-accent: #0f2225; --live: #8fc86c; --ask: #e3b057; --fault: #f08274;
+  --ask-wash: #2f2a1e; --you: #2c3a3d;
+  --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  --mono: ui-monospace, "SF Mono", Menlo, monospace;
+}
+:root[data-scheme="light"] {
+  color-scheme: light;
+  --page: #ececea; --surface: #f7f7f5; --raised: #ffffff; --lcd: #dde3da; --lcd-text: #1f2a1f;
+  --text: #1c1c1a; --muted: #5c5c56; --rule: #d3d3cd; --edge: #8a8a83;
+  --accent: #1f5f68; --on-accent: #ffffff; --live: #2f6a1e; --ask: #7d4f00; --fault: #a2372e;
+  --ask-wash: #f1e6c8; --you: #d9e3e3;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--page); color: var(--text); font: 15px/1.5 var(--sans); }
+main { max-width: 1180px; margin: 0 auto; padding: 40px 24px 96px; }
+h1 { font-size: 30px; line-height: 1.2; margin: 0 0 12px; letter-spacing: -0.01em; }
+h2 { font-size: 20px; margin: 72px 0 8px; }
+h3 { font-size: 15px; margin: 0 0 8px; }
+p { margin: 0 0 12px; max-width: 70ch; }
+.lede { font-size: 17px; color: var(--muted); }
+.muted { color: var(--muted); }
+code, .mono { font-family: var(--mono); font-size: 0.9em; }
+button { font: inherit; color: inherit; }
+.toggle { position: fixed; top: 16px; right: 16px; background: var(--surface); border: 1px solid var(--edge); border-radius: 6px; padding: 6px 12px; cursor: pointer; z-index: 5; }
+.pair { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; align-items: start; margin-top: 20px; }
+.pair.wide { grid-template-columns: 1fr; }
+@media (max-width: 900px) { .pair { grid-template-columns: 1fr; } }
+figure { margin: 0; }
+figcaption { font-size: 13px; color: var(--muted); margin-bottom: 8px; }
+figcaption b { color: var(--text); }
+.shot { width: 100%; border: 1px solid var(--rule); border-radius: 8px; display: block; }
+.shot.phone { max-width: 300px; }
+.crop { border: 1px solid var(--rule); border-radius: 8px; overflow: hidden; display: block; }
+.crop img { display: block; }
+.crop.list img { width: 340%; }
+.crop.chat img { width: 190%; margin-left: -55%; }
+.notes { margin: 16px 0 0; padding: 0; list-style: none; display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 8px 32px; }
+.notes li { padding-left: 18px; position: relative; font-size: 14px; }
+.notes li::before { content: ""; position: absolute; left: 0; top: 0.6em; width: 8px; height: 2px; background: var(--accent); }
+table { border-collapse: collapse; width: 100%; font-size: 14px; margin-top: 12px; }
+th, td { text-align: left; padding: 8px 16px 8px 0; border-bottom: 1px solid var(--rule); vertical-align: top; }
+th { color: var(--muted); font-weight: 500; }
+
+/* ---------- the mock: Quiet instrument ---------- */
+.mock { background: var(--page); border: 1px solid var(--rule); border-radius: 8px; overflow: hidden; font-size: 14px; line-height: 1.4; }
+.mock.split { display: grid; grid-template-columns: 340px 1fr; min-height: 620px; }
+.mock.phone { width: 320px; }
+.pane-list { background: var(--surface); border-right: 1px solid var(--rule); display: flex; flex-direction: column; }
+.band { display: flex; align-items: center; gap: 12px; padding: 12px 16px; }
+.band .name { font-weight: 700; font-size: 16px; }
+.tabs { display: flex; gap: 4px; margin-left: 4px; }
+.tabs span { padding: 4px 8px; border-radius: 5px; color: var(--muted); font-size: 13px; }
+.tabs .on { color: var(--text); background: var(--raised); }
+.band .spacer { flex: 1; }
+.icon { width: 18px; height: 18px; stroke: var(--muted); fill: none; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.fleet { padding: 0 16px 12px; color: var(--muted); font-size: 13px; display: flex; gap: 14px; flex-wrap: wrap; }
+.fleet b { font-weight: 600; color: var(--text); }
+.fleet .ask b { color: var(--ask); }
+.fleet .live b { color: var(--live); }
+.tier { padding: 14px 16px 6px; font-size: 13px; color: var(--muted); display: flex; gap: 8px; border-top: 1px solid var(--rule); }
+.tier b { color: var(--text); font-weight: 600; }
+.row { padding: 10px 16px 10px 13px; border-left: 3px solid transparent; }
+.row + .row { border-top: 1px solid var(--rule); }
+.row.ask { border-left-color: var(--ask); }
+.row.ready { border-left-color: color-mix(in srgb, var(--ask) 40%, transparent); }
+.row.open { background: var(--raised); }
+.row .t { display: flex; align-items: baseline; gap: 8px; }
+.row .title { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 0 1 auto; }
+.row .group { color: var(--muted); font-size: 13px; white-space: nowrap; }
+.row .right { margin-left: auto; color: var(--muted); font-size: 13px; white-space: nowrap; padding-left: 8px; }
+.row .s { color: var(--text); margin-top: 2px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.row .s.quiet { color: var(--muted); }
+.word { font-weight: 600; margin-right: 6px; }
+.word.ask { color: var(--ask); }
+.word.live { color: var(--live); }
+.word.plain { color: var(--muted); font-weight: 500; }
+.rec { color: var(--muted); font-size: 13px; margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.acts { display: flex; gap: 8px; align-items: center; margin-top: 8px; }
+.btn { border: 1px solid var(--edge); background: transparent; border-radius: 6px; padding: 5px 12px; font-weight: 500; font-size: 13px; display: inline-block; }
+.btn.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 600; }
+.btn.text { border-color: transparent; color: var(--accent); padding-left: 0; }
+kbd { font: 11px var(--mono); border: 1px solid var(--edge); border-bottom-width: 2px; border-radius: 4px; padding: 0 5px; color: var(--muted); }
+.steps { font-family: var(--mono); font-size: 12px; color: var(--muted); letter-spacing: 0.08em; }
+.steps i { font-style: normal; color: var(--accent); }
+.foot { margin-top: auto; padding: 10px 16px; border-top: 1px solid var(--rule); color: var(--muted); font-size: 12px; display: flex; gap: 16px; }
+
+.pane-chat { display: flex; flex-direction: column; min-width: 0; }
+.chat-band { display: flex; align-items: baseline; gap: 10px; padding: 14px 24px 10px; }
+.chat-band .title { font-size: 18px; font-weight: 700; }
+.readout { background: var(--lcd); color: var(--lcd-text); font: 12.5px var(--mono); padding: 9px 24px; display: flex; gap: 20px; align-items: center; }
+.readout .state { font-family: var(--sans); font-size: 13px; font-weight: 600; }
+.readout .state.ask { color: var(--ask); }
+.readout .state.live { color: var(--live); }
+.readout .cells { letter-spacing: 1px; }
+.readout .off { opacity: 0.3; }
+.readout .model { margin-left: auto; color: var(--accent); }
+.transcript { padding: 20px 24px; flex: 1; max-width: 68ch; }
+.me { background: var(--you); border-radius: 12px 12px 3px 12px; padding: 8px 14px; margin: 0 0 16px auto; width: fit-content; max-width: 80%; }
+.turn { color: var(--muted); font-size: 13px; display: flex; gap: 8px; align-items: center; margin: 0 0 12px; }
+.turn::after { content: ""; flex: 1; height: 1px; background: var(--rule); }
+.turn b { font-weight: 500; color: var(--text); }
+.toolrun { border-left: 2px solid var(--rule); margin: -4px 0 14px 4px; padding-left: 12px; font: 12.5px/1.7 var(--mono); color: var(--muted); }
+.toolrun span { color: var(--text); }
+.prose { font-size: 15.5px; line-height: 1.55; }
+.prose p { margin-bottom: 10px; }
+.prose code { background: var(--raised); border-radius: 4px; padding: 1px 5px; }
+.request { border-left: 3px solid var(--ask); background: var(--ask-wash); border-radius: 0 8px 8px 0; padding: 12px 16px; margin-top: 16px; }
+.request .head { font-weight: 600; color: var(--ask); }
+.request .line { margin-top: 4px; }
+.request .ev { color: var(--muted); font-size: 13px; margin-top: 6px; }
+.request .ev a { color: var(--accent); text-decoration: none; font-family: var(--mono); font-size: 12px; }
+.dock { padding: 12px 24px 16px; border-top: 1px solid var(--rule); }
+.box { border: 1px solid var(--edge); border-radius: 10px; background: var(--surface); padding: 10px 12px; }
+.box .ph { color: var(--muted); min-height: 22px; }
+.box .ctl { display: flex; align-items: center; gap: 14px; margin-top: 8px; color: var(--muted); font-size: 13px; }
+.box .ctl .spacer { flex: 1; }
+.toast { margin: 0 24px 12px; padding: 8px 12px; background: var(--raised); border-radius: 8px; font-size: 13px; display: flex; gap: 12px; }
+.toast .u { color: var(--accent); margin-left: auto; }
+
+.form h4 { margin: 0 0 4px; font-size: 16px; line-height: 1.35; }
+.opt { border: 1px solid var(--edge); border-radius: 8px; padding: 10px 12px; margin-top: 8px; }
+.opt b { font-weight: 600; }
+.opt .d { color: var(--muted); font-size: 13px; }
+.opt.pick { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+.badge { color: var(--accent); font-size: 12px; font-weight: 600; margin-left: 8px; }
+.dots { color: var(--muted); font-size: 13px; margin-bottom: 8px; }
+
+.phones { display: flex; gap: 24px; flex-wrap: wrap; align-items: flex-start; }
+.mock.phone .band { padding: 12px 14px; }
+.thumb { border-top: 1px solid var(--rule); background: var(--surface); padding: 10px 14px 14px; display: flex; gap: 10px; align-items: center; }
+.thumb .next { flex: 1; text-align: center; border: 1px solid var(--ask); color: var(--ask); border-radius: 8px; padding: 9px; font-weight: 600; }
+.swatches { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
+.sw { width: 132px; border: 1px solid var(--rule); border-radius: 8px; overflow: hidden; font-size: 12px; }
+.sw i { display: block; height: 40px; }
+.sw span { display: block; padding: 6px 8px; }
+pre.tui { background: var(--lcd); color: var(--lcd-text); padding: 14px 16px; border-radius: 8px; font: 12.5px/1.5 var(--mono); overflow-x: auto; margin: 8px 0 0; }
+pre.tui .a { color: var(--ask); } pre.tui .m { opacity: 0.6; }
+</style>
+</head>
+<body>
+<button class="toggle" onclick="const r=document.documentElement;r.dataset.scheme=r.dataset.scheme==='light'?'':'light'">Light / dark</button>
+<main>
+
+<h1>Hub web: Quiet instrument</h1>
+<p class="lede">A proposal for the web app's look and flow. Same capability as today. One instrument per screen, the readout strip; everything around it goes quiet.</p>
+<p>Based on five research passes (<code>agent-work/web-ux-research/</code>) and your four decisions: quiet look, plain words on the web, compact asks in the list, and turn summaries, act-and-advance and phone fixes in scope. The mockups use your real sessions from today's screenshots.</p>
+
+<h2>1. The list</h2>
+<p>Today every one of six requests carries an amber stripe, an amber glyph and a full amber line, and one open question takes half the list. The proposal gives each row one state word, lets the title win the line, and keeps amber to one mark.</p>
+<div class="pair">
+<figure>
+<figcaption><b>Today</b> · list pane at 1440 wide (the right pane is empty)</figcaption>
+<a class="crop list" href="../web-ux-research/shots/desk-list.png"><img src="../web-ux-research/shots/desk-list.png" alt="Current desktop list pane, cropped"></a>
+</figure>
+<figure>
+<figcaption><b>Proposed</b> · list pane</figcaption>
+<div class="mock"><div class="pane-list" style="border-right:0">
+  <div class="band"><span class="name">Hub</span><span class="tabs"><span class="on">Inbox</span><span>Board</span><span>Usage</span></span><span class="spacer"></span>
+    <svg class="icon" viewBox="0 0 20 20"><circle cx="9" cy="9" r="5.5"/><path d="M13.5 13.5 17 17"/></svg>
+    <svg class="icon" viewBox="0 0 20 20"><path d="M10 4v12M4 10h12"/></svg>
+    <svg class="icon" viewBox="0 0 20 20"><path d="M5 14V9a5 5 0 0 1 10 0v5l1.5 2h-13zM8.5 17.5h3"/></svg></div>
+  <div class="fleet"><span class="ask"><b>6</b> need you</span><span class="live"><b>1</b> working</span><span><b>2</b> quiet</span><span style="margin-left:auto">Codex 91% left</span></div>
+  <div class="tier"><b>Needs you</b> 6</div>
+  <div class="row ask">
+    <div class="t"><span class="title">Logistics Prospect Search</span><span class="group">plaza</span><span class="right">4m</span></div>
+    <div class="s"><span class="word ask">Asks</span>11 of 13 tickets are merged in draft PR #31; should the shipping-policy ticket (prospect-004) be built after its measurement came in under the go line?</div>
+    <div class="acts"><span class="btn">Answer</span><span class="muted" style="font-size:13px">3 questions</span></div>
+  </div>
+  <div class="row ready open">
+    <div class="t"><span class="title">Orchestrator Count Badge</span><span class="group">pi-agent-hub</span><span class="right">2m</span></div>
+    <div class="s"><span class="word ask">Ready</span>Hub and Rules are installed from the branch, merged with main. 2135 tests pass.</div>
+    <div class="rec">Recommends: Press q in the dashboard, run pi-hub, then /reload…</div>
+  </div>
+  <div class="row ready">
+    <div class="t"><span class="title">Data Quality Review</span><span class="group">plaza</span><span class="right">Plan · 4m</span></div>
+    <div class="s"><span class="word ask">Ready</span>All 8 tickets are in PR 30. Two features stay off until you decide.</div>
+    <div class="rec">Recommends: Read the "Rollout" and "Questions" sections of PR 30</div>
+  </div>
+  <div class="row ready">
+    <div class="t"><span class="title">Map Trail Mode</span><span class="group">homepage</span><span class="right">Execute · 13h</span></div>
+    <div class="s"><span class="word ask">Ready</span>All eight study fixes are built and tested in one PR.</div>
+  </div>
+  <div class="tier"><b>Working</b> 1</div>
+  <div class="row">
+    <div class="t"><span class="title">Fork · Terminal Parity</span><span class="group">pi-agent-hub</span><span class="right">now</span></div>
+    <div class="s quiet"><span class="word live">Working</span><span class="mono">bash mkdir -p /tmp/…</span></div>
+  </div>
+  <div class="tier"><b>Quiet</b> 2 <span style="margin-left:auto">1 unread ▸</span></div>
+  <div class="foot"><span><kbd>]</kbd> Next request</span><span><kbd>n</kbd> New</span><span><kbd>⌘K</kbd> Actions</span></div>
+</div></div>
+</figure>
+</div>
+<ul class="notes">
+<li><b>Words, not codes.</b> <code>RDY ASK BLK</code> become Ready, Asks, Blocked. The 8-character label column goes; the word leads the sentence.</li>
+<li><b>One amber mark per row.</b> The state word and the stripe. Prose is neutral text.</li>
+<li><b>Questions outrank handoffs.</b> Questions and blockers sort first with a full stripe; finished handoffs get a faint stripe.</li>
+<li><b>Title wins.</b> Model tag, repo count and worktree mark leave the row for the session summary. The step shows as a word (Plan, Execute) beside the age.</li>
+<li><b>Compact ask.</b> The question shows in two lines with one Answer button. The full form opens in the session.</li>
+<li><b>Visible navigation.</b> Inbox, Board, Usage as tabs. The fleet meter becomes labelled counts.</li>
+<li><b>Flat controls.</b> Only keyboard hints keep the keycap shape.</li>
+<li><b>Step nodes stay</b> on rows that have them, as today, under the title.</li>
+</ul>
+
+<h2>2. Desktop: the request opens beside the list</h2>
+<p>Today the right pane says "Choose a session from the list" while the question is squeezed into the list. Proposed: with nothing open, the right pane shows the first request with its full form. Looking at it does not count as opening the session; answering does.</p>
+<div class="pair wide">
+<figure>
+<figcaption><b>Proposed</b> · 1200 wide, nothing opened yet</figcaption>
+<div class="mock split">
+  <div class="pane-list">
+    <div class="band"><span class="name">Hub</span><span class="tabs"><span class="on">Inbox</span><span>Board</span><span>Usage</span></span></div>
+    <div class="fleet"><span class="ask"><b>6</b> need you</span><span class="live"><b>1</b> working</span><span><b>2</b> quiet</span></div>
+    <div class="tier"><b>Needs you</b> 6</div>
+    <div class="row ask open"><div class="t"><span class="title">Logistics Prospect Search</span><span class="right">4m</span></div><div class="s"><span class="word ask">Asks</span>11 of 13 tickets are merged in draft PR #31; should the shipping-policy ticket be built…</div></div>
+    <div class="row ready"><div class="t"><span class="title">Orchestrator Count Badge</span><span class="right">2m</span></div><div class="s"><span class="word ask">Ready</span>Hub and Rules are installed from the branch, merged with main.</div></div>
+    <div class="row ready"><div class="t"><span class="title">Data Quality Review</span><span class="right">Plan · 4m</span></div><div class="s"><span class="word ask">Ready</span>All 8 tickets are in PR 30. Two features stay off until you decide.</div></div>
+    <div class="row ready"><div class="t"><span class="title">Map Trail Mode</span><span class="right">Execute · 13h</span></div><div class="s"><span class="word ask">Ready</span>All eight study fixes are built and tested in one PR.</div></div>
+    <div class="foot"><span><kbd>]</kbd> Next request</span><span><kbd>⌘K</kbd> Actions</span></div>
+  </div>
+  <div class="pane-chat">
+    <div class="chat-band"><span class="title">Logistics Prospect Search</span><span class="muted">plaza</span></div>
+    <div class="readout"><span class="state ask">Asks you</span><span>CTX <span class="cells">▮▮▮<span class="off">▮▮▮▮▮</span></span> 38%</span><span class="model">fable5.2 medium</span></div>
+    <div class="transcript form">
+      <div class="dots">Question 1 of 3 · 004 Policy</div>
+      <h4>11 of 13 tickets are merged in draft PR #31; should the shipping-policy ticket (prospect-004) be built after its measurement came in under the go line?</h4>
+      <div class="opt pick"><b>Stop, keep the measurement</b><span class="badge">Recommended</span><div class="d">The go line was not met. Close the ticket with the measurement as its result.</div></div>
+      <div class="opt"><b>Build for Shopify, VTEX and Magento only</b><div class="d">The three platforms that cleared the line.</div></div>
+      <div class="opt"><b>Build for all platforms</b><div class="d">As first planned. Adds about two days.</div></div>
+      <div class="opt"><span class="muted">Type an answer</span></div>
+      <div class="acts" style="margin-top:16px"><span class="btn primary">Next question</span><span class="btn text">Add a note</span><span class="muted" style="margin-left:auto;font-size:13px"><kbd>1</kbd>–<kbd>3</kbd> choose · <kbd>Enter</kbd> next</span></div>
+    </div>
+  </div>
+</div>
+</figure>
+</div>
+<ul class="notes">
+<li><b>Full option text.</b> No cut labels; descriptions show.</li>
+<li><b>One filled button per screen.</b> Here it is Next question, then Send answers.</li>
+<li><b>Act and advance.</b> After Send, the next request loads here, with a receipt and Undo.</li>
+</ul>
+
+<h2>3. The session screen</h2>
+<p>Today a finished turn reads as "8 notes ›" and a long answer; tool calls live only under LOG, and the request card repeats the answer. Proposed: each turn gets one summary line, and the request becomes the turn's footer.</p>
+<div class="pair">
+<figure>
+<figcaption><b>Today</b> · session pane (open the image for the whole screen)</figcaption>
+<a class="crop chat" href="../web-ux-research/shots/desk-chat.png"><img src="../web-ux-research/shots/desk-chat.png" alt="Current session pane, cropped"></a>
+</figure>
+<figure>
+<figcaption><b>Proposed</b> · session pane</figcaption>
+<div class="mock"><div class="pane-chat">
+  <div class="chat-band"><span class="title">Orchestrator Count Badge</span><span class="muted" style="white-space:nowrap">orch-view-001</span><span style="margin-left:auto;white-space:nowrap" class="btn">Next request · 5</span></div>
+  <div class="readout"><span class="state ask">Ready</span><span>CTX <span class="cells">▮▮▮▮<span class="off">▮▮▮▮</span></span> 48%</span><span class="model">opus5.5 high</span></div>
+  <div class="transcript">
+    <div class="me">install it so I can test</div>
+    <div class="turn"><b>Worked 6m</b> · 41 tools · 8 notes ▾</div>
+    <div class="toolrun">bash <span>git merge main</span><br>bash <span>npm test</span><br>note <span>Tests pass; building the package.</span><br>bash <span>npm install -g …tgz</span><br><span class="muted">37 more ›</span></div>
+    <div class="prose">
+      <p><b>To test</b></p>
+      <p>1. Press <code>q</code> in the dashboard, then run <code>pi-hub</code>. Your sessions keep running.</p>
+      <p>2. Run <code>/reload</code> in each orchestrator session.</p>
+      <p>The branch is not pushed and has no PR. That waits until you have tested it.</p>
+    </div>
+    <div class="request">
+      <div class="head">Ready for you</div>
+      <div class="line">Recommends: press q in the dashboard, run pi-hub, then /reload each orchestrator session.</div>
+      <div class="ev">Evidence <a>…/agent-work/workflow-display-install.md</a> · Copy path</div>
+      <div class="acts"><span class="btn">Use as reply</span><span class="btn">Mark read</span></div>
+    </div>
+  </div>
+  <div class="dock"><div class="box"><div class="ph">Reply</div><div class="ctl"><span>/ Skills</span><span>Next: /review</span><span class="spacer"></span><span class="btn primary">Send</span></div></div></div>
+</div></div>
+</figure>
+</div>
+<ul class="notes">
+<li><b>Turn line.</b> "Worked 6m · 41 tools · 8 notes" folds notes and tool calls together, in order. Closed by default. Tool names and one argument only, never output.</li>
+<li><b>Request as footer.</b> It no longer repeats the answer. Evidence is a short link with Copy.</li>
+<li><b>Mark read moves to the request.</b> The strip above the composer goes; shortcuts sit inside the box as quiet text.</li>
+<li><b>Summary on demand.</b> WHERE, LOG and Details open from the readout, as on the phone today, so prose keeps a readable width.</li>
+<li><b>Readout unchanged in role.</b> State, context, model. It is the only recessed surface.</li>
+<li><b>Composer verbs stay.</b> Send when idle; Steer, Queue and Stop while working.</li>
+</ul>
+
+<h2>4. Phone</h2>
+<div class="phones">
+<figure>
+<figcaption><b>Today</b></figcaption>
+<img class="shot phone" src="../web-ux-research/shots/phone-list.png" alt="Current phone list">
+</figure>
+<figure>
+<figcaption><b>Proposed</b> · list</figcaption>
+<div class="mock phone"><div class="pane-list" style="border-right:0;min-height:600px">
+  <div class="band"><span class="name">Hub</span><span class="tabs"><span class="on">Inbox</span><span>Usage</span></span><span class="spacer"></span><svg class="icon" viewBox="0 0 20 20"><path d="M5 14V9a5 5 0 0 1 10 0v5l1.5 2h-13zM8.5 17.5h3"/></svg></div>
+  <div class="fleet"><span class="ask"><b>6</b> need you</span><span class="live"><b>1</b> working</span><span><b>2</b> quiet</span></div>
+  <div class="tier"><b>Needs you</b> 6</div>
+  <div class="row ask"><div class="t"><span class="title">Logistics Prospect Search</span><span class="right">4m</span></div><div class="s"><span class="word ask">Asks</span>11 of 13 tickets are merged in draft PR #31; should the shipping-policy ticket be built…</div><div class="acts"><span class="btn">Answer</span><span class="muted" style="font-size:13px">3 questions</span></div></div>
+  <div class="row ready"><div class="t"><span class="title">Orchestrator Count Badge</span><span class="right">2m</span></div><div class="s"><span class="word ask">Ready</span>Hub and Rules are installed from the branch, merged with main.</div></div>
+  <div class="row ready"><div class="t"><span class="title">Data Quality Review</span><span class="right">Plan · 4m</span></div><div class="s"><span class="word ask">Ready</span>All 8 tickets are in PR 30. Two features stay off until you decide.</div></div>
+  <div class="row ready"><div class="t"><span class="title">Map Trail Mode</span><span class="right">13h</span></div><div class="s"><span class="word ask">Ready</span>All eight study fixes are built and tested in one PR.</div></div>
+  <div class="thumb" style="margin-top:auto"><svg class="icon" viewBox="0 0 20 20"><circle cx="9" cy="9" r="5.5"/><path d="M13.5 13.5 17 17"/></svg><span class="next">Next request · 6</span><svg class="icon" viewBox="0 0 20 20"><path d="M10 4v12M4 10h12"/></svg></div>
+</div></div>
+</figure>
+<figure>
+<figcaption><b>Proposed</b> · answering</figcaption>
+<div class="mock phone"><div class="pane-chat" style="min-height:600px">
+  <div class="chat-band" style="padding:12px 14px 8px"><span class="muted">‹</span><span class="title" style="font-size:16px">Logistics Prospect Search</span></div>
+  <div class="readout" style="padding:8px 14px;gap:12px"><span class="state ask">Asks you</span><span>CTX 38%</span><span class="model">fable5.2</span></div>
+  <div class="transcript form" style="padding:14px">
+    <div class="dots">● ○ ○ &nbsp; 004 Policy</div>
+    <h4 style="font-size:15px">Should the shipping-policy ticket (prospect-004) be built after its measurement came in under the go line?</h4>
+    <div class="opt pick"><b>Stop, keep the measurement</b><span class="badge">Recommended</span><div class="d">The go line was not met.</div></div>
+    <div class="opt"><b>Build for Shopify, VTEX and Magento only</b></div>
+    <div class="opt"><b>Build for all platforms</b><div class="d">As first planned.</div></div>
+    <div class="opt"><span class="muted">Type an answer</span></div>
+  </div>
+  <div class="thumb"><span class="muted" style="font-size:13px">1 of 3 answered</span><span class="next" style="border-color:var(--accent);background:var(--accent);color:var(--on-accent)">Next question</span></div>
+</div></div>
+</figure>
+</div>
+<ul class="notes">
+<li><b>About six sessions fit</b> on a small phone, where two fit today with a question open.</li>
+<li><b>Next request at the thumb.</b> Search and New move down with it.</li>
+<li><b>One question per screen</b> with the send button docked and a count of answers.</li>
+<li><b>Back closes a sheet first.</b> Sheets with a handle can be dragged down.</li>
+<li><b>Chrome gives way.</b> Band and readout share one row while you scroll or type.</li>
+<li><b>Honest loading.</b> A failed read shows the reason and Retry. Type follows the phone's text size.</li>
+</ul>
+
+<h2>5. The rules behind it</h2>
+<table>
+<tr><th>Rule</th><th>Today</th><th>Proposed</th></tr>
+<tr><td>Recessed surface</td><td>Readout, plus inline code and paths as black bars</td><td>The readout only. Code sits on a soft tint.</td></tr>
+<tr><td>Raised keycap shape</td><td>About 17 per desktop screen</td><td>Keyboard hints only</td></tr>
+<tr><td>Filled button</td><td>Several, or none (New session)</td><td>Exactly one per screen</td></tr>
+<tr><td>Amber</td><td>Stripe, glyph, whole line, meter, counts</td><td>Stripe and state word</td></tr>
+<tr><td>Labels</td><td>11px bold tracked capitals in an 8ch column</td><td>Sentence-case words in muted text, no column</td></tr>
+<tr><td>Mono type</td><td>Codes, tags, counts, labels</td><td>Code, paths, model id and meter readings</td></tr>
+<tr><td>Type scale</td><td>8 sizes</td><td>5 sizes (12, 13, 15, 17, 20), 3 weights</td></tr>
+<tr><td>Icons</td><td>Text glyphs mixed with SVG</td><td>One stroke set, one size</td></tr>
+<tr><td>Dark surfaces</td><td>5 near-equal greys</td><td>3 clear steps; control edges at 3:1</td></tr>
+<tr><td>Light contrast</td><td>Success 3.75:1 and warning 4.46:1 on the band</td><td>Both above 4.5:1</td></tr>
+</table>
+<div class="swatches">
+<div class="sw"><i style="background:var(--page)"></i><span>Page</span></div>
+<div class="sw"><i style="background:var(--surface)"></i><span>Surface</span></div>
+<div class="sw"><i style="background:var(--raised)"></i><span>Selected</span></div>
+<div class="sw"><i style="background:var(--lcd)"></i><span>Readout</span></div>
+<div class="sw"><i style="background:var(--accent)"></i><span>Petrol: controls</span></div>
+<div class="sw"><i style="background:var(--ask)"></i><span>Amber: needs you</span></div>
+<div class="sw"><i style="background:var(--live)"></i><span>Green: live work</span></div>
+<div class="sw"><i style="background:var(--fault)"></i><span>Red: fault</span></div>
+</div>
+<p class="muted" style="margin-top:12px">Colour roles and the system typefaces stay as they are. The palette is the current one with the surfaces re-stepped. Use the Light / dark button at the top right.</p>
+
+<h2>6. Are plain words also better for the terminal?</h2>
+<p>You asked for this to be assessed. My answer: <b>partly</b>. Two of the three changes help the terminal; the third does not clearly help.</p>
+<table>
+<tr><th>Change</th><th>Terminal verdict</th><th>Why</th></tr>
+<tr><td>One glyph per meaning</td><td><b>Yes, strictly better</b></td><td><code>✓</code> means both "ready request" and "step complete" (<code>PL✓</code>); <code>◐</code> means both "waiting" and, in the web meter, the Active tier. The collision is the same in both places. Fixing it costs no width.</td></tr>
+<tr><td>Ready / Asks / Blocked for RDY / ASK / BLK</td><td><b>Mild gain, small cost</b></td><td>Easier to read. The label column is 6 cells; "Blocked" needs 7, so the 50-cell list loses one cell of prose, or the word becomes "Block". In a terminal the capitals also do a job the web does with type size: they mark the label.</td></tr>
+<tr><td>Dropping the label column, moving step shorts and model tag off the row</td><td><b>No</b></td><td>The terminal has one font and one size, so a fixed column is how rows stay scannable. Its rows already fit by a tested priority order.</td></tr>
+</table>
+<pre class="tui"><span class="m">today   </span> <span class="a">✓</span> Orchestrator Count B…  ⎇ ⧉2        2m
+<span class="m">        </span>   <span class="a">RDY</span>    Hub and Rules are installed…
+<span class="m">example </span> <span class="a">◆</span> Orchestrator Count B…  ⎇ ⧉2        2m
+<span class="m">        </span>   <span class="a">Ready</span>  Hub and Rules are installed…</pre>
+<p style="margin-top:12px">Recommendation: change the glyphs in both. Change the words on the web now, and try them in the terminal as a separate small ticket once you have lived with them on the web.</p>
+
+<h2>7. How it would be built</h2>
+<table>
+<tr><th>#</th><th>Ticket</th><th>What you get</th><th>Size</th></tr>
+<tr><td>1</td><td>Quiet surface</td><td>Flat controls, one filled button, sentence-case labels, amber budget, one icon set, re-stepped surfaces, contrast fixes. Mostly CSS. Every screen changes at once.</td><td>M</td></tr>
+<tr><td>2</td><td>Rows in words</td><td>New row anatomy, state words, single-meaning glyphs, labelled fleet counts, Inbox / Board / Usage tabs.</td><td>M</td></tr>
+<tr><td>3</td><td>Requests</td><td>Compact ask in the list, first request in the desktop right pane, questions above handoffs, act and advance.</td><td>M</td></tr>
+<tr><td>4</td><td>Turns</td><td>Turn summary line with tool names, request as turn footer, evidence link, summary on demand. Needs a small server change.</td><td>M</td></tr>
+<tr><td>5</td><td>Phone</td><td>Thumb dock, one question per screen, Back closes sheets, collapsing chrome, Retry, text size.</td><td>M</td></tr>
+<tr><td>6</td><td>Terminal glyphs</td><td>The glyph fix from section 6 in the terminal.</td><td>S</td></tr>
+<tr><td>later</td><td>Changed files view</td><td>Logged as <code>changes-001</code>, web and terminal.</td><td>L</td></tr>
+</table>
+<p style="margin-top:12px">Tickets 1 to 3 give most of the visible change. Each ticket ships alone and leaves the app usable.</p>
+
+<h2>8. What I still need from you</h2>
+<table>
+<tr><th>Question</th><th>My suggestion</th></tr>
+<tr><td>Does the ranking (questions above handoffs) apply to the terminal list too?</td><td>Yes. The order comes from one shared rule, and a split order would confuse.</td></tr>
+<tr><td>Does the desktop summary column go away in favour of opening from the readout?</td><td>Yes below 1440; keep it as an optional rail on very wide screens.</td></tr>
+<tr><td>After you act, should arriving at the next request count as opening it?</td><td>Yes, since you asked for it by acting. The passive preview in section 2 does not.</td></tr>
+<tr><td>Should the configured shortcut chips (such as "refresh name") show on every session?</td><td>Move them into the composer's quiet row.</td></tr>
+</table>
+
+</main>
+</body>
+</html>
