@@ -2578,7 +2578,7 @@
   plan_file: agent-work/history/20261207_web-parity-012_board_and_summary.md
   completed_at: '2026-12-07'
 - id: web-parity-013
-  status: pending
+  status: done
   title: Folded unread cue
   subtitle: Folded web tiers show unread count
   description: "Folded ACTIVE and QUIET tier headings on the web show the dashboard's\
@@ -2590,6 +2590,8 @@
   discovered_from: web-parity-012
   references:
   - agent-work/plans/web-parity-012.md
+  plan_file: agent-work/history/20261207_web-parity-013_folded_unread_cue.md
+  completed_at: '2026-12-07'
 - id: web-parity-014
   status: superseded
   title: Flaky parse test
@@ -2603,3 +2605,13 @@
   references:
   - test/web-markdown.test.ts
   - .githooks/pre-push
+- id: audit-011
+  status: pending
+  title: Lock recovery race
+  subtitle: Dead lock recovery owner file race
+  description: The json-store test contenders recovering one dead lock never share
+    the critical section failed once in a full run with ENOENT writing the owner file
+    inside state.lock; it passed 15 times alone.
+  priority: 3
+  created_at: '2026-12-07'
+  discovered_from: web-parity-013

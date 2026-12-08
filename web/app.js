@@ -1279,6 +1279,7 @@ function syncListView(root) {
   const openCard = openStepper();
   const parts = [["empty", empty, empty && (() => h("p", { class: "empty" }, empty))]];
   const groups = [];
+  const sep = () => [" ", h("span", { class: "sep", "aria-hidden": "true" }, "·"), " "];
   for (const tier of sections) {
     // As the dashboard's headings: the requests of the section's subagents the reader cannot see.
     // A folded tier shows no micro rows, so every child request is hidden.
@@ -1287,7 +1288,6 @@ function syncListView(root) {
     if (tier.repo !== undefined) {
       // A repository's heading in the dashboard's words: its name and listed parents, how many ask, and hidden child requests.
       const asks = tier.sessions.filter((session) => session.attention).length;
-      const sep = () => [" ", h("span", { class: "sep", "aria-hidden": "true" }, "·"), " "];
       parts.push([`head:${tier.tier}`, JSON.stringify([tier.repo, tier.sessions.length, asks, hidden]), () => h("h2", { class: "tier-head repo-head", "data-focus": `repo:${tier.tier}`, tabIndex: -1 }, tier.repo || "—", " ", h("span", { class: "tier-count" }, String(tier.sessions.length)),
         asks ? [sep(), h("span", { class: "tier-count request" }, `${asks} needs you`)] : undefined,
         hidden > 0 ? [sep(), childCue()] : undefined)]);
@@ -1299,8 +1299,11 @@ function syncListView(root) {
     const collapsible = !filtering() && tier.tier !== "needs-you" && tier.tier !== "new";
     const collapsed = folded(tier.tier);
     const tone = TIER_TONES[tier.tier];
-    const label = () => [TIER_LABELS[tier.tier], h("span", { class: `tier-count${tone ? ` ${tone}` : ""}` }, String(tier.sessions.length)), childCue()];
-    parts.push([`head:${tier.tier}`, JSON.stringify([collapsible, collapsed, tier.sessions.length, hidden]), collapsible
+    // As the dashboard's folded ACTIVE and QUIET headings: the unread sessions the fold hides.
+    const unread = collapsed && (tier.tier === "active" || tier.tier === "quiet") ? tier.sessions.filter((session) => session.unread).length : 0;
+    const label = () => [TIER_LABELS[tier.tier], h("span", { class: `tier-count${tone ? ` ${tone}` : ""}` }, String(tier.sessions.length)),
+      hidden > 0 ? [sep(), childCue()] : undefined, unread > 0 ? [sep(), h("span", { class: "tier-count request" }, `◐ ${unread} unread`)] : undefined];
+    parts.push([`head:${tier.tier}`, JSON.stringify([collapsible, collapsed, tier.sessions.length, hidden, unread]), collapsible
       ? () => h("button", { class: "tier-head", type: "button", "data-tier": tier.tier, "data-focus": `tier:${tier.tier}`, "aria-expanded": String(!collapsed), onclick: () => {
           if (collapsed) state.collapsed.delete(tier.tier); else state.collapsed.add(tier.tier);
           render();
