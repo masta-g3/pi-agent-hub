@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { actionDetail, actionTool, CONVERSATION_TOOLS } from "./tool-action.js";
 
 /**
  * Every role the reader produces. The bridge's response check accepts exactly these, so a new role is added here once.
@@ -16,7 +17,19 @@ export interface ConversationItem {
   interim?: true;
   /** When Pi recorded the message, in epoch milliseconds. Absent from extensions that predate it. */
   at?: number;
+  /**
+   * Only for a reader that asked for tool lines: the work tool calls the agent made from this item up to its next text,
+   * in order, each a name and one short argument, never output. Absent from extensions that predate them.
+   */
+  tools?: ToolLine[];
+  /** Tool calls in that run whose lines were not sent, past `TOOL_LINES_MAX`. */
+  moreTools?: number;
 }
+
+export interface ToolLine { tool: string; detail?: string }
+
+/** Tool lines one item carries; the rest are only counted. */
+export const TOOL_LINES_MAX = 30;
 
 export interface ConversationPage {
   branchId: string;
@@ -136,9 +149,7 @@ export function lastAssistantText(branch: readonly unknown[], maxChars: number):
     if (record(entry) && entry.type === "message" && record(entry.message) && entry.message.role === "user") return undefined;
     if (!record(entry) || entry.type !== "message" || !record(entry.message) || entry.message.role !== "assistant" || entry.message.stopReason === "pending") continue;
     const content = entry.message.content;
-    const body = conversationText(typeof content === "string" ? content : Array.isArray(content)
-      ? content.filter((block) => record(block) && block.type === "text" && typeof block.text === "string").map((block) => block.text).join("\n")
-      : "").trim();
+    const body = conversationText(typeof content === "string" ? content : Array.isArray(content) ? textOf(content) : "").trim();
     if (!body) continue;
     const chars = [...body];
     return chars.length <= maxChars ? body : `${chars.slice(0, maxChars).join("")}…`;
@@ -155,14 +166,55 @@ export function questionCallArguments(branch: readonly unknown[], toolCallId: st
   }
 }
 
-/** Projects only the supplied active branch. It never reads or mutates Pi session files. */
+function textOf(blocks: readonly unknown[]): string {
+  return blocks.filter((block) => record(block) && block.type === "text" && typeof block.text === "string").map((block) => (block as { text: string }).text).join("\n");
+}
+
+/** A message's blocks cut where text follows a tool call: each part is its text and the tool calls after it, in block order. */
+function messageParts(content: readonly unknown[]): { text: string; calls: RecordValue[] }[] {
+  const parts: { blocks: unknown[]; calls: RecordValue[] }[] = [{ blocks: [], calls: [] }];
+  for (const block of content) {
+    if (!record(block)) continue;
+    if (block.type === "text" && typeof block.text === "string") {
+      if (parts.at(-1)!.calls.length) parts.push({ blocks: [], calls: [] });
+      parts.at(-1)!.blocks.push(block);
+    } else if (block.type === "toolCall" && typeof block.name === "string" && !CONVERSATION_TOOLS.has(block.name)) parts.at(-1)!.calls.push(block);
+  }
+  return parts.map((part) => ({ text: textOf(part.blocks), calls: part.calls }));
+}
+
+function addTools(target: ConversationItem, calls: readonly RecordValue[], cwd: string | undefined): void {
+  for (const call of calls) {
+    if ((target.tools?.length ?? 0) >= TOOL_LINES_MAX) { target.moreTools = (target.moreTools ?? 0) + 1; continue; }
+    const tool = actionTool(call.name as string);
+    if (!tool) { target.moreTools = (target.moreTools ?? 0) + 1; continue; }
+    const detail = actionDetail(call.name as string, call.arguments, cwd);
+    (target.tools ??= []).push({ tool, ...(detail ? { detail } : {}) });
+  }
+}
+
+/**
+ * Projects only the supplied active branch. It never reads or mutates Pi session files. With `tools`, items also carry
+ * the agent's tool lines (name and one short argument, never output); without it the page is the notes-only projection
+ * the terminal's Conversation view reads.
+ */
 export function readConversation(
   branch: readonly unknown[],
-  options: { branchId: string; before?: string; limit?: number },
+  options: { branchId: string; before?: string; limit?: number; tools?: boolean; cwd?: string },
 ): ConversationPage {
   const items: ConversationItem[] = [];
   const pending = new Map<string, Question[]>();
   const push = (value: ConversationItem | undefined) => { if (value) items.push(value); };
+  /** Tool calls attach to the agent's note they follow; a run with no note before it gets one empty note of its own. */
+  const pushTools = (id: string, calls: readonly RecordValue[], at: number | undefined) => {
+    if (!calls.length) return;
+    let target = items.at(-1);
+    if (target?.role !== "assistant" || !target.interim) {
+      target = { id, role: "assistant", text: "", interim: true, ...(at === undefined ? {} : { at }) };
+      items.push(target);
+    }
+    addTools(target, calls, options.cwd);
+  };
   for (const entry of branch) {
     if (record(entry) && entry.type === "compaction" && typeof entry.id === "string") {
       const stamp = typeof entry.timestamp === "string" ? Date.parse(entry.timestamp) : NaN;
@@ -177,13 +229,26 @@ export function readConversation(
     if (message.role === "user" || message.role === "assistant") {
       if (message.stopReason === "pending") continue;
       const content = message.content;
-      const body = typeof content === "string" ? content : Array.isArray(content)
-        ? content.filter((block) => record(block) && block.type === "text" && typeof block.text === "string").map((block) => block.text).join("\n")
-        : "";
-      const said = item(entry.id, message.role, body, at);
       const working = message.role === "assistant" && Array.isArray(content)
         && content.some((block) => record(block) && block.type === "toolCall" && block.name !== "ask_user_question");
-      push(said && working ? { ...said, interim: true } : said);
+      if (options.tools && message.role === "assistant" && Array.isArray(content)) {
+        // Text and tool calls in the order the blocks have, so a fold never shows a tool before the note it followed.
+        // The first text keeps `<entryId>`, as the notes-only page names it; later texts are `<entryId>:t<n>`.
+        const id = entry.id;
+        // A reply that only hands off or asks is the turn's answer, not a note on the way to work.
+        const working = content.some((block) => record(block) && block.type === "toolCall" && typeof block.name === "string" && !CONVERSATION_TOOLS.has(block.name));
+        let texts = 0;
+        messageParts(content).forEach((part, index) => {
+          const said = part.text.trim() ? item(texts ? `${id}:t${texts}` : id, "assistant", part.text, at) : undefined;
+          if (said) texts += 1;
+          push(said && working ? { ...said, interim: true } : said);
+          pushTools(`${id}:w${index}`, part.calls, at);
+        });
+      } else {
+        const body = typeof content === "string" ? content : Array.isArray(content) ? textOf(content) : "";
+        const said = item(entry.id, message.role, body, at);
+        push(said && working ? { ...said, interim: true } : said);
+      }
       if (message.role !== "assistant" || !Array.isArray(content)) continue;
       for (const block of content) {
         if (!record(block) || block.type !== "toolCall" || block.name !== "ask_user_question" || typeof block.id !== "string") continue;

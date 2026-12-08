@@ -67,7 +67,7 @@ export async function runWeb(options: { port?: number } = {}): Promise<void> {
     staticDir: webAssetsDir(),
     sessions: () => controller.snapshot().sessions,
     loadState: loadSessionInteractionState,
-    loadConversation: (target, options) => loadSessionConversation(target, { ...options, limit: 20 }),
+    loadConversation: (target, options) => loadSessionConversation(target, { ...options, limit: 20, tools: true }),
     submitAnswer: submitSessionAnswer,
     sendMessage: sendSessionMessage,
     stop: stopSessionRun,

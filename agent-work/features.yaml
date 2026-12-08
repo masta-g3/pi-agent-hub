@@ -2680,7 +2680,7 @@
   - agent-work/decks/web-quiet-instrument.html
   - agent-work/web-ux-research/SYNTHESIS.md
 - id: web-quiet-004
-  status: pending
+  status: done
   title: Turn summary
   subtitle: Turn line with tool names
   description: Give each transcript turn a folded line with time worked, tool names
@@ -2693,6 +2693,8 @@
   references:
   - agent-work/decks/web-quiet-instrument.html
   - agent-work/web-ux-research/SYNTHESIS.md
+  plan_file: agent-work/history/20261208_web-quiet-004_turn_summary.md
+  completed_at: '2026-12-08'
 - id: web-quiet-005
   status: pending
   title: Phone flow
@@ -2731,3 +2733,13 @@
   priority: 3
   created_at: '2026-12-08'
   discovered_from: web-quiet-001
+- id: docs-001
+  status: pending
+  title: Split web entry
+  subtitle: Split oversized web docs paragraph
+  description: Split the single 45 KB web paragraph in docs/STRUCTURE.md into per-topic
+    sub-bullets, as web-quiet-001 did for the Web page look entry, so parallel tickets
+    stop conflicting on one line.
+  priority: 3
+  created_at: '2026-12-08'
+  discovered_from: web-quiet-004
