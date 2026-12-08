@@ -1,33 +1,110 @@
-# orch-view-001: Orchestrator run display
+**Feature:** orch-view-001 → Orchestrator run display
+**Session:** 01a24ef5-fbfe-7701-a771-0b8cd33e4de1
+**Worktree:** /Users/manager/.local/share/agent-worktrees/orch-view-001-a9a080903ba9/hub (branch `orch-view-001`) and …/rules (branch `orch-view-001`); record `/Users/manager/.local/share/agent-worktrees/orch-view-001-a9a080903ba9/worktree.json`
+**Start branch:** hub `main`, rules `main`
+**PR target:** hub `main`, rules `main`
 
-Design: `agent-work/decks/orchestration-display.html`. 
+Design: `agent-work/decks/orchestration-display.html`.
+
+## Status
+
+The display, the producer fields, the stall config and the sub-step renames are built, committed and installed on both branches (hub 11 commits ahead of main, rules 3). This plan finishes the ticket for merge: remove Hub's hard-coded step names, catch up with main, verify, and open the PRs.
 
 ## Decisions
 
 - Badge `⊛done/total` (accent) after the title marks an orchestrator in every state. It replaces the muted orchestration glyph and, on title rows, `↳N`.
-- Row line 2 (RUN): a gauge plus one exception: parked > runner failed > over its step limit > slowest active > merged.
-- Gauge: squares, one cell per ticket in a fixed order: committed (text), active by step (accent), over limit (warning `▲`), failed (error `×`), queued (dim `□`).
-- `×N` on the owner row counts errored descendant subagents. It is a count only and never promotes the owner.
-- Age on an orchestrator row is the time since the last ticket move, not stateSince.
-- Stall limits per step short, overridable in `config.json` `dashboard.stallMinutes`. Defaults: PL 30, EX 45, RV 45, RF 30, CM 15 (raised after one observed hour: review took 19–48m, reflect 3–28m).
-- Card: a RUN line (gauge, count, PR), STEPS counts, DOING, BLOCKED, then a TICKETS table (step, time in step, runner DOING), with committed and queued tickets folded. NOW, SUB, TIX and the run stepper are dropped for orchestrators.
-- Producer (Rules `set_orchestration`): the extension stamps `since` whenever a ticket's state or step changes. Adds optional `blocker` (≤60 chars) per ticket and optional `prState` (`open` | `checks-failed` | `merged`).
-- Hub overlays a runner child's live step (and its since) when it is fresher than the producer's.
-- Web parity is out of scope for this ticket.
+- Row line 2 (RUN): a gauge plus one named ticket: parked > runner failed > the stalled ticket longest over its limit > slowest open > all committed (`◆ #N merged` only when the producer reports the PR merged).
+- Gauge: squares, one cell per ticket: committed (text), active by step (accent), over limit (warning `▲`), failed or parked (error `×`), queued (dim `□`). Too narrow for a cell each: each kind takes its share, at least one cell when present.
+- `×N` counts errored descendant subagents on fleet and board rows. It is a count only and never promotes the owner.
+- An orchestrator row's age is the last ticket move, not the agent's own activity.
+- Stall limits per step short, overridable in `config.json` `dashboard.stallMinutes`. Defaults PL 30, EX 45, RV 45, RF 30, CM 15 (one observed hour: review 19–48m, reflect 3–28m). A stall is a warning tone only: never a request, never NEEDS YOU, never a notification.
+- Card: RUN (gauge, count, PR), STEPS, DOING, BLOCKED, then TICKETS (step, time in step, runner DOING), with committed and queued tickets folded. No run stepper, TIX, NOW or SUB for orchestrators.
+- Producer (Rules `set_orchestration`): stamps each ticket's `since` when its state or step changes; optional `blocker` (≤60) and `prState` (`open` | `checks-failed` | `merged`). The run lens carries `tickets` and `pr`.
+- A live runner whose heartbeat is newer than the ticket's `since` and reports a later step names the step; its time in that step stays blank.
+- Sub-steps (Rules): Plan `inspect · scope · draft · audit · revise · ◇ confirm`; Execute phases only (no accept gate); Review `audit · fix · ◇ accept`; Reflect `audit · update`; Commit `archive · record · push`. Every critic launch moves its step to `audit`; the critic pass shows once, as the stepper's `pass`.
+- **New in this plan:** step names are producer-owned in Hub. The step order comes from the orchestrator's own entry: Rules already publishes `steps` (ordered, with shorts) beside the lens-only orchestration entry, and Hub keeps it as the run's step order. Without that order Hub keeps ticket call order and never infers that a runner is ahead. `dashboard.stallMinutes` keys are any step short that a run step can carry (1–4 characters, matching the parsed run `step`); a key no producer sends never matches. Values must be whole minutes above 0. The five defaults stay for the shorts Rules uses today.
+- Web parity is out of scope.
 
-## Checklist
+## Approach: producer-owned step order
 
-- [x] Rules: stamp `since`, accept `blocker` and `prState`, tests, README
-- [x] Hub types and heartbeat parse: ticket details and PR
-- [x] Hub render model: run view (cells, worst, failed children, last progress), stall config
-- [x] Hub layout: title badge, RUN gauge line, one-line tail, card table, board recap, runner micro rows
-- [x] Tests, typecheck, full test suite, package check
-- [x] Docs: STRUCTURE.md, AGENTS.md marker wording, CONFIG.md stallMinutes
-- [x] Render the live fleet through the branch build at several widths and compare against the deck
+Today `src/core/run-view.ts` has `STEP_ORDER = ["PL","EX","RV","RF","CM"]`, used to (1) decide whether a runner is ahead of the producer, (2) sort STEPS counts and (3) order the gauge's active cells (`gaugeOrder()`, called by `runGauge()` in `src/tui/layout.ts`). Config validation rejects any key outside the five defaults.
 
-## Validation
+Rules' `withWorkflowDefinition()` already writes `steps` (the workflow definition, in order) on every entry, including the lens-only orchestration entry. `parseWorkflowEntry()` drops them for a lens-only entry. Keep them as the run's order:
 
-- Hub: `npm test` 2045 pass; `npm run package:check` passes. Rules: workflow runtime node tests 54 pass; `pytest tests/test_workflow_runtime.py` passes.
-- The live fleet was rendered through the branch build at 50, 80, 100, 131 and 140 columns (fleet, docked, board, expanded runners). Today's heartbeats come from the installed Rules extension, so they carry no ticket times; the branch falls back to nodes and ids as designed. Times, stalls, titles and BLOCKED appear once orchestrators run the new Rules extension.
-- Code critic: 7 findings, all fixed: a false "merged" label, stale runner overlay, compressed gauge bounds and its queued look, stalled-first ranking, age reset on open, long-id exception, and board `↳N`/`×N` markers.
-- AGENTS.md has no orchestration-marker rule; nothing to change there.
+```ts
+// heartbeat.ts parseWorkflowEntry(), lens-only branch
+const steps = parseWorkflowSteps(value.steps);
+return lens ? { lens: steps && lens.run ? { ...lens, run: { ...lens.run, stepOrder: steps.map(s => s.short) } } : lens } : undefined;
+
+// run-view.ts
+const rank = (step?: string) => { const i = step ? order.indexOf(step) : -1; return i < 0 ? order.length : i; };
+// runner ahead: only when order is known and both steps are in it and rank(runner) > rank(ticket)
+// RunView.steps: sorted by rank, unknown last, stable
+// gaugeOrder(tickets, order): active cells by rank; runGauge passes run.stepOrder
+// config: keys 1–4 chars (same bound as parsed run steps), whole minutes > 0
+```
+
+`stepOrder` rides the existing lens `run` object, so the registry, heartbeat and render model carry it without new plumbing. Older heartbeats without it keep ticket order and the producer's step.
+
+## Reuse
+
+- `src/core/run-view.ts` `runView()`, `gaugeOrder()`: read `run.stepOrder`; no new module.
+- `src/core/heartbeat.ts` `parseWorkflowEntry()` / `parseWorkflowSteps()`: already parse the producer's ordered steps; keep them for the lens-only entry.
+- `src/tui/layout.ts` `runGauge()`: the only caller of `gaugeOrder()`.
+- `src/core/config.ts` `validateConfig()` / `effectiveStallMinutes()`: relax the key check only.
+- Worktree helper `$SKILLS_ROOT/_lib/worktrees.sh` for state and closeout; `gh pr create` per repo.
+
+## Context files
+
+- **Core:** `src/core/run-view.ts`, `src/core/heartbeat.ts`, `src/core/types.ts`, `src/tui/layout.ts`, `src/core/config.ts`, `test/run-view.test.ts`, `test/config.test.ts`, `docs/CONFIG.md`, `docs/STRUCTURE.md`.
+- **Reference:** `AGENTS.md` (producer-owned workflow vocabulary), `docs/DEVELOPMENT.md` (validation; no concurrent `npm test` and `package:check`), `../rules/README.md` (`set_orchestration`).
+
+## Implementation Phases
+
+### Phase 1: Step order
+
+- [ ] Test first in `test/run-view.test.ts`: with `stepOrder` `["A","B","C"]` and tickets in steps `C`, `A`, STEPS lists `A` before `C` and the gauge's active cells follow the same order; a live runner reporting `B` over a ticket at `A` is ahead; without `stepOrder` the runner is not ahead and the ticket keeps its step; an unknown step sorts last. Update the existing runner-ahead case to pass the order.
+- [ ] Test first in `test/run-view.test.ts` (heartbeat parse): a lens-only entry with `steps` gives `lens.run.stepOrder`; without `steps` the run has none.
+- [ ] Add `stepOrder?: string[]` to `WorkflowLensRun`; set it in `parseWorkflowEntry()`; accept it in `parseLensRun()` for registry and heartbeat round trips.
+- [ ] Use it in `runView()`, `gaugeOrder()` and `runGauge()`; remove `STEP_ORDER`.
+- [ ] Test first in `test/config.test.ts`: `stallMinutes: { XX: 5 }` loads and a run ticket in step `XX` past 5 minutes is stalled; `{ RV: 0 }`, `{ RF: 2.5 }`, a blank key and a key over 4 characters fail with an error naming `dashboard.stallMinutes`.
+- [ ] Relax the key check in `validateConfig()` to 1–4 characters; update its error text.
+- [ ] Update `docs/CONFIG.md` (`stallMinutes` keys, `run.stepOrder`) and `docs/STRUCTURE.md` (`runView()` order source).
+- [ ] `npm run typecheck`; focused tests pass.
+
+### Phase 2: Catch up
+
+- [ ] Merge `main` into hub `orch-view-001` (1 new commit, f3600ba) and resolve any conflict keeping both sides.
+- [ ] Confirm rules `orch-view-001` is current with `main`.
+
+### Phase 3: Verify
+
+- [ ] Hub `npm test`, then `npm run package:check` (not concurrently).
+- [ ] Rules: `node --experimental-strip-types --test tests/workflow_runtime.test.mjs` and `uv run pytest -q` (with `PI_AGENT_HUB_PRIMARY_CWD` and `PI_AGENT_HUB_FORK_COMPACT` unset).
+- [ ] Render the live fleet through the branch build at 50, 80 and 131 columns and the board at 140; check every line fits the pane and no frame exceeds its height.
+- [ ] Pack the branch to a tarball in the worktree's parent directory. Reinstall globally only with your approval.
+
+### Phase 4: Pull requests
+
+- [ ] Code critic pass on the final diff; fix clear, high-impact findings.
+- [ ] Remove `agent-work/workflow-display-install.md` from the branch (install notes are not durable docs) and confirm no stray artifacts.
+- [ ] Record `awaiting-merge` on the worktree record.
+- [ ] Push both branches; open one PR each with `gh pr create --base main` (use `write-pr`). The Hub PR links the Rules PR: Hub reads the new fields but works without them.
+
+## Acceptance Criteria
+
+- [ ] Both branches contain the latest `main` and merge without conflicts. *(Phase 2; `git merge-tree` / PR mergeable state.)*
+- [ ] Hub has no built-in list of step names: step order comes from the producer's `steps`, unknown steps sort last, a runner is ahead only under a known order, and `stallMinutes` accepts any 1–4 character step short (a custom key stalls a matching ticket) while rejecting non-whole or non-positive minutes. *(Phase 1 tests; `rg 'STEP_ORDER' src` finds nothing.)*
+- [ ] Hub `npm test` and `npm run package:check` pass; Rules node tests and pytest pass. *(Phase 3.)*
+- [ ] Rendering the live fleet with the branch build at 50, 80 and 131 columns and the board at 140 keeps every line inside the pane. *(Phase 3 width check.)*
+- [ ] One PR per repository targets `main`. *(Phase 4; `gh pr view`.)*
+
+## Discovered Work
+
+- Workflow sessions: badge, gauge, time in step and stall for every workflow step; Rules stamps `stepSince` (next ticket).
+- Web parity for the orchestrator display and the workflow-session version (separate ticket).
+
+## Reflection Candidates
+
+- `AGENTS.md` dashboard rules: the orchestrator badge replaces the muted marker; stalls are display-only.
+- `docs/FEATURES.md` orchestrator section already updated; recheck after Phase 1.
