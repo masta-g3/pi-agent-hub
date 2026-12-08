@@ -273,12 +273,12 @@ The producer owns step order, ids, short codes, and optional labels. `activeStep
 
 The web app draws the same stepper, fitted by the server: a list row leads with it under the step's name and leaves the step out of its title, and the summary shows the fitted nodes above DOING, wrapping between nodes; a lens without a workflow position keeps its stages on the summary's WHERE, and a lens `run` takes the stepper's place in both, as the run's fitted line on the row and every node in the summary. The summary folds `LOG` behind a key.
 
-The producer chooses the node and list wording; Hub draws any label the same way. Rules, for example, publishes Execute's plan phases as nodes with an `accept` gate for the plan's acceptance criteria and the active phase's tasks as `TASKS`; Plan's questions and critic pass as `DRAFT`; Review's findings as `FOUND` and Reflect's candidates as `CANDS` (both reported by the agent); and a completed Commit keeps its closeout list:
+The producer chooses the node and list wording; Hub draws any label the same way. Rules, for example, publishes Execute's plan phases as nodes and the active phase's tasks as `TASKS`; Plan's plan facts and questions as `DRAFT`, with the critic pass as the stepper's `pass`; Review's findings as `FOUND` and Reflect's candidates as `CANDS` (both reported by the agent); and a completed Commit keeps its closeout list:
 
 ```json
 "lens": {
   "doing": "Commit complete",
-  "stages": [{ "label": "archive", "state": "done" }, { "label": "commit", "state": "done" }],
+  "stages": [{ "label": "archive", "state": "done" }, { "label": "record", "state": "done" }],
   "list": {
     "label": "CLOSE",
     "head": "2 commits",
