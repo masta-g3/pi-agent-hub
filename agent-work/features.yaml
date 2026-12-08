@@ -2625,3 +2625,13 @@
   created_at: '2026-12-06'
   plan_file: agent-work/history/20261207_orch-view-001_orchestrator_run_display.md
   completed_at: '2026-12-07'
+- id: test-isolation-002
+  status: pending
+  title: Web Check Isolation
+  subtitle: Browser checks ignore live Hub env
+  description: npm run test:web clears inherited PI_AGENT_HUB_*, PI_TMUX_SUBAGENTS_*
+    and PI_SUBAGENT_* variables like npm test does, so a run inside a Hub session
+    cannot reach live state.
+  priority: 3
+  created_at: '2026-12-02'
+  plan_file: agent-work/plans/test-isolation-002.md
