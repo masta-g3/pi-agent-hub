@@ -2724,6 +2724,7 @@
   references:
   - agent-work/decks/web-quiet-instrument.html
   - agent-work/web-ux-research/SYNTHESIS.md
+  plan_file: agent-work/plans/web-quiet-006.md
 - id: web-035
   status: pending
   title: CSS parse check
