@@ -5295,6 +5295,48 @@ check("tier and repo headings show hidden child requests; SUB hides over open mi
   assert.ok(box.height >= 44, `heading height ${box.height}`);
 });
 
+check("a folded ACTIVE or QUIET heading counts its unread sessions after its hidden child requests", async (page) => {
+  const kid = (id, parentId, extra = {}) => session(id, { kind: "subagent", parentId, status: "running", agentName: `kid-${id}`, piSessionId: undefined, interaction: undefined, ...extra });
+  reset([
+    // QUIET: one turn ended unread, one idle and read.
+    session("q1", { title: "Quiet unread", status: "waiting" }),
+    session("q2", { title: "Quiet read", status: "idle" }),
+    // ACTIVE: an unread parent kept active by its running child, and a running parent.
+    session("a1", { title: "Active unread", status: "waiting" }),
+    kid("ak", "a1"),
+    kid("ak2", "a1"),
+    session("a2", { title: "Active running", status: "running" }),
+    session("n1", { title: "Needs me", status: "waiting", ...attention("question", "rn1", "Ship?") }),
+  ]);
+  await open(page);
+  const text = (locator) => locator.evaluate((head) => head.textContent.replace(/\s+/gu, " ").trim());
+  const quiet = page.locator('.tier-head[data-tier="quiet"]');
+  const active = page.locator('.tier-head[data-tier="active"]');
+  const needs = page.locator('.tier-head[data-tier="needs-you"]');
+  await quiet.waitFor();
+  // QUIET starts folded and names its unread session; ACTIVE is open, so its rows say it.
+  assert.match(await text(quiet), /^QUIET ?2 · ◐ 1 unread/u);
+  assert.equal(await quiet.locator(".tier-count.request").textContent(), "◐ 1 unread");
+  assert.doesNotMatch(await text(active), /unread/u);
+  assert.doesNotMatch(await text(needs), /unread/u);
+  // Folded ACTIVE shows it too, after its hidden child requests.
+  await active.click();
+  await assertSoon(async () => assert.match(await text(active), /^ACTIVE ?2 · ◐ 1 unread/u));
+  change(() => { world.sessions = world.sessions.map((row) => row.id === "ak" ? { ...row, status: "waiting", ...attention("blocked", "rak", "Which CDN?") } : row); });
+  await assertSoon(async () => assert.match(await text(active), /^ACTIVE ?2 · \?1 child · ◐ 1 unread/u));
+  // Unfolded, the rows show their state and the cue goes.
+  await active.click();
+  await assertSoon(async () => assert.doesNotMatch(await text(active), /unread/u));
+  // A filter shows every match, so no heading is folded.
+  await searchFor(page, "Quiet");
+  await assertSoon(async () => assert.doesNotMatch(await text(quiet), /unread/u));
+  await removeChip(page, "Search: Quiet");
+  await assertSoon(async () => assert.match(await text(quiet), /◐ 1 unread/u));
+  // A read session drops out without a reload.
+  change(() => { world.sessions = world.sessions.map((row) => row.id === "q1" ? { ...row, status: "idle", acknowledgedAt: Date.now() } : row); });
+  await assertSoon(async () => assert.doesNotMatch(await text(quiet), /unread/u));
+});
+
 check("step nodes: an OTHER ACTIVE board card names its own step before its nodes", async (page) => {
   const other = { steps: [{ id: "draft", short: "DR", label: "Draft" }, { id: "ship", short: "SH", label: "Ship" }], activeIndex: 1, updatedAt: 1,
     lens: { stages: [{ label: "pack", state: "done" }, { label: "sign", state: "active", progress: { completed: 1, total: 2 } }] } };
