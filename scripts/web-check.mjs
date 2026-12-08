@@ -64,6 +64,7 @@ function reset(sessions) {
       { provider: "anthropic", id: "claude-sonnet-5", levels: ["off", "low", "medium", "high"] },
       { provider: "openai", id: "gpt-plain", levels: ["off"] },
     ], failEarlier: undefined, oldBridge: false, readDelayMs: 0, openReads: 0, maxOpenReads: 0, next: 0, undoable: false, forkNote: undefined, actionError: undefined,
+    detailStatus: 0, detailHold: false, detailHeld: [], stateError: undefined,
   };
   web?.publish();
 }
@@ -110,6 +111,7 @@ web = createWebServer({
   staticDir: join(repo, "web"),
   sessions: () => world.sessions,
   async loadState(target) {
+    if (world.stateError) throw new Error(world.stateError);
     return { answerChannel: "rpiv-events", questionProtocol: true, pending: world.pending.get(target.managedId) ?? [], messageDelivery: world.busy.has(target.managedId) ? "busy" : "idle", skills: world.skills,
       ...(world.said.has(target.managedId) ? { lastMessage: world.said.get(target.managedId) } : {}) };
   },
@@ -197,6 +199,7 @@ web = createWebServer({
   },
   async deleteSession(id, title, expected) {
     world.calls.push(`delete:${id}:${title}:${expected.piSessionId}`);
+    if (world.hold === null) await held();
     failing();
     change(() => { world.sessions = world.sessions.filter((row) => row.id !== id && row.parentId !== id); });
   },
@@ -236,6 +239,13 @@ web = createWebServer({
 const serveUsage = web.server.listeners("request")[0];
 web.server.removeAllListeners("request");
 web.server.on("request", (req, res) => {
+  // A session's detail read: refused with `world.detailStatus`, or held while `world.detailHold` is set until
+  // `releaseDetail(fail)` answers it (a failed late answer shows whether the page used it).
+  if (/^\/api\/sessions\/[^/?]+(\?|$)/u.test(req.url ?? "") && req.method === "GET") {
+    if (world.detailStatus) { res.writeHead(world.detailStatus, { "Content-Type": "application/json" }); res.end(JSON.stringify({ error: "Bridge read failed" })); return; }
+    if (world.detailHold) { world.detailHeld.push((fail) => { if (fail) { res.writeHead(500, { "Content-Type": "application/json" }); res.end(JSON.stringify({ error: "late" })); } else serveUsage(req, res); }); return; }
+  }
+  if (req.url?.startsWith("/api/usage") && world.usageStatus) { res.writeHead(world.usageStatus, { "Content-Type": "application/json" }); res.end("{}"); return; }
   if (req.url?.startsWith("/api/usage") && world.usageDelayMs) setTimeout(() => serveUsage(req, res), world.usageDelayMs);
   else serveUsage(req, res);
 });
@@ -283,6 +293,8 @@ async function searchFor(page, text) {
 const removeChip = (page, label) => page.locator(".fleet-row").getByRole("button", { name: `Remove ${label}` }).click();
 
 async function open(page, path = "/") {
+  // A sheet just closed steps back off its history entry a moment later: let that land before navigating away.
+  if (page.url().startsWith(base)) await page.waitForFunction(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done(document.querySelector("dialog[open]") || !history.state?.sheet))))).catch(() => {});
   await page.goto("about:blank");
   await page.goto(`${base}${path}`);
 }
@@ -329,7 +341,7 @@ check("the session's form shows one question at a time and sends the same answer
   reset([session("ask", { status: "waiting", ...attention("question", "r1", "Three questions") })]);
   world.pending.set("ask", [{ toolCallId: "call-3", params: { questions: THREE } }]);
   await open(page, "/#/s/ask");
-  const form = page.locator("#app .qform");
+  const form = page.locator("#app :is(.qform, .dock-form)");
   await form.getByText("Question 1 of 3 · Layout").waitFor();
   assert.equal(await form.locator(".question").count(), 1, "one question at a time");
   // Full option labels and descriptions; choosing does not move on.
@@ -377,7 +389,7 @@ check("a single question has no pager, only Send answer, which needs a choice fi
   reset([session("ask", { status: "waiting", ...attention("question", "r1", "Which layout?") })]);
   world.pending.set("ask", [QUESTION]);
   await open(page, "/#/s/ask");
-  const form = page.locator("#app .qform");
+  const form = page.locator("#app :is(.qform, .dock-form)");
   const send = form.getByRole("button", { name: "Send answer" });
   await send.waitFor();
   assert.equal(await form.locator(".q-marks").count(), 0, "no progress marks");
@@ -1484,7 +1496,7 @@ for (const [where, wide] of [["phone", false], ["right pane", true]]) {
       await sameRow(catchAll, typed);
       if (typing) await typed.fill("Use a release branch"); else await catchAll.click();
       await page.getByRole("button", { name: "Send answer" }).click();
-      await page.getByText(/Accepted/u).waitFor();
+      await page.locator(".receipt", { hasText: /Accepted/u }).first().waitFor();
       await page.setViewportSize(VIEWPORT);
       assert.deepEqual(world.calls.filter((call) => call.startsWith("answer:")), [typing
         ? 'answer:a:call-m:[{"questionIndex":0,"kind":"custom","text":"Use a release branch"}]'
@@ -2135,7 +2147,7 @@ check("an answered question does not come back while the request clears", async 
   await open(page);
   await page.getByRole("radio", { name: /Transcript/u }).check();
   await page.getByRole("button", { name: "Send answer" }).click();
-  await page.getByText(/Accepted/u).waitFor();
+  await page.locator(".receipt", { hasText: /Accepted/u }).first().waitFor();
   // The heartbeat still names the request for a moment; other changes rebuild the list meanwhile.
   for (let index = 0; index < 3; index += 1) {
     change(() => { world.sessions = world.sessions.map((row) => row.id === "b" ? { ...row, title: `Renamed ${index}` } : row); });
@@ -2239,7 +2251,7 @@ check("on touch the form has a note and no key hints, and Enter in its typed ans
   reset([session("ask", { status: "waiting", ...attention("question", "r1", "Which layout?") })]);
   world.pending.set("ask", [QUESTION]);
   await open(page, "/#/s/ask");
-  const form = page.locator("#app .qform");
+  const form = page.locator("#app :is(.qform, .dock-form)");
   await form.getByRole("button", { name: "Add a note" }).click();
   await form.getByLabel("Note").fill("only a note");
   assert.equal(await form.getByRole("button", { name: "Send answer" }).isDisabled(), true, "a note is not an answer");
@@ -2641,7 +2653,8 @@ check("each screen fills at most one control with the accent, by precedence", as
   world.pending.set("ask2", [QUESTION]);
   await open(page, "/#/s/ask2");
   await page.getByRole("radio").first().waitFor();
-  await assertSoon(async () => assert.deepEqual(await filled(page), ["Send"], "question not yet answered"));
+  // On a phone the form's key docks and the composer hides: nothing is filled until the form can send.
+  await assertSoon(async () => assert.deepEqual(await filled(page), [], "question not yet answered"));
   await page.getByRole("radio").first().check();
   await assertSoon(async () => assert.deepEqual(await filled(page), ["Send answer"], "question session"));
   // A paged form: Next question takes the fill from the first question on.
@@ -2732,8 +2745,9 @@ check("band buttons are icons from one SVG set", async (page) => {
   reset([session("a")]);
   await open(page);
   await page.locator(".band-title").waitFor();
+  // Below 760 Search and New sit in the list's dock: the same icon set.
   for (const name of ["Search", "New session", "Notifications"]) {
-    const button = page.locator(".band").getByRole("button", { name, exact: true });
+    const button = page.locator(".band, .list-dock").getByRole("button", { name, exact: true });
     assert.equal(await button.locator("svg").count(), 1, `${name} has an icon`);
     assert.equal((await button.textContent()).trim(), "", `${name} has no text glyph`);
   }
@@ -3449,6 +3463,7 @@ check("on a phone the model panel is a bottom sheet capped at 60dvh, and the rep
   await reply(page).click();
   assert.equal(await page.locator(".dock").getByRole("button", { name: /Model|Effort|opus/u }).count(), 0, "no model control in the dock");
   assert.equal(await page.locator(".dock .tools, .dock .model-keys").count(), 0);
+  await blurReply(page);
   await page.locator(".ro-model").click();
   await card(page).locator(".model-panel").getByRole("radio", { name: /claude-opus-4-5/u }).waitFor();
   const sheet = await card(page).evaluate(async (el) => { await Promise.all(el.getAnimations().map((run) => run.finished)); return { max: getComputedStyle(el).maxHeight, bottom: el.getBoundingClientRect().bottom }; });
@@ -3557,7 +3572,7 @@ check("a palette session entry, the next request and a board card each stamp onc
   await palItem(page, /Billing/u).click();
   await page.locator(".band-name", { hasText: "Billing" }).waitFor();
   await assertSoon(() => assert.deepEqual(world.opens, ["b:pi-b"]));
-  await press(page, page.locator(".chat-band .next-request"));
+  await press(page, sessionBar(page).getByRole("button", { name: /^Next request/u }));
   await page.locator(".band-name", { hasText: "First ask" }).waitFor();
   await assertSoon(() => assert.deepEqual(world.opens, ["b:pi-b", "q:pi-q"]));
 
@@ -3957,7 +3972,7 @@ check("a reply draft, a typed answer, a chosen option and a note survive a reloa
   reset([ASK("q", "Asker"), session("a", { title: "Writer" })]);
   world.pending.set("q", [TWO_Q("q")]);
   await open(page, "/#/s/q");
-  const card = page.locator("#app .qform");
+  const card = page.locator("#app :is(.qform, .dock-form)");
   await card.getByRole("radio", { name: /Beta/u }).check();
   await card.getByRole("button", { name: "Next question" }).click();
   await card.getByText("Question 2 of 2 · More").waitFor();
@@ -5341,6 +5356,8 @@ check("F2: Steer, Queue, Stop and Compact name the action in the receipt with th
   await reply(page).fill("plain");
   await page.getByRole("button", { name: "Send" }).click();
   await assertSoon(async () => assert.match(await receipt.textContent(), /^Accepted · [^·]+$/u));
+  // The readout gives way while the reply box has focus on a phone.
+  await blurReply(page);
   await page.locator(".ro-summary").click();
   await card(page).getByRole("button", { name: "Compact" }).click();
   await card(page).getByText(/^Accepted · Compact · /u).waitFor();
@@ -5636,11 +5653,583 @@ check("F9: at 390 a subagent's read-only view shows a name like helper-notes who
   await page.locator(".chat-band").getByRole("button", { name: "Search" }).click();
   await palItem(page, /^Next request/u).click();
   await page.waitForFunction(() => /^#\/s\/(pick|one)$/u.test(location.hash));
-  // A normal conversation at 390 keeps the key, and a subagent's view keeps it from 760.
-  await page.locator(".chat-band .next-request").waitFor({ state: "visible" });
+  // A normal conversation at 390 has the key in its dock, and a subagent's view keeps the band key from 760.
+  await sessionBar(page).getByRole("button", { name: /^Next request/u }).waitFor();
   await page.setViewportSize({ width: 760, height: 900 });
   await open(page, "/#/s/notes/a/helper");
   await page.locator(".chat-band .next-request").waitFor({ state: "visible" });
+});
+
+// ---- phone flow (web-quiet-005) ----
+
+const listDock = (page) => page.locator(".list-dock");
+const sessionBar = (page) => page.locator(".dock .dock-bar");
+const boxOf = (locator) => locator.evaluate((el) => { const r = el.getBoundingClientRect(); return [Math.round(r.width), Math.round(r.height)]; });
+
+check("phone dock: the list's Search, Next request and New sit in a bottom dock below 760, in the band from 760", async (page) => {
+  reset([...Array.from({ length: 14 }, (_, index) => session(`s${index}`, { status: "running" })),
+    session("q1", { title: "First ask", status: "waiting", ...attention("ready", "r1", "One") }), session("q2", { title: "Second ask", status: "waiting", ...attention("blocked", "r2", "Two") })]);
+  await open(page);
+  const dock = listDock(page);
+  const next = dock.getByRole("button", { name: "Next request · 2" });
+  await next.waitFor();
+  for (const key of [dock.getByRole("button", { name: "Search" }), next, dock.getByRole("button", { name: "New session" })]) {
+    const [width, height] = await boxOf(key);
+    assert.ok(width >= 44 && height >= 44, `dock key box ${width}x${height}`);
+  }
+  for (const name of ["Search", "New session"]) assert.equal(await page.locator(".list-band").getByRole("button", { name }).count(), 0, `no ${name} in the band below 760`);
+  await page.locator(".list-band").getByRole("button", { name: "Notifications" }).waitFor();
+  // The last row scrolls clear of the dock.
+  await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+  await page.waitForTimeout(150);
+  const [rowBottom, dockTop] = await page.evaluate(() => [[...document.querySelectorAll("main.list .row")].at(-1).getBoundingClientRect().bottom, document.querySelector(".list-dock").getBoundingClientRect().top]);
+  assert.ok(rowBottom <= dockTop + 0.5, `the last row ends at ${rowBottom}, under the dock at ${dockTop}`);
+  // Next request opens the first request; the palette opens from the dock's Search.
+  // Blocked sorts before ready in Needs you.
+  await next.click();
+  await page.waitForURL(/#\/s\/q2$/u);
+  await page.goBack();
+  await listDock(page).getByRole("button", { name: "Search" }).click();
+  await palette(page).waitFor();
+  await page.keyboard.press("Escape");
+  await palette(page).waitFor({ state: "detached" });
+  // With no request the dock holds Search and New only.
+  change(() => { world.sessions = world.sessions.filter((row) => !row.context); });
+  await assertSoon(async () => assert.equal(await dock.getByRole("button", { name: /Next request/u }).count(), 0));
+  assert.equal(await dock.getByRole("button").count(), 2);
+  // From 760 nothing moves: no dock, and the band has its keys.
+  await page.setViewportSize({ width: TABLET, height: 900 });
+  await assertSoon(async () => assert.equal(await dock.isVisible(), false));
+  for (const name of ["Search", "New session"]) await page.locator(".list-band").getByRole("button", { name }).waitFor();
+});
+
+check("phone dock: on a session the next-request key is in the dock, not the band, and opens the next request", async (page) => {
+  reset([session("a"), session("q1", { title: "First ask", status: "waiting", ...attention("ready", "r1", "One") }), session("q2", { title: "Second ask", status: "waiting", ...attention("ready", "r2", "Two") })]);
+  await open(page, "/#/s/a");
+  const next = sessionBar(page).getByRole("button", { name: "Next request, 2 waiting" });
+  await next.waitFor();
+  assert.equal(await next.textContent(), "Next · 2");
+  assert.ok((await boxOf(next))[1] >= 44);
+  assert.equal(await page.locator(".chat-band .next-request").isVisible(), false, "no band key below 760");
+  assert.deepEqual(await filled(page), ["Send"], "the dock's Next is never filled");
+  await next.click();
+  await page.waitForURL(/#\/s\/q1$/u);
+  await sessionBar(page).getByRole("button", { name: "Next request, 1 waiting" }).waitFor();
+  // Without a bridge the composer is absent; the key stays.
+  change(() => { world.sessions = world.sessions.map((row) => row.id === "q1" ? { ...row, status: "stopped" } : row); });
+  await page.getByRole("button", { name: "Resume" }).waitFor();
+  await sessionBar(page).getByRole("button", { name: "Next request, 1 waiting" }).waitFor();
+  // From 760 the band keeps it and the dock has no bar.
+  await page.setViewportSize({ width: TABLET, height: 900 });
+  await page.locator(".chat-band .next-request").waitFor({ state: "visible" });
+  assert.equal(await sessionBar(page).isVisible(), false);
+});
+
+check("phone dock: a multi-question form docks its key with a count, hides the composer, and Reply instead / Answer instead switch", async (page) => {
+  reset([session("ask", { status: "waiting", ...attention("question", "r1", "Three questions") })]);
+  world.pending.set("ask", [{ toolCallId: "call-3", params: { questions: THREE } }]);
+  await open(page, "/#/s/ask");
+  const dock = page.locator(".dock");
+  const nextQ = dock.getByRole("button", { name: "Next question" });
+  await nextQ.waitFor();
+  await dock.getByText("0 of 3 answered").waitFor();
+  assert.equal(await page.locator(".transcript .qform").getByRole("button", { name: "Next question" }).count(), 0, "the key is not inline");
+  assert.equal(await reply(page).isVisible(), false, "the composer hides while the form is docked");
+  assert.deepEqual(await filled(page), ["Next question"]);
+  await page.locator(".qform").getByRole("radio", { name: /Bubbles/u }).check();
+  await dock.getByText("1 of 3 answered").waitFor();
+  await nextQ.click();
+  await page.locator(".qform").getByText("Question 2 of 3 · Extras").waitFor();
+  await dock.getByRole("button", { name: "Back" }).waitFor();
+  // The switch acts on the form shown now, after its page was rebuilt.
+  // Reply instead: the composer returns, the form's keys go inline, and the draft is kept.
+  await sessionBar(page).getByRole("button", { name: "Reply instead" }).click();
+  await reply(page).waitFor();
+  await reply(page).fill("a draft");
+  // The bar gives way while the reply box has focus.
+  await reply(page).evaluate((box) => box.blur());
+  await page.locator(".transcript .qform").getByRole("button", { name: "Next question" }).waitFor();
+  assert.equal(await dock.getByRole("button", { name: "Next question" }).count(), 0);
+  await sessionBar(page).getByRole("button", { name: "Answer instead" }).click();
+  await nextQ.waitFor();
+  assert.equal(await reply(page).isVisible(), false);
+  await page.locator(".qform").getByText("Question 2 of 3 · Extras").waitFor();
+  await page.locator(".qform").getByRole("button", { name: "Back" }).or(dock.getByRole("button", { name: "Back" })).first().click();
+  assert.equal(await page.locator(".qform").getByRole("radio", { name: /Bubbles/u }).isChecked(), true, "the choice is kept");
+  await sessionBar(page).getByRole("button", { name: "Reply instead" }).click();
+  assert.equal(await reply(page).inputValue(), "a draft", "the draft is kept");
+  // From 760 the row stays inline and the composer shows.
+  await page.setViewportSize({ width: TABLET, height: 900 });
+  await page.locator(".transcript .qform").getByRole("button", { name: "Next question" }).waitFor();
+  await reply(page).waitFor();
+});
+
+const releaseDetail = (fail) => { const held = world.detailHeld; world.detailHeld = []; for (const answer of held) answer(fail); };
+const readState = (page) => page.locator(".read-state");
+
+check("honest loading: a failed read shows its reason and Retry; Retry with the server healthy shows the session", async (page) => {
+  reset([session("a", { status: "running" })]);
+  say("a", "assistant", "Hello there");
+  world.detailStatus = 500;
+  await open(page, "/#/s/a");
+  await readState(page).getByText("Could not load · HTTP 500").waitFor();
+  const retry = readState(page).getByRole("button", { name: "Retry" });
+  // Retry while the server still fails: the reason shows again (the retry was not aborted by itself).
+  world.calls = [];
+  await retry.click();
+  await readState(page).getByText("Could not load · HTTP 500").waitFor();
+  world.detailStatus = 0;
+  await readState(page).getByRole("button", { name: "Retry" }).click();
+  await turnWith(page, "Hello there").waitFor();
+  assert.equal(await readState(page).count(), 0, "success clears the state");
+});
+
+check("honest loading: a conversation that cannot be read shows why and Retry, and the transcript and draft stay", async (page) => {
+  reset([session("a", { status: "running" })]);
+  say("a", "assistant", "Hello there");
+  await openChat(page);
+  await reply(page).fill("my draft");
+  await blurReply(page);
+  world.stateError = "Session interaction timed out";
+  await readState(page).getByText("Conversation unavailable · Session interaction timed out").waitFor({ timeout: 6_000 });
+  assert.equal(await turnWith(page, "Hello there").count(), 1, "the transcript stays");
+  assert.equal(await reply(page).inputValue(), "my draft", "the draft stays");
+  world.stateError = undefined;
+  await readState(page).getByRole("button", { name: "Retry" }).click();
+  await readState(page).waitFor({ state: "detached" });
+  // A subagent view says it too, over its last good transcript.
+  reset([session("p", { status: "running" }), session("k", { kind: "subagent", parentId: "p", status: "running", agentName: "kid" })]);
+  world.bridges.set("k", "ik");
+  say("k", "assistant", "Child note");
+  await open(page, "/#/s/p/a/k");
+  await turnWith(page, "Child note").waitFor();
+  world.bridges.delete("k");
+  await readState(page).getByText(/^Conversation unavailable/u).waitFor({ timeout: 6_000 });
+  assert.equal(await turnWith(page, "Child note").count(), 1);
+});
+
+check("honest loading: a read held past its wait says Still loading, Retry reads again, and the late first answer is ignored", async (page) => {
+  reset([session("a", { status: "running" })]);
+  say("a", "assistant", "Hello there");
+  world.detailHold = true;
+  await open(page, "/#/s/a");
+  await readState(page).getByText("Still loading…").waitFor({ timeout: 12_000 });
+  world.detailHold = false;
+  await readState(page).getByRole("button", { name: "Retry" }).click();
+  await turnWith(page, "Hello there").waitFor();
+  releaseDetail(true);
+  await page.waitForTimeout(500);
+  assert.equal(await readState(page).count(), 0, "the late failure is ignored");
+  // Usage shares it: a failed read says why and Retry reads again.
+  world.usageStatus = 503;
+  await open(page, "/#/usage");
+  await page.locator(".usage .read-state").getByText("Could not load · HTTP 503").waitFor();
+  world.usageStatus = 0;
+  await page.locator(".usage").getByRole("button", { name: "Retry" }).click();
+  await page.locator(".usage").getByText(/No usage data/u).waitFor();
+});
+
+check("text size: at a 200% root font size on a 390 phone nothing scrolls sideways and the session title shows", async (page) => {
+  reset([session("a", { title: "Logistics Prospect Search", status: "waiting", ...attention("ready", "r1", "Plan is ready") }), session("b", { title: "Another one", status: "running" })]);
+  await page.addInitScript(() => { document.addEventListener("DOMContentLoaded", () => { document.documentElement.style.fontSize = "200%"; }); });
+  await open(page);
+  await page.getByText("Plan is ready").waitFor();
+  assert.equal(await page.evaluate(() => getComputedStyle(document.body).fontSize), "30px", "type follows the root size");
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "the list does not scroll sideways");
+  await open(page, "/#/s/b");
+  await reply(page).waitFor();
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "the session does not scroll sideways");
+  const title = await page.locator(".chat-band .band-name").evaluate((el) => el.getBoundingClientRect().width);
+  assert.ok(title >= 60, `the title keeps room: ${title}`);
+});
+
+check("landmarks: one main in the split view, and a polite status node announces receipts", async (page) => {
+  reset([session("a", { status: "running" }), session("b", { status: "running" })]);
+  await page.setViewportSize(WIDE);
+  await open(page, "/#/s/a");
+  await reply(page).waitFor();
+  assert.equal(await page.locator("main").count(), 1, "one main");
+  assert.equal(await page.locator("#side").getAttribute("aria-label"), "Sessions");
+  await reply(page).fill("hello");
+  await page.getByRole("button", { name: "Send" }).click();
+  await page.getByText(/^Accepted/u).first().waitFor();
+  const live = page.locator('[aria-live="polite"]');
+  assert.equal(await live.count(), 1, "one live node");
+  await assertSoon(async () => assert.match(await live.textContent(), /Accepted/u));
+  assert.equal(await page.locator('.transcript[aria-live]').count(), 0);
+  // A new agent turn is announced too.
+  say("a", "assistant", "Fresh reply");
+  await assertSoon(async () => assert.match(await live.textContent(), /Fresh reply/u), 5_000);
+});
+
+const sheet = (page) => page.locator("dialog[open]");
+const historyLength = (page) => page.evaluate(() => history.length);
+const sheetGone = (page) => sheet(page).waitFor({ state: "detached" });
+
+check("sheets and Back: Back closes the summary, the palette and Help and keeps the route; Close leaves no stale entry", async (page) => {
+  reset([session("a", { status: "running" }), session("b", { status: "running" })]);
+  fill("a", 4);
+  await open(page);
+  await page.getByText("Session a", { exact: true }).click();
+  await page.waitForURL(/#\/s\/a$/u);
+  await reply(page).fill("kept draft");
+  // The readout gives way while the box has focus.
+  await reply(page).evaluate((box) => box.blur());
+  await turns(page).first().waitFor();
+  const openers = {
+    summary: () => page.locator(".ro-summary").click(),
+    palette: () => page.locator(".chat-band").getByRole("button", { name: "Search" }).click(),
+    help: async () => { await page.locator(".chat-band").getByRole("button", { name: "Search" }).click(); await palItem(page, /^Help/u).click(); },
+  };
+  for (const [name, openIt] of Object.entries(openers)) {
+    await openIt();
+    await sheet(page).waitFor();
+    assert.equal(await page.evaluate(() => history.state?.sheet), true, `${name} adds a sheet entry`);
+    await page.goBack();
+    await sheetGone(page);
+    assert.equal(new URL(page.url()).hash, "#/s/a", `${name}: the route stays`);
+    assert.equal(await reply(page).inputValue(), "kept draft", `${name}: the draft stays`);
+    assert.equal(await turns(page).count(), 4, `${name}: the transcript stays`);
+  }
+  // Closed by its Close key: the entry is consumed, so one Back reaches the list.
+  for (let round = 0; round < 5; round += 1) {
+    await page.locator(".ro-summary").click();
+    await sheet(page).locator(".card-body").waitFor();
+    await sheet(page).getByRole("button", { name: "Close" }).first().click();
+    await sheetGone(page);
+    // The late close event of the last sheet must not close or drop the next one.
+    await page.locator(".chat-band").getByRole("button", { name: "Search" }).click();
+    await palette(page).waitFor();
+    await page.keyboard.press("Escape");
+    await sheetGone(page);
+  }
+  await page.waitForTimeout(200);
+  assert.equal(new URL(page.url()).hash, "#/s/a");
+  await page.goBack();
+  await page.waitForURL((url) => url.hash === "#/" || url.hash === "");
+  await page.getByText("Session b").waitFor();
+  // Palette, then a sheet from it: one Back closes it.
+  await page.goForward();
+  await page.waitForURL(/#\/s\/a$/u);
+  await openers.help();
+  await sheet(page).locator(".help").waitFor();
+  await page.goBack();
+  await sheetGone(page);
+  assert.equal(new URL(page.url()).hash, "#/s/a");
+});
+
+check("sheets and Back: navigating from a sheet keeps its destination, and Back from there does not reopen the sheet", async (page) => {
+  reset([session("a", { title: "Auth fix", status: "running" }), session("b", { title: "Billing" }), session("q1", { title: "First ask", status: "waiting", ...attention("ready", "r1", "One") }), session("q2", { title: "Second ask", status: "waiting", ...attention("ready", "r2", "Two") })]);
+  world.undoable = true;
+  await open(page);
+  await page.getByText("Auth fix").click();
+  await page.waitForURL(/#\/s\/a$/u);
+  // A palette session: the destination stays after the sheet entry is consumed.
+  await page.locator(".chat-band").getByRole("button", { name: "Search" }).click();
+  await palField(page).fill("bill");
+  await palItem(page, /Billing/u).click();
+  await page.locator(".band-name", { hasText: "Billing" }).waitFor();
+  await page.waitForTimeout(300);
+  assert.equal(new URL(page.url()).hash, "#/s/b");
+  assert.equal(await sheet(page).count(), 0);
+  await page.goBack();
+  await page.waitForURL((url) => url.hash === "#/" || url.hash === "");
+  await page.waitForTimeout(200);
+  assert.equal(await sheet(page).count(), 0, "Back does not reopen the palette");
+  // New session's success.
+  await listDock(page).getByRole("button", { name: "New session" }).click();
+  await page.getByRole("radio", { name: /beta/u }).check();
+  await page.getByRole("button", { name: "Start session" }).click();
+  await page.locator(".band-name", { hasText: "New · beta" }).waitFor();
+  await page.waitForTimeout(300);
+  assert.equal(new URL(page.url()).hash, "#/s/fresh");
+  await page.goBack();
+  await page.waitForURL((url) => url.hash === "#/" || url.hash === "");
+  await page.waitForTimeout(200);
+  assert.equal(await sheet(page).count(), 0, "Back does not reopen New session");
+  // A notification tap while a sheet is open.
+  await page.getByRole("button", { name: "Notifications" }).click();
+  await sheet(page).waitFor();
+  await page.evaluate(() => navigator.serviceWorker.dispatchEvent(new MessageEvent("message", { data: { url: "/#/s/q2" } })));
+  await page.locator(".band-name", { hasText: "Second ask" }).waitFor();
+  await page.waitForTimeout(300);
+  assert.equal(new URL(page.url()).hash, "#/s/q2");
+  assert.equal(await sheet(page).count(), 0);
+  await page.goBack();
+  await page.waitForURL((url) => url.hash === "#/" || url.hash === "");
+  await page.waitForTimeout(200);
+  assert.equal(await sheet(page).count(), 0, "Back does not reopen the bell's sheet");
+  // Act and advance: Mark read opens the next request; Back from there returns to the list.
+  await rowOf(page, "First ask").locator(".row-main").click();
+  await page.waitForURL(/#\/s\/q1$/u);
+  await page.locator(".block").getByRole("button", { name: "Mark read" }).click();
+  await page.waitForURL(/#\/s\/q2$/u);
+  await page.goBack();
+  await page.waitForURL((url) => url.hash === "#/" || url.hash === "");
+  await page.getByText("Auth fix").waitFor();
+  // A deep link opened cold, with a sheet: Back closes the sheet, then leaves the session.
+  await open(page, "/#/s/a");
+  await reply(page).waitFor();
+  await page.locator(".ro-summary").click();
+  await sheet(page).locator(".card-body").waitFor();
+  await page.goBack();
+  await sheetGone(page);
+  assert.equal(new URL(page.url()).hash, "#/s/a");
+  // A reload with the sheet's entry current lands on the same route with no sheet.
+  await page.locator(".ro-summary").click();
+  await sheet(page).locator(".card-body").waitFor();
+  await page.reload();
+  await reply(page).waitFor();
+  await page.waitForTimeout(300);
+  assert.equal(new URL(page.url()).hash, "#/s/a");
+  assert.equal(await sheet(page).count(), 0);
+  assert.equal(await page.evaluate(() => history.state?.sheet), undefined, "no sheet mark is left on the entry");
+  // And no dead entry: one Back leaves the session.
+  await page.goBack();
+  await page.waitForURL((url) => !url.hash.startsWith("#/s/a"));
+  // A row tapped right after a sheet closes opens, and is not undone by the sheet's step back.
+  await open(page);
+  await page.getByRole("button", { name: "Notifications" }).click();
+  await sheet(page).waitFor();
+  await page.evaluate(() => { document.querySelector("dialog[open]").close(); [...document.querySelectorAll("main.list .row-main")].find((el) => el.textContent.includes("Auth fix")).click(); });
+  await page.locator(".band-name", { hasText: "Auth fix" }).waitFor();
+  await page.waitForTimeout(300);
+  assert.equal(new URL(page.url()).hash, "#/s/a");
+});
+
+/** A finger drag by CDP touch input: down at `from`, moves in steps, then up. */
+async function touchDrag(page, from, dy) {
+  const cdp = await page.context().newCDPSession(page);
+  const point = (y) => [{ x: from.x, y }];
+  await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: point(from.y) });
+  for (let step = 1; step <= 8; step += 1) {
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: point(from.y + dy * step / 8) });
+    await page.waitForTimeout(16);
+  }
+  await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  await cdp.detach();
+}
+const centerOf = async (locator) => { const box = await locator.boundingBox(); return { x: box.x + box.width / 2, y: box.y + box.height / 2 }; };
+
+check("sheets and Back: from a cold deep link, closing a sheet any way never leaves the session or a dead Back", async (page) => {
+  reset([SUMMARY(), session("b", { status: "running" })]);
+  // A fresh tab whose first entry is the session.
+  const context = await page.context().browser().newContext({ viewport: VIEWPORT, hasTouch: true });
+  const cold = await context.newPage();
+  cold.setDefaultTimeout(8_000);
+  const errors = [];
+  cold.on("pageerror", (error) => errors.push(error.message));
+  try {
+    await cold.goto(`${base}/#/s/a`);
+    await cold.locator(".readout").waitFor();
+    // Make the session the tab's only entry, as a link opened cold is.
+    await cold.evaluate(() => { history.replaceState(null, "", location.href); });
+    const start = await historyLength(cold);
+    const summary = () => cold.locator(".ro-summary").click();
+    const closers = {
+      close: async () => { await sheet(cold).getByRole("button", { name: "Close" }).first().click(); },
+      escape: async () => { await cold.keyboard.press("Escape"); },
+      outside: async () => { await cold.mouse.click(195, 20); },
+      drag: async () => { await touchDrag(cold, await centerOf(sheet(cold).locator(".grabber")), 220); },
+      back: async () => { await cold.goBack(); },
+    };
+    for (const [how, close] of Object.entries(closers)) {
+      await summary();
+      await sheet(cold).locator(".card-body").waitFor();
+      await close();
+      await sheetGone(cold);
+      await cold.waitForTimeout(800);
+      assert.equal(new URL(cold.url()).origin, base, `${how}: still in Hub`);
+      assert.equal(new URL(cold.url()).hash, "#/s/a", `${how}: still on the session`);
+      assert.equal(await cold.evaluate(() => history.state?.sheet), undefined, `${how}: no sheet entry left`);
+      assert.ok(await historyLength(cold) <= start + 1, `${how}: at most the forward entry Back left, never a dead one before it`);
+      // One Back from here leaves Hub's session entry: there is no entry in between that does nothing.
+      const before = await cold.evaluate(() => history.length);
+      assert.equal(before >= start, true);
+      await cold.locator(".readout").waitFor();
+    }
+    // Close at history length 1: a tab whose only entry is the session.
+    const solo = await context.newPage();
+    solo.on("pageerror", (error) => errors.push(error.message));
+    const cdp = await context.newCDPSession(solo);
+    await solo.goto(`${base}/#/s/a`);
+    await cdp.send("Page.resetNavigationHistory");
+    assert.equal(await solo.evaluate(() => history.length), 1, "one entry");
+    await solo.locator(".readout").waitFor();
+    for (const how of ["close", "escape"]) {
+      await solo.locator(".ro-summary").click();
+      await solo.locator("dialog[open] .card-body").waitFor();
+      if (how === "close") await solo.locator("dialog[open]").getByRole("button", { name: "Close" }).first().click(); else await solo.keyboard.press("Escape");
+      await solo.locator("dialog[open]").waitFor({ state: "detached" });
+      await solo.waitForTimeout(800);
+      assert.equal(new URL(solo.url()).hash, "#/s/a", `${how} at length 1: still on the session`);
+      assert.equal(await solo.evaluate(() => history.state?.sheet), undefined);
+      // A Back from the session's own entry would leave the tab's history: the entry before it is none.
+      const { currentIndex } = await cdp.send("Page.getNavigationHistory");
+      assert.equal(currentIndex, 0, `${how} at length 1: the session is the current, first entry`);
+    }
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});
+
+check("sheets and Back: a step back the browser swallows still lets the queued navigation and the next sheet run", async (page) => {
+  reset([session("a", { title: "Auth fix", status: "running" }), session("b", { title: "Billing", status: "running" })]);
+  await open(page, "/#/s/a");
+  await page.locator(".readout").waitFor();
+  // The browser drops every back: no popstate ever comes.
+  await page.evaluate(() => { history.back = () => {}; });
+  await page.locator(".chat-band").getByRole("button", { name: "Search" }).click();
+  await palField(page).fill("bill");
+  await palItem(page, /Billing/u).click();
+  await page.locator(".band-name", { hasText: "Billing" }).waitFor({ timeout: 2_000 });
+  // The next sheet still opens and closes, and gets its own entry.
+  await page.locator(".ro-summary").click();
+  await sheet(page).waitFor();
+  assert.equal(await page.evaluate(() => history.state?.sheet), true, "a new sheet entry");
+  await sheet(page).getByRole("button", { name: "Close" }).first().click();
+  await sheetGone(page);
+  await page.waitForTimeout(800);
+  await page.locator(".chat-band").getByRole("button", { name: "Search" }).click();
+  await palette(page).waitFor();
+  await palField(page).fill("auth");
+  await palItem(page, /Auth fix/u).click();
+  await page.locator(".band-name", { hasText: "Auth fix" }).waitFor({ timeout: 2_000 });
+  // A back that was only slow, landing after the wait ended, steps back one entry inside Hub: never out, never stuck.
+  await open(page, "/#/s/a");
+  await page.locator(".readout").waitFor();
+  await page.evaluate(() => { const back = history.back.bind(history); history.back = () => setTimeout(back, 1_000); });
+  await page.locator(".chat-band").getByRole("button", { name: "Search" }).click();
+  await palField(page).fill("bill");
+  await palItem(page, /Billing/u).click();
+  await page.locator(".band-name", { hasText: "Billing" }).waitFor({ timeout: 2_000 });
+  await page.waitForTimeout(1_500);
+  assert.equal(new URL(page.url()).origin, base, "still in Hub");
+  assert.match(new URL(page.url()).hash, /^#\/s\/(a|b)$/u, "on a session");
+  await page.locator(".readout").waitFor();
+  // Forward and Back still move: no entry does nothing.
+  await page.locator(".chat-band").getByRole("button", { name: "Search" }).click();
+  await palette(page).waitFor();
+  await page.keyboard.press("Escape");
+  await sheetGone(page);
+});
+
+check("delete with a sheet opened while it runs: the sheet closes and the page returns to the list", async (page) => {
+  reset([session("a", { title: "Auth fix", status: "running" }), session("b", { title: "Billing", status: "running" })]);
+  await open(page);
+  await page.getByText("Auth fix").click();
+  await page.waitForURL(/#\/s\/a$/u);
+  world.hold = null;
+  await page.locator(".chat-band").getByRole("button", { name: "Search" }).click();
+  await palItem(page, /^Delete…/u).click();
+  await palette(page).getByRole("button", { name: "Delete", exact: true }).click();
+  await sheetGone(page);
+  await page.locator(".ro-summary").click();
+  await sheet(page).waitFor();
+  world.hold?.();
+  world.hold = undefined;
+  await page.waitForURL((url) => !url.hash.startsWith("#/s/a"));
+  await page.waitForTimeout(800);
+  assert.equal(new URL(page.url()).hash.startsWith("#/s/a"), false, "not left on the deleted session");
+  assert.equal(await sheet(page).count(), 0);
+  assert.equal(new URL(page.url()).origin, base);
+});
+
+check("phone dock: with a form docked every action stays reachable at 360x740 and at 200% text", async (page) => {
+  for (const big of [false, true]) {
+    reset([session("ask", { title: "Logistics Prospect Search", status: "waiting", ...attention("question", "r1", "Three questions") }), session("q", { status: "waiting", ...attention("ready", "r2", "Two") })]);
+    world.pending.set("ask", [{ toolCallId: "call-3", params: { questions: THREE } }]);
+    say("ask", "assistant", "Here is where I stand.");
+    await page.setViewportSize({ width: 360, height: 740 });
+    if (big) await page.addInitScript(() => { document.addEventListener("DOMContentLoaded", () => { document.documentElement.style.fontSize = "200%"; }); });
+    await open(page, "/#/s/ask");
+    await page.locator(".dock-form .form-key").waitFor();
+    const reach = async (locator, what) => {
+      await locator.scrollIntoViewIfNeeded();
+      const hit = await locator.evaluate((el) => {
+        const box = el.getBoundingClientRect();
+        const x = Math.min(innerWidth - 1, Math.max(0, box.left + Math.min(box.width / 2, 20)));
+        const y = box.top + box.height / 2;
+        const top = document.elementFromPoint(x, y);
+        return { inView: box.bottom > 0 && box.top < innerHeight, mine: Boolean(top && (top === el || el.contains(top))) };
+      });
+      assert.ok(hit.inView && hit.mine, `${what} is reachable${big ? " at 200%" : ""}: ${JSON.stringify(hit)}`);
+    };
+    const form = page.locator(".transcript .qform");
+    await reach(form.getByRole("radio").first(), "the first option");
+    await reach(form.getByLabel("Type an answer"), "the typed answer");
+    await reach(form.getByRole("button", { name: "Add a note" }), "Add a note");
+    await reach(page.locator(".block").getByRole("button", { name: "Mark read" }), "Mark read");
+    await reach(page.getByText("Here is where I stand."), "the last message");
+    await reach(page.locator(".dock-form .form-key"), "the form's key");
+    await reach(sessionBar(page).getByRole("button", { name: "Reply instead" }), "Reply instead");
+    await reach(sessionBar(page).getByRole("button", { name: /^Next request/u }), "Next");
+    await reach(page.getByLabel("Back to inbox"), "Back to the list");
+    await reach(page.locator(".ro-summary"), "the summary");
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "no sideways scroll");
+    // And they work: the summary opens, Back returns to the list.
+    await page.locator(".ro-summary").click();
+    await sheet(page).locator(".card-body").waitFor();
+    await page.keyboard.press("Escape");
+    await sheetGone(page);
+    await page.getByLabel("Back to inbox").click();
+    await page.waitForURL((url) => !url.hash.startsWith("#/s/"));
+  }
+});
+
+check("sheets and Back: a drag down on a grabber closes the sheet; a short drag or a drag in its body does not", async (page) => {
+  reset([SUMMARY()]);
+  await open(page, "/#/s/a");
+  await page.locator(".ro-summary").click();
+  const grabber = sheet(page).locator(".grabber");
+  await grabber.waitFor();
+  assert.equal(await grabber.evaluate((el) => getComputedStyle(el).touchAction), "none");
+  // Short: it springs back.
+  await touchDrag(page, await centerOf(grabber), 30);
+  await page.waitForTimeout(400);
+  assert.equal(await sheet(page).count(), 1, "a short drag keeps the sheet");
+  assert.equal(await sheet(page).evaluate((el) => el.style.transform || "none"), "none", "it springs back");
+  // From the body: the body scrolls, the sheet stays.
+  await touchDrag(page, await centerOf(sheet(page).locator(".card-body")), 200);
+  await page.waitForTimeout(400);
+  assert.equal(await sheet(page).count(), 1, "a drag in the body keeps the sheet");
+  // Long: it closes, and the entry is consumed.
+  await touchDrag(page, await centerOf(grabber), 220);
+  await sheetGone(page);
+  await page.waitForTimeout(200);
+  assert.equal(new URL(page.url()).hash, "#/s/a");
+  // Every sheet with a grabber drags; the palette, a full screen, has none.
+  await page.locator(".chat-band").getByRole("button", { name: "Search" }).click();
+  await palette(page).waitFor();
+  assert.equal(await sheet(page).locator(".grabber").count(), 0);
+  await palItem(page, /^Help/u).click();
+  const helpGrab = sheet(page).locator(".grabber");
+  await helpGrab.waitFor();
+  await touchDrag(page, await centerOf(helpGrab), 220);
+  await sheetGone(page);
+});
+
+check("chrome gives way: on a phone the readout and the dock's key rows hide while the reply box has focus", async (page) => {
+  reset([session("a", { contextUsage: { tokens: 50_000, window: 200_000 } }), session("q", { status: "waiting", ...attention("ready", "r1", "One") })]);
+  await open(page, "/#/s/a");
+  await page.locator(".readout").waitFor();
+  await sessionBar(page).getByRole("button", { name: /^Next request/u }).waitFor();
+  await reply(page).focus();
+  await assertSoon(async () => assert.equal(await page.locator(".readout").isVisible(), false));
+  assert.equal(await sessionBar(page).isVisible(), false, "the dock's bar hides");
+  await page.getByRole("button", { name: "Send" }).waitFor();
+  await reply(page).evaluate((box) => box.blur());
+  await page.locator(".readout").waitFor();
+  await sessionBar(page).waitFor();
+  // A keyboard reported by the visual viewport lifts the dock above it.
+  await page.evaluate(() => { const vv = window.visualViewport; Object.defineProperty(vv, "height", { configurable: true, get: () => innerHeight - 300 }); vv.dispatchEvent(new Event("resize")); });
+  await reply(page).focus();
+  await assertSoon(async () => assert.ok(await page.locator(".dock .compose").evaluate((el) => innerHeight - el.getBoundingClientRect().bottom) >= 300, "the composer sits above the keyboard"));
+  // From 760 the readout stays.
+  await reply(page).evaluate((box) => box.blur());
+  await page.setViewportSize({ width: TABLET, height: 900 });
+  await reply(page).focus();
+  await page.waitForTimeout(150);
+  assert.equal(await page.locator(".readout").isVisible(), true);
 });
 
 // ---- list screenshots: `SHOTS=<dir> node scripts/web-check.mjs "list screenshots"` ----
@@ -5722,6 +6311,34 @@ check("request screenshots", async (page) => {
     await open(p, path);
     await show(p, n === 1440); await p.waitForTimeout(300);
     await p.screenshot({ path: join(process.env.SHOTS, `request-${name}-${n}-${scheme}.png`) });
+    await context.close();
+  }
+});
+
+// `SHOTS=<dir> node scripts/web-check.mjs "phone screenshots"`: the phone flow at 360 and 390 in both schemes.
+check("phone screenshots", async (page) => {
+  if (!process.env.SHOTS) return;
+  const shots = [
+    ["list", "/", async (p) => { await p.locator(".list-dock .next-key").waitFor(); }],
+    ["session", "/#/s/badge", async (p) => { await reply(p).waitFor(); }],
+    ["focused", "/#/s/badge", async (p) => { await reply(p).focus(); await p.locator(".readout").waitFor({ state: "hidden" }); }, 480],
+    ["form-first", "/#/s/lps", async (p) => { await p.locator(".dock-form .form-key").waitFor(); }],
+    ["form-last", "/#/s/lps", async (p) => {
+      for (let i = 0; i < 2; i += 1) { await p.locator(".qform").getByRole("radio").first().check(); await p.locator(".dock-form").getByRole("button", { name: "Next question" }).click(); }
+      await p.locator(".qform").getByRole("radio").first().check();
+      await p.locator(".dock-form").getByRole("button", { name: "Send answers" }).waitFor();
+    }],
+    ["summary", "/#/s/badge", async (p) => { await p.locator(".ro-summary").click(); await p.locator("dialog[open] .grabber").waitFor(); await p.waitForTimeout(300); }],
+    ["failed", "/#/s/badge", async (p) => { world.detailStatus = 502; await p.locator(".read-state").waitFor(); }],
+  ];
+  for (const [name, path, show, height] of shots) for (const scheme of ["light", "dark"]) for (const width of [360, 390]) {
+    reset(REQUEST_FLEET());
+    world.pending.set("lps", [POLICY]);
+    const context = await page.context().browser().newContext({ viewport: { width, height: height ?? (width === 360 ? 740 : 844) }, colorScheme: scheme, hasTouch: true, deviceScaleFactor: 1 });
+    const p = await context.newPage();
+    await open(p, path);
+    await show(p); await p.waitForTimeout(300);
+    await p.screenshot({ path: join(process.env.SHOTS, `phone-${name}-${width}-${scheme}.png`) });
     await context.close();
   }
 });

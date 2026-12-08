@@ -2699,7 +2699,7 @@
   plan_file: agent-work/history/20261208_web-quiet-004_turn_summary.md
   completed_at: '2026-12-08'
 - id: web-quiet-005
-  status: pending
+  status: done
   title: Phone flow
   subtitle: Thumb dock and sheet behaviour
   description: On phones put Next request, Search and New at the thumb, page questions
@@ -2712,6 +2712,8 @@
   references:
   - agent-work/decks/web-quiet-instrument.html
   - agent-work/web-ux-research/SYNTHESIS.md
+  plan_file: agent-work/history/20261208_web-quiet-005_phone_flow.md
+  completed_at: '2026-12-08'
 - id: web-quiet-006
   status: done
   title: Terminal glyph meanings

@@ -60,10 +60,12 @@ const state = {
   chat: undefined,             // transcript of the open session: { id, piSessionId, ...newTranscript() }
   sent: [],                    // replies shown before Pi records them: { localId, text, delivery, status }
   earlier: false,              // an earlier page is loading
+  readFail: undefined,         // the open view's failed or slow read: { id, text, retry? }; page memory
   reveal: undefined,           // id of the first message the last poll added
   asks: new Map(),             // session id -> a question row's questionnaire read: { requestId, piSessionId, instanceId, interaction?, request? }
   spent: new Set(),            // "id:requestId" answered or marked read here, until the snapshot drops it; page memory
   activeForms: new Map(),      // "id:piSessionId" -> the toolCallId of the questionnaire shown open; page memory
+  replyInstead: new Set(),     // "id:toolCallId" forms a phone reader set aside with Reply instead; page memory
   paneHeld: undefined,         // the right pane's request the reader is working on: { id, piSessionId, requestId }; page memory
   carried: undefined,          // an act-and-advance receipt shown on its destination: { from, to } (to is a session id or "pane")
   forms: new Map(),            // "id:piSessionId:toolCallId" -> per-question { option, selected:Set, text, notes }; mirrored to sessionStorage
@@ -289,8 +291,9 @@ function watchConnection() {
   if (stale && Date.now() - connectedAt > STALE_MS) connect();
 }
 
-async function getJson(path) {
-  const response = await fetch(path, { signal: AbortSignal.timeout(WRITE_TIMEOUT_MS) });
+async function getJson(path, signal) {
+  const timeout = AbortSignal.timeout(WRITE_TIMEOUT_MS);
+  const response = await fetch(path, { signal: signal ? AbortSignal.any([signal, timeout]) : timeout });
   if (!response.ok) throw Object.assign(new Error(`HTTP ${response.status}`), { status: response.status });
   return response.json();
 }
@@ -334,6 +337,39 @@ function loadAsks() {
 let detailToken = 0;
 let detailLoading = false;
 let detailAgain = false;
+/** The read in flight, so Retry can let go of one that hangs. */
+let detailAbort;
+/** A read still out after this long says so, with Retry. */
+const READ_WAIT_MS = 8_000;
+
+/**
+ * A view's honest loading state (`state.readFail`): a failed read, a conversation the bridge could not read, or a
+ * read still out past its wait, with the reason and Retry. What is already on screen stays. Success clears it.
+ */
+function readFailed(id, text, retry) {
+  if (viewKey() !== id && pageView() !== id) return;
+  state.readFail = { id, text, retry };
+  render(false);
+}
+function retryRead() {
+  const retry = state.readFail?.retry;
+  state.readFail = undefined;
+  render(false);
+  if (retry) { void retry(); return; }
+  // Let go of a stuck read first; the call then reads again, at once or as soon as that read ends.
+  detailAbort?.abort();
+  void loadDetail();
+}
+const readState = (id) => {
+  const fail = state.readFail?.id === id ? state.readFail : undefined;
+  return ["read-state", fail ? fail.text : "", fail && (() => h("div", { class: "read-state" }, h("p", { class: "notice grow" }, fail.text),
+    h("button", { class: "btn", type: "button", onclick: retryRead }, "Retry")))];
+};
+
+/** One polite live line for the newest agent turn and each receipt; the transcript itself is not live. */
+const announcer = h("p", { class: "sr announcer", "aria-live": "polite" });
+document.body.append(announcer);
+const announce = (text) => { announcer.textContent = text.length > 200 ? `${text.slice(0, 200)}…` : text; };
 
 /** One read at a time. A call during a read discards that read's result and reads once more after it. */
 async function loadDetail() {
@@ -353,9 +389,20 @@ async function loadDetail() {
       // The newest page this transcript holds, for this bridge: an unchanged conversation then comes back without items.
       const held = state.chat?.id === id && state.chat.revision !== undefined ? state.chat : undefined;
       const since = held ? `?since=${encodeURIComponent(`${held.branchId}:${held.revision}`)}` : "";
-      try { data = await getJson(child ? `/api/sessions/${route()}/agents/${child}${since}` : `/api/sessions/${id}${since}`); }
-      catch (error) { if (error.status !== 404) continue; missing = true; }
-      if (token !== detailToken || viewKey() !== id) continue;
+      const controller = new AbortController();
+      detailAbort = controller;
+      const current = () => token === detailToken && viewKey() === id;
+      // Any read for this view still out past the wait says so, also one a newer call has marked stale.
+      const slow = setTimeout(() => { if (viewKey() === id && !state.readFail) readFailed(id, "Still loading…"); }, READ_WAIT_MS);
+      try { data = await getJson(child ? `/api/sessions/${route()}/agents/${child}${since}` : `/api/sessions/${id}${since}`, controller.signal); }
+      catch (error) {
+        // Let go of by Retry, which reads again; else the failure and its reason show.
+        if (controller.signal.aborted) continue;
+        if (error.status !== 404) { if (current()) readFailed(id, `Could not load · ${error.message}`); continue; }
+        missing = true;
+      } finally { clearTimeout(slow); if (detailAbort === controller) detailAbort = undefined; }
+      if (!current()) continue;
+      if (state.readFail?.id === id && !state.readFail.retry) state.readFail = undefined;
       if (missing || !data.session) state.detail = { id, missing: true };
       else applyDetail(id, data);
       render(false);
@@ -366,11 +413,24 @@ async function loadDetail() {
 function applyDetail(id, data) {
   // A subagent read that failed this once keeps the bridge and transcript the last good read confirmed.
   if (data.parent && !data.identity && state.chat?.id === id && state.detail?.data?.identity) {
+    const reason = data.unavailable;
     data = { ...data, identity: state.detail.data.identity };
     delete data.unavailable;
     state.detail = { id, data };
+    state.readFail = { id, text: `Conversation unavailable · ${reason}` };
     return;
   }
+  // A parent whose bridge failed this once, on the conversation the screen shows: the last good transcript, reply
+  // box and draft stay, and the reason shows with Retry. A stopped session's reason is the dock's, as before.
+  const last = state.detail?.id === id ? state.detail.data : undefined;
+  // Only for the same bridge instance: a replaced bridge waits for a good read before anything can be sent to it.
+  const bridgeFailed = !data.parent && data.unavailable && data.session.canInteract;
+  if (bridgeFailed && last?.interaction && state.chat?.id === id && last.session.piSessionId === data.session.piSessionId && last.session.instanceId === data.session.instanceId) {
+    state.detail = { id, data: { ...data, interaction: last.interaction, unavailable: undefined } };
+    state.readFail = { id, text: `Conversation unavailable · ${data.unavailable}` };
+    return;
+  }
+  if (bridgeFailed) state.readFail = { id, text: `Conversation unavailable · ${data.unavailable}` };
   state.detail = { id, data };
   // A child's bridge is named by the identity the server read for this view.
   const piSessionId = data.identity ? `${data.identity.piSessionId}:${data.identity.instanceId}` : data.session.piSessionId;
@@ -393,6 +453,8 @@ function applyDetail(id, data) {
   state.sent = branchId !== undefined && branchId !== chat.branchId ? [] : settleSent(state.sent, appended);
   // Not for a first or replaced page: those open at the end.
   if (appended.length && appended.length < chat.items.length) state.reveal = appended[0].id;
+  const said = branchId !== undefined && appended.findLast((item) => item.role === "assistant" && !item.interim && item.text?.trim());
+  if (said) announce(`${ROLE_LABELS.assistant}: ${said.text}`);
 }
 
 async function loadEarlier() {
@@ -408,9 +470,12 @@ async function loadEarlier() {
     // A child's page goes back to the bridge the view was read from; a replaced one is refused, never substituted.
     ? `/api/sessions/${route()}/agents/${childRoute()}/conversation?before=${encodeURIComponent(before)}&branch=${encodeURIComponent(branchId)}&piSessionId=${encodeURIComponent(identity.piSessionId)}&instanceId=${encodeURIComponent(identity.instanceId)}`
     : `/api/sessions/${chat.id}/conversation?before=${encodeURIComponent(before)}&branch=${encodeURIComponent(branchId)}`;
+  let failure;
   try { page = await getJson(path); }
-  catch (error) { refused = error.status === 409; }
+  catch (error) { refused = error.status === 409; failure = error; }
   state.earlier = false;
+  if (failure && !refused && state.chat === chat) state.readFail = { id: chat.id, text: `Could not load earlier messages · ${failure.message}`, retry: loadEarlier };
+  else if (page && state.readFail?.retry === loadEarlier) state.readFail = undefined;
   // Apply only to the transcript and cursor the page was requested for.
   const current = state.chat === chat && chat.branchId === branchId && chat.before === before;
   if (current && refused) {
@@ -468,6 +533,8 @@ async function write(session, action, body, what, { onAccepted, timeout, gone = 
   const receipt = (answer.kind === "accepted" && onAccepted?.(answer.data)) || receiptOf(answer, what);
   state.pending.delete(session.id);
   state.receipts.set(session.id, receipt);
+  // Named, so the spoken line says what it is and never repeats the receipt's own text word for word.
+  announce(`Receipt: ${receipt.text}`);
   // An answered or marked-read request is spent here until the snapshot drops it, so nothing advances back to it.
   if (receipt.kind === "accepted" && spend) state.spent.add(`${session.id}:${spend}`);
   render();
@@ -1176,6 +1243,7 @@ function stampOpen(id) {
 
 /** From a session, the new one takes its history entry, so Back still leads to the list. */
 function openSession(id) {
+  if (afterSheet(() => openSession(id))) return;
   stampOpen(id);
   // The open session keeps its transcript and place; from one of its subagents the row returns to it.
   if (id === route() && !childRoute()) return;
@@ -1228,14 +1296,15 @@ function showTier(root, tier) {
  */
 function syncListView(root) {
   const snapshot = state.snapshot;
-  const band = h("header", { class: "band" },
+  const band = h("header", { class: "band list-band" },
     h("div", { class: "band-row" },
       h("h1", { class: "band-title" }, "Hub"),
       viewTabs("inbox"),
       h("span", { class: "band-fill" }),
       sideToggle(),
-      h("button", { class: "icon-btn find", type: "button", "aria-label": "Search", title: `All actions (${MOD}K)`, onclick: () => openPalette() }, icon("search")),
-      h("button", { class: "icon-btn", type: "button", "aria-label": "New session", disabled: state.stale, onclick: openNewSession }, icon("plus")),
+      // Below 760 these two live in the list's bottom dock (`listDock()`).
+      h("button", { class: "icon-btn find wide-only", type: "button", "aria-label": "Search", title: `All actions (${MOD}K)`, onclick: () => openPalette() }, icon("search")),
+      h("button", { class: "icon-btn wide-only", type: "button", "aria-label": "New session", disabled: state.stale, onclick: openNewSession }, icon("plus")),
       connection(true),
       h("button", { class: "icon-btn", type: "button", "aria-label": "Notifications", onclick: openSettings }, icon("bell"))),
     fleetMeter(root, snapshot?.limits),
@@ -1243,8 +1312,10 @@ function syncListView(root) {
   // The band is cheap to draw and reads many states; what it shows is its key. Its chips also hold the filters they remove.
   sync(root, [
     ["list-band", [band.outerHTML, ...state.filters], () => band],
-    ["list", "list", () => h("main", { class: "list" })],
+    // Beside a session the list is a region of the sidebar, so the page keeps one main: the open session's.
+    ["list", root === side ? "side" : "main", () => h(root === side ? "section" : "main", { class: "list", "aria-label": "Session list" })],
     ["list-foot", state.stale, keyFooter],
+    ["list-dock", JSON.stringify([requestRows().length, state.stale]), listDock],
   ]);
   const list = root.hubParts.get("list").el;
   const sections = listSections();
@@ -1300,6 +1371,18 @@ function syncListView(root) {
     });
   }
   return rebuilt;
+}
+
+/**
+ * Below 760 (CSS) the list's thumb row: Search, `Next request · N` while requests exist, New. From 760 the band holds
+ * Search and New, and `]` or the key footer the next request.
+ */
+function listDock() {
+  const count = requestRows().length;
+  return h("nav", { class: "list-dock", "aria-label": "List keys" },
+    h("button", { class: "icon-btn find", type: "button", "aria-label": "Search", onclick: () => openPalette() }, icon("search")),
+    count ? h("button", { class: "btn next-key", type: "button", onclick: openNextRequest }, `Next request · ${count}`) : h("span", { class: "band-fill" }),
+    h("button", { class: "icon-btn", type: "button", "aria-label": "New session", disabled: state.stale, onclick: openNewSession }, icon("plus")));
 }
 
 /** The dashboard's keycap footer at the foot of the list, with a fine pointer from 1200 wide (CSS). A click is the key. */
@@ -1414,6 +1497,7 @@ function questionForm(session, request, requestId) {
       option.preview && h("pre", { class: "preview" }, option.preview)), optionIndex < 9 && hint(String(optionIndex + 1)));
   });
   const typedRow = h("span", { class: "typed" }, typed, hint("t"));
+  const progress = h("span", { class: "q-count", "aria-hidden": "true" });
   const marks = h("span", { class: "q-marks", "aria-hidden": "true" });
   const tally = h("span", { class: "sr" });
   const noteOpen = Boolean(entry.notes) || Boolean(entry.noteOpen);
@@ -1422,6 +1506,10 @@ function questionForm(session, request, requestId) {
         // A held Enter that moved focus here sends nothing.
         onkeydown: (event) => { if (event.repeat && event.key === "Enter") event.preventDefault(); }, onclick: send }, count === 1 ? "Send answer" : "Send answers")
     : h("button", { class: "btn primary", type: "button", disabled: busy, "data-focus": `next:${base}`, onclick: () => go(at + 1) }, "Next question");
+  submit.classList.add("form-key");
+  const sendRow = h("span", { class: "q-send", "data-answer": "" },
+    at > 0 && h("button", { class: "btn quiet q-back", type: "button", disabled: busy, "data-focus": `back:${base}`, onclick: () => go(at - 1) }, "Back"),
+    count > 1 && progress, submit);
   root = h("div", { class: "qform", "data-answer": "", onkeydown: keys },
     h("section", { class: "question", "data-question": String(at) },
       h("div", { class: "q-head" },
@@ -1435,8 +1523,8 @@ function questionForm(session, request, requestId) {
       question.catchAll ? [...options.slice(0, -1), catchAllRow(options.at(-1), typedRow)] : [...options, typedRow],
       noteOpen && noteField(entry, `note:${base}:${at}`)),
     h("div", { class: "q-foot" },
-      at > 0 && h("button", { class: "btn quiet q-back", type: "button", disabled: busy, "data-focus": `back:${base}`, onclick: () => go(at - 1) }, "Back"),
-      submit,
+      // Back, the count and the form's key: one group, which a phone docks at the screen's foot (`renderDetail()`).
+      sendRow,
       !noteOpen && h("button", { class: "link-btn q-note", type: "button", "data-focus": `note:${base}:${at}:open`, onclick: () => { entry.noteOpen = true; render(false); focusKey(`note:${base}:${at}`); } }, "Add a note", hint("n")),
       h("span", { class: "grow" }),
       h("span", { class: "q-keys", "aria-hidden": "true" }, hint(`1–${Math.min(9, question.options.length)}`), " choose · ", hint("Enter"), last ? " send" : " next")));
@@ -1445,11 +1533,16 @@ function questionForm(session, request, requestId) {
     const done = request.questions.map((item, index) => answered(item, form[index]));
     marks.replaceChildren(...done.map((isDone, index) => h("span", { class: `q-mark${index === at ? " now" : isDone ? " done" : ""}` }, index === at ? "●" : isDone ? "✓" : "○")));
     tally.textContent = `${done.filter(Boolean).length} of ${count} answered`;
+    progress.textContent = tally.textContent;
     inputs.forEach((input, index) => { input.checked = question.multiSelect ? entry.selected.has(index) : entry.option === index; });
     if (typed.value !== entry.text) typed.value = entry.text;
     if (last) submit.disabled = busy || !answersFor(request, form);
   };
   root.hubPatch();
+  root.hubSend = sendRow;
+  root.hubPage = at;
+  root.dataset.tool = request.toolCallId;
+  root.hubFoot = root.querySelector(".q-foot");
   return root;
 }
 
@@ -1767,6 +1860,41 @@ function composer(session, interaction, blocked, keys) {
 }
 
 /**
+ * Below 760 a session's dock owns its thumb keys: the open form's Back, count and key docked at the foot with the
+ * composer hidden, `Reply instead` / `Answer instead` to switch between them (the page, answers, notes and the reply
+ * draft stay), and `Next · N` for the other requests. From 760 the form's row stays inline and the band holds `?N ›`.
+ */
+function syncDockBar(dock, body, session, open) {
+  const form = body.querySelector(".block .qform");
+  const phone = !pad.matches;
+  const formId = form && `${session.id}:${form.dataset.tool}`;
+  const replying = Boolean(form) && state.replyInstead.has(formId);
+  const docked = phone && Boolean(form) && !(open && replying);
+  const slot = dock.hubParts.get("form").el;
+  if (docked) { if (form.hubSend.parentElement !== slot) slot.replaceChildren(form.hubSend); }
+  else {
+    slot.replaceChildren();
+    if (form && form.hubSend.parentElement !== form.hubFoot) form.hubFoot.prepend(form.hubSend);
+  }
+  const compose = dock.hubParts.get("composer")?.el;
+  if (compose) compose.hidden = docked;
+  const others = requestRows().filter((row) => row.id !== session.id).length;
+  const mode = phone && form && open ? (docked ? "Reply instead" : "Answer instead") : undefined;
+  const toggle = () => {
+    if (docked) state.replyInstead.add(formId); else state.replyInstead.delete(formId);
+    render(false);
+    if (docked) dock.querySelector("textarea")?.focus();
+    else focusChoiceOf(formId, form.hubPage);
+  };
+  sync(dock.hubParts.get("bar").el, [
+    ["mode", JSON.stringify([mode, formId, form?.hubPage]), mode && (() => h("button", { class: "link-btn mode-key", type: "button", onclick: toggle }, mode))],
+    ["fill", "", () => h("span", { class: "band-fill" })],
+    ["next", String(others), phone && others > 0 && (() => h("button", { class: "btn next-key", type: "button", "aria-label": `Next request, ${others} waiting`, title: "Next request (])", onclick: openNextRequest }, `Next · ${others}`))],
+  ]);
+  dock.hubParts.get("bar").el.hidden = !mode && !(phone && others > 0);
+}
+
+/**
  * A press on any dock button keeps focus where it is. The step chips show only while the reply box has focus, so a
  * press that moved focus would shrink the dock and move the button away before release. Keys still work.
  */
@@ -2026,6 +2154,8 @@ function backLink(parent) {
   if (parent) return h("a", { class: "back up", href: `#/s/${parent.id}`, "aria-label": `Back to ${parent.title}`, onclick: openParent }, icon("back"));
   const board = Boolean(history.state?.fromBoard);
   return h("a", { class: `back${board ? " to-board" : ""}`, href: board ? "#/board" : "#/", "aria-label": board ? "Back to board" : "Back to inbox", onclick: (event) => {
+    // A sheet's entry still being stepped off: follow the link once it has.
+    if (inSheetEntry()) { event.preventDefault(); const link = event.currentTarget; afterSheet(() => link.click()); return; }
     // Opened from the list: step back, so the list returns where it was and Back does not loop.
     if (!history.state?.fromList) return;
     event.preventDefault();
@@ -2055,8 +2185,10 @@ function renderDetail() {
     staleBanner(),
     session && h("div", { class: "readout" }))];
   if (!session) {
-    sync(app, [band, ["empty", String(detail?.missing), () => h("main", { class: "detail" },
-      h("p", { class: "empty" }, detail?.missing ? "This session is no longer in the inbox." : "Loading…"))]]);
+    // Before any data: the failed or slow read's reason and Retry take the loading line's place.
+    const fail = state.readFail?.id === detail?.id ? state.readFail.text : "";
+    sync(app, [band, ["empty", JSON.stringify([detail?.missing, fail]), () => h("main", { class: "detail" },
+      fail ? readState(detail.id)[2]() : h("p", { class: "empty" }, detail?.missing ? "This session is no longer in the inbox." : "Loading…"))]]);
     renderCardSheet();
     return;
   }
@@ -2065,7 +2197,7 @@ function renderDetail() {
     ["card", "card", pad.matches && detail.data.card && (() => h("aside", { class: "card-host", tabIndex: -1, "aria-label": "Session summary" }))],
     ["body", "body", () => h("main", { class: "detail transcript" })], ["dock", "dock", () => { const dock = h("footer", { class: "dock", onpointerdown: keepDockFocus }); dock.hubStrip = chipStrip(); return dock; }]]);
   syncReadout(app.hubParts.get("band").el.querySelector(".readout"), session, detail.data.card, detail.id, !parent);
-  // The other sessions' requests: `?N ›` opens the next one, as `]` does.
+  // The other sessions' requests: `?N ›` opens the next one, as `]` does. Below 760 the dock's `Next · N` replaces it.
   const others = requestRows().filter((row) => row.id !== route()).length;
   sync(app.hubParts.get("band").el.querySelector(".next-slot"), [["next", String(others), others > 0 && (() => h("button", { class: "next-request", type: "button",
     "aria-label": `Next request, ${others} waiting`, title: "Next request (])", onclick: openNextRequest }, h("span", { class: "key-face" }, `?${others} ›`)))]]);
@@ -2080,7 +2212,7 @@ function renderDetail() {
     if (state.sheet?.id === detail.id && settings.open && settings.getAttribute("aria-label") === CARD_SHEET) {
       if (!placed.hubMargin) cardMemo(detail.id).drop = true;
       placed.classList.toggle("open", Boolean(state.cards.get(detail.id)?.drop));
-      settings.close();
+      leaveSheet();
       state.sheet = undefined;
     }
     if (placed.hubMargin || placed.classList.contains("open")) syncCard(placed, "place");
@@ -2168,6 +2300,7 @@ function renderDetail() {
     ["activity", working && !liveLine && JSON.stringify([work.tool, work.calls, work.since]), working && !liveLine && (() => h("div", { class: "turn-line running" }, activityLine(work)))],
     ["request", request ? request.tone : "", request && (() => h("section", { class: `block ${request.tone}` }))],
     ["unavailable", String(Boolean(parent && unavailable)), parent && unavailable && (() => h("p", { class: "notice" }, unavailable))],
+    readState(detail.id),
   ]);
   if (request) sync(body.hubParts.get("request").el, request.parts);
   // Answer from the palette: the form's first choice takes focus once the form is there.
@@ -2203,8 +2336,12 @@ function renderDetail() {
           h("button", { class: "send primary", type: "button", disabled: blocked, onclick: () => write(session, "resume", { piSessionId: session.piSessionId }) }, "Resume"))
       // A starting session gets its bridge in a moment; nothing to do but wait.
       : h("p", { class: "notice" }, session.status === "starting" ? "Session is starting…" : `${unavailable ?? "Session is not running"}. Open it in the terminal dashboard.`))],
+    // Below 760: the reply-or-answer switch at the left, the other requests' Next at the right; none when neither applies.
+    ["bar", "bar", () => h("div", { class: "dock-bar" })],
+    ["form", "form", () => h("div", { class: "dock-form" })],
     ["composer", `${draftKey(session)}:${session.instanceId}`, open && (() => composer(session, interaction, blocked, strip))],
   ]);
+  syncDockBar(dock, body, session, open);
   const chipsKey = JSON.stringify([blocked, next, shortcuts]);
   if (strip.hubKey !== chipsKey) {
     strip.hubKey = chipsKey;
@@ -2265,13 +2402,8 @@ async function openModels(session) {
     placeModelPop();
     if (!modelPop.matches(":popover-open")) modelPop.showPopover();
   } else {
-    entry.open = openSheet(MODEL_SHEET, () => {
-      // A swipe down closes the sheet, as Esc and a tap outside do.
-      let from;
-      return h("div", { class: "sheet model-panel", onkeydown: modelKeys,
-        onpointerdown: (event) => { from = event.pointerType === "touch" ? [event.clientX, event.clientY] : undefined; },
-        onpointerup: (event) => { if (from && event.clientY - from[1] > 80 && Math.abs(event.clientX - from[0]) < event.clientY - from[1]) closeModels(); from = undefined; } });
-    });
+    // Its grabber drags it down, as Esc and a tap outside close it.
+    entry.open = openSheet(MODEL_SHEET, () => h("div", { class: "sheet model-panel", onkeydown: modelKeys }));
   }
   renderModels();
   try {
@@ -2304,7 +2436,7 @@ function closeModels() {
   // Focus goes back to the key that opened the panel, unless the reader moved it elsewhere (an outside tap keeps its target).
   const back = !document.activeElement || document.activeElement === document.body || modelPop.contains(document.activeElement) || settings.contains(document.activeElement);
   if (entry?.host === "pop" && modelPop.matches(":popover-open")) modelPop.hidePopover();
-  if (entry?.host === "sheet" && entry.open?.()) settings.close();
+  if (entry?.host === "sheet" && entry.open?.()) leaveSheet();
   if (back) document.querySelector(".readout .ro-model")?.focus({ preventScroll: true });
 }
 
@@ -2389,7 +2521,7 @@ function renderModels() {
   // Across the tablet step the panel's host changes: close rather than leave a popover on a phone or a sheet on a tablet.
   if (entry.host !== panelHost()) { closeModels(); return; }
   if (entry.host === "pop") placeModelPop();
-  const root = entry.host === "pop" ? modelPop : settings.firstChild;
+  const root = entry.host === "pop" ? modelPop : settings.lastChild;
   const busy = state.detail?.data?.interaction?.messageDelivery === "busy";
   const data = entry.data;
   const { chosen, level, changed } = modelChoice(entry);
@@ -2463,7 +2595,7 @@ function closeSubs() {
   const entry = state.subs;
   state.subs = undefined;
   if (entry?.host === "pop" && subsPop.matches(":popover-open")) subsPop.hidePopover();
-  if (entry?.host === "sheet" && entry.open?.()) settings.close();
+  if (entry?.host === "sheet" && entry.open?.()) leaveSheet();
 }
 
 function renderSubs() {
@@ -2472,7 +2604,7 @@ function renderSubs() {
   const detail = state.detail;
   if (route() !== entry.id || childRoute() || detail?.id !== entry.id) { closeSubs(); return; }
   if (entry.host === "sheet" && !entry.open?.()) { state.subs = undefined; return; }
-  const root = entry.host === "pop" ? subsPop : settings.firstChild;
+  const root = entry.host === "pop" ? subsPop : settings.lastChild;
   const children = detail.data?.card?.subagents ?? [];
   const running = children.filter((child) => child.status === "running" || child.status === "starting");
   const done = children.filter((child) => !running.includes(child));
@@ -2506,6 +2638,7 @@ function openChildFromList(event, parentId, childId) {
   if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
   event.preventDefault();
   const href = `#/s/${parentId}/a/${childId}`;
+  if (afterSheet(() => openChildFromList({ button: 0, preventDefault() {} }, parentId, childId))) return;
   if (split() && route()) history.replaceState(null, "", href);
   else history.pushState({ fromList: true }, "", href);
   onRoute();
@@ -2521,12 +2654,14 @@ function openAllSubs(id) {
 /** A subagent's read-only view takes the parent's history entry, so Back and Open parent both return to it. */
 function openChild(parentId, childId) {
   closeSubs();
+  if (afterSheet(() => openChild(parentId, childId))) return;
   history.pushState({ fromParent: true }, "", `#/s/${parentId}/a/${childId}`);
   onRoute();
 }
 
 function openParent(event) {
   event?.preventDefault?.();
+  if (afterSheet(() => openParent())) return;
   const id = route();
   if (!id) return;
   if (history.state?.fromParent) { history.back(); return; }
@@ -2592,7 +2727,7 @@ function renderCardSheet() {
   if ((sheet.shown && !settings.open) || detail?.id !== sheet.id || (settings.open && settings.getAttribute("aria-label") !== CARD_SHEET)) { state.sheet = undefined; return; }
   if (!detail.data?.card) {
     // The session is gone: its card must not stay open with live buttons.
-    if (detail.missing) { if (settings.open && settings.getAttribute("aria-label") === CARD_SHEET) settings.close(); state.sheet = undefined; }
+    if (detail.missing) { if (settings.open && settings.getAttribute("aria-label") === CARD_SHEET) leaveSheet(); state.sheet = undefined; }
     return;
   }
   if (!sheet.shown || !settings.open || settings.getAttribute("aria-label") !== CARD_SHEET) {
@@ -2600,7 +2735,7 @@ function renderCardSheet() {
     settings.scrollTop = 0;
     sheet.shown = true;
   }
-  syncCard(settings.firstChild, "sheet");
+  syncCard(settings.lastChild, "sheet");
 }
 
 /**
@@ -2630,7 +2765,7 @@ function syncCard(root, host) {
     ["receipt", JSON.stringify(state.receipts.get(detail.id) ?? null), host === "sheet" && state.receipts.has(detail.id) && (() => receiptLine(live.id))],
     // A subagent's card changes nothing: only the sheet's Close.
     ["actions", JSON.stringify([card.section, shown.piSessionId, shown.instanceId, shown.closure, shown.status, blocked, idle, host, Boolean(parent)]), () => parent
-      ? (host === "sheet" ? h("div", { class: "card-actions" }, h("div", { class: "card-buttons" }, h("button", { class: "btn quiet", type: "button", onclick: () => settings.close() }, "Close"))) : h("div"))
+      ? (host === "sheet" ? h("div", { class: "card-actions" }, h("div", { class: "card-buttons" }, h("button", { class: "btn quiet", type: "button", onclick: () => leaveSheet() }, "Close"))) : h("div"))
       : cardActions(live, shown, card, { blocked, idle, host })],
   ]);
   // The heartbeat's age changes on every read: only the line's text follows it, so the Details key keeps focus.
@@ -2755,7 +2890,7 @@ function cardBody(live, card, memo, showSubs, details, { request, thinking, quie
  * outcome step, the one place Archive's outcomes are chosen.
  */
 function cardActions(live, shown, card, { blocked, idle, host }) {
-  const close = host === "sheet" && h("button", { class: "btn quiet", type: "button", onclick: () => settings.close() }, "Close");
+  const close = host === "sheet" && h("button", { class: "btn quiet", type: "button", onclick: () => leaveSheet() }, "Close");
   const key = (label, onclick, title) => h("button", { class: "btn", type: "button", disabled: blocked, title, onclick }, label);
   const first = resumable(shown) ? key("Restart…", () => openPalette({ step: "restart" }), "Restart (r)")
     : idle ? key("Compact", () => write(live, "reply", { ...target(shown), text: "/compact", delivery: "send" }, "Compact"), "Summarize the conversation to free context") : undefined;
@@ -2909,7 +3044,7 @@ function fetchActions(entry) {
 }
 
 function closePalette() {
-  if (state.palette && settings.open && settings.getAttribute("aria-label") === PALETTE) settings.close();
+  if (state.palette && settings.open && settings.getAttribute("aria-label") === PALETTE) leaveSheet();
   state.palette = undefined;
 }
 
@@ -2924,7 +3059,7 @@ function paletteShell(entry) {
     onkeydown: (event) => paletteKeys(event, entry) });
   Object.assign(entry, { input, chips, list, foot });
   // Touch has no Esc: a Close key at the field's end.
-  const close = h("button", { class: "link-btn pal-close", type: "button", onclick: () => settings.close() }, "Close");
+  const close = h("button", { class: "link-btn pal-close", type: "button", onclick: () => leaveSheet() }, "Close");
   const field = h("div", { class: "pal-field" }, chips, input, close);
   entry.field = field;
   return h("div", { class: "sheet palette" }, field, list, foot);
@@ -2992,10 +3127,13 @@ function deleteStep(entry) {
       // Any read in flight for the removed session is void.
       detailToken += 1;
       // The session is gone: back to the list, with a line that says what happened.
-      if (route() === shown.id) {
+      // A sheet opened meanwhile goes first, so its step back cannot land on the deleted session.
+      const leave = () => {
+        if (route() !== shown.id) return;
         if (history.state?.fromList) history.back();
         else { history.replaceState(null, "", "#/"); onRoute(); }
-      }
+      };
+      if (route() === shown.id && !afterSheet(leave)) leave();
       showStatus(`Deleted · ${shown.title}`);
       return undefined;
     } });
@@ -3202,6 +3340,7 @@ const CONFIG_USAGE = "https://github.com/masta-g3/pi-agent-hub/blob/main/docs/CO
  * replies shown before Pi records them, scroll), so Back, Esc, Close and the view's key return to it with its draft.
  */
 function openView(view) {
+  if (afterSheet(() => openView(view))) return;
   // A write in flight holds its conversation, as the direct keys do: its answer may open another screen.
   if (route() && (keyBusy || state.pending.has(route()))) return;
   if (pageView() === view) { closeView(); return; }
@@ -3225,6 +3364,7 @@ function openView(view) {
  * from a view the tab replaces the view's history entry, so tabs never stack entries.
  */
 function showView(view) {
+  if (afterSheet(() => showView(view))) return;
   const now = pageView() ?? (route() ? undefined : "inbox");
   if (view === now) return;
   if (!pageView()) { if (view !== "inbox") openView(view); return; }
@@ -3244,6 +3384,7 @@ function showView(view) {
 
 /** Back to the screen the view was opened from: one history step when the view pushed it, else the list. */
 function closeView() {
+  if (afterSheet(closeView)) return;
   if (history.state?.view) { history.back(); return; }
   history.replaceState(null, "", "#/");
   onRoute();
@@ -3336,7 +3477,8 @@ const dollars = (n) => `$${n.toLocaleString("en-US", { minimumFractionDigits: 2,
 function usageView(entry) {
   const data = entry.data;
   const main = (...children) => h("main", { class: "usage" }, ...children);
-  if (entry.error && !data) return main(h("p", { class: "receipt rejected" }, `Unavailable · ${entry.error}`));
+  const retry = () => h("button", { class: "btn", type: "button", onclick: () => { entry.error = undefined; render(false); void loadUsage(); } }, "Retry");
+  if (entry.error && !data) return main(h("div", { class: "read-state" }, h("p", { class: "notice grow" }, `Could not load · ${entry.error}`), retry()));
   if (!data) return main(h("p", { class: "notice" }, "Loading usage…"));
   if (!data.limits && !data.total) return main(h("p", { class: "notice" }, "No usage data. Install pi-accounts to publish it. ", h("a", { class: "link", href: CONFIG_USAGE, target: "_blank", rel: "noreferrer" }, "Usage snapshot")));
   const heading = (name, right) => h("h2", { class: "usage-head" }, h("span", {}, name), right);
@@ -3355,7 +3497,7 @@ function usageView(entry) {
       h("span", { class: "usage-reset muted" }, [window.resetAt && window.resetAt > Date.now() ? `resets in ${untilLabel(window.resetAt - Date.now())}` : undefined,
         paceWords(window)].filter(Boolean).join(" · "))))
       : h("div", { class: "usage-limit" }, h("span", { class: "usage-account" }, account.label), h("span", { class: "usage-reset usage-none muted" }, "No quota windows."))))] : undefined,
-    data.total && !current ? h("p", { class: entry.error ? "receipt rejected" : "notice" }, entry.error ? `Unavailable · ${entry.error}` : "Loading…") : undefined,
+    data.total && !current ? (entry.error ? h("div", { class: "read-state" }, h("p", { class: "notice grow" }, `Could not load · ${entry.error}`), retry()) : h("p", { class: "notice" }, "Loading…")) : undefined,
     data.total && current ? [
       heading("Spend", h("span", { class: "usage-spend-total" }, dollars(data.total.cost), data.total.savings !== undefined ? h("span", { class: "muted" }, ` · cache saved ${dollars(data.total.savings)}`) : undefined)),
       // One strip of cells, one per bucket: no canvas, no inline style. Each cell's height is one of eight steps.
@@ -3535,7 +3677,11 @@ function render(listToo = true) {
 function openFromList(event) {
   if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
   event.preventDefault();
-  const href = event.currentTarget.getAttribute("href");
+  openListHref(event.currentTarget.getAttribute("href"));
+}
+
+function openListHref(href) {
+  if (afterSheet(() => openListHref(href))) return;
   // Beside the chat a row switches sessions without stacking entries; from the board, `openSession()` decides the history entry.
   if (split() || pageView() === "board") { openSession(href.slice(4)); return; }
   stampOpen(href.slice(4));
@@ -3555,10 +3701,13 @@ function onRoute() {
   state.chat = kept?.chat;
   state.sent = kept?.sent ?? [];
   state.earlier = false;
+  state.readFail = undefined;
   // A receipt carried by act and advance belongs to the screen it landed on; leaving the list's pane lets go of its request.
   state.carried = undefined;
   state.paneHeld = undefined;
-  if (state.sheet && settings.open) settings.close();
+  // A new route leaves any sheet's entry behind it: close without stepping back.
+  sheetPushed = false;
+  if (settings.open) closeDialog();
   state.sheet = undefined;
   // The palette acts on the session it was opened for; another screen closes it.
   if (state.palette) closePalette();
@@ -3612,6 +3761,8 @@ settings.addEventListener("close", () => {
   // The event comes a task after the close: a sheet opened since then is not the one that closed.
   if (settings.open) return;
   sheetToken += 1; state.sheet = undefined;
+  // However it closed (Close, Esc, a tap outside, a drag), its history entry goes with it.
+  leaveSheet();
   const palette = state.palette;
   state.palette = undefined;
   if (state.models?.host === "sheet") state.models = undefined;
@@ -3635,22 +3786,116 @@ settings.addEventListener("click", (event) => {
   const close = pressedOutside && outsideSheet(event);
   // A key press on a button is a click at 0,0: it must not count as outside later.
   pressedOutside = false;
-  if (close) settings.close();
+  if (close) leaveSheet();
 });
 
-/** One bottom sheet at a time; its body is rebuilt by `build`. Returns a check that is true while this sheet stays open. */
+/**
+ * Sheet history has one owner. Opening a sheet or the palette pushes one entry marked `sheet` on the current route;
+ * another sheet replacing it reuses that entry. Back off the entry closes the sheet (`popstate`; the route did not
+ * change, so no `hashchange` runs and the chat stays as it is). Closing any other way consumes the entry once through
+ * `leaveSheet()`, and a navigation from inside a sheet waits for that step back, so a late back never undoes it.
+ */
+/** The dialog's own close; everything else closes a sheet through `leaveSheet()`. */
+const closeDialog = () => settings.close();
+let unloading = false;
+window.addEventListener("pagehide", () => { unloading = true; });
+window.addEventListener("pageshow", () => { unloading = false; });
+let sheetPushed = false;       // the current history entry is this page's sheet entry
+let backPending = false;       // a `history.back()` that consumes it is in flight
+let afterBack;                 // a navigation waiting for that back
+let backTimer;                 // the bound on that wait
+/**
+ * A browser can swallow a back (no `popstate`): after this long the wait ends. A same-page back lands within a task or
+ * two, so the bound only meets a swallowed one; the entry it left then loses its mark and is an ordinary route entry.
+ * A back that was only slow and lands after the bound steps the reader back one in-app entry: recoverable with
+ * Forward, never a trap. The page does not guess which Back was the late one.
+ */
+const BACK_WAIT_MS = 600;
+const inSheetEntry = () => sheetPushed || backPending;
+/** A navigation while a sheet's entry is current or being stepped off: run it once the step back has landed. */
+const afterSheet = (run) => { if (!inSheetEntry()) return false; leaveSheet(run); return true; };
+
+function pushSheetEntry() {
+  history.pushState({ ...history.state, sheet: true }, "", location.href);
+  sheetPushed = true;
+}
+
+/** Close the sheet and consume its entry, then run `then` (a navigation) once the route is back where the sheet opened. */
+function leaveSheet(then) {
+  if (settings.open) closeDialog();
+  // A page on its way out closes its dialog too: stepping back then would undo the navigation that is leaving.
+  if (sheetPushed && history.state?.sheet && !unloading) {
+    sheetPushed = false;
+    backPending = true;
+    afterBack = then;
+    history.back();
+    backTimer = setTimeout(backLanded, BACK_WAIT_MS);
+    return;
+  }
+  sheetPushed = false;
+  if (backPending) { if (then) afterBack = then; return; }
+  then?.();
+}
+
+/** The sheet's step back landed, or its wait ran out: run the queued navigation, once. */
+function backLanded() {
+  clearTimeout(backTimer);
+  if (!backPending) return;
+  backPending = false;
+  if (history.state?.sheet) { const { sheet: _, ...rest } = history.state; history.replaceState(rest, "", location.href); }
+  const run = afterBack;
+  afterBack = undefined;
+  if (run) run();
+  // A sheet opened while the back was in flight gets its own entry now.
+  else if (settings.open && !sheetPushed) pushSheetEntry();
+}
+
+window.addEventListener("popstate", () => {
+  if (backPending) { backLanded(); return; }
+  // Back (or Forward) off the sheet's entry closes it; `hashchange` owns any change of route.
+  if (sheetPushed && !history.state?.sheet) { sheetPushed = false; if (settings.open) closeDialog(); }
+});
+
+// A reload on a sheet's entry shows the route without the sheet and steps back off the entry, so no dead Back is left.
+if (history.state?.sheet) { backPending = true; history.back(); backTimer = setTimeout(backLanded, BACK_WAIT_MS); }
+
+/**
+ * A downward drag on a sheet's grabber past a threshold closes it; less springs back. Only the grabber takes the
+ * gesture (`touch-action: none` there), so the sheet's body keeps its native scroll.
+ */
+function grabber() {
+  const el = h("div", { class: "grabber", "aria-hidden": "true" }, h("span", { class: "grabber-bar" }));
+  let from;
+  const settle = () => { from = undefined; settings.classList.remove("dragging"); settings.style.transform = ""; };
+  el.addEventListener("pointerdown", (event) => { from = event.clientY; el.setPointerCapture(event.pointerId); settings.classList.add("dragging"); });
+  el.addEventListener("pointermove", (event) => { if (from !== undefined) settings.style.transform = `translateY(${Math.max(0, event.clientY - from)}px)`; });
+  el.addEventListener("pointerup", (event) => {
+    if (from === undefined) return;
+    const far = event.clientY - from > Math.min(120, settings.offsetHeight / 4);
+    settle();
+    if (far) leaveSheet();
+  });
+  el.addEventListener("pointercancel", settle);
+  return el;
+}
+
+/**
+ * One bottom sheet at a time; its body is rebuilt by `build` and is the dialog's last child, after its grabber (none
+ * on the full-screen palette). Returns a check that is true while this sheet stays open.
+ */
 function openSheet(name, build) {
   if (settings.getAttribute("aria-label") !== name || !settings.open) sheetToken += 1;
   const token = sheetToken;
   // One layer: another sheet replaces the palette.
   if (name !== PALETTE) state.palette = undefined;
   settings.setAttribute("aria-label", name);
-  settings.replaceChildren(build());
+  settings.replaceChildren(...name === PALETTE ? [] : [grabber()], build());
   if (!settings.open) settings.showModal();
+  if (!sheetPushed && !backPending) pushSheetEntry();
   return () => token === sheetToken && settings.open;
 }
 
-const closeButton = () => h("button", { class: "btn quiet", type: "button", onclick: () => settings.close() }, "Close");
+const closeButton = () => h("button", { class: "btn quiet", type: "button", onclick: () => leaveSheet() }, "Close");
 
 const HELP = "Help";
 /**
@@ -3720,7 +3965,7 @@ function helpSheet() {
   ] : [
     ["Find", [
       ["Search", "All actions: sessions, actions and filters"],
-      ["?N › in the title bar", "Next request"],
+      [pad.matches ? "?N › in the title bar" : "Next request at the bottom", "Next request"],
       ["A tier mark under the title bar", "Jump to that tier"],
       ["New session", "Start a session in a known repository"],
     ]],
@@ -3735,7 +3980,7 @@ function helpSheet() {
       ["Undo on a receipt, or All actions", "Undo the last archive, backlog, restore, group move or mark read"],
     ]],
     ["Answer", [
-      ["An option", "Choose it; in the list one choice opens the next question; Send answer sends once all are answered"],
+      ["An option", "Choose it; Next question moves on, and Send answers sends once all are answered"],
       ["Type an answer, then Next or Send answer", "Next question, or send once all are answered"],
       ["Add a note", "A note for the agent; never an answer"],
     ]],
@@ -3794,9 +4039,7 @@ async function openNewSession() {
       if (status === 200 && result.id) {
         // The user moved on while it started; the new session is in the list.
         if (!current()) return;
-        settings.close();
-        history.pushState(entryFrom(), "", `#/s/${result.id}`);
-        onRoute();
+        leaveSheet(() => { history.pushState(entryFrom(), "", `#/s/${result.id}`); onRoute(); });
         return;
       }
       // Accepted without an id means the response was cut off: the session may exist.
@@ -3857,8 +4100,24 @@ async function openSettings() {
 }
 
 navigator.serviceWorker?.addEventListener("message", (event) => {
-  if (typeof event.data?.url === "string" && event.data.url.startsWith("/#/")) location.hash = event.data.url.slice(2);
+  // A tap on a notification: any open sheet and its entry go first.
+  if (typeof event.data?.url === "string" && event.data.url.startsWith("/#/")) { const hash = event.data.url.slice(2); leaveSheet(() => { location.hash = hash; }); }
 });
+
+/**
+ * The on-screen keyboard's height as the visual viewport reports it, for the phone dock (`--kb`). Without the API, or
+ * with no keyboard, it is 0 and nothing moves.
+ */
+const viewport = window.visualViewport;
+if (viewport) {
+  // Under 100px is a toolbar or rounding, not a keyboard: the dock stays at the bottom edge.
+  const keyboard = () => {
+    const covered = innerHeight - viewport.height - viewport.offsetTop;
+    document.documentElement.style.setProperty("--kb", `${covered >= 100 ? Math.round(covered) : 0}px`);
+  };
+  viewport.addEventListener("resize", keyboard);
+  viewport.addEventListener("scroll", keyboard);
+}
 
 // The page restores the list's place itself; the browser's restore would race the rebuild.
 history.scrollRestoration = "manual";

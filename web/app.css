@@ -15,7 +15,8 @@
   --hover: color-mix(in srgb, var(--text) 7%, transparent); --press: color-mix(in srgb, var(--text) 14%, transparent);
   --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
   --mono: ui-monospace, "SF Mono", Menlo, monospace;
-  --t-xs: 12px; --t-sm: 13px; --t-md: 15px; --t-input: 16px; --t-prose: 15px; --t-lg: 17px; --t-title: 20px;
+  /* Type follows the reader's text size: rem over a 16px root. Spacing, hit boxes and meter cells stay px. */
+  --t-xs: 0.75rem; --t-sm: 0.8125rem; --t-md: 0.9375rem; --t-input: 1rem; --t-prose: 0.9375rem; --t-lg: 1.0625rem; --t-title: 1.25rem;
   --lh: 1.35; --lh-prose: 1.5; --lh-code: 1.45; --measure: 70ch;
   --s1: 4px; --s2: 8px; --s3: 12px; --s4: 16px; --s5: 24px;
   --r-cap: 4px; --r-key: 6px; --r-plate: 8px; --r-input: 10px; --r-sheet: 14px; --r-bubble: 14px; --r-tail: 4px;
@@ -38,14 +39,14 @@
   }
 }
 /* The tablet step, `TABLET` in web/app.js: every `(min-width: 760px)` below is the same value. */
-@media (min-width: 760px) { :root { --t-prose: 16px; } }
+@media (min-width: 760px) { :root { --t-prose: 1rem; } }
 @media (prefers-reduced-motion: reduce) {
   :root { --d-press: 0ms; --d-hover: 0ms; --d-pop: 0ms; --d-sheet: 0ms; --d-readout: 0ms; --d-meter: 0ms; }
 }
 
 * { box-sizing: border-box; }
 /* The page keeps a reader's place itself, the same way in every browser. */
-html { -webkit-text-size-adjust: 100%; overflow-anchor: none; }
+html { font-size: 100%; -webkit-text-size-adjust: 100%; overflow-anchor: none; }
 body {
   margin: 0; background: var(--page); color: var(--text);
   font: var(--t-md)/var(--lh) var(--sans); overflow-wrap: anywhere;
@@ -81,7 +82,7 @@ button { cursor: pointer; }
 :is(.btn, .send).primary:not(:disabled) { background: var(--fill-bg); border-color: var(--fill-edge); color: var(--fill-text); font-weight: 600; }
 :is(.btn, .send).primary:active:not(:disabled) { background: var(--fill-press, var(--fill-bg)); }
 body:has(dialog[open]) :is(#side, #stage) :is(.btn, .send).primary,
-#app:has(.qform .primary:not(:disabled)) .dock :is(.btn, .send).primary {
+#app:has(:is(.qform, .dock-form) .form-key:not(:disabled)) .dock .send.primary {
   --fill-bg: transparent; --fill-edge: var(--edge); --fill-text: var(--text); --fill-hover: var(--hover); --fill-press: var(--press);
 }
 /* Its own rule: a browser without popovers drops only this one. */
@@ -133,7 +134,7 @@ kbd {
 .conn-dot { font-size: 10px; }
 .conn.on .conn-dot { color: var(--success); }
 .conn.off .conn-dot { color: var(--error); }
-.stale { color: var(--error); font-size: var(--t-sm); padding-bottom: var(--s1); }
+.stale { color: var(--warning); font-size: var(--t-sm); padding-bottom: var(--s1); }
 .back {
   flex: none; display: inline-flex; align-items: center; justify-content: center; min-height: var(--tap); min-width: var(--tap);
   margin-left: calc(var(--s3) * -1); color: var(--accent); line-height: 1;
@@ -227,7 +228,6 @@ kbd {
 /* A subagent's name gives way last: its parent's crumb shrinks first, the name keeps at most the whole row. */
 .band-name-row:has(> .crumb) .band-name { flex: none; max-width: 100%; }
 /* Below 760 a subagent's band gives the next-request key's room to the two names; the palette keeps Next request. */
-@media (max-width: 759px) { .next-slot.in-child { display: none; } }
 .band-name-row > .crumb { flex: 0 1 auto; min-width: 0; display: flex; }
 .crumb-sep { flex: none; white-space: pre; }
 .crumb-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -840,7 +840,6 @@ body.split .back.up, body.split .back.to-board { display: inline-flex; }
 
 /* Session card sheet */
 .card-sheet, .card-body { display: flex; flex-direction: column; gap: var(--s3); }
-.card-sheet::before { content: ""; align-self: center; width: 36px; height: 4px; border-radius: 2px; background: var(--rule); margin-top: calc(var(--s2) * -1); }
 .card-lifecycle, .card-context { font-size: var(--t-sm); }
 /* WHERE is printed text, not keys: data has no borders. Repo and branch wrap under the rail in a narrow card. */
 .card-where { container: where / inline-size; display: flex; flex-wrap: wrap; column-gap: var(--s3); row-gap: 2px; overflow: hidden; }
@@ -903,7 +902,7 @@ body.split .back.up, body.split .back.to-board { display: inline-flex; }
 /* Tablets and desktops: a sheet is a centered dialog, not a drawer from the bottom edge. */
 @media (min-width: 700px) {
   dialog { width: min(100% - var(--s5) * 2, 560px); margin: auto; border-radius: var(--r-sheet); padding: var(--s5); box-shadow: 0 8px 24px var(--shadow); }
-  .card-sheet::before { display: none; }
+  .grabber { display: none; }
 }
 
 /* From 900px the session list stays beside the open session. The window still scrolls the chat; the list scrolls itself. */
@@ -1081,3 +1080,53 @@ body.view-board #app { max-width: none; }
 
 /* Details in the summary: a quiet key, then one muted line. */
 .details-key, .log-key { white-space: nowrap; }
+
+/* Phone thumb rows (below 760). The list: Search, Next request while requests exist, New, in a bar at the foot that
+   stays in the flow, so the last row scrolls clear of it. A session: one 44px bar above the composer or the docked form,
+   with Reply instead / Answer instead at the left and Next · N at the right. From 760 none of them shows. */
+.list-dock {
+  position: sticky; bottom: 0; z-index: 2; display: flex; align-items: center; gap: var(--s2);
+  padding: var(--s2) calc(var(--safe-r) + var(--s3)) max(var(--safe-b), var(--s2)) calc(var(--safe-l) + var(--s3));
+  background: var(--band); border-top: var(--hairline) solid var(--rule);
+}
+.list-dock > .band-fill { flex: 1; }
+.next-key { flex: 0 1 auto; min-width: 0; border-color: var(--warning); color: var(--warning); font-weight: 600; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.list-dock .next-key { flex: 1; }
+.dock-bar { display: flex; align-items: center; gap: var(--s2); min-height: var(--tap); }
+.dock-bar[hidden], .dock-form:empty, .compose[hidden] { display: none; }
+.dock-bar .next-key { padding: 0 var(--s3); }
+.mode-key { padding: 0 var(--s1); font-weight: 500; }
+.q-send { display: contents; }
+.q-count { color: var(--muted); font-size: var(--t-sm); white-space: nowrap; }
+.qform .q-count { display: none; }
+.dock-form .q-send { display: flex; align-items: center; gap: var(--s2); }
+.dock-form .q-count { margin-right: auto; }
+.dock-form .form-key { flex: 0 1 auto; justify-content: center; }
+@media (max-width: 759px) {
+  .wide-only, .chat-band .next-slot { display: none; }
+}
+@media (min-width: 760px) {
+  .list-dock, .dock-bar { display: none; }
+}
+
+/* A sheet's grabber: the one place a drag starts, so the body keeps its own scroll. A centered dialog has none. */
+.grabber { display: flex; justify-content: center; align-items: flex-start; height: var(--s5); margin: calc(var(--s4) * -1) calc(var(--s4) * -1) 0; padding-top: var(--s2); touch-action: none; cursor: grab; }
+.grabber-bar { width: 36px; height: 4px; border-radius: 2px; background: var(--rule); }
+dialog { transition: transform var(--d-sheet) var(--ease); }
+dialog.dragging { transition: none; }
+/* Chrome gives way on a phone: while the reply box has focus the readout and the dock's bar hide, and the dock rides
+   above an on-screen keyboard the visual viewport reports (`--kb`, set in web/app.js; 0 without the API). */
+@media (max-width: 759px) {
+  body:has(.dock textarea:focus) :is(.chat-band .readout, .dock-bar) { display: none; }
+  .dock { bottom: var(--kb, 0px); }
+}
+
+/* The live line sits fixed, so it adds no height at the page's end. */
+.announcer { position: fixed; top: 0; left: 0; }
+/* Honest loading: the reason and Retry, under what is already on screen. */
+.read-state { display: flex; align-items: center; gap: var(--s2); padding: 0 var(--s2); }
+.read-state .grow { flex: 1; min-width: 0; }
+.dock .read-state, .detail > .read-state { padding: 0; }
+/* Touch: no grey tap flash on rows, headings and palette items; a press fills the plate instead. */
+:is(.row-main, .micro, .tier-head, .pal-item) { -webkit-tap-highlight-color: transparent; }
+:is(.row-main, .micro, .tier-head, .pal-item):active { background: var(--plate); }
