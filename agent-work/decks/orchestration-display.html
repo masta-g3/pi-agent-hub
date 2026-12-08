@@ -2,7 +2,7 @@
 <html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Orchestration display: built, and what comes next</title>
+<title>Orchestrator display: what changed</title>
 <style>
 :root{
   --base:#1e1e2e; --mantle:#181825; --crust:#11111b; --surface:#313244; --overlay:#585b70;
@@ -73,192 +73,47 @@ table.fit td:first-child{color:var(--text);font:14px var(--mono);white-space:now
 .decide{display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));gap:18px 28px;margin-top:20px}
 .decide div{border-left:2px solid var(--accent);padding:2px 0 2px 14px}
 .decide div p{font-size:15px;margin:4px 0 0}
+.hl{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:26px 32px;margin-top:20px}
+.hl>div{min-width:0}.hl .wide{grid-column:span 2}
+.hl h3{margin:12px 0 4px}.hl p{font-size:15px;margin:0}
+@media (max-width:1100px){.hl{grid-template-columns:1fr}.hl .wide{grid-column:auto}}
 @media (max-width:900px){.pair,.film-grid{grid-template-columns:1fr}section{padding:40px 18px}nav{padding:10px 18px}h1{font-size:32px}}
 @media (prefers-reduced-motion:reduce){*{scroll-behavior:auto!important}}
 </style>
 <body>
-<nav id="toc">
-  <a href="#s0">Answer</a><a href="#s1">Today</a><a href="#s2">60 minutes</a><a href="#s3">Key</a><a href="#s4">Row</a><a href="#s5">Card</a><a href="#s6">Sizes</a><a href="#s7">Board & children</a><a href="#s8">Data</a><a href="#s9">Next</a><a href="#s10">Status</a>
-</nav>
-
-<section id="s0">
-  <h1>Today a row shows an orchestrator's plan. It should show where the run is stuck.</h1>
-  <p class="lead">I watched the orchestrators run for an hour. Their rows stayed green. Hub Quality Audit read <span style="font-family:var(--mono)">2h</span> the whole hour while its tickets moved every few minutes, and no row named the ticket that sat in review for 48 minutes.</p>
-  <p>This deck proposes one change in grammar. Every orchestrator row becomes a <strong>gauge</strong> (how far the run is) and one <strong>exception</strong> (the worst ticket and how long it has waited). The selected card becomes a <strong>ticket table</strong> with time in step. Both reuse today's colors, glyphs and layout ladders, so the same grammar can later serve every workflow session.</p>
-  <p>Every "today" image below is the real renderer output from the installed build, driven by the live registry, in your Nerd Font and theme. "Proposed" images are hand-set mockups at the same cell widths.</p>
+<section id="s0" style="border:none;padding-bottom:24px">
+  <h1>Orchestrators now show where the run is stuck.</h1>
+  <p class="lead">Each orchestrator row shows how far the run is and names the one ticket to look at. Below: one real hour, replayed.</p>
 </section>
 
-<section id="s1">
-  <h2>What you see today</h2>
-  <p>The sidebar at 50 columns and the card for Hub Quality Audit, captured at 22:12. Look at the two RUN lines and the card's right half.</p>
-  <div class="pair">
-    <div><div class="tag now">TODAY · sidebar, 50 cols</div><div class="term" id="today-list"></div></div>
-    <div><div class="tag now">TODAY · card beside the list, 49 cols</div><div class="term" id="today-card"></div></div>
-  </div>
-  <ol class="issues">
-    <li class="hot"><b>Nothing shows a stall.</b>At 22:12, audit-003 had been in review for 36 min and catalog-007 for 25 min. Both rows looked like every other green row.</li>
-    <li class="hot"><b>The age is wrong for orchestrators.</b><code>2h</code> counts from when the agent last started running. The run itself moved 10 min earlier.</li>
-    <li class="hot"><b>Failed children are hidden.</b>Data Quality Review had 3 critics dead on the Codex limit since 20:14, and Map Trail Mode had 6. The collapsed row showed nothing.</li>
-    <li><b>The orchestrator marker reads as a git branch.</b>The muted glyph after the title has the same shape as the worktree icon, and it sits next to two other icons.</li>
-    <li><b>Two ways to count pending.</b>Data Quality shows <code>·5</code>, but Hub Quality shows <code>···</code>, which reads as cut-off text. No row shows a total.</li>
-    <li><b>The card says it three times.</b>WHERE, RUN and TIX all list the same tickets, and <code>PR #37</code> appears twice. TIX stops at 7 lines with room to spare.</li>
-    <li><b>NOW and SUB are noise.</b><code>agent wait</code> never changes. SUB prints the runner's raw prompt, which says "execute" while the ticket is in review.</li>
-    <li><b>Collapsed rows drop the run.</b>In short windows a row keeps the model tag (<code>fable5.2</code>) and loses all progress.</li>
-    <li><b>Same producer, two shapes.</b>Map Trail Mode's lens has no <code>run</code> (older extension), so its row shows DOING and a meter instead of RUN.</li>
-  </ol>
-</section>
-
-<section id="s2">
-  <h2>One hour, two rows: today against proposed</h2>
-  <p>The monitor sampled every 90 seconds from 21:33 to 22:32. Drag the slider. On the left are the real rows from those samples. On the right is what the proposed row would have shown from the same data.</p>
+<section id="s2" style="padding-top:0">
   <div class="film">
     <div class="film-head"><span class="clock" id="clock">21:37</span><input id="scrub" type="range" min="0" max="6" value="0" aria-label="Time"><div class="ticks" id="ticks"></div></div>
     <div class="film-grid">
-      <div><div class="tag now">TODAY · real rows</div><div class="term" id="film-before" style="width:52ch"></div></div>
-      <div><div class="tag next">PROPOSED · same data</div><div class="term" id="film-after" style="width:52ch"></div></div>
+      <div><div class="tag now">BEFORE</div><div class="term" id="film-before" style="width:52ch"></div></div>
+      <div><div class="tag next">NOW</div><div class="term" id="film-after" style="width:52ch"></div></div>
     </div>
     <div class="event" id="event"></div>
   </div>
 </section>
 
-<section id="s3">
-  <h2>The key: one meaning per mark</h2>
-  <p>The proposal adds no new colors. It gives each existing tone exactly one job in the run, and every state keeps its own shape, so rows still read without color and in <code>NO_COLOR</code>.</p>
-  <div class="key">
-    <div><code class="t">■</code>committed ticket (text tone)</div>
-    <div><code class="a">■</code>ticket in a step, on time (accent)</div>
-    <div><code class="w">▲</code>ticket over its step limit (warning)</div>
-    <div><code class="e">×</code>runner failed or ticket parked (error)</div>
-    <div><code class="o">□</code>queued ticket (dim)</div>
-    <div><code class="a">◇</code><code class="g" style="min-width:auto">◆</code>&nbsp;pull request open / merged</div>
-    <div><code class="a">⊛4/10</code>orchestrator badge after the title: committed / total</div>
-    <div><code class="e">×3</code>children in error, a count only (no promotion)</div>
-    <div><code class="s">6m</code>age = time since the last progress</div>
+<section id="hl">
+  <h2>What changed</h2>
+  <div class="hl">
+    <div><div class="term" id="h1"></div><h3>Marked in every state</h3><p>The <code>⊛4/10</code> badge says “orchestrator” and how many tickets are committed. The age is the last ticket move: <code>9m</code>, not <code>2h</code>.</p></div>
+    <div><div class="term" id="h2"></div><h3>The stuck ticket, named</h3><p>A gauge per ticket, then the one over its step limit. Yellow <code>▲</code> means stalled, red <code>×</code> failed.</p></div>
+    <div><div class="term" id="h3"></div><h3>Failed children counted</h3><p><code>×3</code> shows children that died, without moving the row out of its section.</p></div>
+    <div class="wide"><div class="term" id="h5"></div><h3>One ticket table on the card</h3><p>Step, time in step and what each runner is doing. Three repeated lists, NOW and SUB are gone.</p></div>
+    <div><div class="term" id="h6"></div><h3>Fits every pane</h3><p>Half screen, iPad split, one-line rows: the gauge goes first, the stuck ticket last.</p></div>
   </div>
-  <p style="margin-top:18px">Order in the gauge is fixed: committed, then active by step, then queued. So the bar fills left to right as the run advances, and its warning and error cells stand out at the place where the run is stuck.</p>
-</section>
-
-<section id="s4">
-  <h2>The sidebar row: a gauge and one exception</h2>
-  <p>Line 1 marks the orchestrator with a <code>⊛4/10</code> badge after the title, in every state, and carries failed children and age on the right. Line 2 replaces the ticket ids with a gauge and the single worst ticket. The count lives only in the badge, so it is never shown twice.</p>
-  <div class="pair">
-    <div><div class="tag now">TODAY · 50 cols</div><div class="term" id="row-today"></div></div>
-    <div><div class="tag next">PROPOSED · 50 cols</div><div class="term" id="row-next"></div></div>
-  </div>
-  <h3 style="margin-top:28px">How the exception slot picks one ticket</h3>
-  <table class="fit">
-    <tr><th>Shows</th><th>When</th><th>Tone</th></tr>
-    <tr><td>BLK 004 parked</td><td>The producer parked a ticket (it already becomes a request).</td><td class="w">warning, row moves to NEEDS YOU</td></tr>
-    <tr><td>× 006 runner failed</td><td>The runner for an active ticket is in error.</td><td class="e">error</td></tr>
-    <tr><td>▲ 003 RV 36m</td><td>The longest time in a step over that step's limit.</td><td class="w">warning</td></tr>
-    <tr><td>003 RV 9m</td><td>Nothing over limit: the oldest active ticket, so you still see the slowest work.</td><td class="s">muted</td></tr>
-    <tr><td>◆ #37 merged</td><td>All tickets committed: the run's result.</td><td class="g">success</td></tr>
-  </table>
-  <p style="margin-top:14px">Default limits, set in <code>config.json</code>: PL 20m · EX 30m · RV 15m · RF 10m · CM 10m.</p>
-</section>
-
-<section id="s5">
-  <h2>The selected card: a ticket table</h2>
-  <p>Today the card spends its rows on three lists of the same tickets. The proposal keeps one gauge line and one table. Active tickets get a row each, with step, time in step and the runner's own DOING. Committed and queued tickets fold into one line each.</p>
-  <div class="pair">
-    <div><div class="tag now">TODAY · 80 cols of card</div><div class="term" id="card-today"></div></div>
-    <div><div class="tag next">PROPOSED · 80 cols of card</div><div class="term" id="card-next"></div></div>
-  </div>
-  <ul class="plain" style="margin-top:20px">
-    <li><b style="color:var(--text)">Title row:</b> the PR state comes from the producer; the live child count and the age come from facts Hub already has. The model and context use move under Details.</li>
-    <li><b style="color:var(--text)">STEPS:</b> per-step counts on the producer's own step axis. This is the line that later becomes the workflow rail for normal sessions.</li>
-    <li><b style="color:var(--text)">BLOCKED:</b> appears only when the producer reports a blocker such as "push waits on a flaky test" (none at 22:12, so not shown). Today that is buried in DOING prose.</li>
-    <li><b style="color:var(--text)">Removed:</b> TIX (now the table), NOW <code>agent wait</code>, and SUB with the raw prompt.</li>
-  </ul>
-</section>
-
-<section id="s6">
-  <h2>The same grammar at every size</h2>
-  <p>Each width drops whole facts in a fixed order, never mid-word: ids before counts, counts before the gauge, the gauge before the exception. The exception is the last thing to go, because it is the reason to look.</p>
-  <div class="pair">
-    <div><div class="tag next">PROPOSED · 36 cols (phone, iPad split)</div><div class="term" id="sz36"></div>
-      <div style="height:22px"></div><div class="tag next">PROPOSED · 80 cols docked card (right half)</div><div class="term" id="sz80"></div></div>
-    <div><div class="tag next">PROPOSED · one-line rows (short windows)</div><div class="term" id="sz1"></div>
-      <div style="height:22px"></div><div class="tag now">TODAY · 80 cols docked card</div><div class="term" id="dock-today"></div></div>
-  </div>
-  <table class="fit" style="margin-top:26px">
-    <tr><th>Width</th><th>Row line 2 keeps</th></tr>
-    <tr><td>title, every width</td><td><code class="a">⊛4/10</code> badge after the title: marks the orchestrator and gives the count. It outlives title truncation like the worktree marker.</td></tr>
-    <tr><td>≥ 46 cells</td><td>RUN label · 10-cell gauge · exception with step and time</td></tr>
-    <tr><td>30–45</td><td>gauge (one cell per ticket up to 10) · exception with step and time</td></tr>
-    <tr><td>&lt; 30</td><td>exception only</td></tr>
-    <tr><td>one-line rows</td><td>title · badge · <code class="w">▲ 003</code> in place of the model tag and step short</td></tr>
-  </table>
-</section>
-
-<section id="s7">
-  <h2>Board and child rows</h2>
-  <p>The board already prints <code>PL EX RV RF CM</code> above OTHER ACTIVE, with nothing under it for orchestrators. Per-step counts fill those columns. Expanded runner rows drop the repeated model tag and show the step, the time in step and the runner's DOING.</p>
-  <div class="pair">
-    <div><div class="tag now">TODAY · board, OTHER ACTIVE</div><div class="term" id="board-today"></div></div>
-    <div><div class="tag next">PROPOSED · board, ORCHESTRATING</div><div class="term" id="board-next"></div></div>
-  </div>
-  <div class="pair">
-    <div><div class="tag now">TODAY · expanded children, 50 cols</div><div class="term" id="kids-today"></div></div>
-    <div><div class="tag next">PROPOSED · expanded children, 50 cols</div><div class="term" id="kids-next"></div></div>
-  </div>
-</section>
-
-<section id="s8">
-  <h2>Data: what the producer sends, what Hub derives</h2>
-  <p>You chose producer-rich but lean. The producer sends facts only it knows. Hub keeps deriving what it already sees in the child heartbeats, and it overlays them when they are fresher.</p>
-  <div class="pair">
-    <div>
-      <h3>set_orchestration, per ticket (new fields in green)</h3>
-      <div class="schema">{ id, state, step, commit, note, gates,
-  <span class="n">since</span>,     <span class="d">// ms when the ticket entered its step</span>
-  <span class="n">blocker</span> } <span class="d">// ≤ 60 chars, only while blocked</span>
-run: { doing, tickets[],
-  <span class="n">pr: { number, state }</span> } <span class="d">// open | checks-failed | merged</span></div>
-    </div>
-    <div>
-      <h3>Hub derives</h3>
-      <ul class="plain">
-        <li>Each runner's live step and its DOING, from the child heartbeat Hub already maps to the ticket. This fixes the minute of lag seen in the monitor.</li>
-        <li>The <code>×N</code> count of failed children in the tree.</li>
-        <li>Row age = the newest of lens update, any ticket <code>since</code>, or child step change.</li>
-        <li>Stall tone = time in step over the configured limit.</li>
-      </ul>
-    </div>
-  </div>
-  <p style="margin-top:16px">The schema change stays inside <code>workflow-runtime</code>, which is producer-owned, so the Hub rules on context and attention do not change. A parked ticket still becomes the one blocked request, as today.</p>
 </section>
 
 <section id="s9">
-  <h2>Next: every workflow session gets the same row</h2>
-  <p>The orchestrator version is built and installed. Carrying it to the other sessions reuses the badge, gauge, warning slot and age. It needs one new fact from Rules: <strong>when the current step started</strong>. Nothing records that today.</p>
-  <div class="pair">
-    <div><div class="tag now">TODAY · workflow session, 50 cols</div><div class="term" id="wf-today"></div></div>
-    <div><div class="tag next">NEXT · same session</div><div class="term" id="wf-next"></div></div>
-  </div>
-  <table class="fit" style="margin-top:24px">
-    <tr><th>Part</th><th>Orchestrator · built</th><th>Workflow session · next</th><th>Plain session · next</th></tr>
-    <tr><td>badge</td><td><code class="a">⊛4/10</code> tickets</td><td><code class="a">3/7</code> lens progress</td><td>none</td></tr>
-    <tr><td>gauge</td><td>one cell per ticket</td><td>one cell per list item</td><td>none</td></tr>
-    <tr><td>warning</td><td><code class="w">▲ 003 RV 36m</code></td><td><code class="w">▲ PL 48m</code> step over its limit</td><td>none</td></tr>
-    <tr><td>age</td><td>last ticket move</td><td>last step or list change</td><td>last tool call</td></tr>
-    <tr><td>card</td><td>ticket table</td><td>WHERE + time in step</td><td>unchanged</td></tr>
-  </table>
-  <div class="decide" style="margin-top:26px">
-    <div><h3>Rules · small</h3><p>Stamp <code>stepSince</code> when a step starts (about 10 lines, same as ticket <code>since</code>).</p></div>
-    <div><h3>Hub · medium</h3><p>One run-view function for both runs and single workflows; the layout parts are already built.</p></div>
-    <div><h3>Web · separate ticket</h3><p>Move the parts beside <code>rowLead()</code> so the web list can share them.</p></div>
-    <div><h3>Guardrails</h3><p>A stall is a warning tone only: never a request, never NEEDS YOU, never a notification. Sorting stays on your own use.</p></div>
-  </div>
-</section>
-
-<section id="s10">
-  <h2>Status and next action</h2>
+  <h2>Next</h2>
   <div class="decide">
-    <div><h3>Done <span style="color:var(--ok);font-weight:400">· installed</span></h3><p>Orchestrator badge, gauge, warning slot, <code class="e">×N</code>, ticket table and board line. Merged with main, 2135 tests pass.</p></div>
-    <div><h3>Now</h3><p>Restart <code>pi-hub</code>, <code>/reload</code> orchestrators, use it for a day.</p></div>
-    <div><h3>Then · ticket 1</h3><p>Workflow sessions: Rules <code>stepSince</code> and the shared run view.</p></div>
-    <div><h3>Then · ticket 2</h3><p>Web parity for all of it.</p></div>
+    <div><h3>Now <span style="color:var(--ok);font-weight:400">· installed</span></h3><p>Restart <code>pi-hub</code>, <code>/reload</code> orchestrators, use it for a day.</p></div>
+    <div><h3>Then · workflow sessions</h3><p>Same badge, gauge and warning for any workflow, e.g. <code class="w">▲ PL 48m</code>. Rules records when a step starts.</p></div>
+    <div><h3>Then · web app</h3><p>The same parts on the web list. A stall stays a yellow mark, never a request.</p></div>
   </div>
 </section>
 
@@ -319,13 +174,13 @@ function rowLines(title, extras, age, cells) {
 const ticks = document.getElementById("ticks"), scrub = document.getElementById("scrub");
 DATA.frames.forEach((f,i)=>{ const b=document.createElement("button"); b.textContent=f.t; b.onclick=()=>{scrub.value=i;show(i)}; ticks.appendChild(b); });
 const EVENTS = [
-  "<b>21:37.</b> Both rows say the same as at 21:33. Proposed: Hub Quality reads <b>1m</b>, because 003 just moved to review.",
-  "<b>21:45.</b> Today: Data Quality still reads 46m, Hub Quality 2h. Proposed: 006 has been in execute 12m, which is under the 30m limit, so it is muted.",
-  "<b>21:54.</b> Data Quality 006 passes 15m in review. Proposed: its cell turns to a warning triangle and the row names it. Today: no change.",
-  "<b>22:03.</b> Hub Quality 003 sits in review for 27m. Proposed: <b>▲ 003 RV 27m</b>. Today it is one id among three.",
-  "<b>22:12.</b> Both runs have a stuck ticket. Proposed: both rows say which one and for how long. Today: two identical green rows, ages 1h and 2h.",
-  "<b>22:21.</b> 009 reaches commit and 006 reflect. Proposed: the age resets to 0m. 003 is now at 45m in review.",
-  "<b>22:29.</b> Hub Quality has merged 6. Today's row drops to <b>✓6 · 003 CM ··· ◇</b>. Proposed: the gauge is 6/10 and the exception moves to Data Quality 007, which has been in review for 42m."
+  "<b>21:37.</b> Before: both rows look as they did at 21:33. Now: Hub Quality reads <b>1m</b>, because 003 just moved to review.",
+  "<b>21:45.</b> Before: Data Quality still reads 46m, Hub Quality 2h. Now: 006 has been in execute 12m, which is under the 30m limit, so it is muted.",
+  "<b>21:54.</b> Data Quality 006 passes 15m in review. Now: its cell turns to a warning triangle and the row names it. Before: no change.",
+  "<b>22:03.</b> Hub Quality 003 sits in review for 27m. Now: <b>▲ 003 RV 27m</b>. Before: it is one id among three.",
+  "<b>22:12.</b> Both runs have a stuck ticket. Now: both rows say which one and for how long. Before: two identical green rows, ages 1h and 2h.",
+  "<b>22:21.</b> 009 reaches commit and 006 reflect. Now: the age resets to 0m. 003 is now at 45m in review.",
+  "<b>22:29.</b> Hub Quality has merged 6. The old row drops to <b>✓6 · 003 CM ··· ◇</b>. Now: the badge reads 6/10 and the named ticket moves to Data Quality 007, which has been in review for 42m."
 ];
 function show(i){
   const f = DATA.frames[i];
@@ -439,6 +294,37 @@ put("wf-next", lines([
   ` `,
   lr(`  {d|${I.col}} {g|${I.run}} {b|Map Trail Mode}`, `{s|9m}`),
   `    {a|PLAN}     {t|✓✓✓} {a|◉ critic 10}  {w|▲ PL 48m}`,
+]));
+
+
+// ---- highlights
+const C = I.col, R = I.run;
+put("h1", lines([
+  lr(`  {d|${C}} {g|${R}} {b|Hub Quality Audit} {a|⊛4/10}`, `{s|9m}`, 44),
+  lr(`  {d|${C}} {w|?} {b|Logistics Search} {a|⊛11/13}`, `{s|1h}`, 44),
+  `    {w|ASK}      {t|Ship the policy change?}`,
+]));
+put("h2", lines([
+  `    {s|RUN}  {t|■■■■}{a|■}{w|▲}{a|■}{o|□□□}  {w|▲ 003 RV 36m}`,
+  `    {s|RUN}  {t|■■}{a|■}{e|×}{o|□□□□}  {e|× 006 runner failed}`,
+]));
+put("h3", lines([
+  lr(`  {d|${C}} {g|${R}} {b|Data Quality Review} {a|⊛3/8} {e|×3}`, `{s|16m}`, 44),
+  `  {d|└} {e|×} 3 plan critics  {e|Codex usage limit}`,
+]));
+put("h5", lines([
+  `   {s|RUN}      {t|■■■■}{a|■}{w|▲}{a|■}{o|□□□}  {t|4/10 committed}  {a|◇ #37 open}`,
+  `   {s|STEPS}    {a|RV 2}   {a|RF 1}   {t|✓4}  {o|·3}`,
+  `   {s|TICKETS}  {w|▲ 003  Truthful row states  RV  36m}  {s|tmux outage hides…}`,
+  `            {a|■ 006  Pin return keys      RV  10m}  {s|Criteria met}`,
+  `            {a|■ 009  Web chat pushes      RF  10m}  {w|runner idle}`,
+  `            {t|■ 001 002 008 004}  {s|4 committed}   {o|□ 005 010 007  3 queued}`,
+]));
+put("h6", lines([
+  `  {d|${C}} {g|${R}} {b|Hub Quality Au…} {a|⊛4/10} {s|10m}`,
+  `    {t|■■■■}{a|■}{w|▲}{a|■}{o|□□□}  {w|▲ 003 RV 36m}`,
+  ` `,
+  `  {d|${C}} {g|${R}} {b|Hub Quality Audit} {a|⊛4/10}  {w|▲ 003}  {s|10m}`,
 ]));
 
 // ---- nav: arrow keys move sections, toc highlights
