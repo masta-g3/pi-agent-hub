@@ -2756,3 +2756,12 @@
   priority: 3
   created_at: '2026-12-08'
   discovered_from: web-quiet-002
+- id: docs-002
+  status: pending
+  title: README image refresh
+  subtitle: Re-render README images after restyle
+  description: Re-render the three README images in assets/ after the web-quiet epic,
+    since they still show the old web look and a check mark on a ready request.
+  priority: 3
+  created_at: '2026-12-08'
+  discovered_from: web-quiet-006
