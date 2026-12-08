@@ -2720,3 +2720,13 @@
   references:
   - agent-work/decks/web-quiet-instrument.html
   - agent-work/web-ux-research/SYNTHESIS.md
+- id: web-035
+  status: pending
+  title: CSS parse check
+  subtitle: Fail when browser drops rules
+  description: Add a web check that fails when the browser drops a rule from web/app.css,
+    since a stray line after a comment silently removed the filled-button rule during
+    web-quiet-001 review.
+  priority: 3
+  created_at: '2026-12-08'
+  discovered_from: web-quiet-001
