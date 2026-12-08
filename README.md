@@ -23,7 +23,7 @@ Pi runs the agents. tmux keeps them alive. Hub adds one keyboard-driven dashboar
 | Live agent card | See the selected agent's plan checklist, current and recent tool calls, and latest message without opening it. |
 | Card answers and replies | Answer supported questions with `Tab`, or write a reply with `p`. |
 | Conversation | Read completed messages and question/answer history below the fleet. |
-| Web app | Answer, reply, change model and read subagents from a phone, tablet or desktop browser with `pi-hub web`. Each new request sends a notification. |
+| Web app | Answer, reply, change model and read subagents from a phone, tablet or desktop browser with `pi-hub web`, with optional push notifications for new requests. |
 | Optional workflow board | See workflow position, task progress, and nested subagents from [Rules](#integrations) or a compatible extension. |
 | Usage and account quotas | Press `u` for token and cost history and account limits from [pi-accounts](#integrations). |
 | Project skills and MCP | Choose capabilities for the selected session's primary repo. |
@@ -81,9 +81,19 @@ The Status view sorts sessions into sections. `NEEDS YOU` holds explicit request
 
 Each agent shows a title and one status: its request, error, current tool call, or last progress note. A request reads whole while rows allow. The selected agent's card shows the full request, plan checklist, recent tool calls, and latest message. The card sits beside the list, or below it under 100 columns. Pinning keeps the same list. The card never shows pane output or tool output. See [Details](docs/FEATURES.md#details).
 
-Groups, Backlog, and Archive sort sessions but never stop an agent. Archiving also closes the session's pin. `v` groups sessions by repository instead of status. `A` archives a session as Done, Abandoned, or with no outcome. `U` reopens it, and `z` undoes the last move. See [Groups and session actions](docs/FEATURES.md#groups-and-session-actions).
+Groups, Backlog, and Archive sort sessions but never stop Pi or a running subagent. Archiving also closes the session's pin and ends its failed or stopped subagents. `v` groups sessions by repository instead of status. `A` archives a session as Done, Abandoned, or with no outcome. `U` reopens it, and `z` undoes the last move. See [Groups and session actions](docs/FEATURES.md#groups-and-session-actions).
 
 Pins and follow view are opt-in. `P` keeps a live session beside the list, and `o` opens one pane that follows the selection. Hub never replaces a pin you already have. See [Sidebar workspace](docs/FEATURES.md#sidebar-workspace).
+
+## Web app
+
+`pi-hub web` serves the same fleet to a browser on your phone, tablet, or desktop. Answer questions on the list, read and reply in a live chat, change the model, and turn on push notifications for new requests.
+
+![The pi-hub web app on a desktop and a phone](assets/pi-agent-hub-web.png)
+
+*Desktop at 1280 points with the open session beside the list, and a phone at 390 points answering a question on the list.*
+
+The server listens on `127.0.0.1` only. Publish it to your devices with Tailscale Serve. See [Web app](docs/WEB.md) for the page and [Web app setup](docs/CONFIG.md#web-app) for publishing and notifications.
 
 ## Integrations
 
@@ -161,7 +171,9 @@ pi-hub config unset worktree-default
 
 `explain` shows why a session has its status and section. It changes nothing.
 
-`web` serves the [web app](docs/WEB.md) on localhost. Publish it to your devices with Tailscale Serve; see [Web app setup](docs/CONFIG.md#web-app).
+`web` serves the [web app](#web-app) on localhost.
+
+`doctor` checks the install, the registry and its lock, and counts rows whose tmux session is gone and leftover state files. It does not repair, unlock, or remove anything.
 
 `add --add-cwd` gives one session several repos through a folder of links. Skills and MCP stay with the primary repo.
 

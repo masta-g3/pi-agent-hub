@@ -1,6 +1,6 @@
-# README screenshot and daily-loop GIF
+# README images: dashboard screenshot, daily-loop GIF and web image
 
-Both images are drawn by the real renderer with anonymized sample sessions from `demo.mjs`, in Nerd Font mode (`PI_AGENT_HUB_GLYPHS=nerd`). `page.mjs` loads JetBrains Mono Nerd Font Mono from `~/Library/Fonts`; without it the icons render as boxes.
+The dashboard screenshot and GIF are drawn by the real renderer with anonymized sample sessions from `demo.mjs`, in Nerd Font mode (`PI_AGENT_HUB_GLYPHS=nerd`). `page.mjs` loads JetBrains Mono Nerd Font Mono from `~/Library/Fonts`; without it the icons render as boxes.
 Re-run them after dashboard changes; unchanged code reproduces both files byte-for-byte.
 
 ```bash
@@ -18,10 +18,15 @@ ROOT=$OUT W=150 H=34 node $D/gif.mjs > $OUT/frames.json
 ROOT=$OUT node $D/frames-html.mjs $OUT/frames.json $OUT
 EXE=$EXE node $D/snapall.mjs $OUT 6
 uv run --with pillow $D/encode.py $OUT/frames.json $OUT assets/pi-agent-hub-daily-loop.gif
+
+# Web image: the "readme screenshots" web check, then both shots side by side (needs a current `npm run build`)
+SHOTS=$OUT PLAYWRIGHT_CHROME=$EXE node scripts/web-check.mjs "readme screenshots"
+uv run --with pillow $D/compose.py $OUT/readme-web-1280.png $OUT/readme-web-390.png assets/pi-agent-hub-web.png
 ```
 
 - `demo.mjs`: sample fleet (from fleet-design-004) and a static frame renderer.
 - `page.mjs`: ANSI-to-HTML converter, theme and window chrome; run directly for the screenshot.
 - `gif.mjs`: the scripted loop. Step captions and hold times live here. Answering replaces the registry object, as a heartbeat refresh would, so the answered agent moves to ACTIVE.
 - `frames-html.mjs`, `snapall.mjs`, `encode.py`: one HTML page and PNG per frame, then a GIF with one shared 64-color palette and per-frame timing.
+- `compose.py`: the web image. Its sample fleet is `README_FLEET` in `scripts/web-check.mjs`, matching `demo.mjs`.
 - `snap.mjs` and `snapall.mjs` load Playwright from the pi-playwright package.
