@@ -786,7 +786,7 @@ function rowParts(session, openCard, board, underNew = false) {
     className: `row${plate ? " plate" : ""}${fault && !attention ? " fault" : ""}`,
     parts: [
       ["disclose", JSON.stringify([session.title, expanded, query]), children.length > 0 && disclose],
-      ["main", JSON.stringify([own, open, stepper, answer, board, showGroup, underNew, hidden]), main],
+      ["main", JSON.stringify([own, open, stepper, answer, board, showGroup, underNew, hidden, expanded]), main],
       ["key", session.title, answer && (() => h("button", { class: "answer-key", type: "button", "aria-label": `Answer ${session.title}`, onclick: () => openSession(session.id) }, h("span", { class: "key-face" }, "Answer")))],
       ["stepper", card?.key, card?.build],
       ["receipt", JSON.stringify([receipt ?? null, Boolean(receipt?.undo && state.undo?.token === receipt.undo)]), receipt && (() => receiptLine(session.id))],
@@ -993,30 +993,36 @@ function inlineActions(session) {
       ["context", "", question.context && (() => h("p", { class: "notice pre" }, question.context))],
       ["hint", "", question.multiSelect && (() => h("div", { class: "opt-hint" }, "Choose any"))],
       ["opts", JSON.stringify([selected, busy]), () => h("div", { class: "opts" }, (question.catchAll ? question.options.slice(0, -1) : question.options).map((option, index) => optionButton(option, index)))],
+      // A lone trailing catch-all sits beside the typed answer, as on the dashboard; it still submits its own index.
+      ["catch", "", question.catchAll && (() => h("div", { class: "catch-row" }))],
       ["more", "", question.options.some((option) => option.preview || option.hasPreview) && (() => h("a", { class: "opt-more", href: `#/s/${session.id}`, "data-focus": `previews:${session.id}`, onclick: openFromList }, "See previews in chat ›"))],
       ["foot", "", () => h("div", { class: "step-foot" })],
       ["note", "", () => noteControl(entry, `note:${session.id}:${step}`)],
     ]);
-    const foot = card.hubParts.get("foot").el;
-    sync(foot, [
-      ["back", "", step > 0 && (() => h("button", { class: "link-btn", type: "button", "aria-label": "Back", "data-focus": `back:${session.id}`, onclick: () => go(step - 1) }, "‹"))],
-      // A lone trailing catch-all sits beside the typed answer, as on the dashboard; it still submits its own index.
-      ["catch", JSON.stringify([selected, busy]), question.catchAll && (() => optionButton(question.options.at(-1), question.options.length - 1))],
-      ["typed", "", () => h("span", { class: "typed" }, h("input", { class: "field", type: "text", autocomplete: "off", value: entry.text, placeholder: "Type an answer", "aria-label": "Type an answer",
+    const typedField = () => h("span", { class: "typed" }, h("input", { class: "field", type: "text", autocomplete: "off", value: entry.text, placeholder: "Type an answer", "aria-label": "Type an answer",
         "data-focus": `typed:${session.id}:${step}`, "data-role": "typed", enterKeyHint: last ? "done" : "next",
         oninput: (event) => {
           entry.text = event.target.value;
           if (entry.text.trim()) { entry.option = undefined; entry.selected.clear(); }
           saveDrafts();
           render();
-        } }), hint("t"))],
+        } }), hint("t"));
+    const catchRow = card.hubParts.get("catch")?.el;
+    if (catchRow) sync(catchRow, [
+      ["option", JSON.stringify([selected, busy]), () => optionButton(question.options.at(-1), question.options.length - 1)],
+      ["typed", "", typedField],
+    ]);
+    const foot = card.hubParts.get("foot").el;
+    sync(foot, [
+      ["back", "", step > 0 && (() => h("button", { class: "link-btn", type: "button", "aria-label": "Back", "data-focus": `back:${session.id}`, onclick: () => go(step - 1) }, "‹"))],
+      catchRow ? ["grow", "", () => h("span", { class: "grow" })] : ["typed", "", typedField],
       // Answers cannot be undone, so sending is always its own tap, Enter on Send, or Enter in a typed answer.
       ["send", JSON.stringify([busy, Boolean(answers), answered(question, entry)]), last
         ? () => h("button", { class: "send", type: "button", disabled: busy || !answers, "data-focus": `send:${session.id}`, onclick: send }, count === 1 ? "Send answer" : `Send ${count} answers`, hint("Enter"))
         : question.multiSelect && (() => h("button", { class: "send ghost", type: "button", disabled: busy || !answered(question, entry), "data-focus": `next:${session.id}`, onclick: next }, "Next"))],
     ]);
     // The fields stay while the reader types; a choice clears the typed answer, and a write disables it.
-    const typed = foot.querySelector('[data-role="typed"]');
+    const typed = card.querySelector('[data-role="typed"]');
     typed.disabled = busy;
     if (typed.value !== entry.text) typed.value = entry.text;
     const note = card.hubParts.get("note").el;

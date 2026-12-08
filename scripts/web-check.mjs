@@ -5248,6 +5248,8 @@ check("tier and repo headings show hidden child requests; SUB hides over open mi
     kid("k2", "p1", { status: "waiting", ...attention("blocked", "rk2", "Which CDN?") }),
     session("p2", { title: "Parent two", status: "running", cwd: "/src/web" }),
     kid("k3", "p2", { status: "waiting", ...attention("question", "rk3", "Deep?") }),
+    session("p3", { title: "Parent three", status: "running", cwd: "/src/hub" }),
+    kid("k4", "p3"),
     session("bad", { title: "Broken", status: "error", error: "boom", cwd: "/src/web", lens: { progress: { completed: 2, total: 5 } } }),
   ]);
   await open(page);
@@ -5267,13 +5269,21 @@ check("tier and repo headings show hidden child requests; SUB hides over open mi
   await active.click();
   await assertSoon(async () => assert.equal(await active.locator(".request").textContent(), "?2 child"));
   await active.click();
+  // A parent whose children ask nothing still drops SUB when unfolded, and gets it back when folded.
+  const p3 = rowOf(page, "Parent three");
+  assert.equal(await p3.locator(".row-label").textContent(), "SUB");
+  await page.getByRole("button", { name: "Parent three: subagents" }).click();
+  await microsOf(page, "Parent three").first().waitFor();
+  await assertSoon(async () => assert.deepEqual(await p3.locator(".row-label").allTextContents(), ["NOW"]));
+  await page.getByRole("button", { name: "Parent three: subagents" }).click();
+  await assertSoon(async () => assert.equal(await p3.locator(".row-label").textContent(), "SUB"));
   const bad = rowOf(page, "Broken");
   assert.equal(await bad.locator(".row-label").textContent(), "ERR");
   assert.equal(await bad.locator(".row-tasks").count(), 0);
   // Repo headings use the dashboard's words.
   await page.keyboard.press("v");
   await page.locator(".repo-head").first().waitFor();
-  assert.deepEqual(await page.locator(".repo-head").evaluateAll((all) => all.map((head) => head.textContent.replace(/\s+/gu, " ").trim())), ["hub 1", "web 2 · ?1 child"]);
+  assert.deepEqual(await page.locator(".repo-head").evaluateAll((all) => all.map((head) => head.textContent.replace(/\s+/gu, " ").trim())), ["hub 2", "web 2 · ?1 child"]);
   // A long repo name gives way before the counts; nothing scrolls sideways at 340.
   change(() => { world.sessions = world.sessions.map((row) => row.cwd === "/src/web" ? { ...row, cwd: "/src/a-very-long-repository-name-for-phones", ...(row.id === "p2" ? attention("question", "rp2", "Ship?") : {}), status: row.id === "p2" ? "waiting" : row.status } : row); });
   await page.setViewportSize({ width: 340, height: 800 });
