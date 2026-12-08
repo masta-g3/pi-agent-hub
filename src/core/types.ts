@@ -40,8 +40,27 @@ export interface WorkflowLensCount { completed: number; total: number }
 /** A node of the active step: `progress` is its own count, and a gate is a check that ends the step. */
 export interface WorkflowLensStage { label: string; state: "done" | "active" | "pending"; progress?: WorkflowLensCount; gate?: true }
 
+/** One ticket of an orchestrator's run: its producer state, step short, and when it entered them. */
+export interface WorkflowLensRunTicket {
+  id: string;
+  title?: string;
+  state: "queued" | "running" | "gated" | "parked" | "committed";
+  step?: string;
+  since: number;
+  blocker?: string;
+  commit?: string;
+}
+
 /** An orchestrator's run: one node per ticket in call order, and the pull request as a last gate node. */
-export interface WorkflowLensRun { label: string; nodes: { label: string; state: "done" | "active" | "pending" | "attention"; gate?: true }[] }
+export interface WorkflowLensRun {
+  label: string;
+  nodes: { label: string; state: "done" | "active" | "pending" | "attention"; gate?: true }[];
+  /** The tickets in call order, when the producer sends them. */
+  tickets?: WorkflowLensRunTicket[];
+  pr?: { label: string; state?: "open" | "checks-failed" | "merged" };
+  /** The producer's step shorts in workflow order, from its entry's `steps`; Hub keeps no list of its own. */
+  stepOrder?: string[];
+}
 
 /** What the active step is doing, its nodes, and one list; every field is optional and step-agnostic. */
 export interface WorkflowLens {

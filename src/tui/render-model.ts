@@ -6,6 +6,7 @@ import { orderedSessions } from "../core/session-order.js";
 import { visibleAttention } from "../core/unread.js";
 import { contextPercent } from "../core/heartbeat.js";
 import { ticketDisplay } from "../core/ticket-display.js";
+import { runView, type RunnerFacts, type RunView, type StallMinutes } from "../core/run-view.js";
 import { createSessionTreeIndex, orderedSessionRows, sessionDepth, type SessionTreeIndex } from "../core/session-tree.js";
 import { primaryWorktree, sessionWorktrees } from "../core/worktree.js";
 import { effectiveWorktreeLifecycle, worktreeMarker } from "../core/worktree-lifecycle.js";
@@ -101,6 +102,10 @@ export interface RenderSession {
   worktreeMarker?: string;
   /** The session publishes an orchestration run. */
   orchestrator?: true;
+  /** The orchestrator's run as the dashboard shows it, overlaid with its runners' live facts. */
+  run?: RunView;
+  /** Descendant subagents in error: a count only, it never promotes the owner. */
+  failedSubagentCount?: number;
   /** The run ticket this subagent works, when its direct parent orchestrates that ticket. */
   orchestratedTicket?: string;
   pinned?: boolean;
@@ -636,6 +641,8 @@ export interface BuildRenderModelInput {
   guidanceHidden?: boolean;
   compactRows?: boolean;
   visibleRequestCount?: number;
+  /** Minutes a ticket may stay in one step before its row reads as stalled. */
+  stallMinutes?: StallMinutes;
 }
 
 export function buildRenderModel(input: BuildRenderModelInput): RenderModel {
@@ -674,7 +681,7 @@ export function buildRenderModel(input: BuildRenderModelInput): RenderModel {
       session, session.id === selectedId, allRows, allTree, input.now,
       slotBySession.get(session.id), pinned.has(session.id), session.id === input.activePinnedSessionId, board, subagentStats.get(session.id), treeExpanded(session.id),
       tier, ownerId, cockpitPlacementById.get(session.id)!, hiddenAttentionCount(session.id), repoIdentityByOwnerId.get(ownerId)!,
-      !(statusFleet && tier === "new"),
+      !(statusFleet && tier === "new"), input.stallMinutes,
     );
   });
   for (const session of allMapped) {
@@ -1067,6 +1074,7 @@ function cockpitSectionsForSessions(
 interface DescendantSubagentStats {
   total: number;
   running: number;
+  failed: number;
   firstRunning?: RuntimeSession;
 }
 
@@ -1078,8 +1086,9 @@ function descendantSubagentStats(
   for (const session of sessions) {
     if (session.kind !== "subagent") continue;
     for (const parentId of tree.trace(session).linkedParentIds) {
-      const current = stats.get(parentId) ?? { total: 0, running: 0 };
+      const current = stats.get(parentId) ?? { total: 0, running: 0, failed: 0 };
       current.total += 1;
+      if (session.status === "error") current.failed += 1;
       if (session.status === "starting" || session.status === "running") {
         current.running += 1;
         current.firstRunning ??= session;
@@ -1106,8 +1115,11 @@ function descendantAttentionIds(
   return ids;
 }
 
-function toRenderSession(session: RuntimeSession, selected: boolean, sessions: RuntimeSession[], tree: SessionTreeIndex<RuntimeSession>, now: number | undefined, pinSlot: number | undefined, pinned: boolean, pinFocused: boolean, board: boolean, subagentStats: DescendantSubagentStats | undefined, boardExpanded: boolean, cockpitTier: CockpitTier, cockpitOwnerId: string, cockpitPlacement: CockpitPlacementReason, hiddenChildRequestCount: number, repoIdentity: RepoIdentity, unopenedBadge: boolean): RenderSession {
+function toRenderSession(session: RuntimeSession, selected: boolean, sessions: RuntimeSession[], tree: SessionTreeIndex<RuntimeSession>, now: number | undefined, pinSlot: number | undefined, pinned: boolean, pinFocused: boolean, board: boolean, subagentStats: DescendantSubagentStats | undefined, boardExpanded: boolean, cockpitTier: CockpitTier, cockpitOwnerId: string, cockpitPlacement: CockpitPlacementReason, hiddenChildRequestCount: number, repoIdentity: RepoIdentity, unopenedBadge: boolean, stallMinutes?: StallMinutes): RenderSession {
   const displayStatus = displayStatusFor(session.status);
+  const run = orchestratorRun(session, tree, now, stallMinutes);
+  // An orchestrator's age is its last ticket move: the agent itself spends its time waiting on runners.
+  const ageAt = run?.lastMoveAt ?? session.lastActivityAt;
   const worktree = primaryWorktree(session);
   const worktrees = sessionWorktrees(session);
   const lifecycle = effectiveSessionLifecycle(session, sessions, tree);
@@ -1132,7 +1144,7 @@ function toRenderSession(session: RuntimeSession, selected: boolean, sessions: R
     bucketChangedAt: lifecycle.bucketChangedAt,
     ...archiveTiming,
     lastActivityAt: session.lastActivityAt,
-    activityAge: activityAge(session.lastActivityAt, now),
+    activityAge: activityAge(ageAt, now),
     ...notReporting(session.statusEvidence, now),
     status: session.status,
     statusEvidence: session.statusEvidence,
@@ -1159,6 +1171,7 @@ function toRenderSession(session: RuntimeSession, selected: boolean, sessions: R
       boardDescendantCount: subagentStats.total,
       boardExpanded,
       ...(subagentStats.running ? { runningSubagentCount: subagentStats.running } : {}),
+      ...(subagentStats.failed ? { failedSubagentCount: subagentStats.failed } : {}),
       ...(subagentStats.firstRunning ? { runningSubagent: {
         agentName: subagentStats.firstRunning.agentName ?? "subagent",
         ...(subagentStats.firstRunning.taskPreview?.trim() ? { taskPreview: subagentStats.firstRunning.taskPreview.trim() } : {}),
@@ -1176,6 +1189,7 @@ function toRenderSession(session: RuntimeSession, selected: boolean, sessions: R
     worktreeLifecycle: effectiveWorktreeLifecycle(session),
     worktreeMarker: worktreeGlyph(worktreeMarker(session)),
     ...(session.orchestration?.ticketIds.length ? { orchestrator: true } : {}),
+    ...(run ? { run } : {}),
     ...orchestratedTicket(session, tree),
     ...(pinned ? { pinned: true } : {}),
     ...(pinSlot !== undefined ? { pinSlot } : {}),
@@ -1202,6 +1216,28 @@ function notReporting(evidence: RuntimeSession["statusEvidence"], now: number | 
 function activityAge(lastActivityAt: number | undefined, now: number | undefined): string | undefined {
   if (lastActivityAt === undefined || now === undefined) return undefined;
   return ageLabel(Math.max(0, now - lastActivityAt), "now");
+}
+
+/** The run of an orchestrator without a workflow position, with each direct runner child's own step and state. */
+function orchestratorRun(session: RuntimeSession, tree: SessionTreeIndex<RuntimeSession>, now: number | undefined, limits: StallMinutes | undefined): RunView | undefined {
+  const run = !session.workflow && session.orchestration?.ticketIds.length ? session.lens?.run : undefined;
+  if (!run) return undefined;
+  const runners = new Map<string, RunnerFacts>();
+  for (const child of tree.descendants(session.id)) {
+    const ticketId = child.kind === "subagent" && child.parentId === session.id ? child.workflow?.ticketId?.toLowerCase() : undefined;
+    if (!ticketId || !session.orchestration!.ticketIds.includes(ticketId)) continue;
+    const step = child.workflow?.steps[child.workflow.activeIndex]?.short;
+    // The newest runner per ticket wins: a relaunched runner replaces a failed one.
+    const previous = runners.get(ticketId);
+    if (previous?.since !== undefined && (child.workflow?.updatedAt ?? 0) < previous.since) continue;
+    runners.set(ticketId, {
+      ...(step ? { step } : {}),
+      ...(child.workflow?.updatedAt !== undefined ? { since: child.workflow.updatedAt } : {}),
+      status: displayStatusFor(child.status),
+      ...(child.workflow?.lens?.doing ? { doing: child.workflow.lens.doing } : {}),
+    });
+  }
+  return runView(run, now ?? Date.now(), runners, limits, session.orchestration!.ticketIds);
 }
 
 /** Only a direct child that works one of its parent's run tickets is a runner; nested helpers stay plain. */

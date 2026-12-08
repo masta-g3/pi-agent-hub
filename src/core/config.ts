@@ -2,6 +2,8 @@ import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import { loadStore, updateStore, type JsonStore } from "./atomic-json.js";
 import { validateDashboardShortcuts, type DashboardShortcut } from "./dashboard-shortcuts.js";
+import { DEFAULT_STALL_MINUTES, type StallMinutes } from "./run-view.js";
+import { RUN_STEP_MAX } from "./heartbeat.js";
 import { sessionsStateDir } from "./paths.js";
 
 export interface SessionsConfig {
@@ -24,6 +26,8 @@ export interface SessionsConfig {
     attentionNotify?: boolean;
     followDefault?: boolean;
     webAutostart?: boolean;
+    /** Minutes an orchestrated ticket may stay in one step before its row reads as stalled, by step short. */
+    stallMinutes?: Record<string, number>;
   };
 }
 
@@ -84,6 +88,11 @@ export async function effectiveDashboardAttentionBell(env: NodeJS.ProcessEnv = p
 
 export async function effectiveDashboardAttentionNotify(env: NodeJS.ProcessEnv = process.env): Promise<boolean> {
   return (await loadSessionsConfig(env)).dashboard?.attentionNotify ?? false;
+}
+
+/** The default stall limits with the configured overrides applied. */
+export async function effectiveStallMinutes(env: NodeJS.ProcessEnv = process.env): Promise<StallMinutes> {
+  return { ...DEFAULT_STALL_MINUTES, ...(await loadSessionsConfig(env)).dashboard?.stallMinutes };
 }
 
 export async function effectiveDashboardFollowDefault(env: NodeJS.ProcessEnv = process.env): Promise<boolean> {
@@ -181,6 +190,10 @@ function validateConfig(config: SessionsConfig): void {
   if (config.dashboard?.attentionNotify !== undefined && typeof config.dashboard.attentionNotify !== "boolean") throw new Error("Invalid dashboard.attentionNotify in pi-agent-hub config");
   if (config.dashboard?.followDefault !== undefined && typeof config.dashboard.followDefault !== "boolean") throw new Error("Invalid dashboard.followDefault in pi-agent-hub config");
   if (config.dashboard?.webAutostart !== undefined && typeof config.dashboard.webAutostart !== "boolean") throw new Error("Invalid dashboard.webAutostart in pi-agent-hub config");
+  const stall = config.dashboard?.stallMinutes;
+  if (stall !== undefined && (!isPlainObject(stall) || Object.entries(stall).some(([step, minutes]) => !step.trim() || [...step].length > RUN_STEP_MAX || !Number.isInteger(minutes) || (minutes as number) <= 0))) {
+    throw new Error(`Invalid dashboard.stallMinutes in pi-agent-hub config: use a step short of 1–${RUN_STEP_MAX} characters, such as RV, and whole minutes above 0`);
+  }
   validateDashboardShortcuts(config.dashboard?.shortcuts);
 }
 

@@ -5,6 +5,8 @@ import { sliceByColumn, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "
 import { plainTerminalText } from "../core/terminal-text.js";
 import { rowLead } from "../core/row-lead.js";
 import { activityLabel, fitRun, fitStepper, runParts, workflowStepper, type StepperPart } from "../core/stepper.js";
+import { gaugeOrder, inStepLabel, type RunTicketView, type RunView } from "../core/run-view.js";
+import { RUN_STEP_MAX } from "../core/heartbeat.js";
 import type { SessionAction, WorkflowLens, WorkflowLensRun, WorkflowLensState, WorkflowModeDisplay, WorkflowRuntimeSnapshot } from "../core/types.js";
 import { alwaysExpanded, type CockpitTier, type RenderModel, type RenderSession, type RenderWorkspace } from "./render-model.js";
 import { ageLabel } from "./age.js";
@@ -894,7 +896,7 @@ function selectedCardIdentity(session: RenderSession, width: number, terminalWid
   // Body text aligns under the title, after the stripe and state glyph; tiny panes keep those two columns for text.
   const indent = terminalWidth < 40 ? 2 : 4;
   // Running subagents and extra repositories ride the title like on roster rows; tiny panes keep them on the metadata line.
-  const counts = roomy ? cardMarkers(session, styles) : "";
+  const counts = roomy ? cardMarkers(session, styles, true) : "";
   const marker = `${stripAnsi(titleMarkers(session, styles))}${stripAnsi(counts)}${session.unopened ? " new" : ""}`;
   const group = styles.muted(groupText(session.group));
   const state = session.attention ? attentionGlyph(session.attention.kind, styles) : styles.status(session.displayStatus, session.symbol);
@@ -1642,9 +1644,9 @@ function adaptiveCardLines(
     if (context) lines.push({ line: styles.muted(truncate(context, width)), priority: 2 });
     lines.push(...receipt);
     // The board keeps the overall count as its square bar; a producer without nodes still names its activity.
-    const progress = boardProgressBar(session, styles);
+    const progress = session.run ? "" : boardProgressBar(session, styles);
     const room = Math.max(0, width - (progress ? displayWidth(progress) + 3 : 0));
-    const recap = stepperLine(session, room, styles, "full", false) || styles.accent(truncate(activityLabel(session.workflow?.activity), room));
+    const recap = (session.run ? boardRunRecap(session, room, styles) : stepperLine(session, room, styles, "full", false)) || styles.accent(truncate(activityLabel(session.workflow?.activity), room));
     const line = recap && progress ? `${recap}${styles.border(` ${glyphs.pendingStep} `)}${progress}` : recap || truncate(progress, width);
     if (line) lines.push({ line, priority: 0 });
     return lines;
@@ -1674,6 +1676,20 @@ function sameName(left: string, right: string): boolean {
 }
 
 /** The lens's overall count as the board's eight-cell square bar. */
+/** A board card's run: RUN, the gauge, the count, the steps with tickets, and the one ticket that matters. */
+function boardRunRecap(session: RenderSession, room: number, styles: LayoutStyles): string {
+  const run = session.run!;
+  const exception = runException(run, styles, 18);
+  const steps = run.steps.map(({ step, count }) => styles.accent(`${step} ${count}`)).join(" ");
+  const fixed = displayWidth(`RUN  ${run.done}/${run.total}  `) + (exception ? displayWidth(exception) + 2 : 0);
+  const parts = [styles.accent("RUN"), runGauge(run, Math.min(run.total, room - fixed), styles), styles.text(`${run.done}/${run.total}`), steps, exception].filter(Boolean);
+  for (let keep = parts.length; keep > 1; keep -= 1) {
+    const line = [...parts.slice(0, keep - 1), parts.at(-1)!].join("  ");
+    if (displayWidth(line) <= room) return line;
+  }
+  return truncate(parts.join("  "), room);
+}
+
 function boardProgressBar(session: RenderSession, styles: LayoutStyles): string {
   const count = lensProgress(lensOf(session));
   if (!count) return "";
@@ -1762,7 +1778,7 @@ function actionWorkspaceBlocks(workspace: RenderWorkspace, width: number, now: n
   const stepLine = workspaceWorkflowLine(workflowSession, styles);
   const workflow = block("workflow", [
     ...stepLine,
-    ...[stepperLine(session, width, styles, "full", false), boardProgressBar(session, styles)].filter(Boolean),
+    ...(session.run ? [boardRunRecap(session, width, styles)] : [stepperLine(session, width, styles, "full", false), boardProgressBar(session, styles)].filter(Boolean)),
     ...((workflowStepper(session.workflow) || lensRun(session)) && lensOf(session)?.doing ? wrapWords(plainAttentionText(lensOf(session)!.doing!), width, width) : []),
   ]);
   // Without a step line the block starts with a run, which the card above already shows.
@@ -2114,7 +2130,9 @@ function rowRightAdornment(session: RenderSession, styles: LayoutStyles, board: 
   const fits = (right: string): boolean => Boolean(right) && width - displayWidth(right) - 1 >= minimumTitle;
   const join = (parts: string[]) => parts.filter(Boolean).join(styles.border(` ${glyphs.pendingStep} `));
   const hidden = session.hiddenChildRequestCount ? styles.warning(`?${session.hiddenChildRequestCount}`) : "";
-  const running = session.runningSubagentCount ? styles.live(`${glyphs.subagents}${session.runningSubagentCount}`) : "";
+  // An orchestrator's title badge says its run is live; its failed children still count.
+  const running = session.runningSubagentCount && !session.run ? styles.live(`${glyphs.subagents}${session.runningSubagentCount}`)
+    : failedChildren(session, styles);
   const compact = session.workflow ? railCompact(session.workflow, mode, styles) : "";
   const workflow = board ? cell?.right ?? ""
     : session.workflow && terminalWidth >= 120 ? railFull(session.workflow, mode, styles) : compact;
@@ -2179,7 +2197,10 @@ function fleetOneLineTail(session: RenderSession, width: number, styles: LayoutS
   const fits = (tail: string) => Boolean(tail) && width - displayWidth(tail) - 1 >= minimumTitle;
   const hidden = session.hiddenChildRequestCount ? styles.warning(`?${session.hiddenChildRequestCount}`) : "";
   const age = rowAge(session) ? styles.muted(rowAge(session)!.padStart(3)) : "";
-  const step = stepNamed && !activeWorkflowMode(session) ? "" : rosterStep(session, styles);
+  // An orchestrator's one line names its problem ticket where another row names its step.
+  // A request or fault on the row already says what holds the run, so the title names no ticket beside it.
+  const step = session.run ? (stepNamed || session.attention || session.displayStatus === "error" ? "" : runException(session.run, styles, 14))
+    : stepNamed && !activeWorkflowMode(session) ? "" : rosterStep(session, styles);
   const model = rowModel(session, styles);
   const withModel = [hidden, model, step, age].filter(Boolean).join("  ");
   // The whole title and group must still fit beside the model.
@@ -2359,10 +2380,12 @@ interface SessionRowOptions {
 }
 
 /** Running descendants and extra repositories travel with the title on card rows. */
-function cardMarkers(session: RenderSession, styles: LayoutStyles): string {
-  const running = session.runningSubagentCount ? styles.live(` ${glyphs.subagents}${session.runningSubagentCount}`) : "";
+function cardMarkers(session: RenderSession, styles: LayoutStyles, card = false): string {
+  // On a row an orchestrator's badge already says the run is live; its card keeps the runner count.
+  const running = session.runningSubagentCount && (card || !session.run) ? styles.live(` ${glyphs.subagents}${session.runningSubagentCount}`) : "";
+  const failed = failedChildren(session, styles);
   const repos = session.repoCount > 1 ? styles.muted(` ${glyphs.repos}${session.repoCount}`) : "";
-  return `${running}${repos}`;
+  return `${running}${failed ? ` ${failed}` : ""}${repos}`;
 }
 
 /** The group; Repo grouping also names the tier. The selected session's card names the task. */
@@ -2602,9 +2625,139 @@ function rosterStep(session: RenderSession, styles: LayoutStyles): string {
   return (mode ? styles.accent : styles.muted)(`${mode?.short ?? step.short}${workflow.currentStepComplete === true ? glyphs.ready : ""}`);
 }
 
+/**
+ * The run gauge: one square per ticket, committed, then active by step, parked, then queued, so it fills left
+ * to right as the run advances. A stalled ticket is a warning triangle, a failed or parked one an error cross; every
+ * state keeps its own shape, so the gauge reads without color. A room under one cell per ticket shows each
+ * kind's share instead, with at least one cell for every kind present.
+ */
+function runGauge(run: RunView, room: number, styles: LayoutStyles): string {
+  const cell = (ticket: RunTicketView): string => ticket.kind === "done" ? styles.text(glyphs.progressFilled)
+    : ticket.kind === "queued" ? styles.dim(glyphs.progressEmpty)
+    : ticket.kind === "failed" || ticket.kind === "parked" ? styles.error(glyphs.failed)
+    : ticket.stalled ? styles.warning(glyphs.stalled)
+    : styles.accent(glyphs.progressFilled);
+  const ordered = gaugeOrder(run.tickets, run.stepOrder);
+  if (room >= ordered.length) return ordered.map(cell).join("");
+  if (room < 4) return "";
+  // Too narrow for a cell per ticket: each kind takes its share of the room, at least one cell when present.
+  const kinds = [
+    { mark: styles.text(glyphs.progressFilled), count: ordered.filter((ticket) => ticket.kind === "done").length },
+    { mark: styles.accent(glyphs.progressFilled), count: ordered.filter((ticket) => ticket.kind === "active" && !ticket.stalled).length },
+    { mark: styles.warning(glyphs.stalled), count: ordered.filter((ticket) => ticket.stalled).length },
+    { mark: styles.error(glyphs.failed), count: ordered.filter((ticket) => ticket.kind === "failed" || ticket.kind === "parked").length },
+    { mark: styles.dim(glyphs.progressEmpty), count: ordered.filter((ticket) => ticket.kind === "queued").length },
+  ].filter((kind) => kind.count);
+  // Fewer cells than kinds would hide one: no gauge beats a misleading one.
+  if (kinds.length > room) return "";
+  // Every kind keeps one cell; the cells left over go by share, then remainders to the largest kinds.
+  const spare = room - kinds.length;
+  const cells = kinds.map((kind) => 1 + Math.floor(kind.count * spare / ordered.length));
+  const bySize = kinds.map((_, index) => index).sort((x, y) => kinds[y]!.count - kinds[x]!.count);
+  for (let left = room - cells.reduce((sum, value) => sum + value, 0), turn = 0; left > 0; left -= 1, turn += 1) cells[bySize[turn % bySize.length]!]! += 1;
+  return kinds.map((kind, index) => kind.mark.repeat(cells[index]!)).join("");
+}
+
+/** The ticket a row names: a stalled `003 RV 36m`, a failed `006`, the slowest `003 RV 9m`, or the merged pull request. */
+function runException(run: RunView, styles: LayoutStyles, room: number): string {
+  const exception = run.exception;
+  if (!exception) return "";
+  if (exception.kind === "committed") {
+    const text = run.pr?.state === "merged" ? `${glyphs.gateDone} ${run.pr.label} merged` : `${glyphs.ready} all committed`;
+    return styles.success(truncate(text, room));
+  }
+  const ticket = exception.ticket;
+  // A long mixed-prefix id keeps its distinguishing end, so a stalled ticket is always named.
+  const id = truncateValue(ticket.short, Math.max(4, room - 8), "start");
+  const time = ticket.inStepMs !== undefined ? ` ${inStepLabel(ticket.inStepMs)}` : "";
+  const step = ticket.step ? ` ${ticket.step}` : "";
+  const variants = exception.kind === "parked" ? [`${glyphs.failed} ${id} parked`, `${glyphs.failed} ${id}`]
+    : exception.kind === "failed" ? [`${glyphs.failed} ${id}${step} runner failed`, `${glyphs.failed} ${id} failed`, `${glyphs.failed} ${id}`]
+    : exception.kind === "stalled" ? [`${glyphs.stalled} ${id}${step}${time}`, `${glyphs.stalled} ${id}${time}`, `${glyphs.stalled} ${id}`]
+    : [`${id}${step}${time}`, `${id}${time}`, id];
+  const tone = exception.kind === "slowest" ? styles.muted : exception.kind === "stalled" ? styles.warning : styles.error;
+  const text = variants.find((variant) => displayWidth(variant) <= room);
+  return text ? tone(text) : "";
+}
+
+/** An orchestrator's status line: RUN, the gauge, then the one ticket that matters. The count rides the title badge. */
+function runRosterLine(session: RenderSession, width: number, styles: LayoutStyles): string {
+  const run = session.run!;
+  const room = Math.max(1, width - FIELD_INDENT.length);
+  // The exception outlives the gauge: it is the reason to look.
+  const exceptionRoom = Math.min(room, 18);
+  const exception = runException(run, styles, exceptionRoom);
+  const gaugeRoom = Math.min(run.total, room - (exception ? displayWidth(exception) + 2 : 0));
+  const gauge = gaugeRoom >= Math.min(4, run.total) ? runGauge(run, gaugeRoom, styles) : "";
+  return `${fieldLabel(plainAttentionText(lensOf(session)?.run?.label ?? "RUN"), styles.muted)}${[gauge, exception].filter(Boolean).join("  ")}`;
+}
+
+const PR_STATE_TONES = { open: "accent", "checks-failed": "error", merged: "success" } as const;
+
+/**
+ * An orchestrator's card: RUN (gauge, count, pull request), STEPS (active tickets per step), DOING,
+ * BLOCKED, then TICKETS: one row per open ticket with its step, time in step and its runner's own DOING,
+ * and the committed and queued tickets folded onto one line each. It replaces the run stepper, the TIX list,
+ * NOW and SUB, which repeated the same tickets.
+ */
+function runCardLines(session: RenderSession, width: number, styles: LayoutStyles, compact: boolean): { position: FieldLine[]; tickets: FieldLine[] } {
+  const run = session.run!;
+  const room = Math.max(4, width - FIELD_INDENT.length);
+  const count = styles.text(`${run.done}/${run.total} committed`);
+  const pr = run.pr ? styles[run.pr.state ? PR_STATE_TONES[run.pr.state] : "muted"](`${run.pr.state === "merged" ? glyphs.gateDone : glyphs.gatePending} ${run.pr.label}${run.pr.state ? ` ${run.pr.state.replace("-", " ")}` : ""}`) : "";
+  // The pull request drops whole before the count would be cut.
+  const tail = pr && displayWidth(`${run.done}/${run.total} committed  `) + displayWidth(pr) <= room ? `${count}  ${pr}` : count;
+  const gauge = runGauge(run, Math.max(0, Math.min(run.total, room - displayWidth(tail) - 2)), styles);
+  const position: FieldLine[] = [{ line: `${fieldLabel("RUN", styles.muted)}${truncate([gauge, tail].filter(Boolean).join("  "), room)}`, priority: 1 }];
+  const queued = run.tickets.filter((ticket) => ticket.kind === "queued").length;
+  const stepCounts = [...run.steps.map(({ step, count }) => styles.accent(`${step} ${count}`)), ...(run.done ? [styles.text(`${glyphs.ready}${run.done}`)] : []), ...(queued ? [styles.dim(`${glyphs.pendingStep}${queued}`)] : [])];
+  if (!compact && run.steps.length) position.push({ line: `${fieldLabel("STEPS", styles.muted)}${truncate(stepCounts.join("   "), room)}`, priority: 2 });
+  const blocked = run.tickets.filter((ticket) => ticket.blocker);
+  // The blocker is the point: a long id gives way from its start first.
+  const tickets: FieldLine[] = blocked.map((ticket, index) => ({ line: `${index ? FIELD_INDENT : fieldLabel("BLOCKED", styles.warning)}${truncate(`${styles.warning(truncateValue(ticket.short, Math.max(4, Math.floor(room / 3)), "start"))} ${styles.text(plainAttentionText(ticket.blocker!))}`, room)}`, priority: 0 }));
+  const open = run.tickets.filter((ticket) => ticket.kind !== "done" && ticket.kind !== "queued")
+    .sort((a, b) => Number(b.kind !== "active") - Number(a.kind !== "active") || (b.inStepMs ?? 0) - (a.inStepMs ?? 0));
+  // Step and time keep their columns, sized from the labels shown; a long mixed-prefix id gives way from its start,
+  // and the optional title takes only what is left.
+  const stepLabel = (ticket: RunTicketView) => ticket.kind === "parked" ? "parked" : ticket.step ?? "";
+  const stepWidth = Math.min(Math.max(3, ...open.map((ticket) => displayWidth(stepLabel(ticket)))), RUN_STEP_MAX);
+  const idWidth = Math.min(Math.max(...open.map((ticket) => displayWidth(ticket.short)), 0), Math.max(4, room - stepWidth - 11));
+  // The title column exists only when the producer sends titles.
+  const titleWidth = compact || !open.some((ticket) => ticket.title) ? 0 : Math.min(22, Math.max(0, room - idWidth - stepWidth - 19));
+  const rows = open.map((ticket) => {
+    const problem = ticket.kind === "failed" || ticket.kind === "parked";
+    const mark = problem ? styles.error(glyphs.failed) : ticket.stalled ? styles.warning(glyphs.stalled) : styles.accent(glyphs.progressFilled);
+    const tone = problem ? styles.error : ticket.stalled ? styles.warning : styles.text;
+    const title = titleWidth >= 6 && ticket.title ? `${pad(truncate(plainAttentionText(ticket.title), titleWidth), titleWidth)}  ` : "";
+    const step = pad(truncate(stepLabel(ticket), stepWidth), stepWidth);
+    const time = pad(ticket.inStepMs !== undefined ? inStepLabel(ticket.inStepMs) : "", 4);
+    const runner = ticket.kind === "failed" ? "runner failed"
+      : ticket.runner && ticket.runner.status !== "running" && ticket.runner.status !== "error" ? `runner ${ticket.runner.status}`
+      : ticket.runner?.doing ? plainAttentionText(ticket.runner.doing) : "";
+    const lead = `${mark} ${tone(pad(truncateValue(ticket.short, idWidth, "start"), idWidth))}  ${styles.muted(title)}${tone(step)}  ${tone(time)}`;
+    const runnerRoom = room - displayWidth(lead) - 2;
+    const runnerTone = ticket.runner && ticket.runner.status !== "running" ? styles.warning : styles.muted;
+    return `${lead}${runner && runnerRoom >= 8 ? `  ${runnerTone(truncate(runner, runnerRoom))}` : ""}`;
+  });
+  const fold = (kind: "done" | "queued") => {
+    const ids = run.tickets.filter((ticket) => ticket.kind === kind).map((ticket) => ticket.short);
+    if (!ids.length) return "";
+    const mark = kind === "done" ? styles.text(glyphs.progressFilled) : styles.dim(glyphs.progressEmpty);
+    const label = kind === "done" ? `${ids.length} committed` : `${ids.length} queued`;
+    const list = truncate(ids.join(" "), Math.max(4, room - displayWidth(label) - 4));
+    return `${mark} ${(kind === "done" ? styles.muted : styles.dim)(list)}  ${(kind === "done" ? styles.muted : styles.dim)(label)}`;
+  };
+  // Below the roster the card keeps its open tickets; the folds give way first.
+  const folded = compact ? [] : [fold("done"), fold("queued")].filter(Boolean);
+  const values = [...rows, ...folded];
+  if (values.length) tickets.push(...fieldLines("TICKETS", styles.muted, values.map((value) => truncate(value, room)), [1]));
+  return { position, tickets };
+}
+
 /** A roster status line's right edge: the lens progress meter and count. */
 function rosterProgress(session: RenderSession, styles: LayoutStyles, width: number): string {
-  const tasks = session.status !== "error" ? lensProgress(lensOf(session)) : undefined;
+  // An orchestrator's title badge already carries its count.
+  const tasks = session.status !== "error" && !session.run ? lensProgress(lensOf(session)) : undefined;
   if (!tasks) return "";
   const count = styles.text(`${tasks.completed}/${tasks.total}`);
   return width >= 40 ? `${taskMeter(tasks, styles)} ${count}` : count;
@@ -2627,7 +2780,7 @@ const BRIEF_STATUS: StatusLines = { text: 2, recommendation: 0, other: 1 };
 function rosterLines(session: RenderSession, width: number, styles: LayoutStyles, options: { meter?: boolean; wrap?: StatusLines; receipt?: boolean } = {}): FieldLine[] {
   const attention = session.attention;
   const error = session.displayStatus === "error" && session.error ? plainAttentionText(session.error) : "";
-  const stepper = attention || error || session.notReportingAge ? "" : stepperLine(session, width, styles, "compact");
+  const stepper = attention || error || session.notReportingAge ? "" : session.run ? runRosterLine(session, width, styles) : stepperLine(session, width, styles, "compact");
   const right = options.meter && !stepper ? rosterProgress(session, styles, width) : "";
   const valueWidth = Math.max(4, width - FIELD_INDENT.length - (right ? displayWidth(right) + 2 : 0));
   // Requests and faults keep priority 0, so short windows keep them on every row; live work comes next.
@@ -2675,7 +2828,8 @@ function rosterLines(session: RenderSession, width: number, styles: LayoutStyles
   else if (lead?.kind === "error") prose("ERR", styles.error, lead.text, styles.text, 0, wrap?.text ?? 1);
   else if (lead?.kind === "stale") lines.push(first("STALE", styles.muted, styles.muted(`not reporting ${lead.age}`), 1));
   // Only a positioned stepper names the workflow step, so only its title row leaves the step short out.
-  else if (lead?.kind === "stepper") lines.push({ line: stepper, priority: 1, ...(workflowStepper(session.workflow) ? { stepper: true as const } : {}) });
+  // A run line names the run's problem ticket, so its title leaves that out too.
+  else if (lead?.kind === "stepper") lines.push({ line: stepper, priority: 1, ...(workflowStepper(session.workflow) || session.run ? { stepper: true as const } : {}) });
   else if (lead?.kind === "doing") prose("DOING", live ? styles.live : styles.muted, plainAttentionText(lead.text), styles.text, 1, wrap?.other ?? 1);
   else if (lead?.kind === "next") prose("NEXT", styles.muted, plainAttentionText(lead.text), styles.text, 2, wrap?.other ?? 1);
   else if (lead?.kind === "done") prose("DONE", styles.muted, plainAttentionText(lead.text), styles.text, 2, wrap?.other ?? 1);
@@ -2749,9 +2903,10 @@ function detailFieldSections(session: RenderSession, width: number, styles: Layo
   };
   // Position first: the workflow rail, then the nodes inside the current step. The short dock shows its
   // first rows only, and the stepper already names the step, so there the rail follows the live call.
-  const where = options.replying ? "" : whereLine(session, width, styles, options.terminalWidth);
+  const runCard = session.run && !options.replying ? runCardLines(session, width, styles, compact) : undefined;
+  const where = options.replying || runCard ? "" : whereLine(session, width, styles, options.terminalWidth);
   const positioned = !options.replying && Boolean(workflowStepper(session.workflow));
-  const stepper = options.replying ? [] : positioned ? [{ line: stepperLine(session, width, styles, "full"), priority: 1 }] : runFieldLines(session, width, styles);
+  const stepper = options.replying ? [] : runCard ? runCard.position : positioned ? [{ line: stepperLine(session, width, styles, "full"), priority: 1 }] : runFieldLines(session, width, styles);
   // A run has no rail to move: its card keeps WHERE first.
   const railLast = compact && positioned;
   if (where && !railLast) lines.push({ line: where, priority: 3 });
@@ -2762,18 +2917,20 @@ function detailFieldSections(session: RenderSession, width: number, styles: Layo
   if (doing) lines.push(...fieldLines("DOING", styles.muted, wrapWords(plainAttentionText(doing), proseWidth, proseWidth).map(styles.strong), [1]));
   else if (!compact) notes();
   group();
-  if (!options.replying) lines.push(...lensListLines(session, valueWidth, styles, compact));
+  if (runCard) lines.push(...runCard.tickets);
+  else if (!options.replying) lines.push(...lensListLines(session, valueWidth, styles, compact));
   group();
-  const current = session.displayStatus === "running" ? session.activity?.current : undefined;
+  // An orchestrator waits on its runners; the ticket table already says what they do.
+  const current = session.displayStatus === "running" && !runCard ? session.activity?.current : undefined;
   const now = options.replying || !current ? [] : [actionRow(current, options.now, valueWidth, styles, styles.text)];
   // A running agent between tool calls is thinking; the card says so instead of looking idle.
-  const thinking = !options.replying && !now.length && session.displayStatus === "running" && session.kind !== "subagent";
+  const thinking = !options.replying && !runCard && !now.length && session.displayStatus === "running" && session.kind !== "subagent";
   if (thinking) now.push(styles.text(`Thinking${glyphs.ellipsis}`));
   if (now.length) lines.push(...fieldLines("NOW", styles.live, now, [2]));
   if (compact && !doing) notes();
   if (where && railLast) lines.push({ line: where, priority: 3 });
   // A collapsed tree is doing whatever its running subagents are doing; an expanded tree lists them.
-  const child = session.boardExpanded || options.replying ? undefined : session.runningSubagent;
+  const child = session.boardExpanded || options.replying || runCard ? undefined : session.runningSubagent;
   if (child) {
     const more = (session.runningSubagentCount ?? 1) - 1;
     const doing = [styles.text(child.agentName), child.taskPreview && styles.muted(plainAttentionText(child.taskPreview)), more > 0 && styles.muted(`+${more} more`)]
@@ -2835,7 +2992,8 @@ function renderSessionRow(session: RenderSession, width: number, styles: LayoutS
     const identity = session.orchestratedTicket ? `${glyphs.orchestration} ${session.orchestratedTicket}` : session.agentName ?? "subagent";
     const identityCap = session.orchestratedTicket ? displayWidth(identity) : 20;
     // The model is spare-room metadata: it shows only beside a readable agent name.
-    const model = badge && room - displayWidth(badge) - 2 >= Math.min(identityCap, displayWidth(identity)) + 9 ? badge : "";
+    // A runner's model repeats on every sibling; its step and DOING say more.
+    const model = badge && !session.orchestratedTicket && room - displayWidth(badge) - 2 >= Math.min(identityCap, displayWidth(identity)) + 9 ? badge : "";
     const available = Math.max(0, room - (model ? displayWidth(model) + 2 : 0));
     const task = (doing ? plainAttentionText(doing) : session.taskPreview)?.trim() ?? "";
     // A runner's ticket id outranks its task, which takes only the room left; an ordinary agent name yields room to it.
@@ -2900,10 +3058,23 @@ function newBadge(session: RenderSession, titleSpace: number, styles: LayoutStyl
   return titleSpace - NEW_BADGE.length >= titleNeed ? styles.accent(NEW_BADGE) : "";
 }
 
-/** Identity markers that follow every parent title and outlive its truncation: worktree, then orchestration. */
+/**
+ * Identity markers that follow every parent title and outlive its truncation: worktree, then the
+ * orchestrator badge, which names the run and its committed count (such as 4/10 after the marker) in every state.
+ */
 function titleMarkers(session: RenderSession, styles: LayoutStyles): string {
   const worktree = session.worktreeMarker ? ` ${worktreeMarkerStyle(session.worktreeMarker, styles)}` : "";
-  return `${worktree}${session.orchestrator ? ` ${styles.muted(glyphs.orchestration)}` : ""}`;
+  return `${worktree}${session.orchestrator ? ` ${orchestratorBadge(session, styles)}` : ""}`;
+}
+
+function orchestratorBadge(session: RenderSession, styles: LayoutStyles): string {
+  const run = session.run;
+  return styles.accent(`${glyphs.orchestration}${run ? `${run.done}/${run.total}` : ""}`);
+}
+
+/** Failed descendants, as a count beside the title: it never moves the row to another tier. */
+function failedChildren(session: RenderSession, styles: LayoutStyles): string {
+  return session.failedSubagentCount ? styles.error(`${glyphs.failed}${session.failedSubagentCount}`) : "";
 }
 
 function worktreeMarkerStyle(marker: NonNullable<RenderSession["worktreeMarker"]>, styles: LayoutStyles): string {
