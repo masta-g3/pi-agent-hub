@@ -5394,6 +5394,59 @@ check("palette screenshots", async (page) => {
   }
 });
 
+// ---- README screenshots: `SHOTS=<dir> node scripts/web-check.mjs "readme screenshots"` ----
+
+/** The README dashboard image's sample fleet, as the web app shows it. */
+const README_FLEET = () => {
+  const minutes = (n) => Date.now() - n * 60_000;
+  const steps = [["plan-md", "PL", "Plan"], ["execute", "EX", "Execute"], ["review", "RV", "Review"], ["reflect", "RF", "Reflect"], ["commit", "CM", "Commit"]].map(([id, short, label]) => ({ id, short, label }));
+  const opus = { provider: "anthropic", id: "claude-opus-4-5", thinking: "medium" };
+  const ask = (kind, requestId, text, extra = {}) => ({ context: { version: 1, updatedAt: 10, attention: { requestId, kind, text, ...extra } } });
+  return [
+    session("docs", { title: "Docs refresh", group: "data", status: "waiting", model: opus, lastActivityAt: minutes(4), workflow: { steps, activeIndex: 2, updatedAt: 1 },
+      ...ask("question", "r-docs", "Which changelog section wins when two releases touch the same feature?") }),
+    session("sched", { title: "Nightly jobs", group: "data", status: "idle", model: opus, lastActivityAt: minutes(4),
+      ...ask("ready", "r-sched", "Fixed the recurring scheduler error causes since last week.", { recommendation: "Review the three commits, then restart the runner." }) }),
+    session("qa", { title: "Flaky test hunt", group: "core", status: "error", error: "provider returned 529 three times", lastActivityAt: minutes(4) }),
+    session("panel", { title: "Checkout flow", group: "storefront", status: "running", model: opus, lastActivityAt: minutes(1),
+      workflow: { steps, activeIndex: 1, updatedAt: 1, lens: { doing: "Wire the payment form to the tokenizer", progress: { completed: 6, total: 15, unit: "tasks" },
+        list: { label: "TASKS", items: [{ state: "done", text: "Validate addresses before payment" }, { state: "active", text: "Wire the payment form to the tokenizer" }, { state: "pending", text: "Save the cart when the session expires" }], before: 5, after: 7, progress: { completed: 6, total: 15 } } } },
+      context: { version: 1, updatedAt: 10, ticket: { id: "shop-042", subtitle: "Guest checkout for mobile shoppers" } },
+      activity: { current: { tool: "bash", detail: "npm run test -- payment", at: Date.now() }, recent: [{ tool: "edit", detail: "src/checkout/PaymentForm.tsx", at: minutes(0.4) }, { tool: "read", detail: "src/checkout/address.ts", at: minutes(0.8) }] } }),
+    session("critic", { kind: "subagent", parentId: "panel", status: "running", agentName: "code-critic", taskPreview: "Review the address validation diff", piSessionId: undefined, interaction: undefined }),
+    session("map", { title: "Map tiles review", group: "maps", status: "running", model: { provider: "anthropic", id: "claude-sonnet-4-5" }, lastActivityAt: minutes(2),
+      workflow: { steps, activeIndex: 2, updatedAt: 1, lens: { doing: "Reviewing changes" } } }),
+    session("job", { title: "Export pipeline", group: "data", status: "running", model: { provider: "openai", id: "gpt-5.1-codex" }, lastActivityAt: minutes(3),
+      activity: { current: { tool: "bash", detail: "uv run python scripts/export_reports.py --dry-run", at: Date.now() } } }),
+    session("ipad", { title: "Tablet navigation", group: "mobile", status: "idle", lastActivityAt: minutes(40), acknowledgedAt: Date.now(),
+      context: { version: 1, updatedAt: 5, progress: { done: "Menu rows now open with one tap on tablets.", updatedAt: 5 } } }),
+  ];
+};
+const DOCS_QUESTION = { toolCallId: "call-docs", params: { questions: [{ question: "Which changelog section wins when two releases touch the same feature?", header: "Changelog", options: [
+  { label: "Newest release", description: "where it shipped last" }, { label: "First release", description: "where it first appeared" }] }] } };
+
+check("readme screenshots", async (page) => {
+  if (!process.env.SHOTS) return;
+  for (const [name, viewport, path, ready] of [
+    ["readme-web-1280", { width: 1280, height: 760 }, "/#/s/panel", (themed) => themed.getByText("show inline card errors").waitFor()],
+    ["readme-web-390", VIEWPORT, "/", (themed) => themed.getByText("Newest release").waitFor()],
+  ]) {
+    reset(README_FLEET());
+    world.pending.set("docs", [DOCS_QUESTION]);
+    world.busy.add("panel");
+    say("panel", "user", "Add guest checkout. Validate the address before payment, and keep the cart if payment fails.", Date.now() - 600_000);
+    say("panel", "assistant", "Guest checkout now **skips account creation** and validates the address before payment.\n\nNext I connect the payment form:\n- tokenize the card on submit\n- show inline card errors\n- keep the cart if payment fails", Date.now() - 120_000);
+    const context = await page.context().browser().newContext({ viewport, colorScheme: "dark", hasTouch: viewport === VIEWPORT, deviceScaleFactor: 2 });
+    const themed = await context.newPage();
+    try {
+      await open(themed, path);
+      await ready(themed);
+      await themed.waitForTimeout(300);
+      await themed.screenshot({ path: join(process.env.SHOTS, `${name}.png`) });
+    } finally { await context.close(); }
+  }
+});
+
 check("view screenshots", async (page) => {
   if (!process.env.SHOTS) return;
   for (const scheme of ["light", "dark"]) {

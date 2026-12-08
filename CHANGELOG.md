@@ -26,6 +26,9 @@ Use this section while developing. Move entries into a versioned section before 
 - Add a live agent card beside the fleet roster: request, progress note, workflow step, plan checklist, live and recent tool calls, subagents, and the agent's latest message.
 - Add `z` to undo the last Backlog, Archive, Restore, Mark read, or group move; the footer names the moved session.
 - Document optional Rules and subagent setup and refresh the dashboard image.
+- Add `X` to close the selected session's idle subagents (waiting, idle, error or stopped); **Close idle subagents (all sessions)** in `:` does the same across the fleet. Running and starting subagents keep going.
+- `pi-hub doctor` reports registry health, the registry lock, rows with no tmux session, and leftover state files, as counts, and exits non-zero on an unreadable registry. It does not repair, unlock, or remove anything.
+- Add a README section and image for the web app, and re-render the dashboard image and daily-loop GIF from the current renderer.
 
 ### Changed
 
@@ -52,13 +55,19 @@ Use this section while developing. Move entries into a versioned section before 
 - First-run coaching ends after the first open and return of any session, or with the `GETTING STARTED` cue's `Enter Dismiss`; the daily-loop cue follows.
 - An unavailable key's reason shows in the footer for about four seconds or until the selection moves, and footer keys stay tappable while any message shows. The first `Esc` dismisses a message; the next clears the filter. Choosing a filtered-out session from `:` clears and saves the filter and says so.
 - Help explains the five Status tiers, the header meter and request kinds in plain words.
+- Show truthful row states: a gone tmux session reads **Stopped** ("Restart to continue"), not an error; a stale heartbeat keeps the last state with a muted `STALE not reporting <age>`; a Pi or prelude that exits non-zero keeps its pane and reads "Pi exited with status N".
+- Archive ends the parent's failed and stopped subagents; running ones keep going. Dashboard processes remove orphan heartbeats, sockets, and interrupted writes older than a day.
+- Hub heartbeat, interaction-bridge, and MCP failures show a notice and never stop Pi. MCP servers start in the background.
+- The dashboard uses fewer resources while idle and opens sessions faster.
 - Removed unused public exports `McpTool`, `PiToolDefinition`, `buildPiCommand`, `sessionDir`, `tmuxMissing`, and `mcpCatalogPath`; removed the unused singular worktree-removal wrapper. The SemVer decision for the narrowed package surface remains deferred to publishing.
 
 ### Fixed
 
 - Stop intercepting `Alt+↑`/`Alt+↓` while pins are open, so Pi's `Alt+↑` edits the last queued message again. Spatial focus keeps `Alt+←`/`Alt+→`.
 - Resolve pin focus through live pane identity instead of stale slot targets.
-- Keep fresh attention requests visible after earlier requests were acknowledged.
+- Keep pin and return keys working after a full-screen open and across several tmux clients.
+- A fork whose launch fails leaves no row or workspace behind.
+- Keep fresh attention requests visible after earlier requests were acknowledged. The dashboard, row order and web app now agree on which requests are unread.
 - Stop losing registry rows when Hub and `pi-tmux-subagents` write at once: both lock `registry.lock` again. A lock left by a crashed Hub process no longer blocks writes, a failing refresh shows `Refresh failed: …` in the dashboard, and an unreadable `registry.json` names itself and its `registry.json.prev` copy. After upgrading, restart every dashboard and `pi-hub web`.
 
 ## 1.2.0 - 2026-05-26

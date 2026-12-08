@@ -115,7 +115,7 @@ Check a button that must survive a finger with `press()` (pointer down, a short 
 
 A test stub that answers a fixed value for a field the page also shows from the session (such as one `thinking` level for every session's model list) makes two parts of one screen disagree; answer from the session's row instead. Every sheet and the palette share one `<dialog>`, whose `close` event arrives a task after `close()`: its handler must do nothing when the dialog is open again, or it clears the sheet opened in between; a check that closes one sheet and opens another at once catches it only now and then, so repeat it before trusting a pass.
 
-For screenshots, `SHOTS=<dir> node scripts/web-check.mjs screenshots` runs the screenshot checks (`list screenshots`, `palette screenshots`, `view screenshots` for the board, usage and repo grouping), each over a fixed fleet in both schemes; without `SHOTS` they do nothing. Give each new screen a row in the screenshot check for its area rather than writing a separate capture script. Where a fixture stands for a complete rollup that two parts of a screen total (for usage, each day's project rows and model rows), make the totals agree, or the image shows a disagreement that reads as a bug.
+For screenshots, `SHOTS=<dir> node scripts/web-check.mjs screenshots` runs the screenshot checks (`list screenshots`, `step nodes screenshots`, `palette screenshots`, `view screenshots` for the board, usage and repo grouping, each over a fixed fleet in both schemes, and `readme screenshots`, the README's dark-scheme web image at 2x); without `SHOTS` they do nothing. Give each new screen a row in the screenshot check for its area rather than writing a separate capture script. Where a fixture stands for a complete rollup that two parts of a screen total (for usage, each day's project rows and model rows), make the totals agree, or the image shows a disagreement that reads as a bug.
 
 `npm test` covers the real guards of web lifecycle writes (restart, fork, delete, group, undo); the browser checks cover their controls and receipts over stubbed writes. `test/web-writes.test.ts` runs the real `webWrites()`, server routes and app functions over a temp Hub directory with a stub `tmux` that logs every call, so no test reaches your registry or tmux server. Each destructive route has two race tests: the conversation replaced after the HTTP check and before the queued step, and replaced after the web's own check and before the app function's last check, as another Hub process would. Both must end with nothing stopped, launched or removed. Check a new guard by removing it once and seeing its test fail.
 
@@ -144,6 +144,15 @@ To learn whether a change to the page reads better, show fresh judges matched sc
 5. Save every A/B answer before any later question. A sister test (each after-image beside the dashboard showing the same sessions: same product yes, partly or no, and the one thing that breaks the likeness) shows which image is After, so it comes in a second turn. Render the dashboard from `tmux capture-pane -e -p` with `ansi2png.mjs`.
 6. Score a pair as a problem when either judge prefers Before on any question, or the judges disagree on "rather use daily"; a sister "no" from either judge, or "partly" from both, is a problem too. To confirm a fix, re-judge with a new shuffle and new judges: a judge who did the sister test knows which side is After.
 7. Before a re-judge, pixel-compare each new render with the last one to find the pairs that really changed, and look at each changed pair yourself: a fix can move a complaint instead of removing it, such as a name made whole by cutting its neighbour. Mix one or two unchanged pairs in as controls so the changed one is not singled out, and give judges a README that lists exactly the pairs in their folder.
+
+## README images
+
+The three images in `assets/` come from the real code with anonymized sample sessions, not from a live Hub. Re-render them after a visible dashboard or web change:
+
+- `pi-agent-hub-dashboard.png` and `pi-agent-hub-daily-loop.gif`: the dashboard renderer and `SessionsView`, driven by real keys, in Nerd Font mode.
+- `pi-agent-hub-web.png`: the `readme screenshots` web check at 1280 and 390 points, composed side by side.
+
+`agent-work/tickets/dashboard-polish-003/notes.md` has the commands. Every image needs Playwright's Chromium. The dashboard images also need JetBrains Mono Nerd Font Mono in `~/Library/Fonts` and the Playwright package from the pi-playwright Pi package; the web image needs a current `npm run build`. Look at each image before you commit it.
 
 ## Package smoke before publishing
 
