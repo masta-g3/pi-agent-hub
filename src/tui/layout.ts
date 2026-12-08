@@ -2196,7 +2196,9 @@ function fleetOneLineTail(session: RenderSession, width: number, styles: LayoutS
   const hidden = session.hiddenChildRequestCount ? styles.warning(`?${session.hiddenChildRequestCount}`) : "";
   const age = rowAge(session) ? styles.muted(rowAge(session)!.padStart(3)) : "";
   // An orchestrator's one line names its problem ticket where another row names its step.
-  const step = session.run ? (stepNamed ? "" : runException(session.run, styles, 14)) : stepNamed && !activeWorkflowMode(session) ? "" : rosterStep(session, styles);
+  // A request or fault on the row already says what holds the run, so the title names no ticket beside it.
+  const step = session.run ? (stepNamed || session.attention || session.displayStatus === "error" ? "" : runException(session.run, styles, 14))
+    : stepNamed && !activeWorkflowMode(session) ? "" : rosterStep(session, styles);
   const model = rowModel(session, styles);
   const withModel = [hidden, model, step, age].filter(Boolean).join("  ");
   // The whole title and group must still fit beside the model.
@@ -2746,7 +2748,8 @@ function runCardLines(session: RenderSession, width: number, styles: LayoutStyle
 
 /** A roster status line's right edge: the lens progress meter and count. */
 function rosterProgress(session: RenderSession, styles: LayoutStyles, width: number): string {
-  const tasks = session.status !== "error" ? lensProgress(lensOf(session)) : undefined;
+  // An orchestrator's title badge already carries its count.
+  const tasks = session.status !== "error" && !session.run ? lensProgress(lensOf(session)) : undefined;
   if (!tasks) return "";
   const count = styles.text(`${tasks.completed}/${tasks.total}`);
   return width >= 40 ? `${taskMeter(tasks, styles)} ${count}` : count;
