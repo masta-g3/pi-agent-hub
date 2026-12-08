@@ -76,6 +76,16 @@ test("tiers and order follow the dashboard projection, with parents only and no 
   assert.equal(snapshot.now, NOW);
 });
 
+test("the web's Needs you lists questions and blockers before ready handoffs", () => {
+  const snapshot = buildInboxSnapshot([
+    asking("ready-new", { kind: "ready" }, { lastActivityAt: NOW - 1_000 }),
+    asking("ask", {}, { lastActivityAt: NOW - 2_000 }),
+    asking("ready-old", { kind: "ready" }, { lastActivityAt: NOW - 3_000 }),
+    asking("stuck", { kind: "blocked" }, { lastActivityAt: NOW - 4_000 }),
+  ], NOW);
+  assert.deepEqual(snapshot.tiers[0]!.sessions.map((row) => row.id), ["ask", "stuck", "ready-new", "ready-old"]);
+});
+
 test("rows carry the exact write target, request, step, status line and subagent count", () => {
   const rows = new Map(buildInboxSnapshot(fleet(), NOW).tiers.flatMap((tier) => tier.sessions).map((row) => [row.id, row]));
   const ask = rows.get("ask")!;

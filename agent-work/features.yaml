@@ -2667,7 +2667,7 @@
   plan_file: agent-work/history/20261208_web-quiet-002_rows_in_words.md
   completed_at: '2026-12-08'
 - id: web-quiet-003
-  status: pending
+  status: in_progress
   title: Compact requests
   subtitle: Compact asks and act-and-advance
   description: Show a question in the list as two lines with an Answer key, show the

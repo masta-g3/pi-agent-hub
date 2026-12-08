@@ -58,35 +58,44 @@ Scope limits: no change to tier membership, to what counts as attention or unrea
 
 ### Phase 1: Order
 
-- [ ] Failing tests: in the projection, with requests ready(newest), question, blocked(oldest), ready: NEEDS YOU order is question, blocked, then the two readies in their old relative order; keyboard navigation and the web snapshot give the same order; other tiers unchanged.
-- [ ] Implement in the projection; update fixtures; `npm test`.
+- [x] Failing tests: in the projection, with requests ready(newest), question, blocked(oldest), ready: NEEDS YOU order is question, blocked, then the two readies in their old relative order; keyboard navigation and the web snapshot give the same order; other tiers unchanged.
+- [x] Implement in the projection; update fixtures; `npm test`.
 
 ### Phase 2: Form
 
-- [ ] Failing web checks: (a) the list contains no form controls and a question row shows `Answer` and `3 questions`; (b) the session form shows one question with complete option labels, `Next question` advances, `Back` returns with the choice kept, the last step sends the same payload as before (compare with the existing check's expected body), a note and a typed catch-all survive paging; (c) single question: `Send answer`, no pager; (d) ready stripe is fainter than a question's.
-- [ ] Remove `inlineActions()`; build the paged `questionForm()`; compact ask rows; stripe. Checks pass.
+- [x] Failing web checks: (a) the list contains no form controls and a question row shows `Answer` and `3 questions`; (b) the session form shows one question with complete option labels, `Next question` advances, `Back` returns with the choice kept, the last step sends the same payload as before (compare with the existing check's expected body), a note and a typed catch-all survive paging; (c) single question: `Send answer`, no pager; (d) ready stripe is fainter than a question's.
+- [x] Remove `inlineActions()`; build the paged `questionForm()`; compact ask rows; stripe. Checks pass.
 
 ### Phase 3: Flow
 
-- [ ] Use the checks' state-changing fixture (`world.undoable`, `scripts/web-check.mjs:~117–152`: by default `submitAnswer()` clears only bridge state and `acknowledge()` leaves the fleet request visible) and wait for rendered state, never a sleep. Include one case with a delayed snapshot to catch a lost receipt or the spent request reopening.
-- [ ] Failing web checks: (e) at 1200 with nothing open the right pane shows the first request and its form, the route stays `#/`, and no `/open` or read request was sent; answering from it sends the answer and the pane then shows the next request; (f) with no requests the pane shows the digest line; (g) at 390 after Mark read on a session with another request waiting, the route is the next request's and the Undo receipt is visible; with none waiting the route does not change; (h) the same after Send answers and after an accepted reply.
-- [ ] Implement 5 and 6. `npm run test:web` whole.
+- [x] Use the checks' state-changing fixture (`world.undoable`, `scripts/web-check.mjs:~117–152`: by default `submitAnswer()` clears only bridge state and `acknowledge()` leaves the fleet request visible) and wait for rendered state, never a sleep. Include one case with a delayed snapshot to catch a lost receipt or the spent request reopening.
+- [x] Failing web checks: (e) at 1200 with nothing open the right pane shows the first request and its form, the route stays `#/`, and no `/open` or read request was sent; answering from it sends the answer and the pane then shows the next request; (f) with no requests the pane shows the digest line; (g) at 390 after Mark read on a session with another request waiting, the route is the next request's and the Undo receipt is visible; with none waiting the route does not change; (h) the same after Send answers and after an accepted reply.
+- [x] Implement 5 and 6. `npm run test:web` whole.
 
 ### Phase 4: Look
 
-- [ ] Screenshots, both schemes, 390 and 1440: list with requests, right-pane request, paged form (first and last question), ready request pane. Compare with the proposal; fix. Save at most 8 at 1x in `agent-work/tickets/web-quiet-003/shots/`.
-- [ ] Docs (7 and the order sentences). `npm test`, then `npm run test:web`.
+- [x] Screenshots, both schemes, 390 and 1440: list with requests, right-pane request, paged form (first and last question), ready request pane. Compare with the proposal; fix. Save at most 8 at 1x in `agent-work/tickets/web-quiet-003/shots/`.
+- [x] Docs (7 and the order sentences). `npm test`, then `npm run test:web`.
 
 ## Acceptance Criteria
 
-- [ ] In NEEDS YOU, questions and blockers come before ready handoffs in the terminal list, its `]` order, and the web list. (Phase 1 tests)
-- [ ] The web list holds no answer form; a question row shows a two-line ask, `Answer`, and the question count. (a)
-- [ ] The session's form shows one question at a time with full option text and sends the same answers as before. (b, c)
-- [ ] In the split layout with nothing open, the right pane shows the first request without marking the session opened or read. (e, f)
-- [ ] After Mark read, Send answers or a reply to a request, the next request opens when one exists, with the receipt and Undo still shown. (g, h)
-- [ ] `npm test` and `npm run test:web` pass.
+- [x] In NEEDS YOU, questions and blockers come before ready handoffs in the terminal list, its `]` order, and the web list. (Phase 1 tests)
+- [x] The web list holds no answer form; a question row shows a two-line ask, `Answer`, and the question count. (a)
+- [x] The session's form shows one question at a time with full option text and sends the same answers as before. (b, c)
+- [x] In the split layout with nothing open, the right pane shows the first request without marking the session opened or read. (e, f)
+- [x] After Mark read, Send answers or a reply to a request, the next request opens when one exists, with the receipt and Undo still shown. (g, h)
+- [x] `npm test` and `npm run test:web` pass.
 
 ## Discovered Work
+
+None.
+
+## Deviations (execute)
+
+- The right pane offers `Open` only without a form (plan step 5 lists Open for ready/blocked); with a form the row still opens the session, and the form's key holds the one fill.
+- A reply does not mark its origin request spent (code-critic suggested it): a reply does not dismiss a request on the server, so hiding it locally would hide a request that is still open. Advance still uses the Next request order taken before the write.
+- Enter on a choice moves on (and sends from the last page), matching the mockup's `Enter next` hint; a choice never advances by itself.
+- One assertion in `test/render-model.test.ts` loosened (`{2}`/`{3}` spacing to ` +`): the question row now leads NEEDS YOU, which moved the selection and its padding.
 
 ## Reflection Candidates
 

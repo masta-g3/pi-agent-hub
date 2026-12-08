@@ -241,6 +241,8 @@ Status view groups complete session trees into these sections:
 
 Click a group of dots in the Status header's fleet meter to select that tier's first session and reveal the section without opening or marking it read. Each tier has its own dot (Nerd Font mode uses the tier icons instead): `●` NEEDS YOU, `×` HEALTH, `◉` NEW, `◐` ACTIVE, and `·` for QUIET, then ARCHIVED. Zero counts are hidden; narrow headers show `·15` for big groups, then every group, then plain counts, then fewer tiers. Repo, board, and pinned summaries have no tier-chip targets. Their optional quota bars still open Usage → Limits.
 
+Inside `NEEDS YOU`, questions and blockers come first, then finished handoffs (ready), each kind in its usual order; `]` follows the same order.
+
 A waiting session alone does not enter `NEEDS YOU`. A running child can put its tree in `ACTIVE`, but a child's request or error does not become the parent's state. Hidden child requests show as `?N` on the parent and a child-request count on the section. Expand the tree to inspect them.
 
 `NEEDS YOU` and `NEW` stay expanded. Other Status sections can fold, and Hub saves those preferences. A folded `ACTIVE` or `QUIET` header shows `◐ N unread` when it hides parents with an unread finished reply (the yellow `◐`). Filters reveal matching rows without changing their classification.

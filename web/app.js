@@ -18,7 +18,8 @@ const UNDO_RECEIPT_MS = 8_000;
 const UNDO_TOKEN_MS = 10 * 60_000;
 // The dashboard's receipt words for a reply delivered while the agent works.
 const DELIVERY_RECEIPTS = { steer: "Steer requested", followUp: "Queued" };
-const INLINE_CARD_LIMIT = 8;
+// At most this many question rows read their questionnaire, for the row's count and the right pane's form.
+const ASK_READ_LIMIT = 8;
 /** The web's tier headings: sentence case, and ACTIVE reads Working. */
 const TIER_HEADINGS = { "needs-you": "Needs you", health: "Health", new: "New", active: "Working", quiet: "Quiet", backlog: "Backlog", archived: "Archived" };
 // The dashboard card's list marks, so the phone reads the same.
@@ -60,7 +61,10 @@ const state = {
   sent: [],                    // replies shown before Pi records them: { localId, text, delivery, status }
   earlier: false,              // an earlier page is loading
   reveal: undefined,           // id of the first message the last poll added
-  inline: new Map(),           // session id -> { requestId, question?, toolCallId?, selected? }
+  asks: new Map(),             // session id -> a question row's questionnaire read: { requestId, piSessionId, instanceId, interaction?, request? }
+  spent: new Set(),            // "id:requestId" answered or marked read here, until the snapshot drops it; page memory
+  activeForms: new Map(),      // "id:piSessionId" -> the toolCallId of the questionnaire shown open; page memory
+  carried: undefined,          // an act-and-advance receipt shown on its destination: { from, to } (to is a session id or "pane")
   forms: new Map(),            // "id:piSessionId:toolCallId" -> per-question { option, selected:Set, text, notes }; mirrored to sessionStorage
   drafts: new Map(),           // "id:piSessionId" -> reply text; mirrored to sessionStorage
   receipts: new Map(),         // session id -> { kind, text }
@@ -247,7 +251,8 @@ function connect() {
     const wasStale = state.stale;
     state.stale = false;
     dropReplaced();
-    loadInlineQuestions();
+    dropSpent();
+    loadAsks();
     void closeSpentNotifications();
     render();
     if (wasStale && route()) void loadDetail();
@@ -289,42 +294,39 @@ async function getJson(path) {
   return response.json();
 }
 
-/** The questionnaires the open chat shows as forms, beside the list. */
-function chatForms() {
-  const interaction = split() ? state.detail?.data?.interaction : undefined;
-  return interaction?.canAnswer ? interaction.pending.map((pending) => pending.toolCallId).join("\n") : "";
+/** A spent request leaves `state.spent` once the snapshot no longer shows it open. */
+function dropSpent() {
+  const open = new Set(rows().filter((row) => row.attention?.requestId).map((row) => `${row.id}:${row.attention.requestId}`));
+  for (const key of state.spent) if (!open.has(key)) state.spent.delete(key);
 }
+const spentRequest = (row) => Boolean(row.attention?.requestId && state.spent.has(`${row.id}:${row.attention.requestId}`));
 
 /**
- * The one list row that shows its answer stepper: the first shown row, in list order, whose one questionnaire is
- * loaded, unless the open chat beside the list already shows that questionnaire.
+ * A question row's questionnaire, read once per request with the bounded `?conversation=0` read: the row's question
+ * count, and the right pane's form. A result is used only while the row still shows that conversation, bridge and request.
  */
-function openStepper() {
-  const forms = chatForms().split("\n");
-  return shownRows().find((row) => {
-    const inline = state.inline.get(row.id);
-    return row.attention && inline?.request && inline.requestId === row.attention.requestId && !(row.id === route() && forms.includes(inline.request.toolCallId));
-  })?.id;
-}
-
-/** A question request can be answered on its list card, one question at a time. */
-function loadInlineQuestions() {
-  const cards = rows().filter((row) => row.attention?.kind === "question" && row.attention.requestId && row.canInteract).slice(0, INLINE_CARD_LIMIT);
-  for (const [id, entry] of state.inline) {
-    if (!cards.some((row) => row.id === id && row.attention.requestId === entry.requestId)) state.inline.delete(id);
+function loadAsks() {
+  // The right pane's request first, so a filter that brings a later question there still loads its form.
+  const pane = paneRequest();
+  const wanted = [...new Set([pane, ...rows()])].filter((row) => row?.attention?.kind === "question" && row.attention.requestId && row.canInteract).slice(0, ASK_READ_LIMIT);
+  const same = (row, entry) => row.attention.requestId === entry.requestId && row.piSessionId === entry.piSessionId && row.instanceId === entry.instanceId;
+  for (const [id, entry] of state.asks) {
+    if (!wanted.some((row) => row.id === id && same(row, entry))) state.asks.delete(id);
   }
-  for (const row of cards) {
-    if (state.inline.has(row.id)) continue;
-    const entry = { requestId: row.attention.requestId };
-    state.inline.set(row.id, entry);
+  for (const row of wanted) {
+    if (state.asks.has(row.id)) continue;
+    const entry = { requestId: row.attention.requestId, piSessionId: row.piSessionId, instanceId: row.instanceId };
+    state.asks.set(row.id, entry);
     getJson(`/api/sessions/${row.id}?conversation=0`).then((data) => {
-      const pending = data.interaction?.pending ?? [];
-      // Send also dismisses the card's request, so the card answers only when that request is the one questionnaire.
-      if (!data.interaction?.canAnswer || pending.length !== 1) return;
-      entry.request = pending[0];
-      entry.step = 0;
+      const read = data.session;
+      if (state.asks.get(row.id) !== entry || !data.interaction || read?.piSessionId !== entry.piSessionId || read.instanceId !== entry.instanceId
+        || read.attention?.requestId !== entry.requestId) return;
+      const pending = data.interaction.pending ?? [];
+      entry.interaction = { canAnswer: data.interaction.canAnswer, answerUnavailable: data.interaction.answerUnavailable, pending };
+      // Send also dismisses the request, so a form answers it only when that request is the one questionnaire.
+      if (data.interaction.canAnswer && pending.length === 1) entry.request = pending[0];
       render();
-    }).catch(() => { state.inline.delete(row.id); });
+    }).catch(() => { if (state.asks.get(row.id) === entry) state.asks.delete(row.id); });
   }
 }
 
@@ -353,11 +355,9 @@ async function loadDetail() {
       try { data = await getJson(child ? `/api/sessions/${route()}/agents/${child}${since}` : `/api/sessions/${id}${since}`); }
       catch (error) { if (error.status !== 404) continue; missing = true; }
       if (token !== detailToken || viewKey() !== id) continue;
-      const had = chatForms();
       if (missing || !data.session) state.detail = { id, missing: true };
       else applyDetail(id, data);
-      // The list card gives up, or takes back, the form the chat shows.
-      render(had !== chatForms());
+      render(false);
     } while (detailAgain);
   } finally { detailLoading = false; }
 }
@@ -454,8 +454,10 @@ function receiptOf({ kind, data, status }, what) {
  * Every write shows a receipt and is sent once. Returns the receipt kind. `what` names the change on an accepted
  * receipt; `onAccepted(data)` gets the accepted answer (an undo token, a fork's id and note) and may return the receipt.
  */
-async function write(session, action, body, what, { onAccepted, timeout, gone = false } = {}) {
+async function write(session, action, body, what, { onAccepted, timeout, gone = false, advance = false, spend } = {}) {
   if (state.pending.has(session.id) || state.stale) return undefined;
+  // Act and advance: where the reader is and the requests after this one, read before the write.
+  const origin = advance ? advanceFrom(session.id) : undefined;
   state.pending.add(session.id);
   // A read that began before this write cannot show its effect.
   detailToken += 1;
@@ -465,10 +467,44 @@ async function write(session, action, body, what, { onAccepted, timeout, gone = 
   const receipt = (answer.kind === "accepted" && onAccepted?.(answer.data)) || receiptOf(answer, what);
   state.pending.delete(session.id);
   state.receipts.set(session.id, receipt);
+  // An answered or marked-read request is spent here until the snapshot drops it, so nothing advances back to it.
+  if (receipt.kind === "accepted" && spend) state.spent.add(`${session.id}:${spend}`);
   render();
   // An accepted delete leaves nothing to read: the route is on its way back to the list.
   if (viewKey() === session.id && !(gone && receipt.kind === "accepted")) void loadDetail();
+  // After the caller's own work on the accepted answer (a cleared draft or form), which runs before this timer.
+  if (origin && receipt.kind === "accepted") setTimeout(() => advanceAfter(origin));
   return receipt.kind;
+}
+
+/** Counts route changes, so a write's advance knows the reader never left, even for the same address. */
+let viewGeneration = 0;
+/** A write to a session with a visible request may advance; the next requests are read in Next request order now. */
+function advanceFrom(id) {
+  const row = rows().find((session) => session.id === id);
+  if (!row?.attention || spentRequest(row)) return undefined;
+  // Only the request in view: the open session, or the right pane's.
+  if (route() ? route() !== id || childRoute() : paneRequest()?.id !== id) return undefined;
+  return { id, view: viewGeneration, next: requestsAfter(id).map((session) => session.id) };
+}
+
+/**
+ * Act and advance, only while the reader is still where the write began: an open session opens the next request as
+ * `]` does (a user open), or stays when none is left; the right pane shows the next request by itself. The origin's
+ * receipt and Undo show on the destination, still bound to the origin.
+ */
+function advanceAfter(origin) {
+  if (viewGeneration !== origin.view) return;
+  if (!route()) {
+    if (split()) { state.carried = { from: origin.id, to: "pane" }; render(); }
+    return;
+  }
+  const open = new Set(requestRows().map((row) => row.id));
+  const next = origin.next.find((id) => open.has(id));
+  if (!next) return;
+  openSession(next);
+  state.carried = { from: origin.id, to: next };
+  render(false);
 }
 
 let undoTimer;
@@ -523,6 +559,8 @@ async function undoLast() {
   const answer = await post("/api/undo", { token: undo.token });
   state.pending.delete(undo.sessionId);
   const receipt = answer.kind === "accepted" ? { kind: "accepted", text: `Undone · ${undo.label}` } : receiptOf(answer);
+  // An undone Mark read brings the request back.
+  if (answer.kind === "accepted") for (const key of state.spent) if (key.startsWith(`${undo.sessionId}:`)) state.spent.delete(key);
   state.receipts.set(undo.sessionId, receipt);
   render();
   // `z` and the palette reach a change on another session: the short line names it, as its dock is not in view.
@@ -532,7 +570,8 @@ async function undoLast() {
 }
 
 const target = (session) => ({ piSessionId: session.piSessionId, instanceId: session.instanceId });
-const markRead = (session) => write(session, "read", { piSessionId: session.piSessionId, requestId: session.attention?.requestId }, undefined, { onAccepted: undoable(session.id) });
+const markRead = (session) => write(session, "read", { piSessionId: session.piSessionId, requestId: session.attention?.requestId }, undefined,
+  { onAccepted: undoable(session.id), advance: true, spend: session.attention?.requestId });
 const resumable = (session) => session.status === "stopped" || session.status === "error";
 
 // ---- shared pieces ----
@@ -548,14 +587,19 @@ function staleBanner() {
   return h("div", { class: "stale", role: "status" }, state.snapshotAt ? `Reconnecting · data from ${ageSince(state.snapshotAt)}` : "Connecting…");
 }
 
-function receiptLine(sessionId) {
+/** `named` prefixes the session's title, for a receipt carried onto another screen. */
+function receiptLine(sessionId, named = false) {
   const receipt = state.receipts.get(sessionId);
   if (!receipt) return undefined;
   // An undoable change reads "<what happened> · Undo" while its token is fresh.
   const undo = receipt.undo && state.undo?.token === receipt.undo ? state.undo : undefined;
-  return h("div", { class: `receipt ${receipt.kind}`, role: "status" }, receipt.text,
+  const title = named && rows().find((row) => row.id === sessionId)?.title;
+  return h("div", { class: `receipt ${receipt.kind}`, role: "status" }, title && `${title} · `, receipt.text,
     undo && [" · ", h("button", { class: "link-btn undo-key", type: "button", "data-focus": `undo:${sessionId}`, onclick: () => undoLast() }, "Undo")]);
 }
+
+/** A receipt part's key: the receipt and whether its Undo is still live. */
+const receiptKey = (sessionId) => { const receipt = state.receipts.get(sessionId); return JSON.stringify([receipt ?? null, Boolean(receipt?.undo && state.undo?.token === receipt.undo)]); };
 
 const manyGroups = () => new Set(rows().map((row) => row.group)).size > 1;
 
@@ -733,22 +777,28 @@ const hiddenRequests = (session, fold = childFold(session)) => session.hiddenChi
  */
 function listRow(session, board) {
   const li = h("li");
-  syncRow(li, rowParts(session, undefined, board));
+  syncRow(li, rowParts(session, board));
   return li;
 }
 
-/** A row's node stays; only its parts whose data changed are rebuilt, and an open answer card patches its own. */
+/** A row's node stays; only its parts whose data changed are rebuilt. */
 function syncRow(li, row) {
   li.className = row.className;
   sync(li, row.parts);
-  if (row.card) row.card.patch(li.hubParts.get("stepper").el);
+}
+
+/** How many questions a question row asks, once its questionnaire is read. */
+function questionCount(session) {
+  const entry = state.asks.get(session.id);
+  if (entry?.requestId !== session.attention?.requestId) return undefined;
+  return entry?.interaction?.pending.reduce((sum, request) => sum + request.questions.length, 0) || undefined;
 }
 
 /**
  * A list row as keyed parts: each key covers everything its part reads, so an unchanged part keeps its node.
  * `micro` is the subagents' own `li`, a sibling of the row.
  */
-function rowParts(session, openCard, board, underNew = false) {
+function rowParts(session, board, underNew = false) {
   const attention = session.attention;
   const fault = session.status === "error";
   const live = session.status === "running" || session.status === "starting";
@@ -756,27 +806,26 @@ function rowParts(session, openCard, board, underNew = false) {
   const glyph = () => attention ? h("span", { class: "glyph request", title: KIND_LABELS[attention.kind] }, KIND_GLYPHS[attention.kind])
     : h("span", { class: `glyph${fault ? " fault" : live ? " live" : ""}`, title: STATUS_WORDS[session.status] ?? session.status }, STATUS_GLYPHS[session.status]);
   const open = session.id === route();
-  const stepper = openCard === session.id;
-  // Every other question is a normal row with an Answer key, which opens its conversation: the form is there, or
-  // the reason Hub cannot answer it. Beside its open chat the key would go nowhere.
-  const answer = attention?.kind === "question" && !stepper && !(open && split());
+  // A question is a normal row with an Answer key, which opens its conversation with the form focused: the form is
+  // there, or the reason Hub cannot answer it. Beside its open chat the key would go nowhere.
+  const answer = attention?.kind === "question" && !(open && split());
+  const questions = answer ? questionCount(session) : undefined;
   const fold = childFold(session, board);
   const { query, children, treeOpen, shown } = fold;
   // As on the dashboard's roster: the group tells same-titled sessions apart once there is more than one.
   const showGroup = Boolean(!board && session.group && (attention || manyGroups()));
   const hidden = hiddenRequests(session, fold);
-  const main = () => h("a", { class: `row-main${answer ? " has-key" : ""}`, href: `#/s/${session.id}`, "data-focus": `row:${session.id}`, "aria-current": open ? "page" : undefined, onclick: openFromList },
+  const main = () => h("a", { class: "row-main", href: `#/s/${session.id}`, "data-focus": `row:${session.id}`, "aria-current": open ? "page" : undefined, onclick: openFromList },
     // `new` follows the title unless the row sits under the NEW heading, which already says it.
     h("div", { class: "head" }, board && glyph(), h("span", { class: "title" }, session.title), session.unopened && !underNew && h("span", { class: "new", title: "not opened yet" }, "new"),
       showGroup && h("span", { class: "group" }, session.group), h("span", { class: "fill" }),
       titleFacts(session, !board, hidden),
       // Stacked lanes keep each card's place in the workflow as printed text; columns are the place.
       board && session.steps?.length ? h("span", { class: "board-rail mono" }, session.steps.map((step) => `${STEP_MARKS[step.state]}${step.short}`).join(" ")) : undefined),
-    // The stepper asks the question itself, so the row does not repeat it.
     // A board card names its ticket under the title, as the dashboard's board card does.
     board && (session.ticketId || session.subtitle) ? h("p", { class: "ticket-line one-line" }, [session.ticketId, session.subtitle].filter(Boolean).join(" · ")) : undefined,
     // Open micro rows name the subagents, so the line does not repeat SUB above them.
-    !stepper && statusRow(session, board, shown.length > 0));
+    statusRow(session, board, shown.length > 0));
   // The key shows what is visible: a search can reveal children without unfolding the saved fold, and then the key
   // reads as open; a tap saves the fold the other way from what it shows.
   const expanded = shown.length > 0;
@@ -793,20 +842,20 @@ function rowParts(session, openCard, board, underNew = false) {
   const micro = !board && (shown.length || more) ? () => h("li", { class: "micro-host" }, h("ul", { class: "micro-list" }, shown.map((child) => microRow(session, child)),
     more ? h("li", {}, h("button", { class: "micro more", type: "button", onclick: () => openAllSubs(session.id) }, `+ ${more} more`)) : undefined)) : undefined;
   const plate = attention || fault;
-  const card = stepper ? inlineActions(session) : undefined;
   // The micro rows have their own part, so a child's update leaves the parent's row as it is.
   const { children: _children, ...own } = session;
-  const receipt = plate ? state.receipts.get(session.id) : undefined;
+  // A receipt carried onto the next request's screen shows there, not twice.
+  const receipt = plate && state.carried?.from !== session.id ? state.receipts.get(session.id) : undefined;
   return {
-    className: `row${plate ? " plate" : ""}${fault && !attention ? " fault" : ""}`,
+    className: `row${plate ? " plate" : ""}${fault && !attention ? " fault" : ""}${attention?.kind === "ready" ? " ready" : ""}`,
     parts: [
       ["disclose", JSON.stringify([session.title, expanded, query]), children.length > 0 && disclose],
-      ["main", JSON.stringify([own, open, stepper, answer, board, showGroup, underNew, hidden, expanded]), main],
-      ["key", session.title, answer && (() => h("button", { class: "answer-key", type: "button", "aria-label": `Answer ${session.title}`, onclick: () => openSession(session.id) }, h("span", { class: "key-face" }, "Answer")))],
-      ["stepper", card?.key, card?.build],
+      ["main", JSON.stringify([own, open, board, showGroup, underNew, hidden, expanded]), main],
+      ["key", JSON.stringify([session.title, questions]), answer && (() => h("div", { class: "ask-keys" },
+        h("button", { class: "answer-key", type: "button", "data-focus": `answer:${session.id}`, "aria-label": `Answer ${session.title}`, onclick: () => answerSession(session.id) }, h("span", { class: "key-face" }, "Answer")),
+        questions > 1 && h("span", { class: "ask-count" }, `${questions} questions`)))],
       ["receipt", JSON.stringify([receipt ?? null, Boolean(receipt?.undo && state.undo?.token === receipt.undo)]), receipt && (() => receiptLine(session.id))],
     ],
-    card,
     micro: [`micro:${session.id}`, JSON.stringify([shown, more]), micro],
   };
 }
@@ -860,10 +909,10 @@ const focusKey = (key) => document.querySelector(`[data-focus="${CSS.escape(key)
 const hint = (key) => h("kbd", { class: "hint", "aria-hidden": "true" }, key);
 
 /**
- * The dashboard's answer keys inside an answer card, shared by the list stepper and the chat form. Tab, Space and
- * Enter on a control stay the browser's own. In the typed answer Enter commits; in a note it saves. `card` acts on
- * the question that holds focus: option(at, index), go(at), typed(at), note(at), commit(at), and chosen(at) after a
- * number chose an option.
+ * The dashboard's answer keys inside the answer form. Tab, Space and Enter on a button stay the browser's own. In the
+ * typed answer Enter commits; in a note it saves; on a choice it calls `enter(at)`. `card` acts on the question that
+ * holds focus: option(at, index), go(at), typed(at), note(at), commit(at), enter(at), and chosen(at) after a number
+ * chose an option.
  */
 function answerKeys(card) {
   return (event) => {
@@ -886,6 +935,8 @@ function answerKeys(card) {
       if (role === "note") card.go(at); else card.commit(at);
       return;
     }
+    // Enter on a choice moves on, or sends from the last question, as the dashboard's Enter does.
+    if (event.key === "Enter" && card.enter && el.matches("input")) { event.preventDefault(); card.enter(at); return; }
     // Letters, numbers and arrows only with a hardware keyboard: a touch keyboard has no focus in the card to use them.
     if (!desk.matches || event.shiftKey) return;
     const run = {
@@ -901,149 +952,32 @@ function answerKeys(card) {
   };
 }
 
-/** One send for both answer cards. Accepted, the form and the list card's copy of the questionnaire are spent. */
+/** The one answer send, from the session's form or the right pane's. Accepted, the form is spent. */
 async function sendAnswers(session, request, requestId) {
   const current = answersFor(request, formFor(session, request));
-  if (!current) return;
-  const sent = await write(session, "answer", { ...target(session), toolCallId: request.toolCallId, requestId, answers: current });
-  if (sent !== "accepted") return;
+  if (!current) return undefined;
+  const sent = await write(session, "answer", { ...target(session), toolCallId: request.toolCallId, requestId, answers: current }, undefined, { advance: true, spend: requestId });
+  if (sent !== "accepted") return sent;
   dropForm(formKey(session, request));
-  if (state.inline.get(session.id)?.request?.toolCallId !== request.toolCallId) return;
-  state.inline.delete(session.id);
-  // The next question row opens its card now, not at the next snapshot.
+  if (state.asks.get(session.id)?.request?.toolCallId === request.toolCallId) state.asks.delete(session.id);
   render();
+  return sent;
 }
 
 /** A per-question note (8,192 UTF-16 units, as in the dashboard). It never counts as an answer. */
-function noteControl(entry, focus) {
-  return h("details", { class: "note", open: Boolean(entry.notes) || entry.noteOpen, ontoggle: (event) => { entry.noteOpen = event.target.open; } },
-    h("summary", { "data-focus": `${focus}:open` }, h("span", {}, "Add a note"), hint("n")),
-    h("input", { class: "field", type: "text", autocomplete: "off", value: entry.notes, maxLength: 8192, placeholder: "Note for the agent", "aria-label": "Note",
-      enterKeyHint: "done", "data-role": "note", "data-focus": focus, oninput: (event) => { entry.notes = event.target.value; saveDrafts(); } }));
-}
+const noteField = (entry, focus) => h("input", { class: "field note-field", type: "text", autocomplete: "off", value: entry.notes, maxLength: 8192, placeholder: "Note for the agent", "aria-label": "Note",
+  enterKeyHint: "done", "data-role": "note", "data-focus": focus, oninput: (event) => { entry.notes = event.target.value; saveDrafts(); } });
 
 /** The dashboard's `[Recommended]`: the server strips an explicit marker from the option and flags it. */
 const recommendedBadge = (option) => option.recommended && h("span", { class: "badge" }, "Recommended");
 /** A lone trailing catch-all stays a choice, with the typed answer on its row, as the dashboard's question panel does. */
 const catchAllRow = (option, typed) => h("div", { class: "catch-row" }, option, typed);
 
-/**
- * The list card's answer stepper: one question at a time, dots for progress. A single choice moves on by itself;
- * nothing is sent until Send, after the last question. Answers live in the same form as the chat's. Returned as a
- * part: `key` names the question shown, `build` its empty card, and `patch` rebuilds only the controls whose state
- * changed, so the typed answer and the note keep their nodes while the reader types.
- */
-function inlineActions(session) {
-  const inline = state.inline.get(session.id);
-  const request = inline?.request;
-  if (!request || inline.requestId !== session.attention?.requestId) return undefined;
-  const form = formFor(session, request);
-  const count = request.questions.length;
-  const step = Math.min(inline.step, count - 1);
-  const question = request.questions[step];
-  const entry = form[step];
-  const busy = state.pending.has(session.id) || state.stale;
-  const last = step === count - 1;
-  const optionKey = (at) => `opt:${session.id}:${at}:${request.questions[at].multiSelect ? 0 : form[at].option ?? 0}`;
-  /** Show a question, focus on its choice or first option. */
-  const go = (to) => {
-    // Read live: a kept card's controls outlive this call.
-    const now = state.inline.get(session.id);
-    if (now?.request !== request) return;
-    now.step = Math.max(0, Math.min(count - 1, to));
-    render();
-    focusKey(optionKey(now.step));
-  };
-  const next = () => go(last ? step : step + 1);
-  const send = async () => {
-    await sendAnswers(session, request, inline.requestId);
-    // Send is disabled while it writes, which drops focus: sent, it moves to the session's row; refused, back to Send.
-    if (document.activeElement === document.body) focusKey(state.inline.has(session.id) ? `send:${session.id}` : `row:${session.id}`);
-  };
-  const recommendation = session.attention?.recommendation;
-  const build = () => {
-    const card = h("div", { class: "stepper", "data-answer": "", "data-question": String(step) });
-    card.addEventListener("keydown", answerKeys({
-      option: (at, index) => at === step ? card.querySelector(`[data-focus="opt:${session.id}:${step}:${index}"]`) ?? undefined : undefined,
-      go,
-      typed: () => focusKey(`typed:${session.id}:${step}`),
-      note: () => { entry.noteOpen = true; render(); focusKey(`note:${session.id}:${step}`); },
-      commit: (at) => {
-        if (answersFor(request, formFor(session, request))) void send();
-        else if (answered(question, entry)) go(nextUnanswered(request, form, at));
-      },
-    }));
-    return card;
-  };
-  const patch = (card) => {
-    const answers = answersFor(request, form);
-    const done = request.questions.map((item, index) => answered(item, form[index]));
-    const selected = question.multiSelect ? [...entry.selected].sort().join(",") : entry.option;
-    const optionButton = (option, index) => {
-      const on = question.multiSelect ? entry.selected.has(index) : entry.option === index;
-      return h("button", { class: "opt", type: "button", "aria-pressed": String(on), disabled: busy, "data-focus": `opt:${session.id}:${step}:${index}`, onclick: () => {
-        entry.text = "";
-        saveDrafts();
-        if (question.multiSelect) { if (on) entry.selected.delete(index); else entry.selected.add(index); render(); return; }
-        entry.option = index;
-        // The last answer puts focus on Send, so Enter sends; any other choice moves on, as it always has.
-        if (answersFor(request, form)) { go(count - 1); focusKey(`send:${session.id}`); }
-        else if (last) render(); else next();
-      } }, h("span", { class: "opt-label" }, option.label), recommendedBadge(option), option.description && h("span", { class: "opt-desc" }, option.description), index < 9 && hint(String(index + 1)));
-    };
-    // Compact, as in the dashboard's card: position and header on the dots' line, one line per option, and the typed
-    // answer and the footer key on one line. Send only on the last question; Next only for a multi-select.
-    sync(card, [
-      ["head", JSON.stringify(done), () => h("div", { class: "step-head" },
-        h("span", { class: "step-pos" }, count > 1 ? `${step + 1}/${count} ${question.header}` : question.header),
-        count > 1 && h("span", { class: "dots-nav" }, request.questions.map((item, index) => h("button", {
-          type: "button", class: "dot-btn", "aria-label": `Question ${index + 1}${done[index] ? ", answered" : ""}`, "data-focus": `dot:${session.id}:${index}`,
-          "aria-current": index === step ? "step" : undefined, onclick: () => go(index),
-        }, index === step ? "●" : done[index] ? "✓" : "○"))))],
-      ["ask", "", () => h("p", { class: "ask pre" }, question.ask)],
-      // The ask shows once, in the stepper; the producer's recommendation stays, as on a row.
-      ["rec", recommendation, recommendation && (() => h("p", { class: "rec" }, `Recommends: ${recommendation}`))],
-      ["conditions", "", question.conditions.length > 0 && (() => h("ul", { class: "conditions" }, question.conditions.map((condition) => h("li", {}, condition))))],
-      ["context", "", question.context && (() => h("p", { class: "notice pre" }, question.context))],
-      ["hint", "", question.multiSelect && (() => h("div", { class: "opt-hint" }, "Choose any"))],
-      ["opts", JSON.stringify([selected, busy]), () => h("div", { class: "opts" }, (question.catchAll ? question.options.slice(0, -1) : question.options).map((option, index) => optionButton(option, index)))],
-      // A lone trailing catch-all sits beside the typed answer, as on the dashboard; it still submits its own index.
-      ["catch", "", question.catchAll && (() => h("div", { class: "catch-row" }))],
-      ["more", "", question.options.some((option) => option.preview || option.hasPreview) && (() => h("a", { class: "opt-more", href: `#/s/${session.id}`, "data-focus": `previews:${session.id}`, onclick: openFromList }, "See previews in chat ›"))],
-      ["foot", "", () => h("div", { class: "step-foot" })],
-      ["note", "", () => noteControl(entry, `note:${session.id}:${step}`)],
-    ]);
-    const typedField = () => h("span", { class: "typed" }, h("input", { class: "field", type: "text", autocomplete: "off", value: entry.text, placeholder: "Type an answer", "aria-label": "Type an answer",
-        "data-focus": `typed:${session.id}:${step}`, "data-role": "typed", enterKeyHint: last ? "done" : "next",
-        oninput: (event) => {
-          entry.text = event.target.value;
-          if (entry.text.trim()) { entry.option = undefined; entry.selected.clear(); }
-          saveDrafts();
-          render();
-        } }), hint("t"));
-    const catchRow = card.hubParts.get("catch")?.el;
-    if (catchRow) sync(catchRow, [
-      ["option", JSON.stringify([selected, busy]), () => optionButton(question.options.at(-1), question.options.length - 1)],
-      ["typed", "", typedField],
-    ]);
-    const foot = card.hubParts.get("foot").el;
-    sync(foot, [
-      ["back", "", step > 0 && (() => h("button", { class: "link-btn", type: "button", "aria-label": "Back", "data-focus": `back:${session.id}`, onclick: () => go(step - 1) }, icon("back")))],
-      catchRow ? ["grow", "", () => h("span", { class: "grow" })] : ["typed", "", typedField],
-      // Answers cannot be undone, so sending is always its own tap, Enter on Send, or Enter in a typed answer.
-      ["send", JSON.stringify([busy, Boolean(answers), answered(question, entry)]), last
-        ? () => h("button", { class: "send primary", type: "button", disabled: busy || !answers, "data-focus": `send:${session.id}`, onclick: send }, count === 1 ? "Send answer" : `Send ${count} answers`, hint("Enter"))
-        : question.multiSelect && (() => h("button", { class: "send ghost", type: "button", disabled: busy || !answered(question, entry), "data-focus": `next:${session.id}`, onclick: next }, "Next"))],
-    ]);
-    // The fields stay while the reader types; a choice clears the typed answer, and a write disables it.
-    const typed = card.querySelector('[data-role="typed"]');
-    typed.disabled = busy;
-    if (typed.value !== entry.text) typed.value = entry.text;
-    const note = card.hubParts.get("note").el;
-    const noteOpen = Boolean(entry.notes) || Boolean(entry.noteOpen);
-    if (note.open !== noteOpen) note.open = noteOpen;
-  };
-  return { key: JSON.stringify([session.piSessionId, session.instanceId, request.toolCallId, inline.requestId, step]), build, patch };
+/** Answer: open the session (a user open, so it stamps) with the form's first choice focused once it is there. */
+function answerSession(id) {
+  state.answerFocus = id;
+  openSession(id);
+  render(false);
 }
 
 /**
@@ -1313,7 +1247,6 @@ function syncListView(root) {
   const list = root.hubParts.get("list").el;
   const sections = listSections();
   const empty = !snapshot ? "Loading sessions…" : filtering() && !sections.length ? "No matches" : !snapshot.tiers.length ? "No active sessions." : undefined;
-  const openCard = openStepper();
   const parts = [["empty", empty, empty && (() => h("p", { class: "empty" }, empty))]];
   const groups = [];
   const sep = () => [" ", h("span", { class: "sep", "aria-hidden": "true" }, "·"), " "];
@@ -1354,7 +1287,7 @@ function syncListView(root) {
   const rebuilt = [];
   for (const tier of groups) {
     const ul = list.hubParts.get(`rows:${tier.tier}`).el;
-    const shown = tier.sessions.map((session) => rowParts(session, openCard, false, tier.tier === "new"));
+    const shown = tier.sessions.map((session) => rowParts(session, false, tier.tier === "new"));
     // A row's node is its session's for as long as it stays in this section; its parts patch inside it.
     sync(ul, shown.flatMap((row, index) => [[`row:${tier.sessions[index].id}`, "li", () => h("li")], row.micro]));
     shown.forEach((row, index) => {
@@ -1408,72 +1341,127 @@ function answersFor(request, form) {
   return answers;
 }
 
-function questionForm(session, request) {
+/**
+ * The one answer form: one question at a time at every width, `Question 1 of 3 · <header>` with progress marks (answered
+ * ones ticked), the question, its options as full-width radio rows with complete labels, the typed answer and a note.
+ * `Back`, then `Next question` until the last question, where `Send answers` (`Send answer` for one) sends them all.
+ * Choosing never moves on by itself. The page shown, the answers and the notes live in the form state, so a rebuild
+ * keeps them. Returns the form; its submit sits inside it. It is rebuilt only for another page (`formStateKey()`);
+ * `hubPatch()` sets choices, marks and the submit's state in place, so the typed answer keeps focus and caret.
+ */
+function questionForm(session, request, requestId) {
   const form = formFor(session, request);
+  const count = request.questions.length;
   const base = `${session.id}:${request.toolCallId}`;
+  // The page shown is page memory on the form state, so a rebuild or a live update stays on it.
+  const at = Math.min(form.page ?? 0, count - 1);
+  const question = request.questions[at];
+  const entry = form[at];
+  const last = at === count - 1;
+  const busy = state.pending.has(session.id) || state.stale;
   let root;
-  const radios = (at) => [...root.querySelectorAll(`[data-question="${at}"] .option input`)];
-  const sendKey = () => root.closest(".block")?.querySelector(`[data-send="${CSS.escape(request.toolCallId)}"]`);
-  /** A question's choice, or its first option, takes focus. */
+  const radios = () => [...root.querySelectorAll(".option input")];
+  const focusChoice = () => focusChoiceOf(base, at);
+  /** Show another question, keeping every answer; focus on its choice. */
   const go = (to) => {
-    const at = Math.max(0, Math.min(request.questions.length - 1, to));
-    const all = radios(at);
-    (all.find((input) => input.checked) ?? all[0])?.focus();
+    const page = Math.max(0, Math.min(count - 1, to));
+    if (page === (form.page ?? 0)) { focusChoice(); return; }
+    form.page = page;
+    render(false);
+    focusChoiceOf(base, page);
   };
+  const send = async () => {
+    const sent = await sendAnswers(session, request, requestId);
+    // Send is disabled while it writes, which drops focus: refused, it goes back to Send, else to the reply box.
+    if (sent !== "accepted" && document.activeElement === document.body) focusKey(`send:${base}`);
+  };
+  const forward = () => { if (!last) go(at + 1); else if (answersFor(request, form)) void send(); };
   const keys = answerKeys({
-    option: (at, index) => radios(at)[index],
+    option: (_, index) => radios()[index],
     go,
-    typed: (at) => focusKey(`typed:${base}:${at}`),
-    note: (at) => { form[at].noteOpen = true; root.querySelector(`[data-question="${at}"] details`).open = true; focusKey(`note:${base}:${at}`); },
-    commit: (at) => {
-      if (answersFor(request, form)) sendKey()?.click();
-      else if (answered(request.questions[at], form[at])) go(nextUnanswered(request, form, at));
-    },
-    // A single choice moves on, to the next question or to Send; a multi-select toggle stays.
-    chosen: (at) => {
-      if (request.questions[at].multiSelect) return;
-      if (answersFor(request, form)) sendKey()?.focus(); else go(at + 1);
-    },
+    typed: () => focusKey(`typed:${base}:${at}`),
+    note: () => { entry.noteOpen = true; render(false); focusKey(`note:${base}:${at}`); },
+    // Enter sends only from the last page; before it, it moves on.
+    commit: () => { if (!last) { if (answered(question, entry)) go(at + 1); } else if (answersFor(request, form)) void send(); else if (answered(question, entry)) go(nextUnanswered(request, form, at)); },
+    enter: () => { if (answered(question, entry) || last) forward(); },
+    // A number chose a single answer: focus follows it, so Enter moves on from there.
+    chosen: () => { if (!question.multiSelect) focusChoice(); },
   });
-  root = h("div", { "data-answer": "", onkeydown: keys }, request.questions.map((question, questionIndex) => {
-    const entry = form[questionIndex];
-    const name = `q-${request.toolCallId}-${questionIndex}`;
-    const inputs = [];
-    const typed = h("input", { class: "field", type: "text", autocomplete: "off", value: entry.text, placeholder: "Or type an answer", "aria-label": "Type an answer", enterKeyHint: "done",
-      "data-role": "typed", "data-focus": `typed:${base}:${questionIndex}`,
-      oninput: (event) => {
-        entry.text = event.target.value;
-        // A typed answer replaces the options, so the form never shows two answers at once.
-        if (entry.text.trim()) { entry.option = undefined; entry.selected.clear(); for (const input of inputs) input.checked = false; }
+  const typed = h("input", { class: "field", type: "text", autocomplete: "off", value: entry.text, placeholder: "Type an answer", "aria-label": "Type an answer", enterKeyHint: last ? "done" : "next",
+    "data-role": "typed", "data-focus": `typed:${base}:${at}`, disabled: busy,
+    oninput: (event) => {
+      entry.text = event.target.value;
+      // A typed answer replaces the options, so the form never shows two answers at once.
+      if (entry.text.trim()) { entry.option = undefined; entry.selected.clear(); }
+      saveDrafts();
+      root.hubPatch();
+    } });
+  const options = question.options.map((option, optionIndex) => {
+    const input = h("input", { type: question.multiSelect ? "checkbox" : "radio", name: `q-${base}-${at}`, disabled: busy, "data-focus": optionIndex === 0 ? `opt:${base}:${at}` : undefined,
+      checked: question.multiSelect ? entry.selected.has(optionIndex) : entry.option === optionIndex,
+      onchange: (event) => {
+        if (question.multiSelect) { if (event.target.checked) entry.selected.add(optionIndex); else entry.selected.delete(optionIndex); }
+        else entry.option = optionIndex;
+        entry.text = "";
         saveDrafts();
-        render();
+        root.hubPatch();
       } });
-    const options = question.options.map((option, optionIndex) => {
-      const input = h("input", { type: question.multiSelect ? "checkbox" : "radio", name,
-        checked: question.multiSelect ? entry.selected.has(optionIndex) : entry.option === optionIndex,
-        onchange: (event) => {
-          if (question.multiSelect) { if (event.target.checked) entry.selected.add(optionIndex); else entry.selected.delete(optionIndex); }
-          else entry.option = optionIndex;
-          entry.text = ""; typed.value = "";
-          saveDrafts();
-          render();
-        } });
-      inputs.push(input);
-      return h("label", { class: "option" }, input, h("span", { class: "grow" },
-        h("span", { class: "option-label" }, option.label), recommendedBadge(option),
-        option.description && h("div", { class: "option-desc" }, option.description),
-        option.preview && h("pre", { class: "preview" }, option.preview)), optionIndex < 9 && hint(String(optionIndex + 1)));
-    });
-    return h("section", { class: "question", "data-question": String(questionIndex) },
-      h("div", { class: "label" }, request.questions.length > 1 ? `${question.header} — ${questionIndex + 1} of ${request.questions.length}` : question.header),
+    return h("label", { class: "option" }, input, h("span", { class: "grow" },
+      h("span", { class: "option-label" }, option.label), recommendedBadge(option),
+      option.description && h("div", { class: "option-desc" }, option.description),
+      option.preview && h("pre", { class: "preview" }, option.preview)), optionIndex < 9 && hint(String(optionIndex + 1)));
+  });
+  const typedRow = h("span", { class: "typed" }, typed, hint("t"));
+  const marks = h("span", { class: "q-marks", "aria-hidden": "true" });
+  const tally = h("span", { class: "sr" });
+  const noteOpen = Boolean(entry.notes) || Boolean(entry.noteOpen);
+  const submit = last
+    ? h("button", { class: "btn primary", type: "button", disabled: true, "data-send": request.toolCallId, "data-focus": `send:${base}`,
+        // A held Enter that moved focus here sends nothing.
+        onkeydown: (event) => { if (event.repeat && event.key === "Enter") event.preventDefault(); }, onclick: send }, count === 1 ? "Send answer" : "Send answers")
+    : h("button", { class: "btn primary", type: "button", disabled: busy, "data-focus": `next:${base}`, onclick: () => go(at + 1) }, "Next question");
+  root = h("div", { class: "qform", "data-answer": "", onkeydown: keys },
+    h("section", { class: "question", "data-question": String(at) },
+      h("div", { class: "q-head" },
+        count > 1 && marks,
+        h("span", { class: "label q-pos" }, count > 1 ? `Question ${at + 1} of ${count} · ${question.header}` : question.header),
+        count > 1 && tally),
       h("p", { class: "ask pre" }, question.ask),
       question.conditions.length ? h("ul", { class: "conditions" }, question.conditions.map((condition) => h("li", {}, condition))) : undefined,
       question.context && h("p", { class: "notice pre" }, question.context),
       question.multiSelect && h("div", { class: "label" }, "Choose any"),
-      question.catchAll ? [...options.slice(0, -1), catchAllRow(options.at(-1), h("span", { class: "typed" }, typed, hint("t")))] : [...options, h("span", { class: "typed" }, typed, hint("t"))],
-      noteControl(entry, `note:${base}:${questionIndex}`));
-  }));
+      question.catchAll ? [...options.slice(0, -1), catchAllRow(options.at(-1), typedRow)] : [...options, typedRow],
+      noteOpen && noteField(entry, `note:${base}:${at}`)),
+    h("div", { class: "q-foot" },
+      at > 0 && h("button", { class: "btn quiet q-back", type: "button", disabled: busy, "data-focus": `back:${base}`, onclick: () => go(at - 1) }, "Back"),
+      submit,
+      !noteOpen && h("button", { class: "link-btn q-note", type: "button", "data-focus": `note:${base}:${at}:open`, onclick: () => { entry.noteOpen = true; render(false); focusKey(`note:${base}:${at}`); } }, "Add a note", hint("n")),
+      h("span", { class: "grow" }),
+      h("span", { class: "q-keys", "aria-hidden": "true" }, hint(`1–${Math.min(9, question.options.length)}`), " choose · ", hint("Enter"), last ? " send" : " next")));
+  const inputs = options.map((option) => option.querySelector("input"));
+  root.hubPatch = () => {
+    const done = request.questions.map((item, index) => answered(item, form[index]));
+    marks.replaceChildren(...done.map((isDone, index) => h("span", { class: `q-mark${index === at ? " now" : isDone ? " done" : ""}` }, index === at ? "●" : isDone ? "✓" : "○")));
+    tally.textContent = `${done.filter(Boolean).length} of ${count} answered`;
+    inputs.forEach((input, index) => { input.checked = question.multiSelect ? entry.selected.has(index) : entry.option === index; });
+    if (typed.value !== entry.text) typed.value = entry.text;
+    if (last) submit.disabled = busy || !answersFor(request, form);
+  };
+  root.hubPatch();
   return root;
+}
+
+/** A form page's choice, or its first option, takes focus. */
+function focusChoiceOf(base, page) {
+  const all = [...document.querySelector(`[data-focus="${CSS.escape(`opt:${base}:${page}`)}"]`)?.closest(".question")?.querySelectorAll(".option input") ?? []];
+  (all.find((input) => input.checked) ?? all[0])?.focus();
+}
+
+/** The part key of a form: the questionnaire, the page shown, an open note, and whether a write holds it. */
+function formStateKey(session, request) {
+  const form = formFor(session, request);
+  const at = Math.min(form.page ?? 0, request.questions.length - 1);
+  return JSON.stringify([request, at, Boolean(form[at].notes) || Boolean(form[at].noteOpen), state.pending.has(session.id), state.stale]);
 }
 
 /** A request card's head: what the agent wants from you. */
@@ -1537,22 +1525,25 @@ function requestBlock(session, interaction, card, { reply, canRead, blocked } = 
     const fault = card?.error ?? (session.line?.tone === "fault" ? session.line.text : undefined);
     parts.push(["fault", fault, () => h("div", {}, h("div", { class: "block-head" }, h("span", { class: "glyph fault" }, "×"), "Fault"), h("p", { class: "pre" }, fault ?? "Session reported an error"))]);
   }
-  if (pending.length && interaction.canAnswer) {
+  // An answered request's questionnaire stays in the detail until the next read: it is not offered again.
+  const answerable = !spentRequest(session);
+  if (answerable && pending.length && interaction.canAnswer) {
+    // One questionnaire is open at a time: the one chosen here, else the first. The others wait as one-line keys.
+    const memo = draftKey(session);
+    const active = pending.find((request) => request.toolCallId === state.activeForms.get(memo)) ?? pending[0];
     for (const request of pending) {
-      parts.push([`form:${request.toolCallId}`, JSON.stringify(request), () => questionForm(session, request)]);
-      const answers = answersFor(request, formFor(session, request));
-      const blocked = state.pending.has(session.id) || state.stale;
-      parts.push([`submit:${request.toolCallId}`, `${Boolean(answers)}:${blocked}`, () => h("button", { class: "btn primary", type: "button", disabled: !answers || blocked,
-        // Inside the answer boundary: global keys stay inert here, and a held Enter that moved focus here sends nothing.
-        "data-send": request.toolCallId, "data-answer": "", onkeydown: (event) => { if (event.repeat && event.key === "Enter") event.preventDefault(); },
-        onclick: async () => {
-          await sendAnswers(session, request, attention?.requestId);
-          // Send is disabled or gone after the write: focus goes back to it, else to the reply box, never to the page.
-          if (document.activeElement !== document.body) return;
-          (document.querySelector(`[data-send="${CSS.escape(request.toolCallId)}"]`) ?? document.querySelector(".dock textarea"))?.focus();
-        } }, "Send answer")]);
+      if (request !== active) {
+        const count = request.questions.length;
+        parts.push([`more:${request.toolCallId}`, String(count), () => h("button", { class: "btn quiet other-form", type: "button", onclick: () => {
+          state.activeForms.set(memo, request.toolCallId);
+          render(false);
+          focusChoiceOf(`${session.id}:${request.toolCallId}`, Math.min(formFor(session, request).page ?? 0, count - 1));
+        } }, `Another questionnaire · ${count} ${count === 1 ? "question" : "questions"}`)]);
+        continue;
+      }
+      parts.push([`form:${request.toolCallId}`, formStateKey(session, request), () => questionForm(session, request, attention?.requestId)]);
     }
-  } else if (pending.length) {
+  } else if (answerable && pending.length) {
     parts.push(["unavailable", interaction.answerUnavailable, () => h("p", { class: "notice" }, `${interaction.answerUnavailable ?? "Direct answering unavailable"}. Open this session in Pi to answer.`)]);
   }
   const reuse = attention?.recommendation && session.canInteract ? attention.recommendation : undefined;
@@ -1721,7 +1712,7 @@ function composer(session, interaction, blocked, keys) {
       state.sent = [...state.sent, reply];
       state.chat.following = true;
     }
-    const result = await write(session, "reply", { ...target(session), text: wire, delivery }, DELIVERY_RECEIPTS[delivery]);
+    const result = await write(session, "reply", { ...target(session), text: wire, delivery }, DELIVERY_RECEIPTS[delivery], { advance: true });
     if (reply) {
       state.sent = result === "accepted" || result === "unknown"
         ? state.sent.map((entry) => entry.localId === reply.localId ? { ...entry, status: result } : entry)
@@ -2202,6 +2193,9 @@ function renderDetail() {
   sync(dock, [
     ["pill", "pill", chat?.newMessages && (() => h("button", { class: "pill", type: "button", onclick: goToEnd }, "New messages ↓"))],
     ["receipt", JSON.stringify(receipt ?? null), receipt && (() => receiptLine(session.id))],
+    // Act and advance: the request just handled, with its Undo, still bound to that session.
+    ...(() => { const from = state.carried?.to === session.id ? state.carried.from : undefined;
+      return [["carried", JSON.stringify([from, from && receiptKey(from)]), from && state.receipts.has(from) && (() => receiptLine(from, true))]]; })(),
     ["closed", `${open}:${unavailable}:${resumable(session)}:${blocked}`, !open && (() => resumable(session)
       ? h("div", { class: "closed" }, h("p", { class: "notice grow" }, session.status === "error" ? "Session stopped with an error." : "Session is not running."),
           h("button", { class: "send primary", type: "button", disabled: blocked, onclick: () => write(session, "resume", { piSessionId: session.piSessionId }) }, "Resume"))
@@ -2803,15 +2797,17 @@ const shownTarget = (row) => ({ id: row.id, title: row.title, group: row.group, 
 const sameShown = (a, b) => a.piSessionId === b.piSessionId && a.instanceId === b.instanceId && a.section === b.section && a.closure === b.closure;
 const loadActions = (id) => getJson(`/api/commands?session=${encodeURIComponent(id)}`).then((data) => data.actions);
 
-/** Parents with a visible request, in list order. */
-const requestRows = () => shownRows().filter((row) => row.attention);
-/** The next session with a visible request after the open one, in list order, wrapping. */
-function nextRequest() {
+/** Parents with a visible request this page has not answered or marked read, in list order. */
+const requestRows = () => shownRows().filter((row) => row.attention && !spentRequest(row));
+/** The other requests in Next request order from `id`'s place in the list: those after it, then from the top. */
+function requestsAfter(id) {
   const order = shownRows();
-  const at = order.findIndex((row) => row.id === route());
-  const others = requestRows().filter((row) => row.id !== route());
-  return others.find((row) => order.indexOf(row) > at) ?? others[0];
+  const at = order.findIndex((row) => row.id === id);
+  const others = requestRows().filter((row) => row.id !== id);
+  return [...others.filter((row) => order.indexOf(row) > at), ...others.filter((row) => order.indexOf(row) <= at)];
 }
+/** The next session with a visible request after the open one, in list order, wrapping. */
+const nextRequest = () => requestsAfter(route())[0];
 function openNextRequest() {
   const next = nextRequest();
   if (next) openSession(next.id); else showStatus(route() ? "No other requests" : "No requests");
@@ -2837,11 +2833,11 @@ function runAction(action, shown) {
   closePalette();
   const run = {
     // The chat shows the form; the first option takes focus once it is there.
-    answer: () => { state.answerFocus = shown.id; openSession(shown.id); render(false); },
+    answer: () => answerSession(shown.id),
     send: () => document.querySelector(".dock textarea")?.focus(),
     "next-skill": () => write(session, "next", { ...bound, skill: action.skill }),
     shortcut: () => write(session, "shortcut", { ...bound, index: action.index, send: action.send }),
-    "mark-read": () => write(session, "read", { piSessionId: shown.piSessionId, requestId: shown.requestId }, undefined, { onAccepted: undoable(shown.id) }),
+    "mark-read": () => write(session, "read", { piSessionId: shown.piSessionId, requestId: shown.requestId }, undefined, { onAccepted: undoable(shown.id), advance: true, spend: shown.requestId }),
     backlog: () => write(session, "backlog", { piSessionId: shown.piSessionId, section: shown.section }, undefined, { onAccepted: undoable(shown.id) }),
     restore: () => write(session, "restore", { piSessionId: shown.piSessionId, bucket: shown.section, ...(shown.closure ? { closure: shown.closure } : {}) }, undefined, { onAccepted: undoable(shown.id) }),
     "web:undo": () => undoLast(),
@@ -3408,11 +3404,60 @@ function renderList(root) {
   } else if (rebuilt.length) fitRows(root, rebuilt);
 }
 
-/** The session pane before a session is chosen. */
-function idlePane() {
-  return h("main", { class: "detail idle" },
-    h("p", { class: "empty" }, "Choose a session from the list."),
-    h("p", { class: "notice" }, "Press ? for help."));
+/** The request the right pane shows with nothing open: the first in list order this page has not acted on. */
+const paneRequest = () => split() && !route() && !pageView() ? requestRows()[0] : undefined;
+
+/**
+ * The right pane in the split layout with nothing open: the first request (its title and group, a readout, the request,
+ * Recommends and, for a question Hub can answer, the answer form), or a one-line digest of the fleet. Showing it sends no
+ * open and no read; Open, the form's send and Mark read act on the exact row shown. It follows the list, and stays `#/`.
+ */
+function syncPane(root) {
+  const row = paneRequest();
+  if (row?.attention.kind === "question" && !state.asks.has(row.id)) loadAsks();
+  const carried = state.carried?.to === "pane" ? state.carried.from : undefined;
+  const carriedPart = ["carried", JSON.stringify([carried, carried && receiptKey(carried)]), carried && state.receipts.has(carried) && (() => receiptLine(carried, true))];
+  if (!row) {
+    const tiers = state.snapshot?.tiers ?? [];
+    const digest = ["Nothing needs you", ...tiers.filter((tier) => tier.tier !== "needs-you" && tier.sessions.length)
+      .map((tier) => `${tier.sessions.length} ${FLEET_WORDS[tier.tier]}${tier.tier === "health" && tier.sessions.length > 1 ? "s" : ""}`)].join(" · ");
+    sync(root, [["idle", digest, () => h("main", { class: "detail idle pane-idle" },
+      h("p", { class: "empty" }, digest),
+      h("p", { class: "notice" }, h("kbd", {}, "]"), " Next request · ", h("kbd", {}, "n"), " New session"))], carriedPart]);
+    return;
+  }
+  const attention = row.attention;
+  const ask = attention.kind === "question" ? state.asks.get(row.id) : undefined;
+  const read = ask?.requestId === attention.requestId ? ask : undefined;
+  const request = read?.request;
+  const busy = state.pending.has(row.id) || state.stale;
+  const use = row.contextUse;
+  sync(root, [
+    // A reading only: the pane's readout opens nothing, as showing the request must not count as opening it.
+    ["head", JSON.stringify([row.id, row.title, row.group, attention.kind, use?.percent, row.modelTag]), () => h("header", { class: "band pane-band" },
+      h("div", { class: "band-row" }, h("h2", { class: "band-name" }, row.title), row.group && h("span", { class: "pane-group" }, row.group)),
+      h("div", { class: "readout pane-readout" },
+        h("span", { class: "ro-seg ro-state" }, h("span", { class: "ro-glyph is-request", "aria-hidden": "true" }, KIND_GLYPHS[attention.kind]), REQUEST_HEADS[attention.kind]),
+        use && h("span", { class: `ro-seg ro-ctx${use.percent >= CONTEXT_HIGH ? " warn" : ""}` }, h("span", { class: "ro-label" }, "CTX"), h("span", { class: "ro-ctx-cells" }, meter(use.percent, 100, use.percent >= CONTEXT_HIGH)), h("span", { class: "count" }, `${use.percent}%`)),
+        row.modelTag && h("span", { class: "ro-model quiet mono" }, h("span", { class: "ro-tag" }, row.modelTag))))],
+    ["body", JSON.stringify([row.id, attention, Boolean(request), read?.interaction ?? null]), () => h("main", { class: "detail pane-body" },
+      // The form asks the question itself; otherwise the request reads whole, then the producer's recommendation.
+      !request && h("p", { class: "pre pane-ask" }, attention.text),
+      attention.recommendation && h("p", { class: "pre rec" }, h("span", { class: "label" }, "Recommends"), ": ", attention.recommendation),
+      attention.kind === "question" && !request && read?.interaction && h("p", { class: "notice" },
+        read.interaction.pending.length > 1 ? "Several questionnaires are pending: answer them in the session."
+          : `${read.interaction.answerUnavailable ?? "Direct answering unavailable"}. Open this session to answer.`),
+      h("div", { class: "pane-form" }),
+      h("div", { class: "block-acts pane-acts" }))],
+    carriedPart,
+  ]);
+  const body = root.hubParts.get("body").el;
+  sync(body.querySelector(".pane-form"), [["form", request ? `${row.id}:${formStateKey(row, request)}` : "", request && (() => questionForm(row, request, attention.requestId))]]);
+  sync(body.querySelector(".pane-acts"), [
+    // A form is the pane's action and holds its one filled button; without one, Open is filled. The row opens the session either way.
+    ["open", "", !request && (() => h("button", { class: "btn primary pane-open", type: "button", onclick: () => openSession(row.id) }, "Open"))],
+    ["read", JSON.stringify([attention.kind, attention.requestId, row.piSessionId, busy]), attention.kind === "ready" && row.unread && (() => h("button", { class: "btn read-key", type: "button", disabled: busy, onclick: () => markRead(row) }, "Mark read"))],
+  ]);
 }
 
 let shownRoute;
@@ -3459,7 +3504,7 @@ function render(listToo = true) {
   if (beside && listToo) renderList(side);
   if (view) renderView(view);
   else if (id) renderDetail();
-  else if (beside) { if (!app.firstChild) app.replaceChildren(idlePane()); }
+  else if (beside) syncPane(app);
   else {
     renderList(app);
     if (restore !== undefined) window.scrollTo(0, restore);
@@ -3480,6 +3525,7 @@ function openFromList(event) {
 }
 
 function onRoute() {
+  viewGeneration += 1;
   const id = viewKey();
   // Back from a view to the conversation it was opened from: that conversation as it was left.
   const kept = id && state.kept?.id === id && history.state?.kept === state.kept.token ? state.kept : undefined;
@@ -3490,6 +3536,8 @@ function onRoute() {
   state.chat = kept?.chat;
   state.sent = kept?.sent ?? [];
   state.earlier = false;
+  // A receipt carried by act and advance belongs to the screen it landed on.
+  state.carried = undefined;
   if (state.sheet && settings.open) settings.close();
   state.sheet = undefined;
   // The palette acts on the session it was opened for; another screen closes it.
