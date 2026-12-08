@@ -20,6 +20,8 @@ const UNDO_TOKEN_MS = 10 * 60_000;
 const DELIVERY_RECEIPTS = { steer: "Steer requested", followUp: "Queued" };
 const INLINE_CARD_LIMIT = 8;
 const TIER_LABELS = { "needs-you": "NEEDS YOU", health: "HEALTH", new: "NEW", active: "ACTIVE", quiet: "QUIET", backlog: "BACKLOG", archived: "ARCHIVED" };
+/** The web's tier headings: sentence case, and ACTIVE reads Working. The fleet meter's names keep `TIER_LABELS`. */
+const TIER_HEADINGS = { "needs-you": "Needs you", health: "Health", new: "New", active: "Working", quiet: "Quiet", backlog: "Backlog", archived: "Archived" };
 // The dashboard card's list marks, so the phone reads the same.
 const LIST_MARKS = { done: "✓", active: "◉", pending: "·", attention: "!", skipped: "–" };
 // WHERE's printed rail carries the dashboard's step marks.
@@ -772,7 +774,7 @@ function rowParts(session, openCard, board, underNew = false) {
       else if (expanded) unfolded.delete(session.id); else unfolded.add(session.id);
       render();
     } },
-    expanded ? "▾" : "▸");
+    icon(expanded ? "down" : "right"));
   // Micro rows sit outside the parent's row, so its plate and stripe never cover a child.
   const more = treeOpen && session.moreChildren ? session.moreChildren : 0;
   const micro = !board && (shown.length || more) ? () => h("li", { class: "micro-host" }, h("ul", { class: "micro-list" }, shown.map((child) => microRow(session, child)),
@@ -1014,11 +1016,11 @@ function inlineActions(session) {
     ]);
     const foot = card.hubParts.get("foot").el;
     sync(foot, [
-      ["back", "", step > 0 && (() => h("button", { class: "link-btn", type: "button", "aria-label": "Back", "data-focus": `back:${session.id}`, onclick: () => go(step - 1) }, "‹"))],
+      ["back", "", step > 0 && (() => h("button", { class: "link-btn", type: "button", "aria-label": "Back", "data-focus": `back:${session.id}`, onclick: () => go(step - 1) }, icon("back")))],
       catchRow ? ["grow", "", () => h("span", { class: "grow" })] : ["typed", "", typedField],
       // Answers cannot be undone, so sending is always its own tap, Enter on Send, or Enter in a typed answer.
       ["send", JSON.stringify([busy, Boolean(answers), answered(question, entry)]), last
-        ? () => h("button", { class: "send", type: "button", disabled: busy || !answers, "data-focus": `send:${session.id}`, onclick: send }, count === 1 ? "Send answer" : `Send ${count} answers`, hint("Enter"))
+        ? () => h("button", { class: "send primary", type: "button", disabled: busy || !answers, "data-focus": `send:${session.id}`, onclick: send }, count === 1 ? "Send answer" : `Send ${count} answers`, hint("Enter"))
         : question.multiSelect && (() => h("button", { class: "send ghost", type: "button", disabled: busy || !answered(question, entry), "data-focus": `next:${session.id}`, onclick: next }, "Next"))],
     ]);
     // The fields stay while the reader types; a choice clears the typed answer, and a write disables it.
@@ -1084,7 +1086,7 @@ function removeFilter(filter) {
 function filterChips(after, { grouping = true } = {}) {
   // The hit box is 44px of padding around a small face, so the chip sits on the count's line at the count's size.
   const chip = (name, label, remove) => h("button", { class: "filter-chip", type: "button", "aria-label": `Remove ${name}`, onclick: () => { remove(); after?.(); } },
-    h("span", { class: "chip-face" }, h("span", { class: "chip-label" }, label), h("span", { class: "chip-x", "aria-hidden": "true" }, "×")));
+    h("span", { class: "chip-face" }, h("span", { class: "chip-label" }, label), h("span", { class: "chip-x", "aria-hidden": "true" }, icon("close"))));
   return [...state.filters.map((filter) => chip(filterLabel(filter), chipLabel(filter), () => removeFilter(filter))),
     // Grouping is not a filter, but it is removed the same way.
     grouping && state.byRepo && chip(REPO_GROUPING, "By repo", () => toggleRepo())].filter(Boolean);
@@ -1108,12 +1110,24 @@ function quotaChip(limits) {
 }
 
 
-/** A line icon in the text color; an emoji would ignore the theme. */
-function lineIcon(paths, size = 22) {
+/** The page's one icon set: stroke paths on a 20px box. A text glyph or an emoji would not share its weight or theme. */
+const ICONS = {
+  search: ["M13.5 13.5 17 17", "M9 3.5a5.5 5.5 0 1 0 0 11a5.5 5.5 0 1 0 0-11"],
+  plus: ["M10 4v12", "M4 10h12"],
+  bell: ["M5 14V9a5 5 0 0 1 10 0v5l1.5 2h-13z", "M8.5 17.5h3"],
+  panel: ["M3 4.5h14v11H3z", "M8 4.5v11"],
+  back: ["M12.5 4.5 7 10l5.5 5.5"],
+  close: ["M5 5l10 10", "M15 5 5 15"],
+  down: ["M5.5 8 10 12.5 14.5 8"],
+  up: ["M5.5 12 10 7.5l4.5 4.5"],
+  right: ["M8 5.5 12.5 10 8 14.5"],
+};
+/** An inline SVG icon in the current color, hidden from assistive tech: its button carries the name. */
+function icon(name) {
   const ns = "http://www.w3.org/2000/svg";
   const svg = document.createElementNS(ns, "svg");
-  for (const [key, value] of Object.entries({ viewBox: "0 0 24 24", width: String(size), height: String(size), fill: "none", stroke: "currentColor", "stroke-width": "2", "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true" })) svg.setAttribute(key, value);
-  for (const d of paths) {
+  for (const [key, value] of Object.entries({ class: "icon", viewBox: "0 0 20 20", fill: "none", stroke: "currentColor", "stroke-width": "1.6", "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true" })) svg.setAttribute(key, value);
+  for (const d of ICONS[name]) {
     const path = document.createElementNS(ns, "path");
     path.setAttribute("d", d);
     svg.append(path);
@@ -1121,14 +1135,11 @@ function lineIcon(paths, size = 22) {
   return svg;
 }
 
-const bellIcon = () => lineIcon(["M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9", "M10.3 21a1.94 1.94 0 0 0 3.4 0"]);
-const sideIcon = () => lineIcon(["M3 5h18v14H3z", "M9 5v14"]);
-
 /** Only where the list can sit beside the session. */
 function sideToggle() {
   if (!roomy.matches) return undefined;
   const label = sideOff ? "Show session list" : "Hide session list";
-  return h("button", { class: "icon-btn side-toggle", type: "button", "aria-label": label, title: `${label} (${MOD}B)`, onclick: toggleSide }, sideIcon());
+  return h("button", { class: "icon-btn side-toggle", type: "button", "aria-label": label, title: `${label} (${MOD}B)`, onclick: toggleSide }, icon("panel"));
 }
 
 function toggleSide() {
@@ -1261,10 +1272,10 @@ function syncListView(root) {
       h("span", { class: "band-fill" }),
       sideToggle(),
       quotaChip(snapshot?.limits),
-      h("button", { class: "icon-btn find", type: "button", "aria-label": "Search", title: `All actions (${MOD}K)`, onclick: () => openPalette() }, "⌕"),
-      h("button", { class: "icon-btn", type: "button", "aria-label": "New session", disabled: state.stale, onclick: openNewSession }, "+"),
+      h("button", { class: "icon-btn find", type: "button", "aria-label": "Search", title: `All actions (${MOD}K)`, onclick: () => openPalette() }, icon("search")),
+      h("button", { class: "icon-btn", type: "button", "aria-label": "New session", disabled: state.stale, onclick: openNewSession }, icon("plus")),
       connection(true),
-      h("button", { class: "icon-btn", type: "button", "aria-label": "Notifications", onclick: openSettings }, bellIcon())),
+      h("button", { class: "icon-btn", type: "button", "aria-label": "Notifications", onclick: openSettings }, icon("bell"))),
     fleetMeter(root),
     staleBanner());
   // The band is cheap to draw and reads many states; what it shows is its key. Its chips also hold the filters they remove.
@@ -1301,13 +1312,13 @@ function syncListView(root) {
     const tone = TIER_TONES[tier.tier];
     // As the dashboard's folded ACTIVE and QUIET headings: the unread sessions the fold hides.
     const unread = collapsed && (tier.tier === "active" || tier.tier === "quiet") ? tier.sessions.filter((session) => session.unread).length : 0;
-    const label = () => [TIER_LABELS[tier.tier], h("span", { class: `tier-count${tone ? ` ${tone}` : ""}` }, String(tier.sessions.length)),
+    const label = () => [TIER_HEADINGS[tier.tier], h("span", { class: `tier-count${tone ? ` ${tone}` : ""}` }, String(tier.sessions.length)),
       hidden > 0 ? [sep(), childCue()] : undefined, unread > 0 ? [sep(), h("span", { class: "tier-count request" }, `◐ ${unread} unread`)] : undefined];
     parts.push([`head:${tier.tier}`, JSON.stringify([collapsible, collapsed, tier.sessions.length, hidden, unread]), collapsible
       ? () => h("button", { class: "tier-head", type: "button", "data-tier": tier.tier, "data-focus": `tier:${tier.tier}`, "aria-expanded": String(!collapsed), onclick: () => {
           if (collapsed) state.collapsed.delete(tier.tier); else state.collapsed.add(tier.tier);
           render();
-        } }, label(), h("span", { class: "tier-toggle" }, collapsed ? "▸" : "▾"))
+        } }, label(), h("span", { class: "tier-toggle" }, icon(collapsed ? "right" : "down")))
       : () => h("h2", { class: "tier-head", "data-tier": tier.tier, "data-focus": `tier:${tier.tier}`, tabIndex: -1 }, label())]);
     if (collapsed) continue;
     parts.push([`rows:${tier.tier}`, "ul", () => h("ul")]);
@@ -1598,7 +1609,7 @@ function composer(session, interaction, blocked, stepSlot) {
   // Keep the keyboard up: a tap on a suggestion must not blur the box first.
   const keep = (event) => event.preventDefault();
   // Touch has no Ctrl+U: a clear control inside the box while it has text.
-  const clear = h("button", { class: "clear-reply", type: "button", "aria-label": "Clear text", hidden: !box.value, onclick: () => { setText(""); box.focus(); } }, "×");
+  const clear = h("button", { class: "clear-reply", type: "button", "aria-label": "Clear text", hidden: !box.value, onclick: () => { setText(""); box.focus(); } }, icon("close"));
   /** `/` lists matching skills; an empty, focused box offers the workflow steps on the strip, the next one marked. */
   function suggest() {
     const matches = shownMatches();
@@ -1670,7 +1681,7 @@ function composer(session, interaction, blocked, stepSlot) {
       ? [h("button", { class: "send ghost", type: "button", disabled: blocked, title: "Deliver after the agent finishes", onclick: send("followUp") }, "Queue"),
          h("button", { class: "send", type: "button", disabled: blocked, title: "Deliver now, while it works", onclick: send("steer") }, "Steer"),
          h("button", { class: "send stop", type: "button", disabled: blocked, title: "Interrupt the agent", onclick: () => write(session, "stop", target(session), "Stop requested") }, "Stop")]
-      : [h("button", { class: "send", type: "button", disabled: blocked, onclick: send("send") }, "Send")]);
+      : [h("button", { class: "send primary", type: "button", disabled: blocked, onclick: send("send") }, "Send")]);
     offer();
     suggest();
   };
@@ -1833,7 +1844,7 @@ function syncReadout(root, session, card, key, writable) {
       h("span", { class: "ro-cells" }, meter(session.progress.completed, session.progress.total)), h("span", { class: "count" }, taskCount(session.progress, session))))],
     ["ctx", JSON.stringify(use ?? null), use && (() => h("span", { class: `ro-seg ro-ctx${high ? " warn" : ""}`, "data-fact": "context", title: `Context window: ${tokenCount(use.tokens)} of ${tokenCount(use.window)} tokens` },
       h("span", { class: "ro-label" }, "CTX"), h("span", { class: "ro-ctx-cells" }, meter(use.percent, 100, high)), h("span", { class: "count" }, `${use.percent}%`)))],
-    ["chev", String(dropped), () => h("span", { class: "ro-chev", "aria-hidden": "true" }, dropped ? "▴" : "▾")],
+    ["chev", String(dropped), () => h("span", { class: "ro-chev", "aria-hidden": "true" }, icon(dropped ? "up" : "down"))],
   ]);
   fitReadout(root);
   if (!root.hubFit) { root.hubFit = true; new ResizeObserver(() => fitReadout(root)).observe(root); }
@@ -1857,14 +1868,14 @@ function fitReadout(root) {
 
 function backLink(parent) {
   // A subagent's view steps back to its parent, beside the list too.
-  if (parent) return h("a", { class: "back up", href: `#/s/${parent.id}`, "aria-label": `Back to ${parent.title}`, onclick: openParent }, "‹");
+  if (parent) return h("a", { class: "back up", href: `#/s/${parent.id}`, "aria-label": `Back to ${parent.title}`, onclick: openParent }, icon("back"));
   const board = Boolean(history.state?.fromBoard);
   return h("a", { class: `back${board ? " to-board" : ""}`, href: board ? "#/board" : "#/", "aria-label": board ? "Back to board" : "Back to inbox", onclick: (event) => {
     // Opened from the list: step back, so the list returns where it was and Back does not loop.
     if (!history.state?.fromList) return;
     event.preventDefault();
     history.back();
-  } }, "‹");
+  } }, icon("back"));
 }
 
 function renderDetail() {
@@ -1884,7 +1895,7 @@ function renderDetail() {
         : h("span", { class: "band-fill" }),
       // Synced in place: a request elsewhere never rebuilds the band under a press.
       h("span", { class: `next-slot${parent ? " in-child" : ""}` }),
-      h("button", { class: "icon-btn find", type: "button", "aria-label": "Search", title: `All actions (${MOD}K)`, onclick: () => openPalette() }, "⌕"),
+      h("button", { class: "icon-btn find", type: "button", "aria-label": "Search", title: `All actions (${MOD}K)`, onclick: () => openPalette() }, icon("search")),
       connection(true)),
     staleBanner(),
     session && h("div", { class: "readout" }))];
@@ -2026,7 +2037,7 @@ function renderDetail() {
     ["receipt", JSON.stringify(receipt ?? null), receipt && (() => receiptLine(session.id))],
     ["closed", `${open}:${unavailable}:${resumable(session)}:${blocked}`, !open && (() => resumable(session)
       ? h("div", { class: "closed" }, h("p", { class: "notice grow" }, session.status === "error" ? "Session stopped with an error." : "Session is not running."),
-          h("button", { class: "send", type: "button", disabled: blocked, onclick: () => write(session, "resume", { piSessionId: session.piSessionId }) }, "Resume"))
+          h("button", { class: "send primary", type: "button", disabled: blocked, onclick: () => write(session, "resume", { piSessionId: session.piSessionId }) }, "Resume"))
       // A starting session gets its bridge in a moment; nothing to do but wait.
       : h("p", { class: "notice" }, session.status === "starting" ? "Session is starting…" : `${unavailable ?? "Session is not running"}. Open it in the terminal dashboard.`))],
     ["strip", "strip", () => strip],
@@ -2320,10 +2331,10 @@ function renderSubs() {
   const title = rows().find((item) => item.id === entry.id)?.title ?? detail.data.session.title;
   sync(root, [
     ["head", title, () => h("h2", {}, `Subagents · ${title}`)],
-    ["running", JSON.stringify(running), running.length && (() => h("div", {}, h("h3", { class: "tier-head" }, "RUNNING", h("span", { class: "tier-count" }, String(running.length))), h("ul", {}, running.map(row))))],
+    ["running", JSON.stringify(running), running.length && (() => h("div", {}, h("h3", { class: "tier-head" }, "Running", h("span", { class: "tier-count" }, String(running.length))), h("ul", {}, running.map(row))))],
     ["done", JSON.stringify([done, doneOpen]), done.length && (() => h("div", {},
       h("button", { class: "tier-head", type: "button", "aria-expanded": String(doneOpen), onclick: () => { entry.done = !doneOpen; renderSubs(); } },
-        "OTHER", h("span", { class: "tier-count" }, String(done.length)), h("span", { class: "tier-toggle" }, doneOpen ? "▾" : "▸")),
+        "Other", h("span", { class: "tier-count" }, String(done.length)), h("span", { class: "tier-toggle" }, icon(doneOpen ? "down" : "right"))),
       doneOpen && h("ul", {}, done.map(row))))],
     ["empty", String(children.length), !children.length && detail.data && (() => h("p", { class: "notice" }, "No subagents."))],
     ["foot", entry.host, entry.host === "sheet" && (() => closeButton())],
@@ -2496,18 +2507,18 @@ function listWindow(list, all) {
 function cardBody(live, card, memo, showSubs, details, { request, thinking, quiet }) {
   const field = (label, ...value) => h("div", { class: "card-field" }, h("span", { class: "card-label" }, label), h("div", { class: "card-value" }, ...value));
   const fields = [];
-  if (card.goal) fields.push(field("GOAL", card.goal));
+  if (card.goal) fields.push(field("Goal", card.goal));
   // The nodes inside the current step, under its name; the readout owns the place among the steps.
   if (card.stepper) fields.push(h("div", { class: "card-field" }, h("span", { class: "card-label step-name" }, card.stepper.label), h("div", { class: "card-value" }, stepperNodes(card.stepper, "full"))));
-  if (card.doing) fields.push(field("DOING", h("strong", {}, card.doing)));
+  if (card.doing) fields.push(field("Doing", h("strong", {}, card.doing)));
   else {
     // As the dashboard card: a ready handoff already says what was done, and an open request is what comes next.
-    if (card.done && request !== "ready") fields.push(field("DONE", card.done));
-    if (card.next && !request) fields.push(field("NEXT", card.next));
+    if (card.done && request !== "ready") fields.push(field("Done", card.done));
+    if (card.next && !request) fields.push(field("Next", card.next));
   }
   // Kept although the activity line names the live tool too: the summary can be open with the conversation scrolled away.
-  if (card.now) fields.push(field("NOW", h("span", { class: "live" }, card.now)));
-  else if (thinking) fields.push(field("NOW", "Thinking…"));
+  if (card.now) fields.push(field("Now", h("span", { class: "live" }, card.now)));
+  else if (thinking) fields.push(field("Now", "Thinking…"));
   // Hub's own fields (a WHERE with only the place, and Details) are not reports; `reported` skips them below.
   const hubOwned = new Set();
   // WHERE: one printed line, no boxes. The rail and stages, the lens's own words, then repo and branch.
@@ -2524,7 +2535,7 @@ function cardBody(live, card, memo, showSubs, details, { request, thinking, quie
     card.repo && card.branch && " · ",
     card.branch && [worktreeGlyph(card.worktree ?? "active"), worktree[1] ? ` ${worktree[1]}` : "", ` ${card.branch}`],
   ];
-  if (rail.length || place) fields.push(field("WHERE", h("p", { class: "card-where" },
+  if (rail.length || place) fields.push(field("Where", h("p", { class: "card-where" },
     // Each part draws its own separator before it; the one that starts a line is clipped, so none ends or starts one.
     rail.length ? h("span", { class: "where-rail" }, rail.map((part) => h("span", { class: "where-part" }, part))) : undefined,
     place && h("span", { class: "where-place muted" }, place))));
@@ -2542,7 +2553,7 @@ function cardBody(live, card, memo, showSubs, details, { request, thinking, quie
   }
   // Finished tool calls, folded at rest as on the dashboard card: NOW shows the live one.
   if (card.log.length) fields.push(h("div", { class: "card-field" },
-    h("button", { class: "card-label sub-key log-key", type: "button", "aria-expanded": String(Boolean(memo.log)), onclick: () => { memo.log = !memo.log; render(false); } }, `LOG ${memo.log ? "▾" : "▸"}`),
+    h("button", { class: "card-label sub-key log-key", type: "button", "aria-expanded": String(Boolean(memo.log)), onclick: () => { memo.log = !memo.log; render(false); } }, `Log ${memo.log ? "▾" : "▸"}`),
     h("div", { class: "card-value" }, memo.log ? h("ul", { class: "card-log" }, card.log.map((entry) => h("li", {},
       h("span", { class: "log-age" }, ageShort(entry.at)), h("span", { class: "log-text" }, entry.text)))) : undefined)));
   if (card.subagents.length) {
@@ -2552,9 +2563,9 @@ function cardBody(live, card, memo, showSubs, details, { request, thinking, quie
       // Not running: counted by their own state word, as the list and the panel say it.
       : [...new Set(card.subagents.map((child) => child.status))].map((status) => `${card.subagents.filter((child) => child.status === status).length} ${(STATUS_WORDS[status] ?? status).toLowerCase()}`).join(" · ");
     fields.push(showSubs
-      ? h("div", { class: "card-field" }, h("button", { class: "card-label sub-key", type: "button", "aria-label": `SUB, ${card.subagents.length} subagents`, onclick: showSubs }, "SUB ›"),
+      ? h("div", { class: "card-field" }, h("button", { class: "card-label sub-key", type: "button", "aria-label": `Sub, ${card.subagents.length} subagents`, onclick: showSubs }, "Sub ›"),
           h("div", { class: "card-value" }, h("span", {}, value)))
-      : field("SUB", h("span", {}, value)));
+      : field("Sub", h("span", {}, value)));
   }
   // Last, folded at rest: the dashboard's `i` facts as one muted line.
   if (details) {
@@ -3048,16 +3059,16 @@ function closeView() {
   onRoute();
 }
 
-/** A view's band, as the mockups draw it: Usage steps back with ‹ and keeps its period keys; the board closes with ✕. */
+/** A view's band, as the mockups draw it: Usage steps back and keeps its period keys; the board closes. */
 function viewBand(view, extra) {
-  const close = (face) => h("button", { class: `view-close${face === "‹" ? " back" : " icon-btn"}`, type: "button", "aria-label": `Close ${view}`, title: "Close (Esc)", onclick: closeView }, face);
+  const close = (face) => h("button", { class: `view-close${face === "back" ? " back" : " icon-btn"}`, type: "button", "aria-label": `Close ${view}`, title: "Close (Esc)", onclick: closeView }, icon(face));
   return h("header", { class: "band view-band" }, h("div", { class: "band-row" },
-    view === "usage" && close("‹"),
+    view === "usage" && close("back"),
     h("h1", { class: "band-name" }, VIEW_TITLES[view]),
     extra,
-    h("button", { class: "icon-btn find", type: "button", "aria-label": "Search", title: `All actions (${MOD}K)`, onclick: () => openPalette() }, "⌕"),
+    h("button", { class: "icon-btn find", type: "button", "aria-label": "Search", title: `All actions (${MOD}K)`, onclick: () => openPalette() }, icon("search")),
     connection(true),
-    view === "board" && close("✕")), staleBanner());
+    view === "board" && close("close")), staleBanner());
 }
 
 function renderView(view) {
@@ -3088,10 +3099,12 @@ function boardView() {
     const count = cards.length < lane.count ? `${cards.length}/${lane.count}` : String(lane.count);
     const groups = new Map();
     for (const card of cards) { if (!groups.has(card.group)) groups.set(card.group, []); groups.get(card.group).push(card); }
-    return h("section", { class: `lane${cards.length ? "" : " empty-lane"}`, "aria-label": lane.title },
+    // A heading in sentence case: the producer's step name with its first letter raised; the synthetic lane by its key.
+    const title = lane.key === "other-active" ? "Other active" : titleCase(lane.title);
+    return h("section", { class: `lane${cards.length ? "" : " empty-lane"}`, "aria-label": title },
       // Columns name the step; stacked lanes keep its short, with the name for the pointer and assistive tech.
-      h("h2", { class: "lane-head" }, lane.short && h("span", { class: "lane-name mono", title: lane.title, "aria-label": lane.title }, lane.short),
-        h("span", { class: `lane-title${lane.short ? " has-short" : ""}` }, lane.title), " ", h("span", { class: "tier-count" }, count)),
+      h("h2", { class: "lane-head" }, lane.short && h("span", { class: "lane-name mono", title, "aria-label": title }, lane.short),
+        h("span", { class: `lane-title${lane.short ? " has-short" : ""}` }, title), " ", h("span", { class: "tier-count" }, count)),
       [...groups].map(([group, items]) => [
         group ? h("p", { class: "gsub" }, group) : undefined,
         h("ul", {}, items.map((card) => listRow(card, lane.key === "other-active" ? "unnamed" : true))),
@@ -3398,7 +3411,7 @@ function helpSheet() {
       [["i"], "Session summary"],
       [[], "Stop turn: Stop in the reply box, with the agent working and the box empty"],
       [[], "Compact: in the summary, or All actions"],
-      [[], "Open a subagent: ↳N on the readout, SUB in the summary, or its row in the list"],
+      [[], "Open a subagent: ↳N on the readout, Sub in the summary, or its row in the list"],
       [[], "Model and effort: the model on the readout"],
       [["a"], "Mark the request read"],
       [["A"], "Archive…"],
@@ -3444,14 +3457,14 @@ function helpSheet() {
     ]],
   ] : [
     ["Find", [
-      ["⌕", "All actions: sessions, actions and filters"],
+      ["Search", "All actions: sessions, actions and filters"],
       ["?N › in the title bar", "Next request"],
       ["A tier mark under the title bar", "Jump to that tier"],
-      ["＋", "New session"],
+      ["New session", "Start a session in a known repository"],
     ]],
     ["Session", [
       ["The title or the readout", "Session summary"],
-      ["↳N on the readout, or SUB in the summary", "Open a subagent"],
+      ["↳N on the readout, or Sub in the summary", "Open a subagent"],
       ["The model on the readout", "Model and effort"],
       ["Mark read", "Clear the request shown"],
       ["Stop in the reply box", "Stop turn, while the agent works and the box is empty"],
@@ -3466,12 +3479,12 @@ function helpSheet() {
     ]],
     ["Views", [
       ["The quota in the title bar", "Usage"],
-      ["⌕, then Board or Usage", "The workflow board (from 760 wide) or usage"],
+      ["Search, then Board or Usage", "The workflow board (from 760 wide) or usage"],
     ]],
     ["Reply", [
       ["A step chip", "Fill the box with that step"],
       ["/ and a skill", "Fill the box with that skill"],
-      ["× in the box", "Clear the reply"],
+      ["Clear text in the box", "Clear the reply"],
       ["Steer or Queue", "Deliver now, or after the agent finishes"],
     ]],
   ];

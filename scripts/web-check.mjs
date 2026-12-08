@@ -277,7 +277,7 @@ check("list shows requests first, in the Status tiers", async (page) => {
   reset([session("run", { status: "running" }), session("ask", { status: "waiting", ...attention("ready", "r1", "Plan is ready") })]);
   await open(page);
   await page.getByText("Plan is ready").waitFor();
-  assert.deepEqual(await page.locator(".tier-head").evaluateAll((heads) => heads.map((head) => head.textContent.replace(/[▸▾]/u, "").trim())), ["NEEDS YOU1", "ACTIVE1"]);
+  assert.deepEqual(await page.locator(".tier-head").evaluateAll((heads) => heads.map((head) => head.textContent.replace(/[▸▾]/u, "").trim())), ["Needs you1", "Working1"]);
 });
 
 check("list rows name their group once the fleet has more than one", async (page) => {
@@ -530,12 +530,12 @@ check("search filters every tier and Archived, and clears", async (page) => {
     session("old", { title: "Old auth spike", bucket: "archived", bucketChangedAt: 5 }),
   ]);
   await open(page);
-  await page.getByRole("button", { name: /^QUIET/u }).waitFor();
+  await page.getByRole("button", { name: /^Quiet/u }).waitFor();
   // Archived is collapsed until opened.
   assert.equal(await page.getByText("Old auth spike").count(), 0);
-  await page.getByRole("button", { name: /^ARCHIVED/u }).click();
+  await page.getByRole("button", { name: /^Archived/u }).click();
   await page.getByText("Old auth spike").waitFor();
-  await page.getByRole("button", { name: /^ARCHIVED/u }).click();
+  await page.getByRole("button", { name: /^Archived/u }).click();
   await searchFor(page, "auth");
   await page.getByText("Old auth spike").waitFor();
   assert.equal(await page.getByText("Billing").count(), 0);
@@ -547,7 +547,7 @@ check("search filters every tier and Archived, and clears", async (page) => {
   await page.getByText("No matches").waitFor();
   await removeChip(page, "Search: zzz");
   // Folding returns with the full list.
-  await page.getByRole("button", { name: /^QUIET/u }).waitFor();
+  await page.getByRole("button", { name: /^Quiet/u }).waitFor();
   assert.equal(await page.locator(".fleet-row .filter-chip").count(), 0);
   assert.equal(await page.getByText("Auth login").count(), 0);
 });
@@ -597,9 +597,9 @@ check("the chat header opens the session card with its live fields", async (page
   // The step's nodes sit under the step's name; finished tool calls are folded until asked for.
   assert.equal(await sheet.locator(".card-field", { has: page.locator(".step-name") }).textContent(), "EXE◉ build· verify");
   assert.equal(await sheet.getByText("read web/app.css").count(), 0);
-  await sheet.getByRole("button", { name: "LOG" }).click();
+  await sheet.getByRole("button", { name: "Log" }).click();
   await sheet.getByText("read web/app.css").waitFor();
-  assert.equal(await sheet.getByText("GOAL").count(), 0, "an empty field is not shown");
+  assert.equal(await sheet.getByText("Goal").count(), 0, "an empty field is not shown");
   // The card follows the live session while open.
   change(() => { world.sessions = world.sessions.map((row) => row.id === "a" ? { ...row, workflow: { ...WORKFLOW, lens: { ...LENS, doing: "Writing checks" } } } : row); });
   await sheet.getByText("Writing checks").waitFor();
@@ -653,7 +653,7 @@ check("Backlog moves a session to a folded section, and a stopped one restores w
   assert.deepEqual(world.calls, ["backlog:a:pi-a"]);
   await page.getByLabel("Back to inbox").click();
   assert.equal(await card(page).count(), 0, "a closed card stays closed through live updates");
-  await page.getByRole("button", { name: /^BACKLOG/u }).click();
+  await page.getByRole("button", { name: /^Backlog/u }).click();
   await page.locator(".row .title", { hasText: "Session a" }).click();
   await page.getByRole("button", { name: "Session a, session card" }).click();
   await page.getByRole("button", { name: "Restore" }).click();
@@ -661,8 +661,8 @@ check("Backlog moves a session to a folded section, and a stopped one restores w
   assert.equal(world.calls.at(-1), "restore:a:pi-a:backlog:undefined");
   await page.getByRole("button", { name: "Close" }).click();
   await page.getByLabel("Back to inbox").click();
-  await page.getByRole("button", { name: /^QUIET/u }).waitFor();
-  assert.equal(await page.getByRole("button", { name: /^BACKLOG/u }).count(), 0);
+  await page.getByRole("button", { name: /^Quiet/u }).waitFor();
+  assert.equal(await page.getByRole("button", { name: /^Backlog/u }).count(), 0);
 });
 
 check("/ lists loaded skills, step chips fill the next step, and Send runs the skill", async (page) => {
@@ -757,7 +757,7 @@ check("a live mode names the step in accent on the title, readout and micro row,
   ]);
   await open(page);
   // The stopped row sits in the folded QUIET tier.
-  await page.getByRole("button", { name: /^QUIET/u }).click();
+  await page.getByRole("button", { name: /^Quiet/u }).click();
   const accent = await accentColor(page);
   const step = rowOf(page, "Mode row").locator(".head > .step");
   assert.equal(await step.textContent(), "AUTO✓");
@@ -1993,7 +1993,7 @@ check("Enter sends with a hardware keyboard and Shift+Enter adds a line; a touch
     await wide.keyboard.type("again");
     await reply(wide).dispatchEvent("keydown", { key: "Enter", repeat: true, bubbles: true, cancelable: true });
     // An idle session sits in the folded QUIET tier.
-    await wide.locator("#side").getByRole("button", { name: /QUIET/u }).click();
+    await wide.locator("#side").getByRole("button", { name: /Quiet/u }).click();
     await wide.locator('#side [aria-current="page"]').click();
     assert.equal(await reply(wide).inputValue(), "again");
     assert.equal(sends().length, 1);
@@ -2193,19 +2193,185 @@ function contrast(a, b) {
   return (hi + 0.05) / (lo + 0.05);
 }
 
-check("the palette follows the device scheme, and controls are keycaps", async (page) => {
+check("the palette follows the device scheme, and controls are flat", async (page) => {
   reset([session("a")]);
-  for (const [scheme, page_, accent] of [["light", "#e9e9e6", "#225e66"], ["dark", "#1f2023", "#74b6bc"]]) {
+  for (const [scheme, page_, accent] of [["light", "#ececea", "#225e66"], ["dark", "#1b1c1f", "#74b6bc"]]) {
     await inScheme(page, scheme, async (themed) => {
       await open(themed, "/#/s/a");
       await themed.getByRole("button", { name: "Send" }).waitFor();
       assert.equal(await token(themed, "--page"), page_);
       assert.equal(await token(themed, "--accent"), accent);
-      // Send is disabled until the first snapshot arrives, and its skirt then eases in.
-      await assertSoon(async () => assert.match(await themed.getByRole("button", { name: "Send" }).evaluate((el) => getComputedStyle(el).boxShadow), /(inset 0px -2px 0px|0px -2px 0px 0px inset)/u, "the primary key has its skirt"));
-      for (const removed of ["--r-field", "--r-btn", "--t-xl"]) assert.equal(await token(themed, removed), "", `${removed} is gone`);
+      for (const removed of ["--r-field", "--r-btn", "--t-xl", "--t-label", "--label-track"]) assert.equal(await token(themed, removed), "", `${removed} is gone`);
     });
   }
+});
+
+/** The raised keycap: an inset shadow 2px up from the bottom edge. A selected option's 1px ring is not one. */
+const SKIRT = /(inset 0px -2px 0px|0px -2px 0px 0px inset)/u;
+/** Visible controls that still draw the skirt, by class. */
+const skirted = (page) => page.evaluate((source) => {
+  const skirt = new RegExp(source, "u");
+  return [...document.querySelectorAll(".btn, .send, .chip, .opt, .option, .quota, .chip-face, .key-face, .pill, .level")]
+    .filter((el) => el.getClientRects().length && skirt.test(getComputedStyle(el).boxShadow)).map((el) => el.className);
+}, SKIRT.source);
+/** Visible controls filled with the accent. */
+const filled = (page) => page.evaluate(() => {
+  const probe = document.createElement("i"); probe.style.color = "var(--accent)"; document.body.append(probe);
+  const accent = getComputedStyle(probe).color; probe.remove();
+  return [...document.querySelectorAll("button, .chip, .opt, .option")].filter((el) => el.getClientRects().length && getComputedStyle(el).backgroundColor === accent)
+    .map((el) => el.innerText.trim());
+});
+const resolved = (page, name) => page.evaluate((n) => { const probe = document.createElement("i"); probe.style.color = `var(${n})`; document.body.append(probe); const value = getComputedStyle(probe).color; probe.remove(); return value; }, name);
+
+check("no control draws the keycap skirt on the list, a session, the palette or New session; keyboard hints keep it", async (page) => {
+  reset([session("ask", { status: "waiting", ...attention("question", "r1", "Which layout?") }), session("a", { status: "running" })]);
+  world.pending.set("ask", [QUESTION]);
+  world.usage = { accounts: [{ producer: "p", id: "c", provider: "x", label: "Claude", fetchedAt: Date.now(), windows: [{ id: "5h", label: "5h", remainingPercent: 12 }] }], histories: [], producers: ["p"], hiddenTimeZones: 0 };
+  world.busy.add("a");
+  await desktop(page, async (wide) => {
+    await open(wide);
+    await wide.locator(".stepper .opt").first().waitFor();
+    await wide.locator(".quota").waitFor();
+    // A filter chip in the band.
+    await searchFor(wide, "Session");
+    await wide.locator(".fleet-row .chip-face").waitFor();
+    assert.deepEqual(await skirted(wide), [], "list");
+    // The hints show while the pointer is in the card.
+    await wide.locator(".stepper .opt").first().hover();
+    const hint = wide.locator(".stepper .hint").first();
+    assert.match(await hint.evaluate((el) => getComputedStyle(el).boxShadow), SKIRT, "a key hint keeps its skirt");
+    await open(wide, "/#/s/a");
+    await wide.getByRole("button", { name: "Stop" }).waitFor();
+    assert.deepEqual(await skirted(wide), [], "session");
+    await wide.keyboard.press(`${MOD_KEY}+k`);
+    await palette(wide).waitFor();
+    assert.deepEqual(await skirted(wide), [], "palette");
+    await wide.keyboard.press("Escape");
+    await open(wide);
+    await wide.getByRole("button", { name: "New session" }).click();
+    await wide.getByRole("radio", { name: /beta/u }).check();
+    assert.deepEqual(await skirted(wide), [], "New session");
+  });
+});
+
+check("each screen fills at most one control with the accent, by precedence", async (page) => {
+  // The list alone: the inline answer form's submit.
+  reset([session("ask", { status: "waiting", ...attention("question", "r1", "Which layout?") }), session("a")]);
+  world.pending.set("ask", [QUESTION]);
+  await open(page);
+  await page.getByRole("button", { name: /^Transcript/u }).click();
+  assert.deepEqual(await filled(page), ["Send answer"], "list alone");
+  // An idle session: Send.
+  await open(page, "/#/s/a");
+  await page.getByRole("button", { name: "Send", exact: true }).waitFor();
+  await assertSoon(async () => assert.deepEqual(await filled(page), ["Send"], "idle session"));
+  // A session whose question has no answer yet (no draft from the list): Send keeps the fill; once the form can send, its submit takes it.
+  change(() => { world.sessions = [...world.sessions, session("ask2", { status: "waiting", ...attention("question", "r2", "Which layout?") })]; });
+  world.pending.set("ask2", [QUESTION]);
+  await open(page, "/#/s/ask2");
+  await page.getByRole("radio").first().waitFor();
+  await assertSoon(async () => assert.deepEqual(await filled(page), ["Send"], "question not yet answered"));
+  await page.getByRole("radio").first().check();
+  await assertSoon(async () => assert.deepEqual(await filled(page), ["Send answer"], "question session"));
+  // Split: the list's inline form beside an open session; only one fill.
+  await desktop(page, async (wide) => {
+    reset([session("ask", { status: "waiting", ...attention("question", "r1", "Which layout?") }), session("a")]);
+    world.pending.set("ask", [QUESTION]);
+    await open(wide, "/#/s/a");
+    await wide.getByRole("button", { name: "Send", exact: true }).waitFor();
+    // The list's inline answer is ready to send beside the session; the session's Send keeps the fill.
+    await wide.locator("#side").getByRole("button", { name: /^Transcript/u }).click();
+    assert.equal(await wide.locator("#side").getByRole("button", { name: "Send answer" }).isEnabled(), true);
+    await assertSoon(async () => assert.deepEqual(await filled(wide), ["Send"], "split"));
+    // New session: Start session once a repo is chosen.
+    await wide.getByRole("button", { name: "New session" }).first().click();
+    await wide.getByRole("radio", { name: /beta/u }).check();
+    await assertSoon(async () => assert.deepEqual(await filled(wide), ["Start session"], "New session"));
+    await wide.keyboard.press("Escape");
+    // Delete's confirm: nothing filled; Delete is error-outlined.
+    await wide.keyboard.press(`${MOD_KEY}+k`);
+    await palItem(wide, /^Delete…/u).click();
+    const remove = palette(wide).getByRole("button", { name: "Delete", exact: true });
+    await remove.waitFor();
+    await assertSoon(async () => assert.deepEqual(await filled(wide), [], "Delete confirm"));
+    const [colour, border, error] = [await remove.evaluate((el) => getComputedStyle(el).color), await remove.evaluate((el) => getComputedStyle(el).borderTopColor), await resolved(wide, "--error")];
+    assert.deepEqual([colour, border], [error, error], "Delete is error text and border");
+    assert.equal(await remove.evaluate((el) => getComputedStyle(el).backgroundColor), "rgba(0, 0, 0, 0)", "Delete has no fill");
+  });
+});
+
+check("success and warning read on the band and readout, and control edges at 3:1, in both schemes", async (page) => {
+  reset([session("a")]);
+  for (const scheme of ["light", "dark"]) {
+    await inScheme(page, scheme, async (themed) => {
+      await open(themed, "/#/s/a");
+      await themed.locator(".readout").waitFor();
+      for (const [fg, bg, min] of [["--success", "--band", 4.5], ["--success", "--lcd", 4.5], ["--warning", "--band", 4.5], ["--warning", "--lcd", 4.5],
+        ["--edge", "--page", 3], ["--edge", "--band", 3], ["--edge", "--plate", 3]]) {
+        const ratio = contrast(await resolved(themed, fg), await resolved(themed, bg));
+        assert.ok(ratio >= min, `${scheme} ${fg} on ${bg}: ${ratio.toFixed(2)}`);
+      }
+    });
+  }
+});
+
+check("a request row's text is neutral: only its label carries the request tone", async (page) => {
+  reset([session("ask", { status: "waiting", ...attention("ready", "r1", "Hub and Rules are installed.") })]);
+  await open(page);
+  const row = page.locator(".row", { hasText: "Hub and Rules" });
+  await row.waitFor();
+  assert.equal(await row.locator(".row-value").evaluate((el) => getComputedStyle(el).color), await resolved(page, "--text"));
+  assert.equal(await row.locator(".row-label").evaluate((el) => getComputedStyle(el).color), await resolved(page, "--warning"));
+});
+
+check("inline code and paths sit on a tint, not the readout's surface", async (page) => {
+  reset([session("a", { status: "waiting", context: { version: 1, updatedAt: 10, attention: { requestId: "r1", kind: "ready", text: "Done.", artifact: "/tmp/notes.md" } } })]);
+  say("a", "assistant", "Run `pi-hub` now.\n\n```\nnpm test\n```");
+  await open(page, "/#/s/a");
+  await page.locator(".md code").first().waitFor();
+  // Each tint resolves the `--code` token where it sits: the plate on the page, the page inside the request block.
+  const surface = (selector, name) => page.locator(selector).first().evaluate((el, n) => {
+    const probe = document.createElement("i"); probe.style.backgroundColor = `var(${n})`; el.parentElement.append(probe);
+    const value = getComputedStyle(probe).backgroundColor; probe.remove(); return value;
+  }, name);
+  const bg = (selector) => page.locator(selector).first().evaluate((el) => getComputedStyle(el).backgroundColor);
+  const lcd = await surface(".readout", "--lcd");
+  for (const [selector, what] of [[".md p code", "inline code"], [".md-code", "code block"], [".block .path", "evidence path"]]) {
+    const value = await bg(selector);
+    assert.equal(value, await surface(selector, "--code"), `${what} sits on the code tint`);
+    assert.notEqual(value, "rgba(0, 0, 0, 0)", `${what} has a tint`);
+    assert.notEqual(value, lcd, `${what} is not the readout`);
+  }
+  assert.equal(await bg(".readout"), lcd, "the readout keeps it");
+});
+
+check("band buttons are icons from one SVG set", async (page) => {
+  reset([session("a")]);
+  await open(page);
+  await page.locator(".band-title").waitFor();
+  for (const name of ["Search", "New session", "Notifications"]) {
+    const button = page.locator(".band").getByRole("button", { name, exact: true });
+    assert.equal(await button.locator("svg").count(), 1, `${name} has an icon`);
+    assert.equal((await button.textContent()).trim(), "", `${name} has no text glyph`);
+  }
+  await open(page, "/#/s/a");
+  await page.locator(".chat-band").getByRole("button", { name: "Search" }).locator("svg").waitFor();
+  assert.equal(await page.locator(".chat-band .back svg").count(), 1, "Back is an icon");
+});
+
+check("Hub's labels and headings are sentence case, never CSS capitals", async (page) => {
+  reset([session("ask", { status: "waiting", context: { version: 1, updatedAt: 10, attention: { requestId: "r1", kind: "ready", text: "Done.", recommendation: "Ship it" } } }), session("run", { status: "running" }), session("q")]);
+  await open(page);
+  await page.locator(".tier-head").first().waitFor();
+  const heads = await page.locator(".tier-head").evaluateAll((els) => els.map((el) => el.firstChild.textContent));
+  assert.deepEqual(heads, ["Needs you", "Working", "Quiet"]);
+  const capitals = () => page.evaluate(() => [...document.querySelectorAll(".label, .card-label, .ro-label, .row-label, .tier-head, .lane-head, .usage-head")]
+    .filter((el) => getComputedStyle(el).textTransform === "uppercase").map((el) => el.className));
+  assert.deepEqual(await capitals(), [], "list");
+  await open(page, "/#/s/ask");
+  await page.locator(".block .label").first().waitFor();
+  assert.deepEqual(await page.locator(".block .label").allTextContents(), ["Recommends"]);
+  assert.deepEqual(await capitals(), [], "session");
 });
 
 check("tier counts carry the request and fault tones", async (page) => {
@@ -2286,7 +2452,7 @@ check("the readout has three sibling keys at 390, 760 and 1440: the summary, sub
     for (const name of ["state", "ctx", "sub", "model"]) assert.ok(seen.includes(name), `${name} at ${width}: ${seen}`);
     if (width >= TABLET) assert.ok(seen.includes("ctxCells"), `context cells at ${width}: ${seen}`);
     else assert.equal(seen.includes("ctxCells"), false, "no context cells below the tablet step");
-    assert.match(await page.locator(".ro-summary").textContent(), /Working.*CTX.*43%.*▾$/u);
+    assert.match(await page.locator(".ro-summary").textContent(), /Working.*CTX.*43%$/u);
     assert.equal(await page.locator(".ro-model").textContent(), "opus4.5 high");
     assert.equal(await page.locator(".ro-model").getAttribute("aria-label"), "Model opus4.5, thinking high");
     // The chevron sits right after the readings, not at the far edge.
@@ -2520,10 +2686,10 @@ check("the summary shows GOAL, the stepper, DOING, WHERE and the list window at 
   assert.equal((await items()).length, 6);
   // The stepper: the step's nodes under its name, before DOING.
   const labels = await sheet.locator(".card-field > .card-label").allTextContents();
-  assert.deepEqual(labels.slice(0, 3), ["GOAL", "EXE", "DOING"]);
+  assert.deepEqual(labels.slice(0, 3), ["Goal", "EXE", "Doing"]);
   assert.deepEqual(await sheet.locator(".step-nodes .sp-node").allTextContents(), ["◉ build", "· verify"]);
   // LOG: folded at rest, as on the dashboard card; its key shows the three calls the server sends.
-  const log = sheet.getByRole("button", { name: "LOG" });
+  const log = sheet.getByRole("button", { name: "Log" });
   assert.equal(await log.getAttribute("aria-expanded"), "false");
   assert.equal(await sheet.locator(".card-log").count(), 0);
   await log.click();
@@ -2539,7 +2705,7 @@ check("the summary shows GOAL, the stepper, DOING, WHERE and the list window at 
   // A new tool call rebuilds the card body; the LOG fold stays open and shows it.
   change(() => { world.sessions = [{ ...world.sessions[0], activity: { recent: [{ tool: "bash", detail: "npm test", at: Date.now() }, ...world.sessions[0].activity.recent] } }]; });
   await sheet.getByText("bash npm test").waitFor();
-  assert.equal(await sheet.getByRole("button", { name: "LOG" }).getAttribute("aria-expanded"), "true");
+  assert.equal(await sheet.getByRole("button", { name: "Log" }).getAttribute("aria-expanded"), "true");
   assert.equal(await sheet.locator(".card-log li").count(), 3);
 });
 
@@ -2598,7 +2764,7 @@ check("with the summary open at 390, 760 and 1440, state, step, tasks, context a
     assert.equal(await step.locator(".mode").textContent(), "FOC");
     assert.equal(await step.getAttribute("title"), "Focus");
     // WHERE is printed text: no element inside it has a border.
-    const where = summary.locator(".card-field", { hasText: "WHERE" });
+    const where = summary.locator(".card-field", { hasText: "Where" });
     assert.match(await where.textContent(), /✓PL ●EX ·RV.*tmp · ⎇ main/u);
     // The step's nodes are the stepper's, under the step's name, not WHERE's; they replace a lens summary too.
     assert.equal(await where.getByText("build").count(), 0);
@@ -2631,7 +2797,7 @@ check("WHERE shows a separator only between parts on one line, never at a line's
     await page.locator(".ro-summary").waitFor();
     if (width < 1440) await page.locator(".ro-summary").click();
     const summary = width < TABLET ? card(page) : host(page);
-    const where = summary.locator(".card-field", { hasText: "WHERE" });
+    const where = summary.locator(".card-field", { hasText: "Where" });
     await where.waitFor();
     // A separator shows only between parts on one line, never at a line's end or start, also when the stages wrap.
     for (const narrow of [undefined, "110px"]) {
@@ -3016,10 +3182,10 @@ check("↳N opens the subagent list; a child opens read only with its readout an
   await open(page, "/#/s/a");
   await page.getByText("Parent message").waitFor();
   await page.getByRole("button", { name: "2 running subagents" }).click();
-  await subs(page).getByText("RUNNING").waitFor();
+  await subs(page).getByText("Running").waitFor();
   assert.deepEqual(await subs(page).locator(".sub-row .title").allTextContents(), ["critic", "scout"], "OTHER folded at rest");
   await subs(page).getByText("review app.css against the spec").waitFor();
-  await subs(page).getByRole("button", { name: /OTHER/u }).click();
+  await subs(page).getByRole("button", { name: /Other/u }).click();
   await subs(page).getByText("old-scout").waitFor();
   await subs(page).getByText("critic").click();
   await page.waitForURL(/#\/s\/a\/a\/k1$/u);
@@ -3059,10 +3225,10 @@ check("SUB in the summary opens the list, with OTHER open when nothing runs; in 
   await page.setViewportSize({ width: 1180, height: 820 });
   await open(page, "/#/s/a");
   await page.locator(".ro-summary").click();
-  await page.locator(".card-host").getByRole("button", { name: /SUB/u }).click();
+  await page.locator(".card-host").getByRole("button", { name: /Sub/u }).click();
   // With nothing running, OTHER opens by itself.
   await subs(page).getByText("old-scout").waitFor();
-  assert.equal(await subs(page).getByRole("button", { name: /OTHER/u }).getAttribute("aria-expanded"), "true");
+  assert.equal(await subs(page).getByRole("button", { name: /Other/u }).getAttribute("aria-expanded"), "true");
   await subs(page).getByText("old-scout").click();
   await page.waitForURL(/#\/s\/a\/a\/k3$/u);
   await page.getByText("Read only").waitFor();
@@ -3077,8 +3243,8 @@ check("an archived parent shows its subagent count, but ↳N and SUB do not open
   assert.equal(await page.getByRole("button", { name: "2 running subagents" }).count(), 0);
   await page.locator(".ro-summary").click();
   await card(page).getByText("critic").waitFor();
-  assert.ok((await card(page).locator(".card-label").allTextContents()).includes("SUB"), "SUB stays as a label");
-  assert.equal(await card(page).getByRole("button", { name: /^SUB/u }).count(), 0);
+  assert.ok((await card(page).locator(".card-label").allTextContents()).includes("Sub"), "Sub stays as a label");
+  assert.equal(await card(page).getByRole("button", { name: /^Sub/u }).count(), 0);
 });
 
 check("muted on the readout, warning on its wash, and on-accent on accent read at 4.5:1 in both schemes", async (page) => {
@@ -3231,7 +3397,7 @@ check("a waiting subagent shows its request in its micro row and Waiting in the 
   change(() => { world.sessions = LIST_KIDS(); });
   await open(page, "/#/s/p");
   await page.getByRole("button", { name: "1 running subagents" }).click();
-  await subs(page).getByRole("button", { name: /OTHER/u }).click();
+  await subs(page).getByRole("button", { name: /Other/u }).click();
   assert.match(await subs(page).locator(".sub-row", { hasText: "asker" }).locator(".meta").textContent(), /^Waiting/u);
   assert.match(await subs(page).locator(".sub-row", { hasText: "helper-notes" }).locator(".meta").textContent(), /^Working/u);
 });
@@ -3657,7 +3823,7 @@ check("B, A, U, >, a and p act on the open session, do nothing while typing, and
     await palette(wide).waitFor({ state: "detached" });
     await wide.keyboard.press("B");
     await assertSoon(() => assert.equal(world.calls.at(-1), "backlog:a:pi-a"));
-    await wide.locator("#side").getByRole("button", { name: /^BACKLOG/u }).waitFor();
+    await wide.locator("#side").getByRole("button", { name: /^Backlog/u }).waitFor();
     await wide.waitForTimeout(300);
     await wide.keyboard.press("U");
     await assertSoon(() => assert.equal(world.calls.at(-1), "restore:a:pi-a:backlog:undefined"));
@@ -4017,10 +4183,10 @@ check("filters combine with AND across kinds and OR within one, show as chips wi
   assert.equal(await page.locator(".fleet-count").textContent(), "0/4 · 4 hidden");
   // Chips show in the palette field too, in the order applied, and Backspace in an empty field removes the last.
   await page.getByRole("button", { name: "Search" }).first().click();
-  assert.deepEqual(await palette(page).locator(".filter-chip").evaluateAll((chips) => chips.map((chip) => chip.textContent)), ["beta×", "gamma×", "Archived×"]);
+  assert.deepEqual(await palette(page).locator(".filter-chip").evaluateAll((chips) => chips.map((chip) => chip.textContent)), ["beta", "gamma", "Archived"]);
   assert.equal(await palItem(page, /^Lifecycle: Archived/u).locator(".pal-on").count(), 1, "applied filters are marked");
   await page.keyboard.press("Backspace");
-  assert.deepEqual(await palette(page).locator(".filter-chip").evaluateAll((chips) => chips.map((chip) => chip.textContent)), ["beta×", "gamma×"]);
+  assert.deepEqual(await palette(page).locator(".filter-chip").evaluateAll((chips) => chips.map((chip) => chip.textContent)), ["beta", "gamma"]);
   await page.keyboard.press("Escape");
   await assertSoon(async () => assert.deepEqual(await page.locator(".fleet-row .filter-chip").count(), 2));
 });
@@ -4115,7 +4281,7 @@ check("the margin summary's WHERE starts its rail on the label's line, with ever
   reset(MOCK_LIST());
   await page.setViewportSize({ width: 1440, height: 800 });
   await open(page, "/#/s/notes");
-  const where = host(page).locator(".card-field", { hasText: "WHERE" });
+  const where = host(page).locator(".card-field", { hasText: "Where" });
   await where.waitFor();
   const geo = await where.evaluate((field) => {
     const label = field.querySelector(".card-label").getBoundingClientRect();
@@ -4254,7 +4420,7 @@ check("S shows the board: lanes as columns from 1200 with counts and an empty la
     await wide.keyboard.press("S");
     await lanes(wide).first().waitFor();
     assert.equal(new URL(wide.url()).hash, "#/board");
-    assert.deepEqual(await laneHeads(wide), ["PLAN 1", "EXECUTE 2", "REVIEW 0", "OTHER ACTIVE 1"]);
+    assert.deepEqual(await laneHeads(wide), ["Plan 1", "Execute 2", "Review 0", "Other active 1"]);
     assert.equal(await wide.locator("#side").isVisible(), false, "the list pane hides while the board shows");
     // Columns across the width; the empty lane is narrower.
     const boxes = await lanes(wide).evaluateAll((all) => all.map((lane) => lane.getBoundingClientRect()));
@@ -4588,7 +4754,7 @@ check("F1: the summary's LOG, SUB and Details keys show their whole label at 390
       const lefts = [...root.querySelectorAll(".card-field")].filter((field) => !field.querySelector(".sub-key")).map((field) => Math.round(field.querySelector(".card-value").getBoundingClientRect().left));
       return { keys, lefts: [...new Set(lefts)] };
     });
-    assert.deepEqual(fit.keys, [["LOG ▸", true], ["SUB ›", true], ["Details ▸", true]], `whole keys at ${width}`);
+    assert.deepEqual(fit.keys, [["Log ▸", true], ["Sub ›", true], ["Details ▸", true]], `whole keys at ${width}`);
     assert.equal(fit.lefts.length, 1, `plain values align at ${width}: ${fit.lefts}`);
     if (process.env.SHOTS && width === 390) await page.waitForTimeout(500);
     if (process.env.SHOTS && width === 390) await page.screenshot({ path: join(process.env.SHOTS, "f1-summary-390.png") });
@@ -4705,10 +4871,10 @@ check("F5: the board's cards follow the list's filters, its chips remove them, a
   await palItem(page, /^Board/u).click();
   await lanes(page).first().waitFor();
   assert.deepEqual(await page.locator(".board .row .title").allTextContents(), ["Pick Format"]);
-  assert.deepEqual(await laneHeads(page), ["PL 0/1", "EX 1/2", "RV 0", "OTHER ACTIVE 0/1"]);
+  assert.deepEqual(await laneHeads(page), ["PL 0/1", "EX 1/2", "RV 0", "Other active 0/1"]);
   if (process.env.SHOTS) await page.screenshot({ path: join(process.env.SHOTS, "f5-board-900.png") });
   await page.locator(".view-band").getByRole("button", { name: "Remove Group: alpha" }).click();
-  await assertSoon(async () => assert.deepEqual(await laneHeads(page), ["PL 1", "EX 2", "RV 0", "OTHER ACTIVE 1"]));
+  await assertSoon(async () => assert.deepEqual(await laneHeads(page), ["PL 1", "EX 2", "RV 0", "Other active 1"]));
   assert.equal(await page.locator(".board .row").count(), 4);
   assert.equal(await page.locator(".view-band .filter-chip").count(), 0);
   // At 760 with three filters and repo grouping: the chips wrap under the keys, Close stays, and By repo is the list's only.
@@ -5027,7 +5193,7 @@ check("step nodes: every workflow step's row and summary fit at 390 and 1180 wit
     assert.equal(await asking.locator(".step-nodes").count(), 0);
     if (viewport.width > 600) assert.equal(await asking.locator(".head .step").textContent(), "EX");
     // QUIET is folded at rest; its row is the chat without a workflow.
-    await page.getByRole("button", { name: /QUIET/u }).click();
+    await page.getByRole("button", { name: /Quiet/u }).click();
     const open_ = page.locator(".row", { hasText: "Card Summary Idea" });
     assert.deepEqual([await open_.locator(".row-label").textContent(), await open_.locator(".row-value").textContent()], ["NEXT", "Compare the card fields against the plan data"]);
     assert.equal(await open_.locator(".step-nodes").count(), 0);
@@ -5122,9 +5288,9 @@ check("step nodes: an orchestrator's run leads its row and its summary shows eve
     });
     assert.equal(cut, false, `summary at ${viewport.width}`);
     // WHERE keeps no summary text: the nodes say it.
-    const where = await sheet.locator(".card-field", { hasText: "WHERE" }).textContent();
+    const where = await sheet.locator(".card-field", { hasText: "Where" }).textContent();
     // A lens-only run has no rail: WHERE names only the place.
-    assert.match(where, /^WHERE\s*tmp$/u);
+    assert.match(where, /^Where\s*tmp$/u);
     if (process.env.SHOTS) await page.screenshot({ path: join(process.env.SHOTS, `run-${viewport.width}.png`) });
     await page.keyboard.press("Escape");
   }
@@ -5145,7 +5311,7 @@ check("a board card shows its ticket line, the full stepper with the meter, coun
   const card = (title) => page.locator(".board .row", { has: page.locator(".title", { hasText: title }) });
   await card("Board card").locator(".step-nodes").waitFor();
   // Columns name the step in full.
-  assert.deepEqual(await laneHeads(page), ["PLAN 1", "EXECUTE 2", "REVIEW 0"]);
+  assert.deepEqual(await laneHeads(page), ["Plan 1", "Execute 2", "Review 0"]);
   const full = card("Board card");
   assert.equal(await full.locator(".ticket-line").textContent(), "web-012 · Board and summary");
   assert.deepEqual(await full.locator(".sp-node").allTextContents(), ["✓ Types", "◉ Render 3/7", "· Docs"]);
@@ -5163,8 +5329,8 @@ check("a board card shows its ticket line, the full stepper with the meter, coun
   // Stacked lanes keep the short, with the step's name for assistive tech and the pointer.
   await page.setViewportSize({ width: 900, height: 900 });
   await assertSoon(async () => assert.deepEqual(await laneHeads(page), ["PL 2", "EX 2", "RV 0"]));
-  assert.equal(await page.locator(".board .lane-name").nth(1).getAttribute("title"), "EXECUTE");
-  assert.equal(await page.locator(".board .lane-name").nth(1).getAttribute("aria-label"), "EXECUTE");
+  assert.equal(await page.locator(".board .lane-name").nth(1).getAttribute("title"), "Execute");
+  assert.equal(await page.locator(".board .lane-name").nth(1).getAttribute("aria-label"), "Execute");
   // Many columns: the meter wraps under the nodes with its unit rather than squeezing them or dropping.
   const many = Array.from({ length: 10 }, (_, index) => ({ id: `s${index}`, short: `S${index}`, label: `Step ${index}` }));
   change(() => { world.sessions = world.sessions.map((row) => row.workflow ? { ...row, workflow: { ...row.workflow, steps: many } } : row); });
@@ -5211,25 +5377,25 @@ check("the summary hides DONE under a ready request and NEXT under any request, 
     await card(page).locator(".card-body").waitFor();
   };
   await summary("rdy");
-  await assertSoon(async () => assert.deepEqual((await labels()).filter((label) => label === "DONE" || label === "NEXT"), []));
+  await assertSoon(async () => assert.deepEqual((await labels()).filter((label) => label === "Done" || label === "Next"), []));
   // The request clears with the summary open: both notes return.
   change(() => { world.sessions = world.sessions.map((row) => row.id === "rdy" ? { ...row, status: "idle", ...notes } : row); });
-  await assertSoon(async () => assert.deepEqual((await labels()).filter((label) => label === "DONE" || label === "NEXT"), ["DONE", "NEXT"]));
+  await assertSoon(async () => assert.deepEqual((await labels()).filter((label) => label === "Done" || label === "Next"), ["Done", "Next"]));
   await page.keyboard.press("Escape");
   await summary("ask");
-  await assertSoon(async () => assert.deepEqual((await labels()).filter((label) => label === "DONE" || label === "NEXT"), ["DONE"]));
+  await assertSoon(async () => assert.deepEqual((await labels()).filter((label) => label === "Done" || label === "Next"), ["Done"]));
   await page.keyboard.press("Escape");
   // A questionnaire the bridge holds is a question, even without the row's request.
   await summary("pq");
-  await assertSoon(async () => assert.deepEqual((await labels()).filter((label) => label === "DONE" || label === "NEXT"), ["DONE"]));
+  await assertSoon(async () => assert.deepEqual((await labels()).filter((label) => label === "Done" || label === "Next"), ["Done"]));
   world.pending.delete("pq");
-  await assertSoon(async () => assert.deepEqual((await labels()).filter((label) => label === "DONE" || label === "NEXT"), ["DONE", "NEXT"]));
+  await assertSoon(async () => assert.deepEqual((await labels()).filter((label) => label === "Done" || label === "Next"), ["Done", "Next"]));
   await page.keyboard.press("Escape");
   await summary("rdyq");
-  await assertSoon(async () => assert.deepEqual((await labels()).filter((label) => label === "DONE" || label === "NEXT"), ["DONE"]));
+  await assertSoon(async () => assert.deepEqual((await labels()).filter((label) => label === "Done" || label === "Next"), ["Done"]));
   await page.keyboard.press("Escape");
   await summary("think");
-  assert.equal(await card(page).locator(".card-field", { hasText: "NOW" }).locator(".card-value").textContent(), "Thinking…");
+  assert.equal(await card(page).locator(".card-field", { hasText: "Now" }).locator(".card-value").textContent(), "Thinking…");
   await page.keyboard.press("Escape");
   await summary("quiet");
   assert.equal(await card(page).locator(".notice").textContent(), "Idle 3h · nothing reported yet");
@@ -5315,15 +5481,15 @@ check("a folded ACTIVE or QUIET heading counts its unread sessions after its hid
   const needs = page.locator('.tier-head[data-tier="needs-you"]');
   await quiet.waitFor();
   // QUIET starts folded and names its unread session; ACTIVE is open, so its rows say it.
-  assert.match(await text(quiet), /^QUIET ?2 · ◐ 1 unread/u);
+  assert.match(await text(quiet), /^Quiet ?2 · ◐ 1 unread/u);
   assert.equal(await quiet.locator(".tier-count.request").textContent(), "◐ 1 unread");
   assert.doesNotMatch(await text(active), /unread/u);
   assert.doesNotMatch(await text(needs), /unread/u);
   // Folded ACTIVE shows it too, after its hidden child requests.
   await active.click();
-  await assertSoon(async () => assert.match(await text(active), /^ACTIVE ?2 · ◐ 1 unread/u));
+  await assertSoon(async () => assert.match(await text(active), /^Working ?2 · ◐ 1 unread/u));
   change(() => { world.sessions = world.sessions.map((row) => row.id === "ak" ? { ...row, status: "waiting", ...attention("blocked", "rak", "Which CDN?") } : row); });
-  await assertSoon(async () => assert.match(await text(active), /^ACTIVE ?2 · \?1 child · ◐ 1 unread/u));
+  await assertSoon(async () => assert.match(await text(active), /^Working ?2 · \?1 child · ◐ 1 unread/u));
   // Unfolded, the rows show their state and the cue goes.
   await active.click();
   await assertSoon(async () => assert.doesNotMatch(await text(active), /unread/u));
@@ -5343,7 +5509,7 @@ check("step nodes: an OTHER ACTIVE board card names its own step before its node
   reset([...STEP_FLEET(), session("alt", { title: "Other pipeline", group: "hub", status: "running", workflow: other })]);
   await page.setViewportSize({ width: 1200, height: 900 });
   await open(page, "/#/board");
-  const card = page.locator(".board .lane", { hasText: "OTHER ACTIVE" }).locator(".row", { hasText: "Other pipeline" });
+  const card = page.locator(".board .lane", { hasText: "Other active" }).locator(".row", { hasText: "Other pipeline" });
   await card.locator(".step-nodes").waitFor();
   assert.equal(await card.locator(".step-name.inline").textContent(), "SHIP");
   assert.deepEqual(await card.locator(".sp-node").allTextContents(), ["✓ pack", "◉ sign 1/2"]);
@@ -5378,14 +5544,20 @@ check("palette screenshots", async (page) => {
       ["actions-810", { width: 810, height: 1100 }, "/#/s/notes", async (themed) => { await themed.locator(".ro-summary").waitFor(); await themed.keyboard.press(`${MOD_KEY}+k`); await palItem(themed, /^Delete…/u).scrollIntoViewIfNeeded(); }],
       ["delete-390", VIEWPORT, "/#/s/notes", async (themed) => { await themed.locator(".chat-band").getByRole("button", { name: "Search" }).click(); await palItem(themed, /^Delete…/u).click(); }],
       ["group-810", { width: 810, height: 700 }, "/#/s/notes", async (themed) => { await themed.locator(".ro-summary").waitFor(); await themed.locator("#app .band-name").click(); await themed.keyboard.press("g"); }],
+      // Help with its keys on a desktop and its controls on a phone; New session with a repository chosen.
+      ["help-1440", { width: 1440, height: 900 }, "/#/s/notes", async (themed) => { await themed.locator(".ro-summary").waitFor(); await themed.locator("#app .band-name").click(); await themed.keyboard.press("?"); }],
+      ["help-390", VIEWPORT, "/", async (themed) => { await themed.getByRole("button", { name: "Notifications" }).click(); await themed.locator("dialog").getByRole("button", { name: "Help" }).click(); }],
+      ["new-390", VIEWPORT, "/", async (themed) => { await themed.getByRole("button", { name: "New session" }).click(); await themed.getByRole("radio", { name: /beta/u }).check(); }],
+      ["new-1440", { width: 1440, height: 900 }, "/#/s/notes", async (themed) => { await themed.locator("#side").getByRole("button", { name: "New session" }).click(); await themed.getByRole("radio", { name: /beta/u }).check(); }],
       ["rename-810", { width: 810, height: 700 }, "/#/s/notes", async (themed) => { await themed.locator(".ro-summary").waitFor(); await themed.locator("#app .band-name").click(); await themed.keyboard.press("R"); }],
     ]) {
       reset(MOCK_LIST());
-      const context = await page.context().browser().newContext({ viewport, colorScheme: scheme, hasTouch: name === "palette-390" });
+      const context = await page.context().browser().newContext({ viewport, colorScheme: scheme, hasTouch: ["palette-390", "help-390", "new-390"].includes(name) });
       const themed = await context.newPage();
       try {
         await open(themed, path);
-        await reply(themed).waitFor();
+        if (path === "/") await themed.locator(".tier-head").first().waitFor();
+        else await reply(themed).waitFor();
         await run(themed);
         await themed.waitForTimeout(400);
         await themed.screenshot({ path: join(process.env.SHOTS, `${name}-${scheme}.png`) });
@@ -5468,6 +5640,23 @@ check("view screenshots", async (page) => {
         await themed.screenshot({ path: join(process.env.SHOTS, `${name}-${scheme}.png`) });
       } finally { await context.close(); }
     }
+  }
+});
+
+// ---- session screenshots: `SHOTS=<dir> node scripts/web-check.mjs "session screenshots"` ----
+
+check("session screenshots", async (page) => {
+  if (!process.env.SHOTS) return;
+  for (const scheme of ["light", "dark"]) for (const [vp, n] of [[VIEWPORT, 390], [{ width: 1440, height: 900 }, 1440]]) {
+    reset([session("a", { status: "waiting", context: { version: 1, updatedAt: 10, attention: { requestId: "r1", kind: "ready", text: "Hub and Rules are installed from the branch.", recommendation: "Press q in the dashboard, run pi-hub, then /reload.", artifact: "/Users/me/work/agent-work/install.md" } } }), session("b", { status: "running" })]);
+    say("a", "user", "install it so I can test");
+    say("a", "assistant", "**To test**\n\n1. Press `q` in the dashboard, then run `pi-hub`.\n2. Run `/reload` in each session.\n\n```\nnpm test\n```");
+    const context = await page.context().browser().newContext({ viewport: vp, colorScheme: scheme, hasTouch: n === 390 });
+    const p = await context.newPage();
+    await open(p, "/#/s/a");
+    await p.locator(".block").waitFor(); await p.waitForTimeout(300);
+    await p.screenshot({ path: join(process.env.SHOTS, `session-${n}-${scheme}.png`) });
+    await context.close();
   }
 });
 
