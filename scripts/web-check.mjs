@@ -329,7 +329,7 @@ check("the session's form shows one question at a time and sends the same answer
   reset([session("ask", { status: "waiting", ...attention("question", "r1", "Three questions") })]);
   world.pending.set("ask", [{ toolCallId: "call-3", params: { questions: THREE } }]);
   await open(page, "/#/s/ask");
-  const form = page.locator("#app .qform");
+  const form = page.locator("#app :is(.qform, .dock-form)");
   await form.getByText("Question 1 of 3 · Layout").waitFor();
   assert.equal(await form.locator(".question").count(), 1, "one question at a time");
   // Full option labels and descriptions; choosing does not move on.
@@ -377,7 +377,7 @@ check("a single question has no pager, only Send answer, which needs a choice fi
   reset([session("ask", { status: "waiting", ...attention("question", "r1", "Which layout?") })]);
   world.pending.set("ask", [QUESTION]);
   await open(page, "/#/s/ask");
-  const form = page.locator("#app .qform");
+  const form = page.locator("#app :is(.qform, .dock-form)");
   const send = form.getByRole("button", { name: "Send answer" });
   await send.waitFor();
   assert.equal(await form.locator(".q-marks").count(), 0, "no progress marks");
@@ -2239,7 +2239,7 @@ check("on touch the form has a note and no key hints, and Enter in its typed ans
   reset([session("ask", { status: "waiting", ...attention("question", "r1", "Which layout?") })]);
   world.pending.set("ask", [QUESTION]);
   await open(page, "/#/s/ask");
-  const form = page.locator("#app .qform");
+  const form = page.locator("#app :is(.qform, .dock-form)");
   await form.getByRole("button", { name: "Add a note" }).click();
   await form.getByLabel("Note").fill("only a note");
   assert.equal(await form.getByRole("button", { name: "Send answer" }).isDisabled(), true, "a note is not an answer");
@@ -2641,7 +2641,8 @@ check("each screen fills at most one control with the accent, by precedence", as
   world.pending.set("ask2", [QUESTION]);
   await open(page, "/#/s/ask2");
   await page.getByRole("radio").first().waitFor();
-  await assertSoon(async () => assert.deepEqual(await filled(page), ["Send"], "question not yet answered"));
+  // On a phone the form's key docks and the composer hides: nothing is filled until the form can send.
+  await assertSoon(async () => assert.deepEqual(await filled(page), [], "question not yet answered"));
   await page.getByRole("radio").first().check();
   await assertSoon(async () => assert.deepEqual(await filled(page), ["Send answer"], "question session"));
   // A paged form: Next question takes the fill from the first question on.
@@ -2732,8 +2733,9 @@ check("band buttons are icons from one SVG set", async (page) => {
   reset([session("a")]);
   await open(page);
   await page.locator(".band-title").waitFor();
+  // Below 760 Search and New sit in the list's dock: the same icon set.
   for (const name of ["Search", "New session", "Notifications"]) {
-    const button = page.locator(".band").getByRole("button", { name, exact: true });
+    const button = page.locator(".band, .list-dock").getByRole("button", { name, exact: true });
     assert.equal(await button.locator("svg").count(), 1, `${name} has an icon`);
     assert.equal((await button.textContent()).trim(), "", `${name} has no text glyph`);
   }
@@ -3557,7 +3559,7 @@ check("a palette session entry, the next request and a board card each stamp onc
   await palItem(page, /Billing/u).click();
   await page.locator(".band-name", { hasText: "Billing" }).waitFor();
   await assertSoon(() => assert.deepEqual(world.opens, ["b:pi-b"]));
-  await press(page, page.locator(".chat-band .next-request"));
+  await press(page, sessionBar(page).getByRole("button", { name: /^Next request/u }));
   await page.locator(".band-name", { hasText: "First ask" }).waitFor();
   await assertSoon(() => assert.deepEqual(world.opens, ["b:pi-b", "q:pi-q"]));
 
@@ -3957,7 +3959,7 @@ check("a reply draft, a typed answer, a chosen option and a note survive a reloa
   reset([ASK("q", "Asker"), session("a", { title: "Writer" })]);
   world.pending.set("q", [TWO_Q("q")]);
   await open(page, "/#/s/q");
-  const card = page.locator("#app .qform");
+  const card = page.locator("#app :is(.qform, .dock-form)");
   await card.getByRole("radio", { name: /Beta/u }).check();
   await card.getByRole("button", { name: "Next question" }).click();
   await card.getByText("Question 2 of 2 · More").waitFor();
@@ -5636,11 +5638,112 @@ check("F9: at 390 a subagent's read-only view shows a name like helper-notes who
   await page.locator(".chat-band").getByRole("button", { name: "Search" }).click();
   await palItem(page, /^Next request/u).click();
   await page.waitForFunction(() => /^#\/s\/(pick|one)$/u.test(location.hash));
-  // A normal conversation at 390 keeps the key, and a subagent's view keeps it from 760.
-  await page.locator(".chat-band .next-request").waitFor({ state: "visible" });
+  // A normal conversation at 390 has the key in its dock, and a subagent's view keeps the band key from 760.
+  await sessionBar(page).getByRole("button", { name: /^Next request/u }).waitFor();
   await page.setViewportSize({ width: 760, height: 900 });
   await open(page, "/#/s/notes/a/helper");
   await page.locator(".chat-band .next-request").waitFor({ state: "visible" });
+});
+
+// ---- phone flow (web-quiet-005) ----
+
+const listDock = (page) => page.locator(".list-dock");
+const sessionBar = (page) => page.locator(".dock .dock-bar");
+const boxOf = (locator) => locator.evaluate((el) => { const r = el.getBoundingClientRect(); return [Math.round(r.width), Math.round(r.height)]; });
+
+check("phone dock: the list's Search, Next request and New sit in a bottom dock below 760, in the band from 760", async (page) => {
+  reset([...Array.from({ length: 14 }, (_, index) => session(`s${index}`, { status: "running" })),
+    session("q1", { title: "First ask", status: "waiting", ...attention("ready", "r1", "One") }), session("q2", { title: "Second ask", status: "waiting", ...attention("blocked", "r2", "Two") })]);
+  await open(page);
+  const dock = listDock(page);
+  const next = dock.getByRole("button", { name: "Next request · 2" });
+  await next.waitFor();
+  for (const key of [dock.getByRole("button", { name: "Search" }), next, dock.getByRole("button", { name: "New session" })]) {
+    const [width, height] = await boxOf(key);
+    assert.ok(width >= 44 && height >= 44, `dock key box ${width}x${height}`);
+  }
+  for (const name of ["Search", "New session"]) assert.equal(await page.locator(".list-band").getByRole("button", { name }).count(), 0, `no ${name} in the band below 760`);
+  await page.locator(".list-band").getByRole("button", { name: "Notifications" }).waitFor();
+  // The last row scrolls clear of the dock.
+  await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+  await page.waitForTimeout(150);
+  const [rowBottom, dockTop] = await page.evaluate(() => [[...document.querySelectorAll("main.list .row")].at(-1).getBoundingClientRect().bottom, document.querySelector(".list-dock").getBoundingClientRect().top]);
+  assert.ok(rowBottom <= dockTop + 0.5, `the last row ends at ${rowBottom}, under the dock at ${dockTop}`);
+  // Next request opens the first request; the palette opens from the dock's Search.
+  // Blocked sorts before ready in Needs you.
+  await next.click();
+  await page.waitForURL(/#\/s\/q2$/u);
+  await page.goBack();
+  await listDock(page).getByRole("button", { name: "Search" }).click();
+  await palette(page).waitFor();
+  await page.keyboard.press("Escape");
+  await palette(page).waitFor({ state: "detached" });
+  // With no request the dock holds Search and New only.
+  change(() => { world.sessions = world.sessions.filter((row) => !row.context); });
+  await assertSoon(async () => assert.equal(await dock.getByRole("button", { name: /Next request/u }).count(), 0));
+  assert.equal(await dock.getByRole("button").count(), 2);
+  // From 760 nothing moves: no dock, and the band has its keys.
+  await page.setViewportSize({ width: TABLET, height: 900 });
+  await assertSoon(async () => assert.equal(await dock.isVisible(), false));
+  for (const name of ["Search", "New session"]) await page.locator(".list-band").getByRole("button", { name }).waitFor();
+});
+
+check("phone dock: on a session the next-request key is in the dock, not the band, and opens the next request", async (page) => {
+  reset([session("a"), session("q1", { title: "First ask", status: "waiting", ...attention("ready", "r1", "One") }), session("q2", { title: "Second ask", status: "waiting", ...attention("ready", "r2", "Two") })]);
+  await open(page, "/#/s/a");
+  const next = sessionBar(page).getByRole("button", { name: "Next request, 2 waiting" });
+  await next.waitFor();
+  assert.equal(await next.textContent(), "Next · 2");
+  assert.ok((await boxOf(next))[1] >= 44);
+  assert.equal(await page.locator(".chat-band .next-request").isVisible(), false, "no band key below 760");
+  assert.deepEqual(await filled(page), ["Send"], "the dock's Next is never filled");
+  await next.click();
+  await page.waitForURL(/#\/s\/q1$/u);
+  await sessionBar(page).getByRole("button", { name: "Next request, 1 waiting" }).waitFor();
+  // Without a bridge the composer is absent; the key stays.
+  change(() => { world.sessions = world.sessions.map((row) => row.id === "q1" ? { ...row, status: "stopped" } : row); });
+  await page.getByRole("button", { name: "Resume" }).waitFor();
+  await sessionBar(page).getByRole("button", { name: "Next request, 1 waiting" }).waitFor();
+  // From 760 the band keeps it and the dock has no bar.
+  await page.setViewportSize({ width: TABLET, height: 900 });
+  await page.locator(".chat-band .next-request").waitFor({ state: "visible" });
+  assert.equal(await sessionBar(page).isVisible(), false);
+});
+
+check("phone dock: a multi-question form docks its key with a count, hides the composer, and Reply instead / Answer instead switch", async (page) => {
+  reset([session("ask", { status: "waiting", ...attention("question", "r1", "Three questions") })]);
+  world.pending.set("ask", [{ toolCallId: "call-3", params: { questions: THREE } }]);
+  await open(page, "/#/s/ask");
+  const dock = page.locator(".dock");
+  const nextQ = dock.getByRole("button", { name: "Next question" });
+  await nextQ.waitFor();
+  await dock.getByText("0 of 3 answered").waitFor();
+  assert.equal(await page.locator(".transcript .qform").getByRole("button", { name: "Next question" }).count(), 0, "the key is not inline");
+  assert.equal(await reply(page).isVisible(), false, "the composer hides while the form is docked");
+  assert.deepEqual(await filled(page), ["Next question"]);
+  await page.locator(".qform").getByRole("radio", { name: /Bubbles/u }).check();
+  await dock.getByText("1 of 3 answered").waitFor();
+  await nextQ.click();
+  await page.locator(".qform").getByText("Question 2 of 3 · Extras").waitFor();
+  await dock.getByRole("button", { name: "Back" }).waitFor();
+  // Reply instead: the composer returns, the form's keys go inline, and the draft is kept.
+  await sessionBar(page).getByRole("button", { name: "Reply instead" }).click();
+  await reply(page).waitFor();
+  await reply(page).fill("a draft");
+  await page.locator(".transcript .qform").getByRole("button", { name: "Next question" }).waitFor();
+  assert.equal(await dock.getByRole("button", { name: "Next question" }).count(), 0);
+  await sessionBar(page).getByRole("button", { name: "Answer instead" }).click();
+  await nextQ.waitFor();
+  assert.equal(await reply(page).isVisible(), false);
+  await page.locator(".qform").getByText("Question 2 of 3 · Extras").waitFor();
+  await page.locator(".qform").getByRole("button", { name: "Back" }).or(dock.getByRole("button", { name: "Back" })).first().click();
+  assert.equal(await page.locator(".qform").getByRole("radio", { name: /Bubbles/u }).isChecked(), true, "the choice is kept");
+  await sessionBar(page).getByRole("button", { name: "Reply instead" }).click();
+  assert.equal(await reply(page).inputValue(), "a draft", "the draft is kept");
+  // From 760 the row stays inline and the composer shows.
+  await page.setViewportSize({ width: TABLET, height: 900 });
+  await page.locator(".transcript .qform").getByRole("button", { name: "Next question" }).waitFor();
+  await reply(page).waitFor();
 });
 
 // ---- list screenshots: `SHOTS=<dir> node scripts/web-check.mjs "list screenshots"` ----

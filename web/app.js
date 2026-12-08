@@ -64,6 +64,7 @@ const state = {
   asks: new Map(),             // session id -> a question row's questionnaire read: { requestId, piSessionId, instanceId, interaction?, request? }
   spent: new Set(),            // "id:requestId" answered or marked read here, until the snapshot drops it; page memory
   activeForms: new Map(),      // "id:piSessionId" -> the toolCallId of the questionnaire shown open; page memory
+  replyInstead: new Set(),     // "id:toolCallId" forms a phone reader set aside with Reply instead; page memory
   paneHeld: undefined,         // the right pane's request the reader is working on: { id, piSessionId, requestId }; page memory
   carried: undefined,          // an act-and-advance receipt shown on its destination: { from, to } (to is a session id or "pane")
   forms: new Map(),            // "id:piSessionId:toolCallId" -> per-question { option, selected:Set, text, notes }; mirrored to sessionStorage
@@ -1228,14 +1229,15 @@ function showTier(root, tier) {
  */
 function syncListView(root) {
   const snapshot = state.snapshot;
-  const band = h("header", { class: "band" },
+  const band = h("header", { class: "band list-band" },
     h("div", { class: "band-row" },
       h("h1", { class: "band-title" }, "Hub"),
       viewTabs("inbox"),
       h("span", { class: "band-fill" }),
       sideToggle(),
-      h("button", { class: "icon-btn find", type: "button", "aria-label": "Search", title: `All actions (${MOD}K)`, onclick: () => openPalette() }, icon("search")),
-      h("button", { class: "icon-btn", type: "button", "aria-label": "New session", disabled: state.stale, onclick: openNewSession }, icon("plus")),
+      // Below 760 these two live in the list's bottom dock (`listDock()`).
+      h("button", { class: "icon-btn find wide-only", type: "button", "aria-label": "Search", title: `All actions (${MOD}K)`, onclick: () => openPalette() }, icon("search")),
+      h("button", { class: "icon-btn wide-only", type: "button", "aria-label": "New session", disabled: state.stale, onclick: openNewSession }, icon("plus")),
       connection(true),
       h("button", { class: "icon-btn", type: "button", "aria-label": "Notifications", onclick: openSettings }, icon("bell"))),
     fleetMeter(root, snapshot?.limits),
@@ -1245,6 +1247,7 @@ function syncListView(root) {
     ["list-band", [band.outerHTML, ...state.filters], () => band],
     ["list", "list", () => h("main", { class: "list" })],
     ["list-foot", state.stale, keyFooter],
+    ["list-dock", JSON.stringify([requestRows().length, state.stale]), listDock],
   ]);
   const list = root.hubParts.get("list").el;
   const sections = listSections();
@@ -1300,6 +1303,18 @@ function syncListView(root) {
     });
   }
   return rebuilt;
+}
+
+/**
+ * Below 760 (CSS) the list's thumb row: Search, `Next request · N` while requests exist, New. From 760 the band holds
+ * Search and New, and `]` or the key footer the next request.
+ */
+function listDock() {
+  const count = requestRows().length;
+  return h("nav", { class: "list-dock", "aria-label": "List keys" },
+    h("button", { class: "icon-btn find", type: "button", "aria-label": "Search", onclick: () => openPalette() }, icon("search")),
+    count ? h("button", { class: "btn next-key", type: "button", onclick: openNextRequest }, `Next request · ${count}`) : h("span", { class: "band-fill" }),
+    h("button", { class: "icon-btn", type: "button", "aria-label": "New session", disabled: state.stale, onclick: openNewSession }, icon("plus")));
 }
 
 /** The dashboard's keycap footer at the foot of the list, with a fine pointer from 1200 wide (CSS). A click is the key. */
@@ -1414,6 +1429,7 @@ function questionForm(session, request, requestId) {
       option.preview && h("pre", { class: "preview" }, option.preview)), optionIndex < 9 && hint(String(optionIndex + 1)));
   });
   const typedRow = h("span", { class: "typed" }, typed, hint("t"));
+  const progress = h("span", { class: "q-count", "aria-hidden": "true" });
   const marks = h("span", { class: "q-marks", "aria-hidden": "true" });
   const tally = h("span", { class: "sr" });
   const noteOpen = Boolean(entry.notes) || Boolean(entry.noteOpen);
@@ -1422,6 +1438,10 @@ function questionForm(session, request, requestId) {
         // A held Enter that moved focus here sends nothing.
         onkeydown: (event) => { if (event.repeat && event.key === "Enter") event.preventDefault(); }, onclick: send }, count === 1 ? "Send answer" : "Send answers")
     : h("button", { class: "btn primary", type: "button", disabled: busy, "data-focus": `next:${base}`, onclick: () => go(at + 1) }, "Next question");
+  submit.classList.add("form-key");
+  const sendRow = h("span", { class: "q-send", "data-answer": "" },
+    at > 0 && h("button", { class: "btn quiet q-back", type: "button", disabled: busy, "data-focus": `back:${base}`, onclick: () => go(at - 1) }, "Back"),
+    count > 1 && progress, submit);
   root = h("div", { class: "qform", "data-answer": "", onkeydown: keys },
     h("section", { class: "question", "data-question": String(at) },
       h("div", { class: "q-head" },
@@ -1435,8 +1455,8 @@ function questionForm(session, request, requestId) {
       question.catchAll ? [...options.slice(0, -1), catchAllRow(options.at(-1), typedRow)] : [...options, typedRow],
       noteOpen && noteField(entry, `note:${base}:${at}`)),
     h("div", { class: "q-foot" },
-      at > 0 && h("button", { class: "btn quiet q-back", type: "button", disabled: busy, "data-focus": `back:${base}`, onclick: () => go(at - 1) }, "Back"),
-      submit,
+      // Back, the count and the form's key: one group, which a phone docks at the screen's foot (`renderDetail()`).
+      sendRow,
       !noteOpen && h("button", { class: "link-btn q-note", type: "button", "data-focus": `note:${base}:${at}:open`, onclick: () => { entry.noteOpen = true; render(false); focusKey(`note:${base}:${at}`); } }, "Add a note", hint("n")),
       h("span", { class: "grow" }),
       h("span", { class: "q-keys", "aria-hidden": "true" }, hint(`1–${Math.min(9, question.options.length)}`), " choose · ", hint("Enter"), last ? " send" : " next")));
@@ -1445,11 +1465,16 @@ function questionForm(session, request, requestId) {
     const done = request.questions.map((item, index) => answered(item, form[index]));
     marks.replaceChildren(...done.map((isDone, index) => h("span", { class: `q-mark${index === at ? " now" : isDone ? " done" : ""}` }, index === at ? "●" : isDone ? "✓" : "○")));
     tally.textContent = `${done.filter(Boolean).length} of ${count} answered`;
+    progress.textContent = tally.textContent;
     inputs.forEach((input, index) => { input.checked = question.multiSelect ? entry.selected.has(index) : entry.option === index; });
     if (typed.value !== entry.text) typed.value = entry.text;
     if (last) submit.disabled = busy || !answersFor(request, form);
   };
   root.hubPatch();
+  root.hubSend = sendRow;
+  root.hubPage = at;
+  root.dataset.tool = request.toolCallId;
+  root.hubFoot = root.querySelector(".q-foot");
   return root;
 }
 
@@ -1767,6 +1792,41 @@ function composer(session, interaction, blocked, keys) {
 }
 
 /**
+ * Below 760 a session's dock owns its thumb keys: the open form's Back, count and key docked at the foot with the
+ * composer hidden, `Reply instead` / `Answer instead` to switch between them (the page, answers, notes and the reply
+ * draft stay), and `Next · N` for the other requests. From 760 the form's row stays inline and the band holds `?N ›`.
+ */
+function syncDockBar(dock, body, session, open) {
+  const form = body.querySelector(".block .qform");
+  const phone = !pad.matches;
+  const formId = form && `${session.id}:${form.dataset.tool}`;
+  const replying = Boolean(form) && state.replyInstead.has(formId);
+  const docked = phone && Boolean(form) && !(open && replying);
+  const slot = dock.hubParts.get("form").el;
+  if (docked) { if (form.hubSend.parentElement !== slot) slot.replaceChildren(form.hubSend); }
+  else {
+    slot.replaceChildren();
+    if (form && form.hubSend.parentElement !== form.hubFoot) form.hubFoot.prepend(form.hubSend);
+  }
+  const compose = dock.hubParts.get("composer")?.el;
+  if (compose) compose.hidden = docked;
+  const others = requestRows().filter((row) => row.id !== session.id).length;
+  const mode = phone && form && open ? (docked ? "Reply instead" : "Answer instead") : undefined;
+  const toggle = () => {
+    if (docked) state.replyInstead.add(formId); else state.replyInstead.delete(formId);
+    render(false);
+    if (docked) dock.querySelector("textarea")?.focus();
+    else focusChoiceOf(formId, form.hubPage);
+  };
+  sync(dock.hubParts.get("bar").el, [
+    ["mode", mode ?? "", mode && (() => h("button", { class: "link-btn mode-key", type: "button", onclick: toggle }, mode))],
+    ["fill", "", () => h("span", { class: "band-fill" })],
+    ["next", String(others), phone && others > 0 && (() => h("button", { class: "btn next-key", type: "button", "aria-label": `Next request, ${others} waiting`, title: "Next request (])", onclick: openNextRequest }, `Next · ${others}`))],
+  ]);
+  dock.hubParts.get("bar").el.hidden = !mode && !(phone && others > 0);
+}
+
+/**
  * A press on any dock button keeps focus where it is. The step chips show only while the reply box has focus, so a
  * press that moved focus would shrink the dock and move the button away before release. Keys still work.
  */
@@ -2065,7 +2125,7 @@ function renderDetail() {
     ["card", "card", pad.matches && detail.data.card && (() => h("aside", { class: "card-host", tabIndex: -1, "aria-label": "Session summary" }))],
     ["body", "body", () => h("main", { class: "detail transcript" })], ["dock", "dock", () => { const dock = h("footer", { class: "dock", onpointerdown: keepDockFocus }); dock.hubStrip = chipStrip(); return dock; }]]);
   syncReadout(app.hubParts.get("band").el.querySelector(".readout"), session, detail.data.card, detail.id, !parent);
-  // The other sessions' requests: `?N ›` opens the next one, as `]` does.
+  // The other sessions' requests: `?N ›` opens the next one, as `]` does. Below 760 the dock's `Next · N` replaces it.
   const others = requestRows().filter((row) => row.id !== route()).length;
   sync(app.hubParts.get("band").el.querySelector(".next-slot"), [["next", String(others), others > 0 && (() => h("button", { class: "next-request", type: "button",
     "aria-label": `Next request, ${others} waiting`, title: "Next request (])", onclick: openNextRequest }, h("span", { class: "key-face" }, `?${others} ›`)))]]);
@@ -2203,8 +2263,12 @@ function renderDetail() {
           h("button", { class: "send primary", type: "button", disabled: blocked, onclick: () => write(session, "resume", { piSessionId: session.piSessionId }) }, "Resume"))
       // A starting session gets its bridge in a moment; nothing to do but wait.
       : h("p", { class: "notice" }, session.status === "starting" ? "Session is starting…" : `${unavailable ?? "Session is not running"}. Open it in the terminal dashboard.`))],
+    // Below 760: the reply-or-answer switch at the left, the other requests' Next at the right; none when neither applies.
+    ["bar", "bar", () => h("div", { class: "dock-bar" })],
+    ["form", "form", () => h("div", { class: "dock-form" })],
     ["composer", `${draftKey(session)}:${session.instanceId}`, open && (() => composer(session, interaction, blocked, strip))],
   ]);
+  syncDockBar(dock, body, session, open);
   const chipsKey = JSON.stringify([blocked, next, shortcuts]);
   if (strip.hubKey !== chipsKey) {
     strip.hubKey = chipsKey;

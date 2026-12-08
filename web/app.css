@@ -81,7 +81,7 @@ button { cursor: pointer; }
 :is(.btn, .send).primary:not(:disabled) { background: var(--fill-bg); border-color: var(--fill-edge); color: var(--fill-text); font-weight: 600; }
 :is(.btn, .send).primary:active:not(:disabled) { background: var(--fill-press, var(--fill-bg)); }
 body:has(dialog[open]) :is(#side, #stage) :is(.btn, .send).primary,
-#app:has(.qform .primary:not(:disabled)) .dock :is(.btn, .send).primary {
+#app:has(:is(.qform, .dock-form) .form-key:not(:disabled)) .dock .send.primary {
   --fill-bg: transparent; --fill-edge: var(--edge); --fill-text: var(--text); --fill-hover: var(--hover); --fill-press: var(--press);
 }
 /* Its own rule: a browser without popovers drops only this one. */
@@ -227,7 +227,6 @@ kbd {
 /* A subagent's name gives way last: its parent's crumb shrinks first, the name keeps at most the whole row. */
 .band-name-row:has(> .crumb) .band-name { flex: none; max-width: 100%; }
 /* Below 760 a subagent's band gives the next-request key's room to the two names; the palette keeps Next request. */
-@media (max-width: 759px) { .next-slot.in-child { display: none; } }
 .band-name-row > .crumb { flex: 0 1 auto; min-width: 0; display: flex; }
 .crumb-sep { flex: none; white-space: pre; }
 .crumb-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -1081,3 +1080,31 @@ body.view-board #app { max-width: none; }
 
 /* Details in the summary: a quiet key, then one muted line. */
 .details-key, .log-key { white-space: nowrap; }
+
+/* Phone thumb rows (below 760). The list: Search, Next request while requests exist, New, in a bar at the foot that
+   stays in the flow, so the last row scrolls clear of it. A session: one 44px bar above the composer or the docked form,
+   with Reply instead / Answer instead at the left and Next · N at the right. From 760 none of them shows. */
+.list-dock {
+  position: sticky; bottom: 0; z-index: 2; display: flex; align-items: center; gap: var(--s2);
+  padding: var(--s2) calc(var(--safe-r) + var(--s3)) max(var(--safe-b), var(--s2)) calc(var(--safe-l) + var(--s3));
+  background: var(--band); border-top: var(--hairline) solid var(--rule);
+}
+.list-dock > .band-fill { flex: 1; }
+.next-key { flex: 0 1 auto; min-width: 0; border-color: var(--warning); color: var(--warning); font-weight: 600; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.list-dock .next-key { flex: 1; }
+.dock-bar { display: flex; align-items: center; gap: var(--s2); min-height: var(--tap); }
+.dock-bar[hidden], .dock-form:empty, .compose[hidden] { display: none; }
+.dock-bar .next-key { padding: 0 var(--s3); }
+.mode-key { padding: 0 var(--s1); font-weight: 500; }
+.q-send { display: contents; }
+.q-count { color: var(--muted); font-size: var(--t-sm); white-space: nowrap; }
+.qform .q-count { display: none; }
+.dock-form .q-send { display: flex; align-items: center; gap: var(--s2); }
+.dock-form .q-count { margin-right: auto; }
+.dock-form .form-key { flex: 0 1 auto; justify-content: center; }
+@media (max-width: 759px) {
+  .wide-only, .chat-band .next-slot { display: none; }
+}
+@media (min-width: 760px) {
+  .list-dock, .dock-bar { display: none; }
+}

@@ -64,8 +64,8 @@ Scope limits: no offline cache or service-worker change, no swipe actions on row
 
 ### Phase 1: Docks
 
-- [ ] Failing web checks at 390 with touch: (a) the list shows a bottom dock with Search, `Next request · 2` and New, each with a 44px box, and the top band has no search or new key; at 760 the dock is absent and the band has them; with no requests the dock has no Next key; the last row is not covered; (b) on a session the Next key is in the dock, not the band, and opens the next request; (c) with a 3-question form the `Next question` key is docked with `0 of 3 answered`, the composer is hidden, `Reply instead` shows it.
-- [ ] Implement 1–3.
+- [x] Failing web checks at 390 with touch: (a) the list shows a bottom dock with Search, `Next request · 2` and New, each with a 44px box, and the top band has no search or new key; at 760 the dock is absent and the band has them; with no requests the dock has no Next key; the last row is not covered; (b) on a session the Next key is in the dock, not the band, and opens the next request; (c) with a 3-question form the `Next question` key is docked with `0 of 3 answered`, the composer is hidden, `Reply instead` shows it.
+- [x] Implement 1–3.
 
 ### Phase 2: Sheets
 
@@ -91,6 +91,14 @@ Scope limits: no offline cache or service-worker change, no swipe actions on row
 - [ ] A failed or slow read shows a reason and a working Retry. (g)
 - [ ] At 200% text size the list and session do not scroll sideways and the session title stays visible. (h)
 - [ ] `npm test` and `npm run test:web` pass.
+
+## Execution Notes
+
+- Session dock (parent decision): one 44px bar above the composer or docked form; `Reply instead` / `Answer instead` at the left, `Next · N` at the right; no bar when neither applies.
+- The form's Back, `N of M answered` and its key are one group (`.q-send`) that `syncDockBar()` moves between the form's foot and the dock; one form renderer, no copy. A single-question form docks its `Send answer` too (plainest: one rule for every form).
+- `Reply instead` is page memory per questionnaire (`state.replyInstead`); the form state and the draft were already kept.
+- On a phone with a form docked, nothing is filled until the form can send (Send is hidden with the composer); the one-filled check was updated to say so.
+- Old checks that found the form keys inside `.qform` at 390, or the band's Search and `?N ›` at 390, now look in the dock; their assertions are unchanged.
 
 ## Discovered Work
 
