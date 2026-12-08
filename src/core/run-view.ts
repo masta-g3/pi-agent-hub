@@ -113,8 +113,8 @@ export function runView(run: WorkflowLensRun, now: number, runners: ReadonlyMap<
   });
   const done = tickets.filter((ticket) => ticket.kind === "done").length;
   const active = tickets.filter((ticket) => ticket.kind === "active");
-  // Longest over its own limit among stalled tickets, so a long execute does not hide a stuck review; else the longest open.
-  const pressure = (ticket: RunTicketView) => (ticket.inStepMs ?? 0) / limits[ticket.step!]!;
+  // Longest past its own limit among stalled tickets, so a long execute does not hide a stuck review; else the longest open.
+  const pressure = (ticket: RunTicketView) => (ticket.inStepMs ?? 0) - limits[ticket.step!]! * 60_000;
   const stalled = active.filter((ticket) => ticket.stalled).sort((a, b) => pressure(b) - pressure(a))[0];
   const slowest = [...active].sort((a, b) => (b.inStepMs ?? -1) - (a.inStepMs ?? -1))[0];
   const parked = tickets.find((ticket) => ticket.kind === "parked");

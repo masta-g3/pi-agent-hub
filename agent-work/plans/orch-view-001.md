@@ -99,12 +99,18 @@ const rank = (step?: string) => { const i = step ? order.indexOf(step) : -1; ret
 - [x] Rendering the live fleet with the branch build at 50, 80 and 131 columns and the board at 140 keeps every line inside the pane. *(Phase 3 width check.)*
 - [x] One PR per repository targets `main`. *(Phase 4; `gh pr view`.)*
 
+## Review
+
+- Code critic, four passes. Fixed: TICKETS id column squeezing step and time; board and pin workspace still drawing the old run stepper; stalled ranking by ratio instead of time past the limit; gauge capped at 12 cells; share gauge hiding a kind or overflowing its room; BLOCKED id hiding the blocker; step labels cut to 3 cells; card PR tag cut mid-word. Final pass: LGTM.
+
 ## Discovered Work
 
 - Workflow sessions: badge, gauge, time in step and stall for every workflow step; Rules stamps `stepSince` (next ticket).
 - Web parity for the orchestrator display and the workflow-session version (separate ticket).
 
 ## Reflection Candidates
+
+- `test/repo-picker.test.ts` "repo picker browses into folders, goes up, and selects a folder" failed once in a full `npm test` run (picked `api` instead of `web`) and passed 5 times alone: a flaky test under load.
 
 - `AGENTS.md` dashboard rules: the orchestrator badge replaces the muted marker; stalls are display-only.
 - `docs/FEATURES.md` orchestrator section already updated; recheck after Phase 1.

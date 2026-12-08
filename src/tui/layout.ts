@@ -6,6 +6,7 @@ import { plainTerminalText } from "../core/terminal-text.js";
 import { rowLead } from "../core/row-lead.js";
 import { activityLabel, fitRun, fitStepper, runParts, workflowStepper, type StepperPart } from "../core/stepper.js";
 import { gaugeOrder, inStepLabel, type RunTicketView, type RunView } from "../core/run-view.js";
+import { RUN_STEP_MAX } from "../core/heartbeat.js";
 import type { SessionAction, WorkflowLens, WorkflowLensRun, WorkflowLensState, WorkflowModeDisplay, WorkflowRuntimeSnapshot } from "../core/types.js";
 import { alwaysExpanded, type CockpitTier, type RenderModel, type RenderSession, type RenderWorkspace } from "./render-model.js";
 import { ageLabel } from "./age.js";
@@ -1680,7 +1681,8 @@ function boardRunRecap(session: RenderSession, room: number, styles: LayoutStyle
   const run = session.run!;
   const exception = runException(run, styles, 18);
   const steps = run.steps.map(({ step, count }) => styles.accent(`${step} ${count}`)).join(" ");
-  const parts = [styles.accent("RUN"), runGauge(run, Math.min(run.total, 12), styles), styles.text(`${run.done}/${run.total}`), steps, exception].filter(Boolean);
+  const fixed = displayWidth(`RUN  ${run.done}/${run.total}  `) + (exception ? displayWidth(exception) + 2 : 0);
+  const parts = [styles.accent("RUN"), runGauge(run, Math.min(run.total, room - fixed), styles), styles.text(`${run.done}/${run.total}`), steps, exception].filter(Boolean);
   for (let keep = parts.length; keep > 1; keep -= 1) {
     const line = [...parts.slice(0, keep - 1), parts.at(-1)!].join("  ");
     if (displayWidth(line) <= room) return line;
@@ -1776,7 +1778,7 @@ function actionWorkspaceBlocks(workspace: RenderWorkspace, width: number, now: n
   const stepLine = workspaceWorkflowLine(workflowSession, styles);
   const workflow = block("workflow", [
     ...stepLine,
-    ...[stepperLine(session, width, styles, "full", false), boardProgressBar(session, styles)].filter(Boolean),
+    ...(session.run ? [boardRunRecap(session, width, styles)] : [stepperLine(session, width, styles, "full", false), boardProgressBar(session, styles)].filter(Boolean)),
     ...((workflowStepper(session.workflow) || lensRun(session)) && lensOf(session)?.doing ? wrapWords(plainAttentionText(lensOf(session)!.doing!), width, width) : []),
   ]);
   // Without a step line the block starts with a run, which the card above already shows.
@@ -2646,13 +2648,13 @@ function runGauge(run: RunView, room: number, styles: LayoutStyles): string {
     { mark: styles.error(glyphs.failed), count: ordered.filter((ticket) => ticket.kind === "failed" || ticket.kind === "parked").length },
     { mark: styles.dim(glyphs.progressEmpty), count: ordered.filter((ticket) => ticket.kind === "queued").length },
   ].filter((kind) => kind.count);
-  const cells = kinds.map((kind) => Math.max(1, Math.floor(kind.count * room / ordered.length)));
-  // Rounding leaves spare cells or too many; the largest kinds absorb the difference.
+  // Fewer cells than kinds would hide one: no gauge beats a misleading one.
+  if (kinds.length > room) return "";
+  // Every kind keeps one cell; the cells left over go by share, then remainders to the largest kinds.
+  const spare = room - kinds.length;
+  const cells = kinds.map((kind) => 1 + Math.floor(kind.count * spare / ordered.length));
   const bySize = kinds.map((_, index) => index).sort((x, y) => kinds[y]!.count - kinds[x]!.count);
-  for (let spare = room - cells.reduce((sum, value) => sum + value, 0), turn = 0; spare !== 0 && turn < room * 2; turn += 1) {
-    const index = bySize[turn % bySize.length]!;
-    if (spare > 0) { cells[index]! += 1; spare -= 1; } else if (cells[index]! > 1) { cells[index]! -= 1; spare += 1; }
-  }
+  for (let left = room - cells.reduce((sum, value) => sum + value, 0), turn = 0; left > 0; left -= 1, turn += 1) cells[bySize[turn % bySize.length]!]! += 1;
   return kinds.map((kind, index) => kind.mark.repeat(cells[index]!)).join("");
 }
 
@@ -2685,8 +2687,8 @@ function runRosterLine(session: RenderSession, width: number, styles: LayoutStyl
   // The exception outlives the gauge: it is the reason to look.
   const exceptionRoom = Math.min(room, 18);
   const exception = runException(run, styles, exceptionRoom);
-  const gaugeRoom = Math.min(12, room - (exception ? displayWidth(exception) + 2 : 0));
-  const gauge = gaugeRoom >= 4 ? runGauge(run, gaugeRoom, styles) : "";
+  const gaugeRoom = Math.min(run.total, room - (exception ? displayWidth(exception) + 2 : 0));
+  const gauge = gaugeRoom >= Math.min(4, run.total) ? runGauge(run, gaugeRoom, styles) : "";
   return `${fieldLabel(plainAttentionText(lensOf(session)?.run?.label ?? "RUN"), styles.muted)}${[gauge, exception].filter(Boolean).join("  ")}`;
 }
 
@@ -2703,30 +2705,36 @@ function runCardLines(session: RenderSession, width: number, styles: LayoutStyle
   const room = Math.max(4, width - FIELD_INDENT.length);
   const count = styles.text(`${run.done}/${run.total} committed`);
   const pr = run.pr ? styles[run.pr.state ? PR_STATE_TONES[run.pr.state] : "muted"](`${run.pr.state === "merged" ? glyphs.gateDone : glyphs.gatePending} ${run.pr.label}${run.pr.state ? ` ${run.pr.state.replace("-", " ")}` : ""}`) : "";
-  const tail = [count, pr].filter(Boolean).join("  ");
+  // The pull request drops whole before the count would be cut.
+  const tail = pr && displayWidth(`${run.done}/${run.total} committed  `) + displayWidth(pr) <= room ? `${count}  ${pr}` : count;
   const gauge = runGauge(run, Math.max(0, Math.min(run.total, room - displayWidth(tail) - 2)), styles);
   const position: FieldLine[] = [{ line: `${fieldLabel("RUN", styles.muted)}${truncate([gauge, tail].filter(Boolean).join("  "), room)}`, priority: 1 }];
   const queued = run.tickets.filter((ticket) => ticket.kind === "queued").length;
   const stepCounts = [...run.steps.map(({ step, count }) => styles.accent(`${step} ${count}`)), ...(run.done ? [styles.text(`${glyphs.ready}${run.done}`)] : []), ...(queued ? [styles.dim(`${glyphs.pendingStep}${queued}`)] : [])];
   if (!compact && run.steps.length) position.push({ line: `${fieldLabel("STEPS", styles.muted)}${truncate(stepCounts.join("   "), room)}`, priority: 2 });
   const blocked = run.tickets.filter((ticket) => ticket.blocker);
-  const tickets: FieldLine[] = blocked.map((ticket, index) => ({ line: `${index ? FIELD_INDENT : fieldLabel("BLOCKED", styles.warning)}${truncate(`${styles.warning(ticket.short)} ${styles.text(plainAttentionText(ticket.blocker!))}`, room)}`, priority: 0 }));
+  // The blocker is the point: a long id gives way from its start first.
+  const tickets: FieldLine[] = blocked.map((ticket, index) => ({ line: `${index ? FIELD_INDENT : fieldLabel("BLOCKED", styles.warning)}${truncate(`${styles.warning(truncateValue(ticket.short, Math.max(4, Math.floor(room / 3)), "start"))} ${styles.text(plainAttentionText(ticket.blocker!))}`, room)}`, priority: 0 }));
   const open = run.tickets.filter((ticket) => ticket.kind !== "done" && ticket.kind !== "queued")
     .sort((a, b) => Number(b.kind !== "active") - Number(a.kind !== "active") || (b.inStepMs ?? 0) - (a.inStepMs ?? 0));
-  const idWidth = Math.max(...open.map((ticket) => displayWidth(ticket.short)), 0);
+  // Step and time keep their columns, sized from the labels shown; a long mixed-prefix id gives way from its start,
+  // and the optional title takes only what is left.
+  const stepLabel = (ticket: RunTicketView) => ticket.kind === "parked" ? "parked" : ticket.step ?? "";
+  const stepWidth = Math.min(Math.max(3, ...open.map((ticket) => displayWidth(stepLabel(ticket)))), RUN_STEP_MAX);
+  const idWidth = Math.min(Math.max(...open.map((ticket) => displayWidth(ticket.short)), 0), Math.max(4, room - stepWidth - 11));
   // The title column exists only when the producer sends titles.
-  const titleWidth = compact || !open.some((ticket) => ticket.title) ? 0 : Math.min(22, Math.max(0, room - idWidth - 22));
+  const titleWidth = compact || !open.some((ticket) => ticket.title) ? 0 : Math.min(22, Math.max(0, room - idWidth - stepWidth - 19));
   const rows = open.map((ticket) => {
     const problem = ticket.kind === "failed" || ticket.kind === "parked";
     const mark = problem ? styles.error(glyphs.failed) : ticket.stalled ? styles.warning(glyphs.stalled) : styles.accent(glyphs.progressFilled);
     const tone = problem ? styles.error : ticket.stalled ? styles.warning : styles.text;
     const title = titleWidth >= 6 && ticket.title ? `${pad(truncate(plainAttentionText(ticket.title), titleWidth), titleWidth)}  ` : "";
-    const step = pad(ticket.kind === "parked" ? "parked" : ticket.step ?? "", 3);
+    const step = pad(truncate(stepLabel(ticket), stepWidth), stepWidth);
     const time = pad(ticket.inStepMs !== undefined ? inStepLabel(ticket.inStepMs) : "", 4);
     const runner = ticket.kind === "failed" ? "runner failed"
       : ticket.runner && ticket.runner.status !== "running" && ticket.runner.status !== "error" ? `runner ${ticket.runner.status}`
       : ticket.runner?.doing ? plainAttentionText(ticket.runner.doing) : "";
-    const lead = `${mark} ${tone(pad(ticket.short, idWidth))}  ${styles.muted(title)}${tone(step)}  ${tone(time)}`;
+    const lead = `${mark} ${tone(pad(truncateValue(ticket.short, idWidth, "start"), idWidth))}  ${styles.muted(title)}${tone(step)}  ${tone(time)}`;
     const runnerRoom = room - displayWidth(lead) - 2;
     const runnerTone = ticket.runner && ticket.runner.status !== "running" ? styles.warning : styles.muted;
     return `${lead}${runner && runnerRoom >= 8 ? `  ${runnerTone(truncate(runner, runnerRoom))}` : ""}`;

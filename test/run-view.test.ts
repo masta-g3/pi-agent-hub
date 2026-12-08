@@ -5,6 +5,7 @@ import type { RuntimeSession, WorkflowLensRun, WorkflowRuntimeSnapshot } from ".
 import { gaugeOrder, runView } from "../src/core/run-view.js";
 import { parseHeartbeat, parseWorkflowEntry } from "../src/core/heartbeat.js";
 import { buildRenderModel, type BuildRenderModelInput } from "../src/tui/render-model.js";
+import { buildDashboardCommands, selectWorkspaceCommands } from "../src/tui/dashboard-commands.js";
 import { renderSessions } from "../src/tui/layout.js";
 import { darkTheme, stripAnsi } from "../src/tui/theme.js";
 
@@ -58,6 +59,16 @@ test("the run names its most urgent ticket: parked, then a failed runner, then o
   // A stalled ticket outranks a running ticket whose step is unknown, however long that one has run.
   const unknown = runView({ ...RUN, tickets: [...RUN.tickets!, { id: "audit-006", state: "running" as const, since: NOW - 300 * MIN }] }, NOW, new Map());
   assert.equal(unknown.exception && "ticket" in unknown.exception ? unknown.exception.ticket.short : "", "003");
+});
+
+test("the stalled ticket named is the one longest past its own limit", () => {
+  const run: WorkflowLensRun = { label: "RUN", nodes: [{ label: "1", state: "active" }], tickets: [
+    { id: "w-001", state: "running", step: "CM", since: NOW - 25 * MIN },
+    { id: "w-002", state: "running", step: "RV", since: NOW - 64 * MIN },
+  ] };
+  // Commit is 10m past its 15m limit; Review is 19m past its 45m limit.
+  const view = runView(run, NOW, new Map());
+  assert.equal(view.exception && "ticket" in view.exception ? view.exception.ticket.short : "", "002");
 });
 
 test("a runner past the producer's step names the step; an older producer's nodes still give a run", () => {
@@ -161,6 +172,56 @@ test("the selected orchestrator's card is a ticket table instead of repeated lis
   assert.match(card, /■ 001 002\s+2 committed/);
   assert.match(card, /□ 005\s+1 queued/);
   for (const gone of [/TIX/, /\bNOW\b/, /\bSUB\b/, /WHERE/]) assert.doesNotMatch(card, gone);
+});
+
+test("a short run keeps its gauge, a long one gets a cell per ticket where it fits, and long ids leave step and time readable", () => {
+  const tickets = (count: number, id = (index: number) => `w-${String(index + 1).padStart(3, "0")}`) => Array.from({ length: count }, (_, index) =>
+    ({ id: id(index), state: index ? "queued" as const : "running" as const, ...(index ? {} : { step: "EX" }), since: NOW - MIN }));
+  type Ticket = NonNullable<WorkflowLensRun["tickets"]>[number];
+  const run = (list: Ticket[]): WorkflowLensRun => ({ label: "RUN", nodes: list.map(() => ({ label: "x", state: "pending" as const })), tickets: list });
+  const rowOf = (list: Ticket[], values: Partial<BuildRenderModelInput> = {}) => {
+    const lines = text(render([session("other"), orchestrator({ lens: { run: run(list) }, orchestration: { ticketIds: list.map((each) => each.id) } })], { selectedId: "other", ...values }));
+    return lines[lines.findIndex((line) => line.includes("Hub Quality Audit")) + 1]!;
+  };
+  assert.match(rowOf(tickets(2)), /RUN\s+■□/);
+  // A share gauge never exceeds its room: 24 tickets of five kinds in a narrow row.
+  const mixedKinds = Array.from({ length: 24 }, (_, index) => ({ id: `m-${String(index + 1).padStart(3, "0")}`,
+    state: index < 20 ? "committed" as const : index === 20 ? "running" as const : index === 21 ? "parked" as const : index === 22 ? "running" as const : "queued" as const,
+    ...(index === 20 ? { step: "EX" } : index === 22 ? { step: "RV" } : {}), since: index === 22 ? NOW - 90 * MIN : NOW - MIN }));
+  const mixedRun = orchestrator({ lens: { run: { ...run(mixedKinds), pr: { label: "#9", state: "open" } } }, orchestration: { ticketIds: mixedKinds.map((each) => each.id) } });
+  for (let width = 30; width <= 70; width += 1) {
+    const runLine = text(render([mixedRun], { width, height: 40 })).find((line) => /RUN\s/.test(line) && line.includes("committed"));
+    // The gauge gives way; the count and the pull request state never get cut for it.
+    if (runLine) assert.match(runLine, /20\/24 committed(\s+◇ #9 open)?\s*$/, `${width}: ${runLine}`);
+  }
+  assert.match(rowOf(tickets(20), { grouping: "stage" }), new RegExp(`■${"□".repeat(19)}`));
+  // A long mixed-prefix id gives way from its start; the short id beside it keeps its step and time.
+  const mixed = [
+    { id: `api-${"x".repeat(40)}-001`, state: "running" as const, step: "EX", since: NOW - 3 * MIN },
+    { id: "web-002", state: "running" as const, step: "RV", since: NOW - 4 * MIN },
+  ];
+  const card = text(render([orchestrator({ lens: { run: run(mixed) }, orchestration: { ticketIds: mixed.map((each) => each.id) } })], { width: 100 })).join("\n");
+  assert.match(card, /web-002\s+RV\s+4m/);
+  assert.match(card, /…x+-001\s+EX\s+3m/);
+  // Long step labels keep apart, and a blocker keeps its text beside a long id.
+  const labelled = [
+    { id: "w-001", state: "running" as const, step: "RVCHECKS", since: NOW - 3 * MIN },
+    { id: "w-002", state: "running" as const, step: "RVFIXES", since: NOW - 4 * MIN, blocker: "Waits on a flaky test" },
+    { id: `api-${"y".repeat(40)}-003`, state: "running" as const, step: "EX", since: NOW - MIN, blocker: "Needs the staging key" },
+  ];
+  const wide = text(render([orchestrator({ lens: { run: run(labelled) }, orchestration: { ticketIds: labelled.map((each) => each.id) } })], { width: 100 })).join("\n");
+  assert.match(wide, /RVCHECKS/);
+  assert.match(wide, /RVFIXES/);
+  assert.match(wide, /…y+-003 Needs the staging key/);
+});
+
+test("the board workspace shows the run recap, not the old ticket stepper", () => {
+  const rows = [orchestrator()];
+  const commands = buildDashboardCommands({ sessions: rows, selectedId: "orch", capabilities: { openSession: true } });
+  const lines = text(render(rows, { grouping: "stage", width: 140, workspaceCommands: selectWorkspaceCommands(rows[0]!, commands, 3) }));
+  const workspace = lines.map((line) => line.slice(-44)).join("\n");
+  assert.match(workspace, /RUN\s+■■■▲□\s+2\/5/);
+  assert.doesNotMatch(workspace, /◉ 003 RV/);
 });
 
 test("orchestrator rows and cards stay inside the pane at every width", () => {
