@@ -64,6 +64,7 @@ const state = {
   asks: new Map(),             // session id -> a question row's questionnaire read: { requestId, piSessionId, instanceId, interaction?, request? }
   spent: new Set(),            // "id:requestId" answered or marked read here, until the snapshot drops it; page memory
   activeForms: new Map(),      // "id:piSessionId" -> the toolCallId of the questionnaire shown open; page memory
+  paneHeld: undefined,         // the right pane's request the reader is working on: { id, piSessionId, requestId }; page memory
   carried: undefined,          // an act-and-advance receipt shown on its destination: { from, to } (to is a session id or "pane")
   forms: new Map(),            // "id:piSessionId:toolCallId" -> per-question { option, selected:Set, text, notes }; mirrored to sessionStorage
   drafts: new Map(),           // "id:piSessionId" -> reply text; mirrored to sessionStorage
@@ -485,7 +486,7 @@ function advanceFrom(id) {
   if (!row?.attention || spentRequest(row)) return undefined;
   // Only the request in view: the open session, or the right pane's.
   if (route() ? route() !== id || childRoute() : paneRequest()?.id !== id) return undefined;
-  return { id, view: viewGeneration, next: requestsAfter(id).map((session) => session.id) };
+  return { id, view: viewGeneration, hash: location.hash, next: requestsAfter(id).map((session) => session.id) };
 }
 
 /**
@@ -494,7 +495,8 @@ function advanceFrom(id) {
  * receipt and Undo show on the destination, still bound to the origin.
  */
 function advanceAfter(origin) {
-  if (viewGeneration !== origin.view) return;
+  // The hash too: a navigation whose hashchange has not run yet has already left.
+  if (viewGeneration !== origin.view || location.hash !== origin.hash) return;
   if (!route()) {
     if (split()) { state.carried = { from: origin.id, to: "pane" }; render(); }
     return;
@@ -3405,7 +3407,20 @@ function renderList(root) {
 }
 
 /** The request the right pane shows with nothing open: the first in list order this page has not acted on. */
-const paneRequest = () => split() && !route() && !pageView() ? requestRows()[0] : undefined;
+/**
+ * The request the right pane shows with nothing open: the one the reader is working on (`state.paneHeld`: focus went
+ * into the pane, or its form was touched) while it stays open, else the first in list order this page has not acted on.
+ */
+function paneRequest() {
+  if (!split() || route() || pageView()) return undefined;
+  const open = requestRows();
+  const held = state.paneHeld && open.find((row) => row.id === state.paneHeld.id && row.piSessionId === state.paneHeld.piSessionId && row.attention.requestId === state.paneHeld.requestId);
+  // A hold ends with its request: handled here or gone, it never comes back to displace the first request.
+  if (state.paneHeld && !held) state.paneHeld = undefined;
+  return held ?? open[0];
+}
+/** The reader engaged the pane's request: it stays until they send, leave the list's `#/`, or the request goes. */
+const holdPane = (row) => { state.paneHeld = { id: row.id, piSessionId: row.piSessionId, requestId: row.attention.requestId }; };
 
 /**
  * The right pane in the split layout with nothing open: the first request (its title and group, a readout, the request,
@@ -3440,18 +3455,22 @@ function syncPane(root) {
         h("span", { class: "ro-seg ro-state" }, h("span", { class: "ro-glyph is-request", "aria-hidden": "true" }, KIND_GLYPHS[attention.kind]), REQUEST_HEADS[attention.kind]),
         use && h("span", { class: `ro-seg ro-ctx${use.percent >= CONTEXT_HIGH ? " warn" : ""}` }, h("span", { class: "ro-label" }, "CTX"), h("span", { class: "ro-ctx-cells" }, meter(use.percent, 100, use.percent >= CONTEXT_HIGH)), h("span", { class: "count" }, `${use.percent}%`)),
         row.modelTag && h("span", { class: "ro-model quiet mono" }, h("span", { class: "ro-tag" }, row.modelTag))))],
-    ["body", JSON.stringify([row.id, attention, Boolean(request), read?.interaction ?? null]), () => h("main", { class: "detail pane-body" },
-      // The form asks the question itself; otherwise the request reads whole, then the producer's recommendation.
-      !request && h("p", { class: "pre pane-ask" }, attention.text),
-      attention.recommendation && h("p", { class: "pre rec" }, h("span", { class: "label" }, "Recommends"), ": ", attention.recommendation),
-      attention.kind === "question" && !request && read?.interaction && h("p", { class: "notice" },
-        read.interaction.pending.length > 1 ? "Several questionnaires are pending: answer them in the session."
-          : `${read.interaction.answerUnavailable ?? "Direct answering unavailable"}. Open this session to answer.`),
-      h("div", { class: "pane-form" }),
-      h("div", { class: "block-acts pane-acts" }))],
+    // Keyed on the request's identity only: a live change to its words patches the text, never the form under the reader.
+    ["body", JSON.stringify([row.id, row.piSessionId, attention.requestId]), () => h("main", { class: "detail pane-body",
+      // Focus, a choice, typing or a note holds the pane on this request, so a new one above never swaps it.
+      onfocusin: () => holdPane(row), oninput: () => holdPane(row), onchange: () => holdPane(row) },
+      h("div", { class: "pane-text" }), h("div", { class: "pane-form" }), h("div", { class: "block-acts pane-acts" }))],
     carriedPart,
   ]);
   const body = root.hubParts.get("body").el;
+  sync(body.querySelector(".pane-text"), [
+    // The form asks the question itself; otherwise the request reads whole, then the producer's recommendation.
+    ["ask", JSON.stringify([Boolean(request), attention.text]), !request && (() => h("p", { class: "pre pane-ask" }, attention.text))],
+    ["rec", attention.recommendation ?? "", attention.recommendation && (() => h("p", { class: "pre rec" }, h("span", { class: "label" }, "Recommends"), ": ", attention.recommendation))],
+    ["why", JSON.stringify([Boolean(request), read?.interaction ?? null]), attention.kind === "question" && !request && read?.interaction && (() => h("p", { class: "notice" },
+      read.interaction.pending.length > 1 ? "Several questionnaires are pending: answer them in the session."
+        : `${read.interaction.answerUnavailable ?? "Direct answering unavailable"}. Open this session to answer.`))],
+  ]);
   sync(body.querySelector(".pane-form"), [["form", request ? `${row.id}:${formStateKey(row, request)}` : "", request && (() => questionForm(row, request, attention.requestId))]]);
   sync(body.querySelector(".pane-acts"), [
     // A form is the pane's action and holds its one filled button; without one, Open is filled. The row opens the session either way.
@@ -3536,8 +3555,9 @@ function onRoute() {
   state.chat = kept?.chat;
   state.sent = kept?.sent ?? [];
   state.earlier = false;
-  // A receipt carried by act and advance belongs to the screen it landed on.
+  // A receipt carried by act and advance belongs to the screen it landed on; leaving the list's pane lets go of its request.
   state.carried = undefined;
+  state.paneHeld = undefined;
   if (state.sheet && settings.open) settings.close();
   state.sheet = undefined;
   // The palette acts on the session it was opened for; another screen closes it.

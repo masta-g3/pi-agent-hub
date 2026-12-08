@@ -559,6 +559,124 @@ check("with nothing open the right pane shows the first request and its form, st
   assert.deepEqual(world.opens, ["r:pi-r"]);
 });
 
+check("the right pane keeps the request the reader is working on when a new question sorts above it", async (page) => {
+  reset([ASK("q", "Asker"), session("r", { status: "waiting", ...attention("ready", "rr", "Plan is ready") })]);
+  world.pending.set("q", [{ toolCallId: "call-3", params: { questions: THREE } }]);
+  world.pending.set("n", [ONE_Q("n")]);
+  await page.setViewportSize(WIDE_1200);
+  await open(page);
+  const pane = page.locator("#app");
+  const form = pane.locator(".qform");
+  await form.getByText("Question 1 of 3 · Layout").waitFor();
+  // Untouched, the pane follows the list: a newer question above takes it.
+  change(() => { world.sessions = [ASK("n", "Newer", { lastActivityAt: Date.now() }), ...world.sessions]; });
+  await pane.locator(".band-name", { hasText: "Newer" }).waitFor();
+  change(() => { world.sessions = world.sessions.filter((row) => row.id !== "n"); });
+  await pane.locator(".band-name", { hasText: "Asker" }).waitFor();
+  // Chosen, paged and typed: a newer question above does not swap the pane, and the form keeps its state.
+  await form.getByRole("radio", { name: /Bubbles/u }).check();
+  await form.getByRole("button", { name: "Next question" }).click();
+  await form.getByText("Question 2 of 3 · Extras").waitFor();
+  await form.getByRole("button", { name: "Add a note" }).click();
+  await form.getByLabel("Note").fill("careful");
+  change(() => { world.sessions = [ASK("n", "Newer", { lastActivityAt: Date.now() }), ...world.sessions]; });
+  await rowOf(page, "Newer").waitFor();
+  await page.waitForTimeout(300);
+  assert.equal(await pane.locator(".band-name").textContent(), "Asker");
+  await form.getByText("Question 2 of 3 · Extras").waitFor();
+  assert.equal(await form.getByLabel("Note").inputValue(), "careful");
+  // A live change to the request's words keeps the form, its focus and caret.
+  await form.getByLabel("Note").focus();
+  await form.getByLabel("Note").evaluate((input) => { input.hubTag = true; input.setSelectionRange(2, 2); });
+  change(() => { world.sessions = world.sessions.map((row) => row.id === "q" ? { ...row, context: { version: 1, updatedAt: 11, attention: { requestId: "r-q", kind: "question", text: "Asker?", recommendation: "Pick Bubbles" } } } : row); });
+  await pane.getByText("Recommends: Pick Bubbles").waitFor();
+  assert.deepEqual(await form.getByLabel("Note").evaluate((input) => [input.hubTag, document.activeElement === input, input.selectionStart]), [true, true, 2]);
+  // Sent, the pane lets go and shows the first open request.
+  await form.getByRole("checkbox", { name: /Times/u }).check();
+  await form.getByRole("button", { name: "Next question" }).click();
+  await form.getByRole("radio", { name: /Yes/u }).check();
+  await form.getByRole("button", { name: "Send answers" }).click();
+  await pane.locator(".band-name", { hasText: "Newer" }).waitFor();
+  assert.equal(answers().length, 1);
+  // Focus alone holds too; the request going away lets go.
+  await pane.getByRole("radio").first().focus();
+  change(() => { world.sessions = [ASK("z", "Newest", { lastActivityAt: Date.now() + 1 }), ...world.sessions]; });
+  await rowOf(page, "Newest").waitFor();
+  await page.waitForTimeout(300);
+  assert.equal(await pane.locator(".band-name").textContent(), "Newer");
+  change(() => { world.sessions = world.sessions.filter((row) => row.id !== "n"); });
+  await pane.locator(".band-name", { hasText: "Newest" }).waitFor();
+  assert.deepEqual(world.opens, [], "no open from the pane");
+});
+
+check("the passive pane sends no open, read or dismiss, also when its request changes by itself and after a reload", async (page) => {
+  reset([ASK("q", "Asker"), session("r", { status: "waiting", ...attention("ready", "rr", "Plan is ready") }), session("b", { status: "waiting", ...attention("blocked", "rb", "Need access") })]);
+  world.pending.set("q", [ONE_Q("q")]);
+  await page.setViewportSize(WIDE_1200);
+  const posts = [];
+  page.on("request", (request) => { if (request.method() === "POST") posts.push(request.url()); });
+  await open(page);
+  await page.locator("#app .band-name", { hasText: "Asker" }).waitFor();
+  // The request leaves on its own: the pane moves to the next, still passive.
+  change(() => { world.sessions = world.sessions.filter((row) => row.id !== "q"); });
+  await page.locator("#app .band-name", { hasText: "Session b" }).waitFor();
+  change(() => { world.sessions = world.sessions.filter((row) => row.id !== "b"); });
+  await page.locator("#app .band-name", { hasText: "Session r" }).waitFor();
+  await page.reload();
+  await page.locator("#app .band-name", { hasText: "Session r" }).waitFor();
+  await page.waitForTimeout(500);
+  assert.equal(await hashOf(page), "");
+  assert.deepEqual(posts, []);
+  assert.deepEqual(world.opens, []);
+  assert.deepEqual(world.calls, []);
+});
+
+check("act and advance never fires after the reader left, for a palette action elsewhere, for Undo, or on a late snapshot", async (page) => {
+  // Left: Mark read accepted after the reader opened another session; the page stays where they went.
+  reset([session("a", { status: "waiting", lastActivityAt: 30, ...attention("ready", "ra", "A done") }), session("b", { status: "waiting", lastActivityAt: 20, ...attention("ready", "rb", "B done") }),
+    session("c", { status: "waiting", lastActivityAt: 10, ...attention("ready", "rc", "C done") })]);
+  world.undoable = true;
+  await page.setViewportSize(WIDE_1200);
+  await open(page, "/#/s/a");
+  await page.locator(".block").getByRole("button", { name: "Mark read" }).waitFor();
+  await page.route("**/api/sessions/a/read", async (route) => { await new Promise((resolve) => setTimeout(resolve, 600)); await route.continue(); });
+  await page.locator(".block").getByRole("button", { name: "Mark read" }).click();
+  await page.locator("#side").getByText("Session c", { exact: true }).click();
+  await page.waitForURL(/#\/s\/c$/u);
+  await assertSoon(() => assert.ok(world.calls.includes("ack:a:ra")));
+  await page.waitForTimeout(400);
+  assert.equal(await hashOf(page), "#/s/c", "an accepted write after leaving does not move the reader");
+  // Left and came back to the same address while the write was in flight: still no advance.
+  await page.unroute("**/api/sessions/a/read");
+  await page.route("**/api/sessions/c/read", async (route) => { await new Promise((resolve) => setTimeout(resolve, 600)); await route.continue(); });
+  await page.locator(".block").getByRole("button", { name: "Mark read" }).click();
+  await page.locator("#side").getByText("Session b", { exact: true }).click();
+  await page.locator("#side").getByText("Session c", { exact: true }).click();
+  await assertSoon(() => assert.ok(world.calls.includes("ack:c:rc")));
+  await page.waitForTimeout(400);
+  assert.equal(await hashOf(page), "#/s/c", "back on the same address is another view");
+  await page.unroute("**/api/sessions/c/read");
+  // Undo: no navigation.
+  await page.locator(".receipt").getByRole("button", { name: "Undo" }).click();
+  await assertSoon(() => assert.ok(world.calls.includes("undo:Marked read")));
+  await page.waitForTimeout(400);
+  assert.equal(await hashOf(page), "#/s/c");
+  // A late snapshot alone: a request that arrives or leaves never navigates.
+  change(() => { world.sessions = [...world.sessions, session("d", { status: "waiting", ...attention("ready", "rd", "D done") })]; });
+  await rowOf(page, "Session d").waitFor();
+  change(() => { world.sessions = world.sessions.filter((row) => row.id !== "c"); });
+  await page.waitForTimeout(400);
+  assert.equal(await hashOf(page), "#/s/c");
+  // A palette Mark read on the open session advances; on a session the reader does not show, it cannot (the palette binds the open one).
+  reset([session("e", { status: "waiting", lastActivityAt: 30, ...attention("ready", "re", "E done") }), session("f", { status: "waiting", lastActivityAt: 20, ...attention("ready", "rf", "F done") })]);
+  world.undoable = true;
+  await open(page, "/#/s/f");
+  await page.locator(".block").getByRole("button", { name: "Mark read" }).waitFor();
+  await page.keyboard.press(`${MOD_KEY}+k`);
+  await palItem(page, /^Mark read/u).click();
+  await page.waitForURL(/#\/s\/e$/u);
+});
+
 check("with no request the right pane shows a one-line digest of the fleet", async (page) => {
   reset([session("w", { status: "running" }), session("x"), session("y")]);
   await page.setViewportSize(WIDE_1200);

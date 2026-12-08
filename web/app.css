@@ -937,6 +937,8 @@ body.split #side .row:not(.plate):has(> [aria-current="page"]) { border-left-col
 .pane-readout .ro-state { color: var(--warning); font-weight: 600; }
 .pane-readout .ro-model { cursor: default; }
 .pane-body { max-width: var(--measure); }
+.pane-text { display: flex; flex-direction: column; gap: var(--s4); }
+.pane-text:empty { display: none; }
 .pane-body .ask { font-size: var(--t-lg); }
 .pane-ask { font-size: var(--t-lg); font-weight: 600; }
 .pane-body .rec { color: var(--muted); font-size: var(--t-sm); }
