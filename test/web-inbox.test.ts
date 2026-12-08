@@ -85,12 +85,12 @@ test("rows carry the exact write target, request, step, status line and subagent
   assert.equal(ask.group, "ui");
   assert.deepEqual(rows.get("handoff")!.attention, { requestId: "req-handoff", kind: "ready", text: "Plan ready", recommendation: "Run execute", artifact: "/tmp/plan.md" });
   const running = rows.get("running")!;
-  assert.equal(running.step, "execute");
+  assert.equal(running.step, undefined, "no label: the short names the step");
   assert.deepEqual(running.steps, [{ short: "PL", state: "done" }, { short: "EX", state: "active" }]);
-  assert.deepEqual(running.line, { label: "NOW", text: "bash npm run typecheck", tone: "live" });
+  assert.deepEqual(running.line, { kind: "now", text: "bash npm run typecheck", tone: "live" });
   assert.equal(running.runningSubagents, 1);
   assert.equal(running.canInteract, false);
-  assert.deepEqual(rows.get("broken")!.line, { label: "ERR", text: "tmux session is missing", tone: "fault" });
+  assert.deepEqual(rows.get("broken")!.line, { kind: "error", text: "tmux session is missing", tone: "fault" });
   assert.equal("statusLine" in running, false);
 });
 
@@ -103,9 +103,9 @@ test("a Pi that stopped reporting shows \"not reporting\" after a request or fau
     session("hung", { status: "running", statusEvidence: evidence(NOW - 180_000), activity: { current: { tool: "bash", detail: "npm test", at: NOW - 200_000 }, calls: 1 } }),
     session("failing", { status: "error", error: "provider down", statusEvidence: evidence(NOW - 180_000) }),
   ], NOW).tiers.flatMap((tier) => tier.sessions).map((row) => [row.id, row]));
-  assert.deepEqual(rows.get("hung")!.line, { label: "STALE", text: "not reporting 3m" });
+  assert.deepEqual(rows.get("hung")!.line, { kind: "stale", text: "not reporting 3m" });
   assert.equal(rows.get("hung")!.status, "running");
-  assert.deepEqual(rows.get("failing")!.line, { label: "ERR", text: "provider down", tone: "fault" });
+  assert.deepEqual(rows.get("failing")!.line, { kind: "error", text: "provider down", tone: "fault" });
 });
 
 test("a dismissed request is not shown and a stopped row cannot be written to", () => {
@@ -265,9 +265,9 @@ test("a row with a workflow stepper leads with the step's nodes under its name, 
   assert.deepEqual(row.stepper!.parts.filter((part) => part.start).map((part) => part.text.trim()), ["✓", "◉", "·", "◇"]);
   assert.deepEqual(row.stepper!.parts.find((part) => part.text.includes("Render")), { text: " Render", tone: "accent" });
   // A request or a fault takes the line, as on the dashboard.
-  assert.deepEqual([rows.get("ask")!.line?.label, rows.get("ask")!.stepper], ["ASK", undefined]);
-  assert.deepEqual([rows.get("err")!.line?.label, rows.get("err")!.stepper], ["ERR", undefined]);
-  assert.deepEqual([rows.get("lens")!.line, rows.get("lens")!.stepper], [{ label: "DOING", text: "Running 2 tickets" }, undefined]);
+  assert.deepEqual([rows.get("ask")!.line?.kind, rows.get("ask")!.stepper], ["request-question", undefined]);
+  assert.deepEqual([rows.get("err")!.line?.kind, rows.get("err")!.stepper], ["error", undefined]);
+  assert.deepEqual([rows.get("lens")!.line, rows.get("lens")!.stepper], [{ kind: "doing", text: "Running 2 tickets" }, undefined]);
   assert.equal(stepperText(rows.get("review")!.stepper), "✓ ◉ fix 2/4 pass 2");
 });
 
@@ -288,9 +288,9 @@ test("a row without a stepper leads with the agent's own note before its tool ca
     session("done", { ...live, ...note({ done: "Read it", next: "Stale guess" }) }),
     session("tool", { ...live }),
   ], NOW).tiers.flatMap((tier) => tier.sessions).map((row) => [row.id, row.line]));
-  assert.deepEqual(rows.get("next"), { label: "NEXT", text: "Compare it" });
-  assert.deepEqual(rows.get("done"), { label: "DONE", text: "Read it" });
-  assert.deepEqual(rows.get("tool"), { label: "NOW", text: "read a.ts", tone: "live" });
+  assert.deepEqual(rows.get("next"), { kind: "next", text: "Compare it" });
+  assert.deepEqual(rows.get("done"), { kind: "done", text: "Read it" });
+  assert.deepEqual(rows.get("tool"), { kind: "now", text: "read a.ts", tone: "live" });
 });
 
 test("the card carries the stepper with every label, the list's count, and stages only for a lens without a step", () => {
@@ -331,7 +331,7 @@ test("an orchestrator's run leads its row as ticket nodes and fills the summary 
   // A request still takes the row.
   const asking = session("ask", { status: "waiting", lens, context: { version: 1, updatedAt: 10, attention: { requestId: "r", kind: "blocked", text: "Which CDN?" } } });
   const blocked = buildInboxSnapshot([asking], NOW).tiers[0]!.sessions[0]!;
-  assert.deepEqual([blocked.line?.label, blocked.stepper], ["BLK", undefined]);
+  assert.deepEqual([blocked.line?.kind, blocked.stepper], ["request-blocked", undefined]);
 });
 
 test("the card carries the dashboard card's fields, bounded, windowed and without empty values", () => {
@@ -456,19 +456,19 @@ test("each row leads with the dashboard's status fact, labelled as the dashboard
       context: { version: 1, updatedAt: 1, ticket: { id: "t-1", subtitle: "Old ticket" }, progress: { goal: "Current goal", updatedAt: 1 } } }),
     session("none"),
   ], NOW).tiers.flatMap((tier) => tier.sessions).map((row) => [row.id, row.line]));
-  assert.deepEqual(rows.get("ask"), { label: "ASK", text: "Which format?", tone: "request" });
-  assert.deepEqual(rows.get("rdy"), { label: "RDY", text: "Plan ready", tone: "request" });
-  assert.deepEqual(rows.get("blk"), { label: "BLK", text: "No access", tone: "request" });
-  assert.deepEqual(rows.get("err"), { label: "ERR", text: "tmux gone", tone: "fault" });
-  assert.deepEqual(rows.get("doing"), { label: "DOING", text: "Implementing" });
-  assert.deepEqual(rows.get("now"), { label: "NOW", text: "bash npm test", tone: "live" });
-  assert.deepEqual(rows.get("last"), { label: "NOW", text: "edit a.ts", tone: "live" });
-  assert.deepEqual(rows.get("stale"), { label: "DONE", text: "Wrote it" }, "a tool call shows only while the agent works");
-  assert.deepEqual(rows.get("sub"), { label: "SUB", text: "critic review app.css" });
-  assert.deepEqual(rows.get("said"), { label: "SAID", text: "Handoff" });
-  assert.deepEqual(rows.get("task"), { label: "TASK", text: "Ship rows" });
-  assert.deepEqual(rows.get("goal"), { label: "TASK", text: "Only a goal" });
-  assert.deepEqual(rows.get("moved"), { label: "TASK", text: "Current goal" }, "another ticket's copy is not shown");
+  assert.deepEqual(rows.get("ask"), { kind: "request-question", text: "Which format?", tone: "request" });
+  assert.deepEqual(rows.get("rdy"), { kind: "request-ready", text: "Plan ready", tone: "request" });
+  assert.deepEqual(rows.get("blk"), { kind: "request-blocked", text: "No access", tone: "request" });
+  assert.deepEqual(rows.get("err"), { kind: "error", text: "tmux gone", tone: "fault" });
+  assert.deepEqual(rows.get("doing"), { kind: "doing", text: "Implementing" });
+  assert.deepEqual(rows.get("now"), { kind: "now", text: "bash npm test", tone: "live" });
+  assert.deepEqual(rows.get("last"), { kind: "now", text: "edit a.ts", tone: "live" });
+  assert.deepEqual(rows.get("stale"), { kind: "done", text: "Wrote it" }, "a tool call shows only while the agent works");
+  assert.deepEqual(rows.get("sub"), { kind: "sub", text: "critic review app.css" });
+  assert.deepEqual(rows.get("said"), { kind: "said", text: "Handoff" });
+  assert.deepEqual(rows.get("task"), { kind: "task", text: "Ship rows" });
+  assert.deepEqual(rows.get("goal"), { kind: "task", text: "Only a goal" });
+  assert.deepEqual(rows.get("moved"), { kind: "task", text: "Current goal" }, "another ticket's copy is not shown");
   assert.equal(rows.get("none"), undefined);
 });
 

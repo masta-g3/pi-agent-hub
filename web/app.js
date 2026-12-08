@@ -19,17 +19,15 @@ const UNDO_TOKEN_MS = 10 * 60_000;
 // The dashboard's receipt words for a reply delivered while the agent works.
 const DELIVERY_RECEIPTS = { steer: "Steer requested", followUp: "Queued" };
 const INLINE_CARD_LIMIT = 8;
-const TIER_LABELS = { "needs-you": "NEEDS YOU", health: "HEALTH", new: "NEW", active: "ACTIVE", quiet: "QUIET", backlog: "BACKLOG", archived: "ARCHIVED" };
-/** The web's tier headings: sentence case, and ACTIVE reads Working. The fleet meter's names keep `TIER_LABELS`. */
+/** The web's tier headings: sentence case, and ACTIVE reads Working. */
 const TIER_HEADINGS = { "needs-you": "Needs you", health: "Health", new: "New", active: "Working", quiet: "Quiet", backlog: "Backlog", archived: "Archived" };
 // The dashboard card's list marks, so the phone reads the same.
 const LIST_MARKS = { done: "✓", active: "◉", pending: "·", attention: "!", skipped: "–" };
 // WHERE's printed rail carries the dashboard's step marks.
 const STEP_MARKS = { done: "✓", active: "●", pending: "·" };
-// The dashboard's fleet meter: one mark per session, a distinct shape per tier so tiers read without colour.
-const FLEET_MARKS = { "needs-you": "●", health: "×", new: "◉", active: "◐", quiet: "·" };
-/** A tier with more sessions than this shows its mark and count instead of one mark per session. */
-const FLEET_GROUP_MARKS = 10;
+/** The band's fleet counts in plain words, and the tone of each count's number. */
+const FLEET_WORDS = { "needs-you": "need you", health: "fault", new: "new", active: "working", quiet: "quiet" };
+const FLEET_TONES = { "needs-you": "request", health: "fault", active: "live" };
 const METER_CELLS = 8;
 // The tier counts that carry a tone: your move and fault.
 const TIER_TONES = { "needs-you": "request", health: "fault" };
@@ -38,7 +36,8 @@ const CARD_SHEET = "Session card";
 const QUOTA_LOW = 25;              // percent left at or under which a quota reads as a warning
 const CONTEXT_HIGH = 80;           // percent of the context window used at or over which it reads as a warning
 const STATUS_GLYPHS = { starting: "●", running: "●", waiting: "◐", idle: "○", error: "×", stopped: "-" };
-const KIND_GLYPHS = { question: "?", ready: "✓", blocked: "!" };
+// A ready request is a flag: `✓` means only a completed step or item.
+const KIND_GLYPHS = { question: "?", ready: "⚑", blocked: "!" };
 const KIND_LABELS = { question: "Question", ready: "Ready", blocked: "Blocked" };
 const STATUS_WORDS = { starting: "Starting", running: "Working", waiting: "Waiting", idle: "Idle", error: "Error", stopped: "Stopped" };
 // You and the agent are told apart by layout; other kinds keep a visible name.
@@ -562,7 +561,7 @@ const manyGroups = () => new Set(rows().map((row) => row.group)).size > 1;
 
 /**
  * The step as the dashboard's roster names it (`rosterStep()`): the live mode's short in the step short's place, checked
- * when the producer marks the step complete. A row's `step` is the label, kept only without a short; a child's is its short.
+ * when the producer marks the step complete. The readout uses it; a child's `step` is its short.
  */
 const stepLabel = (item) => {
   const name = item.mode ?? (item.stepShort || item.step);
@@ -571,36 +570,36 @@ const stepLabel = (item) => {
 /** The step label as a span: the mode is a control's state, so it reads in accent. */
 const stepSpan = (item, cls = "step mono") => h("span", { class: `${cls}${item.mode ? " mode" : ""}` }, stepLabel(item));
 
+/**
+ * The list title's step: the producer's step label, else its short; the live mode's short in its place; `✓` when the
+ * producer marks the step complete.
+ */
+const stepWord = (item) => {
+  const name = item.mode ?? (item.step || item.stepShort);
+  return name && `${name}${item.stepDone ? " ✓" : ""}`;
+};
+
 /** The dashboard's worktree marker and the word WHERE names it by. */
 const WORKTREE_MARKS = { active: ["⎇", "", "worktree"], merge: ["⇡", "merge", "worktree awaiting merge"], check: ["⚠", "check", "worktree needs a check"] };
 const worktreeGlyph = (kind) => h("span", { class: `wt-mark${kind === "check" ? " warn" : ""}`, role: "img", "aria-label": WORKTREE_MARKS[kind][2], title: WORKTREE_MARKS[kind][2] }, WORKTREE_MARKS[kind][0]);
 
 /**
- * The dashboard's title markers, right after the title: the worktree's state, `⊛` for an orchestrator, `⧉N`
- * repositories, then `new` unless the row sits under the NEW heading, which already says it.
- */
-function titleMarkers(session, underNew) {
-  return [
-    session.worktree && worktreeGlyph(session.worktree),
-    session.orchestrator && h("span", { class: "mark", role: "img", "aria-label": "orchestrator", title: "orchestrator" }, "⊛"),
-    session.repoCount && h("span", { class: "mark mono", role: "img", "aria-label": `${session.repoCount} repositories`, title: `${session.repoCount} repositories` }, `⧉${session.repoCount}`),
-    session.unopened && !underNew && h("span", { class: "new", title: "not opened yet" }, "new"),
-  ];
-}
-
-/**
- * The title line's right side, in the dashboard's order: `↳N`, hidden child requests, model tag, step short, age.
+ * The title line's right side: `↳N`, hidden child requests, the step word, the state dot, the age. The model, the repo
+ * count, the worktree and the orchestrator mark live in the summary's Where line, so the title keeps the room.
  * `hidden` counts child requests the reader cannot see: a request on a shown micro row is not counted again.
  */
 function titleFacts(session, withStep = true, hidden = session.hiddenChildRequests) {
   // A stepper line names the step, so the title does not repeat it; a mode it does not name stays, as on the dashboard.
   const closure = withStep && session.closure && CLOSURE_LABELS[session.closure];
-  const step = withStep && !closure && (!session.stepper || session.mode) && stepLabel(session);
+  const step = withStep && !closure && (!session.stepper || session.mode) && stepWord(session);
+  // The state word says what the row is about; the dot says only that the agent works, or that a turn waits unread. A
+  // request is always unread, and its stripe and word already say so. A board card's glyph says it instead.
+  const dot = !withStep ? undefined : session.status === "running" || session.status === "starting" ? ["live", "Working"] : session.unread && !session.attention ? ["unread", "Unread"] : undefined;
   return [
     session.runningSubagents ? h("span", { class: "live mono" }, `↳${session.runningSubagents}`) : undefined,
     hidden > 0 ? h("span", { class: "request" }, `?${hidden} child`) : undefined,
-    session.modelTag && h("span", { class: "tag mono" }, session.modelTag),
-    closure ? h("span", { class: "step" }, closure) : step && stepSpan(session),
+    closure ? h("span", { class: "step" }, closure) : step && h("span", { class: `step${session.mode ? " mode" : ""}` }, step),
+    dot && h("span", { class: `state-dot ${dot[0]}`, role: "img", "aria-label": dot[1], title: dot[1] }),
     session.age && h("span", { class: "age" }, session.age),
   ];
 }
@@ -640,20 +639,24 @@ function stepperNodes(stepper, form) {
 
 // ---- list ----
 
-const LINE_TONES = { request: " request", fault: " fault", live: " live mono" };
-// As on the dashboard: what the agent does or did reads as text; a read handoff and the task stay muted.
-const TEXT_LABELS = new Set(["DOING", "DONE", "SUB"]);
+/**
+ * A status line's lead in plain words (the server picks it with `rowLead()`), and the word's tone. A request, a fault
+ * and a live tool call carry their tone; the other words are muted.
+ */
+const LINE_WORDS = {
+  "request-ready": ["Ready", "request"], "request-question": ["Asks", "request"], "request-blocked": ["Blocked", "request"],
+  error: ["Error", "fault"], now: ["Working", "live"], stale: ["Stale"], doing: ["Doing"], next: ["Next"], done: ["Done"], sub: ["Subagent"], said: ["Said"], task: ["Task"],
+};
 /** Parents whose subagents are unfolded in the list: page memory, never stored. */
 const unfolded = new Set();
 /** While a search runs, folds are a search-only override (parent id -> open); cleared with the search, so the saved fold stays. */
 const searchFolds = new Map();
 
 /**
- * The row's one status line: the dashboard's label in the label column, then its value. A request adds its
- * recommendation as a second line; a question shown without its stepper takes up to two lines. The task meter ends
- * the line while it fits.
+ * The row's one status line: the lead's word, then its value on the same line. A request takes up to two lines and adds
+ * its recommendation under them; any other lead keeps one. The task meter ends the line while it fits.
  */
-function statusRow(session, ask, board, childrenShown = false) {
+function statusRow(session, board, childrenShown = false) {
   // As the dashboard's board: the card keeps the meter, count and unit beside its nodes. A fault hides the meter.
   const unit = session.progress && (board ? session.progress.unit : taskUnit(session.progress, session));
   const progress = session.progress && session.status !== "error" && h("span", { class: "row-tasks", role: "img", "aria-label": `${session.progress.completed} of ${session.progress.total} ${unit ?? "done"}` },
@@ -663,24 +666,30 @@ function statusRow(session, ask, board, childrenShown = false) {
   // run is not the lane's step, so it always names itself.
   const stepper = board ? session.boardStepper ?? session.stepper : session.stepper;
   if (stepper) return h("div", { class: `status-line${board ? " board-line" : ""}` },
-    board ? undefined : h("span", { class: "row-label step-name" }, stepper.label),
-    h("span", { class: "row-value text" }, board && (board === "unnamed" || stepper.kind === "run") ? h("span", { class: "step-name inline" }, stepper.label) : undefined,
+    h("span", { class: `row-value text${board ? "" : " step-line"}` }, !board || board === "unnamed" || stepper.kind === "run" ? h("span", { class: "step-name inline" }, stepper.label) : undefined,
       stepperNodes(stepper, board ? "wrap" : "compact")),
     board ? progress : undefined);
   // The board's ticket line already names the task.
-  const line = (board && session.line?.label === "TASK" && session.line.text === session.subtitle) || (childrenShown && session.line?.label === "SUB") ? undefined : session.line;
+  const line = (board && session.line?.kind === "task" && session.line.text === session.subtitle) || (childrenShown && session.line?.kind === "sub") ? undefined : session.line;
   // Below a request or fault, a board card recaps the producer's activity, as the dashboard's board does.
   if (board && session.activity && line?.tone !== "request" && line?.tone !== "fault") return h("div", { class: "status-line board-line" }, h("span", { class: "row-value text recap" }, h("span", { class: "one-line" }, session.activity)), progress);
   // A working agent with nothing else to say is thinking, as the chat's activity line says.
-  const thinking = !line && session.work && h("span", { class: "row-value thinking" }, "Thinking");
+  const thinking = !line && Boolean(session.work);
   if (!line && !thinking && !progress) return undefined;
   const recommendation = session.attention?.recommendation;
+  const [word, tone] = line ? LINE_WORDS[line.kind] : [];
   return h("div", { class: "status-line" },
-    h("span", { class: "row-label" }, line?.label ?? (thinking ? "NOW" : "")),
-    line ? h("span", { class: `row-value${LINE_TONES[line.tone] ?? (TEXT_LABELS.has(line.label) ? " text" : "")}` }, h("span", { class: ask ? "clamp2" : "one-line" }, line.text),
-      line.tone === "request" && recommendation ? h("span", { class: "rec one-line" }, `Recommends: ${recommendation}`) : undefined) : thinking || h("span", { class: "row-value" }),
+    // Thinking is a state of its own, worded alone, as the chat's activity line says it.
+    thinking ? h("span", { class: "row-value thinking" }, h("span", { class: "one-line" }, "Thinking"))
+    // The value reads as text after its word; a tool call stays muted in the code face.
+    : line ? h("span", { class: `row-value${line.kind === "now" ? " tool" : " text"}` },
+      h("span", { class: line.tone === "request" ? "clamp2" : "one-line" }, lineWord(word, tone), " ", h("span", { class: "line-text" }, line.text)),
+      line.tone === "request" && recommendation ? h("span", { class: "rec one-line" }, `Recommends: ${recommendation}`) : undefined) : h("span", { class: "row-value" }),
     progress);
 }
+
+/** The lead's word at the start of a status line, in its tone. */
+const lineWord = (word, tone) => h("span", { class: `state-word${tone ? ` ${tone}` : ""}` }, word);
 
 /** One subagent under its parent: branch mark, state, name, its step, then its DOING or task. Opens read only. */
 function microRow(parent, child) {
@@ -742,6 +751,7 @@ function rowParts(session, openCard, board, underNew = false) {
   const attention = session.attention;
   const fault = session.status === "error";
   const live = session.status === "running" || session.status === "starting";
+  // A board card keeps a state glyph; an Inbox parent row says its state in a word.
   const glyph = () => attention ? h("span", { class: "glyph request", title: KIND_LABELS[attention.kind] }, KIND_GLYPHS[attention.kind])
     : h("span", { class: `glyph${fault ? " fault" : live ? " live" : ""}`, title: STATUS_WORDS[session.status] ?? session.status }, STATUS_GLYPHS[session.status]);
   const open = session.id === route();
@@ -755,7 +765,9 @@ function rowParts(session, openCard, board, underNew = false) {
   const showGroup = Boolean(!board && session.group && (attention || manyGroups()));
   const hidden = hiddenRequests(session, fold);
   const main = () => h("a", { class: `row-main${answer ? " has-key" : ""}`, href: `#/s/${session.id}`, "data-focus": `row:${session.id}`, "aria-current": open ? "page" : undefined, onclick: openFromList },
-    h("div", { class: "head" }, glyph(), h("span", { class: "title" }, session.title), titleMarkers(session, underNew), showGroup && h("span", { class: "group" }, session.group), h("span", { class: "fill" }),
+    // `new` follows the title unless the row sits under the NEW heading, which already says it.
+    h("div", { class: "head" }, board && glyph(), h("span", { class: "title" }, session.title), session.unopened && !underNew && h("span", { class: "new", title: "not opened yet" }, "new"),
+      showGroup && h("span", { class: "group" }, session.group), h("span", { class: "fill" }),
       titleFacts(session, !board, hidden),
       // Stacked lanes keep each card's place in the workflow as printed text; columns are the place.
       board && session.steps?.length ? h("span", { class: "board-rail mono" }, session.steps.map((step) => `${STEP_MARKS[step.state]}${step.short}`).join(" ")) : undefined),
@@ -763,7 +775,7 @@ function rowParts(session, openCard, board, underNew = false) {
     // A board card names its ticket under the title, as the dashboard's board card does.
     board && (session.ticketId || session.subtitle) ? h("p", { class: "ticket-line one-line" }, [session.ticketId, session.subtitle].filter(Boolean).join(" · ")) : undefined,
     // Open micro rows name the subagents, so the line does not repeat SUB above them.
-    !stepper && statusRow(session, answer, board, shown.length > 0));
+    !stepper && statusRow(session, board, shown.length > 0));
   // The key shows what is visible: a search can reveal children without unfolding the saved fold, and then the key
   // reads as open; a tap saves the fold the other way from what it shows.
   const expanded = shown.length > 0;
@@ -799,9 +811,8 @@ function rowParts(session, openCard, board, underNew = false) {
 }
 
 /**
- * The title line gives way as the list narrows: the model tag, then the step, then the group, then the age, then `new`
- * and the other title markers, until the title keeps twelve characters (or all of a shorter one). `only` limits the
- * fit to those rows, as after a patch.
+ * The title line gives way as the list narrows: the step, then the group, then the age, then `new`, until the title
+ * keeps twelve characters (or all of a shorter one). `only` limits the fit to those rows, as after a patch.
  */
 function fitRows(root, only) {
   const within = (selector) => only ? only.flatMap((row) => [...row.querySelectorAll(selector)]) : [...root.querySelectorAll(selector)];
@@ -814,8 +825,8 @@ function fitRows(root, only) {
   measure.remove();
   const roomy = (el) => el.clientWidth + 0.5 >= Math.min(el.scrollWidth, twelve);
   // Reads and writes are batched across rows for each step: one layout per step, not one per row.
-  // The title markers go last, `new` first, as the dashboard keeps them past the title's truncation.
-  const drops = ["drop-tag", "drop-step", "drop-group", "drop-age", "drop-new", "drop-marks"];
+  // `new` goes last, as the dashboard keeps it past the title's truncation.
+  const drops = ["drop-step", "drop-group", "drop-age", "drop-new"];
   for (const head of heads) head.classList.remove(...drops);
   let crowded = heads;
   for (const drop of drops) {
@@ -1039,7 +1050,7 @@ function inlineActions(session) {
  * the producer's activity, lens DOING and stage labels).
  */
 function matches(session, query) {
-  const haystack = [session.title, session.group, session.ticketId, session.subtitle, session.step, session.attention?.text, ...session.search].filter(Boolean).join("\n").toLowerCase();
+  const haystack = [session.title, session.group, session.ticketId, session.subtitle, session.step, session.stepShort, session.attention?.text, ...session.search].filter(Boolean).join("\n").toLowerCase();
   return haystack.includes(query);
 }
 
@@ -1100,13 +1111,26 @@ function toggleRepo() {
   renderPalette();
 }
 
-/** The tightest quota window across accounts, as one band chip. */
+/** The tightest quota window across accounts, as one muted reading at the end of the fleet line; it opens Usage. */
 function quotaChip(limits) {
-  const windows = limits?.flatMap((account) => account.windows.map((window) => ({ ...window, stale: account.stale }))) ?? [];
+  const windows = limits?.flatMap((account) => account.windows.map((window) => ({ ...window, account: account.label, stale: account.stale }))) ?? [];
   if (!windows.length) return undefined;
   const tight = windows.reduce((a, b) => b.left < a.left ? b : a);
-  const label = `${tight.stale ? "~" : ""}${tight.left}%`;
-  return h("button", { class: `quota${tight.left <= QUOTA_LOW ? " low" : ""}`, type: "button", "aria-label": `Limits, ${tight.left}% left`, onclick: () => openView("usage") }, label);
+  // A narrow line shortens the account's name before the reading.
+  return h("button", { class: `quota${tight.left <= QUOTA_LOW ? " low" : ""}`, type: "button", "aria-label": `Limits, ${tight.account} ${tight.left}% left`, onclick: () => showView("usage") },
+    h("span", { class: "quota-name" }, tight.account), h("span", { class: "quota-left" }, ` ${tight.stale ? "~" : ""}${tight.left}% left`));
+}
+
+/** The views the band's tabs lead to; Board needs the tablet width. */
+const TABS = [["inbox", "Inbox"], ["board", "Board"], ["usage", "Usage"]];
+/**
+ * Inbox, Board and Usage as flat text keys, the current one marked and inert. A tab goes to its own view: it never
+ * toggles like `S` or `u` (`showView()`).
+ */
+function viewTabs(current) {
+  return h("nav", { class: "tabs", "aria-label": "Views" }, TABS.filter(([view]) => view !== "board" || pad.matches).map(([view, label]) => view === current
+    ? h("button", { class: "tab", type: "button", "aria-current": "page", "data-view": view }, label)
+    : h("button", { class: "tab", type: "button", "data-view": view, onclick: () => showView(view) }, label)));
 }
 
 
@@ -1192,7 +1216,7 @@ function stepSession(delta) {
   const next = list[at < 0 ? (delta > 0 ? 0 : list.length - 1) : Math.max(0, Math.min(list.length - 1, at + delta))];
   if (next.id === route()) return;
   openSession(next.id);
-  side.querySelector('[aria-current="page"]')?.scrollIntoView({ block: "nearest" });
+  side.querySelector('.row-main[aria-current="page"]')?.scrollIntoView({ block: "nearest" });
 }
 
 /** The state of a session's history entry opened from the list or the board: Back steps back, and names the board. */
@@ -1225,26 +1249,27 @@ function openSession(id) {
 }
 
 /**
- * The header's fleet meter in tier order, and how many sessions it holds. Each group is a key to its tier: a tap unfolds
- * the tier and brings it under the band. While filters hide rows, the groups count only what is listed, the count says
- * how many are hidden, and the applied filters follow as removable chips.
+ * The band's fleet counts in tier order, as words: `6 need you · 1 working · 2 quiet`. Each count is a key to its tier: a
+ * tap unfolds the tier and brings it under the band. While filters hide rows, the counts cover only what is listed, the
+ * line says how many are hidden, and the applied filters follow as removable chips. The quota reading ends the line.
  */
-function fleetMeter(root) {
+function fleetMeter(root, limits) {
   const tiers = state.snapshot?.tiers ?? [];
-  if (!tiers.length && !filtering()) return undefined;
+  const quota = quotaChip(limits);
+  if (!tiers.length && !filtering() && !quota) return undefined;
   const listed = new Map(tierSections().map((section) => [section.tier, section.sessions.length]));
   const total = tiers.reduce((sum, tier) => sum + tier.sessions.length, 0);
   const shown = tiers.reduce((sum, tier) => sum + (listed.get(tier.tier) ?? 0), 0);
   return h("div", { class: "fleet-row" }, h("span", { class: "fleet", role: "group", "aria-label": "Fleet" }, tiers.map(({ tier }) => {
-    const mark = FLEET_MARKS[tier];
     const count = listed.get(tier) ?? 0;
-    const marks = count > FLEET_GROUP_MARKS ? `${mark}${count}` : mark.repeat(count);
-    const name = `${count} ${TIER_LABELS[tier].toLowerCase()}`;
-    // Grouped by repo there are no tier headings to jump to: the meter is a reading.
-    return !count ? undefined : state.byRepo ? h("span", { class: `fleet-group ${tier}`, role: "img", "aria-label": name }, marks)
-      : h("button", { class: `fleet-group ${tier}`, type: "button", "data-tier": tier, "aria-label": name, onclick: () => showTier(root, tier) }, marks);
-  })), h("span", { class: "fleet-count", role: "status" }, shown < total ? `${shown}/${total} · ${total - shown} hidden` : `${total} session${total === 1 ? "" : "s"}`),
-  (filtering() || state.byRepo) && h("span", { class: "filter-chips", role: "group", "aria-label": "Filters" }, filterChips()));
+    const tone = FLEET_TONES[tier];
+    const face = [h("b", { class: tone }, String(count)), ` ${FLEET_WORDS[tier]}${tier === "health" && count > 1 ? "s" : ""}`];
+    // Grouped by repo there are no tier headings to jump to: the counts are a reading.
+    return !count ? undefined : state.byRepo ? h("span", { class: `fleet-group ${tier}` }, face)
+      : h("button", { class: `fleet-group ${tier}`, type: "button", "data-tier": tier, onclick: () => showTier(root, tier) }, face);
+  })), shown < total ? h("span", { class: "fleet-count", role: "status" }, `${shown}/${total} · ${total - shown} hidden`) : undefined,
+  (filtering() || state.byRepo) && h("span", { class: "filter-chips", role: "group", "aria-label": "Filters" }, filterChips()),
+  quota);
 }
 
 function showTier(root, tier) {
@@ -1269,14 +1294,14 @@ function syncListView(root) {
   const band = h("header", { class: "band" },
     h("div", { class: "band-row" },
       h("h1", { class: "band-title" }, "Hub"),
+      viewTabs("inbox"),
       h("span", { class: "band-fill" }),
       sideToggle(),
-      quotaChip(snapshot?.limits),
       h("button", { class: "icon-btn find", type: "button", "aria-label": "Search", title: `All actions (${MOD}K)`, onclick: () => openPalette() }, icon("search")),
       h("button", { class: "icon-btn", type: "button", "aria-label": "New session", disabled: state.stale, onclick: openNewSession }, icon("plus")),
       connection(true),
       h("button", { class: "icon-btn", type: "button", "aria-label": "Notifications", onclick: openSettings }, icon("bell"))),
-    fleetMeter(root),
+    fleetMeter(root, snapshot?.limits),
     staleBanner());
   // The band is cheap to draw and reads many states; what it shows is its key. Its chips also hold the filters they remove.
   sync(root, [
@@ -2464,7 +2489,7 @@ function syncCard(root, host) {
   const thinking = !parent && !card.now && (live.status === "running" || live.status === "starting");
   // Separate parts: a live update to the body never rebuilds the buttons under a tap.
   sync(root, [
-    ["body", JSON.stringify([card, liveSection, live.steps, live.ticketId, live.subtitle, live.closure, memo.list, Boolean(parent), Boolean(detail.data.details), memo.details, memo.log, request, thinking]),
+    ["body", JSON.stringify([card, liveSection, live.steps, live.ticketId, live.subtitle, live.closure, live.orchestrator, memo.list, Boolean(parent), Boolean(detail.data.details), memo.details, memo.log, request, thinking]),
       () => h("div", { class: "card-body" }, cardBody(live, card, memo, !parent && liveSection !== "archived" && (() => openSubs(detail.id)), detail.data.details, { request, thinking, quiet: !parent }))],
     // In the page the dock beside it shows the receipt.
     ["receipt", JSON.stringify(state.receipts.get(detail.id) ?? null), host === "sheet" && state.receipts.has(detail.id) && (() => receiptLine(live.id))],
@@ -2528,11 +2553,14 @@ function cardBody(live, card, memo, showSubs, details, { request, thinking, quie
     card.stages?.length && h("span", { class: "rail", "aria-label": "Stages" }, marks(card.stages, "label")),
     [card.pass && `pass ${card.pass}`, card.summary].filter(Boolean).join(" · ") || undefined,
   ].filter(Boolean);
-  // As the dashboard's card: the repo with `⧉N`, then the worktree's glyph, its merge or check word, and the branch.
+  // As the dashboard's card: the repo with `⧉N`, `⊛ orchestrator` (the list row leaves it here), then the worktree's
+  // glyph, its merge or check word, and the branch.
   const worktree = card.branch && WORKTREE_MARKS[card.worktree ?? "active"];
   const place = (card.repo || card.branch) && [
-    card.repo && [card.repo, card.repoCount ? ` ⧉${card.repoCount}` : ""],
-    card.repo && card.branch && " · ",
+    card.repo,
+    card.repoCount ? ` ⧉${card.repoCount}` : "",
+    live.orchestrator ? `${card.repo ? " · " : ""}⊛ orchestrator` : "",
+    (card.repo || live.orchestrator) && card.branch && " · ",
     card.branch && [worktreeGlyph(card.worktree ?? "active"), worktree[1] ? ` ${worktree[1]}` : "", ` ${card.branch}`],
   ];
   if (rail.length || place) fields.push(field("Where", h("p", { class: "card-where" },
@@ -3052,6 +3080,26 @@ function openView(view) {
   onRoute();
 }
 
+/**
+ * A tab's one destination: the list, or a view. From the list a view opens as `openView()` opens it, so Back returns;
+ * from a view the tab replaces the view's history entry, so tabs never stack entries.
+ */
+function showView(view) {
+  const now = pageView() ?? (route() ? undefined : "inbox");
+  if (view === now) return;
+  if (!pageView()) { if (view !== "inbox") openView(view); return; }
+  // Inbox is the list, also for a view opened from a conversation: one step back when the list opened the view.
+  if (view === "inbox") {
+    if (history.state?.view && !state.kept) { history.back(); return; }
+    history.replaceState(null, "", "#/");
+    onRoute();
+    return;
+  }
+  if (view === "board" && !pad.matches) return;
+  history.replaceState(history.state, "", `#/${view}`);
+  onRoute();
+}
+
 /** Back to the screen the view was opened from: one history step when the view pushed it, else the list. */
 function closeView() {
   if (history.state?.view) { history.back(); return; }
@@ -3064,7 +3112,9 @@ function viewBand(view, extra) {
   const close = (face) => h("button", { class: `view-close${face === "back" ? " back" : " icon-btn"}`, type: "button", "aria-label": `Close ${view}`, title: "Close (Esc)", onclick: closeView }, icon(face));
   return h("header", { class: "band view-band" }, h("div", { class: "band-row" },
     view === "usage" && close("back"),
-    h("h1", { class: "band-name" }, VIEW_TITLES[view]),
+    // The tabs name the view; the heading names the app, as the list's band does.
+    h("h1", { class: "band-name" }, "Hub", h("span", { class: "sr" }, ` · ${VIEW_TITLES[view]}`)),
+    viewTabs(view),
     extra,
     h("button", { class: "icon-btn find", type: "button", "aria-label": "Search", title: `All actions (${MOD}K)`, onclick: () => openPalette() }, icon("search")),
     connection(true),
@@ -3079,7 +3129,7 @@ function renderView(view) {
     fitRows(app.hubParts.get("board").el);
   } else {
     const entry = state.usage;
-    sync(app, [["band", JSON.stringify([state.stale, view, entry.period]), () => viewBand("usage", periodKeys(entry))],
+    sync(app, [["band", JSON.stringify([state.stale, view, entry.period, pad.matches]), () => viewBand("usage", periodKeys(entry))],
       ["usage", JSON.stringify([entry.period, entry.data ?? null, entry.error]), () => usageView(entry)]]);
   }
 }

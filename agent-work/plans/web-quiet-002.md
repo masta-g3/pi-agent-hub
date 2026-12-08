@@ -63,35 +63,52 @@ Scope limits: no change to `rowLead()`, to tier membership or order, to the list
 
 ### Phase 1: Checks
 
-- [ ] Failing web checks over a fixed fleet (question, blocker, ready with recommendation, error, working with a tool call, stepper row with and without a mode, done, unread quiet row): (a) each row's state word and tone, with `Asks` checked on a compact question row (one with the Answer key, not the inline card); (b) request value text is `--text`, word is `--warning`; (c) parent rows have no `.glyph`, no model tag, no `⧉`, no worktree mark; the title keeps its readable width (reuse the rendered-width assertion at `scripts/web-check.mjs:~4419–4427`, and assert the title's rendered width at 390 is larger than before the change for the same fixture); (d) the dot: live, unread, none; (e) fleet line text `1 need you`… and a tap jumps to and unfolds the tier; (f) tabs: Inbox/Board/Usage present from 760, Inbox/Usage below, `aria-current` follows the view, tabs show on Board and Usage; (g) a ready micro row and the readout show `⚑`, a completed step shows `✓`.
-- [ ] `test/web-inbox.test.ts`: `line.kind` for each lead kind.
+- [x] Failing web checks over a fixed fleet (question, blocker, ready with recommendation, error, working with a tool call, stepper row with and without a mode, done, unread quiet row): (a) each row's state word and tone, with `Asks` checked on a compact question row (one with the Answer key, not the inline card); (b) request value text is `--text`, word is `--warning`; (c) parent rows have no `.glyph`, no model tag, no `⧉`, no worktree mark; the title keeps its readable width (reuse the rendered-width assertion at `scripts/web-check.mjs:~4419–4427`, and assert the title's rendered width at 390 is larger than before the change for the same fixture); (d) the dot: live, unread, none; (e) fleet line text `1 need you`… and a tap jumps to and unfolds the tier; (f) tabs: Inbox/Board/Usage present from 760, Inbox/Usage below, `aria-current` follows the view, tabs show on Board and Usage; (g) a ready micro row and the readout show `⚑`, a completed step shows `✓`.
+- [x] `test/web-inbox.test.ts`: `line.kind` for each lead kind.
 
 ### Phase 2: Rows
 
-- [ ] Server `line.kind`; page state words, title line, dot, glyph (steps 1–4). Checks a–d, g pass.
-- [ ] `fitRows()` reduced to the new parts; no sideways scroll at 340–430.
+- [x] Server `line.kind`; page state words, title line, dot, glyph (steps 1–4). Checks a–d, g pass.
+- [x] `fitRows()` reduced to the new parts; no sideways scroll at 340–430.
 
 ### Phase 3: Band
 
-- [ ] Fleet counts and tabs (5–6); board cards and headings (7). Checks e–f pass.
-- [ ] Update the remaining checks (8). `npm run test:web` passes whole.
+- [x] Fleet counts and tabs (5–6); board cards and headings (7). Checks e–f pass.
+- [x] Update the remaining checks (8). `npm run test:web` passes whole.
 
 ### Phase 4: Look
 
-- [ ] Screenshots in both schemes at 390 and 1440 for the list and a session, and at 760 and 1440 for the board (a phone has no board); compare with the proposal; fix. Save at most 8 at 1x in `agent-work/tickets/web-quiet-002/shots/`.
-- [ ] Docs (9). `npm test`, then `npm run test:web`.
+- [x] Screenshots in both schemes at 390 and 1440 for the list and a session, and at 760 and 1440 for the board (a phone has no board); compare with the proposal; fix. Save at most 8 at 1x in `agent-work/tickets/web-quiet-002/shots/`.
+- [x] Docs (9). `npm test`, then `npm run test:web`.
 
 ## Acceptance Criteria
 
-- [ ] Every list row (except the inline answer card that ticket 003 removes) and board card states its lead as a word (Ready, Asks, Blocked, Error, Working, Stale, Doing, Next, Done, Subagent, Said, Task) and no row shows `RDY`, `ASK` or `BLK`. (a)
-- [ ] On a request row amber is only the stripe and the state word. (b)
-- [ ] Parent rows carry no state glyph, model tag, repo count or worktree mark, and a long title keeps more room than before. (c)
-- [ ] A ready request's glyph is `⚑` wherever a glyph shows; `✓` only marks a completed step or item. (g)
-- [ ] The band shows labelled counts that jump to their tier, and Inbox / Board / Usage tabs that show the current view. (e, f)
-- [ ] `npm test` and `npm run test:web` pass.
+- [x] Every list row (except the inline answer card that ticket 003 removes) and board card states its lead as a word (Ready, Asks, Blocked, Error, Working, Stale, Doing, Next, Done, Subagent, Said, Task) and no row shows `RDY`, `ASK` or `BLK`. (a)
+- [x] On a request row amber is only the stripe and the state word. (b)
+- [x] Parent rows carry no state glyph, model tag, repo count or worktree mark, and a long title keeps more room than before. (c)
+- [x] A ready request's glyph is `⚑` wherever a glyph shows; `✓` only marks a completed step or item. (g)
+- [x] The band shows labelled counts that jump to their tier, and Inbox / Board / Usage tabs that show the current view. (e, f)
+- [x] `npm test` and `npm run test:web` pass.
+
+## Execution notes (deviations, all within scope)
+
+- `line.label` is dropped, not kept: the server sends `line: { kind, text, tone }` and nothing else read `label` (page, tests, docs updated). The terminal is untouched.
+- The row's `step` field is now only the producer's label (the id only when the step has no short), so the title's step word reads `Plan`/`Execute` and falls back to the short (`EX`) for producers without labels. Search matches `step` and `stepShort`; a short-only step no longer matches its raw id (e.g. `execute`).
+- Board cards keep their state glyph before the title (epic: "board cards … keep glyphs") and draw no state dot; Inbox parent rows lose the glyph. Found by code-critic.
+- The row gutter is now the disclosure key's full 44px hit box (title starts at about the same x as before, where the glyph column was), so a tap on a title's start opens the session instead of folding subagents. Found by code-critic.
+- The ready-request dot rule: a request row draws no unread dot (its stripe and word already say it); the mockup shows none.
+- Every status value reads `--text` after its word except a tool call, which stays muted mono after green `Working` (mockup: `Working` + muted mono command).
+- The quota reading is `<account> N% left`; the account name shortens first. Where the counts and the reading cannot share one line (the 340px split sidebar, a 320 phone) the reading wraps under the counts, whole; no sideways scroll.
+- Tabs: the Board and Usage bands show `Hub` as their heading (the view's name is in the tabs and in a screen-reader suffix). Below 360 and in the split sidebar the tabs take their own row. The Inbox tab always lands on `#/` (one history step back when the list opened the view, else a replace), never back on a conversation.
+- The app's own `stepSession()` scrolled to `#side [aria-current="page"]`, which the Inbox tab now also matches; it now targets `.row-main[aria-current="page"]` (checks updated the same way).
+- One merged check instead of a duplicate: the new fleet assertions (tones, hit boxes, long account name at 390/320) live in the existing fleet check. `npm run test:web` now has 200 checks.
 
 ## Discovered Work
 
+- None blocking. Possible follow-up (not logged as a ticket): searching a short-only workflow step by its raw id (`execute`) no longer matches on the web list; it still matches by short (`EX`). Low impact.
+
 ## Reflection Candidates
+
+- Checks that locate the open row with `[aria-current="page"]` break as soon as any other control on the page carries `aria-current` (here the tabs). Scoping to `.row-main[aria-current="page"]` is the fix; worth a note in the check helpers.
 
 - `AGENTS.md` TUI Rules sentence on the web sharing "the dashboard's words, glyphs and color roles"; `docs/STRUCTURE.md` Web page look; `docs/WEB.md` The list.

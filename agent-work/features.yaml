@@ -2651,7 +2651,7 @@
   plan_file: agent-work/history/20261208_web-quiet-001_quiet_surface.md
   completed_at: '2026-12-08'
 - id: web-quiet-002
-  status: pending
+  status: in_progress
   title: Rows in words
   subtitle: State words and visible navigation
   description: Give web list rows one state word (Ready, Asks, Blocked, Working) with
