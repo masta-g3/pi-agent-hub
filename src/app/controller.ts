@@ -225,17 +225,24 @@ export class SessionsController {
   /**
    * Records the user's own interaction. With `read`, the same registry write also marks the session read, as
    * `acknowledgeSession` would; a request that is no longer current is not read, and the touch still lands.
+   * `expected` (the web open) refuses a missing, replaced or subagent latest row inside the mutation.
    */
-  async touchSession(id: string, now = Date.now(), read?: { requestId?: string }): Promise<void> {
+  async touchSession(id: string, now = Date.now(), read?: { requestId?: string }, expected?: ParentTarget): Promise<void> {
     const plan = read ? this.readPlan(id, read.requestId, false, false) : undefined;
-    await this.mutateRegistry((latest) => ({
-      ...latest,
-      sessions: latest.sessions.map((session) => {
-        if (session.id !== id) return session;
-        const touched = markInteracted(session, now);
-        return plan ? markAcknowledged(touched, now, plan.allowIdle, plan.readId) : touched;
-      }),
-    }));
+    let failure: string | undefined;
+    await this.mutateRegistry((latest) => {
+      failure = expected ? parentTargetFailure(latest.sessions.find((session) => session.id === id), expected, "open") : undefined;
+      if (failure) return latest;
+      return {
+        ...latest,
+        sessions: latest.sessions.map((session) => {
+          if (session.id !== id) return session;
+          const touched = markInteracted(session, now);
+          return plan ? markAcknowledged(touched, now, plan.allowIdle, plan.readId) : touched;
+        }),
+      };
+    });
+    if (failure) throw new Error(failure);
   }
 
   /** How a read of `id` applies, or `undefined` when the request it names is no longer current. */

@@ -164,7 +164,7 @@ const APPS: WebApps = {
   rename: renameManagedSession,
 };
 
-type WebWrites = Pick<WebServerDeps, "acknowledge" | "resume" | "restart" | "fork" | "rename" | "moveGroup" | "deleteSession" | "undo" | "lifecycle">;
+type WebWrites = Pick<WebServerDeps, "acknowledge" | "open" | "resume" | "restart" | "fork" | "rename" | "moveGroup" | "deleteSession" | "undo" | "lifecycle">;
 
 /**
  * The web's registry and lifecycle writes. `mutate` is the web's serialized registry mutator; `lifecycle` the same,
@@ -218,6 +218,7 @@ export function webWrites(deps: {
   return {
     // Kept when the refresh after it fails, like the lifecycle writes, so its undo receipt is not lost.
     acknowledge: (id, requestId, dismiss, expected) => lifecycle(() => controller.acknowledgeSession(id, Date.now(), requestId, dismiss, expected)),
+    open: (id, expected) => mutate(() => controller.touchSession(id, now(), undefined, { piSessionId: expected.piSessionId, strict: true })),
     resume: (id, expected) => restart(id, "resume", expected, true),
     restart: (id, mode, expected) => restart(id, mode, expected, false),
     fork: (id, input, expected) => lifecycle(async () => {

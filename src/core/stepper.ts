@@ -8,6 +8,11 @@ export interface StepperMarks {
   ellipsis: string;
 }
 
+/** The producer's activity, as the board and the web word it: its label, and the pass from the second on. */
+export function activityLabel(activity: WorkflowRuntimeSnapshot["activity"]): string {
+  return activity ? `${activity.label}${activity.pass && activity.pass > 1 ? ` (pass ${activity.pass})` : ""}` : "";
+}
+
 /**
  * The stepper of a positioned workflow: the nodes inside its current step, under that step's name (its label,
  * else its short). A lens published without a workflow position has no step to name and no stepper.

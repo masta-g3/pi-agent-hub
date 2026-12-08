@@ -4,7 +4,7 @@ import { quotaSegment } from "./usage-view.js";
 import { sliceByColumn, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { plainTerminalText } from "../core/terminal-text.js";
 import { rowLead } from "../core/row-lead.js";
-import { fitRun, fitStepper, runParts, workflowStepper, type StepperPart } from "../core/stepper.js";
+import { activityLabel, fitRun, fitStepper, runParts, workflowStepper, type StepperPart } from "../core/stepper.js";
 import type { SessionAction, WorkflowLens, WorkflowLensRun, WorkflowLensState, WorkflowModeDisplay, WorkflowRuntimeSnapshot } from "../core/types.js";
 import { alwaysExpanded, type CockpitTier, type RenderModel, type RenderSession, type RenderWorkspace } from "./render-model.js";
 import { ageLabel } from "./age.js";
@@ -1680,10 +1680,6 @@ function boardProgressBar(session: RenderSession, styles: LayoutStyles): string 
   const filled = Math.max(0, Math.min(8, Math.round((count.completed / count.total) * 8)));
   const unit = lensOf(session)?.progress?.unit;
   return `${styles.accent(glyphs.progressFilled.repeat(filled))}${styles.muted(glyphs.progressEmpty.repeat(8 - filled))} ${count.completed}/${count.total}${unit ? ` ${plainAttentionText(unit)}` : ""}`;
-}
-
-function activityLabel(activity: WorkflowRuntimeSnapshot["activity"]): string {
-  return activity ? `${activity.label}${activity.pass && activity.pass > 1 ? ` (pass ${activity.pass})` : ""}` : "";
 }
 
 interface WorkspaceRendered {

@@ -584,6 +584,24 @@ test("touchSession records the user's interaction as activity without moving it 
   });
 });
 
+test("touchSession with an expected conversation refuses a row replaced since the page displayed it", async () => {
+  await withTempSessionsDir(async () => {
+    const registry = { version: 1 as const, sessions: [session("idle", { id: "api", piSessionId: "pi-old", unopened: true, lastActivityAt: 500 })] };
+    await updateRegistry(() => registry);
+    const controller = new SessionsController(registry, async () => "present");
+    // Another process replaces the conversation after the route checked the displayed row.
+    await updateRegistry((latest) => ({ ...latest, sessions: latest.sessions.map((row) => ({ ...row, piSessionId: "pi-new" })) }));
+
+    await assert.rejects(controller.touchSession("api", 2_000, undefined, { piSessionId: "pi-old", strict: true }), /session conversation changed/);
+    assert.equal(controller.snapshot().registry.sessions[0]?.unopened, true);
+    assert.equal(controller.snapshot().registry.sessions[0]?.lastActivityAt, 500);
+
+    await controller.touchSession("api", 2_000, undefined, { piSessionId: "pi-new", strict: true });
+    assert.equal(controller.snapshot().registry.sessions[0]?.unopened, undefined);
+    assert.equal(controller.snapshot().registry.sessions[0]?.lastActivityAt, 2_000);
+  });
+});
+
 test("refresh advances the row version when only the Pi name changes", async () => {
   await withTempSessionsDir(async () => {
     const now = 1_000;
