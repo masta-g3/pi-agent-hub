@@ -2182,8 +2182,10 @@ function renderDetail() {
     staleBanner(),
     session && h("div", { class: "readout" }))];
   if (!session) {
-    sync(app, [band, ["empty", String(detail?.missing), () => h("main", { class: "detail" },
-      state.readFail?.id === detail?.id ? undefined : h("p", { class: "empty" }, detail?.missing ? "This session is no longer in the inbox." : "Loading…"))], readState(detail?.id)]);
+    // Before any data: the failed or slow read's reason and Retry take the loading line's place.
+    const fail = state.readFail?.id === detail?.id ? state.readFail.text : "";
+    sync(app, [band, ["empty", JSON.stringify([detail?.missing, fail]), () => h("main", { class: "detail" },
+      fail ? readState(detail.id)[2]() : h("p", { class: "empty" }, detail?.missing ? "This session is no longer in the inbox." : "Loading…"))]]);
     renderCardSheet();
     return;
   }
@@ -3933,7 +3935,7 @@ function helpSheet() {
   ] : [
     ["Find", [
       ["Search", "All actions: sessions, actions and filters"],
-      ["?N › in the title bar", "Next request"],
+      [pad.matches ? "?N › in the title bar" : "Next request at the bottom", "Next request"],
       ["A tier mark under the title bar", "Jump to that tier"],
       ["New session", "Start a session in a known repository"],
     ]],
@@ -3948,7 +3950,7 @@ function helpSheet() {
       ["Undo on a receipt, or All actions", "Undo the last archive, backlog, restore, group move or mark read"],
     ]],
     ["Answer", [
-      ["An option", "Choose it; in the list one choice opens the next question; Send answer sends once all are answered"],
+      ["An option", "Choose it; Next question moves on, and Send answers sends once all are answered"],
       ["Type an answer, then Next or Send answer", "Next question, or send once all are answered"],
       ["Add a note", "A note for the agent; never an answer"],
     ]],

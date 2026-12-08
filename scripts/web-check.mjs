@@ -6144,6 +6144,34 @@ check("request screenshots", async (page) => {
   }
 });
 
+// `SHOTS=<dir> node scripts/web-check.mjs "phone screenshots"`: the phone flow at 360 and 390 in both schemes.
+check("phone screenshots", async (page) => {
+  if (!process.env.SHOTS) return;
+  const shots = [
+    ["list", "/", async (p) => { await p.locator(".list-dock .next-key").waitFor(); }],
+    ["session", "/#/s/badge", async (p) => { await reply(p).waitFor(); }],
+    ["focused", "/#/s/badge", async (p) => { await reply(p).focus(); await p.locator(".readout").waitFor({ state: "hidden" }); }, 480],
+    ["form-first", "/#/s/lps", async (p) => { await p.locator(".dock-form .form-key").waitFor(); }],
+    ["form-last", "/#/s/lps", async (p) => {
+      for (let i = 0; i < 2; i += 1) { await p.locator(".qform").getByRole("radio").first().check(); await p.locator(".dock-form").getByRole("button", { name: "Next question" }).click(); }
+      await p.locator(".qform").getByRole("radio").first().check();
+      await p.locator(".dock-form").getByRole("button", { name: "Send answers" }).waitFor();
+    }],
+    ["summary", "/#/s/badge", async (p) => { await p.locator(".ro-summary").click(); await p.locator("dialog[open] .grabber").waitFor(); await p.waitForTimeout(300); }],
+    ["failed", "/#/s/badge", async (p) => { world.detailStatus = 502; await p.locator(".read-state").waitFor(); }],
+  ];
+  for (const [name, path, show, height] of shots) for (const scheme of ["light", "dark"]) for (const width of [360, 390]) {
+    reset(REQUEST_FLEET());
+    world.pending.set("lps", [POLICY]);
+    const context = await page.context().browser().newContext({ viewport: { width, height: height ?? (width === 360 ? 740 : 844) }, colorScheme: scheme, hasTouch: true, deviceScaleFactor: 1 });
+    const p = await context.newPage();
+    await open(p, path);
+    await show(p); await p.waitForTimeout(300);
+    await p.screenshot({ path: join(process.env.SHOTS, `phone-${name}-${width}-${scheme}.png`) });
+    await context.close();
+  }
+});
+
 check("list screenshots", async (page) => {
   if (!process.env.SHOTS) return;
   for (const scheme of ["light", "dark"]) {

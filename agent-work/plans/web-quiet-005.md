@@ -79,18 +79,18 @@ Scope limits: no offline cache or service-worker change, no swipe actions on row
 
 ### Phase 4: Look
 
-- [ ] Screenshots, both schemes, at 360x740 and 390x844 with touch: list with dock, session with composer, session with composer focused (viewport height 480), docked form first and last question, summary sheet, failed read. Compare with the proposal section 4; fix. Save at most 8 at 1x in `agent-work/tickets/web-quiet-005/shots/`.
-- [ ] Docs (10). `npm test`, then `npm run test:web`.
+- [x] Screenshots, both schemes, at 360x740 and 390x844 with touch: list with dock, session with composer, session with composer focused (viewport height 480), docked form first and last question, summary sheet, failed read. Compare with the proposal section 4; fix. Save at most 8 at 1x in `agent-work/tickets/web-quiet-005/shots/`.
+- [x] Docs (10). `npm test`, then `npm run test:web`.
 
 ## Acceptance Criteria
 
-- [ ] On a phone the next-request, search and new keys are in a bottom dock on the list, and the next-request key is in the session's dock. (a, b)
-- [ ] A multi-question form on a phone has its Next / Send key docked with a count of answered questions. (c)
-- [ ] The system Back gesture closes an open sheet or the palette and leaves the route; closing a sheet leaves no stale history entry. (d)
-- [ ] Every sheet with a grabber closes on a downward drag. (e)
-- [ ] A failed or slow read shows a reason and a working Retry. (g)
-- [ ] At 200% text size the list and session do not scroll sideways and the session title stays visible. (h)
-- [ ] `npm test` and `npm run test:web` pass.
+- [x] On a phone the next-request, search and new keys are in a bottom dock on the list, and the next-request key is in the session's dock. (a, b)
+- [x] A multi-question form on a phone has its Next / Send key docked with a count of answered questions. (c)
+- [x] The system Back gesture closes an open sheet or the palette and leaves the route; closing a sheet leaves no stale history entry. (d)
+- [x] Every sheet with a grabber closes on a downward drag. (e)
+- [x] A failed or slow read shows a reason and a working Retry. (g)
+- [x] At 200% text size the list and session do not scroll sideways and the session title stays visible. (h)
+- [x] `npm test` and `npm run test:web` pass.
 
 ## Execution Notes
 
@@ -109,6 +109,15 @@ Scope limits: no offline cache or service-worker change, no swipe actions on row
 - Small defects: tap highlight off with a `--plate` `:active` on rows, micro rows, tier heads and palette items. Help already broke between words only (ticket 001). Beside a session the list is a `section` named "Session list" in the `#side` aside, so the split view has one `main`. One fixed `.sr` `aria-live="polite"` node announces each receipt (`Receipt: …`) and each new agent reply; the transcript is not live.
 - `--kb` ignores less than 100px of covered height (toolbars and rounding), so the dock never lifts by a pixel without a keyboard.
 - Optional fix taken: `requestKey()` keys `state.spent` by the producer's request ID or else kind and text, so a request without an ID is spent after Mark read; one check (it failed on the old code).
+- Screenshots: a `phone screenshots` check (SHOTS only) renders list, session, focused composer (height 480), docked form first and last question, summary sheet and failed read at 360x740 and 390x844 in both schemes; 8 kept in `agent-work/tickets/web-quiet-005/shots/`. Compared with proposal section 4: list dock and docked form match. Fixed from the shots: a cold failed read still read `Loading…` and its Retry sat at the page foot; now the reason and Retry replace the loading line.
+- Help's touch list says `Next request at the bottom` below 760 and no longer says one choice opens the next question (it never did after 003).
+- Verification: `npm test` 2151 pass; `npm run test:web` all 227 checks pass, run one after the other.
+
+**Pending a real iPhone check (not verified here; Chrome touch emulation only):**
+- Safari's visual viewport and on-screen keyboard: whether `--kb` lifts the dock correctly, or double-counts with Safari's own scroll-into-view. Tested only with a faked `visualViewport.height`. Without the API, or under 100px, nothing moves, so the fallback is the old behaviour.
+- Safe areas on a device: the list dock and the session dock use `--safe-b`; not seen on a notched phone.
+- The Home Screen app's Back gesture (standalone mode): the sheet entry is a normal `pushState`, so it should behave as browser Back, but iOS standalone history was not exercised.
+- Touch drag on the grabber in Safari (pointer events with `touch-action: none`), tested with CDP touch input in Chrome only.
 - Old checks that found the form keys inside `.qform` at 390, or the band's Search and `?N ›` at 390, now look in the dock; their assertions are unchanged.
 
 ## Discovered Work
