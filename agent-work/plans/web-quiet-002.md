@@ -52,8 +52,8 @@ Reference: `agent-work/web-ux-research/scout-list.md`, `04-fleet-navigation.md`;
 3. **State dot.** Before the age: `--success` with the existing pulse while `running`/`starting`; `--text` while `unread`; none otherwise; `title`/accessible name `Working` / `Unread`.
 4. **Ready glyph.** `KIND_GLYPHS.ready` becomes `⚑` (micro rows, readout state, request card head, board cards). `✓` remains only for completed steps and list marks.
 5. **Fleet counts.** Replace `fleetMeter()`'s marks with labelled counts in tier order, zero counts hidden: `N need you` (warning number), `N faults` (error number), `N new`, `N working` (success number), `N quiet`; each still jumps to its tier and unfolds it (same handlers and `data-*` hooks where checks rely on them). While filters hide rows the right side still reads `N/M · K hidden` and chips follow. The quota reading sits at the right of this line.
-6. **Tabs.** In the list band after `Hub`: `Inbox`, `Board` (from 760 only), `Usage` as flat text keys with `aria-current` on the active view; they use the existing view routing and keys (`S`, `u`). The Board and Usage screens show the same tabs in their band so the reader can get back; their existing close/back control stays.
-7. **Board cards and headings** use the same state words and glyph rule; lane structure is unchanged.
+6. **Tabs.** In the list band after `Hub`: `Inbox`, `Board` (from 760 only), `Usage` as flat text keys with `aria-current` on the active view. Each tab has one explicit destination (`#/`, `#/board`, `#/usage`): do not reuse `openView()`'s toggle; the current tab is inert; a tab press from a view replaces the view's history entry rather than stacking entries, and Back, `Esc`, `S` and `u` behave as they do today (`web/app.js:3028–3049`). The Board and Usage screens show the same tabs in their band; their existing close/back control stays. Where the band cannot hold the tabs with 44px targets (the 340px split sidebar, the phone Usage band with its period keys), the tabs take their own row under the band's first row; no sideways scroll at 340.
+7. **Board cards** use the same state words and glyph rule; lane structure and the headings (restyled in 001) are unchanged. The inline answer card that still exists in the list until ticket 003 is an explicit exception: its row keeps suppressing the status line as today.
 8. **Checks.** Update every check that reads `RDY`/`ASK`/`BLK`/`DOING`… from a row, the fleet marks or a parent row glyph to the new words and structure, keeping its intent. Keep one helper for "the row's state word".
 9. **Docs.** Update the row anatomy, words, glyph, fleet line and navigation sentences in `docs/STRUCTURE.md` Web page look and `docs/WEB.md`. Change the STRUCTURE/AGENTS wording that says the web "shares the dashboard's words" to say it shares the dashboard's facts and precedence and words them in plain language. Keep `AGENTS.md` edits to the one sentence that is now false.
 
@@ -63,7 +63,7 @@ Scope limits: no change to `rowLead()`, to tier membership or order, to the list
 
 ### Phase 1: Checks
 
-- [ ] Failing web checks over a fixed fleet (question, blocker, ready with recommendation, error, working with a tool call, stepper row with and without a mode, done, unread quiet row): (a) each row's state word and tone; (b) request value text is `--text`, word is `--warning`; (c) parent rows have no `.glyph`, no model tag, no `⧉`, no worktree mark; the title is not truncated at 390 for a 24-character title with a request; (d) the dot: live, unread, none; (e) fleet line text `1 need you`… and a tap jumps to and unfolds the tier; (f) tabs: Inbox/Board/Usage present from 760, Inbox/Usage below, `aria-current` follows the view, tabs show on Board and Usage; (g) a ready micro row and the readout show `⚑`, a completed step shows `✓`.
+- [ ] Failing web checks over a fixed fleet (question, blocker, ready with recommendation, error, working with a tool call, stepper row with and without a mode, done, unread quiet row): (a) each row's state word and tone, with `Asks` checked on a compact question row (one with the Answer key, not the inline card); (b) request value text is `--text`, word is `--warning`; (c) parent rows have no `.glyph`, no model tag, no `⧉`, no worktree mark; the title keeps its readable width (reuse the rendered-width assertion at `scripts/web-check.mjs:~4419–4427`, and assert the title's rendered width at 390 is larger than before the change for the same fixture); (d) the dot: live, unread, none; (e) fleet line text `1 need you`… and a tap jumps to and unfolds the tier; (f) tabs: Inbox/Board/Usage present from 760, Inbox/Usage below, `aria-current` follows the view, tabs show on Board and Usage; (g) a ready micro row and the readout show `⚑`, a completed step shows `✓`.
 - [ ] `test/web-inbox.test.ts`: `line.kind` for each lead kind.
 
 ### Phase 2: Rows
@@ -78,12 +78,12 @@ Scope limits: no change to `rowLead()`, to tier membership or order, to the list
 
 ### Phase 4: Look
 
-- [ ] Screenshots in both schemes at 390 and 1440 for list, board and a session; compare with the proposal; fix. Save at most 8 at 1x in `agent-work/tickets/web-quiet-002/shots/`.
+- [ ] Screenshots in both schemes at 390 and 1440 for the list and a session, and at 760 and 1440 for the board (a phone has no board); compare with the proposal; fix. Save at most 8 at 1x in `agent-work/tickets/web-quiet-002/shots/`.
 - [ ] Docs (9). `npm test`, then `npm run test:web`.
 
 ## Acceptance Criteria
 
-- [ ] Every list row and board card states its lead as a word (Ready, Asks, Blocked, Error, Working, Stale, Doing, Next, Done, Subagent, Said, Task) and no row shows `RDY`, `ASK` or `BLK`. (a)
+- [ ] Every list row (except the inline answer card that ticket 003 removes) and board card states its lead as a word (Ready, Asks, Blocked, Error, Working, Stale, Doing, Next, Done, Subagent, Said, Task) and no row shows `RDY`, `ASK` or `BLK`. (a)
 - [ ] On a request row amber is only the stripe and the state word. (b)
 - [ ] Parent rows carry no state glyph, model tag, repo count or worktree mark, and a long title keeps more room than before. (c)
 - [ ] A ready request's glyph is `⚑` wherever a glyph shows; `✓` only marks a completed step or item. (g)
