@@ -101,6 +101,8 @@ const rank = (step?: string) => { const i = step ? order.indexOf(step) : -1; ret
 
 ## Review
 
+- After review: merged the latest `main` again (README and assets only, no conflicts); `npm test` 2141 pass, `npm run package:check` passes, Rules 54 node and 76 pytest pass, live fleet fits at 50, 80, 131 and the board at 140.
+
 - Code critic, four passes. Fixed: TICKETS id column squeezing step and time; board and pin workspace still drawing the old run stepper; stalled ranking by ratio instead of time past the limit; gauge capped at 12 cells; share gauge hiding a kind or overflowing its room; BLOCKED id hiding the blocker; step labels cut to 3 cells; card PR tag cut mid-word. Final pass: LGTM.
 
 ## Discovered Work
