@@ -35,7 +35,8 @@ for (const width of [44, 80, 120, 160]) {
         assert.doesNotMatch(line, /·/);
         if (["question", "blocked", "ready"].includes(row.id)) {
           assert.doesNotMatch(line, /[◐○]/);
-          assert.match(line, new RegExp(row.id === "question" ? "\\?" : row.id === "ready" ? "✓" : "!"));
+          assert.match(line, new RegExp(row.id === "question" ? "\\?" : row.id === "ready" ? "⚑" : "!"));
+          assert.doesNotMatch(line, /✓/);
         } else assert.match(line, /○/);
         if (row.id === "worktree") assert.ok(line.indexOf("⎇") > line.indexOf(row.title));
         return line.indexOf(row.title);

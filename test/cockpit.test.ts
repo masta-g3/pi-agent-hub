@@ -168,11 +168,11 @@ test("attention announcement remains available in workflow empty state and compa
   const backlog = { ...cockpitFleet()[0]!, bucket: "backlog" as const };
   const announcement = { sessionId: backlog.id, requestId: "req", kind: "ready" as const, text: "Review", title: backlog.title, announcedAt: 100, expiresAt: 6_100 };
   const board = renderSessions(buildRenderModel({ sessions: [backlog], grouping: "stage", width: 100, height: 20, now: 200, attentionAnnouncements: [announcement] }));
-  assert.match(board.lines.map(stripAnsi).join("\n"), /✓ READY.*: locate/);
+  assert.match(board.lines.map(stripAnsi).join("\n"), /⚑ READY.*: locate/);
   assert.equal(board.announcementRowTargets[1], `view:locate-attention:${backlog.id}:req`);
 
   const pinned = renderSessions(buildRenderModel({ sessions: [backlog], width: 100, height: 20, now: 200, attentionAnnouncements: [announcement], pinSlots: [backlog.id], pinCapacity: 2 }));
-  assert.match(stripAnsi(pinned.lines[1] ?? ""), /✓ READY.*: locate/);
+  assert.match(stripAnsi(pinned.lines[1] ?? ""), /⚑ READY.*: locate/);
   assert.doesNotMatch(stripAnsi(pinned.lines[1] ?? ""), /Review/);
   assert.match(stripAnsi(pinned.lines[2] ?? ""), /^ ── NEEDS YOU/);
 });
