@@ -112,7 +112,7 @@ table.fit td:first-child{color:var(--text);font:14px var(--mono);white-space:now
 
 <section id="s9">
   <h2>Next: the same row for every workflow step</h2>
-  <p>A workflow session keeps its stepper and gains a progress badge, its time in the step, and a yellow <code class="w">▲</code> once that time passes the step's limit.</p>
+  <p>A workflow session keeps its stepper and gains a progress badge, its time in the step, and a yellow <code class="w">▲</code> once that time passes the step's limit. Sub-steps are short verbs that never repeat a step name, and the acceptance check <code>◇ accept</code> lives in Review only.</p>
   <div class="steps">
     <div><div class="tag">PLAN</div><div class="term" id="w-pl"></div></div>
     <div><div class="tag">EXECUTE</div><div class="term" id="w-ex"></div></div>
@@ -342,11 +342,11 @@ put("h6", lines([
 // ---- workflow steps (next)
 const WW = 44;
 const wrow = (title, badge, age) => lr(`  {d|${C}} {g|${R}} {b|${title}}${badge ? ` {a|${badge}}` : ""}`, `{s|${age}}`, WW);
-put("w-pl", lines([wrow("Map Trail Mode", "", "9m"), `    {a|PLAN}     {t|✓✓✓} {a|◉ critic 10}  {w|▲ 48m}`]));
-put("w-ex", lines([wrow("Folded unread cue", "2/6", "1m"), `    {a|EXECUTE}  {t|■■}{a|■}{o|□□□}  {s|12m}`]));
-put("w-rv", lines([wrow("Records Webapp", "3/5", "4m"), `    {a|REVIEW}   {t|✓} {a|◉ fix} {o|◇ accept}  {s|9m}`]));
-put("w-rf", lines([wrow("Step Nodes", "1/3", "6m"), `    {a|REFLECT}  {t|✓} {a|◉ update}  {w|▲ 34m}`]));
-put("w-cm", lines([wrow("Cross Platform Ui", "", "1m"), `    {a|COMMIT}   {t|✓ ✓} {a|◉ push}  {s|2m}`]));
+put("w-pl", lines([wrow("Map Trail Mode", "", "9m"), `    {a|PLAN}     {t|✓✓✓} {a|◉ vet} {s|pass 10}  {w|▲ 48m}`]));
+put("w-ex", lines([wrow("Folded unread cue", "2/6", "1m"), `    {a|EXECUTE}  {t|■■}{a|■}{o|□□□}  {s|12m}`  ]));
+put("w-rv", lines([wrow("Records Webapp", "3/5", "4m"), `    {a|REVIEW}   {t|✓ audit} {a|◉ fix} {o|◇ accept}  {s|9m}`]));
+put("w-rf", lines([wrow("Step Nodes", "1/3", "6m"), `    {a|REFLECT}  {t|✓ scan} {a|◉ update}  {w|▲ 34m}`]));
+put("w-cm", lines([wrow("Cross Platform Ui", "", "1m"), `    {a|COMMIT}   {t|✓ archive ✓ record} {a|◉ push}  {s|2m}`]));
 put("w-before", lines([lr(`  {d|${C}} {g|${R}} {b|Map Trail Mode}`, `{s|homepage}  {e|2h}`, WW), `    {a|PLAN}     {t|✓✓✓} {a|◉ critic pass 10} {o|·}`]));
 
 // ---- nav: arrow keys move sections, toc highlights
