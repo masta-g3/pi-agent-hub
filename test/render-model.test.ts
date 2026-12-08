@@ -2167,8 +2167,8 @@ test("generic attention is gated to waiting/idle and stays searchable on its own
   assert.doesNotMatch(output, /⚑ (?:● )?\[agents\] running|! (?:- )?\[agents\] stopped/);
 
   const projectCompact = renderSessions(buildRenderModel({ sessions, grouping: "project", width: 80 }), darkTheme).lines.map(stripAnsi).join("\n");
-  assert.match(projectCompact, /⚑ ready {2}agents/);
-  assert.match(projectCompact, /\? question {3}agents/);
+  assert.match(projectCompact, /⚑ ready +agents/);
+  assert.match(projectCompact, /\? question +agents/);
 
   const parent = { ...session("parent", "agents", "waiting"), workflow: WORKFLOW };
   const child = { ...session("child", "agents", "waiting"), kind: "subagent" as const, parentId: "parent", agentName: "worker", context: attention("blocked", "Needs sandbox access") };
@@ -2597,6 +2597,24 @@ test("needsYouOwners lists explicit owner requests in dashboard order and otherR
     ["pi-agent-hub-plain", 2],
     ["pi-agent-hub-archived", 2],
   ]));
+});
+
+test("NEEDS YOU puts questions and blockers before ready handoffs and keeps each owner tree together", () => {
+  const ask = (kind: "ready" | "question" | "blocked", requestId: string) => ({ version: 1 as const, updatedAt: 2, attention: { requestId, kind, text: requestId } });
+  const sessions: RuntimeSession[] = [
+    { ...session("ready-new", "g", "waiting"), lastActivityAt: 40, context: ask("ready", "ready-new") },
+    { ...session("ready-child", "g", "waiting"), kind: "subagent", parentId: "ready-new", lastActivityAt: 50, context: ask("question", "ready-child") },
+    { ...session("question", "g", "waiting"), lastActivityAt: 30, context: ask("question", "question") },
+    { ...session("ready-old", "g", "waiting"), lastActivityAt: 20, context: ask("ready", "ready-old") },
+    { ...session("blocked", "g", "waiting"), lastActivityAt: 10, context: ask("blocked", "blocked") },
+    { ...session("run-b", "g", "running"), lastActivityAt: 5 },
+    { ...session("run-a", "g", "running"), lastActivityAt: 6 },
+  ];
+  const projection = buildDashboardProjection({ sessions, expandedProjectParentIds: new Set(["ready-new"]) });
+  assert.deepEqual(projection.visible.map((row) => row.id), ["question", "blocked", "ready-new", "ready-child", "ready-old", "run-a", "run-b"]);
+  assert.deepEqual(needsYouOwners(sessions).map((row) => row.id), ["question", "blocked", "ready-new", "ready-old"]);
+  const repo = buildDashboardProjection({ sessions: sessions.map((row) => ({ ...row, cwd: "/tmp/app" })), fleetGrouping: "repo" });
+  assert.deepEqual(repo.visible.map((row) => row.id).slice(0, 4), ["question", "blocked", "ready-new", "ready-old"]);
 });
 
 test("only the selected running row animates with the render clock; rows retain running time", () => {

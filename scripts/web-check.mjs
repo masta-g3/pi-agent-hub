@@ -303,74 +303,107 @@ check("list rows name their group once the fleet has more than one", async (page
   await assertSoon(async () => assert.equal(await page.locator(".row .head .group").count(), 0));
 });
 
-check("a list card answer needs a tap to select and a second tap to send", async (page) => {
+check("a question row is a compact ask: no form in the list, an Answer key and the question count", async (page) => {
+  reset([session("ask", { status: "waiting", ...attention("question", "r1", "Three questions") }), session("one", { status: "waiting", ...attention("question", "r2", "One question") })]);
+  world.pending.set("ask", [{ toolCallId: "call-3", params: { questions: THREE } }]);
+  world.pending.set("one", [QUESTION]);
+  await open(page);
+  const row = rowOf(page, "Session ask");
+  await row.getByText("3 questions").waitFor();
+  assert.equal(await page.locator("#app .list").locator("input, textarea, .option, .qform").count(), 0, "the list holds no form controls");
+  assert.deepEqual(await stateOf(row), { word: "Asks", value: "Three questions" });
+  assert.ok(await row.locator(".clamp2").count(), "the ask is clamped to two lines");
+  assert.equal(await row.getByRole("button", { name: "Answer Session ask" }).count(), 1);
+  // One question: the key, and no count.
+  await rowOf(page, "Session one").getByRole("button", { name: "Answer Session one" }).waitFor();
+  assert.equal(await rowOf(page, "Session one").locator(".ask-count").count(), 0);
+  // Answer opens the session (a user open) with the form's first choice focused.
+  await row.getByRole("button", { name: "Answer Session ask" }).click();
+  await page.waitForURL(/#\/s\/ask$/u);
+  await page.locator(".qform").waitFor();
+  await assertSoon(async () => assert.equal(await page.evaluate(() => document.activeElement?.closest(".option") !== null), true));
+  assert.deepEqual(world.opens, ["ask:pi-ask"]);
+});
+
+check("the session's form shows one question at a time and sends the same answers as before", async (page) => {
+  reset([session("ask", { status: "waiting", ...attention("question", "r1", "Three questions") })]);
+  world.pending.set("ask", [{ toolCallId: "call-3", params: { questions: THREE } }]);
+  await open(page, "/#/s/ask");
+  const form = page.locator("#app .qform");
+  await form.getByText("Question 1 of 3 · Layout").waitFor();
+  assert.equal(await form.locator(".question").count(), 1, "one question at a time");
+  // Full option labels and descriptions; choosing does not move on.
+  await form.getByText("Messenger style").waitFor();
+  assert.equal(await form.getByRole("button", { name: "Back" }).count(), 0, "no Back on the first question");
+  await form.getByRole("radio", { name: /Bubbles/u }).check();
+  await page.waitForTimeout(150);
+  await form.getByText("Question 1 of 3 · Layout").waitFor();
+  assert.equal(await form.locator(".q-mark.done").count(), 0, "the current question is not ticked");
+  await form.getByRole("button", { name: "Next question" }).click();
+  await form.getByText("Question 2 of 3 · Extras").waitFor();
+  assert.deepEqual(await form.locator(".q-mark").allTextContents(), ["✓", "●", "○"], "answered ones ticked");
+  await form.getByRole("checkbox", { name: /Times/u }).check();
+  await form.getByRole("checkbox", { name: /Avatars/u }).check();
+  // A note survives paging.
+  await form.getByRole("button", { name: "Add a note" }).click();
+  await form.getByLabel("Note").fill("both please");
+  await form.getByRole("button", { name: "Next question" }).click();
+  await form.getByText("Question 3 of 3 · Notes").waitFor();
+  assert.equal(await form.getByRole("button", { name: "Send answers" }).isDisabled(), true);
+  // A typed catch-all answer keeps focus through live updates and survives paging.
+  await form.getByLabel("Type an answer").click();
+  await page.keyboard.type("Ship it");
+  change(() => { world.sessions = [{ ...world.sessions[0], title: "Renamed" }]; });
+  await page.locator(".band-name", { hasText: "Renamed" }).waitFor();
+  await page.keyboard.type(" today");
+  assert.equal(await form.getByLabel("Type an answer").inputValue(), "Ship it today");
+  // Back returns with the choice kept.
+  await form.getByRole("button", { name: "Back" }).click();
+  await form.getByText("Question 2 of 3 · Extras").waitFor();
+  assert.equal(await form.getByRole("checkbox", { name: /Avatars/u }).isChecked(), true);
+  assert.equal(await form.getByLabel("Note").inputValue(), "both please");
+  await form.getByRole("button", { name: "Back" }).click();
+  assert.equal(await form.getByRole("radio", { name: /Bubbles/u }).isChecked(), true);
+  await form.getByRole("button", { name: "Next question" }).click();
+  await form.getByRole("button", { name: "Next question" }).click();
+  assert.equal(await form.getByLabel("Type an answer").inputValue(), "Ship it today");
+  assert.deepEqual(world.calls, []);
+  await form.getByRole("button", { name: "Send answers" }).click();
+  await page.getByText(/^Accepted/u).waitFor();
+  assert.deepEqual(world.calls, ['answer:ask:call-3:[{"questionIndex":0,"kind":"option","optionIndex":1},{"questionIndex":1,"kind":"multi","optionIndices":[0,1],"notes":"both please"},{"questionIndex":2,"kind":"custom","text":"Ship it today"}]', "ack:ask:r1"]);
+});
+
+check("a single question has no pager, only Send answer, which needs a choice first", async (page) => {
   reset([session("ask", { status: "waiting", ...attention("question", "r1", "Which layout?") })]);
   world.pending.set("ask", [QUESTION]);
-  await open(page);
-  // One label before and after a choice, so a selected option never reads as sent.
-  const sendAnswer = page.getByRole("button", { name: "Send answer" });
-  await sendAnswer.waitFor();
-  assert.equal(await sendAnswer.isDisabled(), true);
-  await page.getByRole("button", { name: /^Transcript/u }).click();
-  assert.equal(await sendAnswer.isDisabled(), false);
+  await open(page, "/#/s/ask");
+  const form = page.locator("#app .qform");
+  const send = form.getByRole("button", { name: "Send answer" });
+  await send.waitFor();
+  assert.equal(await form.locator(".q-marks").count(), 0, "no progress marks");
+  assert.equal(await form.getByText(/Question 1 of/u).count(), 0);
+  assert.equal(await form.getByRole("button", { name: "Next question" }).count(), 0);
+  assert.equal(await send.isDisabled(), true);
+  await form.getByRole("radio", { name: /Transcript/u }).check();
+  assert.equal(await send.isDisabled(), false);
   assert.deepEqual(world.calls, []);
-  await page.getByRole("button", { name: "Send answer" }).click();
+  await send.click();
   await page.getByText(/^Accepted/u).waitFor();
   // An accepted answer also dismisses the request it answered.
   assert.deepEqual(world.calls, ['answer:ask:call-1:[{"questionIndex":0,"kind":"option","optionIndex":0}]', "ack:ask:r1"]);
 });
 
-check("a list card steps through several questions and sends them together", async (page) => {
-  const questions = [
-    { question: "Which layout?", header: "Layout", options: [{ label: "Transcript", description: "Full width" }, { label: "Bubbles", description: "Messenger style" }] },
-    { question: "Which extras?", header: "Extras", multiSelect: true, options: [{ label: "Times", description: "" }, { label: "Avatars", description: "" }] },
-    { question: "Anything else?", header: "Notes", options: [{ label: "No", description: "" }, { label: "Yes", description: "" }] },
-  ];
-  reset([session("ask", { status: "waiting", ...attention("question", "r1", "Three questions") })]);
-  world.pending.set("ask", [{ toolCallId: "call-3", params: { questions } }]);
-  await open(page);
-  await page.getByText("1/3 Layout").waitFor();
-  // The card shows the question whole, not only its first sentence.
-  assert.equal(await page.getByText("delete every backup").count(), 0);
-  // A single choice moves on by itself.
-  await page.getByRole("button", { name: /^Bubbles/u }).click();
-  await page.getByText("2/3 Extras").waitFor();
-  assert.equal(await page.getByRole("button", { name: "Next" }).isDisabled(), true);
-  await page.getByRole("button", { name: /^Times/u }).click();
-  await page.getByRole("button", { name: /^Avatars/u }).click();
-  await page.getByRole("button", { name: "Next" }).click();
-  await page.getByText("3/3 Notes").waitFor();
-  assert.equal(await page.getByRole("button", { name: "Send 3 answers" }).isDisabled(), true);
-  // A typed answer keeps focus through live list rebuilds.
-  await page.getByLabel("Type an answer").click();
-  await page.keyboard.type("Ship it");
-  change(() => { world.sessions = [{ ...world.sessions[0], title: "Renamed" }]; });
-  await page.getByText("Renamed").waitFor();
-  await page.keyboard.type(" today");
-  assert.equal(await page.getByLabel("Type an answer").inputValue(), "Ship it today");
-  // Back keeps earlier answers.
-  await page.getByRole("button", { name: "Back", exact: true }).click();
-  assert.equal(await page.getByRole("button", { name: /^Avatars/u }).getAttribute("aria-pressed"), "true");
-  await page.getByRole("button", { name: "Question 3" }).click();
-  assert.deepEqual(world.calls, []);
-  await page.getByRole("button", { name: "Send 3 answers" }).click();
-  await page.getByText(/^Accepted/u).waitFor();
-  assert.deepEqual(world.calls, ['answer:ask:call-3:[{"questionIndex":0,"kind":"option","optionIndex":1},{"questionIndex":1,"kind":"multi","optionIndices":[0,1]},{"questionIndex":2,"kind":"custom","text":"Ship it today"}]', "ack:ask:r1"]);
-});
-
-check("a list card shows conditions, and leaves several pending questionnaires to the chat", async (page) => {
+check("the form shows conditions; several pending questionnaires keep one open and the others one key each", async (page) => {
   const ask = { question: "Can I proceed: (1) delete every backup (2) restart production?", header: "Proceed", options: [{ label: "Yes", description: "" }, { label: "No", description: "" }] };
-  reset([session("ask", { status: "waiting", ...attention("question", "r1", "Can I proceed?") })]);
-  world.pending.set("ask", [{ toolCallId: "c1", params: { questions: [ask] } }]);
-  await open(page);
-  await page.getByText("Proceed", { exact: true }).waitFor();
-  assert.equal(await page.locator(".stepper").getByText(/delete every backup/u).count(), 1);
   reset([session("two", { status: "waiting", ...attention("question", "r2", "Two forms") })]);
-  world.pending.set("two", [{ toolCallId: "c1", params: { questions: [ask] } }, { toolCallId: "c2", params: { questions: [ask] } }]);
-  await open(page);
-  await page.getByText("Two forms").waitFor();
-  await page.waitForTimeout(500);
-  assert.equal(await page.locator(".stepper").count(), 0);
+  world.pending.set("two", [{ toolCallId: "c1", params: { questions: [ask] } }, { toolCallId: "c2", params: { questions: [ask, { ...ask, header: "Again" }] } }]);
+  await open(page, "/#/s/two");
+  await page.locator(".qform").getByText(/delete every backup/u).waitFor();
+  assert.equal(await page.locator(".qform").count(), 1, "one form open");
+  const other = page.getByRole("button", { name: "Another questionnaire · 2 questions" });
+  await other.click();
+  await page.locator(".qform").getByText("Question 1 of 2 · Proceed").waitFor();
+  await page.getByRole("button", { name: "Another questionnaire · 1 question" }).waitFor();
 });
 
 check("a reply posts once, shows Accepted and clears the draft", async (page) => {
@@ -466,6 +499,244 @@ check("Mark read on the card sends the same write as before and shows Undo; an u
   await footer.getByRole("button", { name: "Mark read" }).click();
   await page.getByText(/^Accepted/u).waitFor();
   assert.deepEqual(world.calls, ["ack:b:undefined"]);
+});
+
+check("a ready row's stripe is fainter than a question's or a blocker's", async (page) => {
+  reset([session("r", { status: "waiting", ...attention("ready", "r1", "Plan is ready") }), session("q", { status: "waiting", ...attention("question", "r2", "Which?") }),
+    session("b", { status: "waiting", ...attention("blocked", "r3", "Need access") })]);
+  await open(page);
+  await rowOf(page, "Session r").waitFor();
+  const stripe = (title) => rowOf(page, title).evaluate((el) => getComputedStyle(el).borderLeftColor);
+  const [ready, question, blocked, warning] = [await stripe("Session r"), await stripe("Session q"), await stripe("Session b"), await resolved(page, "--warning")];
+  assert.equal(question, warning, "a question keeps the full stripe");
+  assert.equal(blocked, warning, "a blocker keeps the full stripe");
+  assert.notEqual(ready, warning);
+  assert.match(ready, /\/ 0\.4\)$|, 0\.4\)$/u, `ready stripe at 40%: ${ready}`);
+});
+
+/** The page's URL hash. */
+const hashOf = (page) => page.evaluate(() => location.hash);
+const WIDE_1200 = { width: 1200, height: 820 };
+
+check("with nothing open the right pane shows the first request and its form, stamps nothing, and shows the next after an answer", async (page) => {
+  reset([session("r", { status: "waiting", lastActivityAt: 30, ...attention("ready", "rr", "Plan is ready"), context: { version: 1, updatedAt: 10, attention: { requestId: "rr", kind: "ready", text: "Plan is ready", recommendation: "Run execute" } } }),
+    ASK("q", "Asker"), session("w", { status: "running" })]);
+  world.pending.set("q", [{ toolCallId: "call-3", params: { questions: THREE } }]);
+  await page.setViewportSize(WIDE_1200);
+  await open(page);
+  const pane = page.locator("#app");
+  // Questions come before ready handoffs: the question shows first, with its form.
+  await pane.locator(".band-name", { hasText: "Asker" }).waitFor();
+  await pane.locator(".qform").getByText("Question 1 of 3 · Layout").waitFor();
+  await pane.locator(".readout").getByText("Asks you").waitFor();
+  assert.equal(await hashOf(page), "");
+  await page.waitForTimeout(300);
+  assert.deepEqual(world.opens, [], "showing it is not an open");
+  assert.deepEqual(world.calls, [], "and not a read");
+  // Answer it from the pane: the answer goes to that session, and the pane shows the next request without opening it.
+  const form = pane.locator(".qform");
+  await form.getByRole("radio", { name: /Bubbles/u }).check();
+  await form.getByRole("button", { name: "Next question" }).click();
+  await form.getByRole("checkbox", { name: /Times/u }).check();
+  await form.getByRole("button", { name: "Next question" }).click();
+  await form.getByRole("radio", { name: /Yes/u }).check();
+  await form.getByRole("button", { name: "Send answers" }).click();
+  // The request stays in the snapshot for a moment (the ack does not clear it here): the pane moves on anyway.
+  await pane.locator(".band-name", { hasText: "Session r" }).waitFor();
+  assert.deepEqual(answers(), ['answer:q:call-3:[{"questionIndex":0,"kind":"option","optionIndex":1},{"questionIndex":1,"kind":"multi","optionIndices":[0]},{"questionIndex":2,"kind":"option","optionIndex":1}]']);
+  await pane.getByText("Asker · Accepted", { exact: false }).waitFor();
+  await pane.getByText("Recommends: Run execute").waitFor();
+  assert.deepEqual(await pane.locator(".pane-acts button").allTextContents(), ["Open", "Mark read"]);
+  assert.equal(await hashOf(page), "");
+  assert.deepEqual(world.opens, []);
+  // A later snapshot does not bring the answered request back.
+  change(() => { world.sessions = world.sessions.map((row) => row.id === "w" ? { ...row, title: "Renamed w" } : row); });
+  await page.locator("#side").getByText("Renamed w").waitFor();
+  assert.equal(await pane.locator(".band-name").textContent(), "Session r");
+  // Open opens it as a user open.
+  await pane.getByRole("button", { name: "Open" }).click();
+  await page.waitForURL(/#\/s\/r$/u);
+  assert.deepEqual(world.opens, ["r:pi-r"]);
+});
+
+check("the right pane keeps the request the reader is working on when a new question sorts above it", async (page) => {
+  reset([ASK("q", "Asker"), session("r", { status: "waiting", ...attention("ready", "rr", "Plan is ready") })]);
+  world.pending.set("q", [{ toolCallId: "call-3", params: { questions: THREE } }]);
+  world.pending.set("n", [ONE_Q("n")]);
+  await page.setViewportSize(WIDE_1200);
+  await open(page);
+  const pane = page.locator("#app");
+  const form = pane.locator(".qform");
+  await form.getByText("Question 1 of 3 · Layout").waitFor();
+  // Untouched, the pane follows the list: a newer question above takes it.
+  change(() => { world.sessions = [ASK("n", "Newer", { lastActivityAt: Date.now() }), ...world.sessions]; });
+  await pane.locator(".band-name", { hasText: "Newer" }).waitFor();
+  change(() => { world.sessions = world.sessions.filter((row) => row.id !== "n"); });
+  await pane.locator(".band-name", { hasText: "Asker" }).waitFor();
+  // Chosen, paged and typed: a newer question above does not swap the pane, and the form keeps its state.
+  await form.getByRole("radio", { name: /Bubbles/u }).check();
+  await form.getByRole("button", { name: "Next question" }).click();
+  await form.getByText("Question 2 of 3 · Extras").waitFor();
+  await form.getByRole("button", { name: "Add a note" }).click();
+  await form.getByLabel("Note").fill("careful");
+  change(() => { world.sessions = [ASK("n", "Newer", { lastActivityAt: Date.now() }), ...world.sessions]; });
+  await rowOf(page, "Newer").waitFor();
+  await page.waitForTimeout(300);
+  assert.equal(await pane.locator(".band-name").textContent(), "Asker");
+  await form.getByText("Question 2 of 3 · Extras").waitFor();
+  assert.equal(await form.getByLabel("Note").inputValue(), "careful");
+  // A live change to the request's words keeps the form, its focus and caret.
+  await form.getByLabel("Note").focus();
+  await form.getByLabel("Note").evaluate((input) => { input.hubTag = true; input.setSelectionRange(2, 2); });
+  change(() => { world.sessions = world.sessions.map((row) => row.id === "q" ? { ...row, context: { version: 1, updatedAt: 11, attention: { requestId: "r-q", kind: "question", text: "Asker?", recommendation: "Pick Bubbles" } } } : row); });
+  await pane.getByText("Recommends: Pick Bubbles").waitFor();
+  assert.deepEqual(await form.getByLabel("Note").evaluate((input) => [input.hubTag, document.activeElement === input, input.selectionStart]), [true, true, 2]);
+  // Sent, the pane lets go and shows the first open request.
+  await form.getByRole("checkbox", { name: /Times/u }).check();
+  await form.getByRole("button", { name: "Next question" }).click();
+  await form.getByRole("radio", { name: /Yes/u }).check();
+  await form.getByRole("button", { name: "Send answers" }).click();
+  await pane.locator(".band-name", { hasText: "Newer" }).waitFor();
+  assert.equal(answers().length, 1);
+  // Focus alone holds too; the request going away lets go.
+  await pane.getByRole("radio").first().focus();
+  change(() => { world.sessions = [ASK("z", "Newest", { lastActivityAt: Date.now() + 1 }), ...world.sessions]; });
+  await rowOf(page, "Newest").waitFor();
+  await page.waitForTimeout(300);
+  assert.equal(await pane.locator(".band-name").textContent(), "Newer");
+  change(() => { world.sessions = world.sessions.filter((row) => row.id !== "n"); });
+  await pane.locator(".band-name", { hasText: "Newest" }).waitFor();
+  assert.deepEqual(world.opens, [], "no open from the pane");
+});
+
+check("the passive pane sends no open, read or dismiss, also when its request changes by itself and after a reload", async (page) => {
+  reset([ASK("q", "Asker"), session("r", { status: "waiting", ...attention("ready", "rr", "Plan is ready") }), session("b", { status: "waiting", ...attention("blocked", "rb", "Need access") })]);
+  world.pending.set("q", [ONE_Q("q")]);
+  await page.setViewportSize(WIDE_1200);
+  const posts = [];
+  page.on("request", (request) => { if (request.method() === "POST") posts.push(request.url()); });
+  await open(page);
+  await page.locator("#app .band-name", { hasText: "Asker" }).waitFor();
+  // The request leaves on its own: the pane moves to the next, still passive.
+  change(() => { world.sessions = world.sessions.filter((row) => row.id !== "q"); });
+  await page.locator("#app .band-name", { hasText: "Session b" }).waitFor();
+  change(() => { world.sessions = world.sessions.filter((row) => row.id !== "b"); });
+  await page.locator("#app .band-name", { hasText: "Session r" }).waitFor();
+  await page.reload();
+  await page.locator("#app .band-name", { hasText: "Session r" }).waitFor();
+  await page.waitForTimeout(500);
+  assert.equal(await hashOf(page), "");
+  assert.deepEqual(posts, []);
+  assert.deepEqual(world.opens, []);
+  assert.deepEqual(world.calls, []);
+});
+
+check("act and advance never fires after the reader left, for a palette action elsewhere, for Undo, or on a late snapshot", async (page) => {
+  // Left: Mark read accepted after the reader opened another session; the page stays where they went.
+  reset([session("a", { status: "waiting", lastActivityAt: 30, ...attention("ready", "ra", "A done") }), session("b", { status: "waiting", lastActivityAt: 20, ...attention("ready", "rb", "B done") }),
+    session("c", { status: "waiting", lastActivityAt: 10, ...attention("ready", "rc", "C done") })]);
+  world.undoable = true;
+  await page.setViewportSize(WIDE_1200);
+  await open(page, "/#/s/a");
+  await page.locator(".block").getByRole("button", { name: "Mark read" }).waitFor();
+  await page.route("**/api/sessions/a/read", async (route) => { await new Promise((resolve) => setTimeout(resolve, 600)); await route.continue(); });
+  await page.locator(".block").getByRole("button", { name: "Mark read" }).click();
+  await page.locator("#side").getByText("Session c", { exact: true }).click();
+  await page.waitForURL(/#\/s\/c$/u);
+  await assertSoon(() => assert.ok(world.calls.includes("ack:a:ra")));
+  await page.waitForTimeout(400);
+  assert.equal(await hashOf(page), "#/s/c", "an accepted write after leaving does not move the reader");
+  // Left and came back to the same address while the write was in flight: still no advance.
+  await page.unroute("**/api/sessions/a/read");
+  await page.route("**/api/sessions/c/read", async (route) => { await new Promise((resolve) => setTimeout(resolve, 600)); await route.continue(); });
+  await page.locator(".block").getByRole("button", { name: "Mark read" }).click();
+  await page.locator("#side").getByText("Session b", { exact: true }).click();
+  await page.locator("#side").getByText("Session c", { exact: true }).click();
+  await assertSoon(() => assert.ok(world.calls.includes("ack:c:rc")));
+  await page.waitForTimeout(400);
+  assert.equal(await hashOf(page), "#/s/c", "back on the same address is another view");
+  await page.unroute("**/api/sessions/c/read");
+  // Undo: no navigation.
+  await page.locator(".receipt").getByRole("button", { name: "Undo" }).click();
+  await assertSoon(() => assert.ok(world.calls.includes("undo:Marked read")));
+  await page.waitForTimeout(400);
+  assert.equal(await hashOf(page), "#/s/c");
+  // A late snapshot alone: a request that arrives or leaves never navigates.
+  change(() => { world.sessions = [...world.sessions, session("d", { status: "waiting", ...attention("ready", "rd", "D done") })]; });
+  await rowOf(page, "Session d").waitFor();
+  change(() => { world.sessions = world.sessions.filter((row) => row.id !== "c"); });
+  await page.waitForTimeout(400);
+  assert.equal(await hashOf(page), "#/s/c");
+  // A palette Mark read on the open session advances; on a session the reader does not show, it cannot (the palette binds the open one).
+  reset([session("e", { status: "waiting", lastActivityAt: 30, ...attention("ready", "re", "E done") }), session("f", { status: "waiting", lastActivityAt: 20, ...attention("ready", "rf", "F done") })]);
+  world.undoable = true;
+  await open(page, "/#/s/f");
+  await page.locator(".block").getByRole("button", { name: "Mark read" }).waitFor();
+  await page.keyboard.press(`${MOD_KEY}+k`);
+  await palItem(page, /^Mark read/u).click();
+  await page.waitForURL(/#\/s\/e$/u);
+});
+
+check("with no request the right pane shows a one-line digest of the fleet", async (page) => {
+  reset([session("w", { status: "running" }), session("x"), session("y")]);
+  await page.setViewportSize(WIDE_1200);
+  await open(page);
+  await page.locator("#app").getByText("Nothing needs you · 1 working · 2 quiet").waitFor();
+  assert.equal(await page.locator("#app kbd", { hasText: "]" }).count(), 1);
+});
+
+check("after Mark read the next request opens, with the receipt and Undo bound to the first; with none left the page stays", async (page) => {
+  reset([session("a", { status: "waiting", lastActivityAt: 30, ...attention("ready", "ra", "First done") }), session("b", { status: "waiting", lastActivityAt: 20, ...attention("ready", "rb", "Second done") })]);
+  world.undoable = true;
+  await open(page, "/#/s/a");
+  await page.locator(".block").getByRole("button", { name: "Mark read" }).click();
+  await page.waitForURL(/#\/s\/b$/u);
+  await page.locator(".band-name", { hasText: "Session b" }).waitFor();
+  const receipt = page.locator(".dock .receipt", { hasText: "Session a · Marked read" });
+  await receipt.getByRole("button", { name: "Undo" }).waitFor();
+  assert.deepEqual(world.calls, ["ack:a:ra"]);
+  assert.ok(world.opens.includes("b:pi-b"), "the next request opened as the user");
+  // Undo acts on the first session and does not navigate back.
+  await receipt.getByRole("button", { name: "Undo" }).click();
+  await assertSoon(() => assert.ok(world.calls.includes("undo:Marked read")));
+  await page.waitForTimeout(300);
+  assert.equal(await hashOf(page), "#/s/b");
+  // The last request: Mark read stays on the page.
+  change(() => { world.sessions = world.sessions.filter((row) => row.id === "b"); });
+  await page.locator(".block").getByRole("button", { name: "Mark read" }).click();
+  await page.locator(".dock .receipt", { hasText: "Marked read" }).waitFor();
+  await page.waitForTimeout(300);
+  assert.equal(await hashOf(page), "#/s/b");
+});
+
+check("after Send answers or an accepted reply the next request opens, also when the snapshot is late", async (page) => {
+  // The request stays in the snapshot after the answer: the page must not reopen it, nor lose the receipt.
+  reset([ASK("q", "Asker"), session("r", { status: "waiting", ...attention("ready", "rr", "Plan is ready") })]);
+  world.pending.set("q", [QUESTION]);
+  await open(page, "/#/s/q");
+  await page.getByRole("radio", { name: /Transcript/u }).check();
+  await page.getByRole("button", { name: "Send answer" }).click();
+  await page.waitForURL(/#\/s\/r$/u);
+  await page.locator(".dock .receipt", { hasText: "Asker · Accepted" }).waitFor();
+  // The late snapshot clears it; the receipt stays on this screen.
+  change(() => { world.sessions = world.sessions.map((row) => row.id === "q" ? { ...row, context: undefined } : row); });
+  await rowOf(page, "Asker").waitFor({ state: "detached" }).catch(() => {});
+  await page.locator(".dock .receipt", { hasText: "Asker · Accepted" }).waitFor();
+  // A reply to a session with a request: back to the first one, which asks again.
+  change(() => { world.sessions = [ASK("q", "Asker", attention("question", "r-q2", "Again?")), ...world.sessions.filter((row) => row.id !== "q")]; });
+  await reply(page).fill("go ahead");
+  await page.getByRole("button", { name: "Send", exact: true }).click();
+  await page.waitForURL(/#\/s\/q$/u);
+  await page.locator(".dock .receipt", { hasText: "Session r · Accepted" }).waitFor();
+  assert.deepEqual(sends(), ["send:r:send:go ahead"]);
+  // A reply to a session without a request stays put.
+  reset([session("a"), session("r", { status: "waiting", ...attention("ready", "rr", "Plan is ready") })]);
+  await open(page, "/#/s/a");
+  await reply(page).fill("hello");
+  await page.getByRole("button", { name: "Send", exact: true }).click();
+  await page.getByText(/^Accepted/u).waitFor();
+  await page.waitForTimeout(300);
+  assert.equal(await hashOf(page), "#/s/a");
 });
 
 check("Next and configured shortcuts sit inside the composer and send their writes", async (page) => {
@@ -1192,31 +1463,29 @@ async function sameRow(option, typed) {
   assert.ok(a && b && b.y < a.y + a.height && a.y < b.y + b.height, `typed field on the catch-all's row: ${JSON.stringify([a, b])}`);
 }
 
-for (const [where, chat] of [["list card", false], ["chat form", true]]) {
-  check(`the ${where} shows a Recommended badge and keeps the catch-all on the typed answer's row`, async (page) => {
+for (const [where, wide] of [["phone", false], ["right pane", true]]) {
+  check(`the ${where} form shows a Recommended badge and complete labels, and keeps the catch-all on the typed answer's row`, async (page) => {
     for (const typing of [false, true]) {
       reset([session("a", { status: "waiting", ...attention("question", "r1", "Which approach?") })]);
       world.pending.set("a", [MARKED]);
       say("a", "user", "Start");
-      if (chat) await openChat(page); else await open(page);
-      const form = page.locator(chat ? "#app .question" : ".stepper");
+      if (wide) { await page.setViewportSize(WIDE); await open(page); } else { await page.setViewportSize({ width: 340, height: 800 }); await openChat(page); }
+      const form = page.locator("#app .question");
       await form.getByText("Integration branch, serial, one ticket at a time", { exact: true }).waitFor();
       assert.equal(await page.getByText(/\(Recommended\)/u).count(), 0, "no raw marker");
       assert.deepEqual(await form.locator(".badge").allTextContents(), ["Recommended"]);
-      const catchAll = chat ? form.locator(".option", { hasText: "Tell me what to change" }) : form.getByRole("button", { name: /^Tell me what to change/u });
+      // The whole label shows: it wraps, never cut.
+      assert.equal(await form.locator(".option-label").first().evaluate((el) => el.scrollWidth <= el.clientWidth + 1), true, "label not cut");
+      const badge = form.locator(".badge");
+      const [box, option] = [await badge.boundingBox(), await form.locator(".option").first().boundingBox()];
+      assert.ok(box && option && box.width > 0 && box.x + box.width <= option.x + option.width, `badge inside its option: ${JSON.stringify([box, option])}`);
+      const catchAll = form.locator(".option", { hasText: "Tell me what to change" });
       const typed = form.getByLabel("Type an answer");
       await sameRow(catchAll, typed);
-      // A long label gives way before the badge on a phone.
-      if (!chat) {
-        await page.setViewportSize({ width: 340, height: 800 });
-        const badge = form.locator(".badge");
-        const [box, option] = [await badge.boundingBox(), await badge.locator("xpath=..").boundingBox()];
-        assert.ok(box && option && box.width > 0 && box.x + box.width <= option.x + option.width, `badge inside its option: ${JSON.stringify([box, option])}`);
-        await page.setViewportSize(VIEWPORT);
-      }
       if (typing) await typed.fill("Use a release branch"); else await catchAll.click();
       await page.getByRole("button", { name: "Send answer" }).click();
-      await page.getByText(/^Accepted/u).waitFor();
+      await page.getByText(/Accepted/u).waitFor();
+      await page.setViewportSize(VIEWPORT);
       assert.deepEqual(world.calls.filter((call) => call.startsWith("answer:")), [typing
         ? 'answer:a:call-m:[{"questionIndex":0,"kind":"custom","text":"Use a release branch"}]'
         : 'answer:a:call-m:[{"questionIndex":0,"kind":"option","optionIndex":2}]']);
@@ -1823,7 +2092,8 @@ check("a wide window keeps the list beside the open session, and a narrow one do
   await page.getByText("Session a", { exact: true }).waitFor();
   assert.equal(await page.locator("#side").isVisible(), false, "a phone has one column");
   await page.setViewportSize(WIDE);
-  await page.getByText("Choose a session from the list.").waitFor();
+  // Nothing open: the right pane shows the first request.
+  await page.locator("#app .band-name", { hasText: "Session ask" }).waitFor();
   await page.locator("#side").getByText("Session a", { exact: true }).click();
   await page.getByText("Hello from a").waitFor();
   assert.equal(await openId(page), "Session a");
@@ -1845,31 +2115,32 @@ check("a wide window keeps the list beside the open session, and a narrow one do
   await page.getByText("Hello from b").waitFor();
 });
 
-check("a question is answered once in a wide window: in the open chat, not also on its list card", async (page) => {
+check("a question is answered once in a wide window: in the open chat or the right pane, never in the list", async (page) => {
   reset([session("ask", { status: "waiting", ...attention("question", "r1", "Which layout?") }), session("b", { status: "running" })]);
   world.pending.set("ask", [QUESTION]);
   await page.setViewportSize(WIDE);
   await open(page);
-  await page.locator("#side .stepper").waitFor();
+  await page.locator("#app .qform").waitFor();
+  assert.equal(await page.locator("#side .qform, #side .option").count(), 0);
   await page.locator("#side").getByText("Session ask").click();
   await page.locator("#app .block").getByText("Transcript").waitFor();
-  assert.equal(await page.locator("#side .stepper").count(), 0);
-  await page.locator("#side").getByText("Session b").click();
-  await page.locator("#side .stepper").waitFor();
+  assert.equal(await page.locator(".qform").count(), 1);
+  assert.equal(await rowOf(page, "Session ask").locator(".answer-key").count(), 0, "no key beside its own chat");
 });
 
-check("an answered question does not come back on its list card while the request clears", async (page) => {
+check("an answered question does not come back while the request clears", async (page) => {
   reset([session("ask", { status: "waiting", ...attention("question", "r1", "Which layout?") }), session("b", { status: "running" })]);
   world.pending.set("ask", [QUESTION]);
+  await page.setViewportSize(WIDE);
   await open(page);
-  await page.getByRole("button", { name: /^Transcript/u }).click();
+  await page.getByRole("radio", { name: /Transcript/u }).check();
   await page.getByRole("button", { name: "Send answer" }).click();
-  await page.getByText(/^Accepted/u).waitFor();
+  await page.getByText(/Accepted/u).waitFor();
   // The heartbeat still names the request for a moment; other changes rebuild the list meanwhile.
   for (let index = 0; index < 3; index += 1) {
     change(() => { world.sessions = world.sessions.map((row) => row.id === "b" ? { ...row, title: `Renamed ${index}` } : row); });
     await page.getByText(`Renamed ${index}`).waitFor();
-    assert.equal(await page.locator(".stepper").count(), 0, "the answered form stays gone");
+    assert.equal(await page.locator(".qform").count(), 0, "the answered form stays gone");
   }
   assert.equal(world.calls.filter((call) => call.startsWith("answer:")).length, 1);
 });
@@ -1882,165 +2153,100 @@ const THREE = [
 const focused = (page) => page.evaluate(() => [document.activeElement?.dataset.focus ?? document.activeElement?.textContent, document.activeElement?.matches(":focus-visible")]);
 const answers = () => world.calls.filter((call) => call.startsWith("answer:"));
 
-check("a list card answers by key: numbers choose, arrows change question, t types, n notes, Enter sends once all are answered", async (page) => {
+check("the form answers by key: numbers choose without moving on, Enter moves on and sends, t types, n notes", async (page) => {
   await desktop(page, async (wide) => {
     reset([session("ask", { status: "waiting", ...attention("question", "r1", "Three questions") }), session("b", { status: "running" })]);
     world.pending.set("ask", [{ toolCallId: "call-3", params: { questions: THREE } }]);
-    await open(wide);
-    const stepper = wide.locator("#side .stepper");
-    await stepper.getByText("1/3 Layout").waitFor();
-    // Hints show only while the pointer or focus is in the card; their space is kept, so nothing moves.
-    const hint = stepper.locator(".opt .hint").first();
-    assert.notEqual(await hint.evaluate((el) => getComputedStyle(el).display), "none", "a fine pointer has hints");
-    const width = await stepper.locator(".opt").first().evaluate((el) => el.getBoundingClientRect().width);
+    await open(wide, "/#/s/ask");
+    const form = wide.locator("#app .qform");
+    await form.getByText("Question 1 of 3 · Layout").waitFor();
+    // Hints show only while the pointer or focus is in the form.
+    const hint = form.locator(".option .hint").first();
     assert.equal(await hint.evaluate((el) => getComputedStyle(el).visibility), "hidden");
-    await stepper.locator(".opt").first().focus();
+    await form.getByRole("radio").first().focus();
     assert.equal(await hint.evaluate((el) => getComputedStyle(el).visibility), "visible");
     assert.equal(await hint.textContent(), "1");
-    assert.equal(await stepper.locator(".opt").first().evaluate((el) => el.getBoundingClientRect().width), width);
-    // Tab is the browser's own; a global key does nothing inside the card.
-    await wide.keyboard.press("Tab");
-    assert.equal((await focused(wide))[0], "opt:ask:0:1");
-    await wide.keyboard.press("Shift+Tab");
-    assert.equal((await focused(wide))[0], "opt:ask:0:0");
+    // A global key does nothing inside the form.
     await wide.keyboard.press("j");
-    assert.equal(await wide.locator('#side .row-main[aria-current="page"]').count(), 0, "j opens nothing from the card");
-    // A single choice selects and moves on, with visible focus on the next question.
+    assert.equal(await wide.locator(".band-name").textContent(), "Session ask", "j stays in the form");
+    // A number chooses and stays on the question.
     await wide.keyboard.press("2");
-    await stepper.getByText("2/3 Extras").waitFor();
-    assert.deepEqual(await focused(wide), ["opt:ask:1:0", true]);
+    assert.equal(await form.getByRole("radio", { name: /Bubbles/u }).isChecked(), true);
+    await form.getByText("Question 1 of 3 · Layout").waitFor();
+    // Enter moves on, with focus on the next question.
+    await wide.keyboard.press("Enter");
+    await form.getByText("Question 2 of 3 · Extras").waitFor();
+    assert.equal(await wide.evaluate(() => document.activeElement?.closest(".option") !== null), true);
     // In a multi-select a number toggles and stays.
     await wide.keyboard.press("1");
     await wide.keyboard.press("2");
     await wide.keyboard.press("1");
-    assert.deepEqual(await stepper.locator(".opt").evaluateAll((all) => all.map((el) => el.getAttribute("aria-pressed"))), ["false", "true"]);
+    assert.deepEqual(await form.getByRole("checkbox").evaluateAll((all) => all.map((el) => el.checked)), [false, true]);
     await wide.keyboard.press("ArrowLeft");
-    await stepper.getByText("1/3 Layout").waitFor();
-    assert.equal(await stepper.getByRole("button", { name: /^Bubbles/u }).getAttribute("aria-pressed"), "true");
+    await form.getByText("Question 1 of 3 · Layout").waitFor();
+    assert.equal(await form.getByRole("radio", { name: /Bubbles/u }).isChecked(), true, "arrows change question, not the choice");
     await wide.keyboard.press("ArrowRight");
-    await wide.keyboard.press("ArrowRight");
-    await stepper.getByText("3/3 Notes").waitFor();
+    await form.getByText("Question 2 of 3 · Extras").waitFor();
+    await wide.keyboard.press("Enter");
+    await form.getByText("Question 3 of 3 · Notes").waitFor();
     // t: the typed answer, where a digit is text. Esc returns to the question.
     await wide.keyboard.press("t");
-    assert.equal((await focused(wide))[0], "typed:ask:2");
+    assert.equal((await focused(wide))[0], "typed:ask:call-3:2");
     await wide.keyboard.type("Ship 2");
-    assert.equal(await stepper.getByLabel("Type an answer").inputValue(), "Ship 2");
     await wide.keyboard.press("Escape");
-    assert.equal((await focused(wide))[0], "opt:ask:2:0");
+    assert.equal(await wide.evaluate(() => document.activeElement?.closest(".option") !== null), true);
     // n: the note. Enter saves it, returns to the question and sends nothing.
     await wide.keyboard.press("n");
-    assert.equal((await focused(wide))[0], "note:ask:2");
+    assert.equal((await focused(wide))[0], "note:ask:call-3:2");
     await wide.keyboard.type("keep it short");
     await wide.keyboard.press("Enter");
-    assert.equal((await focused(wide))[0], "opt:ask:2:0");
     assert.deepEqual(answers(), []);
-    // Esc on a control leaves the card; global keys work again.
-    await wide.keyboard.press("Escape");
-    assert.equal(await wide.evaluate(() => document.activeElement === document.body), true);
-    // Enter in the typed answer with every question answered sends, once.
-    await stepper.getByLabel("Type an answer").focus();
-    await stepper.getByLabel("Type an answer").dispatchEvent("keydown", { key: "Enter", repeat: true, bubbles: true, cancelable: true });
+    // A held Enter in the typed answer sends nothing; one Enter sends once.
+    await form.getByLabel("Type an answer").focus();
+    await form.getByLabel("Type an answer").dispatchEvent("keydown", { key: "Enter", repeat: true, bubbles: true, cancelable: true });
+    await form.getByLabel("Type an answer").dispatchEvent("keydown", { key: "Enter", isComposing: true, bubbles: true, cancelable: true });
     assert.deepEqual(answers(), []);
     await wide.keyboard.press("Enter");
-    await wide.locator("#side").getByText(/^Accepted/u).waitFor();
+    await wide.locator("#app").getByText(/^Accepted/u).waitFor();
     assert.deepEqual(answers(), ['answer:ask:call-3:[{"questionIndex":0,"kind":"option","optionIndex":1},{"questionIndex":1,"kind":"multi","optionIndices":[1]},{"questionIndex":2,"kind":"custom","text":"Ship 2","notes":"keep it short"}]']);
   });
 });
 
-check("Enter in a typed answer moves to the unanswered question; choosing the last answer puts focus on Send", async (page) => {
+check("a held Enter on a choice moves on once and never sends", async (page) => {
   await desktop(page, async (wide) => {
-    reset([session("ask", { status: "waiting", ...attention("question", "r1", "Three questions") }), session("b", { status: "running" })]);
-    world.pending.set("ask", [{ toolCallId: "call-3", params: { questions: THREE } }]);
-    await open(wide);
-    const stepper = wide.locator("#side .stepper");
-    await stepper.locator(".opt").first().focus();
-    await wide.keyboard.press("1");
-    await wide.keyboard.press("ArrowRight");
-    await stepper.getByText("3/3 Notes").waitFor();
-    await wide.keyboard.press("t");
-    await wide.keyboard.type("Later");
-    // Extras has no answer: Enter goes there and sends nothing.
-    await wide.keyboard.press("Enter");
-    await stepper.getByText("2/3 Extras").waitFor();
-    assert.deepEqual(answers(), []);
-    assert.equal((await focused(wide))[0], "opt:ask:1:0");
-    // IME Enter in a typed answer neither moves nor sends.
-    await wide.keyboard.press("t");
-    await stepper.getByLabel("Type an answer").dispatchEvent("keydown", { key: "Enter", isComposing: true, bubbles: true, cancelable: true });
-    await stepper.getByLabel("Type an answer").dispatchEvent("keydown", { key: "Enter", keyCode: 229, bubbles: true, cancelable: true });
-    assert.equal((await focused(wide))[0], "typed:ask:1");
-    await wide.keyboard.press("Escape");
-    // A toggle is not the last answer in a multi-select: Next is a key of its own.
-    await wide.keyboard.press("2");
-    assert.equal((await focused(wide))[0], "opt:ask:1:0");
-    assert.deepEqual(answers(), []);
-    // Two single questions: choosing the second puts focus on Send, and Enter there sends.
     reset([session("two", { status: "waiting", ...attention("question", "r2", "Two questions") }), session("b", { status: "running" })]);
     world.pending.set("two", [{ toolCallId: "call-2", params: { questions: [THREE[0], THREE[2]] } }]);
-    await open(wide);
-    await wide.locator("#side .stepper .opt").first().focus();
+    await open(wide, "/#/s/two");
+    const form = wide.locator("#app .qform");
+    await form.getByRole("radio").first().focus();
     await wide.keyboard.press("1");
-    // A held Enter that chooses the last answer sends nothing: its repeats land on Send.
-    await wide.keyboard.press("Tab");
-    assert.equal((await focused(wide))[0], "opt:two:1:1");
     await wide.keyboard.down("Enter");
     await wide.keyboard.down("Enter");
     await wide.keyboard.down("Enter");
     await wide.keyboard.up("Enter");
+    await form.getByText("Question 2 of 2 · Notes").waitFor();
+    await wide.keyboard.press("2");
+    await wide.keyboard.down("Enter");
+    await wide.keyboard.down("Enter");
+    await wide.keyboard.up("Enter");
+    await wide.locator("#app").getByText(/^Accepted/u).waitFor();
     await wide.waitForTimeout(200);
-    assert.deepEqual(answers(), []);
-    assert.deepEqual(await focused(wide), ["send:two", true]);
-    await wide.keyboard.press("Enter");
-    await wide.locator("#side").getByText(/^Accepted/u).waitFor();
     assert.deepEqual(answers(), ['answer:two:call-2:[{"questionIndex":0,"kind":"option","optionIndex":0},{"questionIndex":1,"kind":"option","optionIndex":1}]']);
   });
 });
 
-check("the chat's answer form takes the same keys, and Enter on Send sends", async (page) => {
-  await desktop(page, async (wide) => {
-    reset([session("ask", { status: "waiting", ...attention("question", "r1", "Two questions") }), session("b", { status: "running" })]);
-    world.pending.set("ask", [{ toolCallId: "call-2", params: { questions: [THREE[0], THREE[2]] } }]);
-    await open(wide, "/#/s/ask");
-    const form = wide.locator("#app .block");
-    await form.getByRole("radio").first().focus();
-    assert.equal(await form.locator(".option .hint").first().evaluate((el) => getComputedStyle(el).visibility), "visible");
-    await wide.keyboard.press("j");
-    assert.equal(await wide.locator(".band-name").textContent(), "Session ask", "j stays in the card");
-    await wide.keyboard.press("2");
-    assert.equal(await form.getByRole("radio", { name: /Bubbles/u }).isChecked(), true);
-    // Focus moved to the next question.
-    assert.equal(await wide.evaluate(() => document.activeElement.closest("[data-question]")?.dataset.question), "1");
-    await wide.keyboard.press("ArrowLeft");
-    assert.equal(await wide.evaluate(() => document.activeElement.closest("[data-question]")?.dataset.question), "0");
-    assert.equal(await form.getByRole("radio", { name: /Bubbles/u }).isChecked(), true, "arrows change question, not the choice");
-    await wide.keyboard.press("ArrowRight");
-    await wide.keyboard.press("n");
-    await wide.keyboard.type("a note");
-    await wide.keyboard.press("Enter");
-    assert.deepEqual(answers(), []);
-    await wide.keyboard.press("1");
-    assert.equal(await wide.evaluate(() => document.activeElement.textContent), "Send answer");
-    // Send is inside the card: j still does nothing there.
-    await wide.keyboard.press("j");
-    assert.equal(await wide.locator(".band-name").textContent(), "Session ask");
-    await wide.keyboard.press("Enter");
-    await wide.locator("#app").getByText(/^Accepted/u).waitFor();
-    assert.deepEqual(answers(), ['answer:ask:call-2:[{"questionIndex":0,"kind":"option","optionIndex":1},{"questionIndex":1,"kind":"option","optionIndex":0,"notes":"a note"}]']);
-  });
-});
-
-check("on touch a list card has a note and no key hints, and Enter in its typed answer sends", async (page) => {
+check("on touch the form has a note and no key hints, and Enter in its typed answer sends", async (page) => {
   reset([session("ask", { status: "waiting", ...attention("question", "r1", "Which layout?") })]);
   world.pending.set("ask", [QUESTION]);
-  await open(page);
-  const stepper = page.locator(".stepper");
-  await stepper.getByText("Add a note").click();
-  await stepper.getByLabel("Note").fill("only a note");
-  assert.equal(await stepper.getByRole("button", { name: "Send answer" }).isDisabled(), true, "a note is not an answer");
-  await stepper.locator(".opt").first().focus();
-  assert.equal(await stepper.locator(".hint:visible").count(), 0, "no key hints on touch");
-  await stepper.getByLabel("Type an answer").fill("Cards");
-  await stepper.getByLabel("Type an answer").press("Enter");
+  await open(page, "/#/s/ask");
+  const form = page.locator("#app .qform");
+  await form.getByRole("button", { name: "Add a note" }).click();
+  await form.getByLabel("Note").fill("only a note");
+  assert.equal(await form.getByRole("button", { name: "Send answer" }).isDisabled(), true, "a note is not an answer");
+  await form.getByRole("radio").first().focus();
+  assert.equal(await form.locator(".hint:visible").count(), 0, "no key hints on touch");
+  await form.getByLabel("Type an answer").fill("Cards");
+  await form.getByLabel("Type an answer").press("Enter");
   await page.getByText(/^Accepted/u).waitFor();
   assert.deepEqual(answers(), ['answer:ask:call-1:[{"questionIndex":0,"kind":"custom","text":"Cards","notes":"only a note"}]']);
 });
@@ -2376,14 +2582,14 @@ const SKIRT = /(inset 0px -2px 0px|0px -2px 0px 0px inset)/u;
 /** Visible controls that still draw the skirt, by class. */
 const skirted = (page) => page.evaluate((source) => {
   const skirt = new RegExp(source, "u");
-  return [...document.querySelectorAll(".btn, .send, .chip, .opt, .option, .quota, .chip-face, .key-face, .pill, .level")]
+  return [...document.querySelectorAll(".btn, .send, .chip, .option, .quota, .chip-face, .key-face, .pill, .level")]
     .filter((el) => el.getClientRects().length && skirt.test(getComputedStyle(el).boxShadow)).map((el) => el.className);
 }, SKIRT.source);
 /** Visible controls filled with the accent. */
 const filled = (page) => page.evaluate(() => {
   const probe = document.createElement("i"); probe.style.color = "var(--accent)"; document.body.append(probe);
   const accent = getComputedStyle(probe).color; probe.remove();
-  return [...document.querySelectorAll("button, .chip, .opt, .option")].filter((el) => el.getClientRects().length && getComputedStyle(el).backgroundColor === accent)
+  return [...document.querySelectorAll("button, .chip, .option")].filter((el) => el.getClientRects().length && getComputedStyle(el).backgroundColor === accent)
     .map((el) => el.innerText.trim());
 });
 const resolved = (page, name) => page.evaluate((n) => { const probe = document.createElement("i"); probe.style.color = `var(${n})`; document.body.append(probe); const value = getComputedStyle(probe).color; probe.remove(); return value; }, name);
@@ -2395,15 +2601,15 @@ check("no control draws the keycap skirt on the list, a session, the palette or 
   world.busy.add("a");
   await desktop(page, async (wide) => {
     await open(wide);
-    await wide.locator(".stepper .opt").first().waitFor();
+    await wide.locator("#app .qform .option").first().waitFor();
     await wide.locator(".quota").waitFor();
     // A filter chip in the band.
     await searchFor(wide, "Session");
     await wide.locator(".fleet-row .chip-face").waitFor();
     assert.deepEqual(await skirted(wide), [], "list");
-    // The hints show while the pointer is in the card.
-    await wide.locator(".stepper .opt").first().hover();
-    const hint = wide.locator(".stepper .hint").first();
+    // The hints show while the pointer is in the form.
+    await wide.locator(".qform .option").first().hover();
+    const hint = wide.locator(".qform .option .hint").first();
     assert.match(await hint.evaluate((el) => getComputedStyle(el).boxShadow), SKIRT, "a key hint keeps its skirt");
     await open(wide, "/#/s/a");
     await wide.getByRole("button", { name: "Stop" }).waitFor();
@@ -2420,17 +2626,17 @@ check("no control draws the keycap skirt on the list, a session, the palette or 
 });
 
 check("each screen fills at most one control with the accent, by precedence", async (page) => {
-  // The list alone: the inline answer form's submit.
+  // The list alone holds no fill candidate.
   reset([session("ask", { status: "waiting", ...attention("question", "r1", "Which layout?") }), session("a")]);
   world.pending.set("ask", [QUESTION]);
   await open(page);
-  await page.getByRole("button", { name: /^Transcript/u }).click();
-  assert.deepEqual(await filled(page), ["Send answer"], "list alone");
+  await rowOf(page, "Session ask").getByRole("button", { name: "Answer Session ask" }).waitFor();
+  assert.deepEqual(await filled(page), [], "list alone");
   // An idle session: Send.
   await open(page, "/#/s/a");
   await page.getByRole("button", { name: "Send", exact: true }).waitFor();
   await assertSoon(async () => assert.deepEqual(await filled(page), ["Send"], "idle session"));
-  // A session whose question has no answer yet (no draft from the list): Send keeps the fill; once the form can send, its submit takes it.
+  // A session whose question has no answer yet: Send keeps the fill; once the form can send, its submit takes it.
   change(() => { world.sessions = [...world.sessions, session("ask2", { status: "waiting", ...attention("question", "r2", "Which layout?") })]; });
   world.pending.set("ask2", [QUESTION]);
   await open(page, "/#/s/ask2");
@@ -2438,15 +2644,27 @@ check("each screen fills at most one control with the accent, by precedence", as
   await assertSoon(async () => assert.deepEqual(await filled(page), ["Send"], "question not yet answered"));
   await page.getByRole("radio").first().check();
   await assertSoon(async () => assert.deepEqual(await filled(page), ["Send answer"], "question session"));
-  // Split: the list's inline form beside an open session; only one fill.
+  // A paged form: Next question takes the fill from the first question on.
+  change(() => { world.sessions = [...world.sessions, session("ask3", { status: "waiting", ...attention("question", "r3", "Two") })]; });
+  world.pending.set("ask3", [{ toolCallId: "call-2", params: { questions: [THREE[0], THREE[2]] } }]);
+  await open(page, "/#/s/ask3");
+  await assertSoon(async () => assert.deepEqual(await filled(page), ["Next question"], "paged form"));
   await desktop(page, async (wide) => {
-    reset([session("ask", { status: "waiting", ...attention("question", "r1", "Which layout?") }), session("a")]);
+    reset([session("ask", { status: "waiting", ...attention("question", "r1", "Which layout?") }), session("ready", { status: "waiting", ...attention("ready", "r2", "Done") }), session("a")]);
     world.pending.set("ask", [QUESTION]);
+    // Split with nothing open: the right pane's form takes the fill once it can send.
+    await open(wide);
+    await wide.locator("#app .qform").waitFor();
+    await assertSoon(async () => assert.deepEqual(await filled(wide), [], "right pane, nothing chosen"));
+    await wide.locator("#app").getByRole("radio").first().check();
+    await assertSoon(async () => assert.deepEqual(await filled(wide), ["Send answer"], "right pane form"));
+    // A ready request in the right pane: Open.
+    change(() => { world.sessions = world.sessions.filter((row) => row.id !== "ask"); });
+    await wide.locator("#app .pane-open").waitFor();
+    await assertSoon(async () => assert.deepEqual(await filled(wide), ["Open"], "right pane ready"));
+    // Split beside an open session: the session's Send.
     await open(wide, "/#/s/a");
     await wide.getByRole("button", { name: "Send", exact: true }).waitFor();
-    // The list's inline answer is ready to send beside the session; the session's Send keeps the fill.
-    await wide.locator("#side").getByRole("button", { name: /^Transcript/u }).click();
-    assert.equal(await wide.locator("#side").getByRole("button", { name: "Send answer" }).isEnabled(), true);
     await assertSoon(async () => assert.deepEqual(await filled(wide), ["Send"], "split"));
     // New session: Start session once a repo is chosen.
     await wide.getByRole("button", { name: "New session" }).first().click();
@@ -2720,7 +2938,7 @@ check("the phone layout has no sideways scroll and every tappable keeps a 44px b
   const steps = Array.from({ length: 12 }, (_, index) => ({ id: `step-${index}`, short: index === 10 ? "document-review" : `S${index}` }));
   const long = { ...READOUT(), workflow: { ...READOUT().workflow, steps, activeIndex: 10 } };
   reset([long, ...READOUT_KIDS, session("ask", { status: "waiting", ...attention("question", "r1", "Which layout?") }), session("bad", { status: "error" })]);
-  // Two questions with a preview: the card shows its question dots and the "See previews" link.
+  // Two questions with a preview: the row shows its Answer key and count; the form shows marks and the preview.
   const twoQuestions = { ...QUESTION.params.questions[0], options: [{ label: "Transcript", description: "", preview: "a | b" }, { label: "Bubbles", description: "" }] };
   world.pending.set("ask", [{ toolCallId: "call-2", params: { questions: [twoQuestions, { ...twoQuestions, header: "Again" }] } }]);
   world.busy.add("a");
@@ -2734,9 +2952,7 @@ check("the phone layout has no sideways scroll and every tappable keeps a 44px b
   for (const width of [340, 390, 430]) {
     await page.setViewportSize({ width, height: 800 });
     await open(page);
-    await page.locator(".stepper").waitFor();
-    assert.equal(await page.locator(".dot-btn").count(), 2, "the card shows its question dots");
-    assert.equal(await page.locator(".opt-more").count(), 1, "the card links to its previews");
+    await page.getByText("2 questions").waitFor();
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `list scrolls sideways at ${width}`);
     assert.deepEqual(await small(), [], `list hit boxes at ${width}: ${JSON.stringify(await small())}`);
     await open(page, "/#/s/a");
@@ -2749,6 +2965,12 @@ check("the phone layout has no sideways scroll and every tappable keeps a 44px b
     await card(page).locator(".card-body").waitFor();
     assert.ok(await card(page).evaluate((el) => el.scrollWidth <= el.clientWidth), `card scrolls sideways at ${width}`);
     await page.keyboard.press("Escape");
+    // The paged form: its keys keep 44px, and it never scrolls sideways.
+    await open(page, "/#/s/ask");
+    await page.locator(".qform .preview").waitFor();
+    await page.getByRole("button", { name: "Add a note" }).waitFor();
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `form scrolls sideways at ${width}`);
+    assert.deepEqual(await small(), [], `form hit boxes at ${width}: ${JSON.stringify(await small())}`);
   }
 });
 
@@ -3637,60 +3859,23 @@ check("a search reveals a matching subagent without unfolding its parent", async
 const ASK = (id, title, extra = {}) => session(id, { title, status: "waiting", ...attention("question", `r-${id}`, `${title}?`), ...extra });
 const ONE_Q = (id, header = "Pick") => ({ toolCallId: `call-${id}`, params: { questions: [{ question: `Question for ${id}`, header, options: [{ label: "Alpha", description: "first" }, { label: "Beta", description: "second" }, { label: "Gamma", description: "third" }] }] } });
 
-check("only the first question row is open; the others show the ask and Answer, which opens the conversation", async (page) => {
+check("every question row shows the ask and Answer, which opens the conversation; a ready row has no key", async (page) => {
   reset([ASK("a", "First"), ASK("b", "Second"), ASK("c", "Third"), session("r", { status: "waiting", ...attention("ready", "rr", "Plan is ready") })]);
   for (const id of ["a", "b", "c"]) world.pending.set(id, [ONE_Q(id)]);
   await open(page);
-  await page.locator(".stepper").waitFor();
-  await page.waitForTimeout(300);
-  assert.equal(await page.locator(".stepper").count(), 1);
-  assert.equal(await rowOf(page, "First").locator(".stepper").count(), 1);
-  for (const title of ["Second", "Third"]) {
+  for (const title of ["First", "Second", "Third"]) {
     const row = rowOf(page, title);
+    await row.getByRole("button", { name: `Answer ${title}` }).waitFor();
     assert.deepEqual(await stateOf(row), { word: "Asks", value: `${title}?` });
-    assert.equal(await row.getByRole("button", { name: `Answer ${title}` }).count(), 1);
     assert.ok(await row.locator(".clamp2").count(), "the ask is clamped to two lines");
   }
   assert.equal(await rowOf(page, "Session r").locator(".answer-key").count(), 0, "a ready request has no Answer key");
-  // The open card takes under half a phone screen for a three-option question.
-  const card = await rowOf(page, "First").boundingBox();
-  assert.ok(card.height <= 844 * 0.45, `card is ${card.height}px`);
-  // Answer opens that session's conversation, which shows the form.
+  // A compact ask: a question row is no taller than a ready row plus its key.
+  const [ask, ready] = [await rowOf(page, "First").boundingBox(), await rowOf(page, "Session r").boundingBox()];
+  assert.ok(ask.height <= ready.height + 48, `ask ${ask.height}px, ready ${ready.height}px`);
   await press(page, rowOf(page, "Second").getByRole("button", { name: "Answer Second" }));
   await page.waitForURL(/#\/s\/b$/u);
   await page.locator(".block").getByText("Question for b").waitFor();
-  await page.goBack();
-  // Answering the open card opens the next.
-  await rowOf(page, "First").getByRole("button", { name: /^Alpha/u }).click();
-  await page.getByRole("button", { name: "Send answer" }).click();
-  await rowOf(page, "Second").locator(".stepper").waitFor();
-  assert.equal(await page.locator(".stepper").count(), 1);
-});
-
-check("the open card keeps the recommendation, and a request that takes the open card leaves focus on the old row", async (page) => {
-  await desktop(page, async (wide) => {
-    reset([ASK("b", "Second", { context: { version: 1, updatedAt: 10, attention: { requestId: "r-b", kind: "question", text: "Second?", recommendation: "Pick Beta" } } }), session("x", { status: "running" })]);
-    // An option with a preview: the card links to it, and focus on that link counts too.
-    const previewed = ONE_Q("b");
-    previewed.params.questions[0].options[0].preview = "a | b";
-    world.pending.set("b", [previewed]);
-    await open(wide);
-    const card = wide.locator("#side .row", { hasText: "Second" }).locator(".stepper");
-    await card.getByText("Recommends: Pick Beta").waitFor();
-    await card.locator(".opt-more").focus();
-    // A rebuild that keeps the card keeps focus on its link.
-    change(() => { world.sessions = world.sessions.map((row) => row.id === "x" ? { ...row, title: "Renamed x" } : row); });
-    await wide.locator("#side").getByText("Renamed x").waitFor();
-    assert.equal(await wide.evaluate(() => document.activeElement?.dataset.focus), "previews:b");
-    // A new question above it takes the open card.
-    world.pending.set("a", [ONE_Q("a")]);
-    change(() => { world.sessions = [ASK("a", "First"), ...world.sessions]; });
-    await wide.locator("#side .row", { hasText: "First" }).locator(".stepper").waitFor();
-    assert.equal(await wide.locator("#side .stepper").count(), 1);
-    assert.equal(await wide.evaluate(() => document.activeElement?.dataset.focus), "row:b", "focus stays on the displaced row");
-    // Page keys still act from a row, as before; nothing was sent.
-    assert.deepEqual(answers(), []);
-  });
 });
 
 check("a question row the page did not load, or that Hub cannot answer, shows Answer and opens its conversation", async (page) => {
@@ -3698,23 +3883,12 @@ check("a question row the page did not load, or that Hub cannot answer, shows An
   world.pending.set("a", [ONE_Q("a")]);
   world.pending.set("two", [ONE_Q("two"), ONE_Q("two2")]);
   await open(page);
-  await rowOf(page, "Loaded").locator(".stepper").waitFor();
-  for (const title of ["Two forms", "No bridge"]) assert.equal(await rowOf(page, title).getByRole("button", { name: `Answer ${title}` }).count(), 1, title);
+  for (const title of ["Loaded", "Two forms", "No bridge"]) await rowOf(page, title).getByRole("button", { name: `Answer ${title}` }).waitFor();
+  // Several questionnaires: their questions are counted together.
+  await rowOf(page, "Two forms").getByText("2 questions").waitFor();
   await press(page, rowOf(page, "No bridge").getByRole("button", { name: "Answer No bridge" }));
   await page.waitForURL(/#\/s\/ro$/u);
   await page.locator(".block").getByText("No bridge?").waitFor();
-});
-
-check("beside the chat, the questionnaire the chat shows is not also the open list card; the next one is", async (page) => {
-  reset([ASK("a", "First"), ASK("b", "Second")]);
-  world.pending.set("a", [ONE_Q("a")]);
-  world.pending.set("b", [ONE_Q("b")]);
-  await page.setViewportSize(WIDE);
-  await open(page, "/#/s/a");
-  await page.locator("#app .block").getByText("Question for a").waitFor();
-  await page.locator("#side .row", { hasText: "Second" }).locator(".stepper").waitFor();
-  assert.equal(await page.locator("#side .stepper").count(), 1);
-  assert.equal(await page.locator("#side .row", { hasText: "First" }).locator(".answer-key").count(), 0, "no key beside its own chat");
 });
 
 /** A running row whose snapshot changes with each tool call, as a heartbeat does. */
@@ -3730,24 +3904,24 @@ check("a snapshot that changes one session rebuilds only its row, and a press he
   reset([ASK("q", "Asker"), WORKER(1), session("x", { title: "Steady", status: "running" })]);
   world.pending.set("q", [ONE_Q("q")]);
   await open(page);
-  await rowOf(page, "Asker").locator(".stepper").waitFor();
-  await page.evaluate(() => { for (const el of document.querySelectorAll(".row-main, .tier-head, .stepper .opt")) el.hubTag = true; });
+  await rowOf(page, "Asker").getByRole("button", { name: "Answer Asker" }).waitFor();
+  await page.evaluate(() => { for (const el of document.querySelectorAll(".row-main, .tier-head, .answer-key")) el.hubTag = true; });
   await nextCall(page);
   assert.equal(await tagged(rowOf(page, "Steady").locator(".row-main")), true, "an unchanged row keeps its node");
-  assert.equal(await tagged(rowOf(page, "Asker").locator(".row-main")), true, "the open card's row keeps its node");
-  assert.equal(await tagged(rowOf(page, "Asker").getByRole("button", { name: /^Beta/u })), true, "the card's options keep their nodes");
+  assert.equal(await tagged(rowOf(page, "Asker").locator(".row-main")), true, "the question row keeps its node");
+  assert.equal(await tagged(rowOf(page, "Asker").locator(".answer-key")), true, "its Answer key keeps its node");
   assert.equal(await tagged(page.locator(".tier-head").first()), true, "tier headings keep their nodes");
   assert.equal(await tagged(rowOf(page, "Worker").locator(".row-main")), false, "the changed row is rebuilt");
-  await press(page, rowOf(page, "Asker").getByRole("button", { name: /^Beta/u }), () => nextCall(page));
-  assert.equal(await rowOf(page, "Asker").getByRole("button", { name: /^Beta/u }).getAttribute("aria-pressed"), "true", "the press landed");
-  assert.equal(await rowOf(page, "Asker").getByRole("button", { name: "Send answer" }).isDisabled(), false);
+  await press(page, rowOf(page, "Asker").getByRole("button", { name: "Answer Asker" }), () => nextCall(page));
+  await page.waitForURL(/#\/s\/q$/u);
 });
 
-check("text typed into a list card's answer survives another session's snapshot in the same input, with its caret", async (page) => {
+check("text typed into the right pane's answer survives another session's snapshot, with its caret", async (page) => {
   reset([ASK("q", "Asker"), WORKER(1)]);
   world.pending.set("q", [ONE_Q("q")]);
+  await page.setViewportSize(WIDE);
   await open(page);
-  const typed = rowOf(page, "Asker").getByLabel("Type an answer");
+  const typed = page.locator("#app").getByLabel("Type an answer");
   await typed.click();
   await page.keyboard.type("Ship it");
   await typed.evaluate((input) => { input.hubTag = true; input.setSelectionRange(1, 4); });
@@ -3782,23 +3956,23 @@ const storedKeys = (page) => page.evaluate(() => Object.keys(sessionStorage).fil
 check("a reply draft, a typed answer, a chosen option and a note survive a reload in the same tab, up to the last keystroke", async (page) => {
   reset([ASK("q", "Asker"), session("a", { title: "Writer" })]);
   world.pending.set("q", [TWO_Q("q")]);
-  await open(page);
-  const card = rowOf(page, "Asker").locator(".stepper");
-  await card.getByRole("button", { name: /^Beta/u }).click();
-  await card.getByText("2/2 More").waitFor();
+  await open(page, "/#/s/q");
+  const card = page.locator("#app .qform");
+  await card.getByRole("radio", { name: /Beta/u }).check();
+  await card.getByRole("button", { name: "Next question" }).click();
+  await card.getByText("Question 2 of 2 · More").waitFor();
   await card.getByLabel("Type an answer").click();
   await page.keyboard.type("Ship it");
-  await card.getByText("Add a note").click();
+  await card.getByRole("button", { name: "Add a note" }).click();
   await card.getByLabel("Note").click();
   // Reloaded at once: the last keys are saved as the page goes, not by a timer.
   await page.keyboard.type("careful");
   await page.reload();
-  await card.getByText("1/2 Pick").waitFor();
-  assert.equal(await card.getByRole("button", { name: /^Beta/u }).getAttribute("aria-pressed"), "true", "the chosen option");
-  await card.getByRole("button", { name: "Question 2" }).click();
+  await card.getByText("Question 1 of 2 · Pick").waitFor();
+  assert.equal(await card.getByRole("radio", { name: /Beta/u }).isChecked(), true, "the chosen option");
+  await card.getByRole("button", { name: "Next question" }).click();
   assert.equal(await card.getByLabel("Type an answer").inputValue(), "Ship it");
   assert.equal(await card.getByLabel("Note").inputValue(), "careful");
-  assert.equal(await card.locator("details.note").evaluate((note) => note.open), true);
   await page.goto(`${base}/#/s/a`);
   await reply(page).click();
   await page.keyboard.type("half a thought");
@@ -3812,12 +3986,12 @@ check("a sent reply and an accepted answer do not come back after a reload", asy
   world.pending.set("q", [ONE_Q("q")]);
   // The answer's acknowledgement dismisses the request, as the registry would.
   world.undoable = true;
-  await open(page);
-  await rowOf(page, "Asker").getByRole("button", { name: /^Gamma/u }).click();
-  await rowOf(page, "Asker").getByRole("button", { name: "Send answer" }).click();
-  // Accepted, the request is dismissed and its row leaves NEEDS YOU, receipt and all.
+  await open(page, "/#/s/q");
+  await page.getByRole("radio", { name: /Gamma/u }).check();
+  await page.getByRole("button", { name: "Send answer" }).click();
+  // Accepted, the request is dismissed and its form goes.
   await assertSoon(() => assert.ok(world.calls.includes("ack:q:r-q")));
-  await rowOf(page, "Asker").locator(".stepper").waitFor({ state: "detached" });
+  await page.locator(".qform").waitFor({ state: "detached" });
   await page.goto(`${base}/#/s/a`);
   await reply(page).fill("hello agent");
   await page.getByRole("button", { name: "Send" }).click();
@@ -3828,17 +4002,17 @@ check("a sent reply and an accepted answer do not come back after a reload", asy
   // The same questionnaire asked again opens empty.
   world.pending.set("q", [ONE_Q("q")]);
   change(() => { world.sessions = [ASK("q", "Asker", attention("question", "r-q2", "Asker?")), session("a", { title: "Writer" })]; });
-  await page.goto(`${base}/`);
-  await rowOf(page, "Asker").locator(".stepper").waitFor();
-  assert.equal(await rowOf(page, "Asker").locator('.opt[aria-pressed="true"]').count(), 0);
+  await page.goto(`${base}/#/s/q`);
+  await page.locator(".qform").waitFor();
+  assert.equal(await page.locator(".qform input:checked").count(), 0);
   assert.deepEqual(await storedKeys(page), []);
 });
 
 check("a draft and an answer form for a replaced conversation are dropped", async (page) => {
   reset([ASK("q", "Asker"), session("a", { title: "Writer" })]);
   world.pending.set("q", [ONE_Q("q")]);
-  await open(page);
-  await rowOf(page, "Asker").getByLabel("Type an answer").fill("Ship it");
+  await open(page, "/#/s/q");
+  await page.getByLabel("Type an answer").fill("Ship it");
   await page.goto(`${base}/#/s/a`);
   await reply(page).fill("half a thought");
   await page.goto(`${base}/`);
@@ -5493,6 +5667,65 @@ const FORMAT = { toolCallId: "call-fmt", params: { questions: [
   { question: "Where should it go?", header: "Place", options: [{ label: "stdout", description: "" }, { label: "A file", description: "" }] },
 ] } };
 
+/** The proposal's fleet: a three-question ask, three ready handoffs, one worker and quiet sessions. */
+const REQUEST_FLEET = () => {
+  const minutes = (n) => Date.now() - n * 60_000;
+  const model = { provider: "anthropic", id: "claude-haiku-4-5", thinking: "medium" };
+  const ready = (id, title, group, at, text, recommendation) => session(id, { title, group, status: "waiting", model, lastActivityAt: minutes(at),
+    context: { version: 1, updatedAt: 10, attention: { requestId: `r-${id}`, kind: "ready", text, ...(recommendation ? { recommendation } : {}) } } });
+  return [
+    ready("badge", "Orchestrator Count Badge", "pi-agent-hub", 2, "Hub and Rules are installed from the branch, merged with main. 2135 tests pass.", "Press q in the dashboard, run pi-hub, then /reload."),
+    session("lps", { title: "Logistics Prospect Search", group: "plaza", status: "waiting", model, lastActivityAt: minutes(4), contextUsage: { tokens: 76_000, window: 200_000 },
+      ...attention("question", "r-lps", "11 of 13 tickets are merged in draft PR #31; should the shipping-policy ticket (prospect-004) be built after its measurement came in under the go line?") }),
+    ready("dqr", "Data Quality Review", "plaza", 4, "All 8 tickets are in PR 30. Two features stay off until you decide.", "Read the \"Rollout\" and \"Questions\" sections of PR 30"),
+    ready("map", "Map Trail Mode", "homepage", 13 * 60, "All eight study fixes are built and tested in one PR."),
+    session("fork", { title: "Fork · Terminal Parity", group: "pi-agent-hub", status: "running", model, lastActivityAt: minutes(0), activity: { current: { tool: "bash", detail: "mkdir -p /tmp/parity", at: 1 } } }),
+    session("q1", { title: "Docs refresh", group: "homepage", lastActivityAt: minutes(60) }),
+    session("q2", { title: "Old spike", group: "plaza", lastActivityAt: minutes(120) }),
+  ];
+};
+const POLICY = { toolCallId: "call-policy", params: { questions: [
+  { question: "11 of 13 tickets are merged in draft PR #31; should the shipping-policy ticket (prospect-004) be built after its measurement came in under the go line?", header: "004 Policy", options: [
+    { label: "Stop, keep the measurement (Recommended)", description: "The go line was not met. Close the ticket with the measurement as its result." },
+    { label: "Build for Shopify, VTEX and Magento only", description: "The three platforms that cleared the line." },
+    { label: "Build for all platforms", description: "As first planned. Adds about two days." }] },
+  { question: "Should the draft PR stay a draft until the policy ticket closes?", header: "Draft", options: [{ label: "Keep it a draft", description: "" }, { label: "Mark it ready", description: "" }] },
+  { question: "Anything for the release notes?", header: "Notes", options: [{ label: "Nothing", description: "" }, { label: "Write a line", description: "" }] },
+] } };
+
+check("request screenshots", async (page) => {
+  if (!process.env.SHOTS) return;
+  const shots = [
+    // The list with requests, and the right pane's request at 1440.
+    ["list", "/", async (p, wide) => { await p.locator(".answer-key").first().waitFor(); if (wide) await p.locator("#app .qform").waitFor(); }],
+    // The paged form on its last question.
+    ["form-last", "/#/s/lps", async (p) => {
+      const form = p.locator("#app .qform");
+      await form.getByRole("radio").first().check();
+      await form.getByRole("button", { name: "Next question" }).click();
+      await form.getByRole("radio").first().check();
+      await form.getByRole("button", { name: "Next question" }).click();
+      await form.getByText("Question 3 of 3").waitFor();
+    }],
+    // A ready request in the right pane (1440) or its session (390).
+    ["ready", "/", async (p, wide) => {
+      change(() => { world.sessions = world.sessions.filter((row) => row.id !== "lps"); });
+      if (wide) await p.locator("#app .pane-open").waitFor(); else await p.goto(`${base}/#/s/badge`);
+      await p.locator(wide ? "#app .pane-acts" : ".block-acts").waitFor();
+    }],
+  ];
+  for (const [name, path, show] of shots) for (const scheme of ["light", "dark"]) for (const [vp, n] of [[VIEWPORT, 390], [{ width: 1440, height: 900 }, 1440]]) {
+    reset(REQUEST_FLEET());
+    world.pending.set("lps", [POLICY]);
+    const context = await page.context().browser().newContext({ viewport: vp, colorScheme: scheme, hasTouch: n === 390, deviceScaleFactor: 1 });
+    const p = await context.newPage();
+    await open(p, path);
+    await show(p, n === 1440); await p.waitForTimeout(300);
+    await p.screenshot({ path: join(process.env.SHOTS, `request-${name}-${n}-${scheme}.png`) });
+    await context.close();
+  }
+});
+
 check("list screenshots", async (page) => {
   if (!process.env.SHOTS) return;
   for (const scheme of ["light", "dark"]) {
@@ -5502,7 +5735,7 @@ check("list screenshots", async (page) => {
       world.pending.set("one", [{ toolCallId: "call-one", params: { questions: [{ question: "Which accent color?", header: "Accent", options: [{ label: "Teal", description: "" }, { label: "Amber", description: "" }] }] } }]);
       await inScheme(page, scheme, async (themed) => {
         await open(themed, path);
-        await themed.locator(".stepper").waitFor();
+        await themed.locator(".answer-key").first().waitFor();
         await themed.locator(".disclose").first().click();
         await themed.locator(".micro").first().waitFor();
         await themed.waitForTimeout(200);

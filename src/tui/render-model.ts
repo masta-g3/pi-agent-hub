@@ -417,7 +417,7 @@ export function buildDashboardProjection(input: DashboardProjectionInput): Dashb
     };
   }
   const visibleProjectRows = visibleTreeRows(archive.rows, allRows, input.expandedProjectParentIds ?? new Set(), revealFilterMatches);
-  const projectRows = orderCockpitRows(visibleProjectRows, cockpitTierById);
+  const projectRows = orderCockpitRows(visibleProjectRows, cockpitTierById, cockpitPlacementById);
   const repoIdentityByOwnerId = repoIdentities(sourceRows, cockpitOwnerById);
   const repoSections = buildRepoSections(sourceRows, projectRows, cockpitTierById, cockpitOwnerById, repoIdentityByOwnerId)
     .filter((section) => !filterActive || section.visibleOwnerIds.length > 0)
@@ -583,10 +583,19 @@ const COCKPIT_TIER_LESSONS: Partial<Record<CockpitTier, string>> = {
   quiet: "no intervention requested",
 };
 
-function orderCockpitRows(rows: RuntimeSession[], tiers: ReadonlyMap<string, CockpitTier>): RuntimeSession[] {
+/** Tier order, then (inside NEEDS YOU) questions and blockers before ready handoffs by the owner's request, then the source order. */
+function orderCockpitRows(
+  rows: RuntimeSession[],
+  tiers: ReadonlyMap<string, CockpitTier>,
+  placements: ReadonlyMap<string, CockpitPlacementReason>,
+): RuntimeSession[] {
   const order = new Map(COCKPIT_TIER_ORDER.map((tier, index) => [tier, index]));
-  return rows.map((row, index) => ({ row, index }))
-    .sort((a, b) => order.get(tiers.get(a.row.id)!)! - order.get(tiers.get(b.row.id)!)! || a.index - b.index)
+  const readyLast = (row: RuntimeSession) => {
+    const placement = placements.get(row.id);
+    return placement?.kind === "explicit-attention" && placement.attentionKind === "ready" ? 1 : 0;
+  };
+  return rows.map((row, index) => ({ row, index, tier: order.get(tiers.get(row.id)!)!, ready: readyLast(row) }))
+    .sort((a, b) => a.tier - b.tier || a.ready - b.ready || a.index - b.index)
     .map(({ row }) => row);
 }
 

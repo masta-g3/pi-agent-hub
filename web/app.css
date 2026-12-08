@@ -6,6 +6,8 @@
   --text: #1c1c1a; --muted: #5a5a55; --rule: #d3d3cd; --edge: #878780; --accent: #225e66; --on-accent: #ffffff;
   --success: #2f6a1e; --warning: #7d4f00; --error: #a2372e;
   --warning-wash: #efe3c3; --error-wash: #f0d9d4; --you-wash: #d6dfdf;
+  /* A ready request's stripe: the request tone at 40%. */
+  --warning-faint: color-mix(in srgb, var(--warning) 40%, transparent);
   /* Inline code and paths: a soft tint, never the readout's surface. */
   --code: var(--plate);
   --key-skirt: #b9b9b3; --shadow: rgb(0 0 0 / 0.18);
@@ -63,24 +65,23 @@ button { cursor: pointer; }
 .label, .card-label, .ro-label { color: var(--muted); font: 500 var(--t-xs)/var(--lh) var(--sans); }
 
 /* Controls are flat: a thin edge, no fill, no skirt. A press darkens. Data never has a border. */
-.btn, .send, .chip, .opt, .option, .quota {
+.btn, .send, .chip, .option, .quota {
   border: var(--hairline) solid var(--edge); border-radius: var(--r-key); background: transparent; color: var(--text);
   transition: background-color var(--d-hover) var(--ease), border-color var(--d-hover) var(--ease);
 }
-.btn:active:not(:disabled), .send:active:not(:disabled), .chip:active:not(:disabled), .opt:active:not(:disabled), .option:active, .quota:active { background: var(--press); }
+.btn:active:not(:disabled), .send:active:not(:disabled), .chip:active:not(:disabled), .option:active, .quota:active { background: var(--press); }
 .btn, .send { min-height: var(--tap); min-width: var(--tap); padding: var(--s2) var(--s4); font-weight: 500; font-size: var(--t-sm); }
 .btn { text-align: left; }
-/* One filled control per screen. `.primary` marks the candidates (Send, Resume, an answer form's submit, a sheet's submit);
-   by precedence an open dialog owns the fill, then a session's first enabled answer submit, then Send; the list's inline
-   answer submit fills only while no session shows beside it. The others stay outlined; no control is hidden or disabled.
-   The rules below only switch a candidate's fill variables, so a losing candidate is a plain flat control again. */
+/* One filled control per screen. `.primary` marks the candidates (Send, Resume, an answer form's Next question or
+   Send answers, the right pane's Open, a sheet's submit); by precedence an open dialog owns the fill, then a session's
+   enabled form key, then Send. The list holds no candidate, and the right pane offers Open only without a form. The
+   others stay outlined; no control is hidden or disabled. The rules below only switch a candidate's fill variables,
+   so a losing candidate is a plain flat control again. */
 :is(.btn, .send).primary { --fill-bg: var(--accent); --fill-edge: var(--accent); --fill-text: var(--on-accent); }
 :is(.btn, .send).primary:not(:disabled) { background: var(--fill-bg); border-color: var(--fill-edge); color: var(--fill-text); font-weight: 600; }
 :is(.btn, .send).primary:active:not(:disabled) { background: var(--fill-press, var(--fill-bg)); }
 body:has(dialog[open]) :is(#side, #stage) :is(.btn, .send).primary,
-#app:has(.block > .primary:not(:disabled)) .dock :is(.btn, .send).primary,
-.block > .primary:not(:disabled) ~ :is(.btn, .send).primary,
-body.split:has(#app .chat-band) #side :is(.btn, .send).primary {
+#app:has(.qform .primary:not(:disabled)) .dock :is(.btn, .send).primary {
   --fill-bg: transparent; --fill-edge: var(--edge); --fill-text: var(--text); --fill-hover: var(--hover); --fill-press: var(--press);
 }
 /* Its own rule: a browser without popovers drops only this one. */
@@ -90,7 +91,7 @@ body:has(.model-pop:popover-open) :is(#side, #stage) :is(.btn, .send).primary {
 /* Next: /skill and the picked step: an accent key, never filled. */
 .chip.primary { border-color: var(--accent); color: var(--accent); }
 /* A chosen option: an accent edge, no fill. */
-.btn[aria-pressed="true"], .opt[aria-pressed="true"] { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+.btn[aria-pressed="true"] { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
 .btn.quiet { border-color: transparent; color: var(--accent); }
 .send.stop { border-color: var(--error); color: var(--error); }
 .btn:disabled, .send:disabled, .chip:disabled, .chip.primary:disabled { border-color: var(--rule); color: var(--muted); cursor: default; }
@@ -301,11 +302,11 @@ kbd {
 .board .row { --gutter: 0px; }
 .row { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) auto; border-left: var(--stripe) solid transparent; }
 .row > * { grid-column: 1 / -1; }
-.row > .row-main.has-key { grid-column: 1; }
 .row + .row, .micro-host + .row { border-top: var(--hairline) solid var(--rule); }
 .row-main { display: block; padding: var(--s2) var(--s4) var(--s2) calc(var(--s4) - var(--stripe) + var(--gutter)); min-height: var(--tap); min-width: 0; }
-.row-main.has-key { padding-right: var(--s2); }
 .plate { background: var(--plate); border-left-color: var(--warning); }
+/* A finished handoff waits quietly: its stripe is faint; questions and blockers keep the full one. */
+.plate.ready { border-left-color: var(--warning-faint); }
 .plate.fault { background: none; border-left-color: var(--error); }
 .head { display: flex; align-items: baseline; gap: var(--s2); min-width: 0; white-space: nowrap; }
 /* Micro rows, the readout's state, the request card and the palette keep a state glyph; parent rows say it in a word. */
@@ -353,7 +354,7 @@ kbd {
 .row-tasks { flex: none; display: inline-flex; align-items: center; gap: var(--s1); color: var(--text); }
 .status-line.drop-tasks .row-tasks, .status-line.drop-unit .row-tasks .unit { display: none; }
 .one-line { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-/* A workflow step's nodes under its name (the dashboard's stepper; `.stepper` here is the answer form). A list row keeps one line; a card wraps between nodes. */
+/* A workflow step's nodes under its name (the dashboard's stepper). A list row keeps one line; a card wraps between nodes. */
 .step-name { color: var(--accent); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .step-name.inline { font: 600 var(--t-xs)/var(--lh) var(--sans); }
 /* A row's stepper: the step's name, then its nodes, on one line. */
@@ -374,8 +375,10 @@ kbd {
 .sp-accent { color: var(--accent); font-weight: 700; }
 .clamp { display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
 .clamp2 { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-/* The Answer key opens the session's conversation; a keycap face inside a full-height hit box. */
-.answer-key { grid-column: 2; grid-row: 1; align-self: end; display: inline-flex; align-items: center; min-height: var(--tap); padding: 0 var(--s4) 0 var(--s1); border: 0; background: none; }
+/* A question row's keys under its ask: Answer, which opens the session's form, and how many questions it asks. */
+.ask-keys { display: flex; align-items: center; gap: var(--s2); margin-top: calc(var(--s2) * -1); padding: 0 var(--s4) var(--s1) calc(var(--s4) - var(--stripe) + var(--gutter) - var(--s2)); }
+.ask-count { color: var(--muted); font-size: var(--t-sm); }
+.answer-key { display: inline-flex; align-items: center; min-height: var(--tap); padding: 0 var(--s2); border: 0; background: none; }
 .key-face {
   display: inline-flex; align-items: center; min-height: 28px; padding: 0 var(--s3); border: var(--hairline) solid var(--edge); border-radius: var(--r-key);
   color: var(--text); font-size: var(--t-xs); font-weight: 600; transition: background-color var(--d-hover) var(--ease);
@@ -395,27 +398,19 @@ kbd {
 .micro-text { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .micro.more { color: var(--accent); font-weight: 600; }
 
-/* Answer stepper on a question card */
-.stepper { display: flex; flex-direction: column; gap: var(--s1); padding: 0 var(--s4) var(--s2) calc(var(--s4) - var(--stripe) + var(--indent)); }
-.step-head { display: flex; align-items: center; justify-content: space-between; gap: var(--s2); min-height: var(--tap); margin: calc(var(--s3) * -1) 0 calc(var(--s3) * -1); color: var(--muted); font-size: var(--t-xs); }
-.step-pos { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.stepper .ask { font-weight: 600; }
-.stepper .rec { color: var(--muted); font-size: var(--t-sm); }
-.dots-nav { display: flex; }
-.dot-btn { min-width: var(--tap); min-height: var(--tap); padding: 0; border: 0; background: none; color: var(--muted); font-size: var(--t-sm); }
-.dot-btn[aria-current="step"] { color: var(--warning); }
-.opts { display: flex; flex-direction: column; gap: var(--s1); }
-.opt { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; min-height: var(--tap); padding: var(--s2) var(--s3); text-align: left; }
-/* The list's stepper: one line per option, its label then the muted description. */
-.stepper .opt { flex-direction: row; align-items: baseline; gap: var(--s2); min-width: 0; white-space: nowrap; overflow: hidden; }
-/* The label gives way before the badge, so a long label never clips Recommended. */
-.stepper .opt-label { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.stepper .opt-desc { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.opt:disabled { opacity: 0.6; }
-.opt-label { font-weight: 600; }
-.opt-desc { color: var(--muted); font-size: var(--t-sm); }
-.opt-hint { color: var(--muted); font-size: var(--t-xs); }
-.opt-more { align-self: flex-start; display: inline-flex; align-items: center; min-height: var(--tap); color: var(--accent); font-size: var(--t-sm); font-weight: 600; }
+/* The answer form: one question at a time, full-width options, then Back, the form's key and Add a note. */
+.qform { display: flex; flex-direction: column; gap: var(--s3); }
+.q-head { display: flex; align-items: center; gap: var(--s2); min-width: 0; }
+.q-marks { display: inline-flex; gap: var(--s1); color: var(--muted); font-size: var(--t-xs); }
+.q-mark.now { color: var(--text); }
+.q-mark.done { color: var(--accent); }
+.q-pos { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.qform .question { gap: var(--s2); }
+.q-foot { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); }
+.q-foot .btn.primary { display: inline-flex; align-items: center; gap: var(--s2); }
+.q-foot > .grow { flex: 1; }
+.q-keys { display: none; color: var(--muted); font-size: var(--t-xs); white-space: nowrap; }
+.other-form { align-self: flex-start; }
 /* Answer key hints: on a fine pointer each keeps its space and shows while the pointer or focus is in the card. */
 .hint { display: none; flex: none; color: var(--muted); visibility: hidden; }
 .typed { position: relative; display: block; }
@@ -424,10 +419,9 @@ kbd {
 @media (hover: hover) and (pointer: fine) {
   .hint { display: inline-block; }
   [data-answer]:hover .hint, [data-answer]:focus-within .hint { visibility: visible; }
-  .opt { position: relative; padding-right: calc(var(--s3) + 3ch); }
-  .opt .hint { position: absolute; top: var(--s2); right: var(--s3); }
+  .q-keys { display: inline-flex; align-items: center; gap: 2px; }
+  .q-keys .hint { visibility: visible; }
   :is(.btn, .send).primary:not(:disabled) .hint { color: inherit; border-color: currentColor; }
-  .stepper .send { display: inline-flex; align-items: center; gap: var(--s2); }
   .send:disabled .hint { color: var(--muted); }
   .typed .field { padding-right: calc(var(--s3) + 3ch); }
   .typed .hint { position: absolute; top: 50%; right: var(--s3); transform: translateY(-50%); }
@@ -438,14 +432,8 @@ kbd {
 .option .badge { margin-left: var(--s2); }
 /* A lone trailing catch-all shares its row with the typed answer. */
 .catch-row { display: flex; gap: var(--s2); align-items: stretch; min-width: 0; }
-.catch-row > .opt, .catch-row > .option { flex: none; max-width: 50%; }
+.catch-row > .option { flex: none; max-width: 50%; }
 .catch-row > .typed { flex: 1; min-width: 0; align-self: center; }
-.step-foot > .grow { flex: 1; }
-.step-foot { display: flex; align-items: center; gap: var(--s2); }
-.step-foot .typed { flex: 1; min-width: 0; }
-.step-foot .link-btn { padding: 0; min-width: var(--tap); }
-/* The typed answer is a plain line until it has focus or text. */
-.stepper .typed .field:placeholder-shown:not(:focus) { border-color: transparent; background: transparent; padding-left: 0; }
 .receipt { color: var(--muted); font-size: var(--t-sm); padding: var(--s1) var(--s4) var(--s2) calc(var(--s4) - var(--stripe) + var(--indent, calc(var(--glyph) + var(--s2)))); }
 .receipt.rejected, .receipt.unknown { color: var(--error); }
 
@@ -905,7 +893,7 @@ body.split .back.up, body.split .back.to-board { display: inline-flex; }
 #side { display: none; }
 @media (hover: hover) {
   .row-main:hover .title { color: var(--accent); }
-  .btn:hover:not(:disabled, :active, .primary), .send:hover:not(:disabled, :active, .primary), .chip:hover:not(:disabled, :active), .opt:hover:not(:disabled, :active),
+  .btn:hover:not(:disabled, :active, .primary), .send:hover:not(:disabled, :active, .primary), .chip:hover:not(:disabled, :active),
   .quota:hover:not(:active), .option:hover:not(:active), .answer-key:hover:not(:active) .key-face, .next-request:hover:not(:active) .key-face { background: var(--hover); }
   :is(.btn, .send).primary:hover:not(:disabled, :active) { background: var(--fill-hover, var(--fill-bg)); }
   .skill:hover { background: var(--page); }
@@ -940,6 +928,20 @@ body.split #side .row:has(> [aria-current="page"]) { background: var(--plate); }
 body.split #side .row:not(.plate):has(> [aria-current="page"]) { border-left-color: var(--accent); }
 .idle { align-items: center; justify-content: center; text-align: center; gap: var(--s1); }
 .idle .empty { padding: 0; }
+.pane-idle .notice { display: inline-flex; align-items: center; gap: var(--s1); font-size: var(--t-sm); }
+/* The right pane's request: the band names it, the readout states it, the body holds the request and its form. */
+.pane-band { padding-bottom: 0; border-bottom: var(--hairline) solid var(--rule); }
+.pane-band .band-row { gap: var(--s2); }
+.pane-band .band-name { flex: 0 1 auto; }
+.pane-group { flex: none; color: var(--muted); font-size: var(--t-sm); }
+.pane-readout .ro-state { color: var(--warning); font-weight: 600; }
+.pane-readout .ro-model { cursor: default; }
+.pane-body { max-width: var(--measure); }
+.pane-text { display: flex; flex-direction: column; gap: var(--s4); }
+.pane-text:empty { display: none; }
+.pane-body .ask { font-size: var(--t-lg); }
+.pane-ask { font-size: var(--t-lg); font-weight: 600; }
+.pane-body .rec { color: var(--muted); font-size: var(--t-sm); }
 
 /* Motion answers a touch only; with reduced motion nothing moves or pulses. */
 @media (prefers-reduced-motion: reduce) {
@@ -955,12 +957,12 @@ body.split #side .row:not(.plate):has(> [aria-current="page"]) { border-left-col
   .meter i.on, .readout .meter i.on, .meter.warn i.on { background: CanvasText; }
   .readout { border: var(--hairline) solid CanvasText; }
   .head > .state-dot { forced-color-adjust: none; background: CanvasText; }
-  .btn, .send, .chip, .opt, .option, .quota, .key-face, .chip-face { border-color: ButtonText; }
+  .btn, .send, .chip, .option, .quota, .key-face, .chip-face { border-color: ButtonText; }
   /* The filled control and a chosen option keep their mark as a Highlight edge; the precedence rules above still outline the rest. */
   .pal-item[aria-selected="true"] { outline: 2px solid Highlight; outline-offset: -2px; }
   /* Only the winning candidate keeps a Highlight edge: the precedence rules above reset the losers' edge variable. */
   :is(.btn, .send).primary { --fill-edge: Highlight; }
-  .btn[aria-pressed="true"], .opt[aria-pressed="true"], .option:has(input:checked) { border-color: Highlight; }
+  .btn[aria-pressed="true"], .option:has(input:checked) { border-color: Highlight; }
 }
 
 /* Session actions inside the palette: Delete last, under a rule, in the error tone; a step's own body replaces the list. */
