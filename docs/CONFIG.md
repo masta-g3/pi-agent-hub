@@ -365,7 +365,7 @@ pi-hub config unset worktree-default
 
 ### Follow view default
 
-`dashboard.stallMinutes` sets how many minutes an orchestrated ticket may stay in one step before its row marks it stalled, by step short. Defaults are `PL` 20, `EX` 30, `RV` 15, `RF` 10 and `CM` 10; each override must be a whole number above 0 for one of those steps, or the config fails to load with an error naming the field. The dashboard reads it at start.
+`dashboard.stallMinutes` sets how many minutes an orchestrated ticket may stay in one step before its row marks it stalled, by step short. Defaults are `PL` 30, `EX` 45, `RV` 45, `RF` 30 and `CM` 15, set from one observed hour of real runs; each override must be a whole number above 0 for one of those steps, or the config fails to load with an error naming the field. The dashboard reads it at start.
 
 `dashboard.followDefault` opens follow view (`o`) when the dashboard starts and reopens it after the followed session is archived, stopped, or deleted. It defaults to `false`. Use the unbound **Follow view by default: On/Off** action in the `:` palette to persist the setting; the change applies to the running dashboard at once. Pressing `o` to leave follow view keeps it closed until you press `o` again.
 

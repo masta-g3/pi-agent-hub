@@ -9,7 +9,7 @@ Design: `agent-work/decks/orchestration-display.html`.
 - Gauge: squares, one cell per ticket in a fixed order: committed (text), active by step (accent), over limit (warning `▲`), failed (error `×`), queued (dim `□`).
 - `×N` on the owner row counts errored descendant subagents. It is a count only and never promotes the owner.
 - Age on an orchestrator row is the time since the last ticket move, not stateSince.
-- Stall limits per step short, overridable in `config.json` `dashboard.stallMinutes`. Defaults: PL 20, EX 30, RV 15, RF 10, CM 10.
+- Stall limits per step short, overridable in `config.json` `dashboard.stallMinutes`. Defaults: PL 30, EX 45, RV 45, RF 30, CM 15 (raised after one observed hour: review took 19–48m, reflect 3–28m).
 - Card: a RUN line (gauge, count, PR), STEPS counts, DOING, BLOCKED, then a TICKETS table (step, time in step, runner DOING), with committed and queued tickets folded. NOW, SUB, TIX and the run stepper are dropped for orchestrators.
 - Producer (Rules `set_orchestration`): the extension stamps `since` whenever a ticket's state or step changes. Adds optional `blocker` (≤60 chars) per ticket and optional `prState` (`open` | `checks-failed` | `merged`).
 - Hub overlays a runner child's live step (and its since) when it is fresher than the producer's.

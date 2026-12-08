@@ -41,9 +41,9 @@ test("follow view is opt-in and the saved preference overrides the default", asy
 test("stall limits default per step, and overrides must be whole positive minutes for known steps", async () => {
   const root = await mkdtemp(join(tmpdir(), "pi-agent-hub-stall-config-"));
   const env = { PI_AGENT_HUB_DIR: root };
-  assert.deepEqual(await effectiveStallMinutes(env), { PL: 20, EX: 30, RV: 15, RF: 10, CM: 10 });
-  await writeFile(configPath(env), JSON.stringify({ version: 1, dashboard: { stallMinutes: { EX: 45 } } }));
-  assert.deepEqual(await effectiveStallMinutes(env), { PL: 20, EX: 45, RV: 15, RF: 10, CM: 10 });
+  assert.deepEqual(await effectiveStallMinutes(env), { PL: 30, EX: 45, RV: 45, RF: 30, CM: 15 });
+  await writeFile(configPath(env), JSON.stringify({ version: 1, dashboard: { stallMinutes: { EX: 60 } } }));
+  assert.deepEqual(await effectiveStallMinutes(env), { PL: 30, EX: 60, RV: 45, RF: 30, CM: 15 });
   for (const stallMinutes of [{ RV: 0 }, { RF: 2.5 }, { XX: 5 }]) {
     await writeFile(configPath(env), JSON.stringify({ version: 1, dashboard: { stallMinutes } }));
     await assert.rejects(effectiveStallMinutes(env), /dashboard\.stallMinutes/);

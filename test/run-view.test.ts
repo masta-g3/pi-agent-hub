@@ -21,7 +21,7 @@ const RUN: WorkflowLensRun = {
   tickets: [
     { id: "audit-001", state: "committed", since: NOW - 90 * MIN, commit: "6f6ad1d" },
     { id: "audit-002", state: "committed", since: NOW - 80 * MIN },
-    { id: "audit-003", state: "running", step: "RV", since: NOW - 36 * MIN, title: "Truthful row states" },
+    { id: "audit-003", state: "running", step: "RV", since: NOW - 50 * MIN, title: "Truthful row states" },
     { id: "audit-004", state: "running", step: "EX", since: NOW - 9 * MIN, title: "Extension faults", blocker: "Waits on a flaky test" },
     { id: "audit-005", state: "queued", since: NOW - 90 * MIN },
   ],
@@ -109,12 +109,12 @@ test("an orchestrator row carries its count badge, failed children, a gauge and 
   assert.doesNotMatch(title, /↳/);
   assert.match(title, /9m$/);
   const run = lines[lines.indexOf(title) + 1]!;
-  assert.match(run, /RUN\s+■■■▲□\s+▲ 003 RV 36m/);
+  assert.match(run, /RUN\s+■■■▲□\s+▲ 003 RV 50m/);
   // The run line names the ticket, so the title does not repeat it.
   assert.doesNotMatch(title, /▲/);
   // Short windows keep the badge and name the ticket where another row names its step.
   const short = text(render(rows, { selectedId: "other", width: 80, height: 14 })).find((line) => line.includes("Hub Quality Audit"))!;
-  assert.match(short, /⊛2\/5.*▲ 003 RV 36m/);
+  assert.match(short, /⊛2\/5.*▲ 003 RV 50m/);
 });
 
 test("the selected orchestrator's card is a ticket table instead of repeated lists", () => {
@@ -123,7 +123,7 @@ test("the selected orchestrator's card is a ticket table instead of repeated lis
   assert.match(card, /RUN\s+■■■▲□\s+2\/5 committed\s+◇ #37 open/);
   assert.match(card, /STEPS\s+EX 1\s+RV 1\s+✓2\s+·1/);
   assert.match(card, /BLOCKED\s+004 Waits on a flaky test/);
-  assert.match(card, /TICKETS\s+▲ 003\s+Truthful row states\s+RV\s+36m\s+Reviewing changes/);
+  assert.match(card, /TICKETS\s+▲ 003\s+Truthful row states\s+RV\s+50m\s+Reviewing changes/);
   assert.match(card, /■ 001 002\s+2 committed/);
   assert.match(card, /□ 005\s+1 queued/);
   for (const gone of [/TIX/, /\bNOW\b/, /\bSUB\b/, /WHERE/]) assert.doesNotMatch(card, gone);

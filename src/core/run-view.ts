@@ -2,7 +2,7 @@ import type { WorkflowLensRun, WorkflowLensRunTicket } from "./types.js";
 
 /** Minutes a ticket may stay in one step before it reads as stalled, by step short. */
 export type StallMinutes = Readonly<Record<string, number>>;
-export const DEFAULT_STALL_MINUTES: StallMinutes = { PL: 20, EX: 30, RV: 15, RF: 10, CM: 10 };
+export const DEFAULT_STALL_MINUTES: StallMinutes = { PL: 30, EX: 45, RV: 45, RF: 30, CM: 15 };
 
 /** What a runner child reports for its ticket, read from its own heartbeat. */
 export interface RunnerFacts {
