@@ -2692,6 +2692,7 @@
   references:
   - agent-work/decks/web-quiet-instrument.html
   - agent-work/web-ux-research/SYNTHESIS.md
+  plan_file: agent-work/plans/web-quiet-004.md
 - id: web-quiet-005
   status: pending
   title: Phone flow

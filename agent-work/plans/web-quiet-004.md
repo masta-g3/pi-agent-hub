@@ -1,6 +1,6 @@
 **Feature:** web-quiet-004 → Turn summary
 **Session:** 01a24ee6-f56b-75fa-83cc-45a23f391b40
-**Worktree:** `/Users/manager/.local/share/agent-worktrees/<set at launch>/pi-agent-hub`, branch `web-quiet-004`
+**Worktree:** `/Users/manager/.local/share/agent-worktrees/web-quiet-004-73d2525b322f/pi-agent-hub`, branch `web-quiet-004`
 **Start branch:** `web-quiet-integration`
 **PR target:** `web-quiet-integration` (the parent merges; no PR from this ticket)
 
