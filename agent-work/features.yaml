@@ -2648,6 +2648,7 @@
   references:
   - agent-work/decks/web-quiet-instrument.html
   - agent-work/web-ux-research/SYNTHESIS.md
+  plan_file: agent-work/plans/web-quiet-001.md
 - id: web-quiet-002
   status: pending
   title: Rows in words

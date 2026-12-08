@@ -1,6 +1,6 @@
 **Feature:** web-quiet-001 → Quiet surface
 **Session:** 01a24ee6-f56b-75fa-83cc-45a23f391b40
-**Worktree:** `/Users/manager/.local/share/agent-worktrees/<set at launch>/pi-agent-hub`, branch `web-quiet-001`
+**Worktree:** `/Users/manager/.local/share/agent-worktrees/web-quiet-001-4c9b15a50875/pi-agent-hub`, branch `web-quiet-001`
 **Start branch:** `web-quiet-integration`
 **PR target:** `web-quiet-integration` (the parent merges; no PR from this ticket)
 
