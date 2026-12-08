@@ -112,7 +112,7 @@ const rank = (step?: string) => { const i = step ? order.indexOf(step) : -1; ret
 
 ## Reflection Candidates
 
-- `test/repo-picker.test.ts` "repo picker browses into folders, goes up, and selects a folder" failed once in a full `npm test` run (picked `api` instead of `web`) and passed 5 times alone: a flaky test under load.
-
-- `AGENTS.md` dashboard rules: the orchestrator badge replaces the muted marker; stalls are display-only.
-- `docs/FEATURES.md` orchestrator section already updated; recheck after Phase 1.
+- Flaky `test/repo-picker.test.ts` browse test (failed once under a full run, passed 5 times alone): no ticket, declined by the user.
+- `AGENTS.md`: added that a run's stall is a warning tone only, never attention, placement, ordering or a notification. Done.
+- `docs/FEATURES.md`: orchestrator section rechecked; the board and pin workspace and the producer step order are now described. Done.
+- Rules `workflow-orchestrator` skill: documented `blocker` and `prState` so orchestrators actually send them. Done.
