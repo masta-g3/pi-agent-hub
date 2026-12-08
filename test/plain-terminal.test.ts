@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { dashboardEnv } from "../src/app/dashboard.js";
 import { readFile, readdir } from "node:fs/promises";
+import { visibleWidth } from "@earendil-works/pi-tui";
+import { ascii, nerd, unicode } from "../src/tui/glyphs.js";
 
 const fixture = `
 import assert from 'node:assert/strict';
@@ -221,6 +223,17 @@ test("Nerd Font mode keeps one-cell icons, exact widths and the default geometry
     workspaceCommands:selectWorkspaceCommands(sessions[1],buildDashboardCommands({sessions,selectedId:'s1',capabilities:{openSession:true}}),3)}),darkTheme);
     console.log(JSON.stringify([layout.footerItems, layout.cardCommandHits]));`;
   assert.equal(run(hits, { PI_AGENT_HUB_GLYPHS: "nerd" }), run(hits, {}));
+});
+
+test("a ready request never shares a mark with a completed step or another state", () => {
+  const marks = ["running", "waiting", "idle", "error", "stopped", "ready", "requestQuestion", "requestBlocked", "stalled", "failed"] as const;
+  for (const set of [unicode, ascii]) {
+    for (const key of marks) assert.notEqual(set.requestReady, set[key], key);
+  }
+  assert.notEqual(nerd.requestReady, nerd.ready);
+  assert.equal(unicode.requestReady, "⚑");
+  assert.equal(visibleWidth(unicode.requestReady), 1);
+  assert.equal(visibleWidth(ascii.requestReady), 1);
 });
 
 test("dashboard recreation forwards glyph and no-color preferences", () => {

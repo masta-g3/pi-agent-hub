@@ -2162,12 +2162,12 @@ test("generic attention is gated to waiting/idle and stays searchable on its own
   assert.equal(rows.find((row) => row.id === "running")?.attention, undefined);
   assert.equal(rows.find((row) => row.id === "stopped")?.attention, undefined);
   const output = renderSessions(model, darkTheme).lines.map(stripAnsi).join("\n");
-  assert.match(output, /✓ \[agents\] ready/);
+  assert.match(output, /⚑ \[agents\] ready/);
   assert.match(output, /\? \[agents\] question/);
-  assert.doesNotMatch(output, /✓ ● \[agents\] running|! - \[agents\] stopped/);
+  assert.doesNotMatch(output, /⚑ (?:● )?\[agents\] running|! (?:- )?\[agents\] stopped/);
 
   const projectCompact = renderSessions(buildRenderModel({ sessions, grouping: "project", width: 80 }), darkTheme).lines.map(stripAnsi).join("\n");
-  assert.match(projectCompact, /✓ ready +agents/);
+  assert.match(projectCompact, /⚑ ready +agents/);
   assert.match(projectCompact, /\? question +agents/);
 
   const parent = { ...session("parent", "agents", "waiting"), workflow: WORKFLOW };
