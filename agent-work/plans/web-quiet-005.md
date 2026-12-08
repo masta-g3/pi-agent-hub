@@ -1,0 +1,97 @@
+**Feature:** web-quiet-005 → Phone flow
+**Session:** 01a24ee6-f56b-75fa-83cc-45a23f391b40
+**Worktree:** `/Users/manager/.local/share/agent-worktrees/<set at launch>/pi-agent-hub`, branch `web-quiet-005`
+**Start branch:** `web-quiet-integration`
+**PR target:** `web-quiet-integration` (the parent merges; no PR from this ticket)
+
+# Phone flow
+
+Epic doc: `agent-work/plans/web-quiet-000.md` (its Decisions are binding; read them first). Mockups: `agent-work/decks/web-quiet-instrument.html`. Approved by the parent orchestrator for the maintainer, who is away.
+
+## Outcome
+
+Mockup: proposal section 4 (both proposed phone frames).
+
+```text
+list, below 760                       session with a question, below 760
+┌ Hub  Inbox Usage          [bell] ┐  ┌ ‹ Logistics Prospect Search      ┐
+│ 6 need you · 1 working · 2 quiet │  │ Asks you  CTX 38%       fable5.2 │
+│ rows…                            │  │ ● ○ ○  004 Policy                │
+│                                  │  │ <question, options>              │
+├──────────────────────────────────┤  ├──────────────────────────────────┤
+│ [search] [ Next request · 6 ] [+]│  │ 1 of 3 answered  [Next question] │
+└──────────────────────────────────┘  └──────────────────────────────────┘
+```
+
+This ticket runs last: tickets 003 (paged form, compact asks, act and advance) and 004 (composer row, request footer) are merged. Read the code as it is then, not as the line numbers below remember it.
+
+## Context files
+
+Core:
+- `web/app.js`: the list band (~1255–1270) and chat band (~1880–1905, the `?N ›` key), `openSheet()` (~3367) and the dialog `close` handling just above it, every sheet opener (palette, summary card, model panel, New session, Help, bell, subagents), the model sheet's drag-to-dismiss code, `hashchange` (~3590) and history use (`pushState` at ~1212, ~2339, ~2353, ~3040, ~3271), `loadDetail()` (~331–361) and the `"Loading…"` states (~1893, ~2230, ~3153), `questionForm()` and its submit row, the composer, `fitReadout()`.
+- `web/app.css`: type tokens in `:root`, the phone rules (below the 760 step), sheet and grabber rules, safe-area variables.
+- `web/index.html`, `web/manifest.webmanifest`.
+- `scripts/web-check.mjs`: phone checks at `VIEWPORT` 390, the 44px and sideways-scroll checks, `press()`.
+- Docs: `docs/WEB.md`, `docs/STRUCTURE.md` Web page look.
+
+Reference: `agent-work/web-ux-research/05-phone-feel.md` (findings 2–7, opportunities 2–4, 6–8, 10), `docs/DEVELOPMENT.md` (the shared `<dialog>` close-event caution).
+
+## Reuse
+
+- One `<dialog>` and `openSheet()` for every sheet: add history handling there once, not per sheet.
+- The model sheet's existing drag-to-dismiss: lift it into one helper used by every sheet that shows a grabber.
+- `openNextRequest()`, `openPalette()`, `openNewSession()` for the dock keys; the band keeps the same functions from 760.
+- The tokens and `icon()` helper from ticket 001; the form and its state from ticket 003.
+
+## Approach
+
+1. **List dock (below 760).** A bottom bar on the list, above the safe area: Search (icon), `Next request · N` (warning outline; hidden when no request exists, the bar then holds Search and New only), New (icon). These leave the top band below 760; the band keeps `Hub`, the tabs and the bell. From 760 nothing moves. The list's bottom padding grows by the dock's height so the last row is reachable.
+2. **Session dock.** Below 760 the band's `?N ›` key moves into the dock as a `Next · N` key in the composer's quiet row (left of Send); the band keeps back, title and search. From 760 the band key stays.
+3. **Form dock.** Below 760 the form's `Back` / `Next question` / `Send answers` row is docked at the bottom with `N of M answered`; while a form is docked the composer is hidden and comes back when the request is answered or the reader taps a `Reply instead` text key in the dock. From 760 the row stays inline.
+4. **Back closes sheets.** `openSheet()` pushes one history entry when a sheet or the palette opens; `popstate` with a sheet open closes it without changing the route; closing a sheet another way (Close, Escape, outside tap, drag) removes its entry with `history.back()` exactly once. Replacing one sheet by another reuses the entry. Guard the dialog's late `close` event as `docs/DEVELOPMENT.md` describes. A reload with a sheet entry in history lands on the same route with no sheet.
+5. **Drag to dismiss.** Every sheet that draws a grabber closes on a downward drag past a threshold and springs back below it; a sheet without drag draws no grabber. Respect reduced motion.
+6. **Chrome gives way.** Below 760, while the composer textarea has focus: the readout line hides and any chip row that is not the send row hides; they return on blur. Use `visualViewport` (when present) to keep the dock above the on-screen keyboard: set a CSS variable from its height and offset; without the API nothing changes.
+7. **Honest loading.** A session's detail or conversation read that fails, or is still pending after 8 seconds, replaces `Loading…` with the reason (`Could not load · <error>` or `Still loading…`) and a `Retry` key that reruns the read; success clears it. The same for the subagent view and Usage where they share the pattern. "Reconnecting" uses `--muted`/`--warning`, not `--error`; `--error` stays for Offline.
+8. **Text size.** Type tokens in `:root` become `rem` (15px → 0.9375rem and so on) with `html { font-size: 100% }`; spacing, hit boxes and meter cells stay px. At a 200% root font size on a 390 viewport the list has no sideways scroll and the session title stays visible (it may truncate, and the next key drops its label before the title disappears).
+9. **Small defects.** Row, micro row, tier head and palette item: `-webkit-tap-highlight-color: transparent` with an `:active` `--plate` fill. Help sheet labels do not break mid-word on touch. Split view exposes one `main` landmark (the list becomes `nav`/`region` with a name). The newest agent turn and receipts are announced politely (`aria-live="polite"` on one status node, not on the whole transcript).
+10. **Docs.** `docs/WEB.md` phone sections and the Web page look entry.
+
+Scope limits: no offline cache or service-worker change, no swipe actions on rows, no bottom tab bar, no change from 760 upward except where a shared helper changes.
+
+## Implementation Phases
+
+### Phase 1: Docks
+
+- [ ] Failing web checks at 390 with touch: (a) the list shows a bottom dock with Search, `Next request · 2` and New, each with a 44px box, and the top band has no search or new key; at 760 the dock is absent and the band has them; with no requests the dock has no Next key; the last row is not covered; (b) on a session the Next key is in the dock, not the band, and opens the next request; (c) with a 3-question form the `Next question` key is docked with `0 of 3 answered`, the composer is hidden, `Reply instead` shows it.
+- [ ] Implement 1–3.
+
+### Phase 2: Sheets
+
+- [ ] Failing web checks: (d) open the summary sheet, `page.goBack()`: the sheet closes and the route is unchanged; the same for the palette and Help; close by the Close key then go back: the route goes to the list (no stale entry); open palette then a sheet from it, one Back closes it; repeat the open/close/open sequence 5 times to catch the late `close` event; (e) a touch drag down on the summary sheet's grabber closes it, a short drag does not; (f) focusing the composer at 390 hides the readout, blur restores it.
+- [ ] Implement 4–6.
+
+### Phase 3: States
+
+- [ ] Failing web checks: (g) a detail read that fails shows `Could not load` with the reason and `Retry`; Retry with the stub healthy shows the session; a read held past the wait shows `Still loading…` with Retry (use the checks' clock or a short test override, not a real 8 s sleep if a hook exists); (h) with `html` font-size 200% at 390: no sideways scroll on the list and a session, the band title is visible; (i) one `main` landmark in split view; a status node with `aria-live="polite"` receives the receipt text.
+- [ ] Implement 7–9. `npm run test:web` whole.
+
+### Phase 4: Look
+
+- [ ] Screenshots, both schemes, at 360x740 and 390x844 with touch: list with dock, session with composer, session with composer focused (viewport height 480), docked form first and last question, summary sheet, failed read. Compare with the proposal section 4; fix. Save at most 8 at 1x in `agent-work/tickets/web-quiet-005/shots/`.
+- [ ] Docs (10). `npm test`, then `npm run test:web`.
+
+## Acceptance Criteria
+
+- [ ] On a phone the next-request, search and new keys are in a bottom dock on the list, and the next-request key is in the session's dock. (a, b)
+- [ ] A multi-question form on a phone has its Next / Send key docked with a count of answered questions. (c)
+- [ ] The system Back gesture closes an open sheet or the palette and leaves the route; closing a sheet leaves no stale history entry. (d)
+- [ ] Every sheet with a grabber closes on a downward drag. (e)
+- [ ] A failed or slow read shows a reason and a working Retry. (g)
+- [ ] At 200% text size the list and session do not scroll sideways and the session title stays visible. (h)
+- [ ] `npm test` and `npm run test:web` pass.
+
+## Discovered Work
+
+## Reflection Candidates
+
+- `docs/WEB.md` phone sections; `docs/STRUCTURE.md` Web page look; `docs/DEVELOPMENT.md` if the sheet history adds a testing caution.
