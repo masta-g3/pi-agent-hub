@@ -159,7 +159,8 @@ export function parseWorkflowEntry(value: unknown): WorkflowRuntimeSnapshot | { 
   if (value.activeStep === undefined) {
     const lens = parseWorkflowLens(value.lens);
     // The run keeps the producer's step order, so Hub never needs its own list of step names.
-    const stepOrder = lens?.run ? parseWorkflowSteps(value.steps)?.map((step) => step.short) : undefined;
+    const shorts = lens?.run ? parseWorkflowSteps(value.steps)?.map((step) => step.short) : undefined;
+    const stepOrder = shorts?.every((short) => [...short].length <= RUN_STEP_MAX) ? shorts : undefined;
     return lens ? { lens: stepOrder ? { ...lens, run: { ...lens.run!, stepOrder } } : lens } : undefined;
   }
   if (typeof value.activeStep !== "string" || !value.activeStep.trim()) return undefined;
@@ -290,8 +291,8 @@ function parseLensRun(value: unknown): WorkflowLens["run"] {
 }
 
 const RUN_TICKET_STATES = ["queued", "running", "gated", "parked", "committed"] as const;
-/** A run step short, as a ticket and a stall limit name it. */
-export const RUN_STEP_MAX = 4;
+/** A step short as a run ticket, the run's step order and a stall limit name it. */
+export const RUN_STEP_MAX = 16;
 const RUN_PR_STATES = ["open", "checks-failed", "merged"] as const;
 
 /** Any malformed ticket drops the list, so a table never shows part of the run; the nodes stay. */

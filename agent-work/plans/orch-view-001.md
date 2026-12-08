@@ -22,7 +22,7 @@ The display, the producer fields, the stall config and the sub-step renames are 
 - Producer (Rules `set_orchestration`): stamps each ticket's `since` when its state or step changes; optional `blocker` (≤60) and `prState` (`open` | `checks-failed` | `merged`). The run lens carries `tickets` and `pr`.
 - A live runner whose heartbeat is newer than the ticket's `since` and reports a later step names the step; its time in that step stays blank.
 - Sub-steps (Rules): Plan `inspect · scope · draft · audit · revise · ◇ confirm`; Execute phases only (no accept gate); Review `audit · fix · ◇ accept`; Reflect `audit · update`; Commit `archive · record · push`. Every critic launch moves its step to `audit`; the critic pass shows once, as the stepper's `pass`.
-- **New in this plan:** step names are producer-owned in Hub. The step order comes from the orchestrator's own entry: Rules already publishes `steps` (ordered, with shorts) beside the lens-only orchestration entry, and Hub keeps it as the run's step order. Without that order Hub keeps ticket call order and never infers that a runner is ahead. `dashboard.stallMinutes` keys are any step short that a run step can carry (1–4 characters, matching the parsed run `step`); a key no producer sends never matches. Values must be whole minutes above 0. The five defaults stay for the shorts Rules uses today.
+- **New in this plan:** step names are producer-owned in Hub. The step order comes from the orchestrator's own entry: Rules already publishes `steps` (ordered, with shorts) beside the lens-only orchestration entry, and Hub keeps it as the run's step order. Without that order Hub keeps ticket call order and never infers that a runner is ahead. `dashboard.stallMinutes` keys are any step short that a run step can carry (1–16 characters, the same bound as the parsed run `step` and `stepOrder`); a key no producer sends never matches. Values must be whole minutes above 0. The five defaults stay for the shorts Rules uses today.
 - Web parity is out of scope.
 
 ## Approach: producer-owned step order
@@ -41,7 +41,7 @@ const rank = (step?: string) => { const i = step ? order.indexOf(step) : -1; ret
 // runner ahead: only when order is known and both steps are in it and rank(runner) > rank(ticket)
 // RunView.steps: sorted by rank, unknown last, stable
 // gaugeOrder(tickets, order): active cells by rank; runGauge passes run.stepOrder
-// config: keys 1–4 chars (same bound as parsed run steps), whole minutes > 0
+// config: keys 1–16 chars (same bound as parsed run steps and step order), whole minutes > 0
 ```
 
 `stepOrder` rides the existing lens `run` object, so the registry, heartbeat and render model carry it without new plumbing. Older heartbeats without it keep ticket order and the producer's step.
@@ -67,8 +67,8 @@ const rank = (step?: string) => { const i = step ? order.indexOf(step) : -1; ret
 - [x] Test first in `test/run-view.test.ts` (heartbeat parse): a lens-only entry with `steps` gives `lens.run.stepOrder`; without `steps` the run has none.
 - [x] Add `stepOrder?: string[]` to `WorkflowLensRun`; set it in `parseWorkflowEntry()`; accept it in `parseLensRun()` for registry and heartbeat round trips.
 - [x] Use it in `runView()`, `gaugeOrder()` and `runGauge()`; remove `STEP_ORDER`.
-- [x] Test first in `test/config.test.ts`: `stallMinutes: { XX: 5 }` loads and a run ticket in step `XX` past 5 minutes is stalled; `{ RV: 0 }`, `{ RF: 2.5 }`, a blank key and a key over 4 characters fail with an error naming `dashboard.stallMinutes`.
-- [x] Relax the key check in `validateConfig()` to 1–4 characters; update its error text.
+- [x] Test first in `test/config.test.ts`: `stallMinutes: { XX: 5 }` loads and a run ticket in step `XX` past 5 minutes is stalled; `{ RV: 0 }`, `{ RF: 2.5 }`, a blank key and a key over 16 characters fail with an error naming `dashboard.stallMinutes`.
+- [x] Relax the key check in `validateConfig()` to 1–16 characters; update its error text.
 - [x] Update `docs/CONFIG.md` (`stallMinutes` keys, `run.stepOrder`) and `docs/STRUCTURE.md` (`runView()` order source).
 - [x] `npm run typecheck`; focused tests pass.
 
@@ -94,7 +94,7 @@ const rank = (step?: string) => { const i = step ? order.indexOf(step) : -1; ret
 ## Acceptance Criteria
 
 - [ ] Both branches contain the latest `main` and merge without conflicts. *(Phase 2; `git merge-tree` / PR mergeable state.)*
-- [ ] Hub has no built-in list of step names: step order comes from the producer's `steps`, unknown steps sort last, a runner is ahead only under a known order, and `stallMinutes` accepts any 1–4 character step short (a custom key stalls a matching ticket) while rejecting non-whole or non-positive minutes. *(Phase 1 tests; `rg 'STEP_ORDER' src` finds nothing.)*
+- [ ] Hub has no built-in list of step names: step order comes from the producer's `steps`, unknown steps sort last, a runner is ahead only under a known order, and `stallMinutes` accepts any 1–16 character step short (a custom key stalls a matching ticket) while rejecting non-whole or non-positive minutes. *(Phase 1 tests; `rg 'STEP_ORDER' src` finds nothing.)*
 - [ ] Hub `npm test` and `npm run package:check` pass; Rules node tests and pytest pass. *(Phase 3.)*
 - [ ] Rendering the live fleet with the branch build at 50, 80 and 131 columns and the board at 140 keeps every line inside the pane. *(Phase 3 width check.)*
 - [ ] One PR per repository targets `main`. *(Phase 4; `gh pr view`.)*

@@ -104,6 +104,12 @@ test("a lens-only entry keeps the producer's ordered steps on its run", () => {
   const entry = (extra: Record<string, unknown>) => parseWorkflowEntry({ lens: { run: { label: "RUN", nodes: [{ label: "1", state: "active" }] } }, ...extra });
   assert.deepEqual((entry({ steps }) as { lens: { run: WorkflowLensRun } }).lens.run.stepOrder, ["A", "B"]);
   assert.equal((entry({}) as { lens: { run: WorkflowLensRun } }).lens.run.stepOrder, undefined);
+  // Longer shorts survive the heartbeat round trip, and a ticket in such a step can stall.
+  const long = [{ id: "init", short: "INIT" }, { id: "build", short: "BUILD" }, { id: "ship", short: "SHIP" }];
+  const run = (entry({ steps: long }) as { lens: { run: WorkflowLensRun } }).lens.run;
+  const beat = parseHeartbeat({ managedSessionId: "o", cwd: "/tmp", state: "running", stateSince: 1, updatedAt: 1, lens: { run: { ...run, tickets: [{ id: "w-001", state: "running", step: "BUILD", since: NOW - 6 * MIN }] } } }, "o");
+  assert.deepEqual(beat?.lens?.run?.stepOrder, ["INIT", "BUILD", "SHIP"]);
+  assert.equal(runView(beat!.lens!.run!, NOW, new Map(), { BUILD: 5 }).exception?.kind, "stalled");
 });
 
 test("heartbeats carry run tickets and the pull request; one malformed ticket drops only the table", () => {
