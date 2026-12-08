@@ -86,8 +86,8 @@ const rank = (step?: string) => { const i = step ? order.indexOf(step) : -1; ret
 
 ### Phase 4: Pull requests
 
-- [ ] Code critic pass on the final diff; fix clear, high-impact findings.
-- [ ] Remove `agent-work/workflow-display-install.md` from the branch (install notes are not durable docs) and confirm no stray artifacts.
+- [x] Code critic pass on the final diff; fix clear, high-impact findings.
+- [x] Remove `agent-work/workflow-display-install.md` from the branch (install notes are not durable docs) and confirm no stray artifacts.
 - [ ] Record `awaiting-merge` on the worktree record.
 - [ ] Push both branches; open one PR each with `gh pr create --base main` (use `write-pr`). The Hub PR links the Rules PR: Hub reads the new fields but works without them.
 
