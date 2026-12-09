@@ -1403,18 +1403,23 @@ function windowFilledSelectedSpan(list: SessionListContent, capacity: number, sc
   const selectedLength = list.docked ? requiredLength(list.selectedIndex) : list.selectedEndIndex - list.selectedIndex + 1;
   if (selectedLength >= safeCapacity) return windowSelectedCard(list, safeCapacity, styles);
 
-  const beforeIndexes = list.targets.flatMap((target, index) => target?.kind === "session" && index < list.selectedIndex ? [index] : []);
-  const afterIndexes = list.targets.flatMap((target, index) => target?.kind === "session" && index > list.selectedEndIndex ? [index] : []);
+  // The archive disclosure row windows like a title so an overflowing list still offers older archived trees.
+  const titleTarget = (target: SessionListContent["targets"][number]) => target?.kind === "session" || target?.kind === "archive-disclosure";
+  const beforeIndexes = list.targets.flatMap((target, index) => titleTarget(target) && index < list.selectedIndex ? [index] : []);
+  const afterIndexes = list.targets.flatMap((target, index) => titleTarget(target) && index > list.selectedEndIndex ? [index] : []);
+  // A selected heading is already in the selected span; it must not repeat as another row's context.
+  const inSelectedSpan = (index: number) => index >= list.selectedIndex && index <= list.selectedEndIndex;
+  const contextOf = (index: number) => (list.contextIndexes.get(index) ?? []).filter((context) => !inSelectedSpan(context));
   // Negative-priority metadata belongs to the title, not the optional card details.
   const titleLimit = Math.max(0, safeCapacity - selectedLength);
   let beforeRows = 0;
   let best: { before: number; after: number; distance: number; contexts: Set<number> } | undefined;
-  const beforeContexts = new Set(list.contextIndexes.get(list.selectedIndex) ?? []);
+  const beforeContexts = new Set(contextOf(list.selectedIndex));
   for (let before = 0; before <= Math.min(beforeIndexes.length, titleLimit); before += 1) {
     if (before) {
       const titleIndex = beforeIndexes[beforeIndexes.length - before]!;
       beforeRows += requiredLength(titleIndex);
-      for (const contextIndex of list.contextIndexes.get(titleIndex) ?? []) beforeContexts.add(contextIndex);
+      for (const contextIndex of contextOf(titleIndex)) beforeContexts.add(contextIndex);
     }
     const contexts = new Set(beforeContexts);
     let afterRows = 0;
@@ -1422,7 +1427,7 @@ function windowFilledSelectedSpan(list: SessionListContent, capacity: number, sc
       if (after) {
         const titleIndex = afterIndexes[after - 1]!;
         afterRows += requiredLength(titleIndex);
-        for (const contextIndex of list.contextIndexes.get(titleIndex) ?? []) contexts.add(contextIndex);
+        for (const contextIndex of contextOf(titleIndex)) contexts.add(contextIndex);
       }
       if (selectedLength + beforeRows + afterRows + contexts.size > safeCapacity) continue;
       const firstIndex = before ? beforeIndexes[beforeIndexes.length - before]! : list.selectedIndex;
@@ -1491,7 +1496,7 @@ function windowFilledSelectedSpan(list: SessionListContent, capacity: number, sc
   const keptContinuations = new Set(continuationCandidates.slice(0, remaining).map((candidate) => candidate.index));
   const emittedContexts = new Set<number>();
   const rowsForTitle = (titleIndex: number, includeSelectedSpan = false) => {
-    const rows = (list.contextIndexes.get(titleIndex) ?? []).filter((index) => !emittedContexts.has(index));
+    const rows = contextOf(titleIndex).filter((index) => !emittedContexts.has(index));
     for (const index of rows) emittedContexts.add(index);
     if (includeSelectedSpan && !list.docked) return [...rows, ...Array.from({ length: selectedLength }, (_, offset) => list.selectedIndex + offset)];
     rows.push(titleIndex);
