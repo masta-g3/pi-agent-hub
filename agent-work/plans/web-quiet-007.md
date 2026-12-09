@@ -191,6 +191,10 @@ Scope addition (side margins):
 - `--column-usage: 1100px` for `#app:has(> .usage)`, and no `--column` cap on `#app:has(> .list)` below 900. Two `widths:` checks, written first and seen failing (Usage 720 wide with 360-point margins at 1440; the list 720 wide at 760). `theme screenshots` gained the list at 820.
 - Not changed: the Spend bars keep their 14px cap, so on the wider column they sit at the left of their row.
 
+Scope addition (session text size, maintainer after trying the installed build: "the session font is a bit too small, mainly the main body"):
+- `--t-prose` is 15px on a phone and 16px from 760 (it was 13.4 and 14); a request card's text takes the same size; code blocks and tables are 0.9em of the prose they sit in. The reply box, the readout, the bands and the list are unchanged. One `type:` check, written first and seen failing at 13.44px.
+- Cost: a reply line holds about 34 characters at 390 points, where it held about 39.
+
 Not verified:
 - **Real iPhone**: the font, the icons and the theme were checked in Chrome with touch emulation only.
 - **Themes other than the fixtures**: every theme file on the machine yields a palette that passes the contrast pairs, but only the two citrus fixtures and `catppuccin-mocha` were looked at.

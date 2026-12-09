@@ -7468,6 +7468,30 @@ check("widths: the Inbox fills the window from the tablet step up to the split l
   assert.deepEqual(await spanOf(page, "#app"), [80, 720, 80], "a session at 880");
 });
 
+// ---- web-quiet-007: session text size ----
+
+check("type: a session's replies and your own messages are set at 15px on a phone and 16px from the tablet step, with code and tables a step under; the reply box stays 16px", async (page) => {
+  reset([session("a", { status: "waiting", context: { version: 1, updatedAt: 10, attention: { requestId: "r1", kind: "ready", text: "A different closing line.", recommendation: "Review the PR." } } })]);
+  say("a", "user", "install it so I can test");
+  say("a", "assistant", "The branch is installed and every check passes.\n\n- one\n- two\n\n```js\nconst next = (a) => a + 1;\n```\n\n| Suite | Result |\n|---|---|\n| unit | pass |");
+  const size = (selector) => page.locator(selector).first().evaluate((el) => parseFloat(getComputedStyle(el).fontSize));
+  for (const [width, prose] of [[390, 15], [TABLET, 16], [1440, 16]]) {
+    await page.setViewportSize({ width, height: 900 });
+    await open(page, "/#/s/a");
+    await page.getByText("every check passes").waitFor();
+    assert.equal(await size(".turn.is-assistant .turn-body p"), prose, `a reply at ${width}`);
+    assert.equal(await size(".turn.is-assistant .turn-body li"), prose, `a list item at ${width}`);
+    assert.equal(await size(".turn.is-user .turn-body"), prose, `your message at ${width}`);
+    assert.equal(await size(".block .pre"), prose, `the request card's text at ${width}`);
+    for (const [name, selector] of [["a code block", ".md-code pre"], ["a table", ".md table"]]) {
+      const got = await size(selector);
+      assert.ok(got >= prose * 0.85 && got < prose, `${name} at ${width} is ${got}px beside ${prose}px prose`);
+    }
+    assert.equal(await size(".dock textarea"), 16, `the reply box at ${width}`);
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `no sideways scroll at ${width}`);
+  }
+});
+
 // ---- run ----
 
 const filter = process.argv[2];

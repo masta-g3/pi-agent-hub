@@ -20,7 +20,7 @@
   /* One family: the terminal dashboard's font, bundled (see web/fonts/NOTICE.md). A character it lacks falls to the system's mono. */
   --mono: "Hub Mono", ui-monospace, "SF Mono", Menlo, monospace;
   /* Type follows the reader's text size: rem over a 16px root. Spacing, hit boxes and meter cells stay px. */
-  --t-xs: 0.72rem; --t-sm: 0.78rem; --t-md: 0.875rem; --t-input: 1rem; --t-prose: 0.84rem; --t-lg: 1rem; --t-title: 1.125rem;
+  --t-xs: 0.72rem; --t-sm: 0.78rem; --t-md: 0.875rem; --t-input: 1rem; --t-prose: 0.9375rem; --t-lg: 1rem; --t-title: 1.125rem;
   --lh: 1.35; --lh-prose: 1.6; --lh-code: 1.45; --measure: 70ch;
   --s1: 4px; --s2: 8px; --s3: 12px; --s4: 16px; --s5: 24px;
   --r-cap: 4px; --r-key: 6px; --r-plate: 8px; --r-input: 10px; --r-sheet: 14px; --r-bubble: 14px; --r-tail: 4px;
@@ -43,7 +43,7 @@
   }
 }
 /* The tablet step, `TABLET` in web/app.js: every `(min-width: 760px)` below is the same value. */
-@media (min-width: 760px) { :root { --t-prose: 0.875rem; } }
+@media (min-width: 760px) { :root { --t-prose: 1rem; } }
 @media (prefers-reduced-motion: reduce) {
   :root { --d-press: 0ms; --d-hover: 0ms; --d-pop: 0ms; --d-sheet: 0ms; --d-readout: 0ms; --d-meter: 0ms; }
 }
@@ -466,6 +466,8 @@ kbd {
 .copy-key { font-size: var(--t-sm); font-weight: 500; }
 .block-acts { display: flex; flex-wrap: wrap; gap: var(--s2); }
 .pre { white-space: pre-wrap; }
+/* A request card's text is the agent's sentence: the size and leading of the replies above it. */
+.block .pre { font-size: var(--t-prose); line-height: var(--lh-prose); }
 .path { font: var(--t-sm)/var(--lh) var(--mono); user-select: all; }
 /* On a plate the code tint steps down to the page, so it still reads as a tint. */
 .block, .card-host.open, dialog { --code: var(--page); }
@@ -587,12 +589,13 @@ details > summary { min-height: var(--tap); display: flex; align-items: center; 
 .md code { font-family: var(--mono); font-size: 0.87em; background: var(--code); padding: 1px var(--s1); border-radius: var(--r-cap); }
 .md-code { background: var(--code); border-radius: var(--r-plate); min-width: 0; }
 .md-lang { padding: var(--s2) var(--s3) 0; color: var(--muted); font-size: var(--t-xs); }
-.md-code pre { padding: var(--s3); overflow-x: auto; white-space: pre; overflow-wrap: normal; font: var(--t-sm)/var(--lh-code) var(--mono); }
+/* Code and tables sit a step under the prose they are in, whatever its size. */
+.md-code pre { padding: var(--s3); overflow-x: auto; white-space: pre; overflow-wrap: normal; font: 0.9em/var(--lh-code) var(--mono); }
 .md-code code { font-size: inherit; background: none; padding: 0; }
 .md blockquote { border-left: 2px solid var(--rule); padding-left: var(--s3); color: var(--muted); display: flex; flex-direction: column; gap: var(--s2); }
 .md hr { border: 0; border-top: var(--hairline) solid var(--rule); margin: var(--s2) 0; }
 .md-table { overflow-x: auto; min-width: 0; }
-.md table { border-collapse: collapse; font-size: var(--t-sm); overflow-wrap: normal; }
+.md table { border-collapse: collapse; font-size: 0.9em; overflow-wrap: normal; }
 .md th, .md td { padding: var(--s2); text-align: left; vertical-align: top; border-bottom: var(--hairline) solid var(--rule); }
 .md th { font-weight: 700; white-space: nowrap; }
 .md .md-right { text-align: right; font-variant-numeric: tabular-nums; }
