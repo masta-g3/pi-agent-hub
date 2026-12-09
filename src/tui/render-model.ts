@@ -3,6 +3,7 @@ import { glyphs, worktreeGlyph } from "./glyphs.js";
 import { basename, dirname, parse, resolve, sep } from "node:path";
 import { ARCHIVE_PRUNE_AFTER_MS, sessionClosure, type SessionSection } from "../core/session-bucket.js";
 import { orderedSessions } from "../core/session-order.js";
+import { parseDashboardFilter } from "../core/dashboard-filter.js";
 import { visibleAttention } from "../core/unread.js";
 import { contextPercent } from "../core/heartbeat.js";
 import { ticketDisplay } from "../core/ticket-display.js";
@@ -399,7 +400,10 @@ export function buildDashboardProjection(input: DashboardProjectionInput): Dashb
   const boardProjection = projectExpandedBoardRows(
     projectBoardRows(activeRows, allRows), input.expandedBoardParentIds ?? new Set(), revealFilterMatches,
   );
-  let archive = archiveSectionRows(allRows, { expanded: input.archiveExpanded ?? false, filterActive }, allTree);
+  // A filter that only picks lifecycles keeps the archive preview; a search shows every archived match.
+  const parsedFilter = parseDashboardFilter(input.filter);
+  const filterSearches = Boolean(parsedFilter.text || parsedFilter.status || parsedFilter.group);
+  let archive = archiveSectionRows(allRows, { expanded: input.archiveExpanded ?? false, filterActive: filterSearches }, allTree);
   const revealed = input.revealedSessionId ? allTree.get(input.revealedSessionId) : undefined;
   const revealedOwner = revealed ? (allTree.trace(revealed).owner ?? allTree.trace(revealed).terminal) : undefined;
   const revealedIds = new Set<string>();
