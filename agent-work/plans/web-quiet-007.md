@@ -1,0 +1,153 @@
+**Feature:** web-quiet-007 → Terminal font theme
+**Session:** 01a24ee6-f56b-75fa-83cc-45a23f391b40
+**Worktree:** `/Users/manager/.local/share/agent-worktrees/web-quiet-007-40c50241345b/pi-agent-hub`, branch `web-quiet-007` (record: `/Users/manager/.local/share/agent-worktrees/web-quiet-007-40c50241345b/worktree.json`)
+**Start branch:** `main`
+**PR target:** `main`
+
+# Terminal font theme
+
+The web page takes the terminal dashboard's personality: its font, its icons and its colours. Follows the web-quiet epic (`agent-work/plans/web-quiet-000.md`); this ticket replaces that doc's type and palette decisions where they differ.
+
+Mock boards the maintainer chose from (live sessions, 2026-12-08): `agent-work/tickets/web-quiet-007/mock/font-compare-list.png` (option C), `font-session-compare.png` (option C3), `theme-desk-session.png`. Where this plan and the boards differ on a visual value, the boards win; on behaviour, the plan wins.
+
+## Confirmed decisions
+
+- **Font:** JetBrains Mono Nerd Font for every text on the page, agent replies included (board option C3). No sans face remains.
+- **Colours:** the web follows the Pi theme the dashboard uses, whatever the phone's light/dark setting. With an automatic light/dark pair, the phone's setting picks from the pair. With Pi's built-in `dark`/`light`, or a theme the web cannot read, the web keeps today's grey palette.
+- **Icons:** all of the terminal's Nerd Font icons: state and request marks, step nodes, worktree and subagent marks, and the band's search, new and bell.
+- **Delivery:** worktree and one PR to `main`. Nothing is installed until the maintainer says so.
+
+## Outcome
+
+```text
+before                                  after
+system sans + grey palette              Hub Mono (bundled JetBrains Mono NF subset)
+drawn SVG band icons, ⚑ ◐ ⧉ text marks  the terminal's Nerd Font icons
+fixed :root colours in app.css          /theme.css from the Pi theme, grey as fallback
+```
+
+## Context files
+
+Core:
+- `web/app.css`: `:root` tokens (lines 1–45), 10 `var(--sans)` and 24 `var(--mono)` uses, type scale, `.md` prose rules.
+- `web/app.js`: `ICONS` and `icon(name)` (~1152), `KIND_GLYPHS`, `STATUS_GLYPHS`, `LIST_MARKS`, `STEP_MARKS`, `FLEET`/title markers (22–41, ~600–640), `fitRows()` (~946), `fitReadout()` (~2163).
+- `web/index.html`: stylesheet link, `theme-color` metas. `web/manifest.webmanifest`.
+- `src/web/server.ts`: `STATIC_FILES` (~137), the snapshot key (~176), `WebServerDeps` (~41), CSP (~683). `src/web/run-web.ts`: deps wiring. `src/web/inbox.ts`: `fitStepper(…, unicode)` / `fitRun(…, unicode)` (~344–351), `InboxSnapshot` (~117).
+- `src/tui/glyphs.ts`: `unicode`, `ascii`, `nerd`, `nerdIcons`; line 55 reads `process.env`.
+- `src/tui/theme.ts`: `PiThemeFile` (72), `effectiveDashboardTheme()` (193), `loadGlobalThemeCatalog()` (136), `readGlobalPiThemeSetting()` (170), `parseAutomaticTheme()` (91), `hexRgb`/`mixRgb`/`luminance`/`rgbHex` (307–326), `readThemeJson()` (553). `src/core/config.ts`: `effectiveDashboardThemePreference()` (75).
+- `scripts/web-check.mjs`: stub server (~110), the look check that pins palette hex values (~2581), icon checks that expect `svg` (~2751), contrast check, 44px, sideways and 200% text checks.
+- Docs: `docs/STRUCTURE.md` Web page look, `docs/WEB.md`, `docs/CONFIG.md`, `docs/DEVELOPMENT.md`, `AGENTS.md` (the TUI Rules sentence on what the web shares).
+
+Reference:
+- `test/transcript.test.ts:181` ("the compiled module imports nothing"): the pattern for a core module the browser loads as is.
+- Pi theme format: `/opt/homebrew/lib/node_modules/@earendil-works/pi-coding-agent/docs/themes.md` (`vars`, `colors`, `export.pageBg/cardBg/infoBg`).
+- Fonts on this machine: `~/Library/Fonts/JetBrainsMonoNerdFontMono-{Regular,Medium,Bold,Italic}.ttf` (Nerd Fonts 3.5.0). Licence: SIL OFL 1.1, no reserved font name; the icon sets inside are MIT, CC BY 4.0 and Apache 2.0.
+
+## Reuse
+
+- The dashboard's theme resolution, unchanged: `effectiveDashboardThemePreference()`, `readGlobalPiThemeSetting()`, `loadGlobalThemeCatalog()`, `parseAutomaticTheme()`. The web asks the same questions and gets the same theme name.
+- `hexRgb`, `mixRgb`, `luminance`, `rgbHex` from `src/tui/theme.ts` (export them) for the web's colour maths. No colour library.
+- The terminal's `nerd` and `nerdIcons` tables as the only icon source. They move to a pure module the browser can load, as `transcript.js` and `skill-reply.js` are served today.
+- `STATIC_FILES` for the font files and the glyph module; the snapshot key for change detection. No new route style, no new dependency in `package.json`.
+- The existing `:root` block stays as the fallback palette.
+
+New pieces and why: `src/web/theme.ts` (the Pi theme has no web surfaces or contrast guarantees, so one mapper is needed); `scripts/build-web-fonts.sh` (a 2.5 MB font file per weight cannot ship; the script cuts each to the characters used, and runs only when the character list changes).
+
+## Approach
+
+### 1. Font
+
+- `scripts/build-web-fonts.sh` runs `uv run --with fonttools --with brotli pyftsubset` over the four `NerdFontMono` files (the variant whose icons fit one cell) and writes `web/fonts/hub-mono-{400,500,700,400i}.v1.woff2`. Character list, in one text file beside the script: Basic Latin, Latin-1, general punctuation, the arrows, box, geometric and dingbat marks the page prints, and every code point in the terminal's `nerd` and `nerdIcons` tables plus the band icons below. Keep layout features; drop hinting. Target: all four files together under 300 KB. Commit the outputs; `npm run build` never needs fonttools.
+- `web/fonts/OFL.txt` (the JetBrains Mono licence text) and `web/fonts/NOTICE.md` (Nerd Fonts 3.5.0 and its icon sets with their licences). The package's `files` already includes `web`.
+- `STATIC_FILES` gains the four fonts with `font/woff2` and `Cache-Control: public, max-age=31536000, immutable` (the version is in the file name; a rebuilt subset gets `v2`).
+- `app.css`: four `@font-face` rules for family `Hub Mono` (500 covers 500–600), `font-display: swap`. `--mono: "Hub Mono", ui-monospace, "SF Mono", Menlo, monospace`. Remove `--sans` and point its ten users at `--mono`. `font-variant-ligatures: none` on `body`, so `->` and `!=` in agent text read literally. `index.html` preloads the 400 and 700 files.
+- Type scale, mono being wider: `--t-xs 0.72rem`, `--t-sm 0.78rem`, `--t-md 0.875rem`, `--t-lg 1rem`, `--t-title 1.125rem`, `--t-prose 0.84rem` (0.875rem from 760), `--lh-prose 1.6`; `--t-input` stays `1rem` (iOS zooms a smaller input). Prose keeps `--measure: 70ch`.
+- The page measures text to fit rows and the readout. Run `fitRows()` and `fitReadout()` again when `document.fonts.ready` resolves, and on `document.fonts` `loadingdone`.
+
+### 2. Icons
+
+- Move the glyph tables to `src/core/glyph-sets.ts`: `unicode`, `ascii`, `nerd`, `nerdModelIcons`, `nerdIcons`, and a new `webIcons` (band and control icons from the same Octicons range the terminal uses: search, plus, bell, panel, back, close, chevrons). It imports nothing and reads no environment. `src/tui/glyphs.ts` re-exports them and keeps choosing the mode, so its 26 importers do not change. Add the "imports nothing" test for the compiled file. Serve it as `/glyph-sets.js`.
+- `web/app.js` imports the sets and always uses `nerd` (the font is bundled, so `PI_AGENT_HUB_GLYPHS` does not apply to the page). `icon(name)` keeps its name and callers and returns a one-cell text span (`aria-hidden`) in place of an SVG. `KIND_GLYPHS`, `STATUS_GLYPHS`, `LIST_MARKS`, `STEP_MARKS` and the title markers read the `nerd` table; the literals go. The font lacks `⚑ ⧉ ⎇ ⇡ ↳ ◐ ✎ ★`, so each of these must come from the table (`requestReady`, `repos`, `worktree`, `worktreeMerge`, `subagents`, `waiting`, `note`, `favorite`), never as a literal.
+- Server-fitted steppers: `src/web/inbox.ts` passes `nerd` in place of `unicode` to `fitStepper()` and `fitRun()`. Check that both count each icon as one cell; if a width helper miscounts private-use characters, fix the helper's table, not the callers.
+- Buttons keep their `aria-label`s and 44px boxes. No icon carries meaning alone where it did not before.
+
+### 3. Theme
+
+- `src/web/theme.ts`: `webTheme(file: PiThemeFile): WebPalette | undefined`, pure. Only `#rrggbb` values count; `okhsl(...)`, 256-colour numbers and missing values make that token fall back. No `export.pageBg` in hex means no palette (the grey one stays).
+
+| Web token | From the Pi theme | Guard |
+|---|---|---|
+| `--page` | `export.pageBg` | required |
+| `--band` | `export.cardBg` | under 1.05:1 against page: mix page 6% toward text |
+| `--plate` | `toolPendingBg`, else `selectedBg` | under 1.05:1 against band: mix band 8% toward text |
+| `--lcd` | page mixed 35% toward black (dark) or 6% toward black (light) | |
+| `--text`, `--lcd-text` | `colors.text`, else `userMessageText`, else `vars.text`, else white or black by page luminance | 7:1 on page |
+| `--muted` | `muted` | 4.5:1 on page, band, plate |
+| `--rule` | `border` mixed 50% toward page | |
+| `--edge`, `--key-skirt` | `border` | 3:1 on page, band, plate |
+| `--accent` | `accent` | 4.5:1 on page, band, plate, lcd |
+| `--on-accent` | page or text, whichever contrasts more with accent | 4.5:1 |
+| `--success` `--warning` `--error` | same names | 4.5:1 on page, band, plate, lcd |
+| `--warning-wash` `--error-wash` | tone mixed 82% toward page | text stays 4.5:1 on it |
+| `--you-wash` | `userMessageBg`, else accent mixed 85% toward page | text 4.5:1 |
+| `--code` | plate | |
+
+  A guard that fails mixes the colour toward `--text` in 5% steps until it passes; a token that cannot pass takes the grey palette's value for that scheme. `color-scheme` follows page luminance.
+- `webThemeCss()`: resolves the setting as the dashboard does. A fixed theme gives one unconditional `:root { … }`. An automatic pair gives the dark theme under `@media (prefers-color-scheme: dark)` and the light one under `light`. No usable theme gives an empty sheet. Export `PiThemeFile` with an optional `export` block.
+- Serving: `GET /theme.css` (`text/css`, `no-cache`), linked in `index.html` after `app.css`, so the first paint already has the theme and CSP stays `default-src 'self'`. `run-web.ts` re-resolves at most every 5 seconds (as the dashboard's theme loop does) and exposes `{ css, key }`; the snapshot carries `look: key`. When the key changes the page swaps the link to `/theme.css?v=<key>`, sets `<meta name="theme-color">` from the computed `--band`, and re-runs the fitting. A resolve error keeps the last good sheet.
+- `WebServerDeps.theme?: () => { css: string; key: string }`; absent means the empty sheet, so existing tests and the checks' stub keep working until they opt in.
+
+### 4. Checks, docs
+
+- Existing checks that pin the grey hex values, expect `svg` inside icon buttons, or read a literal mark are updated to the new source, keeping their intent. The contrast check runs once on the grey palette and once on a themed one.
+- `docs/STRUCTURE.md` Web page look (tokens, type, icons bullets), `docs/WEB.md` (one short section: the page follows your Pi theme and how to change it), `docs/CONFIG.md` (`dashboard.theme` and `themeSync` now also set the web's colours), `docs/DEVELOPMENT.md` (when and how to rebuild the fonts). `AGENTS.md`: the sentence that says the web shares only the dashboard's facts, precedence and colour roles now adds its theme, font and glyph table; approved with this plan.
+
+Scope limits: no theme picker on the web; no per-session theme; no terminal behaviour change (the glyph tables only move files); no change to layout, rows, requests, turns or phone flow beyond what the wider font forces; the README images stay with `docs-002`.
+
+## Implementation Phases
+
+### Phase 1: Font
+
+- [ ] Failing web checks: (a) the title, a row's status line, a button, the readout and an agent reply paragraph all compute to family `Hub Mono`, and `document.fonts.check('13px "Hub Mono"')` is true; (b) no visible element on the list or a session computes to a family that starts with `-apple-system` or a generic sans; (c) each font file is served as `font/woff2` with an immutable cache header and the four total under 300 KB; (d) `->` in a reply renders as two glyphs (ligatures off: measured width equals two cells).
+- [ ] Write the character list and `scripts/build-web-fonts.sh`; build and commit the four files, `OFL.txt` and `NOTICE.md`.
+- [ ] `@font-face`, tokens, type scale, preload, ligatures, fitting after font load. Checks a–d pass.
+- [ ] The 44px, sideways-scroll and 200% text-size checks pass at 340–430 and 1440 with the new font.
+
+### Phase 2: Icons
+
+- [ ] Failing tests: `src/core/glyph-sets.js` compiled imports nothing; `src/tui/glyphs.ts` still exports the same names and values (snapshot of keys per set); every code point in `nerd`, `nerdIcons` and `webIcons` is in the character list file.
+- [ ] Failing web checks: (e) a ready request, a waiting row, a worktree marker, a repo count and the band's search, new and bell each render a character from the `nerd`/`webIcons` tables whose measured width is one cell of `Hub Mono` (so it is not a fallback glyph); (f) no icon button contains an `svg`; each keeps its accessible name; (g) a stepper row's nodes use the `nerd` step marks and still fit their row at 390.
+- [ ] Move the tables, serve `/glyph-sets.js`, switch the page and `inbox.ts`. Checks pass; `npm test` passes with no terminal fixture changed.
+
+### Phase 3: Theme
+
+- [ ] Failing unit tests for `webTheme()` over four fixture themes written in the test (a dark hex theme shaped like `macbook-neo-citrus-dark`; a light hex theme; one whose `cardBg` equals `pageBg` and whose `error` is 3.1:1; one with `okhsl()` values): every guard in the table holds on the result; the weak tokens were adjusted, not dropped; the `okhsl` theme yields no palette; an automatic pair yields both media blocks; the fixed theme's sheet is unconditional.
+- [ ] Failing web checks with the stub's `theme` dep: (h) with a themed sheet, computed `--page`, `--accent` and the band's background are the theme's, in both a light and a dark `colorScheme` context; (i) with no theme the grey palette shows; (j) changing the stub's theme changes the page's colours and `theme-color` without a reload, and the list keeps its scroll position; (k) the contrast pairs pass on the themed palette; (l) `/theme.css` is served `no-cache` and the CSP header is unchanged.
+- [ ] `src/web/theme.ts`, `/theme.css`, `run-web.ts` wiring, snapshot `look`, the link swap. Tests and checks pass.
+
+### Phase 4: Look
+
+- [ ] Extend the screenshot checks with a themed run. View list, session, palette, board, Usage, New session and Help at 390 and 1440 under the dark fixture and the light fixture, and the grey fallback at 390. Compare with the three mock boards. Fix what the boards did not show: headings and icons the mock left in sans or SVG, icon size and baseline against text, cut titles, the readout, meters, code blocks inside mono prose (they need a visible tint now that prose is mono too).
+- [ ] Keep at most 8 images at 1x in `agent-work/tickets/web-quiet-007/shots/`.
+- [ ] Docs. `npm test`, then `npm run test:web`, one after the other.
+
+## Acceptance Criteria
+
+- [ ] Every text on the web page, agent replies included, is set in the bundled JetBrains Mono Nerd Font; the page loads no font from outside Hub. (a, b, c)
+- [ ] State, request, step, worktree, repo and subagent marks and the band icons are the terminal's Nerd Font icons, and each renders from the bundled font. (e, f, g)
+- [ ] With a readable Pi theme set, the web's surfaces, text, accent and state colours come from that theme, in both phone light and dark settings; an automatic pair follows the phone's setting. (h)
+- [ ] With Pi's built-in theme, or a theme the web cannot read, the web shows today's grey palette. (i, unit tests)
+- [ ] Changing the Pi theme changes the open web page within about 5 seconds, without a reload. (j)
+- [ ] Under every fixture theme, text, muted text, accent and state colours meet 4.5:1 and control borders 3:1 on the surfaces they sit on. (unit tests, k)
+- [ ] The terminal dashboard draws exactly what it drew before. (`npm test` with no terminal fixture changed)
+- [ ] `npm test` and `npm run test:web` pass; the 44px, sideways-scroll and 200% text-size checks pass with the new font.
+
+## Not verifiable here
+
+Real iPhone rendering of the font and icons (Chrome emulation only), and how the theme looks under themes other than the fixtures. Record both as pending in the plan's Execution Notes, not as passed.
+
+## Discovered Work
+
+## Reflection Candidates
+
+- `AGENTS.md` TUI Rules sentence on what the web shares with the dashboard; `docs/STRUCTURE.md` Web page look; `docs/WEB.md`; `docs/CONFIG.md`; `docs/DEVELOPMENT.md` (font rebuild).
