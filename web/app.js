@@ -3058,7 +3058,7 @@ function paletteShell(entry) {
   const list = h("div", { class: "pal-list", role: "listbox", id: "pal-list", "aria-label": "Results" });
   const foot = h("p", { class: "pal-foot", role: "status" });
   const input = h("input", { class: "pal-input", type: "text", autocomplete: "off", spellcheck: false, enterKeyHint: "go", role: "combobox", "aria-expanded": "true",
-    "aria-controls": "pal-list", "aria-label": "Find a session, action or filter", placeholder: "Type a session, action or filter",
+    "aria-controls": "pal-list", "aria-label": "Find a session, action or filter", placeholder: "Session, action or filter",
     oninput: (event) => { entry.text = event.target.value; entry.at = 0; entry.reason = undefined; renderPalette(); },
     onkeydown: (event) => paletteKeys(event, entry) });
   Object.assign(entry, { input, chips, list, foot });

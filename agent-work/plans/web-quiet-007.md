@@ -136,20 +136,20 @@ Scope limits: no theme picker on the web; no per-session theme; no terminal beha
 
 ### Phase 4: Look
 
-- [ ] Extend the screenshot checks with a themed run. View list, session, palette, board, Usage, New session and Help at 390 and 1440 under the dark fixture and the light fixture, and the grey fallback at 390. Compare with the three mock boards. Fix what the boards did not show: headings and icons the mock left in sans or SVG, icon size and baseline against text, cut titles, the readout, meters, code blocks inside mono prose (they need a visible tint now that prose is mono too).
-- [ ] Keep at most 8 images at 1x in `agent-work/tickets/web-quiet-007/shots/`.
-- [ ] Docs. `npm test`, then `npm run test:web`, one after the other.
+- [x] Extend the screenshot checks with a themed run. View list, session, palette, board, Usage, New session and Help at 390 and 1440 under the dark fixture and the light fixture, and the grey fallback at 390. Compare with the three mock boards. Fix what the boards did not show: headings and icons the mock left in sans or SVG, icon size and baseline against text, cut titles, the readout, meters, code blocks inside mono prose (they need a visible tint now that prose is mono too).
+- [x] Keep at most 8 images at 1x in `agent-work/tickets/web-quiet-007/shots/`.
+- [x] Docs. `npm test`, then `npm run test:web`, one after the other.
 
 ## Acceptance Criteria
 
-- [ ] Every text on the web page, agent replies included, is set in the bundled JetBrains Mono Nerd Font; the page loads no font from outside Hub. (a, b, c)
-- [ ] State, request, step, worktree, repo and subagent marks and the band icons are the terminal's Nerd Font icons, and each renders from the bundled font. (e, f, g)
-- [ ] With a readable Pi theme set, the web's surfaces, text, accent and state colours come from that theme, in both phone light and dark settings; an automatic pair follows the phone's setting. (h)
-- [ ] With Pi's built-in theme, or a theme the web cannot read, the web shows today's grey palette. (i, unit tests)
-- [ ] Changing the Pi theme changes the open web page within about 5 seconds, without a reload. (j)
-- [ ] Under every fixture theme, text, muted text, accent and state colours meet 4.5:1 and control borders 3:1 on the surfaces they sit on. (unit tests, k)
-- [ ] The terminal dashboard draws exactly what it drew before. (`npm test` with no terminal fixture changed)
-- [ ] `npm test` and `npm run test:web` pass; the 44px, sideways-scroll and 200% text-size checks pass with the new font.
+- [x] Every text on the web page, agent replies included, is set in the bundled JetBrains Mono Nerd Font; the page loads no font from outside Hub. (a, b, c)
+- [x] State, request, step, worktree, repo and subagent marks and the band icons are the terminal's Nerd Font icons, and each renders from the bundled font. (e, f, g)
+- [x] With a readable Pi theme set, the web's surfaces, text, accent and state colours come from that theme, in both phone light and dark settings; an automatic pair follows the phone's setting. (h)
+- [x] With Pi's built-in theme, or a theme the web cannot read, the web shows today's grey palette. (i, unit tests)
+- [x] Changing the Pi theme changes the open web page within about 5 seconds, without a reload. (j)
+- [x] Under every fixture theme, text, muted text, accent and state colours meet 4.5:1 and control borders 3:1 on the surfaces they sit on. (unit tests, k)
+- [x] The terminal dashboard draws exactly what it drew before. (`npm test` with no terminal fixture changed)
+- [x] `npm test` and `npm run test:web` pass; the 44px, sideways-scroll and 200% text-size checks pass with the new font.
 
 ## Not verifiable here
 
@@ -178,10 +178,26 @@ Phase 3 (theme):
 - The sheet names itself with `--look`, so the page knows which theme it shows without a second request. The snapshot carries `look` only when the server has a theme source.
 - The schema-valid Pi theme builder moved from `test/dashboard-theme.test.ts` to `test/fixtures/pi-theme.ts`, shared with the new web theme test.
 
+Phase 4 (look):
+- A Nerd Font icon's drawing fills about 60% of its font size, so the first render drew every icon too small. `.icon` now sets 1.5 times `--glyph`, and state and request marks sit one type step above the text beside them.
+- The maintainer's Pi theme changed to `catppuccin-mocha` during the work. Its panels step darker than its page, and the readout came out lighter than the plate. The readout is now derived from the darkest of the three surfaces, with a test; all 25 theme files on the machine still give a palette.
+- The palette's placeholder is now `Session, action or filter`: the longer text was cut at 390 in the wider font.
+- `theme screenshots` is a new screenshot check (12 screens under a dark and a light fixture theme, and the list under the page's own palette). The 8 kept images are in `agent-work/tickets/web-quiet-007/shots/`; one is the desktop list under the real `catppuccin-mocha` file.
+- Final runs on the finished code, one after the other: `npm test` 2167 pass; `npm run test:web` 246 checks pass.
+
+Not verified:
+- **Real iPhone**: the font, the icons and the theme were checked in Chrome with touch emulation only.
+- **Themes other than the fixtures**: every theme file on the machine yields a palette that passes the contrast pairs, but only the two citrus fixtures and `catppuccin-mocha` were looked at.
+- **Other scripts**: text the font lacks falls to the system's mono face; how that looks beside Hub Mono was not viewed.
+- **The 5 seconds, end to end**: the theme source re-resolving on its timer and the page swapping on a changed key are each tested; the whole path was not timed on a running `pi-hub web`.
+
 ## Discovered Work
 
 - `web-037` Direct keys flake: the web check "the direct keys R g r f F d z…" fails now and then in full runs (at baseline too) and passes alone. Likely cause, not verified: after the check jumps the page clock ten minutes, the page's one-second connection watch can mark the page stale for a moment, and the next key press is then refused.
 
 ## Reflection Candidates
+
+- Help's touch list still says "A tier mark under the title bar · Jump to that tier" (`web/app.js`), but ticket 002 replaced the marks with labelled counts. Stale wording from before this ticket; not changed here.
+- Checks that read a control's fill or a row's geometry right after a render can race a CSS transition or a rebuilt band (three such checks failed once the font changed timing). `docs/DEVELOPMENT.md` could say: wait for running transitions and for the rebuilt node before measuring.
 
 - `AGENTS.md` TUI Rules sentence on what the web shares with the dashboard; `docs/STRUCTURE.md` Web page look; `docs/WEB.md`; `docs/CONFIG.md`; `docs/DEVELOPMENT.md` (font rebuild).

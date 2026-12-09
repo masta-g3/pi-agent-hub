@@ -7387,6 +7387,51 @@ check("theme: /theme.css is a same-origin stylesheet that is never cached, and t
   assert.match(await html.text(), /<link rel="stylesheet" href="\/app\.css">\n<link rel="stylesheet" href="\/theme\.css" data-theme>/u);
 });
 
+// `SHOTS=<dir> node scripts/web-check.mjs "theme screenshots"`: every screen under a dark and a light Pi theme, and the
+// list under the page's own palette.
+check("theme screenshots", async (page) => {
+  if (!process.env.SHOTS) return;
+  const desk = { width: 1440, height: 900 };
+  const talk = () => {
+    const start = Date.now() - 7 * 60_000;
+    say("badge", "user", "install it so I can test", start);
+    work("badge", "Tests pass; building the package.", [["bash", { command: "git merge main" }], ["bash", { command: "npm test" }], ["read", { path: "/repo/src/web/theme.ts" }]], start + 1000);
+    say("badge", "assistant", "**To test**\n\n1. Press `q` in the dashboard, then run `pi-hub`. Your sessions keep running.\n2. Run `/reload` in each orchestrator session.\n\nIt maps `a -> b` when `a != b`:\n\n```js\nconst next = (a) => a + 1;\n```\n\n| Suite | Result |\n|---|---|\n| unit | 2167 pass |\n\nHub and Rules are installed from the branch.", Date.now() - 60_000);
+  };
+  const shots = [
+    ["list", VIEWPORT, "/", REQUEST_FLEET, async (p) => { await p.locator(".list-dock .next-key").waitFor(); }],
+    ["list", desk, "/", REQUEST_FLEET, async (p) => { await p.locator("#app .qform, #app .pane-open").first().waitFor(); }],
+    ["session", VIEWPORT, "/#/s/badge", REQUEST_FLEET, async (p) => { await p.locator(".block").waitFor(); }],
+    ["session", desk, "/#/s/badge", REQUEST_FLEET, async (p) => { await p.locator(".block").waitFor(); await p.locator(".turn-head").first().click(); await p.locator(".tool-run").first().waitFor(); }],
+    ["palette", VIEWPORT, "/#/s/badge", REQUEST_FLEET, async (p) => { await p.locator(".chat-band").getByRole("button", { name: "Search" }).click(); await palette(p).waitFor(); }],
+    ["form", VIEWPORT, "/#/s/lps", REQUEST_FLEET, async (p) => { await p.locator(".dock-form .form-key").waitFor(); }],
+    ["board", { width: TABLET, height: 900 }, "/#/board", BOARD_FLEET, async (p) => { await lanes(p).first().waitFor(); }],
+    ["board", desk, "/#/board", BOARD_FLEET, async (p) => { await lanes(p).first().waitFor(); }],
+    ["usage", VIEWPORT, "/#/usage", BOARD_FLEET, async (p) => { await usage(p).locator(".usage-bars").waitFor(); }],
+    ["usage", desk, "/#/usage", BOARD_FLEET, async (p) => { await usage(p).locator(".usage-bars").waitFor(); }],
+    ["new", VIEWPORT, "/", MOCK_LIST, async (p) => { await p.getByRole("button", { name: "New session" }).click(); await p.getByRole("radio", { name: /beta/u }).check(); }],
+    ["help", VIEWPORT, "/", MOCK_LIST, async (p) => { await p.getByRole("button", { name: "Notifications" }).click(); await p.locator("dialog").getByRole("button", { name: "Help" }).click(); }],
+  ];
+  const themes = [["dark", PI_DARK, "dark"], ["light", PI_LIGHT, "light"], ["grey", undefined, "dark"]];
+  for (const [theme, source, scheme] of themes) for (const [name, viewport, path, fleet, show] of shots) {
+    if (!source && !(name === "list" && viewport === VIEWPORT)) continue;
+    reset(fleet());
+    world.theme = source && webThemeSheet({ fixed: webTheme(source) });
+    world.pending.set("lps", [POLICY]);
+    world.usage = USAGE_DATA();
+    talk();
+    const context = await page.context().browser().newContext({ viewport, colorScheme: scheme, hasTouch: viewport === VIEWPORT, deviceScaleFactor: 1 });
+    const p = await context.newPage();
+    try {
+      await open(p, path);
+      await show(p);
+      await hubFonts(p);
+      await p.waitForTimeout(400);
+      await p.screenshot({ path: join(process.env.SHOTS, `theme-${name}-${viewport.width}-${theme}.png`) });
+    } finally { await context.close(); }
+  }
+});
+
 // ---- run ----
 
 const filter = process.argv[2];

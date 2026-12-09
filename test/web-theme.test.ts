@@ -23,6 +23,8 @@ function assertReadable(palette: WebPalette, name: string): void {
   assert.ok(contrast(t["--on-accent"]!, t["--accent"]!) >= 4.5, `${name}: on-accent on accent`);
   assert.ok(contrast(t["--band"]!, t["--page"]!) >= 1.05 && contrast(t["--plate"]!, t["--band"]!) >= 1.05, `${name}: three surface steps`);
   assert.equal(t["--lcd-text"], t["--text"]);
+  // The readout is the one recessed surface: darker than the page, the band and the plate, whichever way a theme steps them.
+  for (const surface of ["--page", "--band", "--plate"]) assert.ok(lum(t["--lcd"]!) < lum(t[surface]!), `${name}: the readout is darker than ${surface}`);
 }
 
 const CITRUS_DARK = {

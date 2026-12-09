@@ -79,8 +79,9 @@ export function webTheme(file: PiThemeFile): WebPalette | undefined {
   const band = apart(color(file.export?.cardBg) ?? derived?.band ?? page, page, firstText, 0.06);
   const plate = apart(color(colors.toolPendingBg) ?? color(colors.selectedBg) ?? band, band, firstText, 0.08);
   if (rejected) return undefined;
-  // The one recessed surface: the readout.
-  const lcd = mixRgb(page, BLACK, scheme === "dark" ? 0.35 : 0.06);
+  // The one recessed surface, the readout: darker than every other surface, also in a theme whose panels step darker than its page.
+  const deepest = [page, band, plate].reduce((low, next) => luminance(next) < luminance(low) ? next : low);
+  const lcd = mixRgb(deepest, BLACK, scheme === "dark" ? 0.35 : 0.06);
   const surfaces = [page, band, plate, lcd];
   const text = lift(firstText, pole, surfaces, TEXT_RATIO);
   const ink = (given: Rgb) => lift(given, text, surfaces, TEXT_RATIO);

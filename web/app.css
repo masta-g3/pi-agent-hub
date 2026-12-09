@@ -144,18 +144,19 @@ kbd {
   margin-left: calc(var(--s3) * -1); color: var(--accent); line-height: 1;
 }
 .chat-band { padding-bottom: 0; border-bottom: var(--hairline) solid var(--rule); }
-/* Band and dialog icons: one stroke set from `icon()` in web/app.js, muted at rest, in a 44px box. */
+/* Band and dialog icons: the bundled font's icons from `icon()` in web/app.js, muted at rest, in a 44px box. */
 .icon-btn {
   flex: none; display: inline-flex; align-items: center; justify-content: center; min-height: var(--tap); min-width: var(--tap); padding: 0; border: 0; background: none;
   color: var(--muted); line-height: 1; transition: color var(--d-hover) var(--ease);
 }
 .icon-btn[aria-pressed="true"] { color: var(--text); }
 .icon-btn:disabled { color: var(--rule); }
-/* An icon is one cell of the bundled font. In a band or dock key it is drawn at the glyph size; inside a line of
-   text (a chevron, a chip's remove mark) it takes the text's size, so the line keeps its height. */
-.icon { flex: none; display: inline-block; font: 400 var(--glyph)/1 var(--mono); }
+/* An icon is one cell of the bundled font, and its drawing fills about 60% of the font size. In a band or dock key
+   the font size is set so the drawing is the glyph size; inside a line of text (a chevron, a chip's remove mark) it
+   stays within the line's height. */
+.icon { flex: none; display: inline-block; font: 400 calc(var(--glyph) * 1.5)/1 var(--mono); }
 .icon::before { content: attr(data-icon); }
-:is(.ro-chev, .tier-toggle, .disclose, .chip-x, .turn-chev) .icon { font-size: 1em; }
+:is(.ro-chev, .tier-toggle, .disclose, .chip-x, .turn-chev) .icon { font-size: 1.3em; vertical-align: -0.12em; }
 /* The band's tabs: flat text keys after the title, the current view in text on a plate. Each face sits in a 44px hit box. */
 .tabs { display: flex; align-items: center; min-width: 0; }
 .tab {
@@ -260,7 +261,7 @@ kbd {
 .ro-glyph.is-running, .ro-glyph.is-starting, .ro-sub { color: var(--success); }
 .ro-glyph.is-request { color: var(--warning); }
 .ro-glyph.is-error { color: var(--error); }
-.ro-glyph { color: var(--muted); }
+.ro-glyph { color: var(--muted); font-size: 1.25em; line-height: 1; vertical-align: -0.1em; }
 .ro-ctx.warn .count { color: var(--warning); }
 .ro-ctx-cells { display: none; }
 .ro-chev { color: var(--accent); flex: none; }
@@ -316,7 +317,8 @@ kbd {
 .plate.fault { background: none; border-left-color: var(--error); }
 .head { display: flex; align-items: baseline; gap: var(--s2); min-width: 0; white-space: nowrap; }
 /* Micro rows, the readout's state, the request card and the palette keep a state glyph; parent rows say it in a word. */
-.glyph { flex: none; width: var(--glyph); font-size: var(--t-md); text-align: center; color: var(--muted); }
+/* State and request marks are icons too: a step larger than the text beside them, so their drawing reads. */
+.glyph { flex: none; width: var(--glyph); font-size: var(--t-lg); line-height: 1; text-align: center; color: var(--muted); }
 .glyph.request { color: var(--warning); font-weight: 700; }
 .glyph.fault { color: var(--error); font-weight: 700; }
 .glyph.live { color: var(--success); }
@@ -398,7 +400,7 @@ kbd {
   border: 0; background: none; color: var(--muted); font-size: var(--t-sm); text-align: left; white-space: nowrap; overflow: hidden;
 }
 .micro .branch { flex: none; color: var(--rule); font-family: var(--mono); }
-.micro .glyph { width: auto; font-size: var(--t-sm); }
+.micro .glyph { width: auto; font-size: var(--t-md); }
 .micro-name { flex: none; max-width: 50%; overflow: hidden; text-overflow: ellipsis; color: var(--text); font-weight: 600; }
 .micro .step { flex: none; font-size: var(--t-xs); }
 .micro-text { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
