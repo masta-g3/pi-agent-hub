@@ -16,6 +16,7 @@ Mock boards the maintainer chose from (live sessions, 2026-12-08): `agent-work/t
 - **Colours:** the web follows the Pi theme the dashboard uses, whatever the phone's light/dark setting. With an automatic light/dark pair, the phone's setting picks from the pair. With Pi's built-in `dark`/`light`, or a theme the web cannot read, the web keeps today's grey palette.
 - **Icons:** all of the terminal's Nerd Font icons: state and request marks, step nodes, worktree and subagent marks, and the band's search, new and bell.
 - **Delivery:** worktree and one PR to `main`. Nothing is installed until the maintainer says so.
+- **Approved:** the maintainer approved this plan and its acceptance criteria on 2026-12-08, after three plan-critic passes.
 
 ## Outcome
 
