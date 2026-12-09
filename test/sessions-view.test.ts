@@ -5403,3 +5403,24 @@ test("moving the selection reads the new card's live state at once, not on the n
   await new Promise((resolve) => setImmediate(resolve));
   assert.deepEqual(reads, ["api", "docs"]);
 });
+
+test("overflowing fleet shows a selected tier heading once and keeps the archive disclosure", () => {
+  const sessions = [
+    ...Array.from({ length: 20 }, (_, index) => ({ ...session(`quiet-${index}`, `quiet-${index}`), lastActivityAt: 1000 - index })),
+    ...Array.from({ length: 12 }, (_, index) => ({ ...session(`arch-${index}`, `arch-${index}`), bucket: "archived" as const, bucketChangedAt: 700 - index })),
+  ];
+  const view = new SessionsView(new SessionsController({ version: 1, sessions }), () => {}, { terminalRows: () => 30 });
+  let sawArchivedHeading = false;
+  for (let step = 0; step < 40; step += 1) {
+    const rendered = view.render(140).map(stripAnsi);
+    for (const tier of ["QUIET", "ARCHIVED"]) {
+      assert.ok(rendered.filter((line) => line.includes(`── ${tier} `)).length <= 1, `step ${step} repeats ${tier}`);
+    }
+    if (rendered.some((line) => line.startsWith("▌── ARCHIVED"))) {
+      sawArchivedHeading = true;
+      assert.match(rendered.join("\n"), /… 7 older archived/);
+    }
+    view.handleInput("j");
+  }
+  assert.ok(sawArchivedHeading);
+});
