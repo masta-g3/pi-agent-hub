@@ -45,7 +45,7 @@ Reference:
 
 ## Reuse
 
-- The dashboard's theme resolution, unchanged: `effectiveDashboardThemePreference()`, `readGlobalPiThemeSetting()`, `loadGlobalThemeCatalog()`, `parseAutomaticTheme()`. The web asks the same questions and gets the same theme name.
+- The dashboard's theme resolution. `effectiveDashboardTheme()` (`src/tui/theme.ts:193–207`) mixes the setting lookup with a terminal's appearance; extract the appearance-independent part into one exported function (preference and Pi setting in, setting string out) that both callers use, so the web never rebuilds the precedence. The web then reuses `effectiveDashboardThemePreference()`, `parseAutomaticTheme()`, `loadGlobalThemeCatalog()` and the catalog's `sourcePath` reader. It never probes a terminal: a fixed setting names one theme, an automatic pair names two.
 - `hexRgb`, `mixRgb`, `luminance`, `rgbHex` from `src/tui/theme.ts` (export them) for the web's colour maths. No colour library.
 - The terminal's `nerd` and `nerdIcons` tables as the only icon source. They move to a pure module the browser can load, as `transcript.js` and `skill-reply.js` are served today.
 - `STATIC_FILES` for the font files and the glyph module; the snapshot key for change detection. No new route style, no new dependency in `package.json`.
@@ -57,10 +57,11 @@ New pieces and why: `src/web/theme.ts` (the Pi theme has no web surfaces or cont
 
 ### 1. Font
 
-- `scripts/build-web-fonts.sh` runs `uv run --with fonttools --with brotli pyftsubset` over the four `NerdFontMono` files (the variant whose icons fit one cell) and writes `web/fonts/hub-mono-{400,500,700,400i}.v1.woff2`. Character list, in one text file beside the script: Basic Latin, Latin-1, general punctuation, the arrows, box, geometric and dingbat marks the page prints, and every code point in the terminal's `nerd` and `nerdIcons` tables plus the band icons below. Keep layout features; drop hinting. Target: all four files together under 300 KB. Commit the outputs; `npm run build` never needs fonttools.
+- `scripts/build-web-fonts.sh` runs `uv run --with fonttools --with brotli pyftsubset` over the four `NerdFontMono` files (the variant whose icons fit one cell) and writes `web/fonts/hub-mono-{400,500,700,400i}.v1.woff2`. Keep the font's whole stock text coverage (every character JetBrains Mono itself has); from the Nerd Font icon ranges keep only the code points in the terminal's `nerd` and `nerdIcons` tables and `webIcons`, listed in one text file beside the script. Drop hinting, and drop the `liga` and `calt` features so no ligature can form anywhere. The script pins its inputs: Nerd Fonts 3.5.0, with each source file's SHA-256 checked before subsetting. Plan review measured about 247 KB for the four files this way; the target is under 300 KB. Commit the outputs; `npm run build` never needs fonttools.
+- A character the font does not have (other scripts, emoji) falls back to the system font through the `--mono` stack; the text is never changed. Say so in `docs/WEB.md`.
 - `web/fonts/OFL.txt` (the JetBrains Mono licence text) and `web/fonts/NOTICE.md` (Nerd Fonts 3.5.0 and its icon sets with their licences). The package's `files` already includes `web`.
 - `STATIC_FILES` gains the four fonts with `font/woff2` and `Cache-Control: public, max-age=31536000, immutable` (the version is in the file name; a rebuilt subset gets `v2`).
-- `app.css`: four `@font-face` rules for family `Hub Mono` (500 covers 500–600), `font-display: swap`. `--mono: "Hub Mono", ui-monospace, "SF Mono", Menlo, monospace`. Remove `--sans` and point its ten users at `--mono`. `font-variant-ligatures: none` on `body`, so `->` and `!=` in agent text read literally. `index.html` preloads the 400 and 700 files.
+- `app.css`: four `@font-face` rules for family `Hub Mono` (500 covers 500–600), `font-display: swap`. `--mono: "Hub Mono", ui-monospace, "SF Mono", Menlo, monospace`. Remove `--sans` and point its ten users at `--mono`. Ligatures are off because the subset has no `liga` or `calt` feature, so `->` and `!=` read literally everywhere, including the 19 rules whose `font:` shorthand would reset a CSS ligature setting. `index.html` preloads the 400 and 700 files.
 - Type scale, mono being wider: `--t-xs 0.72rem`, `--t-sm 0.78rem`, `--t-md 0.875rem`, `--t-lg 1rem`, `--t-title 1.125rem`, `--t-prose 0.84rem` (0.875rem from 760), `--lh-prose 1.6`; `--t-input` stays `1rem` (iOS zooms a smaller input). Prose keeps `--measure: 70ch`.
 - The page measures text to fit rows and the readout. Run `fitRows()` and `fitReadout()` again when `document.fonts.ready` resolves, and on `document.fonts` `loadingdone`.
 
@@ -68,20 +69,22 @@ New pieces and why: `src/web/theme.ts` (the Pi theme has no web surfaces or cont
 
 - Move the glyph tables to `src/core/glyph-sets.ts`: `unicode`, `ascii`, `nerd`, `nerdModelIcons`, `nerdIcons`, and a new `webIcons` (band and control icons from the same Octicons range the terminal uses: search, plus, bell, panel, back, close, chevrons). It imports nothing and reads no environment. `src/tui/glyphs.ts` re-exports them and keeps choosing the mode, so its 26 importers do not change. Add the "imports nothing" test for the compiled file. Serve it as `/glyph-sets.js`.
 - `web/app.js` imports the sets and always uses `nerd` (the font is bundled, so `PI_AGENT_HUB_GLYPHS` does not apply to the page). `icon(name)` keeps its name and callers and returns a one-cell text span (`aria-hidden`) in place of an SVG. `KIND_GLYPHS`, `STATUS_GLYPHS`, `LIST_MARKS`, `STEP_MARKS` and the title markers read the `nerd` table; the literals go. The font lacks `⚑ ⧉ ⎇ ⇡ ↳ ◐ ✎ ★`, so each of these must come from the table (`requestReady`, `repos`, `worktree`, `worktreeMerge`, `subagents`, `waiting`, `note`, `favorite`), never as a literal.
-- Server-fitted steppers: `src/web/inbox.ts` passes `nerd` in place of `unicode` to `fitStepper()` and `fitRun()`. Check that both count each icon as one cell; if a width helper miscounts private-use characters, fix the helper's table, not the callers.
+- Server-fitted steppers: `src/web/inbox.ts` passes `nerd` in place of `unicode` in all three calls: `runParts()` and `fitRun()` (line 344) and `fitStepper()` (line 351). Plan review confirmed the width helper counts these icons as one cell.
+- Marker literals outside the named maps also move to the table: the unread mark on a folded tier heading (`web/app.js:~1358`), `↳` on the readout and the subagent view (`~2125–2126`, `~2340`), and `⧉` on the summary's Where line (`~2851`). Grep the page for every non-ASCII literal and leave none that the bundled font lacks.
 - Buttons keep their `aria-label`s and 44px boxes. No icon carries meaning alone where it did not before.
 
 ### 3. Theme
 
-- `src/web/theme.ts`: `webTheme(file: PiThemeFile): WebPalette | undefined`, pure. Only `#rrggbb` values count; `okhsl(...)`, 256-colour numbers and missing values make that token fall back. No `export.pageBg` in hex means no palette (the grey one stays).
+- `src/web/theme.ts`: `webTheme(file: PiThemeFile): WebPalette | undefined`, pure. A value counts when it is `#rrggbb` or `#rgb`, directly or through a chain of `vars` (at most 8 links). Pi's own colour resolver is not in its public entry, so the web does not call it: a theme that needs `okhsl()`, `oklch()` or a 256-colour index for any token the table uses yields no palette, and the grey one stays. That covers Pi's built-in `dark` and `light`, as decided. All 25 theme files on the maintainer's machine are plain hex.
+- A theme without an `export` block still works: derive the surfaces from `userMessageBg` as Pi's HTML export does (dark: page = base at 70% brightness, band = base at 85%; light: page = base at 96%, band = base).
 
 | Web token | From the Pi theme | Guard |
 |---|---|---|
-| `--page` | `export.pageBg` | required |
+| `--page` | `export.pageBg`, else derived from `userMessageBg` | required |
 | `--band` | `export.cardBg` | under 1.05:1 against page: mix page 6% toward text |
 | `--plate` | `toolPendingBg`, else `selectedBg` | under 1.05:1 against band: mix band 8% toward text |
 | `--lcd` | page mixed 35% toward black (dark) or 6% toward black (light) | |
-| `--text`, `--lcd-text` | `colors.text`, else `userMessageText`, else `vars.text`, else white or black by page luminance | 7:1 on page |
+| `--text`, `--lcd-text` | `colors.text`, else `userMessageText`, else `vars.text`, else white or black by page luminance | 7:1 on page where reachable, else the better of white and black |
 | `--muted` | `muted` | 4.5:1 on page, band, plate |
 | `--rule` | `border` mixed 50% toward page | |
 | `--edge`, `--key-skirt` | `border` | 3:1 on page, band, plate |
@@ -92,14 +95,16 @@ New pieces and why: `src/web/theme.ts` (the Pi theme has no web surfaces or cont
 | `--you-wash` | `userMessageBg`, else accent mixed 85% toward page | text 4.5:1 |
 | `--code` | plate | |
 
-  A guard that fails mixes the colour toward `--text` in 5% steps until it passes; a token that cannot pass takes the grey palette's value for that scheme. `color-scheme` follows page luminance.
-- `webThemeCss()`: resolves the setting as the dashboard does. A fixed theme gives one unconditional `:root { … }`. An automatic pair gives the dark theme under `@media (prefers-color-scheme: dark)` and the light one under `light`. No usable theme gives an empty sheet. Export `PiThemeFile` with an optional `export` block.
-- Serving: `GET /theme.css` (`text/css`, `no-cache`), linked in `index.html` after `app.css`, so the first paint already has the theme and CSP stays `default-src 'self'`. `run-web.ts` re-resolves at most every 5 seconds (as the dashboard's theme loop does) and exposes `{ css, key }`; the snapshot carries `look: key`. When the key changes the page swaps the link to `/theme.css?v=<key>`, sets `<meta name="theme-color">` from the computed `--band`, and re-runs the fitting. A resolve error keeps the last good sheet.
+  A guard that fails mixes the colour toward `--text` in 5% steps, at most 20 steps, stopping early when a step no longer changes the rounded value. Then the finished palette is validated as a whole against the pairs the page really draws: text, muted, accent and the three state colours on page, band, plate and lcd; `--warning` on `--warning-wash`; `--error` on `--error-wash`; text on `--you-wash`; `--on-accent` on `--accent` (all 4.5:1); `--edge` on page, band and plate (3:1). A palette that fails any pair is dropped whole and the grey palette shows: never mix themed and grey tokens. `--warning-faint`, `--hover` and `--press` stay as `app.css` derives them from the tokens; `--shadow` is the dark or light grey value by the palette's scheme. `color-scheme` follows page luminance.
+- `webThemeCss()`: takes the setting from the shared lookup. A fixed theme gives one unconditional `:root { … }`. An automatic pair gives the dark theme under `@media (prefers-color-scheme: dark)` and the light one under `light`. No usable theme gives an empty sheet. Export `PiThemeFile` with an optional `export` block.
+- Resolving: `run-web.ts` loads the catalog once and resolves the first sheet before the server listens. After that it re-reads the setting and only the selected theme file or pair, at most every 5 seconds (as the dashboard's theme loop does), and reloads the catalog only when the named theme is not in it. A resolve error keeps the last good sheet. It exposes `{ css, key }` (key: a short hash of the css).
+- Serving: `GET /theme.css` (`text/css`, `no-cache`), linked in `index.html` after `app.css`, so the first paint has the theme and CSP stays `default-src 'self'`. The snapshot carries `look: key`; the stream already publishes whenever the snapshot's key changes (`src/web/server.ts:~607`), so a theme-only change reaches the page on the next refresh tick.
+- Swapping on the page: add a second link to `/theme.css?v=<key>` and remove the old one only when the new one has loaded, so the page never flashes grey. Replace the two media-qualified `theme-color` metas with one, set from the computed `--band` after the sheet loads and again when the phone's light/dark setting changes. A colour-only swap does not re-run the row and readout fitting.
 - `WebServerDeps.theme?: () => { css: string; key: string }`; absent means the empty sheet, so existing tests and the checks' stub keep working until they opt in.
 
 ### 4. Checks, docs
 
-- Existing checks that pin the grey hex values, expect `svg` inside icon buttons, or read a literal mark are updated to the new source, keeping their intent. The contrast check runs once on the grey palette and once on a themed one.
+- Existing checks that pin the grey hex values, expect `svg` inside icon buttons, or read a literal mark are updated to the new source, keeping their intent. Known sites: `test/web-inbox.test.ts:~257–344` and `~678–695` (stepper marks), `scripts/web-check.mjs:~2581` (palette), `~2751` (svg icons), `~5047`, `~6541–6690` (marks). Use the shared glyph constants in those assertions, not pasted characters. The 200% text check's hard-coded `30px` (`~5973`) becomes a relative one (body size equals the root size times the token). The contrast check runs once on the grey palette and once on a themed one.
 - `docs/STRUCTURE.md` Web page look (tokens, type, icons bullets), `docs/WEB.md` (one short section: the page follows your Pi theme and how to change it), `docs/CONFIG.md` (`dashboard.theme` and `themeSync` now also set the web's colours), `docs/DEVELOPMENT.md` (when and how to rebuild the fonts). `AGENTS.md`: the sentence that says the web shares only the dashboard's facts, precedence and colour roles now adds its theme, font and glyph table; approved with this plan.
 
 Scope limits: no theme picker on the web; no per-session theme; no terminal behaviour change (the glyph tables only move files); no change to layout, rows, requests, turns or phone flow beyond what the wider font forces; the README images stay with `docs-002`.
@@ -108,7 +113,7 @@ Scope limits: no theme picker on the web; no per-session theme; no terminal beha
 
 ### Phase 1: Font
 
-- [ ] Failing web checks: (a) the title, a row's status line, a button, the readout and an agent reply paragraph all compute to family `Hub Mono`, and `document.fonts.check('13px "Hub Mono"')` is true; (b) no visible element on the list or a session computes to a family that starts with `-apple-system` or a generic sans; (c) each font file is served as `font/woff2` with an immutable cache header and the four total under 300 KB; (d) `->` in a reply renders as two glyphs (ligatures off: measured width equals two cells).
+- [ ] Failing web checks: (a) the title, a row's status line, a button, the readout and an agent reply paragraph all compute to family `Hub Mono`, the four faces report `status === "loaded"` in `document.fonts`, and a measured string's advance differs from the same string in the fallback stack (`document.fonts.check()` alone can be true for a missing family); (b) no visible element on the list or a session computes to a family that starts with `-apple-system` or a generic sans; (c) each font file is served as `font/woff2` with an immutable cache header and the four total under 300 KB; (d) `->` and `!=` render as two separate glyphs in a reply paragraph and in a code block: the compiled subset has no `liga` or `calt` feature (assert on the font file in a unit test), and the measured width equals two cells.
 - [ ] Write the character list and `scripts/build-web-fonts.sh`; build and commit the four files, `OFL.txt` and `NOTICE.md`.
 - [ ] `@font-face`, tokens, type scale, preload, ligatures, fitting after font load. Checks a–d pass.
 - [ ] The 44px, sideways-scroll and 200% text-size checks pass at 340–430 and 1440 with the new font.
@@ -121,8 +126,8 @@ Scope limits: no theme picker on the web; no per-session theme; no terminal beha
 
 ### Phase 3: Theme
 
-- [ ] Failing unit tests for `webTheme()` over four fixture themes written in the test (a dark hex theme shaped like `macbook-neo-citrus-dark`; a light hex theme; one whose `cardBg` equals `pageBg` and whose `error` is 3.1:1; one with `okhsl()` values): every guard in the table holds on the result; the weak tokens were adjusted, not dropped; the `okhsl` theme yields no palette; an automatic pair yields both media blocks; the fixed theme's sheet is unconditional.
-- [ ] Failing web checks with the stub's `theme` dep: (h) with a themed sheet, computed `--page`, `--accent` and the band's background are the theme's, in both a light and a dark `colorScheme` context; (i) with no theme the grey palette shows; (j) changing the stub's theme changes the page's colours and `theme-color` without a reload, and the list keeps its scroll position; (k) the contrast pairs pass on the themed palette; (l) `/theme.css` is served `no-cache` and the CSP header is unchanged.
+- [ ] Failing unit tests for `webTheme()` over four fixture themes written in the test (a dark hex theme shaped like `macbook-neo-citrus-dark`; a light hex theme; one whose `cardBg` equals `pageBg` and whose `error` is 3.1:1; one with `okhsl()` values): every guard in the table holds on the result; the weak tokens were adjusted, not dropped; a theme without `export` derives its surfaces from `userMessageBg`; `#rgb` and chained `vars` resolve; a theme that cannot pass a pair yields no palette at all, never a mix; the adjustment loop ends within its bound on a colour that rounding cannot move; the `okhsl` theme yields no palette; an automatic pair yields both media blocks; the fixed theme's sheet is unconditional.
+- [ ] Failing web checks with the stub's `theme` dep: (h) with a themed sheet, computed `--page`, `--accent` and the band's background are the theme's, in both a light and a dark `colorScheme` context; (i) with no theme the grey palette shows; (j) changing the stub's theme changes the page's colours and the single `theme-color` meta without a reload, the list keeps its scroll position, and at no frame between does the page show the grey palette (hold the new sheet's response and assert the old colours stay); flipping the emulated light/dark setting under an automatic pair updates `theme-color`; (k) the contrast pairs pass on the themed palette; (l) `/theme.css` is served `no-cache` and the CSP header is unchanged.
 - [ ] `src/web/theme.ts`, `/theme.css`, `run-web.ts` wiring, snapshot `look`, the link swap. Tests and checks pass.
 
 ### Phase 4: Look
@@ -144,7 +149,7 @@ Scope limits: no theme picker on the web; no per-session theme; no terminal beha
 
 ## Not verifiable here
 
-Real iPhone rendering of the font and icons (Chrome emulation only), and how the theme looks under themes other than the fixtures. Record both as pending in the plan's Execution Notes, not as passed.
+Real iPhone rendering of the font and icons (Chrome emulation only), how the theme looks under themes other than the fixtures, and how text in scripts the font lacks looks beside it in the fallback font. Record both as pending in the plan's Execution Notes, not as passed.
 
 ## Discovered Work
 
