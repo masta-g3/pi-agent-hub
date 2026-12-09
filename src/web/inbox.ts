@@ -7,7 +7,8 @@ import type { RuntimeSession, SessionAttentionKind, SessionClosure, SessionStatu
 import { rowLead } from "../core/row-lead.js";
 import { activityLabel, fitRun, fitStepper, runParts, workflowStepper, type StepperPart } from "../core/stepper.js";
 import { searchableValues } from "../core/dashboard-filter.js";
-import { unicode } from "../tui/glyphs.js";
+// The page draws the Nerd Font set from its bundled font, whatever glyph mode the dashboard runs in.
+import { nerd } from "../core/glyph-sets.js";
 import { contextPercent } from "../core/heartbeat.js";
 import { primaryWorktree } from "../core/worktree.js";
 import { ticketDisplay } from "../core/ticket-display.js";
@@ -341,14 +342,14 @@ function stepperOf(row: RuntimeSession, cells: number, form: "full" | "compact" 
   const run = lensRun(row);
   if (run) {
     const plain = { label: boundedText(run.label, 16) ?? "", nodes: run.nodes.map((node) => ({ ...node, label: boundedText(node.label, 24) ?? "" })) };
-    const parts = form === "full" ? runParts(plain, unicode) : fitRun(plain, form === "board" ? cells : Math.min(cells, ROW_RUN_CELLS), unicode);
+    const parts = form === "full" ? runParts(plain, nerd) : fitRun(plain, form === "board" ? cells : Math.min(cells, ROW_RUN_CELLS), nerd);
     return { kind: "run", label: plain.label, parts };
   }
   if (!stepper) return undefined;
   const stages = stepper.stages.map((stage) => ({ ...stage, label: boundedText(stage.label, 40) ?? "" }));
   // The web shows the producer's own spelling; `workflowStepper()` capitalizes it for the terminal's label column.
   const step = row.workflow!.steps[row.workflow!.activeIndex]!;
-  return { kind: "step", label: boundedText(step.label ?? step.short, TITLE_CHARS) ?? "", parts: fitStepper(stages, stepper.pass, cells, form === "compact" ? "compact" : "full", unicode) };
+  return { kind: "step", label: boundedText(step.label ?? step.short, TITLE_CHARS) ?? "", parts: fitStepper(stages, stepper.pass, cells, form === "compact" ? "compact" : "full", nerd) };
 }
 
 /** The row's status line: the dashboard's pick (`rowLead`), in the web's own bounds; the page words it by its kind. */

@@ -151,9 +151,11 @@ kbd {
 }
 .icon-btn[aria-pressed="true"] { color: var(--text); }
 .icon-btn:disabled { color: var(--rule); }
-.icon { width: var(--glyph); height: var(--glyph); flex: none; }
-/* Inside a line of text (a chevron, a chip's remove mark) the same icon takes the text's size, so the line keeps its height. */
-:is(.ro-chev, .tier-toggle, .disclose, .chip-x) .icon { width: 1em; height: 1em; vertical-align: -0.125em; }
+/* An icon is one cell of the bundled font. In a band or dock key it is drawn at the glyph size; inside a line of
+   text (a chevron, a chip's remove mark) it takes the text's size, so the line keeps its height. */
+.icon { flex: none; display: inline-block; font: 400 var(--glyph)/1 var(--mono); }
+.icon::before { content: attr(data-icon); }
+:is(.ro-chev, .tier-toggle, .disclose, .chip-x, .turn-chev) .icon { font-size: 1em; }
 /* The band's tabs: flat text keys after the title, the current view in text on a plate. Each face sits in a 44px hit box. */
 .tabs { display: flex; align-items: center; min-width: 0; }
 .tab {
@@ -545,7 +547,6 @@ details > summary { min-height: var(--tap); display: flex; align-items: center; 
 .turn-sum { flex: 0 1 auto; min-width: 0; }
 .turn-sum b, .activity-count b { color: var(--text); font-weight: 600; }
 .turn-chev { flex: none; display: inline-flex; order: 1; }
-.turn-chev .icon { width: 16px; height: 16px; }
 .tool-run {
   display: flex; flex-direction: column; gap: 2px; padding-left: var(--s3); border-left: var(--hairline) solid var(--rule);
   font: var(--t-xs)/var(--lh-code) var(--mono); min-width: 0;

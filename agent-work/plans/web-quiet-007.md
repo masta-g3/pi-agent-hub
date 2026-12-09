@@ -123,9 +123,9 @@ Scope limits: no theme picker on the web; no per-session theme; no terminal beha
 
 ### Phase 2: Icons
 
-- [ ] Failing tests: `src/core/glyph-sets.js` compiled imports nothing; `src/tui/glyphs.ts` still exports the same names and values (snapshot of keys per set); every private-use code point in `nerd`, `nerdIcons` and `webIcons` is in the character list file, and every table key the page draws resolves either to a listed private-use icon or to a listed stock mark.
-- [ ] Failing web checks: (e) a ready request, a waiting row, a worktree marker, a repo count and the band's search, new and bell each render a character from the `nerd`/`webIcons` tables, in an element whose computed family is `Hub Mono`, with a measured width of one cell (the build script guarantees the font holds that code point); (f) no icon button contains an `svg`; each keeps its accessible name; (g) a stepper row's nodes use the `nerd` step marks and still fit their row at 390.
-- [ ] Move the tables, serve `/glyph-sets.js`, switch the page and `inbox.ts`. Checks pass; `npm test` passes with no terminal fixture changed.
+- [x] Failing tests: `src/core/glyph-sets.js` compiled imports nothing; `src/tui/glyphs.ts` still exports the same names and values (snapshot of keys per set); every private-use code point in `nerd`, `nerdIcons` and `webIcons` is in the character list file, and every table key the page draws resolves either to a listed private-use icon or to a listed stock mark.
+- [x] Failing web checks: (e) a ready request, a waiting row, a worktree marker, a repo count and the band's search, new and bell each render a character from the `nerd`/`webIcons` tables, in an element whose computed family is `Hub Mono`, with a measured width of one cell (the build script guarantees the font holds that code point); (f) no icon button contains an `svg`; each keeps its accessible name; (g) a stepper row's nodes use the `nerd` step marks and still fit their row at 390.
+- [x] Move the tables, serve `/glyph-sets.js`, switch the page and `inbox.ts`. Checks pass; `npm test` passes with no terminal fixture changed.
 
 ### Phase 3: Theme
 
@@ -165,6 +165,12 @@ Phase 1 (font):
 - The ligature check compares pixels, not widths: a ligature in a mono face still fills two cells, so the planned width test could not fail. Checked once against the uncut font, where it does fail.
 - `scripts/web-font-chars.txt` also lists seven icons the web will draw in Phase 2 (`webIcons`), so the fonts are built once.
 - Three existing checks raced and the font change exposed them; each fix is in the check, and the page is unchanged: `filled()` now waits for running transitions (it read Send's fill mid-fade, also on the old page files); the narrow-readout check waits for the band the tablet step rebuilds; the gutter-mark and 200% text checks compare with the text size, not with fixed pixels.
+
+Phase 2 (icons):
+- The five glyph tables moved to `src/core/glyph-sets.ts` unchanged; a test pins each by hash, taken on `main` before the move. `src/tui/glyphs.ts` keeps the mode choice and re-exports them, so no importer changed.
+- `icon(name)` returns a span whose glyph CSS draws from `data-icon` (`.icon::before`), not a text node as planned. A control's own text, a copy and `textContent` then hold no icon character, and the checks that read heading and button text stayed as they were.
+- Marks that carry meaning inside a line (state, request, step, worktree, repo count, subagents, unread) are text from the `nerd` table. `LIST_MARKS` now mirrors the terminal's `LENS_MARKS` keys; the Where rail keeps its filled dot for the active step (`nerd.running`).
+- 40 lines of existing checks and 10 of `test/web-inbox.test.ts` now read their marks from the table. No terminal test or fixture changed.
 
 ## Discovered Work
 

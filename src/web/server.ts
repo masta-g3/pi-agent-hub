@@ -145,6 +145,8 @@ const STATIC_FILES: Record<string, { file: string; type: string; cache?: string 
   "/markdown.js": { file: "markdown.js", type: "text/javascript; charset=utf-8" },
   // Skill completion is shared with the dashboard the same way.
   "/skill-reply.js": { file: fileURLToPath(new URL("../core/skill-reply.js", import.meta.url)), type: "text/javascript; charset=utf-8" },
+  // The dashboard's glyph tables, so the page draws the terminal's icons.
+  "/glyph-sets.js": { file: fileURLToPath(new URL("../core/glyph-sets.js", import.meta.url)), type: "text/javascript; charset=utf-8" },
   // Shared with the dashboard: the compiled module next to this compiled server, not a file in `web/`.
   "/transcript.js": { file: fileURLToPath(new URL("../core/transcript.js", import.meta.url)), type: "text/javascript; charset=utf-8" },
   "/sw.js": { file: "sw.js", type: "text/javascript; charset=utf-8" },
