@@ -69,10 +69,12 @@ interface PiSettings {
 
 type PackageSetting = string | { source?: string; themes?: string[] };
 
-interface PiThemeFile {
+export interface PiThemeFile {
   name?: string;
   vars?: Record<string, string | number>;
   colors?: Record<string, string | number>;
+  /** Pi's HTML export surfaces (`pageBg`, `cardBg`, `infoBg`); the web page takes its surfaces from them. */
+  export?: Record<string, string | number>;
 }
 
 interface ThemeScope {
@@ -190,15 +192,22 @@ export async function saveGlobalPiTheme(
   if (writeErrors.length) throw settingsError(writeErrors);
 }
 
+/**
+ * The theme setting the dashboard draws, before any light or dark choice: Pi's global setting while synced, else
+ * Hub's own override, else Pi's; `dark` when there is none. The web page resolves the same setting.
+ */
+export async function dashboardThemeSetting(preference: { syncPi: boolean; theme?: string }, env: NodeJS.ProcessEnv = process.env): Promise<string> {
+  const globalSetting = preference.syncPi || !preference.theme ? await readGlobalPiThemeSetting(env) : undefined;
+  return (preference.syncPi ? globalSetting : preference.theme ?? globalSetting) ?? "dark";
+}
+
 export async function effectiveDashboardTheme(
   catalog: DashboardThemeCatalog,
   preference: { syncPi: boolean; theme?: string },
   appearance: TerminalAppearance,
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<DashboardThemeSelection> {
-  const globalSetting = preference.syncPi || !preference.theme ? await readGlobalPiThemeSetting(env) : undefined;
-  const setting = (preference.syncPi ? globalSetting : preference.theme ?? globalSetting) ?? "dark";
-  const selection = dashboardThemeForSetting(catalog, setting, appearance);
+  const selection = dashboardThemeForSetting(catalog, await dashboardThemeSetting(preference, env), appearance);
   const option = catalog.options.find((item) => item.name === selection.name);
   if (!option?.sourcePath) return selection;
   const source = await readThemeJson(option.sourcePath);
@@ -304,24 +313,24 @@ export function panelTheme(theme: SessionsTheme): SessionsTheme {
   return { ...theme, success: theme.text };
 }
 
-type Rgb = [number, number, number];
+export type Rgb = [number, number, number];
 
-function hexRgb(value: string | number): Rgb | undefined {
+export function hexRgb(value: string | number): Rgb | undefined {
   const match = typeof value === "string" ? /^#?([0-9a-f]{6})$/i.exec(value) : null;
   if (!match) return undefined;
   const hex = match[1]!;
   return [0, 2, 4].map((index) => Number.parseInt(hex.slice(index, index + 2), 16)) as Rgb;
 }
 
-function rgbHex(rgb: Rgb): string {
+export function rgbHex(rgb: Rgb): string {
   return `#${rgb.map((value) => value.toString(16).padStart(2, "0")).join("")}`;
 }
 
-function mixRgb(from: Rgb, to: Rgb, amount: number): Rgb {
+export function mixRgb(from: Rgb, to: Rgb, amount: number): Rgb {
   return from.map((value, index) => Math.round(value + (to[index]! - value) * amount)) as Rgb;
 }
 
-function luminance(rgb: Rgb): number {
+export function luminance(rgb: Rgb): number {
   const [r, g, b] = rgb.map((value) => value / 255).map((value) => value <= 0.03928 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4);
   return 0.2126 * r! + 0.7152 * g! + 0.0722 * b!;
 }
@@ -550,7 +559,7 @@ async function readCandidateTheme(candidate: ThemeCandidate, name: string): Prom
   return undefined;
 }
 
-async function readThemeJson(path: string): Promise<PiThemeFile | undefined> {
+export async function readThemeJson(path: string): Promise<PiThemeFile | undefined> {
   try {
     return JSON.parse(await readFile(path, "utf8")) as PiThemeFile;
   } catch (error) {

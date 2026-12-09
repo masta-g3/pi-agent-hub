@@ -253,6 +253,7 @@ function connect() {
   events.addEventListener("snapshot", (event) => {
     state.snapshot = JSON.parse(event.data);
     state.snapshotAt = state.lastEventAt = Date.now();
+    syncLook(state.snapshot.look);
     const wasStale = state.stale;
     state.stale = false;
     dropReplaced();
@@ -4234,6 +4235,35 @@ window.addEventListener("scroll", () => {
 setInterval(() => { if (route() && !document.hidden && !state.stale && !state.pending.size && !detailLoading) void loadDetail(); }, DETAIL_POLL_MS);
 // Spend and history can change without the band's quota: an open Usage screen reads again now and then.
 setInterval(() => { if (pageView() === "usage" && !document.hidden && !state.stale) void loadUsage(); }, USAGE_POLL_MS);
+// ---- theme ----
+
+// The Pi theme arrives as `/theme.css`; its `--look` names the sheet. `none` is the page's own palette.
+let shownLook = getComputedStyle(document.documentElement).getPropertyValue("--look").trim() || "none";
+let wantedLook = shownLook;
+/** The browser's chrome takes the band's colour. */
+const syncThemeColor = () => { document.querySelector('meta[name="theme-color"]').content = getComputedStyle(document.documentElement).getPropertyValue("--band").trim(); };
+/** Load a changed theme beside the one that shows, and swap only once it has loaded: the page never flashes its own palette. */
+function syncLook(look = "none") {
+  if (look === wantedLook) return;
+  wantedLook = look;
+  const link = document.createElement("link");
+  link.rel = "stylesheet";
+  link.href = `/theme.css?v=${encodeURIComponent(look)}`;
+  link.dataset.theme = "";
+  link.onload = () => {
+    // A newer theme overtook this one while it loaded.
+    if (wantedLook !== look) { link.remove(); return; }
+    for (const old of document.querySelectorAll("link[data-theme]")) if (old !== link) old.remove();
+    shownLook = look;
+    syncThemeColor();
+  };
+  // The next snapshot asks again.
+  link.onerror = () => { link.remove(); if (wantedLook === look) wantedLook = shownLook; };
+  document.head.append(link);
+}
+syncThemeColor();
+matchMedia("(prefers-color-scheme: dark)").addEventListener("change", syncThemeColor);
+
 // Rows and the readout fit by measured width, and the bundled font swaps in after the first paint.
 const refit = () => { fitRows(document.body); for (const readout of document.querySelectorAll(".readout")) fitReadout(readout); };
 void document.fonts.ready.then(refit);

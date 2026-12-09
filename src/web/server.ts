@@ -40,6 +40,8 @@ export interface LifecycleTarget { piSessionId: string | undefined; section?: Se
 
 export interface WebServerDeps {
   staticDir: string;
+  /** The Pi theme as the page's stylesheet, and the key a snapshot carries so an open page loads a changed one. Absent: the page keeps its own palette. */
+  theme?: () => { css: string; key: string };
   sessions(): RuntimeSession[];
   now?: () => number;
   loadState(target: InteractionTarget): Promise<SessionInteractionState>;
@@ -179,7 +181,7 @@ export function createWebServer(deps: WebServerDeps): WebServer {
 
   const snapshotFrame = () => {
     const at = now();
-    const snapshot = { ...buildInboxSnapshot(deps.sessions(), at), ...limitsOf(deps.usage?.(), at) };
+    const snapshot = { ...buildInboxSnapshot(deps.sessions(), at), ...limitsOf(deps.usage?.(), at), ...(deps.theme ? { look: deps.theme().key } : {}) };
     // Compare without the clock so an unchanged fleet sends nothing.
     return { key: JSON.stringify({ ...snapshot, now: 0 }), frame: `event: snapshot\ndata: ${JSON.stringify(snapshot)}\n\n` };
   };
@@ -271,6 +273,12 @@ export function createWebServer(deps: WebServerDeps): WebServer {
     }
 
     if (req.method === "GET") {
+      if (path === "/theme.css") {
+        // Never cached: the page asks again, by key, when the theme changes.
+        res.writeHead(200, { ...baseHeaders, "Content-Type": "text/css; charset=utf-8", "Cache-Control": "no-cache" });
+        res.end(deps.theme?.().css ?? "");
+        return;
+      }
       const asset = STATIC_FILES[path];
       if (asset) {
         res.writeHead(200, { ...baseHeaders, "Content-Type": asset.type, "Cache-Control": asset.cache ?? "no-cache" });

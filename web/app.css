@@ -9,7 +9,7 @@
   --page: #ececea; --band: #f7f7f5; --plate: #ffffff; --lcd: #dde3da; --lcd-text: #1f2a1f;
   --text: #1c1c1a; --muted: #5a5a55; --rule: #d3d3cd; --edge: #878780; --accent: #225e66; --on-accent: #ffffff;
   --success: #2f6a1e; --warning: #7d4f00; --error: #a2372e;
-  --warning-wash: #efe3c3; --error-wash: #f0d9d4; --you-wash: #d6dfdf;
+  --you-wash: #d6dfdf;
   /* A ready request's stripe: the request tone at 40%. */
   --warning-faint: color-mix(in srgb, var(--warning) 40%, transparent);
   /* Inline code and paths: a soft tint, never the readout's surface. */
@@ -38,7 +38,7 @@
     --page: #1b1c1f; --band: #232428; --plate: #2d2e34; --lcd: #0f1213; --lcd-text: #cfe0d2;
     --text: #e4e4df; --muted: #a2a29b; --rule: #34353b; --edge: #76777f; --accent: #74b6bc; --on-accent: #0f2225;
     --success: #8fc86c; --warning: #e6b45c; --error: #f08274;
-    --warning-wash: #3a3324; --error-wash: #3d2826; --you-wash: #2f3d40;
+    --you-wash: #2f3d40;
     --key-skirt: #5b5c64; --shadow: rgb(0 0 0 / 0.45);
   }
 }

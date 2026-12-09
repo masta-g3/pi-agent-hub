@@ -14,27 +14,7 @@ import {
   resolveThemeName,
   saveGlobalPiTheme,
 } from "../src/tui/theme.js";
-
-const foregroundColors = [
-  "accent", "border", "borderAccent", "borderMuted", "success", "error", "warning", "muted", "dim", "text",
-  "thinkingText", "userMessageText", "customMessageText", "customMessageLabel", "toolTitle", "toolOutput", "mdHeading",
-  "mdLink", "mdLinkUrl", "mdCode", "mdCodeBlock", "mdCodeBlockBorder", "mdQuote", "mdQuoteBorder", "mdHr", "mdListBullet",
-  "toolDiffAdded", "toolDiffRemoved", "toolDiffContext", "syntaxComment", "syntaxKeyword", "syntaxFunction", "syntaxVariable",
-  "syntaxString", "syntaxNumber", "syntaxType", "syntaxOperator", "syntaxPunctuation", "thinkingOff", "thinkingMinimal",
-  "thinkingLow", "thinkingMedium", "thinkingHigh", "thinkingXhigh", "thinkingMax", "bashMode",
-];
-const backgroundColors = ["selectedBg", "userMessageBg", "customMessageBg", "toolPendingBg", "toolSuccessBg", "toolErrorBg"];
-
-function validTheme(name: string, accent: string) {
-  return {
-    name,
-    colors: {
-      ...Object.fromEntries(foregroundColors.map((token) => [token, "#778899"])),
-      ...Object.fromEntries(backgroundColors.map((token) => [token, "#112233"])),
-      accent,
-    },
-  };
-}
+import { validTheme } from "./fixtures/pi-theme.js";
 
 test("automatic theme settings parse and resolve once for terminal appearance", () => {
   assert.deepEqual(parseAutomaticTheme(" latte / mocha "), { lightTheme: "latte", darkTheme: "mocha" });

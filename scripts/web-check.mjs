@@ -44,6 +44,7 @@ const { DELIVERY_UNCONFIRMED } = await import(pathToFileURL(join(repo, "dist/src
 const { ORCHESTRATION_RUN_ENTRY } = await import(pathToFileURL(join(repo, "dist/test/fixtures/orchestration.js")).href);
 const { applySessionUndo } = await import(pathToFileURL(join(repo, "dist/src/core/session-undo.js")).href);
 const { nerd, webIcons } = await import(pathToFileURL(join(repo, "dist/src/core/glyph-sets.js")).href);
+const { webTheme, webThemeSheet } = await import(pathToFileURL(join(repo, "dist/src/web/theme.js")).href);
 
 // ---- in-memory fleet ----
 
@@ -68,7 +69,7 @@ function reset(sessions) {
       { provider: "anthropic", id: "claude-sonnet-5", levels: ["off", "low", "medium", "high"] },
       { provider: "openai", id: "gpt-plain", levels: ["off"] },
     ], failEarlier: undefined, oldBridge: false, readDelayMs: 0, openReads: 0, maxOpenReads: 0, next: 0, undoable: false, forkNote: undefined, actionError: undefined,
-    detailStatus: 0, detailHold: false, detailHeld: [], stateError: undefined,
+    detailStatus: 0, detailHold: false, detailHeld: [], stateError: undefined, theme: undefined,
   };
   web?.publish();
 }
@@ -238,6 +239,7 @@ web = createWebServer({
     },
   },
   usage: () => world.usage,
+  theme: () => world.theme ?? { css: "", key: "none" },
 });
 // A slow usage read, as a large history makes one: the route aggregates synchronously, so the check delays the response.
 const serveUsage = web.server.listeners("request")[0];
@@ -3684,7 +3686,7 @@ check("an archived parent shows its subagent count, but ↳N and SUB do not open
   assert.equal(await card(page).getByRole("button", { name: /^Sub/u }).count(), 0);
 });
 
-check("muted on the readout, warning on its wash, and on-accent on accent read at 4.5:1 in both schemes", async (page) => {
+check("muted on the readout and on-accent on accent read at 4.5:1 in both schemes", async (page) => {
   reset([session("a")]);
   for (const scheme of ["light", "dark"]) {
     await inScheme(page, scheme, async (themed) => {
@@ -3692,7 +3694,7 @@ check("muted on the readout, warning on its wash, and on-accent on accent read a
       await themed.locator(".readout").waitFor();
       const pairs = await themed.evaluate(() => {
         const resolve = (name) => { const probe = document.createElement("i"); probe.style.color = `var(${name})`; document.body.append(probe); const value = getComputedStyle(probe).color; probe.remove(); return value; };
-        return [["--muted", "--lcd"], ["--warning", "--warning-wash"], ["--on-accent", "--accent"]].map(([fg, bg]) => [`${fg} on ${bg}`, resolve(fg), resolve(bg)]);
+        return [["--muted", "--lcd"], ["--on-accent", "--accent"]].map(([fg, bg]) => [`${fg} on ${bg}`, resolve(fg), resolve(bg)]);
       });
       for (const [name, fg, bg] of pairs) assert.ok(contrast(fg, bg) >= 4.5, `${scheme} ${name}: ${contrast(fg, bg).toFixed(2)}`);
     });
@@ -7274,6 +7276,115 @@ check("icons: a stepper row draws the terminal's step marks from the bundled fon
   assert.equal(/[\u2691\u25D0\u21B3\u29C9\u2387\u21E1]/u.test(await page.locator("#app").textContent()), false, "no mark the bundled font lacks");
   assert.equal(await familyOf(nodes), "Hub Mono");
   assert.ok(await nodes.evaluate((el) => el.scrollWidth <= el.clientWidth + 0.5), "the nodes fit their row");
+});
+
+// ---- web-quiet-007: the Pi theme ----
+
+const PI_DARK = {
+  vars: { panel: "#1E2A1A", panelAlt: "#29371E", selected: "#3B5020", border: "#5B7138", accent: "#C6E64A", green: "#A6D957", red: "#FF8274", yellow: "#F2D36B", text: "#EEF3D9", muted: "#BBC8A0" },
+  colors: { accent: "accent", border: "border", success: "green", error: "red", warning: "yellow", muted: "muted", text: "", selectedBg: "selected", userMessageBg: "panel", toolPendingBg: "panelAlt" },
+  export: { pageBg: "#172016", cardBg: "#1E2A1A" },
+};
+const PI_LIGHT = {
+  vars: { panel: "#F1F4DE", panelAlt: "#E6EDC7", selected: "#D2E38D", border: "#B8C68A", accent: "#547714", green: "#3F7B17", red: "#B94139", yellow: "#966300", text: "#28382D", muted: "#5F6D5B" },
+  colors: { accent: "accent", border: "border", success: "green", error: "red", warning: "yellow", muted: "muted", text: "", userMessageText: "text", selectedBg: "selected", userMessageBg: "panel", toolPendingBg: "panelAlt" },
+  export: { pageBg: "#FAFBEF", cardBg: "#F1F4DE" },
+};
+const PI_INDIGO = { ...PI_DARK, vars: { ...PI_DARK.vars, panel: "#18243a", panelAlt: "#22304a", accent: "#79B9E6" }, export: { pageBg: "#121C2A", cardBg: "#18243A" } };
+const rgbText = (hex) => `rgb(${[1, 3, 5].map((at) => Number.parseInt(hex.slice(at, at + 2), 16)).join(", ")})`;
+const themeColor = (page) => page.locator('meta[name="theme-color"]').evaluateAll((metas) => metas.map((meta) => meta.content));
+const pageColors = async (page) => [await resolved(page, "--page"), await resolved(page, "--accent"), await page.locator(".band").first().evaluate((el) => getComputedStyle(el).backgroundColor)];
+
+check("theme: with a Pi theme the page, band and accent are the theme's in light and dark device settings; without one the grey palette shows", async (page) => {
+  reset([session("a", { status: "waiting", ...attention("ready", "r1", "Plan is ready") })]);
+  const palette = webTheme(PI_DARK);
+  for (const scheme of ["light", "dark"]) {
+    await inScheme(page, scheme, async (themed) => {
+      world.theme = undefined;
+      await open(themed);
+      await themed.getByText("Plan is ready").waitFor();
+      assert.deepEqual(await pageColors(themed), scheme === "dark" ? [rgbText("#1b1c1f"), rgbText("#74b6bc"), rgbText("#232428")] : [rgbText("#ececea"), rgbText("#225e66"), rgbText("#f7f7f5")], `the grey palette in ${scheme}`);
+      world.theme = webThemeSheet({ fixed: palette });
+      await open(themed);
+      await themed.getByText("Plan is ready").waitFor();
+      assert.deepEqual(await pageColors(themed), [rgbText("#172016"), rgbText("#c6e64a"), rgbText("#1e2a1a")], `the Pi theme whatever the device says: ${scheme}`);
+      assert.deepEqual(await themeColor(themed), ["#1e2a1a"], "the browser's chrome takes the band");
+      assert.equal(await themed.evaluate(() => getComputedStyle(document.documentElement).colorScheme), "dark");
+    });
+  }
+});
+
+check("theme: a changed theme reaches the open page without a reload, never through the grey palette, and only the newest one lands", async (page) => {
+  reset(Array.from({ length: 30 }, (_, index) => session(`s${index}`, { title: `Session ${index}`, status: "running" })));
+  world.theme = webThemeSheet({ fixed: webTheme(PI_DARK) });
+  await open(page);
+  await page.getByText("Session 29").waitFor();
+  await page.evaluate(() => scrollTo(0, 240));
+  const place = await page.evaluate(() => scrollY);
+  assert.equal(place, 240, "the list is long enough to scroll");
+  const dark = [rgbText("#172016"), rgbText("#c6e64a"), rgbText("#1e2a1a")];
+  assert.deepEqual(await pageColors(page), dark);
+  const held = [];
+  await page.route(/\/theme\.css\?v=/u, (route) => { held.push(route); });
+  // A light theme arrives; its sheet is still loading: the page keeps the theme it has.
+  change(() => { world.theme = webThemeSheet({ fixed: webTheme(PI_LIGHT) }); });
+  await assertSoon(() => assert.equal(held.length, 1));
+  assert.deepEqual(await pageColors(page), dark, "the old theme stays while the new sheet loads");
+  // A second change overtakes it: the first sheet, landing late, is dropped.
+  change(() => { world.theme = webThemeSheet({ fixed: webTheme(PI_INDIGO) }); });
+  await assertSoon(() => assert.equal(held.length, 2));
+  await held[0].continue();
+  await page.waitForTimeout(300);
+  assert.deepEqual(await pageColors(page), dark, "a superseded sheet never shows");
+  await held[1].continue();
+  await assertSoon(async () => assert.deepEqual(await pageColors(page), [rgbText("#121c2a"), rgbText("#79b9e6"), rgbText("#18243a")]));
+  assert.deepEqual(await themeColor(page), ["#18243a"]);
+  assert.equal(await page.evaluate(() => scrollY), place, "the reader keeps their place");
+  assert.equal(await page.locator("link[data-theme]").count(), 1, "one theme sheet is left");
+  await page.unroute(/\/theme\.css\?v=/u);
+  // An automatic pair follows the device, and the browser's chrome with it.
+  change(() => { world.theme = webThemeSheet({ light: webTheme(PI_LIGHT), dark: webTheme(PI_DARK) }); });
+  await page.emulateMedia({ colorScheme: "light" });
+  await assertSoon(async () => assert.deepEqual(await themeColor(page), ["#f1f4de"]));
+  assert.equal((await pageColors(page))[0], rgbText("#fafbef"));
+  await page.emulateMedia({ colorScheme: "dark" });
+  await assertSoon(async () => assert.deepEqual(await themeColor(page), ["#1e2a1a"]));
+  // Back to no theme: the grey palette returns.
+  change(() => { world.theme = undefined; });
+  await assertSoon(async () => assert.equal((await pageColors(page))[0], rgbText("#1b1c1f")));
+});
+
+check("theme: under a dark and a light Pi theme, text, muted, accent and state colours read at 4.5:1 and control edges at 3:1 on the page's own surfaces", async (page) => {
+  reset([session("a", { status: "waiting", ...attention("ready", "r1", "Plan is ready") })]);
+  for (const source of [PI_DARK, PI_LIGHT]) {
+    world.theme = webThemeSheet({ fixed: webTheme(source) });
+    await open(page, "/#/s/a");
+    await page.locator(".readout").waitFor();
+    const color = (name) => resolved(page, name);
+    for (const surface of ["--page", "--band", "--plate", "--lcd"]) {
+      for (const ink of ["--text", "--muted", "--accent", "--success", "--warning", "--error"]) assert.ok(contrast(await color(ink), await color(surface)) >= 4.5, `${ink} on ${surface}`);
+    }
+    for (const surface of ["--page", "--band", "--plate"]) assert.ok(contrast(await color("--edge"), await color(surface)) >= 3, `--edge on ${surface}`);
+    assert.ok(contrast(await color("--on-accent"), await color("--accent")) >= 4.5);
+    // The drawn Send key and a request's state word, not only the tokens.
+    const send = await page.locator("button.send.primary").evaluate((el) => [getComputedStyle(el).color, getComputedStyle(el).backgroundColor]);
+    assert.ok(contrast(send[0], send[1]) >= 4.5, `Send reads: ${send}`);
+  }
+});
+
+check("theme: /theme.css is a same-origin stylesheet that is never cached, and the page's content policy is unchanged", async () => {
+  reset([session("a")]);
+  world.theme = webThemeSheet({ fixed: webTheme(PI_DARK) });
+  const sheet = await fetch(`${base}/theme.css?v=${world.theme.key}`);
+  assert.equal(sheet.status, 200);
+  assert.equal(sheet.headers.get("content-type"), "text/css; charset=utf-8");
+  assert.equal(sheet.headers.get("cache-control"), "no-cache");
+  assert.equal(await sheet.text(), world.theme.css);
+  world.theme = undefined;
+  assert.equal(await (await fetch(`${base}/theme.css`)).text(), "");
+  const html = await fetch(`${base}/`);
+  assert.equal(html.headers.get("content-security-policy"), "default-src 'self'; frame-ancestors 'none'");
+  assert.match(await html.text(), /<link rel="stylesheet" href="\/app\.css">\n<link rel="stylesheet" href="\/theme\.css" data-theme>/u);
 });
 
 // ---- run ----

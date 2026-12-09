@@ -129,10 +129,10 @@ Scope limits: no theme picker on the web; no per-session theme; no terminal beha
 
 ### Phase 3: Theme
 
-- [ ] Failing unit tests for `webTheme()` over four fixture themes written in the test (a dark hex theme shaped like `macbook-neo-citrus-dark`; a light hex theme; one whose `cardBg` equals `pageBg` and whose `error` is 3.1:1; one with `okhsl()` values): every guard in the table holds on the result; the weak tokens were adjusted, not dropped; a theme without `export` derives its surfaces from `userMessageBg`; `#rgb` and chained `vars` resolve; a theme that cannot pass a pair yields no palette at all, never a mix; the adjustment loop ends within its bound on a colour that rounding cannot move; the `okhsl` theme resolves through the parser; a theme with a value the parser rejects yields no palette; the built-in names keep the grey palette; an automatic pair yields both media blocks; the fixed theme's sheet is unconditional.
-- [ ] Failing web checks with the stub's `theme` dep: (h) with a themed sheet, computed `--page`, `--accent` and the band's background are the theme's, in both a light and a dark `colorScheme` context; (i) with no theme the grey palette shows; (j) changing the stub's theme changes the page's colours and the single `theme-color` meta without a reload, the list keeps its scroll position, and at no frame between does the page show the grey palette (hold the new sheet's response and assert the old colours stay); two theme changes in a row with the first sheet's response held leave the second one's colours; flipping the emulated light/dark setting under an automatic pair updates `theme-color`; (k) the contrast pairs pass on the themed palette; (l) `/theme.css` is served `no-cache` and the CSP header is unchanged.
-- [ ] Failing test: a theme source that throws on the first resolve still lets the server listen and serves an empty `/theme.css`.
-- [ ] `src/web/theme.ts`, `/theme.css`, `run-web.ts` wiring, snapshot `look`, the link swap. Tests and checks pass.
+- [x] Failing unit tests for `webTheme()` over four fixture themes written in the test (a dark hex theme shaped like `macbook-neo-citrus-dark`; a light hex theme; one whose `cardBg` equals `pageBg` and whose `error` is 3.1:1; one with `okhsl()` values): every guard in the table holds on the result; the weak tokens were adjusted, not dropped; a theme without `export` derives its surfaces from `userMessageBg`; `#rgb` and chained `vars` resolve; a theme that cannot pass a pair yields no palette at all, never a mix; the adjustment loop ends within its bound on a colour that rounding cannot move; the `okhsl` theme resolves through the parser; a theme with a value the parser rejects yields no palette; the built-in names keep the grey palette; an automatic pair yields both media blocks; the fixed theme's sheet is unconditional.
+- [x] Failing web checks with the stub's `theme` dep: (h) with a themed sheet, computed `--page`, `--accent` and the band's background are the theme's, in both a light and a dark `colorScheme` context; (i) with no theme the grey palette shows; (j) changing the stub's theme changes the page's colours and the single `theme-color` meta without a reload, the list keeps its scroll position, and at no frame between does the page show the grey palette (hold the new sheet's response and assert the old colours stay); two theme changes in a row with the first sheet's response held leave the second one's colours; flipping the emulated light/dark setting under an automatic pair updates `theme-color`; (k) the contrast pairs pass on the themed palette; (l) `/theme.css` is served `no-cache` and the CSP header is unchanged.
+- [x] Failing test: a theme source that throws on the first resolve still lets the server listen and serves an empty `/theme.css`.
+- [x] `src/web/theme.ts`, `/theme.css`, `run-web.ts` wiring, snapshot `look`, the link swap. Tests and checks pass.
 
 ### Phase 4: Look
 
@@ -171,6 +171,12 @@ Phase 2 (icons):
 - `icon(name)` returns a span whose glyph CSS draws from `data-icon` (`.icon::before`), not a text node as planned. A control's own text, a copy and `textContent` then hold no icon character, and the checks that read heading and button text stayed as they were.
 - Marks that carry meaning inside a line (state, request, step, worktree, repo count, subagents, unread) are text from the `nerd` table. `LIST_MARKS` now mirrors the terminal's `LENS_MARKS` keys; the Where rail keeps its filled dot for the active step (`nerd.running`).
 - 40 lines of existing checks and 10 of `test/web-inbox.test.ts` now read their marks from the table. No terminal test or fixture changed.
+
+Phase 3 (theme):
+- `webTheme()` gives a readable palette for all 25 theme files on the maintainer's machine; none falls back. Control edges are lifted in every one of them, since no theme's `border` reaches 3:1 on all three surfaces.
+- `dashboardThemeSetting()` is the shared setting lookup, cut out of `effectiveDashboardTheme()`; the dashboard's behaviour and tests are unchanged.
+- The sheet names itself with `--look`, so the page knows which theme it shows without a second request. The snapshot carries `look` only when the server has a theme source.
+- The schema-valid Pi theme builder moved from `test/dashboard-theme.test.ts` to `test/fixtures/pi-theme.ts`, shared with the new web theme test.
 
 ## Discovered Work
 
