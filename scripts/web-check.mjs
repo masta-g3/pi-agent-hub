@@ -35,6 +35,9 @@ const chromium = await loadPlaywright();
 const browser = await chromium.launch(process.env.PLAYWRIGHT_CHROME ? { executablePath: process.env.PLAYWRIGHT_CHROME } : { channel: "chrome" })
   .catch((error) => skip(`no browser: ${String(error.message).split("\n")[0]}. Set PLAYWRIGHT_CHROME to a Chrome executable.`));
 
+// Same isolation as npm test, after Playwright resolves through PI_CODING_AGENT_DIR: inherited Hub
+// variables would change glyphs or reach live state. Every dist import must come after this line.
+await import(pathToFileURL(join(repo, "dist/test/setup-env.js")).href);
 const { createWebServer } = await import(pathToFileURL(join(repo, "dist/src/web/server.js")).href);
 const { readConversation } = await import(pathToFileURL(join(repo, "dist/src/core/conversation.js")).href);
 const { DELIVERY_UNCONFIRMED } = await import(pathToFileURL(join(repo, "dist/src/core/session-interaction.js")).href);
