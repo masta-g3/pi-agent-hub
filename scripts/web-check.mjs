@@ -2601,7 +2601,9 @@ const skirted = (page) => page.evaluate((source) => {
     .filter((el) => el.getClientRects().length && skirt.test(getComputedStyle(el).boxShadow)).map((el) => el.className);
 }, SKIRT.source);
 /** Visible controls filled with the accent. */
-const filled = (page) => page.evaluate(() => {
+const filled = (page) => page.evaluate(async () => {
+  // A fill fades in over the hover duration: read it once every running transition has ended.
+  await Promise.all(document.getAnimations().filter((animation) => animation instanceof CSSTransition).map((animation) => animation.finished.catch(() => {})));
   const probe = document.createElement("i"); probe.style.color = "var(--accent)"; document.body.append(probe);
   const accent = getComputedStyle(probe).color; probe.remove();
   return [...document.querySelectorAll("button, .chip, .option")].filter((el) => el.getClientRects().length && getComputedStyle(el).backgroundColor === accent)
@@ -2920,7 +2922,10 @@ check("a narrow readout drops the task reading, context cells, the CTX word, ↳
     assert.equal(seen.includes("tasks") || seen.includes("cells"), false, `no task reading at ${width}: ${seen}`);
   }
   // Context cells exist from the tablet step, so the whole order is measured there.
+  // The tablet step rebuilds the band: measure the readout it leaves, not the one it replaces.
+  const phoneBand = await page.locator(".chat-band").elementHandle();
   await page.setViewportSize({ width: TABLET, height: 900 });
+  await page.waitForFunction((band) => !band.isConnected, phoneBand);
   await page.locator(".ro-ctx-cells").waitFor();
   const order = ["tasks", "ctxCells", "ctxWord", "sub", "pos"];
   let dropped = 0;
@@ -3781,14 +3786,14 @@ check("a parent's gutter key unfolds its subagents; a micro row opens the child 
   assert.equal(await first.locator(".micro-text").textContent(), "review app.css against the spec", "DOING before the task");
   assert.equal(await micros.nth(1).locator(".micro-text").textContent(), "map web files");
   // The key is a control: accent, as the readout's model and every key; its mark is drawn at the glyph's height.
-  const [color, accent, mark] = await fold.evaluate((el) => {
+  const [color, accent, mark, em] = await fold.evaluate((el) => {
     const probe = document.createElement("i"); probe.style.color = "var(--accent)"; document.body.append(probe);
     const value = getComputedStyle(probe).color; probe.remove();
     const range = document.createRange(); range.selectNodeContents(el);
-    return [getComputedStyle(el).color, value, range.getBoundingClientRect()];
+    return [getComputedStyle(el).color, value, range.getBoundingClientRect(), parseFloat(getComputedStyle(el).fontSize)];
   });
   assert.equal(color, accent);
-  assert.ok(mark.width >= 8 && mark.height >= 15, `mark is ${mark.width}×${mark.height}`);
+  assert.ok(mark.width >= 8 && mark.height >= em - 0.5, `mark is ${mark.width}×${mark.height} at a ${em}px text size`);
   // 44px hit boxes for the key and the micro rows.
   for (const box of [await fold.boundingBox(), await first.boundingBox()]) assert.ok(box.height >= 43.5 && box.width >= 43.5, JSON.stringify(box));
   // A child never changes its parent's state word, dot or plate.
@@ -5973,7 +5978,9 @@ check("text size: at a 200% root font size on a 390 phone nothing scrolls sidewa
   await page.addInitScript(() => { document.addEventListener("DOMContentLoaded", () => { document.documentElement.style.fontSize = "200%"; }); });
   await open(page);
   await page.getByText("Plan is ready").waitFor();
-  assert.equal(await page.evaluate(() => getComputedStyle(document.body).fontSize), "30px", "type follows the root size");
+  const [body, token, root] = await page.evaluate(() => { const style = getComputedStyle(document.documentElement); return [parseFloat(getComputedStyle(document.body).fontSize), parseFloat(style.getPropertyValue("--t-md")), parseFloat(style.fontSize)]; });
+  assert.equal(root, 32, "the root size is doubled");
+  assert.ok(Math.abs(body - token * root) < 0.01, `type follows the root size: ${body}px for ${token}rem`);
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "the list does not scroll sideways");
   await open(page, "/#/s/b");
   await reply(page).waitFor();
@@ -7063,6 +7070,124 @@ async function assertSoon(fn, ms = 3_000) {
     await new Promise((resolve) => setTimeout(resolve, 50));
   }
 }
+
+// ---- web-quiet-007: the terminal's font ----
+
+const HUB_FACES = ['400 13px "Hub Mono"', '500 13px "Hub Mono"', '700 13px "Hub Mono"', 'italic 400 13px "Hub Mono"'];
+const FONT_FILES = ["hub-mono-400.v1.woff2", "hub-mono-500.v1.woff2", "hub-mono-700.v1.woff2", "hub-mono-400i.v1.woff2"];
+/** Load every bundled face, then let the page refit. */
+async function hubFonts(page) {
+  await page.evaluate(async (faces) => { await Promise.all(faces.map((face) => document.fonts.load(face, "Mg\u{F42E}"))); await document.fonts.ready; }, HUB_FACES);
+}
+/** The first family an element computes to, unquoted. */
+const familyOf = (locator) => locator.first().evaluate((el) => getComputedStyle(el).fontFamily.split(",")[0].trim().replace(/^["']|["']$/gu, ""));
+/** Width of `text` set in `font`, measured in the page. */
+const advance = (page, font, text) => page.evaluate(([font, text]) => {
+  const probe = document.createElement("span");
+  probe.style.cssText = `position:absolute;visibility:hidden;white-space:pre;font:${font}`;
+  probe.textContent = text;
+  document.body.append(probe);
+  const width = probe.getBoundingClientRect().width;
+  probe.remove();
+  return width;
+}, [font, text]);
+
+check("font: titles, status lines, buttons, the readout and agent replies are set in the bundled Hub Mono, and its four faces load", async (page) => {
+  reset([session("a", { title: "Logistics Prospect Search", status: "waiting", ...attention("ready", "r1", "Plan is ready") })]);
+  say("a", "user", "install it");
+  say("a", "assistant", "The branch is installed and every check passes.");
+  await open(page);
+  await page.getByText("Plan is ready").waitFor();
+  await hubFonts(page);
+  const loaded = await page.evaluate(() => [...document.fonts].filter((face) => face.family.replace(/["']/gu, "") === "Hub Mono").map((face) => `${face.weight} ${face.style} ${face.status}`).sort());
+  assert.deepEqual(loaded, ["400 italic loaded", "400 normal loaded", "500 600 normal loaded", "700 normal loaded"]);
+  // `document.fonts.check()` is true for a family that does not exist, so measure: the face must change the advance.
+  const sample = "Hub wi il mm 0123";
+  assert.notEqual(await advance(page, '13px "Hub Mono", serif', sample), await advance(page, "13px serif", sample), "the bundled face draws the text");
+  assert.equal(await advance(page, '13px "Hub Mono"', "iiii"), await advance(page, '13px "Hub Mono"', "MMMM"), "every cell is one width");
+  assert.equal(await familyOf(page.locator(".row .title")), "Hub Mono");
+  assert.equal(await familyOf(page.locator(".row .state-word")), "Hub Mono");
+  assert.equal(await familyOf(page.locator(".row .line-text")), "Hub Mono");
+  assert.equal(await familyOf(page.locator(".tier-head")), "Hub Mono");
+  await open(page, "/#/s/a");
+  await page.getByText("every check passes").waitFor();
+  assert.equal(await familyOf(page.locator(".turn-body p")), "Hub Mono", "agent replies too");
+  assert.equal(await familyOf(page.locator(".readout .ro-state")), "Hub Mono");
+  assert.equal(await familyOf(page.locator(".chat-band .band-name")), "Hub Mono");
+  assert.equal(await familyOf(page.locator("button.send")), "Hub Mono");
+  assert.equal(await familyOf(reply(page)), "Hub Mono");
+});
+
+check("font: no visible text on the list or a session falls to a system sans face", async (page) => {
+  reset([session("a", { title: "Session a", status: "waiting", ...attention("question", "r1", "Which layout?") }), session("b", { title: "Working one", status: "running" })]);
+  world.pending.set("a", [QUESTION]);
+  say("a", "user", "pick one");
+  say("a", "assistant", "## Options\n\nTwo layouts fit:\n\n- *Transcript*, full width\n- **Bubbles**\n\n| Layout | Width |\n|---|---|\n| Transcript | full |\n\n> A quote.\n\n`inline` and\n\n```js\nconst a = 1;\n```");
+  const stray = () => page.evaluate(() => {
+    const out = new Set();
+    for (const el of document.querySelectorAll("body *")) {
+      if (!el.checkVisibility() || ![...el.childNodes].some((node) => node.nodeType === 3 && node.textContent.trim())) continue;
+      const family = getComputedStyle(el).fontFamily.split(",")[0].trim().replace(/^["']|["']$/gu, "");
+      if (family !== "Hub Mono") out.add(`${el.tagName.toLowerCase()}.${el.className} → ${family}`);
+    }
+    return [...out];
+  });
+  await open(page);
+  await page.getByText("Which layout?").first().waitFor();
+  assert.deepEqual(await stray(), [], "the list");
+  await open(page, "/#/s/a");
+  await page.getByText("Two layouts fit").waitFor();
+  assert.deepEqual(await stray(), [], "a session with Markdown and a question form");
+});
+
+check("font: the four subset files are served as woff2, cached for good, and weigh under 300 KB together", async () => {
+  let total = 0;
+  for (const file of FONT_FILES) {
+    const response = await fetch(`${base}/fonts/${file}`);
+    assert.equal(response.status, 200, file);
+    assert.equal(response.headers.get("content-type"), "font/woff2", file);
+    assert.equal(response.headers.get("cache-control"), "public, max-age=31536000, immutable", file);
+    const body = Buffer.from(await response.arrayBuffer());
+    assert.equal(body.subarray(0, 4).toString("latin1"), "wOF2", `${file} is a woff2 file`);
+    total += body.length;
+  }
+  assert.ok(total < 300 * 1024, `the four files weigh ${Math.round(total / 1024)} KB`);
+  const page = await (await fetch(`${base}/`)).text();
+  assert.match(page, /rel="preload" href="\/fonts\/hub-mono-400\.v1\.woff2" as="font" type="font\/woff2" crossorigin/u);
+});
+
+/**
+ * Whether the page draws `pair` as its two glyphs side by side. A ligature in a mono face still fills two cells, so
+ * width cannot tell; the pixels can. At 20px a Hub Mono cell is exactly 12px, so both drawings land on whole pixels.
+ */
+const drawnApart = (page, pair, style) => page.evaluate(([pair, style]) => {
+  const draw = (paint) => {
+    const canvas = document.createElement("canvas");
+    canvas.width = 48; canvas.height = 32;
+    const context = canvas.getContext("2d");
+    context.font = `${style} 20px "Hub Mono"`;
+    context.textBaseline = "alphabetic";
+    paint(context);
+    return context.getImageData(0, 0, 48, 32).data.join();
+  };
+  const together = draw((context) => context.fillText(pair, 4, 24));
+  const apart = draw((context) => { context.fillText(pair[0], 4, 24); context.fillText(pair[1], 16, 24); });
+  return together === apart && together.includes("255");
+}, [pair, style]);
+
+check("font: -> and != stay two glyphs in a reply and in a code block", async (page) => {
+  reset([session("a")]);
+  say("a", "user", "go");
+  say("a", "assistant", "It maps a -> b when a != b.\n\n```js\nif (a != b) a -> b;\n```");
+  await open(page, "/#/s/a");
+  await page.getByText("It maps").waitFor();
+  await hubFonts(page);
+  for (const [name, selector] of [["a reply", ".turn-body p"], ["a code block", ".turn-body pre"]]) {
+    const style = await page.locator(selector).first().evaluate((el) => { const computed = getComputedStyle(el); return [computed.fontFamily.split(",")[0].replace(/["']/gu, ""), computed.fontVariantLigatures, `${computed.fontStyle} ${computed.fontWeight}`]; });
+    assert.equal(style[0], "Hub Mono", name);
+    for (const pair of ["->", "!=", "=>", ">=", "<=", "=="]) assert.ok(await drawnApart(page, pair, style[2]), `${pair} is two glyphs in ${name}`);
+  }
+});
 
 // ---- run ----
 

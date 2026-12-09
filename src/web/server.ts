@@ -134,7 +134,10 @@ function sinceParam(url: URL): string | undefined {
   return since;
 }
 
-const STATIC_FILES: Record<string, { file: string; type: string }> = {
+/** The bundled font subsets. A rebuilt subset gets a new version in its name, so a browser may keep each file for good. */
+const FONT_FILES = ["hub-mono-400.v1.woff2", "hub-mono-500.v1.woff2", "hub-mono-700.v1.woff2", "hub-mono-400i.v1.woff2"];
+
+const STATIC_FILES: Record<string, { file: string; type: string; cache?: string }> = {
   "/": { file: "index.html", type: "text/html; charset=utf-8" },
   "/app.css": { file: "app.css", type: "text/css; charset=utf-8" },
   "/app.js": { file: "app.js", type: "text/javascript; charset=utf-8" },
@@ -148,6 +151,7 @@ const STATIC_FILES: Record<string, { file: string; type: string }> = {
   "/manifest.webmanifest": { file: "manifest.webmanifest", type: "application/manifest+json" },
   "/icon-192.png": { file: "icon-192.png", type: "image/png" },
   "/icon-512.png": { file: "icon-512.png", type: "image/png" },
+  ...Object.fromEntries(FONT_FILES.map((name) => [`/fonts/${name}`, { file: `fonts/${name}`, type: "font/woff2", cache: "public, max-age=31536000, immutable" }])),
 };
 
 export function webAssetsDir(importMetaUrl = import.meta.url): string {
@@ -267,7 +271,7 @@ export function createWebServer(deps: WebServerDeps): WebServer {
     if (req.method === "GET") {
       const asset = STATIC_FILES[path];
       if (asset) {
-        res.writeHead(200, { ...baseHeaders, "Content-Type": asset.type, "Cache-Control": "no-cache" });
+        res.writeHead(200, { ...baseHeaders, "Content-Type": asset.type, "Cache-Control": asset.cache ?? "no-cache" });
         res.end(await readFile(isAbsolute(asset.file) ? asset.file : join(deps.staticDir, asset.file)));
         return;
       }

@@ -4251,5 +4251,9 @@ window.addEventListener("scroll", () => {
 setInterval(() => { if (route() && !document.hidden && !state.stale && !state.pending.size && !detailLoading) void loadDetail(); }, DETAIL_POLL_MS);
 // Spend and history can change without the band's quota: an open Usage screen reads again now and then.
 setInterval(() => { if (pageView() === "usage" && !document.hidden && !state.stale) void loadUsage(); }, USAGE_POLL_MS);
+// Rows and the readout fit by measured width, and the bundled font swaps in after the first paint.
+const refit = () => { fitRows(document.body); for (const readout of document.querySelectorAll(".readout")) fitReadout(readout); };
+void document.fonts.ready.then(refit);
+document.fonts.addEventListener("loadingdone", refit);
 connect();
 onRoute();

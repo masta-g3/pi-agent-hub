@@ -116,10 +116,10 @@ Scope limits: no theme picker on the web; no per-session theme; no terminal beha
 
 ### Phase 1: Font
 
-- [ ] Failing web checks: (a) the title, a row's status line, a button, the readout and an agent reply paragraph all compute to family `Hub Mono`, after `document.fonts.load()` for each of the four faces they report `status === "loaded"`, and a measured string's advance differs from the same string in the fallback stack (`document.fonts.check()` alone can be true for a missing family); (b) no visible element on the list or a session computes to a family that starts with `-apple-system` or a generic sans; (c) each font file is served as `font/woff2` with an immutable cache header and the four total under 300 KB; (d) `->` and `!=` render as two separate glyphs in a reply paragraph and in a code block: the measured width equals two cells (the build script already refuses a subset that keeps `liga` or `calt`).
-- [ ] Write the character list and `scripts/build-web-fonts.sh`; build and commit the four files, `OFL.txt` and `NOTICE.md`.
-- [ ] `@font-face`, tokens, type scale, preload, ligatures, fitting after font load. Checks a–d pass.
-- [ ] The 44px, sideways-scroll and 200% text-size checks pass at 340–430 and 1440 with the new font.
+- [x] Failing web checks: (a) the title, a row's status line, a button, the readout and an agent reply paragraph all compute to family `Hub Mono`, after `document.fonts.load()` for each of the four faces they report `status === "loaded"`, and a measured string's advance differs from the same string in the fallback stack (`document.fonts.check()` alone can be true for a missing family); (b) no visible element on the list or a session computes to a family that starts with `-apple-system` or a generic sans; (c) each font file is served as `font/woff2` with an immutable cache header and the four total under 300 KB; (d) `->` and `!=` render as two separate glyphs in a reply paragraph and in a code block: the measured width equals two cells (the build script already refuses a subset that keeps `liga` or `calt`).
+- [x] Write the character list and `scripts/build-web-fonts.sh`; build and commit the four files, `OFL.txt` and `NOTICE.md`.
+- [x] `@font-face`, tokens, type scale, preload, ligatures, fitting after font load. Checks a–d pass.
+- [x] The 44px, sideways-scroll and 200% text-size checks pass at 340–430 and 1440 with the new font.
 
 ### Phase 2: Icons
 
@@ -155,7 +155,20 @@ Scope limits: no theme picker on the web; no per-session theme; no terminal beha
 
 Real iPhone rendering of the font and icons (Chrome emulation only), how the theme looks under themes other than the fixtures, and how text in scripts the font lacks looks beside it in the fallback font. Record both as pending in the plan's Execution Notes, not as passed.
 
+## Execution Notes
+
+Baseline (before any change, on `9c91024`): `npm test` 2151 pass. `npm run test:web` 233 pass, 1 fail: "the direct keys R g r f F d z…", which passed 5 of 5 alone. It failed the same way once more in a full run during Phase 1.
+
+Phase 1 (font):
+- The four subsets weigh 221 KB together and hold 1,688 characters each: JetBrains Mono's whole stock coverage plus 72 listed icons.
+- The source font draws its ligatures through `calt` only (it has no `liga`); the script drops `calt`, `liga` and `dlig`. `fonttools` and `brotli` are pinned in the script.
+- The ligature check compares pixels, not widths: a ligature in a mono face still fills two cells, so the planned width test could not fail. Checked once against the uncut font, where it does fail.
+- `scripts/web-font-chars.txt` also lists seven icons the web will draw in Phase 2 (`webIcons`), so the fonts are built once.
+- Three existing checks raced and the font change exposed them; each fix is in the check, and the page is unchanged: `filled()` now waits for running transitions (it read Send's fill mid-fade, also on the old page files); the narrow-readout check waits for the band the tablet step rebuilds; the gutter-mark and 200% text checks compare with the text size, not with fixed pixels.
+
 ## Discovered Work
+
+- `web-037` Direct keys flake: the web check "the direct keys R g r f F d z…" fails now and then in full runs (at baseline too) and passes alone. Likely cause, not verified: after the check jumps the page clock ten minutes, the page's one-second connection watch can mark the page stale for a moment, and the next key press is then refused.
 
 ## Reflection Candidates
 
