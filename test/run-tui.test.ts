@@ -60,6 +60,7 @@ test("external attention delivery is owned only by the managed dashboard tmux se
 test("attention external message is bounded to newest identity plus aggregate count", () => {
   assert.equal(attentionExternalMessage([attention("api")]), "? QUESTION · API · Choose api release");
   assert.equal(attentionExternalMessage([attention("api", "blocked"), attention("web")]), "! 2 NEW · API · Choose api release · +1 more");
+  assert.equal(attentionExternalMessage([attention("api", "ready")]), "⚑ READY · API · Choose api release");
 });
 
 test("attention delivery sends per eligible client and conservatively gates BEL", async () => {

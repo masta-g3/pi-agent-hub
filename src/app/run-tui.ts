@@ -41,6 +41,7 @@ import { stateSweeper } from "./state-sweep.js";
 import { primaryWorktree, sessionWorktrees } from "../core/worktree.js";
 import type { ManagedSession, RuntimeSession, SessionClosure } from "../core/types.js";
 import { otherRequestCounts } from "../tui/render-model.js";
+import { unicode } from "../tui/glyphs.js";
 import type { CollapsibleSection, ProjectPickerTarget, SessionsViewState } from "../tui/dialog.js";
 import { normalizeCockpitOnboarding } from "../tui/cockpit-onboarding.js";
 import { activeAttentionRequest, createAttentionDeliveryState, observeAttentionDelivery, routeAttentionDeliveries, type AttentionDeliveryEntry } from "./attention-delivery.js";
@@ -68,7 +69,8 @@ export async function dashboardOwnsTmuxSession(
 export function attentionExternalMessage(entries: readonly AttentionDeliveryEntry[]): string {
   const newest = entries[0];
   if (!newest) return "";
-  const glyph = newest.kind === "blocked" ? "!" : newest.kind === "ready" ? "✓" : "?";
+  // Unicode in every glyph mode: tmux messages and desktop notifications may not have a Nerd Font.
+  const glyph = newest.kind === "blocked" ? unicode.requestBlocked : newest.kind === "ready" ? unicode.requestReady : unicode.requestQuestion;
   const kind = entries.length > 1 ? `${glyph} ${entries.length} NEW` : `${glyph} ${newest.kind.toUpperCase()}`;
   const identity = newest.ownerTitle ? `${newest.title} → ${newest.ownerTitle}` : newest.title;
   return [kind, identity, newest.text, entries.length > 1 ? `+${entries.length - 1} more` : undefined].filter(Boolean).join(" · ");

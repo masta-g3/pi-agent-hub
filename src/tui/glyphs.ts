@@ -14,7 +14,7 @@ export const unicode = {
   quoteLeft: "“", quoteRight: "”", dash: "—", range: "–", artifact: "▤", favorite: "★",
   quotaFilled: "▰", quotaEmpty: "▱", series: "█▓▒░", heatmap: "·░▒▓█", tinyBar: "▁", warning: "⚠", approximate: "≈", chartCursor: "▲", deltaDown: "▼", enter: "↵",
   chevronLeft: "‹", chevronRight: "›", atLeast: "≥", note: "✎",
-  requestReady: "✓", requestQuestion: "?", requestBlocked: "!", ticket: "#", stalled: "▲", failed: "×",
+  requestReady: "⚑", requestQuestion: "?", requestBlocked: "!", ticket: "#", stalled: "▲", failed: "×",
 } as const;
 
 type GlyphSet = { readonly [Key in keyof typeof unicode]: string };
@@ -33,7 +33,7 @@ export const ascii: GlyphSet = {
   quoteLeft: '"', quoteRight: '"', dash: "--", range: "-", artifact: "#", favorite: "*",
   quotaFilled: "#", quotaEmpty: "-", series: "#=-.", heatmap: ".:-=#", tinyBar: ".", warning: "!", approximate: "~", chartCursor: "^", deltaDown: "v", enter: "Enter",
   chevronLeft: "<", chevronRight: ">", atLeast: ">=", note: "*",
-  requestReady: "v", requestQuestion: "?", requestBlocked: "!", ticket: "#", stalled: "^", failed: "x",
+  requestReady: "R", requestQuestion: "?", requestBlocked: "!", ticket: "#", stalled: "^", failed: "x",
 };
 
 /**
