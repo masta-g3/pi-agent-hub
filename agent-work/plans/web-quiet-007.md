@@ -193,7 +193,8 @@ Scope addition (side margins):
 
 Scope addition (session text size, maintainer after trying the installed build: "the session font is a bit too small, mainly the main body"):
 - `--t-prose` is 15px on a phone and 16px from 760 (it was 13.4 and 14); a request card's text takes the same size; code blocks and tables are 0.9em of the prose they sit in. The reply box, the readout, the bands and the list are unchanged. One `type:` check, written first and seen failing at 13.44px.
-- Cost: a reply line holds about 34 characters at 390 points, where it held about 39.
+- Cost: a reply line holds about 39 characters at 390 points, where it held about 44 (computed from the 0.6em cell over a 358-point line, not measured in a browser).
+- The installed copy was replaced by a build of `main` twice during this work (21:42 and 21:51, by another session; not identified). The maintainer's size comment may have been made on either build. Reinstalled from `03c3b12` afterwards.
 
 Not verified:
 - **Real iPhone**: the font, the icons and the theme were checked in Chrome with touch emulation only.
