@@ -24,7 +24,7 @@
   --lh: 1.35; --lh-prose: 1.6; --lh-code: 1.45; --measure: 70ch;
   --s1: 4px; --s2: 8px; --s3: 12px; --s4: 16px; --s5: 24px;
   --r-cap: 4px; --r-key: 6px; --r-plate: 8px; --r-input: 10px; --r-sheet: 14px; --r-bubble: 14px; --r-tail: 4px;
-  --tap: 44px; --glyph: 20px; --stripe: 3px; --hairline: 1px; --skirt: 2px; --column: 720px;
+  --tap: 44px; --glyph: 20px; --stripe: 3px; --hairline: 1px; --skirt: 2px; --column: 720px; --column-usage: 1100px;
   --cell-w: 7px; --cell-h: 10px; --readout-h: var(--tap); --label-col: 8ch; --dot: 7px;
   --ease: cubic-bezier(0.2, 0, 0, 1);
   --d-press: 90ms; --d-hover: 120ms; --d-pop: 160ms; --d-sheet: 240ms; --d-readout: 200ms; --d-meter: 300ms;
@@ -994,6 +994,10 @@ body.split #side .row:not(.plate):has(> [aria-current="page"]) { border-left-col
 .view-band .board-chips { order: 9; flex: 1 0 100%; padding-bottom: var(--skirt); }
 .view-close.back { margin-left: calc(var(--s3) * -1); border: 0; background: none; padding: 0; cursor: pointer; }
 body.view-board #app { max-width: none; }
+/* Usage is tables, not prose: one wider column, so a wide window is not mostly margin. */
+#app:has(> .usage) { max-width: var(--column-usage); }
+/* Below the split layout the Inbox is the whole screen and fills it; a session keeps its reading column. */
+@media (max-width: 899px) { #app:has(> .list) { max-width: none; } }
 /* Repo headings replace the tier headings: the name in muted bold, its request and fault counts beside it. */
 .repo-head { color: var(--muted); }
 

@@ -16,6 +16,7 @@ Mock boards the maintainer chose from (live sessions, 2026-12-08): `agent-work/t
 - **Colours:** the web follows the Pi theme the dashboard uses, whatever the phone's light/dark setting. With an automatic light/dark pair, the phone's setting picks from the pair. With Pi's built-in `dark`/`light`, or a theme the web cannot read, the web keeps today's grey palette.
 - **Icons:** all of the terminal's Nerd Font icons: state and request marks, step nodes, worktree and subagent marks, and the band's search, new and bell.
 - **Delivery:** worktree and one PR to `main`. Nothing is installed until the maintainer says so.
+- **Scope addition (maintainer, 2026-12-08, after trying the installed build):** side margins. Usage becomes one column up to 1100 points, centred; the Inbox fills the window between 760 and 900 points. Same branch and PR.
 - **Approved:** the maintainer approved this plan and its acceptance criteria on 2026-12-08, after three plan-critic passes.
 
 ## Outcome
@@ -149,6 +150,7 @@ Scope limits: no theme picker on the web; no per-session theme; no terminal beha
 - [x] Changing the Pi theme changes the open web page within about 5 seconds, without a reload. (j)
 - [x] Under every fixture theme, text, muted text, accent and state colours meet 4.5:1 and control borders 3:1 on the surfaces they sit on. (unit tests, k)
 - [x] The terminal dashboard draws exactly what it drew before. (`npm test` with no terminal fixture changed)
+- [x] Usage is at most 1100 points wide and centred, and the Inbox fills the window from 760 to 899 points; a session keeps its 720-point column. (the two `widths:` checks)
 - [x] `npm test` and `npm run test:web` pass; the 44px, sideways-scroll and 200% text-size checks pass with the new font.
 
 ## Not verifiable here
@@ -184,6 +186,10 @@ Phase 4 (look):
 - The palette's placeholder is now `Session, action or filter`: the longer text was cut at 390 in the wider font.
 - `theme screenshots` is a new screenshot check (12 screens under a dark and a light fixture theme, and the list under the page's own palette). The 8 kept images are in `agent-work/tickets/web-quiet-007/shots/`; one is the desktop list under the real `catppuccin-mocha` file.
 - Final runs on the finished code, one after the other: `npm test` 2167 pass; `npm run test:web` 246 checks pass.
+
+Scope addition (side margins):
+- `--column-usage: 1100px` for `#app:has(> .usage)`, and no `--column` cap on `#app:has(> .list)` below 900. Two `widths:` checks, written first and seen failing (Usage 720 wide with 360-point margins at 1440; the list 720 wide at 760). `theme screenshots` gained the list at 820.
+- Not changed: the Spend bars keep their 14px cap, so on the wider column they sit at the left of their row.
 
 Not verified:
 - **Real iPhone**: the font, the icons and the theme were checked in Chrome with touch emulation only.

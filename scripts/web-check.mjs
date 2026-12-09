@@ -7401,6 +7401,7 @@ check("theme screenshots", async (page) => {
   const shots = [
     ["list", VIEWPORT, "/", REQUEST_FLEET, async (p) => { await p.locator(".list-dock .next-key").waitFor(); }],
     ["list", desk, "/", REQUEST_FLEET, async (p) => { await p.locator("#app .qform, #app .pane-open").first().waitFor(); }],
+    ["list", { width: 820, height: 1000 }, "/", REQUEST_FLEET, async (p) => { await p.locator(".answer-key").first().waitFor(); }],
     ["session", VIEWPORT, "/#/s/badge", REQUEST_FLEET, async (p) => { await p.locator(".block").waitFor(); }],
     ["session", desk, "/#/s/badge", REQUEST_FLEET, async (p) => { await p.locator(".block").waitFor(); await p.locator(".turn-head").first().click(); await p.locator(".tool-run").first().waitFor(); }],
     ["palette", VIEWPORT, "/#/s/badge", REQUEST_FLEET, async (p) => { await p.locator(".chat-band").getByRole("button", { name: "Search" }).click(); await palette(p).waitFor(); }],
@@ -7430,6 +7431,41 @@ check("theme screenshots", async (page) => {
       await p.screenshot({ path: join(process.env.SHOTS, `theme-${name}-${viewport.width}-${theme}.png`) });
     } finally { await context.close(); }
   }
+});
+
+// ---- web-quiet-007: page widths ----
+
+/** An element's left edge, width and right margin in the window. */
+const spanOf = (page, selector) => page.locator(selector).first().evaluate((el) => { const box = el.getBoundingClientRect(); return [Math.round(box.left), Math.round(box.width), Math.round(innerWidth - box.right)]; });
+
+check("widths: Usage is one column up to 1100 points, centred on a wide window and edge to edge below that", async (page) => {
+  reset(BOARD_FLEET());
+  world.usage = USAGE_DATA();
+  for (const [width, expected] of [[1440, [170, 1100, 170]], [1920, [410, 1100, 410]], [1100, [0, 1100, 0]], [820, [0, 820, 0]], [390, [0, 390, 0]]]) {
+    await page.setViewportSize({ width, height: 900 });
+    await open(page, "/#/usage");
+    await usage(page).locator(".usage-bars").waitFor();
+    assert.deepEqual(await spanOf(page, ".usage"), expected, `Usage at ${width}`);
+    assert.deepEqual(await spanOf(page, "#app .view-band"), expected, `its band at ${width}`);
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `no sideways scroll at ${width}`);
+  }
+});
+
+check("widths: the Inbox fills the window from the tablet step up to the split layout", async (page) => {
+  reset([session("a", { title: "Session a", status: "waiting", ...attention("ready", "r1", "Plan is ready") }), session("b", { status: "running" })]);
+  for (const width of [760, 820, 899]) {
+    await page.setViewportSize({ width, height: 900 });
+    await open(page);
+    await page.getByText("Plan is ready").waitFor();
+    assert.deepEqual(await spanOf(page, "#app .list"), [0, width, 0], `the list at ${width}`);
+    assert.deepEqual(await spanOf(page, "#app .list-band"), [0, width, 0], `its band at ${width}`);
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `no sideways scroll at ${width}`);
+  }
+  // A session keeps its reading column below the split layout.
+  await page.setViewportSize({ width: 880, height: 900 });
+  await open(page, "/#/s/a");
+  await reply(page).waitFor();
+  assert.deepEqual(await spanOf(page, "#app"), [80, 720, 80], "a session at 880");
 });
 
 // ---- run ----
