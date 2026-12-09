@@ -38,6 +38,8 @@ Core:
 - `scripts/web-check.mjs`: stub server (~110), the look check that pins palette hex values (~2581), icon checks that expect `svg` (~2751), contrast check, 44px, sideways and 200% text checks.
 - Docs: `docs/STRUCTURE.md` Web page look, `docs/WEB.md`, `docs/CONFIG.md`, `docs/DEVELOPMENT.md`, `AGENTS.md` (the TUI Rules sentence on what the web shares).
 
+Since these line numbers were taken, `main` gained PR #40 (`test-isolation-002`): `scripts/web-check.mjs` has 3 more lines near its top, so its line references here are 3 low; find each check by its name. That script now imports `dist/test/setup-env.js` first, which clears inherited Hub variables as `npm test` does. Two consequences for this ticket: `PI_AGENT_HUB_GLYPHS` never reaches the checks (the page uses the `nerd` table whatever the environment, so nothing may depend on it), and no check or test may read the machine's real Pi settings or theme files: browser checks get their theme only through the stub server's `theme` dep, and unit tests of the resolver use fixture themes in a temporary state directory.
+
 Reference:
 - `test/transcript.test.ts:181` ("the compiled module imports nothing"): the pattern for a core module the browser loads as is.
 - Pi theme format: `/opt/homebrew/lib/node_modules/@earendil-works/pi-coding-agent/docs/themes.md` (`vars`, `colors`, `export.pageBg/cardBg/infoBg`).
