@@ -5424,3 +5424,23 @@ test("overflowing fleet shows a selected tier heading once and keeps the archive
   }
   assert.ok(sawArchivedHeading);
 });
+
+test("a lifecycle-only filter keeps the archive preview; a text filter shows every match", () => {
+  const archived = Array.from({ length: 7 }, (_, index) => ({
+    ...session(`archive-${index}`, `archive-${index}`),
+    bucket: "archived" as const,
+    bucketChangedAt: 700 - index,
+  }));
+  const controller = new SessionsController({ version: 1, sessions: archived });
+  const view = new SessionsView(controller, () => {});
+
+  controller.setFilter("lifecycle:active,archived");
+  const lifecycleOnly = stripAnsi(view.render(80).join("\n"));
+  assert.match(lifecycleOnly, /… 2 older archived/);
+  assert.doesNotMatch(lifecycleOnly, /archive-6/);
+
+  controller.setFilter("lifecycle:active,archived archive");
+  const searched = stripAnsi(view.render(80).join("\n"));
+  assert.doesNotMatch(searched, /older archived/);
+  assert.match(searched, /archive-6/);
+});
