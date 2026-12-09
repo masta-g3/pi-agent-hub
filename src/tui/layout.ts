@@ -156,7 +156,7 @@ export function renderSessions(model: RenderModel, theme?: SessionsTheme): Sessi
     cardCommandHits: [],
   });
   if (model.workspace?.panel && model.height && model.height <= (model.pinMode ? 2 : 1)) {
-    const focused = renderFocusedPanel(model.workspace.session.title, [], model.workspace.panel, width, 1, styles);
+    const focused = renderFocusedPanel(model.workspace.session.title, model.workspace.panel, width, 1, styles);
     const layout = emptyLayout(wrapShell(width, focused.lines, model.height));
     layout.workspaceStartX = 1;
     layout.workspaceRowTargets[0] = `action:${model.workspace.session.id}:open`;
@@ -225,7 +225,7 @@ export function renderSessions(model: RenderModel, theme?: SessionsTheme): Sessi
   const expanded = Boolean(model.workspace?.panel || model.workspace?.evidenceVisible || model.workspace?.session.messageExpanded);
   // A focused panel or Details grow the dock only as far as their content needs, so neighbors stay when they fit.
   const cardRows = !dock || side ? 0 : expanded
-    ? Math.min(dockRows(targetRows, true), dockedCard(model, listWidth, styles, undefined)?.lines.length ?? 0)
+    ? Math.min(dockRows(targetRows, true), selectedCard(model, listWidth, styles, undefined)?.rows.length ?? 0)
     : dockRows(targetRows, false);
   // A rule separates list and dock when rows allow; a focused panel may take the whole body on a tiny window.
   const dockRule = dock && !side && (targetRows === undefined || (cardRows > 0 && targetRows >= 8));
@@ -234,9 +234,9 @@ export function renderSessions(model: RenderModel, theme?: SessionsTheme): Sessi
   // status line each, then titles alone) before the list scrolls. The narrow docked list starts at one line.
   const ladder = model.grouping !== "stage" && (side || model.pinMode);
   // A blank row between modules is the first luxury to go, before any status line shortens.
-  let left = renderSessionList(model, listWidth, styles, ladder ? "whole" : "line", dock, ladder);
+  let left = renderSessionList(model, listWidth, styles, ladder ? "whole" : "line", ladder);
   for (const rung of ["whole", "brief", "line"] as const) {
-    if (ladder && listRows !== undefined && left.lines.length > listRows) left = renderSessionList(model, listWidth, styles, rung, dock);
+    if (ladder && listRows !== undefined && left.lines.length > listRows) left = renderSessionList(model, listWidth, styles, rung);
   }
   if (model.grouping !== "stage" && model.width > NARROW_LAYOUT_MAX_WIDTH && listRows !== undefined) {
     const twoLineHeight = left.lines.reduce((count, _line, index) => {
@@ -244,22 +244,21 @@ export function renderSessions(model: RenderModel, theme?: SessionsTheme): Sessi
       const selectedOwner = !dock && left.selectedOwnerId !== undefined && left.lineMeta[index]?.ownerId === left.selectedOwnerId;
       return count + (optional && !selectedOwner ? 0 : 1);
     }, 0);
-    if (twoLineHeight > listRows) left = renderSessionList(model, listWidth, styles, "dense", dock);
+    if (twoLineHeight > listRows) left = renderSessionList(model, listWidth, styles, "dense");
   }
-  const card = side ? fleetCard(model, paneWidth, styles, targetRows)
-    : dock ? dockedCard(model, listWidth, styles, targetRows === undefined ? undefined : cardRows) : undefined;
+  const card = side ? selectedCard(model, paneWidth, styles, targetRows, true)
+    : dock ? selectedCard(model, listWidth, styles, targetRows === undefined ? undefined : cardRows) : undefined;
   const workspace: WorkspaceRendered = workspaceWidth && model.workspace
     ? renderActionWorkspace(model.workspace, workspaceWidth, targetRows, model.now, styles)
     : { lines: [] as string[], targets: [] as (string | undefined)[] };
-  const rows = listRows ?? Math.max(left.lines.length, workspace.lines.length, side ? card?.lines.length ?? 0 : 0, 8);
+  const rows = listRows ?? Math.max(left.lines.length, workspace.lines.length, side ? card?.rows.length ?? 0 : 0, 8);
   const windowedLeft = restoreStepShorts(windowList(left, rows, model.listScrollTop ?? 0, styles));
   // The card's keys stay on its last rows, so they do not move as the content above them changes.
-  const pane: ({ line: string; commands?: NonNullable<SessionLineMeta["commands"]> } | undefined)[] = [];
+  const pane: (CardRow | undefined)[] = [];
   if (side && card) {
-    const cells = card.lines.map((line, index) => ({ line, commands: card.lineMeta[index]?.commands }));
-    const firstKey = model.workspace?.panel ? -1 : cells.findIndex((cell) => cell.commands?.length);
-    const keys = firstKey < 0 ? [] : cells.slice(firstKey);
-    const content = firstKey < 0 ? cells : cells.slice(0, firstKey);
+    const firstKey = model.workspace?.panel ? -1 : card.rows.findIndex((row) => row.commands?.length);
+    const keys = firstKey < 0 ? [] : card.rows.slice(firstKey);
+    const content = firstKey < 0 ? card.rows : card.rows.slice(0, firstKey);
     pane.push(...content, ...Array.from({ length: Math.max(0, rows - content.length - keys.length) }, () => undefined), ...keys);
   }
   const summary = renderHeaderSummary(model, width, styles);
@@ -283,13 +282,13 @@ export function renderSessions(model: RenderModel, theme?: SessionsTheme): Sessi
   }
   const cardStart = 1 + filterLines.length + announcement.lines.length + gapLines.length + rows + (rows && dockRule ? 1 : 0);
   // The dock keeps its rows even with nothing to show, so the footer never moves with the selection.
-  const cardHeight = side ? 0 : targetRows === undefined ? card?.lines.length ?? 0 : cardRows;
+  const cardHeight = side ? 0 : targetRows === undefined ? card?.rows.length ?? 0 : cardRows;
   if (cardHeight) {
     if (rows && dockRule) body.push(styles.border(glyphs.horizontal.repeat(width)));
     // A subagent's card reads off the base background, like its micro row in the list.
     const plate = model.selected?.kind === "subagent" ? (text: string) => text : styles.selected;
     for (let i = 0; i < cardHeight; i += 1) {
-      const line = card?.lines[i];
+      const line = card?.rows[i]?.line;
       body.push(line === undefined ? "" : plate(pad(line, width)));
     }
   }
@@ -302,7 +301,7 @@ export function renderSessions(model: RenderModel, theme?: SessionsTheme): Sessi
   for (let i = 0; i < announcement.targets.length; i += 1) announcementRowTargets[1 + filterLines.length + i] = announcement.targets[i];
   const listStart = 1 + filterLines.length + announcement.lines.length + gapLines.length;
   const decisionStart = listStart + rows;
-  if (card) for (let i = 0; i < cardHeight && cardStart + i < lines.length; i += 1) rowTargets[cardStart + i] = card.targets[i];
+  if (card) for (let i = 0; i < Math.min(cardHeight, card.rows.length) && cardStart + i < lines.length; i += 1) rowTargets[cardStart + i] = card.target;
   const contentEnd = lines.length;
   for (let i = 0; i < decision.targets.length && decisionStart + i < contentEnd; i += 1) workspaceRowTargets[decisionStart + i] = decision.targets[i];
   const footerRow = footerVisible && body.length <= lines.length ? body.length - 1 : undefined;
@@ -315,11 +314,10 @@ export function renderSessions(model: RenderModel, theme?: SessionsTheme): Sessi
   return {
     lines,
     rowTargets,
-    panelViewport: card?.panelViewport ?? windowedLeft.panelViewport ?? workspace.panelViewport ?? decision.panelViewport,
+    panelViewport: card?.panelViewport ?? workspace.panelViewport ?? decision.panelViewport,
     cardCommandHits: [
-      ...windowedLeft.lineMeta.flatMap((meta, index) => (meta?.commands ?? []).map(hit => ({ ...hit, row: listStart + index, x: listStartX + hit.x }))),
       ...pane.slice(0, rows).flatMap((cell, index) => (cell?.commands ?? []).map(hit => ({ ...hit, row: listStart + index, x: listStartX + listWidth + 1 + hit.x }))),
-      ...(card && !side ? card.lineMeta.slice(0, cardHeight).flatMap((meta, index) => (meta?.commands ?? []).map(hit => ({ ...hit, row: cardStart + index, x: listStartX + hit.x }))) : []),
+      ...(card && !side ? card.rows.slice(0, cardHeight).flatMap((row, index) => (row.commands ?? []).map(hit => ({ ...hit, row: cardStart + index, x: listStartX + hit.x }))) : []),
     ],
     ...(summary.quota && lines.length > 0 ? { usageHit: { row: 0, x: 1 + summary.quota.x, width: summary.quota.width } } : {}),
     ...(summary.web && lines.length > 0 ? { webHit: { row: 0, x: 1 + summary.web.x, width: summary.web.width } } : {}),
@@ -331,7 +329,7 @@ export function renderSessions(model: RenderModel, theme?: SessionsTheme): Sessi
     ...(workspaceWidth ? { workspaceStartX: listStartX + listWidth + 1 } : decision.lines.length ? { workspaceStartX: 1 } : {}),
     listWidth,
     listScrollTop: windowedLeft.top,
-    ...(side && card ? { pane: { x: listStartX + listWidth + 1, targets: lines.map((_, row) => pane[row - listStart] ? card.targets.find(Boolean) : undefined) } } : {}),
+    ...(side && card ? { pane: { x: listStartX + listWidth + 1, targets: lines.map((_, row) => pane[row - listStart] ? card.target : undefined) } } : {}),
     ...(footerRow !== undefined ? { footerRow } : {}),
     footerItems: footerRow !== undefined ? footerLayout(model.footer, width, styles, 1, model.footerNotice).items : [],
   };
@@ -369,96 +367,144 @@ function dockRows(bodyRows: number | undefined, expanded: boolean): number {
   return bodyRows >= 3 ? bodyRows - 1 : 0;
 }
 
-/**
- * The selected session's full card, windowed into the dock; none for synthetic header selections. The list
- * keeps the session's only title target, so every dock row is a mouse-only continuation of it.
- */
-function dockedCard(model: RenderModel, width: number, styles: LayoutStyles, rows: number | undefined): ListWindow | undefined {
-  if (rows === 0) return undefined;
-  const inline = renderSessionList(model, width, styles);
-  const title = inline.targets[inline.selectedIndex];
-  if (title?.kind !== "session") return undefined;
-  const span = Array.from({ length: inline.selectedEndIndex - inline.selectedIndex + 1 }, (_, offset) => inline.selectedIndex + offset);
-  const window = inline.panel ? windowPanel(inline, rows, styles)
-    : rows === undefined
-      ? { lines: span.map((index) => inline.lines[index]!), targets: span.map((index) => inline.targets[index]), lineMeta: span.map((index) => inline.lineMeta[index]), selectedIndex: 0, selectedEndIndex: span.length - 1, top: inline.selectedIndex }
-      : windowSelectedCard(inline, rows, styles);
-  return { ...window, targets: window.targets.map((target) => target ? { kind: "session-continuation" as const, id: title.id } : target) };
-}
+interface CardRow { line: string; commands?: KeyRow["hits"] }
+interface SelectedCard { rows: CardRow[]; target: SessionListTarget; panelViewport?: PanelViewport }
 
 /**
- * The selected session's card beside the list: its identity row, then its fields set in columns when the
- * card is wide enough (the work, the message, then the request on its own), with its keys on the last
- * rows. A narrow card, an open panel, Details and a subagent's card keep one reading column.
+ * The selected session's card; none for synthetic header selections. The list keeps the session's only
+ * title target, so every card row is a mouse-only continuation of it. A parent's card is its identity row,
+ * its fields, then its keys on the last rows; an open Answer or Reply panel takes the place of the keys.
+ * `columns` sets the fields side by side when the card is wide enough (the work, the message, then the
+ * request on its own); an open panel, Details and a subagent's card keep one reading column.
  */
-function fleetCard(model: RenderModel, width: number, styles: LayoutStyles, rows: number | undefined): ListWindow | undefined {
+function selectedCard(model: RenderModel, width: number, styles: LayoutStyles, rows: number | undefined, columns = false): SelectedCard | undefined {
   if (rows === 0) return undefined;
-  const session = model.sections.flatMap((section) => section.groups.flatMap((group) => group.sessions)).find((candidate) => candidate.selected);
-  const workspace = session && model.workspace?.session.id === session.id ? model.workspace : undefined;
-  if (!session || session.kind === "subagent" || workspace?.panel || workspace?.evidenceVisible || width < TWO_COLUMN_MIN_WIDTH) {
-    return dockedCard(model, Math.min(width, CARD_MAX_WIDTH), styles, rows);
-  }
-  const head = selectedCardIdentity(session, width, model.width, { ...styles, dim: styles.muted }, model.fleetGrouping === "repo");
+  const siblings = model.sections.flatMap((section) => section.groups.map((group) => group.sessions)).find((sessions) => sessions.some((candidate) => candidate.selected));
+  const session = siblings?.find((candidate) => candidate.selected);
+  if (!session) return undefined;
+  const workspace = model.workspace?.session.id === session.id ? model.workspace : undefined;
+  const panel = workspace?.panel;
+  const child = session.kind === "subagent";
+  if (columns && (child || panel || workspace?.evidenceVisible || width < TWO_COLUMN_MIN_WIDTH)) return selectedCard(model, Math.min(width, CARD_MAX_WIDTH), styles, rows);
+  // Text on the selection plate reads at muted or stronger.
+  const plated = { ...styles, dim: styles.muted };
+  const head = child ? undefined : selectedCardIdentity(session, width, model.width, plated, model.fleetGrouping === "repo");
   // Fields and keys start under the title text, after the stripe and the state glyph.
-  const indent = " ".repeat(head.indent);
-  const top = [head.top, ...(head.metadata ? [`${indent}${head.metadata}`] : [])];
-  const inner = width - head.indent;
-  const keys = workspace ? cardKeyRows(workspace, inner, styles) : [];
-  const bodyRows = rows === undefined ? undefined : Math.max(0, rows - top.length - keys.length);
-  const gap = ` ${styles.dim(glyphs.vertical)} `;
-  const columnCount = width >= THREE_COLUMN_MIN_WIDTH ? 3 : 2;
-  const fields = (fieldWidth: number) => detailFieldSections(session, fieldWidth, styles, { terminalWidth: model.width, now: model.now, ...(bodyRows === undefined ? {} : { saidRows: bodyRows }) });
-  let columnWidth = Math.min(CARD_COLUMN_MAX_WIDTH, Math.floor((inner - (columnCount - 1) * 3) / columnCount));
-  let sections = fields(columnWidth);
-  // A card with nothing said reads as one column at a full reading width.
-  const single = sections.saidStart === sections.lines.length;
-  if (single) {
-    columnWidth = Math.min(inner, CARD_MAX_WIDTH);
-    sections = fields(columnWidth);
-  }
-  const trim = (lines: string[]) => {
-    const kept = [...lines];
-    while (kept.length && !stripAnsi(kept[0]!).trim()) kept.shift();
-    while (kept.length && !stripAnsi(kept.at(-1)!).trim()) kept.pop();
-    return kept;
-  };
-  const part = (from: number, to: number) => trim(sections.lines.slice(from, to).map((field) => field.line));
+  const indent = " ".repeat(head?.indent ?? 2);
+  const inner = Math.max(1, width - indent.length);
+  const keys = workspace && !panel ? cardKeyRows(workspace, inner, plated, !child) : undefined;
+  const keyRows = (keys ?? []).map((row): CardRow => ({ line: `${indent}${truncate(row.line, inner)}`, commands: row.hits.map((hit) => ({ ...hit, x: hit.x + indent.length })) }));
+  const card = (cardRows: CardRow[], panelViewport?: PanelViewport): SelectedCard =>
+    ({ rows: cardRows, target: { kind: "session-continuation", id: session.id }, ...(panelViewport ? { panelViewport } : {}) });
+  const top = head ? [head.top, ...(head.metadata ? [`${indent}${head.metadata}`] : [])] : [];
   const summary = session.ticketSubtitle ?? session.ticketDescription;
-  const measure = Math.min(columnWidth, PROSE_MEASURE);
-  const blocks = workspace ? actionWorkspaceBlocks(workspace, columnWidth, model.now, styles) : [];
-  const request = [
-    ...(summary ? wrapWords(plainAttentionText(summary), measure, measure).map(styles.muted) : []),
-    ...part(0, sections.workStart),
-    ...blocks.flatMap((block) => block.key === "closure" ? block.lines : []),
-    // The ERR field already states the error; guidance adds only what to do about it.
-    ...(workspace?.guidance ? wrapWords(workspace.guidance, measure, measure) : []),
-  ];
-  const work = part(sections.workStart, sections.saidStart);
-  const said = part(sections.saidStart, sections.lines.length);
-  const stacked = (from: string[][]) => from.filter((lines) => lines.length).flatMap((lines, index) => index ? ["", ...lines] : lines);
-  // A request or fault earns its own column when there are three; otherwise it shares the first with the
-  // work. A column taller than the card scrolls by itself; the others stay put.
-  const lead = Boolean(session.attention || session.pendingQuestion || (session.displayStatus === "error" && session.error));
-  const columns = (single ? [stacked([request, work])] : columnCount === 3 && lead && work.length ? [request, work, said] : [stacked([request, work]), said])
-    .filter((lines) => lines.length)
-    .map((lines) => lines.slice(Math.min(model.cardScrollOffset ?? 0, Math.max(0, lines.length - (bodyRows ?? lines.length)))));
-  const height = bodyRows ?? Math.max(0, ...columns.map((lines) => lines.length));
-  const body = Array.from({ length: height }, (_, row) =>
-    `${indent}${columns.map((lines, index) => index === columns.length - 1 ? truncate(lines[row] ?? "", inner - index * (columnWidth + 3)) : pad(lines[row] ?? "", columnWidth)).join(gap)}`.trimEnd());
-  const keyLines = keys.map((row) => `${indent}${row.line}`);
-  const lines = rows === undefined ? [...top, ...body, ...keyLines] : [...top, ...body, ...keyLines].slice(0, rows);
-  const target = { kind: "session-continuation" as const, id: session.id };
-  return {
-    lines,
-    targets: lines.map(() => target),
-    lineMeta: lines.map((_, index) => {
-      const key = keys[index - top.length - body.length];
-      return { ownerId: session.cockpitOwnerId, richTree: false, treeEnd: false, ...(key ? { commands: key.hits.map((hit) => ({ ...hit, x: hit.x + head.indent })) } : {}) };
-    }),
-    selectedIndex: 0,
-    selectedEndIndex: lines.length - 1,
-    top: 0,
-  };
+
+  if (columns) {
+    const bodyRows = rows === undefined ? undefined : Math.max(0, rows - top.length - keyRows.length);
+    const gap = ` ${styles.dim(glyphs.vertical)} `;
+    const columnCount = width >= THREE_COLUMN_MIN_WIDTH ? 3 : 2;
+    const fields = (fieldWidth: number) => detailFieldSections(session, fieldWidth, styles, { terminalWidth: model.width, now: model.now, ...(bodyRows === undefined ? {} : { saidRows: bodyRows }) });
+    let columnWidth = Math.min(CARD_COLUMN_MAX_WIDTH, Math.floor((inner - (columnCount - 1) * 3) / columnCount));
+    let sections = fields(columnWidth);
+    // A card with nothing said reads as one column at a full reading width.
+    const single = sections.saidStart === sections.lines.length;
+    if (single) {
+      columnWidth = Math.min(inner, CARD_MAX_WIDTH);
+      sections = fields(columnWidth);
+    }
+    const trim = (lines: string[]) => {
+      const kept = [...lines];
+      while (kept.length && !stripAnsi(kept[0]!).trim()) kept.shift();
+      while (kept.length && !stripAnsi(kept.at(-1)!).trim()) kept.pop();
+      return kept;
+    };
+    const part = (from: number, to: number) => trim(sections.lines.slice(from, to).map((field) => field.line));
+    const measure = Math.min(columnWidth, PROSE_MEASURE);
+    const request = [
+      ...(summary ? wrapWords(plainAttentionText(summary), measure, measure).map(styles.muted) : []),
+      ...part(0, sections.workStart),
+      ...workspaceClosureLine(session, styles).map((line) => truncate(line, columnWidth)),
+      // The ERR field already states the error; guidance adds only what to do about it.
+      ...(workspace?.guidance ? wrapWords(workspace.guidance, measure, measure) : []),
+    ];
+    const work = part(sections.workStart, sections.saidStart);
+    const said = part(sections.saidStart, sections.lines.length);
+    const stacked = (from: string[][]) => from.filter((lines) => lines.length).flatMap((lines, index) => index ? ["", ...lines] : lines);
+    // A request or fault earns its own column when there are three; otherwise it shares the first with the
+    // work. A column taller than the card scrolls by itself; the others stay put.
+    const lead = Boolean(session.attention || session.pendingQuestion || (session.displayStatus === "error" && session.error));
+    const cells = (single ? [stacked([request, work])] : columnCount === 3 && lead && work.length ? [request, work, said] : [stacked([request, work]), said])
+      .filter((lines) => lines.length)
+      .map((lines) => lines.slice(Math.min(model.cardScrollOffset ?? 0, Math.max(0, lines.length - (bodyRows ?? lines.length)))));
+    const height = bodyRows ?? Math.max(0, ...cells.map((lines) => lines.length));
+    const body = Array.from({ length: height }, (_, row) =>
+      `${indent}${cells.map((lines, index) => index === cells.length - 1 ? truncate(lines[row] ?? "", inner - index * (columnWidth + 3)) : pad(lines[row] ?? "", columnWidth)).join(gap)}`.trimEnd());
+    return card([...[...top, ...body].map((line) => ({ line })), ...keyRows].slice(0, rows));
+  }
+
+  const blocks = workspace ? actionWorkspaceBlocks(workspace, inner, model.now, plated) : [];
+  const block = (...blockKeys: WorkspaceBlock["key"][]) => blocks.flatMap((candidate) => blockKeys.includes(candidate.key) ? candidate.lines : []);
+  const full = activeParent(session);
+  const childCard = child && Boolean(session.workflow || session.lens);
+  const fieldOptions = { terminalWidth: model.width, now: model.now, replying: Boolean(panel) };
+  const fields = full && !model.compactRows
+    ? [...(summary ? wrapWords(plainAttentionText(summary), inner, inner).map(plated.muted) : []),
+      ...detailFieldLines(session, inner, plated, { ...fieldOptions, hideQuestion: panel?.kind === "answer" }).map((field) => field.line)]
+    // A child that runs a workflow shows its own field card, which already holds its request and receipt.
+    : childCard ? detailFieldLines(session, inner, plated, fieldOptions).map((field) => field.line) : [];
+  const body = [...fields, ...[
+    ...block(...(full || childCard ? ["closure" as const] : ["closure" as const, "request" as const, "receipt" as const, "task" as const])),
+    // A parent's ERR field already states the error; guidance adds only what to do about it.
+    ...(full ? (workspace?.guidance ? wrapWords(workspace.guidance, inner, inner) : []) : block("guidance")),
+  ].map((line) => truncate(line, inner))];
+  // Details: the card above already shows the stepper or run, the count and DOING, so of the workflow block only its step line is new.
+  const details = workspace?.evidenceVisible ? [
+    ...blocks.flatMap((candidate) => candidate.key === "identity" ? candidate.lines.slice(1, -1) : candidate.key === "workflow" ? candidate.lines.slice(0, candidate.stepLines ?? 0) : candidate.key === "lifecycle" ? candidate.lines : []),
+    ...block("evidence"),
+  ].map((line) => truncate(line, inner)) : [];
+
+  if (!head) {
+    // A subagent's card is its micro row with its fields under it, without a plate; its keys stay in view as it scrolls.
+    const title = { line: renderSessionRow(session, width, plated, { board: false, repoMode: false, terminalWidth: model.width, childLast: lastChild(session, siblings!), gutterColumn: false }) };
+    const indented = (lines: string[]) => lines.map((line) => ({ line: `${indent}${line}` }));
+    if (rows === undefined) return card([title, ...indented(body), ...keyRows, ...indented(details)]);
+    const kept = keyRows[0]?.commands?.length && rows > 1 ? [keyRows[0]] : [];
+    const rest = [...indented(body), ...(kept.length ? keyRows.slice(1) : keyRows), ...indented(details)];
+    const room = Math.max(0, rows - 1 - kept.length);
+    const offset = Math.min(model.cardScrollOffset ?? 0, Math.max(0, rest.length - room));
+    return card([title, ...rest.slice(offset, offset + room), ...kept]);
+  }
+
+  // The card is a panel: its fields scroll between the identity rows and the keys. An open Answer or Reply
+  // panel follows the fields, which give way from their end when the pane is short.
+  const context = [...body, ...details];
+  if (panel && model.height) {
+    const own = renderFocusedPanel("", panel, width, undefined, plated, indent).lines.length;
+    context.length = Math.min(context.length, Math.max(0, model.height - 3 - own - (head.metadata ? 1 : 0)));
+  }
+  const receipt = panel && session.deliveryResult ? plainAttentionText(session.deliveryResult) : undefined;
+  if (receipt) {
+    const shown = stripAnsi(truncate(receipt, inner)).trim();
+    const index = context.findIndex((line) => stripAnsi(line).trim() === shown);
+    if (index >= 0) context.splice(index, 1);
+  }
+  // A rule sets the question or reply apart from the context kept above it.
+  if (panel && context.length) {
+    const ruleHead = panel.kind === "answer" ? `${plated.dim(glyphs.horizontal.repeat(2))} ${plated.warning("ASK")} ` : "";
+    context.push(`${ruleHead}${plated.dim(glyphs.horizontal.repeat(Math.max(0, inner - displayWidth(ruleHead))))}`);
+  }
+  const content = panel
+    ? { ...panel, body: [...context, ...panel.body],
+      hangingIndents: [...context.map(() => 0), ...(panel.hangingIndents ?? panel.body.map(() => 0))],
+      focusRows: panel.focusRows?.map((index) => index + context.length), clipRows: panel.clipRows?.map((index) => index + context.length), proseFrom: context.length }
+    : { body: context.length ? context : [""], keyLine: keys?.filter((row) => row.plain).map((row) => row.plain).join("\n") ?? "Enter Open in Pi", offset: model.cardScrollOffset ?? 0 };
+  const rendered = renderFocusedPanel("", content, width, rows === undefined ? undefined : rows - (head.metadata ? 1 : 0), plated, indent, receipt ? [plated.accent(receipt)] : []);
+  if (rendered.fallback) return card([{ line: rendered.lines[0]!, commands: [{ x: 0, width: 16, commandId: `action:${session.id}:open` }] }], rendered.panelViewport);
+  const stripe = cardStripe(head.tone);
+  const lines = [...top, ...rendered.lines.slice(1).map((line) => `${stripe}${sliceByColumn(line, 1, width)}`)];
+  if (head.metadata) lines[1] = `${stripe}${sliceByColumn(lines[1]!, 1, width)}`;
+  const firstKey = lines.length - keyRows.length;
+  return card(lines.map((line, index) => index >= firstKey ? { line, commands: keyRows[index - firstKey]!.commands } : { line }), rendered.panelViewport);
 }
 
 function renderAttentionAnnouncement(
@@ -843,11 +889,14 @@ function renderPinnedDecisionStrip(workspace: RenderWorkspace, width: number, ro
     : { lines: [rendered.lines[index]!], targets: [primaryId] };
 }
 
-type AdaptiveRowShape = "full-parent" | "single-parent" | "micro-child";
+/** Active parents render as modules or board cards; Backlog and Archived parents and subagents stay one line. */
+function activeParent(session: RenderSession): boolean {
+  return session.kind !== "subagent" && session.section === "active";
+}
 
-function adaptiveRowShape(session: RenderSession): AdaptiveRowShape {
-  if (session.kind === "subagent") return "micro-child";
-  return session.section === "active" ? "full-parent" : "single-parent";
+/** A subagent row closes its parent's branch when no later sibling shares the parent. */
+function lastChild(session: RenderSession, siblings: RenderSession[]): boolean {
+  return session.kind === "subagent" && !siblings.slice(siblings.indexOf(session) + 1).some((candidate) => candidate.kind === "subagent" && candidate.parentId === session.parentId);
 }
 
 interface SessionLineMeta {
@@ -856,7 +905,6 @@ interface SessionLineMeta {
   tier?: CockpitTier;
   richTree: boolean;
   treeEnd: boolean;
-  commands?: { x: number; width: number; commandId: string }[];
   /** This row is a module's stepper line, which names the workflow step. */
   stepper?: true;
   /** A title row drawn without its step short: the same row with it, for when windowing drops the stepper line. */
@@ -874,9 +922,8 @@ interface SessionListContent {
   continuationPriorities: Map<number, number>;
   contextIndexes: Map<number, number[]>;
   priorityIndexes?: number[];
-  panel?: { bodyStart: number; content: NonNullable<RenderWorkspace["panel"]>; width: number; indent: string; retainedText?: string; frame?: { focused: boolean; metadata?: string; tone: (text: string) => string; keys?: ReturnType<typeof cardKeyRows> } };
-  framedCard?: NonNullable<SessionListContent["panel"]>;
-  cardScrollOffset?: number;
+  /** The fleet scrolls a selection taller than the list (the release cue) by this many rows. */
+  spanScroll?: number;
 }
 
 /** The selected fleet module: a tone stripe down its left edge on the selection plate. */
@@ -927,12 +974,8 @@ function selectedCardIdentity(session: RenderSession, width: number, terminalWid
  */
 type ListRung = "whole" | "brief" | "line" | "dense";
 
-/**
- * `docked` renders the selected fleet session like every other row; its card then docks in a fixed strip
- * below the list, so moving the selection never moves rows. `spaced` puts a blank row between fleet and pin
- * modules in a group; Archived rows stay packed.
- */
-function renderSessionList(model: RenderModel, width: number, styles: LayoutStyles, rung: ListRung = "line", docked = false, spaced = false): SessionListContent {
+/** `spaced` puts a blank row between fleet and pin modules in a group; Archived rows stay packed. */
+function renderSessionList(model: RenderModel, width: number, styles: LayoutStyles, rung: ListRung, spaced = false): SessionListContent {
   const dense = rung === "dense";
   if (model.noMatches) {
     const lines = noMatchListLines(width, model, styles);
@@ -948,15 +991,17 @@ function renderSessionList(model: RenderModel, width: number, styles: LayoutStyl
   }
 
   const board = model.grouping === "stage";
+  // The no-pin fleet docks the selected session's card outside the list, so its row keeps its module shape.
+  const docked = !board && !model.pinMode && !model.empty;
   const visibleSessions = model.sections.flatMap((section) => section.groups.flatMap((group) => group.sessions));
   const selectedOwnerId = visibleSessions.find((session) => session.selected)?.cockpitOwnerId;
   // Tree gutters are board-only; fleet cards group their lines with surfaces.
   const richOwners = new Set<string>();
   if (board && model.width >= 100) {
     for (const session of visibleSessions) {
-      if (adaptiveRowShape(session) !== "full-parent") continue;
+      if (!activeParent(session)) continue;
       const hasVisibleChild = visibleSessions.some((candidate) => candidate.kind === "subagent" && candidate.cockpitOwnerId === session.cockpitOwnerId);
-      if (hasVisibleChild || adaptiveCardLines(session, Math.max(0, width - 3), styles, board, model.width).length > 0) richOwners.add(session.cockpitOwnerId);
+      if (hasVisibleChild || boardCardLines(session, Math.max(0, width - 3), styles, model.width).length > 0) richOwners.add(session.cockpitOwnerId);
     }
   }
   // Beside the card, fleet modules wrap their status like pin rows.
@@ -969,7 +1014,6 @@ function renderSessionList(model: RenderModel, width: number, styles: LayoutStyl
   const priorityIndexes: number[] = [];
   let selectedIndex = -1;
   let selectedEndIndex = -1;
-  let panel: SessionListContent["panel"];
   const pushLine = (line: string, target?: SessionListTarget, owner?: RenderSession, meta?: SessionLineMeta) => {
     lines.push(line);
     targets.push(target);
@@ -983,32 +1027,18 @@ function renderSessionList(model: RenderModel, width: number, styles: LayoutStyl
   let gridWorkflow: WorkflowRuntimeSnapshot | undefined;
   const gridGap = model.width <= NARROW_LAYOUT_MAX_WIDTH ? " " : "  ";
   const shortRows = !board && model.width < 100 && model.height !== undefined && model.height > 0 && model.height < SHORT_FLEET_HEIGHT;
-  const pushRow = (session: RenderSession, siblings: RenderSession[], index: number, context: number[] = []) => {
+  const pushRow = (session: RenderSession, siblings: RenderSession[], context: number[]) => {
     // Text on the selection plate reads at muted or stronger.
     const rowStyles = session.cockpitOwnerId === selectedOwnerId ? { ...styles, dim: styles.muted } : styles;
     if (session.selected) selectedIndex = lines.length;
-    const shape = adaptiveRowShape(session);
-    const childLast = shape === "micro-child"
-      ? !siblings.slice(index + 1).some((candidate) => candidate.kind === "subagent" && candidate.parentId === session.parentId)
-      : false;
     // Only board trees draw gutters; fleet and pin lists keep one shape, so pinning never shifts a row.
     const gutterColumn = board && model.width >= 100;
-    const titleFirst = !board && shape === "full-parent";
-    const inbox = !board && !model.pinMode;
+    // Fleet and pin parents are modules: a title row, then status lines.
+    const module = !board && activeParent(session);
     // Fleet and pin rows name their own step; only board rows sit under a shared grid.
     const cell = board ? fleetWorkflowCell(session, rowStyles, gridWorkflow, gridGap) : undefined;
-    const workspace = session.selected && model.workspace?.session.id === session.id ? model.workspace : undefined;
-    const frame = inbox && session.selected && shape !== "micro-child" && !docked
-      ? selectedCardIdentity(session, width, model.width, rowStyles, model.fleetGrouping === "repo") : undefined;
-    const indent = frame ? " ".repeat(frame.indent) : gutterColumn ? "   " : "  ";
-    const contentWidth = Math.max(1, width - indent.length);
     const rowStart = lines.length;
-    let keyRows: ReturnType<typeof cardKeyRows> | undefined;
-    let keyStart = -1;
-    const inline = inbox && session.selected && !docked;
-    const oneLine = titleFirst && (shortRows || (dense && (docked || session.cockpitOwnerId !== selectedOwnerId))) && !inline;
-    // Fleet and pin parents are modules; only an inline selected card replaces its module with the full card.
-    const card = titleFirst && !inline;
+    const oneLine = module && (shortRows || (dense && (docked || session.cockpitOwnerId !== selectedOwnerId)));
     // A request reads whole while rows allow, then cut to two lines, then by its name on one line.
     const wrap = oneLine || !wrapping || !moduleTier(session.cockpitTier) ? undefined
       : rung === "whole" ? WHOLE_STATUS : rung === "brief" ? BRIEF_STATUS : undefined;
@@ -1017,112 +1047,23 @@ function renderSessionList(model: RenderModel, width: number, styles: LayoutStyl
     const detailIndent = gutterColumn ? 5 : 4;
     const plated = rowStyles !== styles;
     const rosterOptions = { meter: true, wrap, receipt: !model.pinMode };
-    const details = !frame && card && !oneLine && (!model.compactRows || model.pinMode)
-      ? memoRow(styles, session, ["roster", width - detailIndent, plated, rosterOptions], () => rosterLines(session, Math.max(1, width - detailIndent), rowStyles, rosterOptions)) : [];
-    const rowOptions = { board, repoMode: model.fleetGrouping === "repo" && !board, terminalWidth: model.width, childLast, gutterColumn, titleFirst, oneLine: oneLine || card, card, workflowCell: cell };
+    const details = module && !oneLine && (!model.compactRows || model.pinMode)
+      ? memoRow(styles, session, ["roster", width - detailIndent, plated, rosterOptions], () => rosterLines(session, Math.max(1, width - detailIndent), rowStyles, rosterOptions))
+      // A board card: its ticket, receipt and run or stepper recap.
+      : board && activeParent(session) && !model.compactRows ? boardCardLines(session, Math.max(1, width - (gutterColumn ? 3 : 2)), rowStyles, model.width) : [];
+    const rowOptions = { board, repoMode: model.fleetGrouping === "repo" && !board, terminalWidth: model.width, childLast: lastChild(session, siblings), gutterColumn, module, workflowCell: cell };
     const titleRow = (options: SessionRowOptions) => memoRow(styles, session, ["row", width, plated, options], () => renderSessionRow(session, width, rowStyles, options));
     const stepped = details.some((detail) => detail.stepper);
-    const row = titleRow({ ...rowOptions, stepNamed: stepped });
-    pushLine(frame?.top ?? row, { kind: "session", id: session.id }, session);
+    pushLine(titleRow({ ...rowOptions, stepNamed: stepped }), { kind: "session", id: session.id }, session);
     if (stepped) lineMeta[lines.length - 1]!.titleWithStep = titleRow(rowOptions);
     contextIndexes.set(lines.length - 1, context);
-    const pushDetail = (indent: number, detail: FieldLine) => {
-      pushLine(`${" ".repeat(indent)}${detail.line}`, { kind: "session-continuation", id: session.id }, session);
+    for (const detail of details) {
+      pushLine(`${module ? " ".repeat(detailIndent) : styles.border(gutterColumn ? "   " : "  ")}${detail.line}`, { kind: "session-continuation", id: session.id }, session);
       if (detail.stepper) lineMeta[lines.length - 1]!.stepper = true;
       continuationPriorities.set(lines.length - 1, detail.priority);
-    };
-    if (frame?.metadata) {
-      pushLine(`${indent}${frame.metadata}`, { kind: "session-continuation", id: session.id }, session);
-      continuationPriorities.set(lines.length - 1, -1);
-    } else if (frame) {
-      // The card's title row carries everything the metadata line would show.
-    } else for (const detail of details) pushDetail(detailIndent, detail);
-    // A selected child that runs a workflow shows its own field card under its micro row, without a plate.
-    const childCard = inline && shape === "micro-child" && Boolean(session.workflow || session.lens);
-    if (childCard) {
-      const replying = model.workspace?.session.id === session.id && Boolean(model.workspace.panel);
-      for (const field of detailFieldLines(session, contentWidth, rowStyles, { terminalWidth: model.width, now: model.now, replying })) {
-        pushLine(`${indent}${field.line}`, { kind: "session-continuation", id: session.id }, session);
-        continuationPriorities.set(lines.length - 1, field.priority);
-      }
     }
-    if (shape === "full-parent" && !model.compactRows && !oneLine && !card) {
-      const hideFocusedQuestion = session.selected && model.workspace?.session.id === session.id && model.workspace.panel?.kind === "answer";
-      const replying = session.selected && model.workspace?.session.id === session.id && Boolean(model.workspace.panel);
-      for (const continuation of adaptiveCardLines(session, contentWidth, rowStyles, board, model.width, inbox, hideFocusedQuestion, model.now, replying)) {
-        pushLine(`${frame ? indent : styles.border(indent)}${continuation.line}`, { kind: "session-continuation", id: session.id }, session);
-        continuationPriorities.set(lines.length - 1, continuation.priority);
-      }
-    }
-    if (inline && model.workspace?.session.id === session.id) {
-      const workspace = model.workspace;
-      const append = (line: string) => pushLine(`${indent}${truncate(line, contentWidth)}`, { kind: "session-continuation", id: session.id }, session);
-      const blocks = actionWorkspaceBlocks(workspace, contentWidth, model.now, rowStyles);
-      for (const block of blocks) {
-        // A child's field card already shows its request and receipt, and DOING replaces its launch task.
-        if (["closure", "guidance"].includes(block.key) || (shape !== "full-parent" && !childCard && ["request", "receipt", "task"].includes(block.key))) {
-          // The card's ERR field already states the error; guidance adds only what to do about it.
-          const lines = block.key === "guidance" && shape === "full-parent" ? (workspace.guidance ? wrapWords(workspace.guidance, contentWidth, contentWidth) : []) : block.lines;
-          for (const line of lines) append(line);
-        }
-      }
-      if (!workspace.panel) {
-        keyRows = cardKeyRows(workspace, contentWidth, rowStyles, Boolean(frame));
-        keyStart = lines.length;
-        for (const keys of keyRows) {
-          append(keys.line);
-          lineMeta[lines.length - 1]!.commands = keys.hits.map(hit => ({ ...hit, x: hit.x + indent.length }));
-        }
-      }
-      if (workspace.evidenceVisible) {
-        for (const block of blocks) {
-          // The card above already shows the stepper or run, the count and DOING: of the workflow block only its step line is new here.
-          const detail = block.key === "identity" ? block.lines.slice(1, -1) : block.key === "workflow" ? block.lines.slice(0, block.stepLines ?? 0) : block.key === "lifecycle" ? block.lines : [];
-          for (const line of detail) append(line);
-        }
-        for (const line of workspaceEvidenceLines(workspace, contentWidth, model.now, rowStyles)) append(line);
-      }
-      if (workspace.panel) {
-        const bodyStart = lines.length;
-        for (const line of workspace.panel.body) append(typeof line === "string" ? line : renderCursorValue(line.value, line.cursor, Math.max(1, width - indent.length), "start"));
-        for (const line of workspace.panel.keyLine.split("\n")) append(line);
-        panel = { bodyStart, content: workspace.panel, width, indent,
-          ...(workspace.session.deliveryResult ? { retainedText: plainAttentionText(workspace.session.deliveryResult) } : {}) };
-      }
-    }
-    if (frame) {
-      const bodyStart = rowStart + (frame.metadata ? 2 : 1);
-      const prefix = lines.slice(bodyStart, panel?.bodyStart ?? lines.length).flatMap((line, index) => {
-        const originalIndex = bodyStart + index;
-        return keyStart >= 0 && originalIndex >= keyStart && originalIndex < keyStart + (keyRows?.length ?? 0) ? [] : [sliceByColumn(line, indent.length, width)];
-      });
-      const focused = workspace?.panel;
-      // The panel's own rows come first: context above it gives way from its end when the pane is short.
-      if (focused && model.height) {
-        const own = renderFocusedPanel("", [], focused, width, undefined, rowStyles, indent).lines.length;
-        const room = Math.max(0, model.height - 3 - own - (frame.metadata ? 1 : 0));
-        if (prefix.length > room) prefix.length = room;
-      }
-      if (focused && session.deliveryResult) {
-        const receipt = stripAnsi(truncate(plainAttentionText(session.deliveryResult), contentWidth)).trim();
-        const index = prefix.findIndex(line => stripAnsi(line).trim() === receipt);
-        if (index >= 0) prefix.splice(index, 1);
-      }
-      // A rule sets the question or reply apart from the context kept above it.
-      if (focused && prefix.length) {
-        const head = focused.kind === "answer" ? `${rowStyles.dim(glyphs.horizontal.repeat(2))} ${rowStyles.warning("ASK")} ` : "";
-        prefix.push(`${head}${rowStyles.dim(glyphs.horizontal.repeat(Math.max(0, contentWidth - displayWidth(head))))}`);
-      }
-      panel = { bodyStart, width, indent, frame: { focused: Boolean(workspace?.panel), metadata: frame.metadata, tone: frame.tone, keys: keyRows },
-        content: focused ? { ...focused, body: [...prefix, ...focused.body],
-          hangingIndents: [...prefix.map(() => 0), ...(focused.hangingIndents ?? focused.body.map(() => 0))],
-          focusRows: focused.focusRows?.map(index => index + prefix.length), clipRows: focused.clipRows?.map(index => index + prefix.length), proseFrom: prefix.length }
-          : { body: prefix.length ? prefix : [""], keyLine: keyRows?.filter(row => row.plain).map(row => row.plain).join("\n") ?? "Enter Open in Pi", offset: model.cardScrollOffset ?? 0 },
-        ...(focused && session.deliveryResult ? { retainedText: plainAttentionText(session.deliveryResult) } : {}) };
-      for (let index = rowStart; index < lines.length; index++) lineMeta[index] = { ...lineMeta[index]!, richTree: false };
-    }
-    if (docked && inbox && session.selected) {
-      // The docked selection keeps its module's rows and only gains the card's stripe.
+    if (docked && session.selected) {
+      // The selection keeps its module's rows and only gains the card's stripe.
       const stripe = cardStripe(selectionTone(session, rowStyles));
       for (let index = rowStart; index < lines.length; index++) lines[index] = `${stripe}${sliceByColumn(lines[index]!, 1, width)}`;
     }
@@ -1181,7 +1122,7 @@ function renderSessionList(model: RenderModel, width: number, styles: LayoutStyl
     const sectionOwnerIds = [...new Set(section.groups.flatMap((group) => group.sessions.map((session) => session.cockpitOwnerId)))];
     pushLine(
       board
-        ? sectionHeader(headingTitle, gridWorkflow ? [headingRight, styles.muted(workflowGridHeader(gridWorkflow, gridGap))].filter(Boolean).join("  ") : headingRight, width, styles, section.collapsible ? section.collapsed : undefined, section.selected, "active", false, true)
+        ? laneHeader(headingTitle, gridWorkflow ? [headingRight, styles.muted(workflowGridHeader(gridWorkflow, gridGap))].filter(Boolean).join("  ") : headingRight, width, styles, section.collapsible ? section.collapsed : undefined, section.selected)
         : fleetSectionHeader(section.title, section.repoKey === undefined && section.cockpitTier ? section.sessionsTotal : undefined, headingRight, width, styles, section.collapsible ? section.collapsed : undefined, section.selected, section.cockpitTier, tierIcon),
       headerTarget,
       undefined,
@@ -1200,7 +1141,7 @@ function renderSessionList(model: RenderModel, width: number, styles: LayoutStyl
       const context = [sectionHeadingIndex, ...(groupHeadingIndex === undefined ? [] : [groupHeadingIndex])];
       for (const [index, session] of group.sessions.entries()) {
         if (spaced && !board && index > 0 && session.kind !== "subagent" && moduleTier(session.cockpitTier)) pushLine("");
-        pushRow(session, group.sessions, index, context);
+        pushRow(session, group.sessions, context);
       }
     }
     if (section.cockpitTier === "needs-you") pushReleaseCue();
@@ -1235,22 +1176,8 @@ function renderSessionList(model: RenderModel, width: number, styles: LayoutStyl
     const meta = lineMeta[index];
     if (meta) meta.treeEnd = true;
   }
-  const result: SessionListContent = { lines, targets, lineMeta, panel, docked, ...(!board && !model.pinMode ? { cardScrollOffset: model.cardScrollOffset ?? 0 } : {}), ...(selectedOwnerId ? { selectedOwnerId } : {}), selectedIndex, selectedEndIndex, continuationPriorities, contextIndexes,
+  return { lines, targets, lineMeta, docked, ...(!board && !model.pinMode ? { spanScroll: model.cardScrollOffset ?? 0 } : {}), ...(selectedOwnerId ? { selectedOwnerId } : {}), selectedIndex, selectedEndIndex, continuationPriorities, contextIndexes,
     ...(priorityIndexes.length ? { priorityIndexes } : {}) };
-  if (panel?.frame && !panel.frame.focused) {
-    const rendered = windowPanel(result, undefined, styles);
-    const delta = rendered.lines.length - (selectedEndIndex - selectedIndex + 1);
-    const shift = (index: number) => index > selectedEndIndex ? index + delta : index;
-    return { ...result, panel: undefined, framedCard: panel,
-      lines: [...lines.slice(0, selectedIndex), ...rendered.lines, ...lines.slice(selectedEndIndex + 1)],
-      targets: [...targets.slice(0, selectedIndex), ...rendered.targets, ...targets.slice(selectedEndIndex + 1)],
-      lineMeta: [...lineMeta.slice(0, selectedIndex), ...rendered.lineMeta, ...lineMeta.slice(selectedEndIndex + 1)],
-      selectedEndIndex: selectedEndIndex + delta,
-      continuationPriorities: new Map([...continuationPriorities].filter(([index]) => index < selectedIndex || index > selectedEndIndex).map(([index, priority]): [number, number] => [shift(index), priority]).concat([[selectedIndex + 1, -1]])),
-      contextIndexes: new Map([...contextIndexes].filter(([index]) => index <= selectedIndex || index > selectedEndIndex).map(([index, context]) => [shift(index), context.map(shift)])),
-      priorityIndexes: priorityIndexes.map(shift) };
-  }
-  return result;
 }
 
 /**
@@ -1316,7 +1243,6 @@ function boardHiddenSummary(model: RenderModel, width: number, styles: LayoutSty
 }
 
 interface ListWindow {
-  panelViewport?: PanelViewport;
   lines: string[];
   targets: (SessionListTarget | undefined)[];
   lineMeta: (SessionLineMeta | undefined)[];
@@ -1325,37 +1251,103 @@ interface ListWindow {
   top: number;
 }
 
+/** A window over the list: each row is a source index, or a string for a row with no target, such as a `more` indicator. */
+function pickRows(list: SessionListContent, rows: (number | string)[], selected: number, selectedEnd: number, top: number): ListWindow {
+  const pick = <T>(from: (index: number) => T, text: (line: string) => T) => rows.map((row) => typeof row === "string" ? text(row) : from(row));
+  return {
+    lines: pick((index) => list.lines[index] ?? "", (line) => line),
+    targets: pick((index) => list.targets[index], () => undefined),
+    lineMeta: pick((index) => list.lineMeta[index], () => undefined),
+    selectedIndex: rows.indexOf(selected),
+    selectedEndIndex: rows.indexOf(selectedEnd),
+    top,
+  };
+}
+
+const moreRows = (count: number, arrow: string, styles: LayoutStyles): string[] => count ? [styles.muted(`${arrow} ${count} more`)] : [];
+
 function windowList(list: SessionListContent, capacity: number, scrollTop: number, styles: LayoutStyles): ListWindow {
-  const safeCapacity = Math.max(1, capacity);
-  if (list.panel) {
-    const full = windowPanel(list, undefined, styles);
-    const replacedLength = list.selectedEndIndex - list.selectedIndex + 1;
-    if (list.lines.length - replacedLength + full.lines.length > safeCapacity) return windowPanel(list, safeCapacity, styles);
-    return { ...full, lines: [...list.lines.slice(0, list.selectedIndex), ...full.lines, ...list.lines.slice(list.selectedEndIndex + 1)],
-      targets: [...list.targets.slice(0, list.selectedIndex), ...full.targets, ...list.targets.slice(list.selectedEndIndex + 1)],
-      lineMeta: [...list.lineMeta.slice(0, list.selectedIndex), ...full.lineMeta, ...list.lineMeta.slice(list.selectedEndIndex + 1)],
-      selectedIndex: list.selectedIndex, selectedEndIndex: list.selectedIndex + full.lines.length - 1, top: 0 };
-  }
-  if (list.lines.length <= safeCapacity) return { ...list, top: 0 };
+  capacity = Math.max(1, capacity);
+  if (list.lines.length <= capacity) return { ...list, top: 0 };
   if (list.selectedIndex < 0) {
-    const chosen = new Set((list.priorityIndexes ?? []).slice(0, safeCapacity));
+    const chosen = new Set((list.priorityIndexes ?? []).slice(0, capacity));
     const tierHeadings = list.lineMeta.flatMap((meta, index) => meta?.sectionOwnerIds ? [index] : []);
     const usefulRows = list.lines.flatMap((line, index) => displayWidth(line) > 0 ? [index] : []);
     for (const index of [...tierHeadings, ...usefulRows]) {
-      if (chosen.size >= safeCapacity) break;
+      if (chosen.size >= capacity) break;
       chosen.add(index);
     }
     const indexes = [...chosen].sort((left, right) => left - right);
-    return {
-      lines: indexes.map((index) => list.lines[index] ?? ""),
-      targets: indexes.map((index) => list.targets[index]),
-      lineMeta: indexes.map((index) => list.lineMeta[index]),
-      selectedIndex: -1,
-      selectedEndIndex: -1,
-      top: indexes[0] ?? 0,
-    };
+    return pickRows(list, indexes, -1, -1, indexes[0] ?? 0);
   }
-  return windowFilledSelectedSpan(list, safeCapacity, scrollTop, styles);
+  // A docked list gives every module the same detail budget, including the selected one.
+  const selectedLength = list.docked ? 1 : list.selectedEndIndex - list.selectedIndex + 1;
+  if (selectedLength >= capacity) return windowSelectedSpan(list, capacity, styles);
+  const span = Array.from({ length: selectedLength }, (_, offset) => list.selectedIndex + offset);
+
+  // The archive disclosure row windows like a title so an overflowing list still offers older archived trees.
+  const titles = (keep: (index: number) => boolean) => list.targets.flatMap((target, index) => (target?.kind === "session" || target?.kind === "archive-disclosure") && keep(index) ? [index] : []);
+  // A selected heading is already in the selected span; it must not repeat as another row's context.
+  const contextOf = (index: number) => (list.contextIndexes.get(index) ?? []).filter((context) => context < list.selectedIndex || context > list.selectedEndIndex);
+  const beforeIndexes = titles((index) => index < list.selectedIndex);
+  const afterIndexes = titles((index) => index > list.selectedEndIndex);
+  // The most titles that fit with their headings: balanced around the selection, then nearest the last scroll position.
+  const titleLimit = capacity - selectedLength;
+  let best: { before: number; after: number; distance: number; contexts: Set<number> } | undefined;
+  const beforeContexts = new Set(contextOf(list.selectedIndex));
+  for (let before = 0; before <= Math.min(beforeIndexes.length, titleLimit); before += 1) {
+    if (before) for (const contextIndex of contextOf(beforeIndexes.at(-before)!)) beforeContexts.add(contextIndex);
+    const contexts = new Set(beforeContexts);
+    for (let after = 0; after <= Math.min(afterIndexes.length, titleLimit - before); after += 1) {
+      if (after) for (const contextIndex of contextOf(afterIndexes[after - 1]!)) contexts.add(contextIndex);
+      if (selectedLength + before + after + contexts.size > capacity) continue;
+      const distance = Math.abs((before ? beforeIndexes.at(-before)! : list.selectedIndex) - scrollTop);
+      const shown = before + after;
+      const bestShown = (best?.before ?? 0) + (best?.after ?? 0);
+      const balance = Math.abs(before - after);
+      const bestBalance = best ? Math.abs(best.before - best.after) : Number.POSITIVE_INFINITY;
+      if (!best || shown > bestShown || (shown === bestShown && balance < bestBalance) || (shown === bestShown && balance === bestBalance && distance < best.distance)) {
+        best = { before, after, distance, contexts: new Set(contexts) };
+      }
+    }
+  }
+  if (!best) {
+    const context = (list.contextIndexes.get(list.selectedIndex) ?? []).slice(-titleLimit);
+    return pickRows(list, [...context.map((index) => list.lines[index] ?? ""), ...span], span[0]!, span.at(-1)!, context[0] ?? list.selectedIndex);
+  }
+
+  const shownBefore = beforeIndexes.slice(beforeIndexes.length - best.before);
+  const shownAfter = afterIndexes.slice(0, best.after);
+  const hiddenBefore = beforeIndexes.length - shownBefore.length;
+  const hiddenAfter = afterIndexes.length - shownAfter.length;
+  let remaining = capacity - selectedLength - shownBefore.length - shownAfter.length - best.contexts.size;
+  // With one spare row and titles hidden on both sides, the side hiding more gets the indicator.
+  const beforeIndicator = remaining > 0 && hiddenBefore > 0 && (remaining > 1 || hiddenBefore >= hiddenAfter);
+  const afterIndicator = remaining > (beforeIndicator ? 1 : 0) && hiddenAfter > 0;
+  remaining -= Number(beforeIndicator) + Number(afterIndicator);
+
+  const continuationCandidates = [...shownBefore, ...(list.docked ? [list.selectedIndex] : []), ...shownAfter].flatMap((ownerIndex) => {
+    const distance = ownerIndex < list.selectedIndex ? list.selectedIndex - ownerIndex : ownerIndex - list.selectedEndIndex;
+    const candidates: { index: number; distance: number; priority: number }[] = [];
+    for (let index = ownerIndex + 1; list.continuationPriorities.has(index); index += 1) candidates.push({ index, distance, priority: list.continuationPriorities.get(index)! });
+    return candidates;
+  // Requests and faults first, then live work and quiet notes; docked roster allocation stays independent of selection.
+  }).sort((a, b) => Math.min(a.priority, 2) - Math.min(b.priority, 2) || (list.docked ? 0 : a.distance - b.distance) || a.priority - b.priority || a.index - b.index);
+  const keptContinuations = new Set(continuationCandidates.slice(0, remaining).map((candidate) => candidate.index));
+  const emittedContexts = new Set<number>();
+  const rowsForTitle = (titleIndex: number) => {
+    const rows = contextOf(titleIndex).filter((index) => !emittedContexts.has(index));
+    for (const index of rows) emittedContexts.add(index);
+    if (titleIndex === list.selectedIndex && !list.docked) return [...rows, ...span];
+    rows.push(titleIndex);
+    for (let index = titleIndex + 1; list.continuationPriorities.has(index); index += 1) if (keptContinuations.has(index)) rows.push(index);
+    return rows;
+  };
+  const before = shownBefore.flatMap(rowsForTitle);
+  const selectedRows = rowsForTitle(list.selectedIndex);
+  const sourceRows = [...before, ...selectedRows, ...shownAfter.flatMap(rowsForTitle)];
+  return pickRows(list, [...moreRows(beforeIndicator ? hiddenBefore : 0, glyphs.up, styles), ...sourceRows, ...moreRows(afterIndicator ? hiddenAfter : 0, glyphs.down, styles)],
+    list.selectedIndex, selectedRows.at(-1)!, sourceRows[0] ?? list.selectedIndex);
 }
 
 /** A line cut after the card's stripe still opens in the stripe's color; reset it before the first cell. */
@@ -1367,245 +1359,27 @@ function cardStripe(tone: (text: string) => string): string {
   return selectionMarker(tone(glyphs.selected));
 }
 
-function windowPanel(list: SessionListContent, capacity: number | undefined, styles: LayoutStyles): ListWindow {
-  const panel = list.panel!;
-  const context = panel.frame ? [] : list.lines.slice(list.selectedIndex + 1, panel.bodyStart);
-  const retainedLine = panel.retainedText
-    ? stripAnsi(truncate(panel.retainedText, Math.max(1, panel.width - panel.indent.length)))
-    : undefined;
-  const optionalContext = retainedLine ? context.filter((line) => stripAnsi(line).trim() !== retainedLine) : context;
-  const retained = panel.retainedText ? [styles.accent(panel.retainedText)] : [];
-  const rendered = renderFocusedPanel(list.lines[list.selectedIndex]!, optionalContext, panel.content,
-    panel.width, capacity === undefined ? undefined : capacity - (panel.frame?.metadata ? 1 : 0), styles, panel.indent, retained);
-  if (panel.frame && !rendered.fallback) {
-    rendered.lines[0] = list.lines[list.selectedIndex]!;
-    if (panel.frame.metadata) rendered.lines.splice(1, 0, panel.indent + panel.frame.metadata);
-    const stripe = cardStripe(panel.frame.tone);
-    rendered.lines = rendered.lines.map((line, index) => index ? `${stripe}${sliceByColumn(line, 1, panel.width)}` : line);
+/** The selection alone fills the window. A board or pin row keeps its title, its last row, then its other rows by priority, then `more` indicators. */
+function windowSelectedSpan(list: SessionListContent, capacity: number, styles: LayoutStyles): ListWindow {
+  const header = list.selectedIndex;
+  const footer = list.selectedEndIndex;
+  if (list.spanScroll !== undefined) {
+    const body = Array.from({ length: footer - header }, (_, index) => header + index + 1);
+    const offset = Math.min(list.spanScroll, Math.max(0, body.length - (capacity - 1)));
+    const rows = [header, ...body.slice(offset, offset + capacity - 1)];
+    return pickRows(list, rows, header, rows.at(-1)!, header);
   }
-  const id = list.targets[list.selectedIndex];
-  const ownerId = id && "id" in id ? id.id : undefined;
-  const meta = list.lineMeta[list.selectedIndex];
-  return { lines: rendered.lines, targets: rendered.lines.map((_, index) => index === 0 ? id : ownerId ? { kind: "session-continuation", id: ownerId } : undefined),
-    lineMeta: rendered.lines.map((_, index) => meta ? { ...meta, treeEnd: index === rendered.lines.length - 1 && Boolean(list.lineMeta[list.selectedEndIndex]?.treeEnd),
-      commands: rendered.fallback && ownerId ? [{ x: 0, width: 16, commandId: `action:${ownerId}:open` }]
-        : panel.frame?.keys && index >= rendered.lines.length - panel.frame.keys.length
-          ? panel.frame.keys[index - (rendered.lines.length - panel.frame.keys.length)]!.hits.map(hit => ({ ...hit, x: hit.x + panel.indent.length }))
-          : undefined } : undefined),
-    selectedIndex: 0, selectedEndIndex: rendered.lines.length - 1, top: list.selectedIndex, panelViewport: rendered.panelViewport };
-}
-
-function windowFilledSelectedSpan(list: SessionListContent, capacity: number, scrollTop: number, styles: LayoutStyles): ListWindow {
-  const safeCapacity = Math.max(1, capacity);
-  if (list.lines.length <= safeCapacity) return { ...list, top: 0 };
-  // A docked list gives every module the same detail budget, including the selected one.
-  const requiredLength = (index: number): number => list.continuationPriorities.get(index + 1) === -1 ? 2 : 1;
-  const selectedLength = list.docked ? requiredLength(list.selectedIndex) : list.selectedEndIndex - list.selectedIndex + 1;
-  if (selectedLength >= safeCapacity) return windowSelectedCard(list, safeCapacity, styles);
-
-  // The archive disclosure row windows like a title so an overflowing list still offers older archived trees.
-  const titleTarget = (target: SessionListContent["targets"][number]) => target?.kind === "session" || target?.kind === "archive-disclosure";
-  const beforeIndexes = list.targets.flatMap((target, index) => titleTarget(target) && index < list.selectedIndex ? [index] : []);
-  const afterIndexes = list.targets.flatMap((target, index) => titleTarget(target) && index > list.selectedEndIndex ? [index] : []);
-  // A selected heading is already in the selected span; it must not repeat as another row's context.
-  const inSelectedSpan = (index: number) => index >= list.selectedIndex && index <= list.selectedEndIndex;
-  const contextOf = (index: number) => (list.contextIndexes.get(index) ?? []).filter((context) => !inSelectedSpan(context));
-  // Negative-priority metadata belongs to the title, not the optional card details.
-  const titleLimit = Math.max(0, safeCapacity - selectedLength);
-  let beforeRows = 0;
-  let best: { before: number; after: number; distance: number; contexts: Set<number> } | undefined;
-  const beforeContexts = new Set(contextOf(list.selectedIndex));
-  for (let before = 0; before <= Math.min(beforeIndexes.length, titleLimit); before += 1) {
-    if (before) {
-      const titleIndex = beforeIndexes[beforeIndexes.length - before]!;
-      beforeRows += requiredLength(titleIndex);
-      for (const contextIndex of contextOf(titleIndex)) beforeContexts.add(contextIndex);
-    }
-    const contexts = new Set(beforeContexts);
-    let afterRows = 0;
-    for (let after = 0; after <= Math.min(afterIndexes.length, titleLimit - before); after += 1) {
-      if (after) {
-        const titleIndex = afterIndexes[after - 1]!;
-        afterRows += requiredLength(titleIndex);
-        for (const contextIndex of contextOf(titleIndex)) contexts.add(contextIndex);
-      }
-      if (selectedLength + beforeRows + afterRows + contexts.size > safeCapacity) continue;
-      const firstIndex = before ? beforeIndexes[beforeIndexes.length - before]! : list.selectedIndex;
-      const distance = Math.abs(firstIndex - scrollTop);
-      const shown = before + after;
-      const bestShown = (best?.before ?? 0) + (best?.after ?? 0);
-      const balance = Math.abs(before - after);
-      const bestBalance = best ? Math.abs(best.before - best.after) : Number.POSITIVE_INFINITY;
-      if (!best || shown > bestShown || (shown === bestShown && balance < bestBalance) || (shown === bestShown && balance === bestBalance && distance < best.distance)) {
-        best = { before, after, distance, contexts: new Set(contexts) };
-      }
-    }
-  }
-  if (!best) {
-    const availableContext = Math.max(0, safeCapacity - selectedLength);
-    const selectedContext = (list.contextIndexes.get(list.selectedIndex) ?? []).slice(-availableContext);
-    const selectedIndex = selectedContext.length;
-    return {
-      lines: [...selectedContext.map((index) => list.lines[index] ?? ""), ...list.lines.slice(list.selectedIndex, list.selectedEndIndex + 1)],
-      targets: [...selectedContext.map(() => undefined), ...list.targets.slice(list.selectedIndex, list.selectedEndIndex + 1)],
-      lineMeta: [...selectedContext.map(() => undefined), ...list.lineMeta.slice(list.selectedIndex, list.selectedEndIndex + 1)],
-      selectedIndex,
-      selectedEndIndex: selectedIndex + selectedLength - 1,
-      top: selectedContext[0] ?? list.selectedIndex,
-    };
-  }
-
-  const shownBefore = beforeIndexes.slice(beforeIndexes.length - best.before);
-  const shownAfter = afterIndexes.slice(0, best.after);
-  const hiddenBefore = beforeIndexes.length - shownBefore.length;
-  const hiddenAfter = afterIndexes.length - shownAfter.length;
-  const coreRows = selectedLength + [...shownBefore, ...shownAfter].reduce((sum, index) => sum + requiredLength(index), 0) + best.contexts.size;
-  let remaining = safeCapacity - coreRows;
-  let beforeIndicator = false;
-  let afterIndicator = false;
-  if (remaining > 0 && hiddenBefore && hiddenAfter) {
-    if (remaining > 1) {
-      beforeIndicator = true;
-      afterIndicator = true;
-      remaining -= 2;
-    } else if (hiddenBefore >= hiddenAfter) {
-      beforeIndicator = true;
-      remaining -= 1;
-    } else {
-      afterIndicator = true;
-      remaining -= 1;
-    }
-  } else if (remaining > 0 && hiddenBefore) {
-    beforeIndicator = true;
-    remaining -= 1;
-  } else if (remaining > 0 && hiddenAfter) {
-    afterIndicator = true;
-    remaining -= 1;
-  }
-
-  const continuationCandidates = [...shownBefore, ...(list.docked ? [list.selectedIndex] : []), ...shownAfter].flatMap((ownerIndex) => {
-    const distance = ownerIndex < list.selectedIndex ? list.selectedIndex - ownerIndex : ownerIndex - list.selectedEndIndex;
-    const candidates: { index: number; distance: number; priority: number }[] = [];
-    for (let index = ownerIndex + 1; list.continuationPriorities.has(index); index += 1) {
-      const priority = list.continuationPriorities.get(index) ?? 99;
-      if (priority >= 0) candidates.push({ index, distance, priority });
-    }
-    return candidates;
-  // Requests and faults first, then live work and quiet notes; docked roster allocation stays independent of selection.
-  }).sort((a, b) => Math.min(a.priority, 2) - Math.min(b.priority, 2) || (list.docked ? 0 : a.distance - b.distance) || a.priority - b.priority || a.index - b.index);
-  const keptContinuations = new Set(continuationCandidates.slice(0, remaining).map((candidate) => candidate.index));
-  const emittedContexts = new Set<number>();
-  const rowsForTitle = (titleIndex: number, includeSelectedSpan = false) => {
-    const rows = contextOf(titleIndex).filter((index) => !emittedContexts.has(index));
-    for (const index of rows) emittedContexts.add(index);
-    if (includeSelectedSpan && !list.docked) return [...rows, ...Array.from({ length: selectedLength }, (_, offset) => list.selectedIndex + offset)];
-    rows.push(titleIndex);
-    for (let index = titleIndex + 1; list.continuationPriorities.has(index); index += 1) {
-      if (list.continuationPriorities.get(index) === -1 || keptContinuations.has(index)) rows.push(index);
-    }
-    return rows;
-  };
-  const beforeSourceRows = shownBefore.flatMap((index) => rowsForTitle(index));
-  const selectedRows = rowsForTitle(list.selectedIndex, true);
-  const afterRows = shownAfter.flatMap((index) => rowsForTitle(index));
-  const sourceRows = [...beforeSourceRows, ...selectedRows, ...afterRows];
-  const lines = [
-    ...(beforeIndicator ? [styles.muted(`${glyphs.up} ${hiddenBefore} more`)] : []),
-    ...sourceRows.map((index) => list.lines[index] ?? ""),
-    ...(afterIndicator ? [styles.muted(`${glyphs.down} ${hiddenAfter} more`)] : []),
-  ];
-  const targets = [
-    ...(beforeIndicator ? [undefined] : []),
-    ...sourceRows.map((index) => list.targets[index]),
-    ...(afterIndicator ? [undefined] : []),
-  ];
-  const lineMeta = [
-    ...(beforeIndicator ? [undefined] : []),
-    ...sourceRows.map((index) => list.lineMeta[index]),
-    ...(afterIndicator ? [undefined] : []),
-  ];
-  const selectedIndex = (beforeIndicator ? 1 : 0) + sourceRows.indexOf(list.selectedIndex);
-  return {
-    lines,
-    targets,
-    lineMeta,
-    selectedIndex,
-    selectedEndIndex: (beforeIndicator ? 1 : 0) + sourceRows.indexOf(selectedRows.at(-1)!),
-    top: sourceRows[0] ?? list.selectedIndex,
-  };
-}
-
-function windowSelectedCard(list: SessionListContent, capacity: number, styles: LayoutStyles): ListWindow {
-  if (list.framedCard) return windowPanel({ ...list, panel: list.framedCard }, capacity, styles);
-  const safeCapacity = Math.max(1, capacity);
-  if (list.cardScrollOffset !== undefined) {
-    const keyRow = list.lineMeta.findIndex((meta, index) => index >= list.selectedIndex && index <= list.selectedEndIndex && meta?.commands?.length);
-    const body = Array.from({ length: list.selectedEndIndex - list.selectedIndex }, (_, index) => list.selectedIndex + index + 1).filter(index => index !== keyRow);
-    const bodyCapacity = Math.max(0, safeCapacity - 1 - (keyRow >= 0 && safeCapacity > 1 ? 1 : 0));
-    const offset = Math.min(list.cardScrollOffset, Math.max(0, body.length - bodyCapacity));
-    const indexes = [list.selectedIndex, ...body.slice(offset, offset + bodyCapacity), ...(keyRow >= 0 && safeCapacity > 1 ? [keyRow] : [])];
-    return { lines: indexes.map(index => list.lines[index]!), targets: indexes.map(index => list.targets[index]), lineMeta: indexes.map(index => list.lineMeta[index]), selectedIndex: 0, selectedEndIndex: indexes.length - 1, top: list.selectedIndex };
-  }
-  if (list.lines.length <= safeCapacity) return { ...list, top: 0 };
-
-  const headerIndex = list.selectedIndex;
-  const footerIndex = list.selectedEndIndex;
-  const preserveFooter = list.continuationPriorities.get(headerIndex + 1) !== -1;
-  if (safeCapacity === 1) {
-    return { lines: [list.lines[headerIndex] ?? ""], targets: [list.targets[headerIndex]], lineMeta: [list.lineMeta[headerIndex]], selectedIndex: 0, selectedEndIndex: 0, top: headerIndex };
-  }
-
-  const beforeCount = list.targets.slice(0, headerIndex).filter((target) => target?.kind === "session").length;
-  const afterCount = list.targets.slice(footerIndex + 1).filter((target) => target?.kind === "session").length;
-  const indicators = [
-    ...(beforeCount ? [{ side: "before" as const, line: styles.muted(`${glyphs.up} ${beforeCount} more`) }] : []),
-    ...(afterCount ? [{ side: "after" as const, line: styles.muted(`${glyphs.down} ${afterCount} more`) }] : []),
-  ];
-  const detailIndexes = Array.from(
-    { length: Math.max(0, footerIndex - headerIndex - (preserveFooter ? 1 : 0)) },
-    (_, offset) => headerIndex + offset + 1,
-  ).sort((a, b) => (list.continuationPriorities.get(a) ?? 99) - (list.continuationPriorities.get(b) ?? 99) || a - b);
-
-  const available = safeCapacity - (preserveFooter ? 2 : 1);
-  const coreDetailCount = Math.min(2, detailIndexes.length, available);
-  const indicatorCount = Math.min(indicators.length, available - coreDetailCount);
-  const detailCount = Math.min(detailIndexes.length, available - indicatorCount);
-  const keptDetails = new Set(detailIndexes.slice(0, detailCount));
-  const keptIndicators = indicators.slice(0, indicatorCount);
-  const beforeIndicator = keptIndicators.find((indicator) => indicator.side === "before");
-  const afterIndicator = keptIndicators.find((indicator) => indicator.side === "after");
-  const orderedDetails = Array.from(keptDetails).sort((a, b) => a - b);
-
-  const lines = [
-    ...(beforeIndicator ? [beforeIndicator.line] : []),
-    list.lines[headerIndex] ?? "",
-    ...orderedDetails.map((index) => list.lines[index] ?? ""),
-    ...(preserveFooter ? [list.lines[footerIndex] ?? ""] : []),
-    ...(afterIndicator ? [afterIndicator.line] : []),
-  ];
-  const targets = [
-    ...(beforeIndicator ? [undefined] : []),
-    list.targets[headerIndex],
-    ...orderedDetails.map((index) => list.targets[index]),
-    ...(preserveFooter ? [list.targets[footerIndex]] : []),
-    ...(afterIndicator ? [undefined] : []),
-  ];
-  const lineMeta = [
-    ...(beforeIndicator ? [undefined] : []),
-    list.lineMeta[headerIndex],
-    ...orderedDetails.map((index) => list.lineMeta[index]),
-    ...(preserveFooter ? [list.lineMeta[footerIndex]] : []),
-    ...(afterIndicator ? [undefined] : []),
-  ];
-  const selectedIndex = beforeIndicator ? 1 : 0;
-  return {
-    lines,
-    targets,
-    lineMeta,
-    selectedIndex,
-    selectedEndIndex: selectedIndex + orderedDetails.length + (preserveFooter ? 1 : 0),
-    top: headerIndex,
-  };
+  if (capacity === 1) return pickRows(list, [header], header, header, header);
+  const sessions = (from: number, to?: number) => list.targets.slice(from, to).filter((target) => target?.kind === "session").length;
+  const indicators = [moreRows(sessions(0, header), glyphs.up, styles), moreRows(sessions(footer + 1), glyphs.down, styles)];
+  const details = Array.from({ length: Math.max(0, footer - header - 1) }, (_, offset) => header + offset + 1)
+    .sort((a, b) => (list.continuationPriorities.get(a) ?? 99) - (list.continuationPriorities.get(b) ?? 99) || a - b);
+  const available = capacity - 2;
+  // Two details outrank the indicators; the indicator above outranks the one below.
+  let indicatorRoom = Math.min(indicators.flat().length, available - Math.min(2, details.length, available));
+  const [above, below] = indicators.map((indicator) => indicator.length && indicatorRoom-- > 0 ? indicator : []);
+  const kept = details.slice(0, Math.max(0, available - above!.length - below!.length)).sort((a, b) => a - b);
+  return pickRows(list, [...above!, header, ...kept, footer, ...below!], header, footer, header);
 }
 
 export function workflowStepMarker(workflow: WorkflowRuntimeSnapshot, index: number): string {
@@ -1626,46 +1400,21 @@ function receiptLine(session: RenderSession, width: number, styles: LayoutStyles
     : styles.accent(text);
 }
 
-function adaptiveCardLines(
-  session: RenderSession,
-  width: number,
-  styles: LayoutStyles,
-  board: boolean,
-  terminalWidth: number,
-  inbox = true,
-  hideFocusedQuestion = false,
-  now = 0,
-  replying = false,
-): { line: string; priority: number }[] {
-  if (board) {
-    const receipt = session.deliveryResult
-      ? [{ line: receiptLine(session, width, styles), priority: 0 }]
-      : [];
-    if (terminalWidth < 100) return receipt;
-    const lines: { line: string; priority: number }[] = [];
-    const context = session.ticketId
-      ? `${ticketText(session.ticketId)}${session.ticketSubtitle ? ` ${glyphs.pendingStep} ${session.ticketSubtitle}` : ""}`
-      : session.ticketSubtitle;
-    if (context) lines.push({ line: styles.muted(truncate(context, width)), priority: 2 });
-    lines.push(...receipt);
-    // The board keeps the overall count as its square bar; a producer without nodes still names its activity.
-    const progress = session.run ? "" : boardProgressBar(session, styles);
-    const room = Math.max(0, width - (progress ? displayWidth(progress) + 3 : 0));
-    const recap = (session.run ? boardRunRecap(session, room, styles) : stepperLine(session, room, styles, "full", false)) || styles.accent(truncate(activityLabel(session.workflow?.activity), room));
-    const line = recap && progress ? `${recap}${styles.border(` ${glyphs.pendingStep} `)}${progress}` : recap || truncate(progress, width);
-    if (line) lines.push({ line, priority: 0 });
-    return lines;
-  }
-
-  const lines: { line: string; priority: number }[] = [];
-  if (!inbox) {
-    const summary = session.attention?.text ?? session.ticketSubtitle ?? session.ticketDescription;
-    return summary ? [{ line: styles.muted(truncate(session.attention ? `${glyphs.quoteLeft}${summary}${glyphs.quoteRight}` : summary, width)), priority: 0 }] : [];
-  }
-  // In the fleet only the selected module reaches here: its full task, then the field grid.
-  const summary = session.ticketSubtitle ?? session.ticketDescription;
-  if (summary) for (const line of wrapWords(plainAttentionText(summary), width, width)) lines.push({ line: styles.muted(line), priority: 0 });
-  lines.push(...detailFieldLines(session, width, styles, { terminalWidth, now, hideQuestion: hideFocusedQuestion, replying }));
+function boardCardLines(session: RenderSession, width: number, styles: LayoutStyles, terminalWidth: number): FieldLine[] {
+  const receipt = session.deliveryResult ? [{ line: receiptLine(session, width, styles), priority: 0 }] : [];
+  if (terminalWidth < 100) return receipt;
+  const lines: FieldLine[] = [];
+  const context = session.ticketId
+    ? `${ticketText(session.ticketId)}${session.ticketSubtitle ? ` ${glyphs.pendingStep} ${session.ticketSubtitle}` : ""}`
+    : session.ticketSubtitle;
+  if (context) lines.push({ line: styles.muted(truncate(context, width)), priority: 2 });
+  lines.push(...receipt);
+  // The board keeps the overall count as its square bar; a producer without nodes still names its activity.
+  const progress = session.run ? "" : boardProgressBar(session, styles);
+  const room = Math.max(0, width - (progress ? displayWidth(progress) + 3 : 0));
+  const recap = (session.run ? boardRunRecap(session, room, styles) : stepperLine(session, room, styles, "full", false)) || styles.accent(truncate(activityLabel(session.workflow?.activity), room));
+  const line = recap && progress ? `${recap}${styles.border(` ${glyphs.pendingStep} `)}${progress}` : recap || truncate(progress, width);
+  if (line) lines.push({ line, priority: 0 });
   return lines;
 }
 
@@ -1715,7 +1464,7 @@ interface WorkspaceBlock extends WorkspaceRendered {
   stepLines?: number;
 }
 
-function renderFocusedPanel(title: string, context: string[], panel: NonNullable<RenderWorkspace["panel"]>, width: number, maxRows: number | undefined, styles: LayoutStyles, indent = "", retained: string[] = []): { lines: string[]; panelViewport: PanelViewport; fallback: boolean } {
+function renderFocusedPanel(title: string, panel: NonNullable<RenderWorkspace["panel"]>, width: number, maxRows: number | undefined, styles: LayoutStyles, indent = "", retained: string[] = []): { lines: string[]; panelViewport: PanelViewport; fallback: boolean } {
   const contentWidth = Math.max(1, width - indent.length);
   const body = panel.body.flatMap((line, index) => {
     if (typeof line !== "string") return [indent + styles.accent(renderCursorValue(line.value, line.cursor, contentWidth, "start"))];
@@ -1731,18 +1480,17 @@ function renderFocusedPanel(title: string, context: string[], panel: NonNullable
   });
   const keyLines = completeKeyLines(panel.keyLine, contentWidth, styles).map(line => indent + line);
   // A blank row sets the keys apart from the last option when the panel has rows to spare.
-  const spare = maxRows === undefined || body.length + context.length + retained.length + keyLines.length + 2 + (panel.statusLine ? 1 : 0) <= maxRows;
+  const spare = maxRows === undefined || body.length + retained.length + keyLines.length + 2 + (panel.statusLine ? 1 : 0) <= maxRows;
   const keys = panel.kind && spare && body.length && stripAnsi(body.at(-1)!).trim() ? ["", ...keyLines] : keyLines;
   const retainedLines = retained.map(line => indent + truncate(line, contentWidth));
   const reserved = 1 + retainedLines.length + keys.length;
-  const capacity = maxRows ?? body.length + context.length + reserved + (panel.statusLine ? 1 : 0);
+  const capacity = maxRows ?? body.length + reserved + (panel.statusLine ? 1 : 0);
   if (capacity < reserved + 1) return { lines: [styles.accent("Enter Open in Pi")], panelViewport: { pageSize: 1, maxOffset: 0, fallback: true }, fallback: true };
   const status = panel.statusLine && capacity > reserved + 1 ? [indent + styles.muted(truncate(plainAttentionText(panel.statusLine), contentWidth))] : [];
-  const keptContext = context.slice(0, Math.max(0, capacity - reserved - 2 - status.length));
-  const bodyCapacity = Math.max(0, capacity - keptContext.length - reserved - status.length);
+  const bodyCapacity = Math.max(0, capacity - reserved - status.length);
   const maxOffset = Math.max(0, body.length - bodyCapacity);
   const offset = Math.max(0, Math.min(panel.offset, maxOffset));
-  return { lines: [truncate(title, width), ...keptContext, ...retainedLines, ...status, ...body.slice(offset, offset + bodyCapacity), ...keys],
+  return { lines: [truncate(title, width), ...retainedLines, ...status, ...body.slice(offset, offset + bodyCapacity), ...keys],
     panelViewport: { pageSize: Math.max(1, bodyCapacity), maxOffset }, fallback: false };
 }
 
@@ -1805,7 +1553,7 @@ function actionWorkspaceBlocks(workspace: RenderWorkspace, width: number, now: n
 function renderActionWorkspace(workspace: RenderWorkspace, width: number, maxRows: number | undefined, now: number, styles: LayoutStyles, pinned = false): WorkspaceRendered {
   if (workspace.panel) {
     const retained = workspace.session.deliveryResult ? [styles.accent(plainAttentionText(workspace.session.deliveryResult))] : [];
-    const rendered = renderFocusedPanel(titleStatusRow(workspace.session, width, styles), [], workspace.panel, width, maxRows, styles, "", retained);
+    const rendered = renderFocusedPanel(titleStatusRow(workspace.session, width, styles), workspace.panel, width, maxRows, styles, "", retained);
     return { ...rendered, targets: rendered.lines.map((_, index) => rendered.fallback && index === 0 ? `action:${workspace.session.id}:open` : undefined) };
   }
   const blocks = actionWorkspaceBlocks(workspace, width, now, styles, pinned);
@@ -2186,11 +1934,9 @@ function rowRightAdornment(session: RenderSession, styles: LayoutStyles, board: 
     const lifecycle = session.section === "backlog" ? styles.muted("backlog") : "";
     return [...hierarchy([lifecycle, label, ...(workflow ? [workflow] : [])]), label].find(fits) ?? "";
   }
-  if (session.section === "backlog") {
-    const backlog = styles.muted("backlog");
-    return [join([hidden, backlog]), hidden, backlog].find(fits) ?? "";
-  }
-  return hierarchy(workflow ? [workflow] : []).find(fits) ?? "";
+  // Off the board only Backlog and Archived parents reach here: Active parents are modules.
+  const backlog = styles.muted("backlog");
+  return [join([hidden, backlog]), hidden, backlog].find(fits) ?? "";
 }
 
 /**
@@ -2326,14 +2072,13 @@ const COCKPIT_ROW_LABELS: Record<CockpitTier, string> = {
   archived: "ARCHIVED",
 };
 
-function sectionHeader(title: string, right: string, width: number, styles: LayoutStyles, collapsed?: boolean, selected = false, tier?: CockpitTier, repo = false, bold = false): string {
-  const tone = repo ? styles.text : cockpitTone(tier, styles);
-  const disclosureTone = repo ? styles.accent : tone;
+/** A board lane heading: bold, in the Active tier's tone. */
+function laneHeader(title: string, right: string, width: number, styles: LayoutStyles, collapsed?: boolean, selected = false): string {
+  const tone = styles.success;
   const prefix = collapsed === undefined
     ? tone(`${glyphs.horizontal}${glyphs.horizontal}`)
-    : `${selected ? styles.accent(glyphs.selected) : tone(glyphs.horizontal)}${disclosureTone(collapsed ? glyphs.collapsed : glyphs.expanded)}`;
-  const label = tone(` ${title} `);
-  return twoColumn(`${prefix}${bold ? `\u001b[1m${label}\u001b[22m` : label}`, right, width);
+    : `${selected ? styles.accent(glyphs.selected) : tone(glyphs.horizontal)}${tone(collapsed ? glyphs.collapsed : glyphs.expanded)}`;
+  return twoColumn(`${prefix}\u001b[1m${tone(` ${title} `)}\u001b[22m`, right, width);
 }
 
 /**
@@ -2375,10 +2120,8 @@ interface SessionRowOptions {
   terminalWidth: number;
   childLast: boolean;
   gutterColumn: boolean;
-  titleFirst?: boolean;
-  oneLine?: boolean;
-  /** A fleet or pin module's title row: the group rides beside the title instead of on a metadata line. */
-  card?: boolean;
+  /** A fleet or pin module's title row: the group rides beside the title and its tail names step and age. */
+  module?: boolean;
   /** The module's stepper line names the workflow step, so the title row leaves the step short out. */
   stepNamed?: boolean;
   workflowCell?: FleetWorkflowCell;
@@ -3016,16 +2759,16 @@ function renderSessionRow(session: RenderSession, width: number, styles: LayoutS
     : " ";
   const prefix = `${selection}${options.gutterColumn ? "  " : " "}${disclosure} ${state} ${sidePaneMarker}`;
   const worktree = titleMarkers(session, styles);
-  if (options.titleFirst) {
-    const markers = options.card ? cardMarkers(session, styles) : "";
+  if (options.module) {
+    const markers = cardMarkers(session, styles);
     const available = Math.max(0, width - displayWidth(prefix) - displayWidth(worktree) - displayWidth(markers));
-    const right = options.oneLine ? fleetOneLineTail(session, available, styles, options.stepNamed) : "";
+    const right = fleetOneLineTail(session, available, styles, options.stepNamed);
     const titleSpace = available - (right ? displayWidth(right) + 1 : 0);
     const newMarker = newBadge(session, titleSpace, styles);
     const title = truncate(session.title, titleSpace - displayWidth(newMarker));
     const identityRoom = titleSpace - displayWidth(title) - displayWidth(newMarker) - 3;
     // The group shows whole, or with enough of it left to read; a two-letter stub only adds noise.
-    const identity = options.card && identityRoom >= Math.min(displayWidth(session.group), 10) ? `   ${cardIdentity(session, styles, options, identityRoom)}` : "";
+    const identity = identityRoom >= Math.min(displayWidth(session.group), 10) ? `   ${cardIdentity(session, styles, options, identityRoom)}` : "";
     const left = `${prefix}${styles.strong(title)}${worktree}${markers}${newMarker}${identity}`;
     return right ? twoColumn(left, right, width) : truncate(left, width);
   }

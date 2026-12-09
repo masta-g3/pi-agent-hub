@@ -1,0 +1,215 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Architecture review: one renderer for the selected card</title>
+<style>
+  :root {
+    --page: #fbfbf9; --ink: #1d2433; --soft: #5a6478; --rule: #d9dde5;
+    --old: #b4442f; --old-wash: #f8e6e1; --new: #1f6f5c; --new-wash: #dff1ec;
+    --term: #1a1b26; --term-text: #c8cee6; --term-dim: #6b7394; --term-sel: #31324a; --term-accent: #89b4fa; --term-warn: #f0c674;
+    --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+    --read: "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif;
+    --label: "Avenir Next", "Segoe UI", system-ui, sans-serif;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --page: #14161d; --ink: #e4e7ef; --soft: #9aa3b8; --rule: #2c3140;
+      --old: #f08a73; --old-wash: #3a211c; --new: #6fd0b6; --new-wash: #16332c; --term: #0d0e14; }
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+  body { margin: 0; background: var(--page); color: var(--ink); font: 18px/1.55 var(--read); }
+  main { max-width: 1120px; margin: 0 auto; padding: 56px 40px 96px; }
+  h1 { font: 600 44px/1.1 var(--label); letter-spacing: -0.02em; margin: 0 0 14px; max-width: 18em; }
+  h2 { font: 600 26px/1.2 var(--label); letter-spacing: -0.01em; margin: 0 0 10px; }
+  p { margin: 0 0 14px; max-width: 68ch; }
+  .lede { font-size: 21px; color: var(--soft); }
+  section { padding-top: 64px; }
+  nav { font: 15px var(--label); display: flex; gap: 22px; flex-wrap: wrap; margin-top: 26px; padding-top: 14px; border-top: 1px solid var(--rule); }
+  a { color: inherit; text-underline-offset: 3px; }
+  a:focus-visible { outline: 2px solid var(--new); outline-offset: 3px; }
+  code { font: 0.86em var(--mono); }
+  .note { color: var(--soft); font-size: 16px; }
+
+  /* the real frame */
+  .frame { background: var(--term); color: var(--term-text); font: 13px/1.38 var(--mono); padding: 18px 20px; border-radius: 6px; overflow-x: auto; white-space: pre; margin: 22px 0 8px; width: fit-content; max-width: 100%; }
+  .frame .d { color: var(--term-dim); } .frame .w { color: var(--term-warn); } .frame .a { color: var(--term-accent); }
+  .frame .sel { background: var(--term-sel); }
+  .frame .card { display: inline-block; outline: 2px solid var(--new); outline-offset: 2px; background: #20303a; }
+  .frames { display: grid; grid-template-columns: 1fr; gap: 6px; }
+  figcaption { font: 15px var(--label); color: var(--soft); max-width: 78ch; }
+  figure { margin: 0; }
+
+  /* path diagram */
+  .paths { display: grid; grid-template-columns: 1fr 1fr; gap: 28px; margin: 26px 0 10px; align-items: start; }
+  .path { border-top: 4px solid; padding-top: 14px; }
+  .path.before { border-color: var(--old); } .path.after { border-color: var(--new); }
+  .path h3 { font: 600 17px var(--label); margin: 0 0 12px; }
+  .step { font: 14px/1.35 var(--mono); padding: 9px 12px; border: 1px solid var(--rule); border-radius: 4px; margin: 0; position: relative; }
+  .step + .step, .fork + .step, .step + .fork { margin-top: 22px; }
+  .step + .step::before, .fork + .step::before, .step + .fork::before { content: ""; position: absolute; left: 22px; top: -22px; height: 22px; border-left: 1.5px solid var(--soft); }
+  .step small { display: block; font: 13.5px/1.35 var(--label); color: var(--soft); margin-top: 3px; }
+  .step.gone { background: var(--old-wash); border-color: var(--old); }
+  .step.gone code, .step.gone { text-decoration-color: var(--old); }
+  .step.kept { background: var(--new-wash); border-color: var(--new); }
+  .fork { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; position: relative; }
+  .fork .step { margin-top: 0; }
+  .fork .step::before { display: none; }
+  .tag { font: 600 11.5px var(--label); padding: 1px 6px; border-radius: 3px; margin-left: 6px; vertical-align: 1px; }
+  .gone .tag { background: var(--old); color: var(--page); } .kept .tag { background: var(--new); color: var(--page); }
+
+  /* numbers */
+  .bars { margin: 22px 0 6px; font: 15px var(--label); }
+  .bar { display: grid; grid-template-columns: 9em 1fr 5em; align-items: center; gap: 12px; margin-bottom: 8px; }
+  .bar i { display: block; height: 22px; border-radius: 2px; }
+  .bar .b { background: var(--old); width: 100%; } .bar .n { background: var(--new); width: 92.3%; }
+  .bar b { font-variant-numeric: tabular-nums; }
+  table { border-collapse: collapse; width: 100%; font: 15.5px/1.4 var(--label); margin: 18px 0 8px; }
+  th { text-align: left; font-weight: 600; color: var(--soft); border-bottom: 1px solid var(--ink); padding: 6px 12px 6px 0; }
+  td { border-bottom: 1px solid var(--rule); padding: 9px 12px 9px 0; vertical-align: top; }
+  td.num { font-variant-numeric: tabular-nums; white-space: nowrap; }
+  tr.pick td { background: var(--new-wash); }
+  tr.pick td:first-child { box-shadow: inset 4px 0 0 var(--new); padding-left: 12px; }
+  .diffs { font: 13.5px/1.5 var(--mono); margin: 14px 0; }
+  .diffs div { display: grid; grid-template-columns: 5em 20em 20em 1fr; gap: 10px; padding: 5px 0; border-bottom: 1px solid var(--rule); }
+  .diffs .o { color: var(--old); } .diffs .k { color: var(--new); } .diffs span:last-child { font-family: var(--label); color: var(--soft); }
+  .diffs .head { font: 600 13px var(--label); color: var(--soft); }
+  ul { max-width: 68ch; padding-left: 1.1em; margin: 0 0 14px; }
+  li { margin-bottom: 6px; }
+  @media (max-width: 860px) { .paths { grid-template-columns: 1fr; } main { padding: 32px 20px 64px; } h1 { font-size: 34px; } }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>The selected card was drawn by rendering the whole list twice</h1>
+    <p class="lede">I scanned <code>pi-agent-hub</code> and <code>rules</code> for shallow modules and duplicated paths. The highest-impact one is in <code>src/tui/layout.ts</code>. It is now implemented: one function draws the card, and the file is 257 lines shorter.</p>
+    <nav aria-label="Sections">
+      <a href="#card">The card</a><a href="#paths">Before and after</a><a href="#numbers">What changed</a><a href="#proof">How I checked it</a><a href="#rest">Other candidates</a>
+    </nav>
+  </header>
+
+  <section id="card">
+    <h2>The card is the outlined region</h2>
+    <p>The fleet shows every session as a row. The selected session also gets a card with its request, its position and its keys. Below 100 columns the card docks under the list. From 100 columns it sits beside the list.</p>
+    <figure class="frames">
+      <div class="frame" aria-label="Dashboard frame at 60 columns"><span class="d">pi hub  FLEET                       ● × ◐◐ ··· ·  8 sessions</span>
+<span class="d"> ── </span>NEEDS YOU <span class="w">1</span><span class="d"> ────────────────────────────────────────────</span>
+<span class="sel"><span class="w">▌</span>   <span class="w">?</span> Docs refresh   <span class="d">Docs</span>                            RV   8m</span>
+<span class="d"> ── </span>HEALTH 1<span class="d"> ───────────────────────────────────────────────</span>
+    × Flaky test investigation   <span class="d">QA</span>                       8m
+<span class="d"> ── </span>ACTIVE 2<span class="d"> ───────────────────────────────────────────────</span>
+  ▾ ◐ Dashboard UI polish ↳1   <span class="d">Pi Agent Hub</span>          EX   8m
+<span class="d">────────────────────────────────────────────────────────────</span>
+<span class="card"><span class="w">▌ ?</span> Docs refresh  <span class="d">Docs</span>                                    8m
+<span class="w">▌   ASK</span>      Which changelog section wins?                  
+<span class="w">▌</span>   <span class="d">WHERE</span>    Review                                         
+<span class="w">▌</span>    <span class="a">Enter</span> Open    <span class="a">a</span> Mark read    <span class="a">i</span> Details    <span class="a">:</span> Actions    </span></div>
+      <figcaption>A real frame from the test fixtures, cut to the top rows. The list row for "Docs refresh" keeps the same height whatever is selected. Only the outlined card changes.</figcaption>
+    </figure>
+  </section>
+
+  <section id="paths">
+    <h2>Two renderers became one</h2>
+    <p>The wide card had its own function. The narrow card had none. To get it, the layout rendered the entire session list a second time in a hidden "inline" mode, let the selected row grow into a card inside that list, then cut those rows back out. Red steps existed only to support that detour.</p>
+    <div class="paths">
+      <div class="path before">
+        <h3>Before: the card is a side effect of the list</h3>
+        <p class="step"><code>renderSessions()</code><small>needs the selected session's card</small></p>
+        <div class="fork">
+          <p class="step gone"><code>fleetCard()</code><span class="tag">removed</span><small>wide: builds identity, fields, closure, guidance and keys itself</small></p>
+          <p class="step gone"><code>dockedCard()</code><span class="tag">removed</span><small>narrow: calls <code>renderSessionList()</code> again for every row</small></p>
+        </div>
+        <p class="step gone"><code>pushRow()</code> inline branches<span class="tag">removed</span><small>110 lines inside the list loop: <code>inline</code>, <code>frame</code>, <code>childCard</code>, a second copy of fields, closure, guidance and keys</small></p>
+        <p class="step gone"><code>panel</code> / <code>framedCard</code> on the list<span class="tag">removed</span><small>the list result carries card state, and re-indexes its own row maps after splicing the card in</small></p>
+        <p class="step gone"><code>windowPanel()</code> + card branch of <code>windowSelectedCard()</code><span class="tag">removed</span><small>fit the card to its rows, then <code>dockedCard()</code> slices the selected span out</small></p>
+        <p class="step">card rows</p>
+      </div>
+      <div class="path after">
+        <h3>After: the card is its own function</h3>
+        <p class="step"><code>renderSessions()</code><small>needs the selected session's card</small></p>
+        <p class="step kept"><code>selectedCard(model, width, styles, rows, columns)</code><span class="tag">new</span><small>identity, fields, closure, guidance, keys, built once. <code>columns</code> sets the fields side by side for the wide pane. One reading column otherwise. An open Answer or Reply panel goes through the same <code>renderFocusedPanel()</code> as before.</small></p>
+        <p class="step">card rows</p>
+        <p class="note" style="margin-top:22px">The list now only draws rows. <code>renderSessionList()</code> lost its <code>docked</code> parameter and its card fields, and <code>pushRow()</code> went from 145 lines to 42.</p>
+      </div>
+    </div>
+    <p>The list windowing code had a second, smaller duplication. Four places built <code>lines</code>, <code>targets</code> and <code>lineMeta</code> by hand, in parallel. One helper, <code>pickRows()</code>, now builds all three from a list of row indexes.</p>
+  </section>
+
+  <section id="numbers">
+    <h2>What changed</h2>
+    <div class="bars" role="img" aria-label="layout.ts went from 3344 to 3087 lines">
+      <div class="bar"><span>layout.ts before</span><i class="b"></i><b>3,344</b></div>
+      <div class="bar"><span>layout.ts after</span><i class="n"></i><b>3,087</b></div>
+    </div>
+    <p class="note">551 lines deleted, 294 added. No other source file changed and no test changed. One line of <code>docs/STRUCTURE.md</code> names the new function.</p>
+    <table>
+      <thead><tr><th>Removed</th><th>Replaced by</th></tr></thead>
+      <tbody>
+        <tr><td><code>fleetCard()</code>, <code>dockedCard()</code>, <code>windowPanel()</code>, the inline branches of <code>pushRow()</code></td><td><code>selectedCard()</code></td></tr>
+        <tr><td><code>panel</code>, <code>framedCard</code>, <code>cardScrollOffset</code>, per-line <code>commands</code> on the list result</td><td>a <code>SelectedCard</code> of rows, each with its own key hits</td></tr>
+        <tr><td><code>windowFilledSelectedSpan()</code> and three hand-built window results</td><td>folded into <code>windowList()</code> with <code>pickRows()</code></td></tr>
+        <tr><td><code>adaptiveCardLines()</code> with nine parameters, two of its three branches now unreachable</td><td><code>boardCardLines()</code> with four</td></tr>
+        <tr><td><code>adaptiveRowShape()</code> and its three-value type</td><td><code>activeParent()</code>, <code>lastChild()</code></td></tr>
+        <tr><td>row options <code>titleFirst</code>, <code>oneLine</code>, <code>card</code>, always set together</td><td>one option, <code>module</code></td></tr>
+        <tr><td><code>sectionHeader()</code> with three parameters its only caller never varied</td><td><code>laneHeader()</code></td></tr>
+        <tr><td>the final fallthrough of <code>rowRightAdornment()</code>, unreachable off the board</td><td>deleted</td></tr>
+      </tbody>
+    </table>
+    <p>The narrow dock used to render every row of the fleet twice per frame, and three times with a panel or Details open. It now renders the list once.</p>
+  </section>
+
+  <section id="proof">
+    <h2>How I checked it</h2>
+    <p>The test suite has 2,153 tests and they all pass, unchanged. That alone did not satisfy me for a 3,000-line renderer, so I ran the old and new <code>renderSessions()</code> side by side.</p>
+    <ul>
+      <li>Every call the suite makes went through both versions: 6,506 calls. All outputs are identical, including lines, row targets, key hit boxes and scroll state.</li>
+      <li>Each call was replayed at 13 more window sizes and two card scroll offsets: 169,156 more renders. 169,072 are identical.</li>
+      <li>The 84 that differ are all at 30 columns, the minimum width. In each, the old code clipped the tail of one wrapped line and the new code shows it.</li>
+    </ul>
+    <div class="diffs" aria-label="The three differences">
+      <div class="head"><span>Count</span><span>Old</span><span>New</span><span>Where</span></div>
+      <div><span>66</span><span class="o">▌ reported</span><span class="k">▌ reported yet</span><span>idle card: "nothing reported yet"</span></div>
+      <div><span>16</span><span class="o">▌ F</span><span class="k">▌ Full message</span><span>fold hint under a long message</span></div>
+      <div><span>2</span><span class="o">▌ Conversati</span><span class="k">▌ Conversation</span><span>fold hint on an expanded message</span></div>
+    </div>
+    <p>I kept those three. They are the only behaviour change.</p>
+    <p class="note">One internal value differs and is not visible: the layout now reports a card scroll viewport when no panel is open. The view reads it only while an Answer or Reply panel is open, so I excluded it from the comparison in that case. I did not open a live dashboard. Your installed <code>pi-hub</code> is untouched, and I built only in a temporary copy.</p>
+  </section>
+
+  <section id="rest">
+    <h2>Other candidates, ranked</h2>
+    <p>Five read-only scouts covered the layout, the view, the web app, the app and core code, and the <code>rules</code> repo. They returned 30 candidates. These are the ones worth doing. Line counts are estimates from reading the code, not measurements.</p>
+    <table>
+      <thead><tr><th>Candidate</th><th>Where</th><th>Lines</th><th>Risk</th></tr></thead>
+      <tbody>
+        <tr class="pick"><td><b>One renderer for the selected card</b> (done, with list windowing and dead branches)</td><td><code>src/tui/layout.ts</code></td><td class="num">−257 measured</td><td>High, covered by the comparison above</td></tr>
+        <tr><td>Dead action bags: seven grouped fields nothing ever supplies</td><td><code>src/tui/dialog.ts</code></td><td class="num">−60 to −90</td><td>Very low, types only</td></tr>
+        <tr><td>Two async runners that behave the same; nine side-pane wrappers repeat one body</td><td><code>src/tui/sessions-view.ts</code></td><td class="num">about −70</td><td>Low</td></tr>
+        <tr><td>Focus start guards copied three times; ticket binding copied twice</td><td><code>rules</code> <code>workflow-runtime/index.ts</code></td><td class="num">about −45</td><td>Low</td></tr>
+        <tr><td>Six controller mutations repeat the same refuse-then-throw code</td><td><code>src/app/controller.ts</code></td><td class="num">about −25</td><td>Low</td></tr>
+        <tr><td>Twelve side-pane methods repeat the same queue wrapper</td><td><code>src/app/side-pane-lifecycle.ts</code></td><td class="num">about −25</td><td>Low to medium</td></tr>
+        <tr><td>Theme and picker loaders copy one request-token state machine</td><td><code>src/tui/sessions-view.ts</code></td><td class="num">about −25</td><td>Low</td></tr>
+        <tr><td>Web write routes repeat the target check; two copies of the earlier-page read</td><td><code>src/web/server.ts</code></td><td class="num">about −27</td><td>Low</td></tr>
+        <tr><td>Worktree finish and discard match line for line</td><td><code>src/app/session-lifecycle.ts</code></td><td class="num">about −20</td><td>Low to medium</td></tr>
+      </tbody>
+    </table>
+    <p>I would take the dead action bags next. It is the largest remaining cut and the type checker proves it. The safety entry modules <code>delete-session.ts</code> and <code>worktree-session.ts</code> look like pass-throughs, but the project rules name them on purpose, so they stay.</p>
+  </section>
+</main>
+<script>
+  // Left and Right move between sections; normal scrolling and focused controls are left alone.
+  const sections = [...document.querySelectorAll("section")];
+  addEventListener("keydown", (event) => {
+    if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+    if (event.altKey || event.ctrlKey || event.metaKey || document.activeElement?.closest("a, button, input, textarea, select")) return;
+    const at = sections.findLastIndex((section) => section.getBoundingClientRect().top <= 80);
+    const next = sections[Math.max(0, Math.min(sections.length - 1, at + (event.key === "ArrowRight" ? 1 : -1)))];
+    if (event.key === "ArrowLeft" && at <= 0) scrollTo({ top: 0 }); else next?.scrollIntoView();
+    event.preventDefault();
+  });
+</script>
+</body>
+</html>
