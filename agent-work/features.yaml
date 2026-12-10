@@ -2814,3 +2814,14 @@
   priority: 3
   created_at: '2026-12-08'
   discovered_from: web-quiet-007
+- id: ui-polish-011
+  status: pending
+  title: Card key labels
+  subtitle: Keep a separator-bearing shortcut label whole
+  description: On the selected card, a configured shortcut whose label contains the
+    key separator renders as two keycaps and shifts later click areas, because keyItems()
+    re-reads the plain key line in layout.ts.
+  priority: 3
+  created_at: '2026-12-08'
+  references:
+  - agent-work/decks/arch-selected-card.html
