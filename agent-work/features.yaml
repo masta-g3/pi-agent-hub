@@ -2791,7 +2791,7 @@
   plan_file: agent-work/history/20261207_test-isolation-002_web_check_isolation.md
   completed_at: '2026-12-07'
 - id: web-quiet-007
-  status: in_progress
+  status: done
   title: Terminal font theme
   subtitle: JetBrains Mono and Pi theme
   description: Set the whole web page in a bundled JetBrains Mono Nerd Font subset
@@ -2802,7 +2802,8 @@
   references:
   - agent-work/tickets/web-quiet-007/mock/font-compare-list.png
   - agent-work/tickets/web-quiet-007/mock/font-session-compare.png
-  plan_file: agent-work/plans/web-quiet-007.md
+  plan_file: agent-work/history/20261209_web-quiet-007_terminal_font_theme.md
+  completed_at: '2026-12-09'
 - id: web-037
   status: pending
   title: Direct keys flake

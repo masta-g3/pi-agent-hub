@@ -7354,6 +7354,41 @@ check("theme: a changed theme reaches the open page without a reload, never thro
   await assertSoon(async () => assert.equal((await pageColors(page))[0], rgbText("#1b1c1f")));
 });
 
+check("theme: a sheet that was replaced never lands, even when the theme changes back to it, and a failed sheet is asked for again with no new snapshot", async (page) => {
+  reset([session("a", { title: "Only one", status: "running" })]);
+  world.theme = webThemeSheet({ fixed: webTheme(PI_DARK) });
+  await open(page);
+  await page.getByText("Only one").waitFor();
+  const dark = [rgbText("#172016"), rgbText("#c6e64a"), rgbText("#1e2a1a")];
+  const indigo = [rgbText("#121c2a"), rgbText("#79b9e6"), rgbText("#18243a")];
+  // The page asks for indigo; the request reaches the server only after the theme moved to light, and its answer
+  // arrives once the theme is back on indigo. The page wants indigo again, but that answer must not land.
+  const held = [];
+  await page.route(/\/theme\.css\?v=/u, (route) => { held.push(route); });
+  change(() => { world.theme = webThemeSheet({ fixed: webTheme(PI_INDIGO) }); });
+  await assertSoon(() => assert.equal(held.length, 1));
+  change(() => { world.theme = webThemeSheet({ fixed: webTheme(PI_LIGHT) }); });
+  await assertSoon(() => assert.equal(held.length, 2));
+  const late = await held[0].fetch();
+  const lateBody = await late.text();
+  change(() => { world.theme = webThemeSheet({ fixed: webTheme(PI_INDIGO) }); });
+  await page.waitForTimeout(300);
+  await held[0].fulfill({ status: late.status(), headers: late.headers(), body: lateBody });
+  await held[1].continue().catch(() => {});
+  await page.unroute(/\/theme\.css\?v=/u);
+  await page.waitForTimeout(300);
+  assert.notDeepEqual((await pageColors(page))[0], rgbText("#fafbef"), "the light sheet never lands under indigo's key");
+  await assertSoon(async () => assert.deepEqual(await pageColors(page), indigo), 12_000);
+  assert.equal(await page.locator("link[data-theme]").count(), 1, "one theme sheet is left");
+  // A sheet that fails to load is asked for again on the next keep-alive, with the fleet quiet.
+  let failed = 0;
+  await page.route(/\/theme\.css\?v=/u, (route) => failed++ ? route.continue() : route.abort());
+  change(() => { world.theme = webThemeSheet({ fixed: webTheme(PI_DARK) }); });
+  await assertSoon(async () => assert.deepEqual(await pageColors(page), dark), 12_000);
+  assert.ok(failed >= 2, "the failed sheet was asked for again");
+  await page.unroute(/\/theme\.css\?v=/u);
+});
+
 check("theme: under a dark and a light Pi theme, text, muted, accent and state colours read at 4.5:1 and control edges at 3:1 on the page's own surfaces", async (page) => {
   reset([session("a", { status: "waiting", ...attention("ready", "r1", "Plan is ready") })]);
   for (const source of [PI_DARK, PI_LIGHT]) {

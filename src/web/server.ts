@@ -274,9 +274,17 @@ export function createWebServer(deps: WebServerDeps): WebServer {
 
     if (req.method === "GET") {
       if (path === "/theme.css") {
-        // Never cached: the page asks again, by key, when the theme changes.
+        // Never cached: the page asks again, by key, when the theme changes. A key that is no longer current is
+        // refused, so a late request cannot land another theme's sheet under its key.
+        const sheet = deps.theme?.();
+        const asked = url.searchParams.get("v");
+        if (asked !== null && asked !== (sheet?.key ?? "none")) {
+          res.writeHead(404, { ...baseHeaders, "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" });
+          res.end("Theme changed");
+          return;
+        }
         res.writeHead(200, { ...baseHeaders, "Content-Type": "text/css; charset=utf-8", "Cache-Control": "no-cache" });
-        res.end(deps.theme?.().css ?? "");
+        res.end(sheet?.css ?? "");
         return;
       }
       const asset = STATIC_FILES[path];

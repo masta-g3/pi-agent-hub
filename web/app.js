@@ -266,7 +266,8 @@ function connect() {
     const limits = JSON.stringify(state.snapshot.limits ?? null);
     if (limits !== shownLimits) { shownLimits = limits; if (pageView() === "usage") void loadUsage(); }
   });
-  events.addEventListener("ping", () => { state.lastEventAt = Date.now(); });
+  // A quiet fleet sends no snapshot, so a theme that failed to load is asked for again here.
+  events.addEventListener("ping", () => { state.lastEventAt = Date.now(); syncLook(state.snapshot?.look); });
 }
 
 /**
@@ -3978,7 +3979,7 @@ function helpSheet() {
     ["Find", [
       ["Search", "All actions: sessions, actions and filters"],
       [pad.matches ? "?N › in the title bar" : "Next request at the bottom", "Next request"],
-      ["A tier mark under the title bar", "Jump to that tier"],
+      ["A count in the band, such as 4 need you", "Jump to that tier"],
       ["New session", "Start a session in a known repository"],
     ]],
     ["Session", [
@@ -4257,7 +4258,7 @@ function syncLook(look = "none") {
     shownLook = look;
     syncThemeColor();
   };
-  // The next snapshot asks again.
+  // The server refuses a sheet that is no longer current; the next snapshot or keep-alive asks again.
   link.onerror = () => { link.remove(); if (wantedLook === look) wantedLook = shownLook; };
   document.head.append(link);
 }

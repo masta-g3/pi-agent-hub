@@ -206,6 +206,10 @@ test("the theme sheet is served uncached and its key rides the snapshot, so a th
     assert.equal(await empty.text(), "");
     h.theme = { css: ":root { --page: #172016; }\n", key: "t1" };
     assert.equal(await (await fetch(`${h.base}/theme.css?v=t1`)).text(), ":root { --page: #172016; }\n");
+    // A request for a sheet that is no longer current is refused, so it cannot land under the old key.
+    const stale = await fetch(`${h.base}/theme.css?v=t0`);
+    assert.equal(stale.status, 404);
+    assert.equal(stale.headers.get("cache-control"), "no-store");
     const response = await fetch(`${h.base}/api/events`);
     const reader = response.body!.getReader();
     const decoder = new TextDecoder();
