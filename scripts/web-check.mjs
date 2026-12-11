@@ -4479,11 +4479,15 @@ check("the direct keys R g r f F d z run the same entries and do nothing while t
     // z after the server's token lifetime sends nothing.
     await wide.keyboard.press("B");
     await wide.locator(".dock").getByText("Backlog · Undo").waitFor();
-    await wide.evaluate(() => { const now = Date.now; Date.now = () => now() + 10 * 60_000 + 1_000; });
+    await wide.evaluate(() => { const now = Date.now; window.realNow = now; Date.now = () => now() + 10 * 60_000 + 1_000; });
     const before = world.calls.length;
     await wide.keyboard.press("z");
     await wide.waitForTimeout(300);
     assert.equal(world.calls.length, before, "an expired token is not sent");
+    // The jump also makes the page's connection watch call it stale, and a stale page ignores keys: put the clock
+    // back and let one watch tick pass.
+    await wide.evaluate(() => { Date.now = window.realNow; });
+    await wide.waitForTimeout(1_200);
     // While a write is in flight, a step key opens nothing.
     world.hold = null;
     await wide.keyboard.press("U");
