@@ -40,6 +40,8 @@ export interface LifecycleTarget { piSessionId: string | undefined; section?: Se
 
 export interface WebServerDeps {
   staticDir: string;
+  /** The Pi theme as the page's stylesheet, and the key a snapshot carries so an open page loads a changed one. Absent: the page keeps its own palette. */
+  theme?: () => { css: string; key: string };
   sessions(): RuntimeSession[];
   now?: () => number;
   loadState(target: InteractionTarget): Promise<SessionInteractionState>;
@@ -134,7 +136,10 @@ function sinceParam(url: URL): string | undefined {
   return since;
 }
 
-const STATIC_FILES: Record<string, { file: string; type: string }> = {
+/** The bundled font subsets. A rebuilt subset gets a new version in its name, so a browser may keep each file for good. */
+const FONT_FILES = ["hub-mono-400.v1.woff2", "hub-mono-500.v1.woff2", "hub-mono-700.v1.woff2", "hub-mono-400i.v1.woff2"];
+
+const STATIC_FILES: Record<string, { file: string; type: string; cache?: string }> = {
   "/": { file: "index.html", type: "text/html; charset=utf-8" },
   "/app.css": { file: "app.css", type: "text/css; charset=utf-8" },
   "/app.js": { file: "app.js", type: "text/javascript; charset=utf-8" },
@@ -142,12 +147,15 @@ const STATIC_FILES: Record<string, { file: string; type: string }> = {
   "/markdown.js": { file: "markdown.js", type: "text/javascript; charset=utf-8" },
   // Skill completion is shared with the dashboard the same way.
   "/skill-reply.js": { file: fileURLToPath(new URL("../core/skill-reply.js", import.meta.url)), type: "text/javascript; charset=utf-8" },
+  // The dashboard's glyph tables, so the page draws the terminal's icons.
+  "/glyph-sets.js": { file: fileURLToPath(new URL("../core/glyph-sets.js", import.meta.url)), type: "text/javascript; charset=utf-8" },
   // Shared with the dashboard: the compiled module next to this compiled server, not a file in `web/`.
   "/transcript.js": { file: fileURLToPath(new URL("../core/transcript.js", import.meta.url)), type: "text/javascript; charset=utf-8" },
   "/sw.js": { file: "sw.js", type: "text/javascript; charset=utf-8" },
   "/manifest.webmanifest": { file: "manifest.webmanifest", type: "application/manifest+json" },
   "/icon-192.png": { file: "icon-192.png", type: "image/png" },
   "/icon-512.png": { file: "icon-512.png", type: "image/png" },
+  ...Object.fromEntries(FONT_FILES.map((name) => [`/fonts/${name}`, { file: `fonts/${name}`, type: "font/woff2", cache: "public, max-age=31536000, immutable" }])),
 };
 
 export function webAssetsDir(importMetaUrl = import.meta.url): string {
@@ -173,7 +181,7 @@ export function createWebServer(deps: WebServerDeps): WebServer {
 
   const snapshotFrame = () => {
     const at = now();
-    const snapshot = { ...buildInboxSnapshot(deps.sessions(), at), ...limitsOf(deps.usage?.(), at) };
+    const snapshot = { ...buildInboxSnapshot(deps.sessions(), at), ...limitsOf(deps.usage?.(), at), ...(deps.theme ? { look: deps.theme().key } : {}) };
     // Compare without the clock so an unchanged fleet sends nothing.
     return { key: JSON.stringify({ ...snapshot, now: 0 }), frame: `event: snapshot\ndata: ${JSON.stringify(snapshot)}\n\n` };
   };
@@ -265,9 +273,23 @@ export function createWebServer(deps: WebServerDeps): WebServer {
     }
 
     if (req.method === "GET") {
+      if (path === "/theme.css") {
+        // Never cached: the page asks again, by key, when the theme changes. A key that is no longer current is
+        // refused, so a late request cannot land another theme's sheet under its key.
+        const sheet = deps.theme?.();
+        const asked = url.searchParams.get("v");
+        if (asked !== null && asked !== (sheet?.key ?? "none")) {
+          res.writeHead(404, { ...baseHeaders, "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" });
+          res.end("Theme changed");
+          return;
+        }
+        res.writeHead(200, { ...baseHeaders, "Content-Type": "text/css; charset=utf-8", "Cache-Control": "no-cache" });
+        res.end(sheet?.css ?? "");
+        return;
+      }
       const asset = STATIC_FILES[path];
       if (asset) {
-        res.writeHead(200, { ...baseHeaders, "Content-Type": asset.type, "Cache-Control": "no-cache" });
+        res.writeHead(200, { ...baseHeaders, "Content-Type": asset.type, "Cache-Control": asset.cache ?? "no-cache" });
         res.end(await readFile(isAbsolute(asset.file) ? asset.file : join(deps.staticDir, asset.file)));
         return;
       }

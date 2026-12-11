@@ -20,6 +20,7 @@ import { displayTitle } from "./inbox.js";
 import { createWebServer, webAssetsDir, type LifecycleTarget, type WebServerDeps } from "./server.js";
 import { stateSweeper } from "../app/state-sweep.js";
 import { DEFAULT_WEB_PORT } from "./port.js";
+import { startWebTheme } from "./theme.js";
 import { cleanupRetiredSessionMetadata } from "../app/state-migration.js";
 
 const NEW_SESSION_REPOS = 20;
@@ -60,6 +61,8 @@ export async function runWeb(options: { port?: number } = {}): Promise<void> {
     );
   });
 
+  // Resolved once before the server listens, so the first page already has the theme; a failed read never blocks startup.
+  const theme = await startWebTheme({ report: (message) => console.error(`${CLI_COMMAND} web: theme not loaded: ${message}`) });
   let stopped = false;
   let stopLoop: RefreshLoopHandle | undefined;
   const writes = webWrites({ controller, mutate: (action) => mutate(action), lifecycle: (action) => lifecycle(action) });
@@ -87,6 +90,7 @@ export async function runWeb(options: { port?: number } = {}): Promise<void> {
       }),
     },
     usage: () => controller.snapshot().usage,
+    theme: theme.current,
     instanceId,
     push,
   });
@@ -140,6 +144,7 @@ Stop sharing:                 tailscale serve reset`);
     },
     async cleanup() {
       stopped = true;
+      theme.stop();
       await stopLoop?.stop();
       await web.close();
       await clearWebStatus(process.pid);

@@ -1,11 +1,15 @@
 /* Every color, size, shape and duration on the page comes from this block. Look: "Quiet instrument". */
+@font-face { font-family: "Hub Mono"; src: url("/fonts/hub-mono-400.v1.woff2") format("woff2"); font-weight: 400; font-style: normal; font-display: swap; }
+@font-face { font-family: "Hub Mono"; src: url("/fonts/hub-mono-500.v1.woff2") format("woff2"); font-weight: 500 600; font-style: normal; font-display: swap; }
+@font-face { font-family: "Hub Mono"; src: url("/fonts/hub-mono-700.v1.woff2") format("woff2"); font-weight: 700; font-style: normal; font-display: swap; }
+@font-face { font-family: "Hub Mono"; src: url("/fonts/hub-mono-400i.v1.woff2") format("woff2"); font-weight: 400; font-style: italic; font-display: swap; }
 :root {
   color-scheme: light dark;
   /* Light: three surface steps (page, band, plate), one recessed display (--lcd), petrol for controls. */
   --page: #ececea; --band: #f7f7f5; --plate: #ffffff; --lcd: #dde3da; --lcd-text: #1f2a1f;
   --text: #1c1c1a; --muted: #5a5a55; --rule: #d3d3cd; --edge: #878780; --accent: #225e66; --on-accent: #ffffff;
   --success: #2f6a1e; --warning: #7d4f00; --error: #a2372e;
-  --warning-wash: #efe3c3; --error-wash: #f0d9d4; --you-wash: #d6dfdf;
+  --you-wash: #d6dfdf;
   /* A ready request's stripe: the request tone at 40%. */
   --warning-faint: color-mix(in srgb, var(--warning) 40%, transparent);
   /* Inline code and paths: a soft tint, never the readout's surface. */
@@ -13,14 +17,14 @@
   --key-skirt: #b9b9b3; --shadow: rgb(0 0 0 / 0.18);
   /* Hover and press tint a control on any surface it sits on, so they read on a plate as on the page. */
   --hover: color-mix(in srgb, var(--text) 7%, transparent); --press: color-mix(in srgb, var(--text) 14%, transparent);
-  --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
-  --mono: ui-monospace, "SF Mono", Menlo, monospace;
+  /* One family: the terminal dashboard's font, bundled (see web/fonts/NOTICE.md). A character it lacks falls to the system's mono. */
+  --mono: "Hub Mono", ui-monospace, "SF Mono", Menlo, monospace;
   /* Type follows the reader's text size: rem over a 16px root. Spacing, hit boxes and meter cells stay px. */
-  --t-xs: 0.75rem; --t-sm: 0.8125rem; --t-md: 0.9375rem; --t-input: 1rem; --t-prose: 0.9375rem; --t-lg: 1.0625rem; --t-title: 1.25rem;
-  --lh: 1.35; --lh-prose: 1.5; --lh-code: 1.45; --measure: 70ch;
+  --t-xs: 0.72rem; --t-sm: 0.78rem; --t-md: 0.875rem; --t-input: 1rem; --t-prose: 0.9375rem; --t-lg: 1rem; --t-title: 1.125rem;
+  --lh: 1.35; --lh-prose: 1.6; --lh-code: 1.45; --measure: 70ch;
   --s1: 4px; --s2: 8px; --s3: 12px; --s4: 16px; --s5: 24px;
   --r-cap: 4px; --r-key: 6px; --r-plate: 8px; --r-input: 10px; --r-sheet: 14px; --r-bubble: 14px; --r-tail: 4px;
-  --tap: 44px; --glyph: 20px; --stripe: 3px; --hairline: 1px; --skirt: 2px; --column: 720px;
+  --tap: 44px; --glyph: 20px; --stripe: 3px; --hairline: 1px; --skirt: 2px; --column: 720px; --column-usage: 1100px;
   --cell-w: 7px; --cell-h: 10px; --readout-h: var(--tap); --label-col: 8ch; --dot: 7px;
   --ease: cubic-bezier(0.2, 0, 0, 1);
   --d-press: 90ms; --d-hover: 120ms; --d-pop: 160ms; --d-sheet: 240ms; --d-readout: 200ms; --d-meter: 300ms;
@@ -34,7 +38,7 @@
     --page: #1b1c1f; --band: #232428; --plate: #2d2e34; --lcd: #0f1213; --lcd-text: #cfe0d2;
     --text: #e4e4df; --muted: #a2a29b; --rule: #34353b; --edge: #76777f; --accent: #74b6bc; --on-accent: #0f2225;
     --success: #8fc86c; --warning: #e6b45c; --error: #f08274;
-    --warning-wash: #3a3324; --error-wash: #3d2826; --you-wash: #2f3d40;
+    --you-wash: #2f3d40;
     --key-skirt: #5b5c64; --shadow: rgb(0 0 0 / 0.45);
   }
 }
@@ -49,7 +53,7 @@
 html { font-size: 100%; -webkit-text-size-adjust: 100%; overflow-anchor: none; }
 body {
   margin: 0; background: var(--page); color: var(--text);
-  font: var(--t-md)/var(--lh) var(--sans); overflow-wrap: anywhere;
+  font: var(--t-md)/var(--lh) var(--mono); overflow-wrap: anywhere;
 }
 #app { max-width: var(--column); margin: 0 auto; min-height: 100dvh; display: flex; flex-direction: column; }
 h1, h2, h3, h4, h5, h6, p, ul, ol, pre, blockquote, hr { margin: 0; }
@@ -63,7 +67,7 @@ button { cursor: pointer; }
 .live { color: var(--success); }
 .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 /* A field label: a sentence-case word in the muted tone. */
-.label, .card-label, .ro-label { color: var(--muted); font: 500 var(--t-xs)/var(--lh) var(--sans); }
+.label, .card-label, .ro-label { color: var(--muted); font: 500 var(--t-xs)/var(--lh) var(--mono); }
 
 /* Controls are flat: a thin edge, no fill, no skirt. A press darkens. Data never has a border. */
 .btn, .send, .chip, .option, .quota {
@@ -140,16 +144,19 @@ kbd {
   margin-left: calc(var(--s3) * -1); color: var(--accent); line-height: 1;
 }
 .chat-band { padding-bottom: 0; border-bottom: var(--hairline) solid var(--rule); }
-/* Band and dialog icons: one stroke set from `icon()` in web/app.js, muted at rest, in a 44px box. */
+/* Band and dialog icons: the bundled font's icons from `icon()` in web/app.js, muted at rest, in a 44px box. */
 .icon-btn {
   flex: none; display: inline-flex; align-items: center; justify-content: center; min-height: var(--tap); min-width: var(--tap); padding: 0; border: 0; background: none;
   color: var(--muted); line-height: 1; transition: color var(--d-hover) var(--ease);
 }
 .icon-btn[aria-pressed="true"] { color: var(--text); }
 .icon-btn:disabled { color: var(--rule); }
-.icon { width: var(--glyph); height: var(--glyph); flex: none; }
-/* Inside a line of text (a chevron, a chip's remove mark) the same icon takes the text's size, so the line keeps its height. */
-:is(.ro-chev, .tier-toggle, .disclose, .chip-x) .icon { width: 1em; height: 1em; vertical-align: -0.125em; }
+/* An icon is one cell of the bundled font, and its drawing fills about 60% of the font size. In a band or dock key
+   the font size is set so the drawing is the glyph size; inside a line of text (a chevron, a chip's remove mark) it
+   stays within the line's height. */
+.icon { flex: none; display: inline-block; font: 400 calc(var(--glyph) * 1.5)/1 var(--mono); }
+.icon::before { content: attr(data-icon); }
+:is(.ro-chev, .tier-toggle, .disclose, .chip-x, .turn-chev) .icon { font-size: 1.3em; vertical-align: -0.12em; }
 /* The band's tabs: flat text keys after the title, the current view in text on a plate. Each face sits in a 44px hit box. */
 .tabs { display: flex; align-items: center; min-width: 0; }
 .tab {
@@ -254,7 +261,7 @@ kbd {
 .ro-glyph.is-running, .ro-glyph.is-starting, .ro-sub { color: var(--success); }
 .ro-glyph.is-request { color: var(--warning); }
 .ro-glyph.is-error { color: var(--error); }
-.ro-glyph { color: var(--muted); }
+.ro-glyph { color: var(--muted); font-size: 1.25em; line-height: 1; vertical-align: -0.1em; }
 .ro-ctx.warn .count { color: var(--warning); }
 .ro-ctx-cells { display: none; }
 .ro-chev { color: var(--accent); flex: none; }
@@ -285,7 +292,7 @@ kbd {
 .tier-head {
   display: flex; align-items: center; gap: var(--s2); width: 100%; min-height: var(--tap);
   margin-top: var(--s2); padding: 0 var(--s4); background: none; border: 0; text-align: left;
-  font: 600 var(--t-sm)/var(--lh) var(--sans); color: var(--text);
+  font: 600 var(--t-sm)/var(--lh) var(--mono); color: var(--text);
 }
 .tier-head::after { content: ""; flex: 1; border-top: var(--hairline) solid var(--rule); }
 .tier-count { color: var(--muted); font-weight: 400; font-variant-numeric: tabular-nums; }
@@ -310,7 +317,8 @@ kbd {
 .plate.fault { background: none; border-left-color: var(--error); }
 .head { display: flex; align-items: baseline; gap: var(--s2); min-width: 0; white-space: nowrap; }
 /* Micro rows, the readout's state, the request card and the palette keep a state glyph; parent rows say it in a word. */
-.glyph { flex: none; width: var(--glyph); font-size: var(--t-md); text-align: center; color: var(--muted); }
+/* State and request marks are icons too: a step larger than the text beside them, so their drawing reads. */
+.glyph { flex: none; width: var(--glyph); font-size: var(--t-lg); line-height: 1; text-align: center; color: var(--muted); }
 .glyph.request { color: var(--warning); font-weight: 700; }
 .glyph.fault { color: var(--error); font-weight: 700; }
 .glyph.live { color: var(--success); }
@@ -356,7 +364,7 @@ kbd {
 .one-line { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 /* A workflow step's nodes under its name (the dashboard's stepper). A list row keeps one line; a card wraps between nodes. */
 .step-name { color: var(--accent); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.step-name.inline { font: 600 var(--t-xs)/var(--lh) var(--sans); }
+.step-name.inline { font: 600 var(--t-xs)/var(--lh) var(--mono); }
 /* A row's stepper: the step's name, then its nodes, on one line. */
 .row-value.step-line { flex-direction: row; align-items: baseline; gap: var(--s2); }
 /* The server fitted the nodes to the row: a long step name gives way first. */
@@ -392,7 +400,7 @@ kbd {
   border: 0; background: none; color: var(--muted); font-size: var(--t-sm); text-align: left; white-space: nowrap; overflow: hidden;
 }
 .micro .branch { flex: none; color: var(--rule); font-family: var(--mono); }
-.micro .glyph { width: auto; font-size: var(--t-sm); }
+.micro .glyph { width: auto; font-size: var(--t-md); }
 .micro-name { flex: none; max-width: 50%; overflow: hidden; text-overflow: ellipsis; color: var(--text); font-weight: 600; }
 .micro .step { flex: none; font-size: var(--t-xs); }
 .micro-text { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
@@ -458,6 +466,8 @@ kbd {
 .copy-key { font-size: var(--t-sm); font-weight: 500; }
 .block-acts { display: flex; flex-wrap: wrap; gap: var(--s2); }
 .pre { white-space: pre-wrap; }
+/* A request card's text is the agent's sentence: the size and leading of the replies above it. */
+.block .pre { font-size: var(--t-prose); line-height: var(--lh-prose); }
 .path { font: var(--t-sm)/var(--lh) var(--mono); user-select: all; }
 /* On a plate the code tint steps down to the page, so it still reads as a tint. */
 .block, .card-host.open, dialog { --code: var(--page); }
@@ -541,7 +551,6 @@ details > summary { min-height: var(--tap); display: flex; align-items: center; 
 .turn-sum { flex: 0 1 auto; min-width: 0; }
 .turn-sum b, .activity-count b { color: var(--text); font-weight: 600; }
 .turn-chev { flex: none; display: inline-flex; order: 1; }
-.turn-chev .icon { width: 16px; height: 16px; }
 .tool-run {
   display: flex; flex-direction: column; gap: 2px; padding-left: var(--s3); border-left: var(--hairline) solid var(--rule);
   font: var(--t-xs)/var(--lh-code) var(--mono); min-width: 0;
@@ -549,7 +558,7 @@ details > summary { min-height: var(--tap); display: flex; align-items: center; 
 .tool-run li { display: flex; gap: var(--s2); min-width: 0; }
 .tool-name { flex: none; color: var(--muted); }
 .tool-detail { color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
-.tool-more { color: var(--muted); font-family: var(--sans); }
+.tool-more { color: var(--muted); font-family: var(--mono); }
 .more-lines {
   align-self: flex-start; min-height: var(--tap); padding: 0 var(--s3); border: 0; background: none;
   color: var(--accent); font-size: var(--t-xs); font-weight: 500;
@@ -557,7 +566,7 @@ details > summary { min-height: var(--tap); display: flex; align-items: center; 
 .activity { display: flex; align-items: center; gap: var(--s2); color: var(--muted); font-size: var(--t-sm); min-width: 0; animation: flash 0.6s var(--ease); }
 .turn-line.running > .activity { min-height: var(--tap); }
 .activity-text { flex: 1; padding-left: var(--s2); border-left: var(--hairline) solid var(--rule); font-family: var(--mono); font-size: var(--t-xs); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
-.activity-text.thinking, .row-value.thinking { font-style: italic; font-family: var(--sans); }
+.activity-text.thinking, .row-value.thinking { font-style: italic; font-family: var(--mono); }
 .activity-count { flex: none; font-variant-numeric: tabular-nums; }
 @keyframes flash { from { color: var(--success); } }
 .dots { flex: none; display: inline-flex; gap: 3px; padding: var(--s2) var(--s3); border-radius: var(--r-bubble); background: var(--plate); }
@@ -580,12 +589,13 @@ details > summary { min-height: var(--tap); display: flex; align-items: center; 
 .md code { font-family: var(--mono); font-size: 0.87em; background: var(--code); padding: 1px var(--s1); border-radius: var(--r-cap); }
 .md-code { background: var(--code); border-radius: var(--r-plate); min-width: 0; }
 .md-lang { padding: var(--s2) var(--s3) 0; color: var(--muted); font-size: var(--t-xs); }
-.md-code pre { padding: var(--s3); overflow-x: auto; white-space: pre; overflow-wrap: normal; font: var(--t-sm)/var(--lh-code) var(--mono); }
+/* Code and tables sit a step under the prose they are in, whatever its size. */
+.md-code pre { padding: var(--s3); overflow-x: auto; white-space: pre; overflow-wrap: normal; font: 0.9em/var(--lh-code) var(--mono); }
 .md-code code { font-size: inherit; background: none; padding: 0; }
 .md blockquote { border-left: 2px solid var(--rule); padding-left: var(--s3); color: var(--muted); display: flex; flex-direction: column; gap: var(--s2); }
 .md hr { border: 0; border-top: var(--hairline) solid var(--rule); margin: var(--s2) 0; }
 .md-table { overflow-x: auto; min-width: 0; }
-.md table { border-collapse: collapse; font-size: var(--t-sm); overflow-wrap: normal; }
+.md table { border-collapse: collapse; font-size: 0.9em; overflow-wrap: normal; }
 .md th, .md td { padding: var(--s2); text-align: left; vertical-align: top; border-bottom: var(--hairline) solid var(--rule); }
 .md th { font-weight: 700; white-space: nowrap; }
 .md .md-right { text-align: right; font-variant-numeric: tabular-nums; }
@@ -814,8 +824,8 @@ dialog:has(> .model-panel) { max-height: 60dvh; }
 .model-dot { flex: none; width: 1ch; color: var(--accent); }
 .model-option[aria-checked="true"] .model-dot::before { content: "●"; }
 .model-id { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.model-now { flex: none; color: var(--muted); font: var(--t-xs)/1 var(--sans); }
-.model-all { color: var(--accent); font-family: var(--sans); font-weight: 600; }
+.model-now { flex: none; color: var(--muted); font: var(--t-xs)/1 var(--mono); }
+.model-all { color: var(--accent); font-family: var(--mono); font-weight: 600; }
 .model-prov { padding: var(--s2) var(--s4) 0; }
 .model-panel .levels { display: flex; gap: var(--s1); padding: var(--s3) var(--s4); border-top: var(--hairline) solid var(--rule); border-bottom: var(--hairline) solid var(--rule); }
 .levels .level { flex: 1; min-width: var(--tap); padding: 0 var(--s1); text-align: center; font: 500 var(--t-xs)/1 var(--mono); }
@@ -987,6 +997,10 @@ body.split #side .row:not(.plate):has(> [aria-current="page"]) { border-left-col
 .view-band .board-chips { order: 9; flex: 1 0 100%; padding-bottom: var(--skirt); }
 .view-close.back { margin-left: calc(var(--s3) * -1); border: 0; background: none; padding: 0; cursor: pointer; }
 body.view-board #app { max-width: none; }
+/* Usage is tables, not prose: one wider column, so a wide window is not mostly margin. */
+#app:has(> .usage) { max-width: var(--column-usage); }
+/* Below the split layout the Inbox is the whole screen and fills it; a session keeps its reading column. */
+@media (max-width: 899px) { #app:has(> .list) { max-width: none; } }
 /* Repo headings replace the tier headings: the name in muted bold, its request and fault counts beside it. */
 .repo-head { color: var(--muted); }
 
@@ -997,7 +1011,7 @@ body.view-board #app { max-width: none; }
 @container (max-width: 179px) { .board-line .row-tasks .meter { display: none; } }
 .lane-head {
   display: flex; align-items: center; gap: var(--s2); min-height: var(--tap); padding: 0 var(--s4);
-  font: 600 var(--t-sm)/var(--lh) var(--sans); color: var(--text);
+  font: 600 var(--t-sm)/var(--lh) var(--mono); color: var(--text);
 }
 .lane-head::after { content: ""; flex: 1; border-top: var(--hairline) solid var(--rule); }
 .lane-name { font-size: var(--t-xs); }
@@ -1045,7 +1059,7 @@ body.view-board #app { max-width: none; }
 .usage { flex: 1; display: flex; flex-direction: column; gap: var(--s2); padding: var(--s3) calc(var(--safe-r) + var(--s4)) calc(var(--safe-b) + var(--s5)) calc(var(--safe-l) + var(--s4)); font-variant-numeric: tabular-nums; min-width: 0; }
 .usage-head {
   display: flex; align-items: baseline; gap: var(--s2); margin-top: var(--s3); padding-bottom: var(--s1); border-bottom: var(--hairline) solid var(--rule);
-  font: 600 var(--t-sm)/var(--lh) var(--sans);
+  font: 600 var(--t-sm)/var(--lh) var(--mono);
 }
 .usage-head > :first-child { flex: 1; }
 .usage-spend-total { font-weight: 400; text-align: right; }

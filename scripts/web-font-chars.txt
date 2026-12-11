@@ -1,0 +1,18 @@
+# Characters the web font subset must hold, beyond JetBrains Mono's own text coverage (which is kept whole).
+# `scripts/build-web-fonts.sh` reads this file; `test/glyph-sets.test.ts` checks the glyph tables against it.
+# One code point per token, hex without a prefix. Change the list, rerun the script, and bump the file version.
+
+[icons]
+# Private-use Nerd Font icons: every one in the `nerd`, `nerdModelIcons`, `nerdIcons` and `webIcons` tables.
+E0B4 E0B6 EA7F EB2B EBA0 EBBA
+EE00 EE01 EE02 EE03 EE04 EE05 EE06 EE07 EE08 EE09 EE0A EE0B
+F04D F0E7 F192
+F401 F411 F412 F413 F418 F419 F41F F420 F421 F422 F425 F427 F42E F432 F441 F444 F448 F44D F450 F45E
+F460 F464 F467 F468 F469 F476 F477 F479 F47B F47C F47D F484 F489 F49A F4A0 F4A4 F4A5 F4B4 F4C3 F4DE F4EE F4F5
+F500 F51B F51F F52B F530
+F0104 F02AD F03FF F06A9
+
+[marks]
+# Stock Unicode marks the page itself prints. Each must be in the font, so none falls to a system face.
+00B7 00D7 2013 2014 201C 201D 2026 2039 203A 2190 2191 2192 2193 2248 2265 229B 2318 2500 2502 2514 251C
+25A0 25A1 25B8 25BE 25C6 25C7 25C8 25C9 25CB 25CF 26A0 2713

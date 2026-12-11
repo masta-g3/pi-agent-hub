@@ -43,6 +43,8 @@ const { readConversation } = await import(pathToFileURL(join(repo, "dist/src/cor
 const { DELIVERY_UNCONFIRMED } = await import(pathToFileURL(join(repo, "dist/src/core/session-interaction.js")).href);
 const { ORCHESTRATION_RUN_ENTRY } = await import(pathToFileURL(join(repo, "dist/test/fixtures/orchestration.js")).href);
 const { applySessionUndo } = await import(pathToFileURL(join(repo, "dist/src/core/session-undo.js")).href);
+const { nerd, webIcons } = await import(pathToFileURL(join(repo, "dist/src/core/glyph-sets.js")).href);
+const { webTheme, webThemeSheet } = await import(pathToFileURL(join(repo, "dist/src/web/theme.js")).href);
 
 // ---- in-memory fleet ----
 
@@ -67,7 +69,7 @@ function reset(sessions) {
       { provider: "anthropic", id: "claude-sonnet-5", levels: ["off", "low", "medium", "high"] },
       { provider: "openai", id: "gpt-plain", levels: ["off"] },
     ], failEarlier: undefined, oldBridge: false, readDelayMs: 0, openReads: 0, maxOpenReads: 0, next: 0, undoable: false, forkNote: undefined, actionError: undefined,
-    detailStatus: 0, detailHold: false, detailHeld: [], stateError: undefined,
+    detailStatus: 0, detailHold: false, detailHeld: [], stateError: undefined, theme: undefined,
   };
   web?.publish();
 }
@@ -237,6 +239,7 @@ web = createWebServer({
     },
   },
   usage: () => world.usage,
+  theme: () => world.theme ?? { css: "", key: "none" },
 });
 // A slow usage read, as a large history makes one: the route aggregates synchronously, so the check delays the response.
 const serveUsage = web.server.listeners("request")[0];
@@ -306,7 +309,7 @@ check("list shows requests first, in the Status tiers", async (page) => {
   reset([session("run", { status: "running" }), session("ask", { status: "waiting", ...attention("ready", "r1", "Plan is ready") })]);
   await open(page);
   await page.getByText("Plan is ready").waitFor();
-  assert.deepEqual(await page.locator(".tier-head").evaluateAll((heads) => heads.map((head) => head.textContent.replace(/[▸▾]/u, "").trim())), ["Needs you1", "Working1"]);
+  assert.deepEqual(await page.locator(".tier-head").evaluateAll((heads) => heads.map((head) => head.textContent.trim())), ["Needs you1", "Working1"]);
 });
 
 check("list rows name their group once the fleet has more than one", async (page) => {
@@ -356,7 +359,7 @@ check("the session's form shows one question at a time and sends the same answer
   assert.equal(await form.locator(".q-mark.done").count(), 0, "the current question is not ticked");
   await form.getByRole("button", { name: "Next question" }).click();
   await form.getByText("Question 2 of 3 · Extras").waitFor();
-  assert.deepEqual(await form.locator(".q-mark").allTextContents(), ["✓", "●", "○"], "answered ones ticked");
+  assert.deepEqual(await form.locator(".q-mark").allTextContents(), [nerd.ready, nerd.running, nerd.idle], "answered ones ticked");
   await form.getByRole("checkbox", { name: /Times/u }).check();
   await form.getByRole("checkbox", { name: /Avatars/u }).check();
   // A note survives paging.
@@ -976,9 +979,9 @@ check("the chat header opens the session card with its live fields", async (page
   await page.getByRole("button", { name: "Session a, session card" }).click();
   const sheet = page.locator(".card-host");
   await sheet.getByText("Wiring the skill composer").waitFor();
-  for (const text of ["●exe", "✓plan", "Completion list", "edit web/app.js", "scout"]) await sheet.getByText(text, { exact: false }).first().waitFor();
+  for (const text of [`${nerd.running}exe`, `${nerd.ready}plan`, "Completion list", "edit web/app.js", "scout"]) await sheet.getByText(text, { exact: false }).first().waitFor();
   // The step's nodes sit under the step's name; finished tool calls are folded until asked for.
-  assert.equal(await sheet.locator(".card-field", { has: page.locator(".step-name") }).textContent(), "exe◉ build· verify");
+  assert.equal(await sheet.locator(".card-field", { has: page.locator(".step-name") }).textContent(), `exe${nerd.activeStep} build· verify`);
   assert.equal(await sheet.getByText("read web/app.css").count(), 0);
   await sheet.getByRole("button", { name: "Log" }).click();
   await sheet.getByText("read web/app.css").waitFor();
@@ -1103,7 +1106,7 @@ check("a list row shows its step's nodes under the step's name, or an 8-cell tas
   const row = page.locator(".row", { hasText: "Session a" });
   await row.locator(".step-nodes").waitFor();
   assert.equal(await row.locator(".status-line .step-name").textContent(), "exe", "the producer's spelling");
-  assert.deepEqual(await row.locator(".sp-node").allTextContents(), ["◉ build", "·"]);
+  assert.deepEqual(await row.locator(".sp-node").allTextContents(), [`${nerd.activeStep} build`, "·"]);
   assert.equal(await row.locator(".head .step").count(), 0, "the stepper names the step, so the title does not");
   assert.equal(await row.locator(".meter").count(), 0);
   // One line, whatever the row's width: nodes never wrap in the list.
@@ -1143,13 +1146,13 @@ check("a live mode names the step in accent on the title, readout and micro row,
   await page.getByRole("button", { name: /^Quiet/u }).click();
   const accent = await accentColor(page);
   const step = rowOf(page, "Mode row").locator(".head > .step");
-  assert.equal(await step.textContent(), "AUTO ✓");
+  assert.equal(await step.textContent(), `AUTO ${nerd.ready}`);
   assert.equal(await step.evaluate((el) => getComputedStyle(el).color), accent);
   assert.equal(await rowOf(page, "Mode nodes").locator(".head > .step").textContent(), "AUTO");
   await rowOf(page, "Mode nodes").locator(".step-nodes").waitFor();
   // A stopped session has no live mode: the step short, checked, in the muted tone.
   const stopped = rowOf(page, "Stopped mode").locator(".head > .step");
-  assert.equal(await stopped.textContent(), "EX ✓");
+  assert.equal(await stopped.textContent(), `EX ${nerd.ready}`);
   assert.notEqual(await stopped.evaluate((el) => getComputedStyle(el).color), accent);
   await press(page, rowOf(page, "Mode row").getByRole("button", { name: "Mode row: subagents" }));
   const micro = microsOf(page, "Mode row").first().locator(".step");
@@ -1159,11 +1162,11 @@ check("a live mode names the step in accent on the title, readout and micro row,
   await open(page, "/#/s/m");
   const ro = page.locator(".readout [data-fact=step]");
   await ro.waitFor();
-  assert.equal(await ro.textContent(), "AUTO✓ 2/3");
+  assert.equal(await ro.textContent(), `AUTO${nerd.ready} 2/3`);
   assert.equal(await ro.locator(".mode").evaluate((el) => getComputedStyle(el).color), accent);
   await open(page, "/#/s/s");
   await page.locator(".readout [data-fact=step]").waitFor();
-  assert.equal(await page.locator(".readout [data-fact=step]").textContent(), "EX✓ 2/3");
+  assert.equal(await page.locator(".readout [data-fact=step]").textContent(), `EX${nerd.ready} 2/3`);
 });
 
 check("a board card without step nodes or a status line shows the producer's activity with its pass", async (page) => {
@@ -2601,7 +2604,9 @@ const skirted = (page) => page.evaluate((source) => {
     .filter((el) => el.getClientRects().length && skirt.test(getComputedStyle(el).boxShadow)).map((el) => el.className);
 }, SKIRT.source);
 /** Visible controls filled with the accent. */
-const filled = (page) => page.evaluate(() => {
+const filled = (page) => page.evaluate(async () => {
+  // A fill fades in over the hover duration: read it once every running transition has ended.
+  await Promise.all(document.getAnimations().filter((animation) => animation instanceof CSSTransition).map((animation) => animation.finished.catch(() => {})));
   const probe = document.createElement("i"); probe.style.color = "var(--accent)"; document.body.append(probe);
   const accent = getComputedStyle(probe).color; probe.remove();
   return [...document.querySelectorAll("button, .chip, .option")].filter((el) => el.getClientRects().length && getComputedStyle(el).backgroundColor === accent)
@@ -2744,19 +2749,19 @@ check("inline code and paths sit on a tint, not the readout's surface", async (p
   assert.equal(await bg(".readout"), lcd, "the readout keeps it");
 });
 
-check("band buttons are icons from one SVG set", async (page) => {
+check("band buttons are icons from the bundled font's one set", async (page) => {
   reset([session("a")]);
   await open(page);
   await page.locator(".band-title").waitFor();
   // Below 760 Search and New sit in the list's dock: the same icon set.
-  for (const name of ["Search", "New session", "Notifications"]) {
+  for (const [name, glyph] of [["Search", webIcons.search], ["New session", webIcons.plus], ["Notifications", webIcons.bell]]) {
     const button = page.locator(".band, .list-dock").getByRole("button", { name, exact: true });
-    assert.equal(await button.locator("svg").count(), 1, `${name} has an icon`);
+    assert.equal(await button.locator(".icon").getAttribute("data-icon"), glyph, `${name} has its icon`);
     assert.equal((await button.textContent()).trim(), "", `${name} has no text glyph`);
   }
   await open(page, "/#/s/a");
-  await page.locator(".chat-band").getByRole("button", { name: "Search" }).locator("svg").waitFor();
-  assert.equal(await page.locator(".chat-band .back svg").count(), 1, "Back is an icon");
+  assert.equal(await page.locator(".chat-band").getByRole("button", { name: "Search" }).locator(".icon").getAttribute("data-icon"), webIcons.search);
+  assert.equal(await page.locator(".chat-band .back .icon").getAttribute("data-icon"), webIcons.back, "Back is an icon");
 });
 
 check("Hub's labels and headings are sentence case, never CSS capitals", async (page) => {
@@ -2920,7 +2925,10 @@ check("a narrow readout drops the task reading, context cells, the CTX word, ↳
     assert.equal(seen.includes("tasks") || seen.includes("cells"), false, `no task reading at ${width}: ${seen}`);
   }
   // Context cells exist from the tablet step, so the whole order is measured there.
+  // The tablet step rebuilds the band: measure the readout it leaves, not the one it replaces.
+  const phoneBand = await page.locator(".chat-band").elementHandle();
   await page.setViewportSize({ width: TABLET, height: 900 });
+  await page.waitForFunction((band) => !band.isConnected, phoneBand);
   await page.locator(".ro-ctx-cells").waitFor();
   const order = ["tasks", "ctxCells", "ctxWord", "sub", "pos"];
   let dropped = 0;
@@ -3109,15 +3117,15 @@ check("the summary shows GOAL, the stepper, DOING, WHERE and the list window at 
   assert.equal(await sheet.getByText("Tokens in").count(), 0, "DONE and NEXT only without DOING");
   // The list: the open item and one either side; the rest are counts from the producer's window.
   const items = () => sheet.locator(".card-list li").allTextContents();
-  assert.deepEqual(await items(), ["✓Item three", "◉Item four", "·Item five"]);
-  await sheet.getByText("✓ 4 earlier").waitFor();
+  assert.deepEqual(await items(), [`${nerd.ready}Item three`, `${nerd.activeStep}Item four`, "·Item five"]);
+  await sheet.getByText(`${nerd.ready} 4 earlier`).waitFor();
   await sheet.getByText("· 5 more").waitFor();
   await sheet.getByRole("button", { name: "Show 3 more" }).click();
   assert.equal((await items()).length, 6);
   // The stepper: the step's nodes under its name, before DOING.
   const labels = await sheet.locator(".card-field > .card-label").allTextContents();
   assert.deepEqual(labels.slice(0, 3), ["Goal", "exe", "Doing"]);
-  assert.deepEqual(await sheet.locator(".step-nodes .sp-node").allTextContents(), ["◉ build", "· verify"]);
+  assert.deepEqual(await sheet.locator(".step-nodes .sp-node").allTextContents(), [`${nerd.activeStep} build`, "· verify"]);
   // LOG: folded at rest, as on the dashboard card; its key shows the three calls the server sends.
   const log = sheet.getByRole("button", { name: "Log" });
   assert.equal(await log.getAttribute("aria-expanded"), "false");
@@ -3195,10 +3203,10 @@ check("with the summary open at 390, 760 and 1440, state, step, tasks, context a
     assert.equal(await step.getAttribute("title"), "Focus");
     // WHERE is printed text: no element inside it has a border.
     const where = summary.locator(".card-field", { hasText: "Where" });
-    assert.match(await where.textContent(), /✓PL ●EX ·RV.*tmp · ⎇ main/u);
+    assert.match(await where.textContent(), new RegExp(`${nerd.ready}PL ${nerd.running}EX ·RV.*tmp · ${nerd.worktree} main`, "u"));
     // The step's nodes are the stepper's, under the step's name, not WHERE's; they replace a lens summary too.
     assert.equal(await where.getByText("build").count(), 0);
-    assert.equal(await summary.locator(".card-field", { has: page.locator(".step-name") }).textContent(), "EX◉ build· verify");
+    assert.equal(await summary.locator(".card-field", { has: page.locator(".step-name") }).textContent(), `EX${nerd.activeStep} build· verify`);
     // A part longer than the line wraps inside itself: nothing is cut off.
     const cut = await where.locator(".card-where").evaluate(async (el) => {
       el.style.width = "120px";
@@ -3670,7 +3678,7 @@ check("SUB in the summary opens the list, with OTHER open when nothing runs; in 
 check("an archived parent shows its subagent count, but ↳N and SUB do not open the list", async (page) => {
   reset([session("a", { status: "running", bucket: "archived", bucketChangedAt: 5 }), ...KIDS()]);
   await open(page, "/#/s/a");
-  await page.locator(".readout .ro-sub").getByText("↳2").waitFor();
+  await page.locator(".readout .ro-sub").getByText(`${nerd.subagents}2`).waitFor();
   assert.equal(await page.getByRole("button", { name: "2 running subagents" }).count(), 0);
   await page.locator(".ro-summary").click();
   await card(page).getByText("critic").waitFor();
@@ -3678,7 +3686,7 @@ check("an archived parent shows its subagent count, but ↳N and SUB do not open
   assert.equal(await card(page).getByRole("button", { name: /^Sub/u }).count(), 0);
 });
 
-check("muted on the readout, warning on its wash, and on-accent on accent read at 4.5:1 in both schemes", async (page) => {
+check("muted on the readout and on-accent on accent read at 4.5:1 in both schemes", async (page) => {
   reset([session("a")]);
   for (const scheme of ["light", "dark"]) {
     await inScheme(page, scheme, async (themed) => {
@@ -3686,7 +3694,7 @@ check("muted on the readout, warning on its wash, and on-accent on accent read a
       await themed.locator(".readout").waitFor();
       const pairs = await themed.evaluate(() => {
         const resolve = (name) => { const probe = document.createElement("i"); probe.style.color = `var(${name})`; document.body.append(probe); const value = getComputedStyle(probe).color; probe.remove(); return value; };
-        return [["--muted", "--lcd"], ["--warning", "--warning-wash"], ["--on-accent", "--accent"]].map(([fg, bg]) => [`${fg} on ${bg}`, resolve(fg), resolve(bg)]);
+        return [["--muted", "--lcd"], ["--on-accent", "--accent"]].map(([fg, bg]) => [`${fg} on ${bg}`, resolve(fg), resolve(bg)]);
       });
       for (const [name, fg, bg] of pairs) assert.ok(contrast(fg, bg) >= 4.5, `${scheme} ${name}: ${contrast(fg, bg).toFixed(2)}`);
     });
@@ -3781,14 +3789,14 @@ check("a parent's gutter key unfolds its subagents; a micro row opens the child 
   assert.equal(await first.locator(".micro-text").textContent(), "review app.css against the spec", "DOING before the task");
   assert.equal(await micros.nth(1).locator(".micro-text").textContent(), "map web files");
   // The key is a control: accent, as the readout's model and every key; its mark is drawn at the glyph's height.
-  const [color, accent, mark] = await fold.evaluate((el) => {
+  const [color, accent, mark, em] = await fold.evaluate((el) => {
     const probe = document.createElement("i"); probe.style.color = "var(--accent)"; document.body.append(probe);
     const value = getComputedStyle(probe).color; probe.remove();
     const range = document.createRange(); range.selectNodeContents(el);
-    return [getComputedStyle(el).color, value, range.getBoundingClientRect()];
+    return [getComputedStyle(el).color, value, range.getBoundingClientRect(), parseFloat(getComputedStyle(el).fontSize)];
   });
   assert.equal(color, accent);
-  assert.ok(mark.width >= 8 && mark.height >= 15, `mark is ${mark.width}×${mark.height}`);
+  assert.ok(mark.width >= 8 && mark.height >= em - 0.5, `mark is ${mark.width}×${mark.height} at a ${em}px text size`);
   // 44px hit boxes for the key and the micro rows.
   for (const box of [await fold.boundingBox(), await first.boundingBox()]) assert.ok(box.height >= 43.5 && box.width >= 43.5, JSON.stringify(box));
   // A child never changes its parent's state word, dot or plate.
@@ -3814,7 +3822,7 @@ check("a waiting subagent shows its request in its micro row and Waiting in the 
   await waiting.waitFor();
   // As the dashboard's micro row: the child's own request replaces its state glyph.
   assert.equal(await waiting.locator(".sr").textContent(), "Question, ");
-  assert.equal(await waiting.locator(".glyph.request").textContent(), "?");
+  assert.equal(await waiting.locator(".glyph.request").textContent(), nerd.requestQuestion);
   const [stripe, plate] = await waiting.evaluate((el) => [getComputedStyle(el).borderLeftWidth, getComputedStyle(el).backgroundColor]);
   assert.equal(stripe, "0px");
   assert.equal(plate, "rgba(0, 0, 0, 0)");
@@ -4673,7 +4681,7 @@ check("the margin summary's WHERE starts its rail on the label's line, with ever
     const value = field.querySelector(".card-value").getBoundingClientRect();
     return { label: { top: label.top, bottom: label.bottom }, value: { left: value.left, right: value.right }, marks };
   });
-  assert.deepEqual(geo.marks.map((mark) => mark.text), ["✓PL", "●EX", "·RV"]);
+  assert.deepEqual(geo.marks.map((mark) => mark.text), [`${nerd.ready}PL`, `${nerd.running}EX`, "·RV"]);
   assert.ok(geo.marks[0].top < geo.label.bottom, `first rail part on the label's line: ${JSON.stringify(geo)}`);
   for (const mark of geo.marks) assert.ok(mark.left >= geo.value.left - 0.5 && mark.right <= geo.value.right + 0.5, `${mark.text} inside the value: ${JSON.stringify(mark)}`);
 });
@@ -4814,7 +4822,7 @@ check("S shows the board: lanes as columns from 1200 with counts and an empty la
     assert.equal(await wide.locator(".board .row .title", { hasText: "helper-notes" }).count() + await wide.locator(".board .micro").count(), 0, "no subagent card");
     // A card is the list row without its step; it keeps a state glyph, ⚑ for a ready request.
     assert.equal(await lanes(wide).nth(1).locator(".head > .step").count(), 0);
-    assert.equal(await lanes(wide).first().locator(".head > .glyph").first().textContent(), "●");
+    assert.equal(await lanes(wide).first().locator(".head > .glyph").first().textContent(), nerd.running);
     await lanes(wide).nth(1).locator(".gsub").first().waitFor();
     await lanes(wide).nth(1).getByText("Project Notes").click();
     await wide.locator(".chat-band .band-name", { hasText: "Project Notes" }).waitFor();
@@ -4889,7 +4897,7 @@ check("at 900 the board stacks its lanes, each row with its step rail", async (p
   await lanes(page).first().waitFor();
   const boxes = await lanes(page).evaluateAll((all) => all.map((lane) => lane.getBoundingClientRect()));
   assert.ok(boxes[1].top > boxes[0].bottom - 1, "stacked");
-  assert.equal(await lanes(page).nth(1).locator(".row").first().locator(".board-rail").textContent(), "✓PL ●EX ·RV");
+  assert.equal(await lanes(page).nth(1).locator(".row").first().locator(".board-rail").textContent(), `${nerd.ready}PL ${nerd.running}EX ·RV`);
   // Opened from the palette, too.
   await open(page);
   await page.getByRole("button", { name: "Search" }).first().click();
@@ -4938,7 +4946,7 @@ check("rows keep new only outside the NEW heading; micro rows name runners and c
   const micro = page.locator(".micro-list .micro");
   await micro.first().waitFor();
   assert.deepEqual(await micro.locator(".micro-name").allTextContents(), ["⊛ audit-003", "helper"]);
-  assert.equal(await micro.nth(1).locator(".glyph.request").textContent(), "!");
+  assert.equal(await micro.nth(1).locator(".glyph.request").textContent(), nerd.requestBlocked);
   // The shown child's request is no longer counted; the nested one still is.
   assert.equal(await hubHead(page).locator(".request").textContent(), "?1 child");
   // A runner is found by the ticket its micro row shows: folded, the search reveals only the matching child.
@@ -4960,7 +4968,7 @@ check("rows keep new only outside the NEW heading; micro rows name runners and c
   await page.setViewportSize(VIEWPORT);
   await open(page, "/#/s/hub");
   await page.locator(".ro-summary").click();
-  assert.equal((await card(page).locator(".where-place").textContent()).trim(), "hub ⧉2 · ⊛ orchestrator · ⇡ merge feat/markers");
+  assert.equal((await card(page).locator(".where-place").textContent()).trim(), `hub ${nerd.repos}2 · ⊛ orchestrator · ${nerd.worktreeMerge} merge feat/markers`);
   await page.keyboard.press("Escape");
   // At 340 the title keeps its readable minimum and the line does not scroll sideways.
   await page.setViewportSize({ width: 340, height: 800 });
@@ -5033,7 +5041,7 @@ check("rows in words: each row leads with its state word in its tone; amber only
   assert.equal(await rowOf(page, "Mode stepper").locator(".head > .step").textContent(), "AUTO");
   // The step word is the producer's label; a completed step is checked.
   assert.equal(await ready.locator(".head > .step").textContent(), "Plan");
-  assert.equal(await rowOf(page, "Done row").locator(".head > .step").textContent(), "Review ✓");
+  assert.equal(await rowOf(page, "Done row").locator(".head > .step").textContent(), `Review ${nerd.ready}`);
   // No row says RDY, ASK or BLK.
   assert.equal(await page.locator(".list").evaluate((list) => /\b(RDY|ASK|BLK|DOING|SUB|SAID|NOW|ERR)\b/u.test(list.innerText)), false);
 });
@@ -5047,7 +5055,7 @@ check("rows in words: parent rows carry no glyph, model tag, repo count or workt
   const row = rowOf(page, "Hub Quality");
   await row.locator(".head").waitFor();
   assert.equal(await row.locator(".row-main .glyph").count(), 0, "no state glyph");
-  assert.equal(await row.locator(".head").evaluate((head) => /[⧉⊛⎇⇡⚠]|haiku/u.test(head.textContent)), false, `no markers: ${await row.locator(".head").textContent()}`);
+  assert.equal(await row.locator(".head").evaluate((head, marks) => marks.some((mark) => head.textContent.includes(mark)) || /haiku/u.test(head.textContent), [nerd.repos, nerd.orchestration, nerd.worktree, nerd.worktreeMerge, nerd.worktreeCheck]), false, `no markers: ${await row.locator(".head").textContent()}`);
   // Before this change the same title was 152.66px wide at 390 (the Where line keeps the markers: see the title-markers check).
   await assertSoon(async () => { const width = await row.locator(".title").evaluate((el) => el.getBoundingClientRect().width); assert.ok(width > 160, `the title is ${width}px`); });
   // A request row's hidden child requests read muted: amber stays on the stripe and the word.
@@ -5080,23 +5088,23 @@ check("rows in words: the state dot is live while the agent works, text while a 
   assert.equal(await dot("Live").evaluate((el) => el.nextElementSibling?.className), "age");
 });
 
-check("rows in words: a ready request's glyph is ⚑ in a micro row and the readout; a completed step keeps ✓", async (page) => {
+check("rows in words: a ready request's glyph is the flag in a micro row and the readout; a completed step keeps the check", async (page) => {
   reset([session("p", { title: "Parent", status: "running", workflow: { steps: STEPS_PEX, activeIndex: 1, updatedAt: 1, currentStepComplete: true } }),
     session("k", { kind: "subagent", parentId: "p", status: "idle", agentName: "kid", piSessionId: undefined, interaction: undefined, ...attention("ready", "r-k", "Kid ready") }),
     session("r", { title: "Ready", status: "waiting", ...attention("ready", "r-r", "Plan ready") })]);
   await open(page);
   await press(page, rowOf(page, "Parent").getByRole("button", { name: "Parent: subagents" }));
-  assert.equal(await microsOf(page, "Parent").first().locator(".glyph.request").textContent(), "⚑");
-  assert.equal(await rowOf(page, "Parent").locator(".head > .step").textContent(), "Execute ✓");
+  assert.equal(await microsOf(page, "Parent").first().locator(".glyph.request").textContent(), nerd.requestReady);
+  assert.equal(await rowOf(page, "Parent").locator(".head > .step").textContent(), `Execute ${nerd.ready}`);
   await open(page, "/#/s/r");
   await page.locator(".readout .ro-glyph").waitFor();
-  assert.equal(await page.locator(".readout .ro-glyph").textContent(), "⚑");
+  assert.equal(await page.locator(".readout .ro-glyph").textContent(), nerd.requestReady);
   // A ready board card keeps its glyph, as the flag.
   change(() => { world.sessions = world.sessions.map((row) => row.id === "r" ? { ...row, workflow: { steps: STEPS_PEX, activeIndex: 0, updatedAt: 1 } } : row); });
   await page.setViewportSize({ width: 1200, height: 800 });
   await open(page, "/#/board");
   await lanes(page).first().waitFor();
-  assert.equal(await page.locator(".board .row", { hasText: "Ready" }).locator(".head > .glyph").textContent(), "⚑");
+  assert.equal(await page.locator(".board .row", { hasText: "Ready" }).locator(".head > .glyph").textContent(), nerd.requestReady);
 });
 
 check("rows in words: Inbox, Board and Usage tabs mark the current view; Board shows from 760; a tab never stacks history", async (page) => {
@@ -5298,7 +5306,7 @@ check("Details is folded at rest in the summary and unfolds on tap and with i wh
   await details.click();
   await host(page).getByText(/heartbeat fresh · \d+s old.*latest agent result was read.*tmux session present.*placed: quiet/u).waitFor();
   // The fields end in Details, above the actions.
-  assert.equal(await host(page).locator(".card-fields > :last-child .card-label").textContent(), "Details ▾");
+  assert.equal(await host(page).locator(".card-fields > :last-child .card-label").textContent(), `Details ${nerd.expanded}`);
   await details.click();
   await host(page).getByText("tmux session present").waitFor({ state: "detached" });
   // With the summary open, i folds Details; with it closed, i opens the summary.
@@ -5328,7 +5336,7 @@ check("F1: the summary's LOG, SUB and Details keys show their whole label at 390
       const lefts = [...root.querySelectorAll(".card-field")].filter((field) => !field.querySelector(".sub-key")).map((field) => Math.round(field.querySelector(".card-value").getBoundingClientRect().left));
       return { keys, lefts: [...new Set(lefts)] };
     });
-    assert.deepEqual(fit.keys, [["Log ▸", true], ["Sub ›", true], ["Details ▸", true]], `whole keys at ${width}`);
+    assert.deepEqual(fit.keys, [[`Log ${nerd.collapsed}`, true], ["Sub ›", true], [`Details ${nerd.collapsed}`, true]], `whole keys at ${width}`);
     assert.equal(fit.lefts.length, 1, `plain values align at ${width}: ${fit.lefts}`);
     if (process.env.SHOTS && width === 390) await page.waitForTimeout(500);
     if (process.env.SHOTS && width === 390) await page.screenshot({ path: join(process.env.SHOTS, "f1-summary-390.png") });
@@ -5973,7 +5981,9 @@ check("text size: at a 200% root font size on a 390 phone nothing scrolls sidewa
   await page.addInitScript(() => { document.addEventListener("DOMContentLoaded", () => { document.documentElement.style.fontSize = "200%"; }); });
   await open(page);
   await page.getByText("Plan is ready").waitFor();
-  assert.equal(await page.evaluate(() => getComputedStyle(document.body).fontSize), "30px", "type follows the root size");
+  const [body, token, root] = await page.evaluate(() => { const style = getComputedStyle(document.documentElement); return [parseFloat(getComputedStyle(document.body).fontSize), parseFloat(style.getPropertyValue("--t-md")), parseFloat(style.fontSize)]; });
+  assert.equal(root, 32, "the root size is doubled");
+  assert.ok(Math.abs(body - token * root) < 0.01, `type follows the root size: ${body}px for ${token}rem`);
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "the list does not scroll sideways");
   await open(page, "/#/s/b");
   await reply(page).waitFor();
@@ -6555,13 +6565,13 @@ check("step nodes: every workflow step's row and summary fit at 390 and 1180 wit
     }));
     // The rows were active within the same millisecond or two, so their order among themselves is not fixed.
     assert.deepEqual(rows.map((row) => `${row.label} ${row.text}`).sort(), [
-      "Plan ✓✓✓ ◉ critic pass 2 ◇",
-      "Execute ✓✓ ◉ Render 3/7 · ◇ 0/5",
-      "Execute ✓✓✓✓ ◈ accept 3/5",
-      "Execute ✓12 ◉ Phase n… 3/7 ·18 ◇ 0/5",
-      "Review ✓ ◉ fix 2/4 pass 2 ◇ 5/5",
-      "Reflect ✓ ◉ update 1/3",
-      "Commit ✓ ◉ commit ·",
+      `Plan ${nerd.ready}${nerd.ready}${nerd.ready} ${nerd.activeStep} critic pass 2 ◇`,
+      `Execute ${nerd.ready}${nerd.ready} ${nerd.activeStep} Render 3/7 · ◇ 0/5`,
+      `Execute ${nerd.ready}${nerd.ready}${nerd.ready}${nerd.ready} ◈ accept 3/5`,
+      `Execute ${nerd.ready}12 ${nerd.activeStep} Phase n… 3/7 ·18 ◇ 0/5`,
+      `Review ${nerd.ready} ${nerd.activeStep} fix 2/4 pass 2 ◇ 5/5`,
+      `Reflect ${nerd.ready} ${nerd.activeStep} update 1/3`,
+      `Commit ${nerd.ready} ${nerd.activeStep} commit ·`,
     ].sort(), `rows at ${viewport.width}`);
     for (const row of rows) assert.deepEqual([row.cut, row.tall], [false, false], `${row.label} ${row.text} at ${viewport.width}`);
     // A request takes the line, so that row names its step in the title again; a chat without a workflow shows its note.
@@ -6576,7 +6586,7 @@ check("step nodes: every workflow step's row and summary fit at 390 and 1180 wit
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), true, `no sideways scroll at ${viewport.width}`);
   }
   // The summary: every node whole, wrapping between nodes, values in one column.
-  for (const [id, label, first] of [["plan", "Plan", "✓ inspect"], ["execute", "Execute", "✓ Types"], ["gate", "Execute", "✓ Types"], ["many", "Execute", "✓✓✓✓✓✓✓✓✓✓✓✓"], ["review", "Review", "✓ review"], ["reflect", "Reflect", "✓ review"], ["commit", "Commit", "✓ archive"]]) {
+  for (const [id, label, first] of [["plan", "Plan", `${nerd.ready} inspect`], ["execute", "Execute", `${nerd.ready} Types`], ["gate", "Execute", `${nerd.ready} Types`], ["many", "Execute", `${nerd.ready}${nerd.ready}${nerd.ready}${nerd.ready}${nerd.ready}${nerd.ready}${nerd.ready}${nerd.ready}${nerd.ready}${nerd.ready}${nerd.ready}${nerd.ready}`], ["review", "Review", `${nerd.ready} review`], ["reflect", "Reflect", `${nerd.ready} review`], ["commit", "Commit", `${nerd.ready} archive`]]) {
     await page.setViewportSize(VIEWPORT);
     await open(page, `/#/s/${id}`);
     await page.locator(".ro-summary").click();
@@ -6614,8 +6624,8 @@ check("step nodes: a board card shows its nodes from the card's edge, wrapped, n
     // The lane names the step, so a card has no step name or word: its nodes start under its title.
     for (const row of fit) assert.deepEqual([row.labels, row.cut, row.indent], [0, false, 0], `${row.text} at ${width}`);
     // The board's full form, as the dashboard's board card draws it: labels kept where they fit.
-    assert.ok(fit.some((row) => row.text === "✓12 ◉ Phase number 13 3/7 ·18 ◇ 0/5"), JSON.stringify(fit.map((row) => row.text)));
-    assert.ok(fit.some((row) => row.text === "✓ review ◉ fix 2/4 pass 2 ◇ accept 5/5"), JSON.stringify(fit.map((row) => row.text)));
+    assert.ok(fit.some((row) => row.text === `${nerd.ready}12 ${nerd.activeStep} Phase number 13 3/7 ·18 ◇ 0/5`), JSON.stringify(fit.map((row) => row.text)));
+    assert.ok(fit.some((row) => row.text === `${nerd.ready} review ${nerd.activeStep} fix 2/4 pass 2 ◇ accept 5/5`), JSON.stringify(fit.map((row) => row.text)));
     // A step's lane names it. OTHER ACTIVE names none, so a card there leads its nodes with its own step's name.
     assert.equal(await page.locator(".board .lane", { hasText: "EX" }).first().locator(".step-name").count(), 0);
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), true, `no sideways scroll at ${width}`);
@@ -6637,7 +6647,7 @@ check("step nodes: an orchestrator's run leads its row and its summary shows eve
     await nodes.waitFor();
     const cut = await nodes.evaluate((el) => [...el.querySelectorAll(".sp-node")].some((node) => node.getBoundingClientRect().right > el.getBoundingClientRect().right + 0.5));
     assert.equal(cut, false, `dense run at ${width}`);
-    assert.deepEqual(await nodes.locator(".sp-node").allTextContents(), ["◉22", "!", "·", "◇"]);
+    assert.deepEqual(await nodes.locator(".sp-node").allTextContents(), [`${nerd.activeStep}22`, "!", "·", "◇"]);
   }
   for (const viewport of [VIEWPORT, WIDE]) {
     reset([session("run", { title: "Web parity epic", group: "web", status: "running", lastActivityAt: Date.now() - 60_000, lens })]);
@@ -6646,7 +6656,7 @@ check("step nodes: an orchestrator's run leads its row and its summary shows eve
     const row = page.locator(".row", { hasText: "Web parity epic" });
     await row.locator(".step-nodes").waitFor();
     assert.equal(await row.locator(".status-line .step-name").textContent(), "RUN");
-    assert.deepEqual(await row.locator(".sp-node").allTextContents(), ["✓✓", "◉ 003", "◉ 004", "! 005", "·", "◇"]);
+    assert.deepEqual(await row.locator(".sp-node").allTextContents(), [`${nerd.ready}${nerd.ready}`, `${nerd.activeStep} 003`, `${nerd.activeStep} 004`, "! 005", "·", "◇"]);
     const fit = await row.locator(".step-nodes").evaluate((nodes) => ({ cut: [...nodes.querySelectorAll(".sp-node")].some((node) => node.getBoundingClientRect().right > nodes.getBoundingClientRect().right + 0.5),
       lines: new Set([...nodes.querySelectorAll(".sp-node")].map((node) => Math.round(node.getBoundingClientRect().top))).size }));
     assert.deepEqual(fit, { cut: false, lines: 1 }, `row at ${viewport.width}`);
@@ -6657,7 +6667,7 @@ check("step nodes: an orchestrator's run leads its row and its summary shows eve
     const field = sheet.locator(".card-field", { has: page.locator(".step-name") });
     await field.waitFor();
     assert.equal(await field.locator(".card-label").textContent(), "RUN");
-    assert.deepEqual(await field.locator(".sp-node").allTextContents(), ["✓ 001", "✓ 002", "◉ 003 EX", "◉ 004 RV", "! 005", "· 006", "◇ PR #41"]);
+    assert.deepEqual(await field.locator(".sp-node").allTextContents(), [`${nerd.ready} 001`, `${nerd.ready} 002`, `${nerd.activeStep} 003 EX`, `${nerd.activeStep} 004 RV`, "! 005", "· 006", "◇ PR #41"]);
     const cut = await field.evaluate((el) => {
       const edge = el.querySelector(".card-value").getBoundingClientRect().right;
       return [...el.querySelectorAll(".sp-node")].some((node) => node.getBoundingClientRect().right > edge + 0.5);
@@ -6690,7 +6700,7 @@ check("a board card shows its ticket line, the full stepper with the meter, coun
   assert.deepEqual(await laneHeads(page), ["Plan 1", "Execute 2", "Review 0"]);
   const full = card("Board card");
   assert.equal(await full.locator(".ticket-line").textContent(), "web-012 · Board and summary");
-  assert.deepEqual(await full.locator(".sp-node").allTextContents(), ["✓ Types", "◉ Render 3/7", "· Docs"]);
+  assert.deepEqual(await full.locator(".sp-node").allTextContents(), [`${nerd.ready} Types`, `${nerd.activeStep} Render 3/7`, "· Docs"]);
   assert.equal(await full.locator(".row-tasks .count").textContent(), "3/8 tasks");
   assert.equal(await full.locator(".row-tasks").isVisible(), true);
   // A run in a step lane names itself before its nodes.
@@ -6857,15 +6867,15 @@ check("a folded ACTIVE or QUIET heading counts its unread sessions after its hid
   const needs = page.locator('.tier-head[data-tier="needs-you"]');
   await quiet.waitFor();
   // QUIET starts folded and names its unread session; ACTIVE is open, so its rows say it.
-  assert.match(await text(quiet), /^Quiet ?2 · ◐ 1 unread/u);
-  assert.equal(await quiet.locator(".tier-count.request").textContent(), "◐ 1 unread");
+  assert.match(await text(quiet), new RegExp(`^Quiet ?2 · ${nerd.waiting} 1 unread`, "u"));
+  assert.equal(await quiet.locator(".tier-count.request").textContent(), `${nerd.waiting} 1 unread`);
   assert.doesNotMatch(await text(active), /unread/u);
   assert.doesNotMatch(await text(needs), /unread/u);
   // Folded ACTIVE shows it too, after its hidden child requests.
   await active.click();
-  await assertSoon(async () => assert.match(await text(active), /^Working ?2 · ◐ 1 unread/u));
+  await assertSoon(async () => assert.match(await text(active), new RegExp(`^Working ?2 · ${nerd.waiting} 1 unread`, "u")));
   change(() => { world.sessions = world.sessions.map((row) => row.id === "ak" ? { ...row, status: "waiting", ...attention("blocked", "rak", "Which CDN?") } : row); });
-  await assertSoon(async () => assert.match(await text(active), /^Working ?2 · \?1 child · ◐ 1 unread/u));
+  await assertSoon(async () => assert.match(await text(active), new RegExp(`^Working ?2 · \\?1 child · ${nerd.waiting} 1 unread`, "u")));
   // Unfolded, the rows show their state and the cue goes.
   await active.click();
   await assertSoon(async () => assert.doesNotMatch(await text(active), /unread/u));
@@ -6873,7 +6883,7 @@ check("a folded ACTIVE or QUIET heading counts its unread sessions after its hid
   await searchFor(page, "Quiet");
   await assertSoon(async () => assert.doesNotMatch(await text(quiet), /unread/u));
   await removeChip(page, "Search: Quiet");
-  await assertSoon(async () => assert.match(await text(quiet), /◐ 1 unread/u));
+  await assertSoon(async () => assert.ok((await text(quiet)).includes(`${nerd.waiting} 1 unread`)));
   // A read session drops out without a reload.
   change(() => { world.sessions = world.sessions.map((row) => row.id === "q1" ? { ...row, status: "idle", acknowledgedAt: Date.now() } : row); });
   await assertSoon(async () => assert.doesNotMatch(await text(quiet), /unread/u));
@@ -6888,7 +6898,7 @@ check("step nodes: an OTHER ACTIVE board card names its own step before its node
   const card = page.locator(".board .lane", { hasText: "Other active" }).locator(".row", { hasText: "Other pipeline" });
   await card.locator(".step-nodes").waitFor();
   assert.equal(await card.locator(".step-name.inline").textContent(), "Ship");
-  assert.deepEqual(await card.locator(".sp-node").allTextContents(), ["✓ pack", "◉ sign 1/2"]);
+  assert.deepEqual(await card.locator(".sp-node").allTextContents(), [`${nerd.ready} pack`, `${nerd.activeStep} sign 1/2`]);
   assert.equal(await card.locator(".state-word").count(), 0);
 });
 
@@ -7063,6 +7073,459 @@ async function assertSoon(fn, ms = 3_000) {
     await new Promise((resolve) => setTimeout(resolve, 50));
   }
 }
+
+// ---- web-quiet-007: the terminal's font ----
+
+const HUB_FACES = ['400 13px "Hub Mono"', '500 13px "Hub Mono"', '700 13px "Hub Mono"', 'italic 400 13px "Hub Mono"'];
+const FONT_FILES = ["hub-mono-400.v1.woff2", "hub-mono-500.v1.woff2", "hub-mono-700.v1.woff2", "hub-mono-400i.v1.woff2"];
+/** Load every bundled face, then let the page refit. */
+async function hubFonts(page) {
+  await page.evaluate(async (faces) => { await Promise.all(faces.map((face) => document.fonts.load(face, "Mg\u{F42E}"))); await document.fonts.ready; }, HUB_FACES);
+}
+/** The first family an element computes to, unquoted. */
+const familyOf = (locator) => locator.first().evaluate((el) => getComputedStyle(el).fontFamily.split(",")[0].trim().replace(/^["']|["']$/gu, ""));
+/** Width of `text` set in `font`, measured in the page. */
+const advance = (page, font, text) => page.evaluate(([font, text]) => {
+  const probe = document.createElement("span");
+  probe.style.cssText = `position:absolute;visibility:hidden;white-space:pre;font:${font}`;
+  probe.textContent = text;
+  document.body.append(probe);
+  const width = probe.getBoundingClientRect().width;
+  probe.remove();
+  return width;
+}, [font, text]);
+
+check("font: titles, status lines, buttons, the readout and agent replies are set in the bundled Hub Mono, and its four faces load", async (page) => {
+  reset([session("a", { title: "Logistics Prospect Search", status: "waiting", ...attention("ready", "r1", "Plan is ready") })]);
+  say("a", "user", "install it");
+  say("a", "assistant", "The branch is installed and every check passes.");
+  await open(page);
+  await page.getByText("Plan is ready").waitFor();
+  await hubFonts(page);
+  const loaded = await page.evaluate(() => [...document.fonts].filter((face) => face.family.replace(/["']/gu, "") === "Hub Mono").map((face) => `${face.weight} ${face.style} ${face.status}`).sort());
+  assert.deepEqual(loaded, ["400 italic loaded", "400 normal loaded", "500 600 normal loaded", "700 normal loaded"]);
+  // `document.fonts.check()` is true for a family that does not exist, so measure: the face must change the advance.
+  const sample = "Hub wi il mm 0123";
+  assert.notEqual(await advance(page, '13px "Hub Mono", serif', sample), await advance(page, "13px serif", sample), "the bundled face draws the text");
+  assert.equal(await advance(page, '13px "Hub Mono"', "iiii"), await advance(page, '13px "Hub Mono"', "MMMM"), "every cell is one width");
+  assert.equal(await familyOf(page.locator(".row .title")), "Hub Mono");
+  assert.equal(await familyOf(page.locator(".row .state-word")), "Hub Mono");
+  assert.equal(await familyOf(page.locator(".row .line-text")), "Hub Mono");
+  assert.equal(await familyOf(page.locator(".tier-head")), "Hub Mono");
+  await open(page, "/#/s/a");
+  await page.getByText("every check passes").waitFor();
+  assert.equal(await familyOf(page.locator(".turn-body p")), "Hub Mono", "agent replies too");
+  assert.equal(await familyOf(page.locator(".readout .ro-state")), "Hub Mono");
+  assert.equal(await familyOf(page.locator(".chat-band .band-name")), "Hub Mono");
+  assert.equal(await familyOf(page.locator("button.send")), "Hub Mono");
+  assert.equal(await familyOf(reply(page)), "Hub Mono");
+});
+
+check("font: no visible text on the list or a session falls to a system sans face", async (page) => {
+  reset([session("a", { title: "Session a", status: "waiting", ...attention("question", "r1", "Which layout?") }), session("b", { title: "Working one", status: "running" })]);
+  world.pending.set("a", [QUESTION]);
+  say("a", "user", "pick one");
+  say("a", "assistant", "## Options\n\nTwo layouts fit:\n\n- *Transcript*, full width\n- **Bubbles**\n\n| Layout | Width |\n|---|---|\n| Transcript | full |\n\n> A quote.\n\n`inline` and\n\n```js\nconst a = 1;\n```");
+  const stray = () => page.evaluate(() => {
+    const out = new Set();
+    for (const el of document.querySelectorAll("body *")) {
+      if (!el.checkVisibility() || ![...el.childNodes].some((node) => node.nodeType === 3 && node.textContent.trim())) continue;
+      const family = getComputedStyle(el).fontFamily.split(",")[0].trim().replace(/^["']|["']$/gu, "");
+      if (family !== "Hub Mono") out.add(`${el.tagName.toLowerCase()}.${el.className} → ${family}`);
+    }
+    return [...out];
+  });
+  await open(page);
+  await page.getByText("Which layout?").first().waitFor();
+  assert.deepEqual(await stray(), [], "the list");
+  await open(page, "/#/s/a");
+  await page.getByText("Two layouts fit").waitFor();
+  assert.deepEqual(await stray(), [], "a session with Markdown and a question form");
+});
+
+check("font: the four subset files are served as woff2, cached for good, and weigh under 300 KB together", async () => {
+  let total = 0;
+  for (const file of FONT_FILES) {
+    const response = await fetch(`${base}/fonts/${file}`);
+    assert.equal(response.status, 200, file);
+    assert.equal(response.headers.get("content-type"), "font/woff2", file);
+    assert.equal(response.headers.get("cache-control"), "public, max-age=31536000, immutable", file);
+    const body = Buffer.from(await response.arrayBuffer());
+    assert.equal(body.subarray(0, 4).toString("latin1"), "wOF2", `${file} is a woff2 file`);
+    total += body.length;
+  }
+  assert.ok(total < 300 * 1024, `the four files weigh ${Math.round(total / 1024)} KB`);
+  const page = await (await fetch(`${base}/`)).text();
+  assert.match(page, /rel="preload" href="\/fonts\/hub-mono-400\.v1\.woff2" as="font" type="font\/woff2" crossorigin/u);
+});
+
+/**
+ * Whether the page draws `pair` as its two glyphs side by side. A ligature in a mono face still fills two cells, so
+ * width cannot tell; the pixels can. At 20px a Hub Mono cell is exactly 12px, so both drawings land on whole pixels.
+ */
+const drawnApart = (page, pair, style) => page.evaluate(([pair, style]) => {
+  const draw = (paint) => {
+    const canvas = document.createElement("canvas");
+    canvas.width = 48; canvas.height = 32;
+    const context = canvas.getContext("2d");
+    context.font = `${style} 20px "Hub Mono"`;
+    context.textBaseline = "alphabetic";
+    paint(context);
+    return context.getImageData(0, 0, 48, 32).data.join();
+  };
+  const together = draw((context) => context.fillText(pair, 4, 24));
+  const apart = draw((context) => { context.fillText(pair[0], 4, 24); context.fillText(pair[1], 16, 24); });
+  return together === apart && together.includes("255");
+}, [pair, style]);
+
+check("font: -> and != stay two glyphs in a reply and in a code block", async (page) => {
+  reset([session("a")]);
+  say("a", "user", "go");
+  say("a", "assistant", "It maps a -> b when a != b.\n\n```js\nif (a != b) a -> b;\n```");
+  await open(page, "/#/s/a");
+  await page.getByText("It maps").waitFor();
+  await hubFonts(page);
+  for (const [name, selector] of [["a reply", ".turn-body p"], ["a code block", ".turn-body pre"]]) {
+    const style = await page.locator(selector).first().evaluate((el) => { const computed = getComputedStyle(el); return [computed.fontFamily.split(",")[0].replace(/["']/gu, ""), computed.fontVariantLigatures, `${computed.fontStyle} ${computed.fontWeight}`]; });
+    assert.equal(style[0], "Hub Mono", name);
+    for (const pair of ["->", "!=", "=>", ">=", "<=", "=="]) assert.ok(await drawnApart(page, pair, style[2]), `${pair} is two glyphs in ${name}`);
+  }
+});
+
+// ---- web-quiet-007: the terminal's icons ----
+
+/** The element's text is exactly `expected`, set in the bundled face, one cell per character: no fallback glyph. */
+async function drawsCells(page, locator, expected, name) {
+  await locator.first().waitFor();
+  const got = await locator.first().evaluate((el) => {
+    const style = getComputedStyle(el);
+    const probe = document.createElement("span");
+    probe.style.cssText = `position:absolute;visibility:hidden;white-space:pre;font:${style.fontStyle} ${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+    probe.textContent = "M";
+    document.body.append(probe);
+    const cell = probe.getBoundingClientRect().width;
+    probe.textContent = el.dataset.icon ?? el.textContent;
+    const width = probe.getBoundingClientRect().width;
+    probe.remove();
+    return { text: el.dataset.icon ?? el.textContent, family: style.fontFamily.split(",")[0].trim().replace(/^["']|["']$/gu, ""), width, cell };
+  });
+  assert.equal(got.text, expected, name);
+  assert.equal(got.family, "Hub Mono", `${name} is set in the bundled face`);
+  assert.ok(Math.abs(got.width - got.cell * [...expected].length) < 0.05, `${name} takes ${[...expected].length} cell(s): ${got.width} against a cell of ${got.cell}`);
+}
+
+check("icons: request, state, worktree, repo and subagent marks and the band icons are the terminal's Nerd Font icons from the bundled font", async (page) => {
+  reset([...MARKED_FLEET(), session("ready", { title: "Ready one", status: "waiting", ...attention("ready", "r1", "Plan is ready") }), session("wait", { title: "Waiting one", status: "waiting" })]);
+  await open(page);
+  await hubHead(page).waitFor();
+  await hubFonts(page);
+  for (const [name, glyph] of [["Search", webIcons.search], ["New session", webIcons.plus], ["Notifications", webIcons.bell]]) {
+    await drawsCells(page, page.locator(".band, .list-dock").getByRole("button", { name, exact: true }).locator(".icon"), glyph, name);
+  }
+  // One of the hub's two children runs; the other waits.
+  await drawsCells(page, hubHead(page).locator(".live.mono"), `${nerd.subagents}1`, "running subagents");
+  // Micro rows: a blocked child's request, and a running child's state.
+  await page.getByRole("button", { name: "Hub Quality Audit: subagents" }).click();
+  const micro = page.locator(".micro-list .micro");
+  await drawsCells(page, micro.nth(1).locator(".glyph.request"), nerd.requestBlocked, "a blocked child");
+  await drawsCells(page, micro.nth(0).locator(".glyph"), nerd.running, "a running child");
+  // The readout: a ready request, then a turn that waits unread.
+  await open(page, "/#/s/ready");
+  await drawsCells(page, page.locator(".readout .ro-glyph"), nerd.requestReady, "a ready request");
+  await drawsCells(page, page.locator(".block-head .glyph"), nerd.requestReady, "the request card");
+  await drawsCells(page, page.locator(".chat-band .back .icon"), webIcons.back, "Back");
+  await open(page, "/#/s/wait");
+  await drawsCells(page, page.locator(".readout .ro-glyph"), nerd.waiting, "a waiting session");
+  // The summary's Where line: the repo count, the orchestrator mark and the worktree awaiting merge.
+  await open(page, "/#/s/hub");
+  await page.locator(".ro-summary").click();
+  await drawsCells(page, card(page).locator(".card-where .wt-mark"), nerd.worktreeMerge, "a worktree awaiting merge");
+  await drawsCells(page, card(page).locator(".card-where .repo-count"), `${nerd.repos}2`, "the repo count");
+  assert.ok((await card(page).locator(".card-where").textContent()).includes(`${nerd.orchestration} orchestrator`));
+});
+
+check("icons: the page draws no SVG, and every icon button keeps its name and a 44px box", async (page) => {
+  reset([session("a", { status: "waiting", ...attention("ready", "r1", "Plan is ready") }), session("b", { status: "running" })]);
+  say("a", "user", "go");
+  say("a", "assistant", "Done.");
+  const svgs = () => page.evaluate(() => document.querySelectorAll("svg").length);
+  const named = () => page.evaluate(() => [...document.querySelectorAll("button, a")].filter((el) => el.getClientRects().length && el.querySelector(".icon") && !el.innerText.replace(/[\uE000-\uF8FF\u{F0000}-\u{FFFFD}]/gu, "").trim())
+    .map((el) => [el.getAttribute("aria-label") ?? "", Math.round(el.getBoundingClientRect().width), Math.round(el.getBoundingClientRect().height)]));
+  await open(page);
+  await page.getByText("Plan is ready").waitFor();
+  assert.equal(await svgs(), 0, "the list");
+  for (const [label, width, height] of await named()) { assert.ok(label, "an icon-only control has a name"); assert.ok(width >= 44 && height >= 44, `${label} is ${width}×${height}`); }
+  await open(page, "/#/s/a");
+  await page.getByText("Done.").waitFor();
+  assert.equal(await svgs(), 0, "a session");
+  for (const [label, width, height] of await named()) { assert.ok(label, "an icon-only control has a name"); assert.ok(width >= 44 && height >= 44, `${label} is ${width}×${height}`); }
+  await page.locator(".chat-band").getByRole("button", { name: "Search" }).click();
+  await palette(page).waitFor();
+  assert.equal(await svgs(), 0, "the palette");
+});
+
+check("icons: a stepper row draws the terminal's step marks from the bundled font and still fits at 390", async (page) => {
+  reset([session("a", { title: "Stepper row", status: "running", workflow: { ...FLOW(1), lens: { stages: [{ label: "plan", state: "done" }, { label: "build", state: "active" }, { label: "verify", state: "pending" }] } } })]);
+  await open(page);
+  const nodes = page.locator(".row", { hasText: "Stepper row" }).locator(".step-nodes");
+  await nodes.waitFor();
+  await hubFonts(page);
+  const text = await nodes.textContent();
+  assert.ok(text.includes(nerd.activeStep), `the active step's mark: ${text}`);
+  assert.ok(text.includes(nerd.ready), `a finished step's mark: ${text}`);
+  assert.equal(/[\u2691\u25D0\u21B3\u29C9\u2387\u21E1]/u.test(await page.locator("#app").textContent()), false, "no mark the bundled font lacks");
+  assert.equal(await familyOf(nodes), "Hub Mono");
+  assert.ok(await nodes.evaluate((el) => el.scrollWidth <= el.clientWidth + 0.5), "the nodes fit their row");
+});
+
+// ---- web-quiet-007: the Pi theme ----
+
+const PI_DARK = {
+  vars: { panel: "#1E2A1A", panelAlt: "#29371E", selected: "#3B5020", border: "#5B7138", accent: "#C6E64A", green: "#A6D957", red: "#FF8274", yellow: "#F2D36B", text: "#EEF3D9", muted: "#BBC8A0" },
+  colors: { accent: "accent", border: "border", success: "green", error: "red", warning: "yellow", muted: "muted", text: "", selectedBg: "selected", userMessageBg: "panel", toolPendingBg: "panelAlt" },
+  export: { pageBg: "#172016", cardBg: "#1E2A1A" },
+};
+const PI_LIGHT = {
+  vars: { panel: "#F1F4DE", panelAlt: "#E6EDC7", selected: "#D2E38D", border: "#B8C68A", accent: "#547714", green: "#3F7B17", red: "#B94139", yellow: "#966300", text: "#28382D", muted: "#5F6D5B" },
+  colors: { accent: "accent", border: "border", success: "green", error: "red", warning: "yellow", muted: "muted", text: "", userMessageText: "text", selectedBg: "selected", userMessageBg: "panel", toolPendingBg: "panelAlt" },
+  export: { pageBg: "#FAFBEF", cardBg: "#F1F4DE" },
+};
+const PI_INDIGO = { ...PI_DARK, vars: { ...PI_DARK.vars, panel: "#18243a", panelAlt: "#22304a", accent: "#79B9E6" }, export: { pageBg: "#121C2A", cardBg: "#18243A" } };
+const rgbText = (hex) => `rgb(${[1, 3, 5].map((at) => Number.parseInt(hex.slice(at, at + 2), 16)).join(", ")})`;
+const themeColor = (page) => page.locator('meta[name="theme-color"]').evaluateAll((metas) => metas.map((meta) => meta.content));
+const pageColors = async (page) => [await resolved(page, "--page"), await resolved(page, "--accent"), await page.locator(".band").first().evaluate((el) => getComputedStyle(el).backgroundColor)];
+
+check("theme: with a Pi theme the page, band and accent are the theme's in light and dark device settings; without one the grey palette shows", async (page) => {
+  reset([session("a", { status: "waiting", ...attention("ready", "r1", "Plan is ready") })]);
+  const palette = webTheme(PI_DARK);
+  for (const scheme of ["light", "dark"]) {
+    await inScheme(page, scheme, async (themed) => {
+      world.theme = undefined;
+      await open(themed);
+      await themed.getByText("Plan is ready").waitFor();
+      assert.deepEqual(await pageColors(themed), scheme === "dark" ? [rgbText("#1b1c1f"), rgbText("#74b6bc"), rgbText("#232428")] : [rgbText("#ececea"), rgbText("#225e66"), rgbText("#f7f7f5")], `the grey palette in ${scheme}`);
+      world.theme = webThemeSheet({ fixed: palette });
+      await open(themed);
+      await themed.getByText("Plan is ready").waitFor();
+      assert.deepEqual(await pageColors(themed), [rgbText("#172016"), rgbText("#c6e64a"), rgbText("#1e2a1a")], `the Pi theme whatever the device says: ${scheme}`);
+      assert.deepEqual(await themeColor(themed), ["#1e2a1a"], "the browser's chrome takes the band");
+      assert.equal(await themed.evaluate(() => getComputedStyle(document.documentElement).colorScheme), "dark");
+    });
+  }
+});
+
+check("theme: a changed theme reaches the open page without a reload, never through the grey palette, and only the newest one lands", async (page) => {
+  reset(Array.from({ length: 30 }, (_, index) => session(`s${index}`, { title: `Session ${index}`, status: "running" })));
+  world.theme = webThemeSheet({ fixed: webTheme(PI_DARK) });
+  await open(page);
+  await page.getByText("Session 29").waitFor();
+  await page.evaluate(() => scrollTo(0, 240));
+  const place = await page.evaluate(() => scrollY);
+  assert.equal(place, 240, "the list is long enough to scroll");
+  const dark = [rgbText("#172016"), rgbText("#c6e64a"), rgbText("#1e2a1a")];
+  assert.deepEqual(await pageColors(page), dark);
+  const held = [];
+  await page.route(/\/theme\.css\?v=/u, (route) => { held.push(route); });
+  // A light theme arrives; its sheet is still loading: the page keeps the theme it has.
+  change(() => { world.theme = webThemeSheet({ fixed: webTheme(PI_LIGHT) }); });
+  await assertSoon(() => assert.equal(held.length, 1));
+  assert.deepEqual(await pageColors(page), dark, "the old theme stays while the new sheet loads");
+  // A second change overtakes it: the first sheet, landing late, is dropped.
+  change(() => { world.theme = webThemeSheet({ fixed: webTheme(PI_INDIGO) }); });
+  await assertSoon(() => assert.equal(held.length, 2));
+  await held[0].continue();
+  await page.waitForTimeout(300);
+  assert.deepEqual(await pageColors(page), dark, "a superseded sheet never shows");
+  await held[1].continue();
+  await assertSoon(async () => assert.deepEqual(await pageColors(page), [rgbText("#121c2a"), rgbText("#79b9e6"), rgbText("#18243a")]));
+  assert.deepEqual(await themeColor(page), ["#18243a"]);
+  assert.equal(await page.evaluate(() => scrollY), place, "the reader keeps their place");
+  assert.equal(await page.locator("link[data-theme]").count(), 1, "one theme sheet is left");
+  await page.unroute(/\/theme\.css\?v=/u);
+  // An automatic pair follows the device, and the browser's chrome with it.
+  change(() => { world.theme = webThemeSheet({ light: webTheme(PI_LIGHT), dark: webTheme(PI_DARK) }); });
+  await page.emulateMedia({ colorScheme: "light" });
+  await assertSoon(async () => assert.deepEqual(await themeColor(page), ["#f1f4de"]));
+  assert.equal((await pageColors(page))[0], rgbText("#fafbef"));
+  await page.emulateMedia({ colorScheme: "dark" });
+  await assertSoon(async () => assert.deepEqual(await themeColor(page), ["#1e2a1a"]));
+  // Back to no theme: the grey palette returns.
+  change(() => { world.theme = undefined; });
+  await assertSoon(async () => assert.equal((await pageColors(page))[0], rgbText("#1b1c1f")));
+});
+
+check("theme: a sheet that was replaced never lands, even when the theme changes back to it, and a failed sheet is asked for again with no new snapshot", async (page) => {
+  reset([session("a", { title: "Only one", status: "running" })]);
+  world.theme = webThemeSheet({ fixed: webTheme(PI_DARK) });
+  await open(page);
+  await page.getByText("Only one").waitFor();
+  const dark = [rgbText("#172016"), rgbText("#c6e64a"), rgbText("#1e2a1a")];
+  const indigo = [rgbText("#121c2a"), rgbText("#79b9e6"), rgbText("#18243a")];
+  // The page asks for indigo; the request reaches the server only after the theme moved to light, and its answer
+  // arrives once the theme is back on indigo. The page wants indigo again, but that answer must not land.
+  const held = [];
+  await page.route(/\/theme\.css\?v=/u, (route) => { held.push(route); });
+  change(() => { world.theme = webThemeSheet({ fixed: webTheme(PI_INDIGO) }); });
+  await assertSoon(() => assert.equal(held.length, 1));
+  change(() => { world.theme = webThemeSheet({ fixed: webTheme(PI_LIGHT) }); });
+  await assertSoon(() => assert.equal(held.length, 2));
+  const late = await held[0].fetch();
+  const lateBody = await late.text();
+  change(() => { world.theme = webThemeSheet({ fixed: webTheme(PI_INDIGO) }); });
+  await page.waitForTimeout(300);
+  await held[0].fulfill({ status: late.status(), headers: late.headers(), body: lateBody });
+  await held[1].continue().catch(() => {});
+  await page.unroute(/\/theme\.css\?v=/u);
+  await page.waitForTimeout(300);
+  assert.notDeepEqual((await pageColors(page))[0], rgbText("#fafbef"), "the light sheet never lands under indigo's key");
+  await assertSoon(async () => assert.deepEqual(await pageColors(page), indigo), 12_000);
+  assert.equal(await page.locator("link[data-theme]").count(), 1, "one theme sheet is left");
+  // A sheet that fails to load is asked for again on the next keep-alive, with the fleet quiet.
+  let failed = 0;
+  await page.route(/\/theme\.css\?v=/u, (route) => failed++ ? route.continue() : route.abort());
+  change(() => { world.theme = webThemeSheet({ fixed: webTheme(PI_DARK) }); });
+  await assertSoon(async () => assert.deepEqual(await pageColors(page), dark), 12_000);
+  assert.ok(failed >= 2, "the failed sheet was asked for again");
+  await page.unroute(/\/theme\.css\?v=/u);
+});
+
+check("theme: under a dark and a light Pi theme, text, muted, accent and state colours read at 4.5:1 and control edges at 3:1 on the page's own surfaces", async (page) => {
+  reset([session("a", { status: "waiting", ...attention("ready", "r1", "Plan is ready") })]);
+  for (const source of [PI_DARK, PI_LIGHT]) {
+    world.theme = webThemeSheet({ fixed: webTheme(source) });
+    await open(page, "/#/s/a");
+    await page.locator(".readout").waitFor();
+    const color = (name) => resolved(page, name);
+    for (const surface of ["--page", "--band", "--plate", "--lcd"]) {
+      for (const ink of ["--text", "--muted", "--accent", "--success", "--warning", "--error"]) assert.ok(contrast(await color(ink), await color(surface)) >= 4.5, `${ink} on ${surface}`);
+    }
+    for (const surface of ["--page", "--band", "--plate"]) assert.ok(contrast(await color("--edge"), await color(surface)) >= 3, `--edge on ${surface}`);
+    assert.ok(contrast(await color("--on-accent"), await color("--accent")) >= 4.5);
+    // The drawn Send key and a request's state word, not only the tokens.
+    const send = await page.locator("button.send.primary").evaluate((el) => [getComputedStyle(el).color, getComputedStyle(el).backgroundColor]);
+    assert.ok(contrast(send[0], send[1]) >= 4.5, `Send reads: ${send}`);
+  }
+});
+
+check("theme: /theme.css is a same-origin stylesheet that is never cached, and the page's content policy is unchanged", async () => {
+  reset([session("a")]);
+  world.theme = webThemeSheet({ fixed: webTheme(PI_DARK) });
+  const sheet = await fetch(`${base}/theme.css?v=${world.theme.key}`);
+  assert.equal(sheet.status, 200);
+  assert.equal(sheet.headers.get("content-type"), "text/css; charset=utf-8");
+  assert.equal(sheet.headers.get("cache-control"), "no-cache");
+  assert.equal(await sheet.text(), world.theme.css);
+  world.theme = undefined;
+  assert.equal(await (await fetch(`${base}/theme.css`)).text(), "");
+  const html = await fetch(`${base}/`);
+  assert.equal(html.headers.get("content-security-policy"), "default-src 'self'; frame-ancestors 'none'");
+  assert.match(await html.text(), /<link rel="stylesheet" href="\/app\.css">\n<link rel="stylesheet" href="\/theme\.css" data-theme>/u);
+});
+
+// `SHOTS=<dir> node scripts/web-check.mjs "theme screenshots"`: every screen under a dark and a light Pi theme, and the
+// list under the page's own palette.
+check("theme screenshots", async (page) => {
+  if (!process.env.SHOTS) return;
+  const desk = { width: 1440, height: 900 };
+  const talk = () => {
+    const start = Date.now() - 7 * 60_000;
+    say("badge", "user", "install it so I can test", start);
+    work("badge", "Tests pass; building the package.", [["bash", { command: "git merge main" }], ["bash", { command: "npm test" }], ["read", { path: "/repo/src/web/theme.ts" }]], start + 1000);
+    say("badge", "assistant", "**To test**\n\n1. Press `q` in the dashboard, then run `pi-hub`. Your sessions keep running.\n2. Run `/reload` in each orchestrator session.\n\nIt maps `a -> b` when `a != b`:\n\n```js\nconst next = (a) => a + 1;\n```\n\n| Suite | Result |\n|---|---|\n| unit | 2167 pass |\n\nHub and Rules are installed from the branch.", Date.now() - 60_000);
+  };
+  const shots = [
+    ["list", VIEWPORT, "/", REQUEST_FLEET, async (p) => { await p.locator(".list-dock .next-key").waitFor(); }],
+    ["list", desk, "/", REQUEST_FLEET, async (p) => { await p.locator("#app .qform, #app .pane-open").first().waitFor(); }],
+    ["list", { width: 820, height: 1000 }, "/", REQUEST_FLEET, async (p) => { await p.locator(".answer-key").first().waitFor(); }],
+    ["session", VIEWPORT, "/#/s/badge", REQUEST_FLEET, async (p) => { await p.locator(".block").waitFor(); }],
+    ["session", desk, "/#/s/badge", REQUEST_FLEET, async (p) => { await p.locator(".block").waitFor(); await p.locator(".turn-head").first().click(); await p.locator(".tool-run").first().waitFor(); }],
+    ["palette", VIEWPORT, "/#/s/badge", REQUEST_FLEET, async (p) => { await p.locator(".chat-band").getByRole("button", { name: "Search" }).click(); await palette(p).waitFor(); }],
+    ["form", VIEWPORT, "/#/s/lps", REQUEST_FLEET, async (p) => { await p.locator(".dock-form .form-key").waitFor(); }],
+    ["board", { width: TABLET, height: 900 }, "/#/board", BOARD_FLEET, async (p) => { await lanes(p).first().waitFor(); }],
+    ["board", desk, "/#/board", BOARD_FLEET, async (p) => { await lanes(p).first().waitFor(); }],
+    ["usage", VIEWPORT, "/#/usage", BOARD_FLEET, async (p) => { await usage(p).locator(".usage-bars").waitFor(); }],
+    ["usage", desk, "/#/usage", BOARD_FLEET, async (p) => { await usage(p).locator(".usage-bars").waitFor(); }],
+    ["new", VIEWPORT, "/", MOCK_LIST, async (p) => { await p.getByRole("button", { name: "New session" }).click(); await p.getByRole("radio", { name: /beta/u }).check(); }],
+    ["help", VIEWPORT, "/", MOCK_LIST, async (p) => { await p.getByRole("button", { name: "Notifications" }).click(); await p.locator("dialog").getByRole("button", { name: "Help" }).click(); }],
+  ];
+  const themes = [["dark", PI_DARK, "dark"], ["light", PI_LIGHT, "light"], ["grey", undefined, "dark"]];
+  for (const [theme, source, scheme] of themes) for (const [name, viewport, path, fleet, show] of shots) {
+    if (!source && !(name === "list" && viewport === VIEWPORT)) continue;
+    reset(fleet());
+    world.theme = source && webThemeSheet({ fixed: webTheme(source) });
+    world.pending.set("lps", [POLICY]);
+    world.usage = USAGE_DATA();
+    talk();
+    const context = await page.context().browser().newContext({ viewport, colorScheme: scheme, hasTouch: viewport === VIEWPORT, deviceScaleFactor: 1 });
+    const p = await context.newPage();
+    try {
+      await open(p, path);
+      await show(p);
+      await hubFonts(p);
+      await p.waitForTimeout(400);
+      await p.screenshot({ path: join(process.env.SHOTS, `theme-${name}-${viewport.width}-${theme}.png`) });
+    } finally { await context.close(); }
+  }
+});
+
+// ---- web-quiet-007: page widths ----
+
+/** An element's left edge, width and right margin in the window. */
+const spanOf = (page, selector) => page.locator(selector).first().evaluate((el) => { const box = el.getBoundingClientRect(); return [Math.round(box.left), Math.round(box.width), Math.round(innerWidth - box.right)]; });
+
+check("widths: Usage is one column up to 1100 points, centred on a wide window and edge to edge below that", async (page) => {
+  reset(BOARD_FLEET());
+  world.usage = USAGE_DATA();
+  for (const [width, expected] of [[1440, [170, 1100, 170]], [1920, [410, 1100, 410]], [1100, [0, 1100, 0]], [820, [0, 820, 0]], [390, [0, 390, 0]]]) {
+    await page.setViewportSize({ width, height: 900 });
+    await open(page, "/#/usage");
+    await usage(page).locator(".usage-bars").waitFor();
+    assert.deepEqual(await spanOf(page, ".usage"), expected, `Usage at ${width}`);
+    assert.deepEqual(await spanOf(page, "#app .view-band"), expected, `its band at ${width}`);
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `no sideways scroll at ${width}`);
+  }
+});
+
+check("widths: the Inbox fills the window from the tablet step up to the split layout", async (page) => {
+  reset([session("a", { title: "Session a", status: "waiting", ...attention("ready", "r1", "Plan is ready") }), session("b", { status: "running" })]);
+  for (const width of [760, 820, 899]) {
+    await page.setViewportSize({ width, height: 900 });
+    await open(page);
+    await page.getByText("Plan is ready").waitFor();
+    assert.deepEqual(await spanOf(page, "#app .list"), [0, width, 0], `the list at ${width}`);
+    assert.deepEqual(await spanOf(page, "#app .list-band"), [0, width, 0], `its band at ${width}`);
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `no sideways scroll at ${width}`);
+  }
+  // A session keeps its reading column below the split layout.
+  await page.setViewportSize({ width: 880, height: 900 });
+  await open(page, "/#/s/a");
+  await reply(page).waitFor();
+  assert.deepEqual(await spanOf(page, "#app"), [80, 720, 80], "a session at 880");
+});
+
+// ---- web-quiet-007: session text size ----
+
+check("type: a session's replies and your own messages are set at 15px on a phone and 16px from the tablet step, with code and tables a step under; the reply box stays 16px", async (page) => {
+  reset([session("a", { status: "waiting", context: { version: 1, updatedAt: 10, attention: { requestId: "r1", kind: "ready", text: "A different closing line.", recommendation: "Review the PR." } } })]);
+  say("a", "user", "install it so I can test");
+  say("a", "assistant", "The branch is installed and every check passes.\n\n- one\n- two\n\n```js\nconst next = (a) => a + 1;\n```\n\n| Suite | Result |\n|---|---|\n| unit | pass |");
+  const size = (selector) => page.locator(selector).first().evaluate((el) => parseFloat(getComputedStyle(el).fontSize));
+  for (const [width, prose] of [[390, 15], [TABLET, 16], [1440, 16]]) {
+    await page.setViewportSize({ width, height: 900 });
+    await open(page, "/#/s/a");
+    await page.getByText("every check passes").waitFor();
+    assert.equal(await size(".turn.is-assistant .turn-body p"), prose, `a reply at ${width}`);
+    assert.equal(await size(".turn.is-assistant .turn-body li"), prose, `a list item at ${width}`);
+    assert.equal(await size(".turn.is-user .turn-body"), prose, `your message at ${width}`);
+    assert.equal(await size(".block .pre"), prose, `the request card's text at ${width}`);
+    for (const [name, selector] of [["a code block", ".md-code pre"], ["a table", ".md table"]]) {
+      const got = await size(selector);
+      assert.ok(got >= prose * 0.85 && got < prose, `${name} at ${width} is ${got}px beside ${prose}px prose`);
+    }
+    assert.equal(await size(".dock textarea"), 16, `the reply box at ${width}`);
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `no sideways scroll at ${width}`);
+  }
+});
 
 // ---- run ----
 

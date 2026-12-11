@@ -3,6 +3,8 @@ import { acceptPage, clearTranscript, newTranscript } from "/transcript.js";
 import { settleSent, splitPrompt } from "/chat.js";
 import { renderMarkdown } from "/markdown.js";
 import { skillMatches, toSkillCommand } from "/skill-reply.js";
+// The dashboard's glyph tables: the page always draws the Nerd Font set, from its bundled font.
+import { nerd, webIcons } from "/glyph-sets.js";
 
 const STALE_MS = 10_000;
 const DETAIL_POLL_MS = 1_500;
@@ -23,9 +25,9 @@ const ASK_READ_LIMIT = 8;
 /** The web's tier headings: sentence case, and ACTIVE reads Working. */
 const TIER_HEADINGS = { "needs-you": "Needs you", health: "Health", new: "New", active: "Working", quiet: "Quiet", backlog: "Backlog", archived: "Archived" };
 // The dashboard card's list marks, so the phone reads the same.
-const LIST_MARKS = { done: "✓", active: "◉", pending: "·", attention: "!", skipped: "–" };
+const LIST_MARKS = { done: nerd.ready, active: nerd.activeStep, pending: nerd.pendingStep, attention: nerd.blocked, skipped: nerd.range };
 // WHERE's printed rail carries the dashboard's step marks.
-const STEP_MARKS = { done: "✓", active: "●", pending: "·" };
+const STEP_MARKS = { done: nerd.ready, active: nerd.running, pending: nerd.pendingStep };
 /** The band's fleet counts in plain words, and the tone of each count's number. */
 const FLEET_WORDS = { "needs-you": "need you", health: "fault", new: "new", active: "working", quiet: "quiet" };
 const FLEET_TONES = { "needs-you": "request", health: "fault", active: "live" };
@@ -36,9 +38,9 @@ const CLOSURE_LABELS = { done: "Done", abandoned: "Abandoned" };
 const CARD_SHEET = "Session card";
 const QUOTA_LOW = 25;              // percent left at or under which a quota reads as a warning
 const CONTEXT_HIGH = 80;           // percent of the context window used at or over which it reads as a warning
-const STATUS_GLYPHS = { starting: "●", running: "●", waiting: "◐", idle: "○", error: "×", stopped: "-" };
+const STATUS_GLYPHS = { starting: nerd.running, running: nerd.running, waiting: nerd.waiting, idle: nerd.idle, error: nerd.error, stopped: nerd.stopped };
 // A ready request is a flag: `✓` means only a completed step or item.
-const KIND_GLYPHS = { question: "?", ready: "⚑", blocked: "!" };
+const KIND_GLYPHS = { question: nerd.requestQuestion, ready: nerd.requestReady, blocked: nerd.requestBlocked };
 const KIND_LABELS = { question: "Question", ready: "Ready", blocked: "Blocked" };
 const STATUS_WORDS = { starting: "Starting", running: "Working", waiting: "Waiting", idle: "Idle", error: "Error", stopped: "Stopped" };
 // You and the agent are told apart by layout; other kinds keep a visible name.
@@ -251,6 +253,7 @@ function connect() {
   events.addEventListener("snapshot", (event) => {
     state.snapshot = JSON.parse(event.data);
     state.snapshotAt = state.lastEventAt = Date.now();
+    syncLook(state.snapshot.look);
     const wasStale = state.stale;
     state.stale = false;
     dropReplaced();
@@ -263,7 +266,8 @@ function connect() {
     const limits = JSON.stringify(state.snapshot.limits ?? null);
     if (limits !== shownLimits) { shownLimits = limits; if (pageView() === "usage") void loadUsage(); }
   });
-  events.addEventListener("ping", () => { state.lastEventAt = Date.now(); });
+  // A quiet fleet sends no snapshot, so a theme that failed to load is asked for again here.
+  events.addEventListener("ping", () => { state.lastEventAt = Date.now(); syncLook(state.snapshot?.look); });
 }
 
 /**
@@ -688,7 +692,7 @@ const manyGroups = () => new Set(rows().map((row) => row.group)).size > 1;
  */
 const stepLabel = (item) => {
   const name = item.mode ?? (item.stepShort || item.step);
-  return name && `${name}${item.stepDone ? "✓" : ""}`;
+  return name && `${name}${item.stepDone ? nerd.ready : ""}`;
 };
 /** The step label as a span: the mode is a control's state, so it reads in accent. */
 const stepSpan = (item, cls = "step mono") => h("span", { class: `${cls}${item.mode ? " mode" : ""}` }, stepLabel(item));
@@ -699,11 +703,11 @@ const stepSpan = (item, cls = "step mono") => h("span", { class: `${cls}${item.m
  */
 const stepWord = (item) => {
   const name = item.mode ?? (item.step || item.stepShort);
-  return name && `${name}${item.stepDone ? " ✓" : ""}`;
+  return name && `${name}${item.stepDone ? ` ${nerd.ready}` : ""}`;
 };
 
 /** The dashboard's worktree marker and the word WHERE names it by. */
-const WORKTREE_MARKS = { active: ["⎇", "", "worktree"], merge: ["⇡", "merge", "worktree awaiting merge"], check: ["⚠", "check", "worktree needs a check"] };
+const WORKTREE_MARKS = { active: [nerd.worktree, "", "worktree"], merge: [nerd.worktreeMerge, "merge", "worktree awaiting merge"], check: [nerd.worktreeCheck, "check", "worktree needs a check"] };
 const worktreeGlyph = (kind) => h("span", { class: `wt-mark${kind === "check" ? " warn" : ""}`, role: "img", "aria-label": WORKTREE_MARKS[kind][2], title: WORKTREE_MARKS[kind][2] }, WORKTREE_MARKS[kind][0]);
 
 /**
@@ -719,7 +723,7 @@ function titleFacts(session, withStep = true, hidden = session.hiddenChildReques
   // request is always unread, and its stripe and word already say so. A board card's glyph says it instead.
   const dot = !withStep ? undefined : session.status === "running" || session.status === "starting" ? ["live", "Working"] : session.unread && !session.attention ? ["unread", "Unread"] : undefined;
   return [
-    session.runningSubagents ? h("span", { class: "live mono" }, `↳${session.runningSubagents}`) : undefined,
+    session.runningSubagents ? h("span", { class: "live mono" }, `${nerd.subagents}${session.runningSubagents}`) : undefined,
     // Amber marks a request row only on its stripe and word, so there the hidden child count reads muted.
     hidden > 0 ? h("span", { class: session.attention ? "child-asks" : "request" }, `?${hidden} child`) : undefined,
     closure ? h("span", { class: "step" }, closure) : step && h("span", { class: `step${session.mode ? " mode" : ""}` }, step),
@@ -826,7 +830,7 @@ function microRow(parent, child) {
       : h("span", { class: `glyph${live ? " live" : child.status === "error" ? " fault" : ""}`, title: word, "aria-hidden": "true" }, STATUS_GLYPHS[child.status] ?? "·"),
     h("span", { class: "sr" }, `${child.attention ? KIND_LABELS[child.attention] : word}, `),
     // A runner of one of the parent's tickets is named by it.
-    h("span", { class: "micro-name" }, child.ticket ? `⊛ ${child.ticket}` : child.name),
+    h("span", { class: "micro-name" }, child.ticket ? `${nerd.orchestration} ${child.ticket}` : child.name),
     child.step && stepSpan(child),
     child.text && h("span", { class: "micro-text" }, child.text)));
 }
@@ -1148,30 +1152,11 @@ function viewTabs(current) {
 }
 
 
-/** The page's one icon set: stroke paths on a 20px box. A text glyph or an emoji would not share its weight or theme. */
-const ICONS = {
-  search: ["M13.5 13.5 17 17", "M9 3.5a5.5 5.5 0 1 0 0 11a5.5 5.5 0 1 0 0-11"],
-  plus: ["M10 4v12", "M4 10h12"],
-  bell: ["M5 14V9a5 5 0 0 1 10 0v5l1.5 2h-13z", "M8.5 17.5h3"],
-  panel: ["M3 4.5h14v11H3z", "M8 4.5v11"],
-  back: ["M12.5 4.5 7 10l5.5 5.5"],
-  close: ["M5 5l10 10", "M15 5 5 15"],
-  down: ["M5.5 8 10 12.5 14.5 8"],
-  up: ["M5.5 12 10 7.5l4.5 4.5"],
-  right: ["M8 5.5 12.5 10 8 14.5"],
-};
-/** An inline SVG icon in the current color, hidden from assistive tech: its button carries the name. */
-function icon(name) {
-  const ns = "http://www.w3.org/2000/svg";
-  const svg = document.createElementNS(ns, "svg");
-  for (const [key, value] of Object.entries({ class: "icon", viewBox: "0 0 20 20", fill: "none", stroke: "currentColor", "stroke-width": "1.6", "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true" })) svg.setAttribute(key, value);
-  for (const d of ICONS[name]) {
-    const path = document.createElementNS(ns, "path");
-    path.setAttribute("d", d);
-    svg.append(path);
-  }
-  return svg;
-}
+/**
+ * One icon of the bundled font, in the current color and hidden from assistive tech: its control carries the name.
+ * CSS draws it from `data-icon`, so the control's own text never holds an icon character.
+ */
+const icon = (name) => h("span", { class: "icon", "aria-hidden": "true", "data-icon": webIcons[name] });
 
 /** Only where the list can sit beside the session. */
 function sideToggle() {
@@ -1355,7 +1340,7 @@ function syncListView(root) {
     // As the dashboard's folded ACTIVE and QUIET headings: the unread sessions the fold hides.
     const unread = collapsed && (tier.tier === "active" || tier.tier === "quiet") ? tier.sessions.filter((session) => session.unread).length : 0;
     const label = () => [TIER_HEADINGS[tier.tier], h("span", { class: `tier-count${tone ? ` ${tone}` : ""}` }, String(tier.sessions.length)),
-      hidden > 0 ? [sep(), childCue()] : undefined, unread > 0 ? [sep(), h("span", { class: "tier-count request" }, `◐ ${unread} unread`)] : undefined];
+      hidden > 0 ? [sep(), childCue()] : undefined, unread > 0 ? [sep(), h("span", { class: "tier-count request" }, `${nerd.waiting} ${unread} unread`)] : undefined];
     parts.push([`head:${tier.tier}`, JSON.stringify([collapsible, collapsed, tier.sessions.length, hidden, unread]), collapsible
       ? () => h("button", { class: "tier-head", type: "button", "data-tier": tier.tier, "data-focus": `tier:${tier.tier}`, "aria-expanded": String(!collapsed), onclick: () => {
           if (collapsed) state.collapsed.delete(tier.tier); else state.collapsed.add(tier.tier);
@@ -1541,7 +1526,7 @@ function questionForm(session, request, requestId) {
   const inputs = options.map((option) => option.querySelector("input"));
   root.hubPatch = () => {
     const done = request.questions.map((item, index) => answered(item, form[index]));
-    marks.replaceChildren(...done.map((isDone, index) => h("span", { class: `q-mark${index === at ? " now" : isDone ? " done" : ""}` }, index === at ? "●" : isDone ? "✓" : "○")));
+    marks.replaceChildren(...done.map((isDone, index) => h("span", { class: `q-mark${index === at ? " now" : isDone ? " done" : ""}` }, index === at ? nerd.running : isDone ? nerd.ready : nerd.idle)));
     tally.textContent = `${done.filter(Boolean).length} of ${count} answered`;
     progress.textContent = tally.textContent;
     inputs.forEach((input, index) => { input.checked = question.multiSelect ? entry.selected.has(index) : entry.option === index; });
@@ -1628,7 +1613,7 @@ function requestBlock(session, interaction, card, { reply, canRead, blocked } = 
   } else if (session.status === "error") {
     // The detail's whole fault (the row's line is cut at 240); until the next detail read, the row's line.
     const fault = card?.error ?? (session.line?.tone === "fault" ? session.line.text : undefined);
-    parts.push(["fault", fault, () => h("div", {}, h("div", { class: "block-head" }, h("span", { class: "glyph fault" }, "×"), "Fault"), h("p", { class: "pre" }, fault ?? "Session reported an error"))]);
+    parts.push(["fault", fault, () => h("div", {}, h("div", { class: "block-head" }, h("span", { class: "glyph fault" }, nerd.error), "Fault"), h("p", { class: "pre" }, fault ?? "Session reported an error"))]);
   }
   // An answered request's questionnaire stays in the detail until the next read: it is not offered again.
   const answerable = !spentRequest(session);
@@ -2122,8 +2107,8 @@ function syncReadout(root, session, card, key, writable) {
   sync(root, [
     ["summary", "summary", () => h("button", { class: "ro-summary", type: "button", onclick: () => toggleSummary(key) })],
     ["sub", JSON.stringify([subs, subsOpen]), subs && (() => subsOpen
-      ? h("button", { class: "ro-sub mono", type: "button", "aria-label": `${subs} running subagents`, onclick: () => openSubs(session.id) }, `↳${subs}`)
-      : h("span", { class: "ro-sub mono" }, `↳${subs}`))],
+      ? h("button", { class: "ro-sub mono", type: "button", "aria-label": `${subs} running subagents`, onclick: () => openSubs(session.id) }, `${nerd.subagents}${subs}`)
+      : h("span", { class: "ro-sub mono" }, `${nerd.subagents}${subs}`))],
     ["model", JSON.stringify([tag, card?.thinking, modelKey, session.piSessionId, session.instanceId]), tag && (() => {
       // Only the tag is cut when room runs short: the effort word always shows.
       const text = [h("span", { class: "ro-tag" }, tag), card.thinking && h("span", { class: "ro-effort" }, ` ${card.thinking}`)];
@@ -2337,7 +2322,7 @@ function renderDetail() {
     // Read only: no composer, chips or lifecycle; the strip where a reply box would go names that.
     sync(dock, [
       ["pill", "pill", chat?.newMessages && (() => h("button", { class: "pill", type: "button", onclick: goToEnd }, "New messages ↓"))],
-      ["readonly", parent.id, () => h("div", { class: "readonly" }, h("span", { class: "live mono", "aria-hidden": "true" }, "↳"), h("span", { class: "grow" }, "Read only"),
+      ["readonly", parent.id, () => h("div", { class: "readonly" }, h("span", { class: "live mono", "aria-hidden": "true" }, nerd.subagents), h("span", { class: "grow" }, "Read only"),
         h("button", { class: "btn", type: "button", onclick: (event) => { stampOpen(route()); openParent(event); } }, "Open parent"))],
     ]);
     followTranscript(body);
@@ -2848,8 +2833,8 @@ function cardBody(live, card, memo, showSubs, details, { request, thinking, quie
   const worktree = card.branch && WORKTREE_MARKS[card.worktree ?? "active"];
   const place = (card.repo || card.branch) && [
     card.repo,
-    card.repoCount ? ` ⧉${card.repoCount}` : "",
-    live.orchestrator ? `${card.repo ? " · " : ""}⊛ orchestrator` : "",
+    card.repoCount ? [" ", h("span", { class: "repo-count" }, `${nerd.repos}${card.repoCount}`)] : "",
+    live.orchestrator ? `${card.repo ? " · " : ""}${nerd.orchestration} orchestrator` : "",
     (card.repo || live.orchestrator) && card.branch && " · ",
     card.branch && [worktreeGlyph(card.worktree ?? "active"), worktree[1] ? ` ${worktree[1]}` : "", ` ${card.branch}`],
   ];
@@ -2871,13 +2856,13 @@ function cardBody(live, card, memo, showSubs, details, { request, thinking, quie
   }
   // Finished tool calls, folded at rest as on the dashboard card: NOW shows the live one.
   if (card.log.length) fields.push(h("div", { class: "card-field" },
-    h("button", { class: "card-label sub-key log-key", type: "button", "aria-expanded": String(Boolean(memo.log)), onclick: () => { memo.log = !memo.log; render(false); } }, `Log ${memo.log ? "▾" : "▸"}`),
+    h("button", { class: "card-label sub-key log-key", type: "button", "aria-expanded": String(Boolean(memo.log)), onclick: () => { memo.log = !memo.log; render(false); } }, `Log ${memo.log ? nerd.expanded : nerd.collapsed}`),
     h("div", { class: "card-value" }, memo.log ? h("ul", { class: "card-log" }, card.log.map((entry) => h("li", {},
       h("span", { class: "log-age" }, ageShort(entry.at)), h("span", { class: "log-text" }, entry.text)))) : undefined)));
   if (card.subagents.length) {
     const running = card.subagents.filter((child) => child.status === "running" || child.status === "starting");
     // Running ones by name; when all are done, how many. The label is the key to the list.
-    const value = running.length ? running.slice(0, 3).map((child) => [h("span", { class: "live" }, "● "), child.name, child.step && h("span", { class: "mono muted" }, ` ${child.step}`)]).flatMap((part, index) => index ? [" · ", part] : [part])
+    const value = running.length ? running.slice(0, 3).map((child) => [h("span", { class: "live" }, `${nerd.running} `), child.name, child.step && h("span", { class: "mono muted" }, ` ${child.step}`)]).flatMap((part, index) => index ? [" · ", part] : [part])
       // Not running: counted by their own state word, as the list and the panel say it.
       : [...new Set(card.subagents.map((child) => child.status))].map((status) => `${card.subagents.filter((child) => child.status === status).length} ${(STATUS_WORDS[status] ?? status).toLowerCase()}`).join(" · ");
     fields.push(showSubs
@@ -2888,7 +2873,7 @@ function cardBody(live, card, memo, showSubs, details, { request, thinking, quie
   // Last, folded at rest: the dashboard's `i` facts as one muted line.
   if (details) {
     fields.push(h("div", { class: "card-field" },
-      h("button", { class: "card-label sub-key details-key", type: "button", "aria-expanded": String(Boolean(memo.details)), onclick: () => toggleDetails(memo) }, `Details ${memo.details ? "▾" : "▸"}`),
+      h("button", { class: "card-label sub-key details-key", type: "button", "aria-expanded": String(Boolean(memo.details)), onclick: () => toggleDetails(memo) }, `Details ${memo.details ? nerd.expanded : nerd.collapsed}`),
       h("div", { class: "card-value" }, memo.details ? h("span", { class: "muted details-line" }, detailsLine(details)) : undefined)));
     hubOwned.add(fields.at(-1));
   }
@@ -3074,7 +3059,7 @@ function paletteShell(entry) {
   const list = h("div", { class: "pal-list", role: "listbox", id: "pal-list", "aria-label": "Results" });
   const foot = h("p", { class: "pal-foot", role: "status" });
   const input = h("input", { class: "pal-input", type: "text", autocomplete: "off", spellcheck: false, enterKeyHint: "go", role: "combobox", "aria-expanded": "true",
-    "aria-controls": "pal-list", "aria-label": "Find a session, action or filter", placeholder: "Type a session, action or filter",
+    "aria-controls": "pal-list", "aria-label": "Find a session, action or filter", placeholder: "Session, action or filter",
     oninput: (event) => { entry.text = event.target.value; entry.at = 0; entry.reason = undefined; renderPalette(); },
     onkeydown: (event) => paletteKeys(event, entry) });
   Object.assign(entry, { input, chips, list, foot });
@@ -3335,7 +3320,7 @@ function renderPalette() {
           row.attention ? KIND_GLYPHS[row.attention.kind] : STATUS_GLYPHS[row.status]),
         h("span", { class: "pal-label" }, item.label),
         item.detail && h("span", { class: item.group === "go" ? "pal-detail request" : "pal-detail" }, item.detail),
-        item.on && h("span", { class: "pal-on" }, "✓", h("span", { class: "sr" }, " applied")),
+        item.on && h("span", { class: "pal-on" }, nerd.ready, h("span", { class: "sr" }, " applied")),
         item.reason ? h("span", { class: "pal-why" }, item.reason) : item.key && h("kbd", { class: "pal-key" }, item.key)));
     });
     if (entry.step === "archive") nodes.push(h("p", { class: "pal-note" }, "Ends failed and stopped subagents; Pi and running ones keep going."));
@@ -3946,7 +3931,7 @@ function helpSheet() {
       [["i"], "Session summary"],
       [[], "Stop turn: Stop in the reply box, with the agent working and the box empty"],
       [[], "Compact: in the summary, or All actions"],
-      [[], "Open a subagent: ↳N on the readout, Sub in the summary, or its row in the list"],
+      [[], `Open a subagent: ${nerd.subagents}N on the readout, Sub in the summary, or its row in the list`],
       [[], "Model and effort: the model on the readout"],
       [["a"], "Mark the request read"],
       [["A"], "Archive…"],
@@ -3994,12 +3979,12 @@ function helpSheet() {
     ["Find", [
       ["Search", "All actions: sessions, actions and filters"],
       [pad.matches ? "?N › in the title bar" : "Next request at the bottom", "Next request"],
-      ["A tier mark under the title bar", "Jump to that tier"],
+      ["A count in the band, such as 4 need you", "Jump to that tier"],
       ["New session", "Start a session in a known repository"],
     ]],
     ["Session", [
       ["The title or the readout", "Session summary"],
-      ["↳N on the readout, or Sub in the summary", "Open a subagent"],
+      [`${nerd.subagents}N on the readout, or Sub in the summary`, "Open a subagent"],
       ["The model on the readout", "Model and effort"],
       ["Mark read", "Clear the request shown"],
       ["Stop in the reply box", "Stop turn, while the agent works and the box is empty"],
@@ -4251,5 +4236,38 @@ window.addEventListener("scroll", () => {
 setInterval(() => { if (route() && !document.hidden && !state.stale && !state.pending.size && !detailLoading) void loadDetail(); }, DETAIL_POLL_MS);
 // Spend and history can change without the band's quota: an open Usage screen reads again now and then.
 setInterval(() => { if (pageView() === "usage" && !document.hidden && !state.stale) void loadUsage(); }, USAGE_POLL_MS);
+// ---- theme ----
+
+// The Pi theme arrives as `/theme.css`; its `--look` names the sheet. `none` is the page's own palette.
+let shownLook = getComputedStyle(document.documentElement).getPropertyValue("--look").trim() || "none";
+let wantedLook = shownLook;
+/** The browser's chrome takes the band's colour. */
+const syncThemeColor = () => { document.querySelector('meta[name="theme-color"]').content = getComputedStyle(document.documentElement).getPropertyValue("--band").trim(); };
+/** Load a changed theme beside the one that shows, and swap only once it has loaded: the page never flashes its own palette. */
+function syncLook(look = "none") {
+  if (look === wantedLook) return;
+  wantedLook = look;
+  const link = document.createElement("link");
+  link.rel = "stylesheet";
+  link.href = `/theme.css?v=${encodeURIComponent(look)}`;
+  link.dataset.theme = "";
+  link.onload = () => {
+    // A newer theme overtook this one while it loaded.
+    if (wantedLook !== look) { link.remove(); return; }
+    for (const old of document.querySelectorAll("link[data-theme]")) if (old !== link) old.remove();
+    shownLook = look;
+    syncThemeColor();
+  };
+  // The server refuses a sheet that is no longer current; the next snapshot or keep-alive asks again.
+  link.onerror = () => { link.remove(); if (wantedLook === look) wantedLook = shownLook; };
+  document.head.append(link);
+}
+syncThemeColor();
+matchMedia("(prefers-color-scheme: dark)").addEventListener("change", syncThemeColor);
+
+// Rows and the readout fit by measured width, and the bundled font swaps in after the first paint.
+const refit = () => { fitRows(document.body); for (const readout of document.querySelectorAll(".readout")) fitReadout(readout); };
+void document.fonts.ready.then(refit);
+document.fonts.addEventListener("loadingdone", refit);
 connect();
 onRoute();

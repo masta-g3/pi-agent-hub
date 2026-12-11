@@ -38,6 +38,7 @@ interface Harness {
   stateFail?: Error;
   shortcuts?: { key: string; send: string; label?: string }[];
   usage?: UsageData;
+  theme?: { css: string; key: string };
   /** What the lifecycle and group writes resolve with, for undo. */
   change?: RegistryChange;
   forkResult?: { id: string; note?: string };
@@ -106,6 +107,7 @@ async function withServer(fn: (h: Harness) => Promise<void>, sessions: RuntimeSe
       async restore(id, expected) { h.calls.push(`restore:${id}:${expected.piSessionId}:${expected.bucket}:${expected.closure}`); if (h.fail) throw h.fail; return h.change; },
     },
     usage: () => h.usage,
+    theme: () => h.theme ?? { css: "", key: "none" },
     instanceId: "instance-1",
   };
   const web = createWebServer(deps);
@@ -190,6 +192,33 @@ test("event stream sends a snapshot on connect and again only after a change", a
     h.publish();
     const second = await next();
     assert.equal(second.tiers[0].sessions[0].title, "Renamed");
+    await reader.cancel();
+  });
+});
+
+test("the theme sheet is served uncached and its key rides the snapshot, so a theme-only change publishes", async () => {
+  await withServer(async (h) => {
+    // Without a theme source the sheet is empty and the snapshot carries no key.
+    const empty = await fetch(`${h.base}/theme.css`);
+    assert.equal(empty.status, 200);
+    assert.equal(empty.headers.get("content-type"), "text/css; charset=utf-8");
+    assert.equal(empty.headers.get("cache-control"), "no-cache");
+    assert.equal(await empty.text(), "");
+    h.theme = { css: ":root { --page: #172016; }\n", key: "t1" };
+    assert.equal(await (await fetch(`${h.base}/theme.css?v=t1`)).text(), ":root { --page: #172016; }\n");
+    // A request for a sheet that is no longer current is refused, so it cannot land under the old key.
+    const stale = await fetch(`${h.base}/theme.css?v=t0`);
+    assert.equal(stale.status, 404);
+    assert.equal(stale.headers.get("cache-control"), "no-store");
+    const response = await fetch(`${h.base}/api/events`);
+    const reader = response.body!.getReader();
+    const decoder = new TextDecoder();
+    const next = async () => JSON.parse(/data: (.*)\n/u.exec(decoder.decode((await reader.read()).value))![1]!);
+    assert.equal((await next()).look, "t1");
+    h.publish();
+    h.theme = { css: ":root { --page: #fafbef; }\n", key: "t2" };
+    h.publish();
+    assert.equal((await next()).look, "t2");
     await reader.cancel();
   });
 });

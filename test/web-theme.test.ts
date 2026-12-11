@@ -1,0 +1,199 @@
+import assert from "node:assert/strict";
+import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { startWebTheme, webTheme, webThemeSheet, type WebPalette } from "../src/web/theme.js";
+import { validTheme } from "./fixtures/pi-theme.js";
+
+const rgb = (hex: string) => [1, 3, 5].map((at) => Number.parseInt(hex.slice(at, at + 2), 16) / 255).map((v) => v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
+const lum = (hex: string) => { const [r, g, b] = rgb(hex); return 0.2126 * r! + 0.7152 * g! + 0.0722 * b!; };
+const contrast = (a: string, b: string) => { const [hi, lo] = [lum(a), lum(b)].sort((x, y) => y - x); return (hi! + 0.05) / (lo! + 0.05); };
+
+/** Every pair the page draws, at the ratio it needs. */
+function assertReadable(palette: WebPalette, name: string): void {
+  const t = palette.tokens;
+  for (const surface of ["--page", "--band", "--plate", "--lcd"]) {
+    for (const ink of ["--text", "--muted", "--accent", "--success", "--warning", "--error"]) {
+      assert.ok(contrast(t[ink]!, t[surface]!) >= 4.5, `${name}: ${ink} on ${surface} is ${contrast(t[ink]!, t[surface]!).toFixed(2)}`);
+    }
+  }
+  for (const surface of ["--page", "--band", "--plate"]) assert.ok(contrast(t["--edge"]!, t[surface]!) >= 3, `${name}: --edge on ${surface} is ${contrast(t["--edge"]!, t[surface]!).toFixed(2)}`);
+  assert.ok(contrast(t["--text"]!, t["--you-wash"]!) >= 4.5, `${name}: text on the user bubble`);
+  assert.ok(contrast(t["--on-accent"]!, t["--accent"]!) >= 4.5, `${name}: on-accent on accent`);
+  assert.ok(contrast(t["--band"]!, t["--page"]!) >= 1.05 && contrast(t["--plate"]!, t["--band"]!) >= 1.05, `${name}: three surface steps`);
+  assert.equal(t["--lcd-text"], t["--text"]);
+  // The readout is the one recessed surface: darker than the page, the band and the plate, whichever way a theme steps them.
+  for (const surface of ["--page", "--band", "--plate"]) assert.ok(lum(t["--lcd"]!) < lum(t[surface]!), `${name}: the readout is darker than ${surface}`);
+}
+
+const CITRUS_DARK = {
+  vars: { bg: "#172016", panel: "#1E2A1A", panelAlt: "#29371E", selected: "#3B5020", border: "#5B7138", accent: "#C6E64A", green: "#A6D957", red: "#FF8274", yellow: "#F2D36B", text: "#EEF3D9", muted: "#BBC8A0" },
+  colors: { accent: "accent", border: "border", success: "green", error: "red", warning: "yellow", muted: "muted", text: "", userMessageText: "", selectedBg: "selected", userMessageBg: "panel", toolPendingBg: "panelAlt" },
+  export: { pageBg: "#172016", cardBg: "#1E2A1A", infoBg: "#2D3C23" },
+};
+const CITRUS_LIGHT = {
+  vars: { bg: "#FAFBEF", panel: "#F1F4DE", panelAlt: "#E6EDC7", selected: "#D2E38D", border: "#B8C68A", accent: "#547714", green: "#3F7B17", red: "#B94139", yellow: "#966300", text: "#28382D", muted: "#5F6D5B" },
+  colors: { accent: "accent", border: "border", success: "green", error: "red", warning: "yellow", muted: "muted", text: "", userMessageText: "text", selectedBg: "selected", userMessageBg: "panel", toolPendingBg: "panelAlt" },
+  export: { pageBg: "#FAFBEF", cardBg: "#F1F4DE", infoBg: "#F5F0D3" },
+};
+
+test("a dark theme gives its own surfaces, text, accent and state colours, and every pair reads", () => {
+  const palette = webTheme(CITRUS_DARK)!;
+  assert.equal(palette.scheme, "dark");
+  // The theme leaves `text` and `userMessageText` empty (Pi's terminal default): the text colour is its `text` variable.
+  assert.deepEqual(
+    Object.fromEntries(["--page", "--band", "--plate", "--text", "--accent", "--success", "--warning", "--error", "--muted", "--on-accent"].map((name) => [name, palette.tokens[name]])),
+    { "--page": "#172016", "--band": "#1e2a1a", "--plate": "#29371e", "--text": "#eef3d9", "--accent": "#c6e64a", "--success": "#a6d957", "--warning": "#f2d36b", "--error": "#ff8274", "--muted": "#bbc8a0", "--on-accent": "#172016" },
+  );
+  assertReadable(palette, "citrus dark");
+  // The border is 3.1:1 on the page but under 3:1 on the plate, so the control edge is lifted and the rule is not.
+  assert.notEqual(palette.tokens["--edge"], "#5b7138");
+});
+
+test("a light theme keeps its surfaces and has its weak colours lifted, not dropped", () => {
+  const palette = webTheme(CITRUS_LIGHT)!;
+  assert.equal(palette.scheme, "light");
+  assert.equal(palette.tokens["--page"], "#fafbef");
+  assert.equal(palette.tokens["--text"], "#28382d");
+  assertReadable(palette, "citrus light");
+  // Its border is 1.8:1 on the page: the edge moves toward the text until it reads as a control's edge.
+  assert.ok(contrast("#b8c68a", "#fafbef") < 3);
+  assert.notEqual(palette.tokens["--edge"], "#b8c68a");
+});
+
+test("surfaces that do not separate and a weak state colour are adjusted", () => {
+  const flat = { ...CITRUS_DARK, vars: { ...CITRUS_DARK.vars, red: "#8a4a44" }, colors: { ...CITRUS_DARK.colors, toolPendingBg: "panel" }, export: { pageBg: "#172016", cardBg: "#172016" } };
+  assert.ok(contrast("#8a4a44", "#172016") < 4.5);
+  const palette = webTheme(flat)!;
+  assert.notEqual(palette.tokens["--band"], palette.tokens["--page"]);
+  assert.notEqual(palette.tokens["--error"], "#8a4a44");
+  assertReadable(palette, "flat");
+});
+
+test("a theme without an export block takes its surfaces from the user message background, as Pi's HTML export does", () => {
+  const { export: _unused, ...plain } = CITRUS_DARK;
+  const palette = webTheme(plain)!;
+  // Dark: the page is the base at 70% brightness, the band at 85%.
+  assert.equal(palette.tokens["--page"], "#151d12");
+  assert.equal(palette.tokens["--band"], "#1a2416");
+  assertReadable(palette, "no export");
+});
+
+test("short hex, chained variables, okhsl and 256-colour values all resolve; an empty value is unset", () => {
+  const palette = webTheme({
+    vars: { ink: "#efe", ink2: "ink", lime: "okhsl(100 80% 80%)", constructor: "#ff0000" },
+    colors: { accent: "lime", border: 244, success: "#9c6", error: "#f87", warning: "#ed6", muted: "#bca", text: "ink2", selectedBg: "#352", userMessageBg: "#121", toolPendingBg: "" },
+    export: { pageBg: "#121" },
+  })!;
+  assert.equal(palette.tokens["--page"], "#112211");
+  assert.equal(palette.tokens["--text"], "#eeffee");
+  assert.match(palette.tokens["--accent"]!, /^#[0-9a-f]{6}$/u);
+  // `toolPendingBg` is empty, so the plate falls back to the selection colour.
+  assert.equal(palette.tokens["--plate"], "#335522");
+  assertReadable(palette, "mixed notations");
+});
+
+test("a value the parser rejects, a missing required colour, or no surface at all gives no palette", () => {
+  assert.equal(webTheme({ ...CITRUS_DARK, colors: { ...CITRUS_DARK.colors, accent: "not-a-colour" } }), undefined);
+  const { muted: _muted, ...withoutMuted } = CITRUS_DARK.colors;
+  assert.equal(webTheme({ ...CITRUS_DARK, colors: withoutMuted }), undefined);
+  assert.equal(webTheme({ colors: { accent: "#fff", border: "#888", success: "#0f0", error: "#f00", warning: "#ff0", muted: "#aaa" } }), undefined);
+  // A variable named like an object method is not a variable.
+  assert.equal(webTheme({ ...CITRUS_DARK, colors: { ...CITRUS_DARK.colors, accent: "toString" } }), undefined);
+});
+
+test("a theme no adjustment can make readable gives no palette at all, and the adjustment ends", () => {
+  // This grey sits between the two: white text is 4.48:1 on the page, and black text falls under 4.5:1 on the recessed readout.
+  const grey = { colors: { accent: "#777777", border: "#777777", success: "#777777", error: "#777777", warning: "#777777", muted: "#777777", selectedBg: "#7c7c7c", userMessageBg: "#777777", toolPendingBg: "#7c7c7c" }, export: { pageBg: "#777777", cardBg: "#777777" } };
+  assert.equal(webTheme(grey), undefined);
+});
+
+test("a fixed theme is one unconditional rule; a pair follows the device; nothing usable is an empty sheet", () => {
+  const dark = webTheme(CITRUS_DARK)!, light = webTheme(CITRUS_LIGHT)!;
+  const fixed = webThemeSheet({ fixed: dark });
+  assert.doesNotMatch(fixed.css, /@media/u);
+  assert.match(fixed.css, /:root \{ color-scheme: dark; --page: #172016;/u);
+  assert.match(fixed.css, new RegExp(`--look: ${fixed.key};`, "u"));
+  const pair = webThemeSheet({ light, dark });
+  assert.match(pair.css, /@media \(prefers-color-scheme: dark\) \{ :root \{ color-scheme: dark; --page: #172016;/u);
+  assert.match(pair.css, /@media \(prefers-color-scheme: light\) \{ :root \{ color-scheme: light; --page: #fafbef;/u);
+  assert.notEqual(pair.key, fixed.key);
+  assert.deepEqual(webThemeSheet({}), { css: "", key: "none" });
+  // Half a pair: the other scheme keeps the page's own palette.
+  assert.doesNotMatch(webThemeSheet({ dark }).css, /prefers-color-scheme: light/u);
+  // No colour reaches the sheet except as a hex value or the shadow's fixed alpha.
+  assert.doesNotMatch(fixed.css.replace(/rgb\(0 0 0 \/ 0\.\d+\)/gu, ""), /[<>"'\\]|url\(|@import/u);
+});
+
+/** A Pi agent directory with two themes Pi's loader accepts, shaped like the citrus pair. */
+async function agentWith(settings: Record<string, unknown>): Promise<{ env: NodeJS.ProcessEnv; themes: string; agent: string }> {
+  const root = await mkdtemp(join(tmpdir(), "pi-agent-hub-web-theme-"));
+  const agent = join(root, "agent"), themes = join(agent, "themes");
+  await mkdir(themes, { recursive: true });
+  const file = (name: string, source: typeof CITRUS_DARK) => {
+    const base = validTheme(name, "#778899");
+    return JSON.stringify({ ...base, vars: source.vars, colors: { ...base.colors, ...source.colors }, export: source.export });
+  };
+  await writeFile(join(themes, "citrus-dark.json"), file("citrus-dark", CITRUS_DARK), "utf8");
+  await writeFile(join(themes, "citrus-light.json"), file("citrus-light", CITRUS_LIGHT), "utf8");
+  await writeFile(join(agent, "settings.json"), JSON.stringify({ themes: [themes], ...settings }), "utf8");
+  return { env: { PI_CODING_AGENT_DIR: agent, PI_AGENT_HUB_DIR: join(root, "hub") }, themes, agent };
+}
+
+test("the web follows the dashboard's theme setting: a fixed theme, a pair, and Pi's built-ins as the grey palette", async () => {
+  const fixed = await agentWith({ theme: "citrus-dark" });
+  const source = await startWebTheme({ env: fixed.env, intervalMs: 20 });
+  try {
+    assert.match(source.current().css, /:root \{ color-scheme: dark; --page: #172016;/u);
+    assert.doesNotMatch(source.current().css, /@media/u);
+    const before = source.current().key;
+    // A changed theme file reaches the sheet on a later tick, without a restart.
+    const base = validTheme("citrus-dark", "#778899");
+    await writeFile(join(fixed.themes, "citrus-dark.json"), JSON.stringify({ ...base, vars: CITRUS_DARK.vars, colors: { ...base.colors, ...CITRUS_DARK.colors }, export: { pageBg: "#101810", cardBg: "#1E2A1A" } }), "utf8");
+    for (let tries = 0; tries < 100 && source.current().key === before; tries += 1) await new Promise((done) => setTimeout(done, 20));
+    assert.match(source.current().css, /--page: #101810;/u);
+    // A file caught mid-write keeps the last good sheet.
+    const good = source.current();
+    await writeFile(join(fixed.themes, "citrus-dark.json"), "{", "utf8");
+    await new Promise((done) => setTimeout(done, 120));
+    assert.deepEqual(source.current(), good);
+  } finally { source.stop(); }
+
+  const pair = await agentWith({ theme: "citrus-light/citrus-dark" });
+  const paired = await startWebTheme({ env: pair.env });
+  try {
+    assert.match(paired.current().css, /@media \(prefers-color-scheme: dark\) \{ :root \{ color-scheme: dark; --page: #172016;/u);
+    assert.match(paired.current().css, /@media \(prefers-color-scheme: light\) \{ :root \{ color-scheme: light; --page: #fafbef;/u);
+  } finally { paired.stop(); }
+
+  for (const theme of ["dark", "light", undefined]) {
+    const builtin = await agentWith(theme ? { theme } : {});
+    const plain = await startWebTheme({ env: builtin.env });
+    try { assert.deepEqual(plain.current(), { css: "", key: "none" }, String(theme)); } finally { plain.stop(); }
+  }
+});
+
+test("Hub's own theme override wins while it is not synced with Pi, as on the dashboard", async () => {
+  const { env } = await agentWith({ theme: "dark" });
+  await mkdir(env.PI_AGENT_HUB_DIR!, { recursive: true });
+  await writeFile(join(env.PI_AGENT_HUB_DIR!, "config.json"), JSON.stringify({ version: 1, dashboard: { themeSync: false, theme: "citrus-light" } }), "utf8");
+  const source = await startWebTheme({ env });
+  try { assert.match(source.current().css, /:root \{ color-scheme: light; --page: #fafbef;/u); } finally { source.stop(); }
+});
+
+test("a theme source that fails on its first read starts with the empty sheet and reports once", async () => {
+  const { env, agent } = await agentWith({ theme: "citrus-dark" });
+  await writeFile(join(agent, "settings.json"), "{", "utf8");
+  const reports: string[] = [];
+  const source = await startWebTheme({ env, intervalMs: 20, report: (message) => reports.push(message) });
+  try {
+    assert.deepEqual(source.current(), { css: "", key: "none" });
+    await new Promise((done) => setTimeout(done, 120));
+    assert.equal(reports.length, 1);
+    // Once the settings read again, the theme arrives without a restart.
+    await writeFile(join(agent, "settings.json"), JSON.stringify({ themes: [join(agent, "themes")], theme: "citrus-dark" }), "utf8");
+    for (let tries = 0; tries < 150 && source.current().key === "none"; tries += 1) await new Promise((done) => setTimeout(done, 20));
+    assert.match(source.current().css, /--page: #172016;/u);
+  } finally { source.stop(); }
+});

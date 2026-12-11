@@ -2790,6 +2790,30 @@
   created_at: '2026-12-02'
   plan_file: agent-work/history/20261207_test-isolation-002_web_check_isolation.md
   completed_at: '2026-12-07'
+- id: web-quiet-007
+  status: done
+  title: Terminal font theme
+  subtitle: JetBrains Mono and Pi theme
+  description: Set the whole web page in a bundled JetBrains Mono Nerd Font subset
+    with Nerd Font icons, and take its colours from the Pi theme the dashboard uses,
+    with contrast-checked fallbacks.
+  priority: 1
+  created_at: '2026-12-08'
+  references:
+  - agent-work/tickets/web-quiet-007/mock/font-compare-list.png
+  - agent-work/tickets/web-quiet-007/mock/font-session-compare.png
+  plan_file: agent-work/history/20261209_web-quiet-007_terminal_font_theme.md
+  completed_at: '2026-12-09'
+- id: web-037
+  status: pending
+  title: Direct keys flake
+  subtitle: Direct keys check fails intermittently
+  description: The web check for the direct keys R g r f F d z fails now and then
+    in full runs at its restore step after it jumps the page clock ten minutes, and
+    passes when run alone.
+  priority: 3
+  created_at: '2026-12-08'
+  discovered_from: web-quiet-007
 - id: ui-polish-011
   status: pending
   title: Card key labels

@@ -5,6 +5,10 @@ import { buildDashboardProjection } from "../src/tui/render-model.js";
 import type { RuntimeSession, SessionAttention } from "../src/core/types.js";
 import { parseWorkflowEntry } from "../src/core/heartbeat.js";
 import { ORCHESTRATION_RUN_ENTRY } from "./fixtures/orchestration.js";
+import { nerd } from "../src/core/glyph-sets.js";
+
+// The page draws the Nerd Font set: the two step marks that differ from the Unicode set, by name.
+const { ready: DONE, activeStep: ACTIVE } = nerd;
 
 const NOW = 10_000_000;
 
@@ -267,25 +271,25 @@ test("a row with a workflow stepper leads with the step's nodes under its name, 
   ], NOW).tiers.flatMap((tier) => tier.sessions).map((row) => [row.id, row]));
   const row = rows.get("step")!;
   assert.equal(row.stepper!.label, "Execute", "the producer's spelling, not the terminal's capitals");
-  assert.equal(stepperText(row.stepper), "✓ ◉ Render 3/7 · ◇ 0/5");
+  assert.equal(stepperText(row.stepper), `${DONE} ${ACTIVE} Render 3/7 · ◇ 0/5`);
   // The stepper replaces the status line; the row still carries the step short and the count for the readout.
   assert.equal(row.line, undefined);
   assert.deepEqual([row.stepShort, row.progress], ["EX", { completed: 7, total: 18 }]);
   // Each node starts at a marked part, so the page can keep a node whole.
-  assert.deepEqual(row.stepper!.parts.filter((part) => part.start).map((part) => part.text.trim()), ["✓", "◉", "·", "◇"]);
+  assert.deepEqual(row.stepper!.parts.filter((part) => part.start).map((part) => part.text.trim()), [DONE, ACTIVE, "·", "◇"]);
   assert.deepEqual(row.stepper!.parts.find((part) => part.text.includes("Render")), { text: " Render", tone: "accent" });
   // A request or a fault takes the line, as on the dashboard.
   assert.deepEqual([rows.get("ask")!.line?.kind, rows.get("ask")!.stepper], ["request-question", undefined]);
   assert.deepEqual([rows.get("err")!.line?.kind, rows.get("err")!.stepper], ["error", undefined]);
   assert.deepEqual([rows.get("lens")!.line, rows.get("lens")!.stepper], [{ kind: "doing", text: "Running 2 tickets" }, undefined]);
-  assert.equal(stepperText(rows.get("review")!.stepper), "✓ ◉ fix 2/4 pass 2");
+  assert.equal(stepperText(rows.get("review")!.stepper), `${DONE} ${ACTIVE} fix 2/4 pass 2`);
 });
 
 test("a row's stepper is bounded plain text and fits a phone row for a plan of thirty-one phases", () => {
   const many = Array.from({ length: 31 }, (_, index) => ({ label: `Phase \x1b[31m${index}\x1b[0m <b>`, state: index < 12 ? "done" as const : index === 12 ? "active" as const : "pending" as const, progress: { completed: 1, total: 3 } }));
   const row = buildInboxSnapshot([stepped("many", {}, { stages: [...many, NODES[3]!] })], NOW).tiers[0]!.sessions[0]!;
   const text = stepperText(row.stepper)!;
-  assert.equal(text, "✓12 ◉ Phase 1… 1/3 ·18 ◇ 0/5");
+  assert.equal(text, `${DONE}12 ${ACTIVE} Phase 1… 1/3 ·18 ◇ 0/5`);
   assert.ok([...text].length <= 28, text);
 });
 
@@ -307,7 +311,7 @@ test("the card carries the stepper with every label, the list's count, and stage
   const list = { label: "TASKS", items: [{ state: "done" as const, text: "One" }, { state: "active" as const, text: "Two" }, { state: "pending" as const, text: "Three" }], before: 0, after: 0, progress: { completed: 1, total: 3 } };
   const card = inboxDetail([stepped("card", {}, { list, pass: 2 })], "card", NOW)!.card;
   assert.equal(card.stepper!.label, "Execute");
-  assert.equal(stepperText(card.stepper), "✓ Types  ◉ Render 3/7 pass 2  · Docs  ◇ accept 0/5");
+  assert.equal(stepperText(card.stepper), `${DONE} Types  ${ACTIVE} Render 3/7 pass 2  · Docs  ◇ accept 0/5`);
   // The stepper carries the nodes and the pass, so the card does not send them a second time.
   assert.deepEqual([card.stages, card.pass], [undefined, undefined]);
   // A stepper also replaces a lens summary, such as an older producer's phase text.
@@ -324,11 +328,11 @@ test("an orchestrator's run leads its row as ticket nodes and fills the summary 
   const row = buildInboxSnapshot([run], NOW).tiers[0]!.sessions[0]!;
   assert.equal(row.line, undefined);
   assert.equal(row.stepper!.label, "RUN");
-  assert.equal(stepperText(row.stepper), "✓✓ ◉ 003 ◉ 004 ! 005 · ◇");
+  assert.equal(stepperText(row.stepper), `${DONE}${DONE} ${ACTIVE} 003 ${ACTIVE} 004 ! 005 · ◇`);
   // The parked mark reads in bold text: the page has no tone for a request on a node.
   assert.deepEqual(row.stepper!.parts.find((part) => part.text.includes("!")), { text: " !", tone: "strong", start: true });
   const card = inboxDetail([run], "run", NOW)!.card;
-  assert.equal(stepperText(card.stepper), "✓ 001  ✓ 002  ◉ 003 EX  ◉ 004 RV  ! 005  · 006  ◇ PR #41");
+  assert.equal(stepperText(card.stepper), `${DONE} 001  ${DONE} 002  ${ACTIVE} 003 EX  ${ACTIVE} 004 RV  ! 005  · 006  ◇ PR #41`);
   assert.equal(card.stepper!.parts.filter((part) => part.start).length, 7);
   // The nodes say what the summary would; the count stays on the readout.
   assert.deepEqual([card.summary, card.stages, card.pass], [undefined, undefined, undefined]);
@@ -337,7 +341,7 @@ test("an orchestrator's run leads its row as ticket nodes and fills the summary 
   const dense = { label: "RUN", nodes: [...Array.from({ length: 22 }, (_, index) => ({ label: String(index + 1).padStart(3, "0"), state: "active" as const })),
     { label: "023", state: "attention" as const }, { label: "024", state: "pending" as const }, { label: "PR #41", state: "pending" as const, gate: true as const }] };
   const denseRow = buildInboxSnapshot([session("dense", { status: "running", lens: { run: dense } })], NOW).tiers[0]!.sessions[0]!;
-  assert.equal(stepperText(denseRow.stepper), "◉22 ! · ◇");
+  assert.equal(stepperText(denseRow.stepper), `${ACTIVE}22 ! · ◇`);
   // A request still takes the row.
   const asking = session("ask", { status: "waiting", lens, context: { version: 1, updatedAt: 10, attention: { requestId: "r", kind: "blocked", text: "Which CDN?" } } });
   const blocked = buildInboxSnapshot([asking], NOW).tiers[0]!.sessions[0]!;
@@ -366,7 +370,7 @@ test("the card carries the dashboard card's fields, bounded, windowed and withou
   assert.equal([...card.doing!].length, 240);
   // The readout owns the task count, from the row: the card does not repeat it.
   assert.equal("progress" in card, false);
-  assert.equal(stepperText(card.stepper), "◉ build pass 2");
+  assert.equal(stepperText(card.stepper), `${ACTIVE} build pass 2`);
   assert.equal(card.now, "edit web/app.js");
   assert.deepEqual(card.log.map((entry) => entry.text), ["read f1", "read f2", "read f3"]);
   assert.deepEqual(card.subagents.map((child) => child.name), ["scout1", "scout2", "scout3", "scout4"]);
@@ -689,7 +693,7 @@ test("a board card carries the full-form stepper only for rows in board lanes, a
   assert.equal(board.boardStepper!.kind, "step");
   assert.equal(board.boardStepper!.label, "Execute");
   // The board's own width: every node keeps its label, unlike the 28-cell row form.
-  assert.equal(stepperText(board.boardStepper), "✓ Types  ◉ Render 3/7  · Docs  ◇ accept 0/5");
+  assert.equal(stepperText(board.boardStepper), `${DONE} Types  ${ACTIVE} Render 3/7  · Docs  ◇ accept 0/5`);
   // A run on a card in a step lane keeps its kind, so the page labels it.
   assert.equal(rows.get("run")!.boardStepper!.kind, "run");
   assert.equal(rows.get("run")!.stepper!.kind, "run");
