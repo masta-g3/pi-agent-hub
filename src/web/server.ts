@@ -1,9 +1,12 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+import { brotliCompress, constants as zlib, createGzip, gzip, type Gzip } from "node:zlib";
 import { readHandoffDiff } from "../app/handoff-diff.js";
+import { isErrno } from "../core/atomic-json.js";
 import { interactionTarget } from "../app/session-interaction.js";
 import type { ConversationRead } from "../core/conversation.js";
 import { DELIVERY_UNCONFIRMED, isObject, parseInteractionRequest, sameInteractionTarget, type AnswerInput, type InteractionIdentity, type InteractionTarget, type MessageDelivery, type SessionInteractionState, type SessionModels, type ThinkingLevelName } from "../core/session-interaction.js";
@@ -20,6 +23,8 @@ import { boundedText, buildInboxSnapshot, displayTitle, inboxChild, inboxDetail 
 
 export const WEB_BODY_CAP = 64 * 1024;
 export const WEB_PING_MS = 4_000;
+/** The most an event stream with a backlog may hold unsent, counting the frame about to be sent. */
+export const WEB_STREAM_QUEUE_BYTES = 1024 * 1024;
 const CURSOR_CHARS = 256;
 const GROUP_CHARS = 120;
 const TITLE_CHARS = 120;
@@ -160,6 +165,51 @@ const STATIC_FILES: Record<string, { file: string; type: string; cache?: string 
   ...Object.fromEntries(FONT_FILES.map((name) => [`/fonts/${name}`, { file: `fonts/${name}`, type: "font/woff2", cache: "public, max-age=31536000, immutable" }])),
 };
 
+/** Text that compresses; images and fonts are compressed already. */
+const COMPRESSIBLE = /^(?:text\/|application\/(?:manifest\+)?json)/u;
+const gzipAsync = promisify(gzip);
+const brotliAsync = promisify(brotliCompress);
+// Quality 5: within a few percent of the default 11 for these files, at a hundredth of its time.
+const BROTLI = { params: { [zlib.BROTLI_PARAM_QUALITY]: 5 } };
+
+interface EventStream { res: ServerResponse; gzip?: Gzip }
+
+/** Whether the request's Accept-Encoding lists `coding` without `q=0`. */
+function accepts(req: IncomingMessage, coding: string): boolean {
+  return String(req.headers["accept-encoding"] ?? "").split(",").some((part) => {
+    const [name, ...params] = part.split(";").map((item) => item.trim().toLowerCase());
+    return name === coding && !params.some((param) => /^q=0(?:\.0*)?$/u.test(param));
+  });
+}
+
+/**
+ * Read from disk on every request, so a reload picks up an edited page. The tag hashes the bytes read, so tag and body
+ * always agree; `no-cache` still revalidates on every load and an unchanged file answers 304 without a body.
+ */
+async function serveStatic(req: IncomingMessage, res: ServerResponse, asset: { type: string; cache?: string }, file: string): Promise<void> {
+  let body: Buffer;
+  try { body = await readFile(file); }
+  catch (error) {
+    // Never an empty 200: a font would keep it for good.
+    if (!isErrno(error, "ENOENT")) throw error;
+    res.writeHead(404, { ...baseHeaders, "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" });
+    res.end("Not found");
+    return;
+  }
+  const compressible = COMPRESSIBLE.test(asset.type);
+  const etag = `W/"${createHash("sha256").update(body).digest("base64url").slice(0, 27)}"`;
+  const headers = { ...baseHeaders, "Content-Type": asset.type, "Cache-Control": asset.cache ?? "no-cache", ETag: etag, ...(compressible ? { Vary: "Accept-Encoding" } : {}) };
+  if (String(req.headers["if-none-match"] ?? "").split(",").some((tag) => tag.trim() === etag)) {
+    res.writeHead(304, headers);
+    res.end();
+    return;
+  }
+  const coding = !compressible ? undefined : accepts(req, "br") ? "br" : accepts(req, "gzip") ? "gzip" : undefined;
+  const sent = coding === "br" ? await brotliAsync(body, BROTLI) : coding === "gzip" ? await gzipAsync(body) : body;
+  res.writeHead(200, { ...headers, ...(coding ? { "Content-Encoding": coding } : {}) });
+  res.end(sent);
+}
+
 export function webAssetsDir(importMetaUrl = import.meta.url): string {
   const here = dirname(fileURLToPath(importMetaUrl));
   // Compiled to dist/src/web; the page ships uncompiled at the package root.
@@ -178,8 +228,26 @@ export function expectedOrigin(host: string | undefined): string | undefined {
 
 export function createWebServer(deps: WebServerDeps): WebServer {
   const now = deps.now ?? Date.now;
-  const streams = new Set<ServerResponse>();
+  const streams = new Set<EventStream>();
   let published: string | undefined;
+
+  const drop = (stream: EventStream) => {
+    streams.delete(stream);
+    stream.gzip?.destroy();
+    stream.res.destroy();
+  };
+  /**
+   * Every frame and ping: a reader that stopped reading is dropped before its queue passes the bound, and reconnects. A
+   * stream with nothing queued always takes the frame, so a fleet whose frame alone passes the bound still updates.
+   */
+  const send = (stream: EventStream, text: string) => {
+    const queued = stream.res.writableLength + (stream.gzip ? stream.gzip.writableLength + stream.gzip.readableLength : 0);
+    if (queued && queued + Buffer.byteLength(text) > WEB_STREAM_QUEUE_BYTES) { drop(stream); return; }
+    if (!stream.gzip) { stream.res.write(text); return; }
+    stream.gzip.write(text);
+    // Each event leaves now, not when the compressor's window fills.
+    stream.gzip.flush(zlib.Z_SYNC_FLUSH);
+  };
 
   const snapshotFrame = () => {
     const at = now();
@@ -187,7 +255,7 @@ export function createWebServer(deps: WebServerDeps): WebServer {
     // Compare without the clock so an unchanged fleet sends nothing.
     return { key: JSON.stringify({ ...snapshot, now: 0 }), frame: `event: snapshot\ndata: ${JSON.stringify(snapshot)}\n\n` };
   };
-  const ping = setInterval(() => { for (const stream of streams) stream.write("event: ping\ndata: {}\n\n"); }, WEB_PING_MS);
+  const ping = setInterval(() => { for (const stream of streams) send(stream, "event: ping\ndata: {}\n\n"); }, WEB_PING_MS);
   ping.unref();
 
   const findSession = (id: string): RuntimeSession => {
@@ -298,19 +366,22 @@ export function createWebServer(deps: WebServerDeps): WebServer {
         return;
       }
       const asset = STATIC_FILES[path];
-      if (asset) {
-        res.writeHead(200, { ...baseHeaders, "Content-Type": asset.type, "Cache-Control": asset.cache ?? "no-cache" });
-        res.end(await readFile(isAbsolute(asset.file) ? asset.file : join(deps.staticDir, asset.file)));
-        return;
-      }
+      if (asset) return serveStatic(req, res, asset, isAbsolute(asset.file) ? asset.file : join(deps.staticDir, asset.file));
       if (path === "/api/events") {
-        res.writeHead(200, { ...baseHeaders, "Content-Type": "text/event-stream", "Cache-Control": "no-cache", "X-Accel-Buffering": "no" });
+        // A near-identical frame compresses to a few hundred bytes against the one before it.
+        const zipped = accepts(req, "gzip");
+        res.writeHead(200, { ...baseHeaders, "Content-Type": "text/event-stream", "Cache-Control": "no-cache", "X-Accel-Buffering": "no", ...(zipped ? { "Content-Encoding": "gzip" } : {}) });
+        const stream: EventStream = { res, ...(zipped ? { gzip: createGzip() } : {}) };
+        if (stream.gzip) {
+          stream.gzip.pipe(res);
+          stream.gzip.on("error", () => drop(stream));
+        }
         const { key, frame } = snapshotFrame();
-        res.write(frame);
         // Other pages may still be waiting for this state; only the first page owns the change marker.
         if (!streams.size) published = key;
-        streams.add(res);
-        req.on("close", () => streams.delete(res));
+        streams.add(stream);
+        req.on("close", () => drop(stream));
+        send(stream, frame);
         return;
       }
       if (path === "/api/instance" && deps.instanceId) return json(res, 200, { instanceId: deps.instanceId });
@@ -658,11 +729,11 @@ export function createWebServer(deps: WebServerDeps): WebServer {
       const { key, frame } = snapshotFrame();
       if (key === published) return;
       published = key;
-      for (const stream of streams) stream.write(frame);
+      for (const stream of streams) send(stream, frame);
     },
     async close() {
       clearInterval(ping);
-      for (const stream of streams) stream.end();
+      for (const stream of streams) (stream.gzip ?? stream.res).end();
       streams.clear();
       await new Promise<void>((done) => { server.close(() => done()); server.closeAllConnections(); });
     },

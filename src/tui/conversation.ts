@@ -24,12 +24,15 @@ export function renderMarkdown(text: string, width: number, theme?: SessionsThem
     .map(line => truncateToWidth(line, Math.max(1, width)));
 }
 
-/** One selected identity, one request in flight. No timer or transcript persistence. */
+/**
+ * One selected identity, one request in flight per target. A new target polls at once, even while an
+ * earlier target's request hangs; that late reply is dropped. No timer or transcript persistence.
+ */
 export class SelectedInteractionObserver {
   target?: InteractionTarget;
   state?: SessionInteractionState;
   error?: string;
-  private inFlight = false;
+  private inFlight?: number;
   private generation = 0;
   private observedAt = -Infinity;
   setTarget(target?: InteractionTarget): void {
@@ -41,24 +44,30 @@ export class SelectedInteractionObserver {
     this.generation++;
   }
   invalidate(): void { this.observedAt = -Infinity; }
-  async poll(now: number, readState: (target: InteractionTarget) => Promise<SessionInteractionState>, read?: (target: InteractionTarget) => Promise<void>): Promise<void> {
-    if (!this.target || this.inFlight || now - this.observedAt < 1000) return;
+  /**
+   * Reads the target's state, then `read` for anything else. `current()` tells `read` whether its reply
+   * still belongs to the selection. Resolves false when the target changed while this call waited.
+   */
+  async poll(now: number, readState: (target: InteractionTarget) => Promise<SessionInteractionState>, read?: (target: InteractionTarget, current: () => boolean) => Promise<void>): Promise<boolean> {
+    if (!this.target || this.inFlight === this.generation || now - this.observedAt < 1000) return true;
     const target = this.target;
     const generation = this.generation;
-    this.inFlight = true;
+    const current = () => generation === this.generation;
+    this.inFlight = generation;
     this.observedAt = now;
     try {
       const state = await readState(target);
-      if (generation !== this.generation) return;
+      if (!current()) return false;
       this.state = state;
       this.error = undefined;
-      if (read) await read(target);
+      if (read) await read(target, current);
     } catch (error) {
-      if (generation === this.generation) {
+      if (current()) {
         this.state = undefined;
         this.error = error instanceof Error ? error.message : String(error);
       }
-    } finally { this.inFlight = false; }
+    } finally { if (this.inFlight === generation) this.inFlight = undefined; }
+    return current();
   }
 }
 
