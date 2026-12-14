@@ -9,7 +9,7 @@ import { loadRegistry, updateRegistry } from "../src/core/registry.js";
 import { HEARTBEAT_STALE_MS } from "../src/core/status.js";
 import { sessionUndo, type RegistryChange, type UndoKind } from "../src/core/session-undo.js";
 import type { ManagedSession } from "../src/core/types.js";
-import type { TmuxPresence } from "../src/core/tmux.js";
+import type { TmuxPresence, TmuxPresenceResult } from "../src/core/tmux.js";
 
 function session(status: ManagedSession["status"], overrides: Partial<ManagedSession> = {}): ManagedSession {
   const id = overrides.id ?? "s1";
@@ -1379,5 +1379,23 @@ test("a stopped child that exits on its own before the kill is left out of the u
     await controller.refresh(200);
     await controller.undoChange(sessionUndo("lifecycle", change, "parent", "parent", "Archived")!, 300);
     assert.equal((await loadRegistry()).sessions.find((item) => item.id === "parent")!.bucket, undefined);
+  });
+});
+
+test("refresh exposes the observed attention count options only after a tick that reached tmux", async () => {
+  await withTempSessionsDir(async () => {
+    const registry = { version: 1 as const, sessions: [session("idle", { id: "api", tmuxSession: "pi-agent-hub-api" }), session("idle", { id: "docs", tmuxSession: "pi-agent-hub-docs" })] };
+    await updateRegistry(() => registry);
+    let answer: Map<string, TmuxPresenceResult> | undefined = new Map([["pi-agent-hub-api", { presence: "present", attentionOption: "2" }], ["pi-agent-hub-docs", { presence: "present" }]]);
+    const controller = new SessionsController(registry, undefined, async (names) => answer ?? new Map(names.map((name) => [name, { presence: "unknown", error: "tmux failed" }])));
+
+    await controller.refresh();
+    assert.deepEqual(controller.observedAttentionOptions, new Map([["pi-agent-hub-api", "2"]]));
+    assert.equal(controller.snapshot().sessions.find((row) => row.id === "api")?.statusEvidence?.tmux.state, "present");
+    assert.equal(JSON.stringify(controller.snapshot().sessions.find((row) => row.id === "api")?.statusEvidence).includes("attention"), false, "not status evidence");
+
+    answer = undefined;
+    await controller.refresh();
+    assert.equal(controller.observedAttentionOptions, undefined);
   });
 });

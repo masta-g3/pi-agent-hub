@@ -324,6 +324,8 @@ export interface TmuxPresenceResult {
   presence: TmuxPresence;
   error?: string;
   exitStatus?: number;
+  /** The session's raw `@pi_hub_needs` value; absent when unset. Not status evidence. */
+  attentionOption?: string;
 }
 
 export interface StatusInput {

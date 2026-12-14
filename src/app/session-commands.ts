@@ -1,6 +1,6 @@
 import { loadRegistry } from "../core/registry.js";
 import { isSubagentSession } from "../core/session-tree.js";
-import { configureManagedSessionStatusBar, sessionExists } from "../core/tmux.js";
+import { configureManagedSessionStatusBar, listSessions, realTmuxExec, type TmuxExec } from "../core/tmux.js";
 import { readHeartbeat } from "../core/heartbeat.js";
 import { isFreshHeartbeat } from "../core/status.js";
 import { NAME_COMMAND_TIMEOUT_MS, publishNameCommand } from "../core/name-command.js";
@@ -41,17 +41,33 @@ export async function renameManagedSession(id: string, title: string, expected?:
   throw new Error("Rename was not confirmed; reload the Hub extension in Pi and retry");
 }
 
-export async function syncManagedSessionStatusBars(hiddenSessions: ReadonlySet<string> = new Set()): Promise<void> {
+// Each configure is one tmux process; a few at a time keep the burst small.
+const STATUS_BAR_SYNC_CONCURRENCY = 8;
+
+export async function syncManagedSessionStatusBars(hiddenSessions: ReadonlySet<string> = new Set(), exec: TmuxExec = realTmuxExec): Promise<void> {
   const registry = await loadRegistry();
-  for (const session of registry.sessions) {
-    if (await sessionExists(session.tmuxSession)) {
-      await configureManagedSessionStatusBar({
-        name: session.tmuxSession,
-        title: session.title,
-        cwd: session.cwd,
-        theme: await loadManagedSessionTheme(session),
-        visible: !hiddenSessions.has(session.tmuxSession),
-      });
+  const listed = await listSessions(exec);
+  const present = registry.sessions.filter((session) => listed.has(session.tmuxSession));
+  const failures: unknown[] = [];
+  let next = 0;
+  // Every worker finishes before this returns or throws, so the side-pane queue never runs beside a write.
+  const worker = async () => {
+    while (next < present.length) {
+      const session = present[next++]!;
+      try {
+        await configureManagedSessionStatusBar({
+          // Exact target: a session that vanished since the list must not match another by prefix.
+          name: `=${session.tmuxSession}:`,
+          title: session.title,
+          cwd: session.cwd,
+          theme: await loadManagedSessionTheme(session),
+          visible: !hiddenSessions.has(session.tmuxSession),
+        }, exec);
+      } catch (error) {
+        failures.push(error);
+      }
     }
-  }
+  };
+  await Promise.all(Array.from({ length: Math.min(STATUS_BAR_SYNC_CONCURRENCY, present.length) }, worker));
+  if (failures.length) throw failures[0];
 }
