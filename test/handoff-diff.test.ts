@@ -7,13 +7,11 @@ import test, { type TestContext } from "node:test";
 import { readHandoffDiff } from "../src/app/handoff-diff.js";
 import { handoffEvidence } from "../src/core/row-lead.js";
 import type { RuntimeSession } from "../src/core/types.js";
+import { managedSession } from "./helpers.js";
 
 function session(cwd: string, artifact: string): RuntimeSession {
-  return {
-    id: "review", piSessionId: "conversation", title: "Review", cwd, group: "default",
-    tmuxSession: "tmux", status: "waiting", createdAt: 1, updatedAt: 2,
-    context: { version: 1, updatedAt: 2, attention: { kind: "ready", requestId: "request", text: "Done", artifact } },
-  };
+  return managedSession("review", { piSessionId: "conversation", title: "Review", cwd, tmuxSession: "tmux", status: "waiting", updatedAt: 2,
+    context: { version: 1, updatedAt: 2, attention: { kind: "ready", requestId: "request", text: "Done", artifact } } });
 }
 
 function review(cwd: string, artifact: string) {

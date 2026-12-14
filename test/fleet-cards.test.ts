@@ -6,6 +6,7 @@ import { renderSessions, type SessionListTarget } from "../src/tui/layout.js";
 import { buildDashboardCommands, selectWorkspaceCommands } from "../src/tui/dashboard-commands.js";
 import { darkTheme, stripAnsi, styleToken } from "../src/tui/theme.js";
 import type { RuntimeSession } from "../src/core/types.js";
+import { managedSession, dockStart } from "./helpers.js";
 
 const NOW = 1_800_000_000_000;
 const workflow = {
@@ -13,12 +14,8 @@ const workflow = {
   steps: [{ id: "plan", short: "PL", label: "Plan" }, { id: "execute", short: "EX", label: "Execute" }, { id: "review", short: "RV", label: "Review" }],
 };
 
-function session(id: string, overrides: Partial<RuntimeSession> = {}): RuntimeSession {
-  return {
-    id, title: `Session ${id}`, cwd: "/tmp/hub-repo", group: "cards", tmuxSession: `pi-agent-hub-${id}`,
-    status: "running", createdAt: NOW, updatedAt: NOW, lastActivityAt: NOW, ...overrides,
-  };
-}
+const session = (id: string, overrides: Partial<RuntimeSession> = {}) => managedSession(id, { title: `Session ${id}`, cwd: "/tmp/hub-repo", group: "cards",
+  status: "running", createdAt: NOW, updatedAt: NOW, lastActivityAt: NOW, ...overrides });
 
 const rich = session("rich", {
   title: "Dashboard UI polish",
@@ -63,12 +60,6 @@ function targetId(target: SessionListTarget | undefined): string | undefined {
 
 function titleLine(rendered: ReturnType<typeof render>, id: string): string {
   return rendered.roster[rendered.layout.rowTargets.findIndex((target) => target?.kind === "session" && target.id === id)] ?? "";
-}
-
-/** The first row of the docked card below the dock rule, or -1 when nothing is docked. */
-function dockStart(rendered: ReturnType<typeof render>): number {
-  const rule = rendered.lines.findIndex((line, index) => index > 0 && /^─{20,}$/u.test(line.trim()));
-  return rule < 0 ? -1 : rule + 1;
 }
 
 const isKeyLine = (line: string) => /Enter Open in Pi|: All actions/u.test(line);

@@ -4,9 +4,10 @@ import { sliceByColumn, visibleWidth } from "@earendil-works/pi-tui";
 import type { RuntimeSession } from "../src/core/types.js";
 import { SessionsController } from "../src/app/controller.js";
 import { SessionsView } from "../src/tui/sessions-view.js";
-import { buildRenderModel, type BuildRenderModelInput } from "../src/tui/render-model.js";
-import { renderSessions, type SessionsLayout } from "../src/tui/layout.js";
+import { type BuildRenderModelInput } from "../src/tui/render-model.js";
+import { type SessionsLayout } from "../src/tui/layout.js";
 import { darkTheme, stripAnsi, styleToken } from "../src/tui/theme.js";
+import { renderFleet } from "./helpers.js";
 
 const NOW = 1_800_000_000_000;
 const workflow = {
@@ -20,9 +21,7 @@ function fleet(count: number): RuntimeSession[] {
     ...(index === 0 ? { context: { version: 1 as const, updatedAt: NOW, ticket: { id: "dense-001", subtitle: "Keep the selected card rich" } } } : {}),
   }));
 }
-function render(sessions: RuntimeSession[], input: Partial<BuildRenderModelInput> = {}) {
-  return renderSessions(buildRenderModel({ sessions, selectedId: "s0", width: 160, height: 44, now: NOW, guidanceHidden: true, ...input }), darkTheme);
-}
+const render = (sessions: RuntimeSession[], input: Partial<BuildRenderModelInput> = {}) => renderFleet(sessions, { selectedId: "s0", width: 160, height: 44, now: NOW, ...input });
 function titleIndex(layout: SessionsLayout, id: string): number {
   return layout.rowTargets.findIndex((target) => target?.kind === "session" && target.id === id);
 }

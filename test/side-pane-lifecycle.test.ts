@@ -12,6 +12,7 @@ import { darkTmuxChrome } from "../src/core/chrome.js";
 import type { TmuxExec } from "../src/core/tmux.js";
 import type { CommandResult, ManagedSession } from "../src/core/types.js";
 import { runTmuxChain } from "./fixtures/tmux-chain.js";
+import { managedSession, deferred, overrideEnv } from "./helpers.js";
 
 interface FakePane { id: string; tty: string; session: string; slot?: 1 | 2 | 3 | 4; title?: string; active: boolean }
 
@@ -155,16 +156,8 @@ class NamedPaneTmux implements TmuxExec {
   }
 }
 
-function deferred<T>() {
-  let resolve!: (value: T | PromiseLike<T>) => void;
-  const promise = new Promise<T>((done) => { resolve = done; });
-  return { promise, resolve };
-}
-
-function session(id: string, status: ManagedSession["status"] = "idle"): ManagedSession {
-  return { id, title: id.toUpperCase(), cwd: `/repo/${id}`, group: "test", tmuxSession: `pi-agent-hub-${id}`,
-    status, createdAt: 1, updatedAt: 1 };
-}
+const session = (id: string, status: ManagedSession["status"] = "idle") =>
+  managedSession(id, { title: id.toUpperCase(), cwd: `/repo/${id}`, group: "test", status });
 
 async function waitFor(predicate: () => boolean): Promise<void> {
   const deadline = Date.now() + 1_000;
@@ -836,13 +829,11 @@ test("retarget succeeds when the previously shown session vanished", async (t) =
 test("pin keys come back after a full-screen open and return with the default binding state dirs", async (t) => {
   // The default dirs live under PI_AGENT_HUB_DIR; point it at a test-owned directory.
   const stateDir = await mkdtemp(join(tmpdir(), "pi-hub-default-dirs-"));
-  const previousStateDir = process.env.PI_AGENT_HUB_DIR;
-  process.env.PI_AGENT_HUB_DIR = stateDir;
+  const restoreEnv = overrideEnv({ PI_AGENT_HUB_DIR: stateDir });
   const value = await harness(t, { defaultBindingDirs: true, initial: [{ session: "pi-agent-hub-api" }] });
   // Registered after harness(), so lifecycle.stop() cleans up under stateDir before it is restored and removed.
   t.after(async () => {
-    if (previousStateDir === undefined) delete process.env.PI_AGENT_HUB_DIR;
-    else process.env.PI_AGENT_HUB_DIR = previousStateDir;
+    restoreEnv();
     await rm(stateDir, { recursive: true, force: true });
   });
   await waitFor(() => value.tmux.commands.some((command) => command.startsWith("bind-key -n M-1 ")));
@@ -879,11 +870,9 @@ test("a settled presence tick spawns one tmux process with one pin and with foll
 
 test("a settled inside-tmux open with no pins writes the registry once and runs at most 12 tmux processes", async (t) => {
   const stateDir = await mkdtemp(join(tmpdir(), "pi-hub-open-count-"));
-  const previousStateDir = process.env.PI_AGENT_HUB_DIR;
-  process.env.PI_AGENT_HUB_DIR = stateDir;
+  const restoreEnv = overrideEnv({ PI_AGENT_HUB_DIR: stateDir });
   t.after(async () => {
-    if (previousStateDir === undefined) delete process.env.PI_AGENT_HUB_DIR;
-    else process.env.PI_AGENT_HUB_DIR = previousStateDir;
+    restoreEnv();
     await rm(stateDir, { recursive: true, force: true });
   });
   const rows = [session("api", "waiting"), session("docs")];

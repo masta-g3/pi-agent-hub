@@ -9,6 +9,7 @@ import { cleanupRetiredSessionMetadata } from "../src/app/state-migration.js";
 import { ORPHAN_AGE_MS, SWEEP_INTERVAL_MS, stateSweeper, sweepOrphanState, type SweepDeps } from "../src/app/state-sweep.js";
 import { tmuxSessionName, updateRegistry } from "../src/core/registry.js";
 import type { ManagedSession } from "../src/core/types.js";
+import { withTempHubDir } from "./helpers.js";
 
 const NOW = Date.now();
 const OLD = (NOW - ORPHAN_AGE_MS - 60_000) / 1000;
@@ -16,16 +17,8 @@ const YOUNG = (NOW - ORPHAN_AGE_MS + 60 * 60_000) / 1000;
 
 const row = (id: string): ManagedSession => ({ id, title: id, cwd: "/tmp", group: "default", tmuxSession: tmuxSessionName(id), status: "idle", createdAt: 1, updatedAt: 1 });
 
-async function withState(fn: (dir: string) => Promise<void>): Promise<void> {
-  // Short: a Unix socket path must stay under 104 bytes.
-  const dir = await mkdtemp(join(tmpdir(), "hub-sweep-"));
-  const old = process.env.PI_AGENT_HUB_DIR;
-  process.env.PI_AGENT_HUB_DIR = dir;
-  try { await fn(dir); } finally {
-    if (old === undefined) delete process.env.PI_AGENT_HUB_DIR; else process.env.PI_AGENT_HUB_DIR = old;
-    await rm(dir, { recursive: true, force: true });
-  }
-}
+// Short: a Unix socket path must stay under 104 bytes.
+const withState = (fn: (dir: string) => Promise<void>) => withTempHubDir("hub-sweep-", fn);
 
 async function file(path: string, age: number): Promise<string> {
   await mkdir(join(path, ".."), { recursive: true });

@@ -13,6 +13,7 @@ import { interactionTarget } from "../src/app/session-interaction.js";
 import type { RuntimeSession } from "../src/core/types.js";
 import type { SessionInteractionState, PendingQuestion } from "../src/core/session-interaction.js";
 import { stripAnsi } from "../src/tui/theme.js";
+import { tick } from "./helpers.js";
 const target = { managedId: "a", piSessionId: "pi-a", instanceId: "instance-a" };
 test("conversation markdown is control safe and width bounded", () => {
   for (const width of [40, 80, 119, 120, 159, 160, 200]) {
@@ -81,8 +82,6 @@ function liveSession(id: string): RuntimeSession {
   return { id, title: `Session ${id}`, group: "default", cwd: "/repo", tmuxSession: `tmux-${id}`, status: "idle", createdAt: 1, updatedAt: 1, piSessionId: `pi-${id}`, interaction: { version: 1, instanceId: `instance-${id}` } };
 }
 const request: PendingQuestion = { toolCallId: "call", params: { questions: [{ header: "Auth", question: "Choose sign-in", options: [{ label: "Email", description: "Link", hasPreview: true }, { label: "Password", description: "Secret" }] }] } };
-const tick = () => new Promise<void>(resolve => setImmediate(resolve));
-
 test("observer permits one request and drops state from the previous target", async () => {
   const observer = new SelectedInteractionObserver();
   let resolve!: (state: SessionInteractionState) => void;

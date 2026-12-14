@@ -1,15 +1,12 @@
-import { mkdtemp, readFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { readFile } from "node:fs/promises";
+import { resolve } from "node:path";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { loadRepoHistory, mergeRepoCwds, rankedRepoCwds, recordRepoUsage, type RepoHistory } from "../src/core/repo-history.js";
 import { writeJsonAtomic } from "../src/core/atomic-json.js";
+import { tempFile } from "./helpers.js";
 
-async function tempPath(name: string) {
-  const dir = await mkdtemp(join(tmpdir(), "pi-agent-hub-repos-"));
-  return join(dir, name);
-}
+const tempPath = (name: string) => tempFile("pi-agent-hub-repos-", name);
 
 test("load missing repo history returns empty v1 history", async () => {
   const path = await tempPath("repo-history.json");
