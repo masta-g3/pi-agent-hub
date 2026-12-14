@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { access, mkdir, mkdtemp, readFile, stat, writeFile } from "node:fs/promises";
+import fsPromises, { access, mkdir, mkdtemp, readFile, stat, writeFile } from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SessionsController } from "../src/app/controller.js";
@@ -410,6 +411,87 @@ test("refresh projects active workflow mode only from a fresh heartbeat with con
       await writeHeartbeat();
       await controller.refresh(now);
       assert.equal(controller.snapshot().sessions[0]?.workflow?.activeMode, undefined, presence);
+    }
+  });
+});
+
+test("a registry change another process makes between observation and apply survives an otherwise unchanged tick", async () => {
+  await withTempSessionsDir(async () => {
+    const registry = { version: 1 as const, sessions: [session("stopped", { id: "api" }), session("stopped", { id: "web", title: "web" })] };
+    await updateRegistry(() => registry);
+    let external: (() => Promise<void>) | undefined;
+    const controller = new SessionsController(registry, undefined, async (names) => {
+      await external?.();
+      external = undefined;
+      return new Map(names.map((name) => [name, { presence: "missing" as const }]));
+    });
+    await controller.refresh(1_000);
+    const settled = await readFile(join(process.env.PI_AGENT_HUB_DIR!, "registry.json"), "utf8");
+    await controller.refresh(1_001);
+    assert.equal(await readFile(join(process.env.PI_AGENT_HUB_DIR!, "registry.json"), "utf8"), settled);
+
+    // A rename by another process (atomic replace) after the tick read the registry, before it takes the lock.
+    external = async () => { await updateRegistry((latest) => ({ ...latest, sessions: latest.sessions.map((row) => row.id === "api" ? { ...row, title: "renamed", updatedAt: row.updatedAt + 1 } : row) })); };
+    await controller.refresh(1_002);
+    assert.equal(controller.snapshot().registry.sessions.find((row) => row.id === "api")?.title, "renamed");
+    assert.equal((await loadRegistry()).sessions.find((row) => row.id === "api")?.title, "renamed");
+
+    // An in-place edit of the same file, with no rename, is seen the same way.
+    external = async () => {
+      const path = join(process.env.PI_AGENT_HUB_DIR!, "registry.json");
+      const current = JSON.parse(await readFile(path, "utf8"));
+      current.sessions[1].group = "moved";
+      await writeFile(path, `${JSON.stringify(current, null, 2)}\n`, "utf8");
+    };
+    await controller.refresh(1_003);
+    assert.equal(controller.snapshot().registry.sessions.find((row) => row.id === "web")?.group, "moved");
+    assert.equal((await loadRegistry()).sessions.find((row) => row.id === "web")?.group, "moved");
+  });
+});
+
+test("an unchanged heartbeat file is read once and still goes stale by time, with stale evidence and cleared live fields", async () => {
+  await withTempSessionsDir(async () => {
+    const now = 1_000_000;
+    const registry = { version: 1 as const, sessions: [session("running", { id: "api" })] };
+    await updateRegistry(() => registry);
+    await mkdir(join(process.env.PI_AGENT_HUB_DIR!, "heartbeats"), { recursive: true });
+    await writeFile(heartbeatPath("api"), `${JSON.stringify({
+      managedSessionId: "api", cwd: "/tmp/api", state: "running", stateSince: now - 1_000, updatedAt: now,
+      interaction: { version: 1, instanceId: "bridge-1" },
+      activity: { current: { tool: "bash", detail: "npm test", at: now }, calls: 1 },
+      model: { provider: "anthropic", id: "claude" },
+    })}\n`, "utf8");
+    const reads = { count: 0 };
+    const controller = new SessionsController(registry, async () => "present");
+    const original = fsPromises.readFile;
+    // Counts only heartbeat reads; the registry and usage reads go through unchanged.
+    const counting = ((...args: Parameters<typeof original>) => {
+      if (String(args[0]).endsWith("/heartbeats/api.json")) reads.count += 1;
+      return original(...args);
+    }) as typeof original;
+    fsPromises.readFile = counting;
+    syncBuiltinESMExports();
+    try {
+      for (let tick = 0; tick < 4; tick += 1) await controller.refresh(now + tick);
+      assert.equal(reads.count, 1);
+      const fresh = controller.snapshot().sessions[0]!;
+      assert.equal(fresh.status, "running");
+      assert.equal(fresh.statusEvidence?.reason, "heartbeat-active");
+      assert.equal(fresh.interaction?.instanceId, "bridge-1");
+      assert.equal(fresh.model?.id, "claude");
+
+      await controller.refresh(now + HEARTBEAT_STALE_MS + 1);
+      assert.equal(reads.count, 1);
+      const stale = controller.snapshot().sessions[0]!;
+      assert.equal(stale.statusEvidence?.reason, "heartbeat-stale");
+      assert.equal(stale.statusEvidence?.heartbeat.freshness, "stale");
+      assert.equal(stale.statusEvidence?.heartbeat.updatedAt, now);
+      assert.equal(stale.interaction, undefined);
+      assert.equal(stale.model, undefined);
+      assert.equal(stale.activity, undefined);
+    } finally {
+      fsPromises.readFile = original;
+      syncBuiltinESMExports();
     }
   });
 });

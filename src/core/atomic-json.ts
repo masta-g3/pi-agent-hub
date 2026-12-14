@@ -63,12 +63,23 @@ async function writeTextAtomic(path: string, text: string, durable: boolean): Pr
 
 const prevPath = (path: string) => `${path}.prev`;
 
-async function readStore<T>(store: JsonStore<T>): Promise<{ value: T; text?: string }> {
-  let text: string;
+/** One read of a store: its parsed value and, when the file existed, the exact text it came from. */
+export interface StoreRead<T> {
+  value: T;
+  text?: string;
+}
+
+async function readStoreText(path: string): Promise<string | undefined> {
   try {
-    text = await readFile(store.path, "utf8");
+    return await readFile(path, "utf8");
   } catch (error) {
     if (!isErrno(error, "ENOENT")) throw error;
+    return undefined;
+  }
+}
+
+function parseStoreText<T>(store: JsonStore<T>, text: string | undefined): StoreRead<T> {
+  if (text === undefined) {
     const value = store.empty();
     return { value: store.parse ? store.parse(value) : value };
   }
@@ -81,6 +92,10 @@ async function readStore<T>(store: JsonStore<T>): Promise<{ value: T; text?: str
     const previous = store.durable ? ` The previous copy is ${prevPath(store.path)}; nothing was restored automatically.` : "";
     throw new Error(`Cannot read ${store.path}: ${reason}.${previous}`);
   }
+}
+
+export async function readStore<T>(store: JsonStore<T>): Promise<StoreRead<T>> {
+  return parseStoreText(store, await readStoreText(store.path));
 }
 
 export async function loadStore<T>(store: JsonStore<T>): Promise<T> {
@@ -167,12 +182,19 @@ export async function withLockDir<T>(lockDir: string, fn: () => Promise<T>, time
   }
 }
 
+/**
+ * Re-reads the file under the lock. `basis`, an earlier `readStore()` result the caller has not mutated, only saves
+ * the parse when the locked bytes are exactly the bytes it was parsed from; any other change is parsed afresh.
+ * With a basis, `mutate` must return a new value rather than edit its argument, which may be the basis itself.
+ */
 export async function updateStore<T>(
   store: JsonStore<T>,
   mutate: (value: T) => T | void | Promise<T | void>,
+  basis?: StoreRead<T>,
 ): Promise<T> {
   return withLockDir(store.lockPath ?? `${store.path}.lock`, async () => {
-    const { value, text } = await readStore(store);
+    const current = await readStoreText(store.path);
+    const { value, text } = basis?.text !== undefined && current === basis.text ? basis : parseStoreText(store, current);
     const before = store.snapshot?.(value);
     const next = (await mutate(value)) ?? value;
     if (before !== undefined && before === store.snapshot?.(next)) return next;

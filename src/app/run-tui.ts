@@ -366,10 +366,50 @@ export async function runTui(): Promise<void> {
   const cwd = process.cwd();
   await cleanupRetiredSessionMetadata();
   const controller = new SessionsController();
-  await controller.refresh();
-  let terminalAppearance = noColor() ? "dark" as const : await readDashboardAppearance();
-  const themeCatalog = noColor() ? { options: [], diagnostics: [] } : await loadGlobalThemeCatalog();
-  let themePreference = await effectiveDashboardThemePreference();
+  let view!: SessionsView;
+  let webPorts: number[] = [];
+  let webStatusError: string | undefined;
+  /** A passive read: a failure shows once and reads as off, so attention and pin bookkeeping still run. */
+  const readWebPorts = async () => {
+    try {
+      webPorts = (await readWebStatuses()).map((status) => status.port);
+      webStatusError = undefined;
+    } catch (error) {
+      webPorts = [];
+      const message = `phone inbox status: ${error instanceof Error ? error.message : String(error)}`;
+      // Before the view exists the message waits for the next refresh.
+      if (view && message !== webStatusError) {
+        view.setMessage(message);
+        webStatusError = message;
+      }
+    }
+  };
+  // The startup reads are independent, so they run together; the theme selection below waits on its three inputs.
+  const [
+    initialAppearance, themeCatalog, initialThemePreference,
+    dashboardShortcuts, siteLinks, initialAttentionBell, initialFollowDefault, stallMinutes, initialWebAutostart,
+    attentionNotifyEnabled, worktreeDefault, initialSkillPoolDirs, initialSkillPool, mcpCatalog, repoHistory, ownsDashboardTmux,
+  ] = await Promise.all([
+    noColor() ? "dark" as const : readDashboardAppearance(),
+    noColor() ? { options: [], diagnostics: [] } : loadGlobalThemeCatalog(),
+    effectiveDashboardThemePreference(),
+    effectiveDashboardShortcuts(),
+    effectiveDashboardSiteLinks(),
+    effectiveDashboardAttentionBell(),
+    effectiveDashboardFollowDefault(),
+    effectiveStallMinutes(),
+    effectiveDashboardWebAutostart(),
+    effectiveDashboardAttentionNotify(),
+    effectiveWorktreeDefault(),
+    effectiveSkillPoolDirs(),
+    listSkillPool(),
+    loadMcpCatalog(),
+    loadRepoHistory(),
+    dashboardOwnsTmuxSession(process.env.TMUX, () => currentTmuxSession(realTmuxExec)),
+    controller.refresh(),
+  ]);
+  let terminalAppearance = initialAppearance;
+  let themePreference = initialThemePreference;
   let dashboardTheme = noColor()
     ? dashboardThemeForSetting(themeCatalog, "dark", terminalAppearance)
     : await effectiveDashboardTheme(themeCatalog, themePreference, terminalAppearance);
@@ -399,35 +439,13 @@ export async function runTui(): Promise<void> {
   syncDashboardChrome(theme);
   const terminal = new ProcessTerminal();
   const tui = new TuiMainScreen(terminal, false);
-  const dashboardShortcuts = await effectiveDashboardShortcuts();
-  const siteLinks = await effectiveDashboardSiteLinks();
-  let attentionBellEnabled = await effectiveDashboardAttentionBell();
-  let followDefaultEnabled = await effectiveDashboardFollowDefault();
-  const stallMinutes = await effectiveStallMinutes();
-  let webAutostartEnabled = await effectiveDashboardWebAutostart();
-  let webPorts: number[] = [];
-  let webStatusError: string | undefined;
-  /** A passive read: a failure shows once and reads as off, so attention and pin bookkeeping still run. */
-  const readWebPorts = async () => {
-    try {
-      webPorts = (await readWebStatuses()).map((status) => status.port);
-      webStatusError = undefined;
-    } catch (error) {
-      webPorts = [];
-      const message = `phone inbox status: ${error instanceof Error ? error.message : String(error)}`;
-      // Before the view exists the message waits for the next refresh.
-      if (view && message !== webStatusError) {
-        view.setMessage(message);
-        webStatusError = message;
-      }
-    }
-  };
-  const attentionNotifyEnabled = await effectiveDashboardAttentionNotify();
-  const worktreeDefault = await effectiveWorktreeDefault();
-  let skillPoolDirs = await effectiveSkillPoolDirs();
-  let skillPool = await listSkillPool();
-  const mcpCatalog = await loadMcpCatalog();
-  let historyCwds = rankedRepoCwds((await loadRepoHistory()).repos);
+  let attentionBellEnabled = initialAttentionBell;
+  let followDefaultEnabled = initialFollowDefault;
+  let webAutostartEnabled = initialWebAutostart;
+  let skillPoolDirs = initialSkillPoolDirs;
+  let skillPool = initialSkillPool;
+  let historyCwds = rankedRepoCwds(repoHistory.repos);
+  // Read just before the onboarding write below, so another dashboard's save is not overwritten with defaults.
   const savedViewState = await readJsonOr<unknown | undefined>(uiStatePath(), undefined);
   const initialViewState = normalizeSessionsViewState(savedViewState, { emptyFleet: controller.snapshot().sessions.length === 0 });
   const restoredFilter = initialViewState.filter ? dashboardFilterFromState(initialViewState.filter) : undefined;
@@ -441,12 +459,8 @@ export async function runTui(): Promise<void> {
   let stopThemeLoop: (() => void) | undefined;
   let stopActionLoop: (() => Promise<void>) | undefined;
   let stopped = false;
-  let view!: SessionsView;
+  // Late, as before: the one-shot web autostart below decides from this probe.
   await readWebPorts();
-  const ownsDashboardTmux = await dashboardOwnsTmuxSession(
-    process.env.TMUX,
-    () => currentTmuxSession(realTmuxExec),
-  );
   let attentionState = createAttentionDeliveryState(controller.snapshot().sessions);
   const currentAttentionRequestId = (sessionId: string) => {
     const entry = activeAttentionRequest(attentionState, sessionId);
@@ -521,10 +535,13 @@ export async function runTui(): Promise<void> {
       stopLoop = undefined;
       await loop?.stop();
     },
-    resume() {
-      if (!stopped) stopLoop = startRefreshLoop(controller, tui, afterRefresh, reportRefreshFailure);
+    resume(refreshed) {
+      if (!stopped) stopLoop = startRefreshLoop(controller, tui, afterRefresh, reportRefreshFailure, !refreshed);
     },
-    refresh: refreshDashboard,
+    async refresh() {
+      await refreshDashboard();
+      reportRefreshFailure(controller.observationFailure);
+    },
     render: () => tui.requestRender(),
   });
   sidePanes = createSidePaneLifecycle({

@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { basename, dirname, join, resolve } from "node:path";
-import { loadStore, updateStore, withLockDir, type JsonStore } from "./atomic-json.js";
+import { loadStore, readStore, updateStore, withLockDir, type JsonStore, type StoreRead } from "./atomic-json.js";
 import { multiRepoWorkspaceDir, normalizeAdditionalCwds } from "./multi-repo.js";
 import { MANAGED_SESSION_PREFIX } from "./names.js";
 import { registryPath } from "./paths.js";
@@ -39,11 +39,18 @@ export async function loadRegistry(path = registryPath()): Promise<SessionsRegis
   return loadStore(registryStore(path));
 }
 
+/** The registry with the exact text it was parsed from, for a later `updateRegistry()` basis. */
+export async function readRegistry(path = registryPath()): Promise<StoreRead<SessionsRegistry>> {
+  return readStore(registryStore(path));
+}
+
 export async function updateRegistry(
   mutate: (registry: SessionsRegistry) => SessionsRegistry | void,
   path = registryPath(),
+  /** An unmutated `readRegistry()` result: skips the locked parse only when the file is byte-identical. */
+  basis?: StoreRead<SessionsRegistry>,
 ): Promise<SessionsRegistry> {
-  return updateStore(registryStore(path), mutate);
+  return updateStore(registryStore(path), mutate, basis);
 }
 
 export interface NewSessionInput {

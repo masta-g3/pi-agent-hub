@@ -4,7 +4,7 @@ import { removeMultiRepoWorkspace } from "../core/multi-repo.js";
 import { heartbeatPath, usageDir } from "../core/paths.js";
 import { readUsageDir, type UsageData, type UsageCache } from "../core/usage.js";
 import { nameCommandPath } from "../core/name-command.js";
-import { loadRegistry, normalizeGroup, renameGroup as renameRegistryGroup, updateRegistry, withRegistryLock } from "../core/registry.js";
+import { loadRegistry, normalizeGroup, readRegistry, renameGroup as renameRegistryGroup, updateRegistry, withRegistryLock } from "../core/registry.js";
 import { nextUpdatedAt } from "../core/session-version.js";
 import { applySessionUndo, type RegistryChange, type SessionUndo } from "../core/session-undo.js";
 import { ARCHIVE_PRUNE_AFTER_MS, closeBucket, moveToBucket, restoreBucket, sessionClosure, sessionSection, type SessionSection } from "../core/session-bucket.js";
@@ -15,7 +15,7 @@ import { readRequestId, visibleAttention } from "../core/unread.js";
 import { applyComputedStatus, computeStatus, isFreshHeartbeat, markAcknowledged, markInteracted, readHeartbeat } from "../core/status.js";
 import { killSession, realTmuxExec, sessionPresence, sessionPresenceSnapshot, type TmuxExec, type TmuxPresence, type TmuxPresenceResult } from "../core/tmux.js";
 import type { SessionsRegistry, ManagedSession, RuntimeSession, PiAgentHubContextV1, RuntimeStatusEvidence, SessionBucket, SessionClosure, WorkflowModeDisplay, WorktreeLifecycleSnapshot } from "../core/types.js";
-import { observeSessions, type SessionObservation } from "./session-observation.js";
+import { observeSessions, type HeartbeatCache, type SessionObservation } from "./session-observation.js";
 import { identifySession } from "./session-interaction.js";
 
 export interface SessionsSnapshot {
@@ -35,6 +35,7 @@ export class SessionsController {
   private registry: SessionsRegistry;
   private usageCache: UsageCache = new Map();
   private usage?: UsageData;
+  private heartbeatCache: HeartbeatCache = new Map();
   private sessionContexts = new Map<string, PiAgentHubContextV1>();
   private interactions = new Map<string, RuntimeSession["interaction"]>();
   private workflowModes = new Map<string, WorkflowModeDisplay>();
@@ -67,11 +68,12 @@ export class SessionsController {
 
   async refresh(now = Date.now()): Promise<void> {
     this.usage = await readUsageDir(usageDir(), this.usageCache, now);
-    this.registry = await loadRegistry();
+    const observed = await readRegistry();
+    this.registry = observed.value;
     this.repairSelection();
     const observations = await observeSessions(this.registry.sessions, this.presence === sessionPresence
-      ? { presenceSnapshot: this.presenceSnapshot }
-      : { presence: this.presence });
+      ? { presenceSnapshot: this.presenceSnapshot, heartbeatCache: this.heartbeatCache }
+      : { presence: this.presence, heartbeatCache: this.heartbeatCache });
     this.tmuxFailure = [...observations.values()].find((observation) => observation.presence === "unknown")?.error;
     this.attentionOptions = ![...observations.values()].some((observation) => observation.presence === "unknown")
       ? new Map([...observations.values()].flatMap((observation) => observation.attentionOption !== undefined ? [[observation.tmuxSession, observation.attentionOption] as const] : []))
@@ -138,7 +140,7 @@ export class SessionsController {
           return [{ ...updated, ...(title ? { title, updatedAt: nextUpdatedAt(updated.updatedAt, now) } : {}) }];
         }),
       };
-    });
+    }, undefined, observed);
 
     const latestById = new Map(this.registry.sessions.map((session) => [session.id, session]));
     const nextStatusEvidence = new Map<string, { fingerprint: string; evidence: RuntimeStatusEvidence }>();
