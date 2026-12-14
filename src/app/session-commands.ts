@@ -1,12 +1,11 @@
 import { loadRegistry } from "../core/registry.js";
 import { isSubagentSession } from "../core/session-tree.js";
-import { configureManagedSessionStatusBar, sessionExists } from "../core/tmux.js";
+import { sessionExists } from "../core/tmux.js";
 import { readHeartbeat } from "../core/heartbeat.js";
 import { isFreshHeartbeat } from "../core/status.js";
 import { NAME_COMMAND_TIMEOUT_MS, publishNameCommand } from "../core/name-command.js";
-import { loadManagedSessionTheme } from "../tui/theme.js";
 import { resolveSession } from "./delete-session.js";
-import { SESSION_CHANGED, SessionTargetChanged, type ExpectedSession } from "./session-lifecycle.js";
+import { configureSessionChrome, SESSION_CHANGED, SessionTargetChanged, type ExpectedSession } from "./session-lifecycle.js";
 
 export {
   managedPiCommand,
@@ -45,13 +44,7 @@ export async function syncManagedSessionStatusBars(hiddenSessions: ReadonlySet<s
   const registry = await loadRegistry();
   for (const session of registry.sessions) {
     if (await sessionExists(session.tmuxSession)) {
-      await configureManagedSessionStatusBar({
-        name: session.tmuxSession,
-        title: session.title,
-        cwd: session.cwd,
-        theme: await loadManagedSessionTheme(session),
-        visible: !hiddenSessions.has(session.tmuxSession),
-      });
+      await configureSessionChrome(session, !hiddenSessions.has(session.tmuxSession));
     }
   }
 }

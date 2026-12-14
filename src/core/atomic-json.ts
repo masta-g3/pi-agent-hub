@@ -17,6 +17,10 @@ export function isErrno(error: unknown, code: string): boolean {
   return typeof error === "object" && error !== null && "code" in error && error.code === code;
 }
 
+export function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
 export async function readJson<T>(path: string, signal?: AbortSignal): Promise<T> {
   const text = await readFile(path, { encoding: "utf8", signal });
   return JSON.parse(text) as T;
@@ -77,7 +81,7 @@ async function readStore<T>(store: JsonStore<T>): Promise<{ value: T; text?: str
     const value = JSON.parse(text) as T;
     return { value: store.parse ? store.parse(value) : value, text };
   } catch (error) {
-    const reason = error instanceof Error ? error.message : String(error);
+    const reason = errorMessage(error);
     const previous = store.durable ? ` The previous copy is ${prevPath(store.path)}; nothing was restored automatically.` : "";
     throw new Error(`Cannot read ${store.path}: ${reason}.${previous}`);
   }

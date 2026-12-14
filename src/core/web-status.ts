@@ -81,6 +81,8 @@ function isInRange(value: unknown, min: number, max: number): value is number {
 }
 
 export function pidAlive(pid: number): boolean {
+  // A pid of 0 or below would signal a process group.
+  if (!Number.isInteger(pid) || pid <= 0) return false;
   try {
     process.kill(pid, 0);
     return true;

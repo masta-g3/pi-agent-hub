@@ -2,11 +2,12 @@ import { execFile } from "node:child_process";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { promisify } from "node:util";
-import { isErrno, readJsonOr, withFileLock, writeJsonAtomic } from "./atomic-json.js";
+import { errorMessage, isErrno, readJsonOr, withFileLock, writeJsonAtomic } from "./atomic-json.js";
 import { tmuxChromeFromTheme, type ChromeThemeTokens, type TmuxChrome } from "./chrome.js";
 import { MANAGED_SESSION_PREFIX } from "./names.js";
 import { sessionsStateDir } from "./paths.js";
 import { plainTerminalText } from "./terminal-text.js";
+import { pidAlive } from "./web-status.js";
 import type { CommandResult, TmuxPresence, TmuxPresenceResult } from "./types.js";
 
 export type { TmuxPresence, TmuxPresenceResult } from "./types.js";
@@ -75,7 +76,7 @@ export async function sessionPresenceSnapshot(
       return [name, found ? { presence: "present", ...found } : { presence: "missing" }];
     }));
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
+    const message = errorMessage(error);
     const presence: TmuxPresence = NO_SERVER.test(message) ? "missing" : "unknown";
     return new Map(names.map((name) => [name, { presence, ...(presence === "unknown" ? { error: message } : {}) }]));
   }
@@ -86,7 +87,7 @@ export async function sessionPresence(name: string, exec: TmuxExec = realTmuxExe
     await exec.exec("tmux", ["has-session", "-t", name]);
     return "present";
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
+    const message = errorMessage(error);
     return /can't find session/i.test(message) || NO_SERVER.test(message) ? "missing" : "unknown";
   }
 }
@@ -561,11 +562,48 @@ export async function switchClientWithReturn(
 }
 
 export async function inspectSwitchReturnBinding(options: { stateDir?: string } = {}): Promise<SwitchReturnBindingStatus> {
-  const stateDir = options.stateDir ?? join(sessionsStateDir(), "return-key");
-  const activePath = join(stateDir, "active.json");
-  const active = await readJsonOr<ActiveReturnBinding | undefined>(activePath, undefined);
+  return inspectSavedBinding<ActiveReturnBinding>(join(options.stateDir ?? join(sessionsStateDir(), "return-key"), "active.json"));
+}
+
+async function inspectSavedBinding<T extends { ownerPid: number }>(activePath: string): Promise<{ active: false } | (T & { active: true; stale: boolean })> {
+  const active = await readJsonOr<T | undefined>(activePath, undefined);
   if (active === undefined) return { active: false };
-  return { ...active, active: true, stale: !isProcessAlive(active.ownerPid) };
+  return { ...active, active: true, stale: !pidAlive(active.ownerPid) };
+}
+
+/** The saved binding at `activePath`, unless another owner holds it: `onlyOwnerPid` skips it, `refuseLiveForeignOwner` throws for a live one. */
+async function readOwnedBinding<T extends { ownerPid: number }>(
+  activePath: string,
+  name: string,
+  options: { onlyOwnerPid?: number; refuseLiveForeignOwner?: boolean },
+): Promise<T | undefined> {
+  const active = await readJsonOr<T | undefined>(activePath, undefined);
+  if (active === undefined) return undefined;
+  if (options.onlyOwnerPid !== undefined && active.ownerPid !== options.onlyOwnerPid) return undefined;
+  if (options.refuseLiveForeignOwner && active.ownerPid !== process.pid && pidAlive(active.ownerPid)) {
+    throw new Error(`${name} is already active for pid ${active.ownerPid}`);
+  }
+  return active;
+}
+
+async function unbindRootKey(key: string, exec: TmuxExec): Promise<void> {
+  try {
+    await exec.exec("tmux", ["unbind-key", "-T", "root", key]);
+  } catch (error) {
+    if (!errorMessage(error).includes("unknown key")) throw error;
+  }
+}
+
+/** Sources the saved `list-keys` lines, if any, then removes the file. */
+async function restoreSavedKeys(restorePath: string, exec: TmuxExec): Promise<void> {
+  let previous = "";
+  try {
+    previous = await readFile(restorePath, "utf8");
+  } catch (error) {
+    if (!isErrno(error, "ENOENT")) throw error;
+  }
+  if (previous.trim()) await exec.exec("tmux", ["source-file", restorePath]);
+  await rm(restorePath, { force: true });
 }
 
 /**
@@ -601,10 +639,8 @@ export type SidebarReturnBindingStatus =
   | (ActiveSidebarReturnBinding & { active: true; stale: boolean });
 
 export async function inspectSidebarReturnBinding(options: { stateDir?: string } = {}): Promise<SidebarReturnBindingStatus> {
-  const stateDir = options.stateDir ?? join(sessionsStateDir(), "sidebar-return");
-  const active = await readJsonOr<ActiveSidebarReturnBinding | undefined>(join(stateDir, "active.json"), undefined);
-  if (active === undefined) return { active: false };
-  return { ...active, keys: active.keys ?? [active.returnKey], active: true, stale: !isProcessAlive(active.ownerPid) };
+  const status = await inspectSavedBinding<ActiveSidebarReturnBinding>(join(options.stateDir ?? join(sessionsStateDir(), "sidebar-return"), "active.json"));
+  return status.active ? { ...status, keys: status.keys ?? [status.returnKey] } : status;
 }
 
 export async function installSidebarReturnBinding(options: {
@@ -671,27 +707,10 @@ async function removeSidebarReturnBindingUnlocked(
   exec: TmuxExec,
 ): Promise<void> {
   const activePath = join(options.stateDir, "active.json");
-  const active = await readJsonOr<ActiveSidebarReturnBinding | undefined>(activePath, undefined);
+  const active = await readOwnedBinding<ActiveSidebarReturnBinding>(activePath, "tmux sidebar return binding", options);
   if (active === undefined) return;
-  if (options.onlyOwnerPid !== undefined && active.ownerPid !== options.onlyOwnerPid) return;
-  if (options.refuseLiveForeignOwner && active.ownerPid !== process.pid && isProcessAlive(active.ownerPid)) {
-    throw new Error(`tmux sidebar return binding is already active for pid ${active.ownerPid}`);
-  }
-  for (const key of active.keys ?? [active.returnKey]) {
-    try {
-      await exec.exec("tmux", ["unbind-key", "-T", "root", key]);
-    } catch (error) {
-      if (!errorMessage(error).includes("unknown key")) throw error;
-    }
-  }
-  let previous = "";
-  try {
-    previous = await readFile(active.restorePath, "utf8");
-  } catch (error) {
-    if (!isErrno(error, "ENOENT")) throw error;
-  }
-  if (previous.trim()) await exec.exec("tmux", ["source-file", active.restorePath]);
-  await rm(active.restorePath, { force: true });
+  for (const key of active.keys ?? [active.returnKey]) await unbindRootKey(key, exec);
+  await restoreSavedKeys(active.restorePath, exec);
   await rm(activePath, { force: true });
 }
 
@@ -736,34 +755,12 @@ export async function restoreSwitchReturnBinding(
   options: { stateDir?: string; onlyOwnerPid?: number; refuseLiveForeignOwner?: boolean } = {},
   exec: TmuxExec = realTmuxExec,
 ): Promise<void> {
-  const stateDir = options.stateDir ?? join(sessionsStateDir(), "return-key");
-  const activePath = join(stateDir, "active.json");
-  const active = await readJsonOr<ActiveReturnBinding | undefined>(activePath, undefined);
+  const activePath = join(options.stateDir ?? join(sessionsStateDir(), "return-key"), "active.json");
+  const active = await readOwnedBinding<ActiveReturnBinding>(activePath, "tmux return binding", options);
   if (active === undefined) return;
-
-  if (options.onlyOwnerPid !== undefined && active.ownerPid !== options.onlyOwnerPid) return;
-  if (options.refuseLiveForeignOwner && active.ownerPid !== process.pid && isProcessAlive(active.ownerPid)) {
-    throw new Error(`tmux return binding is already active for pid ${active.ownerPid}`);
-  }
-
   const keyBindings = savedKeyBindings(active);
-  for (const binding of keyBindings) {
-    try {
-      await exec.exec("tmux", ["unbind-key", "-T", "root", binding.key]);
-    } catch (error) {
-      if (!errorMessage(error).includes("unknown key")) throw error;
-    }
-  }
-  for (const binding of keyBindings) {
-    let previous = "";
-    try {
-      previous = await readFile(binding.restorePath, "utf8");
-    } catch (error) {
-      if (!isErrno(error, "ENOENT")) throw error;
-    }
-    if (previous.trim()) await exec.exec("tmux", ["source-file", binding.restorePath]);
-    await rm(binding.restorePath, { force: true });
-  }
+  for (const binding of keyBindings) await unbindRootKey(binding.key, exec);
+  for (const binding of keyBindings) await restoreSavedKeys(binding.restorePath, exec);
   await rm(activePath, { force: true });
 }
 
@@ -843,16 +840,6 @@ function commandWithEnv(command: string, env: Record<string, string> | undefined
   return [...assignments, command].join(" ");
 }
 
-function isProcessAlive(pid: number): boolean {
-  if (!Number.isInteger(pid) || pid <= 0) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return isErrno(error, "EPERM");
-  }
-}
-
 function projectDisplayName(cwd: string): string {
   return basename(cwd) || "~";
 }
@@ -872,8 +859,4 @@ function shellCasePrefix(value: string): string {
 
 export function shellQuote(value: string): string {
   return `'${value.replaceAll("'", `'\\''`)}'`;
-}
-
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }
