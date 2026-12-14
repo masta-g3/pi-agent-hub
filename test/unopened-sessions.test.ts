@@ -105,7 +105,7 @@ test("NEW holds unopened Active parents below HEALTH whatever their runtime stat
   const row = model.sections.flatMap((section) => section.groups.flatMap((group) => group.sessions)).find((candidate) => candidate.id === "fresh-idle");
   assert.equal(row?.cockpitPlacement.kind, "unopened");
   assert.equal(row?.status, "idle");
-  assert.equal(row?.needsAttention, false);
+  assert.equal(row?.attention, undefined);
 });
 
 test("NEW is always expanded and has no collapse target", () => {

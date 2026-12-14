@@ -8,7 +8,7 @@ import { activityLabel, fitRun, fitStepper, runParts, workflowStepper, type Step
 import { gaugeOrder, inStepLabel, type RunTicketView, type RunView } from "../core/run-view.js";
 import { RUN_STEP_MAX } from "../core/heartbeat.js";
 import type { SessionAction, WorkflowLens, WorkflowLensRun, WorkflowLensState, WorkflowModeDisplay, WorkflowRuntimeSnapshot } from "../core/types.js";
-import { alwaysExpanded, type CockpitTier, type RenderModel, type RenderSession, type RenderWorkspace } from "./render-model.js";
+import { alwaysExpanded, COCKPIT_ROW_LABELS, type CockpitTier, type RenderModel, type RenderSession, type RenderWorkspace } from "./render-model.js";
 import { ageLabel } from "./age.js";
 import { renderMarkdown } from "./conversation.js";
 import { formatKey } from "./dashboard-shortcuts.js";
@@ -84,8 +84,30 @@ function wrapShell(width: number, body: string[], height: number | undefined): s
   return fitBody(body, height).map((line) => pad(line, width));
 }
 
-function footerLines(width: number, footer: string, styles: LayoutStyles, notice?: string): string[] {
-  return [footerLayout(footer, width, styles, 1, notice).line];
+function emptyLayout(lines: string[]): SessionsLayout {
+  return {
+    lines,
+    rowTargets: lines.map(() => undefined),
+    tierChips: [],
+    workspaceRowTargets: lines.map(() => undefined),
+    announcementRowTargets: lines.map(() => undefined),
+    listStartX: 1,
+    listWidth: 0,
+    listScrollTop: 0,
+    footerItems: [],
+    cardCommandHits: [],
+  };
+}
+
+/** The header row's tap targets, present only once the window shows that row. */
+function headerHits(summary: HeaderSummary, lines: string[]): Pick<SessionsLayout, "usageHit" | "webHit" | "tierChipRow" | "tierChips"> {
+  if (!lines.length) return { tierChips: [] };
+  return {
+    ...(summary.quota ? { usageHit: { row: 0, x: 1 + summary.quota.x, width: summary.quota.width } } : {}),
+    ...(summary.web ? { webHit: { row: 0, x: 1 + summary.web.x, width: summary.web.width } } : {}),
+    ...(summary.chips.length ? { tierChipRow: 0 } : {}),
+    tierChips: summary.chips.map((chip) => ({ ...chip, x: chip.x + 1 })),
+  };
 }
 
 interface FooterLayout { line: string; items: FooterItem[] }
@@ -143,18 +165,6 @@ export function renderSessions(model: RenderModel, theme?: SessionsTheme): Sessi
   const panel = model.grouping !== "stage" && !model.pinMode;
   const styles = theme ? { ...createStyles(panel ? panelTheme(theme) : theme, theme.success, panel), usageTheme: theme } : plainStyles(panel);
   const width = Math.max(MIN_LAYOUT_WIDTH, model.width);
-  const emptyLayout = (lines: string[]): SessionsLayout => ({
-    lines,
-    rowTargets: lines.map(() => undefined),
-    tierChips: [],
-    workspaceRowTargets: lines.map(() => undefined),
-    announcementRowTargets: lines.map(() => undefined),
-    listStartX: 1,
-    listWidth: 0,
-    listScrollTop: 0,
-    footerItems: [],
-    cardCommandHits: [],
-  });
   if (model.workspace?.panel && model.height && model.height <= (model.pinMode ? 2 : 1)) {
     const focused = renderFocusedPanel(model.workspace.session.title, model.workspace.panel, width, 1, styles);
     const layout = emptyLayout(wrapShell(width, focused.lines, model.height));
@@ -173,9 +183,7 @@ export function renderSessions(model: RenderModel, theme?: SessionsTheme): Sessi
     const showSummary = filterBar || model.usage?.accounts.length || summary.web;
     const body = showSummary ? [summary.line, ...filterLines, ...emptyLines(width, styles)] : emptyLines(width, styles);
     const layout = emptyLayout(wrapShell(width, body, model.height));
-    if (showSummary && summary.quota && layout.lines.length > 0) layout.usageHit = { row: 0, x: 1 + summary.quota.x, width: summary.quota.width };
-    if (showSummary && summary.web && layout.lines.length > 0) layout.webHit = { row: 0, x: 1 + summary.web.x, width: summary.web.width };
-    return layout;
+    return showSummary ? { ...layout, ...headerHits(summary, layout.lines) } : layout;
   }
   if (model.noBoardSessions) {
     const announcement = renderAttentionAnnouncement(model, width, styles, !model.height || model.height >= 10);
@@ -185,9 +193,7 @@ export function renderSessions(model: RenderModel, theme?: SessionsTheme): Sessi
     const layout = emptyLayout(wrapShell(width, body, model.height));
     if (footer && body.length <= layout.lines.length) Object.assign(layout, { footerRow: body.length - 1, footerItems: footer.items });
     for (let i = 0; i < announcement.targets.length; i += 1) layout.announcementRowTargets[1 + filterLines.length + i] = announcement.targets[i];
-    if (summary.quota && layout.lines.length > 0) layout.usageHit = { row: 0, x: 1 + summary.quota.x, width: summary.quota.width };
-    if (summary.web && layout.lines.length > 0) layout.webHit = { row: 0, x: 1 + summary.web.x, width: summary.web.width };
-    return layout;
+    return { ...layout, ...headerHits(summary, layout.lines) };
   }
   if (model.grouping === "stage" && model.showWorkspace && model.workspace?.fullScreen) {
     return renderWorkspaceScreen(model.workspace, width, model.height, model.now, styles, model.footerNotice);
@@ -286,7 +292,8 @@ export function renderSessions(model: RenderModel, theme?: SessionsTheme): Sessi
     }
   }
   body.push(...decision.lines);
-  if (footerVisible) body.push(...footerLines(width, model.footer, styles, model.footerNotice));
+  const footer = footerVisible ? footerLayout(model.footer, width, styles, 1, model.footerNotice) : undefined;
+  if (footer) body.push(footer.line);
   const lines = wrapShell(width, body, model.height);
   const rowTargets = lines.map(() => undefined as SessionListTarget | undefined);
   const workspaceRowTargets = lines.map(() => undefined as string | undefined);
@@ -297,7 +304,7 @@ export function renderSessions(model: RenderModel, theme?: SessionsTheme): Sessi
   if (card) for (let i = 0; i < Math.min(cardHeight, card.rows.length) && cardStart + i < lines.length; i += 1) rowTargets[cardStart + i] = card.target;
   const contentEnd = lines.length;
   for (let i = 0; i < decision.targets.length && decisionStart + i < contentEnd; i += 1) workspaceRowTargets[decisionStart + i] = decision.targets[i];
-  const footerRow = footerVisible && body.length <= lines.length ? body.length - 1 : undefined;
+  const footerShown = footer && body.length <= lines.length ? footer : undefined;
   for (let i = 0; i < rows; i += 1) {
     const lineIndex = listStart + i;
     if (lineIndex >= contentEnd) break;
@@ -312,10 +319,7 @@ export function renderSessions(model: RenderModel, theme?: SessionsTheme): Sessi
       ...pane.slice(0, rows).flatMap((cell, index) => (cell?.commands ?? []).map(hit => ({ ...hit, row: listStart + index, x: listStartX + listWidth + 1 + hit.x }))),
       ...(card && !side ? card.rows.slice(0, cardHeight).flatMap((row, index) => (row.commands ?? []).map(hit => ({ ...hit, row: cardStart + index, x: listStartX + hit.x }))) : []),
     ],
-    ...(summary.quota && lines.length > 0 ? { usageHit: { row: 0, x: 1 + summary.quota.x, width: summary.quota.width } } : {}),
-    ...(summary.web && lines.length > 0 ? { webHit: { row: 0, x: 1 + summary.web.x, width: summary.web.width } } : {}),
-    ...(summary.chips.length && lines.length > 0 ? { tierChipRow: 0 } : {}),
-    tierChips: lines.length > 0 ? summary.chips.map((chip) => ({ ...chip, x: chip.x + 1 })) : [],
+    ...headerHits(summary, lines),
     workspaceRowTargets,
     announcementRowTargets,
     listStartX,
@@ -323,8 +327,8 @@ export function renderSessions(model: RenderModel, theme?: SessionsTheme): Sessi
     listWidth,
     listScrollTop: windowedLeft.top,
     ...(side && card ? { pane: { x: listStartX + listWidth + 1, targets: lines.map((_, row) => pane[row - listStart] ? card.target : undefined) } } : {}),
-    ...(footerRow !== undefined ? { footerRow } : {}),
-    footerItems: footerRow !== undefined ? footerLayout(model.footer, width, styles, 1, model.footerNotice).items : [],
+    ...(footerShown ? { footerRow: body.length - 1 } : {}),
+    footerItems: footerShown?.items ?? [],
   };
 }
 
@@ -439,9 +443,9 @@ function selectedCard(model: RenderModel, width: number, styles: LayoutStyles, r
   const childCard = child && Boolean(session.workflow || session.lens);
   const fieldOptions = { terminalWidth: model.width, now: model.now, replying: Boolean(panel) };
   const fields = (full || archived) && !model.compactRows
-    ? detailFieldLines(session, inner, plated, { ...fieldOptions, hideQuestion: panel?.kind === "answer" }).map((field) => field.line)
+    ? detailFieldSections(session, inner, plated, { ...fieldOptions, hideQuestion: panel?.kind === "answer" }).lines.map((field) => field.line)
     // A child that runs a workflow shows its own field card, which already holds its request and receipt.
-    : childCard ? detailFieldLines(session, inner, plated, fieldOptions).map((field) => field.line) : [];
+    : childCard ? detailFieldSections(session, inner, plated, fieldOptions).lines.map((field) => field.line) : [];
   const body = [...workspaceClosureLine(session, styles), ...fields, ...[
     ...(full || childCard || archived ? [] : block("request", "receipt", "task")),
     // A parent's ERR field already states the error; guidance adds only what to do about it.
@@ -540,27 +544,17 @@ function renderWorkspaceScreen(workspace: RenderWorkspace, width: number, height
   const bodyRows = height && height > 0 ? Math.max(footerRows, height) : undefined;
   const contentRows = bodyRows === undefined ? undefined : Math.max(0, bodyRows - footerRows);
   const rendered = renderActionWorkspace(workspace, width, contentRows, now, styles);
-  const footer = workspaceFooter(workspace);
+  const footer = workspace.panel ? undefined : footerLayout(workspaceFooter(workspace), width, styles, 1, notice);
   const content = contentRows === undefined
     ? rendered.lines
     : [...rendered.lines.slice(0, contentRows), ...Array.from({ length: Math.max(0, contentRows - rendered.lines.length) }, () => "")];
-  const lines = wrapShell(width, [...content, ...(workspace.panel ? [] : footerLines(width, footer, styles, notice))], undefined);
-  const workspaceRowTargets = lines.map(() => undefined as string | undefined);
-  for (let i = 0; i < content.length; i += 1) workspaceRowTargets[i] = rendered.targets[i];
+  const layout = emptyLayout(wrapShell(width, [...content, ...(footer ? [footer.line] : [])], undefined));
+  for (let i = 0; i < content.length; i += 1) layout.workspaceRowTargets[i] = rendered.targets[i];
   return {
-    lines,
-    rowTargets: lines.map(() => undefined),
-    cardCommandHits: [],
-    tierChips: [],
-    workspaceRowTargets,
-    announcementRowTargets: lines.map(() => undefined),
-    listStartX: 1,
+    ...layout,
     workspaceStartX: 1,
     panelViewport: rendered.panelViewport,
-    listWidth: 0,
-    listScrollTop: 0,
-    ...(workspace.panel ? {} : { footerRow: lines.length - 1 }),
-    footerItems: workspace.panel ? [] : footerLayout(footer, width, styles, 1, notice).items,
+    ...(footer ? { footerRow: layout.lines.length - 1, footerItems: footer.items } : {}),
   };
 }
 
@@ -1076,8 +1070,7 @@ function renderSessionList(model: RenderModel, width: number, styles: LayoutStyl
     gridWorkflow = board && model.width >= 40 ? section.gridWorkflow : undefined;
     // A fleet tier heading's icon and its space widen the title that the right-side signals fit against.
     const tierIcon = !board && !section.repoKey && section.cockpitTier ? icons?.tiers[section.cockpitTier] : undefined;
-    const sectionTitle = !board && !section.repoKey && section.cockpitTier ? COCKPIT_ROW_LABELS[section.cockpitTier] : section.title;
-    const headingTitle = board || section.cockpitTier ? `${tierIcon ? `${tierIcon} ` : ""}${sectionTitle} ${section.sessionsTotal}` : sectionTitle;
+    const headingTitle = board || section.cockpitTier ? `${tierIcon ? `${tierIcon} ` : ""}${section.title} ${section.sessionsTotal}` : section.title;
     const headingRight = board
       ? ""
       : section.repoKey
@@ -1107,7 +1100,7 @@ function renderSessionList(model: RenderModel, width: number, styles: LayoutStyl
     pushLine(
       board
         ? laneHeader(headingTitle, gridWorkflow ? [headingRight, styles.muted(workflowGridHeader(gridWorkflow, gridGap))].filter(Boolean).join("  ") : headingRight, width, styles, section.collapsible ? section.collapsed : undefined, section.selected)
-        : fleetSectionHeader(sectionTitle, section.repoKey === undefined && section.cockpitTier ? section.sessionsTotal : undefined, headingRight, width, styles, section.collapsible ? section.collapsed : undefined, section.selected, section.cockpitTier, tierIcon),
+        : fleetSectionHeader(section.title, section.repoKey === undefined && section.cockpitTier ? section.sessionsTotal : undefined, headingRight, width, styles, section.collapsible ? section.collapsed : undefined, section.selected, section.cockpitTier, tierIcon),
       headerTarget,
       undefined,
       { sectionOwnerIds, tier: section.cockpitTier, richTree: false, treeEnd: false },
@@ -2047,15 +2040,6 @@ function cockpitTone(tier: CockpitTier | undefined, styles: LayoutStyles): (text
   return tier ? styles.muted : styles.border;
 }
 
-export const COCKPIT_ROW_LABELS: Record<CockpitTier, string> = {
-  "needs-you": "FOR YOU",
-  health: "HEALTH",
-  new: "NEW",
-  active: "WORKING",
-  quiet: "RESTING",
-  archived: "ARCHIVED",
-};
-
 /** A board lane heading: bold, in the Active tier's tone. */
 function laneHeader(title: string, right: string, width: number, styles: LayoutStyles, collapsed?: boolean, selected = false): string {
   const tone = styles.success;
@@ -2591,13 +2575,9 @@ const SAID_LINES = 14;
  * The selected session's fields in fixed order: the request (ASK/RDY/BLK) or ERR, GOAL without ticket copy,
  * WHERE, the stepper named after the workflow step, the lens DOING (else the DONE and NEXT progress note),
  * the lens list, the live NOW tool call, SUB, then SAID, the agent's latest message. Below the roster a
- * card with a stepper shows WHERE after NOW. A label appears only with a value.
+ * card with a stepper shows WHERE after NOW. A label appears only with a value. Returns the fields with where the
+ * work (from WHERE) and the message (SAID) start, so a wide card can set each in its own column.
  */
-function detailFieldLines(session: RenderSession, width: number, styles: LayoutStyles, options: DetailFieldOptions): FieldLine[] {
-  return detailFieldSections(session, width, styles, options).lines;
-}
-
-/** The fields with where the work (from WHERE) and the message (SAID) start, so a wide card can set each in its own column. */
 function detailFieldSections(session: RenderSession, width: number, styles: LayoutStyles, options: DetailFieldOptions): { lines: FieldLine[]; workStart: number; saidStart: number } {
   const lines: FieldLine[] = [];
   const valueWidth = Math.max(4, width - FIELD_INDENT.length);
