@@ -1,5 +1,5 @@
 import { readdir, stat } from "node:fs/promises";
-import { isErrno, OWNER, processIsAlive } from "../core/atomic-json.js";
+import { errorMessage, isErrno, OWNER, processIsAlive } from "../core/atomic-json.js";
 import { loadRegistry, registryLockPath } from "../core/registry.js";
 import { sessionPresenceSnapshot, type TmuxPresenceResult } from "../core/tmux.js";
 import { ageLabel } from "../tui/age.js";
@@ -24,7 +24,7 @@ export async function inspectState(deps: StateDoctorDeps = {}): Promise<{ lines:
     sessions = (await loadRegistry()).sessions;
     lines.push(`registry:   ok (${sessions.length} rows)`);
   } catch (error) {
-    lines.push(`registry:   unreadable: ${error instanceof Error ? error.message : String(error)}`);
+    lines.push(`registry:   unreadable: ${errorMessage(error)}`);
   }
   lines.push(`lock:       ${await lockLine(now)}`);
   if (!sessions) return { lines, ok: false };

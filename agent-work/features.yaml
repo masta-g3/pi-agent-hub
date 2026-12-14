@@ -2857,14 +2857,15 @@
   created_at: '2026-12-14'
   plan_file: agent-work/plans/tidy-002.md
 - id: tidy-003
-  status: pending
+  status: done
   title: App plumbing
   subtitle: Dedupe side-pane, tmux and lifecycle code
   description: Side-pane lifecycle, tmux return bindings, worktree closeout, poll
     loops and lifecycle wrappers share one implementation each, with identical behavior.
   priority: 2
   created_at: '2026-12-14'
-  plan_file: agent-work/plans/tidy-003.md
+  completed_at: '2026-12-14'
+  plan_file: agent-work/history/20261214_tidy-003_app_plumbing.md
 - id: tidy-004
   status: pending
   title: Dialog primitives

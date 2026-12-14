@@ -15,6 +15,7 @@ import {
   type TmuxExec,
   type WindowPane,
 } from "../core/tmux.js";
+import { errorMessage } from "../core/atomic-json.js";
 import { MANAGED_SESSION_PREFIX } from "../core/names.js";
 
 export const SIDEBAR_WIDTH = 50;
@@ -198,7 +199,7 @@ export async function sidePaneStatus(options: { ownPane: string }, exec: TmuxExe
     ...(active ? { activeSessionId: active.session } : {}),
     ...(own ? { own, windowWidth: own.windowWidth, windowHeight: own.windowHeight } : {}),
     capacity,
-    constrained: inspected.pins.length > capacity || !pinsFit(inspected.pins.length, own),
+    constrained: pinsOverflow(inspected.pins.length, capacity, own),
     splitPercent: deriveSplitPercent(inspected.pins, own),
   };
 }
@@ -217,7 +218,7 @@ export async function pinSidePane(options: {
   }
   const capacity = sidePaneCapacity(inspected.own?.windowWidth ?? 0);
   const slot = ALL_SLOTS.find((candidate) => !inspected.pins.some((pin) => pin.slot === candidate));
-  if (!slot || inspected.pins.length >= capacity || !pinsFit(inspected.pins.length + 1, inspected.own)) {
+  if (!slot || pinsOverflow(inspected.pins.length + 1, capacity, inspected.own)) {
     return { kind: "capacity", capacity, pins: inspected.pins.length };
   }
   return assignInspected(options, slot, inspected, exec);
@@ -240,7 +241,7 @@ export async function assignSidePaneSlot(options: {
   if (occupied) return { kind: "occupied", slot: options.slot, session: occupied.session };
   const capacity = sidePaneCapacity(inspected.own?.windowWidth ?? 0);
   const count = existing ? inspected.pins.length : inspected.pins.length + 1;
-  if (count > capacity || !pinsFit(count, inspected.own)) {
+  if (pinsOverflow(count, capacity, inspected.own)) {
     return { kind: "capacity", capacity, pins: inspected.pins.length };
   }
   return assignInspected(options, options.slot, inspected, exec);
@@ -260,18 +261,17 @@ async function assignInspected(
   return { kind: "pinned", session: options.target, slot };
 }
 
-export async function focusSidePane(options: { target: string; ownPane: string }, exec: TmuxExec = realTmuxExec): Promise<FocusSidePaneResult> {
-  const inspected = await inspectSidePaneWindow(options.ownPane, exec);
-  const pin = inspected.pins.find((item) => item.session === options.target);
-  await removeDuplicates(inspected, exec);
-  if (!pin) return { kind: "unavailable" };
-  await selectPane(pin.paneId, exec);
-  return { kind: "focused" };
+export function focusSidePane(options: { target: string; ownPane: string }, exec: TmuxExec = realTmuxExec): Promise<FocusSidePaneResult> {
+  return focusPin(options.ownPane, (pin) => pin.session === options.target, exec);
 }
 
-export async function focusSidePaneSlot(options: { slot: SidePaneSlot; ownPane: string }, exec: TmuxExec = realTmuxExec): Promise<FocusSidePaneResult> {
-  const inspected = await inspectSidePaneWindow(options.ownPane, exec);
-  const pin = inspected.pins.find((item) => item.slot === options.slot);
+export function focusSidePaneSlot(options: { slot: SidePaneSlot; ownPane: string }, exec: TmuxExec = realTmuxExec): Promise<FocusSidePaneResult> {
+  return focusPin(options.ownPane, (pin) => pin.slot === options.slot, exec);
+}
+
+async function focusPin(ownPane: string, matches: (pin: Pin) => boolean, exec: TmuxExec): Promise<FocusSidePaneResult> {
+  const inspected = await inspectSidePaneWindow(ownPane, exec);
+  const pin = inspected.pins.find(matches);
   await removeDuplicates(inspected, exec);
   if (!pin) return { kind: "unavailable" };
   await selectPane(pin.paneId, exec);
@@ -302,8 +302,7 @@ export async function resizeSidePane(options: {
   let inspected = await inspectSidePaneWindow(options.ownPane, exec);
   await removeDuplicates(inspected, exec);
   if (inspected.duplicatePaneIds.length) inspected = await inspectSidePaneWindow(options.ownPane, exec);
-  const capacity = sidePaneCapacity(inspected.own?.windowWidth ?? 0);
-  if (inspected.pins.length < 2 || !inspected.own || inspected.pins.length > capacity || !pinsFit(inspected.pins.length, inspected.own)) {
+  if (inspected.pins.length < 2 || !inspected.own || pinsOverflow(inspected.pins.length, sidePaneCapacity(inspected.own.windowWidth), inspected.own)) {
     return { kind: "unavailable" };
   }
   const splitPercent = clampSplit(deriveSplitPercent(inspected.pins, inspected.own) + (options.delta < 0 ? -10 : 10));
@@ -322,8 +321,7 @@ export async function relayoutSidePanes(options: {
   if (options.sidebarWidth !== undefined) await resizePaneWidth(options.ownPane, options.sidebarWidth, exec);
   const inspected = await inspectSidePaneWindow(options.ownPane, exec);
   await removeDuplicates(inspected, exec);
-  const capacity = sidePaneCapacity(inspected.own?.windowWidth ?? 0);
-  if (!inspected.pins.length || inspected.pins.length > capacity || !pinsFit(inspected.pins.length, inspected.own)) return;
+  if (!inspected.pins.length || pinsOverflow(inspected.pins.length, sidePaneCapacity(inspected.own?.windowWidth ?? 0), inspected.own)) return;
   await rebuildSidePanes(options.ownPane, inspected, pinSessions(inspected.pins), options.splitPercent, exec, options.titleFor);
   await selectPane(options.ownPane, exec);
 }
@@ -367,7 +365,12 @@ export async function closeSidePaneShowing(options: { target: string; ownPane: s
 
 export async function closeSidePanes(options: { ownPane: string }, exec: TmuxExec = realTmuxExec): Promise<void> {
   const inspected = await inspectSidePaneWindow(options.ownPane, exec);
-  for (const paneId of [...inspected.pins.map((pin) => pin.paneId), ...inspected.duplicatePaneIds]) await killPane(paneId, exec).catch(() => {});
+  for (const paneId of windowPaneIds(inspected)) await killPane(paneId, exec).catch(() => {});
+}
+
+/** More pins than the window's capacity, or too many to keep each pin readable. */
+function pinsOverflow(count: number, capacity: number, own?: WindowPane): boolean {
+  return count > capacity || !pinsFit(count, own);
 }
 
 function pinsFit(count: number, own?: WindowPane): boolean {
@@ -477,10 +480,19 @@ export async function reconcileSidePanes(options: { ownPane: string }, exec: Tmu
 }
 
 async function removeDuplicates(inspected: InspectedWindow, exec: TmuxExec): Promise<void> {
-  for (const paneId of inspected.duplicatePaneIds) {
+  await killPresentPanes(inspected.duplicatePaneIds, exec);
+}
+
+/** Kills each pane; one already gone is fine. */
+async function killPresentPanes(paneIds: readonly string[], exec: TmuxExec): Promise<void> {
+  for (const paneId of paneIds) {
     try { await killPane(paneId, exec); }
     catch (error) { if (!paneMissing(error)) throw error; }
   }
+}
+
+function windowPaneIds(inspected: InspectedWindow): string[] {
+  return [...inspected.pins.map((pin) => pin.paneId), ...inspected.duplicatePaneIds];
 }
 
 async function rebuildSidePanes(
@@ -492,10 +504,7 @@ async function rebuildSidePanes(
   titleFor?: (tmuxSession: string) => string | undefined,
   restoreOnFailure = true,
 ): Promise<void> {
-  for (const paneId of [...inspected.pins.map((pin) => pin.paneId), ...inspected.duplicatePaneIds]) {
-    try { await killPane(paneId, exec); }
-    catch (error) { if (!String(error).includes("can't find pane")) throw error; }
-  }
+  await killPresentPanes(windowPaneIds(inspected), exec);
   if (!sessions.size) return;
   const own = inspected.own;
   if (!own) throw new Error("dashboard pane geometry is unavailable");
@@ -523,11 +532,11 @@ async function rebuildSidePanes(
       if (restoreOnFailure && inspected.pins.length) {
         await rebuildSidePanes(ownPane, partial, pinSessions(inspected.pins), deriveSplitPercent(inspected.pins, inspected.own), exec, titleFor, false);
       } else {
-        for (const paneId of [...partial.pins.map((pin) => pin.paneId), ...partial.duplicatePaneIds]) await killPane(paneId, exec).catch(() => {});
+        for (const paneId of windowPaneIds(partial)) await killPane(paneId, exec).catch(() => {});
       }
       await selectPane(ownPane, exec);
     } catch (restoreError) {
-      throw new Error(`${errorText(layoutError)}; pin restore failed: ${errorText(restoreError)}`);
+      throw new Error(`${errorMessage(layoutError)}; pin restore failed: ${errorMessage(restoreError)}`);
     }
     throw layoutError;
   }
@@ -597,14 +606,10 @@ async function configurePane(
 }
 
 function paneMissing(error: unknown): boolean {
-  return errorText(error).includes("can't find pane");
+  return errorMessage(error).includes("can't find pane");
 }
 
 function targetMissing(error: unknown): boolean {
-  const message = errorText(error);
+  const message = errorMessage(error);
   return message.includes("can't find") || message.includes("no such session");
-}
-
-function errorText(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }

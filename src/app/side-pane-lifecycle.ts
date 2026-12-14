@@ -468,6 +468,26 @@ export function createSidePaneLifecycle(deps: SidePaneLifecycleDependencies): Si
     }
   };
   const place = (sessionId: string, slot?: SidePaneSlot) => trackIntent(withPausedPresence(() => placeNow(sessionId, slot)));
+  /** A user intent: refused once stopped, drained by `stop()`, and run in the queue with presence paused. */
+  const intent = <T>(whenStopped: T, operation: () => Promise<T>): Promise<T> =>
+    stopped ? Promise.resolve(whenStopped) : trackIntent(withPausedPresence(operation));
+  /** Focus reads the session first; a reveal the view refuses leaves the pane unfocused. */
+  const revealThenFocus = async (session: RuntimeSession | undefined, focusPane: () => Promise<FocusSidePaneResult>): Promise<FocusSidePaneResult> => {
+    if (session && !await revealAndAcknowledge(session)) return { kind: "unavailable" };
+    const result = await focusPane();
+    if (result.kind === "focused") await afterMutation(undefined);
+    return result;
+  };
+  const selectPaneFor = async (session: RuntimeSession | undefined, paneId: string): Promise<FocusSidePaneResult> => {
+    if (session && !await revealAndAcknowledge(session)) return { kind: "unavailable" };
+    await selectPane(paneId, exec);
+    await afterMutation(undefined);
+    return { kind: "focused" };
+  };
+  // A rebuild at phone width would split the zoomed window; kill only that pane, and the wide relayout repairs geometry later.
+  const closePin = async (status: SidePaneStatus, target: string, ownPane: string): Promise<CloseSidePaneResult> => pinsHidden(status)
+    ? (await closeSidePaneShowing({ target, ownPane }, exec) ? { kind: "closed" } : { kind: "unavailable" })
+    : closeSidePane({ target, ownPane, titleFor }, exec);
   const followStatus = async (ownPane: string) => {
     const status = await sidePaneStatus({ ownPane }, exec);
     const following = status.pins.length === 1 && status.follow;
@@ -485,39 +505,30 @@ export function createSidePaneLifecycle(deps: SidePaneLifecycleDependencies): Si
     pin: (sessionId) => place(sessionId),
     assign: (sessionId, slot) => place(sessionId, slot),
     focus(slot) {
-      if (stopped) return Promise.resolve({ kind: "unavailable" });
-      return trackIntent(withPausedPresence(async () => {
+      return intent({ kind: "unavailable" }, async () => {
         const ownPane = ownPaneOrThrow();
         const status = await sidePaneStatus({ ownPane }, exec);
         const pin = status.pins.find((candidate) => candidate.slot === slot);
-        if (!pin) return { kind: "unavailable" as const };
-        if (pinsHidden(status)) return { kind: await handoffNow(pin.session) ? "focused" as const : "unavailable" as const };
-        const session = sessionByTmux(pin.session);
-        if (session && !await revealAndAcknowledge(session)) return { kind: "unavailable" as const };
-        const result = await focusSidePaneSlot({ slot, ownPane }, exec);
-        if (result.kind === "focused") await afterMutation(undefined);
-        return result;
-      }));
+        if (!pin) return { kind: "unavailable" };
+        if (pinsHidden(status)) return { kind: await handoffNow(pin.session) ? "focused" : "unavailable" };
+        return revealThenFocus(sessionByTmux(pin.session), () => focusSidePaneSlot({ slot, ownPane }, exec));
+      });
     },
     focusPinnedSession(sessionId) {
       // Hidden pins fall back to the caller's normal full-screen attach.
       if (stopped || !deps.insideTmux()) return Promise.resolve({ kind: "unavailable" });
-      return trackIntent(withPausedPresence(async () => {
+      return intent({ kind: "unavailable" }, async () => {
         const session = sessionById(sessionId);
-        if (!session) return { kind: "unavailable" as const };
+        if (!session) return { kind: "unavailable" };
         const ownPane = ownPaneOrThrow();
         const status = await sidePaneStatus({ ownPane }, exec);
-        if (pinsHidden(status)) return { kind: "unavailable" as const };
-        if (!status.pins.some((pin) => pin.session === session.tmuxSession)) return { kind: "unavailable" as const };
-        if (!await revealAndAcknowledge(session)) return { kind: "unavailable" as const };
-        const result = await focusSidePane({ target: session.tmuxSession, ownPane }, exec);
-        if (result.kind === "focused") await afterMutation(undefined);
-        return result;
-      }));
+        if (pinsHidden(status)) return { kind: "unavailable" };
+        if (!status.pins.some((pin) => pin.session === session.tmuxSession)) return { kind: "unavailable" };
+        return revealThenFocus(session, () => focusSidePane({ target: session.tmuxSession, ownPane }, exec));
+      });
     },
     follow(sessionId) {
-      if (stopped) return Promise.resolve({ kind: "refused", reason: "dashboard stopped" });
-      return trackIntent(withPausedPresence(async (): Promise<FollowSidePaneResult> => {
+      return intent({ kind: "refused", reason: "dashboard stopped" }, async () => {
         const session = sessionById(sessionId);
         if (!session || !isLive(session)) return { kind: "refused", reason: "session is not live" };
         const ownPane = ownPaneOrThrow();
@@ -526,22 +537,17 @@ export function createSidePaneLifecycle(deps: SidePaneLifecycleDependencies): Si
         if (status.capacity === 0) return { kind: "refused", reason: "follow view needs 100 columns" };
         const result = await placeNow(sessionId, 1, true);
         return result.kind === "pinned" ? { kind: "following" } : { kind: "refused", reason: "follow view needs 100 columns" };
-      }));
+      });
     },
     unfollow() {
-      if (stopped) return Promise.resolve({ kind: "unavailable" });
-      return trackIntent(withPausedPresence(async (): Promise<CloseSidePaneResult> => {
+      return intent({ kind: "unavailable" }, async () => {
         const ownPane = ownPaneOrThrow();
         const { status, following } = await followStatus(ownPane);
         if (!following) return { kind: "unavailable" };
-        const target = status.pins[0]!.session;
-        // A rebuild at phone width would split the zoomed window; kill only the follow pane.
-        const result = pinsHidden(status)
-          ? (await closeSidePaneShowing({ target, ownPane }, exec) ? { kind: "closed" } as const : { kind: "unavailable" } as const)
-          : await closeSidePane({ target, ownPane, titleFor }, exec);
+        const result = await closePin(status, status.pins[0]!.session, ownPane);
         await setWindowFollowFlag(ownPane, false, exec);
         return afterMutation(result);
-      }));
+      });
     },
     retarget(sessionId) {
       if (stopped) return Promise.resolve();
@@ -552,81 +558,59 @@ export function createSidePaneLifecycle(deps: SidePaneLifecycleDependencies): Si
     },
     focusFollow(sessionId) {
       if (stopped || !deps.insideTmux()) return Promise.resolve({ kind: "unavailable" });
-      return trackIntent(withPausedPresence(async (): Promise<FocusSidePaneResult> => {
+      return intent({ kind: "unavailable" }, async () => {
         const session = sessionById(sessionId);
         if (!session || !isLive(session)) return { kind: "unavailable" };
         const ownPane = ownPaneOrThrow();
         const { status, following } = await followStatus(ownPane);
         if (!following || pinsHidden(status)) return { kind: "unavailable" };
         if (status.pins[0]!.session !== session.tmuxSession) await retargetNow(ownPane, sessionId);
-        if (!await revealAndAcknowledge(session)) return { kind: "unavailable" };
-        const result = await focusSidePane({ target: session.tmuxSession, ownPane }, exec);
-        if (result.kind === "focused") await afterMutation(undefined);
-        return result;
-      }));
+        return revealThenFocus(session, () => focusSidePane({ target: session.tmuxSession, ownPane }, exec));
+      });
     },
     close(sessionId) {
-      if (stopped) return Promise.resolve({ kind: "unavailable" });
-      return trackIntent(withPausedPresence(async () => {
+      return intent({ kind: "unavailable" }, async () => {
         const session = sessionById(sessionId);
-        if (!session) return { kind: "unavailable" as const };
+        if (!session) return { kind: "unavailable" };
         const ownPane = ownPaneOrThrow();
-        // A rebuild at phone width would split the zoomed window; the wide relayout repairs geometry later.
-        if (pinsHidden(await sidePaneStatus({ ownPane }, exec))) {
-          const closed = await closeSidePaneShowing({ target: session.tmuxSession, ownPane }, exec);
-          return afterMutation(closed ? { kind: "closed" } as const : { kind: "unavailable" } as const);
-        }
-        const result = await closeSidePane({ target: session.tmuxSession, ownPane, titleFor }, exec);
-        return afterMutation(result);
-      }));
+        return afterMutation(await closePin(await sidePaneStatus({ ownPane }, exec), session.tmuxSession, ownPane));
+      });
     },
     resize(delta) {
-      if (stopped) return Promise.resolve({ kind: "unavailable" });
-      return trackIntent(withPausedPresence(async () => afterMutation(await resizeSidePane({ ownPane: ownPaneOrThrow(), delta, titleFor }, exec))));
+      return intent({ kind: "unavailable" }, async () => afterMutation(await resizeSidePane({ ownPane: ownPaneOrThrow(), delta, titleFor }, exec)));
     },
     focusDirection(direction) {
-      if (stopped) return Promise.resolve({ kind: "unavailable" });
-      return trackIntent(withPausedPresence(async () => {
+      return intent({ kind: "unavailable" }, async () => {
         const ownPane = ownPaneOrThrow();
         await reconcileSidePanes({ ownPane }, exec);
         const status = await sidePaneStatus({ ownPane }, exec);
-        if (!status.own || pinsHidden(status)) return { kind: "unavailable" as const };
+        if (!status.own || pinsHidden(status)) return { kind: "unavailable" };
         const cockpit = { paneId: ownPane, rect: { left: status.own.left, top: status.own.top, width: status.own.width, height: status.own.height } };
         const active = status.pins.find((pin) => pin.active);
         const source = active?.rect ?? cockpit.rect;
         const destination = rectangleNeighbor(source, [...status.pins, cockpit], direction);
-        if (!destination) return { kind: "unavailable" as const };
+        if (!destination) return { kind: "unavailable" };
         const pin = status.pins.find((item) => item.paneId === destination.paneId);
-        const session = pin ? sessionByTmux(pin.session) : active ? sessionByTmux(active.session) : undefined;
-        if (session && !await revealAndAcknowledge(session)) return { kind: "unavailable" as const };
-        await selectPane(destination.paneId, exec);
-        await afterMutation(undefined);
-        return { kind: "focused" as const };
-      }));
+        return selectPaneFor(pin ? sessionByTmux(pin.session) : active ? sessionByTmux(active.session) : undefined, destination.paneId);
+      });
     },
     returnToCockpit() {
-      if (stopped) return Promise.resolve({ kind: "unavailable" });
-      return trackIntent(withPausedPresence(async () => {
+      return intent({ kind: "unavailable" }, async () => {
         const ownPane = ownPaneOrThrow();
         await reconcileSidePanes({ ownPane }, exec);
         const status = await sidePaneStatus({ ownPane }, exec);
         const active = status.pins.find((pin) => pin.active);
-        const session = active ? sessionByTmux(active.session) : undefined;
-        if (session && !await revealAndAcknowledge(session)) return { kind: "unavailable" as const };
-        await selectPane(ownPane, exec);
-        await afterMutation(undefined);
-        return { kind: "focused" as const };
-      }));
+        return selectPaneFor(active ? sessionByTmux(active.session) : undefined, ownPane);
+      });
     },
     detach(tmuxSession, paneId) {
-      if (stopped) return Promise.resolve(false);
-      return trackIntent(withPausedPresence(async () => {
+      return intent(false, async () => {
         const ownPane = deps.ownPane();
         if (!ownPane) return false;
         const closed = await closeSidePaneShowing({ target: tmuxSession, ownPane, ...(paneId ? { paneId } : {}) }, exec);
         if (closed) await afterMutation(undefined);
         return closed;
-      }));
+      });
     },
     handoff(tmuxSession) {
       return trackIntent(withPausedPresence(() => handoffNow(tmuxSession)));
