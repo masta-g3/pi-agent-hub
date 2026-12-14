@@ -2837,3 +2837,67 @@
   created_at: '2026-12-11'
   plan_file: agent-work/history/20261213_cockpit-015_control_room.md
   completed_at: '2026-12-13'
+- id: tidy-001
+  status: pending
+  title: Test helpers
+  subtitle: Share fixtures across test files
+  description: Test files share one helpers module for session factories, env and
+    temp-dir setup, fake binaries, render harness and async primitives, with the same
+    assertions.
+  priority: 2
+  created_at: '2026-12-14'
+  plan_file: agent-work/plans/tidy-001.md
+- id: tidy-002
+  status: pending
+  title: Render model trim
+  subtitle: Drop write-only render model data
+  description: The render model and layout lose fields, exports and duplicated result
+    assembly that no renderer reads, with identical rendered output.
+  priority: 2
+  created_at: '2026-12-14'
+  plan_file: agent-work/plans/tidy-002.md
+- id: tidy-003
+  status: pending
+  title: App plumbing
+  subtitle: Dedupe side-pane, tmux and lifecycle code
+  description: Side-pane lifecycle, tmux return bindings, worktree closeout, poll
+    loops and lifecycle wrappers share one implementation each, with identical behavior.
+  priority: 2
+  created_at: '2026-12-14'
+  plan_file: agent-work/plans/tidy-003.md
+- id: tidy-004
+  status: pending
+  title: Dialog primitives
+  subtitle: Share dialog frames and async settle
+  description: Dialogs and pickers share one frame, window math, async settle helper
+    and form opener, and the unused grouped action types are removed.
+  priority: 2
+  created_at: '2026-12-14'
+  plan_file: agent-work/plans/tidy-004.md
+- id: tidy-005
+  status: pending
+  title: Core validators
+  subtitle: Share JSON checks and worktree loops
+  description: Core parsers share one set of JSON checks, config toggles are table
+    driven, and worktree finish and remove share one loop.
+  priority: 2
+  created_at: '2026-12-14'
+  plan_file: agent-work/plans/tidy-005.md
+- id: tidy-006
+  status: pending
+  title: Sessions view
+  subtitle: Simplify view actions and selection
+  description: SessionsView uses one action runner, one header selection field, one
+    dialog dispatch map and one hit-map, with identical keys and output.
+  priority: 2
+  created_at: '2026-12-14'
+  plan_file: agent-work/plans/tidy-006.md
+- id: tidy-007
+  status: pending
+  title: Web tidy
+  subtitle: Dedupe web routes and page builders
+  description: Web server routes, inbox projection, page DOM builders and the browser
+    check share helpers, with identical responses and page output.
+  priority: 2
+  created_at: '2026-12-14'
+  plan_file: agent-work/plans/tidy-007.md
