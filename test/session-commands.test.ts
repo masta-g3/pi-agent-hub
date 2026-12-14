@@ -18,7 +18,9 @@ import {
   startManagedSession,
   stopManagedSession,
 } from "../src/app/session-lifecycle.js";
-import { renameManagedSession } from "../src/app/session-commands.js";
+import { renameManagedSession, syncManagedSessionStatusBars } from "../src/app/session-commands.js";
+import { configureManagedSessionStatusBar, type TmuxExec } from "../src/core/tmux.js";
+import { loadManagedSessionTheme } from "../src/tui/theme.js";
 import type { ManagedSession } from "../src/core/types.js";
 import piAgentHubExtension from "../src/extension/index.js";
 
@@ -727,5 +729,61 @@ test("forkManagedSession does not register a fork when source history is not sav
   } finally {
     if (oldDir === undefined) delete process.env.PI_AGENT_HUB_DIR;
     else process.env.PI_AGENT_HUB_DIR = oldDir;
+  }
+});
+
+test("syncManagedSessionStatusBars reads presence once and configures exactly the listed sessions", async () => {
+  const root = await mkdtemp(join(tmpdir(), "pi-agent-hub-sync-bars-"));
+  const oldDir = process.env.PI_AGENT_HUB_DIR;
+  process.env.PI_AGENT_HUB_DIR = join(root, "hub");
+  try {
+    const rows = ["api", "docs", "gone", "child"].map((id) => session({ id, title: id.toUpperCase(), tmuxSession: `pi-agent-hub-${id}`, ...(id === "child" ? { kind: "subagent" as const, parentId: "api" } : {}) }));
+    await seedRegistry({ version: 1, sessions: rows });
+    const calls: string[][] = [];
+    const exec: TmuxExec = { async exec(_command, args) {
+      calls.push(args);
+      // `gone` vanished; `pi-agent-hub-gone-later` must not stand in for it by prefix.
+      if (args[0] === "list-sessions") return { stdout: "pi-agent-hub-api\t\t\npi-agent-hub-docs\t\t2\npi-agent-hub-child\t\t\npi-agent-hub-gone-later\t\t\n", stderr: "" };
+      return { stdout: "", stderr: "" };
+    } };
+
+    await syncManagedSessionStatusBars(new Set(["pi-agent-hub-docs"]), exec);
+
+    assert.equal(calls.filter((args) => args[0] === "list-sessions").length, 1);
+    assert.equal(calls.filter((args) => args[0] === "has-session").length, 0);
+    const expected: string[][] = [];
+    for (const row of rows.filter((item) => item.id !== "gone")) {
+      await configureManagedSessionStatusBar({ name: `=${row.tmuxSession}:`, title: row.title, cwd: row.cwd, theme: await loadManagedSessionTheme(row), visible: row.id !== "docs" },
+        { exec: async (_command, args) => { expected.push(args); return { stdout: "", stderr: "" }; } });
+    }
+    const configured = calls.filter((args) => args[0] === "set-option");
+    assert.deepEqual(configured.sort(), expected.sort());
+  } finally {
+    if (oldDir === undefined) delete process.env.PI_AGENT_HUB_DIR; else process.env.PI_AGENT_HUB_DIR = oldDir;
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("syncManagedSessionStatusBars waits for every started write before it reports a failure", async () => {
+  const root = await mkdtemp(join(tmpdir(), "pi-agent-hub-sync-drain-"));
+  const oldDir = process.env.PI_AGENT_HUB_DIR;
+  process.env.PI_AGENT_HUB_DIR = join(root, "hub");
+  try {
+    const rows = ["api", "docs"].map((id) => session({ id, tmuxSession: `pi-agent-hub-${id}` }));
+    await seedRegistry({ version: 1, sessions: rows });
+    let slowDone = false;
+    const exec: TmuxExec = { async exec(_command, args) {
+      if (args[0] === "list-sessions") return { stdout: "pi-agent-hub-api\t\t\npi-agent-hub-docs\t\t\n", stderr: "" };
+      if (args.includes("=pi-agent-hub-api:")) throw new Error("tmux set-option failed");
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      slowDone = true;
+      return { stdout: "", stderr: "" };
+    } };
+
+    await assert.rejects(syncManagedSessionStatusBars(new Set(), exec), /tmux set-option failed/);
+    assert.equal(slowDone, true, "the other session's write finished before the sync settled");
+  } finally {
+    if (oldDir === undefined) delete process.env.PI_AGENT_HUB_DIR; else process.env.PI_AGENT_HUB_DIR = oldDir;
+    await rm(root, { recursive: true, force: true });
   }
 });

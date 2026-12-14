@@ -147,9 +147,7 @@ class NamedPaneTmux implements TmuxExec {
     if (action === "display-message") {
       const format = args.at(-1);
       if (format === "#{window_zoomed_flag}") return { stdout: `${this.zoomed ? 1 : 0}\n`, stderr: "" };
-      if (format === "#{session_name}") return { stdout: "pi-agent-hub\n", stderr: "" };
-      if (format === "#{client_name}") return { stdout: "/dev/ttys001\n", stderr: "" };
-      if (format === "#{client_width} #{client_height}") return { stdout: "160 60\n", stderr: "" };
+      if (format === "#{client_name}\t#{client_width} #{client_height}\t#{session_name}") return { stdout: "/dev/ttys001\t160 60\tpi-agent-hub\n", stderr: "" };
     }
     return { stdout: "", stderr: "" };
   }

@@ -51,16 +51,20 @@ export const EXIT_STATUS_OPTION = "@pi_hub_exit";
 // No server, and a socket that does not exist (the state after a reboot), both confirm every session is gone.
 const NO_SERVER = /no server running|error connecting to .*\(No such file or directory\)/i;
 
-/** Every tmux session by name, with the exit status the launch wrapper recorded, if any. */
-export async function listSessions(exec: TmuxExec = realTmuxExec): Promise<Map<string, { exitStatus?: number }>> {
-  const result = await exec.exec("tmux", ["list-sessions", "-F", `#{session_name}\t#{${EXIT_STATUS_OPTION}}`]);
+/** Every tmux session by name, with the exit status the launch wrapper recorded and the attention count option, if any. */
+export async function listSessions(exec: TmuxExec = realTmuxExec): Promise<Map<string, { exitStatus?: number; attentionOption?: string }>> {
+  // Any other attention value reads as `x`, so a hand-set value cannot shift the fields and still differs from every count.
+  const needs = `#{@${ATTENTION_COUNT_OPTION}}`;
+  const result = await exec.exec("tmux", ["list-sessions", "-F", `#{session_name}\t#{${EXIT_STATUS_OPTION}}\t#{?#{m:*[!0-9]*,${needs}},x,${needs}}`]);
   return new Map(result.stdout.split(/\r?\n/).flatMap((line) => {
-    // The exit field is digits or empty, so the last tab ends the name even if the name holds a tab.
-    const split = line.lastIndexOf("\t");
-    const name = (split < 0 ? line : line.slice(0, split)).trim();
-    const exit = split < 0 ? "" : line.slice(split + 1).trim();
+    // Both option fields hold no tab, so the last two tabs end the name even if the name holds a tab.
+    const needsSplit = line.lastIndexOf("\t");
+    const exitSplit = needsSplit < 0 ? -1 : line.lastIndexOf("\t", needsSplit - 1);
+    const name = (exitSplit < 0 ? line : line.slice(0, exitSplit)).trim();
+    const exit = exitSplit < 0 ? "" : line.slice(exitSplit + 1, needsSplit).trim();
+    const needs = exitSplit < 0 ? "" : line.slice(needsSplit + 1).trim();
     if (!name) return [];
-    return [[name, /^\d+$/.test(exit) ? { exitStatus: Number(exit) } : {}] as const];
+    return [[name, { ...(/^\d+$/.test(exit) ? { exitStatus: Number(exit) } : {}), ...(needs ? { attentionOption: needs } : {}) }] as const];
   }));
 }
 
@@ -255,23 +259,28 @@ export async function setWindowFollowFlag(pane: string, on: boolean, exec: TmuxE
     : ["set-option", "-wu", "-t", pane, "@pi_hub_follow"]);
 }
 
+/** One tmux process; like the sequential calls it replaces, the first failing option stops the rest. */
 export async function setWindowPaneBorderStatus(paneId: string, visible: boolean, chrome?: TmuxChrome, exec: TmuxExec = realTmuxExec): Promise<void> {
-  if (visible) {
-    await exec.exec("tmux", ["set-option", "-w", "-t", paneId, "pane-border-format", chrome?.paneBorderFormat ?? " #{pane_title} "]);
-    if (chrome) {
-      await exec.exec("tmux", ["set-option", "-w", "-t", paneId, "pane-border-style", chrome.paneBorderStyle]);
-      await exec.exec("tmux", ["set-option", "-w", "-t", paneId, "pane-active-border-style", chrome.paneActiveBorderStyle]);
-      // Heavy lines make the accent-colored focused outline readable; a background tint fights Pi's own panels.
-      await exec.exec("tmux", ["set-option", "-w", "-t", paneId, "pane-border-lines", "heavy"]);
-    }
-    await exec.exec("tmux", ["set-option", "-w", "-t", paneId, "pane-border-status", "top"]);
-    return;
-  }
-  await exec.exec("tmux", ["set-option", "-w", "-t", paneId, "pane-border-status", "off"]);
-  await exec.exec("tmux", ["set-option", "-w", "-u", "-t", paneId, "pane-border-format"]);
-  await exec.exec("tmux", ["set-option", "-w", "-u", "-t", paneId, "pane-border-style"]);
-  await exec.exec("tmux", ["set-option", "-w", "-u", "-t", paneId, "pane-active-border-style"]);
-  await exec.exec("tmux", ["set-option", "-w", "-u", "-t", paneId, "pane-border-lines"]);
+  const set = (key: string, value: string) => ["set-option", "-w", "-t", paneId, key, value];
+  const unset = (key: string) => ["set-option", "-w", "-u", "-t", paneId, key];
+  await exec.exec("tmux", chainCommands(visible
+    ? [
+      set("pane-border-format", chrome?.paneBorderFormat ?? " #{pane_title} "),
+      ...(chrome ? [
+        set("pane-border-style", chrome.paneBorderStyle),
+        set("pane-active-border-style", chrome.paneActiveBorderStyle),
+        // Heavy lines make the accent-colored focused outline readable; a background tint fights Pi's own panels.
+        set("pane-border-lines", "heavy"),
+      ] : []),
+      set("pane-border-status", "top"),
+    ]
+    : [
+      set("pane-border-status", "off"),
+      unset("pane-border-format"),
+      unset("pane-border-style"),
+      unset("pane-active-border-style"),
+      unset("pane-border-lines"),
+    ]));
 }
 
 export interface TmuxClient {
@@ -360,10 +369,29 @@ const RETURN_STATUS_RANGE = "pi-hub-return";
 const PHONE_STATUS_WIDTH = 80;
 const STATUS_CLICK_KEY = "MouseDown1Status";
 
-export async function setSessionAttentionCount(name: string, count: number, exec: TmuxExec = realTmuxExec): Promise<void> {
-  await exec.exec("tmux", count > 0
+function attentionCountArgs(name: string, count: number): string[] {
+  return count > 0
     ? ["set-option", "-t", name, `@${ATTENTION_COUNT_OPTION}`, String(count)]
-    : ["set-option", "-u", "-t", name, `@${ATTENTION_COUNT_OPTION}`]);
+    : ["set-option", "-u", "-t", name, `@${ATTENTION_COUNT_OPTION}`];
+}
+
+export async function setSessionAttentionCount(name: string, count: number, exec: TmuxExec = realTmuxExec): Promise<void> {
+  await exec.exec("tmux", attentionCountArgs(name, count));
+}
+
+/**
+ * Writes every count in one tmux process and reports which writes landed. A failed command stops the chain (a session
+ * can vanish mid-chain), so a failed chain retries each write on its own.
+ */
+export async function setSessionAttentionCounts(counts: readonly (readonly [name: string, count: number])[], exec: TmuxExec = realTmuxExec): Promise<boolean[]> {
+  if (!counts.length) return [];
+  try {
+    await exec.exec("tmux", chainCommands(counts.map(([name, count]) => attentionCountArgs(name, count))));
+    return counts.map(() => true);
+  } catch {
+    const results = await Promise.allSettled(counts.map(([name, count]) => setSessionAttentionCount(name, count, exec)));
+    return results.map((result) => result.status === "fulfilled");
+  }
 }
 
 export async function setSessionStatusBarVisible(options: {
@@ -446,18 +474,21 @@ export async function currentTmuxSession(exec: TmuxExec = realTmuxExec): Promise
   return session;
 }
 
-export async function currentTmuxClient(exec: TmuxExec = realTmuxExec): Promise<string> {
-  const result = await exec.exec("tmux", ["display-message", "-p", "#{client_name}"]);
-  const client = result.stdout.trim();
-  if (!client) throw new Error("tmux current client is empty");
-  return client;
-}
-
-export async function clientSize(client: string, exec: TmuxExec = realTmuxExec): Promise<{ width: number; height: number }> {
-  const result = await exec.exec("tmux", ["display-message", "-p", "-c", client, "#{client_width} #{client_height}"]);
-  const [width, height] = result.stdout.trim().split(/\s+/).map(Number);
-  if (!Number.isFinite(width) || !Number.isFinite(height)) throw new Error("tmux client size is invalid");
-  return { width: width!, height: height! };
+/** The current session, client and client size in one read; all three come from the same client context. */
+export async function currentTmuxContext(exec: TmuxExec = realTmuxExec): Promise<{ session: string; client: string; size?: { width: number; height: number } }> {
+  const result = await exec.exec("tmux", ["display-message", "-p", "#{client_name}\t#{client_width} #{client_height}\t#{session_name}"]);
+  // The session name comes last, so a tab inside it stays in the name.
+  const [client = "", size = "", ...name] = result.stdout.replace(/\r?\n$/, "").split("\t");
+  const session = name.join("\t").trim();
+  if (!session) throw new Error("tmux current session is empty");
+  if (!client.trim()) throw new Error("tmux current client is empty");
+  const [width, height] = size.trim().split(/\s+/).map(Number);
+  return {
+    session,
+    client: client.trim(),
+    // Pre-sizing is optional, so a size tmux cannot report is simply absent.
+    ...(Number.isFinite(width) && Number.isFinite(height) && size.trim() ? { size: { width: width!, height: height! } } : {}),
+  };
 }
 
 export async function switchClientWithReturn(
@@ -478,8 +509,7 @@ export async function switchClientWithReturn(
   const reused = existing?.ownerPid === process.pid;
   if (!reused) await restoreSwitchReturnBinding({ stateDir, refuseLiveForeignOwner: true }, exec);
 
-  const controlSession = await currentTmuxSession(exec);
-  const controlClient = await currentTmuxClient(exec);
+  const { session: controlSession, client: controlClient, size: controlSize } = await currentTmuxContext(exec);
   const returnKeys = [returnKey];
   const keyBindings: SavedKeyBinding[] = reused ? [...savedKeyBindings(existing)] : [];
   // Read once, and only for a key not saved yet: a reused handoff keeps the bindings it saved first.
@@ -536,12 +566,13 @@ export async function switchClientWithReturn(
   try {
     // One tmux process; a failed bind stops the rest and the rollback below restores every saved key.
     await exec.exec("tmux", chainCommands(binds));
-    try {
-      const size = await clientSize(controlClient, exec);
-      await presizeSessionWindow({ target: options.targetSession, width: size.width, height: size.height - 1 }, exec);
-      targetPresized = true;
-    } catch {
-      // Pre-sizing is optional; switching must still work if tmux cannot report or apply the target geometry.
+    if (controlSize) {
+      try {
+        await presizeSessionWindow({ target: options.targetSession, width: controlSize.width, height: controlSize.height - 1 }, exec);
+        targetPresized = true;
+      } catch {
+        // Pre-sizing is optional; switching must still work if tmux cannot apply the target geometry.
+      }
     }
     await exec.exec("tmux", ["switch-client", "-c", controlClient, "-t", options.targetSession]);
     switched = true;

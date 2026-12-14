@@ -6,7 +6,7 @@ import { access, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { darkTmuxChrome } from "../src/core/chrome.js";
-import { attachSessionCommand, cliTuiCommand, clientSize, configureDashboardStatusBar, configureManagedSessionStatusBar, currentTmuxClient, currentTmuxSession, displayClientMessage, inspectSidebarReturnBinding, inspectSwitchReturnBinding, installSidebarReturnBinding, killPane, listSessions, inspectWindow, listTmuxClients, presizeSessionWindow, reconcileSidebarReturnBinding, removeSidebarReturnBinding, resetSessionWindowSize, resizePaneWidth, restoreSwitchReturnBinding, selectPane, sessionPresence, sessionPresenceSnapshot, setDashboardMouse, setSessionAttentionCount, setSessionStatusBarVisible, setPaneSlot, setPaneTitle, setWindowPaneBorderStatus, shellQuote, splitPaneAttach, splitWindowAttach, switchClient, switchClientTo, switchClientWithReturn, type TmuxExec } from "../src/core/tmux.js";
+import { attachSessionCommand, cliTuiCommand, configureDashboardStatusBar, configureManagedSessionStatusBar, currentTmuxContext, currentTmuxSession, displayClientMessage, inspectSidebarReturnBinding, inspectSwitchReturnBinding, installSidebarReturnBinding, killPane, listSessions, inspectWindow, listTmuxClients, presizeSessionWindow, reconcileSidebarReturnBinding, removeSidebarReturnBinding, resetSessionWindowSize, resizePaneWidth, restoreSwitchReturnBinding, selectPane, sessionPresence, sessionPresenceSnapshot, setDashboardMouse, setSessionAttentionCount, setSessionAttentionCounts, setSessionStatusBarVisible, setPaneSlot, setPaneTitle, setWindowPaneBorderStatus, shellQuote, splitPaneAttach, splitWindowAttach, switchClient, switchClientTo, switchClientWithReturn, type TmuxExec } from "../src/core/tmux.js";
 import { runTmuxChain } from "./fixtures/tmux-chain.js";
 import type { CommandResult } from "../src/core/types.js";
 
@@ -124,14 +124,12 @@ test("splitPaneAttach creates a detached panel in either direction", async () =>
 });
 
 test("session sizing helpers use explicit tmux window and client geometry", async () => {
-  const exec = fakeTmux((call) => ({ stdout: call.args[0] === "display-message" ? "160 60\n" : "", stderr: "" }));
+  const exec = fakeTmux(() => ({ stdout: "", stderr: "" }));
 
-  assert.deepEqual(await clientSize("/dev/ttys011", exec), { width: 160, height: 60 });
   await presizeSessionWindow({ target: "pi-agent-hub-api", width: 117, height: 58 }, exec);
   await resetSessionWindowSize("pi-agent-hub-api", exec);
 
   assert.deepEqual(exec.calls.map((call) => call.args), [
-    ["display-message", "-p", "-c", "/dev/ttys011", "#{client_width} #{client_height}"],
     ["resize-window", "-t", "pi-agent-hub-api", "-x", "117", "-y", "58"],
     ["set-option", "-w", "-t", "pi-agent-hub-api", "window-size", "latest"],
   ]);
@@ -155,7 +153,8 @@ test("pane helpers target pane ids and window-local border chrome", async () => 
   await setWindowPaneBorderStatus("%0", true, undefined, exec);
   await setWindowPaneBorderStatus("%0", false, undefined, exec);
 
-  assert.deepEqual(exec.calls, [
+  assert.equal(exec.calls.length, 6, "four pane commands, then one process per border state");
+  assert.deepEqual(exec.commands, [
     { command: "tmux", args: ["kill-pane", "-t", "%2"] },
     { command: "tmux", args: ["select-pane", "-t", "%2"] },
     { command: "tmux", args: ["resize-pane", "-t", "%0", "-x", "42"] },
@@ -173,13 +172,24 @@ test("pane helpers target pane ids and window-local border chrome", async () => 
 test("pane border chrome applies theme-derived active and inactive styles", async () => {
   const exec = fakeTmux(() => ({ stdout: "", stderr: "" }));
   await setWindowPaneBorderStatus("%0", true, darkTmuxChrome, exec);
-  assert.deepEqual(exec.calls, [
+  assert.equal(exec.calls.length, 1);
+  assert.deepEqual(exec.commands, [
     { command: "tmux", args: ["set-option", "-w", "-t", "%0", "pane-border-format", darkTmuxChrome.paneBorderFormat] },
     { command: "tmux", args: ["set-option", "-w", "-t", "%0", "pane-border-style", darkTmuxChrome.paneBorderStyle] },
     { command: "tmux", args: ["set-option", "-w", "-t", "%0", "pane-active-border-style", darkTmuxChrome.paneActiveBorderStyle] },
     { command: "tmux", args: ["set-option", "-w", "-t", "%0", "pane-border-lines", "heavy"] },
     { command: "tmux", args: ["set-option", "-w", "-t", "%0", "pane-border-status", "top"] },
   ]);
+});
+
+test("pane border chrome stops at an unsupported option, as the separate calls did", async () => {
+  // tmux 3.1 has no pane-border-lines; the options before it apply and the rest do not.
+  const exec = fakeTmux((call) => {
+    if (call.args.includes("pane-border-lines")) throw new Error("invalid option: pane-border-lines");
+    return { stdout: "", stderr: "" };
+  });
+  await assert.rejects(setWindowPaneBorderStatus("%0", true, darkTmuxChrome, exec), /pane-border-lines/);
+  assert.deepEqual(exec.commands.map((call) => call.args[4]), ["pane-border-format", "pane-border-style", "pane-active-border-style", "pane-border-lines"]);
 });
 
 test("listTmuxClients parses exact client focus identity and flags", async () => {
@@ -199,26 +209,32 @@ test("displayClientMessage targets one client for six seconds with literal-safe 
 });
 
 test("listSessions and sessionPresenceSnapshot classify one list-sessions result", async () => {
-  const exec = fakeTmux(() => ({ stdout: "api\t\nother\t\n", stderr: "" }));
-  assert.deepEqual(await listSessions(exec), new Map([["api", {}], ["other", {}]]));
+  const exec = fakeTmux(() => ({ stdout: "api\t\t\nother\t\t2\n", stderr: "" }));
+  assert.deepEqual(await listSessions(exec), new Map([["api", {}], ["other", { attentionOption: "2" }]]));
   assert.deepEqual(await sessionPresenceSnapshot(["api", "missing"], exec), new Map([
     ["api", { presence: "present" }], ["missing", { presence: "missing" }],
   ]));
   assert.deepEqual(exec.calls.map((call) => call.args), [
-    ["list-sessions", "-F", "#{session_name}\t#{@pi_hub_exit}"],
-    ["list-sessions", "-F", "#{session_name}\t#{@pi_hub_exit}"],
+    ["list-sessions", "-F", "#{session_name}\t#{@pi_hub_exit}\t#{?#{m:*[!0-9]*,#{@pi_hub_needs}},x,#{@pi_hub_needs}}"],
+    ["list-sessions", "-F", "#{session_name}\t#{@pi_hub_exit}\t#{?#{m:*[!0-9]*,#{@pi_hub_needs}},x,#{@pi_hub_needs}}"],
   ]);
 });
 
 test("one list-sessions call carries each kept pane's exit status, even for names with tabs or spaces", async () => {
-  const exec = fakeTmux(() => ({ stdout: "failed\t3\nclean\t\nodd\tname with space\t127\n", stderr: "" }));
+  const exec = fakeTmux(() => ({ stdout: "failed\t3\t\nclean\t\t\nodd\tname with space\t127\t4\n", stderr: "" }));
   assert.deepEqual(await sessionPresenceSnapshot(["failed", "clean", "odd\tname with space", "gone"], exec), new Map([
     ["failed", { presence: "present", exitStatus: 3 }],
     ["clean", { presence: "present" }],
-    ["odd\tname with space", { presence: "present", exitStatus: 127 }],
+    ["odd\tname with space", { presence: "present", exitStatus: 127, attentionOption: "4" }],
     ["gone", { presence: "missing" }],
   ]));
   assert.equal(exec.calls.length, 1);
+});
+
+test("a non-numeric attention option cannot shift the listed fields", async () => {
+  // tmux renders any value with a non-digit as `x`, so the line keeps exactly three fields.
+  const exec = fakeTmux(() => ({ stdout: "api\t\tx\n", stderr: "" }));
+  assert.deepEqual(await listSessions(exec), new Map([["api", { attentionOption: "x" }]]));
 });
 
 test("sessionPresenceSnapshot maps no-server to missing and retains unknown errors", async () => {
@@ -273,6 +289,28 @@ test("configureManagedSessionStatusBar keeps attention branches free of tmux con
   assert.deepEqual(conditionals, [
     "#[fg=colour3]⚑ #{@pi_hub_needs}#[default] │ ",
     "#[fg=colour3]⚑ #{@pi_hub_needs} need you#[fg=colour244] · alt+w next#[default] │ ",
+  ]);
+});
+
+test("setSessionAttentionCounts chains every write and falls back per session when the chain fails", async () => {
+  const exec = fakeTmux(() => ({ stdout: "", stderr: "" }));
+  assert.deepEqual(await setSessionAttentionCounts([["pi-agent-hub-api", 2], ["pi-agent-hub-docs", 0]], exec), [true, true]);
+  assert.deepEqual(exec.calls.map((call) => call.args), [[
+    "set-option", "-t", "pi-agent-hub-api", "@pi_hub_needs", "2",
+    ";", "set-option", "-u", "-t", "pi-agent-hub-docs", "@pi_hub_needs",
+  ]]);
+  assert.deepEqual(await setSessionAttentionCounts([], exec), []);
+  assert.equal(exec.calls.length, 1, "nothing to write spawns nothing");
+
+  // A session that vanished mid-chain stops the chain; each write then runs on its own.
+  const vanished = fakeTmux((call) => {
+    if (call.args.includes("pi-agent-hub-gone")) throw new Error("no such session");
+    return { stdout: "", stderr: "" };
+  });
+  assert.deepEqual(await setSessionAttentionCounts([["pi-agent-hub-gone", 1], ["pi-agent-hub-api", 1]], vanished), [false, true]);
+  assert.deepEqual(vanished.calls.slice(1).map((call) => call.args), [
+    ["set-option", "-t", "pi-agent-hub-gone", "@pi_hub_needs", "1"],
+    ["set-option", "-t", "pi-agent-hub-api", "@pi_hub_needs", "1"],
   ]);
 });
 
@@ -406,11 +444,17 @@ test("currentTmuxSession reads and trims the current tmux session", async () => 
   assert.deepEqual(exec.calls, [{ command: "tmux", args: ["display-message", "-p", "#{session_name}"] }]);
 });
 
-test("currentTmuxClient reads and trims the current tmux client", async () => {
-  const exec = fakeTmux(() => ({ stdout: "/dev/ttys011\n", stderr: "" }));
+test("currentTmuxContext reads the session, client and client size in one call", async () => {
+  const exec = fakeTmux(() => ({ stdout: "/dev/ttys011\t160 60\t control \n", stderr: "" }));
 
-  await assert.equal(await currentTmuxClient(exec), "/dev/ttys011");
-  assert.deepEqual(exec.calls, [{ command: "tmux", args: ["display-message", "-p", "#{client_name}"] }]);
+  assert.deepEqual(await currentTmuxContext(exec), { session: "control", client: "/dev/ttys011", size: { width: 160, height: 60 } });
+  assert.deepEqual(exec.calls, [{ command: "tmux", args: ["display-message", "-p", "#{client_name}\t#{client_width} #{client_height}\t#{session_name}"] }]);
+  // A tab inside the session name stays in the name.
+  assert.equal((await currentTmuxContext(fakeTmux(() => ({ stdout: "/dev/ttys011\t160 60\tcon\ttrol\n", stderr: "" })))).session, "con\ttrol");
+  // No size is not an error: pre-sizing is optional.
+  assert.deepEqual(await currentTmuxContext(fakeTmux(() => ({ stdout: "/dev/ttys011\t \tcontrol\n", stderr: "" }))), { session: "control", client: "/dev/ttys011" });
+  await assert.rejects(currentTmuxContext(fakeTmux(() => ({ stdout: "\t160 60\tcontrol\n", stderr: "" }))), /current client is empty/);
+  await assert.rejects(currentTmuxContext(fakeTmux(() => ({ stdout: "/dev/ttys011\t160 60\t\n", stderr: "" }))), /current session is empty/);
 });
 
 test("sidebar bindings deliver guarded spatial and return intents to the exact cockpit pane then restore prior bindings", async () => {
@@ -606,9 +650,7 @@ test("switchClientWithReturn installs return binding then switches client", asyn
   const stateDir = await mkdtemp(join(tmpdir(), "pi-agent-hub-return-"));
   const exec = fakeTmux((call) => {
     const subcommand = call.args[0];
-    if (subcommand === "display-message" && call.args[2] === "#{session_name}") return { stdout: "control\n", stderr: "" };
-    if (subcommand === "display-message" && call.args[2] === "#{client_name}") return { stdout: "/dev/ttys011\n", stderr: "" };
-    if (subcommand === "display-message" && call.args[2] === "-c") return { stdout: "160 60\n", stderr: "" };
+    if (subcommand === "display-message") return { stdout: "/dev/ttys011\t160 60\tcontrol\n", stderr: "" };
     if (subcommand === "list-keys") return rootTable("bind-key -T root C-q send-prefix", "bind-key -T root M-x copy-mode");
     return { stdout: "", stderr: "" };
   });
@@ -617,11 +659,9 @@ test("switchClientWithReturn installs return binding then switches client", asyn
   assert.equal(await readFile(join(stateDir, "previous.tmux"), "utf8"), "bind-key -T root C-q send-prefix\n");
 
   assert.deepEqual(exec.calls.map((call) => call.args[0] === "bind-key" ? call.args.slice(0, 4) : call.args), [
-    ["display-message", "-p", "#{session_name}"],
-    ["display-message", "-p", "#{client_name}"],
+    ["display-message", "-p", "#{client_name}\t#{client_width} #{client_height}\t#{session_name}"],
     ["list-keys", "-T", "root"],
     ["bind-key", "-n", "C-q", "run-shell"],
-    ["display-message", "-p", "-c", "/dev/ttys011", "#{client_width} #{client_height}"],
     ["resize-window", "-t", "pi-agent-hub-target", "-x", "160", "-y", "59"],
     ["switch-client", "-c", "/dev/ttys011", "-t", "pi-agent-hub-target"],
     ["set-option", "-w", "-t", "pi-agent-hub-target", "window-size", "latest"],
@@ -642,8 +682,7 @@ test("switchClientWithReturn installs rename action binding when requested", asy
   const stateDir = await mkdtemp(join(tmpdir(), "pi-agent-hub-return-"));
   const exec = fakeTmux((call) => {
     const subcommand = call.args[0];
-    if (subcommand === "display-message" && call.args[2] === "#{session_name}") return { stdout: "control\n", stderr: "" };
-    if (subcommand === "display-message" && call.args[2] === "#{client_name}") return { stdout: "/dev/ttys011\n", stderr: "" };
+    if (subcommand === "display-message") return { stdout: "/dev/ttys011\t\tcontrol\n", stderr: "" };
     if (subcommand === "list-keys") return { stdout: "", stderr: "" };
     return { stdout: "", stderr: "" };
   });
@@ -668,8 +707,7 @@ test("switchClientWithReturn installs a forwarding next-request binding and rest
   const stateDir = await mkdtemp(join(tmpdir(), "pi-agent-hub-return-"));
   const exec = fakeTmux((call) => {
     const subcommand = call.args[0];
-    if (subcommand === "display-message" && call.args[2] === "#{session_name}") return { stdout: "control\n", stderr: "" };
-    if (subcommand === "display-message" && call.args[2] === "#{client_name}") return { stdout: "/dev/ttys011\n", stderr: "" };
+    if (subcommand === "display-message") return { stdout: "/dev/ttys011\t\tcontrol\n", stderr: "" };
     if (subcommand === "list-keys") return rootTable("bind-key -r -T root M-w copy-mode");
     return { stdout: "", stderr: "" };
   });
@@ -700,8 +738,7 @@ test("switchClientWithReturn makes the status-bar return hint clickable and keep
   const stateDir = await mkdtemp(join(tmpdir(), "pi-agent-hub-return-"));
   const exec = fakeTmux((call) => {
     const subcommand = call.args[0];
-    if (subcommand === "display-message" && call.args[2] === "#{session_name}") return { stdout: "control\n", stderr: "" };
-    if (subcommand === "display-message" && call.args[2] === "#{client_name}") return { stdout: "/dev/ttys011\n", stderr: "" };
+    if (subcommand === "display-message") return { stdout: "/dev/ttys011\t\tcontrol\n", stderr: "" };
     if (subcommand === "list-keys") return rootTable("bind-key    -T root MouseDown1StatusLeft      select-window -t =", "bind-key -T root MouseDown1Status select-window -t =");
     return { stdout: "", stderr: "" };
   });
@@ -727,8 +764,7 @@ test("managed status bar marks the return hint as a click range", async () => {
 test("switchClientWithReturn can self-heal a missing return session before cleanup", async () => {
   const stateDir = await mkdtemp(join(tmpdir(), "pi-agent-hub-return-"));
   const exec = fakeTmux((call) => {
-    if (call.args[0] === "display-message" && call.args[2] === "#{session_name}") return { stdout: "pi-agent-hub-dashboard\n", stderr: "" };
-    if (call.args[0] === "display-message" && call.args[2] === "#{client_name}") return { stdout: "/dev/ttys011\n", stderr: "" };
+    if (call.args[0] === "display-message") return { stdout: "/dev/ttys011\t\tpi-agent-hub-dashboard\n", stderr: "" };
     if (call.args[0] === "list-keys") return { stdout: "", stderr: "" };
     return { stdout: "", stderr: "" };
   });
@@ -757,8 +793,7 @@ test("switchClientWithReturn can self-heal a missing return session before clean
 test("switchClientWithReturn handles absent previous binding", async () => {
   const stateDir = await mkdtemp(join(tmpdir(), "pi-agent-hub-return-"));
   const exec = fakeTmux((call) => {
-    if (call.args[0] === "display-message" && call.args[2] === "#{session_name}") return { stdout: "control\n", stderr: "" };
-    if (call.args[0] === "display-message" && call.args[2] === "#{client_name}") return { stdout: "/dev/ttys011\n", stderr: "" };
+    if (call.args[0] === "display-message") return { stdout: "/dev/ttys011\t\tcontrol\n", stderr: "" };
     if (call.args[0] === "list-keys") return rootTable("bind-key -T root C-qq send-prefix");
     return { stdout: "", stderr: "" };
   });
@@ -773,8 +808,7 @@ test("switchClientWithReturn handles absent previous binding", async () => {
 test("switchClientWithReturn rethrows unexpected list-keys failures", async () => {
   const stateDir = await mkdtemp(join(tmpdir(), "pi-agent-hub-return-"));
   const exec = fakeTmux((call) => {
-    if (call.args[0] === "display-message" && call.args[2] === "#{session_name}") return { stdout: "control\n", stderr: "" };
-    if (call.args[0] === "display-message" && call.args[2] === "#{client_name}") return { stdout: "/dev/ttys011\n", stderr: "" };
+    if (call.args[0] === "display-message") return { stdout: "/dev/ttys011\t\tcontrol\n", stderr: "" };
     if (call.args[0] === "list-keys") throw new Error("tmux server unavailable");
     return { stdout: "", stderr: "" };
   });
@@ -788,9 +822,7 @@ test("switchClientWithReturn rethrows unexpected list-keys failures", async () =
 test("switchClientWithReturn resets target sizing and restores binding when switch fails after bind", async () => {
   const stateDir = await mkdtemp(join(tmpdir(), "pi-agent-hub-return-"));
   const exec = fakeTmux((call) => {
-    if (call.args[0] === "display-message" && call.args[2] === "#{session_name}") return { stdout: "control\n", stderr: "" };
-    if (call.args[0] === "display-message" && call.args[2] === "#{client_name}") return { stdout: "/dev/ttys011\n", stderr: "" };
-    if (call.args[0] === "display-message" && call.args[2] === "-c") return { stdout: "160 60\n", stderr: "" };
+    if (call.args[0] === "display-message") return { stdout: "/dev/ttys011\t160 60\tcontrol\n", stderr: "" };
     if (call.args[0] === "list-keys") return { stdout: "bind-key -T root C-q send-prefix\n", stderr: "" };
     if (call.args[0] === "switch-client") throw new Error("switch failed");
     return { stdout: "", stderr: "" };
@@ -811,9 +843,7 @@ test("switchClientWithReturn resets target sizing and restores binding when swit
 test("switchClientWithReturn preserves the return binding when the post-switch size reset fails", async () => {
   const stateDir = await mkdtemp(join(tmpdir(), "pi-agent-hub-return-"));
   const exec = fakeTmux((call) => {
-    if (call.args[0] === "display-message" && call.args[2] === "#{session_name}") return { stdout: "control\n", stderr: "" };
-    if (call.args[0] === "display-message" && call.args[2] === "#{client_name}") return { stdout: "/dev/ttys011\n", stderr: "" };
-    if (call.args[0] === "display-message" && call.args[2] === "-c") return { stdout: "160 60\n", stderr: "" };
+    if (call.args[0] === "display-message") return { stdout: "/dev/ttys011\t160 60\tcontrol\n", stderr: "" };
     if (call.args[0] === "list-keys") return { stdout: "bind-key -T root C-q send-prefix\n", stderr: "" };
     if (call.args[0] === "set-option") throw new Error("reset failed");
     return { stdout: "", stderr: "" };
@@ -904,8 +934,7 @@ test("switchClientWithReturn restores stale active binding before rebinding", as
     restorePath: previousPath,
   }));
   const exec = fakeTmux((call) => {
-    if (call.args[0] === "display-message" && call.args[2] === "#{session_name}") return { stdout: "control\n", stderr: "" };
-    if (call.args[0] === "display-message" && call.args[2] === "#{client_name}") return { stdout: "/dev/ttys011\n", stderr: "" };
+    if (call.args[0] === "display-message") return { stdout: "/dev/ttys011\t\tcontrol\n", stderr: "" };
     if (call.args[0] === "list-keys") return { stdout: "", stderr: "" };
     return { stdout: "", stderr: "" };
   });
@@ -955,8 +984,7 @@ async function twoClientHandoff() {
   const stateDir = await mkdtemp(join(tmpdir(), "pi-agent-hub-return-"));
   let bound = false;
   const exec = fakeTmux((call) => {
-    if (call.args[0] === "display-message" && call.args[2] === "#{session_name}") return { stdout: "pi-agent-hub\n", stderr: "" };
-    if (call.args[0] === "display-message" && call.args[2] === "#{client_name}") return { stdout: "/dev/ttysB\n", stderr: "" };
+    if (call.args[0] === "display-message") return { stdout: "/dev/ttysB\t\tpi-agent-hub\n", stderr: "" };
     if (call.args[0] === "list-keys") {
       return rootTable(...["C-q", "M-r", "M-w", "MouseDown1Status"].map((key) => bound ? `bind-key -T root ${key} run-shell hub` : `bind-key -T root ${key} display-message user-${key}`));
     }
