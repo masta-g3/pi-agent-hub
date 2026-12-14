@@ -46,7 +46,7 @@ test("inbox cards retain separate task and request at every approved width", () 
     const stripe = width >= 100 ? "" : "▌";
     const task = lines.findIndex(line => line.includes("Taller fleet cards"));
     const request = lines.findIndex(line => new RegExp(`^${stripe} +ASK {6}Choose the boundary`).test(line));
-    assert.ok(task >= 0 && request > task, `${width}:\n${layout.lines.map(stripAnsi).join("\n")}`);
+    assert.ok(request >= 0 && task > request, `${width}:\n${layout.lines.map(stripAnsi).join("\n")}`);
     assert.match(lines[0]!, new RegExp(`^${stripe} +\\? Dashboard UI polish`));
     const metadata = lines[1]!;
     if (width >= 60) assert.match(metadata, new RegExp(`^${stripe} +hub-repo ⎇ feat/taller-cards`));
@@ -88,7 +88,10 @@ test("selected pending questionnaires keep the producer header and fit only the 
     const request = card.findIndex(line => /^▌? +ASK +Scope · Should/.test(line));
     assert.ok(request > 0, layout.lines.map(stripAnsi).join("\n"));
     assert.match(card[request + 1]!, /^▌? +\S/);
-    assert.ok(layout.lines.some(line => /ASK +Choose the/.test(stripAnsi(line))), "unselected module retains its producer attention text");
+    assert.ok(layout.lines.some((line, index) => {
+      const target = layout.rowTargets[index];
+      return target?.kind === "session" && target.id === "other" && /\? Choose the/.test(stripAnsi(line));
+    }), "unselected module retains its producer attention text");
     assert.equal(model.sections[0]!.sessionsTotal, 2);
   }
   const model = buildRenderModel({ sessions: [{ ...asking, context: undefined }], selectedId: asking.id, width: 60, height: 30,

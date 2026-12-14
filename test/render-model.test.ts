@@ -77,7 +77,7 @@ test("empty coaching keeps its create and return actions at short heights", () =
   });
   const rendered = renderSessions(model, darkTheme);
   const text = stripAnsi(rendered.lines.join("\n"));
-  assert.match(text, /NEEDS YOU/);
+  assert.match(text, /FOR YOU/);
   assert.match(text, /create the first managed Pi session/);
   assert.match(text, /Ctrl\+Q Return/);
   assert.equal(rendered.lines.length, 8);
@@ -87,7 +87,7 @@ test("empty coaching keeps its create and return actions at short heights", () =
     cockpitOnboarding: { cohort: "new", phase: "learning" },
   }), darkTheme).lines.join("\n"));
   assert.match(roomier, /HEALTH/);
-  assert.match(roomier, /ACTIVE/);
+  assert.match(roomier, /WORKING/);
   assert.match(roomier, /create the first managed Pi session/);
 });
 
@@ -129,7 +129,7 @@ test("existing-user release cue stays below real attention and survives an empty
     if (sessions.length) {
       const lines = text.split("\n");
       assert.ok(lines.findIndex((line) => line.includes("Needs")) < lines.findIndex((line) => line.includes("NEW DAILY LOOP")));
-      assert.ok(lines.findIndex((line) => line.includes("NEW DAILY LOOP")) < lines.findIndex((line) => /^ [─▸]─ ACTIVE/.test(line)));
+      assert.ok(lines.findIndex((line) => line.includes("NEW DAILY LOOP")) < lines.findIndex((line) => /^ [─▸]─ WORKING/.test(line)));
     }
   }
 });
@@ -495,11 +495,11 @@ test("fleet headings and rows carry no gutter tones", () => {
   const lines = renderSessions(buildRenderModel({ sessions: [needs, quiet], selectedId: "quiet", width: 120 }), theme).lines;
   // The attention cap and tree gutters belong to the board; fleet rows carry neither.
   assert.ok(!lines.some((line) => line.includes(styleToken(theme, "warning", "│")) || line.includes(styleToken(theme, "border", "│"))));
-  assert.match(lines.map(stripAnsi).find((line) => line.includes(" NEEDS YOU 1 ")) ?? "", /^ ── NEEDS YOU 1 /);
+  assert.match(lines.map(stripAnsi).find((line) => line.includes(" FOR YOU 1 ")) ?? "", /^ ── FOR YOU 1 /);
 
   const active = { ...session("active", "app", "running", "Active"), context: { version: 1 as const, updatedAt: 2, ticket: { id: "active-001", subtitle: "Active context" } } };
-  const clipped = renderSessions(buildRenderModel({ sessions: [needs, active, quiet], selectedId: "active", width: 100, height: 14 })).lines.map(stripAnsi);
-  assert.match(clipped.find((line) => line.includes(" NEEDS YOU 1 ")) ?? "", /^ ── NEEDS YOU 1 /);
+  const clipped = renderSessions(buildRenderModel({ sessions: [needs, active, quiet], selectedId: "active", width: 100, height: 8 })).lines.map(stripAnsi);
+  assert.match(clipped.find((line) => line.includes(" FOR YOU 1 ")) ?? "", /^ ── FOR YOU 1 /);
   const denseNeeds = clipped.find((line) => line.includes("Needs")) ?? "";
   assert.match(denseNeeds, /\? Needs/);
   assert.doesNotMatch(denseNeeds, /[│└]   \? Needs/, "a one-line tree has no rich gutter");
@@ -528,7 +528,7 @@ test("hidden child requests lead right-aligned parent signals and tier totals", 
   const worker = { ...session("worker", "app", "running", "Worker"), kind: "subagent" as const, parentId: "parent" };
   const collapsedLayout = renderSessions(buildRenderModel({ sessions: [parent, request, worker], selectedId: "parent", width: 160, now: 8 * 60_000 + 1 }));
   const collapsed = collapsedLayout.lines.map(stripAnsi);
-  assert.match(collapsed.find((line) => line.includes(" ACTIVE 1 ")) ?? "", /ACTIVE 1 ─+ \?1 child/);
+  assert.match(collapsed.find((line) => line.includes(" WORKING 1 ")) ?? "", /WORKING 1 ─+ \?1 child/);
   const roster = rosterRowsOf(collapsedLayout);
   const collapsedModule = roster.filter((_, index) => {
     const target = collapsedLayout.rowTargets[index];
@@ -1359,7 +1359,7 @@ test("project view defaults to cockpit tiers with Backlog as row metadata", () =
   const model = buildRenderModel({ sessions: [session("a", "default", "idle"), backlog], width: 120 });
   const rendered = renderSessions(model).lines.map(stripAnsi).join("\n");
   assert.deepEqual(model.sections.map((section) => section.key), ["quiet"]);
-  assert.match(rendered, /QUIET/);
+  assert.match(rendered, /RESTING/);
   assert.match(rendered, /\[experiments\] bk.*backlog/);
   assert.doesNotMatch(rendered, /view lanes|── BACKLOG/);
 });
@@ -1381,7 +1381,7 @@ test("grouping order and status counts", () => {
     ["quiet", { running: 0, waiting: 1, idle: 1, error: 0, stopped: 0 }],
   ]);
   const rendered = renderSessions(model).lines.map(stripAnsi).join("\n");
-  assert.match(rendered, /HEALTH[\s\S]*× e {3}default[\s\S]*QUIET[\s\S]*◐ a {3}default[\s\S]*○ b {3}work/);
+  assert.match(rendered, /HEALTH[\s\S]*× e {3}default[\s\S]*RESTING[\s\S]*◐ a {3}default[\s\S]*○ b {3}work/);
   assert.doesNotMatch(rendered, /1 waiting · 1 error/);
 });
 
@@ -1401,7 +1401,7 @@ test("rows sort across groups without inferring attention from waiting", () => {
   assert.equal(rows.find((row) => row.id === "work-waiting")?.needsAttention, false);
 
   const rendered = renderSessions(buildRenderModel({ sessions, width: 40 })).lines.map(stripAnsi).join("\\n");
-  assert.match(rendered, /QUIET/);
+  assert.match(rendered, /RESTING/);
   assert.match(rendered, /default-waiting {3}default/);
   assert.doesNotMatch(rendered, /default.*◐1/);
 });
@@ -1420,7 +1420,7 @@ test("cockpit flattens groups into row tags and keeps Archived chronological", (
   assert.match(model.footer, /: All actions/);
 
   const rendered = renderSessions(model).lines.map(stripAnsi).join("\n");
-  assert.match(rendered, /QUIET/);
+  assert.match(rendered, /RESTING/);
   assert.match(rendered, /backlog[\s\S]*default/);
   assert.match(rendered, /ARCHIVED/);
   assert.doesNotMatch(rendered, /── BACKLOG|\[exp/);
@@ -1490,7 +1490,7 @@ test("late-created descendants inherit Archived presentation and stay out of the
 
 test("single-tier dashboards keep the cockpit tier visible", () => {
   const model = buildRenderModel({ sessions: [session("a", "default", "idle")], width: 120 });
-  assert.match(renderSessions(model).lines.join("\n"), /QUIET/);
+  assert.match(renderSessions(model).lines.join("\n"), /RESTING/);
 });
 
 test("session order puts unread waiting before running and idle rows", () => {
@@ -1783,13 +1783,13 @@ test("cockpit tier headers keep a shared title column", () => {
     { ...session("archived", "default", "stopped", "archived"), bucket: "archived" as const, bucketChangedAt: 1 },
   ];
   const lines = renderSessions(buildRenderModel({ sessions, width: 100 })).lines.map(stripAnsi);
-  const active = lines.find((line) => /^ [─▸]─ ACTIVE/.test(line)) ?? "";
-  const quiet = lines.find((line) => /^ [─▸]─ QUIET/.test(line)) ?? "";
+  const active = lines.find((line) => /^ [─▸]─ WORKING/.test(line)) ?? "";
+  const quiet = lines.find((line) => /^ [─▸]─ RESTING/.test(line)) ?? "";
   const archived = lines.find((line) => /^ [─▸]─ ARCHIVED/.test(line)) ?? "";
-  assert.equal(active.indexOf("ACTIVE"), quiet.indexOf("QUIET"));
-  assert.equal(active.indexOf("ACTIVE"), archived.indexOf("ARCHIVED"));
-  assert.match(active, /^ ── ACTIVE/);
-  assert.match(quiet, /^ ── QUIET/);
+  assert.equal(active.indexOf("WORKING"), quiet.indexOf("RESTING"));
+  assert.equal(active.indexOf("WORKING"), archived.indexOf("ARCHIVED"));
+  assert.match(active, /^ ── WORKING/);
+  assert.match(quiet, /^ ── RESTING/);
   assert.match(archived, /^ ── ARCHIVED/);
 });
 
@@ -1812,7 +1812,7 @@ test("synthetic section selection keeps sidebar geometry stable", () => {
   const pinnedHeaderLayout = renderSessions(pinnedHeader);
   const lineIndex = (layout: ReturnType<typeof renderSessions>, text: string) => layout.lines.findIndex((line) => stripAnsi(line).includes(text));
 
-  assert.equal(lineIndex(pinnedHeaderLayout, "QUIET"), lineIndex(pinnedLayout, "QUIET"));
+  assert.equal(lineIndex(pinnedHeaderLayout, "RESTING"), lineIndex(pinnedLayout, "RESTING"));
   assert.equal(pinnedHeaderLayout.lines.length, pinnedLayout.lines.length);
 });
 
@@ -1970,11 +1970,11 @@ test("narrow group badges prioritize a readable title", () => {
   const index = layout.rowTargets.findIndex((target) => target?.kind === "session" && target.id === "parent");
   const row = stripAnsi(layout.lines[index] ?? "");
 
-  assert.match(row, /Authorit/);
-  // The whole title outranks the group, which shows beside it only when it fits; the status sits under it.
+  assert.match(row, /\? .*Review this .*⧉3/);
+  // The request leads; its identity line gives space to the full session title before the group.
   assert.doesNotMatch(row, /engineering-x/);
   const status = layout.lines.filter((_, lineIndex) => layout.rowTargets[lineIndex]?.kind === "session-continuation").map(stripAnsi).join("\n");
-  assert.match(status, /ASK {6}Review this/);
+  assert.match(status, /Authoritative title/);
   assert.equal(visibleWidth(row), 40);
 });
 
@@ -2167,8 +2167,9 @@ test("generic attention is gated to waiting/idle and stays searchable on its own
   assert.doesNotMatch(output, /⚑ (?:● )?\[agents\] running|! (?:- )?\[agents\] stopped/);
 
   const projectCompact = renderSessions(buildRenderModel({ sessions, grouping: "project", width: 80 }), darkTheme).lines.map(stripAnsi).join("\n");
-  assert.match(projectCompact, /⚑ ready +agents/);
-  assert.match(projectCompact, /\? question +agents/);
+  assert.match(projectCompact, /⚑ Ready for review +EX\s+ready · agents/);
+  assert.match(projectCompact, /\? Choose rollout order +EX\s+▌ +question · agents/);
+  assert.doesNotMatch(projectCompact, /Must stay hidden/);
 
   const parent = { ...session("parent", "agents", "waiting"), workflow: WORKFLOW };
   const child = { ...session("child", "agents", "waiting"), kind: "subagent" as const, parentId: "parent", agentName: "worker", context: attention("blocked", "Needs sandbox access") };
@@ -2232,7 +2233,7 @@ test("action workspace keeps only positive decision content across responsive wi
     const layout = renderSessions(model, darkTheme);
     const text = cardRowsOf(layout).join("\n");
     // At 40 columns the request wraps after its first words, so the check names only those.
-    const positions = ["Package the macOS release", "Approve the package", "Execute · step 2 of 5", "LIVE DETAILS", "Enter Open"].map((label) => text.indexOf(label));
+    const positions = ["Approve the package", "Package the macOS release", "Execute · step 2 of 5", "LIVE DETAILS", "Enter Open"].map((label) => text.indexOf(label));
     assert.match(text.replace(/\s+▌?\s*/gu, " "), /Approve the package rollout\?/, `${width}: the whole request`);
     assert.ok(positions.every((position) => position >= 0), `${width}: ${positions.join(",")}`);
     assert.deepEqual([...positions].sort((a, b) => a - b), positions, `${width}: content order`);
@@ -2273,6 +2274,17 @@ test("workspace evidence preserves workflow provenance without duplicating Expla
   assert.doesNotMatch(text, /running; owner is running/);
 });
 
+test("render projection carries outcome and evidence without replacing identity", () => {
+  const row: RuntimeSession = {
+    ...session("api", "default", "waiting", "Workflow Models"), piSessionId: "models-pi",
+    context: { version: 1, updatedAt: 20_000, attention: { requestId: "r1", kind: "ready", title: "Post writers updated to GPT-6.3 Astra", text: "Full handoff", artifact: "config/models.py" } },
+  };
+  const rendered = modelRows(buildRenderModel({ sessions: [row], width: 120, now: 30_000 }))[0]!;
+  assert.equal(rendered.title, "Workflow Models");
+  assert.equal(rendered.attention?.title, "Post writers updated to GPT-6.3 Astra");
+  assert.deepEqual(rendered.evidence && { kind: rendered.evidence.kind, label: rendered.evidence.label }, { kind: "file", label: "config/models.py" });
+});
+
 test("attention-only context shows the request without provenance narration", () => {
   const now = 30_000;
   const selected = {
@@ -2280,7 +2292,8 @@ test("attention-only context shows the request without provenance narration", ()
     context: { version: 1 as const, updatedAt: 20_000, attention: { kind: "question" as const, text: "Choose the rollout" } },
   };
   const text = renderSessions(workspaceModel({ sessions: [selected], selectedId: "api", width: 160, now })).lines.map(stripAnsi).join("\n");
-  assert.match(text, /▌ +ASK {6}Choose the rollout/);
+  assert.match(text, /▌ +\? Choose the rollout/);
+  assert.match(text, /ASK {6}Choose the rollout/);
   assert.doesNotMatch(text, /producer|CONTEXT|no explicit request|RECOMMENDED/);
 });
 
@@ -2375,7 +2388,8 @@ test("generic context and producer attention define canonical parent hierarchy",
   assert.doesNotMatch(output, /Reviewing implementation/);
   assert.doesNotMatch(output, /ticket:/);
   assert.doesNotMatch(output, /Use one generic[\s\S]*contract/);
-  assert.match(output, /▌ +ASK {6}Choose the rollout order/);
+  assert.match(output, /▌ +\? Choose the rollout order/);
+  assert.match(output, /ASK {6}Choose the rollout order/);
   assert.doesNotMatch(output, /CONTEXT|bounded producer|producer context/);
 });
 
@@ -2422,9 +2436,8 @@ test("adaptive cockpit uses full parents, micro children, and single lifecycle r
   const roster = rosterRowsOf(layout).join("\n");
   const card = cardRowsOf(layout).join("\n");
 
-  assert.match(roster, /▌ +▾ \? Release decision ↳1/);
-  // Beside the card the list's request reads whole while rows allow.
-  assert.match(roster, /▌ +ASK {6}Use the approved card hierarchy\?/);
+  assert.match(roster, /▌ +▾ \? Use the approved card hierarchy\? ↳1/);
+  assert.match(roster, /▌ +Release decision · agents/);
   assert.match(card, /ASK {6}Use the approved card hierarchy\?/);
   assert.doesNotMatch(text, /#cockpit-008/);
   // The roster module and the side pane card each name the group once.

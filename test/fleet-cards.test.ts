@@ -106,6 +106,36 @@ const open = session("open", {
   lens: { doing: "Editing src/limits.ts", stages: [{ label: "explore", state: "done" }, { label: "change", state: "active" }, { label: "verify", state: "pending" }] },
 });
 
+test("the default workspace leads with a handoff outcome and keeps session identity quieter", () => {
+  const handoff = session("handoff", {
+    title: "Workflow Models", group: "llmpedia_social", status: "waiting", piSessionId: "pi-handoff",
+    context: { version: 1, updatedAt: NOW, attention: {
+      kind: "ready", requestId: "r1", title: "Post writers updated to GPT-6.3 Astra",
+      text: "Updated Social Agent and Paper Post defaults.", recommendation: "Review changes before committing.", artifact: "config/models.py",
+    } },
+  });
+  const rendered = render([handoff], { width: 126, height: 40 });
+  assert.match(cardTitle(rendered), /Post writers updated to GPT-6\.3 Astra/);
+  assert.doesNotMatch(cardTitle(rendered), /Workflow Models/);
+  assert.match(rendered.pane!.join("\n"), /Workflow Models.*llmpedia_social/);
+  const card = cardLines(rendered, handoff.id).join("\n");
+  assert.match(card, /Updated Social Agent and Paper Post defaults/);
+  assert.equal((card.match(/Post writers updated to GPT-6\.3 Astra/g) ?? []).length, 0, card);
+});
+
+test("running, resting, and archived workspaces show activity, last outcome, and closure", () => {
+  const running = session("running", { title: "Pi Hub UI", lens: { doing: "Proposed a request queue counter" } });
+  const resting = session("resting", { title: "Data Quality Review", status: "idle", context: { version: 1, updatedAt: NOW,
+    attention: { kind: "ready", requestId: "old", title: "Validation report completed", text: "All targeted checks passed." } }, dismissedRequestId: "old" });
+  const archived = session("archived", { title: "Old rollout", status: "stopped", bucket: "archived", bucketChangedAt: NOW, closure: "done",
+    context: { version: 1, updatedAt: NOW, attention: { kind: "ready", requestId: "closed", title: "Rollout completed", text: "Deployment finished." } }, dismissedRequestId: "closed" });
+  assert.match(cardLines(render([running]), running.id).join("\n"), /DOING +Proposed a request queue counter/);
+  assert.match(cardLines(render([resting]), resting.id).join("\n"), /LAST +Validation report completed/);
+  const archivedCard = cardLines(render([archived]), archived.id).join("\n");
+  assert.match(archivedCard, /Closed · Done/);
+  assert.match(archivedCard, /Rollout completed/);
+});
+
 test("lens-only cards render GOAL, a rail-free WHERE with the stages, then DOING, without old notes", () => {
   const card = cardLines(render([open]), "open").join("\n");
   assert.match(card, /GOAL {5}Debug provider limits[\s\S]*WHERE {4}explore✓ change◉ verify·[\s\S]*DOING {4}Editing src\/limits.ts/);
@@ -135,14 +165,15 @@ test("open Answer and Reply panels drop GOAL with suppressed progress fields", (
   }
 });
 
-test("quiet open roster uses GOAL as its final TASK fallback, with notes taking precedence", () => {
+test("resting rows keep goals and progress in the selected card", () => {
   const quiet = { ...open, status: "idle" as const, lens: undefined, context: { version: 1 as const, updatedAt: NOW, progress: { goal: "Debug provider limits", updatedAt: NOW } } };
   for (const width of [60, 100, 160]) {
     const rendered = render([session("selected", { status: "idle" }), quiet], { width });
-    assert.match(cardLines(rendered, "open").join("\n"), /TASK {5}Debug provider limits/);
+    assert.deepEqual(cardLines(rendered, "open"), []);
+    assert.match(cardLines(render([quiet], { width }), "open").join("\n"), /GOAL {5}Debug provider limits/);
   }
   const withDone = { ...quiet, context: { ...quiet.context, progress: { ...quiet.context.progress, done: "Read limits" } } };
-  assert.match(cardLines(render([session("selected"), withDone]), "open").join("\n"), /DONE {5}Read limits/);
+  assert.match(cardLines(render([withDone]), "open").join("\n"), /DONE {5}Read limits/);
 });
 
 test("open card labels and stages fit narrow terminals", () => {
@@ -427,21 +458,17 @@ test("narrow and pinned views carry a differing repo name on the metadata line",
 
 const longRequest = "Review complete with three findings fixed in the renderer, two tests added for the phone layout, and one open question about keycap spacing";
 
-test("unselected requests read whole beside the card while rows allow, and in one line below 100 columns", () => {
+test("unselected requests use outcome, identity and one cue, then collapse to identity when rows run short", () => {
   const asking = session("asking", { status: "waiting", context: { version: 1, updatedAt: NOW,
     attention: { kind: "ready", requestId: "r", text: longRequest, recommendation: "Run reflect next" } } });
-  for (const width of [100, 160]) {
-    const card = cardLines(render([session("selected"), asking], { width, height: 40 }), "asking");
-    const text = card.join(" ").replace(/\s+/g, " ");
-    assert.match(card[0]!, /RDY {6}Review complete/);
-    assert.ok(text.includes("keycap spacing") && text.includes("→ Run reflect next"), `${width}:\n${card.join("\n")}`);
-    // Continuation lines hang under the request text, not under the label.
-    assert.equal(card[1]!.search(/\S/), card[0]!.indexOf("Review"), `${width}:\n${card.join("\n")}`);
+  for (const width of [60, 100, 160]) {
+    const rendered = render([session("selected"), asking], { width, height: 40 });
+    assert.match(titleLine(rendered, "asking"), /Review complete/);
+    const card = cardLines(rendered, "asking");
+    assert.match(card[0]!, /Session asking · cards/);
+    assert.match(card[1]!, /→ Run reflect next/);
+    assert.doesNotMatch([titleLine(rendered, "asking"), ...card].join("\n"), /keycap spacing/);
   }
-  // Below 100 columns the docked list keeps one status line; the card below it has the rest.
-  const narrow = cardLines(render([session("selected"), asking], { width: 60, height: 40 }), "asking");
-  assert.equal(narrow.length, 1, narrow.join("\n"));
-  assert.match(narrow[0]!, /RDY {6}Review complete.*…$/);
   // Selected, the card carries the whole request and its recommendation.
   const selected = cardLines(render([asking, session("other")], { width: 160, height: 40 }), "asking");
   const text = selected.join(" ").replace(/\s+/g, " ");
@@ -475,10 +502,8 @@ test("quiet modules show where a paused agent stopped", () => {
   const quiet = session("quiet", { status: "idle", workflow: rich.workflow });
   const rendered = render([session("selected", { status: "idle" }), quiet], { width: 160 });
   const card = cardLines(rendered, "quiet");
-  // A paused agent keeps its step's nodes, which name the step.
-  assert.deepEqual(card.length, 1, card.join("\n"));
-  assert.match(card[0]!, /EXECUTE {2}✓ ◉ 2 pass 2 ·· *$/);
-  assert.match(titleLine(rendered, "quiet"), /cards +now$/);
+  assert.deepEqual(card, []);
+  assert.match(titleLine(rendered, "quiet"), /cards +EX +now$/);
   // Selected, the card carries the WHERE line and the step's nodes.
   const selected = cardLines(render([quiet, session("other", { status: "idle" })], { width: 160 }), "quiet");
   assert.ok(selected.some((line) => /WHERE {4}PL✓ EX◉ RV· {2}▰{3}▱{5} 3\/8$/.test(line)), selected.join("\n"));

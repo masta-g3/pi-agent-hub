@@ -4,7 +4,7 @@
 
 `pi-agent-hub` is a small Pi-native dashboard for supervising long-lived coding agents from one session list. It makes the daily agent workflow calm, visible, keyboard-fast, and recoverable while staying close to Pi. Agents ask questions, hand off results, report blockers, and get replies on their cards.
 
-The daily loop is `]` Next request, `Tab` Answer or `p` Reply, then `]` again. `Enter` opens Pi, `i` toggles Details, and `Alt+W` opens the next request from inside Pi. Pins and follow view are opt-in for hands-on work. Pi runs the agents; tmux keeps them alive. Hub also organizes sessions and attaches project-local Skills and MCP.
+The daily loop is `]` Next request, `V` to inspect a file or website when offered, `Tab` Answer or `p` Reply, then `]` again. Inspecting a handoff is separate from opening the session or marking it read. `Enter` opens Pi, `i` toggles Details, and `Alt+W` opens the next request from inside Pi. Pins and follow view are opt-in for hands-on work. Pi runs the agents; tmux keeps them alive. Hub also organizes sessions and attaches project-local Skills and MCP.
 
 ## Target user
 

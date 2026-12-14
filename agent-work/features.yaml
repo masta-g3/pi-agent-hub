@@ -2827,3 +2827,13 @@
   created_at: '2026-12-08'
   references:
   - agent-work/decks/arch-selected-card.html
+- id: cockpit-015
+  status: done
+  title: Control Room
+  subtitle: Review outcomes across terminal and web
+  description: Hub foregrounds agent outcomes and opens the relevant review, verification
+    or response workspace while keeping live sessions accessible.
+  priority: 2
+  created_at: '2026-12-11'
+  plan_file: agent-work/history/20261213_cockpit-015_control_room.md
+  completed_at: '2026-12-13'

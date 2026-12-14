@@ -1,4 +1,63 @@
-import type { SessionAction, SessionActivity, SessionAttention } from "./types.js";
+import { createHash } from "node:crypto";
+import type { RuntimeSession, SessionAction, SessionActivity, SessionAttention } from "./types.js";
+import { visibleAttention } from "./unread.js";
+
+export interface HandoffEvidence {
+  kind: "file" | "site";
+  token: string;
+  label: string;
+}
+
+/** The producer's short outcome when present, else the complete request text. */
+export function outcomeHeadline(attention: SessionAttention): string {
+  return attention.title?.trim() || attention.text;
+}
+
+/**
+ * Classify explicit evidence on the current visible ready handoff. This does no I/O. The opaque token binds the
+ * complete request and session target so later action code can reject a changed handoff before opening evidence.
+ */
+export function handoffEvidence(session: RuntimeSession): HandoffEvidence | undefined {
+  if (session.kind === "subagent" || !session.piSessionId) return undefined;
+  const attention = visibleAttention(session);
+  const artifact = attention?.artifact?.trim();
+  if (!attention || attention.kind !== "ready" || !attention.requestId || !artifact || artifact !== attention.artifact) return undefined;
+
+  if (/[\p{Cc}\p{Bidi_Control}\\]/u.test(artifact) || artifact.startsWith("//")) return undefined;
+  const site = /^[a-z][a-z0-9+.-]*:/iu.test(artifact);
+  const label = site ? siteHost(artifact) : fileTail(artifact);
+  if (!label) return undefined;
+
+  const token = createHash("sha256").update(JSON.stringify([
+    session.id,
+    session.piSessionId,
+    session.interaction?.instanceId ?? null,
+    session.cwd,
+    attention.requestId,
+    attention.kind,
+    attention.title ?? null,
+    attention.text,
+    attention.recommendation ?? null,
+    attention.artifact,
+  ])).digest("hex").slice(0, 24);
+  return { kind: site ? "site" : "file", token, label };
+}
+
+function siteHost(artifact: string): string | undefined {
+  const authority = /^https?:\/\/([^/?#]+)/iu.exec(artifact)?.[1];
+  if (!authority || authority.includes("@") || /\s/u.test(artifact)) return undefined;
+  let url: URL;
+  try { url = new URL(artifact); } catch { return undefined; }
+  if ((url.protocol !== "http:" && url.protocol !== "https:") || !url.hostname || url.username || url.password) return undefined;
+  return url.host;
+}
+
+function fileTail(artifact: string): string | undefined {
+  const tail = artifact.split("/").pop();
+  if (!tail || tail === "." || tail === "..") return undefined;
+  const pathLike = artifact.includes("/") || /^\.?[^.\s]+\.[A-Za-z0-9][A-Za-z0-9._-]*$/u.test(tail);
+  return pathLike ? artifact.split("/").slice(-2).join("/") : undefined;
+}
 
 /** The facts a list row may lead with, as each front end reads them from its own session shape. */
 export interface RowLeadFacts {

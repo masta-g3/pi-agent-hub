@@ -21,6 +21,8 @@ export interface WebAction {
   skill?: string;
   index?: number;
   send?: string;
+  /** Opaque exact-target evidence binding echoed by evidence routes. */
+  token?: string;
 }
 
 /**
@@ -33,6 +35,7 @@ export const WEB_ACTIONS: readonly { name: string; bridge: boolean }[] = [
   { name: "answer", bridge: true },
   { name: "send", bridge: true },
   { name: "next-skill", bridge: true },
+  { name: "evidence", bridge: false },
   { name: "shortcut", bridge: true },
   { name: "rename", bridge: false },
   { name: "move-group", bridge: false },
@@ -90,9 +93,10 @@ export function actionName(command: Pick<DashboardCommand, "id">, sessionId: str
   const prefix = `action:${sessionId}:`;
   if (!command.id.startsWith(prefix)) return undefined;
   const rest = command.id.slice(prefix.length);
-  // Exact names only; Answer is the one listed action whose id carries a suffix (its bound target).
+  // Exact names only; Answer and Evidence are the listed actions whose ids carry bound target suffixes.
   if (!rest.includes(":")) return rest;
-  return rest.startsWith("answer:") ? "answer" : undefined;
+  if (rest.startsWith("answer:")) return "answer";
+  return /^evidence:[^:]+$/u.test(rest) ? "evidence" : undefined;
 }
 
 const plain = (value: string, limit: number) => boundedText(value.replaceAll(glyphs.ellipsis, "…"), limit) ?? "";
@@ -115,7 +119,7 @@ export function webActions(input: {
     selectedId: session.id,
     interactionState: state,
     configuredShortcuts: input.shortcuts,
-    capabilities: { sendMessage: true, runConfiguredShortcut: true, acknowledge: true, answerQuestion: true, renameSession: true, forkSession: true, restart: true, deleteSession: true },
+    capabilities: { sendMessage: true, runConfiguredShortcut: true, acknowledge: true, answerQuestion: true, evidence: true, renameSession: true, forkSession: true, restart: true, deleteSession: true },
   });
   const byName = new Map<string, DashboardCommand[]>();
   for (const command of commands) {
@@ -135,6 +139,10 @@ export function webActions(input: {
         const index = Number(command.id.split(":")[2]);
         entries.push({ command, extra: { index, send: input.shortcuts[index]!.send } });
       }
+    } else if (name === "evidence") {
+      const command = byName.get(name)?.[0];
+      if (!command) continue;
+      entries.push({ command, extra: { token: command.id.slice(`action:${session.id}:evidence:`.length) } });
     } else {
       const command = byName.get(name)?.[0];
       if (!command) continue;

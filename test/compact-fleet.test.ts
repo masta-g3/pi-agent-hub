@@ -110,7 +110,7 @@ test("dense pinned rows keep hidden requests and the mode beside the title, befo
   for (const fleetGrouping of ["status", "repo"] as const) for (const width of [40, 50, 60]) {
     const rendered = renderSessions(buildRenderModel({ sessions: [owner, ...children], selectedId: "s0", width, height: 24, pinSlots: ["s0"], fleetGrouping }));
     const lines = rendered.lines.map(stripAnsi);
-    if (fleetGrouping === "status") assert.ok(lines.some((line) => line.includes("ACTIVE") && line.includes("?1 child")));
+    if (fleetGrouping === "status") assert.ok(lines.some((line) => line.includes("WORKING") && line.includes("?1 child")));
     const title = lines[titleRow(rendered, "s0")]!.trimEnd();
     // The hidden request and the mode outlive the group, which shows only when the title leaves room.
     assert.match(title, /Subagent effici.*\?1 +FOC$/, title);

@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { readHandoffDiff } from "../app/handoff-diff.js";
 import { interactionTarget } from "../app/session-interaction.js";
 import type { ConversationRead } from "../core/conversation.js";
 import { DELIVERY_UNCONFIRMED, isObject, parseInteractionRequest, sameInteractionTarget, type AnswerInput, type InteractionIdentity, type InteractionTarget, type MessageDelivery, type SessionInteractionState, type SessionModels, type ThinkingLevelName } from "../core/session-interaction.js";
@@ -11,6 +12,7 @@ import type { SessionSection } from "../core/session-bucket.js";
 import type { RuntimeSession, SessionBucket, SessionClosure } from "../core/types.js";
 import { accountStale, aggregateUsage, mergeUsageBuckets, USAGE_PERIODS, usagePace, windowExpired, type UsageData, type UsagePeriod } from "../core/usage.js";
 import { coLocateCatchAll, displayOption, formatQuestionText } from "../core/question-text.js";
+import { handoffEvidence, type HandoffEvidence } from "../core/row-lead.js";
 import { visibleAttention } from "../core/unread.js";
 import { sessionUndo, type RegistryChange, type SessionUndo, type UndoKind } from "../core/session-undo.js";
 import { archiveRefusal, nextSkillRefusal, registryActionRefusal, webActions } from "./commands.js";
@@ -194,6 +196,14 @@ export function createWebServer(deps: WebServerDeps): WebServer {
     return session;
   };
 
+  /** Evidence needs an exact visible request, not a writable bridge. The client supplies only its opaque binding. */
+  const boundEvidence = (session: RuntimeSession, kind: HandoffEvidence["kind"], token: unknown) => {
+    const evidence = handoffEvidence(session);
+    if (!evidence || evidence.kind !== kind || evidence.token !== token) throw new HttpError(409, "Handoff changed or no longer available; select it again");
+    refuse(session, "evidence");
+    return evidence;
+  };
+
   /** The live target, only when it is the one the page displayed. */
   const boundTarget = (session: RuntimeSession, body: Record<string, unknown>): InteractionTarget => {
     const target = interactionTarget(session);
@@ -244,7 +254,7 @@ export function createWebServer(deps: WebServerDeps): WebServer {
     if (!origin) throw new HttpError(403, "Host not allowed");
     const url = new URL(req.url ?? "/", origin);
     const path = url.pathname;
-    const sessionRoute = /^\/api\/sessions\/([a-zA-Z0-9_-]{1,128})(?:\/(answer|reply|read|open|conversation|next|shortcut|stop|resume|restart|fork|rename|group|delete|archive|backlog|restore|model|models))?$/u.exec(path);
+    const sessionRoute = /^\/api\/sessions\/([a-zA-Z0-9_-]{1,128})(?:\/(answer|reply|read|open|conversation|site|diff|next|shortcut|stop|resume|restart|fork|rename|group|delete|archive|backlog|restore|model|models))?$/u.exec(path);
 
     // A subagent's read-only view: a GET under its parent, and never a target of any write route.
     const childRoute = /^\/api\/sessions\/([a-zA-Z0-9_-]{1,128})\/agents\/([a-zA-Z0-9_-]{1,128})(\/conversation)?$/u.exec(path);
@@ -319,6 +329,15 @@ export function createWebServer(deps: WebServerDeps): WebServer {
         const session = findSession(sessionRoute[1]!);
         return json(res, 200, await detail(session, url.searchParams.get("conversation") !== "0", sinceParam(url)));
       }
+      if (sessionRoute?.[2] === "site") {
+        if (url.searchParams.size !== 1 || !url.searchParams.has("token")) throw new HttpError(400, "Expected a handoff token only");
+        const session = findSession(sessionRoute[1]!);
+        boundEvidence(session, "site", url.searchParams.get("token"));
+        const destination = new URL(visibleAttention(session)!.artifact!);
+        res.writeHead(302, { ...baseHeaders, "Cache-Control": "no-store", Location: destination.href });
+        res.end();
+        return;
+      }
       if (sessionRoute?.[2] === "models" && deps.loadModels) {
         const session = findSession(sessionRoute[1]!);
         const target = boundTarget(session, Object.fromEntries(url.searchParams));
@@ -378,9 +397,18 @@ export function createWebServer(deps: WebServerDeps): WebServer {
       let applied: SessionUndo | undefined;
       return write(res, () => undo(() => (applied = take())), async () => {}, () => ({ sessionId: applied!.sessionId, label: applied!.label }), true);
     }
-    // Reading the conversation and the model list are GETs; the other session routes write.
-    if (!sessionRoute?.[2] || sessionRoute[2] === "conversation" || sessionRoute[2] === "models") throw new HttpError(404, "Not found");
+    if (!sessionRoute?.[2] || sessionRoute[2] === "conversation" || sessionRoute[2] === "models" || sessionRoute[2] === "site") throw new HttpError(404, "Not found");
     const session = findSession(sessionRoute[1]!);
+
+    if (sessionRoute[2] === "diff") {
+      if (url.search || Object.keys(body).length !== 1 || typeof body.token !== "string") throw new HttpError(400, "Expected a handoff token only");
+      const { token } = boundEvidence(session, "file", body.token);
+      let patch: string;
+      try { patch = await readHandoffDiff(session, token); }
+      catch (error) { throw new HttpError(409, error instanceof Error ? error.message : "Diff unavailable"); }
+      boundEvidence(findSession(session.id), "file", token);
+      return json(res, 200, { patch });
+    }
 
     if (sessionRoute[2] === "resume" && deps.resume) {
       const resume = deps.resume;
@@ -583,6 +611,7 @@ export function createWebServer(deps: WebServerDeps): WebServer {
         card,
         ...details,
         interaction: {
+          ...(!withConversation && state.lastMessage ? { lastMessage: state.lastMessage } : {}),
           canAnswer: state.answerChannel === "rpiv-events" && state.questionProtocol && !state.questionUnavailableReason,
           ...(state.answerChannel ? {} : { answerUnavailable: "Reload Pi in this session to answer from Hub" }),
           ...(state.questionUnavailableReason ? { answerUnavailable: state.questionUnavailableReason } : {}),

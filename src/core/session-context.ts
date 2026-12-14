@@ -113,7 +113,7 @@ function parseProgress(value: unknown): SessionProgress | undefined {
 }
 
 // Paths keep internal whitespace; terminal controls are rejected before display or copy.
-function artifactText(value: unknown): string | undefined {
+export function artifactText(value: unknown): string | undefined {
   if (typeof value !== "string") return undefined;
   const text = value.trim();
   return text && [...text].length <= ARTIFACT_MAX && !/[\x00-\x1f\x7f-\x9f]/u.test(text) ? text : undefined;

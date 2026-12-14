@@ -8,6 +8,7 @@ import { ProcessTerminal, TuiMainScreen } from "@earendil-works/pi-tui";
 import { readJsonOr, writeJsonAtomic } from "../core/atomic-json.js";
 import { uiStatePath } from "../core/paths.js";
 import { loadRegistry } from "../core/registry.js";
+import { readHandoffDiff } from "./handoff-diff.js";
 import { SessionsController } from "./controller.js";
 import { createRegistryMutator, startRefreshLoop, type RefreshLoopHandle } from "./refresh-loop.js";
 import { SessionsView } from "../tui/sessions-view.js";
@@ -17,7 +18,7 @@ import { dashboardThemeForSetting, readDashboardAppearance, effectiveDashboardTh
 import { loadProjectSkillsState, setProjectSkills } from "../skills/attach.js";
 import { listSkillPool } from "../skills/catalog.js";
 import { loadMcpCatalog, loadProjectMcpState, setProjectMcpServers } from "../mcp/config.js";
-import { effectiveDashboardAttentionBell, effectiveDashboardAttentionNotify, effectiveDashboardFollowDefault, effectiveStallMinutes, effectiveDashboardShortcuts, effectiveDashboardThemePreference, effectiveDashboardWebAutostart, effectiveSkillPoolDirs, effectiveWorktreeDefault, setDashboardAttentionBell, setDashboardFollowDefault, setDashboardThemePreference, setDashboardWebAutostart, setSkillPoolDirs } from "../core/config.js";
+import { effectiveDashboardAttentionBell, effectiveDashboardAttentionNotify, effectiveDashboardFollowDefault, effectiveStallMinutes, effectiveDashboardShortcuts, effectiveDashboardSiteLinks, effectiveDashboardThemePreference, effectiveDashboardWebAutostart, effectiveSkillPoolDirs, effectiveWorktreeDefault, setDashboardAttentionBell, setDashboardFollowDefault, setDashboardThemePreference, setDashboardWebAutostart, setSkillPoolDirs } from "../core/config.js";
 import { publishThemeCommand } from "../core/theme-command.js";
 import { projectStateCwd } from "../core/multi-repo.js";
 import { tmuxChromeFromTheme } from "../core/chrome.js";
@@ -394,6 +395,7 @@ export async function runTui(): Promise<void> {
   const terminal = new ProcessTerminal();
   const tui = new TuiMainScreen(terminal, false);
   const dashboardShortcuts = await effectiveDashboardShortcuts();
+  const siteLinks = await effectiveDashboardSiteLinks();
   let attentionBellEnabled = await effectiveDashboardAttentionBell();
   let followDefaultEnabled = await effectiveDashboardFollowDefault();
   const stallMinutes = await effectiveStallMinutes();
@@ -570,6 +572,11 @@ export async function runTui(): Promise<void> {
   };
   view = new SessionsView(controller, stop, {
     interactionTarget,
+    readHandoffDiff,
+    openHandoffSite: siteLinks ? "link" : address => new Promise<void>((resolve, reject) => {
+      const opener = process.platform === "darwin" ? "open" : "xdg-open";
+      execFile(opener, [address], { timeout: 5000 }, error => error ? reject(error) : resolve());
+    }),
     loadInteractionState: loadSessionInteractionState,
     loadConversation: loadSessionConversation,
     async submitAnswer(target, toolCallId, answers) {

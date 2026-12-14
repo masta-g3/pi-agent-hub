@@ -23,13 +23,13 @@ const DELIVERY_RECEIPTS = { steer: "Steer requested", followUp: "Queued" };
 // At most this many question rows read their questionnaire, for the row's count and the right pane's form.
 const ASK_READ_LIMIT = 8;
 /** The web's tier headings: sentence case, and ACTIVE reads Working. */
-const TIER_HEADINGS = { "needs-you": "Needs you", health: "Health", new: "New", active: "Working", quiet: "Quiet", backlog: "Backlog", archived: "Archived" };
+const TIER_HEADINGS = { "needs-you": "For you", health: "Health", new: "New", active: "Working", quiet: "Resting", backlog: "Backlog", archived: "Archived" };
 // The dashboard card's list marks, so the phone reads the same.
 const LIST_MARKS = { done: nerd.ready, active: nerd.activeStep, pending: nerd.pendingStep, attention: nerd.blocked, skipped: nerd.range };
 // WHERE's printed rail carries the dashboard's step marks.
 const STEP_MARKS = { done: nerd.ready, active: nerd.running, pending: nerd.pendingStep };
 /** The band's fleet counts in plain words, and the tone of each count's number. */
-const FLEET_WORDS = { "needs-you": "need you", health: "fault", new: "new", active: "working", quiet: "quiet" };
+const FLEET_WORDS = { "needs-you": "for you", health: "fault", new: "new", active: "working", quiet: "resting" };
 const FLEET_TONES = { "needs-you": "request", health: "fault", active: "live" };
 const METER_CELLS = 8;
 // The tier counts that carry a tone: your move and fault.
@@ -69,6 +69,7 @@ const state = {
   activeForms: new Map(),      // "id:piSessionId" -> the toolCallId of the questionnaire shown open; page memory
   replyInstead: new Set(),     // "id:toolCallId" forms a phone reader set aside with Reply instead; page memory
   paneHeld: undefined,         // the right pane's request the reader is working on: { id, piSessionId, requestId }; page memory
+  paneDetail: undefined,       // the passive split preview's bounded detail read; page memory
   carried: undefined,          // an act-and-advance receipt shown on its destination: { from, to } (to is a session id or "pane")
   forms: new Map(),            // "id:piSessionId:toolCallId" -> per-question { option, selected:Set, text, notes }; mirrored to sessionStorage
   drafts: new Map(),           // "id:piSessionId" -> reply text; mirrored to sessionStorage
@@ -146,11 +147,15 @@ function sync(root, parts) {
 
 const rows = () => [...state.snapshot?.tiers.flatMap((tier) => tier.sessions) ?? [], ...state.snapshot?.backlog ?? [], ...state.snapshot?.archived ?? []];
 const archivedNow = (id) => Boolean(state.snapshot?.archived?.some((row) => row.id === id));
-const ROUTE = /^#\/s\/([a-zA-Z0-9_-]+)(?:\/a\/([a-zA-Z0-9_-]+))?$/;
-/** The open parent. A subagent's view keeps its parent here, so the list and every parent path stay on the parent. */
-const route = () => ROUTE.exec(location.hash)?.[1];
+const CHAT_ROUTE = /^#\/s\/([a-zA-Z0-9_-]+)(?:\/a\/([a-zA-Z0-9_-]+))?$/;
+const PREVIEW_ROUTE = /^#\/preview\/([a-zA-Z0-9_-]+)$/;
+/** Inbox parent rows select a bounded preview. Board and direct conversation links keep `#/s/`. */
+function previewHref(id) { return `#/preview/${id}`; }
+/** The selected parent. A subagent's view keeps its parent here, so the list and every parent path stay on the parent. */
+const route = () => CHAT_ROUTE.exec(location.hash)?.[1] ?? PREVIEW_ROUTE.exec(location.hash)?.[1];
+const previewRoute = () => PREVIEW_ROUTE.exec(location.hash)?.[1];
 /** The open subagent, read only, under `route()`. */
-const childRoute = () => ROUTE.exec(location.hash)?.[2];
+const childRoute = () => CHAT_ROUTE.exec(location.hash)?.[2];
 /** What the detail shows: the parent, or `parent/child`. */
 const viewKey = () => route() && (childRoute() ? `${route()}/${childRoute()}` : route());
 /** The dashboard's views as page routes: `#/board` (from the tablet step; on a phone it shows the list) and `#/usage`. */
@@ -251,6 +256,7 @@ function connect() {
   connectedAt = Date.now();
   events = new EventSource("/api/events");
   events.addEventListener("snapshot", (event) => {
+    const selected = previewRoute() && rows().find((row) => row.id === previewRoute());
     state.snapshot = JSON.parse(event.data);
     state.snapshotAt = state.lastEventAt = Date.now();
     syncLook(state.snapshot.look);
@@ -258,6 +264,13 @@ function connect() {
     state.stale = false;
     dropReplaced();
     dropSpent();
+    if (selected) {
+      const current = rows().find((row) => row.id === selected.id);
+      if (!current || current.piSessionId !== selected.piSessionId || current.instanceId !== selected.instanceId) {
+        history.replaceState(null, "", "#/");
+        onRoute();
+      } else if (paneBinding(current) !== paneBinding(selected)) void loadDetail();
+    }
     loadAsks();
     void closeSpentNotifications();
     render();
@@ -390,9 +403,10 @@ async function loadDetail() {
       let data;
       let missing = false;
       const child = childRoute();
+      const preview = Boolean(previewRoute());
       // The newest page this transcript holds, for this bridge: an unchanged conversation then comes back without items.
-      const held = state.chat?.id === id && state.chat.revision !== undefined ? state.chat : undefined;
-      const since = held ? `?since=${encodeURIComponent(`${held.branchId}:${held.revision}`)}` : "";
+      const held = !preview && state.chat?.id === id && state.chat.revision !== undefined ? state.chat : undefined;
+      const since = preview ? "?conversation=0" : held ? `?since=${encodeURIComponent(`${held.branchId}:${held.revision}`)}` : "";
       const controller = new AbortController();
       detailAbort = controller;
       const current = () => token === detailToken && viewKey() === id;
@@ -408,13 +422,36 @@ async function loadDetail() {
       if (!current()) continue;
       if (state.readFail?.id === id && !state.readFail.retry) state.readFail = undefined;
       if (missing || !data.session) state.detail = { id, missing: true };
-      else applyDetail(id, data);
+      else applyDetail(id, data, preview);
       render(false);
     } while (detailAgain);
   } finally { detailLoading = false; }
 }
 
-function applyDetail(id, data) {
+let paneDetailToken = 0;
+/** Read the passive split preview without selecting, opening or acknowledging it. */
+function paneBinding(row) {
+  return JSON.stringify([row.id, row.piSessionId, row.instanceId, row.attention?.requestId]);
+}
+function loadPaneDetail(row, refresh = false) {
+  const binding = paneBinding(row);
+  const cached = state.paneDetail?.binding === binding ? state.paneDetail : undefined;
+  if ((cached && !refresh) || state.paneDetail?.loading === binding) return;
+  const token = paneDetailToken += 1;
+  state.paneDetail = { ...cached, loading: binding };
+  getJson(`/api/sessions/${row.id}?conversation=0`).then((data) => {
+    if (token !== paneDetailToken || paneRequest()?.id !== row.id) return;
+    if (paneBinding(data.session) !== binding) { state.paneDetail = undefined; return; }
+    state.paneDetail = { binding, data };
+    render(false);
+  }).catch((error) => {
+    if (token !== paneDetailToken || paneRequest()?.id !== row.id) return;
+    state.paneDetail = { binding, data: cached?.data, error: `Could not load · ${error.message}` };
+    render(false);
+  });
+}
+
+function applyDetail(id, data, preview = false) {
   // A subagent read that failed this once keeps the bridge and transcript the last good read confirmed.
   if (data.parent && !data.identity && state.chat?.id === id && state.detail?.data?.identity) {
     const reason = data.unavailable;
@@ -436,6 +473,7 @@ function applyDetail(id, data) {
   }
   if (bridgeFailed) state.readFail = { id, text: `Conversation unavailable · ${data.unavailable}` };
   state.detail = { id, data };
+  if (preview) { state.chat = undefined; state.sent = []; return; }
   // A child's bridge is named by the identity the server read for this view.
   const piSessionId = data.identity ? `${data.identity.piSessionId}:${data.identity.instanceId}` : data.session.piSessionId;
   // Leaving the screen drops the transcript, so only a restarted session can differ here.
@@ -569,22 +607,32 @@ function advanceFrom(id) {
 }
 
 /**
- * Act and advance, only while the reader is still where the write began: an open session opens the next request as
- * `]` does (a user open), or stays when none is left; the right pane shows the next request by itself. The origin's
+ * Act and advance, only while the reader is still where the write began: a session previews the next request as
+ * `]` does, or stays when none is left; the right pane shows the next request by itself. The origin's
  * receipt and Undo show on the destination, still bound to the origin.
  */
 function advanceAfter(origin) {
   // The hash too: a navigation whose hashchange has not run yet has already left.
   if (viewGeneration !== origin.view || location.hash !== origin.hash) return;
   if (!route()) {
-    if (split()) { state.carried = { from: origin.id, to: "pane" }; render(); }
+    if (split()) {
+      const next = origin.next.find((id) => requestRows().some((row) => row.id === id));
+      if (next && paneRequest()?.id === origin.id) holdPane(rows().find((row) => row.id === next));
+      state.carried = { from: origin.id, to: "pane" };
+      render();
+    }
     return;
   }
   const open = new Set(requestRows().map((row) => row.id));
   const next = origin.next.find((id) => open.has(id));
   if (!next) return;
   // The receipt lands with the route: a navigation queued behind a closing sheet's step back would otherwise clear it.
-  const go = () => { openSession(next); state.carried = { from: origin.id, to: next }; render(false); };
+  const go = () => {
+    if (viewGeneration !== origin.view || location.hash !== origin.hash) return;
+    openPreview(next);
+    state.carried = { from: origin.id, to: next };
+    render(false);
+  };
   if (!afterSheet(go)) go();
 }
 
@@ -715,10 +763,10 @@ const worktreeGlyph = (kind) => h("span", { class: `wt-mark${kind === "check" ? 
  * count, the worktree and the orchestrator mark live in the summary's Where line, so the title keeps the room.
  * `hidden` counts child requests the reader cannot see: a request on a shown micro row is not counted again.
  */
-function titleFacts(session, withStep = true, hidden = session.hiddenChildRequests) {
+function titleFacts(session, withStep = true, hidden = session.hiddenChildRequests, compact = false) {
   // A stepper line names the step, so the title does not repeat it; a mode it does not name stays, as on the dashboard.
   const closure = withStep && session.closure && CLOSURE_LABELS[session.closure];
-  const step = withStep && !closure && (!session.stepper || session.mode) && stepWord(session);
+  const step = withStep && !closure && (compact || !session.stepper || session.mode) && stepWord(session);
   // The state word says what the row is about; the dot says only that the agent works, or that a turn waits unread. A
   // request is always unread, and its stripe and word already say so. A board card's glyph says it instead.
   const dot = !withStep ? undefined : session.status === "running" || session.status === "starting" ? ["live", "Working"] : session.unread && !session.attention ? ["unread", "Unread"] : undefined;
@@ -881,7 +929,7 @@ function questionCount(session) {
  * A list row as keyed parts: each key covers everything its part reads, so an unchanged part keeps its node.
  * `micro` is the subagents' own `li`, a sibling of the row.
  */
-function rowParts(session, board, underNew = false) {
+function rowParts(session, board, tier) {
   const attention = session.attention;
   const fault = session.status === "error";
   const live = session.status === "running" || session.status === "starting";
@@ -898,17 +946,26 @@ function rowParts(session, board, underNew = false) {
   // As on the dashboard's roster: the group tells same-titled sessions apart once there is more than one.
   const showGroup = Boolean(!board && session.group && (attention || manyGroups()));
   const hidden = hiddenRequests(session, fold);
-  const main = () => h("a", { class: "row-main", href: `#/s/${session.id}`, "data-focus": `row:${session.id}`, "aria-current": open ? "page" : undefined, onclick: openFromList },
+  const underNew = tier === "new";
+  const outcome = !board && attention;
+  const compact = (tier === "quiet" || tier === "archived") && !fault && session.line?.kind !== "stale";
+  const proof = session.evidence;
+  const cue = proof ? `${proof.kind === "file" ? "Review diff" : "Open site"} · ${proof.label}` : attention?.recommendation;
+  const main = () => h("a", { class: "row-main", href: board ? `#/s/${session.id}` : previewHref(session.id), "data-focus": `row:${session.id}`, "aria-current": open ? "page" : undefined, onclick: openFromList },
+    outcome && h("div", { class: "status-line outcome" }, h("span", { class: "row-value text" },
+      h("span", { class: "one-line" }, lineWord(LINE_WORDS[`request-${attention.kind}`][0], "request"), " ",
+        h("span", { class: "line-text" }, attention.title || attention.text)))),
     // `new` follows the title unless the row sits under the NEW heading, which already says it.
     h("div", { class: "head" }, board && glyph(), h("span", { class: "title" }, session.title), session.unopened && !underNew && h("span", { class: "new", title: "not opened yet" }, "new"),
       showGroup && h("span", { class: "group" }, session.group), h("span", { class: "fill" }),
-      titleFacts(session, !board, hidden),
+      titleFacts(session, !board, hidden, compact),
       // Stacked lanes keep each card's place in the workflow as printed text; columns are the place.
       board && session.steps?.length ? h("span", { class: "board-rail mono" }, session.steps.map((step) => `${STEP_MARKS[step.state]}${step.short}`).join(" ")) : undefined),
     // A board card names its ticket under the title, as the dashboard's board card does.
     board && (session.ticketId || session.subtitle) ? h("p", { class: "ticket-line one-line" }, [session.ticketId, session.subtitle].filter(Boolean).join(" · ")) : undefined,
     // Open micro rows name the subagents, so the line does not repeat SUB above them.
-    statusRow(session, board, shown.length > 0));
+    outcome ? !answer && cue && h("div", { class: "rec one-line" }, cue)
+      : !compact && statusRow(session, board, shown.length > 0));
   // The key shows what is visible: a search can reveal children without unfolding the saved fold, and then the key
   // reads as open; a tap saves the fold the other way from what it shows.
   const expanded = shown.length > 0;
@@ -933,7 +990,7 @@ function rowParts(session, board, underNew = false) {
     className: `row${plate ? " plate" : ""}${fault && !attention ? " fault" : ""}${attention?.kind === "ready" ? " ready" : ""}`,
     parts: [
       ["disclose", JSON.stringify([session.title, expanded, query]), children.length > 0 && disclose],
-      ["main", JSON.stringify([own, open, board, showGroup, underNew, hidden, expanded]), main],
+      ["main", JSON.stringify([own, open, board, showGroup, underNew, compact, hidden, expanded]), main],
       ["key", JSON.stringify([session.title, questions]), answer && (() => h("div", { class: "ask-keys" },
         h("button", { class: "answer-key", type: "button", "data-focus": `answer:${session.id}`, "aria-label": `Answer ${session.title}`, onclick: () => answerSession(session.id) }, h("span", { class: "key-face" }, "Answer")),
         questions > 1 && h("span", { class: "ask-count" }, `${questions} questions`)))],
@@ -1056,10 +1113,10 @@ const recommendedBadge = (option) => option.recommended && h("span", { class: "b
 /** A lone trailing catch-all stays a choice, with the typed answer on its row, as the dashboard's question panel does. */
 const catchAllRow = (option, typed) => h("div", { class: "catch-row" }, option, typed);
 
-/** Answer: open the session (a user open, so it stamps) with the form's first choice focused once it is there. */
+/** Answer selects the preview and focuses the form once it is there. */
 function answerSession(id) {
   state.answerFocus = id;
-  openSession(id);
+  openPreview(id);
   render(false);
 }
 
@@ -1214,7 +1271,7 @@ function stepSession(delta) {
   const at = list.findIndex((row) => row.id === route());
   const next = list[at < 0 ? (delta > 0 ? 0 : list.length - 1) : Math.max(0, Math.min(list.length - 1, at + delta))];
   if (next.id === route()) return;
-  openSession(next.id);
+  openPreview(next.id);
   side.querySelector('.row-main[aria-current="page"]')?.scrollIntoView({ block: "nearest" });
 }
 
@@ -1231,9 +1288,21 @@ const stamping = new Set();
  */
 function stampOpen(id) {
   const row = rows().find((session) => session.id === id);
-  if (!row || stamping.has(id)) return;
+  if (!row?.piSessionId || stamping.has(id)) return;
   stamping.add(id);
   void post(`/api/sessions/${id}/open`, { piSessionId: row.piSessionId }).finally(() => stamping.delete(id));
+}
+
+/** Select an Inbox preview. This is a read only navigation until the reader acts. */
+function openPreview(id) {
+  if (afterSheet(() => openPreview(id))) return;
+  if (id === previewRoute()) return;
+  const href = previewHref(id);
+  const row = rows().find((session) => session.id === id);
+  const seed = row && state.paneDetail?.binding === paneBinding(row) ? { id, data: state.paneDetail.data } : undefined;
+  if (route()) history.replaceState(history.state, "", href);
+  else history.pushState(entryFrom(), "", href);
+  onRoute(seed);
 }
 
 /** From a session, the new one takes its history entry, so Back still leads to the list. */
@@ -1241,7 +1310,7 @@ function openSession(id) {
   if (afterSheet(() => openSession(id))) return;
   stampOpen(id);
   // The open session keeps its transcript and place; from one of its subagents the row returns to it.
-  if (id === route() && !childRoute()) return;
+  if (id === route() && !childRoute() && !previewRoute()) return;
   if (route()) history.replaceState(history.state, "", `#/s/${id}`);
   // From the board, Back names the board it returns to.
   else history.pushState(entryFrom(), "", `#/s/${id}`);
@@ -1339,9 +1408,11 @@ function syncListView(root) {
     const tone = TIER_TONES[tier.tier];
     // As the dashboard's folded ACTIVE and QUIET headings: the unread sessions the fold hides.
     const unread = collapsed && (tier.tier === "active" || tier.tier === "quiet") ? tier.sessions.filter((session) => session.unread).length : 0;
-    const label = () => [TIER_HEADINGS[tier.tier], h("span", { class: `tier-count${tone ? ` ${tone}` : ""}` }, String(tier.sessions.length)),
+    const total = tier.tier === "archived" && !filtering() && state.snapshot.archivedTotal || tier.sessions.length;
+    const label = () => [TIER_HEADINGS[tier.tier], h("span", { class: `tier-count${tone ? ` ${tone}` : ""}` }, String(total)),
+      total > tier.sessions.length && !collapsed && h("span", { class: "muted" }, `Latest ${tier.sessions.length}`),
       hidden > 0 ? [sep(), childCue()] : undefined, unread > 0 ? [sep(), h("span", { class: "tier-count request" }, `${nerd.waiting} ${unread} unread`)] : undefined];
-    parts.push([`head:${tier.tier}`, JSON.stringify([collapsible, collapsed, tier.sessions.length, hidden, unread]), collapsible
+    parts.push([`head:${tier.tier}`, JSON.stringify([collapsible, collapsed, total, tier.sessions.length, hidden, unread]), collapsible
       ? () => h("button", { class: "tier-head", type: "button", "data-tier": tier.tier, "data-focus": `tier:${tier.tier}`, "aria-expanded": String(!collapsed), onclick: () => {
           if (collapsed) state.collapsed.delete(tier.tier); else state.collapsed.add(tier.tier);
           render();
@@ -1355,7 +1426,7 @@ function syncListView(root) {
   const rebuilt = [];
   for (const tier of groups) {
     const ul = list.hubParts.get(`rows:${tier.tier}`).el;
-    const shown = tier.sessions.map((session) => rowParts(session, false, tier.tier === "new"));
+    const shown = tier.sessions.map((session) => rowParts(session, false, tier.tier));
     // A row's node is its session's for as long as it stays in this section; its parts patch inside it.
     sync(ul, shown.flatMap((row, index) => [[`row:${tier.sessions[index].id}`, "li", () => h("li")], row.micro]));
     shown.forEach((row, index) => {
@@ -1579,18 +1650,57 @@ function shortPath(path) {
   return parts.length > 2 ? `…/${parts.slice(-2).join("/")}` : path;
 }
 
-/** Evidence: a short path, a link only for an http(s) address, and Copy where the browser offers a clipboard. */
-function evidence(artifact) {
-  const web = /^https?:\/\//iu.test(artifact);
-  const face = web ? h("a", { class: "path", href: artifact, target: "_blank", rel: "noreferrer", title: artifact }, shortPath(artifact))
-    : h("span", { class: "path", title: artifact }, shortPath(artifact));
+/** The patch lives only inside this exact artifact's keyed element. Leaving it drops even a pending result. */
+async function reviewDiff(id, token, output) {
+  const loading = h("p", { role: "status" }, "Reading changes…");
+  output.replaceChildren(loading);
+  const { kind, data } = await post(`/api/sessions/${encodeURIComponent(id)}/diff`, { token });
+  if (!loading.isConnected) return;
+  if (kind !== "accepted" || typeof data.patch !== "string") {
+    output.replaceChildren(h("p", { class: "notice", role: "alert" }, data.error ?? "Changes unavailable. Try again."));
+    return;
+  }
+  const [header, ...hunks] = data.patch.split(/(?=^@@ )/mu);
+  output.replaceChildren(h("p", { role: "status" }, "Current working tree vs HEAD"),
+    data.patch ? h("pre", {}, header) : h("p", {}, "No changes."),
+    ...hunks.map((hunk) => {
+      const end = hunk.indexOf("\n");
+      return h("details", { open: true }, h("summary", {}, hunk.slice(0, end)), h("pre", {}, hunk.slice(end + 1)));
+    }));
+}
+
+/** Keep the whole destination visible. Only the server's bound evidence projection authorizes a control. */
+function artifactPart(session, preview) {
+  const artifact = session.attention?.artifact;
+  // Chat can briefly retain its last detail after the row disappears from the fleet.
+  const proof = session.evidence && !spentRequest(session) && (preview || openRow()?.evidence?.token === session.evidence.token) ? session.evidence : undefined;
+  return ["artifact", [artifact, proof?.token], artifact && (() => evidence(session.id, artifact, proof, preview))];
+}
+
+function evidence(id, artifact, proof, preview) {
+  const face = h("span", { class: "path", title: artifact }, !preview && proof?.kind === "file" ? shortPath(artifact) : artifact);
   const copy = navigator.clipboard && h("button", { class: "link-btn copy-key", type: "button", "aria-label": `Copy ${artifact}`, onclick: async (event) => {
     const key = event.currentTarget;
     await navigator.clipboard.writeText(artifact);
     key.textContent = "Copied";
     setTimeout(() => { key.textContent = "Copy"; }, 1500);
   } }, "Copy");
-  return h("div", { class: "ev" }, h("span", { class: "label" }, "Evidence"), h("span", { class: "ev-value" }, face, copy));
+  const row = h("div", { class: "ev" }, h("span", { class: "label" }, "Evidence"), h("span", { class: "ev-value" }, face, copy));
+  const root = h("div", { class: preview ? "preview-artifact" : "artifact" }, row);
+  if (!proof) return root;
+  const site = proof.kind === "site";
+  const output = h("section", { class: "patch", "aria-label": "File changes" });
+  const button = h("button", { class: "btn primary evidence-key", type: "button", "data-token": proof.token,
+    title: site ? "Open site in a new tab (V)" : "Review diff (V)", onclick: () => {
+      if (!button.isConnected) return;
+      const passive = paneRequest();
+      if (passive?.evidence?.token === proof.token) holdPane(passive);
+      if (site) window.open(`/api/sessions/${encodeURIComponent(id)}/site?token=${encodeURIComponent(proof.token)}`, "_blank", "noopener,noreferrer");
+      else void reviewDiff(id, proof.token, output);
+    } }, site ? "Open site" : "Review diff");
+  root.append(button);
+  if (!site) root.append(output);
+  return root;
 }
 
 /**
@@ -1598,18 +1708,18 @@ function evidence(artifact) {
  * answer form for a question, a fault, and then `Use as reply` and `Mark read` in one row. An unread session with
  * nothing else gets a footer with only Mark read. `reply` is the final message shown directly above.
  */
-function requestBlock(session, interaction, card, { reply, canRead, blocked } = {}) {
+function requestBlock(session, interaction, card, { reply, canRead, blocked, preview = false } = {}) {
   const attention = session.attention;
   const pending = interaction?.pending ?? [];
   if (!attention && !pending.length && session.status !== "error" && !canRead) return undefined;
   const parts = [];
-  if (attention) {
+  if (attention && !preview) {
     parts.push(["head", attention.kind, () => h("div", { class: "block-head" }, h("span", { class: "glyph request" }, KIND_GLYPHS[attention.kind]), REQUEST_HEADS[attention.kind] ?? KIND_LABELS[attention.kind])]);
     // Left out only when the reply above says it as whole sentences; when unsure, it shows.
     const said = reply && saysWhole(flat(reply.text), flat(attention.text));
     if ((!pending.length || !interaction?.canAnswer) && !said) parts.push(["text", attention.text, () => h("p", { class: "pre" }, attention.text)]);
     if (attention.recommendation) parts.push(["recommendation", attention.recommendation, () => h("p", { class: "pre rec" }, h("span", { class: "label" }, "Recommends"), ": ", attention.recommendation)]);
-    if (attention.artifact) parts.push(["artifact", attention.artifact, () => evidence(attention.artifact)]);
+    parts.push(artifactPart(session, false));
   } else if (session.status === "error") {
     // The detail's whole fault (the row's line is cut at 240); until the next detail read, the row's line.
     const fault = card?.error ?? (session.line?.tone === "fault" ? session.line.text : undefined);
@@ -1633,7 +1743,7 @@ function requestBlock(session, interaction, card, { reply, canRead, blocked } = 
       }
       parts.push([`form:${request.toolCallId}`, formStateKey(session, request), () => questionForm(session, request, attention?.requestId)]);
     }
-  } else if (answerable && pending.length) {
+  } else if (answerable && (pending.length || (preview && attention?.kind === "question" && interaction))) {
     parts.push(["unavailable", interaction.answerUnavailable, () => h("p", { class: "notice" }, `${interaction.answerUnavailable ?? "Direct answering unavailable"}. Open this session in Pi to answer.`)]);
   }
   const reuse = attention?.recommendation && session.canInteract ? attention.recommendation : undefined;
@@ -1679,7 +1789,7 @@ function composer(session, interaction, blocked, keys) {
   let busy = interaction?.messageDelivery === "busy";
   const key = draftKey(session);
   // Read live, so a new step or skill list never rebuilds the box under the user's edit.
-  const live = () => state.detail?.id === session.id ? state.detail.data?.interaction : undefined;
+  const live = () => state.detail?.id === session.id ? state.detail.data?.interaction : state.paneDetail?.data?.session.id === session.id ? state.paneDetail.data.interaction : undefined;
   const skills = () => live()?.skills ?? [];
   // A loaded skill of the same name wins, as it does when sent.
   const commands = () => busy ? skills() : [...skills(), ...PI_COMMANDS.filter((command) => !skills().some((skill) => skill.name === command.name))];
@@ -2313,11 +2423,6 @@ function renderDetail() {
     state.answerFocus = undefined;
     body.querySelector(".block .option input")?.focus();
   }
-  const next = open ? interaction?.nextSkill : undefined;
-  const shortcuts = open ? interaction?.shortcuts ?? [] : [];
-  const receipt = state.receipts.get(session.id);
-  // The composer is rebuilt only for another conversation or bridge; the draft is in state, so only focus needs restoring.
-  const typing = document.activeElement?.matches?.(".dock textarea");
   if (parent) {
     // Read only: no composer, chips or lifecycle; the strip where a reply box would go names that.
     sync(dock, [
@@ -2329,14 +2434,29 @@ function renderDetail() {
     renderCardSheet();
     return;
   }
+  syncSessionDock(dock, body, session, { chat, interaction, unavailable, open, blocked });
+  renderModels();
+  if (state.subsAfter === detail.id && detail.data && !childRoute()) { state.subsAfter = undefined; openSubs(detail.id); }
+  renderSubs();
+  followTranscript(body);
+  renderCardSheet();
+}
+
+/** The preview and the conversation share the same bound reply, receipts and phone controls. */
+function syncSessionDock(dock, body, session, { chat, interaction, unavailable, open, blocked, passive, loading }) {
+  const next = open ? interaction?.nextSkill : undefined;
+  const shortcuts = open ? interaction?.shortcuts ?? [] : [];
+  const receipt = state.receipts.get(session.id);
+  // The composer is rebuilt only for another conversation or bridge; the draft is in state, so only focus needs restoring.
+  const typing = document.activeElement?.matches?.(".dock textarea");
   const strip = dock.hubStrip;
   sync(dock, [
     ["pill", "pill", chat?.newMessages && (() => h("button", { class: "pill", type: "button", onclick: goToEnd }, "New messages ↓"))],
-    ["receipt", JSON.stringify(receipt ?? null), receipt && (() => receiptLine(session.id))],
+    ["receipt", receiptKey(session.id), receipt && (() => receiptLine(session.id))],
     // Act and advance: the request just handled, with its Undo, still bound to that session.
-    ...(() => { const from = state.carried?.to === session.id ? state.carried.from : undefined;
+    ...(() => { const from = state.carried?.to === (passive ? "pane" : session.id) ? state.carried.from : undefined;
       return [["carried", JSON.stringify([from, from && receiptKey(from)]), from && state.receipts.has(from) && (() => receiptLine(from, true))]]; })(),
-    ["closed", `${open}:${unavailable}:${resumable(session)}:${blocked}`, !open && (() => resumable(session)
+    ["closed", `${open}:${unavailable}:${resumable(session)}:${blocked}`, !loading && !open && (() => resumable(session)
       ? h("div", { class: "closed" }, h("p", { class: "notice grow" }, session.status === "error" ? "Session stopped with an error." : "Session is not running."),
           h("button", { class: "send primary", type: "button", disabled: blocked, onclick: () => write(session, "resume", { piSessionId: session.piSessionId }) }, "Resume"))
       // A starting session gets its bridge in a moment; nothing to do but wait.
@@ -2363,14 +2483,9 @@ function renderDetail() {
   dock.hubParts.get("composer")?.el.hubDeliver?.(interaction?.messageDelivery === "busy");
   // New skills or steps refresh the suggestions only.
   dock.hubParts.get("composer")?.el.hubSuggest?.();
-  renderModels();
-  if (state.subsAfter === detail.id && detail.data && !childRoute()) { state.subsAfter = undefined; openSubs(detail.id); }
-  renderSubs();
   const box = dock.querySelector("textarea");
   if (box && !box.style.height) fitComposer(box);
   if (typing) box?.focus();
-  followTranscript(body);
-  renderCardSheet();
 }
 
 // ---- model and thinking effort ----
@@ -2952,7 +3067,7 @@ function requestsAfter(id) {
 const nextRequest = () => requestsAfter(route())[0];
 function openNextRequest() {
   const next = nextRequest();
-  if (next) openSession(next.id); else showStatus(route() ? "No other requests" : "No requests");
+  if (next) openPreview(next.id); else showStatus(route() ? "No other requests" : "No requests");
 }
 
 /** One transient line for what a key could not do; it never replaces a receipt. */
@@ -2975,6 +3090,7 @@ function runAction(action, shown) {
   closePalette();
   const run = {
     // The chat shows the form; the first option takes focus once it is there.
+    evidence: () => activateEvidence(action.token),
     answer: () => answerSession(shown.id),
     send: () => showComposer(shown.id)?.focus(),
     "next-skill": () => write(session, "next", { ...bound, skill: action.skill }),
@@ -2988,6 +3104,13 @@ function runAction(action, shown) {
   }[action.name];
   // A write's promise, so a direct key holds until it settles.
   return run?.();
+}
+
+/** Keep the user gesture synchronous for window.open. The route rechecks the catalog and exact token. */
+function activateEvidence(token) {
+  const button = app.querySelector(".evidence-key");
+  if (button && button.dataset.token === token) button.click();
+  else showStatus("Handoff changed or no longer available");
 }
 
 /** A direct key on the open session: the commands route decides, so the key and the palette never disagree. */
@@ -3027,9 +3150,10 @@ const pageKeysAct = (el) => !(el instanceof HTMLElement) || !(el.closest("[data-
 function openPalette({ step, actions, shown } = {}) {
   if (state.models) closeModels();
   if (state.subs) closeSubs();
-  const row = openRow();
+  const passive = paneRequest();
+  const row = openRow() ?? (passive?.evidence ? passive : undefined);
   // A step keeps the target its caller captured, never one read again from the route.
-  const entry = { shown: shown ?? (row && shownTarget(row)), actions, error: undefined, text: "", at: 0, step: undefined, reason: undefined, opener: focusKeyOf(document.activeElement) };
+  const entry = { shown: shown ?? (row && shownTarget(row)), passive: Boolean(passive), actions, error: undefined, text: "", at: 0, step: undefined, reason: undefined, opener: focusKeyOf(document.activeElement) };
   state.palette = entry;
   openSheet(PALETTE, () => paletteShell(entry));
   if (step && entry.shown) enterStep(entry, step);
@@ -3228,10 +3352,13 @@ function paletteItems(entry) {
       write({ id: shown.id }, "restart", { piSessionId: shown.piSessionId, mode }, mode === "new" ? "New conversation" : "Resumed");
     } }));
   }
-  const listed = entry.shown ? (entry.actions ?? []).filter((action) => action.name !== "delete") : [];
+  // A passive preview offers only its displayed evidence, never the session's writes.
+  const commands = (entry.actions ?? []).filter((action) => action.name === "evidence"
+    ? action.token === app.querySelector(".evidence-key")?.dataset.token : !entry.passive);
+  const listed = commands.filter((action) => action.name !== "delete");
   // Undo is the page's own entry, listed only while this page holds a live token; Delete stays last.
-  const undo = entry.shown && entry.actions && liveUndo() ? [{ name: "web:undo", label: `Undo: ${state.undo.label}`, hint: "undo the last lifecycle, group or read change", key: "z", enabled: true }] : [];
-  const actions = entry.shown ? [...listed, ...undo, ...(entry.actions ?? []).filter((action) => action.name === "delete")].filter((action) => hit(action.label, action.hint)).map((action) => ({
+  const undo = !entry.passive && entry.shown && entry.actions && liveUndo() ? [{ name: "web:undo", label: `Undo: ${state.undo.label}`, hint: "undo the last lifecycle, group or read change", key: "z", enabled: true }] : [];
+  const actions = entry.shown ? [...listed, ...undo, ...commands.filter((action) => action.name === "delete")].filter((action) => hit(action.label, action.hint)).map((action) => ({
     group: "actions", id: `a:${action.name}:${action.index ?? ""}`, label: action.label, hint: action.hint, key: action.key, reason: action.enabled ? undefined : action.reason,
     detail: action.name === "web:undo" && state.undo.sessionId !== entry.shown.id ? rows().find((row) => row.id === state.undo.sessionId)?.title : undefined,
     danger: action.name === "delete",
@@ -3261,7 +3388,7 @@ function paletteItems(entry) {
     renderPalette();
   } });
   const sessions = query ? rows().filter((row) => matches(row, query)).map((row) => ({
-    group: "sessions", id: `s:${row.id}`, label: row.title, detail: row.group, session: row, run: () => { closePalette(); openSession(row.id); },
+    group: "sessions", id: `s:${row.id}`, label: row.title, detail: row.group, session: row, run: () => { closePalette(); openPreview(row.id); },
   })) : [];
   return query ? [...sessions, ...actions, ...go, ...filters] : [...actions, ...go, ...filters];
 }
@@ -3561,7 +3688,6 @@ function renderList(root) {
   } else if (rebuilt.length) fitRows(root, rebuilt);
 }
 
-/** The request the right pane shows with nothing open: the first in list order this page has not acted on. */
 /**
  * The request the right pane shows with nothing open: the one the reader is working on (`state.paneHeld`: focus went
  * into the pane, or its form was touched) while it stays open, else the first in list order this page has not acted on.
@@ -3577,61 +3703,84 @@ function paneRequest() {
 /** The reader engaged the pane's request: it stays until they send, leave the list's `#/`, or the request goes. */
 const holdPane = (row) => { state.paneHeld = { id: row.id, piSessionId: row.piSessionId, requestId: row.attention.requestId }; };
 
-/**
- * The right pane in the split layout with nothing open: the first request (its title and group, a readout, the request,
- * Recommends and, for a question Hub can answer, the answer form), or a one-line digest of the fleet. Showing it sends no
- * open and no read; Open, the form's send and Mark read act on the exact row shown. It follows the list, and stays `#/`.
- */
+/** One selected Inbox workspace. It uses the bounded detail read and never reads conversation history. */
+function syncPreview(root, session, data, { passive = false, error } = {}) {
+  if (data && paneBinding(data.session) !== paneBinding(session)) data = undefined;
+  const attention = session.attention;
+  const interaction = data?.interaction;
+  const card = data?.card;
+  const blocked = state.pending.has(session.id) || state.stale || !data;
+  const open = session.canInteract && Boolean(interaction);
+  const asking = interaction?.canAnswer && interaction.pending.length && !spentRequest(session);
+  const resting = session.status === "idle" || session.status === "waiting";
+  const headline = asking ? undefined : attention?.title ?? attention?.text ?? (resting && !attention ? card?.lastOutcome : undefined);
+  const identity = [...new Set([session.group, session.repo?.label, session.ticketId].filter(Boolean))].join(" · ");
+  const request = data && requestBlock(session, interaction, card, { canRead: session.unread, blocked, preview: true });
+  const hold = () => { if (passive) holdPane(session); };
+  const otherRequests = requestsAfter(session.id);
+  const message = interaction?.lastMessage;
+  const showMessage = message && ![headline, attention?.text, attention?.recommendation].includes(message);
+  sync(root, [
+    ["head", JSON.stringify([passive, session.id, session.title, identity, state.stale, roomy.matches, sideOff, otherRequests.length, attention?.kind, session.status, session.contextUse, session.modelTag]), () => h("header", { class: "band preview-band" },
+      h("div", { class: "band-row" }, !passive && backLink(), sideOff && sideToggle(), h("div", { class: "preview-id" },
+        h("h1", { class: "band-name", title: session.title }, session.title), identity && h("p", { class: "preview-identity" }, identity)),
+        h("span", { class: "band-fill" }),
+        otherRequests.length > 0 && h("button", { class: "next-request wide-only", type: "button", "aria-label": `Next request, ${otherRequests.length} waiting`, title: "Next request (])", onclick: () => { const next = requestsAfter(session.id)[0]; if (next) openPreview(next.id); } }, h("span", { class: "key-face" }, `?${otherRequests.length} ›`)),
+        h("button", { class: "icon-btn find", type: "button", "aria-label": "Search", title: `All actions (${MOD}K)`, onclick: () => openPalette() }, icon("search")),
+        connection(true)), staleBanner(),
+      h("div", { class: "readout preview-readout" },
+        h("span", { class: "ro-seg ro-state" }, h("span", { class: `ro-glyph is-${stateTone(session)}`, "aria-hidden": "true" }, attention ? KIND_GLYPHS[attention.kind] : STATUS_GLYPHS[session.status]), stateWord(session)),
+        session.contextUse && h("span", { class: "ro-seg ro-ctx" }, h("span", { class: "ro-label" }, "CTX"), h("span", { class: "count" }, `${session.contextUse.percent}%`)),
+        session.modelTag && h("span", { class: "ro-model quiet mono" }, session.modelTag)))],
+    ["body", paneBinding(session), () => h("main", { class: "detail preview-body", onfocusin: hold, oninput: hold, onchange: hold })],
+    ["dock", paneBinding(session), () => { const dock = h("footer", { class: "dock preview-dock", onpointerdown: keepDockFocus, onfocusin: hold, oninput: hold, onchange: hold }); dock.hubStrip = chipStrip(); return dock; }],
+  ]);
+  const body = root.hubParts.get("body").el;
+  const memo = cardMemo(session.id);
+  const summary = () => cardBody(session, card, memo, undefined, data.details, {
+    request: interaction?.pending?.length ? "question" : attention?.kind,
+    thinking: !card.now && (session.status === "running" || session.status === "starting"), quiet: !headline && !interaction?.lastMessage && !session.closure,
+  });
+  sync(body, [
+    ["headline", headline ?? "", headline && (() => h("h2", { class: "preview-headline" }, headline))],
+    ["request-text", attention?.text ?? "", !asking && attention?.text && attention.text !== headline && (() => h("p", { class: "pre preview-copy" }, attention.text))],
+    ["recommendation", attention?.recommendation ?? "", attention?.recommendation && (() => h("p", { class: "pre preview-copy" }, attention.recommendation))],
+    artifactPart(session, true),
+    ["request", request?.parts.length ? request.tone : "", request?.parts.length && (() => h("section", { class: `block ${request.tone}` }))],
+    ["message", message ?? "", showMessage && (() => h("section", { class: "preview-message" }, h("p", { class: "label" }, "Latest message"), h("p", { class: "pre preview-copy" }, message)))],
+    ["summary", JSON.stringify([card, session.status, session.closure, session.steps, session.subtitle, session.ticketId, memo, data?.details, headline, asking]), card && (() => h("section", { class: "preview-summary" }, summary()))],
+    ["error", error ?? "", error && (() => h("p", { class: "notice" }, error))],
+    ["loading", String(Boolean(!data && !error)), !data && !error && (() => h("p", { class: "notice" }, "Loading…"))],
+    ["actions", session.id, () => h("div", { class: "preview-actions" },
+      h("button", { class: "btn conversation-key", type: "button", onclick: () => openSession(session.id) }, "Conversation"))],
+  ]);
+  if (request?.parts.length) sync(body.hubParts.get("request").el, request.parts);
+  if (state.answerFocus === session.id && data) {
+    state.answerFocus = undefined;
+    body.querySelector(".block .option input")?.focus();
+  }
+  const dock = root.hubParts.get("dock").el;
+  syncSessionDock(dock, body, session, { interaction, unavailable: data?.unavailable, open, blocked, passive, loading: !data });
+  if (!passive) renderCardSheet();
+}
+
+/** The passive desktop default: first request, held after engagement, with no route or open stamp. */
 function syncPane(root) {
   const row = paneRequest();
-  if (row?.attention.kind === "question" && !state.asks.has(row.id)) loadAsks();
   const carried = state.carried?.to === "pane" ? state.carried.from : undefined;
-  const carriedPart = ["carried", JSON.stringify([carried, carried && receiptKey(carried)]), carried && state.receipts.has(carried) && (() => receiptLine(carried, true))];
   if (!row) {
     const tiers = state.snapshot?.tiers ?? [];
     const digest = ["Nothing needs you", ...tiers.filter((tier) => tier.tier !== "needs-you" && tier.sessions.length)
       .map((tier) => `${tier.sessions.length} ${FLEET_WORDS[tier.tier]}${tier.tier === "health" && tier.sessions.length > 1 ? "s" : ""}`)].join(" · ");
     sync(root, [["idle", digest, () => h("main", { class: "detail idle pane-idle" },
-      h("p", { class: "empty" }, digest),
-      h("p", { class: "notice" }, h("kbd", {}, "]"), " Next request · ", h("kbd", {}, "n"), " New session"))], carriedPart]);
+      h("p", { class: "empty" }, digest), h("p", { class: "notice" }, h("kbd", {}, "]"), " Next request · ", h("kbd", {}, "n"), " New session"))],
+      ["carried", JSON.stringify([carried, carried && receiptKey(carried)]), carried && state.receipts.has(carried) && (() => receiptLine(carried, true))]]);
     return;
   }
-  const attention = row.attention;
-  const ask = attention.kind === "question" ? state.asks.get(row.id) : undefined;
-  const read = ask?.requestId === attention.requestId ? ask : undefined;
-  const request = read?.request;
-  const busy = state.pending.has(row.id) || state.stale;
-  const use = row.contextUse;
-  sync(root, [
-    // A reading only: the pane's readout opens nothing, as showing the request must not count as opening it.
-    ["head", JSON.stringify([row.id, row.title, row.group, attention.kind, use?.percent, row.modelTag]), () => h("header", { class: "band pane-band" },
-      h("div", { class: "band-row" }, h("h2", { class: "band-name" }, row.title), row.group && h("span", { class: "pane-group" }, row.group)),
-      h("div", { class: "readout pane-readout" },
-        h("span", { class: "ro-seg ro-state" }, h("span", { class: "ro-glyph is-request", "aria-hidden": "true" }, KIND_GLYPHS[attention.kind]), REQUEST_HEADS[attention.kind]),
-        use && h("span", { class: `ro-seg ro-ctx${use.percent >= CONTEXT_HIGH ? " warn" : ""}` }, h("span", { class: "ro-label" }, "CTX"), h("span", { class: "ro-ctx-cells" }, meter(use.percent, 100, use.percent >= CONTEXT_HIGH)), h("span", { class: "count" }, `${use.percent}%`)),
-        row.modelTag && h("span", { class: "ro-model quiet mono" }, h("span", { class: "ro-tag" }, row.modelTag))))],
-    // Keyed on the request's identity only: a live change to its words patches the text, never the form under the reader.
-    ["body", JSON.stringify([row.id, row.piSessionId, attention.requestId]), () => h("main", { class: "detail pane-body",
-      // Focus, a choice, typing or a note holds the pane on this request, so a new one above never swaps it.
-      onfocusin: () => holdPane(row), oninput: () => holdPane(row), onchange: () => holdPane(row) },
-      h("div", { class: "pane-text" }), h("div", { class: "pane-form" }), h("div", { class: "block-acts pane-acts" }))],
-    carriedPart,
-  ]);
-  const body = root.hubParts.get("body").el;
-  sync(body.querySelector(".pane-text"), [
-    // The form asks the question itself; otherwise the request reads whole, then the producer's recommendation.
-    ["ask", JSON.stringify([Boolean(request), attention.text]), !request && (() => h("p", { class: "pre pane-ask" }, attention.text))],
-    ["rec", attention.recommendation ?? "", attention.recommendation && (() => h("p", { class: "pre rec" }, h("span", { class: "label" }, "Recommends"), ": ", attention.recommendation))],
-    ["why", JSON.stringify([Boolean(request), read?.interaction ?? null]), attention.kind === "question" && !request && read?.interaction && (() => h("p", { class: "notice" },
-      read.interaction.pending.length > 1 ? "Several questionnaires are pending: answer them in the session."
-        : `${read.interaction.answerUnavailable ?? "Direct answering unavailable"}. Open this session to answer.`))],
-  ]);
-  sync(body.querySelector(".pane-form"), [["form", request ? `${row.id}:${formStateKey(row, request)}` : "", request && (() => questionForm(row, request, attention.requestId))]]);
-  sync(body.querySelector(".pane-acts"), [
-    // A form is the pane's action and holds its one filled button; without one, Open is filled. The row opens the session either way.
-    ["open", "", !request && (() => h("button", { class: "btn primary pane-open", type: "button", onclick: () => openSession(row.id) }, "Open"))],
-    ["read", JSON.stringify([attention.kind, attention.requestId, row.piSessionId, busy]), attention.kind === "ready" && row.unread && (() => h("button", { class: "btn read-key", type: "button", disabled: busy, onclick: () => markRead(row) }, "Mark read"))],
-  ]);
+  const binding = paneBinding(row);
+  const cached = state.paneDetail?.binding === binding ? state.paneDetail : undefined;
+  if (!cached && state.paneDetail?.loading !== binding) queueMicrotask(() => loadPaneDetail(row));
+  syncPreview(root, row, cached?.data, { passive: true, error: cached?.error });
 }
 
 let shownRoute;
@@ -3642,7 +3791,7 @@ function render(listToo = true) {
   // A subagent's view is its own screen; the list and its open row stay on the parent.
   const id = viewKey();
   const view = pageView();
-  const screen = view ? `view:${view}` : id;
+  const screen = view ? `view:${view}` : previewRoute() ? `preview:${id}` : id;
   const beside = split();
   document.body.classList.toggle("view-board", view === "board");
   let restore;
@@ -3677,6 +3826,12 @@ function render(listToo = true) {
   document.title = count ? `(${count}) Hub` : "Hub";
   if (beside && listToo) renderList(side);
   if (view) renderView(view);
+  else if (previewRoute()) {
+    const row = rows().find((session) => session.id === previewRoute());
+    const data = state.detail?.data;
+    if (row) syncPreview(app, row, data, { error: state.readFail?.id === row.id ? state.readFail.text : undefined });
+    else sync(app, [["missing", id, () => h("main", { class: "detail" }, h("p", { class: "empty" }, "This session is no longer in the inbox."))]]);
+  }
   else if (id) renderDetail();
   else if (beside) syncPane(app);
   else {
@@ -3695,21 +3850,22 @@ function openFromList(event) {
 
 function openListHref(href) {
   if (afterSheet(() => openListHref(href))) return;
-  // Beside the chat a row switches sessions without stacking entries; from the board, `openSession()` decides the history entry.
-  if (split() || pageView() === "board") { openSession(href.slice(4)); return; }
-  stampOpen(href.slice(4));
-  history.pushState({ fromList: true }, "", href);
-  onRoute();
+  const preview = PREVIEW_ROUTE.exec(href)?.[1];
+  if (preview) { openPreview(preview); return; }
+  const chat = CHAT_ROUTE.exec(href)?.[1];
+  if (chat) openSession(chat);
 }
 
-function onRoute() {
+function onRoute(seed) {
   viewGeneration += 1;
+  paneDetailToken += 1;
+  state.paneDetail = undefined;
   const id = viewKey();
   // Back from a view to the conversation it was opened from: that conversation as it was left.
-  const kept = id && state.kept?.id === id && history.state?.kept === state.kept.token ? state.kept : undefined;
+  const kept = !previewRoute() && id && state.kept?.id === id && history.state?.kept === state.kept.token ? state.kept : undefined;
   // Kept until the reader is back on that conversation or on the list, so a card opened from the board and Back keep it.
   if (kept || (!id && !pageView())) state.kept = undefined;
-  state.detail = kept ? kept.detail : id ? { id } : undefined;
+  state.detail = kept ? kept.detail : id && seed?.id === id ? seed : id ? { id } : undefined;
   // The transcript and unrecorded replies belong to the screen that was left.
   state.chat = kept?.chat;
   state.sent = kept?.sent ?? [];
@@ -3928,6 +4084,7 @@ function helpSheet() {
       [["n"], "New session"],
       [["p"], "Write a reply"],
       [[">"], "Next skill"],
+      [["V"], "Review diff or open site"],
       [["i"], "Session summary"],
       [[], "Stop turn: Stop in the reply box, with the agent working and the box empty"],
       [[], "Compact: in the summary, or All actions"],
@@ -3986,6 +4143,7 @@ function helpSheet() {
       ["The title or the readout", "Session summary"],
       [`${nerd.subagents}N on the readout, or Sub in the summary`, "Open a subagent"],
       ["The model on the readout", "Model and effort"],
+      ["Review diff or Open site", "Inspect handoff evidence without marking it read"],
       ["Mark read", "Clear the request shown"],
       ["Stop in the reply box", "Stop turn, while the agent works and the box is empty"],
       ["Compact in the summary", "Summarize the conversation to free context"],
@@ -4170,7 +4328,7 @@ new ResizeObserver(() => {
 }).observe(document.getElementById("stage"));
 window.addEventListener("scroll", () => { if (!restoring) anchor = readingAnchor(); }, { passive: true });
 
-// Single keys follow the terminal dashboard where it has the same action: j k / : ] n p > a A B U R g r f F d z i ?
+// Single keys follow the terminal dashboard where it has the same action: j k / : ] n p > V a A B U R g r f F d z i ?
 document.addEventListener("keydown", (event) => {
   // 229: Safari's key for an input method's text. A held key acts once.
   if (event.isComposing || event.keyCode === 229 || event.altKey) return;
@@ -4191,7 +4349,9 @@ document.addEventListener("keydown", (event) => {
   }
   if (event.key === "Escape" && pageView()) { event.preventDefault(); closeView(); return; }
   const direct = DIRECT_KEYS[event.key];
-  const run = direct ? () => directKey(direct) : { j: () => stepSession(1), k: () => stepSession(-1), "/": () => openPalette(), ":": () => openPalette(),
+  const run = direct ? () => directKey(direct) : {
+    V: () => activateEvidence((openRow() ?? paneRequest())?.evidence?.token),
+    j: () => stepSession(1), k: () => stepSession(-1), "/": () => openPalette(), ":": () => openPalette(),
     // A subagent's view is read only, as its band says; next request starts from its parent's screen.
     "]": () => { if (!childRoute()) openNextRequest(); },
     n: () => { if (!state.stale) void openNewSession(); },
@@ -4233,7 +4393,12 @@ window.addEventListener("scroll", () => {
   // The reader came back to the end by hand.
   if (following && chat.newMessages) goToEnd();
 }, { passive: true });
-setInterval(() => { if (route() && !document.hidden && !state.stale && !state.pending.size && !detailLoading) void loadDetail(); }, DETAIL_POLL_MS);
+setInterval(() => {
+  if (document.hidden || state.stale || state.pending.size || detailLoading) return;
+  const pane = paneRequest();
+  if (pane) loadPaneDetail(pane, true);
+  else if (route()) void loadDetail();
+}, DETAIL_POLL_MS);
 // Spend and history can change without the band's quota: an open Usage screen reads again now and then.
 setInterval(() => { if (pageView() === "usage" && !document.hidden && !state.stale) void loadUsage(); }, USAGE_POLL_MS);
 // ---- theme ----

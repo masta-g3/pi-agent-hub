@@ -135,14 +135,14 @@ test("tier headings are ruled, with the count in the tier's signal tone", () => 
     const layout = render([...faults, ...fleet], { width });
     const plain = rosterPlain(layout);
     const raw = rosterRaw(layout);
-    for (const [label, count] of [["NEEDS YOU", 2], ["HEALTH", 2], ["ACTIVE", 1]] as const) {
+    for (const [label, count] of [["FOR YOU", 2], ["HEALTH", 2], ["WORKING", 1]] as const) {
       const index = plain.findIndex((line, row) => row > 0 && line.includes(` ${label} ${count} `));
       assert.ok(index >= 0, `${width}: ${label}\n${plain.join("\n")}`);
       assert.match(plain[index]!, new RegExp(`^.── ${label} ${count} ─+$`));
       assert.ok(raw[index]!.length > 0);
     }
     const heading = (label: string) => raw[plain.findIndex((line, row) => row > 0 && line.includes(` ${label} `))]!;
-    assert.ok(heading("NEEDS YOU").includes(styleToken(mocha, "warning", "2")));
+    assert.ok(heading("FOR YOU").includes(styleToken(mocha, "warning", "2")));
     assert.ok(heading("HEALTH").includes(styleToken(mocha, "error", "2")));
   }
 });
@@ -201,17 +201,14 @@ test("modules align their field labels and show a field only with a value", () =
   }
 });
 
-test("an unselected request reads whole beside the card and in one line below 100 columns", () => {
-  // Below 100 columns the docked list keeps one status line.
-  const narrow = moduleLines(render(panelFleet, { width: 80 }), "asking");
-  assert.equal(narrow.length, 2, narrow.join("\n"));
-  assert.match(narrow[1]!, /^ +ASK {6}Which neighborhood.*…/);
-  // Beside the card the list states the request whole, and its recommendation, hanging under the text.
-  const lines = moduleLines(render(panelFleet, { width: 130 }), "asking");
-  assert.match(lines[1]!, /^ +ASK {6}Which neighborhood/);
-  assert.ok(lines.some((line) => line.includes("→ North Beach")), lines.join("\n"));
-  const valueColumn = lines[1]!.indexOf("Which");
-  assert.equal(lines[2]!.search(/\S/), valueColumn);
+test("a question shows its headline, session and one recommendation in both list layouts", () => {
+  for (const width of [80, 130]) {
+    const lines = moduleLines(render(panelFleet, { width }), "asking");
+    assert.equal(lines.length, 3);
+    assert.match(lines[0]!, /\? Which neighborhood.*…/);
+    assert.match(lines[1]!, /Tile Review · panel/);
+    assert.match(lines[2]!, /→ North Beach, then Chinatown/);
+  }
   const card = cardText(render(panelFleet, { width: 80, selectedId: "asking" }));
   assert.ok(card.some((line) => /→ North Beach, then Chinatown/.test(line)), card.join("\n"));
 });
@@ -313,7 +310,7 @@ test("a stopped session with a stale heartbeat keeps its DOING, WHERE and list",
   assert.ok(card.some((line) => /^ *DOING {4}Render the detail pane beside the roster$/.test(line)), card.join("\n"));
   assert.ok(card.some((line) => /^ *WHERE {4}PL✓ EX◉ .* 8\/17$/.test(line)), card.join("\n"));
   assert.ok(card.some((line) => /^ *PLAN {5}Roster and detail pane$/.test(line)), card.join("\n"));
-  assert.match(moduleLines(render([picked, stopped], { width: 80 }), "mission")[1]!, /^ +EXECUTE {2}✓ ◉ 2 ··$/);
+  assert.match(moduleLines(render([picked, stopped], { width: 80 }), "mission")[0]!, /Mission control.*EX/);
 });
 
 test("a lens under any step id renders fully: the card checks no step name", () => {
@@ -564,6 +561,12 @@ test("roster status lines take the first of ASK/RDY/BLK, ERR, the stepper, DOING
   for (const item of cases) {
     const layout = render([session("selected", { status: "idle" }), item.row, ...(item.children ?? [])], { width: 80 });
     const lines = moduleLines(layout, item.row.id);
+    if (item.row.context?.attention) {
+      assert.equal(lines.length, 2);
+      assert.match(lines[0]!, item.text);
+      assert.equal(lines[1]!.trim(), item.row.title + " · panel");
+      continue;
+    }
     assert.equal(lines.length, 2, `${item.row.id}:\n${lines.join("\n")}`);
     assert.match(lines[1]!, new RegExp(`^ +${item.label} +`), item.row.id);
     assert.match(lines[1]!, item.text, item.row.id);
@@ -594,8 +597,8 @@ test("a title row leaves its step short to the stepper line under it, and shows 
   const asking = stepped("ask", { status: "waiting", context: { version: 1, updatedAt: NOW, attention: { kind: "question", requestId: "q", text: "Ship it?" } } });
   const failing = stepped("err", { status: "error", error: "pi exited 1" });
   const interrupted = render([session("selected", { status: "idle" }), asking, failing], { width: 130 });
-  assert.match(title(interrupted, "ask"), / EX +10m$/);
-  assert.match(moduleLines(interrupted, "ask")[1]!, /^ +ASK {6}Ship it\?/);
+  assert.match(title(interrupted, "ask"), /Ship it\? +EX$/);
+  assert.match(moduleLines(interrupted, "ask")[1]!, /^ +Agent ask · panel/);
   assert.match(title(interrupted, "err"), / EX +10m$/);
   // An active mode is not the step: it stays beside a stepper line.
   const focused = render([session("selected", { status: "idle" }), stepped("foc", {}, { activeMode: { id: "focus", short: "FOC" } })], { width: 130 });
@@ -631,7 +634,7 @@ test("a session without a workflow shows its note on the list row: NEXT, else DO
     session("tool", { activity: call, ...note({}) }),
   ];
   const layout = render([session("selected", { status: "idle" }), ...rows], { width: 130 });
-  assert.match(moduleLines(layout, "next")[1]!, /^ +NEXT {5}Compare the card fields\.$/);
+  assert.equal(moduleLines(layout, "next").length, 1);
   assert.match(moduleLines(layout, "done")[1]!, /^ +DONE {5}Read the lens producer\.$/);
   assert.match(moduleLines(layout, "tool")[1]!, /^ +NOW {6}read +src\/tui\/layout\.ts$/);
   // No stage track anywhere: the row and the card show only what the session wrote.
@@ -854,19 +857,21 @@ test("C shows the whole message in the card and folds it back; paragraph breaks 
   assert.ok(docked.lines.every((line) => visibleWidth(line) <= 80));
 });
 
-test("quiet roster rows say what the agent last reported, else its task, else nothing", () => {
+test("resting rows reserve last reports, tasks and progress for their cards", () => {
   const quiet = (id: string, values: Partial<RuntimeSession>) => session(id, { status: "idle", acknowledgedAt: 2, ...values });
   const handoff = quiet("handoff", { title: "Read handoff", context: { version: 1, updatedAt: 1, attention: { kind: "ready", text: "Shipped the export job; homepage feeds again." } } });
   const ticketed = quiet("ticketed", { title: "Ticketed", context: { version: 1, updatedAt: 1, ticket: { id: "t-1", subtitle: "Tidy the export queue" } } });
   const progress = quiet("progress", { title: "Progressed", context: { version: 1, updatedAt: 3, progress: { done: "Merged the queue cleanup.", updatedAt: 3 } } });
   const bare = quiet("bare", { title: "Bare" });
   const layout = render([picked, handoff, ticketed, progress, bare], { width: 130, height: 40 });
-  assert.match(moduleLines(layout, "handoff")[1]!, /SAID {5}Shipped the export job/);
-  assert.match(moduleLines(layout, "ticketed")[1]!, /TASK {5}Tidy the export queue/);
-  assert.match(moduleLines(layout, "progress")[1]!, /DONE {5}Merged the queue cleanup\./);
-  assert.equal(moduleLines(layout, "bare").length, 1);
-  // A title row never names the task, so the fallback shows at every width.
-  assert.match(moduleLines(render([picked, ticketed], { width: 200, height: 40 }), "ticketed")[1]!, /TASK {5}Tidy the export queue/);
+  for (const row of [handoff, ticketed, progress, bare]) {
+    const list = moduleLines(layout, row.id);
+    assert.equal(list.length, 1);
+    assert.ok(list[0]!.includes(row.title));
+  }
+  for (const [row, expected] of [[handoff, /SAID[\s\S]*Shipped the export job/], [ticketed, /Tidy the export queue/], [progress, /DONE +Merged the queue cleanup/]] as const) {
+    assert.match(cardText(render([row], { width: 130, selectedId: row.id })).join("\n"), expected);
+  }
 });
 
 test("short windows keep requests and faults before quiet notes", () => {
@@ -889,7 +894,7 @@ test("a Pi that stopped reporting keeps its state and reads \"not reporting\" af
   });
   const layout = render([picked, silent("hung"), silent("asking", request("question", "Ship it?")), silent("failing", { status: "error", error: "provider down" })], { width: 130, height: 40 });
   assert.match(moduleLines(layout, "hung")[1] ?? "", /STALE {4}not reporting 3m/);
-  assert.match(moduleLines(layout, "asking").join("\n"), /ASK/);
+  assert.match(moduleLines(layout, "asking").join("\n"), /\? Ship it\?/);
   assert.doesNotMatch(moduleLines(layout, "asking").join("\n"), /not reporting/);
   assert.match(moduleLines(layout, "failing")[1] ?? "", /ERR {6}provider down/);
   const fresh = session("fresh", { title: "Fresh", status: "running", statusEvidence: { ...silent("x").statusEvidence!, reason: "heartbeat-active", heartbeat: { freshness: "fresh", state: "running", updatedAt: NOW } } });
@@ -978,15 +983,13 @@ test("twenty-four tickets fit the 50-cell row, and the card wraps every id", () 
   for (const width of [80, 130]) {
     const layout = render([epic, other], { width, height: 50, selectedId: "epic" });
     // The request still leads the row.
-    assert.match(moduleLines(layout, "epic")[1]!, /^▌? *BLK +sfcity-014 parked/);
+    assert.match(moduleLines(layout, "epic")[0]!, /^▌? *! +sfcity-014 parked/);
     assert.equal(ids(cardText(layout)).length, 24, cardText(layout).join("\n"));
   }
   const read = session("epic", { title: "Pixel Map Review", lens, ...blocked, dismissedRequestId: requestId });
   for (const width of [80, 130, 160]) {
     const layout = render([read, other], { width, height: 50, selectedId: "epic" });
-    const line = moduleLines(layout, "epic")[1]!.replace(/^▌/u, " ");
-    assert.equal(line.trim(), "RUN      ✓✓ ◉ 012 EX ◉ 013 RV ! 014 ·19", `${width}`);
-    assert.ok(visibleWidth(line) <= 50, line);
+    assert.equal(moduleLines(layout, "epic").length, 1);
     assert.equal(ids(cardText(layout)).length, 24);
     assert.ok(!cardText(layout).some((card) => /2 running/.test(card)));
   }
@@ -994,7 +997,7 @@ test("twenty-four tickets fit the 50-cell row, and the card wraps every id", () 
   const { run: _run, ...older } = lens;
   const plain = session("epic", { title: "Pixel Map Review", lens: older, ...blocked, dismissedRequestId: requestId });
   const layout = render([plain, other], { width: 130, height: 50, selectedId: "epic" });
-  assert.match(moduleLines(layout, "epic")[1]!, /DOING +Running 2 tickets/);
+  assert.ok(cardText(layout).some(line => /DOING +Running 2 tickets/.test(line)));
   assert.ok(cardText(layout).some((line) => line.includes("WHERE    ▰▱▱▱▱▱▱▱ 2/24 committed · 2 running · 1 parked · 19 queued")), cardText(layout).join("\n"));
   assert.ok(!cardText(layout).some((line) => /^ *RUN /.test(line)));
 });

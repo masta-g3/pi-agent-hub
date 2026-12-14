@@ -60,6 +60,7 @@ Use `Enter` to open Pi, `Ctrl+Q` to return, and `i` for Details. Inside Pi, `Alt
 | `x` | Close the selected session's pin without stopping Pi |
 | `/` / `:` | Filter sessions / search actions, sessions, and filters |
 | `]` / `Tab` | Select the next request / answer a supported question on its card |
+| `V` | Review a handoff’s file diff or open its website without marking it read |
 | `p` | Reply on the selected live parent's card, using Send, Steer, or Queue |
 | `c` | Show or hide the selected live session's Conversation panel |
 | `i` | Toggle Details inside the selected card |
@@ -77,9 +78,9 @@ Use `Enter` to open Pi, `Ctrl+Q` to return, and `i` for Details. Inside Pi, `Alt
 
 See [Dashboard keys](docs/FEATURES.md#dashboard-keys) for all controls.
 
-The Status view sorts sessions into sections. `NEEDS YOU` holds explicit requests, `HEALTH` errors, `NEW` sessions you have not opened, `ACTIVE` running work, and `QUIET` the rest. A waiting agent is not a request. Requests come from an extension that reports them. See [Status vocabulary](docs/FEATURES.md#status-vocabulary).
+The Status view sorts sessions into sections. `FOR YOU` holds explicit requests, `HEALTH` errors, `NEW` sessions you have not opened, `WORKING` running work, and `RESTING` the other non-archived sessions. A waiting agent is not a request. Requests come from an extension that reports them. See [Status vocabulary](docs/FEATURES.md#status-vocabulary).
 
-Each agent shows a title and one status: its request, error, current tool call, or last progress note. A request reads whole while rows allow. The selected agent's card shows the full request, plan checklist, recent tool calls, and latest message. The card sits beside the list, or below it under 100 columns. Pinning keeps the same list. The card never shows pane output or tool output. See [Details](docs/FEATURES.md#details).
+Request rows lead with the outcome, then the session and the next action. Working rows show one status. Resting rows usually need only a title. The selected agent's card shows the full request, plan checklist, recent tool calls, and latest message. The card sits beside the list, or below it under 100 columns. Pinning keeps the same list. The card never shows pane output or tool output. See [Details](docs/FEATURES.md#details).
 
 Groups, Backlog, and Archive sort sessions but never stop Pi or a running subagent. Archiving also closes the session's pin and ends its failed or stopped subagents. `v` groups sessions by repository instead of status. `A` archives a session as Done, Abandoned, or with no outcome. `U` reopens it, and `z` undoes the last move. See [Groups and session actions](docs/FEATURES.md#groups-and-session-actions).
 
@@ -87,7 +88,7 @@ Pins and follow view are opt-in. `P` keeps a live session beside the list, and `
 
 ## Web app
 
-`pi-hub web` serves the same fleet to a browser on your phone, tablet, or desktop. Answer questions on the list, read and reply in a live chat, change the model, and turn on push notifications for new requests.
+`pi-hub web` serves the same fleet to a browser on your phone, tablet, or desktop. Select an Inbox row to preview the request, inspect evidence or answer a question. Choose **Conversation** for the full chat. Previewing alone does not mark a request read.
 
 ![The pi-hub web app on a desktop and a phone](assets/pi-agent-hub-web.png)
 

@@ -4,6 +4,7 @@ import { basename, dirname, parse, resolve, sep } from "node:path";
 import { ARCHIVE_PRUNE_AFTER_MS, sessionClosure, type SessionSection } from "../core/session-bucket.js";
 import { orderedSessions } from "../core/session-order.js";
 import { parseDashboardFilter } from "../core/dashboard-filter.js";
+import { handoffEvidence, type HandoffEvidence } from "../core/row-lead.js";
 import { visibleAttention } from "../core/unread.js";
 import { contextPercent } from "../core/heartbeat.js";
 import { ticketDisplay } from "../core/ticket-display.js";
@@ -72,6 +73,8 @@ export interface RenderSession {
   ticketSubtitle?: string;
   ticketDescription?: string;
   attention?: SessionAttention;
+  /** Explicit evidence on the current visible ready handoff. */
+  evidence?: HandoffEvidence;
   pendingQuestion?: { header: string; question: string };
   /** The selected session's latest message to the user, read live from its Pi branch; never persisted. */
   lastMessage?: string;
@@ -192,8 +195,8 @@ export interface BoardHiddenCounts {
 }
 
 export interface RenderCardPanel {
-  kind?: "answer" | "reply";
-  body: (string | { value: string; cursor: number })[];
+  kind?: "answer" | "reply" | "diff" | "site";
+  body: (string | { value: string; cursor: number } | { siteLink: string })[];
   /** Body-row continuation indentation, applied by the shared panel wrapper. */
   hangingIndents?: number[];
   /** Body rows cut to the panel width instead of wrapping, such as one-line skill completions. */
@@ -1137,6 +1140,7 @@ function toRenderSession(session: RuntimeSession, selected: boolean, sessions: R
   const worktrees = sessionWorktrees(session);
   const lifecycle = effectiveSessionLifecycle(session, sessions, tree);
   const attention = visibleAttention(session);
+  const evidence = handoffEvidence(session);
   const archiveTiming = archiveTimingFor(lifecycle.section, lifecycle.bucketChangedAt, now);
   const closure = sessionClosure(session);
   return {
@@ -1192,6 +1196,7 @@ function toRenderSession(session: RuntimeSession, selected: boolean, sessions: R
       ...(session.id === cockpitOwnerId && hiddenChildRequestCount ? { hiddenChildRequestCount } : {}),
     } : {}),
     ...(attention ? { attention } : {}),
+    ...(evidence ? { evidence } : {}),
     workflow: session.workflow,
     ...(!session.workflow && session.lens ? { lens: session.lens } : {}),
     worktreePath: worktree?.path ?? session.worktreePath,
