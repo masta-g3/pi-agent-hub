@@ -12,14 +12,11 @@ import { DELIVERY_UNCONFIRMED, type SessionInteractionState } from "../src/core/
 import type { ManagedSession, RuntimeSession } from "../src/core/types.js";
 import type { RegistryChange, SessionUndo } from "../src/core/session-undo.js";
 import type { UsageData } from "../src/core/usage.js";
+import { managedSession } from "./helpers.js";
 
 function asking(overrides: Partial<RuntimeSession> = {}): RuntimeSession {
-  return {
-    id: "ask", title: "Ask", cwd: "/tmp/ask", group: "default", tmuxSession: "pi-agent-hub-ask", status: "waiting", createdAt: 1, updatedAt: 1,
-    piSessionId: "pi-1", interaction: { version: 1, instanceId: "inst-1" },
-    context: { version: 1, updatedAt: 10, attention: { requestId: "req-1", kind: "question", text: "Which one?" } },
-    ...overrides,
-  };
+  return managedSession("ask", { title: "Ask", status: "waiting", piSessionId: "pi-1", interaction: { version: 1, instanceId: "inst-1" },
+    context: { version: 1, updatedAt: 10, attention: { requestId: "req-1", kind: "question", text: "Which one?" } }, ...overrides });
 }
 
 const STATE: SessionInteractionState = {

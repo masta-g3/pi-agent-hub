@@ -4,22 +4,9 @@ import { computeStatus } from "../src/core/status.js";
 import type { RuntimeSession } from "../src/core/types.js";
 import { buildRenderModel } from "../src/tui/render-model.js";
 import { hasUsefulStatusResult, statusEvidenceFields } from "../src/tui/status-evidence.js";
+import { managedSession as session } from "./helpers.js";
 
 const now = 100_000;
-
-function session(id: string, overrides: Partial<RuntimeSession> = {}): RuntimeSession {
-  return {
-    id,
-    title: id,
-    cwd: `/tmp/${id}`,
-    group: "default",
-    tmuxSession: `pi-agent-hub-${id}`,
-    status: "idle",
-    createdAt: 1,
-    updatedAt: 1,
-    ...overrides,
-  };
-}
 
 function values(sessions: RuntimeSession[], selectedId: string): string[] {
   const expandedProjectParentIds = new Set(sessions.filter((item) => item.kind !== "subagent").map((item) => item.id));

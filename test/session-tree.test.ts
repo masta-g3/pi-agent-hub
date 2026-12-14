@@ -1,21 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createSessionTreeIndex, orderedSessionRows, sessionCascadeIds, sessionDepth } from "../src/core/session-tree.js";
-import type { RuntimeSession } from "../src/core/types.js";
-
-function session(id: string, overrides: Partial<RuntimeSession> = {}): RuntimeSession {
-  return {
-    id,
-    title: id,
-    cwd: `/tmp/${id}`,
-    group: "default",
-    tmuxSession: `pi-agent-hub-${id}`,
-    status: "idle",
-    createdAt: 1,
-    updatedAt: 1,
-    ...overrides,
-  };
-}
+import { managedSession as session } from "./helpers.js";
 
 test("sessionDepth preserves nested missing-parent and cycle behavior", () => {
   const root = session("root");

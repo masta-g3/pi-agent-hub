@@ -6,9 +6,9 @@ import { SessionsView } from "../src/tui/sessions-view.js";
 import { stripAnsi } from "../src/tui/theme.js";
 import { DELIVERY_UNCONFIRMED } from "../src/core/session-interaction.js";
 import type { RuntimeSession } from "../src/core/types.js";
+import { tick } from "./helpers.js";
 
 const session: RuntimeSession = { id: "s", title: "Request", cwd: "/tmp/repo", group: "cards", tmuxSession: "s", status: "waiting", piSessionId: "pi-s", interaction: { version: 1, instanceId: "instance" }, createdAt: 1, updatedAt: 1 };
-const tick = () => new Promise(resolve => setImmediate(resolve));
 function text(view: SessionsView) { return stripAnsi(view.render(120).join("\n")); }
 function send(view: SessionsView) { view.handleInput("p"); for (const ch of "Hello") view.handleInput(ch); view.handleInput("\r"); }
 

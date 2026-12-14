@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createPushSender, createRequestNotifier, encryptPushPayload, vapidAuthorization, type PushMessage } from "../src/web/push.js";
 import type { RuntimeSession } from "../src/core/types.js";
+import { managedSession } from "./helpers.js";
 
 const b64 = (value: string) => Buffer.from(value, "base64url");
 
@@ -104,11 +105,8 @@ test("the device list keeps the 16 newest subscriptions", async () => {
 });
 
 function asking(id: string, requestId: string, overrides: Partial<RuntimeSession> = {}): RuntimeSession {
-  return {
-    id, title: id.toUpperCase(), cwd: `/tmp/${id}`, group: "default", tmuxSession: `pi-agent-hub-${id}`, status: "waiting", createdAt: 1, updatedAt: 1,
-    context: { version: 1, updatedAt: 10, attention: { requestId, kind: "question", text: `Question ${requestId}?` } },
-    ...overrides,
-  };
+  return managedSession(id, { title: id.toUpperCase(), status: "waiting",
+    context: { version: 1, updatedAt: 10, attention: { requestId, kind: "question", text: `Question ${requestId}?` } }, ...overrides });
 }
 
 test("only a new request that the inbox shows is announced, once", () => {

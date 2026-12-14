@@ -8,10 +8,7 @@ import { loadRegistry, updateRegistry } from "../src/core/registry.js";
 import type { ManagedSession, SessionsRegistry } from "../src/core/types.js";
 import { SessionsView } from "../src/tui/sessions-view.js";
 import { stripAnsi } from "../src/tui/theme.js";
-
-function session(id: string, overrides: Partial<ManagedSession> = {}): ManagedSession {
-  return { id, title: id, cwd: `/tmp/${id}`, group: "default", tmuxSession: `pi-agent-hub-${id}`, status: "idle", createdAt: 1, updatedAt: 1, ...overrides };
-}
+import { managedSession as session } from "./helpers.js";
 
 const text = (view: SessionsView, width = 120) => stripAnsi(view.render(width).join("\n"));
 const saved = async (id: string) => (await loadRegistry()).sessions.find((row) => row.id === id);

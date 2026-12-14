@@ -8,6 +8,7 @@ import { heartbeatPath } from "../src/core/paths.js";
 import { applyComputedStatus } from "../src/core/status.js";
 import type { ManagedSession } from "../src/core/types.js";
 import { ORCHESTRATION_EPIC_ENTRY, ORCHESTRATION_PLANNING_ENTRY, ORCHESTRATION_TICKET_ENTRY } from "./fixtures/orchestration.js";
+import { managedSession } from "./helpers.js";
 
 const core = {
   managedSessionId: "api",
@@ -349,7 +350,7 @@ test("lens nodes carry an optional count and gate, and the list a count for its 
 
 test("computed status retains the lens and keeps tool activity out of the registry", () => {
   const now = 10_000;
-  const session: ManagedSession = { id: "api", title: "api", cwd: "/tmp/api", group: "default", tmuxSession: "pi-agent-hub-api", status: "running", createdAt: 1, updatedAt: 1 };
+  const session = managedSession("api", { status: "running" });
   const heartbeat = parseHeartbeat({
     ...core, state: "running", stateSince: now - 100, updatedAt: now,
     activity: { current: { tool: "bash", at: now } },
@@ -407,7 +408,7 @@ test("a lens run parses its nodes and gate, and any malformed part drops only th
 test("a lens-only run survives computed status and retention", () => {
   const now = 10_000;
   const lens = { progress: { completed: 2, total: 6, unit: "committed" }, run: { label: "RUN", nodes: [{ label: "001", state: "done" as const }, { label: "PR", state: "pending" as const, gate: true as const }] } };
-  const session: ManagedSession = { id: "api", title: "api", cwd: "/tmp/api", group: "default", tmuxSession: "pi-agent-hub-api", status: "running", createdAt: 1, updatedAt: 1 };
+  const session = managedSession("api", { status: "running" });
   const heartbeat = parseHeartbeat({ ...core, state: "running", stateSince: now - 100, updatedAt: now, lens }, "api")!;
   assert.deepEqual(heartbeat.lens, lens);
   const updated = applyComputedStatus(session, { status: "running" }, now, heartbeat);
@@ -475,7 +476,7 @@ test("heartbeat orchestration is validated apart from the workflow and lens", ()
 
 test("computed status keeps the orchestration for a stopped session until a fresh heartbeat drops it", () => {
   const now = 10_000;
-  const session: ManagedSession = { id: "api", title: "api", cwd: "/tmp/api", group: "default", tmuxSession: "pi-agent-hub-api", status: "running", createdAt: 1, updatedAt: 1 };
+  const session = managedSession("api", { status: "running" });
   const heartbeat = parseHeartbeat({ ...core, state: "running", stateSince: now - 100, updatedAt: now, orchestration: { ticketIds: ["web-002"] } }, "api")!;
   const updated = applyComputedStatus(session, { status: "running" }, now, heartbeat);
   assert.deepEqual(updated.orchestration, { ticketIds: ["web-002"] });

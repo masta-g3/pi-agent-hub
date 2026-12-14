@@ -1,5 +1,4 @@
-import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -7,11 +6,9 @@ import { spawnSync } from "node:child_process";
 import { loadStore, writeJsonAtomic } from "../src/core/atomic-json.js";
 import { createSessionRecord, loadRegistry, normalizeGroup, removeSession, renameGroup, updateRegistry } from "../src/core/registry.js";
 import { nextUpdatedAt } from "../src/core/session-version.js";
+import { tempFile } from "./helpers.js";
 
-async function tempPath(name: string) {
-  const dir = await mkdtemp(join(tmpdir(), "pi-agent-hub-"));
-  return join(dir, name);
-}
+const tempPath = (name: string) => tempFile("pi-agent-hub-", name);
 
 test("concurrent atomic writes keep valid JSON", async () => {
   const path = await tempPath("state.json");

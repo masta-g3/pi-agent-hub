@@ -4,9 +4,9 @@ import { visibleWidth } from "@earendil-works/pi-tui";
 import type { RuntimeSession } from "../src/core/types.js";
 import { modelBadge, modelTag, modelVendor } from "../src/tui/model-badge.js";
 import { nerdModelIcons as nerd } from "../src/tui/glyphs.js";
-import { buildRenderModel, type BuildRenderModelInput } from "../src/tui/render-model.js";
-import { renderSessions } from "../src/tui/layout.js";
+import { type BuildRenderModelInput } from "../src/tui/render-model.js";
 import { darkTheme, stripAnsi, styleToken } from "../src/tui/theme.js";
+import { managedSession, renderFleet, rowLine as lineOf } from "./helpers.js";
 
 test("model tags shorten realistic ids and keep unknown ids bounded", () => {
   const cases: [string, string, string][] = [
@@ -52,19 +52,9 @@ test("only Nerd Font icons add a one-cell vendor icon", () => {
 
 const NOW = 1_800_000_000_000;
 const opus = { provider: "claude-code", id: "claude-opus-5-5", thinking: "medium" };
-function session(id: string, values: Partial<RuntimeSession> = {}): RuntimeSession {
-  return { id, title: `Title-${id}`, cwd: "/tmp/repo", group: "team", tmuxSession: id,
-    status: "running", createdAt: NOW - 120_000, updatedAt: NOW, lastActivityAt: NOW - 180_000, ...values };
-}
-function render(sessions: RuntimeSession[], input: Partial<BuildRenderModelInput> = {}) {
-  return renderSessions(buildRenderModel({ sessions, selectedId: sessions[0]!.id, width: 120,
-    height: 40, now: NOW, guidanceHidden: true, ...input }), darkTheme);
-}
-function lineOf(layout: ReturnType<typeof render>, id: string): string {
-  const index = layout.rowTargets.findIndex(target => target?.kind === "session" && target.id === id);
-  assert.notEqual(index, -1, `missing row for ${id}`);
-  return stripAnsi(layout.lines[index]!);
-}
+const session = (id: string, values: Partial<RuntimeSession> = {}) => managedSession(id, { title: `Title-${id}`, cwd: "/tmp/repo", group: "team", tmuxSession: id,
+  status: "running", createdAt: NOW - 120_000, updatedAt: NOW, lastActivityAt: NOW - 180_000, ...values });
+const render = (sessions: RuntimeSession[], input: Partial<BuildRenderModelInput> = {}) => renderFleet(sessions, { height: 40, now: NOW, ...input });
 
 test("fleet, pin and subagent rows show the tag; the card adds thinking and provider", () => {
   const rows = [

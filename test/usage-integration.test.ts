@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { mkdtemp, mkdir, writeFile, readFile, stat, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, writeFile, readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { SessionsController } from "../src/app/controller.js";
 import { SessionsView } from "../src/tui/sessions-view.js";
@@ -9,11 +8,10 @@ import { usageFixture, USAGE_NOW } from "./usage-fixture.js";
 import { buildDashboardCommands, dashboardHelpSections } from "../src/tui/dashboard-commands.js";
 import { mergeUsageSnapshots, parseUsageSnapshot } from "../src/core/usage.js";
 import { stripAnsi } from "../src/tui/theme.js";
+import { withTempHubDir } from "./helpers.js";
 
 test("refresh exposes cached usage only in runtime, never registry or UI state", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "hub-usage-refresh-")), old = process.env.PI_AGENT_HUB_DIR;
-  process.env.PI_AGENT_HUB_DIR = dir;
-  try {
+  await withTempHubDir("hub-usage-refresh-", async (dir) => {
     await mkdir(join(dir, "usage"));
     const file = join(dir, "usage", "snapshot.json");
     await writeFile(file, JSON.stringify(usageFixture()));
@@ -28,7 +26,7 @@ test("refresh exposes cached usage only in runtime, never registry or UI state",
     assert.equal(controller.snapshot().usage!.histories[0]!.source, "changed-source");
     assert.equal((await readFile(join(dir, "registry.json"), "utf8")).includes("usage"), false);
     await assert.rejects(stat(join(dir, "ui-state.json")), { code: "ENOENT" });
-  } finally { if (old === undefined) delete process.env.PI_AGENT_HUB_DIR; else process.env.PI_AGENT_HUB_DIR = old; await rm(dir, { recursive: true, force: true }); }
+  });
 });
 
 test("Usage is catalog-owned, opens from key and palette, closes without quitting", () => {
