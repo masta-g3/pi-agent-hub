@@ -4,7 +4,7 @@ import { visibleWidth } from "@earendil-works/pi-tui";
 import type { RuntimeSession } from "../src/core/types.js";
 import { validateDashboardShortcuts } from "../src/core/dashboard-shortcuts.js";
 import { handoffEvidence } from "../src/core/row-lead.js";
-import { actionName, webActions } from "../src/web/commands.js";
+import { webActions } from "../src/web/commands.js";
 import {
   buildDashboardCommands,
   commandForKey,
@@ -417,14 +417,12 @@ test("evidence follows visible attention and web exposes the same opaque token",
   const evidence = actions.find((action) => action.name === "evidence");
   assert.deepEqual(evidence && { label: evidence.label, key: evidence.key, enabled: evidence.enabled, token: evidence.token },
     { label: "Review diff", key: "V", enabled: true, token: expected.token });
-  assert.equal(actionName({ id: `action:handoff:evidence:${expected.token}` }, "handoff"), "evidence");
-  assert.equal(actionName({ id: "action:handoff:evidence:" }, "handoff"), undefined);
-  assert.equal(actionName({ id: `action:handoff:evidence:${expected.token}:extra` }, "handoff"), undefined);
 
   const dismissed = { ...selected, dismissedRequestId: "req-1" };
   const commands = buildDashboardCommands({ sessions: [dismissed], selectedId: dismissed.id, capabilities: allCapabilities, pinState: emptyPinState });
   assert.equal(selectWorkspaceCommands(dismissed, commands, 3).actions.some((command) => command.id.includes(":evidence:")), false);
-  assert.equal(webActions({ sessions: [dismissed], session: dismissed, shortcuts: [] }).some((action) => action.name === "evidence" && action.enabled), false);
+  // The catalog still lists Evidence without a token; the page lists no Evidence action at all.
+  assert.equal(webActions({ sessions: [dismissed], session: dismissed, shortcuts: [] }).some((action) => action.name === "evidence"), false);
 });
 
 test("copy path binds the exact handoff evidence and replaces mark read in the workspace", () => {

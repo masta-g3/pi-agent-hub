@@ -398,7 +398,7 @@ export class SessionsView implements Component {
     }
     if (matchesKey(data, Key.tab) && (!this.conversationOpen || this.conversationFocus === "fleet")) {
       const answer = commandForKey(this.dashboardCommands(), data);
-      if (answer?.id.startsWith(`action:${this.selectedSessionTarget}:answer:`)) { this.executeDashboardCommand(answer.id); return; }
+      if (answer?.action === "answer" && answer.targetSessionId === this.selectedSessionTarget) { this.executeDashboardCommand(answer.id); return; }
       const selected = this.selectedInteractionSession();
       const questionAttention = selected && (selected.status === "waiting" || selected.status === "idle") && selected.context?.attention?.kind === "question";
       const pendingQuestion = selected && sameInteractionTarget(this.interaction.target, this.actions.interactionTarget?.(selected))
@@ -847,7 +847,7 @@ export class SessionsView implements Component {
     this.conversationStartY = fleet.length + 1;
     if (this.hits) this.hits.workspaceRowTargets = [];
     const commands = this.dashboardCommands();
-    this.conversationActions = selected ? commands.filter(command => command.enabled && (command.id === `action:${selected.id}:open` || command.id.startsWith(`shortcut:${selected.id}:`))) : [];
+    this.conversationActions = selected ? commands.filter(command => command.enabled && (command.id === `action:${selected.id}:open` || (command.action === "shortcut" && command.targetSessionId === selected.id))) : [];
     if (this.conversationFocus !== "fleet" && this.conversationFocus !== "content" && !this.conversationActions.some(command => command.id === this.conversationFocus)) this.conversationFocus = "content";
     const title = `CONVERSATION ${glyphs.pendingStep} ${selected ? `${selected.title} [${selected.group}]` : "Select a session"}`;
     const actionHeight = Math.min(2, this.conversationActions.length);
@@ -1332,22 +1332,20 @@ export class SessionsView implements Component {
       this.executeFilterCommand(command.id);
       return;
     }
-    if (command.id.startsWith("action:") && command.targetSessionId) {
-      const prefix = `action:${command.targetSessionId}:`;
-      const action = command.id.slice(prefix.length);
-      if (action.startsWith("dismiss-result:")) { this.deliveryResults.delete(command.targetSessionId); return; }
-      if (action.startsWith("answer:")) { this.openQuestion(); return; }
-      if (action.startsWith("evidence:")) { void this.inspectHandoff(command, action.slice("evidence:".length)); return; }
-      if (action.startsWith("copy-path:")) { this.copyHandoffPath(command.targetSessionId); return; }
-      if (action.startsWith("stop-turn:")) { this.writeBound(command, "Stop requested", target => this.actions.stopTurn!(target)); return; }
-      if (action.startsWith("compact:")) { this.writeBound(command, "Compact", target => this.actions.sendMessage!(target, "/compact", "send")); return; }
-      const slot = action.match(/^slot-([1-4])$/)?.[1];
+    if (command.action && command.targetSessionId) {
+      const slot = command.action.match(/^slot-([1-4])$/)?.[1];
       if (slot) {
         this.closeConversation();
         this.assignSidePaneSlot(command.targetSessionId, Number(slot) as 1 | 2 | 3 | 4);
         return;
       }
-      switch (action) {
+      switch (command.action) {
+        case "dismiss-result": this.deliveryResults.delete(command.targetSessionId); return;
+        case "answer": this.openQuestion(); return;
+        case "evidence": void this.inspectHandoff(command, command.id.slice(`action:${command.targetSessionId}:evidence:`.length)); return;
+        case "copy-path": this.copyHandoffPath(command.targetSessionId); return;
+        case "stop-turn": this.writeBound(command, "Stop requested", target => this.actions.stopTurn!(target)); return;
+        case "compact": this.writeBound(command, "Compact", target => this.actions.sendMessage!(target, "/compact", "send")); return;
         case "focus-follow": this.focusFollow(command.targetSessionId!); return;
         case "open": this.attachSelected(); return;
         case "restart": this.restartSelected(); return;
@@ -1427,7 +1425,7 @@ export class SessionsView implements Component {
     const openSite = this.actions.openHandoffSite;
     const preview = site && openSite !== "link" && !this.shownEvidence.destinationVisible;
     const target = { managedId: selected.id, evidenceToken: token };
-    const copy = site && this.dashboardCommands().find(action => action.enabled && action.id.startsWith(`action:${selected.id}:copy-path:`));
+    const copy = site && this.dashboardCommands().find(action => action.enabled && action.action === "copy-path" && action.targetSessionId === selected.id);
     const keys = site ? [preview && `${command.displayKey} ${command.label}`, copy && `${copy.displayKey} Copy`] : ["PgUp/PgDn Scroll"];
     const heading = "Current working tree vs HEAD (including staged edits)";
     const panel: RenderCardPanel = {
