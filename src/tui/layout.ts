@@ -617,12 +617,13 @@ interface LayoutStyles {
 
 function createStyles(theme: SessionsTheme, live: string | number = theme.success, panel = false): LayoutStyles {
   const surfaces = surfaceTokens(theme);
-  const padded = !noColor();
+  const plain = noColor();
+  const padded = !plain;
   const painted = padded && surfaces.keycapBg !== "";
   const bold = (text: string) => `\u001b[1m${text}\u001b[22m`;
   // Rounded caps take the cells a painted keycap pads with, so a pill is exactly as wide as the square key.
   const pill = painted && icons
-    ? (text: string, ink: "accent" | "text") => `${styleFg(surfaces.keycapBg, icons!.capLeft)}${styleBg(surfaces.keycapBg, bold(styleToken(theme, ink, text)))}${styleFg(surfaces.keycapBg, icons!.capRight)}`
+    ? (text: string, ink: "accent" | "text") => `${styleFg(surfaces.keycapBg, icons!.capLeft, plain)}${styleBg(surfaces.keycapBg, bold(styleToken(theme, ink, text, plain)), plain)}${styleFg(surfaces.keycapBg, icons!.capRight, plain)}`
     : undefined;
   return {
     theme,
@@ -630,28 +631,28 @@ function createStyles(theme: SessionsTheme, live: string | number = theme.succes
     painted,
     padded,
     panel,
-    live: (text) => styleFg(live, text),
-    accent: (text) => styleToken(theme, "accent", text),
-    border: (text) => styleToken(theme, "border", text),
-    dim: (text) => styleToken(theme, "dim", text),
-    error: (text) => styleToken(theme, "error", text),
-    success: (text) => styleToken(theme, "success", text),
-    muted: (text) => styleToken(theme, "muted", text),
-    text: (text) => styleToken(theme, "text", text),
-    strong: (text) => text ? `\u001b[1m${styleToken(theme, "text", text)}\u001b[22m` : text,
-    warning: (text) => styleToken(theme, "warning", text),
-    selected: (text) => styleBgToken(theme, "selectedBg", text),
-    band: (text) => styleBg(surfaces.bandBg, text),
+    live: (text) => styleFg(live, text, plain),
+    accent: (text) => styleToken(theme, "accent", text, plain),
+    border: (text) => styleToken(theme, "border", text, plain),
+    dim: (text) => styleToken(theme, "dim", text, plain),
+    error: (text) => styleToken(theme, "error", text, plain),
+    success: (text) => styleToken(theme, "success", text, plain),
+    muted: (text) => styleToken(theme, "muted", text, plain),
+    text: (text) => styleToken(theme, "text", text, plain),
+    strong: (text) => text ? `\u001b[1m${styleToken(theme, "text", text, plain)}\u001b[22m` : text,
+    warning: (text) => styleToken(theme, "warning", text, plain),
+    selected: (text) => styleBgToken(theme, "selectedBg", text, plain),
+    band: (text) => styleBg(surfaces.bandBg, text, plain),
     keycap: (key) => {
       const label = padded ? ` ${key} ` : key;
       const ink = panel ? "accent" : "text";
       if (pill) return pill(key, ink);
-      return painted ? styleBg(surfaces.keycapBg, bold(styleToken(theme, ink, label))) : bold(styleToken(theme, "accent", label));
+      return painted ? styleBg(surfaces.keycapBg, bold(styleToken(theme, ink, label, plain)), plain) : bold(styleToken(theme, "accent", label, plain));
     },
     // Unpainted icon mode keeps the cap cells as spaces, so the header does not shift when the sidebar goes quiet.
-    mode: (label) => pill ? pill(label, "accent") : styleToken(theme, "accent", icons && padded ? ` ${label} ` : label),
-    option: (text) => styleBgToken(theme, "statusLineBg", text.replace(/\x1b\[0m/gu, "\x1b[39m")),
-    status: (status, text) => status === "running" ? styleFg(live, text) : styleToken(theme, status === "error" ? "error" : status === "waiting" ? "warning" : "muted", text),
+    mode: (label) => pill ? pill(label, "accent") : styleToken(theme, "accent", icons && padded ? ` ${label} ` : label, plain),
+    option: (text) => styleBgToken(theme, "statusLineBg", text.replace(/\x1b\[0m/gu, "\x1b[39m"), plain),
+    status: (status, text) => status === "running" ? styleFg(live, text, plain) : styleToken(theme, status === "error" ? "error" : status === "waiting" ? "warning" : "muted", text, plain),
   };
 }
 
@@ -3074,14 +3075,35 @@ function twoColumn(left: string, right: string, width: number): string {
   return `${visibleLeft}${" ".repeat(gap)}${right}`;
 }
 
-function pad(value: string, width: number): string {
+export function pad(value: string, width: number): string {
+  const valueWidth = width > 1 ? fittingWidth(value, width) : undefined;
+  if (valueWidth !== undefined) return `${value}${" ".repeat(width - valueWidth)}`;
   const text = truncate(value, width);
   return `${text}${" ".repeat(Math.max(0, width - displayWidth(text)))}`;
 }
 
 export function truncate(value: string, width: number): string {
   if (width <= 1) return "";
+  if (fittingWidth(value, width) !== undefined) return value;
   return truncateToWidth(value, width, glyphs.ellipsis);
+}
+
+/**
+ * Escape codes, tabs, printable ASCII, and ranges whose characters never join a neighbor into one grapheme
+ * cluster: Latin, punctuation, symbols, box drawing, CJK, kana without voicing marks, and private-use icons.
+ * Widen it only after a byte comparison with `truncateToWidth`.
+ */
+const CLUSTER_SAFE = /^[\x07\t\x1b\x20-\x7e\u00a0-\u00ac\u00ae-\u02ff\u2010-\u2027\u2030-\u205f\u2070-\u20cf\u2100-\u2bff\u2e00-\u2e7f\u3000-\u3029\u3030-\u3098\u309b-\u30ff\u3100-\u9fff\ue000-\uf8ff\uf900-\ufaff\uff01-\uff9d\u{f0000}-\u{10fffd}]*$/u;
+
+/**
+ * The value's width when it fits and `truncateToWidth` would return it unchanged; that check is far cheaper
+ * than a styled truncation scan. pi-tui truncates the runs between escape codes and tabs on their own, and
+ * measures a tab as three spaces, so such text takes the fast path only when no cluster can span a run edge.
+ */
+function fittingWidth(value: string, width: number): number | undefined {
+  const valueWidth = visibleWidth(value);
+  if (valueWidth > width) return undefined;
+  return (value.includes("\u001b") || value.includes("\t")) && !CLUSTER_SAFE.test(value) ? undefined : valueWidth;
 }
 
 function displayWidth(value: string): number {

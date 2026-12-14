@@ -199,6 +199,7 @@ export class SessionsView implements Component {
   private projection?: DashboardProjection;
   private projectionRegistry?: object;
   private projectionKey = "";
+  private unfilteredCache?: { sessions: readonly RuntimeSession[]; key: string; projection: DashboardProjection };
   private viewStateRevision = 0;
   private cockpitOnboarding: CockpitOnboardingState | undefined;
   private dismissedReleaseCueId: string | undefined;
@@ -761,6 +762,7 @@ export class SessionsView implements Component {
 
   async refreshInteraction(): Promise<void> {
     if (this.interactionStopped) return;
+    const before = this.interactionView();
     this.normalizeListSelection();
     const question = this.inlineQuestion;
     const selected = this.selectedInteractionSession();
@@ -772,13 +774,18 @@ export class SessionsView implements Component {
     }
     if (!this.actions.loadInteractionState) return;
     const generation = this.conversationGeneration;
-    await this.interaction.poll(this.actions.now?.() ?? Date.now(), this.actions.loadInteractionState, this.conversationOpen && this.actions.loadConversation ? async bound => {
+    // The state is published before the page read, so a frame drawn in between can show it.
+    let published = false;
+    const current = await this.interaction.poll(this.actions.now?.() ?? Date.now(), this.actions.loadInteractionState, this.conversationOpen && this.actions.loadConversation ? async (bound, boundCurrent) => {
+      published = this.interactionChanged(before);
       const older = this.olderConversationRequested;
       this.olderConversationRequested = false;
       const page = await this.actions.loadConversation!(bound, older ? { before: this.conversationReader.before, branchId: this.conversationReader.branchId } : undefined);
-      const current = this.selectedInteractionSession();
-      if (this.conversationOpen && generation === this.conversationGeneration && sameInteractionTarget(bound, current && this.actions.interactionTarget?.(current))) this.conversationReader.accept(page, older);
+      const selected = this.selectedInteractionSession();
+      if (boundCurrent() && this.conversationOpen && generation === this.conversationGeneration && sameInteractionTarget(bound, selected && this.actions.interactionTarget?.(selected))) this.conversationReader.accept(page, older);
     } : undefined);
+    // A reply for a target left meanwhile, even one selected again since, belongs to an older request.
+    if (!current) return;
     if (question && this.inlineQuestion === question && sameInteractionTarget(question.target, target) && !question.submitting) {
       const current = this.controller.snapshot().sessions.find(session => session.id === question.target.managedId);
       if (!sameInteractionTarget(question.target, current && this.actions.interactionTarget?.(current)) || (this.interaction.state && !this.interaction.state.pending.some(request => request.toolCallId === question.request.toolCallId))) {
@@ -791,7 +798,20 @@ export class SessionsView implements Component {
       } else if (this.interaction.state) { question.available = true; }
       else if (this.interaction.error) question.available = false;
     }
-    this.actions.requestRender?.();
+    if (published || this.interactionChanged(before)) this.actions.requestRender?.();
+  }
+
+  private interactionChanged(before: unknown[]): boolean {
+    return this.interactionView().some((value, index) => !Object.is(value, before[index]));
+  }
+
+  /** What a bridge poll can change on screen; each read decodes a new state, so it is compared by value. */
+  private interactionView(): unknown[] {
+    const reader = this.conversationReader;
+    const question = this.inlineQuestion;
+    return [this.interaction.target, JSON.stringify(this.interaction.state), this.interaction.error,
+      reader.items, reader.branchId, reader.before, reader.newMessages, reader.following,
+      question, question?.available, this.cardPanel, this.message];
   }
 
   /** Exact selected session id; undefined while a synthetic header, disclosure, or cue is selected. */
@@ -1258,7 +1278,21 @@ export class SessionsView implements Component {
   }
 
   private commandSessions(snapshot: ReturnType<SessionsController["snapshot"]>) {
-    const unfiltered = buildDashboardProjection({
+    const unfiltered = this.unfilteredProjection(snapshot);
+    const seen = new Set<string>();
+    return [...unfiltered.visible, ...unfiltered.allRows].filter((session) => {
+      if (seen.has(session.id)) return false;
+      seen.add(session.id);
+      return true;
+    });
+  }
+
+  /** Commands see the whole fleet; a separate slot keeps an active filter from evicting either projection. */
+  private unfilteredProjection(snapshot: ReturnType<SessionsController["snapshot"]>): DashboardProjection {
+    const key = this.projectionViewKey(snapshot);
+    const cache = this.unfilteredCache;
+    if (cache && cache.sessions === snapshot.sessions && cache.key === key) return cache.projection;
+    const projection = buildDashboardProjection({
       sessions: snapshot.sessions,
       grouping: this.grouping,
       fleetGrouping: this.fleetGrouping,
@@ -1269,12 +1303,8 @@ export class SessionsView implements Component {
       expandedProjectParentIds: this.expandedProjectParentIds,
       revealedSessionId: this.revealedSessionId,
     });
-    const seen = new Set<string>();
-    return [...unfiltered.visible, ...unfiltered.allRows].filter((session) => {
-      if (seen.has(session.id)) return false;
-      seen.add(session.id);
-      return true;
-    });
+    this.unfilteredCache = { sessions: snapshot.sessions, key, projection };
+    return projection;
   }
 
   private dialogNeedsRoom(): boolean {
@@ -2705,7 +2735,7 @@ export class SessionsView implements Component {
 
   private dashboardProjection(snapshot: ReturnType<SessionsController["snapshot"]>, filterOverride?: string): DashboardProjection {
     const filter = filterOverride === undefined ? snapshot.filter?.trim() || undefined : filterOverride;
-    const key = `${this.grouping}|${this.fleetGrouping}|${this.archiveExpanded}|${snapshot.sessions.length}|${this.viewStateRevision}|${filter ?? ""}|${this.revealedSessionId ?? ""}|${[...this.collapsedSections].join(",")}|${[...this.collapsedRepos].join(",")}|${[...this.expandedBoardParentIds].join(",")}|${[...this.expandedProjectParentIds].join(",")}`;
+    const key = `${filter ?? ""}|${this.projectionViewKey(snapshot)}`;
     if (this.projection && this.projectionRegistry === snapshot.registry && this.projectionKey === key) return this.projection;
     this.projection = buildDashboardProjection({ sessions: snapshot.sessions, filter, grouping: this.grouping,
       filterDisclosure: this.filterDisclosure,
@@ -2719,6 +2749,11 @@ export class SessionsView implements Component {
     this.projectionRegistry = snapshot.registry;
     this.projectionKey = key;
     return this.projection;
+  }
+
+  /** View state every projection depends on; the filter is keyed separately. */
+  private projectionViewKey(snapshot: ReturnType<SessionsController["snapshot"]>): string {
+    return `${this.grouping}|${this.fleetGrouping}|${this.archiveExpanded}|${snapshot.sessions.length}|${this.viewStateRevision}|${this.revealedSessionId ?? ""}|${[...this.collapsedSections].join(",")}|${[...this.collapsedRepos].join(",")}|${[...this.expandedBoardParentIds].join(",")}|${[...this.expandedProjectParentIds].join(",")}`;
   }
 
   private topLevelBoardParentId(sessionId: string | undefined): string | undefined {
