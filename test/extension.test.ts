@@ -23,6 +23,33 @@ const resetEntries = () => [
   { type: "custom", customType: "workflow-runtime-reset", data: { version: 1, id: FORK_ATTEMPT, status: "ready" } },
 ];
 
+/**
+ * Prepares one managed extension process with its own state dir. Each test loads it, shuts it down
+ * and closes it in its own order; `close` restores the env and forgets the loaded extension.
+ */
+async function extensionHarness(id: string, prefix: string, options: { env?: Record<string, string | undefined>; pi?: Record<string, unknown> } = {}) {
+  delete (globalThis as Record<symbol, unknown>)[EXTENSION_KEY];
+  const root = await mkdtemp(join(tmpdir(), prefix));
+  const restore = overrideEnv({ [SESSION_ID_ENV]: id, [STATE_ENV]: root, ...options.env });
+  const handlers = new Map<string, (event: unknown, ctx: unknown) => Promise<void>>();
+  const pi = {
+    on(name: string, handler: (event: unknown, ctx: unknown) => Promise<void>) { handlers.set(name, handler); },
+    registerTool() {},
+    ...options.pi,
+  };
+  return {
+    root,
+    handlers,
+    load: () => piAgentHubExtension(pi as unknown as Parameters<typeof piAgentHubExtension>[0]),
+    readHeartbeat: async () => JSON.parse(await readFile(heartbeatPath(id, { PI_AGENT_HUB_DIR: root }), "utf8")) as Heartbeat,
+    shutdown: (ctx: unknown) => handlers.get("session_shutdown")?.({}, ctx),
+    close() {
+      restore();
+      delete (globalThis as Record<symbol, unknown>)[EXTENSION_KEY];
+    },
+  };
+}
+
 test("piAgentHubExtension registers handlers once per active process", async () => {
   delete (globalThis as Record<symbol, unknown>)[EXTENSION_KEY];
   const events: string[] = [];
@@ -117,18 +144,15 @@ test("name commands apply once to the exact conversation and ignore stale, expir
 });
 
 test("compact fork waits for the producer reset, preserves the CLI name, and requests a bounded handoff", async () => {
-  delete (globalThis as Record<symbol, unknown>)[EXTENSION_KEY];
-  const root = await mkdtemp(join(tmpdir(), "pi-agent-hub-extension-fork-compact-"));
-  const restore = overrideEnv({ [SESSION_ID_ENV]: "fork-compact", [STATE_ENV]: root, [PRIMARY_CWD_ENV]: "/repos/example-api", [FORK_COMPACT_ENV]: FORK_ATTEMPT });
-  const handlers = new Map<string, (event: unknown, ctx: unknown) => Promise<void>>();
   const names: string[] = [];
   const compactions: unknown[] = [];
-  const pi = {
-    on(name: string, handler: (event: unknown, ctx: unknown) => Promise<void>) { handlers.set(name, handler); },
-    registerTool() {},
-    setSessionName(name: string) { names.push(name); },
-    getSessionName() { return names.at(-1) ?? "Fork · previous task"; },
-  };
+  const { root, handlers, load, readHeartbeat, shutdown, close } = await extensionHarness("fork-compact", "pi-agent-hub-extension-fork-compact-", {
+    env: { [PRIMARY_CWD_ENV]: "/repos/example-api", [FORK_COMPACT_ENV]: FORK_ATTEMPT },
+    pi: {
+      setSessionName(name: string) { names.push(name); },
+      getSessionName() { return names.at(-1) ?? "Fork · previous task"; },
+    },
+  });
   const branch: unknown[] = [
     { type: "custom", customType: "pi-agent-hub-context", data: { version: 1, updatedAt: 1, ticket: { id: "old-001" } } },
     { type: "custom", customType: "workflow-runtime", data: { steps: [{ id: "execute", short: "EX", label: "Execute" }], activeStep: "execute", ticketId: "old-001", updatedAt: 1 } },
@@ -141,13 +165,13 @@ test("compact fork waits for the producer reset, preserves the CLI name, and req
   };
 
   try {
-    piAgentHubExtension(pi as unknown as Parameters<typeof piAgentHubExtension>[0]);
+    load();
     assert.equal(process.env[FORK_COMPACT_ENV], FORK_ATTEMPT, "other extension factories must be able to capture the fork marker");
     await handlers.get("session_start")?.({ reason: "startup" }, ctx);
     assert.equal(process.env[FORK_COMPACT_ENV], undefined);
     await new Promise<void>((resolve) => setTimeout(resolve, 60));
     assert.equal(compactions.length, 0, "Hub must not compact before Rules resets the child");
-    const pending = JSON.parse(await readFile(heartbeatPath("fork-compact"), "utf8")) as Heartbeat;
+    const pending = await readHeartbeat();
     assert.equal(pending.context?.ticket?.id, "old-001", "do not hide the inherited ticket to simulate reset");
     branch.push(...resetEntries());
     await new Promise<void>((resolve) => setTimeout(resolve, 80));
@@ -161,63 +185,55 @@ test("compact fork waits for the producer reset, preserves the CLI name, and req
     assert.match(compactOptions.customInstructions ?? "", /product decisions/i);
     assert.match(compactOptions.customInstructions ?? "", /new task/i);
     await handlers.get("session_before_compact")?.({ reason: "startup", willRetry: false }, ctx);
-    const running = JSON.parse(await readFile(heartbeatPath("fork-compact", { PI_AGENT_HUB_DIR: root }), "utf8")) as Heartbeat;
+    const running = await readHeartbeat();
     assert.equal(running.state, "running");
     assert.equal(running.piSessionName, "Fork · previous task");
     assert.deepEqual(running.operation, { kind: "fork-compact", phase: "running", id: FORK_ATTEMPT });
     assert.equal(running.context?.ticket, undefined);
     assert.equal(running.workflow, undefined);
     await compactOptions.onComplete?.();
-    const complete = JSON.parse(await readFile(heartbeatPath("fork-compact", { PI_AGENT_HUB_DIR: root }), "utf8")) as Heartbeat;
+    const complete = await readHeartbeat();
     assert.equal(complete.operation?.kind, "fork-compact");
     assert.equal(complete.operation?.phase, "complete");
     assert.equal(complete.context?.ticket, undefined);
     assert.equal(complete.operation?.id, FORK_ATTEMPT);
     assert.equal(complete.workflow, undefined);
   } finally {
-    await handlers.get("session_shutdown")?.({}, ctx);
-    restore();
-    delete (globalThis as Record<symbol, unknown>)[EXTENSION_KEY];
+    await shutdown(ctx);
+    close();
   }
 });
 
 test("compaction publishes transient running and restores or preserves continuation state", async () => {
-  delete (globalThis as Record<symbol, unknown>)[EXTENSION_KEY];
-  const root = await mkdtemp(join(tmpdir(), "pi-agent-hub-extension-compaction-"));
-  const restore = overrideEnv({ [SESSION_ID_ENV]: "compaction", [STATE_ENV]: root });
-  const handlers = new Map<string, (event: unknown, ctx: unknown) => Promise<void>>();
-  const pi = {
-    on(name: string, handler: (event: unknown, ctx: unknown) => Promise<void>) { handlers.set(name, handler); },
-    registerTool() {},
-    getSessionName() { return "Compaction"; },
-  };
+  const { root, handlers, load, readHeartbeat, shutdown, close } = await extensionHarness("compaction", "pi-agent-hub-extension-compaction-", {
+    pi: { getSessionName() { return "Compaction"; } },
+  });
   const ctx = { cwd: root, hasUI: false };
 
   try {
-    piAgentHubExtension(pi as unknown as Parameters<typeof piAgentHubExtension>[0]);
+    load();
     await handlers.get("session_start")?.({}, ctx);
-    const started = JSON.parse(await readFile(heartbeatPath("compaction", { PI_AGENT_HUB_DIR: root }), "utf8")) as Heartbeat;
+    const started = await readHeartbeat();
 
     await handlers.get("session_before_compact")?.({ reason: "manual", willRetry: false }, ctx);
-    const compacting = JSON.parse(await readFile(heartbeatPath("compaction", { PI_AGENT_HUB_DIR: root }), "utf8")) as Heartbeat;
+    const compacting = await readHeartbeat();
     assert.equal(compacting.state, "running");
     assert.equal(compacting.stateSince, started.stateSince);
 
     await handlers.get("session_compact")?.({ reason: "manual", willRetry: false }, ctx);
-    const restored = JSON.parse(await readFile(heartbeatPath("compaction", { PI_AGENT_HUB_DIR: root }), "utf8")) as Heartbeat;
+    const restored = await readHeartbeat();
     assert.equal(restored.state, "waiting");
     assert.equal(restored.stateSince, started.stateSince);
 
     await handlers.get("session_before_compact")?.({ reason: "overflow", willRetry: true }, ctx);
-    const retrying = JSON.parse(await readFile(heartbeatPath("compaction", { PI_AGENT_HUB_DIR: root }), "utf8")) as Heartbeat;
+    const retrying = await readHeartbeat();
     assert.equal(retrying.state, "running");
     await handlers.get("session_compact")?.({ reason: "overflow", willRetry: true }, ctx);
-    const continuing = JSON.parse(await readFile(heartbeatPath("compaction", { PI_AGENT_HUB_DIR: root }), "utf8")) as Heartbeat;
+    const continuing = await readHeartbeat();
     assert.equal(continuing.state, "running");
   } finally {
-    await handlers.get("session_shutdown")?.({}, ctx);
-    restore();
-    delete (globalThis as Record<symbol, unknown>)[EXTENSION_KEY];
+    await shutdown(ctx);
+    close();
   }
 });
 
@@ -235,19 +251,13 @@ test("a resumed conversation reports waiting since its last message, and a fork 
 });
 
 test("blocking Pi prompts publish waiting and restore the prior lifecycle state and activity time", async () => {
-  delete (globalThis as Record<symbol, unknown>)[EXTENSION_KEY];
-  const root = await mkdtemp(join(tmpdir(), "pi-agent-hub-extension-prompt-"));
-  const restore = overrideEnv({ [SESSION_ID_ENV]: "prompt-lifecycle", [STATE_ENV]: root, PI_TMUX_SUBAGENTS_JOB_ID: undefined });
-  const handlers = new Map<string, (event: unknown, ctx: unknown) => Promise<void>>();
-  const pi = {
-    on(name: string, handler: (event: unknown, ctx: unknown) => Promise<void>) { handlers.set(name, handler); },
-    registerTool() {},
-  };
+  const { root, handlers, load, readHeartbeat, shutdown, close } = await extensionHarness("prompt-lifecycle", "pi-agent-hub-extension-prompt-", {
+    env: { PI_TMUX_SUBAGENTS_JOB_ID: undefined },
+  });
   const ctx = { cwd: root, hasUI: false };
-  const readHeartbeat = async () => JSON.parse(await readFile(heartbeatPath("prompt-lifecycle", { PI_AGENT_HUB_DIR: root }), "utf8")) as Heartbeat;
 
   try {
-    piAgentHubExtension(pi as unknown as Parameters<typeof piAgentHubExtension>[0]);
+    load();
     await handlers.get("session_start")?.({}, ctx);
     const idleOrigin = await readHeartbeat();
     await handlers.get("ui_prompt_start")?.({ method: "confirm" }, ctx);
@@ -273,26 +283,19 @@ test("blocking Pi prompts publish waiting and restore the prior lifecycle state 
     await handlers.get("ui_prompt_end")?.({ method: "input" }, ctx);
     assert.deepEqual(await readHeartbeat(), restored);
   } finally {
-    await handlers.get("session_shutdown")?.({}, ctx);
-    restore();
-    delete (globalThis as Record<symbol, unknown>)[EXTENSION_KEY];
+    await shutdown(ctx);
+    close();
   }
 });
 
 test("a name change or a lifecycle transition in flight does not overwrite a question that opens before its heartbeat", async () => {
-  delete (globalThis as Record<symbol, unknown>)[EXTENSION_KEY];
-  const root = await mkdtemp(join(tmpdir(), "pi-agent-hub-extension-info-prompt-"));
-  const restore = overrideEnv({ [SESSION_ID_ENV]: "info-prompt", [STATE_ENV]: root, PI_TMUX_SUBAGENTS_JOB_ID: undefined });
-  const handlers = new Map<string, (event: unknown, ctx: unknown) => Promise<void>>();
-  const pi = {
-    on(name: string, handler: (event: unknown, ctx: unknown) => Promise<void>) { handlers.set(name, handler); },
-    registerTool() {},
-  };
+  const { root, handlers, load, readHeartbeat, shutdown, close } = await extensionHarness("info-prompt", "pi-agent-hub-extension-info-prompt-", {
+    env: { PI_TMUX_SUBAGENTS_JOB_ID: undefined },
+  });
   const ctx = { cwd: root, hasUI: false };
-  const readHeartbeat = async () => JSON.parse(await readFile(heartbeatPath("info-prompt", { PI_AGENT_HUB_DIR: root }), "utf8")) as Heartbeat;
 
   try {
-    piAgentHubExtension(pi as unknown as Parameters<typeof piAgentHubExtension>[0]);
+    load();
     await handlers.get("session_start")?.({}, ctx);
     await handlers.get("agent_start")?.({}, ctx);
     // set_session_name emits session_info_changed without waiting; ask_user_question then opens its prompt.
@@ -311,26 +314,19 @@ test("a name change or a lifecycle transition in flight does not overwrite a que
     await handlers.get("ui_prompt_end")?.({ method: "custom" }, ctx);
     assert.equal((await readHeartbeat()).state, "running");
   } finally {
-    await handlers.get("session_shutdown")?.({}, ctx);
-    restore();
-    delete (globalThis as Record<symbol, unknown>)[EXTENSION_KEY];
+    await shutdown(ctx);
+    close();
   }
 });
 
 test("newer lifecycle transitions and shutdown reject stale prompt restoration", async () => {
-  delete (globalThis as Record<symbol, unknown>)[EXTENSION_KEY];
-  const root = await mkdtemp(join(tmpdir(), "pi-agent-hub-extension-prompt-stale-"));
-  const restore = overrideEnv({ [SESSION_ID_ENV]: "prompt-stale", [STATE_ENV]: root, PI_TMUX_SUBAGENTS_JOB_ID: undefined });
-  const handlers = new Map<string, (event: unknown, ctx: unknown) => Promise<void>>();
-  const pi = {
-    on(name: string, handler: (event: unknown, ctx: unknown) => Promise<void>) { handlers.set(name, handler); },
-    registerTool() {},
-  };
+  const { root, handlers, load, readHeartbeat, close } = await extensionHarness("prompt-stale", "pi-agent-hub-extension-prompt-stale-", {
+    env: { PI_TMUX_SUBAGENTS_JOB_ID: undefined },
+  });
   const ctx = { cwd: root, hasUI: false };
-  const readHeartbeat = async () => JSON.parse(await readFile(heartbeatPath("prompt-stale", { PI_AGENT_HUB_DIR: root }), "utf8")) as Heartbeat;
 
   try {
-    piAgentHubExtension(pi as unknown as Parameters<typeof piAgentHubExtension>[0]);
+    load();
     await handlers.get("session_start")?.({}, ctx);
     await handlers.get("agent_start")?.({}, ctx);
     await handlers.get("ui_prompt_start")?.({ method: "editor" }, ctx);
@@ -355,27 +351,20 @@ test("newer lifecycle transitions and shutdown reject stale prompt restoration",
     await handlers.get("ui_prompt_end")?.({ method: "confirm" }, ctx);
     assert.deepEqual(await readHeartbeat(), shutdown);
   } finally {
-    restore();
-    delete (globalThis as Record<symbol, unknown>)[EXTENSION_KEY];
+    close();
   }
 });
 
 test("an extension error owns lifecycle state over a stale prompt end", async () => {
-  delete (globalThis as Record<symbol, unknown>)[EXTENSION_KEY];
-  const root = await mkdtemp(join(tmpdir(), "pi-agent-hub-extension-prompt-error-"));
-  const restore = overrideEnv({ [SESSION_ID_ENV]: "prompt-error", [STATE_ENV]: root, [FORK_COMPACT_ENV]: FORK_ATTEMPT, PI_TMUX_SUBAGENTS_JOB_ID: undefined });
-  const handlers = new Map<string, (event: unknown, ctx: unknown) => Promise<void>>();
+  const { root, handlers, load, readHeartbeat, shutdown, close } = await extensionHarness("prompt-error", "pi-agent-hub-extension-prompt-error-", {
+    env: { [FORK_COMPACT_ENV]: FORK_ATTEMPT, PI_TMUX_SUBAGENTS_JOB_ID: undefined },
+    pi: { setSessionName() {} },
+  });
   let compactOptions: { onError?: (error: Error) => void } | undefined;
-  const pi = {
-    on(name: string, handler: (event: unknown, ctx: unknown) => Promise<void>) { handlers.set(name, handler); },
-    registerTool() {},
-    setSessionName() {},
-  };
   const ctx = { cwd: root, hasUI: false, sessionManager: { getBranch: resetEntries }, compact(options: { onError?: (error: Error) => void }) { compactOptions = options; } };
-  const readHeartbeat = async () => JSON.parse(await readFile(heartbeatPath("prompt-error", { PI_AGENT_HUB_DIR: root }), "utf8")) as Heartbeat;
 
   try {
-    piAgentHubExtension(pi as unknown as Parameters<typeof piAgentHubExtension>[0]);
+    load();
     await handlers.get("session_start")?.({}, ctx);
     await new Promise<void>((resolve) => setTimeout(resolve, 0));
     await handlers.get("ui_prompt_start")?.({ method: "confirm" }, ctx);
@@ -390,29 +379,21 @@ test("an extension error owns lifecycle state over a stale prompt end", async ()
     await handlers.get("ui_prompt_end")?.({ method: "confirm" }, ctx);
     assert.deepEqual(await readHeartbeat(), error);
   } finally {
-    await handlers.get("session_shutdown")?.({}, ctx);
-    restore();
-    delete (globalThis as Record<symbol, unknown>)[EXTENSION_KEY];
+    await shutdown(ctx);
+    close();
   }
 });
 
 test("compaction watchdog restores the prior state when completion is missing", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
-  delete (globalThis as Record<symbol, unknown>)[EXTENSION_KEY];
-  const root = await mkdtemp(join(tmpdir(), "pi-agent-hub-extension-watchdog-"));
-  const restore = overrideEnv({ [SESSION_ID_ENV]: "compaction-watchdog", [STATE_ENV]: root });
-  const handlers = new Map<string, (event: unknown, ctx: unknown) => Promise<void>>();
-  const pi = {
-    on(name: string, handler: (event: unknown, ctx: unknown) => Promise<void>) { handlers.set(name, handler); },
-    registerTool() {},
-  };
+  const { root, handlers, load, readHeartbeat, shutdown, close } = await extensionHarness("compaction-watchdog", "pi-agent-hub-extension-watchdog-");
   const ctx = { cwd: root, hasUI: false };
   // Heartbeat writes are real file I/O while timers are mocked; poll by wall-clock time, not a turn count.
   const readCompactionHeartbeat = async (predicate?: (heartbeat: Heartbeat) => boolean): Promise<Heartbeat> => {
     const deadline = Date.now() + 2_000;
     while (Date.now() < deadline) {
       try {
-        const heartbeat = JSON.parse(await readFile(heartbeatPath("compaction-watchdog", { PI_AGENT_HUB_DIR: root }), "utf8")) as Heartbeat;
+        const heartbeat = await readHeartbeat();
         if (!predicate || predicate(heartbeat)) return heartbeat;
       } catch {}
       await new Promise<void>((resolve) => setImmediate(resolve));
@@ -421,7 +402,7 @@ test("compaction watchdog restores the prior state when completion is missing", 
   };
 
   try {
-    piAgentHubExtension(pi as unknown as Parameters<typeof piAgentHubExtension>[0]);
+    load();
     await handlers.get("session_start")?.({}, ctx);
     t.mock.timers.tick(3_000);
     await new Promise<void>((resolve) => setImmediate(resolve));
@@ -441,23 +422,15 @@ test("compaction watchdog restores the prior state when completion is missing", 
     heartbeat = await readCompactionHeartbeat((item) => item.state === "running");
     assert.equal(heartbeat.state, "running");
   } finally {
-    await handlers.get("session_shutdown")?.({}, ctx);
+    await shutdown(ctx);
     t.mock.timers.reset();
-    restore();
-    delete (globalThis as Record<symbol, unknown>)[EXTENSION_KEY];
+    close();
   }
 });
 
 test("tool calls publish a debounced live activity heartbeat that agent_end clears", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 200_000 });
-  delete (globalThis as Record<symbol, unknown>)[EXTENSION_KEY];
-  const root = await mkdtemp(join(tmpdir(), "pi-agent-hub-extension-activity-"));
-  const restore = overrideEnv({ [SESSION_ID_ENV]: "tool-activity", [STATE_ENV]: root });
-  const handlers = new Map<string, (event: unknown, ctx: unknown) => Promise<void>>();
-  const pi = {
-    on(name: string, handler: (event: unknown, ctx: unknown) => Promise<void>) { handlers.set(name, handler); },
-    registerTool() {},
-  };
+  const { root, handlers, load, readHeartbeat: readLatest, shutdown, close } = await extensionHarness("tool-activity", "pi-agent-hub-extension-activity-");
   const ctx = { cwd: root, hasUI: false };
   const flush = async () => { for (let i = 0; i < 20; i += 1) await new Promise<void>((resolve) => setImmediate(resolve)); };
   // Heartbeat writes are real file I/O while timers are mocked; poll by wall-clock turns, not a fixed count.
@@ -465,7 +438,7 @@ test("tool calls publish a debounced live activity heartbeat that agent_end clea
     let last: Heartbeat | undefined;
     for (let i = 0; i < 2_000; i += 1) {
       try {
-        last = JSON.parse(await readFile(heartbeatPath("tool-activity", { PI_AGENT_HUB_DIR: root }), "utf8")) as Heartbeat;
+        last = await readLatest();
         if (predicate(last)) return last;
       } catch {}
       await new Promise<void>((resolve) => setImmediate(resolve));
@@ -474,7 +447,7 @@ test("tool calls publish a debounced live activity heartbeat that agent_end clea
   };
 
   try {
-    piAgentHubExtension(pi as unknown as Parameters<typeof piAgentHubExtension>[0]);
+    load();
     await handlers.get("session_start")?.({}, ctx);
     // Drain the startup heartbeats so only the activity debounce can write during the window below.
     t.mock.timers.tick(3_000);
@@ -511,26 +484,17 @@ test("tool calls publish a debounced live activity heartbeat that agent_end clea
     heartbeat = await readHeartbeat((item) => item.state === "running");
     assert.deepEqual(heartbeat.activity, { recent: [{ tool: "read", detail: "src/a.ts", at: 203_000 }] });
   } finally {
-    await handlers.get("session_shutdown")?.({}, ctx);
+    await shutdown(ctx);
     t.mock.timers.reset();
-    restore();
-    delete (globalThis as Record<symbol, unknown>)[EXTENSION_KEY];
+    close();
   }
 });
 
 test("heartbeats carry the live model and republish on model and thinking changes", async () => {
-  delete (globalThis as Record<symbol, unknown>)[EXTENSION_KEY];
-  const root = await mkdtemp(join(tmpdir(), "pi-agent-hub-extension-model-"));
-  const restore = overrideEnv({ [SESSION_ID_ENV]: "model-session", [STATE_ENV]: root });
-  const handlers = new Map<string, (event: unknown, ctx: unknown) => Promise<void>>();
-  const pi = {
-    on(name: string, handler: (event: unknown, ctx: unknown) => Promise<void>) { handlers.set(name, handler); },
-    registerTool() {},
-  };
+  const { root, handlers, load, readHeartbeat: read, close } = await extensionHarness("model-session", "pi-agent-hub-extension-model-");
   const ctx: Record<string, unknown> = { cwd: root, hasUI: false, model: { provider: "anthropic", id: "claude-opus-4-5" }, thinkingLevel: "medium" };
-  const read = async () => JSON.parse(await readFile(heartbeatPath("model-session", { PI_AGENT_HUB_DIR: root }), "utf8")) as Heartbeat;
   try {
-    piAgentHubExtension(pi as unknown as Parameters<typeof piAgentHubExtension>[0]);
+    load();
     await handlers.get("session_start")?.({}, ctx);
     await handlers.get("agent_start")?.({}, ctx);
     assert.deepEqual((await read()).model, { provider: "anthropic", id: "claude-opus-4-5", thinking: "medium" });
@@ -551,8 +515,7 @@ test("heartbeats carry the live model and republish on model and thinking change
     await handlers.get("session_shutdown")?.({}, ctx);
     assert.equal((await read()).model, undefined);
   } finally {
-    restore();
-    delete (globalThis as Record<symbol, unknown>)[EXTENSION_KEY];
+    close();
   }
 });
 
@@ -611,24 +574,17 @@ The user supervises this session from the pi-hub dashboard and usually does not 
 });
 
 test("piAgentHubExtension applies themes in tmux subagents but leaves prompt and heartbeat ownership to child bootstrap", async () => {
-  delete (globalThis as Record<symbol, unknown>)[EXTENSION_KEY];
-  const root = await mkdtemp(join(tmpdir(), "pi-agent-hub-extension-"));
-  const restore = overrideEnv({ [SESSION_ID_ENV]: "subagent-1", [STATE_ENV]: root, PI_TMUX_SUBAGENTS_JOB_ID: "subagent-1", [WORKTREE_GUIDANCE_ENV]: "worktree guidance already present in the child prompt" });
+  const { root, handlers, load, shutdown, close } = await extensionHarness("subagent-1", "pi-agent-hub-extension-", {
+    env: { PI_TMUX_SUBAGENTS_JOB_ID: "subagent-1", [WORKTREE_GUIDANCE_ENV]: "worktree guidance already present in the child prompt" },
+  });
   const file = heartbeatPath("subagent-1", { PI_AGENT_HUB_DIR: root });
   const childHeartbeat = `${JSON.stringify({ owner: "child-bootstrap" })}\n`;
   await mkdir(dirname(file), { recursive: true });
   await writeFile(file, childHeartbeat, "utf8");
   await publishThemeCommand("light", "light", { PI_AGENT_HUB_DIR: root }, { now: Date.now() + 1_000, revision: "subagent-command" });
-  const handlers = new Map<string, (event: unknown, ctx: unknown) => Promise<void>>();
-  const pi = {
-    on(name: string, handler: (event: unknown, ctx: unknown) => Promise<void>) {
-      handlers.set(name, handler);
-    },
-    registerTool() {},
-  };
 
   try {
-    piAgentHubExtension(pi as unknown as Parameters<typeof piAgentHubExtension>[0]);
+    load();
     assert.equal(await handlers.get("before_agent_start")?.({ systemPrompt: "child prompt" }, {}), undefined);
     const applied: unknown[] = [];
     const childCtx = {
@@ -646,23 +602,13 @@ test("piAgentHubExtension applies themes in tmux subagents but leaves prompt and
     assert.deepEqual(applied, [{ name: "light" }], "subagents apply a confirmed theme once");
     assert.equal(await readFile(file, "utf8"), childHeartbeat);
   } finally {
-    await handlers.get("session_shutdown")?.({}, { cwd: root, hasUI: false });
-    restore();
-    delete (globalThis as Record<symbol, unknown>)[EXTENSION_KEY];
+    await shutdown({ cwd: root, hasUI: false });
+    close();
   }
 });
 
 test("piAgentHubExtension refreshes active theme shortly after session start", async () => {
-  delete (globalThis as Record<symbol, unknown>)[EXTENSION_KEY];
-  const root = await mkdtemp(join(tmpdir(), "pi-agent-hub-extension-"));
-  const restore = overrideEnv({ [SESSION_ID_ENV]: "session-startup-theme", [STATE_ENV]: root });
-  const handlers = new Map<string, (event: unknown, ctx: unknown) => Promise<void>>();
-  const pi = {
-    on(name: string, handler: (event: unknown, ctx: unknown) => Promise<void>) {
-      handlers.set(name, handler);
-    },
-    registerTool() {},
-  };
+  const { root, handlers, load, shutdown, close } = await extensionHarness("session-startup-theme", "pi-agent-hub-extension-");
   const ctx = {
     cwd: root,
     hasUI: true,
@@ -675,7 +621,7 @@ test("piAgentHubExtension refreshes active theme shortly after session start", a
   };
 
   try {
-    piAgentHubExtension(pi as unknown as Parameters<typeof piAgentHubExtension>[0]);
+    load();
     await handlers.get("session_start")?.({}, ctx);
     ctx.ui.theme.name = "solarized-dark";
     ctx.ui.theme.getFgAnsi = () => "\u001b[38;2;2;3;4m";
@@ -684,9 +630,8 @@ test("piAgentHubExtension refreshes active theme shortly after session start", a
 
     assert.equal(heartbeat.activeTheme?.tokens?.accent, "#020304");
   } finally {
-    await handlers.get("session_shutdown")?.({}, { cwd: root });
-    restore();
-    delete (globalThis as Record<symbol, unknown>)[EXTENSION_KEY];
+    await shutdown({ cwd: root });
+    close();
   }
 });
 
@@ -723,14 +668,7 @@ test("piAgentHubExtension does not apply theme commands in unmanaged Pi processe
 });
 
 test("piAgentHubExtension applies one theme command created before session_start and refreshes heartbeat", async () => {
-  delete (globalThis as Record<symbol, unknown>)[EXTENSION_KEY];
-  const root = await mkdtemp(join(tmpdir(), "pi-agent-hub-extension-theme-command-"));
-  const restore = overrideEnv({ [SESSION_ID_ENV]: "session-theme-command", [STATE_ENV]: root });
-  const handlers = new Map<string, (event: unknown, ctx: unknown) => Promise<void>>();
-  const pi = {
-    on(name: string, handler: (event: unknown, ctx: unknown) => Promise<void>) { handlers.set(name, handler); },
-    registerTool() {},
-  };
+  const { root, handlers, load, readHeartbeat, shutdown, close } = await extensionHarness("session-theme-command", "pi-agent-hub-extension-theme-command-");
   const dark = { name: "dark", getFgAnsi: () => "\u001b[38;2;1;1;1m" };
   const light = { name: "light", getFgAnsi: () => "\u001b[38;2;2;2;2m" };
   const applied: string[] = [];
@@ -745,7 +683,7 @@ test("piAgentHubExtension applies one theme command created before session_start
   };
 
   try {
-    piAgentHubExtension(pi as unknown as Parameters<typeof piAgentHubExtension>[0]);
+    load();
     await publishThemeCommand("light/dark", "light", { PI_AGENT_HUB_DIR: root }, { now: Date.now() + 10, revision: "new-command" });
     await handlers.get("session_start")?.({}, ctx);
     await handlers.get("agent_start")?.({}, ctx);
@@ -753,24 +691,16 @@ test("piAgentHubExtension applies one theme command created before session_start
     await handlers.get("agent_end")?.({}, ctx);
 
     assert.deepEqual(applied, ["light"]);
-    const heartbeat = JSON.parse(await readFile(heartbeatPath("session-theme-command", { PI_AGENT_HUB_DIR: root }), "utf8")) as Heartbeat;
+    const heartbeat = await readHeartbeat();
     assert.equal(heartbeat.activeTheme?.name, "light");
   } finally {
-    await handlers.get("session_shutdown")?.({}, ctx);
-    restore();
-    delete (globalThis as Record<symbol, unknown>)[EXTENSION_KEY];
+    await shutdown(ctx);
+    close();
   }
 });
 
 test("piAgentHubExtension polls a new theme command while the session is idle", async () => {
-  delete (globalThis as Record<symbol, unknown>)[EXTENSION_KEY];
-  const root = await mkdtemp(join(tmpdir(), "pi-agent-hub-extension-theme-command-"));
-  const restore = overrideEnv({ [SESSION_ID_ENV]: "session-idle-theme-command", [STATE_ENV]: root });
-  const handlers = new Map<string, (event: unknown, ctx: unknown) => Promise<void>>();
-  const pi = {
-    on(name: string, handler: (event: unknown, ctx: unknown) => Promise<void>) { handlers.set(name, handler); },
-    registerTool() {},
-  };
+  const { root, handlers, load, shutdown, close } = await extensionHarness("session-idle-theme-command", "pi-agent-hub-extension-theme-command-");
   const applied: string[] = [];
   const ctx = {
     cwd: root,
@@ -783,29 +713,21 @@ test("piAgentHubExtension polls a new theme command while the session is idle", 
   };
 
   try {
-    piAgentHubExtension(pi as unknown as Parameters<typeof piAgentHubExtension>[0]);
+    load();
     await handlers.get("session_start")?.({}, ctx);
     await publishThemeCommand("light", "light", { PI_AGENT_HUB_DIR: root }, { now: Date.now() + 10, revision: "idle-command" });
     const heartbeat = await waitForHeartbeat(root, "session-idle-theme-command", (item) => item.activeTheme?.name === "light");
     assert.deepEqual(applied, ["light"]);
     assert.equal(heartbeat.activeTheme?.name, "light");
   } finally {
-    await handlers.get("session_shutdown")?.({}, ctx);
-    restore();
-    delete (globalThis as Record<symbol, unknown>)[EXTENSION_KEY];
+    await shutdown(ctx);
+    close();
   }
 });
 
 test("piAgentHubExtension ignores a theme command created exactly at process start", async () => {
-  delete (globalThis as Record<symbol, unknown>)[EXTENSION_KEY];
-  const root = await mkdtemp(join(tmpdir(), "pi-agent-hub-extension-theme-command-"));
-  const restore = overrideEnv({ [SESSION_ID_ENV]: "session-equal-theme-command", [STATE_ENV]: root });
-  const handlers = new Map<string, (event: unknown, ctx: unknown) => Promise<void>>();
+  const { root, handlers, load, shutdown, close } = await extensionHarness("session-equal-theme-command", "pi-agent-hub-extension-theme-command-");
   const applied: string[] = [];
-  const pi = {
-    on(name: string, handler: (event: unknown, ctx: unknown) => Promise<void>) { handlers.set(name, handler); },
-    registerTool() {},
-  };
   const ctx = {
     cwd: root,
     hasUI: true,
@@ -820,7 +742,7 @@ test("piAgentHubExtension ignores a theme command created exactly at process sta
     const originalNow = Date.now;
     Date.now = () => 1_000;
     try {
-      piAgentHubExtension(pi as unknown as Parameters<typeof piAgentHubExtension>[0]);
+      load();
     } finally {
       Date.now = originalNow;
     }
@@ -828,23 +750,15 @@ test("piAgentHubExtension ignores a theme command created exactly at process sta
     await handlers.get("session_start")?.({}, ctx);
     assert.deepEqual(applied, []);
   } finally {
-    await handlers.get("session_shutdown")?.({}, ctx);
-    restore();
-    delete (globalThis as Record<symbol, unknown>)[EXTENSION_KEY];
+    await shutdown(ctx);
+    close();
   }
 });
 
 test("piAgentHubExtension ignores theme commands older than the extension process", async () => {
-  delete (globalThis as Record<symbol, unknown>)[EXTENSION_KEY];
-  const root = await mkdtemp(join(tmpdir(), "pi-agent-hub-extension-theme-command-"));
-  const restore = overrideEnv({ [SESSION_ID_ENV]: "session-old-theme-command", [STATE_ENV]: root });
+  const { root, handlers, load, shutdown, close } = await extensionHarness("session-old-theme-command", "pi-agent-hub-extension-theme-command-");
   await publishThemeCommand("light", "light", { PI_AGENT_HUB_DIR: root }, { now: 1, revision: "old-command" });
-  const handlers = new Map<string, (event: unknown, ctx: unknown) => Promise<void>>();
   const applied: string[] = [];
-  const pi = {
-    on(name: string, handler: (event: unknown, ctx: unknown) => Promise<void>) { handlers.set(name, handler); },
-    registerTool() {},
-  };
   const ctx = {
     cwd: root,
     hasUI: true,
@@ -856,30 +770,20 @@ test("piAgentHubExtension ignores theme commands older than the extension proces
   };
 
   try {
-    piAgentHubExtension(pi as unknown as Parameters<typeof piAgentHubExtension>[0]);
+    load();
     await handlers.get("session_start")?.({}, ctx);
     assert.deepEqual(applied, []);
   } finally {
-    await handlers.get("session_shutdown")?.({}, ctx);
-    restore();
-    delete (globalThis as Record<symbol, unknown>)[EXTENSION_KEY];
+    await shutdown(ctx);
+    close();
   }
 });
 
 test("piAgentHubExtension records the active Pi theme in heartbeat", async () => {
-  delete (globalThis as Record<symbol, unknown>)[EXTENSION_KEY];
-  const root = await mkdtemp(join(tmpdir(), "pi-agent-hub-extension-"));
-  const restore = overrideEnv({ [SESSION_ID_ENV]: "session-1", [STATE_ENV]: root });
-  const handlers = new Map<string, (event: unknown, ctx: unknown) => Promise<void>>();
-  const pi = {
-    on(name: string, handler: (event: unknown, ctx: unknown) => Promise<void>) {
-      handlers.set(name, handler);
-    },
-    registerTool() {},
-  };
+  const { root, handlers, load, readHeartbeat, shutdown, close } = await extensionHarness("session-1", "pi-agent-hub-extension-");
 
   try {
-    piAgentHubExtension(pi as unknown as Parameters<typeof piAgentHubExtension>[0]);
+    load();
     await handlers.get("session_start")?.({}, {
       cwd: root,
       hasUI: true,
@@ -897,7 +801,7 @@ test("piAgentHubExtension records the active Pi theme in heartbeat", async () =>
       },
     });
 
-    const heartbeat = JSON.parse(await readFile(heartbeatPath("session-1", { PI_AGENT_HUB_DIR: root }), "utf8")) as Heartbeat;
+    const heartbeat = await readHeartbeat();
 
     assert.deepEqual(heartbeat.activeTheme, {
       name: "active-theme",
@@ -913,10 +817,9 @@ test("piAgentHubExtension records the active Pi theme in heartbeat", async () =>
         warning: "#040506",
       },
     });
-    await handlers.get("session_shutdown")?.({}, { cwd: root });
+    await shutdown({ cwd: root });
   } finally {
-    restore();
-    delete (globalThis as Record<symbol, unknown>)[EXTENSION_KEY];
+    close();
   }
 });
 

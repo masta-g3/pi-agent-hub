@@ -207,7 +207,12 @@ async function harness(t: TestContext, options: {
   lifecycle.start();
   await waitFor(() => events.includes("inspect"));
   t.after(async () => { await lifecycle.stop(); await rm(root, { recursive: true, force: true }); });
-  return { lifecycle, tmux, events, sessions, touched, select: (id: string | undefined) => { selected = id; } };
+  return {
+    lifecycle, tmux, events, sessions, touched,
+    select: (id: string | undefined) => { selected = id; },
+    /** Waits until `count` pins are live, then forgets the events recorded so far. */
+    pinsSettled: async (count: number) => { await waitFor(() => lifecycle.snapshot().pins.length === count); events.length = 0; },
+  };
 }
 
 function before(events: readonly string[], first: string, second: string) {
@@ -252,8 +257,7 @@ test("slot assignment preserves holes, refuses occupants, and numeric focus ackn
 test("exact-session focus re-inspects pin identity and never follows a replaced slot", async (t) => {
   const waiting = session("api", "waiting");
   const value = await harness(t, { sessions: [waiting, session("docs")], initial: [{ session: "pi-agent-hub-api", slot: 1 }] });
-  await waitFor(() => value.lifecycle.snapshot().pins.length === 1);
-  value.events.length = 0;
+  await value.pinsSettled(1);
   assert.deepEqual(await value.lifecycle.focusPinnedSession("api"), { kind: "focused" });
   before(value.events, "reveal:api", "ack:api");
   before(value.events, "ack:api", "focus:%2");
@@ -268,8 +272,7 @@ test("exact-session focus re-inspects pin identity and never follows a replaced 
 test("existing idle pin acknowledges only the exact active delivered request", async (t) => {
   const idle = session("api", "idle");
   const value = await harness(t, { sessions: [idle], initial: [{ session: "pi-agent-hub-api" }], activeRequestIds: new Map([["api", "req-2"]]) });
-  await waitFor(() => value.lifecycle.snapshot().pins.length === 1);
-  value.events.length = 0;
+  await value.pinsSettled(1);
   assert.deepEqual(await value.lifecycle.pin("api"), { kind: "focused", session: "pi-agent-hub-api", slot: 1 });
   before(value.events, "reveal:api", "ack:api:req-2");
   before(value.events, "ack:api:req-2", "focus:%2");
@@ -278,8 +281,7 @@ test("existing idle pin acknowledges only the exact active delivered request", a
 test("pin focus reads an idle row's unread handoff after its announcement expired", async (t) => {
   const handoff = { ...session("api", "idle"), acknowledgedAt: 5, context: { version: 1 as const, updatedAt: 10, attention: { requestId: "req-r", kind: "ready" as const, text: "Review" } } };
   const value = await harness(t, { sessions: [handoff], initial: [{ session: "pi-agent-hub-api" }] });
-  await waitFor(() => value.lifecycle.snapshot().pins.length === 1);
-  value.events.length = 0;
+  await value.pinsSettled(1);
   assert.deepEqual(await value.lifecycle.pin("api"), { kind: "focused", session: "pi-agent-hub-api", slot: 1 });
   before(value.events, "reveal:api", "ack:api");
 
@@ -304,8 +306,7 @@ test("new pin does not acknowledge and keeps cockpit focus", async (t) => {
 test("pinning an existing waiting identity reveals and acknowledges before pane focus", async (t) => {
   const waiting = session("api", "waiting");
   const value = await harness(t, { sessions: [waiting], initial: [{ session: "pi-agent-hub-api" }] });
-  await waitFor(() => value.lifecycle.snapshot().pins.length === 1);
-  value.events.length = 0;
+  await value.pinsSettled(1);
   assert.deepEqual(await value.lifecycle.pin("api"), { kind: "focused", session: "pi-agent-hub-api", slot: 1 });
   before(value.events, "reveal:api", "ack:api");
   before(value.events, "ack:api", "focus:%2");
@@ -324,8 +325,7 @@ test("close and resize use managed identity and commit a re-inspected snapshot",
 test("spatial focus treats cockpit as a synthetic left neighbor", async (t) => {
   const waiting = session("api", "waiting");
   const value = await harness(t, { sessions: [waiting], initial: [{ session: "pi-agent-hub-api" }] });
-  await waitFor(() => value.lifecycle.snapshot().pins.length === 1);
-  value.events.length = 0;
+  await value.pinsSettled(1);
   assert.deepEqual(await value.lifecycle.focusDirection("right"), { kind: "focused" });
   before(value.events, "reveal:api", "ack:api");
   before(value.events, "ack:api", "focus:%2");
@@ -348,8 +348,7 @@ test("presence reports dashboard focus only while the window has another pane", 
 test("presence follows externally focused pane identity and acknowledges waiting", async (t) => {
   const waiting = session("api", "waiting");
   const value = await harness(t, { sessions: [waiting], initial: [{ session: "pi-agent-hub-api" }] });
-  await waitFor(() => value.lifecycle.snapshot().pins.length === 1);
-  value.events.length = 0;
+  await value.pinsSettled(1);
   value.tmux.ownActive = false;
   value.tmux.panes[0]!.active = true;
   await waitFor(() => value.lifecycle.snapshot().activeSessionId === "api");
@@ -367,8 +366,7 @@ test("return to cockpit reveals the exact active managed session before focus", 
 
 test("duplicate panes are removed before a named focus mutation", async (t) => {
   const value = await harness(t, { initial: [{ session: "pi-agent-hub-api" }, { session: "pi-agent-hub-api" }] });
-  await waitFor(() => value.lifecycle.snapshot().pins.length === 1);
-  value.events.length = 0;
+  await value.pinsSettled(1);
   await value.lifecycle.pin("api");
   before(value.events, "kill:%3", "focus:%2");
 });
@@ -384,8 +382,7 @@ test("capacity refusal preserves chrome and existing pins", async (t) => {
 
 test("phone-width window hides pins behind a Hub zoom and restores the layout when wide again", async (t) => {
   const value = await harness(t, { initial: [{ session: "pi-agent-hub-api" }, { session: "pi-agent-hub-docs" }] });
-  await waitFor(() => value.lifecycle.snapshot().pins.length === 2);
-  value.events.length = 0;
+  await value.pinsSettled(2);
   value.tmux.windowWidth = 50;
   await waitFor(() => value.lifecycle.snapshot().hidden);
   assert.equal(value.tmux.zoomed, true);
@@ -418,8 +415,7 @@ test("Hub never undoes a zoom it did not make", async (t) => {
 
 test("a full-window view zooms the pinned dashboard and unzooms only its own zoom", async (t) => {
   const value = await harness(t, { initial: [{ session: "pi-agent-hub-api" }, { session: "pi-agent-hub-docs" }] });
-  await waitFor(() => value.lifecycle.snapshot().pins.length === 2);
-  value.events.length = 0;
+  await value.pinsSettled(2);
   await value.lifecycle.fullWindow(true);
   assert.equal(value.tmux.zoomed, true);
   await value.lifecycle.fullWindow(true);
@@ -558,8 +554,7 @@ test("failed first pin after pane creation removes the partial attachment", asyn
 
 test("detach, theme refresh, and managed chrome sync stay on the serialized lifecycle", async (t) => {
   const value = await harness(t, { initial: [{ session: "pi-agent-hub-api" }, { session: "pi-agent-hub-docs" }] });
-  await waitFor(() => value.lifecycle.snapshot().pins.length === 2);
-  value.events.length = 0;
+  await value.pinsSettled(2);
   value.lifecycle.refreshPanelChrome();
   value.lifecycle.sync();
   await waitFor(() => value.events.includes("sync:pi-agent-hub-api,pi-agent-hub-docs"));
@@ -619,8 +614,7 @@ test("shutdown drains an in-flight presence read before restoring chrome and pan
 
 test("shutdown rejects new mutations and restores footer, panes, and dashboard chrome", async (t) => {
   const value = await harness(t, { initial: [{ session: "pi-agent-hub-api" }] });
-  await waitFor(() => value.lifecycle.snapshot().pins.length === 1);
-  value.events.length = 0;
+  await value.pinsSettled(1);
   await value.lifecycle.stop();
   assert.deepEqual(await value.lifecycle.close("api"), { kind: "unavailable" });
   before(value.events, "status:pi-agent-hub-api:on", "kill:%2");
