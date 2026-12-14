@@ -75,6 +75,7 @@ interface TranscriptLine { id: string; offset: number; text: string }
 export class ConversationReader implements Transcript {
   items: ConversationItem[] = [];
   branchId?: string;
+  revision?: string;
   before?: string;
   anchor?: { id: string; offset: number };
   following = true;
@@ -100,7 +101,9 @@ export class ConversationReader implements Transcript {
       const evictNewest = this.anchor?.id === this.items[0]?.id || older && this.items.at(-1)?.id !== this.anchor?.id;
       const removed = evictNewest ? this.items.pop()! : this.items.shift()!;
       bytes -= Buffer.byteLength(removed.text, "utf8");
-      if (!evictNewest) this.before = this.items[0]?.id;
+      // The reader no longer holds the newest page its token names, so the next poll must read one.
+      if (evictNewest) this.revision = undefined;
+      else this.before = this.items[0]?.id;
     }
   }
   scroll(delta: number): void {
