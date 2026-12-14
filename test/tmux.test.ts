@@ -39,6 +39,17 @@ function fakeTmux(handler: (call: Call) => CommandResult | Promise<CommandResult
   };
 }
 
+/** A full-screen handoff from session `control` on client `/dev/ttys011`; `handle` answers first, other commands print nothing. */
+function returnExec(handle: (call: Call) => CommandResult | undefined = () => undefined) {
+  return fakeTmux((call) => {
+    const answer = handle(call);
+    if (answer) return answer;
+    if (call.args[0] === "display-message" && call.args[2] === "#{session_name}") return { stdout: "control\n", stderr: "" };
+    if (call.args[0] === "display-message" && call.args[2] === "#{client_name}") return { stdout: "/dev/ttys011\n", stderr: "" };
+    return { stdout: "", stderr: "" };
+  });
+}
+
 /** A `list-keys -T root` table holding the given bindings. */
 function rootTable(...lines: string[]): CommandResult {
   return { stdout: lines.map((line) => `${line}\n`).join(""), stderr: "" };
@@ -604,13 +615,10 @@ test("stale full-screen return state does not block sidebar return reconciliatio
 
 test("switchClientWithReturn installs return binding then switches client", async () => {
   const stateDir = await mkdtemp(join(tmpdir(), "pi-agent-hub-return-"));
-  const exec = fakeTmux((call) => {
+  const exec = returnExec((call) => {
     const subcommand = call.args[0];
-    if (subcommand === "display-message" && call.args[2] === "#{session_name}") return { stdout: "control\n", stderr: "" };
-    if (subcommand === "display-message" && call.args[2] === "#{client_name}") return { stdout: "/dev/ttys011\n", stderr: "" };
     if (subcommand === "display-message" && call.args[2] === "-c") return { stdout: "160 60\n", stderr: "" };
     if (subcommand === "list-keys") return rootTable("bind-key -T root C-q send-prefix", "bind-key -T root M-x copy-mode");
-    return { stdout: "", stderr: "" };
   });
 
   await switchClientWithReturn({ targetSession: "pi-agent-hub-target", stateDir }, exec);
@@ -640,13 +648,7 @@ test("switchClientWithReturn installs return binding then switches client", asyn
 
 test("switchClientWithReturn installs rename action binding when requested", async () => {
   const stateDir = await mkdtemp(join(tmpdir(), "pi-agent-hub-return-"));
-  const exec = fakeTmux((call) => {
-    const subcommand = call.args[0];
-    if (subcommand === "display-message" && call.args[2] === "#{session_name}") return { stdout: "control\n", stderr: "" };
-    if (subcommand === "display-message" && call.args[2] === "#{client_name}") return { stdout: "/dev/ttys011\n", stderr: "" };
-    if (subcommand === "list-keys") return { stdout: "", stderr: "" };
-    return { stdout: "", stderr: "" };
-  });
+  const exec = returnExec();
 
   await switchClientWithReturn({ targetSession: "pi-agent-hub-target", stateDir, renameKey: "M-r" }, exec);
 
@@ -666,13 +668,7 @@ test("switchClientWithReturn installs rename action binding when requested", asy
 
 test("switchClientWithReturn installs a forwarding next-request binding and restores it with the others", async () => {
   const stateDir = await mkdtemp(join(tmpdir(), "pi-agent-hub-return-"));
-  const exec = fakeTmux((call) => {
-    const subcommand = call.args[0];
-    if (subcommand === "display-message" && call.args[2] === "#{session_name}") return { stdout: "control\n", stderr: "" };
-    if (subcommand === "display-message" && call.args[2] === "#{client_name}") return { stdout: "/dev/ttys011\n", stderr: "" };
-    if (subcommand === "list-keys") return rootTable("bind-key -r -T root M-w copy-mode");
-    return { stdout: "", stderr: "" };
-  });
+  const exec = returnExec((call) => { if (call.args[0] === "list-keys") return rootTable("bind-key -r -T root M-w copy-mode"); });
 
   await switchClientWithReturn({ targetSession: "pi-agent-hub-target", stateDir, renameKey: "M-r", nextRequestKey: "M-w" }, exec);
 
@@ -698,13 +694,7 @@ test("switchClientWithReturn installs a forwarding next-request binding and rest
 
 test("switchClientWithReturn makes the status-bar return hint clickable and keeps other status clicks", async () => {
   const stateDir = await mkdtemp(join(tmpdir(), "pi-agent-hub-return-"));
-  const exec = fakeTmux((call) => {
-    const subcommand = call.args[0];
-    if (subcommand === "display-message" && call.args[2] === "#{session_name}") return { stdout: "control\n", stderr: "" };
-    if (subcommand === "display-message" && call.args[2] === "#{client_name}") return { stdout: "/dev/ttys011\n", stderr: "" };
-    if (subcommand === "list-keys") return rootTable("bind-key    -T root MouseDown1StatusLeft      select-window -t =", "bind-key -T root MouseDown1Status select-window -t =");
-    return { stdout: "", stderr: "" };
-  });
+  const exec = returnExec((call) => { if (call.args[0] === "list-keys") return rootTable("bind-key    -T root MouseDown1StatusLeft      select-window -t =", "bind-key -T root MouseDown1Status select-window -t ="); });
 
   await switchClientWithReturn({ targetSession: "pi-agent-hub-target", stateDir, statusClickReturn: true }, exec);
 
@@ -726,11 +716,8 @@ test("managed status bar marks the return hint as a click range", async () => {
 
 test("switchClientWithReturn can self-heal a missing return session before cleanup", async () => {
   const stateDir = await mkdtemp(join(tmpdir(), "pi-agent-hub-return-"));
-  const exec = fakeTmux((call) => {
+  const exec = returnExec((call) => {
     if (call.args[0] === "display-message" && call.args[2] === "#{session_name}") return { stdout: "pi-agent-hub-dashboard\n", stderr: "" };
-    if (call.args[0] === "display-message" && call.args[2] === "#{client_name}") return { stdout: "/dev/ttys011\n", stderr: "" };
-    if (call.args[0] === "list-keys") return { stdout: "", stderr: "" };
-    return { stdout: "", stderr: "" };
   });
 
   await switchClientWithReturn({
@@ -756,12 +743,7 @@ test("switchClientWithReturn can self-heal a missing return session before clean
 
 test("switchClientWithReturn handles absent previous binding", async () => {
   const stateDir = await mkdtemp(join(tmpdir(), "pi-agent-hub-return-"));
-  const exec = fakeTmux((call) => {
-    if (call.args[0] === "display-message" && call.args[2] === "#{session_name}") return { stdout: "control\n", stderr: "" };
-    if (call.args[0] === "display-message" && call.args[2] === "#{client_name}") return { stdout: "/dev/ttys011\n", stderr: "" };
-    if (call.args[0] === "list-keys") return rootTable("bind-key -T root C-qq send-prefix");
-    return { stdout: "", stderr: "" };
-  });
+  const exec = returnExec((call) => { if (call.args[0] === "list-keys") return rootTable("bind-key -T root C-qq send-prefix"); });
 
   await switchClientWithReturn({ targetSession: "pi-agent-hub-target", stateDir }, exec);
 
@@ -772,12 +754,7 @@ test("switchClientWithReturn handles absent previous binding", async () => {
 
 test("switchClientWithReturn rethrows unexpected list-keys failures", async () => {
   const stateDir = await mkdtemp(join(tmpdir(), "pi-agent-hub-return-"));
-  const exec = fakeTmux((call) => {
-    if (call.args[0] === "display-message" && call.args[2] === "#{session_name}") return { stdout: "control\n", stderr: "" };
-    if (call.args[0] === "display-message" && call.args[2] === "#{client_name}") return { stdout: "/dev/ttys011\n", stderr: "" };
-    if (call.args[0] === "list-keys") throw new Error("tmux server unavailable");
-    return { stdout: "", stderr: "" };
-  });
+  const exec = returnExec((call) => { if (call.args[0] === "list-keys") throw new Error("tmux server unavailable"); });
 
   await assert.rejects(() => switchClientWithReturn({ targetSession: "pi-agent-hub-target", stateDir }, exec), /tmux server unavailable/);
   assert.equal(exec.calls.some((call) => call.args[0] === "bind-key"), false);
@@ -787,13 +764,10 @@ test("switchClientWithReturn rethrows unexpected list-keys failures", async () =
 
 test("switchClientWithReturn resets target sizing and restores binding when switch fails after bind", async () => {
   const stateDir = await mkdtemp(join(tmpdir(), "pi-agent-hub-return-"));
-  const exec = fakeTmux((call) => {
-    if (call.args[0] === "display-message" && call.args[2] === "#{session_name}") return { stdout: "control\n", stderr: "" };
-    if (call.args[0] === "display-message" && call.args[2] === "#{client_name}") return { stdout: "/dev/ttys011\n", stderr: "" };
+  const exec = returnExec((call) => {
     if (call.args[0] === "display-message" && call.args[2] === "-c") return { stdout: "160 60\n", stderr: "" };
     if (call.args[0] === "list-keys") return { stdout: "bind-key -T root C-q send-prefix\n", stderr: "" };
     if (call.args[0] === "switch-client") throw new Error("switch failed");
-    return { stdout: "", stderr: "" };
   });
 
   await assert.rejects(() => switchClientWithReturn({ targetSession: "pi-agent-hub-target", stateDir }, exec), /switch failed/);
@@ -810,13 +784,10 @@ test("switchClientWithReturn resets target sizing and restores binding when swit
 
 test("switchClientWithReturn preserves the return binding when the post-switch size reset fails", async () => {
   const stateDir = await mkdtemp(join(tmpdir(), "pi-agent-hub-return-"));
-  const exec = fakeTmux((call) => {
-    if (call.args[0] === "display-message" && call.args[2] === "#{session_name}") return { stdout: "control\n", stderr: "" };
-    if (call.args[0] === "display-message" && call.args[2] === "#{client_name}") return { stdout: "/dev/ttys011\n", stderr: "" };
+  const exec = returnExec((call) => {
     if (call.args[0] === "display-message" && call.args[2] === "-c") return { stdout: "160 60\n", stderr: "" };
     if (call.args[0] === "list-keys") return { stdout: "bind-key -T root C-q send-prefix\n", stderr: "" };
     if (call.args[0] === "set-option") throw new Error("reset failed");
-    return { stdout: "", stderr: "" };
   });
 
   await assert.rejects(() => switchClientWithReturn({ targetSession: "pi-agent-hub-target", stateDir }, exec), /reset failed/);
@@ -903,12 +874,7 @@ test("switchClientWithReturn restores stale active binding before rebinding", as
     returnKey: "C-q",
     restorePath: previousPath,
   }));
-  const exec = fakeTmux((call) => {
-    if (call.args[0] === "display-message" && call.args[2] === "#{session_name}") return { stdout: "control\n", stderr: "" };
-    if (call.args[0] === "display-message" && call.args[2] === "#{client_name}") return { stdout: "/dev/ttys011\n", stderr: "" };
-    if (call.args[0] === "list-keys") return { stdout: "", stderr: "" };
-    return { stdout: "", stderr: "" };
-  });
+  const exec = returnExec();
 
   await switchClientWithReturn({ targetSession: "pi-agent-hub-target", stateDir }, exec);
 

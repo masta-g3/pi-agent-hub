@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { access, mkdir, mkdtemp, readFile, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { SessionsController } from "../src/app/controller.js";
 import { heartbeatPath, multiRepoWorkspacePath } from "../src/core/paths.js";
 import { loadRegistry, updateRegistry } from "../src/core/registry.js";
@@ -80,6 +80,12 @@ test("moveSessionToGroup appends only when changing groups", async () => {
 
 const withTempSessionsDir = async (fn: () => Promise<void>) => withEnv({ PI_AGENT_HUB_DIR: await mkdtemp(join(tmpdir(), "pi-agent-hub-controller-")) }, fn);
 
+/** Writes a heartbeat file the way the extension does: one JSON line. */
+async function seedHeartbeat(id: string, heartbeat: Record<string, unknown>): Promise<void> {
+  await mkdir(dirname(heartbeatPath(id)), { recursive: true });
+  await writeFile(heartbeatPath(id), `${JSON.stringify(heartbeat)}\n`, "utf8");
+}
+
 async function assertPathMissing(path: string): Promise<void> {
   await assert.rejects(() => access(path), (error: unknown) => typeof error === "object" && error !== null && "code" in error && error.code === "ENOENT");
 }
@@ -134,13 +140,12 @@ test("a failed tmux query changes no row field, keeps live metadata and prunes n
       session("stopped", { id: "old", title: "old", bucket: "archived" as const, bucketChangedAt: archivedAt }),
     ] };
     await updateRegistry(() => registry);
-    await mkdir(join(process.env.PI_AGENT_HUB_DIR!, "heartbeats"), { recursive: true });
-    await writeFile(heartbeatPath("api"), `${JSON.stringify({
+    await seedHeartbeat("api", {
       managedSessionId: "api", cwd: "/tmp/api", state: "running", stateSince: now - 1_000, updatedAt: now,
       interaction: { version: 1, instanceId: "bridge-1" },
       activity: { current: { tool: "bash", detail: "npm test" }, calls: 1 },
       model: { provider: "anthropic", id: "claude" },
-    })}\n`, "utf8");
+    });
     let presence: TmuxPresence = "present";
     const controller = new SessionsController(registry, async () => presence);
     await controller.refresh(now);
@@ -167,12 +172,11 @@ test("a conversation replaced by another process drops the old Pi's live metadat
     const now = 1_000_000;
     const registry = { version: 1 as const, sessions: [session("waiting", { id: "api", piSessionId: "pi-old" })] };
     await updateRegistry(() => registry);
-    await mkdir(join(process.env.PI_AGENT_HUB_DIR!, "heartbeats"), { recursive: true });
-    await writeFile(heartbeatPath("api"), `${JSON.stringify({
+    await seedHeartbeat("api", {
       managedSessionId: "api", piSessionId: "pi-old", cwd: "/tmp/api", state: "waiting", stateSince: now - 1_000, updatedAt: now,
       interaction: { version: 1, instanceId: "bridge-old" },
       context: { version: 1, updatedAt: now, attention: { requestId: "req-old", kind: "question", text: "Old question?" } },
-    })}\n`, "utf8");
+    });
     let presence: TmuxPresence = "present";
     const controller = new SessionsController(registry, async () => presence);
     await controller.refresh(now);
@@ -261,11 +265,10 @@ test("a settled heartbeat from another conversation never rewrites the registry,
     const now = 1_000_000;
     const registry = { version: 1 as const, sessions: [session("idle", { id: "api", piSessionId: "pi-confirmed", sessionFile: "/tmp/confirmed.jsonl", acknowledgedAt: now })] };
     await updateRegistry(() => registry);
-    await mkdir(join(process.env.PI_AGENT_HUB_DIR!, "heartbeats"), { recursive: true });
-    const writeHeartbeat = (state: string) => writeFile(heartbeatPath("api"), `${JSON.stringify({
+    const writeHeartbeat = (state: string) => seedHeartbeat("api", {
       managedSessionId: "api", cwd: "/tmp/api", piSessionId: "pi-other", piSessionFile: "/tmp/other.jsonl", piSessionName: "Other conversation",
       state, stateSince: now - 10, updatedAt: now,
-    })}\n`, "utf8");
+    });
     await writeHeartbeat("waiting");
     const controller = new SessionsController(registry, async () => "present");
     await controller.refresh(now);
@@ -297,11 +300,10 @@ test("refresh rejects mismatched heartbeat identity and keeps the last state", a
     const now = 1_000;
     const registry = { version: 1 as const, sessions: [session("running", { id: "api" })] };
     await updateRegistry(() => registry);
-    await mkdir(join(process.env.PI_AGENT_HUB_DIR!, "heartbeats"), { recursive: true });
-    await writeFile(heartbeatPath("api"), `${JSON.stringify({
+    await seedHeartbeat("api", {
       managedSessionId: "other", cwd: "/tmp/api", state: "error", stateSince: now, updatedAt: now,
       message: "must not reach status",
-    })}\n`, "utf8");
+    });
     const controller = new SessionsController(registry, async () => "present");
 
     await controller.refresh(now);
@@ -316,14 +318,13 @@ test("refresh keeps live status while dropping malformed optional metadata", asy
     const now = 1_000;
     const registry = { version: 1 as const, sessions: [session("running", { id: "api" })] };
     await updateRegistry(() => registry);
-    await mkdir(join(process.env.PI_AGENT_HUB_DIR!, "heartbeats"), { recursive: true });
-    await writeFile(heartbeatPath("api"), `${JSON.stringify({
+    await seedHeartbeat("api", {
       managedSessionId: "api", cwd: "/tmp/api", state: "waiting", stateSince: now - 10, updatedAt: now,
       piSessionName: 42,
       context: { version: 2, updatedAt: now },
       workflow: { steps: [], activeIndex: 0, updatedAt: now },
       activeTheme: { name: 1, tokens: { unknown: "ignored" } },
-    })}\n`, "utf8");
+    });
     const controller = new SessionsController(registry, async () => "present");
 
     await controller.refresh(now);
@@ -349,11 +350,10 @@ test("refresh projects active workflow mode only from a fresh heartbeat with con
     const activeMode = { id: "focus", short: "FOC", label: "Focus", detail: "turn 4" };
     const registry = { version: 1 as const, sessions: [session("running", { id: "api" })] };
     await updateRegistry(() => registry);
-    await mkdir(join(process.env.PI_AGENT_HUB_DIR!, "heartbeats"), { recursive: true });
     let presence: TmuxPresence = "present";
     const controller = new SessionsController(registry, async () => presence);
     const writeHeartbeat = async (overrides: Record<string, unknown> = {}) => {
-      await writeFile(heartbeatPath("api"), `${JSON.stringify({
+      await seedHeartbeat("api", {
         managedSessionId: "api",
         cwd: "/tmp/api",
         state: "waiting",
@@ -361,7 +361,7 @@ test("refresh projects active workflow mode only from a fresh heartbeat with con
         updatedAt: now,
         workflow: { ...workflow, activeMode },
         ...overrides,
-      })}\n`, "utf8");
+      });
     };
 
     await writeHeartbeat();
@@ -400,12 +400,11 @@ test("refresh caches the native Pi name and projects generic context without per
     const now = 1_000_000;
     const registry = { version: 1 as const, sessions: [session("running", { id: "api", title: "api" })] };
     await updateRegistry(() => registry);
-    await mkdir(join(process.env.PI_AGENT_HUB_DIR!, "heartbeats"), { recursive: true });
-    await writeFile(heartbeatPath("api"), `${JSON.stringify({
+    await seedHeartbeat("api", {
       managedSessionId: "api", cwd: "/tmp/api", state: "waiting", stateSince: now, updatedAt: now,
       piSessionName: "Canonical Name",
       context: { version: 1, updatedAt: now, ticket: { id: "metadata-redesign-001", subtitle: "Simplify session context" } },
-    })}\n`, "utf8");
+    });
     const controller = new SessionsController(registry, async () => "present");
     await controller.refresh(now);
     assert.equal(controller.snapshot().registry.sessions[0]?.title, "Canonical Name");
@@ -413,17 +412,17 @@ test("refresh caches the native Pi name and projects generic context without per
     assert.equal("context" in (controller.snapshot().registry.sessions[0] ?? {}), false);
 
     await updateRegistry((latest) => ({ ...latest, sessions: latest.sessions.map((item) => ({ ...item, title: "Manual Recovery", updatedAt: now + 1 })) }));
-    await writeFile(heartbeatPath("api"), `${JSON.stringify({
+    await seedHeartbeat("api", {
       managedSessionId: "api", cwd: "/tmp/api", state: "waiting", stateSince: now, updatedAt: now - HEARTBEAT_STALE_MS - 1,
       piSessionName: "Stale Name",
-    })}\n`, "utf8");
+    });
     await controller.refresh(now);
     assert.equal(controller.snapshot().registry.sessions[0]?.title, "Manual Recovery");
 
-    await writeFile(heartbeatPath("api"), `${JSON.stringify({
+    await seedHeartbeat("api", {
       managedSessionId: "api", cwd: "/tmp/api", state: "shutdown", stateSince: now, updatedAt: now,
       piSessionName: "Shutdown Name",
-    })}\n`, "utf8");
+    });
     await controller.refresh(now);
     assert.equal(controller.snapshot().registry.sessions[0]?.title, "Manual Recovery");
   });
@@ -434,12 +433,11 @@ test("refresh retains only newer matching producer worktree lifecycle and applie
     const now = 1_000_000;
     const registry = { version: 1 as const, sessions: [session("waiting", { id: "api", piSessionId: "pi-1" })] };
     await updateRegistry(() => registry);
-    await mkdir(join(process.env.PI_AGENT_HUB_DIR!, "heartbeats"), { recursive: true });
-    const writeLifecycle = async (revision: number, state?: string, cleared = false) => writeFile(heartbeatPath("api"), `${JSON.stringify({
+    const writeLifecycle = async (revision: number, state?: string, cleared = false) => seedHeartbeat("api", {
       managedSessionId: "api", cwd: "/tmp/api", piSessionId: "pi-1", state: "waiting", stateSince: now, updatedAt: now,
       context: { version: 1, updatedAt: now, worktree: { version: 1, recordId: "task", producer: "other", revision, updatedAt: now,
         ...(cleared ? { cleared: true } : { repositories: [{ sourcePath: "/src", worktreePath: "/work", branch: "b", role: "primary", state }] }) } },
-    })}\n`, "utf8");
+    });
     const controller = new SessionsController(registry, async () => "present");
     await writeLifecycle(2, "awaiting-merge");
     await controller.refresh(now);
@@ -465,12 +463,11 @@ test("refresh keeps rejected outgoing Pi identity rejected across repeated heart
     const now = 1_000_000;
     const registry = { version: 1 as const, sessions: [session("starting", { id: "api", piSessionId: undefined, rejectedWorktreePiSessionId: "pi-old" })] };
     await updateRegistry(() => registry);
-    await mkdir(join(process.env.PI_AGENT_HUB_DIR!, "heartbeats"), { recursive: true });
-    const writeHeartbeat = async (piSessionId: string, revision: number) => writeFile(heartbeatPath("api"), `${JSON.stringify({
+    const writeHeartbeat = async (piSessionId: string, revision: number) => seedHeartbeat("api", {
       managedSessionId: "api", cwd: "/tmp/api", piSessionId, state: "waiting", stateSince: now, updatedAt: now,
       context: { version: 1, updatedAt: now, worktree: { version: 1, recordId: "task", producer: "other", revision, updatedAt: now,
         repositories: [{ sourcePath: "/src", worktreePath: "/work", branch: "b", role: "primary", state: "active" }] } },
-    })}\n`, "utf8");
+    });
     const controller = new SessionsController(registry, async () => "present");
     await writeHeartbeat("pi-old", 1);
     await controller.refresh(now);
@@ -494,12 +491,11 @@ test("refresh preserves confirmed Pi identity and rejection guard on a mismatche
     const now = 1_000_000;
     const registry = { version: 1 as const, sessions: [session("waiting", { id: "api", piSessionId: "pi-confirmed", rejectedWorktreePiSessionId: "pi-old" })] };
     await updateRegistry(() => registry);
-    await mkdir(join(process.env.PI_AGENT_HUB_DIR!, "heartbeats"), { recursive: true });
-    await writeFile(heartbeatPath("api"), `${JSON.stringify({
+    await seedHeartbeat("api", {
       managedSessionId: "api", cwd: "/tmp/api", piSessionId: "pi-other", state: "waiting", stateSince: now, updatedAt: now,
       context: { version: 1, updatedAt: now, worktree: { version: 1, recordId: "task", producer: "other", revision: 1, updatedAt: now,
         repositories: [{ sourcePath: "/src", worktreePath: "/work", branch: "b", role: "primary", state: "active" }] } },
-    })}\n`, "utf8");
+    });
     const controller = new SessionsController(registry, async () => "present");
     await controller.refresh(now);
     const retained = controller.snapshot().registry.sessions[0]!;
@@ -514,11 +510,10 @@ test("exact request acknowledgement advances idle read state only for current pr
     const now = 1_000_000;
     const registry = { version: 1 as const, sessions: [session("idle", { id: "api", acknowledgedAt: 10 })] };
     await updateRegistry(() => registry);
-    await mkdir(join(process.env.PI_AGENT_HUB_DIR!, "heartbeats"), { recursive: true });
-    await writeFile(heartbeatPath("api"), `${JSON.stringify({
+    await seedHeartbeat("api", {
       managedSessionId: "api", cwd: "/tmp/api", state: "waiting", stateSince: 10, updatedAt: now,
       context: { version: 1, updatedAt: now, attention: { requestId: "req-2", kind: "ready", text: "Review" } },
-    })}\n`, "utf8");
+    });
     const controller = new SessionsController(registry, async () => "present");
     await controller.refresh(now);
     assert.equal(controller.snapshot().sessions[0]?.status, "idle");
@@ -588,11 +583,10 @@ test("refresh advances the row version when only the Pi name changes", async () 
     const now = 1_000;
     const registry = { version: 1 as const, sessions: [session("waiting", { id: "api", updatedAt: 100, lastActivityAt: 1 })] };
     await updateRegistry(() => registry);
-    await mkdir(join(process.env.PI_AGENT_HUB_DIR!, "heartbeats"), { recursive: true });
-    await writeFile(heartbeatPath("api"), `${JSON.stringify({
+    await seedHeartbeat("api", {
       managedSessionId: "api", cwd: "/tmp/api", state: "waiting", stateSince: 1, updatedAt: now,
       piSessionName: "Canonical Name",
-    })}\n`, "utf8");
+    });
     const controller = new SessionsController(registry, async () => "present");
 
     await controller.refresh(now);
@@ -612,13 +606,12 @@ test("refresh preserves runtime metadata on same-target conflicts and clears it 
     const secondMode = { id: "review", short: "REV" };
     const registry = { version: 1 as const, sessions: [session("running", { id: "api" })] };
     await updateRegistry(() => registry);
-    await mkdir(join(process.env.PI_AGENT_HUB_DIR!, "heartbeats"), { recursive: true });
     const writeRuntime = async (subtitle: string, activeMode: typeof firstMode) => {
-      await writeFile(heartbeatPath("api"), `${JSON.stringify({
+      await seedHeartbeat("api", {
         managedSessionId: "api", cwd: "/tmp/api", state: "waiting", stateSince: now, updatedAt: now,
         context: { version: 1, updatedAt: now, ticket: { id: "cleanup-009", subtitle } },
         workflow: { ...workflow, activeMode },
-      })}\n`, "utf8");
+      });
     };
     let duringPresence: (() => Promise<void>) | undefined;
     const controller = new SessionsController(registry, async () => {
@@ -666,12 +659,11 @@ test("pruning clears cached runtime metadata", async () => {
     const child = session("running", { id: "child", kind: "subagent", parentId: "parent", tmuxSession: "child-target" });
     const registry = { version: 1 as const, sessions: [parent, child] };
     await updateRegistry(() => registry);
-    await mkdir(join(process.env.PI_AGENT_HUB_DIR!, "heartbeats"), { recursive: true });
-    await writeFile(heartbeatPath("child"), `${JSON.stringify({
+    await seedHeartbeat("child", {
       managedSessionId: "child", cwd: "/tmp/child", state: "waiting", stateSince: now, updatedAt: now,
       context: { version: 1, updatedAt: now, ticket: { id: "cleanup-009" } },
       workflow: { steps: [{ id: "execute", short: "EX" }], activeIndex: 0, updatedAt: now, activeMode: { id: "focus", short: "FOC" } },
-    })}\n`, "utf8");
+    });
     let childPresence: TmuxPresence = "present";
     const controller = new SessionsController(registry, async (name) => name === "child-target" ? childPresence : "present");
 
@@ -743,8 +735,7 @@ test("archive pruning removes expired archived rows only when tmux is missing", 
     };
     await updateRegistry(() => registry);
     await mkdir(multiRepoWorkspacePath("archived"), { recursive: true });
-    await mkdir(join(process.env.PI_AGENT_HUB_DIR!, "heartbeats"), { recursive: true });
-    await writeFile(heartbeatPath("archived"), `${JSON.stringify({ state: "shutdown", updatedAt: 1, stateSince: 1 })}\n`, "utf8");
+    await seedHeartbeat("archived", { state: "shutdown", updatedAt: 1, stateSince: 1 });
     const controller = new SessionsController(registry);
 
     const sevenDays = 7 * 24 * 60 * 60 * 1000;
@@ -968,11 +959,10 @@ test("refresh ignores an observation after the row version changes", async () =>
     const now = 1_000;
     const registry = { version: 1 as const, sessions: [session("running", { id: "api", sessionFile: "new-session.json" })] };
     await updateRegistry(() => registry);
-    await mkdir(join(process.env.PI_AGENT_HUB_DIR!, "heartbeats"), { recursive: true });
-    await writeFile(heartbeatPath("api"), `${JSON.stringify({
+    await seedHeartbeat("api", {
       managedSessionId: "api", cwd: "/tmp/api", state: "waiting", stateSince: now, updatedAt: now,
       piSessionFile: "old-session.json",
-    })}\n`, "utf8");
+    });
     let entered!: () => void;
     let release!: () => void;
     const started = new Promise<void>((resolve) => { entered = resolve; });
@@ -1169,11 +1159,10 @@ test("lifecycle, group, and read changes return registry changes that undo exact
     const child = session("running", { id: "child", title: "child", group: "a", kind: "subagent", parentId: "api" });
     const registry = { version: 1 as const, sessions: [parent, child] };
     await updateRegistry(() => registry);
-    await mkdir(join(process.env.PI_AGENT_HUB_DIR!, "heartbeats"), { recursive: true });
-    await writeFile(heartbeatPath("api"), `${JSON.stringify({
+    await seedHeartbeat("api", {
       managedSessionId: "api", cwd: "/tmp/api", piSessionId: "pi-1", state: "waiting", stateSince: 10, updatedAt: now,
       context: { version: 1, updatedAt: now, attention: { requestId: "req-1", kind: "question", text: "Which?" } },
-    })}\n`, "utf8");
+    });
     const controller = new SessionsController(registry, async () => "present");
     await controller.refresh(now);
     const saved = async () => (await loadRegistry()).sessions;
