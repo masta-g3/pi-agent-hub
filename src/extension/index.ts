@@ -14,7 +14,7 @@ import { HEARTBEAT_INTERVAL_MS, HEARTBEAT_STALE_MS } from "../core/status.js";
 import { ACTIVITY_RECENT_MAX, parseEntryOrchestration, parseWorkflowEntry } from "../core/heartbeat.js";
 import { registerMcpTools } from "../mcp/register-tools.js";
 import { parseSessionContext } from "../core/session-context.js";
-import { writeJsonAtomic } from "../core/atomic-json.js";
+import { errorMessage, writeJsonAtomic } from "../core/atomic-json.js";
 import type { ActiveThemeSnapshot, ActiveThemeToken, Heartbeat, HeartbeatOperation, SessionAction, SessionOrchestration, WorkflowLens, WorkflowRuntimeSnapshot } from "../core/types.js";
 
 type PiTheme = {
@@ -54,7 +54,6 @@ const EXTENSION_KEY = Symbol.for("pi-agent-hub.extension.loaded");
 
 /** Timer work: a failed heartbeat write is retried on the next tick and must never reach Pi as an unhandled rejection, which ends the process. `heartbeat()` reports the failure. */
 function background(work: Promise<unknown>): void { void work.catch(() => undefined); }
-const errorText = (error: unknown) => error instanceof Error ? error.message : String(error);
 type PiAgentHubGlobal = typeof globalThis & { [EXTENSION_KEY]?: true };
 
 // statusLineBg and selectedBg are background tokens Pi's getFgAnsi cannot
@@ -230,7 +229,7 @@ export default function piAgentHubExtension(pi: ExtensionAPI, dependencies: {
     });
     // One notice per outage: callers that Pi does not await drop the error, and every tick would repeat it.
     heartbeatWrite = write.then(() => { heartbeatFailing = false; }, (error: unknown) => {
-      if (!heartbeatFailing) ctx.ui?.notify?.(`Hub heartbeat writes are failing, so Hub shows this session as not reporting: ${errorText(error)}`, "warning");
+      if (!heartbeatFailing) ctx.ui?.notify?.(`Hub heartbeat writes are failing, so Hub shows this session as not reporting: ${errorMessage(error)}`, "warning");
       heartbeatFailing = true;
     });
     await write;
@@ -323,10 +322,10 @@ export default function piAgentHubExtension(pi: ExtensionAPI, dependencies: {
 
     if (!forkCompactPending) {
       // The bridge only adds card answers and replies: without it the session still reports to Hub.
-      await startInteraction().catch((error: unknown) => notify(`Hub card answers and replies are unavailable: ${errorText(error)}`));
+      await startInteraction().catch((error: unknown) => notify(`Hub card answers and replies are unavailable: ${errorMessage(error)}`));
       if (!active()) return;
       // MCP servers can take long or hang; they never hold up the session.
-      void startMcp().catch((error: unknown) => notify(`MCP tools are unavailable: ${errorText(error)}`));
+      void startMcp().catch((error: unknown) => notify(`MCP tools are unavailable: ${errorMessage(error)}`));
       await startHeartbeat();
       return;
     }
@@ -512,7 +511,7 @@ export default function piAgentHubExtension(pi: ExtensionAPI, dependencies: {
 const ACTIVITY_HEARTBEAT_DELAY_MS = 750;
 /** The positioned workflow, or a lens the producer published without a step, and any orchestration run beside either. */
 function workflowFields(ctx: PiContext): { workflow?: WorkflowRuntimeSnapshot; lens?: WorkflowLens; orchestration?: SessionOrchestration } {
-  const data = workflowEntryData(ctx);
+  const data = latestCustomData(ctx, WORKFLOW_RUNTIME_ENTRY);
   const entry = parseWorkflowEntry(data);
   const orchestration = parseEntryOrchestration(data);
   return {
@@ -537,30 +536,26 @@ function resumedAt(ctx: PiContext): number | undefined {
   return undefined;
 }
 
-function workflowEntryData(ctx: PiContext): unknown {
+/** The data of the latest custom entry of this type on the branch. */
+function latestCustomData(ctx: PiContext, customType: string): unknown {
   try {
     const entries = ctx.sessionManager?.getBranch?.();
     if (!entries) return undefined;
     for (let i = entries.length - 1; i >= 0; i--) {
       const entry = entries[i] as { type?: string; customType?: string; data?: unknown } | undefined;
-      if (entry?.type !== "custom" || entry.customType !== WORKFLOW_RUNTIME_ENTRY) continue;
-      return entry.data;
+      if (entry?.type === "custom" && entry.customType === customType) return entry.data;
     }
   } catch {}
   return undefined;
 }
 
 function sessionContextSnapshot(ctx: PiContext) {
+  // In-memory entry data need not be plain JSON; e.g. String() throws on a prototype-less object.
   try {
-    const entries = ctx.sessionManager?.getBranch?.();
-    if (!entries) return undefined;
-    for (let i = entries.length - 1; i >= 0; i--) {
-      const entry = entries[i] as { type?: string; customType?: string; data?: unknown } | undefined;
-      if (entry?.type !== "custom" || entry.customType !== SESSION_CONTEXT_ENTRY) continue;
-      return parseSessionContext(entry.data);
-    }
-  } catch {}
-  return undefined;
+    return parseSessionContext(latestCustomData(ctx, SESSION_CONTEXT_ENTRY));
+  } catch {
+    return undefined;
+  }
 }
 
 function normalizedName(value: string | undefined): string | undefined { return value?.trim() || undefined; }

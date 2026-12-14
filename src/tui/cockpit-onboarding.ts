@@ -1,3 +1,5 @@
+import { isObject } from "../core/atomic-json.js";
+
 export const COCKPIT_RELEASE_CUE = {
   id: "cockpit-inbox-loop-v1",
   label: "NEW DAILY LOOP",
@@ -17,7 +19,7 @@ export type CockpitOnboardingState =
   | { cohort: "new"; phase: "complete" };
 
 export function normalizeCockpitOnboarding(value: unknown): CockpitOnboardingState | undefined {
-  if (!isRecord(value) || value.cohort !== "new") return undefined;
+  if (!isObject(value) || value.cohort !== "new") return undefined;
   if (value.phase === "learning" || value.phase === "complete") return { cohort: "new", phase: value.phase };
   if (value.phase !== "awaiting-return" || !boundedId(value.sessionId)) return undefined;
   return { cohort: "new", phase: "awaiting-return", sessionId: value.sessionId };
@@ -56,8 +58,4 @@ export function releaseCueVisible(state: CockpitOnboardingState | undefined, dis
 
 function boundedId(value: unknown): value is string {
   return typeof value === "string" && value.length > 0 && value.length <= 64;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }

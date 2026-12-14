@@ -73,7 +73,7 @@ function runSyncAsyncAction<T>(action: AsyncAction<T>, handlers: {
 }
 import { handlePromptInput, openFilterPrompt, promptFilterValue } from "./prompt-dialog.js";
 import { createTextInput, editTextInput, isEnterKey, type TextInputState } from "./text-input.js";
-import { handleFormDialogInput, openForkCompactDialog, openForkDialog, openMoveGroupDialog, openRenameGroupDialog, openRenameSessionForm, renderFormDialog } from "./form-dialogs.js";
+import { handleFormDialogInput, openFormDialog, renderFormDialog } from "./form-dialogs.js";
 import { createRestartDialog, handleArchiveInput, handleRestartDialogInput, handleConfirmInput, openArchiveDialog, openDeleteDialog, openFinishDialog, renderArchiveDialog, renderConfirmDialog, renderRestartDialog, type ConfirmationReview, type RestartDialog } from "./confirm-dialogs.js";
 import { createPickerDialog, handlePickerDialogInput, renderPickerDialog } from "./picker-dialog.js";
 import { handleNewSessionInput, openNewSessionDialog, renderNewSessionDialog } from "./new-session-dialog.js";
@@ -1047,7 +1047,7 @@ export class SessionsView implements Component {
       if (this.grouping === "stage" && this.lastWidth < 120) this.workspaceSessionId = selectedId;
       this.workspaceEvidenceSessionId = selectedId;
     };
-    const refresh = this.actions.navigationActions?.refreshStatusEvidence ?? this.actions.refreshStatusEvidence;
+    const refresh = this.actions.refreshStatusEvidence;
     if (selected.statusEvidence || !refresh) {
       reveal();
       return;
@@ -1144,11 +1144,11 @@ export class SessionsView implements Component {
   }
 
   private startForkDialog(compact = false) {
-    this.openDialog(compact ? openForkCompactDialog : openForkDialog);
+    this.openDialog((ctx) => openFormDialog(ctx, compact ? "forkCompact" : "fork"));
   }
 
   private startGroupDialog() {
-    this.openDialog(openMoveGroupDialog);
+    this.openDialog((ctx) => openFormDialog(ctx, "moveGroup"));
   }
 
   private startRenameSessionDialog(returnAfterRenameTmuxSession?: string) {
@@ -1158,11 +1158,11 @@ export class SessionsView implements Component {
       this.message = "subagent rows cannot be renamed";
       return;
     }
-    this.openDialog((ctx) => openRenameSessionForm(ctx, returnAfterRenameTmuxSession));
+    this.openDialog((ctx) => openFormDialog(ctx, "renameSession", returnAfterRenameTmuxSession));
   }
 
   private startRenameGroupDialog() {
-    this.openDialog(openRenameGroupDialog);
+    this.openDialog((ctx) => openFormDialog(ctx, "renameGroup"));
   }
 
   private pinState(): SidePaneViewState {
@@ -1525,7 +1525,7 @@ export class SessionsView implements Component {
       this.reconcileCardPanel();
       return this.cardPanel?.target === target && this.dashboardCommands().some(action => action.id === command.id && action.enabled);
     };
-    const refresh = this.actions.navigationActions?.refreshStatusEvidence ?? this.actions.refreshStatusEvidence;
+    const refresh = this.actions.refreshStatusEvidence;
     try {
       await refresh?.();
     } catch {

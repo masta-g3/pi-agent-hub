@@ -39,29 +39,6 @@ export interface SessionsViewState {
   dismissedReleaseCueId?: string;
 }
 
-export interface SessionLifecycleActions {
-  restart: (sessionId: string) => unknown;
-  restartNew: (sessionId: string) => unknown;
-  restartAll: () => unknown;
-  deleteSession: (sessionId: string) => void | Promise<void>;
-  closeSubagents: (sessionId: string) => void | Promise<void>;
-  discardWorktree: (sessionId: string) => void | Promise<void>;
-  finishWorktree: (sessionId: string) => void | Promise<void>;
-  createSession: (input: NewFormSubmission) => unknown;
-  forkSession: (sourceSessionId: string, input: ForkDialogInput) => unknown;
-  changeGroup: (sessionId: string, group: string) => unknown;
-  /** Without a closure, archive records no outcome; `expected` binds the chooser's parent conversation. */
-  archiveSession: (sessionId: string, closure: SessionClosure | undefined, expected: { piSessionId?: string }) => unknown;
-  backlogSession: (sessionId: string) => unknown;
-  restoreSession: (sessionId: string) => unknown;
-  undoChange: (undo: SessionUndo) => unknown;
-  renameSession: (sessionId: string, title: string) => unknown;
-  syncPiName: (sessionId: string) => SyncPiNameResult | Promise<SyncPiNameResult>;
-  renameGroup: (from: string, to: string) => unknown;
-  acknowledge: () => unknown;
-  acknowledgeSession: (sessionId: string, requestId?: string, dismiss?: boolean) => unknown;
-}
-
 export interface SidePaneViewState {
   slots: readonly (string | undefined)[];
   activeSessionId?: string;
@@ -76,47 +53,9 @@ export interface SidePaneViewState {
   dashboardFocus?: "focused" | "unfocused";
 }
 
-export interface SidePaneActions {
-  pinSidePane: (sessionId: string) => SidePaneResult | Promise<SidePaneResult>;
-  assignSidePaneSlot: (sessionId: string, slot: SidePaneSlot) => SidePaneResult | Promise<SidePaneResult>;
-  focusSidePaneSlot: (slot: SidePaneSlot) => FocusSidePaneResult | Promise<FocusSidePaneResult>;
-  focusPinnedSession: (sessionId: string) => FocusSidePaneResult | Promise<FocusSidePaneResult>;
-  closeSidePane: (sessionId: string) => CloseSidePaneResult | Promise<CloseSidePaneResult>;
-  resizeSidePane: (delta: -1 | 1) => ResizeSidePaneResult | Promise<ResizeSidePaneResult>;
-  focusSidePaneDirection: (direction: SpatialDirection) => FocusSidePaneResult | Promise<FocusSidePaneResult>;
-  returnToCockpit: () => FocusSidePaneResult | Promise<FocusSidePaneResult>;
-  followSidePane: (sessionId: string) => FollowSidePaneResult | Promise<FollowSidePaneResult>;
-  unfollowSidePane: () => CloseSidePaneResult | Promise<CloseSidePaneResult>;
-  retargetFollow: (sessionId: string) => void | Promise<void>;
-  focusFollow: (sessionId: string) => FocusSidePaneResult | Promise<FocusSidePaneResult>;
-  sidePaneState: () => SidePaneViewState;
-}
-
 export interface ProjectPickerTarget {
   sessionId?: string;
   projectCwd: string;
-}
-
-export interface SkillsActions {
-  skills: (target: ProjectPickerTarget) => PickerItem[] | Promise<PickerItem[]>;
-  pickerTarget: () => ProjectPickerTarget;
-  applySkills: (items: PickerItem[], target: ProjectPickerTarget) => void | Promise<void>;
-  skillPoolDir: () => string | undefined;
-  skillPoolDirExtraCount: () => number;
-  saveSkillPoolDir: (dir: string, target: ProjectPickerTarget) => PickerItem[] | Promise<PickerItem[]>;
-}
-
-export interface McpActions {
-  mcpServers: (target: ProjectPickerTarget) => PickerItem[] | Promise<PickerItem[]>;
-  pickerTarget: () => ProjectPickerTarget;
-  applyMcpServers: (items: PickerItem[], target: ProjectPickerTarget) => void | Promise<void>;
-}
-
-export interface ThemeActions {
-  themeSettings: () => ThemeDialogInput | Promise<ThemeDialogInput>;
-  previewDashboardTheme: (setting: string) => void;
-  cancelDashboardTheme: (setting: string) => void;
-  applyDashboardTheme: (setting: string, syncPi: boolean) => void | Promise<void>;
 }
 
 export interface FavoritesActions {
@@ -125,20 +64,6 @@ export interface FavoritesActions {
   update: (id: string, cwds: string[]) => SessionFavorites | Promise<SessionFavorites>;
   rename: (id: string, name: string) => SessionFavorites | Promise<SessionFavorites>;
   remove: (id: string) => SessionFavorites | Promise<SessionFavorites>;
-}
-
-export interface NavigationActions {
-  attachOutsideTmux: (tmuxSession: string) => void | Promise<void>;
-  switchInsideTmux: (tmuxSession: string) => void | boolean | Promise<void | boolean>;
-  sendMessage: (target: InteractionTarget, message: string, delivery: MessageDelivery) => unknown;
-  /** Interrupts the exact session's running turn; Pi and tmux stay up. */
-  stopTurn: (target: InteractionTarget) => unknown;
-  refreshStatusEvidence: () => void | Promise<void>;
-}
-
-export interface DashboardShortcutActions {
-  dashboardShortcuts: readonly DashboardShortcut[];
-  runDashboardShortcut: (sessionId: string, shortcut: DashboardShortcut) => unknown;
 }
 
 export interface AttentionDeliveryActions {
@@ -177,19 +102,11 @@ export interface SessionsViewActions {
   requestRender?: () => void;
   /** Bookkeeping runs only after delivery is confirmed; it cannot change the receipt. */
   afterInteractionWrite?: (target: InteractionTarget) => void | Promise<void>;
-  sessionLifecycle?: Partial<SessionLifecycleActions>;
-  sidePane?: Partial<SidePaneActions>;
-  skillActions?: Partial<SkillsActions>;
-  mcpActions?: Partial<McpActions>;
-  themeActions?: Partial<ThemeActions>;
-  navigationActions?: Partial<NavigationActions>;
-  shortcutActions?: Partial<DashboardShortcutActions>;
   attentionDelivery?: Partial<AttentionDeliveryActions>;
   followPreference?: FollowPreferenceActions;
   webInbox?: WebInboxActions;
 
   initialViewState?: SessionsViewState;
-  /** Legacy flat fields remain accepted at the SessionsView composition boundary. */
   saveViewState?: (state: SessionsViewState) => void;
   attachOutsideTmux?: (tmuxSession: string) => void | Promise<void>;
   switchInsideTmux?: (tmuxSession: string) => void | boolean | Promise<void | boolean>;
@@ -220,6 +137,7 @@ export interface SessionsViewActions {
   createSession?: (input: NewFormSubmission) => unknown;
   forkSession?: (sourceSessionId: string, input: ForkDialogInput) => unknown;
   changeGroup?: (sessionId: string, group: string) => unknown;
+  /** Without a closure, archive records no outcome; `expected` binds the chooser's parent conversation. */
   archiveSession?: (sessionId: string, closure: SessionClosure | undefined, expected: { piSessionId?: string }) => unknown;
   backlogSession?: (sessionId: string) => unknown;
   restoreSession?: (sessionId: string) => unknown;
@@ -244,8 +162,9 @@ export interface SessionsViewActions {
   previewDashboardTheme?: (setting: string) => void;
   cancelDashboardTheme?: (setting: string) => void;
   applyDashboardTheme?: (setting: string, syncPi: boolean) => void | Promise<void>;
-  sendMessage?: NavigationActions["sendMessage"];
-  stopTurn?: NavigationActions["stopTurn"];
+  sendMessage?: (target: InteractionTarget, message: string, delivery: MessageDelivery) => unknown;
+  /** Interrupts the exact session's running turn; Pi and tmux stay up. */
+  stopTurn?: (target: InteractionTarget) => unknown;
   dashboardShortcuts?: readonly DashboardShortcut[];
   /** Minutes an orchestrated ticket may stay in one step before it reads as stalled. */
   stallMinutes?: import("../core/run-view.js").StallMinutes;
@@ -283,11 +202,10 @@ export interface DialogContext {
 export type DialogContextFor<Actions extends object> = Omit<DialogContext, "actions"> & { actions: Actions };
 
 export type PromptDialogContext = Omit<DialogContext, "actions">;
-export type FormDialogContext = DialogContextFor<Partial<Pick<SessionLifecycleActions, "forkSession" | "changeGroup" | "renameSession" | "renameGroup">> & Partial<Pick<NavigationActions, "sendMessage">> & Pick<SessionsViewActions, "interactionTarget">>;
-export type ConfirmDialogContext = DialogContextFor<Partial<Pick<SessionLifecycleActions, "deleteSession" | "closeSubagents" | "discardWorktree" | "finishWorktree" | "restart" | "restartNew" | "restartAll" | "archiveSession">>>;
-export type PickerDialogContext = DialogContextFor<Partial<Pick<SkillsActions, "pickerTarget" | "skillPoolDir" | "skillPoolDirExtraCount" | "saveSkillPoolDir" | "applySkills">> & Partial<Pick<McpActions, "applyMcpServers">>>;
-export type NewSessionDialogContext = DialogContextFor<Partial<Pick<SessionLifecycleActions, "createSession">> & { newFormContext?: () => NewFormContext; isDirectory?: (path: string) => boolean; favorites?: FavoritesActions }>;
-export type ThemeDialogContext = DialogContextFor<Partial<Pick<ThemeActions, "previewDashboardTheme" | "cancelDashboardTheme" | "applyDashboardTheme">>>;
+export type FormDialogContext = DialogContextFor<Pick<SessionsViewActions, "forkSession" | "changeGroup" | "renameSession" | "renameGroup" | "sendMessage" | "interactionTarget">>;
+export type ConfirmDialogContext = DialogContextFor<Pick<SessionsViewActions, "deleteSession" | "closeSubagents" | "discardWorktree" | "finishWorktree" | "restart" | "restartNew" | "restartAll" | "archiveSession">>;
+export type PickerDialogContext = DialogContextFor<Pick<SessionsViewActions, "pickerTarget" | "skillPoolDir" | "skillPoolDirExtraCount" | "saveSkillPoolDir" | "applySkills" | "applyMcpServers">>;
+export type NewSessionDialogContext = DialogContextFor<Pick<SessionsViewActions, "createSession" | "newFormContext" | "isDirectory" | "favorites">>;
 
 /** Select and reveal a session created by a dialog action, when the action returned its id. */
 export function revealCreated(ctx: Pick<DialogContext, "revealSession">, id: unknown): void {
@@ -298,6 +216,4 @@ export function isPromise<T = unknown>(value: unknown): value is Promise<T> {
   return typeof value === "object" && value !== null && typeof (value as { then?: unknown }).then === "function";
 }
 
-export function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
+export { errorMessage } from "../core/atomic-json.js";

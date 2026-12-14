@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { isObject } from "./atomic-json.js";
 import { actionDetail, actionTool, CONVERSATION_TOOLS } from "./tool-action.js";
 
 /**
@@ -60,10 +61,6 @@ const SHORTENED = "\n\nContent shortened — Open in Pi";
 type RecordValue = Record<string, unknown>;
 type Question = { question: string; options: { label: string; description: string }[]; multiSelect?: boolean };
 
-function record(value: unknown): value is RecordValue {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
 /** Keep Markdown whitespace, but never transport terminal commands from message text. */
 export function conversationText(value: string): string {
   return value
@@ -88,15 +85,15 @@ function item(id: string, role: ConversationItem["role"], source: string, at?: n
 }
 
 function questions(value: unknown): Question[] | undefined {
-  if (!record(value) || !Array.isArray(value.questions) || value.questions.length < 1 || value.questions.length > 4) return;
+  if (!isObject(value) || !Array.isArray(value.questions) || value.questions.length < 1 || value.questions.length > 4) return;
   const result: Question[] = [];
   for (const q of value.questions) {
-    if (!record(q) || typeof q.question !== "string" || !q.question.trim()
+    if (!isObject(q) || typeof q.question !== "string" || !q.question.trim()
       || !Array.isArray(q.options) || q.options.length < 2 || q.options.length > 4
       || (q.multiSelect !== undefined && typeof q.multiSelect !== "boolean")) return;
     const options: Question["options"] = [];
     for (const option of q.options) {
-      if (!record(option) || typeof option.label !== "string" || !option.label.trim() || typeof option.description !== "string") return;
+      if (!isObject(option) || typeof option.label !== "string" || !option.label.trim() || typeof option.description !== "string") return;
       options.push({ label: option.label, description: option.description });
     }
     if (new Set(options.map((o) => o.label)).size !== options.length) return;
@@ -106,14 +103,14 @@ function questions(value: unknown): Question[] | undefined {
 }
 
 function answerText(details: unknown, params: Question[]): string | undefined {
-  if (!record(details) || typeof details.cancelled !== "boolean" || !Array.isArray(details.answers)
+  if (!isObject(details) || typeof details.cancelled !== "boolean" || !Array.isArray(details.answers)
     || details.answers.length > params.length || details.error !== undefined
     || (details.globalNote !== undefined && typeof details.globalNote !== "string")) return;
   if (details.cancelled) return "Questionnaire cancelled.";
   const seen = new Set<number>();
   const answers: { index: number; text: string }[] = [];
   for (const answer of details.answers) {
-    if (!record(answer) || !Number.isInteger(answer.questionIndex)) return;
+    if (!isObject(answer) || !Number.isInteger(answer.questionIndex)) return;
     const index = answer.questionIndex as number;
     const q = params[index];
     if (!q || seen.has(index) || answer.question !== q.question || (answer.notes !== undefined && typeof answer.notes !== "string")) return;
@@ -146,8 +143,8 @@ function answerText(details: unknown, params: Question[]): string | undefined {
 export function lastAssistantText(branch: readonly unknown[], maxChars: number): string | undefined {
   for (let index = branch.length - 1; index >= 0; index -= 1) {
     const entry = branch[index];
-    if (record(entry) && entry.type === "message" && record(entry.message) && entry.message.role === "user") return undefined;
-    if (!record(entry) || entry.type !== "message" || !record(entry.message) || entry.message.role !== "assistant" || entry.message.stopReason === "pending") continue;
+    if (isObject(entry) && entry.type === "message" && isObject(entry.message) && entry.message.role === "user") return undefined;
+    if (!isObject(entry) || entry.type !== "message" || !isObject(entry.message) || entry.message.role !== "assistant" || entry.message.stopReason === "pending") continue;
     const content = entry.message.content;
     const body = conversationText(typeof content === "string" ? content : Array.isArray(content) ? textOf(content) : "").trim();
     if (!body) continue;
@@ -159,22 +156,22 @@ export function lastAssistantText(branch: readonly unknown[], maxChars: number):
 /** Exact typed tool-call arguments from the supplied live branch, not a conversation search. */
 export function questionCallArguments(branch: readonly unknown[], toolCallId: string): RecordValue | undefined {
   for (const entry of branch) {
-    if (!record(entry) || entry.type !== "message" || !record(entry.message) || entry.message.role !== "assistant" || !Array.isArray(entry.message.content)) continue;
+    if (!isObject(entry) || entry.type !== "message" || !isObject(entry.message) || entry.message.role !== "assistant" || !Array.isArray(entry.message.content)) continue;
     for (const block of entry.message.content) {
-      if (record(block) && block.type === "toolCall" && block.name === "ask_user_question" && block.id === toolCallId && record(block.arguments)) return block.arguments;
+      if (isObject(block) && block.type === "toolCall" && block.name === "ask_user_question" && block.id === toolCallId && isObject(block.arguments)) return block.arguments;
     }
   }
 }
 
 function textOf(blocks: readonly unknown[]): string {
-  return blocks.filter((block) => record(block) && block.type === "text" && typeof block.text === "string").map((block) => (block as { text: string }).text).join("\n");
+  return blocks.filter((block) => isObject(block) && block.type === "text" && typeof block.text === "string").map((block) => (block as { text: string }).text).join("\n");
 }
 
 /** A message's blocks cut where text follows a tool call: each part is its text and the tool calls after it, in block order. */
 function messageParts(content: readonly unknown[]): { text: string; calls: RecordValue[] }[] {
   const parts: { blocks: unknown[]; calls: RecordValue[] }[] = [{ blocks: [], calls: [] }];
   for (const block of content) {
-    if (!record(block)) continue;
+    if (!isObject(block)) continue;
     if (block.type === "text" && typeof block.text === "string") {
       if (parts.at(-1)!.calls.length) parts.push({ blocks: [], calls: [] });
       parts.at(-1)!.blocks.push(block);
@@ -216,13 +213,13 @@ export function readConversation(
     addTools(target, calls, options.cwd);
   };
   for (const entry of branch) {
-    if (record(entry) && entry.type === "compaction" && typeof entry.id === "string") {
+    if (isObject(entry) && entry.type === "compaction" && typeof entry.id === "string") {
       const stamp = typeof entry.timestamp === "string" ? Date.parse(entry.timestamp) : NaN;
       const before = typeof entry.tokensBefore === "number" && entry.tokensBefore >= 1000 && entry.tokensBefore < 1e9 ? ` from ${Math.round(entry.tokensBefore / 1000)}k tokens` : "";
       push(item(entry.id, "compaction", `Context compacted${before}`, Number.isFinite(stamp) ? stamp : undefined));
       continue;
     }
-    if (!record(entry) || entry.type !== "message" || typeof entry.id !== "string" || !record(entry.message)) continue;
+    if (!isObject(entry) || entry.type !== "message" || typeof entry.id !== "string" || !isObject(entry.message)) continue;
     const message = entry.message;
     const recorded = typeof entry.timestamp === "string" ? Date.parse(entry.timestamp) : NaN;
     const at = Number.isFinite(recorded) ? recorded : undefined;
@@ -230,13 +227,13 @@ export function readConversation(
       if (message.stopReason === "pending") continue;
       const content = message.content;
       const working = message.role === "assistant" && Array.isArray(content)
-        && content.some((block) => record(block) && block.type === "toolCall" && block.name !== "ask_user_question");
+        && content.some((block) => isObject(block) && block.type === "toolCall" && block.name !== "ask_user_question");
       if (options.tools && message.role === "assistant" && Array.isArray(content)) {
         // Text and tool calls in the order the blocks have, so a fold never shows a tool before the note it followed.
         // The first text keeps `<entryId>`, as the notes-only page names it; later texts are `<entryId>:t<n>`.
         const id = entry.id;
         // A reply that only hands off or asks is the turn's answer, not a note on the way to work.
-        const working = content.some((block) => record(block) && block.type === "toolCall" && typeof block.name === "string" && !CONVERSATION_TOOLS.has(block.name));
+        const working = content.some((block) => isObject(block) && block.type === "toolCall" && typeof block.name === "string" && !CONVERSATION_TOOLS.has(block.name));
         let texts = 0;
         messageParts(content).forEach((part, index) => {
           const said = part.text.trim() ? item(texts ? `${id}:t${texts}` : id, "assistant", part.text, at) : undefined;
@@ -251,7 +248,7 @@ export function readConversation(
       }
       if (message.role !== "assistant" || !Array.isArray(content)) continue;
       for (const block of content) {
-        if (!record(block) || block.type !== "toolCall" || block.name !== "ask_user_question" || typeof block.id !== "string") continue;
+        if (!isObject(block) || block.type !== "toolCall" || block.name !== "ask_user_question" || typeof block.id !== "string") continue;
         const params = questions(block.arguments);
         if (!params || pending.has(block.id)) continue;
         pending.set(block.id, params);
