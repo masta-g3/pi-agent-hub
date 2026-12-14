@@ -1,8 +1,7 @@
 import type { UsageData } from "../core/usage.js";
 import { glyphs, worktreeGlyph } from "./glyphs.js";
 import { basename, dirname, parse, resolve, sep } from "node:path";
-import { ARCHIVE_PRUNE_AFTER_MS, sessionClosure, type SessionSection } from "../core/session-bucket.js";
-import { orderedSessions } from "../core/session-order.js";
+import { sessionClosure, type SessionSection } from "../core/session-bucket.js";
 import { parseDashboardFilter } from "../core/dashboard-filter.js";
 import { handoffEvidence, type HandoffEvidence } from "../core/row-lead.js";
 import { visibleAttention } from "../core/unread.js";
@@ -10,7 +9,7 @@ import { contextPercent } from "../core/heartbeat.js";
 import { ticketDisplay } from "../core/ticket-display.js";
 import { runView, type RunnerFacts, type RunView, type StallMinutes } from "../core/run-view.js";
 import { createSessionTreeIndex, orderedSessionRows, sessionDepth, type SessionTreeIndex } from "../core/session-tree.js";
-import { primaryWorktree, sessionWorktrees } from "../core/worktree.js";
+import { primaryWorktree } from "../core/worktree.js";
 import { effectiveWorktreeLifecycle, worktreeMarker } from "../core/worktree-lifecycle.js";
 import type { PiAgentHubContextV1, RuntimeSession, HeartbeatModel, SessionActivity, SessionAttention, SessionProgress, SessionClosure, SessionStatus, WorkflowLens, WorkflowRuntimeSnapshot, WorkflowSnapshot, WorktreeLifecycleSnapshot } from "../core/types.js";
 import { archiveSectionRows, effectiveSessionLifecycle } from "./archive-section.js";
@@ -37,19 +36,13 @@ export interface RenderSession {
   cockpitOwnerId: string;
   cockpitPlacement: CockpitPlacementReason;
   title: string;
-  cwd: string;
-  additionalCwds: string[];
-  workspaceCwd?: string;
   repoCount: number;
   repoKey: string;
   repoLabel: string;
   group: string;
   section: SessionSection;
   closure?: SessionClosure;
-  bucketChangedAt?: number;
   archivedAge?: string;
-  archiveRetentionIn?: string;
-  lastActivityAt?: number;
   activityAge?: string;
   /** How long Pi has not reported while its pane lives; absent while it reports or its pane is gone. */
   notReportingAge?: string;
@@ -57,17 +50,13 @@ export interface RenderSession {
   statusEvidence?: RuntimeSession["statusEvidence"];
   displayStatus: "running" | "waiting" | "idle" | "error" | "stopped";
   symbol: string;
-  needsAttention: boolean;
   selected: boolean;
   error?: string;
-  sessionFile?: string;
-  enabledMcpServers: string[];
   kind: "main" | "subagent";
   depth: number;
   parentId?: string;
   agentName?: string;
   taskPreview?: string;
-  resultSummary?: string;
   context?: PiAgentHubContextV1;
   ticketId?: string;
   ticketSubtitle?: string;
@@ -97,11 +86,7 @@ export interface RenderSession {
   workflow?: WorkflowRuntimeSnapshot;
   /** A producer lens without a workflow position, such as an orchestrator's run. */
   lens?: WorkflowLens;
-  worktreePath?: string;
   worktreeBranch?: string;
-  worktreeBaseBranch?: string;
-  worktreeOwnedByHub?: boolean;
-  worktreeCount?: number;
   worktreeLifecycle?: WorktreeLifecycleSnapshot;
   worktreeMarker?: string;
   /** The session publishes an orchestration run. */
@@ -119,18 +104,10 @@ export interface RenderSession {
   unopened?: true;
 }
 
-export interface StatusCounts {
-  running: number;
-  waiting: number;
-  idle: number;
-  error: number;
-  stopped: number;
-}
-
 export interface RenderGroup {
   name: string;
-  statusCounts: StatusCounts;
-  attentionCount: number;
+  /** Sessions in this group with a visible request; only board group headings show it. */
+  attentionCount?: number;
   sessions: RenderSession[];
 }
 
@@ -147,7 +124,6 @@ export interface RenderSection {
   title: string;
   /** Canonical board vocabulary selected by the producer-lane projection. */
   gridWorkflow?: WorkflowRuntimeSnapshot;
-  statusCounts: StatusCounts;
   sessionsTotal: number;
   sessionsVisible?: number;
   ownerAttentionCount?: number;
@@ -163,16 +139,12 @@ export interface RenderSection {
 }
 
 export interface RenderSummary {
-  total: number;
-  visibleTotal: number;
   ownerTotal: number;
   visibleOwnerTotal: number;
-  statusCounts: StatusCounts;
 }
 
 export interface CockpitNavigationEntry {
   tier: CockpitTier;
-  label: string;
   ownerCount: number;
   firstOwnerId?: string;
 }
@@ -215,7 +187,6 @@ export interface RenderCardPanel {
 export interface RenderWorkspace extends WorkspaceCommandSelection {
   session: RenderSession;
   owner?: RenderSession;
-  descendants: RenderSession[];
   evidenceVisible: boolean;
   fullScreen: boolean;
   panel?: RenderCardPanel;
@@ -245,7 +216,6 @@ export interface RenderModel {
   noMatches: boolean;
   noBoardSessions: boolean;
   showWorkspace: boolean;
-  compactFooter: boolean;
   sections: RenderSection[];
   cockpitNavigation: RenderCockpitNavigationEntry[];
   summary: RenderSummary;
@@ -438,7 +408,6 @@ export function buildDashboardProjection(input: DashboardProjectionInput): Dashb
     const firstOwner = projectRows.find((row) => cockpitTierById.get(row.id) === tier && cockpitOwnerById.get(row.id) === row.id);
     return {
       tier,
-      label: COCKPIT_TIER_LABELS[tier],
       ownerCount: owners.length,
       ...(firstOwner ? { firstOwnerId: firstOwner.id } : {}),
     };
@@ -573,12 +542,13 @@ export function alwaysExpanded(tier: CockpitTier): tier is "needs-you" | "new" {
 }
 
 const COCKPIT_TIER_ORDER: CockpitTier[] = ["needs-you", "health", "new", "active", "quiet", "archived"];
-export const COCKPIT_TIER_LABELS: Record<CockpitTier, string> = {
-  "needs-you": "NEEDS YOU",
+/** The tier names the dashboard shows on headings, rows and Help. */
+export const COCKPIT_ROW_LABELS: Record<CockpitTier, string> = {
+  "needs-you": "FOR YOU",
   health: "HEALTH",
   new: "NEW",
-  active: "ACTIVE",
-  quiet: "QUIET",
+  active: "WORKING",
+  quiet: "RESTING",
   archived: "ARCHIVED",
 };
 
@@ -695,7 +665,7 @@ export function buildRenderModel(input: BuildRenderModelInput): RenderModel {
     const tier = cockpitTierById.get(session.id)!;
     return toRenderSession(
       session, session.id === selectedId, allRows, allTree, input.now,
-      slotBySession.get(session.id), pinned.has(session.id), session.id === input.activePinnedSessionId, board, subagentStats.get(session.id), treeExpanded(session.id),
+      slotBySession.get(session.id), pinned.has(session.id), session.id === input.activePinnedSessionId, subagentStats.get(session.id), treeExpanded(session.id),
       tier, ownerId, cockpitPlacementById.get(session.id)!, hiddenAttentionCount(session.id), repoIdentityByOwnerId.get(ownerId)!,
       !(statusFleet && tier === "new"), input.stallMinutes,
     );
@@ -724,14 +694,13 @@ export function buildRenderModel(input: BuildRenderModelInput): RenderModel {
   const sections = board
     ? lanesForBoard(mapped, boardProjection)
     : fleetGrouping === "repo"
-      ? repoSectionsForSessions(repoSections, mapped, allMapped, attentiveDescendantIds, visibleIds, input.selectedRepo,
+      ? repoSectionsForSessions(repoSections, mapped, attentiveDescendantIds, visibleIds, input.selectedRepo,
         cockpitSectionsForSessions(mapped, allMapped, archiveDisclosure, collapsedSections, input.selectedSection,
           revealFilterMatches, false)
           .filter((section) => section.cockpitTier === "archived"))
       : cockpitSectionsForSessions(mapped, allMapped, archiveDisclosure, collapsedSections, input.selectedSection,
         revealFilterMatches, coach);
 
-  const compactFooter = input.width < 90;
   const selected = (board ? mapped : allMapped).find((session) => session.id === selectedId);
   const selectedSource = selected ? allTree.get(selected.id) : undefined;
   const ownerSource = selectedSource ? allTree.trace(selectedSource).owner : undefined;
@@ -739,10 +708,6 @@ export function buildRenderModel(input: BuildRenderModelInput): RenderModel {
     ...input.workspaceCommands,
     session: selected,
     ...(ownerSource && ownerSource.id !== selected.id ? { owner: mappedById.get(ownerSource.id) } : {}),
-    descendants: selectedSource ? allTree.descendants(selected.id).flatMap((row) => {
-      const rendered = mappedById.get(row.id);
-      return rendered ? [rendered] : [];
-    }) : [],
     evidenceVisible: input.workspaceEvidenceVisible ?? false,
     fullScreen: board && Boolean(input.workspaceFullScreen || (input.cardPanel && input.width < 120)),
     panel: input.cardPanel,
@@ -762,18 +727,14 @@ export function buildRenderModel(input: BuildRenderModelInput): RenderModel {
     noMatches: input.sessions.length > 0 && (allRows.length === 0 || noBoardMatches),
     noBoardSessions: board && !filterActive && mapped.length === 0,
     showWorkspace: Boolean(board && workspace && !pinMode && (input.width >= 120 || workspace.fullScreen)),
-    compactFooter,
     sections,
     cockpitNavigation: cockpitNavigation.map((entry) => ({
       ...entry,
       selected: selected?.cockpitTier === entry.tier,
     })),
     summary: {
-      total: input.sessions.length,
-      visibleTotal: allRows.length,
       ownerTotal: new Set(input.sessions.map((session) => cockpitOwnerById.get(session.id) ?? session.id)).size,
       visibleOwnerTotal: cockpitNavigation.reduce((sum, entry) => sum + entry.ownerCount, 0),
-      statusCounts: countRenderSessions(allMapped),
     },
     boardCardCount: boardParents.length,
     boardTotalCardCount,
@@ -834,19 +795,6 @@ interface BoardProjection<T> {
   rows: T[];
   lanes: { key: string; title: string; rows: T[]; parentCount: number }[];
   hidden: BoardHiddenCounts;
-}
-
-export function boardLaneRows<T extends BoardLaneRow>(
-  activeRows: T[],
-  allRows: T[] = activeRows,
-  options: { expandedParentIds?: ReadonlySet<string>; revealAll?: boolean } = {},
-): { key: string; rows: T[] }[] {
-  const projection = projectExpandedBoardRows(
-    projectBoardRows(activeRows, allRows),
-    options.expandedParentIds ?? new Set(),
-    options.revealAll ?? false,
-  );
-  return projection.lanes.map(({ key, rows }) => ({ key, rows }));
 }
 
 function projectBoardRows<T extends BoardLaneRow>(activeRows: T[], allRows: T[]): BoardProjection<T> {
@@ -953,30 +901,11 @@ function lanesForBoard(sessions: RenderSession[], projection: BoardProjection<Ru
       key: lane.key,
       title: lane.title,
       gridWorkflow: projection.workflow,
-      statusCounts: countRenderSessions(rows),
       sessionsTotal: lane.parentCount,
       hiddenChildRequestCount: 0,
       groups: boardGroupsForSessions(rows),
     } satisfies RenderSection;
   });
-}
-
-export function retainSelectionAfterRefresh(
-  previous: RuntimeSession[],
-  next: RuntimeSession[],
-  selectedId: string | undefined,
-): string | undefined {
-  if (!next.length) return undefined;
-  if (selectedId && next.some((session) => session.id === selectedId)) return selectedId;
-  const removed = previous.find((session) => session.id === selectedId);
-  if (!removed) return next[0]?.id;
-
-  const sameGroup = orderedSessions(next).filter((session) => session.group === removed.group);
-  if (!sameGroup.length) return orderedSessions(next)[0]?.id;
-
-  const previousSameGroup = orderedSessions(previous).filter((session) => session.group === removed.group);
-  const oldIndex = previousSameGroup.findIndex((session) => session.id === selectedId);
-  return sameGroup[Math.min(oldIndex, sameGroup.length - 1)]?.id ?? sameGroup.at(-1)?.id;
 }
 
 function pickSelectedId(sessions: RuntimeSession[], selectedId: string | undefined): string | undefined {
@@ -997,8 +926,7 @@ function boardGroupsForSessions(sessions: RenderSession[]): RenderGroup[] {
   }
   return [...groupsByName.entries()].map(([name, groupSessions]) => ({
     name,
-    statusCounts: countRenderSessions(groupSessions),
-    attentionCount: countAttentionSessions(groupSessions),
+    attentionCount: groupSessions.filter((session) => session.attention).length,
     sessions: groupSessions,
   } satisfies RenderGroup));
 }
@@ -1006,14 +934,12 @@ function boardGroupsForSessions(sessions: RenderSession[]): RenderGroup[] {
 function repoSectionsForSessions(
   projection: readonly RepoProjectionSection[],
   sessions: RenderSession[],
-  allSessions: RenderSession[],
   attentiveDescendantIds: ReadonlyMap<string, Set<string>>,
   visibleIds: ReadonlySet<string>,
   selectedRepo: string | undefined,
   archived: RenderSection[],
 ): RenderSection[] {
   const visibleById = new Map(sessions.map((session) => [session.id, session]));
-  const allById = new Map(allSessions.map((session) => [session.id, session]));
   const repos = projection.map((repo) => {
     const sectionSessions = repo.rows.flatMap((row) => visibleById.get(row.id) ?? []);
     const collapsed = repo.collapsed;
@@ -1021,18 +947,12 @@ function repoSectionsForSessions(
       key: `repo:${repo.key}`,
       repoKey: repo.key,
       title: repo.label,
-      statusCounts: countRenderSessions(repo.ownerIds.flatMap((id) => allById.get(id) ?? [])),
       sessionsTotal: repo.ownerIds.length,
       sessionsVisible: repo.visibleOwnerIds.length,
       ownerAttentionCount: repo.ownerAttentionCount,
       hiddenChildRequestCount: repo.ownerIds.reduce((sum, ownerId) => sum + [...(attentiveDescendantIds.get(ownerId) ?? [])]
         .filter((descendantId) => !visibleIds.has(descendantId)).length, 0),
-      groups: collapsed ? [] : [{
-        name: "",
-        statusCounts: countRenderSessions(sectionSessions),
-        attentionCount: countAttentionSessions(sectionSessions),
-        sessions: sectionSessions,
-      }],
+      groups: collapsed ? [] : [{ name: "", sessions: sectionSessions }],
       collapsible: true,
       collapsed,
       selected: selectedRepo === repo.key,
@@ -1056,12 +976,7 @@ function cockpitSectionsForSessions(
     if (!allSectionSessions.length && (!coach || tier === "archived")) return [];
     const collapsed = !alwaysExpanded(tier) && collapsedSections.has(tier);
     // The projection already limits a folded tier to its revealed tree, so keep any rows it passed through.
-    const groups = collapsed && !filterActive && !sectionSessions.length ? [] : [{
-      name: "",
-      statusCounts: countRenderSessions(allSectionSessions),
-      attentionCount: countAttentionSessions(sectionSessions),
-      sessions: sectionSessions,
-    }];
+    const groups = collapsed && !filterActive && !sectionSessions.length ? [] : [{ name: "", sessions: sectionSessions }];
     const renderedIds = new Set(groups.flatMap((group) => group.sessions.map((session) => session.id)));
     const hiddenUnreadCount = collapsed && (tier === "active" || tier === "quiet")
       ? allSectionSessions.filter((session) => session.id === session.cockpitOwnerId
@@ -1070,8 +985,7 @@ function cockpitSectionsForSessions(
     return [{
       key: tier,
       cockpitTier: tier,
-      title: COCKPIT_TIER_LABELS[tier],
-      statusCounts: countRenderSessions(allSectionSessions),
+      title: COCKPIT_ROW_LABELS[tier],
       sessionsTotal: new Set(allSectionSessions.map((session) => session.cockpitOwnerId)).size,
       hiddenChildRequestCount: allSectionSessions
         .filter((session) => session.id === session.cockpitOwnerId)
@@ -1131,17 +1045,15 @@ function descendantAttentionIds(
   return ids;
 }
 
-function toRenderSession(session: RuntimeSession, selected: boolean, sessions: RuntimeSession[], tree: SessionTreeIndex<RuntimeSession>, now: number | undefined, pinSlot: number | undefined, pinned: boolean, pinFocused: boolean, board: boolean, subagentStats: DescendantSubagentStats | undefined, boardExpanded: boolean, cockpitTier: CockpitTier, cockpitOwnerId: string, cockpitPlacement: CockpitPlacementReason, hiddenChildRequestCount: number, repoIdentity: RepoIdentity, unopenedBadge: boolean, stallMinutes?: StallMinutes): RenderSession {
+function toRenderSession(session: RuntimeSession, selected: boolean, sessions: RuntimeSession[], tree: SessionTreeIndex<RuntimeSession>, now: number | undefined, pinSlot: number | undefined, pinned: boolean, pinFocused: boolean, subagentStats: DescendantSubagentStats | undefined, boardExpanded: boolean, cockpitTier: CockpitTier, cockpitOwnerId: string, cockpitPlacement: CockpitPlacementReason, hiddenChildRequestCount: number, repoIdentity: RepoIdentity, unopenedBadge: boolean, stallMinutes?: StallMinutes): RenderSession {
   const displayStatus = displayStatusFor(session.status);
   const run = orchestratorRun(session, tree, now, stallMinutes);
   // An orchestrator's age is its last ticket move: the agent itself spends its time waiting on runners.
   const ageAt = run?.lastMoveAt ?? session.lastActivityAt;
   const worktree = primaryWorktree(session);
-  const worktrees = sessionWorktrees(session);
   const lifecycle = effectiveSessionLifecycle(session, sessions, tree);
   const attention = visibleAttention(session);
   const evidence = handoffEvidence(session);
-  const archiveTiming = archiveTimingFor(lifecycle.section, lifecycle.bucketChangedAt, now);
   const closure = sessionClosure(session);
   return {
     id: session.id,
@@ -1149,35 +1061,26 @@ function toRenderSession(session: RuntimeSession, selected: boolean, sessions: R
     cockpitOwnerId,
     cockpitPlacement,
     title: session.title,
-    cwd: session.cwd,
-    additionalCwds: session.additionalCwds ?? [],
-    workspaceCwd: session.workspaceCwd,
     repoCount: 1 + (session.additionalCwds?.length ?? 0),
     repoKey: repoIdentity.key,
     repoLabel: repoIdentity.label,
     group: session.group,
     section: lifecycle.section,
     ...(closure ? { closure } : {}),
-    bucketChangedAt: lifecycle.bucketChangedAt,
-    ...archiveTiming,
-    lastActivityAt: session.lastActivityAt,
+    ...archivedAge(lifecycle.section, lifecycle.bucketChangedAt, now),
     activityAge: activityAge(ageAt, now),
     ...notReporting(session.statusEvidence, now),
     status: session.status,
     statusEvidence: session.statusEvidence,
     displayStatus,
     symbol: symbolFor(displayStatus, selected, now),
-    needsAttention: attention !== undefined,
     selected,
     error: session.error,
-    sessionFile: session.sessionFile,
-    enabledMcpServers: session.enabledMcpServers ?? [],
     kind: session.kind ?? "main",
     depth: sessionDepth(session, sessions, tree),
     parentId: session.parentId,
     agentName: session.agentName,
     taskPreview: session.taskPreview,
-    resultSummary: session.resultSummary,
     context: session.context,
     ...(session.activity && session.status !== "stopped" ? { activity: session.activity } : {}),
     ...(session.model && session.status !== "stopped" ? { model: session.model } : {}),
@@ -1199,11 +1102,7 @@ function toRenderSession(session: RuntimeSession, selected: boolean, sessions: R
     ...(evidence ? { evidence } : {}),
     workflow: session.workflow,
     ...(!session.workflow && session.lens ? { lens: session.lens } : {}),
-    worktreePath: worktree?.path ?? session.worktreePath,
     worktreeBranch: worktree?.branch ?? session.worktreeBranch,
-    worktreeBaseBranch: worktree?.baseBranch ?? session.worktreeBaseBranch,
-    worktreeOwnedByHub: session.worktreeOwnedByHub,
-    worktreeCount: worktrees.length || undefined,
     worktreeLifecycle: effectiveWorktreeLifecycle(session),
     worktreeMarker: worktreeGlyph(worktreeMarker(session)),
     ...(session.orchestration?.ticketIds.length ? { orchestrator: true } : {}),
@@ -1216,14 +1115,9 @@ function toRenderSession(session: RuntimeSession, selected: boolean, sessions: R
   };
 }
 
-function archiveTimingFor(section: SessionSection, changedAt: number | undefined, now: number | undefined): Pick<RenderSession, "archivedAge" | "archiveRetentionIn"> {
+function archivedAge(section: SessionSection, changedAt: number | undefined, now: number | undefined): Pick<RenderSession, "archivedAge"> {
   if (section !== "archived" || changedAt === undefined || now === undefined) return {};
-  const elapsed = Math.max(0, now - changedAt);
-  const remaining = ARCHIVE_PRUNE_AFTER_MS - elapsed;
-  return {
-    archivedAge: ageLabel(elapsed, "now"),
-    archiveRetentionIn: remaining <= 0 ? "now" : remaining < 60_000 ? "<1m" : ageLabel(remaining, "now"),
-  };
+  return { archivedAge: ageLabel(Math.max(0, now - changedAt), "now") };
 }
 
 function notReporting(evidence: RuntimeSession["statusEvidence"], now: number | undefined): Pick<RenderSession, "notReportingAge"> {
@@ -1287,18 +1181,4 @@ function symbolFor(status: RenderSession["displayStatus"], selected: boolean, no
     case "error": return glyphs.error;
     case "stopped": return glyphs.stopped;
   }
-}
-
-function emptyStatusCounts(): StatusCounts {
-  return { running: 0, waiting: 0, idle: 0, error: 0, stopped: 0 };
-}
-
-function countRenderSessions(sessions: RenderSession[]): StatusCounts {
-  const counts = emptyStatusCounts();
-  for (const session of sessions) counts[session.displayStatus] += 1;
-  return counts;
-}
-
-function countAttentionSessions(sessions: RenderSession[]): number {
-  return sessions.reduce((count, session) => count + (session.needsAttention ? 1 : 0), 0);
 }
