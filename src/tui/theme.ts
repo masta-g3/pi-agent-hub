@@ -261,22 +261,23 @@ export function selectionMarker(text: string): string {
   return noColor() ? `\u001b[7m${text}\u001b[27m` : text;
 }
 
-export function styleToken(theme: SessionsTheme, token: ThemeToken, text: string): string {
-  return styleFg(theme[token], text);
+/** `plain` defaults to `NO_COLOR`; style sets pass the value they read once. */
+export function styleToken(theme: SessionsTheme, token: ThemeToken, text: string, plain = noColor()): string {
+  return styleFg(theme[token], text, plain);
 }
 
-export function styleFg(value: string | number, text: string): string {
-  if (noColor() || value === "" || text === "") return text;
+export function styleFg(value: string | number, text: string, plain = noColor()): string {
+  if (plain || value === "" || text === "") return text;
   return `${ansi(value)}${text}${RESET}`;
 }
 
-export function styleBgToken(theme: SessionsTheme, token: ThemeToken, text: string): string {
-  return styleBg(theme[token], text);
+export function styleBgToken(theme: SessionsTheme, token: ThemeToken, text: string, plain = noColor()): string {
+  return styleBg(theme[token], text, plain);
 }
 
 /** Paints a background that survives inner resets; empty values and `NO_COLOR` leave the text unpainted. */
-export function styleBg(value: string | number, text: string): string {
-  if (noColor() || value === "" || text === "") return text;
+export function styleBg(value: string | number, text: string, plain = noColor()): string {
+  if (plain || value === "" || text === "") return text;
   const bg = ansi(value, 48);
   return `${bg}${text.split(RESET).join(`${RESET}${bg}`)}${RESET}`;
 }
