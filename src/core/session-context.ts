@@ -1,4 +1,5 @@
 import { isAbsolute } from "node:path";
+import { finiteNumber, isObject, nonnegativeFinite } from "./atomic-json.js";
 import type { PiAgentHubContextV1, SessionAttention, SessionProgress, WorktreeLifecycleRepository, WorktreeLifecycleSnapshot } from "./types.js";
 
 const TICKET_ID_MAX = 80;
@@ -42,7 +43,7 @@ export function parseWorktreeLifecycle(value: unknown): WorktreeLifecycleSnapsho
   if (!isObject(value) || value.version !== 1) return undefined;
   const recordId = boundedText(value.recordId, WORKTREE_ID_MAX);
   const producer = boundedText(value.producer, WORKTREE_PRODUCER_MAX);
-  if (!recordId || !producer || !nonnegativeInteger(value.revision) || !finiteNumber(value.updatedAt) || value.updatedAt < 0) return undefined;
+  if (!recordId || !producer || !nonnegativeInteger(value.revision) || !nonnegativeFinite(value.updatedAt)) return undefined;
   if (value.cleared === true) {
     if (value.repositories !== undefined) return undefined;
     return { version: 1, recordId, producer, revision: value.revision, updatedAt: value.updatedAt, cleared: true };
@@ -63,7 +64,7 @@ function parseWorktreeRepository(value: unknown): WorktreeLifecycleRepository | 
   if (!sourcePath || !worktreePath || !isAbsolute(sourcePath) || !isAbsolute(worktreePath) || !branch || (value.role !== "primary" && value.role !== "additional")
     || !["active", "awaiting-merge", "cleanup-pending", "check-needed", "cleaned"].includes(String(value.state))) return undefined;
   if (value.outcome !== undefined && value.outcome !== "merged" && value.outcome !== "discarded") return undefined;
-  if (value.verifiedAt !== undefined && (!finiteNumber(value.verifiedAt) || value.verifiedAt < 0)) return undefined;
+  if (value.verifiedAt !== undefined && !nonnegativeFinite(value.verifiedAt)) return undefined;
   const issue = optionalText(value.issue, WORKTREE_ISSUE_MAX);
   if (issue === null || (value.branchDeleted !== undefined && typeof value.branchDeleted !== "boolean")) return undefined;
   return {
@@ -138,12 +139,4 @@ function boundedRawText(value: unknown, max: number): string | undefined {
 
 function nonnegativeInteger(value: unknown): value is number {
   return Number.isSafeInteger(value) && (value as number) >= 0;
-}
-
-function finiteNumber(value: unknown): value is number {
-  return typeof value === "number" && Number.isFinite(value);
-}
-
-function isObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }

@@ -9,13 +9,6 @@ import type { ManagedSession, ManagedWorktree } from "./types.js";
 
 const execFileAsync = promisify(execFile);
 
-export interface CreateWorktreeInput {
-  cwd: string;
-  sessionId: string;
-  branch: string;
-  env?: NodeJS.ProcessEnv;
-}
-
 export interface CreateWorktreesInput {
   cwds: string[];
   sessionId: string;
@@ -45,13 +38,6 @@ export interface FinishWorktreeInput {
   env?: NodeJS.ProcessEnv;
 }
 
-export interface FinishedWorktree {
-  branch: string;
-  baseBranch: string;
-  worktreePath: string;
-  branchDeleted: boolean;
-}
-
 export interface WorktreeOperationEvidence {
   worktree: ManagedWorktree;
   merged: boolean;
@@ -74,11 +60,6 @@ export class PartialWorktreeFailure extends Error {
 
 class WorktreeOperationError extends Error {
   constructor(message: string, readonly evidence: WorktreeOperationEvidence) { super(message); }
-}
-
-export async function createOwnedWorktree(input: CreateWorktreeInput): Promise<CreatedWorktree> {
-  const created = await createOwnedWorktrees({ cwds: [input.cwd], sessionId: input.sessionId, branch: input.branch, env: input.env });
-  return created.primary;
 }
 
 export async function createOwnedWorktrees(input: CreateWorktreesInput): Promise<CreatedWorktrees> {
@@ -136,57 +117,32 @@ export async function createOwnedWorktrees(input: CreateWorktreesInput): Promise
   };
 }
 
-export async function finishOwnedWorktree(input: FinishWorktreeInput): Promise<FinishedWorktree> {
-  const meta = requireWorktreeMetadata(input.session);
-  const result = await finishOne(meta, input.env);
-  return {
-    branch: meta.branch,
-    baseBranch: meta.baseBranch,
-    worktreePath: meta.path,
-    branchDeleted: result.branchDeleted,
-  };
-}
-
 export async function finishOwnedWorktrees(input: FinishWorktreeInput): Promise<FinishedWorktrees> {
   await assertWorktreesReady(input.session, input.env);
-  const ordered = finishOrder(sessionWorktrees(input.session));
+  return runInFinishOrder(input.session, (worktree) => finishOne(worktree, input.env), (repo) => `Finish failed for ${repo}: `);
+}
+
+export async function removeOwnedWorktrees(session: ManagedSession, env: NodeJS.ProcessEnv = process.env): Promise<FinishedWorktrees> {
+  await assertWorktreesClean(session, env, "Worktree has uncommitted changes; commit or stash before removing");
+  return runInFinishOrder(session, (worktree) => removeOne(worktree, env), (repo) => `Remove failed for ${repo}; worktree was kept: `);
+}
+
+/** Runs `operation` on each worktree, additional repos first; the first failure stops the run with what finished so far. */
+async function runInFinishOrder(session: ManagedSession, operation: (worktree: ManagedWorktree) => Promise<WorktreeOperationEvidence>, failurePrefix: (repo: string) => string): Promise<FinishedWorktrees> {
+  const ordered = finishOrder(sessionWorktrees(session));
   const finished: ManagedWorktree[] = [];
   const evidence: WorktreeOperationEvidence[] = [];
   for (const worktree of ordered) {
     try {
-      const result = await finishOne(worktree, input.env);
-      evidence.push(result);
+      evidence.push(await operation(worktree));
       finished.push(worktree);
     } catch (error) {
       if (error instanceof WorktreeOperationError) evidence.push(error.evidence);
       const remaining = ordered.filter((item) => !finished.includes(item));
-      throw new PartialWorktreeFailure(`Finish failed for ${basename(worktree.repoRoot)}: ${errorMessage(error)}`, finished, remaining, evidence);
+      throw new PartialWorktreeFailure(`${failurePrefix(basename(worktree.repoRoot))}${errorMessage(error)}`, finished, remaining, evidence);
     }
   }
   return { finished, evidence };
-}
-
-export async function removeOwnedWorktrees(session: ManagedSession, env: NodeJS.ProcessEnv = process.env): Promise<ManagedWorktree[]> {
-  return (await removeOwnedWorktreesWithEvidence(session, env)).removed;
-}
-
-export async function removeOwnedWorktreesWithEvidence(session: ManagedSession, env: NodeJS.ProcessEnv = process.env): Promise<{ removed: ManagedWorktree[]; evidence: WorktreeOperationEvidence[] }> {
-  await assertWorktreesClean(session, env, "Worktree has uncommitted changes; commit or stash before removing");
-  const ordered = finishOrder(sessionWorktrees(session));
-  const removed: ManagedWorktree[] = [];
-  const evidence: WorktreeOperationEvidence[] = [];
-  for (const worktree of ordered) {
-    try {
-      const result = await removeOne(worktree, env);
-      evidence.push(result);
-      removed.push(worktree);
-    } catch (error) {
-      if (error instanceof WorktreeOperationError) evidence.push(error.evidence);
-      const remaining = ordered.filter((item) => !removed.includes(item));
-      throw new PartialWorktreeFailure(`Remove failed for ${basename(worktree.repoRoot)}; worktree was kept: ${errorMessage(error)}`, removed, remaining, evidence);
-    }
-  }
-  return { removed, evidence };
 }
 
 export async function assertWorktreesReady(session: ManagedSession, env: NodeJS.ProcessEnv = process.env): Promise<void> {
@@ -268,18 +224,10 @@ async function finishOne(worktree: ManagedWorktree, env: NodeJS.ProcessEnv = pro
     throw new WorktreeOperationError(`Merge failed; worktree was kept: ${errorMessage(error)}`, { ...evidence, failedOperation: "merge", issue: errorMessage(error) });
   }
   try {
-    await git(worktree.repoRoot, ["worktree", "remove", worktree.path]);
-    await git(worktree.repoRoot, ["worktree", "prune"]);
-    await assertWorktreeRemoved(worktree);
-    evidence.removed = true;
+    await removeWorktreeAndBranch(worktree, evidence, "-d");
   } catch (error) {
     if (originalBranch) await gitOk(worktree.repoRoot, ["checkout", originalBranch]);
-    throw new WorktreeOperationError(errorMessage(error), { ...evidence, failedOperation: "remove", issue: errorMessage(error) });
-  }
-  evidence.branchDeleted = await gitOk(worktree.repoRoot, ["branch", "-d", worktree.branch]);
-  if (!evidence.branchDeleted) {
-    evidence.failedOperation = "branch-delete";
-    evidence.issue = "Branch was retained after worktree cleanup";
+    throw error;
   }
   if (originalBranch && originalBranch !== worktree.branch) await gitOk(worktree.repoRoot, ["checkout", originalBranch]);
   return evidence;
@@ -289,6 +237,12 @@ async function removeOne(worktree: ManagedWorktree, env: NodeJS.ProcessEnv): Pro
   const evidence: WorktreeOperationEvidence = { worktree, merged: false, removed: false, branchDeleted: false };
   assertOwnedWorktreePath(worktree.path, env);
   await assertClean(worktree.path, "Worktree has uncommitted changes; commit or stash before removing");
+  await removeWorktreeAndBranch(worktree, evidence, "-D");
+  return evidence;
+}
+
+/** Throws only when the worktree stays; a kept branch is recorded in `evidence`. Finish deletes merged branches (`-d`), discard forces (`-D`). */
+async function removeWorktreeAndBranch(worktree: ManagedWorktree, evidence: WorktreeOperationEvidence, branchDelete: "-d" | "-D"): Promise<void> {
   try {
     await git(worktree.repoRoot, ["worktree", "remove", worktree.path]);
     await git(worktree.repoRoot, ["worktree", "prune"]);
@@ -297,12 +251,11 @@ async function removeOne(worktree: ManagedWorktree, env: NodeJS.ProcessEnv): Pro
   } catch (error) {
     throw new WorktreeOperationError(errorMessage(error), { ...evidence, failedOperation: "remove", issue: errorMessage(error) });
   }
-  evidence.branchDeleted = await gitOk(worktree.repoRoot, ["branch", "-D", worktree.branch]);
+  evidence.branchDeleted = await gitOk(worktree.repoRoot, ["branch", branchDelete, worktree.branch]);
   if (!evidence.branchDeleted) {
     evidence.failedOperation = "branch-delete";
     evidence.issue = "Branch was retained after worktree cleanup";
   }
-  return evidence;
 }
 
 async function assertWorktreeRemoved(worktree: ManagedWorktree): Promise<void> {
@@ -326,12 +279,6 @@ async function repoRoot(cwd: string): Promise<string> {
 
 async function currentBranch(cwd: string): Promise<string> {
   return (await git(cwd, ["branch", "--show-current"])).trim();
-}
-
-function requireWorktreeMetadata(session: ManagedSession): ManagedWorktree {
-  const meta = primaryWorktree(session);
-  if (!meta || session.worktreeOwnedByHub !== true) throw new Error("Selected session is not a hub-owned worktree");
-  return meta;
 }
 
 function finishOrder(worktrees: ManagedWorktree[]): ManagedWorktree[] {
@@ -381,10 +328,6 @@ async function branchExists(cwd: string, branch: string): Promise<boolean> {
   return gitOk(cwd, ["show-ref", "--verify", `refs/heads/${branch}`]);
 }
 
-async function branchMissing(cwd: string, branch: string): Promise<boolean> {
-  return !(await branchExists(cwd, branch));
-}
-
 async function git(cwd: string, args: string[]): Promise<string> {
   try {
     const result = await execFileAsync("git", args, { cwd, encoding: "utf8" });
@@ -410,7 +353,6 @@ function gitError(args: string[], error: unknown): string {
   }
   return String(error);
 }
-
 
 function isRootPiStatusLine(line: string): boolean {
   const path = line.slice(3);

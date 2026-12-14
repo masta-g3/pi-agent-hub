@@ -18,7 +18,7 @@ import { dashboardThemeForSetting, readDashboardAppearance, effectiveDashboardTh
 import { loadProjectSkillsState, setProjectSkills } from "../skills/attach.js";
 import { listSkillPool } from "../skills/catalog.js";
 import { loadMcpCatalog, loadProjectMcpState, setProjectMcpServers } from "../mcp/config.js";
-import { effectiveDashboardAttentionBell, effectiveDashboardAttentionNotify, effectiveDashboardFollowDefault, effectiveStallMinutes, effectiveDashboardShortcuts, effectiveDashboardSiteLinks, effectiveDashboardThemePreference, effectiveDashboardWebAutostart, effectiveSkillPoolDirs, effectiveWorktreeDefault, setDashboardAttentionBell, setDashboardFollowDefault, setDashboardThemePreference, setDashboardWebAutostart, setSkillPoolDirs } from "../core/config.js";
+import { dashboardFlag, effectiveStallMinutes, effectiveDashboardShortcuts, effectiveDashboardThemePreference, effectiveSkillPoolDirs, effectiveWorktreeDefault, setDashboardFlag, setDashboardThemePreference, setSkillPoolDirs } from "../core/config.js";
 import { publishThemeCommand } from "../core/theme-command.js";
 import { projectStateCwd } from "../core/multi-repo.js";
 import { tmuxChromeFromTheme } from "../core/chrome.js";
@@ -385,11 +385,11 @@ export async function runTui(): Promise<void> {
   const terminal = new ProcessTerminal();
   const tui = new TuiMainScreen(terminal, false);
   const dashboardShortcuts = await effectiveDashboardShortcuts();
-  const siteLinks = await effectiveDashboardSiteLinks();
-  let attentionBellEnabled = await effectiveDashboardAttentionBell();
-  let followDefaultEnabled = await effectiveDashboardFollowDefault();
+  const siteLinks = await dashboardFlag("siteLinks");
+  let attentionBellEnabled = await dashboardFlag("attentionBell");
+  let followDefaultEnabled = await dashboardFlag("followDefault");
   const stallMinutes = await effectiveStallMinutes();
-  let webAutostartEnabled = await effectiveDashboardWebAutostart();
+  let webAutostartEnabled = await dashboardFlag("webAutostart");
   let webPorts: number[] = [];
   let webStatusError: string | undefined;
   /** A passive read: a failure shows once and reads as off, so attention and pin bookkeeping still run. */
@@ -407,7 +407,7 @@ export async function runTui(): Promise<void> {
       }
     }
   };
-  const attentionNotifyEnabled = await effectiveDashboardAttentionNotify();
+  const attentionNotifyEnabled = await dashboardFlag("attentionNotify");
   const worktreeDefault = await effectiveWorktreeDefault();
   let skillPoolDirs = await effectiveSkillPoolDirs();
   let skillPool = await listSkillPool();
@@ -675,7 +675,7 @@ export async function runTui(): Promise<void> {
     attentionDelivery: {
       attentionBellEnabled: () => attentionBellEnabled,
       async setAttentionBell(enabled) {
-        await setDashboardAttentionBell(enabled);
+        await setDashboardFlag("attentionBell", enabled);
         attentionBellEnabled = enabled;
       },
     },
@@ -693,7 +693,7 @@ export async function runTui(): Promise<void> {
       },
       autostart: () => webAutostartEnabled,
       async setAutostart(enabled) {
-        await setDashboardWebAutostart(enabled);
+        await setDashboardFlag("webAutostart", enabled);
         webAutostartEnabled = enabled;
       },
       address: () => phoneInboxAddress(),
@@ -706,7 +706,7 @@ export async function runTui(): Promise<void> {
     followPreference: {
       followDefault: () => followDefaultEnabled,
       async setFollowDefault(enabled) {
-        await setDashboardFollowDefault(enabled);
+        await setDashboardFlag("followDefault", enabled);
         followDefaultEnabled = enabled;
       },
     },

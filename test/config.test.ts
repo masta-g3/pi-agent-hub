@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { configPath, effectiveDashboardSiteLinks, effectiveStallMinutes, effectiveDashboardFollowDefault, setDashboardFollowDefault, effectiveDashboardWebAutostart, setDashboardWebAutostart, effectiveDashboardAttentionBell, effectiveDashboardAttentionNotify, effectiveDashboardShortcuts, effectiveDashboardThemePreference, effectiveMcpCatalogPath, effectiveSessionPrelude, effectiveSkillPoolDirs, effectiveWorktreeDefault, setDashboardAttentionBell, setDashboardThemePreference, setSessionPrelude, setSkillPoolDirs, setWorktreeDefault, unsetSessionPrelude, unsetWorktreeDefault } from "../src/core/config.js";
+import { configPath, dashboardFlag, effectiveStallMinutes, effectiveDashboardShortcuts, effectiveDashboardThemePreference, effectiveMcpCatalogPath, effectiveSessionPrelude, effectiveSkillPoolDirs, effectiveWorktreeDefault, setDashboardFlag, setDashboardThemePreference, setSessionPrelude, setSkillPoolDirs, setWorktreeDefault, unsetSessionPrelude, unsetWorktreeDefault } from "../src/core/config.js";
 import { loadMcpCatalog } from "../src/mcp/config.js";
 import { listSkillPool } from "../src/skills/catalog.js";
 
@@ -25,26 +25,26 @@ test("config defaults to the built-in skill pool and MCP catalog", async () => {
   assert.equal(await effectiveWorktreeDefault(env), false);
   assert.deepEqual(await effectiveDashboardThemePreference(env), { syncPi: true });
   assert.deepEqual(await effectiveDashboardShortcuts(env), []);
-  assert.equal(await effectiveDashboardAttentionBell(env), false);
+  assert.equal(await dashboardFlag("attentionBell", env), false);
 });
 
 test("terminal links for handoff sites are opt-in", async () => {
   const env = { PI_AGENT_HUB_DIR: await mkdtemp(join(tmpdir(), "pi-agent-hub-site-config-")) };
-  assert.equal(await effectiveDashboardSiteLinks(env), false);
+  assert.equal(await dashboardFlag("siteLinks", env), false);
   await writeFile(configPath(env), JSON.stringify({ version: 1, dashboard: { siteLinks: true } }));
-  assert.equal(await effectiveDashboardSiteLinks(env), true);
+  assert.equal(await dashboardFlag("siteLinks", env), true);
   await writeFile(configPath(env), JSON.stringify({ version: 1, dashboard: { siteLinks: "yes" } }));
-  await assert.rejects(effectiveDashboardSiteLinks(env), /Invalid dashboard.siteLinks/u);
+  await assert.rejects(dashboardFlag("siteLinks", env), /Invalid dashboard.siteLinks/u);
 });
 
 test("follow view is opt-in and the saved preference overrides the default", async () => {
   const root = await mkdtemp(join(tmpdir(), "pi-agent-hub-follow-config-"));
   const env = { PI_AGENT_HUB_DIR: root };
-  assert.equal(await effectiveDashboardFollowDefault(env), false);
-  await setDashboardFollowDefault(true, env);
-  assert.equal(await effectiveDashboardFollowDefault(env), true);
-  await setDashboardFollowDefault(false, env);
-  assert.equal(await effectiveDashboardFollowDefault(env), false);
+  assert.equal(await dashboardFlag("followDefault", env), false);
+  await setDashboardFlag("followDefault", true, env);
+  assert.equal(await dashboardFlag("followDefault", env), true);
+  await setDashboardFlag("followDefault", false, env);
+  assert.equal(await dashboardFlag("followDefault", env), false);
 });
 
 test("stall limits default per step, and overrides must be whole positive minutes for a 1–16 character step", async () => {
@@ -65,14 +65,14 @@ test("stall limits default per step, and overrides must be whole positive minute
 test("phone inbox autostart is opt-in, saved, and validated", async () => {
   const root = await mkdtemp(join(tmpdir(), "pi-agent-hub-web-config-"));
   const env = { PI_AGENT_HUB_DIR: root };
-  assert.equal(await effectiveDashboardWebAutostart(env), false);
-  await setDashboardWebAutostart(true, env);
-  assert.equal(await effectiveDashboardWebAutostart(env), true);
+  assert.equal(await dashboardFlag("webAutostart", env), false);
+  await setDashboardFlag("webAutostart", true, env);
+  assert.equal(await dashboardFlag("webAutostart", env), true);
   assert.equal(JSON.parse(await readFile(configPath(env), "utf8")).dashboard.webAutostart, true);
-  await setDashboardWebAutostart(false, env);
-  assert.equal(await effectiveDashboardWebAutostart(env), false);
+  await setDashboardFlag("webAutostart", false, env);
+  assert.equal(await dashboardFlag("webAutostart", env), false);
   await writeFile(configPath(env), JSON.stringify({ version: 1, dashboard: { webAutostart: "yes" } }), "utf8");
-  await assert.rejects(effectiveDashboardWebAutostart(env), /Invalid dashboard.webAutostart/u);
+  await assert.rejects(dashboardFlag("webAutostart", env), /Invalid dashboard.webAutostart/u);
 });
 
 test("session prelude config is trimmed and validated", async () => {
@@ -192,24 +192,24 @@ test("attention bell is validated, defaults off, and preserves sibling settings"
   const env = { PI_AGENT_HUB_DIR: root };
   await writeFile(configPath(env), JSON.stringify({ version: 1, dashboard: { themeSync: false, theme: "light" } }), "utf8");
 
-  await setDashboardAttentionBell(true, env);
-  assert.equal(await effectiveDashboardAttentionBell(env), true);
+  await setDashboardFlag("attentionBell", true, env);
+  assert.equal(await dashboardFlag("attentionBell", env), true);
   assert.deepEqual(await effectiveDashboardThemePreference(env), { syncPi: false, theme: "light" });
 
   await writeFile(configPath(env), JSON.stringify({ version: 1, dashboard: { attentionBell: "yes" } }), "utf8");
-  await assert.rejects(() => effectiveDashboardAttentionBell(env), /Invalid dashboard\.attentionBell/);
+  await assert.rejects(() => dashboardFlag("attentionBell", env), /Invalid dashboard\.attentionBell/);
 });
 
 test("attention notifications are opt-in and validated", async () => {
   const root = await mkdtemp(join(tmpdir(), "pi-agent-hub-config-"));
   const env = { PI_AGENT_HUB_DIR: root };
-  assert.equal(await effectiveDashboardAttentionNotify(env), false);
+  assert.equal(await dashboardFlag("attentionNotify", env), false);
 
   await writeFile(configPath(env), JSON.stringify({ version: 1, dashboard: { attentionNotify: true } }), "utf8");
-  assert.equal(await effectiveDashboardAttentionNotify(env), true);
+  assert.equal(await dashboardFlag("attentionNotify", env), true);
 
   await writeFile(configPath(env), JSON.stringify({ version: 1, dashboard: { attentionNotify: "on" } }), "utf8");
-  await assert.rejects(() => effectiveDashboardAttentionNotify(env), /Invalid dashboard\.attentionNotify/);
+  await assert.rejects(() => dashboardFlag("attentionNotify", env), /Invalid dashboard\.attentionNotify/);
 });
 
 test("config setters serialize concurrent sibling updates", async () => {
@@ -217,11 +217,11 @@ test("config setters serialize concurrent sibling updates", async () => {
   const env = { PI_AGENT_HUB_DIR: root };
 
   await Promise.all([
-    setDashboardAttentionBell(true, env),
+    setDashboardFlag("attentionBell", true, env),
     setWorktreeDefault(false, env),
   ]);
 
-  assert.equal(await effectiveDashboardAttentionBell(env), true);
+  assert.equal(await dashboardFlag("attentionBell", env), true);
   assert.equal(await effectiveWorktreeDefault(env), false);
 });
 

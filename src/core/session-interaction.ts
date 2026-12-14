@@ -1,5 +1,6 @@
 import { createConnection } from "node:net";
 import { join } from "node:path";
+import { isObject } from "./atomic-json.js";
 import { sessionsStateDir } from "./paths.js";
 import { CONVERSATION_ROLES, conversationToken, TOOL_LINES_MAX, type ConversationRead } from "./conversation.js";
 import { ACTION_DETAIL_MAX, ACTION_TOOL_MAX } from "./tool-action.js";
@@ -94,7 +95,6 @@ export type InteractionRequest = InteractionTarget & { version: 1; id: string } 
 export interface InteractionIdentity { piSessionId: string; instanceId: string }
 export type InteractionResult = SessionInteractionState | ConversationRead | SessionModels | InteractionIdentity | { accepted: true };
 export type InteractionResponse = Partial<InteractionTarget> & { managedId: string; version: 1; id: string } & ({ ok: true; result: InteractionResult } | { ok: false; error: string });
-export const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 const identifier = (value: unknown): value is string => typeof value === "string" && /^[a-zA-Z0-9_-]{1,128}$/.test(value);
 /**
  * Connects once and closes: `refused` is a socket nobody listens on, the only kind safe to remove.

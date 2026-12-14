@@ -10,7 +10,7 @@ import { errorMessage, isErrno } from "../core/atomic-json.js";
 import { effectiveSessionCwd, ensureMultiRepoWorkspace, removeMultiRepoWorkspace } from "../core/multi-repo.js";
 import { heartbeatPath, registryPath, sessionsStateDir } from "../core/paths.js";
 import { readHeartbeat } from "../core/heartbeat.js";
-import { assertWorktreesClean, assertWorktreesReady, createOwnedWorktrees, finishOwnedWorktrees, isWorktreeSession, PartialWorktreeFailure, remainingWorktreeSession, removeOwnedWorktrees, removeOwnedWorktreesWithEvidence, sessionWorktrees, type FinishedWorktree, type WorktreeOperationEvidence } from "../core/worktree.js";
+import { assertWorktreesClean, assertWorktreesReady, createOwnedWorktrees, finishOwnedWorktrees, isWorktreeSession, PartialWorktreeFailure, remainingWorktreeSession, removeOwnedWorktrees, sessionWorktrees, type WorktreeOperationEvidence } from "../core/worktree.js";
 import { renderWorktreeGuidance } from "../core/worktree-context.js";
 import { recordRepoUsage } from "../core/repo-history.js";
 import { availableSessionTitle, createSessionRecord, loadRegistry, provisionalSessionTitle, updateRegistry, upsertSession } from "../core/registry.js";
@@ -393,9 +393,13 @@ export interface FinishWorktreeSessionOptions {
   env?: NodeJS.ProcessEnv;
 }
 
-export interface FinishedWorktreeSession extends FinishedWorktree {
+export interface FinishedWorktreeSession {
   id: string;
   title: string;
+  branch: string;
+  baseBranch: string;
+  worktreePath: string;
+  branchDeleted: boolean;
   count?: number;
 }
 
@@ -514,11 +518,11 @@ async function discardWorktreeSessionImpl(id: string, options: FinishWorktreeSes
   const worktrees = sessionWorktrees(session);
   let completedEvidence: WorktreeOperationEvidence[] | undefined;
   try {
-    const removed = await removeOwnedWorktreesWithEvidence(session, env);
+    const removed = await removeOwnedWorktrees(session, env);
     completedEvidence = removed.evidence;
     await archiveClosedWorktreeSession(session, path, env, "discarded", removed.evidence);
     const primary = worktrees[0]!;
-    return { id: session.id, title: session.title, branch: primary.branch, worktreePath: primary.path, count: removed.removed.length };
+    return { id: session.id, title: session.title, branch: primary.branch, worktreePath: primary.path, count: removed.finished.length };
   } catch (error) {
     if (error instanceof PartialWorktreeFailure) await retainPartialWorktreeEvidence(session, path, "discarded", error);
     else if (completedEvidence) await retainCompletedWorktreeEvidence(session, path, "discarded", completedEvidence);
