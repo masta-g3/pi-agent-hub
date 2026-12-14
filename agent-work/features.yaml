@@ -2865,14 +2865,15 @@
   created_at: '2026-12-14'
   plan_file: agent-work/plans/perf-003.md
 - id: perf-004
-  status: pending
+  status: done
   title: Web transfer
   subtitle: Compress and validate web responses
   description: The web app serves compressed, revalidated files and a compressed event
     stream, bounds stalled streams, and skips hidden-tab renders.
   priority: 2
   created_at: '2026-12-14'
-  plan_file: agent-work/plans/perf-004.md
+  plan_file: agent-work/history/20261214_perf-004_web_transfer.md
+  completed_at: '2026-12-14'
 - id: perf-005
   status: pending
   title: Bridge reads
