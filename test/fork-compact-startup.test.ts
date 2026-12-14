@@ -7,6 +7,7 @@ import piAgentHubExtension from "../src/extension/index.js";
 import { FORK_COMPACT_ENV, KIND_ENV, SESSION_ID_ENV, STATE_ENV } from "../src/core/names.js";
 import { isErrno } from "../src/core/atomic-json.js";
 import type { Heartbeat } from "../src/core/types.js";
+import { deferred } from "./helpers.js";
 
 type Dependencies = NonNullable<Parameters<typeof piAgentHubExtension>[1]>;
 type Interaction = Awaited<ReturnType<NonNullable<Dependencies["startInteraction"]>>>;
@@ -24,12 +25,6 @@ async function until(check: () => boolean | Promise<boolean>) {
   const observe = async () => { try { return await check(); } catch (error) { if (isErrno(error, "ENOENT")) return false; throw error; } };
   for (let i = 0; i < 100; i++) { if (await observe()) return; await sleep(); }
   assert.fail("Timed out waiting for test observation");
-}
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  let reject!: (error: Error) => void;
-  const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no; });
-  return { promise, resolve, reject };
 }
 
 async function harness(dependencies: Dependencies = {}, marker = attempt) {

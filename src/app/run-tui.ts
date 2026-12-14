@@ -5,7 +5,7 @@ import { resolve } from "node:path";
 import { appendFile } from "node:fs/promises";
 import { plainTerminalText } from "../core/terminal-text.js";
 import { ProcessTerminal, TuiMainScreen } from "@earendil-works/pi-tui";
-import { readJsonOr, writeJsonAtomic } from "../core/atomic-json.js";
+import { errorMessage, readJsonOr, writeJsonAtomic } from "../core/atomic-json.js";
 import { uiStatePath } from "../core/paths.js";
 import { loadRegistry } from "../core/registry.js";
 import { readHandoffDiff } from "./handoff-diff.js";
@@ -14,7 +14,7 @@ import { createRegistryMutator, startRefreshLoop, type RefreshLoopHandle } from 
 import { SessionsView } from "../tui/sessions-view.js";
 import { MOUSE_DISABLE, MOUSE_ENABLE } from "../tui/mouse.js";
 import type { NewFormContext } from "../tui/new-form.js";
-import { dashboardThemeForSetting, readDashboardAppearance, effectiveDashboardTheme, loadGlobalThemeCatalog, loadManagedSessionTheme, noColor, saveGlobalPiTheme, type SessionsTheme } from "../tui/theme.js";
+import { dashboardThemeForSetting, readDashboardAppearance, effectiveDashboardTheme, loadGlobalThemeCatalog, noColor, saveGlobalPiTheme, type SessionsTheme } from "../tui/theme.js";
 import { loadProjectSkillsState, setProjectSkills } from "../skills/attach.js";
 import { listSkillPool } from "../skills/catalog.js";
 import { loadMcpCatalog, loadProjectMcpState, setProjectMcpServers } from "../mcp/config.js";
@@ -34,7 +34,7 @@ import { CLI_FILE, phoneInboxAddress, startWebInbox, stopWebInbox } from "./web-
 import { readWebStatuses } from "../core/web-status.js";
 import { consumeDashboardAction, type DashboardAction } from "./dashboard-action.js";
 import { closeSubagentRows, deleteManagedSession, deleteManagedSubagentSessions } from "./delete-session.js";
-import { addManagedSession, forkManagedSession, restartManagedSession, restartManagedSessionFresh } from "./session-lifecycle.js";
+import { addManagedSession, configureSessionChrome, forkManagedSession, restartManagedSession, restartManagedSessionFresh } from "./session-lifecycle.js";
 import { renameManagedSession, syncManagedSessionStatusBars } from "./session-commands.js";
 import { discardWorktreeSession, finishWorktreeSession } from "./worktree-session.js";
 import { cleanupRetiredSessionMetadata } from "./state-migration.js";
@@ -381,16 +381,6 @@ export async function runTui(): Promise<void> {
       visible: sidePanes?.snapshot().dashboardStatusVisible ?? true,
     }).catch(() => {});
   };
-  const applyManagedSessionTheme = async (session: ManagedSession, visible: boolean) => {
-    const sessionTheme = await loadManagedSessionTheme(session);
-    await configureManagedSessionStatusBar({
-      name: session.tmuxSession,
-      title: session.title,
-      cwd: session.cwd,
-      theme: sessionTheme,
-      visible,
-    });
-  };
   syncDashboardChrome(theme);
   const terminal = new ProcessTerminal();
   const tui = new TuiMainScreen(terminal, false);
@@ -409,7 +399,7 @@ export async function runTui(): Promise<void> {
       webStatusError = undefined;
     } catch (error) {
       webPorts = [];
-      const message = `phone inbox status: ${error instanceof Error ? error.message : String(error)}`;
+      const message = `phone inbox status: ${errorMessage(error)}`;
       // Before the view exists the message waits for the next refresh.
       if (view && message !== webStatusError) {
         view.setMessage(message);
@@ -533,7 +523,7 @@ export async function runTui(): Promise<void> {
     revealSession: (sessionId) => view.revealSession(sessionId),
     touchSession: (sessionId, read) => mutateRegistry(() => controller.touchSession(sessionId, Date.now(), read)),
     activeAttentionRequestId: currentAttentionRequestId,
-    configureManagedSession: applyManagedSessionTheme,
+    configureManagedSession: configureSessionChrome,
     syncManagedSessionStatusBars,
     currentChrome: () => tmuxChromeFromTheme(currentTheme),
     render: () => tui.requestRender(),
@@ -579,9 +569,7 @@ export async function runTui(): Promise<void> {
     }),
     loadInteractionState: loadSessionInteractionState,
     loadConversation: loadSessionConversation,
-    async submitAnswer(target, toolCallId, answers) {
-      await submitSessionAnswer(target, toolCallId, answers);
-    },
+    submitAnswer: submitSessionAnswer,
     requestRender: () => tui.requestRender(),
     initialViewState,
     saveViewState(state) { viewStateWriter.save(state); },
@@ -632,12 +620,8 @@ export async function runTui(): Promise<void> {
     refreshStatusEvidence() {
       return stopLoop?.refresh() ?? refreshDashboard();
     },
-    restart(sessionId) {
-      return mutateRegistry(() => restartManagedSession(sessionId));
-    },
-    restartNew(sessionId) {
-      return mutateRegistry(() => restartManagedSessionFresh(sessionId));
-    },
+    restart: (sessionId) => mutateRegistry(() => restartManagedSession(sessionId)),
+    restartNew: (sessionId) => mutateRegistry(() => restartManagedSessionFresh(sessionId)),
     restartAll() {
       return mutateRegistry(async () => {
         const sessions = restartAllTargets(controller.snapshot().registry.sessions);
@@ -650,15 +634,9 @@ export async function runTui(): Promise<void> {
         controller.removeSession(deleted.id);
       });
     },
-    closeSubagents(sessionId) {
-      return mutateRegistry(async () => { await deleteManagedSubagentSessions(sessionId); });
-    },
-    closeIdleSubagents(sessionIds) {
-      return mutateRegistry(async () => { await closeSubagentRows(sessionIds); });
-    },
-    discardWorktree(sessionId) {
-      return mutateRegistry(async () => { await discardWorktreeSession(sessionId); });
-    },
+    closeSubagents: (sessionId) => mutateRegistry(async () => { await deleteManagedSubagentSessions(sessionId); }),
+    closeIdleSubagents: (sessionIds) => mutateRegistry(async () => { await closeSubagentRows(sessionIds); }),
+    discardWorktree: (sessionId) => mutateRegistry(async () => { await discardWorktreeSession(sessionId); }),
     createSession(input) {
       return mutateRegistry(async () => {
         const created = await addManagedSession(input);
@@ -667,27 +645,13 @@ export async function runTui(): Promise<void> {
         return created.id;
       });
     },
-    finishWorktree(sessionId) {
-      return mutateRegistry(async () => { await finishWorktreeSession(sessionId); });
-    },
-    forkSession(sourceSessionId, input) {
-      return mutateRegistry(async () => (await forkManagedSession(sourceSessionId, input)).id);
-    },
-    changeGroup(sessionId, group) {
-      return mutateRegistry(() => controller.moveSessionToGroup(sessionId, group));
-    },
-    archiveSession(sessionId, closure, expected) {
-      return mutateRegistry(() => archiveDashboardSession(controller, (tmuxSession) => sidePanes!.detach(tmuxSession), sessionId, closure, expected));
-    },
-    backlogSession(sessionId) {
-      return mutateRegistry(() => controller.moveSessionToBucket(sessionId, "backlog"));
-    },
-    restoreSession(sessionId) {
-      return mutateRegistry(() => controller.restoreSessionBucket(sessionId));
-    },
-    undoChange(undo) {
-      return mutateRegistry(() => controller.undoChange(undo));
-    },
+    finishWorktree: (sessionId) => mutateRegistry(async () => { await finishWorktreeSession(sessionId); }),
+    forkSession: (sourceSessionId, input) => mutateRegistry(async () => (await forkManagedSession(sourceSessionId, input)).id),
+    changeGroup: (sessionId, group) => mutateRegistry(() => controller.moveSessionToGroup(sessionId, group)),
+    archiveSession: (sessionId, closure, expected) => mutateRegistry(() => archiveDashboardSession(controller, (tmuxSession) => sidePanes!.detach(tmuxSession), sessionId, closure, expected)),
+    backlogSession: (sessionId) => mutateRegistry(() => controller.moveSessionToBucket(sessionId, "backlog")),
+    restoreSession: (sessionId) => mutateRegistry(() => controller.restoreSessionBucket(sessionId)),
+    undoChange: (undo) => mutateRegistry(() => controller.undoChange(undo)),
     renameSession(sessionId, title) {
       return renameManagedSession(sessionId, title);
     },
@@ -695,12 +659,8 @@ export async function runTui(): Promise<void> {
       let result: Awaited<ReturnType<SessionsController["syncPiName"]>> | undefined;
       return mutateRegistry(async () => { result = await controller.syncPiName(sessionId); }).then(() => result ?? { status: "unavailable" });
     },
-    renameGroup(from, to) {
-      return mutateRegistry(() => controller.renameGroup(from, to));
-    },
-    async sendMessage(target, text, delivery) {
-      await sendSessionMessage(target, text, delivery);
-    },
+    renameGroup: (from, to) => mutateRegistry(() => controller.renameGroup(from, to)),
+    sendMessage: sendSessionMessage,
     stopTurn: stopSessionRun,
     afterInteractionWrite: (target) => touchSession(target.managedId),
     dashboardShortcuts,
@@ -711,9 +671,7 @@ export async function runTui(): Promise<void> {
       if (!target) throw new Error("Restart this session to enable guarded commands");
       await runSessionShortcut(target, shortcut.key, shortcut.send);
     },
-    acknowledgeSession(sessionId, requestId, dismiss) {
-      return mutateRegistry(() => controller.acknowledgeSession(sessionId, Date.now(), requestId, dismiss));
-    },
+    acknowledgeSession: (sessionId, requestId, dismiss) => mutateRegistry(() => controller.acknowledgeSession(sessionId, Date.now(), requestId, dismiss)),
     attentionDelivery: {
       attentionBellEnabled: () => attentionBellEnabled,
       async setAttentionBell(enabled) {
@@ -882,7 +840,7 @@ export async function runTui(): Promise<void> {
   // Once per dashboard start; a server that exits later is not restarted. A failure only shows a message.
   if (webAutostartEnabled && !webPorts.length && await hasTmux(realTmuxExec)) {
     void startWebInbox().then(readWebPorts).catch((error: unknown) => {
-      view.setMessage(`phone inbox: ${error instanceof Error ? error.message : String(error)}`);
+      view.setMessage(`phone inbox: ${errorMessage(error)}`);
     }).finally(() => tui.requestRender());
   }
 }
@@ -908,8 +866,4 @@ export function resolveProjectPickerTarget(target: ProjectPickerTarget, sessions
   const session = sessions.find((item) => item.id === target.sessionId);
   if (!session || projectStateCwd(session) !== target.projectCwd) throw new Error("picker target is no longer available");
   return target.projectCwd;
-}
-
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }

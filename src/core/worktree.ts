@@ -2,7 +2,7 @@ import { execFile } from "node:child_process";
 import { access, mkdir } from "node:fs/promises";
 import { basename, dirname, isAbsolute, relative, resolve } from "node:path";
 import { promisify } from "node:util";
-import { isErrno } from "./atomic-json.js";
+import { errorMessage, isErrno } from "./atomic-json.js";
 import { worktreePath, worktreesDir } from "./paths.js";
 import { nextUpdatedAt } from "./session-version.js";
 import type { ManagedSession, ManagedWorktree } from "./types.js";
@@ -411,9 +411,6 @@ function gitError(args: string[], error: unknown): string {
   return String(error);
 }
 
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
 
 function isRootPiStatusLine(line: string): boolean {
   const path = line.slice(3);

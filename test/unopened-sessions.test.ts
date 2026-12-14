@@ -12,6 +12,7 @@ import { buildRenderModel, type RenderModel } from "../src/tui/render-model.js";
 import { renderSessions } from "../src/tui/layout.js";
 import { darkTheme, stripAnsi } from "../src/tui/theme.js";
 import { cockpitFleet, COCKPIT_NOW } from "./fixtures/cockpit.js";
+import { withEnv } from "./helpers.js";
 
 const HOUR = 60 * 60_000;
 
@@ -34,16 +35,7 @@ function titleLine(model: RenderModel, id: string): string {
   return stripAnsi(layout.lines[index]!);
 }
 
-async function withTempSessionsDir(fn: () => Promise<void>): Promise<void> {
-  const oldDir = process.env.PI_AGENT_HUB_DIR;
-  process.env.PI_AGENT_HUB_DIR = await mkdtemp(join(tmpdir(), "pi-agent-hub-unopened-"));
-  try {
-    await fn();
-  } finally {
-    if (oldDir === undefined) delete process.env.PI_AGENT_HUB_DIR;
-    else process.env.PI_AGENT_HUB_DIR = oldDir;
-  }
-}
+const withTempSessionsDir = async (fn: () => Promise<void>) => withEnv({ PI_AGENT_HUB_DIR: await mkdtemp(join(tmpdir(), "pi-agent-hub-unopened-")) }, fn);
 
 test("created records start unopened and only user interaction clears the flag", () => {
   const record = createSessionRecord({ cwd: "/tmp/api", now: 1_000 });

@@ -4,30 +4,10 @@ import { startRefreshLoop } from "../src/app/refresh-loop.js";
 import { SessionsController } from "../src/app/controller.js";
 import { SessionsView } from "../src/tui/sessions-view.js";
 import { stripAnsi } from "../src/tui/theme.js";
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { updateRegistry } from "../src/core/registry.js";
 import type { TmuxPresenceResult } from "../src/core/types.js";
+import { withTempHubDir, deferred } from "./helpers.js";
 
-async function withTempSessionsDir(fn: () => Promise<void>): Promise<void> {
-  const oldDir = process.env.PI_AGENT_HUB_DIR;
-  const dir = await mkdtemp(join(tmpdir(), "pi-agent-hub-refresh-loop-"));
-  process.env.PI_AGENT_HUB_DIR = dir;
-  try {
-    await fn();
-  } finally {
-    if (oldDir === undefined) delete process.env.PI_AGENT_HUB_DIR;
-    else process.env.PI_AGENT_HUB_DIR = oldDir;
-    await rm(dir, { recursive: true, force: true });
-  }
-}
-
-function deferred() {
-  let resolve!: () => void;
-  const promise = new Promise<void>((done) => { resolve = done; });
-  return { promise, resolve };
-}
 
 test("refresh loop stop waits for in-flight tick", async () => {
   const refresh = deferred();
@@ -129,7 +109,7 @@ test("a failing refresh is shown on the dashboard until the next good refresh cl
 });
 
 test("a tmux query that fails keeps the rows and shows the failure until tmux answers again", async () => {
-  await withTempSessionsDir(async () => {
+  await withTempHubDir("pi-agent-hub-refresh-loop-", async () => {
     const registry = { version: 1 as const, sessions: [{ id: "api", title: "api", cwd: "/tmp/api", group: "default", tmuxSession: "pi-agent-hub-api", status: "running" as const, createdAt: 1, updatedAt: 1 }] };
     await updateRegistry(() => registry);
     let answer: Map<string, TmuxPresenceResult> | undefined;

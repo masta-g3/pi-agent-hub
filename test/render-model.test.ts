@@ -6,18 +6,10 @@ import { buildDashboardCommands, selectWorkspaceCommands } from "../src/tui/dash
 import { renderSessions, workflowStepMarker } from "../src/tui/layout.js";
 import { darkTheme, lightTheme, stripAnsi, styleToken } from "../src/tui/theme.js";
 import type { ManagedSession, RuntimeSession, SessionStatus } from "../src/core/types.js";
+import { managedSession } from "./helpers.js";
 
 function session(id: string, group: string, status: SessionStatus, title = id): ManagedSession {
-  return {
-    id,
-    title,
-    cwd: `/tmp/${title}`,
-    group,
-    tmuxSession: `pi-agent-hub-${id}`,
-    status,
-    createdAt: 1,
-    updatedAt: 1,
-  };
+  return managedSession(id, { title, cwd: `/tmp/${title}`, group, status });
 }
 
 function modelRows(model: ReturnType<typeof buildRenderModel>) {

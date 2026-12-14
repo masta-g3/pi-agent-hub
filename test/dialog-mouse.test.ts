@@ -6,10 +6,9 @@ import { stripAnsi } from "../src/tui/theme.js";
 import { footerHits } from "../src/tui/dialog-mouse.js";
 import type { ManagedSession } from "../src/core/types.js";
 import type { SessionsViewActions } from "../src/tui/dialog.js";
+import { managedSession } from "./helpers.js";
 
-function session(id: string, title: string): ManagedSession {
-  return { id, title, cwd: `/tmp/${title}`, group: "default", tmuxSession: `pi-agent-hub-${id}`, status: "idle", createdAt: 1, updatedAt: 1 };
-}
+const session = (id: string, title: string) => managedSession(id, { title, cwd: `/tmp/${title}` });
 
 function view(actions: Partial<SessionsViewActions>, sessions: ManagedSession[] = [session("api", "api")]) {
   let now = 1_000;

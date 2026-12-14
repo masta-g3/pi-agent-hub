@@ -7,6 +7,7 @@ import {
   type AttentionDeliveryState,
 } from "../src/app/attention-delivery.js";
 import type { RuntimeSession, SessionAttentionKind } from "../src/core/types.js";
+import { managedSession } from "./helpers.js";
 
 function session(id: string, requestId?: string, options: {
   status?: RuntimeSession["status"];
@@ -17,20 +18,14 @@ function session(id: string, requestId?: string, options: {
   title?: string;
   workflowUpdatedAt?: number;
 } = {}): RuntimeSession {
-  return {
-    id,
+  return managedSession(id, {
     title: options.title ?? id.toUpperCase(),
-    cwd: `/tmp/${id}`,
-    group: "default",
-    tmuxSession: `pi-agent-hub-${id}`,
     status: options.status ?? "waiting",
-    createdAt: 1,
-    updatedAt: 1,
     ...(options.acknowledgedAt === undefined ? {} : { acknowledgedAt: options.acknowledgedAt }),
     ...(options.parentId ? { kind: "subagent", parentId: options.parentId } : {}),
     ...(options.workflowUpdatedAt ? { workflow: { steps: [{ id: "execute", short: "EX" }], activeIndex: 0, updatedAt: options.workflowUpdatedAt } } : {}),
     ...(requestId ? { context: { version: 1, updatedAt: 1, attention: { requestId, kind: options.kind ?? "question", text: options.text ?? `Request ${requestId}` } } } : {}),
-  };
+  });
 }
 
 function observe(state: AttentionDeliveryState, sessions: RuntimeSession[], now: number) {

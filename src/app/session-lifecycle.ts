@@ -6,7 +6,7 @@ import { resolve } from "node:path";
 import { effectiveSessionPrelude } from "../core/config.js";
 import { buildPiArgs } from "../core/pi-process.js";
 import { extensionPath } from "../core/extension-path.js";
-import { isErrno } from "../core/atomic-json.js";
+import { errorMessage, isErrno } from "../core/atomic-json.js";
 import { effectiveSessionCwd, ensureMultiRepoWorkspace, removeMultiRepoWorkspace } from "../core/multi-repo.js";
 import { heartbeatPath, registryPath, sessionsStateDir } from "../core/paths.js";
 import { readHeartbeat } from "../core/heartbeat.js";
@@ -128,7 +128,7 @@ async function startManagedSessionImpl(
   let session = targetSession(registry, id, expected);
   if (isSubagentSession(session)) throw new Error(`Cannot start subagent row: ${session.title}`);
   if (await sessionExists(tmuxTarget(session.tmuxSession, expected))) {
-    await configureManagedSessionStatusBar({ name: session.tmuxSession, title: session.title, cwd: session.cwd, theme: await loadManagedSessionTheme(session) });
+    await configureSessionChrome(session);
     return;
   }
   const prepared = await materializeWorkspace(session);
@@ -169,7 +169,7 @@ async function startManagedSessionImpl(
       } : {}),
     },
   });
-  await configureManagedSessionStatusBar({ name: session.tmuxSession, title: session.title, cwd: session.cwd, theme: await loadManagedSessionTheme(session) });
+  await configureSessionChrome(session);
 }
 
 async function stopManagedSessionImpl(id: string, expected?: ExpectedSession): Promise<void> {
@@ -281,7 +281,7 @@ async function forkManagedSessionImpl(sourceId: string, input: ForkInput = {}): 
   }
   // The fork exists from here: a later failure (status bar, compaction) keeps it.
   input.started?.(record);
-  await configureManagedSessionStatusBar({ name: record.tmuxSession, title: record.title, cwd: record.cwd, theme: await loadManagedSessionTheme(record) });
+  await configureSessionChrome(record);
   if (compactAttemptId) await waitForForkCompaction(record.id, compactAttemptId);
   return record;
 }
@@ -373,9 +373,6 @@ function equalWorktrees(a: ManagedWorktree[] | undefined, b: ManagedWorktree[] |
   });
 }
 
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
 
 export interface DeleteManagedSessionOptions {
   env?: NodeJS.ProcessEnv;
@@ -463,14 +460,17 @@ export async function removeSessions(sessions: ManagedSession[], path: string, e
     if (expected) assertExpectedSession(latest, expected.id, expected, true);
     return { ...latest, sessions: latest.sessions.filter((item) => !ids.has(item.id)) };
   }, path);
-  for (const item of sessions) {
-    for (const file of [heartbeatPath(item.id, env), nameCommandPath(item.id, env)]) {
-      await unlink(file).catch((error: unknown) => {
-        if (!isErrno(error, "ENOENT")) throw error;
-      });
-    }
-  }
+  for (const item of sessions) await removeSessionFiles(item.id, env);
   if (expected) for (const item of sessions) await removeMultiRepoWorkspace(item, env);
+}
+
+/** A session's heartbeat and pending name command; an absent file is fine. */
+export async function removeSessionFiles(id: string, env: NodeJS.ProcessEnv = process.env): Promise<void> {
+  for (const file of [heartbeatPath(id, env), nameCommandPath(id, env)]) {
+    await unlink(file).catch((error: unknown) => {
+      if (!isErrno(error, "ENOENT")) throw error;
+    });
+  }
 }
 
 async function finishWorktreeSessionImpl(id: string, options: FinishWorktreeSessionOptions = {}): Promise<FinishedWorktreeSession> {
@@ -610,7 +610,7 @@ async function archiveClosedWorktreeSession(
 
   for (const item of prepared) {
     await removeMultiRepoWorkspace(item, env);
-    for (const file of [heartbeatPath(item.id, env), nameCommandPath(item.id, env)]) await unlink(file).catch((error: unknown) => { if (!isErrno(error, "ENOENT")) throw error; });
+    await removeSessionFiles(item.id, env);
   }
 }
 
@@ -647,6 +647,11 @@ function lifecycleSnapshot(session: ManagedSession, repositories: WorktreeLifecy
     updatedAt,
     repositories,
   };
+}
+
+/** The session's tmux status bar in its own Pi theme; `visible: false` hides it while a pin shows the session. */
+export async function configureSessionChrome(session: ManagedSession, visible?: boolean): Promise<void> {
+  await configureManagedSessionStatusBar({ name: session.tmuxSession, title: session.title, cwd: session.cwd, theme: await loadManagedSessionTheme(session), visible });
 }
 
 /**

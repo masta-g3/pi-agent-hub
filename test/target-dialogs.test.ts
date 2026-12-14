@@ -1,14 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { SessionsController } from "../src/app/controller.js";
-import type { ManagedSession } from "../src/core/types.js";
 import type { DialogContext, SessionDialog } from "../src/tui/dialog.js";
 import { handleFormDialogInput, openFormDialog } from "../src/tui/form-dialogs.js";
 import { createPickerDialog, handlePickerDialogInput } from "../src/tui/picker-dialog.js";
+import { managedSession } from "./helpers.js";
 
-function session(id: string, group = "default"): ManagedSession {
-  return { id, title: id, group, cwd: `/tmp/${id}`, tmuxSession: `tmux-${id}`, status: "idle", createdAt: 1, updatedAt: 1 };
-}
+const session = (id: string, group = "default") => managedSession(id, { group, tmuxSession: `tmux-${id}` });
 
 function context(controller: SessionsController, actions: DialogContext["actions"]): DialogContext {
   let message: string | undefined;
