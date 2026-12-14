@@ -132,7 +132,7 @@ export class ConversationReader implements Transcript {
   }
 }
 
-export function renderConversationHeading(title: string, width: number, theme?: SessionsTheme): string {
+function renderConversationHeading(title: string, width: number, theme?: SessionsTheme): string {
   const label = `${glyphs.horizontal}${glyphs.horizontal} ${truncateToWidth(cleanMarkdown(title), Math.max(0, width - 6))} `;
   const line = truncateToWidth(label + glyphs.horizontal.repeat(Math.max(0, width - visibleWidth(label))), width);
   return theme ? styleToken(theme, "muted", line) : line;

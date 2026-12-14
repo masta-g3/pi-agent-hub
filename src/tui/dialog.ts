@@ -145,7 +145,6 @@ export interface SessionsViewActions {
   renameSession?: (sessionId: string, title: string) => unknown;
   syncPiName?: (sessionId: string) => SyncPiNameResult | Promise<SyncPiNameResult>;
   renameGroup?: (from: string, to: string) => unknown;
-  acknowledge?: () => unknown;
   acknowledgeSession?: (sessionId: string, requestId?: string, dismiss?: boolean) => unknown;
   newFormContext?: () => NewFormContext;
   isDirectory?: (path: string) => boolean;
@@ -216,4 +215,3 @@ export function isPromise<T = unknown>(value: unknown): value is Promise<T> {
   return typeof value === "object" && value !== null && typeof (value as { then?: unknown }).then === "function";
 }
 
-export { errorMessage } from "../core/atomic-json.js";
