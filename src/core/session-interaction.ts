@@ -150,7 +150,7 @@ export function parsePendingQuestions(value: unknown): PendingQuestion[] | undef
     options: q.options.map(o => ({ label: o.label, description: o.description, ...(o.hasPreview === undefined ? {} : { hasPreview: o.hasPreview }), ...(o.preview === undefined ? {} : { preview: o.preview }) })),
   })) } }));
 }
-export function requestSessionInteraction(request: InteractionRequest, env: NodeJS.ProcessEnv = process.env): Promise<InteractionResult> {
+export function requestSessionInteraction(request: InteractionRequest, env: NodeJS.ProcessEnv = process.env, timeoutMs = INTERACTION_TIMEOUT_MS): Promise<InteractionResult> {
   const path = interactionSocketPath(request.managedId, env);
   const frame = JSON.stringify(request) + "\n";
   if (Buffer.byteLength(frame) > INTERACTION_BYTE_CAP) return Promise.reject(new Error("Interaction request too large"));
@@ -164,7 +164,7 @@ export function requestSessionInteraction(request: InteractionRequest, env: Node
       settled = true; clearTimeout(timer); socket.destroy();
       if (error) reject(error); else resolve(result!);
     };
-    const timer = setTimeout(() => finish(new Error(write ? DELIVERY_UNCONFIRMED : "Session interaction timed out")), INTERACTION_TIMEOUT_MS);
+    const timer = setTimeout(() => finish(new Error(write ? DELIVERY_UNCONFIRMED : "Session interaction timed out")), timeoutMs);
     socket.on("connect", () => socket.write(frame));
     socket.on("error", () => finish(new Error(write ? DELIVERY_UNCONFIRMED : "Session interaction unavailable")));
     socket.on("close", () => finish(new Error(write ? DELIVERY_UNCONFIRMED : "Session interaction closed")));

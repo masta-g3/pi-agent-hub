@@ -38,6 +38,6 @@ export async function setSessionModel(target: InteractionTarget, choice: { provi
   await requestSessionInteraction({ ...envelope(target), kind: "set-model", ...choice });
 }
 /** The bridge's identity from the managed id alone, for a subagent whose heartbeat names no bridge. */
-export async function identifySession(managedId: string): Promise<InteractionIdentity> {
-  return await requestSessionInteraction({ version: 1, id: randomUUID(), managedId, kind: "identify" }) as InteractionIdentity;
+export async function identifySession(managedId: string, timeoutMs?: number): Promise<InteractionIdentity> {
+  return await requestSessionInteraction({ version: 1, id: randomUUID(), managedId, kind: "identify" }, process.env, timeoutMs) as InteractionIdentity;
 }

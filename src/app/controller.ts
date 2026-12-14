@@ -16,6 +16,7 @@ import { applyComputedStatus, computeStatus, isFreshHeartbeat, markAcknowledged,
 import { killSession, realTmuxExec, sessionPresence, sessionPresenceSnapshot, type TmuxExec, type TmuxPresence, type TmuxPresenceResult } from "../core/tmux.js";
 import type { SessionsRegistry, ManagedSession, RuntimeSession, PiAgentHubContextV1, RuntimeStatusEvidence, SessionBucket, SessionClosure, WorkflowModeDisplay, WorktreeLifecycleSnapshot } from "../core/types.js";
 import { observeSessions, type SessionObservation } from "./session-observation.js";
+import { identifySession } from "./session-interaction.js";
 
 export interface SessionsSnapshot {
   registry: SessionsRegistry;
@@ -71,6 +72,21 @@ export class SessionsController {
       : { presence: this.presence });
     this.tmuxFailure = [...observations.values()].find((observation) => observation.presence === "unknown")?.error;
 
+    // Pi can switch conversations inside the same tmux session. Confirm the new
+    // conversation and bridge before taking the registry lock, never from a heartbeat alone.
+    const switches = new Map<string, string>();
+    await Promise.all(this.registry.sessions.map(async (session) => {
+      const observation = matchingObservation(session, observations);
+      const beat = observation?.heartbeat;
+      if (observation?.presence !== "present" || isSubagentSession(session) || !isFreshHeartbeat(beat, now)
+        || !beat.interaction || !beat.piSessionId || !session.piSessionId || beat.piSessionId === session.piSessionId
+        || beat.piSessionId === session.rejectedWorktreePiSessionId) return;
+      const live = await identifySession(session.id, 250).catch(() => undefined);
+      if (live?.piSessionId === beat.piSessionId && live.instanceId === beat.interaction.instanceId) {
+        switches.set(session.id, session.piSessionId);
+      }
+    }));
+
     let prunedSessions: ManagedSession[] = [];
     const appliedObservationIds = new Set<string>();
     const observedEvidence = new Map<string, { fingerprint: string; evidence: RuntimeStatusEvidence }>();
@@ -93,8 +109,15 @@ export class SessionsController {
           // A failed tmux query changes nothing: the row, its evidence and its live metadata stay as last applied.
           if (!observation || observation.presence === "unknown") return [session];
           appliedObservationIds.add(session.id);
-          const computed = computeStatus({ session, tmux: observation, heartbeat: observation.heartbeat, now });
           const heartbeatPiId = observation.heartbeat?.piSessionId;
+          if (session.piSessionId && switches.get(session.id) === session.piSessionId && heartbeatPiId !== session.rejectedWorktreePiSessionId) {
+            session = {
+              ...session, piSessionId: heartbeatPiId, sessionFile: observation.heartbeat?.piSessionFile,
+              worktreeLifecycle: session.worktreeOwnedByHub ? session.worktreeLifecycle : undefined,
+              updatedAt: nextUpdatedAt(session.updatedAt, now),
+            };
+          }
+          const computed = computeStatus({ session, tmux: observation, heartbeat: observation.heartbeat, now });
           const rejectedHeartbeat = Boolean(heartbeatPiId && heartbeatPiId === session.rejectedWorktreePiSessionId);
           const mismatchedHeartbeat = Boolean(heartbeatPiId && session.piSessionId && heartbeatPiId !== session.piSessionId);
           // Another conversation's identity (id, file, name, worktree) never lands, so a settled row compares equal and is not rewritten.
@@ -104,7 +127,7 @@ export class SessionsController {
           if (!foreign) updated = applyObservedWorktreeLifecycle(updated, session, observation.heartbeat?.context?.worktree, observation.heartbeat, now);
           observedEvidence.set(session.id, { fingerprint: statusEvidenceFingerprint(updated), evidence: computed.evidence });
           const piName = !foreign && typeof observation.heartbeat?.piSessionName === "string" ? observation.heartbeat.piSessionName.trim() : "";
-          const title = piName && isFreshHeartbeat(observation.heartbeat, now) && session.updatedAt === observation.observedUpdatedAt && piName !== updated.title
+          const title = piName && isFreshHeartbeat(observation.heartbeat, now) && piName !== updated.title
             ? piName
             : undefined;
           return [{ ...updated, ...(title ? { title, updatedAt: nextUpdatedAt(updated.updatedAt, now) } : {}) }];

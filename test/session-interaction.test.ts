@@ -1,6 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
+import { SessionsController } from "../src/app/controller.js";
+import { updateRegistry } from "../src/core/registry.js";
 import { EventEmitter, once } from "node:events";
 import { startSessionInteraction, type InteractionAdapter } from "../src/extension/session-interaction.js";
 import { requestSessionInteraction, interactionSocketPath, LAST_MESSAGE_CHARS, parseInteractionRequest, parsePendingQuestions, thinkingLevels, INTERACTION_BYTE_CAP, MODEL_ID_CHARS, MODEL_LIST_MAX, SKILL_LIST_MAX, SKILL_DESCRIPTION_CHARS, type InteractionRequest, type PiModelInfo, type SessionInteractionState, type SessionModels } from "../src/core/session-interaction.js";
@@ -61,6 +63,36 @@ async function fixture(overrides: { [K in keyof InteractionAdapter]?: Interactio
 }
 const pending = [{ toolCallId: "call", params: { questions: [{ question: "Which?", header: "Choice", options: [{ label: "A", description: "first", hasPreview: true }, { label: "B", description: "second", hasPreview: false }] }] } }];
 const prompt = (f: Awaited<ReturnType<typeof fixture>>, toolCallId = "call") => f.bus.emit("rpiv:ask-user:prompt", { toolCallId, ...pending[0]!.params });
+
+test("dashboard follows a Pi conversation switch only when the live bridge confirms both identities", async () => {
+  const f = await fixture();
+  const previous = process.env.PI_AGENT_HUB_DIR;
+  process.env.PI_AGENT_HUB_DIR = f.dir;
+  try {
+    const registry = await updateRegistry(() => ({ version: 1, sessions: [{
+      id: "managed", title: "Old", piSessionId: "old", sessionFile: "/old.jsonl", cwd: f.dir,
+      group: "test", tmuxSession: "managed", status: "idle", createdAt: 1, updatedAt: 1,
+    }] }));
+    const controller = new SessionsController(registry, async () => "present");
+    await mkdir(`${f.dir}/heartbeats`, { recursive: true });
+    const refresh = async (piSessionId: string, instanceId: string) => {
+      await writeFile(`${f.dir}/heartbeats/managed.json`, JSON.stringify({
+        managedSessionId: "managed", cwd: f.dir, state: "waiting", stateSince: 10, updatedAt: 10,
+        piSessionId, piSessionFile: "/current.jsonl", piSessionName: "Current", interaction: { version: 1, instanceId },
+      }));
+      await controller.refresh(10);
+      const row = controller.snapshot().registry.sessions[0]!;
+      return [row.title, row.piSessionId, row.sessionFile];
+    };
+    assert.deepEqual(await refresh("pi", "wrong"), ["Old", "old", "/old.jsonl"]);
+    assert.deepEqual(await refresh("other", f.server.target.instanceId), ["Old", "old", "/old.jsonl"]);
+    assert.deepEqual(await refresh("pi", f.server.target.instanceId), ["Current", "pi", "/current.jsonl"]);
+  } finally {
+    if (previous === undefined) delete process.env.PI_AGENT_HUB_DIR;
+    else process.env.PI_AGENT_HUB_DIR = previous;
+    await f.close();
+  }
+});
 
 test("official prompts track multiple questionnaires across dashboard connections, native closure, and branch changes", async () => {
   const f = await fixture();
