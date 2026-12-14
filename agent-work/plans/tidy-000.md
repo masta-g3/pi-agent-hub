@@ -46,3 +46,5 @@ Inputs: `agent-work/tidy/scout/*.md` (one read-only scout report per area, from 
 
 - 2026-12-14 (user): scope is `pi-agent-hub`; `rules` only where it interacts. Work lands on `tidy-integration` with one draft PR to `main`. Full tests may run in worktrees. Conflicts with the performance work are resolved at merge.
 - 2026-12-14 (parent): ticket entries and this doc are committed on `tidy-integration`, not `main`, because `main` has another agent's uncommitted edits.
+- 2026-12-14 (parent, for the user): the "at least N lines" numbers in ticket plans are scout estimates, not gates. The gate is: net reduction, number reported, and every accepted candidate leaves the code shorter or clearly simpler at its call sites. A candidate whose shared helper costs about as many lines as it saves, and does not remove a real parallel mechanism, is reverted rather than kept. Alternative not taken: hold the numbers and force denser code.
+- 2026-12-14 (parent, for the user): "keep `src/index.ts` exports" means do not prune `index.ts` itself. Symbols with no production reader that reach the package only through `export *` may be removed.
