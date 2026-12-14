@@ -2,7 +2,8 @@ import { glyphs } from "./glyphs.js";
 import { Key, matchesKey } from "@earendil-works/pi-tui";
 import { projectStateCwd } from "../core/multi-repo.js";
 import { createTextInput, editTextInput, isEnterKey } from "./text-input.js";
-import { errorMessage, isPromise, type PickerDialogContext, type ProjectPickerTarget } from "./dialog.js";
+import { errorMessage } from "../core/atomic-json.js";
+import { isPromise, type PickerDialogContext, type ProjectPickerTarget } from "./dialog.js";
 import { compactPickerCanInteract, movePickerSelection, renderTwoColumnPicker, scrollPickerDetail, switchPickerColumn, togglePickerItem, type PickerItem, type PickerState, type PickerTarget } from "./two-column-picker.js";
 import type { DialogAction, DialogHit } from "./dialog-mouse.js";
 

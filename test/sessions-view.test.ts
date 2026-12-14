@@ -785,13 +785,13 @@ test("view switches retain the exact selected descendant and folded repo reveals
   view.handleInput("S");
   view.render(100);
   assert.equal(controller.snapshot().selectedId, "child");
-  const state = view as unknown as { collapsedRepos: Set<string>; rowTargets: ({ kind: string; id?: string } | undefined)[] };
-  assert.ok(state.rowTargets.some((target) => target?.kind === "session" && target.id === "child"));
+  const state = view as unknown as { collapsedRepos: Set<string>; hits: { rowTargets: ({ kind: string; id?: string } | undefined)[] } };
+  assert.ok(state.hits.rowTargets.some((target) => target?.kind === "session" && target.id === "child"));
   state.collapsedRepos.add("/repos/api");
   view.handleInput("S");
   view.render(100);
   assert.equal(controller.snapshot().selectedId, "child");
-  assert.ok(state.rowTargets.some((target) => target?.kind === "session" && target.id === "child"));
+  assert.ok(state.hits.rowTargets.some((target) => target?.kind === "session" && target.id === "child"));
   assert.ok(state.collapsedRepos.has("/repos/api"));
 });
 
@@ -799,10 +799,10 @@ test("repo filters preserve other folds and removed selections repair to remaini
   const alpha = { ...session("alpha", "Alpha"), cwd: "/repos/alpha" };
   const beta = { ...session("beta", "Beta"), cwd: "/repos/beta" };
   const { controller, view } = viewOf([alpha, beta], { initialViewState: { grouping: "project", fleetGrouping: "repo" } });
-  const state = view as unknown as { collapsedRepos: Set<string>; selectedRepo?: string };
+  const state = view as unknown as { collapsedRepos: Set<string>; selectedHeader?: object; selectedRepo?: string };
   state.collapsedRepos.add("/repos/alpha");
   state.collapsedRepos.add("/repos/beta");
-  state.selectedRepo = "/repos/alpha";
+  state.selectedHeader = { kind: "repo-header", repoKey: "/repos/alpha" };
   controller.setFilter("Alpha");
   view.render(100);
   assert.ok(state.collapsedRepos.has("/repos/beta"));
@@ -820,8 +820,8 @@ test("repo headers cannot open a stale session workspace or refresh its evidence
     initialViewState: { grouping: "project", fleetGrouping: "repo" },
     refreshStatusEvidence: async () => { refreshes += 1; },
   });
-  const state = view as unknown as { selectedRepo?: string; workspaceSessionId?: string; workspaceEvidenceSessionId?: string };
-  state.selectedRepo = "/repos/api";
+  const state = view as unknown as { selectedHeader?: object; selectedRepo?: string; workspaceSessionId?: string; workspaceEvidenceSessionId?: string };
+  state.selectedHeader = { kind: "repo-header", repoKey: "/repos/api" };
   view.render(60);
   view.handleInput("i");
   view.render(60);
@@ -839,12 +839,12 @@ test("mouse selection of archive disclosure clears the previous repo target", ()
   const { view } = viewOf([active, ...rows], {
     initialViewState: { grouping: "project", fleetGrouping: "repo" }, terminalRows: () => 50,
   });
-  const state = view as unknown as { selectedRepo?: string; archiveExpanded: boolean; listStartX: number; rowTargets: ({ kind: string } | undefined)[] };
-  state.selectedRepo = "/repos/api";
+  const state = view as unknown as { selectedHeader?: object; selectedRepo?: string; archiveExpanded: boolean; hits: { listStartX: number; rowTargets: ({ kind: string } | undefined)[] } };
+  state.selectedHeader = { kind: "repo-header", repoKey: "/repos/api" };
   view.render(100);
-  const row = state.rowTargets.findIndex((target) => target?.kind === "archive-disclosure");
+  const row = state.hits.rowTargets.findIndex((target) => target?.kind === "archive-disclosure");
   assert.ok(row >= 0);
-  view.handleInput(`\u001b[<0;${state.listStartX + 1};${row + 1}M`);
+  view.handleInput(`\u001b[<0;${state.hits.listStartX + 1};${row + 1}M`);
   assert.equal(state.selectedRepo, undefined);
   view.handleInput("\r");
   assert.equal(state.archiveExpanded, true);
@@ -859,10 +859,24 @@ test("repo archive reveal does not create invisible disclosure keyboard targets"
   });
   view.revealSession("old-0");
   view.render(100);
-  const state = view as unknown as { rowTargets: ({ kind: string; id?: string } | undefined)[]; visibleListTargets(): { kind: string; id?: string }[] };
-  assert.ok(state.rowTargets.some((target) => target?.kind === "session" && target.id === "old-0"));
+  const state = view as unknown as { hits: { rowTargets: ({ kind: string; id?: string } | undefined)[] }; visibleListTargets(): { kind: string; id?: string }[] };
+  assert.ok(state.hits.rowTargets.some((target) => target?.kind === "session" && target.id === "old-0"));
   assert.equal(state.visibleListTargets().some((target) => target.kind === "archive-disclosure"),
-    state.rowTargets.some((target) => target?.kind === "archive-disclosure"));
+    state.hits.rowTargets.some((target) => target?.kind === "archive-disclosure"));
+});
+
+test("a refusal stays when the selection moves to a header whose value equals the session id", () => {
+  // A session id may equal a section name; moving from session "quiet" to the QUIET header keeps the refusal.
+  const { controller, view } = viewOf([
+    managedSession("other", { status: "stopped" }),
+    managedSession("quiet", { status: "stopped", lastActivityAt: 50 }),
+  ], { terminalRows: () => 30, initialViewState: { grouping: "project", dismissedReleaseCueId: "seen" } });
+  controller.selectSession("quiet");
+  view.render(100);
+  view.handleInput("X");
+  view.handleInput("k");
+  assert.equal(view.selectedSessionTarget, undefined);
+  assert.match(stripAnsi(view.render(100).join("\n")), /close subagents unavailable/);
 });
 
 test("repo headers select without folding and Enter toggles the exact repo", () => {
@@ -1863,7 +1877,7 @@ test("every session-dependent route is inert while archive disclosure is selecte
       syncPiName: () => { events.push("sync"); return { status: "unavailable" }; },
       skills: () => { events.push("skills"); return []; },
       mcpServers: () => { events.push("mcp"); return []; },
-      acknowledge: () => { events.push("acknowledge"); },
+      acknowledgeSession: () => { events.push("acknowledge"); },
       archiveSession: () => { events.push("archive"); },
       backlogSession: () => { events.push("backlog"); },
       restoreSession: () => { events.push("restore"); },
@@ -2245,7 +2259,7 @@ test("enter on waiting session marks read before switching inside tmux", async (
   const events: string[] = [];
   const waiting = { ...session("api", "api"), status: "waiting" as const };
   const { view } = viewOf([waiting], {
-    acknowledge: () => new Promise<void>((resolve) => {
+    acknowledgeSession: () => new Promise<void>((resolve) => {
       events.push("acknowledge");
       resolveAcknowledge = resolve;
     }),
