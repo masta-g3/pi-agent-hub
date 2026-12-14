@@ -347,14 +347,14 @@ test("registry mutator pauses runs refreshes renders and resumes in order", asyn
   const events: string[] = [];
   const mutate = createRegistryMutator({
     pause: async () => { events.push("pause"); },
-    resume: () => { events.push("resume"); },
+    resume: (refreshed) => { events.push(`resume:${refreshed}`); },
     refresh: async () => { events.push("refresh"); },
     render: () => { events.push("render"); },
   });
 
   await mutate(async () => { events.push("action"); });
 
-  assert.deepEqual(events, ["pause", "action", "refresh", "render", "resume"]);
+  assert.deepEqual(events, ["pause", "action", "refresh", "render", "resume:true"]);
 });
 
 test("registry mutator serializes overlapping mutations", async () => {
@@ -362,7 +362,7 @@ test("registry mutator serializes overlapping mutations", async () => {
   const events: string[] = [];
   const mutate = createRegistryMutator({
     pause: async () => { events.push("pause"); },
-    resume: () => { events.push("resume"); },
+    resume: (refreshed) => { events.push(`resume:${refreshed}`); },
     refresh: async () => { events.push("refresh"); },
     render: () => { events.push("render"); },
   });
@@ -380,8 +380,8 @@ test("registry mutator serializes overlapping mutations", async () => {
   await Promise.all([first, second]);
 
   assert.deepEqual(events, [
-    "pause", "first-action", "refresh", "render", "resume",
-    "pause", "second-action", "refresh", "render", "resume",
+    "pause", "first-action", "refresh", "render", "resume:true",
+    "pause", "second-action", "refresh", "render", "resume:true",
   ]);
 });
 
@@ -389,7 +389,7 @@ test("registry mutator resumes and propagates action failures", async () => {
   const events: string[] = [];
   const mutate = createRegistryMutator({
     pause: async () => { events.push("pause"); },
-    resume: () => { events.push("resume"); },
+    resume: (refreshed) => { events.push(`resume:${refreshed}`); },
     refresh: async () => { events.push("refresh"); },
     render: () => { events.push("render"); },
   });
@@ -399,14 +399,14 @@ test("registry mutator resumes and propagates action failures", async () => {
     throw new Error("boom");
   }), /boom/);
 
-  assert.deepEqual(events, ["pause", "action", "resume"]);
+  assert.deepEqual(events, ["pause", "action", "resume:false"]);
 });
 
 test("registry mutator queue survives rejections", async () => {
   const events: string[] = [];
   const mutate = createRegistryMutator({
     pause: async () => { events.push("pause"); },
-    resume: () => { events.push("resume"); },
+    resume: (refreshed) => { events.push(`resume:${refreshed}`); },
     refresh: async () => { events.push("refresh"); },
     render: () => { events.push("render"); },
   });
@@ -414,7 +414,21 @@ test("registry mutator queue survives rejections", async () => {
   await assert.rejects(() => mutate(async () => { throw new Error("boom"); }), /boom/);
   await mutate(async () => { events.push("action"); });
 
-  assert.deepEqual(events, ["pause", "resume", "pause", "action", "refresh", "render", "resume"]);
+  assert.deepEqual(events, ["pause", "resume:false", "pause", "action", "refresh", "render", "resume:true"]);
+});
+
+test("registry mutator resumes without a completed refresh when the post-action refresh fails", async () => {
+  const events: string[] = [];
+  const mutate = createRegistryMutator({
+    pause: async () => { events.push("pause"); },
+    resume: (refreshed) => { events.push(`resume:${refreshed}`); },
+    refresh: async () => { events.push("refresh"); throw new Error("registry busy"); },
+    render: () => { events.push("render"); },
+  });
+
+  await assert.rejects(() => mutate(async () => { events.push("action"); }), /registry busy/);
+
+  assert.deepEqual(events, ["pause", "action", "refresh", "resume:false"]);
 });
 
 test("buildNewFormContext defaults to selected session cwd, group, and additional repos", () => {

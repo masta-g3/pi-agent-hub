@@ -113,8 +113,8 @@ export async function runWeb(options: { port?: number } = {}): Promise<void> {
       stopLoop = undefined;
       await loop?.stop();
     },
-    resume() { if (!stopped) stopLoop = startRefreshLoop(controller, render, afterRefresh, reportRefreshFailure); },
-    async refresh() { await controller.refresh(); afterRefresh(); },
+    resume(refreshed) { if (!stopped) stopLoop = startRefreshLoop(controller, render, afterRefresh, reportRefreshFailure, !refreshed); },
+    async refresh() { await controller.refresh(); afterRefresh(); reportRefreshFailure(controller.observationFailure); },
     render() {},
   });
 
