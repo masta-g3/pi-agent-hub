@@ -5,7 +5,7 @@ import type { RuntimeSession } from "../src/core/types.js";
 import { formatKey } from "../src/tui/dashboard-shortcuts.js";
 import { buildDashboardCommands, dashboardFooter, pinnedDashboardFooter, conversationDashboardFooter } from "../src/tui/dashboard-commands.js";
 import type { DialogContext } from "../src/tui/dialog.js";
-import { openForkDialog, openForkCompactDialog, openMoveGroupDialog, openRenameSessionForm, openRenameGroupDialog, renderFormDialog } from "../src/tui/form-dialogs.js";
+import { openFormDialog, renderFormDialog } from "../src/tui/form-dialogs.js";
 import { openNewSessionDialog, renderNewSessionDialog } from "../src/tui/new-session-dialog.js";
 import { createPickerDialog, renderPickerDialog } from "../src/tui/picker-dialog.js";
 import { createThemeDialog, renderThemeDialog } from "../src/tui/theme-dialog.js";
@@ -74,9 +74,9 @@ for (const width of [80, 160]) {
     view.render(width);
     view.handleInput("i");
     consistent(view.render(width), "Workspace");
-    for (const open of [openForkDialog, openForkCompactDialog, openMoveGroupDialog, openRenameSessionForm, openRenameGroupDialog]) {
-      const dialog = open(ctx)!;
-      assert.ok(dialog, open.name);
+    for (const purpose of ["fork", "forkCompact", "moveGroup", "renameSession", "renameGroup"] as const) {
+      const dialog = openFormDialog(ctx, purpose)!;
+      assert.ok(dialog, purpose);
       consistent(renderFormDialog(dialog, width, ctx, 100), dialog.purpose);
     }
     const draft = openNewSessionDialog(ctx);

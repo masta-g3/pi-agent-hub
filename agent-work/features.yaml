@@ -2869,16 +2869,17 @@
   completed_at: '2026-12-14'
   plan_file: agent-work/history/20261214_tidy-003_app_plumbing.md
 - id: tidy-004
-  status: pending
+  status: done
   title: Dialog primitives
   subtitle: Share dialog frames and async settle
   description: Dialogs and pickers share one frame, window math, async settle helper
     and form opener, and the unused grouped action types are removed.
   priority: 2
   created_at: '2026-12-14'
-  plan_file: agent-work/plans/tidy-004.md
+  plan_file: agent-work/history/20261214_tidy-004_dialog_primitives.md
   depends_on:
   - tidy-002
+  completed_at: '2026-12-14'
 - id: tidy-005
   status: done
   title: Core validators
