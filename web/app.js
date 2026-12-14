@@ -277,6 +277,8 @@ function connect() {
       } else if (paneBinding(current) !== paneBinding(selected)) readDetail = true;
     }
     void closeSpentNotifications();
+    // Checked on every snapshot, so a held request that goes and comes back while hidden still lets go.
+    paneRequest();
     if (document.hidden) {
       // A background tab draws nothing and starts no reads. When shown it draws the latest snapshot, and the
       // visibility handler reads the open view again.
