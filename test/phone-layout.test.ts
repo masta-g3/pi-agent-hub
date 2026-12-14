@@ -47,9 +47,9 @@ test("phone metadata shows the plain step instead of a grid", () => {
     assert.ok(!lines.some(line => /PL\s+EX/.test(line)));
     for (const session of sessions) {
       const index = titleIndex(layout, session.id);
-      // Every roster title row, the selected one included, ends with its own step short.
-      const short = steps[session.workflow!.activeIndex]!.short;
-      assert.ok(lines[index]!.trimEnd().endsWith(` ${short}`), `${width}:\n${lines[index]}`);
+      const step = steps[session.workflow!.activeIndex]!;
+      assert.ok(!lines[index]!.trimEnd().endsWith(` ${step.short}`), `${width}:\n${lines[index]}`);
+      assert.notDeepEqual(layout.rowTargets[index + 1], { kind: "session-continuation", id: session.id });
     }
     // The docked card names the selected session's step in words.
     const rule = lines.findIndex((line, row) => row > 0 && /^─{20,}$/u.test(line.trim()));

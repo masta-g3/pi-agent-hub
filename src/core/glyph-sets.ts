@@ -73,7 +73,7 @@ export const nerdIcons = {
   tiers: { "needs-you": "\u{F476}", health: "\u{F469}", new: "\u{F51B}", active: "\u{F500}", quiet: "\u{F4EE}", archived: "\u{F411}" },
   /** Request and error labels get a blank slot: the row's state icon already shows them. */
   fields: {
-    ASK: " ", RDY: " ", BLK: " ", ERR: " ", GOAL: "\u{F4DE}", TASK: "\u{F4A0}",
+    ASK: " ", RDY: " ", BLK: " ", ERR: " ", READY: " ", BLOCKED: " ", ERROR: " ", GOAL: "\u{F4DE}", TASK: "\u{F4A0}",
     DOING: "\u{F427}", DONE: "\u{F42E}", NEXT: "\u{F432}", WHERE: "\u{F450}", NOW: "\u{F0E7}", LOG: "\u{F464}",
     SUB: "\u{EBBA}", SAID: "\u{F41F}",
   } as Record<string, string>,

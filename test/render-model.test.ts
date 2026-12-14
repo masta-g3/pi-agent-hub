@@ -534,9 +534,9 @@ test("hidden child requests lead right-aligned parent signals and tier totals", 
     const target = collapsedLayout.rowTargets[index];
     return (target?.kind === "session" || target?.kind === "session-continuation") && target.id === "parent";
   });
-  // The module's title row ends with the hidden request, then the step short, then the age.
-  assert.match(collapsedModule[0] ?? "", /Parent ↳1\s+app\s+\?1  EX\s+8m$/, collapsedModule.join("\n"));
-  assert.match(collapsedModule[1] ?? "", /SUB\s+subagent/);
+  // The hidden request stays beside the age. The workflow names the running child's status line.
+  assert.match(collapsedModule[0] ?? "", /Parent ↳1\s+app\s+\?1\s+8m$/, collapsedModule.join("\n"));
+  assert.match(collapsedModule[1] ?? "", /EXECUTE\s+subagent/);
   // The card pane repeats the hidden request on its metadata line and carries the WHERE rail.
   assert.match(cardRowsOf(collapsedLayout).join("\n"), /Parent ↳1  app\s+8m\n[^\n]*\?1\s*\n[\s\S]*WHERE {4}PL✓ EX◉ RV· RF· CM·/);
 
@@ -565,7 +565,7 @@ const FOCUSED_WORKFLOW = {
   activeMode: { id: "focus", short: "FOC", label: "Focus", detail: "turn 4" },
 };
 
-test("active workflow mode replaces the Execute short in rows and workspace workflow", () => {
+test("active workflow mode stays on the title while the status names Execute", () => {
   const focused = { ...session("focus", "agents", "waiting"), workflow: FOCUSED_WORKFLOW };
   const model = buildRenderModel({ sessions: [focused], selectedId: "focus", width: 110, now: 1_000 });
   assert.equal(model.selected?.workflow?.activeMode?.short, "FOC");
@@ -575,7 +575,6 @@ test("active workflow mode replaces the Execute short in rows and workspace work
     const target = rendered.rowTargets[index];
     return (target?.kind === "session" || target?.kind === "session-continuation") && target.id === "focus";
   }).join("\n");
-  // The roster's title row carries the mode short in place of the step short.
   assert.match(parentRow, /focus\s+agents\s+FOC$/);
   // The card names its steps, then the mode, on its WHERE line.
   assert.match(cardRowsOf(rendered).join("\n"), /WHERE {4}PL✓ EX◉ RV· RF· CM· {2}FOC/);
@@ -735,14 +734,14 @@ test("project rows show group lifecycle workflow and age metadata by priority", 
   const row = (title: string) => roster.find((line) => new RegExp(`\\b${title}\\b`).test(line)) ?? "";
   const rendered = layout.lines.map(stripAnsi).join("\n");
 
-  // Module title rows end with the step short (or the mode short), then their age.
-  for (const title of ["running", "waiting"]) assert.match(row(title), /\bEX  14m$/, title);
+  for (const title of ["running", "waiting"]) assert.match(row(title), /default +14m$/, title);
   assert.match(row("focused"), /\bFOC  14m$/);
   assert.match(row("idle"), /14m$/);
   assert.doesNotMatch(row("idle"), /\bEX\b|FOC/);
   // Only the selected session's card names its steps on its WHERE line.
   assert.match(cardRowsOf(layout).join("\n"), /WHERE {4}PL✓ EX◉ RV· RF· CM·/);
-  assert.doesNotMatch(roster.join("\n"), /WHERE|◉/);
+  assert.doesNotMatch(roster.join("\n"), /WHERE|\bEX\b/);
+  assert.match(roster.join("\n"), /EXECUTE +◉/);
   assert.match(row("backlog"), /backlog$/);
   assert.match(rendered, /default/);
 });
@@ -2167,8 +2166,8 @@ test("generic attention is gated to waiting/idle and stays searchable on its own
   assert.doesNotMatch(output, /⚑ (?:● )?\[agents\] running|! (?:- )?\[agents\] stopped/);
 
   const projectCompact = renderSessions(buildRenderModel({ sessions, grouping: "project", width: 80 }), darkTheme).lines.map(stripAnsi).join("\n");
-  assert.match(projectCompact, /⚑ Ready for review +EX\s+ready · agents/);
-  assert.match(projectCompact, /\? Choose rollout order +EX\s+▌ +question · agents/);
+  assert.match(projectCompact, /⚑ Ready for review\s+ready · agents/);
+  assert.match(projectCompact, /\? Choose rollout order\s+▌ +question · agents/);
   assert.doesNotMatch(projectCompact, /Must stay hidden/);
 
   const parent = { ...session("parent", "agents", "waiting"), workflow: WORKFLOW };

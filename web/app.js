@@ -4,7 +4,7 @@ import { settleSent, splitPrompt } from "/chat.js";
 import { renderMarkdown } from "/markdown.js";
 import { skillMatches, toSkillCommand } from "/skill-reply.js";
 // The dashboard's glyph tables: the page always draws the Nerd Font set, from its bundled font.
-import { nerd, webIcons } from "/glyph-sets.js";
+import { nerd, nerdIcons, webIcons } from "/glyph-sets.js";
 
 const STALE_MS = 10_000;
 const DETAIL_POLL_MS = 1_500;
@@ -929,7 +929,7 @@ function questionCount(session) {
  * A list row as keyed parts: each key covers everything its part reads, so an unchanged part keeps its node.
  * `micro` is the subagents' own `li`, a sibling of the row.
  */
-function rowParts(session, board, tier) {
+function rowParts(session, board, tier, preview = false) {
   const attention = session.attention;
   const fault = session.status === "error";
   const live = session.status === "running" || session.status === "starting";
@@ -951,7 +951,8 @@ function rowParts(session, board, tier) {
   const compact = (tier === "quiet" || tier === "archived") && !fault && session.line?.kind !== "stale";
   const proof = session.evidence;
   const cue = proof ? `${proof.kind === "file" ? "Review diff" : "Open site"} · ${proof.label}` : attention?.recommendation;
-  const main = () => h("a", { class: "row-main", href: board ? `#/s/${session.id}` : previewHref(session.id), "data-focus": `row:${session.id}`, "aria-current": open ? "page" : undefined, onclick: openFromList },
+  const main = () => h("a", { class: "row-main", href: board ? `#/s/${session.id}` : previewHref(session.id), "data-focus": `row:${session.id}`,
+    "aria-current": open ? "page" : undefined, "aria-details": preview ? "request-pane" : undefined, onclick: openFromList },
     outcome && h("div", { class: "status-line outcome" }, h("span", { class: "row-value text" },
       h("span", { class: "one-line" }, lineWord(LINE_WORDS[`request-${attention.kind}`][0], "request"), " ",
         h("span", { class: "line-text" }, attention.title || attention.text)))),
@@ -990,7 +991,7 @@ function rowParts(session, board, tier) {
     className: `row${plate ? " plate" : ""}${fault && !attention ? " fault" : ""}${attention?.kind === "ready" ? " ready" : ""}`,
     parts: [
       ["disclose", JSON.stringify([session.title, expanded, query]), children.length > 0 && disclose],
-      ["main", JSON.stringify([own, open, board, showGroup, underNew, compact, hidden, expanded]), main],
+      ["main", JSON.stringify([own, open, preview, board, showGroup, underNew, compact, hidden, expanded]), main],
       ["key", JSON.stringify([session.title, questions]), answer && (() => h("div", { class: "ask-keys" },
         h("button", { class: "answer-key", type: "button", "data-focus": `answer:${session.id}`, "aria-label": `Answer ${session.title}`, onclick: () => answerSession(session.id) }, h("span", { class: "key-face" }, "Answer")),
         questions > 1 && h("span", { class: "ask-count" }, `${questions} questions`)))],
@@ -1213,7 +1214,9 @@ function viewTabs(current) {
  * One icon of the bundled font, in the current color and hidden from assistive tech: its control carries the name.
  * CSS draws it from `data-icon`, so the control's own text never holds an icon character.
  */
-const icon = (name) => h("span", { class: "icon", "aria-hidden": "true", "data-icon": webIcons[name] });
+const glyphIcon = (glyph) => h("span", { class: "icon", "aria-hidden": "true", "data-icon": glyph });
+const icon = (name) => glyphIcon(webIcons[name]);
+const brand = () => [glyphIcon(nerdIcons.brand), "Hub"];
 
 /** Only where the list can sit beside the session. */
 function sideToggle() {
@@ -1327,14 +1330,19 @@ function fleetMeter(root, limits) {
   const quota = quotaChip(limits);
   if (!tiers.length && !filtering() && !quota) return undefined;
   const listed = new Map(tierSections().map((section) => [section.tier, section.sessions.length]));
+  // One tick per listed parent, scaled together when the busiest tier exceeds the meter.
+  const scale = Math.max(METER_CELLS, ...tiers.map(({ tier }) => listed.get(tier) ?? 0));
   const total = tiers.reduce((sum, tier) => sum + tier.sessions.length, 0);
   const shown = tiers.reduce((sum, tier) => sum + (listed.get(tier.tier) ?? 0), 0);
   return h("div", { class: "fleet-row" }, h("span", { class: "fleet", role: "group", "aria-label": "Fleet" }, tiers.map(({ tier }) => {
     const count = listed.get(tier) ?? 0;
-    const tone = FLEET_TONES[tier];
-    const face = [h("b", { class: tone }, String(count)), ` ${FLEET_WORDS[tier]}${tier === "health" && count > 1 ? "s" : ""}`];
+    if (!count) return undefined;
+    const cells = Math.max(1, Math.round(count * METER_CELLS / scale));
+    const face = [h("b", { class: FLEET_TONES[tier] }, String(count),
+      h("span", { class: "fleet-cells", "aria-hidden": "true" }, Array.from({ length: cells }, () => h("i")))),
+      ` ${FLEET_WORDS[tier]}${tier === "health" && count > 1 ? "s" : ""}`];
     // Grouped by repo there are no tier headings to jump to: the counts are a reading.
-    return !count ? undefined : state.byRepo ? h("span", { class: `fleet-group ${tier}` }, face)
+    return state.byRepo ? h("span", { class: `fleet-group ${tier}` }, face)
       : h("button", { class: `fleet-group ${tier}`, type: "button", "data-tier": tier, onclick: () => showTier(root, tier) }, face);
   })), shown < total ? h("span", { class: "fleet-count", role: "status" }, `${shown}/${total} · ${total - shown} hidden`) : undefined,
   (filtering() || state.byRepo) && h("span", { class: "filter-chips", role: "group", "aria-label": "Filters" }, filterChips()),
@@ -1362,7 +1370,7 @@ function syncListView(root) {
   const snapshot = state.snapshot;
   const band = h("header", { class: "band list-band" },
     h("div", { class: "band-row" },
-      h("h1", { class: "band-title" }, "Hub"),
+      h("h1", { class: "band-title brand" }, brand()),
       viewTabs("inbox"),
       h("span", { class: "band-fill" }),
       sideToggle(),
@@ -1395,7 +1403,7 @@ function syncListView(root) {
     if (tier.repo !== undefined) {
       // A repository's heading in the dashboard's words: its name and listed parents, how many ask, and hidden child requests.
       const asks = tier.sessions.filter((session) => session.attention).length;
-      parts.push([`head:${tier.tier}`, JSON.stringify([tier.repo, tier.sessions.length, asks, hidden]), () => h("h2", { class: "tier-head repo-head", "data-focus": `repo:${tier.tier}`, tabIndex: -1 }, tier.repo || "—", " ", h("span", { class: "tier-count" }, String(tier.sessions.length)),
+      parts.push([`head:${tier.tier}`, JSON.stringify([tier.repo, tier.sessions.length, asks, hidden]), () => h("h2", { class: "tier-head repo-head", "data-focus": `repo:${tier.tier}`, tabIndex: -1 }, glyphIcon(nerdIcons.group), tier.repo || "—", " ", h("span", { class: "tier-count" }, String(tier.sessions.length)),
         asks ? [sep(), h("span", { class: "tier-count request" }, `${asks} needs you`)] : undefined,
         hidden > 0 ? [sep(), childCue()] : undefined)]);
       parts.push([`rows:${tier.tier}`, "ul", () => h("ul")]);
@@ -1409,7 +1417,9 @@ function syncListView(root) {
     // As the dashboard's folded ACTIVE and QUIET headings: the unread sessions the fold hides.
     const unread = collapsed && (tier.tier === "active" || tier.tier === "quiet") ? tier.sessions.filter((session) => session.unread).length : 0;
     const total = tier.tier === "archived" && !filtering() && state.snapshot.archivedTotal || tier.sessions.length;
-    const label = () => [TIER_HEADINGS[tier.tier], h("span", { class: `tier-count${tone ? ` ${tone}` : ""}` }, String(total)),
+    const mark = nerdIcons.tiers[tier.tier];
+    const label = () => [h("span", { class: "tier-name" }, mark && glyphIcon(mark), TIER_HEADINGS[tier.tier]),
+      h("span", { class: `tier-count${tone ? ` ${tone}` : ""}` }, String(total)),
       total > tier.sessions.length && !collapsed && h("span", { class: "muted" }, `Latest ${tier.sessions.length}`),
       hidden > 0 ? [sep(), childCue()] : undefined, unread > 0 ? [sep(), h("span", { class: "tier-count request" }, `${nerd.waiting} ${unread} unread`)] : undefined];
     parts.push([`head:${tier.tier}`, JSON.stringify([collapsible, collapsed, total, tier.sessions.length, hidden, unread]), collapsible
@@ -1424,9 +1434,11 @@ function syncListView(root) {
   }
   sync(list, parts);
   const rebuilt = [];
+  // A preview belongs to the request held in the pane, not necessarily the first row or an open conversation.
+  const previewId = paneRequest()?.id;
   for (const tier of groups) {
     const ul = list.hubParts.get(`rows:${tier.tier}`).el;
-    const shown = tier.sessions.map((session) => rowParts(session, false, tier.tier));
+    const shown = tier.sessions.map((session) => rowParts(session, false, tier.tier, session.id === previewId));
     // A row's node is its session's for as long as it stays in this section; its parts patch inside it.
     sync(ul, shown.flatMap((row, index) => [[`row:${tier.sessions[index].id}`, "li", () => h("li")], row.micro]));
     shown.forEach((row, index) => {
@@ -1518,8 +1530,10 @@ function questionForm(session, request, requestId) {
     const page = Math.max(0, Math.min(count - 1, to));
     if (page === (form.page ?? 0)) { focusChoice(); return; }
     form.page = page;
+    // Next and Back explicitly ask for a new prompt, even after scrolling through a long answer.
+    if (state.chat) state.chat.following = true;
     render(false);
-    focusChoiceOf(base, page);
+    focusChoiceOf(base, page, true);
   };
   const send = async () => {
     const sent = await sendAnswers(session, request, requestId);
@@ -1578,7 +1592,7 @@ function questionForm(session, request, requestId) {
     count > 1 && progress, submit);
   root = h("div", { class: "qform", "data-answer": "", onkeydown: keys },
     h("section", { class: "question", "data-question": String(at) },
-      h("div", { class: "q-head" },
+      h("div", { class: "q-head", tabIndex: -1 },
         count > 1 && marks,
         h("span", { class: "label q-pos" }, count > 1 ? `Question ${at + 1} of ${count} · ${question.header}` : question.header),
         count > 1 && tally),
@@ -1612,10 +1626,19 @@ function questionForm(session, request, requestId) {
   return root;
 }
 
-/** A form page's choice, or its first option, takes focus. */
-function focusChoiceOf(base, page) {
-  const all = [...document.querySelector(`[data-focus="${CSS.escape(`opt:${base}:${page}`)}"]`)?.closest(".question")?.querySelectorAll(".option input") ?? []];
-  (all.find((input) => input.checked) ?? all[0])?.focus();
+/** On Answer or a page change, don't scroll past a long prompt to focus an option below the dock. */
+function focusChoiceOf(base, page, showPrompt = false) {
+  const question = document.querySelector(`[data-focus="${CSS.escape(`opt:${base}:${page}`)}"]`)?.closest(".question");
+  const choice = question?.querySelector(".option input:checked") ?? question?.querySelector(".option input");
+  if (!choice) return;
+  if (!showPrompt) { choice.focus(); return; }
+  const top = app.querySelector(".band").getBoundingClientRect().bottom;
+  const bottom = app.querySelector(".dock")?.getBoundingClientRect().top ?? innerHeight;
+  const offset = question.getBoundingClientRect().top - top;
+  const head = question.querySelector(".q-head");
+  if (offset < 0 || head.getBoundingClientRect().bottom > bottom) window.scrollBy(0, offset);
+  const target = choice.getBoundingClientRect().bottom <= bottom ? choice : head;
+  target.focus({ preventScroll: true });
 }
 
 /** The part key of a form: the questionnaire, the page shown, an open note, and whether a write holds it. */
@@ -2007,6 +2030,7 @@ function syncDockBar(dock, body, session, open) {
     ["next", String(others), phone && others > 0 && (() => h("button", { class: "btn next-key", type: "button", "aria-label": `Next request, ${others} waiting`, title: "Next request (])", onclick: openNextRequest }, `Next · ${others}`))],
   ]);
   dock.hubParts.get("bar").el.hidden = !mode && !(phone && others > 0);
+  if (docked) document.documentElement.style.setProperty("--dock-h", `${dock.offsetHeight}px`);
 }
 
 /**
@@ -2164,14 +2188,24 @@ function followTranscript(body) {
   const reveal = state.reveal;
   state.reveal = undefined;
   const height = document.documentElement.scrollHeight;
-  if (height === shownHeight) return;
+  // Start a long question at its prompt, but don't return there when the dock changes height.
+  const form = body.querySelector(".block .qform");
+  const question = form && `${form.dataset.tool}:${form.hubPage}`;
+  const entering = question !== body.hubQuestion;
+  body.hubQuestion = question;
+  if (height === shownHeight && !entering) return;
   shownHeight = height;
   if (!chat?.following) return;
-  const first = reveal && body.hubParts.get(body.hubFolds?.get(reveal) ?? `t:${reveal}`)?.el;
+  // Keep a neighbouring request heading intact. Long recommendations above a form must not push it off screen.
+  const prompt = entering && form && (form.matches(".block-head + .qform") ? form.parentElement : form);
+  // A pending question replaces its conversation item, so the form is its reveal target.
+  const first = prompt || (reveal && body.hubParts.get(body.hubFolds?.get(reveal) ?? `t:${reveal}`)?.el);
   if (!first) { scrollToEnd(); return; }
   // A message taller than the screen starts under the band; a short one ends the page.
   const band = app.querySelector(".band").getBoundingClientRect().bottom;
   window.scrollTo(0, Math.min(first.getBoundingClientRect().top + window.scrollY - band, height - window.innerHeight));
+  // On a direct link the font or viewport can settle before the browser delivers the scroll event.
+  if (first === prompt && fromEnd() > 0) chat.following = false;
 }
 
 function goToEnd() {
@@ -3528,7 +3562,7 @@ function viewBand(view, extra) {
   return h("header", { class: "band view-band" }, h("div", { class: "band-row" },
     view === "usage" && close("back"),
     // The tabs name the view; the heading names the app, as the list's band does.
-    h("h1", { class: "band-name" }, "Hub", h("span", { class: "sr" }, ` · ${VIEW_TITLES[view]}`)),
+    h("h1", { class: "band-name brand" }, brand(), h("span", { class: "sr" }, ` · ${VIEW_TITLES[view]}`)),
     viewTabs(view),
     extra,
     h("button", { class: "icon-btn find", type: "button", "aria-label": "Search", title: `All actions (${MOD}K)`, onclick: () => openPalette() }, icon("search")),
@@ -3544,8 +3578,11 @@ function renderView(view) {
     fitRows(app.hubParts.get("board").el);
   } else {
     const entry = state.usage;
+    const chart = app.querySelector(".usage-bars input");
+    const focused = chart === document.activeElement;
     sync(app, [["band", JSON.stringify([state.stale, view, entry.period, pad.matches]), () => viewBand("usage", periodKeys(entry))],
-      ["usage", JSON.stringify([entry.period, entry.data ?? null, state.readFail?.id === "usage" ? state.readFail.text : ""]), () => usageView(entry)]]);
+      ["usage", JSON.stringify([entry.period, entry.data ?? null, state.readFail?.id === "usage" ? state.readFail.text : ""]), () => usageView(entry, chart?.dataset.bucket)]]);
+    if (focused && !chart.isConnected) app.querySelector(".usage-bars input")?.focus({ preventScroll: true });
   }
 }
 
@@ -3571,7 +3608,7 @@ function boardView() {
       h("h2", { class: "lane-head" }, lane.short && h("span", { class: "lane-name mono", title, "aria-label": title }, lane.short),
         h("span", { class: `lane-title${lane.short ? " has-short" : ""}` }, title), " ", h("span", { class: "tier-count" }, count)),
       [...groups].map(([group, items]) => [
-        group ? h("p", { class: "gsub" }, group) : undefined,
+        group ? h("p", { class: "gsub" }, glyphIcon(nerdIcons.group), group) : undefined,
         h("ul", {}, items.map((card) => listRow(card, lane.key === "other-active" ? "unnamed" : true))),
       ]));
   }));
@@ -3612,8 +3649,43 @@ const clockTime = (at) => new Intl.DateTimeFormat("en", { ...(at - Date.now() > 
 
 const dollars = (n) => `$${n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
+/** One focus stop for the whole strip, with native range keys and a reading under the pointer. */
+function spendChart({ buckets, period }, selected) {
+  const max = Math.max(0, ...buckets.map((bucket) => bucket.cost));
+  const label = (key) => period === "24h" ? new Date(Number(key)).toLocaleString("en", { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false }) : key;
+  const bars = buckets.map(({ key, endKey, cost }) => {
+    const dates = `${label(key)}${endKey ? `–${label(endKey)}` : ""}`;
+    const height = max ? Math.max(cost > 0 ? 1 : 0, Math.round(cost / max * METER_CELLS)) : 0;
+    return h("i", { class: `h${height}`, title: `${period === "all" ? "Week of " : ""}${dates} · ${dollars(cost)}` });
+  });
+  const reading = h("span", { class: "spend-reading" });
+  let current;
+  const select = (index, date = buckets[index].key) => {
+    if (bars[index] === current) return;
+    current?.classList.remove("current");
+    current = bars[index];
+    current.classList.add("current");
+    reading.textContent = current.title;
+    slider.value = String(index);
+    // The last bar follows the clock; an older reading follows its date as the window rolls forward.
+    slider.dataset.bucket = index === bars.length - 1 ? "" : date;
+    slider.setAttribute("aria-valuetext", current.title);
+  };
+  const slider = h("input", { type: "range", min: 0, max: bars.length - 1, "aria-label": "Spend", disabled: bars.length === 1,
+    oninput: () => select(slider.valueAsNumber),
+    onpointermove: (event) => {
+      if (event.pointerType === "mouse" && !event.buttons) select(Math.min(bars.length - 1, Math.floor(event.offsetX * bars.length / slider.clientWidth)));
+    } });
+  // Align the native slider's first and last stops with the bar centres, not the plot's outer edges.
+  slider.style.setProperty("--bucket-w", `${100 / bars.length}%`);
+  const kept = buckets.findIndex(({ key, endKey = key }) => key <= selected && selected <= endKey);
+  select(kept < 0 ? bars.length - 1 : kept, selected);
+  return h("div", { class: "spend-chart" }, h("div", { class: "usage-bars" }, bars, slider),
+    h("div", { class: "spend-axis" }, h("span", {}, label(buckets[0].key)), reading, h("span", {}, label(buckets.at(-1).endKey ?? buckets.at(-1).key))));
+}
+
 /** The dashboard's `u` as one column: Limits, Spend with one bar strip, Models, Projects, then when it was updated. */
-function usageView(entry) {
+function usageView(entry, selected) {
   const data = entry.data;
   const main = (...children) => h("main", { class: "usage" }, ...children);
   // A failed or slow read says why, with Retry, beside the data already shown.
@@ -3621,13 +3693,13 @@ function usageView(entry) {
   if (!data) return main(fail ?? h("p", { class: "notice" }, "Loading usage…"));
   if (!data.limits && !data.total) return main(h("p", { class: "notice" }, "No usage data. Install pi-accounts to publish it. ", h("a", { class: "link", href: CONFIG_USAGE, target: "_blank", rel: "noreferrer" }, "Usage snapshot")));
   const heading = (name, right) => h("h2", { class: "usage-head" }, h("span", {}, name), right);
-  const table = (cls, head, items) => h("table", { class: cls }, h("thead", {}, h("tr", {}, head.map((label, index) => h("th", { scope: "col", class: index ? "num" : undefined }, label)))),
-    h("tbody", {}, items.map((cells) => h("tr", {}, cells.map((cell, index) => index ? h("td", { class: "num" }, cell) : h("th", { scope: "row" }, cell))))));
+  const table = (cls, head, items) => h("div", { class: "usage-table" }, h("table", { class: cls },
+    h("thead", {}, h("tr", {}, head.map((label, index) => h("th", { scope: "col", class: index ? "num" : undefined }, label)))),
+    h("tbody", {}, items.map((cells) => h("tr", {}, cells.map((cell, index) => index ? h("td", { class: "num" }, cell) : h("th", { scope: "row" }, cell)))))));
   const cost = (value) => value === null ? "—" : dollars(value);
   const limits = data.limits ?? [];
   // Spend, Models and Projects only for the chosen period; Limits ignore it.
   const current = data.period === entry.period;
-  const max = Math.max(0, ...(data.buckets ?? []).map((bucket) => bucket.cost));
   return main(
     fail,
     limits.length ? [heading("Limits"), h("div", { class: "usage-limits" }, limits.map((account) => account.windows.length ? account.windows.map((window, index) => h("div", { class: `usage-limit${window.left <= QUOTA_LOW ? " low" : ""}` },
@@ -3640,9 +3712,7 @@ function usageView(entry) {
     data.total && !current && !fail ? h("p", { class: "notice" }, "Loading…") : undefined,
     data.total && current ? [
       heading("Spend", h("span", { class: "usage-spend-total" }, dollars(data.total.cost), data.total.savings !== undefined ? h("span", { class: "muted" }, ` · cache saved ${dollars(data.total.savings)}`) : undefined)),
-      // One strip of cells, one per bucket: no canvas, no inline style. Each cell's height is one of eight steps.
-      h("div", { class: "usage-bars", role: "img", "aria-label": `${data.buckets.length} ${data.period === "24h" ? "hours" : data.period === "all" ? "weeks" : "days"}` },
-        data.buckets.map((bucket) => h("i", { class: `h${max ? Math.max(bucket.cost > 0 ? 1 : 0, Math.round(bucket.cost / max * METER_CELLS)) : 0}`, title: `${bucket.key}${bucket.endKey ? `–${bucket.endKey}` : ""} · ${dollars(bucket.cost)}` }))),
+      data.buckets.length > 0 && spendChart(data, selected),
       heading("Models"),
       data.models.length ? table("usage-models", ["", "messages", "input", "output", "cache", "cost"], data.models.map((row) => [row.name, String(row.messages), tokenCount(row.input), tokenCount(row.output), tokenCount(row.cache), cost(row.cost)]))
         : h("p", { class: "notice" }, "No usage in this period."),
@@ -3732,7 +3802,7 @@ function syncPreview(root, session, data, { passive = false, error } = {}) {
         h("span", { class: "ro-seg ro-state" }, h("span", { class: `ro-glyph is-${stateTone(session)}`, "aria-hidden": "true" }, attention ? KIND_GLYPHS[attention.kind] : STATUS_GLYPHS[session.status]), stateWord(session)),
         session.contextUse && h("span", { class: "ro-seg ro-ctx" }, h("span", { class: "ro-label" }, "CTX"), h("span", { class: "count" }, `${session.contextUse.percent}%`)),
         session.modelTag && h("span", { class: "ro-model quiet mono" }, session.modelTag)))],
-    ["body", paneBinding(session), () => h("main", { class: "detail preview-body", onfocusin: hold, oninput: hold, onchange: hold })],
+    ["body", paneBinding(session), () => h("main", { class: "detail preview-body", id: "request-pane", onfocusin: hold, oninput: hold, onchange: hold })],
     ["dock", paneBinding(session), () => { const dock = h("footer", { class: "dock preview-dock", onpointerdown: keepDockFocus, onfocusin: hold, oninput: hold, onchange: hold }); dock.hubStrip = chipStrip(); return dock; }],
   ]);
   const body = root.hubParts.get("body").el;
@@ -3755,12 +3825,14 @@ function syncPreview(root, session, data, { passive = false, error } = {}) {
       h("button", { class: "btn conversation-key", type: "button", onclick: () => openSession(session.id) }, "Conversation"))],
   ]);
   if (request?.parts.length) sync(body.hubParts.get("request").el, request.parts);
+  const dock = root.hubParts.get("dock").el;
+  document.documentElement.style.setProperty("--band-h", `${root.hubParts.get("head").el.offsetHeight}px`);
+  syncSessionDock(dock, body, session, { interaction, unavailable: data?.unavailable, open, blocked, passive, loading: !data });
   if (state.answerFocus === session.id && data) {
     state.answerFocus = undefined;
-    body.querySelector(".block .option input")?.focus();
+    const form = body.querySelector(".block .qform");
+    if (form) focusChoiceOf(`${session.id}:${form.dataset.tool}`, form.hubPage, true);
   }
-  const dock = root.hubParts.get("dock").el;
-  syncSessionDock(dock, body, session, { interaction, unavailable: data?.unavailable, open, blocked, passive, loading: !data });
   if (!passive) renderCardSheet();
 }
 
@@ -4307,11 +4379,11 @@ function readingAnchor() {
   return el && { el, offset: el.getBoundingClientRect().top - band };
 }
 let anchor;
-let stageWidth = 0;
+const stage = document.getElementById("stage");
+let stageWidth = stage.clientWidth;
 let restoring = false;
 // The chat's width changes with the window, the list and the margin; the reader keeps the message they were reading.
 new ResizeObserver(() => {
-  const stage = document.getElementById("stage");
   const kept = anchor;
   const placed = placedCard();
   if (placed && placed.hubMargin !== inMargin(placed)) render(false);
@@ -4325,7 +4397,7 @@ new ResizeObserver(() => {
   const band = app.querySelector(".band")?.getBoundingClientRect().bottom ?? 0;
   window.scrollBy(0, kept.el.getBoundingClientRect().top - band - kept.offset);
   requestAnimationFrame(() => { restoring = false; anchor = readingAnchor(); });
-}).observe(document.getElementById("stage"));
+}).observe(stage);
 window.addEventListener("scroll", () => { if (!restoring) anchor = readingAnchor(); }, { passive: true });
 
 // Single keys follow the terminal dashboard where it has the same action: j k / : ] n p > V a A B U R g r f F d z i ?
@@ -4343,7 +4415,7 @@ document.addEventListener("keydown", (event) => {
   if (mod && !event.shiftKey && key === "b" && roomy.matches) { event.preventDefault(); toggleSide(); return; }
   if (event.metaKey || event.ctrlKey || event.repeat) return;
   const el = event.target;
-  if (el instanceof HTMLElement && (el.matches("input, textarea, select") || el.isContentEditable)) {
+  if (el instanceof HTMLElement && (el.matches("input:not([type=range]), textarea, select") || el.isContentEditable)) {
     if (event.key === "Escape" && el.isConnected) el.blur();
     return;
   }
@@ -4387,7 +4459,8 @@ setInterval(() => {
 window.addEventListener("scroll", () => {
   const chat = state.chat;
   if (!chat || !route()) return;
-  const following = fromEnd() <= FOLLOW_PX;
+  // A prompt can sit just inside the normal follow margin. A font reflow must not pull it under the band.
+  const following = fromEnd() <= (app.hubParts?.get("body")?.el.hubQuestion ? 1 : FOLLOW_PX);
   if (following === chat.following) return;
   chat.following = following;
   // The reader came back to the end by hand.

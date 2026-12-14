@@ -476,7 +476,7 @@ test("unselected requests use outcome, identity and one cue, then collapse to id
   assert.ok(selected.some((line) => /→ Run reflect next/.test(line)), selected.join("\n"))
 });
 
-test("unselected active modules show their step's nodes under its name, and the step short only without them", () => {
+test("unselected active modules name the workflow below the title with or without nodes", () => {
   for (const width of [60, 100, 160]) {
     const rendered = render([session("selected"), { ...rich, id: "busy" }], { width, height: 40 });
     const card = cardLines(rendered, "busy");
@@ -485,8 +485,8 @@ test("unselected active modules show their step's nodes under its name, and the 
     assert.doesNotMatch(titleLine(rendered, "busy"), / EX$/);
   }
   const idle = render([session("selected"), session("plain", { workflow })]);
-  assert.deepEqual(cardLines(idle, "plain"), [], "a step without a lens has no status line");
-  assert.match(titleLine(idle, "plain"), /Session plain +cards +EX$/);
+  assert.match(cardLines(idle, "plain")[0]!, /EXECUTE +◉/);
+  assert.doesNotMatch(titleLine(idle, "plain"), / EX$/);
 });
 
 test("unselected health modules show their error reason", () => {
@@ -494,8 +494,8 @@ test("unselected health modules show their error reason", () => {
   const rendered = renderSessions(buildRenderModel({ sessions: [session("selected"), broken], selectedId: "selected", width: 120, height: 40, now: NOW, guidanceHidden: true }), darkTheme);
   const index = rendered.rowTargets.findIndex((target) => target?.kind === "session" && target.id === "broken");
   const detail = rendered.lines[index + 1]!;
-  assert.match(stripAnsi(detail), /ERR {6}MCP pool failed to start/);
-  assert.ok(detail.includes(styleToken(darkTheme, "error", "ERR")));
+  assert.match(stripAnsi(detail), /ERROR {4}MCP pool failed to start/);
+  assert.ok(detail.includes(styleToken(darkTheme, "error", "ERROR")));
 });
 
 test("quiet modules show where a paused agent stopped", () => {
@@ -503,7 +503,7 @@ test("quiet modules show where a paused agent stopped", () => {
   const rendered = render([session("selected", { status: "idle" }), quiet], { width: 160 });
   const card = cardLines(rendered, "quiet");
   assert.deepEqual(card, []);
-  assert.match(titleLine(rendered, "quiet"), /cards +EX +now$/);
+  assert.match(titleLine(rendered, "quiet"), /cards +now$/);
   // Selected, the card carries the WHERE line and the step's nodes.
   const selected = cardLines(render([quiet, session("other", { status: "idle" })], { width: 160 }), "quiet");
   assert.ok(selected.some((line) => /WHERE {4}PL✓ EX◉ RV· {2}▰{3}▱{5} 3\/8$/.test(line)), selected.join("\n"));

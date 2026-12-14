@@ -41,19 +41,17 @@ function paneText(layout: SessionsLayout): string {
 for (const width of [120, 160]) {
   for (const fleetGrouping of ["status", "repo"] as const) {
     test(`30 parents fit as one-line modules beside the side pane at ${width} in ${fleetGrouping}`, () => {
-      const layout = render(fleet(30), { width, fleetGrouping, height: 46 });
+      const layout = render(fleet(30), { width, fleetGrouping, height: 35 });
       assert.equal(layout.rowTargets.filter((target) => target?.kind === "session").length, 30);
-      // The selected card sits beside the list; its rows are not list targets. Only s0 has a task, which its
-      // quiet status line names at every width.
+      // One status line fits. The card's rows are not list targets.
       for (let index = 1; index < 30; index += 1) assert.equal(continuations(layout, `s${index}`), 0);
       assert.equal(continuations(layout, "s0"), 1);
       assert.equal(layout.listScrollTop, 0);
       assert.doesNotMatch(layout.lines.map(stripAnsi).join("\n"), /[↑↓] \d+ more|─{20,}$/m);
       const row = columns(layout, titleIndex(layout, "s1")).roster;
       assert.match(row, /Task 1 {3}core/);
-      // Module title rows end with the step short and the age; the grid lives in the card's WHERE.
-      assert.match(row, /EX {2}23m$/);
-      assert.doesNotMatch(row, /◉/);
+      assert.match(row, /23m$/);
+      assert.doesNotMatch(row, /EX|◉/);
       assert.match(paneText(layout), /Task 0[^]*Keep the selected card rich[^]*PL✓ EX◉ RV·/);
       assert.ok(layout.lines.every((line) => visibleWidth(line) <= width));
       assert.ok(layout.lines[titleIndex(layout, "s1")]!.includes(styleToken(darkTheme, "muted", "core")));
@@ -63,11 +61,11 @@ for (const width of [120, 160]) {
 
 for (const width of [160]) {
   for (const fleetGrouping of ["status", "repo"] as const) {
-    test(`mixed dense rows end with their step and one age column at ${width} in ${fleetGrouping}`, () => {
+    test(`mixed dense rows share one age column without step shorts at ${width} in ${fleetGrouping}`, () => {
       const sessions = fleet(30);
       sessions[2] = { ...sessions[2]!, workflow: undefined, group: "tools", lastActivityAt: NOW - 7 * 60_000 };
       sessions[3] = { ...sessions[3]!, workflow: { ...workflow, activeIndex: 0, steps: [{ id: "other", short: "OT" }] } };
-      // A short window forces the dense rung, whose rows share one grid.
+      // A short window forces the dense rung.
       const layout = render(sessions, { width, fleetGrouping, height: 20 });
       const withWorkflow = columns(layout, titleIndex(layout, "s1")).roster;
       const withoutWorkflow = columns(layout, titleIndex(layout, "s2")).roster;
@@ -78,9 +76,8 @@ for (const width of [160]) {
       assert.equal(ageEnd, layout.listWidth);
       assert.equal(withoutWorkflow.indexOf("7m") + 2, ageEnd);
       assert.equal(otherWorkflow.indexOf("23m") + 3, ageEnd);
-      // Each row names its own step before the age, whatever its pipeline; a row without workflow names none.
-      assert.match(withWorkflow, /core.* EX  23m$/);
-      assert.match(otherWorkflow, / OT  23m$/);
+      assert.match(withWorkflow, /core( WORKING)? +23m$/);
+      assert.match(otherWorkflow, /core( WORKING)? +23m$/);
       assert.match(withoutWorkflow, /tools( WORKING)?\s+ 7m$/);
       assert.equal(continuations(layout, "s2"), 0);
       assert.ok(layout.lines.every(line => visibleWidth(line) <= width));
@@ -94,10 +91,10 @@ test("eight parents keep their activity line when every neighbor fits", () => {
   const layout = render(busy(8));
   // The selected module has no lens; its quiet status line names its task.
   assert.equal(continuations(layout, "s0"), 1);
-  // One DOING status line each; WHERE lives only in the card.
+  // The workflow names the activity line; WHERE lives only in the card.
   for (let index = 1; index < 8; index += 1) {
     assert.equal(continuations(layout, `s${index}`), 1);
-    assert.match(columns(layout, titleIndex(layout, `s${index}`) + 1).roster, new RegExp(`DOING {4}Working ${index}`));
+    assert.match(columns(layout, titleIndex(layout, `s${index}`) + 1).roster, new RegExp(`EXECUTE {2}Working ${index}`));
   }
   assert.doesNotMatch(layout.lines.map((_line, row) => columns(layout, row).roster).join("\n"), /WHERE|PL✓/);
 });
@@ -120,7 +117,7 @@ test("a dense row keeps its whole title and age; an over-long group is cut, then
   // A short window forces dense rows, whose tail carries group · age.
   const layout = render(sessions, { width: 80, height: 20 });
   const row = stripAnsi(layout.lines[titleIndex(layout, "s1")]!);
-  assert.match(row, /Readable title {3}a-very-long-group-label.*… EX  23m$/);
+  assert.match(row, /Readable title {3}a-very-long-group-label.*… 23m$/);
   assert.equal(visibleWidth(row), 80);
   const tight = stripAnsi(render(sessions, { width: 34, height: 20 }).lines[titleIndex(render(sessions, { width: 34, height: 20 }), "s1")]!);
   assert.match(tight, /Readable title/);
@@ -137,32 +134,32 @@ test("dense rows retain trailing worktree and new markers after the bold title",
   assert.match(row, /\u001b\[1m[^]*Task 1/);
 });
 
-test("a dense row names only its current step, however many steps the pipeline has", () => {
+test("a dense title omits the pipeline even when its step shorts are long", () => {
   const steps = Array.from({ length: 7 }, (_, index) => ({ id: `step-${index}`, short: index === 0 ? `STEP00000${index}` : `STEP00${index}`, label: `Step ${index}` }));
   const sessions = fleet(30).map((session) => ({ ...session, title: "Readable title", workflow: { ...workflow, steps } }));
   const layout = render(sessions, { width: 80, height: 36 });
   const row = stripAnsi(layout.lines[titleIndex(layout, "s1")]!);
-  assert.match(row, /Readable title {3}core +STEP001  23m$/);
+  assert.match(row, /Readable title {3}core +23m$/);
   // No tier heading lists the pipeline's steps; only the docked card's WHERE line does.
   assert.ok(!layout.lines.map(stripAnsi).some((line) => / ── /.test(line) && /STEP00/.test(line)));
 });
 
-test("below 80 columns modules name their step short instead of an over-wide grid", () => {
+test("below 80 columns modules name the step on their status line instead of an over-wide grid", () => {
   const steps = Array.from({ length: 6 }, (_, index) => ({ id: `step-${index}`, short: `STEP0${index}`, label: `Step ${index}` }));
   const sessions = fleet(8).map((session) => ({ ...session, title: "Readable title", workflow: { ...workflow, steps } }));
   const layout = render(sessions, { width: 61 });
   const index = titleIndex(layout, "s1");
   assert.match(stripAnsi(layout.lines[index]!), /Readable title/);
   assert.doesNotMatch(stripAnsi(layout.lines[index]!), /✓\s+◉\s+·|◉STEP|Step 1/);
-  // The title row carries the step short before the age; a session with no status has no second line.
-  assert.match(stripAnsi(layout.lines[index]!), /STEP01 {2}23m$/);
-  assert.deepEqual(layout.rowTargets[index + 1], { kind: "session", id: "s2" });
+  assert.match(stripAnsi(layout.lines[index]!), /core +23m$/);
+  assert.match(stripAnsi(layout.lines[index + 1]!), /STEP 1 +◉/);
+  assert.deepEqual(layout.rowTargets[index + 1], { kind: "session-continuation", id: "s1" });
 });
 
 for (const width of [120, 160]) {
   test(`dense row clicks select the exact session with a real workspace at ${width}`, () => {
     const controller = new SessionsController({ version: 1, sessions: fleet(30) });
-    const view = new SessionsView(controller, () => {}, { terminalRows: () => 46, now: () => NOW });
+    const view = new SessionsView(controller, () => {}, { terminalRows: () => 35, now: () => NOW });
     const rendered = view.render(width);
     const state = view as unknown as Pick<SessionsLayout, "rowTargets" | "listStartX">;
     assert.equal(state.rowTargets.filter((target) => target?.kind === "session").length, 30);
@@ -187,7 +184,7 @@ test("short windows keep the selected row one line, like its neighbors, and dock
     const index = titleIndex(layout, "s0");
     const lines = layout.lines.map(stripAnsi);
     assert.match(lines[index]!, /Readable title without repeated group/);
-    // Like every neighbor in a short window, the selected row is a single line with its progress.
+    // Like every neighbor in a short window, the selected row is a single title line.
     assert.notDeepEqual(layout.rowTargets[index + 1], { kind: "session-continuation", id: "s0" });
     const rule = lines.findIndex((line, row) => row > 0 && /^─{20,}$/u.test(line.trim()));
     assert.ok(rule > index, lines.join("\n"));

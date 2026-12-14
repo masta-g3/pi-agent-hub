@@ -30,12 +30,12 @@ test("the compiled glyph sets import nothing, so the phone can load them as they
   assert.match(compiled, /export const nerd\b/u);
 });
 
-test("the dashboard's glyph module exports the same names and the same tables as before the move", () => {
+test("the dashboard's glyph module exports the shared tables and stable code points", () => {
   assert.deepEqual(Object.keys(tui).sort(), ["ascii", "glyphs", "icons", "meterCell", "modelIcons", "nerd", "nerdIcons", "nerdModelIcons", "qrBlocks", "unicode", "worktreeGlyph"]);
-  // Pinned on main before the tables moved: not one character the terminal draws may change.
+  // The sidebar's full request and error labels reserve the same blank icon slot as the card.
   assert.deepEqual(
     { unicode: digest(tui.unicode), ascii: digest(tui.ascii), nerd: digest(tui.nerd), nerdModelIcons: digest(tui.nerdModelIcons), nerdIcons: digest(tui.nerdIcons) },
-    { unicode: "97d248bcc48c8d31", ascii: "523a5423dcbec52d", nerd: "172f3c1267384aeb", nerdModelIcons: "f0abe69e1eebfe4e", nerdIcons: "9d3f0f5a78db12e3" },
+    { unicode: "97d248bcc48c8d31", ascii: "523a5423dcbec52d", nerd: "172f3c1267384aeb", nerdModelIcons: "f0abe69e1eebfe4e", nerdIcons: "1ad0d3bbcc29ccdf" },
   );
   for (const name of ["unicode", "ascii", "nerd", "nerdModelIcons", "nerdIcons"] as const) assert.equal(tui[name], sets[name], `${name} is the one table`);
 });

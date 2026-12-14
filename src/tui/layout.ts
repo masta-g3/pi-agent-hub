@@ -328,21 +328,16 @@ export function renderSessions(model: RenderModel, theme?: SessionsTheme): Sessi
   };
 }
 
-/** A title row leaves its step short to the stepper line under it; when windowing dropped that line, the short returns. */
+/** Keep identity and the problem ticket when windowing drops their continuation. */
 function restoreRowTitles(list: ListWindow): ListWindow {
   const lines = list.lines.map((line, index) => {
-    const title = list.lineMeta[index]?.titleWithStep;
+    const title = list.lineMeta[index]?.titleWithException;
     const target = list.targets[index];
     if (target?.kind !== "session") return line;
     const identity = list.lineMeta[index]?.identityTitle;
     const next = list.targets[index + 1];
     if (identity && (next?.kind !== "session-continuation" || next.id !== target.id)) return identity;
-    if (!title) return line;
-    for (let next = index + 1; ; next += 1) {
-      const continuation = list.targets[next];
-      if (continuation?.kind !== "session-continuation" || continuation.id !== target.id) return title;
-      if (list.lineMeta[next]?.stepper) return line;
-    }
+    return title && !list.lineMeta[index + 1]?.runLine ? title : line;
   });
   return { ...list, lines };
 }
@@ -900,10 +895,8 @@ interface SessionLineMeta {
   tier?: CockpitTier;
   richTree: boolean;
   treeEnd: boolean;
-  /** This row is a module's stepper line, which names the workflow step. */
-  stepper?: true;
-  /** A title row drawn without its step short: the same row with it, for when windowing drops the stepper line. */
-  titleWithStep?: string;
+  runLine?: true;
+  titleWithException?: string;
   identityTitle?: string;
 }
 
@@ -1031,8 +1024,7 @@ function renderSessionList(model: RenderModel, width: number, styles: LayoutStyl
     const cell = board ? fleetWorkflowCell(session, rowStyles, gridWorkflow, gridGap) : undefined;
     const rowStart = lines.length;
     const oneLine = shortRows || dense || (model.compactRows && !model.pinMode);
-    // Detail lines start under the state glyph. A module's status line is fitted before its title, because
-    // a stepper line names the workflow step and the title then leaves the step short out.
+    // Detail lines start under the state glyph.
     const detailIndent = gutterColumn ? 5 : 4;
     const plated = rowStyles !== styles;
     const rosterOptions = { cue: rung === "full", receipt: !model.pinMode };
@@ -1042,15 +1034,15 @@ function renderSessionList(model: RenderModel, width: number, styles: LayoutStyl
       : board && activeParent(session) && !model.compactRows ? boardCardLines(session, Math.max(1, width - (gutterColumn ? 3 : 2)), rowStyles, model.width) : [];
     const rowOptions = { board, repoMode: model.fleetGrouping === "repo" && !board, terminalWidth: model.width, childLast: lastChild(session, siblings), gutterColumn, module, workflowCell: cell };
     const titleRow = (options: SessionRowOptions) => memoRow(styles, session, ["row", width, plated, options], () => renderSessionRow(session, width, rowStyles, options));
-    const stepped = details.some((detail) => detail.stepper);
+    const runLine = details[0]?.runLine;
     const outcome = Boolean(module && session.attention && details.length);
-    pushLine(titleRow({ ...rowOptions, stepNamed: stepped, outcome }), { kind: "session", id: session.id }, session);
-    if (stepped) lineMeta[lines.length - 1]!.titleWithStep = titleRow(rowOptions);
+    pushLine(titleRow({ ...rowOptions, runLine, outcome }), { kind: "session", id: session.id }, session);
+    if (runLine && session.run?.exception) lineMeta[lines.length - 1]!.titleWithException = titleRow(rowOptions);
     if (outcome) lineMeta[lines.length - 1]!.identityTitle = titleRow(rowOptions);
     contextIndexes.set(lines.length - 1, context);
     for (const detail of details) {
       pushLine(`${module ? " ".repeat(detailIndent) : styles.border(gutterColumn ? "   " : "  ")}${detail.line}`, { kind: "session-continuation", id: session.id }, session);
-      if (detail.stepper) lineMeta[lines.length - 1]!.stepper = true;
+      if (detail.runLine) lineMeta[lines.length - 1]!.runLine = true;
       continuationPriorities.set(lines.length - 1, detail.priority);
     }
     if (docked && !model.pinMode && session.selected) {
@@ -1935,25 +1927,21 @@ function rowRightAdornment(session: RenderSession, styles: LayoutStyles, board: 
   return [join([hidden, backlog]), hidden, backlog].find(fits) ?? "";
 }
 
-/**
- * A module's title row ends with its hidden child requests, model, step and age; the model fills only spare
- * room. When the stepper line under it names the step, the step short is left out; an active mode stays.
- */
-function fleetOneLineTail(session: RenderSession, width: number, styles: LayoutStyles, stepNamed = false): string {
+/** The title keeps the mode, not the workflow position. The model fills only spare room. */
+function fleetOneLineTail(session: RenderSession, width: number, styles: LayoutStyles, runLine = false): string {
   const minimumTitle = Math.min(12, displayWidth(session.title));
   const fits = (tail: string) => Boolean(tail) && width - displayWidth(tail) - 1 >= minimumTitle;
   const hidden = session.hiddenChildRequestCount ? styles.warning(`?${session.hiddenChildRequestCount}`) : "";
   const age = rowAge(session) ? styles.muted(rowAge(session)!.padStart(3)) : "";
-  // An orchestrator's one line names its problem ticket where another row names its step.
-  // A request or fault on the row already says what holds the run, so the title names no ticket beside it.
-  const step = session.run ? (stepNamed || session.attention || session.displayStatus === "error" ? "" : runException(session.run, styles, 14))
-    : stepNamed && !activeWorkflowMode(session) ? "" : rosterStep(session, styles);
+  const mode = activeWorkflowMode(session);
+  const signal = session.run && !runLine && !session.attention && session.displayStatus !== "error"
+    ? runException(session.run, styles, 14, false) : mode ? styles.accent(mode.short) : "";
   const model = rowModel(session, styles);
-  const withModel = [hidden, model, step, age].filter(Boolean).join("  ");
+  const withModel = [hidden, model, signal, age].filter(Boolean).join("  ");
   // The whole title and group must still fit beside the model.
   const modelFits = Boolean(model) && width - displayWidth(withModel) - 1 >= displayWidth(session.title) + 3 + displayWidth(groupText(session.group)) + (session.unopened ? NEW_BADGE.length : 0);
-  return [...(modelFits ? [[hidden, model, step, age]] : []),
-    [hidden, step, age], [hidden, step], [hidden, age], [hidden], [step], [age]].map((parts) => parts.filter(Boolean).join("  ")).find(fits) ?? "";
+  return [...(modelFits ? [[hidden, model, signal, age]] : []),
+    [hidden, signal, age], [hidden, signal], [hidden, age], [hidden], [signal], [age]].map((parts) => parts.filter(Boolean).join("  ")).find(fits) ?? "";
 }
 
 function archivedMeaning(session: RenderSession, styles: LayoutStyles): string {
@@ -2116,10 +2104,9 @@ interface SessionRowOptions {
   terminalWidth: number;
   childLast: boolean;
   gutterColumn: boolean;
-  /** A fleet or pin module's title row: the group rides beside the title and its tail names step and age. */
+  /** A fleet or pin module's title row. */
   module?: boolean;
-  /** The module's stepper line names the workflow step, so the title row leaves the step short out. */
-  stepNamed?: boolean;
+  runLine?: boolean;
   outcome?: boolean;
   workflowCell?: FleetWorkflowCell;
 }
@@ -2152,7 +2139,7 @@ function fieldIcon(label: string): string {
 }
 const TASK_METER_CELLS = 8;
 
-type FieldLine = { line: string; priority: number; stepper?: true };
+type FieldLine = { line: string; priority: number; runLine?: true };
 
 function requestLabel(kind: NonNullable<RenderSession["attention"]>["kind"]): string {
   return kind === "ready" ? "RDY" : kind === "question" ? "ASK" : "BLK";
@@ -2201,7 +2188,7 @@ function stepperLine(session: RenderSession, width: number, styles: LayoutStyles
   const run = lensRun(session);
   if (!stepper && !run) return "";
   // A producer's label is cut to the label column, so it cannot push the nodes off the line.
-  const label = truncate(plainAttentionText((stepper ?? run)!.label), FIELD_LABEL_WIDTH);
+  const label = run && form === "compact" ? "ORCH" : truncate(plainAttentionText((stepper ?? run)!.label), FIELD_LABEL_WIDTH);
   const inline = run && !labelled ? `${styles.accent(label)} ` : "";
   const room = Math.max(1, width - (labelled ? FIELD_INDENT.length : displayWidth(inline)));
   const parts = stepper ? fitStepper(stepper.stages.map((stage) => ({ ...stage, label: plainAttentionText(stage.label) })), stepper.pass, room, form, glyphs) : fitRun(run!, room, glyphs);
@@ -2361,8 +2348,8 @@ const ACTION_AGE_WIDTH = 3;
 const PROSE_MEASURE = 76;
 const SAID_LINES_REPLYING = 4;
 
-/** The workflow step an agent is on, for a roster title row: its short name, checked when the step is complete. */
-function rosterStep(session: RenderSession, styles: LayoutStyles): string {
+/** Single-line subagents keep the step short beside their name. */
+function subagentStep(session: RenderSession, styles: LayoutStyles): string {
   const workflow = session.workflow;
   const step = workflow?.steps[workflow.activeIndex];
   if (!workflow || !step) return "";
@@ -2404,7 +2391,7 @@ function runGauge(run: RunView, room: number, styles: LayoutStyles): string {
 }
 
 /** The ticket a row names: a stalled `003 RV 36m`, a failed `006`, the slowest `003 RV 9m`, or the merged pull request. */
-function runException(run: RunView, styles: LayoutStyles, room: number): string {
+function runException(run: RunView, styles: LayoutStyles, room: number, showStep = true): string {
   const exception = run.exception;
   if (!exception) return "";
   if (exception.kind === "committed") {
@@ -2415,7 +2402,7 @@ function runException(run: RunView, styles: LayoutStyles, room: number): string 
   // A long mixed-prefix id keeps its distinguishing end, so a stalled ticket is always named.
   const id = truncateValue(ticket.short, Math.max(4, room - 8), "start");
   const time = ticket.inStepMs !== undefined ? ` ${inStepLabel(ticket.inStepMs)}` : "";
-  const step = ticket.step ? ` ${ticket.step}` : "";
+  const step = showStep && ticket.step ? ` ${ticket.step}` : "";
   const variants = exception.kind === "parked" ? [`${glyphs.failed} ${id} parked`, `${glyphs.failed} ${id}`]
     : exception.kind === "failed" ? [`${glyphs.failed} ${id}${step} runner failed`, `${glyphs.failed} ${id} failed`, `${glyphs.failed} ${id}`]
     : exception.kind === "stalled" ? [`${glyphs.stalled} ${id}${step}${time}`, `${glyphs.stalled} ${id}${time}`, `${glyphs.stalled} ${id}`]
@@ -2425,7 +2412,7 @@ function runException(run: RunView, styles: LayoutStyles, room: number): string 
   return text ? tone(text) : "";
 }
 
-/** An orchestrator's status line: RUN, the gauge, then the one ticket that matters. The count rides the title badge. */
+/** An orchestrator's status line: ORCH, the gauge, then the one ticket that matters. The count rides the title badge. */
 function runRosterLine(session: RenderSession, width: number, styles: LayoutStyles): string {
   const run = session.run!;
   const room = Math.max(1, width - FIELD_INDENT.length);
@@ -2434,7 +2421,7 @@ function runRosterLine(session: RenderSession, width: number, styles: LayoutStyl
   const exception = runException(run, styles, exceptionRoom);
   const gaugeRoom = Math.min(run.total, room - (exception ? displayWidth(exception) + 2 : 0));
   const gauge = gaugeRoom >= Math.min(4, run.total) ? runGauge(run, gaugeRoom, styles) : "";
-  return `${fieldLabel(plainAttentionText(lensOf(session)?.run?.label ?? "RUN"), styles.muted)}${[gauge, exception].filter(Boolean).join("  ")}`;
+  return `${fieldLabel("ORCH", styles.muted)}${[gauge, exception].filter(Boolean).join("  ")}`;
 }
 
 const PR_STATE_TONES = { open: "accent", "checks-failed": "error", merged: "success" } as const;
@@ -2529,14 +2516,13 @@ function rosterLines(session: RenderSession, width: number, styles: LayoutStyles
   if (session.cockpitTier === "quiet" && !session.notReportingAge) return receipt ? [receipt] : [];
   const attention = session.attention;
   const error = session.displayStatus === "error" && session.error ? plainAttentionText(session.error) : "";
-  const stepper = attention || error || session.notReportingAge ? "" : session.run ? runRosterLine(session, width, styles) : stepperLine(session, width, styles, "compact");
+  const interrupted = attention || error || session.notReportingAge;
+  const stepper = interrupted ? "" : session.run ? runRosterLine(session, width, styles) : stepperLine(session, width, styles, "compact");
   const right = !stepper ? rosterProgress(session, styles, width) : "";
-  const valueWidth = Math.max(4, width - FIELD_INDENT.length - (right ? displayWidth(right) + 2 : 0));
-  // Requests and faults keep priority 0, so short windows keep them on every row; live work comes next.
-  const first = (label: string, tone: (text: string) => string, value: string, priority = 0): FieldLine => {
-    const left = `${fieldLabel(label, tone)}${value}`;
-    return { line: right ? twoColumn(left, right, width) : left, priority };
-  };
+  const workflow = interrupted || stepper ? undefined : session.workflow;
+  const step = workflow?.steps[workflow.activeIndex];
+  const position = step ? truncate(plainAttentionText((step.label ?? step.short).toUpperCase()), FIELD_LABEL_WIDTH)
+    : session.orchestrator ? "ORCH" : undefined;
   const lines: FieldLine[] = [];
   const live = session.displayStatus === "running";
   const lead = rowLead({
@@ -2552,6 +2538,12 @@ function rosterLines(session: RenderSession, width: number, styles: LayoutStyles
     done: session.progress?.done,
     task: session.ticketSubtitle ?? session.ticketDescription ?? session.progress?.goal,
   });
+  const check = workflow?.currentStepComplete && lead ? `${styles.text(glyphs.ready)} ` : "";
+  const valueWidth = Math.max(4, width - FIELD_INDENT.length - displayWidth(check) - (right ? displayWidth(right) + 2 : 0));
+  const first = (label: string, tone: (text: string) => string, value: string, priority = 0): FieldLine => {
+    const left = `${fieldLabel(label, tone)}${check}${value}`;
+    return { line: right ? twoColumn(left, right, width) : left, priority };
+  };
   const prose = (label: string, tone: (text: string) => string, text: string, ink: (text: string) => string, priority: number) => {
     lines.push(first(label, tone, ink(truncate(text, valueWidth)), priority));
   };
@@ -2560,18 +2552,25 @@ function rosterLines(session: RenderSession, width: number, styles: LayoutStyles
     const extra = receipt ?? (options.cue ? cue : undefined);
     return extra ? [identity!, extra] : [identity!];
   }
-  if (lead?.kind === "error") prose("ERR", styles.error, lead.text, styles.text, 0);
+  if (lead?.kind === "error") prose("ERROR", styles.error, lead.text, styles.text, 0);
   else if (lead?.kind === "stale") lines.push(first("STALE", styles.muted, styles.muted(`not reporting ${lead.age}`), 1));
-  // Only a positioned stepper names the workflow step, so only its title row leaves the step short out.
-  // A run line names the run's problem ticket, so its title leaves that out too.
-  else if (lead?.kind === "stepper") lines.push({ line: stepper, priority: 1, ...(workflowStepper(session.workflow) || session.run ? { stepper: true as const } : {}) });
-  else if (lead?.kind === "doing") prose("DOING", live ? styles.live : styles.muted, plainAttentionText(lead.text), styles.text, 1);
-  else if (lead?.kind === "next") prose("NEXT", styles.muted, plainAttentionText(lead.text), styles.text, 2);
-  else if (lead?.kind === "done") prose("DONE", styles.muted, plainAttentionText(lead.text), styles.text, 2);
-  else if (lead?.kind === "now") lines.push(first("NOW", styles.live, actionText(lead.action, valueWidth, styles, styles.text), 1));
-  else if (lead?.kind === "sub") lines.push(first("SUB", styles.live, truncate([styles.text(lead.child.agentName), lead.child.taskPreview && styles.muted(plainAttentionText(lead.child.taskPreview))].filter(Boolean).join(" "), valueWidth), 1));
-  else if (lead?.kind === "task") prose("TASK", styles.muted, plainAttentionText(lead.text), styles.muted, 2);
-  else if (right) lines.push({ line: twoColumn("", right, width), priority: 2 });
+  else if (lead?.kind === "stepper") lines.push({ line: stepper, priority: 1, ...(session.run ? { runLine: true as const } : {}) });
+  else if (lead?.kind === "now") lines.push(first(position ?? "DOING", position ? styles.accent : styles.live, actionText(lead.action, valueWidth, styles, styles.text), 1));
+  else if (lead?.kind === "sub") {
+    const child = [styles.text(lead.child.agentName), lead.child.taskPreview && styles.muted(plainAttentionText(lead.child.taskPreview))].filter(Boolean).join(" ");
+    lines.push(first(position ?? "SUB", position ? styles.accent : styles.live, truncate(child, valueWidth), 1));
+  } else if (lead) {
+    const text = lead.kind === "said" ? lead.attention.title ?? lead.attention.text : lead.text;
+    const doing = lead.kind === "doing";
+    const prefix = position && !doing ? { next: "Next: ", done: "Done: ", said: "Said: ", task: "Task: " }[lead.kind] : "";
+    const tone = position ? styles.accent : doing && live ? styles.live : styles.muted;
+    const ink = lead.kind === "said" || lead.kind === "task" ? styles.muted : styles.text;
+    prose(position ?? lead.kind.toUpperCase(), tone, prefix + plainAttentionText(text), ink, doing ? 1 : 2);
+  } else if (workflow && position) {
+    const activity = !workflow.currentStepComplete && activityLabel(workflow.activity);
+    const value = activity ? truncate(plainAttentionText(activity), valueWidth) : workflowStepMarker(workflow, workflow.activeIndex);
+    lines.push(first(position, styles.accent, styles.text(value), 2));
+  } else if (right) lines.push({ line: twoColumn("", right, width), priority: 2 });
   if (receipt) lines.push(receipt);
   return lines;
 }
@@ -2724,7 +2723,7 @@ function renderSessionRow(session: RenderSession, width: number, styles: LayoutS
     const branch = session.depth > 1 ? `${glyphs.vertical}${glyphs.treeEnd}` : options.childLast ? `${glyphs.treeEnd}${glyphs.horizontal}` : `${glyphs.treeBranch}${glyphs.horizontal}`;
     const prefix = `${selection}${options.gutterColumn ? "  " : " "}${styles.dim(branch)} ${state} ${sidePaneMarker}`;
     // A child running a workflow names its step and what it is doing in place of its launch task.
-    const step = rosterStep(session, styles);
+    const step = subagentStep(session, styles);
     const doing = lensOf(session)?.doing;
     const room = Math.max(0, width - displayWidth(prefix) - (step ? displayWidth(step) + 2 : 0));
     const badge = rowModel(session, styles);
@@ -2757,15 +2756,15 @@ function renderSessionRow(session: RenderSession, width: number, styles: LayoutS
     if (options.outcome && session.attention) {
       const hidden = session.hiddenChildRequestCount ? styles.warning(`?${session.hiddenChildRequestCount}`) : "";
       const headline = plainAttentionText(outcomeHeadline(session.attention));
-      const step = rosterStep(session, styles);
-      const tail = [hidden, step].filter(Boolean).join("  ");
+      const mode = activeWorkflowMode(session);
+      const tail = [hidden, mode && styles.accent(mode.short)].filter(Boolean).join("  ");
       const right = available >= displayWidth(headline + tail) + 5 ? tail : hidden;
       const room = available - (right ? displayWidth(right) + 1 : 0);
       const badge = newBadge(session, room, styles);
       const left = `${prefix}${styles.strong(truncate(headline, room - displayWidth(badge)))}${worktree}${markers}${badge}`;
       return right ? twoColumn(left, right, width) : truncate(left, width);
     }
-    const right = fleetOneLineTail(session, available, styles, options.stepNamed);
+    const right = fleetOneLineTail(session, available, styles, options.runLine);
     const titleSpace = available - (right ? displayWidth(right) + 1 : 0);
     const newMarker = newBadge(session, titleSpace, styles);
     const title = truncate(session.title, titleSpace - displayWidth(newMarker));

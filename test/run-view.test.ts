@@ -154,12 +154,12 @@ test("an orchestrator row carries its count badge, failed children, a gauge and 
   assert.doesNotMatch(title, /↳/);
   assert.match(title, /9m$/);
   const run = lines[lines.indexOf(title) + 1]!;
-  assert.match(run, /RUN\s+■■■▲□\s+▲ 003 RV 50m/);
+  assert.match(run, /ORCH\s+■■■▲□\s+▲ 003 RV 50m/);
   // The run line names the ticket, so the title does not repeat it.
   assert.doesNotMatch(title, /▲/);
-  // Short windows keep the badge and name the ticket where another row names its step.
+  // A compressed title keeps the problem ticket and time without moving its step to the right.
   const short = text(render(rows, { selectedId: "other", width: 80, height: 14 })).find((line) => line.includes("Hub Quality Audit"))!;
-  assert.match(short, /⊛2\/5.*▲ 003 RV 50m/);
+  assert.match(short, /⊛2\/5.*▲ 003 50m/);
 });
 
 test("the selected orchestrator's card is a ticket table instead of repeated lists", () => {
@@ -183,7 +183,7 @@ test("a short run keeps its gauge, a long one gets a cell per ticket where it fi
     const lines = text(render([session("other"), orchestrator({ lens: { run: run(list) }, orchestration: { ticketIds: list.map((each) => each.id) } })], { selectedId: "other", ...values }));
     return lines[lines.findIndex((line) => line.includes("Hub Quality Audit")) + 1]!;
   };
-  assert.match(rowOf(tickets(2)), /RUN\s+■□/);
+  assert.match(rowOf(tickets(2)), /ORCH\s+■□/);
   // A share gauge never exceeds its room: 24 tickets of five kinds in a narrow row.
   const mixedKinds = Array.from({ length: 24 }, (_, index) => ({ id: `m-${String(index + 1).padStart(3, "0")}`,
     state: index < 20 ? "committed" as const : index === 20 ? "running" as const : index === 21 ? "parked" as const : index === 22 ? "running" as const : "queued" as const,

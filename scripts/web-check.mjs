@@ -44,7 +44,7 @@ const { readConversation } = await import(pathToFileURL(join(repo, "dist/src/cor
 const { DELIVERY_UNCONFIRMED } = await import(pathToFileURL(join(repo, "dist/src/core/session-interaction.js")).href);
 const { ORCHESTRATION_RUN_ENTRY } = await import(pathToFileURL(join(repo, "dist/test/fixtures/orchestration.js")).href);
 const { applySessionUndo } = await import(pathToFileURL(join(repo, "dist/src/core/session-undo.js")).href);
-const { nerd, webIcons } = await import(pathToFileURL(join(repo, "dist/src/core/glyph-sets.js")).href);
+const { nerd, nerdIcons, webIcons } = await import(pathToFileURL(join(repo, "dist/src/core/glyph-sets.js")).href);
 const { webTheme, webThemeSheet } = await import(pathToFileURL(join(repo, "dist/src/web/theme.js")).href);
 
 // ---- in-memory fleet ----
@@ -606,6 +606,32 @@ check("with nothing open the right pane shows the first request and its form, st
   await pane.getByRole("button", { name: "Conversation" }).click();
   await page.waitForURL(/#\/s\/r$/u);
   assert.deepEqual(world.opens, ["r:pi-r"]);
+});
+
+check("workspace: only the displayed request is plated; opening its conversation keeps the staged answer", async (page) => {
+  reset([ASK("q", "Asker"), session("r", { status: "waiting", ...attention("ready", "rr", "Plan is ready") })]);
+  world.pending.set("q", [QUESTION]);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await open(page);
+  const pane = page.locator("#app");
+  await pane.getByRole("radio", { name: /Bubbles/u }).check();
+  const plated = async () => page.locator("#side .row").evaluateAll((rows, plate) => rows.filter((row) => getComputedStyle(row).backgroundColor === plate).map((row) => row.querySelector(".title").textContent), await resolved(page, "--plate"));
+  assert.deepEqual(await plated(), ["Asker"]);
+  assert.equal(await page.locator('#side [aria-current="page"].row-main').count(), 0, "preview is not a navigation");
+  change(() => { world.sessions = [ASK("n", "Newer", { lastActivityAt: Date.now() }), ...world.sessions]; });
+  await rowOf(page, "Newer").waitFor();
+  assert.deepEqual(await plated(), ["Asker"], "the highlight follows the held form, not the top row");
+  assert.deepEqual(world.opens, []);
+  assert.equal(await page.locator('#side [aria-details="request-pane"]').count(), 1);
+  assert.equal(await pane.locator("#request-pane .qform").count(), 1);
+  await pane.getByRole("button", { name: "Conversation" }).click();
+  await pane.locator(".transcript").getByRole("radio", { name: /Bubbles/u }).waitFor();
+  assert.equal(await pane.getByRole("radio", { name: /Bubbles/u }).isChecked(), true);
+  assert.deepEqual(world.opens, ["q:pi-q"]);
+  await rowOf(page, "Session r").locator(".row-main").click();
+  await pane.locator(".band-name", { hasText: "Session r" }).waitFor();
+  assert.deepEqual(await plated(), ["Session r"]);
+  assert.deepEqual(world.calls, [], "nothing was sent or dismissed");
 });
 
 check("the right pane keeps the request the reader is working on when a new question sorts above it", async (page) => {
@@ -2170,9 +2196,11 @@ check("returning from a session restores the list's place, and Back steps throug
   reset(Array.from({ length: 30 }, (_, index) => session(`s${index}`, { status: "running" })));
   await open(page);
   await page.getByText("Session s29").waitFor();
-  await scrollTo(page, 600);
+  const target = page.getByText("Session s20");
+  await target.evaluate((el) => el.scrollIntoView({ block: "center" }));
   const y = await page.evaluate(() => window.scrollY);
-  await page.getByText("Session s20").click();
+  assert.ok(y > 0, "open from partway down the list");
+  await target.click();
   await page.waitForURL(/#\/preview\/s20$/u);
   await page.locator(".preview-body").waitFor();
   assert.deepEqual(world.opens, [], "selecting a preview does not stamp");
@@ -3164,6 +3192,20 @@ check("the fleet line counts each tier in words in tier order, and a tap brings 
   await assertSoon(async () => assert.deepEqual(await page.locator(".fleet-group").allTextContents(), ["30 resting"]));
 });
 
+check("workspace: the fleet meter follows the filtered counts and the dashboard's tier marks", async (page) => {
+  reset([ASK("q", "Asker"), session("a", { status: "running", title: "Client" }), session("b", { status: "running", title: "Server" })]);
+  await open(page);
+  await page.locator(".tier-head").first().waitFor();
+  const cells = () => page.locator(".fleet-group").evaluateAll((groups) => groups.map((group) => group.querySelectorAll(".fleet-cells i").length));
+  assert.deepEqual(await cells(), [1, 2]);
+  for (const tier of ["needs-you", "active"]) {
+    assert.equal(await page.locator(`.tier-head[data-tier="${tier}"] .icon`).first().getAttribute("data-icon"), nerdIcons.tiers[tier]);
+  }
+  await searchFor(page, "Server");
+  await assertSoon(async () => assert.deepEqual(await cells(), [1]));
+  assert.equal(await page.locator(".fleet-group").textContent(), "1 working");
+});
+
 check("the open session row has the accent stripe beside its chat", async (page) => {
   reset([session("a", { status: "running" }), session("b", { status: "running" })]);
   await page.setViewportSize(WIDE);
@@ -3424,10 +3466,10 @@ check("a summary sheet left open moves into the page when the window widens, and
   assert.equal(await page.locator(".card-host .card-body").count(), 1, "one summary");
   // The chat column keeps its measure beside the margin.
   assert.ok(await page.locator(".transcript").evaluate((el) => el.getBoundingClientRect().width) > 600, "the chat is not squeezed");
-  // Scroll up to a message, resize, and the same message is still the first one under the band.
-  await page.locator(".turn", { hasText: "Message 7" }).first().evaluate((el) => window.scrollTo(0, el.getBoundingClientRect().top + window.scrollY - document.querySelector(".band").getBoundingClientRect().bottom - 4));
+  // Measure under the chat band: the sidebar's tabs can wrap independently.
+  await page.locator(".turn", { hasText: "Message 7" }).first().evaluate((el) => window.scrollTo(0, el.getBoundingClientRect().top + window.scrollY - document.querySelector(".chat-band").getBoundingClientRect().bottom - 4));
   await page.waitForTimeout(200);
-  const first = () => page.evaluate(() => { const band = document.querySelector(".band").getBoundingClientRect().bottom; return [...document.querySelectorAll(".transcript > .turn")].find((turn) => turn.getBoundingClientRect().top >= band)?.textContent; });
+  const first = () => page.evaluate(() => { const band = document.querySelector(".chat-band").getBoundingClientRect().bottom; return [...document.querySelectorAll(".transcript > .turn")].find((turn) => turn.getBoundingClientRect().top >= band)?.textContent; });
   const before = await first();
   assert.match(before, /Message 7/u);
   await page.setViewportSize({ width: 1000, height: 900 });
@@ -5643,6 +5685,96 @@ check("u, the quota chip and the palette open Usage; a period changes Spend and 
   await usage(page).waitFor();
 });
 
+check("workspace: inspect Spend by touch or keyboard, including hours and merged days", async (page) => {
+  reset([session("a")]);
+  world.usage = USAGE_DATA();
+  await open(page, "/#/usage");
+  const chart = usage(page).getByRole("slider", { name: "Spend" });
+  const bars = usage(page).locator(".usage-bars i");
+  const checkReading = async (bar) => {
+    const title = await bar.getAttribute("title");
+    assert.equal(await chart.getAttribute("aria-valuetext"), title);
+    assert.equal(await usage(page).locator(".spend-reading").textContent(), title);
+  };
+  await chart.tap({ position: { x: 2, y: 10 } });
+  await checkReading(bars.first());
+  await chart.press("ArrowRight");
+  await checkReading(bars.nth(1));
+  await chart.press("End");
+  await checkReading(bars.last());
+  // Near the right edge of a wide bar the native slider thumb would already round to the next day.
+  await page.getByRole("button", { name: "7 days" }).click();
+  await assertSoon(async () => assert.equal(await bars.count(), 7));
+  const first = await bars.first().boundingBox();
+  await chart.tap({ position: { x: first.width - 3, y: 10 } });
+  await checkReading(bars.first());
+  const last = await bars.last().boundingBox();
+  await page.mouse.move(last.x + 3, last.y + 1);
+  await checkReading(bars.last());
+  await page.getByRole("button", { name: "90 days" }).click();
+  await assertSoon(async () => assert.match(await chart.getAttribute("aria-valuetext"), /–/u));
+  await checkReading(bars.last());
+  await page.getByRole("button", { name: "24h" }).click();
+  await assertSoon(async () => assert.match(await chart.getAttribute("aria-valuetext"), /\d\d:\d\d/u));
+  await checkReading(bars.last());
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+});
+
+check("workspace: a live quota refresh keeps the Spend reading and keyboard focus", async (page) => {
+  reset([session("a")]);
+  world.usage = USAGE_DATA();
+  await open(page, "/#/usage");
+  const chart = usage(page).getByRole("slider", { name: "Spend" });
+  await chart.press("ArrowLeft");
+  const date = (await chart.getAttribute("aria-valuetext")).split(" · ")[0];
+  change(() => {
+    world.usage.accounts[0].windows[0].remainingPercent = 71;
+    world.usage.histories[0].daily[2].estimatedCost = 9;
+  });
+  await usage(page).getByText("71% left").waitFor();
+  assert.equal(await chart.getAttribute("aria-valuetext"), `${date} · $9.00`);
+  assert.ok(await chart.evaluate((el) => el === document.activeElement));
+  await page.keyboard.press("ArrowRight");
+  assert.equal(await chart.getAttribute("aria-valuetext"), await usage(page).locator(".usage-bars i").last().getAttribute("title"));
+});
+
+check("workspace: the 90-day Spend reading follows its date as grouped days roll forward", async (page) => {
+  reset([session("a")]);
+  world.usage = USAGE_DATA();
+  let days = 0;
+  await page.route("**/api/usage?period=90d", async (route) => {
+    const response = await route.fetch();
+    const data = await response.json();
+    const shift = (date) => new Date(Date.parse(date) + days * 86_400_000).toISOString().slice(0, 10);
+    for (const bucket of data.buckets) { bucket.key = shift(bucket.key); bucket.endKey = shift(bucket.endKey); }
+    await route.fulfill({ response, json: data });
+  });
+  await open(page, "/#/usage");
+  await page.getByRole("button", { name: "90 days" }).click();
+  const chart = usage(page).getByRole("slider", { name: "Spend" });
+  await assertSoon(async () => assert.match(await chart.getAttribute("aria-valuetext"), /–/u));
+  await chart.press("ArrowLeft");
+  const date = (await chart.getAttribute("aria-valuetext")).split("–")[0];
+  for (days = 1; days <= 2; days++) {
+    change(() => { world.usage.accounts[0].windows[0].remainingPercent = 72 - days; });
+    await usage(page).getByText(`${72 - days}% left`).waitFor();
+    const [start, end] = (await chart.getAttribute("aria-valuetext")).split(" · ")[0].split("–");
+    assert.ok(start <= date && date <= end, `${date} is still in ${start}–${end}`);
+  }
+});
+
+check("workspace: Spend bars and selection remain visible in forced colors", async (page) => {
+  reset([session("a")]);
+  world.usage = USAGE_DATA();
+  await page.emulateMedia({ forcedColors: "active" });
+  await open(page, "/#/usage");
+  const bars = usage(page).locator(".usage-bars");
+  await bars.waitFor();
+  const [base, bar, cursor] = await bars.evaluate((plot) => [document.body, plot.querySelector("i.h8"), plot.querySelector("i.current")].map((el) => getComputedStyle(el).backgroundColor));
+  assert.notEqual(bar, base, "the bars contrast with the page");
+  assert.notEqual(bar, cursor, "the selection stands apart");
+});
+
 check("Usage with no data says how to publish it", async (page) => {
   reset([session("a")]);
   await open(page, "/#/usage");
@@ -6382,6 +6514,32 @@ check("text size: at a 200% root font size on a 390 phone nothing scrolls sidewa
   assert.ok(title >= 60, `the title keeps room: ${title}`);
 });
 
+check("workspace: enlarged text keeps header keys and Usage columns reachable", async (page) => {
+  reset(REQUEST_FLEET());
+  world.usage = USAGE_DATA();
+  await page.addInitScript(() => document.addEventListener("DOMContentLoaded", () => { document.documentElement.style.fontSize = "200%"; }));
+  await page.setViewportSize({ width: 360, height: 740 });
+  await open(page);
+  await page.locator(".answer-key").first().waitFor();
+  const fits = async (name) => {
+    await hubFonts(page);
+    await assertSoon(async () => {
+      const box = await page.getByRole("button", { name, exact: true }).boundingBox();
+      assert.ok(box && box.x >= 0 && box.x + box.width <= page.viewportSize().width, `${name} fits`);
+    });
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "no page-wide scroll");
+  };
+  await fits("Notifications");
+  await open(page, "/#/usage");
+  const model = usage(page).locator(".usage-models tbody th").first();
+  await model.waitFor();
+  await fits("Search");
+  assert.ok((await model.boundingBox()).width > 44, "model names have room beside costs");
+  await page.setViewportSize({ width: 820, height: 900 });
+  await page.getByRole("button", { name: "Board", exact: true }).waitFor();
+  await fits("Search");
+});
+
 check("landmarks: one main in the split view, and a polite status node announces receipts", async (page) => {
   reset([session("a", { status: "running" }), session("b", { status: "running" })]);
   await page.setViewportSize(WIDE);
@@ -6843,6 +7001,96 @@ const POLICY = { toolCallId: "call-policy", params: { questions: [
   { question: "Anything for the release notes?", header: "Notes", options: [{ label: "Nothing", description: "" }, { label: "Write a line", description: "" }] },
 ] } };
 
+check("workspace: a long phone questionnaire opens at the question, not its last options", async (page) => {
+  reset(REQUEST_FLEET());
+  // Two tall pages: a short second page would scroll back to the top even if we lost the prompt.
+  const [first, second, third] = POLICY.params.questions;
+  const tall = { ...first, header: second.header, question: `${second.question}\n\n${first.question.repeat(5)}` };
+  world.pending.set("lps", [{ ...POLICY, params: { questions: [first, tall, third] } }]);
+  await page.setViewportSize({ width: 360, height: 740 });
+  await open(page);
+  await page.getByRole("button", { name: "Answer Logistics Prospect Search" }).click();
+  await page.locator(".dock-form .form-key").waitFor();
+  await hubFonts(page);
+  const visible = () => page.evaluate(() => {
+    const title = document.querySelector(".block-head, .q-head").getBoundingClientRect();
+    const prompt = document.querySelector(".q-head").getBoundingClientRect();
+    return title.top >= document.querySelector("#app .band").getBoundingClientRect().bottom - 1 && prompt.bottom < document.querySelector(".dock").getBoundingClientRect().top;
+  });
+  assert.equal(await visible(), true);
+  await page.locator(".qform").getByRole("radio").first().check();
+  await scrollTo(page, 100);
+  await page.locator(".dock-form .form-key").click();
+  await page.getByText("Question 2 of 3 · Draft").waitFor();
+  assert.equal(await visible(), true, "an off-screen first choice must not pull the prompt behind the band");
+  assert.ok(await page.evaluate(() => document.activeElement?.closest(".question") !== null), "focus stays in the question");
+  await page.locator(".dock-form .q-back").click();
+  assert.equal(await visible(), true);
+  await page.locator(".preview-body").getByRole("button", { name: "Conversation" }).click();
+  await page.locator(".chat-band").waitFor();
+  await page.locator(".dock-form .form-key").waitFor();
+  assert.equal(await visible(), true, "the conversation also opens at the prompt");
+  // Returning to the end by hand must not make every change in dock height restart the question.
+  await scrollTo(page, 100_000);
+  await page.getByRole("button", { name: "Reply instead" }).click();
+  await reply(page).waitFor();
+  assert.ok(await fromEnd(page) <= 2, "the reader stays at the end when switching to reply");
+  for (const viewport of [{ width: 360, height: 740 }, VIEWPORT]) {
+    await page.setViewportSize(viewport);
+    await page.reload();
+    await page.locator(".dock-form .form-key").waitFor();
+    await hubFonts(page);
+    assert.equal(await visible(), true, `a direct link also starts at the prompt at ${viewport.width}`);
+  }
+});
+
+check("workspace: Answer keeps the prompt visible above off-screen preview choices", async (page) => {
+  reset(REQUEST_FLEET());
+  const [first] = POLICY.params.questions;
+  const tall = { ...first, question: first.question.repeat(6) };
+  world.pending.set("lps", [{ ...POLICY, params: { questions: [tall] } }]);
+  await open(page);
+  await page.getByRole("button", { name: "Answer Logistics Prospect Search" }).click();
+  const title = page.locator(".preview-body .q-head");
+  await title.waitFor();
+  await hubFonts(page);
+  const band = await page.locator(".preview-band").boundingBox();
+  assert.ok((await title.boundingBox()).y >= band.y + band.height - 1, "Answer starts at the prompt");
+  assert.ok(await title.evaluate((node) => node === document.activeElement), "focus is in view");
+  assert.deepEqual(world.opens, []);
+});
+
+check("workspace: paging a scrolled split pane shows the next prompt before its choices", async (page) => {
+  reset(REQUEST_FLEET());
+  const [first] = POLICY.params.questions;
+  const tall = { ...first, question: first.question.repeat(6) };
+  world.pending.set("lps", [{ ...POLICY, params: { questions: [tall, { ...tall, header: "Second" }] } }]);
+  await page.setViewportSize({ width: 1100, height: 560 });
+  await open(page);
+  const form = page.locator(".preview-body .qform");
+  await form.getByRole("button", { name: "Next question" }).click();
+  await form.getByText("Question 2 of 2 · Second").waitFor();
+  const band = await page.locator(".preview-band").boundingBox();
+  assert.ok((await form.locator(".q-head").boundingBox()).y >= band.y + band.height - 1, "the next prompt is visible");
+});
+
+check("workspace: a live question replaces its transcript item and shows the prompt", async (page) => {
+  reset([session("lps", { status: "running" })]);
+  say("lps", "user", "Go ahead.");
+  await page.setViewportSize({ width: 360, height: 740 });
+  await openChat(page, "lps");
+  change(() => {
+    world.sessions = REQUEST_FLEET();
+    world.pending.set("lps", [POLICY]);
+    world.branches.get("lps").push({ type: "message", id: "ask", message: { role: "assistant", content: [
+      { type: "toolCall", id: POLICY.toolCallId, name: "ask_user_question", arguments: POLICY.params }] } });
+  });
+  await page.locator(".dock-form .form-key").waitFor();
+  const prompt = await page.locator(".q-head").boundingBox();
+  const band = await page.locator(".chat-band").boundingBox();
+  assert.ok(prompt.y >= band.y + band.height - 1, "the newly arrived prompt is not behind the band");
+});
+
 check("request screenshots", async (page) => {
   if (!process.env.SHOTS) return;
   const shots = [
@@ -6851,10 +7099,12 @@ check("request screenshots", async (page) => {
     // The paged form on its last question.
     ["form-last", "/#/s/lps", async (p) => {
       const form = p.locator("#app .qform");
+      // Next is in the phone dock or inline on a wide screen.
+      const next = p.locator("#app").getByRole("button", { name: "Next question" });
       await form.getByRole("radio").first().check();
-      await p.getByRole("button", { name: "Next question" }).click();
+      await next.click();
       await form.getByRole("radio").first().check();
-      await p.getByRole("button", { name: "Next question" }).click();
+      await next.click();
       await form.getByText("Question 3 of 3").waitFor();
     }],
     // A ready request in the right pane (1440) or its session (390).
@@ -7396,7 +7646,7 @@ check("readme screenshots", async (page) => {
   if (!process.env.SHOTS) return;
   for (const [name, viewport, path, ready] of [
     ["readme-web-1280", { width: 1280, height: 760 }, "/#/s/panel", (themed) => themed.getByText("show inline card errors").waitFor()],
-    ["readme-web-390", VIEWPORT, "/", (themed) => themed.getByText("Newest release").waitFor()],
+    ["readme-web-390", VIEWPORT, "/", (themed) => themed.getByRole("button", { name: "Answer Docs refresh" }).waitFor()],
   ]) {
     reset(README_FLEET());
     world.pending.set("docs", [DOCS_QUESTION]);
