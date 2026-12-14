@@ -6,7 +6,7 @@ import type { NewSessionDialog } from "./new-session-dialog.js";
 import type { NewSessionDialogContext } from "./dialog.js";
 import { errorMessage, isPromise } from "./dialog.js";
 import { createForm, editField, type FormState } from "./form.js";
-import { NARROW_LAYOUT_MAX_WIDTH, renderCursorValue, renderDialog, renderForm, wrapWords } from "./layout.js";
+import { NARROW_LAYOUT_MAX_WIDTH, renderCursorValue, renderDialog, renderForm, windowStart, wrapWords } from "./layout.js";
 import { normalizeDetailOffset } from "./form-dialogs.js";
 import { createTextInput, editTextInput, isEnterKey, type TextInputState } from "./text-input.js";
 import { styleToken } from "./theme.js";
@@ -199,16 +199,13 @@ function renderPicker(dialog: FavoritesDialog, width: number, ctx: NewSessionDia
 function renderName(dialog: FavoritesDialog, width: number, ctx: NewSessionDialogContext, hits?: DialogHit[]): string[] {
   const name = dialog.edit?.fields.name;
   const title = dialog.mode === "save" ? "Save favorite" : "Rename favorite";
-  const paths = dialog.mode === "save" ? displayDraftCwds(dialog) : selectedFavorite(dialog)?.cwds ?? [];
+  const paths = namePaths(dialog);
   const details = paths.length ? paths : ["No directories."];
   const narrow = width <= NARROW_LAYOUT_MAX_WIDTH;
-  const pathDetail = paths.length
-    ? paths.map((path, index) => `${index === 0 ? "Primary" : "Extra"}: ${path}`).join(` ${glyphs.pendingStep} `)
-    : details[0]!;
   return renderForm({
     title,
     fields: [
-      { key: "name", label: "Name", value: name?.value ?? "", cursor: name?.cursor, error: name?.error ?? dialog.error, hint: narrow ? pathDetail : undefined },
+      { key: "name", label: "Name", value: name?.value ?? "", cursor: name?.cursor, error: name?.error ?? dialog.error, hint: narrow ? pathDetail(paths) : undefined },
       ...(narrow ? [] : details.map((path, index) => ({
         key: `path:${index}`,
         label: paths.length ? (index === 0 ? "Primary" : "Extra") : "Directory",
@@ -272,7 +269,7 @@ function pickerViewport(dialog: FavoritesDialog, width: number, height: number):
   const preferredDetails = Math.min(2, detailRows.length);
   const listLimit = Math.max(1, Math.min(8, rowBudget - 1 - footers.length - preferredDetails));
   const selectedIndex = Math.max(0, choices.findIndex((favorite) => favorite.id === dialog.selected));
-  const start = Math.max(0, Math.min(selectedIndex - Math.floor(listLimit / 2), choices.length - listLimit));
+  const start = windowStart(choices.length, selectedIndex, listLimit);
   const visibleChoices = choices.slice(start, start + listLimit);
   const stateRows = choices.length ? visibleChoices.length : 1;
   const detailLimit = Math.max(0, rowBudget - 1 - footers.length - stateRows);
@@ -310,13 +307,9 @@ function detailViewport(rows: FavoriteDetailRow[], requestedOffset: number | und
 function moveFavoriteDetail(dialog: FavoritesDialog, delta: number, ctx: NewSessionDialogContext): FavoritesDialog {
   const width = ctx.viewport.width;
   const height = ctx.viewport.height ?? 18;
-  const selected = selectedFavorite(dialog);
   if (dialog.mode === "save" || dialog.mode === "rename") {
-    const paths = dialog.mode === "save" ? displayDraftCwds(dialog) : selected?.cwds ?? [];
     const name = dialog.edit?.fields.name;
-    const detail = name?.error ?? dialog.error ?? (paths.length
-      ? paths.map((path, index) => `${index === 0 ? "Primary" : "Extra"}: ${path}`).join(` ${glyphs.pendingStep} `)
-      : "No directories.");
+    const detail = name?.error ?? dialog.error ?? pathDetail(namePaths(dialog));
     return { ...dialog, detailOffset: normalizeDetailOffset(dialog.detailOffset, delta, name?.error ? `${name.label}: ${detail}` : detail, width, height) };
   }
   const projection = dialog.mode === "picker"
@@ -378,6 +371,15 @@ function displayDraftCwds(dialog: FavoritesDialog): string[] {
     .filter((key) => key.startsWith("repo:"))
     .map((key) => dialog.draft.form.fields[key].value.trim())
     .filter((value, index) => index === 0 || Boolean(value));
+}
+
+/** Directories shown by the save and rename forms. */
+function namePaths(dialog: FavoritesDialog): string[] {
+  return dialog.mode === "save" ? displayDraftCwds(dialog) : selectedFavorite(dialog)?.cwds ?? [];
+}
+
+function pathDetail(paths: string[]): string {
+  return paths.length ? paths.map((path, index) => `${index === 0 ? "Primary" : "Extra"}: ${path}`).join(` ${glyphs.pendingStep} `) : "No directories.";
 }
 
 function pathLines(cwds: string[]): string[] {

@@ -4,6 +4,7 @@ import type { SessionFavorite } from "../core/session-favorites.js";
 import { revealCreated, type NewSessionDialogContext } from "./dialog.js";
 import { editTextInput, isEnterKey } from "./text-input.js";
 import { renderForm, truncate, type FormField } from "./layout.js";
+import { setFocus } from "./form.js";
 import { normalizeDetailOffset } from "./form-dialogs.js";
 import {
   createRepoPicker, moveRepoPickerDetail, moveRepoPickerSelection, openRepoPickerDir, renderRepoPicker, repoPickerParent,
@@ -13,7 +14,7 @@ import { openFavoritesDialog, type FavoritesDialog } from "./session-favorites-d
 import { ENTER, RIGHT, type DialogAction, type DialogHit } from "./dialog-mouse.js";
 import {
   addRepo, createNewForm, cycleCwdSuggestion, editNewForm, isRepoKey,
-  removeFocusedRepo, setFocus, setRepoValue, submission, toggleWorktree, validateNewForm,
+  removeFocusedRepo, setRepoValue, submission, toggleWorktree, validateNewForm,
   type NewFormState, type RepoFieldKey,
 } from "./new-form.js";
 

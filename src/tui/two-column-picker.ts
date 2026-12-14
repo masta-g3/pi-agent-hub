@@ -1,6 +1,6 @@
 import { glyphs } from "./glyphs.js";
 import { truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
-import { NARROW_LAYOUT_MAX_WIDTH, renderCursorValue } from "./layout.js";
+import { NARROW_LAYOUT_MAX_WIDTH, clampScroll, renderCursorValue, windowIndexes, windowStart } from "./layout.js";
 import { darkTheme, styleToken, type SessionsTheme } from "./theme.js";
 import type { TextInputState } from "./text-input.js";
 import { DIALOG_CONTENT_X, footerHits, type DialogHitSink } from "./dialog-mouse.js";
@@ -89,7 +89,7 @@ export function compactPickerCanInteract(state: PickerState, width: number, heig
 
 export function scrollPickerDetail(state: PickerState, delta: number, width: number, height?: number): PickerState {
   const detail = compactDetailLayout(state, Math.max(1, width - 2), height);
-  return { ...state, detailOffset: Math.max(0, Math.min(detail.offset + delta, detail.maxOffset)) };
+  return { ...state, detailOffset: clampScroll(detail.offset, delta, detail.lines.length, detail.capacity) };
 }
 
 function compactDetailLayout(state: PickerState, width: number, height: number | undefined) {
@@ -103,8 +103,7 @@ function compactDetailLayout(state: PickerState, width: number, height: number |
   const poolRows = Number(state.poolDir !== undefined || Boolean(state.poolInput)) + Number(Boolean(state.poolError || state.poolMessage));
   const availableRows = Math.max(1, bodyHeight(height) - 3 - poolRows - compactFooter(state).length);
   const capacity = lines.length && availableRows > 1 ? Math.min(4, Math.max(1, Math.floor(availableRows / 2))) : 0;
-  const maxOffset = Math.max(0, lines.length - capacity);
-  return { lines, capacity, maxOffset, offset: Math.max(0, Math.min(state.detailOffset ?? 0, maxOffset)), listCapacity: Math.max(1, availableRows - capacity) };
+  return { lines, capacity, offset: clampScroll(state.detailOffset, 0, lines.length, capacity), listCapacity: Math.max(1, availableRows - capacity) };
 }
 
 function renderCompactBody(state: PickerState, width: number, height: number | undefined, styles: ReturnType<typeof createStyles>, hits?: DialogHitSink<PickerTarget>): string[] {
@@ -295,15 +294,6 @@ function selectedIndex(state: PickerState, enabled: boolean): number | undefined
   const indexes = visibleColumnIndexes(state, enabled);
   if (!indexes.length) return undefined;
   return indexes.includes(state.selected) ? state.selected : indexes[0];
-}
-
-function windowIndexes(indexes: number[], selected: number | undefined, capacity: number): number[] {
-  const selectedRow = selected === undefined ? 0 : Math.max(0, indexes.indexOf(selected));
-  return indexes.slice(windowStart(indexes.length, selectedRow, capacity), windowStart(indexes.length, selectedRow, capacity) + capacity);
-}
-
-function windowStart(length: number, selected: number, capacity: number): number {
-  return Math.max(0, Math.min(selected - Math.floor(capacity / 2), Math.max(0, length - capacity)));
 }
 
 function pad(value: string, width: number): string {

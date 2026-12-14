@@ -2953,7 +2953,7 @@ export function renderForm(spec: FormSpec, width: number, theme?: SessionsTheme)
     spec.hits.out.push(...footerHits(body.length + 1, footer, DIALOG_CONTENT_X, inner));
   }
   body.push(truncate(styles.muted(footer), inner));
-  return frame(width, body, styles);
+  return frameBox(body, inner, styles.border);
 }
 
 function windowFormBlocks(blocks: FormLine[][], focusIndex: number, rowLimit: number): FormLine[][] {
@@ -3034,15 +3034,32 @@ export function renderDialog(title: string, rows: string[], width: number, theme
   const styles = theme ? createStyles(theme) : plainStyles();
   const inner = Math.max(20, Math.min(Math.max(20, width - 2), 86));
   const body = [styles.accent(title), styles.border(glyphs.horizontal.repeat(Math.min(inner, Math.max(0, displayWidth(title) + 8)))), ...rows];
-  return frame(width, body, styles);
+  return frameBox(body, inner, styles.border);
 }
 
-/** Dialog frame; the dashboard itself is frameless. */
-function frame(width: number, body: string[], styles: LayoutStyles): string[] {
-  const inner = Math.max(20, Math.min(Math.max(20, width - 2), 86));
-  const top = `${styles.border(glyphs.topLeft)}${styles.border(glyphs.horizontal.repeat(inner))}${styles.border(glyphs.topRight)}`;
-  const bottom = `${styles.border(glyphs.bottomLeft)}${styles.border(glyphs.horizontal.repeat(inner))}${styles.border(glyphs.bottomRight)}`;
-  return [top, ...body.map((line) => `${styles.border(glyphs.vertical)}${pad(line, inner)}${styles.border(glyphs.vertical)}`), bottom];
+/** Box frame around `body` at a fixed inner width; the dashboard itself is frameless. */
+export function frameBox(body: string[], inner: number, border: (text: string) => string): string[] {
+  const top = `${border(glyphs.topLeft)}${border(glyphs.horizontal.repeat(inner))}${border(glyphs.topRight)}`;
+  const bottom = `${border(glyphs.bottomLeft)}${border(glyphs.horizontal.repeat(inner))}${border(glyphs.bottomRight)}`;
+  return [top, ...body.map((line) => `${border(glyphs.vertical)}${pad(line, inner)}${border(glyphs.vertical)}`), bottom];
+}
+
+/** First row of a `capacity`-row window that keeps `selected` near the middle of `length` rows. */
+export function windowStart(length: number, selected: number, capacity: number): number {
+  return Math.max(0, Math.min(selected - Math.floor(capacity / 2), length - capacity));
+}
+
+/** The window of `indexes` around the `selected` index (the first when absent). */
+export function windowIndexes(indexes: number[], selected: number | undefined, capacity: number): number[] {
+  if (indexes.length <= capacity) return indexes;
+  const start = windowStart(indexes.length, selected === undefined ? 0 : Math.max(0, indexes.indexOf(selected)), capacity);
+  return indexes.slice(start, start + capacity);
+}
+
+/** Moves a scroll offset by `delta`, kept within a `limit`-row view of `total` rows. */
+export function clampScroll(offset: number | undefined, delta: number, total: number, limit: number): number {
+  const maxOffset = Math.max(0, total - limit);
+  return Math.max(0, Math.min(Math.min(offset ?? 0, maxOffset) + delta, maxOffset));
 }
 
 function twoColumn(left: string, right: string, width: number): string {
@@ -3054,7 +3071,7 @@ function twoColumn(left: string, right: string, width: number): string {
   return `${visibleLeft}${" ".repeat(gap)}${right}`;
 }
 
-function pad(value: string, width: number): string {
+export function pad(value: string, width: number): string {
   const text = truncate(value, width);
   return `${text}${" ".repeat(Math.max(0, width - displayWidth(text)))}`;
 }
