@@ -39,6 +39,8 @@ Inputs: `agent-work/tidy/scout/*.md` (one read-only scout report per area, from 
 | `tidy-005` | Core validators | `core.md` | 003 |
 | `tidy-006` | Sessions view | `sessions-view.md` | 002, 004 |
 | `tidy-007` | Web tidy | `web.md`, `tests.md` item 6 | 001, 003 |
+| `tidy-008` | Test harnesses | `w2-tests.md` | – |
+| `tidy-009` | Guards and rows | `w2-view.md`, `w2-layout.md` | 006 |
 
 "Blocked by" means those tickets are merged into `tidy-integration` first (they edit the same files). At most three children run at once.
 
@@ -48,3 +50,4 @@ Inputs: `agent-work/tidy/scout/*.md` (one read-only scout report per area, from 
 - 2026-12-14 (parent): ticket entries and this doc are committed on `tidy-integration`, not `main`, because `main` has another agent's uncommitted edits.
 - 2026-12-14 (parent, for the user): the "at least N lines" numbers in ticket plans are scout estimates, not gates. The gate is: net reduction, number reported, and every accepted candidate leaves the code shorter or clearly simpler at its call sites. A candidate whose shared helper costs about as many lines as it saves, and does not remove a real parallel mechanism, is reverted rather than kept. Alternative not taken: hold the numbers and force denser code.
 - 2026-12-14 (parent, for the user): "keep `src/index.ts` exports" means do not prune `index.ts` itself. Symbols with no production reader that reach the package only through `export *` may be removed.
+- 2026-12-14 (parent): a second scout wave (`agent-work/tidy/scout/w2-*.md`) and a clone detector found almost no textual duplication left and no structural change over 100 lines that keeps output identical. Two smaller tickets, `tidy-008` and `tidy-009`, take what it found. The web page second-wave items (about 60-90 lines in fragile sheet/popover code) are not taken.
