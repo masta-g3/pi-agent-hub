@@ -7,7 +7,7 @@ import { SessionsView } from "../src/tui/sessions-view.js";
 import { type BuildRenderModelInput } from "../src/tui/render-model.js";
 import { type SessionsLayout } from "../src/tui/layout.js";
 import { darkTheme, stripAnsi, styleToken } from "../src/tui/theme.js";
-import { renderFleet } from "./helpers.js";
+import { renderFleet } from "./tui-helpers.js";
 
 const NOW = 1_800_000_000_000;
 const workflow = {

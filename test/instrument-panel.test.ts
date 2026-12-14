@@ -10,7 +10,8 @@ import type { RuntimeSession } from "../src/core/types.js";
 import { usageFixture, USAGE_NOW } from "./usage-fixture.js";
 import { parseWorkflowEntry } from "../src/core/heartbeat.js";
 import { ORCHESTRATION_EPIC_ENTRY, ORCHESTRATION_RUN_ENTRY, ORCHESTRATION_TICKET_ENTRY } from "./fixtures/orchestration.js";
-import { managedSession, dockStart } from "./helpers.js";
+import { managedSession } from "./helpers.js";
+import { dockStart } from "./tui-helpers.js";
 
 const NOW = USAGE_NOW;
 const mocha: SessionsTheme = {

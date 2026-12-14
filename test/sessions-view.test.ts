@@ -10,7 +10,8 @@ import { darkTheme, stripAnsi } from "../src/tui/theme.js";
 import type { ManagedSession, RuntimeSession } from "../src/core/types.js";
 import type { SessionsViewActions, SessionsViewState } from "../src/tui/dialog.js";
 import type { NewFormSubmission } from "../src/tui/new-form.js";
-import { managedSession, overrideEnv, viewOf } from "./helpers.js";
+import { managedSession, overrideEnv } from "./helpers.js";
+import { viewOf } from "./tui-helpers.js";
 
 function fleetText(lines: string[]): string {
   const start = 0;

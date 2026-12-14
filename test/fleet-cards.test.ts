@@ -6,7 +6,8 @@ import { renderSessions, type SessionListTarget } from "../src/tui/layout.js";
 import { buildDashboardCommands, selectWorkspaceCommands } from "../src/tui/dashboard-commands.js";
 import { darkTheme, stripAnsi, styleToken } from "../src/tui/theme.js";
 import type { RuntimeSession } from "../src/core/types.js";
-import { managedSession, dockStart } from "./helpers.js";
+import { managedSession } from "./helpers.js";
+import { dockStart } from "./tui-helpers.js";
 
 const NOW = 1_800_000_000_000;
 const workflow = {

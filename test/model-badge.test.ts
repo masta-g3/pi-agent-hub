@@ -6,7 +6,8 @@ import { modelBadge, modelTag, modelVendor } from "../src/tui/model-badge.js";
 import { nerdModelIcons as nerd } from "../src/tui/glyphs.js";
 import { type BuildRenderModelInput } from "../src/tui/render-model.js";
 import { darkTheme, stripAnsi, styleToken } from "../src/tui/theme.js";
-import { managedSession, renderFleet, rowLine as lineOf } from "./helpers.js";
+import { managedSession } from "./helpers.js";
+import { renderFleet, rowLine as lineOf } from "./tui-helpers.js";
 
 test("model tags shorten realistic ids and keep unknown ids bounded", () => {
   const cases: [string, string, string][] = [

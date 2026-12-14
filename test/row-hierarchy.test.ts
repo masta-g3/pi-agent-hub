@@ -5,7 +5,8 @@ import type { RuntimeSession } from "../src/core/types.js";
 import { buildRenderModel, type BuildRenderModelInput } from "../src/tui/render-model.js";
 import { buildDashboardCommands, selectWorkspaceCommands } from "../src/tui/dashboard-commands.js";
 import { darkTheme, stripAnsi, styleToken } from "../src/tui/theme.js";
-import { managedSession, renderFleet } from "./helpers.js";
+import { managedSession } from "./helpers.js";
+import { renderFleet } from "./tui-helpers.js";
 
 const NOW = 1_800_000_000_000;
 const session = (id: string, values: Partial<RuntimeSession> = {}) =>

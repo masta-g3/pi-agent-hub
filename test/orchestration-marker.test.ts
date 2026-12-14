@@ -6,7 +6,8 @@ import { type BuildRenderModelInput } from "../src/tui/render-model.js";
 import { stripAnsi } from "../src/tui/theme.js";
 import { parseEntryOrchestration, parseWorkflowEntry } from "../src/core/heartbeat.js";
 import { ORCHESTRATION_EPIC_ENTRY, ORCHESTRATION_PLANNING_ENTRY } from "./fixtures/orchestration.js";
-import { managedSession, renderFleet, rowLine as lineOf } from "./helpers.js";
+import { managedSession } from "./helpers.js";
+import { renderFleet, rowLine as lineOf } from "./tui-helpers.js";
 
 const NOW = 1_800_000_000_000;
 const STEPS = [{ id: "plan-md", short: "PL" }, { id: "execute", short: "EX" }, { id: "review", short: "RV" }];
