@@ -2918,14 +2918,15 @@
   - tidy-003
   completed_at: '2026-12-14'
 - id: tidy-008
-  status: pending
+  status: done
   title: Test harnesses
   subtitle: Share repeated arrange blocks in tests
   description: Extension, sessions-view, tmux, controller and side-pane tests build
     their repeated setup through file-local harnesses, with the same tests and assertions.
   priority: 2
   created_at: '2026-12-14'
-  plan_file: agent-work/plans/tidy-008.md
+  plan_file: agent-work/history/20261214_tidy-008_test_harnesses.md
+  completed_at: '2026-12-14'
 - id: tidy-009
   status: pending
   title: Guards and rows

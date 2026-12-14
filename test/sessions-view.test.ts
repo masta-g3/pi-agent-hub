@@ -1,5 +1,5 @@
 import { interactionTarget } from "../src/app/session-interaction.js";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { visibleWidth } from "@earendil-works/pi-tui";
 import { SessionsController } from "../src/app/controller.js";
@@ -9,6 +9,7 @@ import { CONFIRM_ARM_MS } from "../src/tui/confirm-dialogs.js";
 import { darkTheme, stripAnsi } from "../src/tui/theme.js";
 import type { ManagedSession, RuntimeSession } from "../src/core/types.js";
 import type { SessionsViewActions, SessionsViewState } from "../src/tui/dialog.js";
+import type { NewFormSubmission } from "../src/tui/new-form.js";
 import { managedSession, overrideEnv, viewOf } from "./helpers.js";
 
 function fleetText(lines: string[]): string {
@@ -2196,6 +2197,11 @@ test("short help dialog scrolls with visible controls", () => {
   assert.match(rendered.at(-2) ?? "", /PgUp\/PgDn Scroll · Esc Back/);
 });
 
+/** Runs the test as if inside tmux; `t.after` restores `TMUX` even when the test fails. */
+function insideTmux(t: TestContext): void {
+  t.after(overrideEnv({ TMUX: "/tmp/tmux" }));
+}
+
 test("enter triggers attach action outside tmux", () => {
   const restore = overrideEnv({ TMUX: undefined });
   try {
@@ -2208,187 +2214,159 @@ test("enter triggers attach action outside tmux", () => {
   }
 });
 
-test("enter inside tmux flashes switch command then restores footer without touching clipboard", () => {
-  const restore = overrideEnv({ TMUX: "/tmp/tmux" });
-  try {
-    let now = 100;
-    let switched: string | undefined;
-    let copied: string | undefined;
-    const { view } = viewOf([session("api", "api")], {
-      attachOutsideTmux: () => { throw new Error("outside attach should not run inside tmux"); },
-      switchInsideTmux: (tmuxSession) => { switched = tmuxSession; },
-      copy: (text) => { copied = text; },
-      now: () => now,
-    });
+test("enter inside tmux flashes switch command then restores footer without touching clipboard", (t) => {
+  insideTmux(t);
+  let now = 100;
+  let switched: string | undefined;
+  let copied: string | undefined;
+  const { view } = viewOf([session("api", "api")], {
+    attachOutsideTmux: () => { throw new Error("outside attach should not run inside tmux"); },
+    switchInsideTmux: (tmuxSession) => { switched = tmuxSession; },
+    copy: (text) => { copied = text; },
+    now: () => now,
+  });
 
-    view.render(100);
-    view.handleInput("\r");
+  view.render(100);
+  view.handleInput("\r");
 
-    assert.equal(switched, "pi-agent-hub-api");
-    assert.equal(copied, undefined);
-    assert.match(view.render(100).join("\n"), /tmux switch-client -t pi-agent-hub-api/);
-    now = 1_700;
-    const rendered = view.render(100).join("\n");
-    assert.doesNotMatch(rendered, /tmux switch-client -t pi-agent-hub-api/);
-    // The card shows `: Actions`, so the footer leaves it out.
-    assert.match(stripAnsi(rendered), /\] Next request {4}p Reply {4}\? Help/);
-  } finally {
-    restore();
-  }
+  assert.equal(switched, "pi-agent-hub-api");
+  assert.equal(copied, undefined);
+  assert.match(view.render(100).join("\n"), /tmux switch-client -t pi-agent-hub-api/);
+  now = 1_700;
+  const rendered = view.render(100).join("\n");
+  assert.doesNotMatch(rendered, /tmux switch-client -t pi-agent-hub-api/);
+  // The card shows `: Actions`, so the footer leaves it out.
+  assert.match(stripAnsi(rendered), /\] Next request {4}p Reply {4}\? Help/);
 });
 
-test("enter on waiting session marks read before switching inside tmux", async () => {
-  const restore = overrideEnv({ TMUX: "/tmp/tmux" });
-  try {
-    let resolveAcknowledge: (() => void) | undefined;
-    const events: string[] = [];
-    const waiting = { ...session("api", "api"), status: "waiting" as const };
-    const { view } = viewOf([waiting], {
-      acknowledge: () => new Promise<void>((resolve) => {
-        events.push("acknowledge");
-        resolveAcknowledge = resolve;
-      }),
-      switchInsideTmux: (tmuxSession) => { events.push(`switch:${tmuxSession}`); },
-    });
+test("enter on waiting session marks read before switching inside tmux", async (t) => {
+  insideTmux(t);
+  let resolveAcknowledge: (() => void) | undefined;
+  const events: string[] = [];
+  const waiting = { ...session("api", "api"), status: "waiting" as const };
+  const { view } = viewOf([waiting], {
+    acknowledge: () => new Promise<void>((resolve) => {
+      events.push("acknowledge");
+      resolveAcknowledge = resolve;
+    }),
+    switchInsideTmux: (tmuxSession) => { events.push(`switch:${tmuxSession}`); },
+  });
 
-    view.handleInput("\r");
+  view.handleInput("\r");
 
-    assert.deepEqual(events, ["acknowledge"]);
-    resolveAcknowledge?.();
-    await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(events, ["acknowledge"]);
+  resolveAcknowledge?.();
+  await new Promise((resolve) => setImmediate(resolve));
 
-    assert.deepEqual(events, ["acknowledge", "switch:pi-agent-hub-api"]);
-    const rendered = stripAnsi(view.render(100).join("\n"));
-    assert.doesNotMatch(rendered, /marking read/);
-    assert.match(rendered, /tmux switch-client -t pi-agent-hub-api/);
-  } finally {
-    restore();
-  }
+  assert.deepEqual(events, ["acknowledge", "switch:pi-agent-hub-api"]);
+  const rendered = stripAnsi(view.render(100).join("\n"));
+  assert.doesNotMatch(rendered, /marking read/);
+  assert.match(rendered, /tmux switch-client -t pi-agent-hub-api/);
 });
 
-test("question Answer focuses the exact pinned session without opening another target", async () => {
-  const restore = overrideEnv({ TMUX: "/tmp/tmux" });
-  try {
-    const events: string[] = [];
-    const waiting = { ...session("api", "api"), status: "waiting" as const,
-      context: { version: 1 as const, updatedAt: 2, attention: { requestId: "question-1", kind: "question" as const, text: "Choose release" } } };
-    const { view } = viewOf([waiting, session("docs", "docs")], {
-      focusPinnedSession: async (id) => { events.push(`focus:${id}`); return { kind: "focused" }; },
-      switchInsideTmux: (tmuxSession) => { events.push(`switch:${tmuxSession}`); },
-      acknowledgeSession: (id, requestId) => { events.push(`ack:${id}:${requestId}`); },
-    });
+test("question Answer focuses the exact pinned session without opening another target", async (t) => {
+  insideTmux(t);
+  const events: string[] = [];
+  const waiting = { ...session("api", "api"), status: "waiting" as const,
+    context: { version: 1 as const, updatedAt: 2, attention: { requestId: "question-1", kind: "question" as const, text: "Choose release" } } };
+  const { view } = viewOf([waiting, session("docs", "docs")], {
+    focusPinnedSession: async (id) => { events.push(`focus:${id}`); return { kind: "focused" }; },
+    switchInsideTmux: (tmuxSession) => { events.push(`switch:${tmuxSession}`); },
+    acknowledgeSession: (id, requestId) => { events.push(`ack:${id}:${requestId}`); },
+  });
 
-    view.handleInput("\r");
-    await new Promise((resolve) => setImmediate(resolve));
+  view.handleInput("\r");
+  await new Promise((resolve) => setImmediate(resolve));
 
-    assert.deepEqual(events, ["focus:api"]);
-  } finally {
-    restore();
-  }
+  assert.deepEqual(events, ["focus:api"]);
 });
 
-test("new-user question coaching retires only after successful focus and Ctrl+Q return", async () => {
-  const restore = overrideEnv({ TMUX: "/tmp/tmux" });
-  try {
+test("new-user question coaching retires only after successful focus and Ctrl+Q return", async (t) => {
+  insideTmux(t);
+  const saved: SessionsViewState[] = [];
+  const waiting = { ...session("api", "api"), status: "waiting" as const,
+    context: { version: 1 as const, updatedAt: 2, attention: { requestId: "question-1", kind: "question" as const, text: "Choose release" } } };
+  const { view } = viewOf([waiting], {
+    initialViewState: { grouping: "project", cockpitOnboarding: { cohort: "new", phase: "learning" } },
+    saveViewState: (state) => { saved.push(state); },
+    focusPinnedSession: async () => ({ kind: "focused" }),
+    switchInsideTmux: async () => {},
+    returnToCockpit: async () => ({ kind: "focused" }),
+  });
+
+  view.handleInput("\r");
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(saved.at(-1)?.cockpitOnboarding, { cohort: "new", phase: "awaiting-return", sessionId: "api" });
+
+  view.handleInput("\u001bq");
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(saved.at(-1)?.cockpitOnboarding?.phase, "awaiting-return");
+
+  view.handleInput("\u0011");
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(saved.at(-1)?.cockpitOnboarding, { cohort: "new", phase: "complete" });
+});
+
+test("failed question focus or handoff never starts the coaching trip", async (t) => {
+  insideTmux(t);
+  const waiting = { ...session("api", "api"), status: "waiting" as const,
+    context: { version: 1 as const, updatedAt: 2, attention: { requestId: "question-1", kind: "question" as const, text: "Choose release" } } };
+  for (const actions of [
+    { focusPinnedSession: async () => { throw new Error("focus failed"); }, switchInsideTmux: async () => {} },
+    { focusPinnedSession: async () => ({ kind: "unavailable" as const }), switchInsideTmux: async () => { throw new Error("switch failed"); } },
+  ]) {
     const saved: SessionsViewState[] = [];
-    const waiting = { ...session("api", "api"), status: "waiting" as const,
-      context: { version: 1 as const, updatedAt: 2, attention: { requestId: "question-1", kind: "question" as const, text: "Choose release" } } };
     const { view } = viewOf([waiting], {
       initialViewState: { grouping: "project", cockpitOnboarding: { cohort: "new", phase: "learning" } },
       saveViewState: (state) => { saved.push(state); },
-      focusPinnedSession: async () => ({ kind: "focused" }),
-      switchInsideTmux: async () => {},
-      returnToCockpit: async () => ({ kind: "focused" }),
-    });
-
-    view.handleInput("\r");
-    await new Promise((resolve) => setImmediate(resolve));
-    assert.deepEqual(saved.at(-1)?.cockpitOnboarding, { cohort: "new", phase: "awaiting-return", sessionId: "api" });
-
-    view.handleInput("\u001bq");
-    await new Promise((resolve) => setImmediate(resolve));
-    assert.equal(saved.at(-1)?.cockpitOnboarding?.phase, "awaiting-return");
-
-    view.handleInput("\u0011");
-    await new Promise((resolve) => setImmediate(resolve));
-    assert.deepEqual(saved.at(-1)?.cockpitOnboarding, { cohort: "new", phase: "complete" });
-  } finally {
-    restore();
-  }
-});
-
-test("failed question focus or handoff never starts the coaching trip", async () => {
-  const restore = overrideEnv({ TMUX: "/tmp/tmux" });
-  try {
-    const waiting = { ...session("api", "api"), status: "waiting" as const,
-      context: { version: 1 as const, updatedAt: 2, attention: { requestId: "question-1", kind: "question" as const, text: "Choose release" } } };
-    for (const actions of [
-      { focusPinnedSession: async () => { throw new Error("focus failed"); }, switchInsideTmux: async () => {} },
-      { focusPinnedSession: async () => ({ kind: "unavailable" as const }), switchInsideTmux: async () => { throw new Error("switch failed"); } },
-    ]) {
-      const saved: SessionsViewState[] = [];
-      const { view } = viewOf([waiting], {
-        initialViewState: { grouping: "project", cockpitOnboarding: { cohort: "new", phase: "learning" } },
-        saveViewState: (state) => { saved.push(state); },
-        acknowledgeSession: () => {},
-        ...actions,
-      });
-      view.handleInput("\r");
-      await new Promise((resolve) => setImmediate(resolve));
-      await new Promise((resolve) => setImmediate(resolve));
-      assert.equal(saved.some((state) => state.cockpitOnboarding?.phase === "awaiting-return"), false);
-    }
-  } finally {
-    restore();
-  }
-});
-
-test("a fulfilled but unavailable handoff does not start the coaching trip", async () => {
-  const restore = overrideEnv({ TMUX: "/tmp/tmux" });
-  try {
-    const saved: SessionsViewState[] = [];
-    const waiting = { ...session("api", "api"), status: "waiting" as const,
-      context: { version: 1 as const, updatedAt: 2, attention: { requestId: "question-1", kind: "question" as const, text: "Choose release" } } };
-    const { view } = viewOf([waiting], {
-      initialViewState: { grouping: "project", cockpitOnboarding: { cohort: "new", phase: "learning" } },
-      saveViewState: (state) => { saved.push(state); },
-      focusPinnedSession: async () => ({ kind: "unavailable" }),
       acknowledgeSession: () => {},
-      switchInsideTmux: async () => false,
+      ...actions,
     });
     view.handleInput("\r");
     await new Promise((resolve) => setImmediate(resolve));
     await new Promise((resolve) => setImmediate(resolve));
     assert.equal(saved.some((state) => state.cockpitOnboarding?.phase === "awaiting-return"), false);
-  } finally {
-    restore();
   }
 });
 
-test("coaching completes after opening any session full screen and returning, then shows the daily loop", async () => {
-  const restore = overrideEnv({ TMUX: "/tmp/tmux" });
-  try {
-    const saved: SessionsViewState[] = [];
-    const { view } = viewOf([session("api", "api")], {
-      initialViewState: { grouping: "project", cockpitOnboarding: { cohort: "new", phase: "learning" } },
-      saveViewState: (state) => { saved.push(state); },
-      switchInsideTmux: async () => {},
-    });
-    assert.match(stripAnsi(view.render(100).join("\n")), /GETTING STARTED/);
-    assert.doesNotMatch(stripAnsi(view.render(100).join("\n")), /NEW DAILY LOOP/);
+test("a fulfilled but unavailable handoff does not start the coaching trip", async (t) => {
+  insideTmux(t);
+  const saved: SessionsViewState[] = [];
+  const waiting = { ...session("api", "api"), status: "waiting" as const,
+    context: { version: 1 as const, updatedAt: 2, attention: { requestId: "question-1", kind: "question" as const, text: "Choose release" } } };
+  const { view } = viewOf([waiting], {
+    initialViewState: { grouping: "project", cockpitOnboarding: { cohort: "new", phase: "learning" } },
+    saveViewState: (state) => { saved.push(state); },
+    focusPinnedSession: async () => ({ kind: "unavailable" }),
+    acknowledgeSession: () => {},
+    switchInsideTmux: async () => false,
+  });
+  view.handleInput("\r");
+  await new Promise((resolve) => setImmediate(resolve));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(saved.some((state) => state.cockpitOnboarding?.phase === "awaiting-return"), false);
+});
 
-    view.handleInput("\r");
-    await new Promise((resolve) => setImmediate(resolve));
-    assert.deepEqual(saved.at(-1)?.cockpitOnboarding, { cohort: "new", phase: "awaiting-return", sessionId: "api" });
+test("coaching completes after opening any session full screen and returning, then shows the daily loop", async (t) => {
+  insideTmux(t);
+  const saved: SessionsViewState[] = [];
+  const { view } = viewOf([session("api", "api")], {
+    initialViewState: { grouping: "project", cockpitOnboarding: { cohort: "new", phase: "learning" } },
+    saveViewState: (state) => { saved.push(state); },
+    switchInsideTmux: async () => {},
+  });
+  assert.match(stripAnsi(view.render(100).join("\n")), /GETTING STARTED/);
+  assert.doesNotMatch(stripAnsi(view.render(100).join("\n")), /NEW DAILY LOOP/);
 
-    view.completeFullScreenReturn("ctrl-q");
-    assert.deepEqual(saved.at(-1)?.cockpitOnboarding, { cohort: "new", phase: "complete" });
-    const after = stripAnsi(view.render(100).join("\n"));
-    assert.doesNotMatch(after, /GETTING STARTED/);
-    assert.match(after, /NEW DAILY LOOP/);
-  } finally {
-    restore();
-  }
+  view.handleInput("\r");
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(saved.at(-1)?.cockpitOnboarding, { cohort: "new", phase: "awaiting-return", sessionId: "api" });
+
+  view.completeFullScreenReturn("ctrl-q");
+  assert.deepEqual(saved.at(-1)?.cockpitOnboarding, { cohort: "new", phase: "complete" });
+  const after = stripAnsi(view.render(100).join("\n"));
+  assert.doesNotMatch(after, /GETTING STARTED/);
+  assert.match(after, /NEW DAILY LOOP/);
 });
 
 test("coaching completes after focusing a pinned session and returning with Ctrl+Q", async () => {
@@ -2410,25 +2388,21 @@ test("coaching completes after focusing a pinned session and returning with Ctrl
   assert.deepEqual(saved.at(-1)?.cockpitOnboarding, { cohort: "new", phase: "complete" });
 });
 
-test("a failed open leaves coaching learning", async () => {
-  const restore = overrideEnv({ TMUX: "/tmp/tmux" });
-  try {
-    for (const switchInsideTmux of [async () => { throw new Error("switch failed"); }, async () => false as const]) {
-      const saved: SessionsViewState[] = [];
-      const { view } = viewOf([session("api", "api")], {
-        initialViewState: { grouping: "project", cockpitOnboarding: { cohort: "new", phase: "learning" } },
-        saveViewState: (state) => { saved.push(state); },
-        switchInsideTmux,
-      });
-      view.handleInput("\r");
-      await new Promise((resolve) => setImmediate(resolve));
-      await new Promise((resolve) => setImmediate(resolve));
-      assert.equal(saved.some((state) => state.cockpitOnboarding?.phase !== "learning"), false);
-      view.completeFullScreenReturn("ctrl-q");
-      assert.equal(saved.some((state) => state.cockpitOnboarding?.phase === "complete"), false);
-    }
-  } finally {
-    restore();
+test("a failed open leaves coaching learning", async (t) => {
+  insideTmux(t);
+  for (const switchInsideTmux of [async () => { throw new Error("switch failed"); }, async () => false as const]) {
+    const saved: SessionsViewState[] = [];
+    const { view } = viewOf([session("api", "api")], {
+      initialViewState: { grouping: "project", cockpitOnboarding: { cohort: "new", phase: "learning" } },
+      saveViewState: (state) => { saved.push(state); },
+      switchInsideTmux,
+    });
+    view.handleInput("\r");
+    await new Promise((resolve) => setImmediate(resolve));
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(saved.some((state) => state.cockpitOnboarding?.phase !== "learning"), false);
+    view.completeFullScreenReturn("ctrl-q");
+    assert.equal(saved.some((state) => state.cockpitOnboarding?.phase === "complete"), false);
   }
 });
 
@@ -2482,66 +2456,54 @@ test("full-screen Ctrl+Q receipt completes a persisted pending trip", () => {
   assert.deepEqual(saved.at(-1)?.cockpitOnboarding, { cohort: "new", phase: "complete" });
 });
 
-test("question Answer falls back to acknowledge then open when the exact session is not pinned", async () => {
-  const restore = overrideEnv({ TMUX: "/tmp/tmux" });
-  try {
-    const events: string[] = [];
-    const waiting = { ...session("api", "api"), status: "waiting" as const,
-      context: { version: 1 as const, updatedAt: 2, attention: { requestId: "question-1", kind: "question" as const, text: "Choose release" } } };
-    const { view } = viewOf([waiting], {
-      focusPinnedSession: async (id) => { events.push(`focus:${id}`); return { kind: "unavailable" }; },
-      switchInsideTmux: (tmuxSession) => { events.push(`switch:${tmuxSession}`); },
-      acknowledgeSession: (id, requestId) => { events.push(`ack:${id}:${requestId}`); },
-    });
+test("question Answer falls back to acknowledge then open when the exact session is not pinned", async (t) => {
+  insideTmux(t);
+  const events: string[] = [];
+  const waiting = { ...session("api", "api"), status: "waiting" as const,
+    context: { version: 1 as const, updatedAt: 2, attention: { requestId: "question-1", kind: "question" as const, text: "Choose release" } } };
+  const { view } = viewOf([waiting], {
+    focusPinnedSession: async (id) => { events.push(`focus:${id}`); return { kind: "unavailable" }; },
+    switchInsideTmux: (tmuxSession) => { events.push(`switch:${tmuxSession}`); },
+    acknowledgeSession: (id, requestId) => { events.push(`ack:${id}:${requestId}`); },
+  });
 
-    view.handleInput("\r");
-    await new Promise((resolve) => setImmediate(resolve));
+  view.handleInput("\r");
+  await new Promise((resolve) => setImmediate(resolve));
 
-    assert.deepEqual(events, ["focus:api", "ack:api:question-1", "switch:pi-agent-hub-api"]);
-  } finally {
-    restore();
-  }
+  assert.deepEqual(events, ["focus:api", "ack:api:question-1", "switch:pi-agent-hub-api"]);
 });
 
-test("Answer revalidates question context before choosing the pin route", () => {
-  const restore = overrideEnv({ TMUX: "/tmp/tmux" });
-  try {
-    const events: string[] = [];
-    const selected = { ...session("api", "api"), status: "waiting" as const,
-      context: { version: 1 as const, updatedAt: 2, attention: { requestId: "question-1", kind: "question" as "question" | "ready", text: "Choose release" } } };
-    const { view } = viewOf([selected], {
-      focusPinnedSession: (id) => { events.push(`focus:${id}`); return { kind: "focused" }; },
-      switchInsideTmux: (tmuxSession) => { events.push(`switch:${tmuxSession}`); },
-      acknowledgeSession: (id) => { events.push(`ack:${id}`); },
-    });
+test("Answer revalidates question context before choosing the pin route", (t) => {
+  insideTmux(t);
+  const events: string[] = [];
+  const selected = { ...session("api", "api"), status: "waiting" as const,
+    context: { version: 1 as const, updatedAt: 2, attention: { requestId: "question-1", kind: "question" as "question" | "ready", text: "Choose release" } } };
+  const { view } = viewOf([selected], {
+    focusPinnedSession: (id) => { events.push(`focus:${id}`); return { kind: "focused" }; },
+    switchInsideTmux: (tmuxSession) => { events.push(`switch:${tmuxSession}`); },
+    acknowledgeSession: (id) => { events.push(`ack:${id}`); },
+  });
 
-    selected.context.attention = { requestId: "ready-2", kind: "ready", text: "Review result" };
-    view.handleInput("\r");
+  selected.context.attention = { requestId: "ready-2", kind: "ready", text: "Review result" };
+  view.handleInput("\r");
 
-    assert.deepEqual(events, ["ack:api", "switch:pi-agent-hub-api"]);
-  } finally {
-    restore();
-  }
+  assert.deepEqual(events, ["ack:api", "switch:pi-agent-hub-api"]);
 });
 
-test("narrow question flow routes Answer directly to Pi", async () => {
-  const restore = overrideEnv({ TMUX: "/tmp/tmux" });
-  try {
-    const events: string[] = [];
-    const waiting = { ...session("api", "api"), status: "idle" as const,
-      context: { version: 1 as const, updatedAt: 2, attention: { requestId: "question-1", kind: "question" as const, text: "Choose release" } } };
-    const { view } = viewOf([waiting], {
-      focusPinnedSession: (id) => { events.push(`focus:${id}`); return { kind: "focused" }; },
-      switchInsideTmux: (tmuxSession) => { events.push(`switch:${tmuxSession}`); },
-    });
+test("narrow question flow routes Answer directly to Pi", async (t) => {
+  insideTmux(t);
+  const events: string[] = [];
+  const waiting = { ...session("api", "api"), status: "idle" as const,
+    context: { version: 1 as const, updatedAt: 2, attention: { requestId: "question-1", kind: "question" as const, text: "Choose release" } } };
+  const { view } = viewOf([waiting], {
+    focusPinnedSession: (id) => { events.push(`focus:${id}`); return { kind: "focused" }; },
+    switchInsideTmux: (tmuxSession) => { events.push(`switch:${tmuxSession}`); },
+  });
 
-    view.render(80);
-    view.handleInput("\r");
-    await new Promise((resolve) => setImmediate(resolve));
-    assert.deepEqual(events, ["focus:api"]);
-  } finally {
-    restore();
-  }
+  view.render(80);
+  view.handleInput("\r");
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(events, ["focus:api"]);
 });
 
 test("external rename action selects the target session and opens rename dialog", () => {
@@ -2558,119 +2520,99 @@ test("external rename action selects the target session and opens rename dialog"
   assert.doesNotMatch(rendered, /rename api:/);
 });
 
-test("external rename action switches back to the session after rename", async () => {
-  const restore = overrideEnv({ TMUX: "/tmp/tmux" });
-  try {
-    let resolveRename: (() => void) | undefined;
-    const events: string[] = [];
-    const { view } = viewOf([session("api", "api")], {
-      renameSession: (id, title) => new Promise<void>((resolve) => {
-        events.push(`rename:${id}:${title}`);
-        resolveRename = resolve;
-      }),
-      switchInsideTmux: (tmuxSession) => { events.push(`switch:${tmuxSession}`); },
-    });
+test("external rename action switches back to the session after rename", async (t) => {
+  insideTmux(t);
+  let resolveRename: (() => void) | undefined;
+  const events: string[] = [];
+  const { view } = viewOf([session("api", "api")], {
+    renameSession: (id, title) => new Promise<void>((resolve) => {
+      events.push(`rename:${id}:${title}`);
+      resolveRename = resolve;
+    }),
+    switchInsideTmux: (tmuxSession) => { events.push(`switch:${tmuxSession}`); },
+  });
 
-    assert.equal(view.openRenameForTmuxSession("pi-agent-hub-api"), true);
-    view.handleInput(" ");
-    view.handleInput("v");
-    view.handleInput("2");
-    view.handleInput("\r");
+  assert.equal(view.openRenameForTmuxSession("pi-agent-hub-api"), true);
+  view.handleInput(" ");
+  view.handleInput("v");
+  view.handleInput("2");
+  view.handleInput("\r");
 
-    assert.deepEqual(events, ["rename:api:api v2"]);
-    resolveRename?.();
-    await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(events, ["rename:api:api v2"]);
+  resolveRename?.();
+  await new Promise((resolve) => setImmediate(resolve));
 
-    assert.deepEqual(events, ["rename:api:api v2", "switch:pi-agent-hub-api"]);
-  } finally {
-    restore();
-  }
+  assert.deepEqual(events, ["rename:api:api v2", "switch:pi-agent-hub-api"]);
 });
 
-test("inside tmux switch action errors show in footer", async () => {
-  const restore = overrideEnv({ TMUX: "/tmp/tmux" });
-  try {
-    let now = 100;
-    const { view } = viewOf([session("api", "api")], {
-      switchInsideTmux: async () => { throw new Error("switch failed"); },
-      now: () => now,
-    });
+test("inside tmux switch action errors show in footer", async (t) => {
+  insideTmux(t);
+  let now = 100;
+  const { view } = viewOf([session("api", "api")], {
+    switchInsideTmux: async () => { throw new Error("switch failed"); },
+    now: () => now,
+  });
 
-    view.handleInput("\r");
-    await new Promise((resolve) => setImmediate(resolve));
-    now = 2_000;
+  view.handleInput("\r");
+  await new Promise((resolve) => setImmediate(resolve));
+  now = 2_000;
 
-    assert.match(view.render(100).join("\n"), /switch failed: switch failed/);
-  } finally {
-    restore();
-  }
+  assert.match(view.render(100).join("\n"), /switch failed: switch failed/);
 });
 
-test("enter on stopped session restarts instead of switching to missing tmux session", async () => {
-  const restore = overrideEnv({ TMUX: "/tmp/tmux" });
-  try {
-    const stopped = { ...session("api", "api"), status: "stopped" as const };
-    const restarted: string[] = [];
-    const switched: string[] = [];
-    const { view } = viewOf([stopped], {
-      restart: async (id) => { restarted.push(id); },
-      switchInsideTmux: (tmuxSession) => { switched.push(tmuxSession); },
-    });
+test("enter on stopped session restarts instead of switching to missing tmux session", async (t) => {
+  insideTmux(t);
+  const stopped = { ...session("api", "api"), status: "stopped" as const };
+  const restarted: string[] = [];
+  const switched: string[] = [];
+  const { view } = viewOf([stopped], {
+    restart: async (id) => { restarted.push(id); },
+    switchInsideTmux: (tmuxSession) => { switched.push(tmuxSession); },
+  });
 
-    view.handleInput("\r");
-    await new Promise((resolve) => setImmediate(resolve));
+  view.handleInput("\r");
+  await new Promise((resolve) => setImmediate(resolve));
 
-    assert.deepEqual(restarted, ["api"]);
-    assert.deepEqual(switched, []);
-  } finally {
-    restore();
-  }
+  assert.deepEqual(restarted, ["api"]);
+  assert.deepEqual(switched, []);
 });
 
-test("enter on a failed launch opens its kept pane instead of restarting", async () => {
-  const restore = overrideEnv({ TMUX: "/tmp/tmux" });
-  try {
-    const now = 10_000;
-    const base = { ...session("api", "api"), status: "running" as const };
-    const decision = computeStatus({ session: base, tmux: { presence: "present", exitStatus: 3 }, now });
-    const exited = { ...base, status: decision.status, error: decision.error, statusEvidence: decision.evidence };
-    const restarted: string[] = [];
-    const switched: string[] = [];
-    const { view } = viewOf([exited], {
-      now: () => now,
-      restart: async (id) => { restarted.push(id); },
-      switchInsideTmux: (tmuxSession) => { switched.push(tmuxSession); },
-    });
+test("enter on a failed launch opens its kept pane instead of restarting", async (t) => {
+  insideTmux(t);
+  const now = 10_000;
+  const base = { ...session("api", "api"), status: "running" as const };
+  const decision = computeStatus({ session: base, tmux: { presence: "present", exitStatus: 3 }, now });
+  const exited = { ...base, status: decision.status, error: decision.error, statusEvidence: decision.evidence };
+  const restarted: string[] = [];
+  const switched: string[] = [];
+  const { view } = viewOf([exited], {
+    now: () => now,
+    restart: async (id) => { restarted.push(id); },
+    switchInsideTmux: (tmuxSession) => { switched.push(tmuxSession); },
+  });
 
-    view.handleInput("\r");
-    await new Promise((resolve) => setImmediate(resolve));
+  view.handleInput("\r");
+  await new Promise((resolve) => setImmediate(resolve));
 
-    assert.deepEqual(restarted, []);
-    assert.deepEqual(switched, [exited.tmuxSession]);
-  } finally {
-    restore();
-  }
+  assert.deepEqual(restarted, []);
+  assert.deepEqual(switched, [exited.tmuxSession]);
 });
 
-test("enter on error session restarts instead of switching to missing tmux session", async () => {
-  const restore = overrideEnv({ TMUX: "/tmp/tmux" });
-  try {
-    const dead = { ...session("api", "api"), status: "error" as const };
-    const restarted: string[] = [];
-    const switched: string[] = [];
-    const { view } = viewOf([dead], {
-      restart: async (id) => { restarted.push(id); },
-      switchInsideTmux: (tmuxSession) => { switched.push(tmuxSession); },
-    });
+test("enter on error session restarts instead of switching to missing tmux session", async (t) => {
+  insideTmux(t);
+  const dead = { ...session("api", "api"), status: "error" as const };
+  const restarted: string[] = [];
+  const switched: string[] = [];
+  const { view } = viewOf([dead], {
+    restart: async (id) => { restarted.push(id); },
+    switchInsideTmux: (tmuxSession) => { switched.push(tmuxSession); },
+  });
 
-    view.handleInput("\r");
-    await new Promise((resolve) => setImmediate(resolve));
+  view.handleInput("\r");
+  await new Promise((resolve) => setImmediate(resolve));
 
-    assert.deepEqual(restarted, ["api"]);
-    assert.deepEqual(switched, []);
-  } finally {
-    restore();
-  }
+  assert.deepEqual(restarted, ["api"]);
+  assert.deepEqual(switched, []);
 });
 
 test("enter on stopped session without restart action reports unavailable transport", () => {
@@ -2681,11 +2623,19 @@ test("enter on stopped session without restart action reports unavailable transp
   assert.match(view.render(100).join("\n"), /restart transport unavailable/);
 });
 
-test("new form worktree row toggles with space", () => {
+/** Opens the new-session form on an empty dashboard whose default repo is `/tmp/api`; `created()` returns the submission. */
+function openNewForm(knownCwds?: string[]) {
+  let created: NewFormSubmission | undefined;
   const view = new SessionsView(new SessionsController(), () => {}, {
-    newFormContext: () => ({ cwd: "/tmp/api" }),
+    createSession: (input) => { created = input; },
+    newFormContext: () => ({ cwd: "/tmp/api", knownCwds }),
   });
   view.handleInput("n");
+  return { view, created: () => created };
+}
+
+test("new form worktree row toggles with space", () => {
+  const { view } = openNewForm();
   view.handleInput("\u0007");
   view.handleInput("\u001b[Z");
 
@@ -2698,12 +2648,7 @@ test("new form worktree row toggles with space", () => {
 });
 
 test("new form worktree toggle submits a branch without a title input", () => {
-  let created: { cwd: string; group: string; worktree?: { branch: string } } | undefined;
-  const view = new SessionsView(new SessionsController(), () => {}, {
-    createSession: (input) => { created = input; },
-    newFormContext: () => ({ cwd: "/tmp/api" }),
-  });
-  view.handleInput("n");
+  const { view, created } = openNewForm();
   view.handleInput("\u0014");
   const rendered = view.render(120).join("\n");
   assert.match(rendered, /worktree\s+\[x\] on/);
@@ -2713,62 +2658,42 @@ test("new form worktree toggle submits a branch without a title input", () => {
   for (const char of "feature/api") view.handleInput(char);
   view.handleInput("\u0019");
 
-  assert.deepEqual(created, { cwd: "/tmp/api", group: "api", worktree: { branch: "feature/api" } });
+  assert.deepEqual(created(), { cwd: "/tmp/api", group: "api", worktree: { branch: "feature/api" } });
 });
 
 test("new form worktree toggle can turn off without title state", () => {
-  let created: { cwd: string; group: string; worktree?: { branch: string } } | undefined;
-  const view = new SessionsView(new SessionsController(), () => {}, {
-    createSession: (input) => { created = input; },
-    newFormContext: () => ({ cwd: "/tmp/api" }),
-  });
-  view.handleInput("n");
+  const { view, created } = openNewForm();
   view.handleInput("\u0014");
   view.handleInput("\u0014");
   const rendered = view.render(120).join("\n");
   assert.match(rendered, /worktree\s+\[ \] off/);
   assert.doesNotMatch(rendered, /\n│▎?\s+title\s/);
   view.handleInput("\u0019");
-  assert.deepEqual(created, { cwd: "/tmp/api", group: "api" });
+  assert.deepEqual(created(), { cwd: "/tmp/api", group: "api" });
 });
 
 test("new form printable a and x edit the focused field instead of activating shortcuts", () => {
-  let created: { cwd: string; group: string } | undefined;
-  const view = new SessionsView(new SessionsController(), () => {}, {
-    createSession: (input) => { created = input; },
-    newFormContext: () => ({ cwd: "/tmp/api" }),
-  });
-  view.handleInput("n");
+  const { view, created } = openNewForm();
   view.handleInput("\u0007");
   view.handleInput("x");
   view.handleInput("a");
   view.handleInput("\u0019");
-  assert.deepEqual(created, { cwd: "/tmp/api", group: "apixa" });
+  assert.deepEqual(created(), { cwd: "/tmp/api", group: "apixa" });
 });
 
 test("new form preserves a user-edited group across primary cwd changes", () => {
-  let created: { cwd: string; group: string } | undefined;
-  const view = new SessionsView(new SessionsController(), () => {}, {
-    createSession: (input) => { created = input; },
-    newFormContext: () => ({ cwd: "/tmp/api", knownCwds: ["/tmp/api", "/tmp/web"] }),
-  });
-  view.handleInput("n");
+  const { view, created } = openNewForm(["/tmp/api", "/tmp/web"]);
   view.handleInput("\u0007");
   for (let i = 0; i < "api".length; i += 1) view.handleInput("\u007f");
   for (const char of "backend") view.handleInput(char);
   for (let i = 0; i < 4; i += 1) view.handleInput("\u001b[Z");
   view.handleInput("\u000e");
   view.handleInput("\u0019");
-  assert.deepEqual(created, { cwd: "/tmp/web", group: "backend" });
+  assert.deepEqual(created(), { cwd: "/tmp/web", group: "backend" });
 });
 
 test("new form worktree mode supports additional repos", () => {
-  let created: unknown;
-  const view = new SessionsView(new SessionsController(), () => {}, {
-    createSession: (input) => { created = input; },
-    newFormContext: () => ({ cwd: "/tmp/api" }),
-  });
-  view.handleInput("n");
+  const { view, created } = openNewForm();
   view.handleInput("\u0012");
   for (const char of "/tmp/web") view.handleInput(char);
   view.handleInput("\u0014");
@@ -2776,67 +2701,47 @@ test("new form worktree mode supports additional repos", () => {
   for (const char of "feature/api") view.handleInput(char);
   view.handleInput("\u0019");
 
-  assert.deepEqual(created, { cwd: "/tmp/api", group: "api", additionalCwds: ["/tmp/web"], worktree: { branch: "feature/api" } });
+  assert.deepEqual(created(), { cwd: "/tmp/api", group: "api", additionalCwds: ["/tmp/web"], worktree: { branch: "feature/api" } });
 });
 
 test("new form add repo shortcut submits one additional cwd", () => {
-  let created: { cwd: string; group: string; additionalCwds?: string[] } | undefined;
-  const view = new SessionsView(new SessionsController(), () => {}, {
-    createSession: (input) => { created = input; },
-    newFormContext: () => ({ cwd: "/tmp/api" }),
-  });
-  view.handleInput("n");
+  const { view, created } = openNewForm();
   view.handleInput("\u0012");
   assert.match(view.render(120).join("\n"), /Additional/);
   for (const char of "/tmp/web") view.handleInput(char);
   view.handleInput("\u0019");
 
-  assert.deepEqual(created, { cwd: "/tmp/api", group: "api", additionalCwds: ["/tmp/web"] });
+  assert.deepEqual(created(), { cwd: "/tmp/api", group: "api", additionalCwds: ["/tmp/web"] });
 });
 
 test("new form add repo shortcut supports more than two additional cwds", () => {
-  let created: { cwd: string; group: string; additionalCwds?: string[] } | undefined;
-  const view = new SessionsView(new SessionsController(), () => {}, {
-    createSession: (input) => { created = input; },
-    newFormContext: () => ({ cwd: "/tmp/api" }),
-  });
-  view.handleInput("n");
+  const { view, created } = openNewForm();
   for (const repo of ["/tmp/web", "/tmp/shared", "/tmp/docs"]) {
     view.handleInput("\u0012");
     for (const char of repo) view.handleInput(char);
   }
   view.handleInput("\u0019");
 
-  assert.deepEqual(created, { cwd: "/tmp/api", group: "api", additionalCwds: ["/tmp/web", "/tmp/shared", "/tmp/docs"] });
+  assert.deepEqual(created(), { cwd: "/tmp/api", group: "api", additionalCwds: ["/tmp/web", "/tmp/shared", "/tmp/docs"] });
 });
 
 test("new form remove shortcut removes focused extra repo and omits blank rows", () => {
-  let created: { cwd: string; group: string; additionalCwds?: string[] } | undefined;
-  const view = new SessionsView(new SessionsController(), () => {}, {
-    createSession: (input) => { created = input; },
-    newFormContext: () => ({ cwd: "/tmp/api" }),
-  });
-  view.handleInput("n");
+  const { view, created } = openNewForm();
   view.handleInput("\u0012");
   for (const char of "/tmp/web") view.handleInput(char);
   view.handleInput("\u0012");
   view.handleInput("\u0018");
   view.handleInput("\u0019");
 
-  assert.deepEqual(created, { cwd: "/tmp/api", group: "api", additionalCwds: ["/tmp/web"] });
+  assert.deepEqual(created(), { cwd: "/tmp/api", group: "api", additionalCwds: ["/tmp/web"] });
 });
 
 test("new form remove shortcut is a no-op on primary repo", () => {
-  let created: { cwd: string; group: string; additionalCwds?: string[] } | undefined;
-  const view = new SessionsView(new SessionsController(), () => {}, {
-    createSession: (input) => { created = input; },
-    newFormContext: () => ({ cwd: "/tmp/api" }),
-  });
-  view.handleInput("n");
+  const { view, created } = openNewForm();
   view.handleInput("\u0018");
   view.handleInput("\u0019");
 
-  assert.deepEqual(created, { cwd: "/tmp/api", group: "api" });
+  assert.deepEqual(created(), { cwd: "/tmp/api", group: "api" });
 });
 
 test("new form can default to selected session cwd, group, and all additional repos", () => {
@@ -2869,10 +2774,7 @@ test("new form can default to selected session cwd, group, and all additional re
 });
 
 test("new form per-field validation focuses first invalid field on create", () => {
-  const view = new SessionsView(new SessionsController(), () => {}, {
-    newFormContext: () => ({ cwd: "/tmp/api" }),
-  });
-  view.handleInput("n");
+  const { view } = openNewForm();
   for (let i = 0; i < "/tmp/api".length; i += 1) view.handleInput("\u007f");
   view.handleInput("\u0019");
   const invalid = view.render(120).join("\n");
@@ -2883,42 +2785,27 @@ test("new form per-field validation focuses first invalid field on create", () =
 });
 
 test("new form ctrl-n cycles primary cwd suggestions and updates group only", () => {
-  let created: { cwd: string; group: string } | undefined;
-  const view = new SessionsView(new SessionsController(), () => {}, {
-    createSession: (input) => { created = input; },
-    newFormContext: () => ({ cwd: "/tmp/api", knownCwds: ["/tmp/web", "/tmp/api"] }),
-  });
-  view.handleInput("n");
+  const { view, created } = openNewForm(["/tmp/web", "/tmp/api"]);
   view.handleInput("\u000e");
   const rendered = view.render(120).join("\n");
   assert.match(rendered, /\/tmp\/web/);
   assert.match(rendered, /web/);
   view.handleInput("\u0019");
-  assert.deepEqual(created, { cwd: "/tmp/web", group: "web" });
+  assert.deepEqual(created(), { cwd: "/tmp/web", group: "web" });
 });
 
 test("new form ctrl-n cycles cwd suggestions on extra repo fields", () => {
-  let created: { cwd: string; group: string; additionalCwds?: string[] } | undefined;
-  const view = new SessionsView(new SessionsController(), () => {}, {
-    createSession: (input) => { created = input; },
-    newFormContext: () => ({ cwd: "/tmp/api", knownCwds: ["/tmp/api", "/tmp/web"] }),
-  });
-  view.handleInput("n");
+  const { view, created } = openNewForm(["/tmp/api", "/tmp/web"]);
   view.handleInput("\u0012");
   view.handleInput("\u000e");
   view.handleInput("\u000e");
   view.handleInput("\u0019");
 
-  assert.deepEqual(created, { cwd: "/tmp/api", group: "api", additionalCwds: ["/tmp/web"] });
+  assert.deepEqual(created(), { cwd: "/tmp/api", group: "api", additionalCwds: ["/tmp/web"] });
 });
 
 test("new form repo picker selects primary cwd and updates group", () => {
-  let created: { cwd: string; group: string } | undefined;
-  const view = new SessionsView(new SessionsController(), () => {}, {
-    createSession: (input) => { created = input; },
-    newFormContext: () => ({ cwd: "/tmp/api", knownCwds: ["/tmp/api", "/tmp/web-client"] }),
-  });
-  view.handleInput("n");
+  const { view, created } = openNewForm(["/tmp/api", "/tmp/web-client"]);
   view.handleInput("\u000f");
   assert.match(view.render(120).join("\n"), /Recent repos/);
   for (const char of "client") view.handleInput(char);
@@ -2927,46 +2814,33 @@ test("new form repo picker selects primary cwd and updates group", () => {
   assert.match(view.render(120).join("\n"), /web-client/);
   view.handleInput("\u0019");
 
-  assert.deepEqual(created, { cwd: "/tmp/web-client", group: "web-client" });
+  assert.deepEqual(created(), { cwd: "/tmp/web-client", group: "web-client" });
 });
 
 test("new form repo picker selects extra repo without changing group", () => {
-  let created: { cwd: string; group: string; additionalCwds?: string[] } | undefined;
-  const view = new SessionsView(new SessionsController(), () => {}, {
-    createSession: (input) => { created = input; },
-    newFormContext: () => ({ cwd: "/tmp/api", knownCwds: ["/tmp/api", "/tmp/web"] }),
-  });
-  view.handleInput("n");
+  const { view, created } = openNewForm(["/tmp/api", "/tmp/web"]);
   view.handleInput("\u0012");
   view.handleInput("\u000f");
   for (const char of "web") view.handleInput(char);
   view.handleInput("\r");
   view.handleInput("\u0019");
 
-  assert.deepEqual(created, { cwd: "/tmp/api", group: "api", additionalCwds: ["/tmp/web"] });
+  assert.deepEqual(created(), { cwd: "/tmp/api", group: "api", additionalCwds: ["/tmp/web"] });
 });
 
 test("new form repo picker escape preserves form state", () => {
-  let created: { cwd: string; group: string } | undefined;
-  const view = new SessionsView(new SessionsController(), () => {}, {
-    createSession: (input) => { created = input; },
-    newFormContext: () => ({ cwd: "/tmp/api", knownCwds: ["/tmp/api", "/tmp/web"] }),
-  });
-  view.handleInput("n");
+  const { view, created } = openNewForm(["/tmp/api", "/tmp/web"]);
   view.handleInput("\u000f");
   for (const char of "web") view.handleInput(char);
   view.handleInput("\u001b");
   assert.match(view.render(120).join("\n"), /New session/);
   view.handleInput("\u0019");
 
-  assert.deepEqual(created, { cwd: "/tmp/api", group: "api" });
+  assert.deepEqual(created(), { cwd: "/tmp/api", group: "api" });
 });
 
 test("new form repo picker enter with no match stays open", () => {
-  const view = new SessionsView(new SessionsController(), () => {}, {
-    newFormContext: () => ({ cwd: "/tmp/api", knownCwds: ["/tmp/api", "/tmp/web"] }),
-  });
-  view.handleInput("n");
+  const { view } = openNewForm(["/tmp/api", "/tmp/web"]);
   view.handleInput("\u000f");
   for (const char of "zzz") view.handleInput(char);
   view.handleInput("\r");
@@ -2977,10 +2851,7 @@ test("new form repo picker enter with no match stays open", () => {
 });
 
 test("new form ctrl-o outside repo fields is a no-op", () => {
-  const view = new SessionsView(new SessionsController(), () => {}, {
-    newFormContext: () => ({ cwd: "/tmp/api", knownCwds: ["/tmp/api", "/tmp/web"] }),
-  });
-  view.handleInput("n");
+  const { view } = openNewForm(["/tmp/api", "/tmp/web"]);
   view.handleInput("\t");
   view.handleInput("\u000f");
 
@@ -4128,18 +3999,14 @@ test("filter matching ignores parent cwd directories for action selection", () =
   assert.deepEqual(restarted, []);
 });
 
-test("starting no-match filter clears stale attach flash", () => {
-  const restore = overrideEnv({ TMUX: "/tmp/tmux" });
-  try {
-    const { view } = viewOf([session("api", "api")], { switchInsideTmux: () => {} });
-    view.handleInput("\r");
-    assert.match(view.render(100).join("\n"), /switch-client/);
-    view.handleInput("/");
-    for (const char of "zzz") view.handleInput(char);
-    assert.doesNotMatch(view.render(100).join("\n"), /switch-client/);
-  } finally {
-    restore();
-  }
+test("starting no-match filter clears stale attach flash", (t) => {
+  insideTmux(t);
+  const { view } = viewOf([session("api", "api")], { switchInsideTmux: () => {} });
+  view.handleInput("\r");
+  assert.match(view.render(100).join("\n"), /switch-client/);
+  view.handleInput("/");
+  for (const char of "zzz") view.handleInput(char);
+  assert.doesNotMatch(view.render(100).join("\n"), /switch-client/);
 });
 
 test("attention band locates the exact request without hijacking Enter or selected-row acknowledgement", async () => {
@@ -4618,23 +4485,19 @@ function requestSession(id: string, lastActivityAt: number): ManagedSession {
     context: { version: 1, updatedAt: 2, attention: { requestId: `req-${id}`, kind: "blocked", text: "Need input" } } } as ManagedSession;
 }
 
-test("openNextRequest opens the top request other than the origin through the Enter path", async () => {
-  const restore = overrideEnv({ TMUX: "/tmp/tmux" });
-  try {
-    const events: string[] = [];
-    const { controller, view } = viewOf([session("plain", "plain"), requestSession("a", 30), requestSession("b", 20), requestSession("c", 10)], {
-      switchInsideTmux: (tmuxSession) => { events.push(`switch:${tmuxSession}`); },
-      acknowledgeSession: (id, requestId) => { events.push(`ack:${id}:${requestId}`); },
-    });
+test("openNextRequest opens the top request other than the origin through the Enter path", async (t) => {
+  insideTmux(t);
+  const events: string[] = [];
+  const { controller, view } = viewOf([session("plain", "plain"), requestSession("a", 30), requestSession("b", 20), requestSession("c", 10)], {
+    switchInsideTmux: (tmuxSession) => { events.push(`switch:${tmuxSession}`); },
+    acknowledgeSession: (id, requestId) => { events.push(`ack:${id}:${requestId}`); },
+  });
 
-    assert.equal(view.openNextRequest("pi-agent-hub-a"), true);
-    await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(view.openNextRequest("pi-agent-hub-a"), true);
+  await new Promise((resolve) => setImmediate(resolve));
 
-    assert.equal(controller.selected()?.id, "b");
-    assert.deepEqual(events, ["ack:b:req-b", "switch:pi-agent-hub-b"]);
-  } finally {
-    restore();
-  }
+  assert.equal(controller.selected()?.id, "b");
+  assert.deepEqual(events, ["ack:b:req-b", "switch:pi-agent-hub-b"]);
 });
 
 test("openNextRequest stays on the dashboard when nothing else needs you", () => {
@@ -4930,40 +4793,36 @@ test("o toggles follow view and explains each refusal", () => {
   assert.deepEqual([...pinned.events, ...narrow.events, ...stopped.events], []);
 });
 
-test("Enter types into the follow pane on live rows, restarts stopped rows, and Open stays full screen", async () => {
-  const restore = overrideEnv({ TMUX: "/tmp/tmux" });
-  try {
-    const waiting = { ...session("api", "api"), status: "waiting" as const,
-      context: { version: 1 as const, updatedAt: 2, attention: { requestId: "question-1", kind: "question" as const, text: "Choose release" } } };
-    const off = { ...session("off", "off"), status: "stopped" as const };
-    const { controller, view, events } = followView({ sessions: [waiting, off] });
-    controller.selectSession("api");
-    view.handleInput("\r");
-    await new Promise((resolve) => setImmediate(resolve));
-    assert.deepEqual(events, ["focus-follow:api"]);
-    assert.doesNotMatch(stripAnsi(view.render(130).join("\n")), /Open in Pi\s+Enter/, "Enter belongs to the follow pane while following");
+test("Enter types into the follow pane on live rows, restarts stopped rows, and Open stays full screen", async (t) => {
+  insideTmux(t);
+  const waiting = { ...session("api", "api"), status: "waiting" as const,
+    context: { version: 1 as const, updatedAt: 2, attention: { requestId: "question-1", kind: "question" as const, text: "Choose release" } } };
+  const off = { ...session("off", "off"), status: "stopped" as const };
+  const { controller, view, events } = followView({ sessions: [waiting, off] });
+  controller.selectSession("api");
+  view.handleInput("\r");
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(events, ["focus-follow:api"]);
+  assert.doesNotMatch(stripAnsi(view.render(130).join("\n")), /Open in Pi\s+Enter/, "Enter belongs to the follow pane while following");
 
-    events.length = 0;
-    view.handleInput(":");
-    for (const char of "open in pi") view.handleInput(char);
-    view.handleInput("\r");
-    await new Promise((resolve) => setImmediate(resolve));
-    assert.deepEqual(events, ["ack:api", "switch:pi-agent-hub-api"], "palette Open goes full screen, never into the follow pane");
+  events.length = 0;
+  view.handleInput(":");
+  for (const char of "open in pi") view.handleInput(char);
+  view.handleInput("\r");
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(events, ["ack:api", "switch:pi-agent-hub-api"], "palette Open goes full screen, never into the follow pane");
 
-    events.length = 0;
-    controller.selectSession("off");
-    view.handleInput("\r");
-    await new Promise((resolve) => setImmediate(resolve));
-    assert.deepEqual(events, ["restart:off"]);
+  events.length = 0;
+  controller.selectSession("off");
+  view.handleInput("\r");
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(events, ["restart:off"]);
 
-    const plain = followView({ following: false });
-    plain.controller.selectSession("docs");
-    plain.view.handleInput("\r");
-    await new Promise((resolve) => setImmediate(resolve));
-    assert.deepEqual(plain.events, ["switch:pi-agent-hub-docs"]);
-  } finally {
-    restore();
-  }
+  const plain = followView({ following: false });
+  plain.controller.selectSession("docs");
+  plain.view.handleInput("\r");
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(plain.events, ["switch:pi-agent-hub-docs"]);
 });
 
 test("pin commands and Conversation are refused while following", () => {
