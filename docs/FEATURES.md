@@ -87,8 +87,9 @@ Hub works without the optional integrations. See [Configuration](CONFIG.md#optio
 | `X` | Close the selected session's idle subagents (waiting, idle, error or stopped); running and starting ones stay. **Close idle subagents (all sessions)** in `:` does the same across the fleet |
 | `f` | Fork the selected session through the group-selection form |
 | `F` | Choose a group, fork, clear inherited ticket/workflow metadata, and compact |
-| `a` | Mark the selected session read; this also clears an open question or blocker from `NEEDS YOU` |
-| `y` | Copy the selected handoff's evidence path |
+| `a` | Mark the selected session read; this also clears an open question or blocker from `FOR YOU` |
+| `V` | [Review diff or Open site](#inspect-a-handoff) for the selected ready handoff |
+| `y` | Copy the selected handoff's evidence path or URL |
 | `A` / `B` / `U` | Archive (Done, Abandoned, or archive only) / move to Backlog / restore or reopen to Active |
 | `z` | Undo the last Backlog, Archive, Restore/Reopen, Mark read, or Move group |
 | `w` | Finish the selected hub-owned worktree session |
@@ -133,6 +134,13 @@ Cost shows an API-equivalent estimate, recorded cost separately, cache hit rate,
 Limits shows plan, reset credits, remaining capacity, local reset times, and pace. `┃` marks even pace (`|` in ASCII). **Room to spare** and **on pace** are neutral; **fast: runs out ≈ …** warns about projected exhaustion. `~` marks stale cached readings. `?????` means a window has expired and needs a fresh reading. Account errors remain visible; Hub does not refresh credentials or quota endpoints itself.
 
 The chart shows the Breakdown row selected with `↑`/`↓` as a solid accent fill (`█`, ASCII `#`) on top of everything else in a light muted fill (`░`, ASCII `.`); its share bar uses the same fill, and the cursor readout gives the day's total and that row's value. Quota colors alone express healthy, low (25% or less), and exhausted capacity. Usage works down to 30 columns and drops the outer frame at 60 columns or less.
+
+## Inspect a handoff
+
+Press `V` when a ready handoff offers evidence. Selection alone does not read files or visit sites. Inspection leaves the request pending. `Esc` returns from the panel.
+
+- **Review diff** compares the file currently on disk in the session's primary working directory with Git `HEAD`. It shows the net changes by anyone, not a separate copy of the staged version. Scroll with `PgUp` / `PgDn`. Only tracked, regular text files qualify. Hub excludes symlinks, untracked files and paths outside the repository. Each input is limited to 1 MiB and the patch to 256 KiB. Review cannot stage or edit anything.
+- **Open site** uses the displayed HTTP or HTTPS address. If the address did not fit, `V` first shows it; press `V` again to launch. Over SSH, [enable terminal links](CONFIG.md#open-handoff-sites-over-ssh) to open it on your own computer instead.
 
 ## Conversation
 
@@ -232,28 +240,28 @@ Status view groups complete session trees into these sections:
 
 | Section | What belongs here |
 | --- | --- |
-| NEEDS YOU | A waiting/idle parent with an explicit request from a Pi extension |
+| FOR YOU | A waiting/idle parent with an explicit request from a Pi extension |
 | HEALTH | A parent with a runtime error |
 | NEW | A new or forked parent you have not opened, focused, answered, or sent to yet |
-| ACTIVE | A running/starting parent or child |
-| QUIET | Other non-archived sessions |
+| WORKING | A running/starting parent or child |
+| RESTING | Other non-archived sessions, not necessarily finished |
 | ARCHIVED | Archived trees, newest-first |
 
-Click a group of dots in the Status header's fleet meter to select that tier's first session and reveal the section without opening or marking it read. Each tier has its own dot (Nerd Font mode uses the tier icons instead): `●` NEEDS YOU, `×` HEALTH, `◉` NEW, `◐` ACTIVE, and `·` for QUIET, then ARCHIVED. Zero counts are hidden; narrow headers show `·15` for big groups, then every group, then plain counts, then fewer tiers. Repo, board, and pinned summaries have no tier-chip targets. Their optional quota bars still open Usage → Limits.
+Click a group of dots in the Status header's fleet meter to select that tier's first session and reveal the section without opening or marking it read. Each tier has its own dot (Nerd Font mode uses the tier icons instead): `●` FOR YOU, `×` HEALTH, `◉` NEW, `◐` WORKING, and `·` for RESTING, then ARCHIVED. Zero counts are hidden; narrow headers show `·15` for big groups, then every group, then plain counts, then fewer tiers. Repo, board, and pinned summaries have no tier-chip targets. Their optional quota bars still open Usage → Limits.
 
-Inside `NEEDS YOU`, questions and blockers come first, then finished handoffs (ready), each kind in its usual order; `]` follows the same order.
+Inside `FOR YOU`, questions and blockers come first, then finished handoffs (ready), each kind in its usual order; `]` follows the same order.
 
-A waiting session alone does not enter `NEEDS YOU`. A running child can put its tree in `ACTIVE`, but a child's request or error does not become the parent's state. Hidden child requests show as `?N` on the parent and a child-request count on the section. Expand the tree to inspect them.
+A waiting session alone does not enter `FOR YOU`. A running child can put its tree in `WORKING`, but a child's request or error does not become the parent's state. Hidden child requests show as `?N` on the parent and a child-request count on the section. Expand the tree to inspect them.
 
-`NEEDS YOU` and `NEW` stay expanded. Other Status sections can fold, and Hub saves those preferences. A folded `ACTIVE` or `QUIET` header shows `◐ N unread` when it hides parents with an unread finished reply (the yellow `◐`). Filters reveal matching rows without changing their classification.
+`FOR YOU` and `NEW` stay expanded. Other Status sections can fold, and Hub saves those preferences. A folded `WORKING` or `RESTING` header shows `◐ N unread` when it hides parents with an unread finished reply (the yellow `◐`). Filters reveal matching rows without changing their classification.
 
 From 100 columns the fleet is a 50-column sidebar list beside the selected agent's card, like a chat app's conversation list. Pinning or following a session keeps the same list: only the right side changes. An agent with nothing to report shows its title line alone, and an unfolded tree lists its subagents under it.
 
 The title line holds the title, its markers, `↳N`, `⧉N` for multiple repos and the muted group, then at the right the workflow step (`EX`, `RV✓` when the step is complete, or a mode such as `FOC`) and the age.
 
-While the window has rows to spare, a request or an error reads whole in the list, with the agent's `→` recommendation under it, and other statuses wrap to a second line. As the list fills, every row shortens together: requests to two lines, then one line each, where a request shows by its short name, such as `ASK    Sample result · How should its results be treated?` or `RDY    PR #6 ready: 5 of 7 merged`. The selected agent's card always shows the whole request and the task.
+A request leads with its headline, then the session and group. The next line shows the file, website or recommendation when space allows. Short windows drop this cue first. If only one line fits, the session name stays visible. Select the row for the full request and task.
 
-The status line says the one thing that matters most right now, in this order: a request (`ASK`, `RDY` or `BLK`), `ERR` with the error, `STALE not reporting 3m` when Pi has stopped reporting, the step's own steps under the step's name, `DOING` with what the workflow step is doing, the agent's progress note (`NEXT` while it rests, else `DONE`), `NOW` with the tool call in progress such as `NOW    bash   npm test`, `SUB` for a collapsed tree's running subagent, `SAID` with a handoff you already read, or `TASK` with its ticket. A line that shows the step's own steps replaces the step's short name in the title and the task meter at the line's end. Short windows drop quiet notes before live work, and live work before requests and errors. When the workflow reports progress, such as tasks done during Execute, the status line ends with a meter and count such as `▰▰▰▱▱▱▱▱ 6/15`. Selecting an agent never changes its rows. The pinned sidebar shows the same rows, with no workflow step grid; each row names its own step.
+Resting rows normally show only the session identity. Other rows can show one status line, in this order: `ERR` with the error, `STALE not reporting 3m` when Pi has stopped reporting, the step's own steps under the step's name, `DOING` with what the workflow step is doing, the agent's progress note (`NEXT` while it rests, else `DONE`), `NOW` with the tool call in progress such as `NOW    bash   npm test`, `SUB` for a collapsed tree's running subagent, or `TASK` with its ticket. A line that shows the step's own steps replaces the step's short name in the title and the task meter at the line's end. Short windows drop quiet notes before live work, and live work before requests and errors. When the workflow reports progress, such as tasks done during Execute, the status line ends with a meter and count such as `▰▰▰▱▱▱▱▱ 6/15`. Selecting an agent never changes its rows. The pinned sidebar shows the same rows, with no workflow step grid; each row names its own step.
 
 A parent you have not opened yet shows a `new` badge after its title until your first open, pin focus, answer, or send; Status omits it under the `NEW` heading, and Repo, board, and pinned views keep it.
 
@@ -285,7 +293,7 @@ An orchestrator running tickets through Rules' `workflow-orchestrator` gets its 
 - **Card.** `RUN` repeats the gauge with the committed count and the pull request and its state. `STEPS` counts active tickets per step, then committed and queued. `DOING` is the orchestrator's note, `BLOCKED` lists each ticket's blocker, and `TICKETS` gives each open ticket a row with its step, time in step and its runner's own DOING (or `runner waiting`, `runner failed`), then the committed and queued ids on one line each. The run stepper, the `TIX` list, `NOW` and `SUB` do not show for an orchestrator: the table carries what they repeated.
 - **Board.** The card's recap line, and the board and pin workspace, show `RUN`, the gauge, the count, the steps with tickets and the one named ticket.
 
-When a ticket runner's own heartbeat reports a step that comes later in the orchestrator's own step order than it last published, the row and card show the runner's step; its time in that step stays blank until the orchestrator publishes the move. For one ticket, `WHERE` shows that ticket's step rail and the gates the orchestrator accepted, such as `PL✓ EX✓ RV◉ RF· CM· │ 2 gates ✓`. A parked ticket with a question publishes a `BLK` request until it leaves parked; until you mark it read, it places the waiting or idle orchestrator in `NEEDS YOU`.
+When a ticket runner's own heartbeat reports a step that comes later in the orchestrator's own step order than it last published, the row and card show the runner's step; its time in that step stays blank until the orchestrator publishes the move. For one ticket, `WHERE` shows that ticket's step rail and the gates the orchestrator accepted, such as `PL✓ EX✓ RV◉ RF· CM· │ 2 gates ✓`. A parked ticket with a question publishes a `BLK` request until it leaves parked; until you mark it read, it places the waiting or idle orchestrator in `FOR YOU`.
 
 Each ticket runner it launched names its ticket, such as `⊛ web-002`, in place of `ticket-runner`, without the model tag its siblings would repeat. A stopped orchestrator and its runners keep the marker; it clears once the live session no longer publishes a run. With `PI_AGENT_HUB_GLYPHS=ascii` the marker is `%`, a stalled ticket `^` and a failure `x`.
 
@@ -301,7 +309,7 @@ Optional extension attention uses `⚑` for a ready handoff (`R` with ASCII glyp
 
 While you work inside a managed session, its bottom bar shows `⚑ N need you · alt+w next` when other sessions need you. `Alt+W` opens the top one, the same way `Enter` does from the dashboard.
 
-Opening or explicitly focusing a waiting session marks it read. Pin creation, search results, and opening details do not. Use `a` to mark it read manually; it works on any session with a request you have not read, even one you opened before. Reading does not answer: an open question or blocker stays in `NEEDS YOU` until you answer it, the agent moves on, or you press `a`. A read handoff leaves `NEEDS YOU`. A request stays read while the agent keeps publishing it; a new request shows again. A session whose turn ended since you last opened it sorts with the other unread rows.
+Opening or explicitly focusing a waiting session marks it read. Pin creation, search results, and opening details do not. Use `a` to mark it read manually; it works on any session with a request you have not read, even one you opened before. Reading does not answer: an open question or blocker stays in `FOR YOU` until you answer it, the agent moves on, or you press `a`. A read handoff leaves `FOR YOU`. A request stays read while the agent keeps publishing it; a new request shows again. A session whose turn ended since you last opened it sorts with the other unread rows.
 
 Fresh requests with producer-supplied IDs can show a six-second notification band and a tmux message when you are elsewhere. Click the band or choose **Locate newest request** in `:` to reveal the session without opening it. **Attention bell** and desktop notifications (`dashboard.attentionNotify`, see [Configuration](CONFIG.md#desktop-notifications)) are optional and off by default. Requests already present when Hub starts do not announce themselves again.
 

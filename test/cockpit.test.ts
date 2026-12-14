@@ -75,12 +75,12 @@ test("status view leaves the quiet cue to its tier heading while repo grouping k
     return { metadata: line("quiet-parent", 0), backlog: line("theme", 0) };
   };
   const status = rowLines("status");
-  assert.doesNotMatch(status.metadata, /quiet|QUIET/);
+  assert.doesNotMatch(status.metadata, /quiet|RESTING/);
   assert.match(status.backlog, /backlog/);
   assert.doesNotMatch(status.backlog, /quiet/);
   const repo = rowLines("repo");
-  assert.match(repo.metadata, /QUIET/);
-  assert.match(repo.backlog, /QUIET/);
+  assert.match(repo.metadata, /RESTING/);
+  assert.match(repo.backlog, /RESTING/);
 });
 
 test("project cockpit collapses each non-attention tier without changing placement", () => {
@@ -174,7 +174,7 @@ test("attention announcement remains available in workflow empty state and compa
   const pinned = renderSessions(buildRenderModel({ sessions: [backlog], width: 100, height: 20, now: 200, attentionAnnouncements: [announcement], pinSlots: [backlog.id], pinCapacity: 2 }));
   assert.match(stripAnsi(pinned.lines[1] ?? ""), /⚑ READY.*: locate/);
   assert.doesNotMatch(stripAnsi(pinned.lines[1] ?? ""), /Review/);
-  assert.match(stripAnsi(pinned.lines[2] ?? ""), /^ ── NEEDS YOU/);
+  assert.match(stripAnsi(pinned.lines[2] ?? ""), /^ ── FOR YOU/);
 });
 
 test("Backlog lifecycle stays independent from higher-priority cockpit signals", () => {
@@ -279,7 +279,7 @@ test("onboarding moments stay deterministic at 60, 100, and 160 columns", () => 
       assert.equal(lines.every((line) => visibleWidth(line) === width), true, `${name} at ${width}`);
       return [name, lines.map(stripAnsi).join("\n")];
     }));
-    assert.match(rendered.empty!, /NEEDS YOU.*an agent's explicit request/s);
+    assert.match(rendered.empty!, /FOR YOU.*an agent's explicit request/s);
     assert.match(rendered.first!, /API release.*\] Next request/s);
     assert.match(rendered.request!, /Which release channel\?.*\] Next request/s);
     assert.doesNotMatch(rendered.returned!, /an agent's explicit request lands here|Ctrl\+Q Return/);

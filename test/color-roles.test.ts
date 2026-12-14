@@ -101,7 +101,7 @@ for (const width of [80, 120, 160]) {
       decorationOnly(layout.lines);
       assert.match(layout.lines.map(stripAnsi).join("\n"), /Session request/);
       if (grouping === "project") {
-        for (const label of ["NEEDS YOU", "HEALTH", "ACTIVE", "QUIET", "ARCHIVED"]) {
+        for (const label of ["FOR YOU", "HEALTH", "WORKING", "RESTING", "ARCHIVED"]) {
           assert.match(layout.lines.map(stripAnsi).join("\n"), new RegExp(label));
         }
       }

@@ -100,7 +100,7 @@ test("board grid leaves the Repo Backlog workflow rail unchanged", () => {
     return stripAnsi(layout.lines[index]!).slice(0, layout.listWidth);
   };
   // The full rail needs 120 columns, where the list beside the card is 50 cells, so rows keep the compact step.
-  assert.match(row(99), /Card backlog\s+backlog · QUIET · ◉EX · 1m$/);
+  assert.match(row(99), /Card backlog\s+backlog · RESTING · ◉EX · 1m$/);
   // The 50-cell list keeps the compact step before the lifecycle words.
   assert.match(row(160), /Card backlog\s+◉EX$/);
 });

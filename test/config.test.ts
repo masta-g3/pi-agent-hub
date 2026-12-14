@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { configPath, effectiveStallMinutes, effectiveDashboardFollowDefault, setDashboardFollowDefault, effectiveDashboardWebAutostart, setDashboardWebAutostart, effectiveDashboardAttentionBell, effectiveDashboardAttentionNotify, effectiveDashboardShortcuts, effectiveDashboardThemePreference, effectiveMcpCatalogPath, effectiveSessionPrelude, effectiveSkillPoolDirs, effectiveWorktreeDefault, setDashboardAttentionBell, setDashboardThemePreference, setSessionPrelude, setSkillPoolDirs, setWorktreeDefault, unsetSessionPrelude, unsetWorktreeDefault } from "../src/core/config.js";
+import { configPath, effectiveDashboardSiteLinks, effectiveStallMinutes, effectiveDashboardFollowDefault, setDashboardFollowDefault, effectiveDashboardWebAutostart, setDashboardWebAutostart, effectiveDashboardAttentionBell, effectiveDashboardAttentionNotify, effectiveDashboardShortcuts, effectiveDashboardThemePreference, effectiveMcpCatalogPath, effectiveSessionPrelude, effectiveSkillPoolDirs, effectiveWorktreeDefault, setDashboardAttentionBell, setDashboardThemePreference, setSessionPrelude, setSkillPoolDirs, setWorktreeDefault, unsetSessionPrelude, unsetWorktreeDefault } from "../src/core/config.js";
 import { loadMcpCatalog } from "../src/mcp/config.js";
 import { listSkillPool } from "../src/skills/catalog.js";
 
@@ -26,6 +26,15 @@ test("config defaults to the built-in skill pool and MCP catalog", async () => {
   assert.deepEqual(await effectiveDashboardThemePreference(env), { syncPi: true });
   assert.deepEqual(await effectiveDashboardShortcuts(env), []);
   assert.equal(await effectiveDashboardAttentionBell(env), false);
+});
+
+test("terminal links for handoff sites are opt-in", async () => {
+  const env = { PI_AGENT_HUB_DIR: await mkdtemp(join(tmpdir(), "pi-agent-hub-site-config-")) };
+  assert.equal(await effectiveDashboardSiteLinks(env), false);
+  await writeFile(configPath(env), JSON.stringify({ version: 1, dashboard: { siteLinks: true } }));
+  assert.equal(await effectiveDashboardSiteLinks(env), true);
+  await writeFile(configPath(env), JSON.stringify({ version: 1, dashboard: { siteLinks: "yes" } }));
+  await assert.rejects(effectiveDashboardSiteLinks(env), /Invalid dashboard.siteLinks/u);
 });
 
 test("follow view is opt-in and the saved preference overrides the default", async () => {

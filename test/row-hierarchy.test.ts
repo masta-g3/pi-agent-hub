@@ -39,7 +39,7 @@ for (const width of [44, 80, 120, 160]) {
           assert.doesNotMatch(line, /✓/);
         } else assert.match(line, /○/);
         if (row.id === "worktree") assert.ok(line.indexOf("⎇") > line.indexOf(row.title));
-        return line.indexOf(row.title);
+        return line.indexOf(grouping === "project" && row.context?.attention ? row.context.attention.text : row.title);
       });
       assert.equal(new Set(columns).size, 1, columns.join(", "));
       assert.ok(layout.lines.every(line => visibleWidth(line) <= width));

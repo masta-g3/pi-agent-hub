@@ -2,9 +2,10 @@ import { createHash } from "node:crypto";
 import { basename } from "node:path";
 import { interactionTarget } from "../app/session-interaction.js";
 import type { SessionSection } from "../core/session-bucket.js";
+import { artifactText } from "../core/session-context.js";
 import { plainTerminalText } from "../core/terminal-text.js";
 import type { RuntimeSession, SessionAttentionKind, SessionClosure, SessionStatus, WorkflowLensState } from "../core/types.js";
-import { rowLead } from "../core/row-lead.js";
+import { handoffEvidence, outcomeHeadline, rowLead, type HandoffEvidence } from "../core/row-lead.js";
 import { activityLabel, fitRun, fitStepper, runParts, workflowStepper, type StepperPart } from "../core/stepper.js";
 import { searchableValues } from "../core/dashboard-filter.js";
 // The page draws the Nerd Font set from its bundled font, whatever glyph mode the dashboard runs in.
@@ -26,6 +27,7 @@ export interface InboxAttention {
   requestId?: string;
   kind: SessionAttentionKind;
   text: string;
+  title?: string;
   recommendation?: string;
   artifact?: string;
 }
@@ -59,6 +61,8 @@ export interface InboxSession {
   closure?: SessionClosure;
   steps?: { short: string; state: "done" | "active" | "pending" }[];
   attention?: InboxAttention;
+  /** Explicit evidence on the current visible ready handoff. */
+  evidence?: HandoffEvidence;
   /** Mark read has something to do: the dashboard's own rule, so the chat chip and the palette agree. */
   unread: boolean;
   /**
@@ -115,13 +119,15 @@ export interface InboxChild { id: string; name: string; status: SessionStatus; t
 export interface InboxTier { tier: InboxTierName; sessions: InboxSession[] }
 /** One board lane: a canonical workflow step (empty when no parent is on it), or OTHER ACTIVE. Parent ids only. */
 export interface InboxLane { key: string; short?: string; title: string; count: number; sessions: string[] }
-export interface InboxSnapshot { now: number; requestCount: number; tiers: InboxTier[]; backlog: InboxSession[]; archived: InboxSession[]; board?: { lanes: InboxLane[] } }
+export interface InboxSnapshot { now: number; requestCount: number; tiers: InboxTier[]; backlog: InboxSession[]; archived: InboxSession[]; archivedTotal?: number; board?: { lanes: InboxLane[] } }
 /** The dashboard's live details for one session, in its words: present only with runtime evidence. */
 export interface InboxDetails { tmux: string; heartbeat?: string; read?: string; placement: string }
 
 /** The selected session's card: the dashboard card's fields, bounded plain text, absent when empty. */
 export interface InboxCard {
   section: SessionSection;
+  /** The producer's most recent ready outcome, including after it was read. */
+  lastOutcome?: string;
   goal?: string;
   doing?: string;
   done?: string;
@@ -204,12 +210,14 @@ export function buildInboxSnapshot(sessions: RuntimeSession[], now: number): Inb
   const archived: InboxSession[] = [];
   const backlog: { row: RuntimeSession; session: InboxSession }[] = [];
   let requestCount = 0;
+  let archivedTotal = 0;
   for (const row of projection.visible) {
     const tier = projection.cockpitTierById.get(row.id);
     // Subagents are never list rows; one whose parent is gone owns its own tree in the cockpit and is not listed.
     if (!tier || row.kind === "subagent" || projection.cockpitOwnerById.get(row.id) !== row.id) continue;
     const descendants = projection.allTree.descendants(row.id);
     if (tier === "archived") {
+      archivedTotal++;
       if (archived.length < INBOX_ARCHIVED_LIMIT) archived.push(inboxSession(row, descendants, now, projection, false, repo(row)));
       continue;
     }
@@ -225,7 +233,7 @@ export function buildInboxSnapshot(sessions: RuntimeSession[], now: number): Inb
     else tiers.push({ tier, sessions: [session] });
   }
   backlog.sort((a, b) => (b.row.bucketChangedAt ?? 0) - (a.row.bucketChangedAt ?? 0));
-  return { now, requestCount, tiers, backlog: backlog.slice(0, INBOX_ARCHIVED_LIMIT).map((entry) => entry.session), archived, ...(board ? { board } : {}) };
+  return { now, requestCount, tiers, backlog: backlog.slice(0, INBOX_ARCHIVED_LIMIT).map((entry) => entry.session), archived, ...(archivedTotal > archived.length ? { archivedTotal } : {}), ...(board ? { board } : {}) };
 }
 
 /**
@@ -436,8 +444,10 @@ function inboxCard(row: RuntimeSession, descendants: readonly RuntimeSession[], 
   const branch = row.worktreeBranch ?? row.worktreeLifecycle?.repositories?.find((item) => item.role === "primary" && item.state !== "cleaned")?.branch;
   const ticketCopy = ticketCopyOf(row);
   const stepper = stepperOf(row, CARD_STEPPER_CELLS, "full");
+  const lastOutcome = row.context?.attention?.kind === "ready" ? text(outcomeHeadline(row.context.attention)) : undefined;
   return {
     section,
+    ...(lastOutcome ? { lastOutcome } : {}),
     // A subagent's goal is the task its parent gave it.
     ...(ticketCopy ? {} : optional("goal", progress?.goal ?? (row.kind === "subagent" ? row.taskPreview : undefined))),
     // As the board's recap: the producer's activity when its lens says nothing.
@@ -486,6 +496,9 @@ function cardList(list: NonNullable<InboxCard["list"]>): NonNullable<InboxCard["
 function inboxSession(row: RuntimeSession, descendants: readonly RuntimeSession[], now: number, projection: DashboardProjection, withChildren = true, repo?: InboxSession["repo"], onBoard = false): InboxSession {
   const target = interactionTarget(row);
   const attention = visibleAttention(row);
+  const evidence = handoffEvidence(row);
+  // Unlike prose, the exact path must survive display and copy, including consecutive spaces.
+  const artifact = artifactText(attention?.artifact);
   const text = attention && boundedText(attention.text, TEXT_CHARS);
   const step = row.workflow?.steps[row.workflow.activeIndex];
   const action = row.activity?.current;
@@ -531,9 +544,11 @@ function inboxSession(row: RuntimeSession, descendants: readonly RuntimeSession[
       ...(attention.requestId ? { requestId: attention.requestId } : {}),
       kind: attention.kind,
       text,
+      ...optional("title", attention.title, TITLE_CHARS),
       ...optional("recommendation", attention.recommendation),
-      ...optional("artifact", attention.artifact),
+      ...(artifact ? { artifact } : {}),
     } } : {}),
+    ...(evidence ? { evidence } : {}),
     unread: isUnread(row),
     ...(line ? { line } : {}),
     ...(stepper ? { stepper } : {}),

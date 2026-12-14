@@ -56,7 +56,8 @@ test("every selected parent is a striped roster module with its card beside or b
     // The roster module keeps the selection: its title row and status line carry the stripe and the session target.
     const module = moduleRows(layout);
     assert.ok(module.length >= 2 && module.every((row) => row.startsWith(STRIPE)), `${width}:\n${module.join("\n")}`);
-    assert.match(module[0]!, /⚑ Selected request/);
+    assert.match(module[0]!, /⚑ Review these results/);
+    assert.match(module[1]!, /Selected request · cards/);
     const pane = paneRows(layout);
     assert.equal(Boolean(pane), width >= 100, `${width}: side pane`);
     if (pane) {
@@ -341,9 +342,9 @@ test("tall windows keep one blank row under the header band; short ones give it 
   for (const width of [160, 60]) {
     const tall = render(width, { height: 30 });
     assert.equal(stripAnsi(tall.lines[1]!).trim(), "", `${width}`);
-    assert.match(stripAnsi(tall.lines[2]!), /NEEDS YOU/, `${width}`);
+    assert.match(stripAnsi(tall.lines[2]!), /FOR YOU/, `${width}`);
     // Row targets follow the shifted list.
     assert.equal(tall.rowTargets.findIndex((target) => target && "id" in target && target.id === "s"), 3, `${width}`);
-    assert.match(stripAnsi(render(width, { height: 29 }).lines[1]!), /NEEDS YOU/, `${width}`);
+    assert.match(stripAnsi(render(width, { height: 29 }).lines[1]!), /FOR YOU/, `${width}`);
   }
 });

@@ -169,6 +169,8 @@ export interface FollowPreferenceActions {
 /** Composition-bound action bag. Groups are optional; members are required when supplied. */
 export interface SessionsViewActions {
   interactionTarget?: (session: import("../core/types.js").RuntimeSession) => InteractionTarget | undefined;
+  readHandoffDiff?: (session: import("../core/types.js").RuntimeSession, token: string) => Promise<string>;
+  openHandoffSite?: "link" | ((address: string) => Promise<void>);
   loadInteractionState?: (target: InteractionTarget) => Promise<SessionInteractionState>;
   loadConversation?: (target: InteractionTarget, options?: { before?: string; branchId?: string; limit?: number }) => Promise<ConversationPage>;
   submitAnswer?: (target: InteractionTarget, toolCallId: string, answers: AnswerInput[]) => Promise<void>;

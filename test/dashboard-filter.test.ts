@@ -74,6 +74,12 @@ test("status: and group: tokens match those fields exactly and combine with text
   assert.deepEqual(parseDashboardFilter("status:future release"), { lifecycle: all, text: "status:future release" });
 });
 
+test("a producer outcome headline is searchable without replacing the session title", () => {
+  const row = { ...session("Original identity"), context: { version: 1 as const, updatedAt: 2, attention: { requestId: "r1", kind: "ready" as const, title: "Owned chart now matches wanted chart", text: "Full handoff" } } };
+  assert.equal(matchesDashboardFilter(row, parseDashboardFilter("owned chart")), true);
+  assert.equal(row.title, "Original identity");
+});
+
 test("a quoted group name with spaces round-trips through parse, serialize and saved state", () => {
   const filter = parseDashboardFilter('group:"my api" release');
   assert.deepEqual(filter, { lifecycle: all, group: "my api", text: "release" });

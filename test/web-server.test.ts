@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { request } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -223,12 +224,25 @@ test("the theme sheet is served uncached and its key rides the snapshot, so a th
   });
 });
 
+test("workspace detail reads the live last message without opening, touching or fetching chat history", async () => {
+  await withServer(async (h) => {
+    const preview = await (await fetch(`${h.base}/api/sessions/ask?conversation=0`)).json() as any;
+    assert.equal(preview.interaction.lastMessage, "Tests pass.");
+    assert.equal(preview.conversation, undefined);
+    assert.equal(preview.session.attention.title, "Post writers updated to GPT-6.3 Astra");
+    assert.equal(preview.session.evidence.kind, "file");
+    assert.deepEqual(h.calls, []);
+  }, [asking({ context: { version: 1, updatedAt: 20, attention: {
+    kind: "ready", requestId: "r", text: "All 82 targeted tests passed.", title: "Post writers updated to GPT-6.3 Astra", artifact: "config/models.py",
+  } } })]);
+});
+
 test("session detail returns formatted questions and the newest page of the conversation", async () => {
   await withServer(async (h) => {
     const body = await (await fetch(`${h.base}/api/sessions/ask`)).json() as any;
     assert.equal(body.session.id, "ask");
     assert.equal(body.interaction.canAnswer, true);
-    // The latest message shows only in the conversation: the detail does not carry it apart.
+    // Chat already has the message; only the workspace needs it separately.
     assert.equal("lastMessage" in body.interaction, false);
     assert.equal(body.interaction.pending[0].toolCallId, "call-1");
     assert.equal(body.interaction.pending[0].questions[0].ask, "Which one?");
@@ -685,6 +699,106 @@ const actionsOf = async (h: Harness, id = "ask") => {
   return { status: response.status, actions: response.ok ? (await response.json() as any).actions as any[] : [] };
 };
 const IDLE_PARENT = (overrides: Partial<RuntimeSession> = {}) => asking({ status: "idle", context: undefined, workflow: WORKFLOW, ...overrides });
+
+function handoff(artifact: string, overrides: Partial<RuntimeSession> = {}): RuntimeSession {
+  return asking({ context: { version: 1, updatedAt: 10, attention: { requestId: "ready-1", kind: "ready", text: "Check this", artifact } }, ...overrides });
+}
+
+async function evidenceToken(h: Harness, label: string): Promise<string> {
+  const entry = (await actionsOf(h)).actions.find((action) => action.name === "evidence");
+  assert.equal(entry?.label, label);
+  assert.equal(entry.enabled, true);
+  const detail = await fetch(`${h.base}/api/sessions/ask?conversation=0`);
+  const { session } = await detail.json() as { session: { evidence: { token: string } } };
+  assert.equal(entry.token, session.evidence.token);
+  return entry.token;
+}
+
+test("site redirects only to the exact visible handoff, without a read, stamp or referrer", async () => {
+  const url = "https://www.mg3.dev/records?q=Tainy#asks";
+  await withServer(async (h) => {
+    const token = await evidenceToken(h, "Open site");
+    const path = `/api/sessions/ask/site?token=${token}`;
+    const site = (suffix = path) => fetch(h.base + suffix, { redirect: "manual" });
+    const ok = await site();
+    assert.equal(ok.status, 302);
+    assert.equal(ok.headers.get("location"), url);
+    assert.equal(ok.headers.get("referrer-policy"), "no-referrer");
+    assert.equal(ok.headers.get("cache-control"), "no-store");
+    assert.equal((await h.post("/api/sessions/ask/diff", { token })).status, 409);
+    assert.equal((await h.post("/api/sessions/ask/site", { token })).status, 404);
+    for (const query of ["", "?token=old", `?token=${token}&url=https://other.test`, `?token=${token}&token=other`]) {
+      const res = await site(`/api/sessions/ask/site${query}`);
+      assert.ok(res.status >= 400);
+      assert.equal(res.headers.has("location"), false);
+    }
+    for (const changed of [handoff("https://other.test/"), handoff("javascript:alert(1)"), handoff("file:///tmp/artifact"), handoff("https://u:p@host/"),
+      handoff(url, { dismissedRequestId: "ready-1" }), handoff(url, { status: "running" }), handoff(url, { piSessionId: "replaced" }),
+      handoff(url, { interaction: { version: 1, instanceId: "restart" } }), handoff(url, { piSessionId: undefined }), asking()]) {
+      h.sessions = [changed];
+      const res = await site();
+      assert.equal(res.status, 409);
+      assert.equal(res.headers.has("location"), false);
+      assert.match((await res.json() as { error: string }).error, /handoff/i);
+    }
+    h.sessions = [handoff(url, { kind: "subagent", parentId: "owner" })];
+    assert.equal((await site()).status, 404);
+    assert.equal((await h.post("/api/sessions/ask/diff", { token })).status, 404);
+    h.sessions = [];
+    assert.equal((await site()).status, 404);
+    assert.deepEqual(h.calls, []);
+  }, [handoff(url)]);
+});
+
+test("diff reads only the bound working file against HEAD, without a bridge, mutation or stale result", async () => {
+  await withServer(async (h) => {
+    const cwd = h.staticDir;
+    const git = (...args: string[]) => execFileSync("git", args, { cwd, env: { PATH: process.env.PATH, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" } });
+    const file = join(cwd, "models.py");
+    git("init", "-q");
+    await writeFile(file, "old\n");
+    git("add", "models.py", "index.html");
+    git("-c", "user.name=Hub", "-c", "user.email=hub@example.test", "commit", "-qm", "baseline");
+    h.sessions = [handoff("models.py", { cwd, interaction: undefined })];
+    const token = await evidenceToken(h, "Review diff");
+    const path = "/api/sessions/ask/diff";
+    assert.deepEqual(await (await h.post(path, { token })).json(), { patch: "" });
+    await writeFile(file, "staged\n");
+    git("add", "models.py");
+    await writeFile(file, "staged\nunstaged\n");
+    await writeFile(join(cwd, "index.html"), "unrelated change\n");
+    const indexPath = join(cwd, ".git", "index");
+    const index = await readFile(indexPath);
+    const result = await h.post(path, { token });
+    assert.equal(result.status, 200);
+    assert.equal(result.headers.get("cache-control"), "no-store");
+    const { patch } = await result.json() as { patch: string };
+    assert.match(patch, /models\.py[\s\S]*-old\n\+staged\n\+unstaged/u);
+    assert.doesNotMatch(patch, /unrelated|index\.html/u);
+    assert.deepEqual(await readFile(indexPath), index);
+    assert.equal((await h.post(path, { token }, { Origin: "https://other.test" })).status, 403);
+    assert.equal((await h.post(path, { token }, { "Content-Type": "text/plain" })).status, 403);
+    assert.equal((await h.post(path, { token, path: "index.html" })).status, 400);
+    assert.equal((await fetch(`${h.base}${path}?token=${token}`)).status, 404);
+    assert.equal((await fetch(`${h.base}/api/sessions/ask/site?token=${token}`, { redirect: "manual" })).status, 409);
+    const changed = handoff("index.html", { cwd, interaction: undefined });
+    // Swap the request after dispatch, before the async Git read can settle.
+    const initial = h.sessions;
+    Object.defineProperty(h, "sessions", { configurable: true, get() {
+      queueMicrotask(() => Object.defineProperty(h, "sessions", { configurable: true, writable: true, value: [changed] }));
+      return initial;
+    } });
+    const late = await h.post(path, { token });
+    assert.equal(late.status, 409);
+    assert.doesNotMatch(await late.text(), /staged|unrelated/u);
+    assert.equal((await h.post(path, { token })).status, 409);
+    h.sessions = [handoff("not-tracked.md", { cwd })];
+    const missing = await h.post(path, { token: await evidenceToken(h, "Review diff") });
+    assert.equal(missing.status, 409);
+    assert.ok((await missing.json() as { error: string }).error);
+    assert.deepEqual(h.calls, []);
+  });
+});
 
 test("the commands route lists only the web's actions, in the table's order, with catalog labels", async () => {
   await withServer(async (h) => {

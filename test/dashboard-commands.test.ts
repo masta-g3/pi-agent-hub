@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import { visibleWidth } from "@earendil-works/pi-tui";
 import type { RuntimeSession } from "../src/core/types.js";
 import { validateDashboardShortcuts } from "../src/core/dashboard-shortcuts.js";
+import { handoffEvidence } from "../src/core/row-lead.js";
+import { actionName, webActions } from "../src/web/commands.js";
 import {
   buildDashboardCommands,
   commandForKey,
@@ -27,7 +29,7 @@ const allCapabilities: DashboardCommandCapabilities = {
   forkSession: true, renameSession: true, syncPiName: true, sendMessage: true, runConfiguredShortcut: true,
   skills: true, mcp: true, theme: true,
   pinSidePane: true, assignSidePaneSlot: true, focusSidePaneSlot: true, closeSidePane: true, resizeSidePane: true,
-  acknowledge: true, attentionBell: true,
+  acknowledge: true, attentionBell: true, evidence: true,
 };
 
 const emptyPinState = {
@@ -51,7 +53,7 @@ test("catalog has deterministic group order, target-bound IDs, and all direct al
   const catalogBindings = new Set(commands.flatMap((command) => command.bindings.map((binding) => binding.key)));
   for (const binding of [
     "Enter", "C-m", "C-j", "r", "p", "R", "e", "N", "M-n", "f", "F", "g", "G", "A", "B", "b", "U",
-    "d", "w", "s", "m", "P", "1", "2", "3", "4", "x", "+", "-", "i", "a",
+    "d", "w", "s", "m", "P", "1", "2", "3", "4", "x", "+", "-", "i", "V", "a",
     "/", "n", "t", "v", "S", ":", "?", "q", "M-1", "M-2", "M-3", "M-4",
   ]) assert.ok(catalogBindings.has(binding), `missing binding ${binding}`);
   for (const removed of ["K", "J", "Shift+Up", "Shift+Down"]) assert.equal(catalogBindings.has(removed), false, `reorder binding ${removed}`);
@@ -374,6 +376,60 @@ test("configured shortcuts cannot claim any built-in catalog key", () => {
   for (const key of keys) assert.throws(() => validateDashboardShortcuts([{ key, send: "x" }]), /conflicts/, key);
 });
 
+test("evidence is one exact-token catalog action with a kind-specific label", () => {
+  const build = (artifact: string, capabilities: DashboardCommandCapabilities = allCapabilities) => {
+    const selected = session("handoff", {
+      status: "idle", piSessionId: "pi", interaction: { version: 1, instanceId: "instance" },
+      context: { version: 1, updatedAt: 2, attention: { requestId: "req-1", kind: "ready", text: "Review", artifact } },
+    });
+    const evidence = handoffEvidence(selected);
+    assert.ok(evidence);
+    const commands = buildDashboardCommands({ sessions: [selected], selectedId: selected.id, capabilities, pinState: emptyPinState,
+      interactionState: { questionProtocol: false, pending: [], messageDelivery: "idle" } });
+    return { selected, evidence, commands, command: commands.find((item) => item.id.startsWith("action:handoff:evidence:")) };
+  };
+
+  for (const [artifact, kind, label] of [
+    ["config/models.py", "file", "Review diff"],
+    ["https://www.mg3.dev/records", "site", "Open site"],
+  ] as const) {
+    const ready = build(artifact);
+    assert.equal(ready.evidence.kind, kind);
+    assert.equal(ready.command?.id, `action:handoff:evidence:${ready.evidence.token}`);
+    assert.equal(ready.command?.label, label);
+    assert.equal(ready.command?.displayKey, "V");
+    assert.equal(ready.command?.enabled, true);
+    assert.equal(commandForKey(ready.commands, "V")?.id, ready.command?.id);
+    assert.equal(selectWorkspaceCommands(ready.selected, ready.commands, 3).actions[0]?.id, ready.command?.id);
+  }
+
+  const disabled = build("config/models.py", { ...allCapabilities, evidence: false });
+  assert.equal(disabled.command?.enabled, false);
+  assert.equal(disabled.command?.disabledReason, "evidence unavailable");
+  assert.equal(selectWorkspaceCommands(disabled.selected, disabled.commands, 3).actions.some((item) => item.id.includes(":evidence:")), false);
+});
+
+test("evidence follows visible attention and web exposes the same opaque token", () => {
+  const selected = session("handoff", {
+    status: "idle", piSessionId: "pi", interaction: { version: 1, instanceId: "instance" },
+    context: { version: 1, updatedAt: 2, attention: { requestId: "req-1", kind: "ready", text: "Review", artifact: "config/models.py" } },
+  });
+  const expected = handoffEvidence(selected);
+  assert.ok(expected);
+  const actions = webActions({ sessions: [selected], session: selected, shortcuts: [] });
+  const evidence = actions.find((action) => action.name === "evidence");
+  assert.deepEqual(evidence && { label: evidence.label, key: evidence.key, enabled: evidence.enabled, token: evidence.token },
+    { label: "Review diff", key: "V", enabled: true, token: expected.token });
+  assert.equal(actionName({ id: `action:handoff:evidence:${expected.token}` }, "handoff"), "evidence");
+  assert.equal(actionName({ id: "action:handoff:evidence:" }, "handoff"), undefined);
+  assert.equal(actionName({ id: `action:handoff:evidence:${expected.token}:extra` }, "handoff"), undefined);
+
+  const dismissed = { ...selected, dismissedRequestId: "req-1" };
+  const commands = buildDashboardCommands({ sessions: [dismissed], selectedId: dismissed.id, capabilities: allCapabilities, pinState: emptyPinState });
+  assert.equal(selectWorkspaceCommands(dismissed, commands, 3).actions.some((command) => command.id.includes(":evidence:")), false);
+  assert.equal(webActions({ sessions: [dismissed], session: dismissed, shortcuts: [] }).some((action) => action.name === "evidence" && action.enabled), false);
+});
+
 test("copy path binds the exact handoff evidence and replaces mark read in the workspace", () => {
   const attention = { requestId: "req-1", kind: "ready" as const, text: "Review", artifact: "/tmp/agent work/v.md" };
   const build = (values: Partial<RuntimeSession>, capabilities: DashboardCommandCapabilities = { ...allCapabilities, copyPath: true }) => {
@@ -387,16 +443,20 @@ test("copy path binds the exact handoff evidence and replaces mark read in the w
   assert.equal(ready.copy?.enabled, true);
   assert.equal(ready.copy?.displayKey, "y");
   assert.equal(commandForKey(ready.commands, "y")?.id, ready.copy?.id);
-  assert.deepEqual(selectWorkspaceCommands(ready.selected, ready.commands, 3).actions.map((command) => command.id),
-    ["action:handoff:open", "action:handoff:send", "action:handoff:copy-path:req-1"]);
+  const evidenceId = `action:handoff:evidence:${handoffEvidence(ready.selected)?.token}`;
+  assert.deepEqual(selectWorkspaceCommands(ready.selected, ready.commands, 4).actions.map((command) => command.id),
+    [evidenceId, "action:handoff:open", "action:handoff:send", "action:handoff:copy-path:req-1"]);
   const blocked = build({ context: { version: 1, updatedAt: 2, attention: { ...attention, kind: "blocked" } } });
   assert.deepEqual(selectWorkspaceCommands(blocked.selected, blocked.commands, 3).actions.map((command) => command.id),
     ["action:handoff:send", "action:handoff:open", "action:handoff:copy-path:req-1"]);
 
   for (const values of [
     { status: "running" as const },
+    { dismissedRequestId: attention.requestId },
     { context: { version: 1 as const, updatedAt: 2, attention: { ...attention, artifact: undefined } } },
   ]) assert.equal(build(values).copy?.enabled, false);
+  const answered = build({ dismissedRequestId: attention.requestId, context: { version: 1, updatedAt: 2, attention: { ...attention, kind: "question" } } });
+  assert.doesNotMatch(answered.commands.find((command) => command.id === "action:handoff:open")!.hint, /questionnaire/);
   assert.equal(build({}, allCapabilities).copy?.enabled, false);
   assert.throws(() => validateDashboardShortcuts([{ key: "y", send: "hello" }]), /conflicts/);
 });
@@ -601,7 +661,7 @@ test("every established key still resolves to its old command", () => {
     N: "action:keys:sync-name", f: "action:keys:fork", F: "action:keys:fork-compact", g: "action:keys:move-group", G: "action:keys:rename-group",
     A: "action:keys:archive", B: "action:keys:backlog", U: "action:keys:restore", d: "action:keys:delete", w: "action:keys:finish-worktree",
     s: "action:keys:skills", m: "action:keys:mcp", P: "action:keys:pin", "1": "action:keys:slot-1", x: "action:keys:close-pin", "+": "action:keys:size-increase",
-    "-": "action:keys:size-decrease", i: "action:keys:info", C: "action:keys:message", y: "action:keys:copy-path:", a: "action:keys:mark-read",
+    "-": "action:keys:size-decrease", i: "action:keys:info", C: "action:keys:message", V: "action:keys:evidence:", y: "action:keys:copy-path:", a: "action:keys:mark-read",
     c: "view:conversation", o: "view:follow", ":": "view:palette", "?": "view:help",
     n: "action:new", t: "view:theme", S: "view:grouping", v: "view:fleet-grouping", b: "view:backlog", "]": "view:next-request", z: "view:undo",
     u: "view:usage", q: "view:quit", "/": "filter:open",

@@ -336,6 +336,7 @@ Optional global config lives at `config.json` under the global state directory:
     "attentionBell": false,
     "attentionNotify": false,
     "followDefault": false,
+    "siteLinks": false,
     "webAutostart": false,
     "stallMinutes": { "EX": 45 },
     "shortcuts": [
@@ -369,6 +370,12 @@ pi-hub config unset worktree-default
 
 `dashboard.followDefault` opens follow view (`o`) when the dashboard starts and reopens it after the followed session is archived, stopped, or deleted. It defaults to `false`. Use the unbound **Follow view by default: On/Off** action in the `:` palette to persist the setting; the change applies to the running dashboard at once. Pressing `o` to leave follow view keeps it closed until you press `o` again.
 
+### Open handoff sites over SSH
+
+By default, `V` opens a website on the computer running Hub. For a remote dashboard, set `dashboard.siteLinks` to `true` in that computer's Hub config and restart the dashboard. Press `V`, then follow the link in your terminal (Cmd-click in Ghostty on macOS). The terminal and tmux client must support hyperlinks. The URL also appears as text.
+
+A loopback address points to the computer running the browser. For a service on the SSH host, forward its port from your laptop. For example, run `ssh -N -L 127.0.0.1:4747:127.0.0.1:4747 user@host` in a separate terminal and keep it running while you visit `http://127.0.0.1:4747/`. Public sites need no forwarding.
+
 ### Desktop notifications
 
 `dashboard.attentionNotify` raises a desktop notification on each attached tmux client that receives a fresh-request message; requests that arrive together share one notification. It defaults to `false`. Hub writes an OSC 9 escape sequence straight to that client's terminal, so it works while the dashboard pane is hidden and needs no tmux passthrough setting. Ghostty, iTerm2, WezTerm and kitty show it; other terminals ignore it. Some terminals or OS settings hide it while the terminal window is in front. The rules that suppress the text message also suppress the notification, so a client already showing Hub, the requesting session or its pin gets none. Restart the dashboard after changing the setting.
@@ -399,7 +406,7 @@ The address dialog reads `tailscale serve status --json` and never changes Serve
 
 ### Dashboard view state
 
-`ui-state.json` stores presentation preferences. `grouping` selects the fleet (`project`) or workflow board (`stage`); optional `fleetGrouping` selects `status` or `repo`, with `status` used when absent. `S` retains that fleet choice across board visits. The dashboard filter is saved as JSON-safe data with `text`, an ordered `lifecycle` array, and optional exact `status` and `group` strings. Lifecycle values are `active`, `backlog`, and `archived`; the selected values match with OR semantics. For example, `lifecycle:archived,backlog release` shows matching Archived or Backlog rows narrowed by `release`, and `status:error group:"my api"` shows rows whose status is `error` in the group `my api`. The file also stores independent collapse flags for HEALTH, ACTIVE, QUIET, and ARCHIVED. NEEDS YOU and NEW are always expanded. Repo-section folds and individual subagent disclosure last only for the current dashboard process. Filtered reveals, navigator state and card richness are not persisted. Legacy string filters are normalized when loaded; unknown values are ignored.
+`ui-state.json` stores presentation preferences. `grouping` selects the fleet (`project`) or workflow board (`stage`); optional `fleetGrouping` selects `status` or `repo`, with `status` used when absent. `S` retains that fleet choice across board visits. The dashboard filter is saved as JSON-safe data with `text`, an ordered `lifecycle` array, and optional exact `status` and `group` strings. Lifecycle values are `active`, `backlog`, and `archived`; the selected values match with OR semantics. For example, `lifecycle:archived,backlog release` shows matching Archived or Backlog rows narrowed by `release`, and `status:error group:"my api"` shows rows whose status is `error` in the group `my api`. The file also stores independent collapse flags for HEALTH, WORKING, RESTING, and ARCHIVED. FOR YOU and NEW are always expanded. Repo-section folds and individual subagent disclosure last only for the current dashboard process. Filtered reveals, navigator state and card richness are not persisted. Legacy string filters are normalized when loaded; unknown values are ignored.
 
 The lowercase `b` dashboard command toggles Backlog in the saved lifecycle selection. It changes visibility only. Uppercase `B` remains the lifecycle action that moves the selected session to Backlog.
 
@@ -529,7 +536,7 @@ Set `PI_AGENT_HUB_GLYPHS=nerd` to draw the dashboard with [Nerd Font](https://ww
 | --- | --- |
 | Session state | Filled dot (running), unread mail (waiting), small ring (idle), filled cross (error), square (stopped). The selected running row shows an arc spinner. |
 | Requests | Filled check circle (ready), question circle (question), blocked sign (blocked) on rows, cards and banners. |
-| Tiers | An icon before each Status fleet heading: bell (NEEDS YOU), pulse (HEALTH), sparkle (NEW), play (ACTIVE), moon (QUIET), archive (ARCHIVED). The header fleet meter uses the same icons. No row state reuses a tier icon. |
+| Tiers | An icon before each Status fleet heading: bell (FOR YOU), pulse (HEALTH), sparkle (NEW), play (WORKING), moon (RESTING), archive (ARCHIVED). The header fleet meter uses the same icons. No row state reuses a tier icon. |
 | Fields | An icon before each card and row label such as `DOING`, `WHERE`, `NOW`, `LOG` and `SAID`. Request and error labels (`ASK`, `RDY`, `BLK`, `ERR`) get none, because the state icon beside the title already shows them. Values start two cells further right. |
 | Tool calls | A per-tool icon in `NOW` and `LOG`: terminal, eye, pencil, new file, search, globe, agent, else tools. |
 | Workflow | A check for a finished step, a dot circle for the active step, and capped task and quota meters. |

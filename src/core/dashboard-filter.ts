@@ -1,6 +1,8 @@
+import { outcomeHeadline } from "./row-lead.js";
 import { sessionSection, type SessionSection } from "./session-bucket.js";
 import type { SessionTreeIndex } from "./session-tree.js";
 import type { RuntimeSession, SessionStatus } from "./types.js";
+import { visibleAttention } from "./unread.js";
 
 export const DASHBOARD_LIFECYCLES: readonly SessionSection[] = ["active", "backlog", "archived"];
 
@@ -152,6 +154,7 @@ export function effectiveLifecycle(session: RuntimeSession, tree?: SessionTreeIn
 export function searchableValues(session: RuntimeSession, tree?: SessionTreeIndex<RuntimeSession>): string[] {
   const lifecycle = tree ? effectiveLifecycle(session, tree) : sessionSection(session);
   const lens = session.workflow?.lens ?? session.lens;
+  const attention = visibleAttention(session);
   return [
     session.title,
     session.group,
@@ -167,6 +170,7 @@ export function searchableValues(session: RuntimeSession, tree?: SessionTreeInde
     session.workflow?.ticketId ?? "",
     session.context?.attention?.kind ?? "",
     session.context?.attention?.text ?? "",
+    ...(attention ? [outcomeHeadline(attention)] : []),
     session.workflow?.activity?.label ?? "",
     lens?.doing ?? "",
     ...(lens?.stages ?? []).map((stage) => stage.label),

@@ -81,7 +81,7 @@ for (const width of [160]) {
       // Each row names its own step before the age, whatever its pipeline; a row without workflow names none.
       assert.match(withWorkflow, /core.* EX  23m$/);
       assert.match(otherWorkflow, / OT  23m$/);
-      assert.match(withoutWorkflow, /tools( ACTIVE)?\s+ 7m$/);
+      assert.match(withoutWorkflow, /tools( WORKING)?\s+ 7m$/);
       assert.equal(continuations(layout, "s2"), 0);
       assert.ok(layout.lines.every(line => visibleWidth(line) <= width));
     });

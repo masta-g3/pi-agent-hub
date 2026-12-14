@@ -148,7 +148,7 @@ test("narrow workspace keeps evidence behind i and Enter opens directly", async 
   assert.match(workspace, /\? Project API/);
   assert.doesNotMatch(workspace, /LIVE DETAILS/);
   view.handleInput("\u001b");
-  assert.match(stripAnsi(view.render(60).join("\n")), /^ ── NEEDS YOU/m);
+  assert.match(stripAnsi(view.render(60).join("\n")), /^ ── FOR YOU/m);
 
   view.handleInput("\r");
   await new Promise((done) => setImmediate(done));
@@ -1152,7 +1152,7 @@ test("existing-user release cue is target-safe and dismisses without changing se
 
   assert.match(stripAnsi(view.render(100).join("\n")), /NEW DAILY LOOP/);
   const selectedId = controller.snapshot().selectedId;
-  view.handleInput("k"); // ACTIVE header
+  view.handleInput("k"); // WORKING header
   view.handleInput("k"); // release cue
   assert.equal(controller.snapshot().selectedId, selectedId);
   assert.match(stripAnsi(view.render(100).join("\n")), /▌ NEW DAILY LOOP/);
@@ -1440,9 +1440,9 @@ function rowIndexFor(rendered: string[], title: string): number {
   return index;
 }
 
-const METER_GLYPHS: Record<string, string> = { "NEEDS YOU": "●", HEALTH: "×", NEW: "◉", ACTIVE: "◐", QUIET: "·", ARCHIVED: "·" };
+const METER_GLYPHS: Record<string, string> = { "FOR YOU": "●", HEALTH: "×", NEW: "◉", WORKING: "◐", RESTING: "·", ARCHIVED: "·" };
 
-/** The fleet meter group for a tier label such as "ACTIVE 1"; QUIET and ARCHIVED share a glyph, in that order. */
+/** The fleet meter group for a tier label such as "WORKING 1"; RESTING and ARCHIVED share a glyph, in that order. */
 function tierChipPosition(rendered: string[], label: string): { row: number; x: number } {
   const row = rendered.findIndex(line => /^(?:pi hub {2})?FLEET/.test(stripAnsi(line)));
   const header = stripAnsi(rendered[row] ?? "");
@@ -1471,7 +1471,7 @@ test("tier chip mouse click selects each exact first owner and reveals collapsed
     saveViewState: (state) => { saved.push(state); },
   });
 
-  for (const [label, id] of [["ACTIVE 1", "active"], ["HEALTH 1", "health"], ["NEW 1", "fresh"], ["QUIET 1", "quiet"], ["NEEDS YOU 1", "needs"], ["ARCHIVED 1", "archived"]]) {
+  for (const [label, id] of [["WORKING 1", "active"], ["HEALTH 1", "health"], ["NEW 1", "fresh"], ["RESTING 1", "quiet"], ["FOR YOU 1", "needs"], ["ARCHIVED 1", "archived"]]) {
     const { row, x } = tierChipPosition(view.render(160), label!);
     view.handleInput(mousePressAtLine(row, x));
     assert.equal(controller.selected()?.id, id);
@@ -1488,7 +1488,7 @@ test("header chip, separator and fleet hit maps do not overlap", () => {
   const rendered = view.render(100);
   const activeRow = rowIndexFor(rendered, "active");
 
-  const { row, x } = tierChipPosition(rendered, "ACTIVE 1");
+  const { row, x } = tierChipPosition(rendered, "WORKING 1");
   // The gap before a meter group belongs to no chip.
   view.handleInput(mousePressAtLine(row, x - 1));
   assert.equal(controller.selected()?.id, "needs");
@@ -1521,7 +1521,7 @@ test("tier chips reach an orphan subagent presentation owner", () => {
   const controller = new SessionsController({ version: 1, sessions: [quiet, orphan] });
   const view = new SessionsView(controller, () => {});
   const rendered = view.render(100);
-  const { row, x } = tierChipPosition(rendered, "ACTIVE 1");
+  const { row, x } = tierChipPosition(rendered, "WORKING 1");
 
   view.handleInput(mousePressAtLine(row, x));
 
@@ -1539,10 +1539,10 @@ test("tier chip clicks reveal filtered folds without changing saved disclosure",
   });
   controller.setFilter("match");
   view.render(120);
-  view.handleInput("k"); // ACTIVE header
-  view.handleInput("\r"); // Collapse filtered ACTIVE only.
+  view.handleInput("k"); // WORKING header
+  view.handleInput("\r"); // Collapse filtered WORKING only.
   assert.doesNotMatch(fleetText(view.render(120)), /match active/);
-  const { row, x } = tierChipPosition(view.render(120), "ACTIVE 1");
+  const { row, x } = tierChipPosition(view.render(120), "WORKING 1");
   view.handleInput(mousePressAtLine(row, x));
   assert.equal(controller.selected()?.id, "active");
   assert.match(fleetText(view.render(120)), /match active/);
@@ -1574,7 +1574,7 @@ test("phone chip targets use the frameless summary row and disappear after resiz
   const controller = new SessionsController({ version: 1, sessions: [session("quiet", "quiet"), { ...session("active", "active"), status: "running" as const }] });
   const view = new SessionsView(controller, () => {});
   const rendered = view.render(60);
-  const { row, x } = tierChipPosition(rendered, "QUIET 1");
+  const { row, x } = tierChipPosition(rendered, "RESTING 1");
   assert.equal(row, 0);
   view.handleInput(mousePressAtLine(row, x));
   assert.equal(controller.selected()?.id, "quiet");
@@ -1790,12 +1790,12 @@ test("all non-attention tiers can collapse and retain counts", () => {
     saveViewState: (state) => saved.push(state),
   });
   const collapsed = stripAnsi(view.render(80).join("\n"));
-  assert.match(collapsed, /▸─ ACTIVE 1 /);
-  assert.match(collapsed, /▸─ QUIET 1 /);
+  assert.match(collapsed, /▸─ WORKING 1 /);
+  assert.match(collapsed, /▸─ RESTING 1 /);
   assert.doesNotMatch(collapsed, /[●⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] running|○ quiet/);
   view.handleInput("\r");
   const expanded = stripAnsi(view.render(80).join("\n"));
-  assert.match(expanded, /^[ ▌]── ACTIVE/m);
+  assert.match(expanded, /^[ ▌]── WORKING/m);
   assert.match(expanded, /[●⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] running/);
   assert.deepEqual(saved.at(-1), { grouping: "project", collapsedSections: ["quiet"] });
 });
@@ -1815,11 +1815,12 @@ test("filtered tier folds are interactive and do not persist", () => {
     for (const char of "unique-match") view.handleInput(char);
     view.handleInput("\r");
     assert.match(fleetText(view.render(120)), /unique-match/);
-    const header = view.render(120).findIndex((line) => new RegExp(`^[ ▌][─▸]─ ${tier.toUpperCase()} 1 `).test(stripAnsi(line)));
+    const tierLabel = tier === "active" ? "WORKING" : tier === "quiet" ? "RESTING" : tier.toUpperCase();
+    const header = view.render(120).findIndex((line) => new RegExp(`^[ ▌][─▸]─ ${tierLabel} 1 `).test(stripAnsi(line)));
     view.handleInput(mousePressAtLine(header));
     view.handleInput("\r");
     assert.doesNotMatch(fleetText(view.render(120)), /[●⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏×○] (?:\[default\] )?unique-match/);
-    assert.match(fleetText(view.render(120)), new RegExp(`▸─ ${tier.toUpperCase()}`));
+    assert.match(fleetText(view.render(120)), new RegExp(`▸─ ${tierLabel}`));
     view.handleInput("\r");
     assert.match(fleetText(view.render(120)), /[●⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏×○] (?:\[default\] )?unique-match/);
     assert.deepEqual(saved.at(-1)?.collapsedSections, [tier]);
@@ -2080,7 +2081,7 @@ test("non-row mouse input cancels a pending double-click", () => {
   });
   const rendered = view.render(100);
   const docsLine = rowIndexFor(rendered, "docs");
-  const headerLine = rendered.findIndex((line) => stripAnsi(line).includes("QUIET"));
+  const headerLine = rendered.findIndex((line) => stripAnsi(line).includes("RESTING"));
   assert.notEqual(headerLine, -1, "missing cockpit tier heading");
 
   view.handleInput(mousePressAtLine(docsLine));
@@ -2109,7 +2110,7 @@ test("mouse section headers block stale actions and session rows restore exact w
   const rendered = view.render(120);
   const before = controller.snapshot().selectedId;
 
-  const headerIndex = rendered.findIndex((line) => /^ ── QUIET 2 /.test(stripAnsi(line)));
+  const headerIndex = rendered.findIndex((line) => /^ ── RESTING 2 /.test(stripAnsi(line)));
   const openIndex = rendered.findIndex((line) => /Enter Open in Pi/.test(stripAnsi(line)));
   const openColumn = stripAnsi(rendered[openIndex]!).indexOf("Enter Open in Pi") + 1;
   assert.notEqual(headerIndex, -1, "missing cockpit tier heading");
@@ -2533,7 +2534,7 @@ test("the coaching cue's dismiss key completes coaching and the daily loop cue a
   });
   const rendered = stripAnsi(view.render(100).join("\n"));
   assert.match(rendered, /GETTING STARTED · Enter Dismiss/);
-  view.handleInput("k"); // QUIET header
+  view.handleInput("k"); // RESTING header
   view.handleInput("k"); // coaching cue
   assert.match(stripAnsi(view.render(100).join("\n")), /▌ GETTING STARTED/);
   view.handleInput("\r");
@@ -4906,7 +4907,7 @@ test("visible unselected runners and synthetic selections do not request animati
     view.render(120);
     assert.equal(view.hasAnimatingSelectedRow, true, id);
   }
-  const activeHeader = view.render(120).findIndex(line => /^[ ▌][─▸]─ ACTIVE/.test(stripAnsi(line)));
+  const activeHeader = view.render(120).findIndex(line => /^[ ▌][─▸]─ WORKING/.test(stripAnsi(line)));
   view.handleInput(mousePressAtLine(activeHeader, 23));
   view.render(120);
   assert.equal(view.hasAnimatingSelectedRow, false, "synthetic tier header cannot animate a stale session");
@@ -5413,7 +5414,7 @@ test("overflowing fleet shows a selected tier heading once and keeps the archive
   let sawArchivedHeading = false;
   for (let step = 0; step < 40; step += 1) {
     const rendered = view.render(140).map(stripAnsi);
-    for (const tier of ["QUIET", "ARCHIVED"]) {
+    for (const tier of ["RESTING", "ARCHIVED"]) {
       assert.ok(rendered.filter((line) => line.includes(`── ${tier} `)).length <= 1, `step ${step} repeats ${tier}`);
     }
     if (rendered.some((line) => line.startsWith("▌── ARCHIVED"))) {

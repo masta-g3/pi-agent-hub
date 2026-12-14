@@ -21,19 +21,19 @@ test("Status header meter shows one cell per owner in tier order with exact hit 
     const header = stripAnsi(layout.lines[layout.tierChipRow!]!);
     assert.match(header, /● × ◐◐ ··· · {2}8 sessions$/);
     assert.deepEqual(layout.tierChips.map(chip => header.slice(chip.x - 1, chip.x - 1 + chip.width)), ["●", "×", "◐◐", "···", "·"]);
-    // Cells take their tier's signal tone: warning for NEEDS YOU, error for HEALTH.
+    // Cells take their tier's signal tone: warning for FOR YOU, error for HEALTH.
     assert.ok(layout.lines[layout.tierChipRow!]!.includes(styleToken(darkTheme, "warning", "●")));
     assert.ok(layout.lines[layout.tierChipRow!]!.includes(styleToken(darkTheme, "error", "×")));
-    const heading = layout.lines.find(line => / NEEDS YOU 1 /.test(stripAnsi(line)) && line !== layout.lines[0])!;
+    const heading = layout.lines.find(line => / FOR YOU 1 /.test(stripAnsi(line)) && line !== layout.lines[0])!;
     // Module tiers name their step on each title row, so their heading is a plain rule up to the side pane.
-    assert.match(sliceByColumn(stripAnsi(heading), 0, layout.listWidth), /^ ── NEEDS YOU 1 ─+$/);
+    assert.match(sliceByColumn(stripAnsi(heading), 0, layout.listWidth), /^ ── FOR YOU 1 ─+$/);
   }
   const layout = renderSessions(buildRenderModel({ sessions: fleet().filter(row => row.id === "docs"), width: 160 }));
   assert.deepEqual(layout.tierChips.map(chip => chip.tier), ["needs-you"]);
   assert.match(stripAnsi(layout.lines[0]!), /FLEET +● {2}1 session$/);
 });
 
-test("the NEW cell sits after HEALTH in text tone and drops after ACTIVE", () => {
+test("the NEW cell sits after HEALTH in text tone and drops after WORKING", () => {
   const withNew = (rows: ReturnType<typeof fleet>) => [...rows, { ...rows.find(row => row.id === "release")!, id: "fresh", title: "Fresh fork", status: "idle" as const, unopened: true as const }];
   const header = renderSessions(buildRenderModel({ sessions: withNew(fleet()), width: 160, now: COCKPIT_NOW }), darkTheme);
   assert.match(stripAnsi(header.lines[header.tierChipRow!]!), /● × ◉ ◐◐ ··· · {2}9 sessions$/);

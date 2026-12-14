@@ -95,7 +95,7 @@ test("Archive Done, Restore, and Move group each undo exactly", async () => {
   assert.equal((await saved("api"))?.order, 3);
 });
 
-test("Mark read undo returns the explicit request to NEEDS YOU", async () => {
+test("Mark read undo returns the explicit request to FOR YOU", async () => {
   const now = Date.now();
   await mkdir(heartbeatDir(), { recursive: true });
   await writeFile(heartbeatPath("api"), `${JSON.stringify({
@@ -105,18 +105,18 @@ test("Mark read undo returns the explicit request to NEEDS YOU", async () => {
   const { controller, view } = await setup([session("api", { status: "waiting", piSessionId: "pi-1" })]);
   await controller.refresh(now);
   controller.selectSession("api");
-  assert.match(text(view), /NEEDS YOU/);
+  assert.match(text(view), /FOR YOU/);
 
   view.handleInput("a");
   await until(() => /z Undo · Marked read → api/.test(text(view)));
   assert.equal((await saved("api"))?.dismissedRequestId, "req-1");
-  assert.doesNotMatch(text(view), /NEEDS YOU/);
+  assert.doesNotMatch(text(view), /FOR YOU/);
 
   view.handleInput("z");
   await until(() => /Undone · Marked read → api/.test(text(view)));
   assert.equal((await saved("api"))?.dismissedRequestId, undefined);
   assert.equal((await saved("api"))?.status, "waiting");
-  assert.match(text(view), /NEEDS YOU/);
+  assert.match(text(view), /FOR YOU/);
 });
 
 test("a newer change replaces the entry and a changed session refuses undo", async () => {
@@ -199,7 +199,7 @@ async function beat(id: string, now: number, stateSince: number, attention?: Rec
   })}\n`, "utf8");
 }
 
-test("a session opened before can mark a new question or blocker read, and it leaves NEEDS YOU", async () => {
+test("a session opened before can mark a new question or blocker read, and it leaves FOR YOU", async () => {
   for (const kind of ["question", "blocked"] as const) {
     const now = Date.now();
     // Opened at 50, turn ended at 10: the row is idle, and the producer has since asked something new.
@@ -208,12 +208,12 @@ test("a session opened before can mark a new question or blocker read, and it le
     await controller.refresh(now);
     controller.selectSession("api");
     assert.equal(controller.selected()?.status, "idle");
-    assert.match(text(view), /NEEDS YOU/);
+    assert.match(text(view), /FOR YOU/);
 
     view.handleInput("a");
     await until(() => /z Undo · Marked read → api/.test(text(view)));
     assert.equal((await saved("api"))?.dismissedRequestId, `req-${kind}`);
-    assert.doesNotMatch(text(view), /NEEDS YOU/);
+    assert.doesNotMatch(text(view), /FOR YOU/);
   }
 });
 
@@ -223,7 +223,7 @@ test("opening a handoff records its ID, so a republished handoff stays read and 
   const { controller, view, calls } = await setup([session("api", { status: "waiting", piSessionId: "pi-1" })]);
   await controller.refresh(now);
   controller.selectSession("api");
-  assert.match(text(view), /NEEDS YOU/);
+  assert.match(text(view), /FOR YOU/);
 
   view.handleInput("\r");
   await until(() => calls.some((call) => call.startsWith("switch:") || call.startsWith("attach:")));
@@ -232,11 +232,11 @@ test("opening a handoff records its ID, so a republished handoff stays read and 
   // Same request, newer context time (a progress note): still read.
   await beat("api", now + 5_000, 10, { requestId: "req-1", kind: "ready", text: "Review the result", progress: "checks passed" }, now + 5_000);
   await controller.refresh(now + 5_000);
-  assert.doesNotMatch(text(view), /NEEDS YOU/);
+  assert.doesNotMatch(text(view), /FOR YOU/);
 
   await beat("api", now + 6_000, 10, { requestId: "req-2", kind: "ready", text: "Review the second result" }, now + 6_000);
   await controller.refresh(now + 6_000);
-  assert.match(text(view), /NEEDS YOU/);
+  assert.match(text(view), /FOR YOU/);
 });
 
 test("Enter reads an idle handoff without an ID", async () => {
@@ -245,11 +245,11 @@ test("Enter reads an idle handoff without an ID", async () => {
   const { controller, view, calls } = await setup([session("api", { piSessionId: "pi-1", acknowledgedAt: 50 })]);
   await controller.refresh(now);
   controller.selectSession("api");
-  assert.match(text(view), /NEEDS YOU/);
+  assert.match(text(view), /FOR YOU/);
   view.handleInput("\r");
   await until(() => calls.some((call) => call.startsWith("switch:") || call.startsWith("attach:")));
   assert.ok(calls.includes("ack:api"));
-  assert.doesNotMatch(text(view), /NEEDS YOU/);
+  assert.doesNotMatch(text(view), /FOR YOU/);
 });
 
 test("a Mark read that showed no request refuses one that arrived since", async () => {
@@ -271,7 +271,7 @@ test("opening a question or blocker does not dismiss it", async () => {
   view.handleInput("\r");
   await until(() => calls.some((call) => call.startsWith("switch:") || call.startsWith("attach:")));
   assert.equal((await saved("api"))?.dismissedRequestId, undefined);
-  assert.match(text(view), /NEEDS YOU/);
+  assert.match(text(view), /FOR YOU/);
 });
 
 test("Mark read hides a request without an ID on an idle row", async () => {
@@ -281,12 +281,12 @@ test("Mark read hides a request without an ID on an idle row", async () => {
   await controller.refresh(now);
   controller.selectSession("api");
   assert.equal(controller.selected()?.status, "idle");
-  assert.match(text(view), /NEEDS YOU/);
+  assert.match(text(view), /FOR YOU/);
 
   view.handleInput("a");
   await until(() => /z Undo · Marked read → api/.test(text(view)));
   assert.equal((await saved("api"))?.dismissedRequestId, undefined);
-  assert.doesNotMatch(text(view), /NEEDS YOU/);
+  assert.doesNotMatch(text(view), /FOR YOU/);
 });
 
 test("Mark read, then the same request republished, then Undo restores the request", async () => {
@@ -300,10 +300,10 @@ test("Mark read, then the same request republished, then Undo restores the reque
   await until(() => /z Undo · Marked read → api/.test(text(view)));
   await beat("api", now + 5_000, 10, { requestId: "req-1", kind: "ready", text: "Review the result" }, now + 5_000);
   await controller.refresh(now + 5_000);
-  assert.doesNotMatch(text(view), /NEEDS YOU/);
+  assert.doesNotMatch(text(view), /FOR YOU/);
 
   view.handleInput("z");
   await until(() => /Undone · Marked read → api/.test(text(view)));
   assert.equal((await saved("api"))?.dismissedRequestId, undefined);
-  assert.match(text(view), /NEEDS YOU/);
+  assert.match(text(view), /FOR YOU/);
 });

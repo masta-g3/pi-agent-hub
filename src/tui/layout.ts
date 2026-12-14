@@ -1,9 +1,9 @@
 import { modelBadge, modelCardText } from "./model-badge.js";
 import { glyphs, icons, meterCell } from "./glyphs.js";
 import { quotaSegment } from "./usage-view.js";
-import { sliceByColumn, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
+import { hyperlink, sliceByColumn, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { plainTerminalText } from "../core/terminal-text.js";
-import { rowLead } from "../core/row-lead.js";
+import { outcomeHeadline, rowLead } from "../core/row-lead.js";
 import { activityLabel, fitRun, fitStepper, runParts, workflowStepper, type StepperPart } from "../core/stepper.js";
 import { gaugeOrder, inStepLabel, type RunTicketView, type RunView } from "../core/run-view.js";
 import { RUN_STEP_MAX } from "../core/heartbeat.js";
@@ -230,21 +230,14 @@ export function renderSessions(model: RenderModel, theme?: SessionsTheme): Sessi
   // A rule separates list and dock when rows allow; a focused panel may take the whole body on a tiny window.
   const dockRule = dock && !side && (targetRows === undefined || (cardRows > 0 && targetRows >= 8));
   const listRows = targetRows === undefined ? undefined : cardRows >= targetRows ? 0 : Math.max(1, targetRows - cardRows - (dockRule ? 1 : 0));
-  // Wrapped statuses are a luxury: every module steps down together (requests cut to two lines, then one
-  // status line each, then titles alone) before the list scrolls. The narrow docked list starts at one line.
-  const ladder = model.grouping !== "stage" && (side || model.pinMode);
-  // A blank row between modules is the first luxury to go, before any status line shortens.
-  let left = renderSessionList(model, listWidth, styles, ladder ? "whole" : "line", ladder);
-  for (const rung of ["whole", "brief", "line"] as const) {
-    if (ladder && listRows !== undefined && left.lines.length > listRows) left = renderSessionList(model, listWidth, styles, rung);
-  }
-  if (model.grouping !== "stage" && model.width > NARROW_LAYOUT_MAX_WIDTH && listRows !== undefined) {
-    const twoLineHeight = left.lines.reduce((count, _line, index) => {
-      const optional = (left.continuationPriorities.get(index) ?? -1) >= 0;
-      const selectedOwner = !dock && left.selectedOwnerId !== undefined && left.lineMeta[index]?.ownerId === left.selectedOwnerId;
-      return count + (optional && !selectedOwner ? 0 : 1);
-    }, 0);
-    if (twoLineHeight > listRows) left = renderSessionList(model, listWidth, styles, "dense");
+  // Gaps go first, then cues. Windowing keeps identities before live statuses and restores a session
+  // title whenever there is no room for the identity under an outcome.
+  const spaced = model.grouping !== "stage" && (side || model.pinMode);
+  let left = renderSessionList(model, listWidth, styles, "full", spaced);
+  if (spaced && listRows !== undefined && left.lines.length > listRows) left = renderSessionList(model, listWidth, styles, "full");
+  if (model.grouping !== "stage" && listRows !== undefined && left.lines.length > listRows) {
+    left = renderSessionList(model, listWidth, styles, "compact");
+    if (left.lines.length - left.continuationPriorities.size > listRows) left = renderSessionList(model, listWidth, styles, "dense");
   }
   const card = side ? selectedCard(model, paneWidth, styles, targetRows, true)
     : dock ? selectedCard(model, listWidth, styles, targetRows === undefined ? undefined : cardRows) : undefined;
@@ -252,7 +245,7 @@ export function renderSessions(model: RenderModel, theme?: SessionsTheme): Sessi
     ? renderActionWorkspace(model.workspace, workspaceWidth, targetRows, model.now, styles)
     : { lines: [] as string[], targets: [] as (string | undefined)[] };
   const rows = listRows ?? Math.max(left.lines.length, workspace.lines.length, side ? card?.rows.length ?? 0 : 0, 8);
-  const windowedLeft = restoreStepShorts(windowList(left, rows, model.listScrollTop ?? 0, styles));
+  const windowedLeft = restoreRowTitles(windowList(left, rows, model.listScrollTop ?? 0, styles));
   // The card's keys stay on its last rows, so they do not move as the content above them changes.
   const pane: (CardRow | undefined)[] = [];
   if (side && card) {
@@ -336,11 +329,15 @@ export function renderSessions(model: RenderModel, theme?: SessionsTheme): Sessi
 }
 
 /** A title row leaves its step short to the stepper line under it; when windowing dropped that line, the short returns. */
-function restoreStepShorts(list: ListWindow): ListWindow {
+function restoreRowTitles(list: ListWindow): ListWindow {
   const lines = list.lines.map((line, index) => {
     const title = list.lineMeta[index]?.titleWithStep;
     const target = list.targets[index];
-    if (!title || target?.kind !== "session") return line;
+    if (target?.kind !== "session") return line;
+    const identity = list.lineMeta[index]?.identityTitle;
+    const next = list.targets[index + 1];
+    if (identity && (next?.kind !== "session-continuation" || next.id !== target.id)) return identity;
+    if (!title) return line;
     for (let next = index + 1; ; next += 1) {
       const continuation = list.targets[next];
       if (continuation?.kind !== "session-continuation" || continuation.id !== target.id) return title;
@@ -397,7 +394,6 @@ function selectedCard(model: RenderModel, width: number, styles: LayoutStyles, r
   const card = (cardRows: CardRow[], panelViewport?: PanelViewport): SelectedCard =>
     ({ rows: cardRows, target: { kind: "session-continuation", id: session.id }, ...(panelViewport ? { panelViewport } : {}) });
   const top = head ? [head.top, ...(head.metadata ? [`${indent}${head.metadata}`] : [])] : [];
-  const summary = session.ticketSubtitle ?? session.ticketDescription;
 
   if (columns) {
     const bodyRows = rows === undefined ? undefined : Math.max(0, rows - top.length - keyRows.length);
@@ -421,9 +417,8 @@ function selectedCard(model: RenderModel, width: number, styles: LayoutStyles, r
     const part = (from: number, to: number) => trim(sections.lines.slice(from, to).map((field) => field.line));
     const measure = Math.min(columnWidth, PROSE_MEASURE);
     const request = [
-      ...(summary ? wrapWords(plainAttentionText(summary), measure, measure).map(styles.muted) : []),
-      ...part(0, sections.workStart),
       ...workspaceClosureLine(session, styles).map((line) => truncate(line, columnWidth)),
+      ...part(0, sections.workStart),
       // The ERR field already states the error; guidance adds only what to do about it.
       ...(workspace?.guidance ? wrapWords(workspace.guidance, measure, measure) : []),
     ];
@@ -445,17 +440,17 @@ function selectedCard(model: RenderModel, width: number, styles: LayoutStyles, r
   const blocks = workspace ? actionWorkspaceBlocks(workspace, inner, model.now, plated) : [];
   const block = (...blockKeys: WorkspaceBlock["key"][]) => blocks.flatMap((candidate) => blockKeys.includes(candidate.key) ? candidate.lines : []);
   const full = activeParent(session);
+  const archived = !child && session.section === "archived";
   const childCard = child && Boolean(session.workflow || session.lens);
   const fieldOptions = { terminalWidth: model.width, now: model.now, replying: Boolean(panel) };
-  const fields = full && !model.compactRows
-    ? [...(summary ? wrapWords(plainAttentionText(summary), inner, inner).map(plated.muted) : []),
-      ...detailFieldLines(session, inner, plated, { ...fieldOptions, hideQuestion: panel?.kind === "answer" }).map((field) => field.line)]
+  const fields = (full || archived) && !model.compactRows
+    ? detailFieldLines(session, inner, plated, { ...fieldOptions, hideQuestion: panel?.kind === "answer" }).map((field) => field.line)
     // A child that runs a workflow shows its own field card, which already holds its request and receipt.
     : childCard ? detailFieldLines(session, inner, plated, fieldOptions).map((field) => field.line) : [];
-  const body = [...fields, ...[
-    ...block(...(full || childCard ? ["closure" as const] : ["closure" as const, "request" as const, "receipt" as const, "task" as const])),
+  const body = [...workspaceClosureLine(session, styles), ...fields, ...[
+    ...(full || childCard || archived ? [] : block("request", "receipt", "task")),
     // A parent's ERR field already states the error; guidance adds only what to do about it.
-    ...(full ? (workspace?.guidance ? wrapWords(workspace.guidance, inner, inner) : []) : block("guidance")),
+    ...(full || archived ? (workspace?.guidance ? wrapWords(workspace.guidance, inner, inner) : []) : block("guidance")),
   ].map((line) => truncate(line, inner))];
   // Details: the card above already shows the stepper or run, the count and DOING, so of the workflow block only its step line is new.
   const details = workspace?.evidenceVisible ? [
@@ -477,8 +472,8 @@ function selectedCard(model: RenderModel, width: number, styles: LayoutStyles, r
 
   // The card is a panel: its fields scroll between the identity rows and the keys. An open Answer or Reply
   // panel follows the fields, which give way from their end when the pane is short.
-  const context = [...body, ...details];
-  if (panel && model.height) {
+  const context = panel?.kind === "diff" || panel?.kind === "site" ? [] : [...body, ...details];
+  if (panel && context.length && model.height) {
     const own = renderFocusedPanel("", panel, width, undefined, plated, indent).lines.length;
     context.length = Math.min(context.length, Math.max(0, model.height - 3 - own - (head.metadata ? 1 : 0)));
   }
@@ -909,6 +904,7 @@ interface SessionLineMeta {
   stepper?: true;
   /** A title row drawn without its step short: the same row with it, for when windowing drops the stepper line. */
   titleWithStep?: string;
+  identityTitle?: string;
 }
 
 interface SessionListContent {
@@ -951,9 +947,11 @@ function selectedCardIdentity(session: RenderSession, width: number, terminalWid
   const prefix = `${disclosure}${state} `;
   // The age ends the title row like every other module's, when it leaves the title readable.
   const ageText = rowAge(session) ?? "";
-  const age = ageText && contentWidth - displayWidth(prefix + marker) - displayWidth(ageText) - 2 >= Math.min(12, displayWidth(session.title)) ? styles.muted(ageText) : "";
+  const outcome = session.attention && outcomeHeadline(session.attention) !== session.attention.text ? session.attention : undefined;
+  const headline = outcome ? plainAttentionText(outcomeHeadline(outcome)) : session.title;
+  const age = ageText && contentWidth - displayWidth(prefix + marker) - displayWidth(ageText) - 2 >= Math.min(12, displayWidth(headline)) ? styles.muted(ageText) : "";
   const titleRoom = contentWidth - displayWidth(prefix + marker) - (age ? displayWidth(age) + 2 : 0);
-  const groupOnTop = roomy && displayWidth(session.title + group) + 2 <= titleRoom;
+  const groupOnTop = !outcome && roomy && displayWidth(session.title + group) + 2 <= titleRoom;
   // When no repo name shares its line, the branch would sit alone there; it follows the group instead,
   // without repeating the worktree marker the title already carries.
   const branchName = session.worktreeBranch ?? session.worktreeLifecycle?.repositories?.find(item => item.role === "primary" && item.state !== "cleaned")?.branch;
@@ -961,18 +959,14 @@ function selectedCardIdentity(session: RenderSession, width: number, terminalWid
   const branch = branchName ? styles.muted(` ${glyphs.pendingStep} ${word ? `${word} ${glyphs.pendingStep} ` : ""}${branchName}`) : "";
   const branchOnTop = groupOnTop && branch !== "" && !repoNameSignal(session, styles, repoMode)
     && displayWidth(session.title + group + branch) + 2 <= titleRoom;
-  const title = `${prefix}${styles.strong(truncate(session.title, Math.max(1, titleRoom - (groupOnTop ? displayWidth(group) + 2 : 0))))}${titleMarkers(session, styles)}${counts}${styles.muted(session.unopened ? " new" : "")}${groupOnTop ? `  ${group}` : ""}${branchOnTop ? branch : ""}`;
+  const title = `${prefix}${styles.strong(truncate(headline, Math.max(1, titleRoom - (groupOnTop ? displayWidth(group) + 2 : 0))))}${titleMarkers(session, styles)}${counts}${styles.muted(session.unopened ? " new" : "")}${groupOnTop ? `  ${group}` : ""}${branchOnTop ? branch : ""}`;
   const top = `${selectionMarker(tone(glyphs.selected))} ${age ? twoColumn(title, age, contentWidth) : title}`;
-  // Metadata sits under the title text (after the stripe and state glyph); STEP carries workflow position.
-  const metadata = inboxMetadataLine(session, Math.max(1, width - indent), terminalWidth, styles, repoMode, !groupOnTop, !branchOnTop, !roomy);
+  // A request leads with its outcome. Its original session identity moves to the quieter metadata line.
+  const metadata = inboxMetadataLine(session, Math.max(1, width - indent), terminalWidth, styles, repoMode, !groupOnTop, !branchOnTop, !roomy, Boolean(outcome));
   return { top, tone, indent, metadata: stripAnsi(metadata).trim() ? metadata : undefined };
 }
 
-/**
- * How much each row shows as the list runs out of rows: statuses wrapped with requests whole, requests cut
- * to two lines, one status line each, then titles alone.
- */
-type ListRung = "whole" | "brief" | "line" | "dense";
+type ListRung = "full" | "compact" | "dense";
 
 /** `spaced` puts a blank row between fleet and pin modules in a group; Archived rows stay packed. */
 function renderSessionList(model: RenderModel, width: number, styles: LayoutStyles, rung: ListRung, spaced = false): SessionListContent {
@@ -991,8 +985,8 @@ function renderSessionList(model: RenderModel, width: number, styles: LayoutStyl
   }
 
   const board = model.grouping === "stage";
-  // The no-pin fleet docks the selected session's card outside the list, so its row keeps its module shape.
-  const docked = !board && !model.pinMode && !model.empty;
+  // The card or pin strip sits outside the list, so selecting a row never changes its detail budget.
+  const docked = !board && !model.empty;
   const visibleSessions = model.sections.flatMap((section) => section.groups.flatMap((group) => group.sessions));
   const selectedOwnerId = visibleSessions.find((session) => session.selected)?.cockpitOwnerId;
   // Tree gutters are board-only; fleet cards group their lines with surfaces.
@@ -1004,8 +998,6 @@ function renderSessionList(model: RenderModel, width: number, styles: LayoutStyl
       if (hasVisibleChild || boardCardLines(session, Math.max(0, width - 3), styles, model.width).length > 0) richOwners.add(session.cockpitOwnerId);
     }
   }
-  // Beside the card, fleet modules wrap their status like pin rows.
-  const wrapping = model.pinMode || (!board && docked && model.width >= WIDE_FLEET_MIN_WIDTH && !model.compactRows);
   const lines: string[] = [];
   const targets: (SessionListTarget | undefined)[] = [];
   const lineMeta: (SessionLineMeta | undefined)[] = [];
@@ -1038,31 +1030,30 @@ function renderSessionList(model: RenderModel, width: number, styles: LayoutStyl
     // Fleet and pin rows name their own step; only board rows sit under a shared grid.
     const cell = board ? fleetWorkflowCell(session, rowStyles, gridWorkflow, gridGap) : undefined;
     const rowStart = lines.length;
-    const oneLine = module && (shortRows || (dense && (docked || session.cockpitOwnerId !== selectedOwnerId)));
-    // A request reads whole while rows allow, then cut to two lines, then by its name on one line.
-    const wrap = oneLine || !wrapping || !moduleTier(session.cockpitTier) ? undefined
-      : rung === "whole" ? WHOLE_STATUS : rung === "brief" ? BRIEF_STATUS : undefined;
+    const oneLine = shortRows || dense || (model.compactRows && !model.pinMode);
     // Detail lines start under the state glyph. A module's status line is fitted before its title, because
     // a stepper line names the workflow step and the title then leaves the step short out.
     const detailIndent = gutterColumn ? 5 : 4;
     const plated = rowStyles !== styles;
-    const rosterOptions = { meter: true, wrap, receipt: !model.pinMode };
-    const details = module && !oneLine && (!model.compactRows || model.pinMode)
+    const rosterOptions = { cue: rung === "full", receipt: !model.pinMode };
+    const details = module && !oneLine
       ? memoRow(styles, session, ["roster", width - detailIndent, plated, rosterOptions], () => rosterLines(session, Math.max(1, width - detailIndent), rowStyles, rosterOptions))
       // A board card: its ticket, receipt and run or stepper recap.
       : board && activeParent(session) && !model.compactRows ? boardCardLines(session, Math.max(1, width - (gutterColumn ? 3 : 2)), rowStyles, model.width) : [];
     const rowOptions = { board, repoMode: model.fleetGrouping === "repo" && !board, terminalWidth: model.width, childLast: lastChild(session, siblings), gutterColumn, module, workflowCell: cell };
     const titleRow = (options: SessionRowOptions) => memoRow(styles, session, ["row", width, plated, options], () => renderSessionRow(session, width, rowStyles, options));
     const stepped = details.some((detail) => detail.stepper);
-    pushLine(titleRow({ ...rowOptions, stepNamed: stepped }), { kind: "session", id: session.id }, session);
+    const outcome = Boolean(module && session.attention && details.length);
+    pushLine(titleRow({ ...rowOptions, stepNamed: stepped, outcome }), { kind: "session", id: session.id }, session);
     if (stepped) lineMeta[lines.length - 1]!.titleWithStep = titleRow(rowOptions);
+    if (outcome) lineMeta[lines.length - 1]!.identityTitle = titleRow(rowOptions);
     contextIndexes.set(lines.length - 1, context);
     for (const detail of details) {
       pushLine(`${module ? " ".repeat(detailIndent) : styles.border(gutterColumn ? "   " : "  ")}${detail.line}`, { kind: "session-continuation", id: session.id }, session);
       if (detail.stepper) lineMeta[lines.length - 1]!.stepper = true;
       continuationPriorities.set(lines.length - 1, detail.priority);
     }
-    if (docked && session.selected) {
+    if (docked && !model.pinMode && session.selected) {
       // The selection keeps its module's rows and only gains the card's stripe.
       const stripe = cardStripe(selectionTone(session, rowStyles));
       for (let index = rowStart; index < lines.length; index++) lines[index] = `${stripe}${sliceByColumn(lines[index]!, 1, width)}`;
@@ -1093,7 +1084,8 @@ function renderSessionList(model: RenderModel, width: number, styles: LayoutStyl
     gridWorkflow = board && model.width >= 40 ? section.gridWorkflow : undefined;
     // A fleet tier heading's icon and its space widen the title that the right-side signals fit against.
     const tierIcon = !board && !section.repoKey && section.cockpitTier ? icons?.tiers[section.cockpitTier] : undefined;
-    const headingTitle = board || section.cockpitTier ? `${tierIcon ? `${tierIcon} ` : ""}${section.title} ${section.sessionsTotal}` : section.title;
+    const sectionTitle = !board && !section.repoKey && section.cockpitTier ? COCKPIT_ROW_LABELS[section.cockpitTier] : section.title;
+    const headingTitle = board || section.cockpitTier ? `${tierIcon ? `${tierIcon} ` : ""}${sectionTitle} ${section.sessionsTotal}` : sectionTitle;
     const headingRight = board
       ? ""
       : section.repoKey
@@ -1123,7 +1115,7 @@ function renderSessionList(model: RenderModel, width: number, styles: LayoutStyl
     pushLine(
       board
         ? laneHeader(headingTitle, gridWorkflow ? [headingRight, styles.muted(workflowGridHeader(gridWorkflow, gridGap))].filter(Boolean).join("  ") : headingRight, width, styles, section.collapsible ? section.collapsed : undefined, section.selected)
-        : fleetSectionHeader(section.title, section.repoKey === undefined && section.cockpitTier ? section.sessionsTotal : undefined, headingRight, width, styles, section.collapsible ? section.collapsed : undefined, section.selected, section.cockpitTier, tierIcon),
+        : fleetSectionHeader(sectionTitle, section.repoKey === undefined && section.cockpitTier ? section.sessionsTotal : undefined, headingRight, width, styles, section.collapsible ? section.collapsed : undefined, section.selected, section.cockpitTier, tierIcon),
       headerTarget,
       undefined,
       { sectionOwnerIds, tier: section.cockpitTier, richTree: false, treeEnd: false },
@@ -1140,7 +1132,7 @@ function renderSessionList(model: RenderModel, width: number, styles: LayoutStyl
       }
       const context = [sectionHeadingIndex, ...(groupHeadingIndex === undefined ? [] : [groupHeadingIndex])];
       for (const [index, session] of group.sessions.entries()) {
-        if (spaced && !board && index > 0 && session.kind !== "subagent" && moduleTier(session.cockpitTier)) pushLine("");
+        if (spaced && !board && index > 0 && session.kind !== "subagent" && session.cockpitTier !== "archived" && session.cockpitTier !== "quiet") pushLine("");
         pushRow(session, group.sessions, context);
       }
     }
@@ -1196,11 +1188,6 @@ function memoRow<T>(styles: LayoutStyles, session: RenderSession, key: unknown[]
   const value = compute();
   entries.set(id, value);
   return value;
-}
-
-/** Every non-archived tier renders instrument-panel modules; archived rows stay one line. */
-function moduleTier(tier: CockpitTier): boolean {
-  return tier !== "archived";
 }
 
 function decorateTreeGutter(line: string, meta: SessionLineMeta | undefined, styles: LayoutStyles): string {
@@ -1280,7 +1267,7 @@ function windowList(list: SessionListContent, capacity: number, scrollTop: numbe
     const indexes = [...chosen].sort((left, right) => left - right);
     return pickRows(list, indexes, -1, -1, indexes[0] ?? 0);
   }
-  // A docked list gives every module the same detail budget, including the selected one.
+  // Only a board selection reserves its own continuations.
   const selectedLength = list.docked ? 1 : list.selectedEndIndex - list.selectedIndex + 1;
   if (selectedLength >= capacity) return windowSelectedSpan(list, capacity, styles);
   const span = Array.from({ length: selectedLength }, (_, offset) => list.selectedIndex + offset);
@@ -1467,7 +1454,16 @@ interface WorkspaceBlock extends WorkspaceRendered {
 function renderFocusedPanel(title: string, panel: NonNullable<RenderWorkspace["panel"]>, width: number, maxRows: number | undefined, styles: LayoutStyles, indent = "", retained: string[] = []): { lines: string[]; panelViewport: PanelViewport; fallback: boolean } {
   const contentWidth = Math.max(1, width - indent.length);
   const body = panel.body.flatMap((line, index) => {
-    if (typeof line !== "string") return [indent + styles.accent(renderCursorValue(line.value, line.cursor, contentWidth, "start"))];
+    if (typeof line !== "string") {
+      if ("siteLink" in line) {
+        return wrapTextWithAnsi(line.siteLink, contentWidth).map(part => indent + styles.accent(hyperlink(part, line.siteLink)));
+      }
+      return [indent + styles.accent(renderCursorValue(line.value, line.cursor, contentWidth, "start"))];
+    }
+    if (panel.kind === "diff") {
+      const tone = line.startsWith("@@") ? styles.strong : line.startsWith("+") ? styles.accent : line.startsWith("-") ? styles.muted : styles.text;
+      return wrapTextWithAnsi(line, contentWidth).map(part => indent + tone(part));
+    }
     if (panel.clipRows?.includes(index)) return [indent + truncate(line, contentWidth)];
     const hangingIndent = Math.max(0, Math.min(contentWidth - 1, panel.hangingIndents?.[index] ?? 0));
     const prefix = hangingIndent ? sliceByColumn(line, 0, hangingIndent) : "";
@@ -1729,7 +1725,7 @@ function fleetWorkflowCell(session: RenderSession, styles: LayoutStyles, grid: W
 }
 
 /** The selected module's identity line: group, repo and branch, then counts the title row had no room for. */
-function inboxMetadataLine(session: RenderSession, width: number, terminalWidth: number, styles: LayoutStyles, repoMode: boolean, includeGroup = true, includeBranch = true, includeCounts = true): string {
+function inboxMetadataLine(session: RenderSession, width: number, terminalWidth: number, styles: LayoutStyles, repoMode: boolean, includeGroup = true, includeBranch = true, includeCounts = true, includeTitle = false): string {
   const hidden = session.hiddenChildRequestCount ? ` ?${session.hiddenChildRequestCount}` : "";
   const budget = Math.max(0, width - displayWidth(hidden));
   const branchName = session.worktreeBranch ?? session.worktreeLifecycle?.repositories?.find(item => item.role === "primary" && item.state !== "cleaned")?.branch;
@@ -1737,7 +1733,7 @@ function inboxMetadataLine(session: RenderSession, width: number, terminalWidth:
   const group = includeGroup ? styles.muted(truncate(groupText(session.group), groupLimit)) : "";
   const repo = terminalWidth >= 40 ? repoNameSignal(session, styles, repoMode) : "";
   const branch = includeBranch && terminalWidth >= 40 && branchName ? worktreeBranchLabel(session, branchName, styles) : "";
-  let left = group;
+  let left = includeTitle ? styles.muted(truncate(`${session.title} ${glyphs.pendingStep} ${stripAnsi(group)}`, budget)) : group;
   // Context use comes last and only when no earlier part was dropped or cut.
   let dropped = includeGroup && displayWidth(groupText(session.group)) > groupLimit;
   for (const part of [repo, branch]) {
@@ -2063,12 +2059,12 @@ function cockpitTone(tier: CockpitTier | undefined, styles: LayoutStyles): (text
   return tier ? styles.muted : styles.border;
 }
 
-const COCKPIT_ROW_LABELS: Record<CockpitTier, string> = {
-  "needs-you": "NEEDS YOU",
+export const COCKPIT_ROW_LABELS: Record<CockpitTier, string> = {
+  "needs-you": "FOR YOU",
   health: "HEALTH",
   new: "NEW",
-  active: "ACTIVE",
-  quiet: "QUIET",
+  active: "WORKING",
+  quiet: "RESTING",
   archived: "ARCHIVED",
 };
 
@@ -2124,6 +2120,7 @@ interface SessionRowOptions {
   module?: boolean;
   /** The module's stepper line names the workflow step, so the title row leaves the step short out. */
   stepNamed?: boolean;
+  outcome?: boolean;
   workflowCell?: FleetWorkflowCell;
 }
 
@@ -2511,25 +2508,29 @@ function rosterProgress(session: RenderSession, styles: LayoutStyles, width: num
   return width >= 40 ? `${taskMeter(tasks, styles)} ${count}` : count;
 }
 
-/** How many lines a list row's status may take: a request's or fault's text, a request's recommendation, any other status. */
-interface StatusLines { text: number; recommendation: number; other: number }
-/** Requests are bounded at 150 characters, so these caps show one whole from about 34 cells. */
-const WHOLE_STATUS: StatusLines = { text: 5, recommendation: 2, other: 2 };
-const BRIEF_STATUS: StatusLines = { text: 2, recommendation: 0, other: 1 };
+/** The identity and explicit action cue below a default-fleet outcome headline. */
+function outcomeRosterLines(session: RenderSession, width: number, styles: LayoutStyles): FieldLine[] {
+  const identity = truncate(`${session.title} ${glyphs.pendingStep} ${groupText(session.group)}`, width);
+  const evidence = session.evidence;
+  const action = evidence?.kind === "file" ? "Review diff" : "Open site";
+  const prefix = `${action} ${glyphs.pendingStep} `;
+  const cue = evidence
+    ? prefix + truncateValue(evidence.label, Math.max(1, width - displayWidth(prefix)), evidence.kind === "file" ? "start" : "end")
+    : session.attention?.recommendation ? `${glyphs.right} ${plainAttentionText(session.attention.recommendation)}` : "";
+  return [
+    { line: styles.muted(identity), priority: 0 },
+    ...(cue ? [{ line: styles.muted(truncate(cue, width)), priority: 2 }] : []),
+  ];
+}
 
-/**
- * A module's status: the request, the fault, "not reporting" for a silent Pi, the stepper (the current workflow step's nodes under its
- * name), the lens DOING, the progress note's NEXT then DONE, the live tool call, the running subagent, a
- * handoff already read, then the task, in that order. It takes one line, cut to fit, with a request shown
- * by its name. With `wrap` caps, a request or fault instead wraps whole, a request adds its recommendation,
- * and other prose may take a second line. `meter` puts the lens progress at the first line's right edge;
- * the stepper carries its own counts and takes the whole line.
- */
-function rosterLines(session: RenderSession, width: number, styles: LayoutStyles, options: { meter?: boolean; wrap?: StatusLines; receipt?: boolean } = {}): FieldLine[] {
+/** A request keeps its identity and optional cue. Other live rows show a single status. */
+function rosterLines(session: RenderSession, width: number, styles: LayoutStyles, options: { cue: boolean; receipt: boolean }): FieldLine[] {
+  const receipt = session.deliveryResult && options.receipt ? { line: receiptLine(session, width, styles), priority: 0 } : undefined;
+  if (session.cockpitTier === "quiet" && !session.notReportingAge) return receipt ? [receipt] : [];
   const attention = session.attention;
   const error = session.displayStatus === "error" && session.error ? plainAttentionText(session.error) : "";
   const stepper = attention || error || session.notReportingAge ? "" : session.run ? runRosterLine(session, width, styles) : stepperLine(session, width, styles, "compact");
-  const right = options.meter && !stepper ? rosterProgress(session, styles, width) : "";
+  const right = !stepper ? rosterProgress(session, styles, width) : "";
   const valueWidth = Math.max(4, width - FIELD_INDENT.length - (right ? displayWidth(right) + 2 : 0));
   // Requests and faults keep priority 0, so short windows keep them on every row; live work comes next.
   const first = (label: string, tone: (text: string) => string, value: string, priority = 0): FieldLine => {
@@ -2549,45 +2550,29 @@ function rosterLines(session: RenderSession, width: number, styles: LayoutStyles
     next: session.progress?.next,
     child: session.boardExpanded ? undefined : session.runningSubagent,
     done: session.progress?.done,
-    said: session.context?.attention,
     task: session.ticketSubtitle ?? session.ticketDescription ?? session.progress?.goal,
   });
-  // Wrapped text keeps its cap: the last kept line ends in an ellipsis when more follows.
-  // Only the first line shares its row with the progress; later lines take the full value width.
-  const fullWidth = Math.max(4, width - FIELD_INDENT.length);
-  const wrapped = (text: string, cap: number, hang = 0, first = valueWidth) => {
-    const all = wrapWords(text, first - hang, fullWidth - hang).map((line, index) => `${" ".repeat(hang && index ? hang : 0)}${line}`);
-    return all.length > cap ? [...all.slice(0, cap - 1), truncate(`${all[cap - 1]} ${all[cap]!.trim()}`, cap > 1 ? fullWidth : first)] : all;
+  const prose = (label: string, tone: (text: string) => string, text: string, ink: (text: string) => string, priority: number) => {
+    lines.push(first(label, tone, ink(truncate(text, valueWidth)), priority));
   };
-  const wrap = options.wrap;
-  // Prose takes `cap` lines; the first keeps the field's priority and the rest give way first.
-  const prose = (label: string, tone: (text: string) => string, text: string, ink: (text: string) => string, priority: number, cap: number) => {
-    const [head = "", ...rest] = cap > 1 ? wrapped(text, cap) : [truncate(text, valueWidth)];
-    lines.push(first(label, tone, ink(head), priority), ...rest.map((line) => ({ line: `${FIELD_INDENT}${ink(line)}`, priority: 3 })));
-  };
-  if (lead?.kind === "request" && wrap) {
-    const attention = lead.attention;
-    prose(requestLabel(attention.kind), styles.warning, plainAttentionText(attention.text), styles.text, 0, wrap.text);
-    if (attention.recommendation && wrap.recommendation) {
-      lines.push(...wrapped(`${glyphs.right} ${plainAttentionText(attention.recommendation)}`, wrap.recommendation, 2, fullWidth).map((line) => ({ line: `${FIELD_INDENT}${styles.muted(line)}`, priority: 4 })));
-    }
-  // On one line the list names a request; the selected session's card states it whole.
-  } else if (lead?.kind === "request") prose(requestLabel(lead.attention.kind), styles.warning, plainAttentionText(lead.attention.title ?? lead.attention.text), styles.text, 0, 1);
-  else if (lead?.kind === "error") prose("ERR", styles.error, lead.text, styles.text, 0, wrap?.text ?? 1);
+  if (lead?.kind === "request") {
+    const [identity, cue] = outcomeRosterLines(session, width, styles);
+    const extra = receipt ?? (options.cue ? cue : undefined);
+    return extra ? [identity!, extra] : [identity!];
+  }
+  if (lead?.kind === "error") prose("ERR", styles.error, lead.text, styles.text, 0);
   else if (lead?.kind === "stale") lines.push(first("STALE", styles.muted, styles.muted(`not reporting ${lead.age}`), 1));
   // Only a positioned stepper names the workflow step, so only its title row leaves the step short out.
   // A run line names the run's problem ticket, so its title leaves that out too.
   else if (lead?.kind === "stepper") lines.push({ line: stepper, priority: 1, ...(workflowStepper(session.workflow) || session.run ? { stepper: true as const } : {}) });
-  else if (lead?.kind === "doing") prose("DOING", live ? styles.live : styles.muted, plainAttentionText(lead.text), styles.text, 1, wrap?.other ?? 1);
-  else if (lead?.kind === "next") prose("NEXT", styles.muted, plainAttentionText(lead.text), styles.text, 2, wrap?.other ?? 1);
-  else if (lead?.kind === "done") prose("DONE", styles.muted, plainAttentionText(lead.text), styles.text, 2, wrap?.other ?? 1);
+  else if (lead?.kind === "doing") prose("DOING", live ? styles.live : styles.muted, plainAttentionText(lead.text), styles.text, 1);
+  else if (lead?.kind === "next") prose("NEXT", styles.muted, plainAttentionText(lead.text), styles.text, 2);
+  else if (lead?.kind === "done") prose("DONE", styles.muted, plainAttentionText(lead.text), styles.text, 2);
   else if (lead?.kind === "now") lines.push(first("NOW", styles.live, actionText(lead.action, valueWidth, styles, styles.text), 1));
   else if (lead?.kind === "sub") lines.push(first("SUB", styles.live, truncate([styles.text(lead.child.agentName), lead.child.taskPreview && styles.muted(plainAttentionText(lead.child.taskPreview))].filter(Boolean).join(" "), valueWidth), 1));
-  // A quiet agent still says something useful: the handoff you already read, else the task it works on.
-  else if (lead?.kind === "said") prose("SAID", styles.muted, plainAttentionText(lead.attention.title ?? lead.attention.text), styles.muted, 2, wrap?.other ?? 1);
-  else if (lead?.kind === "task") prose("TASK", styles.muted, plainAttentionText(lead.text), styles.muted, 2, wrap?.other ?? 1);
+  else if (lead?.kind === "task") prose("TASK", styles.muted, plainAttentionText(lead.text), styles.muted, 2);
   else if (right) lines.push({ line: twoColumn("", right, width), priority: 2 });
-  if (session.deliveryResult && options.receipt !== false) lines.push({ line: receiptLine(session, width, styles), priority: 0 });
+  if (receipt) lines.push(receipt);
   return lines;
 }
 
@@ -2628,12 +2613,19 @@ function detailFieldSections(session: RenderSession, width: number, styles: Layo
     const words = wrapWords(plainAttentionText(request.text), proseWidth, proseWidth);
     const recommendations = attention?.recommendation ? wrapWords(`${glyphs.right} ${plainAttentionText(attention.recommendation)}`, proseWidth, proseWidth).map(styles.muted) : [];
     // One line that keeps the file name: a long path loses its start, not its end.
-    const artifact = attention?.artifact ? [styles.muted(`${glyphs.artifact} ${truncateValue(plainAttentionText(attention.artifact), Math.max(1, valueWidth - 2), "start")}`)] : [];
+    const artifact = attention?.artifact ? [styles.muted(`${glyphs.artifact} ${truncateValue(attention.artifact, Math.max(1, valueWidth - 2), "start")}`)] : [];
     lines.push(...fieldLines(requestLabel(request.kind), styles.warning, [...words.map(styles.strong), ...recommendations, ...artifact], [0]));
   }
+  const previous = session.context?.attention;
+  const previousReady = !request && !options.replying && session.kind !== "subagent" && (session.cockpitTier === "quiet" || session.section === "archived")
+    && session.displayStatus !== "running" && previous?.kind === "ready" ? previous : undefined;
+  const lastOutcome = previousReady && (session.lastMessage || previousReady.title) ? plainAttentionText(outcomeHeadline(previousReady)) : undefined;
+  if (lastOutcome) lines.push(...fieldLines("LAST", styles.muted, wrapWords(lastOutcome, proseWidth, proseWidth).map(styles.text), [0]));
   if (session.deliveryResult) lines.push({ line: receiptLine(session, width, styles), priority: 0 });
   const error = session.displayStatus === "error" && session.error ? plainAttentionText(session.error) : "";
   if (error) lines.push(...fieldLines("ERR", styles.error, wrapWords(error, proseWidth, proseWidth).map(styles.text), [0]));
+  const summary = session.kind === "subagent" ? undefined : session.ticketSubtitle ?? session.ticketDescription;
+  if (summary) lines.push(...wrapWords(plainAttentionText(summary), Math.min(width, PROSE_MEASURE), Math.min(width, PROSE_MEASURE)).map((line) => ({ line: styles.muted(line), priority: 2 })));
   const compact = options.terminalWidth < WIDE_FLEET_MIN_WIDTH;
   // The side pane has rows to spare: a blank row separates request, position, activity, progress and message.
   const group = () => { if (!compact && lines.length && lines.at(-1)!.line !== "") lines.push({ line: "", priority: 4 }); };
@@ -2687,8 +2679,8 @@ function detailFieldSections(session: RenderSession, width: number, styles: Layo
   }
   group();
   const saidStart = lines.length;
-  // Without the live message (a session not yet reloaded), a handoff you already read still says what it reported.
-  const message = session.lastMessage ?? (!request && !options.replying && session.displayStatus !== "running" ? session.context?.attention?.text : undefined);
+  const latest = session.lastMessage ?? previousReady?.text;
+  const message = latest !== lastOutcome && latest !== request?.text ? latest : undefined;
   if (message) {
     // The side pane sets the message apart under its own rule, from the label column, with its emphasis kept.
     const ruled = !compact;
@@ -2713,7 +2705,7 @@ function detailFieldSections(session: RenderSession, width: number, styles: Layo
   }
   while (lines.at(-1)?.line === "") lines.pop();
   // A card with nothing to report says so, with how long the session has been quiet.
-  if (!lines.length && !options.replying && session.kind !== "subagent") {
+  if (!session.closure && !lines.length && !options.replying && session.kind !== "subagent") {
     const quiet = `${session.displayStatus === "stopped" ? "Stopped" : "Idle"}${session.activityAge && session.activityAge !== "now" ? ` ${session.activityAge}` : ""}`;
     lines.push({ line: styles.muted(`${quiet} ${glyphs.pendingStep} nothing reported yet`), priority: 3 });
     return { lines, workStart: lines.length, saidStart: lines.length };
@@ -2762,6 +2754,17 @@ function renderSessionRow(session: RenderSession, width: number, styles: LayoutS
   if (options.module) {
     const markers = cardMarkers(session, styles);
     const available = Math.max(0, width - displayWidth(prefix) - displayWidth(worktree) - displayWidth(markers));
+    if (options.outcome && session.attention) {
+      const hidden = session.hiddenChildRequestCount ? styles.warning(`?${session.hiddenChildRequestCount}`) : "";
+      const headline = plainAttentionText(outcomeHeadline(session.attention));
+      const step = rosterStep(session, styles);
+      const tail = [hidden, step].filter(Boolean).join("  ");
+      const right = available >= displayWidth(headline + tail) + 5 ? tail : hidden;
+      const room = available - (right ? displayWidth(right) + 1 : 0);
+      const badge = newBadge(session, room, styles);
+      const left = `${prefix}${styles.strong(truncate(headline, room - displayWidth(badge)))}${worktree}${markers}${badge}`;
+      return right ? twoColumn(left, right, width) : truncate(left, width);
+    }
     const right = fleetOneLineTail(session, available, styles, options.stepNamed);
     const titleSpace = available - (right ? displayWidth(right) + 1 : 0);
     const newMarker = newBadge(session, titleSpace, styles);

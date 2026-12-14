@@ -90,6 +90,22 @@ test("the web's Needs you lists questions and blockers before ready handoffs", (
   assert.deepEqual(snapshot.tiers[0]!.sessions.map((row) => row.id), ["ask", "stuck", "ready-new", "ready-old"]);
 });
 
+test("handoff facts keep identity separate from outcome and evidence", () => {
+  const ready = asking("site", { kind: "ready", title: "Owned chart now matches wanted chart", text: "Full handoff", artifact: "https://www.mg3.dev/records" });
+  const read = { ...ready, status: "idle" as const, acknowledgedAt: 20, dismissedRequestId: "req-site" };
+  const visible = buildInboxSnapshot([ready], NOW).tiers[0]!.sessions[0]!;
+  const detail = inboxDetail([read], "site", NOW)!;
+  assert.equal(visible.title, "SITE");
+  assert.equal(visible.attention?.title, "Owned chart now matches wanted chart");
+  assert.deepEqual(visible.evidence && { kind: visible.evidence.kind, label: visible.evidence.label }, { kind: "site", label: "www.mg3.dev" });
+  assert.equal(detail.session.attention, undefined);
+  assert.equal(detail.session.evidence, undefined);
+  assert.equal(detail.card.lastOutcome, "Owned chart now matches wanted chart");
+  const artifact = "config/two  spaces.py";
+  const file = asking("file", { kind: "ready", text: "Review", artifact });
+  assert.equal(inboxDetail([file], "file", NOW)?.session.attention?.artifact, artifact);
+});
+
 test("rows carry the exact write target, request, step, status line and subagent count", () => {
   const rows = new Map(buildInboxSnapshot(fleet(), NOW).tiers.flatMap((tier) => tier.sessions).map((row) => [row.id, row]));
   const ask = rows.get("ask")!;

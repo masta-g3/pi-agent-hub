@@ -36,7 +36,7 @@ const text = (layout: ReturnType<typeof render>) => layout.lines.map(stripAnsi).
 const roster = (layout: SessionsLayout) => layout.lines.map(line => sliceByColumn(stripAnsi(line), 0, layout.listWidth));
 const pane = (layout: SessionsLayout) => layout.lines.map(line => sliceByColumn(stripAnsi(line), layout.listWidth + 1, 400));
 
-test("an open question or blocker stays in NEEDS YOU after being read; only mark-read or a new request clears it", () => {
+test("an open question or blocker stays in FOR YOU after being read; only mark-read or a new request clears it", () => {
   const read = { ...asking, acknowledgedAt: now + 5 };
   assert.equal(visibleAttention(read)?.kind, "question");
   assert.equal(buildRenderModel({ sessions: [read], width: 120, now }).sections[0]?.cockpitTier, "needs-you");
@@ -45,7 +45,7 @@ test("an open question or blocker stays in NEEDS YOU after being read; only mark
   assert.equal(visibleAttention({ ...read, dismissedRequestId: "req-1" }), undefined);
   assert.equal(visibleAttention({ ...blocked, dismissedRequestId: "req-1" })?.kind, "blocked", "dismissal is bound to its exact request");
   const ready: RuntimeSession = { ...read, context: { ...read.context!, attention: { kind: "ready", text: "Done", requestId: "req-r" } } };
-  assert.equal(visibleAttention({ ...ready, dismissedRequestId: "req-r" }), undefined, "a read handoff leaves NEEDS YOU by its exact ID");
+  assert.equal(visibleAttention({ ...ready, dismissedRequestId: "req-r" }), undefined, "a read handoff leaves FOR YOU by its exact ID");
 });
 
 test("mark-read records the exact dismissed request; plain reading does not", () => {
@@ -89,9 +89,10 @@ test("selected modules name their steps in their own readout, wherever they sit"
   const layout = render(120);
   const rows = roster(layout);
   const top = rows.findIndex(row => /^▌ +\S/.test(row));
-  assert.ok(rows.some(row => /^ ── NEEDS YOU 1 ─+$/.test(row)), "module headings carry no grid labels");
+  assert.ok(rows.some(row => /^ ── FOR YOU 1 ─+$/.test(row)), "module headings carry no grid labels");
   // The roster row names only the current step; the card's WHERE line names them all.
-  assert.match(rows[top]!, /Workflow Rewrite Plan.* PL +now$/);
+  assert.match(rows[top]!, /Do you approve the approach\? ⎇ +PL$/);
+  assert.match(rows[top + 1]!, /Workflow Rewrite Plan · wf/);
   assert.doesNotMatch(rows.join("\n"), /WHERE|PL◉/);
   assert.ok(pane(layout).some(row => /WHERE {4}PL◉ EX·/.test(row)), layout.lines.map(stripAnsi).join("\n"));
   const other: RuntimeSession = { ...asking, id: "first", title: "First card", status: "running", context: undefined, lastActivityAt: now + 10 };

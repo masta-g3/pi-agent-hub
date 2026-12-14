@@ -4,7 +4,8 @@ import { answerUnavailableReason, type SessionInteractionState } from "../core/s
 import type { DashboardShortcut } from "../core/dashboard-shortcuts.js";
 import { createSessionTreeIndex, matchesFilter } from "../core/session-tree.js";
 import { sessionClosure } from "../core/session-bucket.js";
-import { isUnread } from "../core/unread.js";
+import { isUnread, visibleAttention } from "../core/unread.js";
+import { handoffEvidence } from "../core/row-lead.js";
 import { parseDashboardFilter } from "../core/dashboard-filter.js";
 import { nextSkill } from "../core/skill-reply.js";
 import type { RuntimeSession, SessionStatus } from "../core/types.js";
@@ -67,6 +68,7 @@ export interface DashboardCommandCapabilities {
   followDefault?: boolean;
   webInbox?: boolean;
   answerQuestion?: boolean;
+  evidence?: boolean;
   copyPath?: boolean;
 }
 
@@ -161,6 +163,7 @@ const actionSpecs: ActionSpec[] = [
   { name: "size-decrease", label: "Size -", footerLabel: "Size", hint: "decrease the main pinned-pane split", keys: ["-"], available: resizeAvailability },
   { name: "info", label: "Details", hint: "show runtime and placement evidence", keys: ["i"], available: () => enabled() },
   { name: "message", label: "Full message", hint: "show or fold the agent's whole latest message in its card", keys: ["C"], available: mainAvailability },
+  { name: "evidence", label: "Evidence", hint: "inspect the exact evidence from this handoff", keys: ["V"], available: evidenceAvailability },
   { name: "copy-path", label: "Copy path", hint: "copy the handoff evidence path", keys: ["y"], available: copyPathAvailability },
   { name: "mark-read", label: "Mark read", hint: "acknowledge the selected waiting session", keys: ["a"], available: markReadAvailability },
   // No direct keys, since reserving one would break existing configured shortcuts that use it.
@@ -240,7 +243,7 @@ export function selectWorkspaceCommands(
   commands: readonly DashboardCommand[],
   maxCount: number,
 ): WorkspaceCommandSelection {
-  const attention = session.status === "waiting" || session.status === "idle" ? session.context?.attention : undefined;
+  const attention = visibleAttention(session);
   const closed = sessionClosure(session) !== undefined;
   let guidance: string | undefined;
   let guidanceAction: string | undefined;
@@ -249,7 +252,7 @@ export function selectWorkspaceCommands(
   if (attention) {
     // The request line already says what is needed; guidance only names a concrete obstacle.
     if (attention.kind === "ready") {
-      actionNames = ["next-skill", "open", "send", "copy-path", "mark-read"];
+      actionNames = ["evidence", "next-skill", "open", "send", "copy-path", "mark-read"];
     } else if (attention.kind === "question") {
       const answer = commands.find((command) => command.targetSessionId === session.id && command.id.startsWith(`action:${session.id}:answer`));
       // Why Hub cannot answer stands on its own; it does not depend on which action leads.
@@ -408,9 +411,10 @@ function actionCommand(spec: ActionSpec, session: RuntimeSession, input: Dashboa
   const availability = input.interactionBlockedReason ? disabled(input.interactionBlockedReason)
     : BRIDGE_WRITES.has(spec.name) && input.deliveryResult === "submitting" ? disabled("write is submitting") : spec.available(session, input);
   const closed = sessionClosure(session) !== undefined;
+  const evidence = spec.name === "evidence" ? handoffEvidence(session) : undefined;
   const isPinned = input.pinState?.slots.includes(session.id) === true;
   const currentSlot = input.pinState?.slots?.findIndex((id) => id === session.id);
-  const isQuestion = (session.status === "waiting" || session.status === "idle") && session.context?.attention?.kind === "question" || Boolean(input.interactionState?.pending.length || input.interactionState?.questionUnavailableReason);
+  const isQuestion = visibleAttention(session)?.kind === "question" || Boolean(input.interactionState?.pending.length || input.interactionState?.questionUnavailableReason);
   const label = spec.name === "open" && restartsOnOpen(session)
     ? "Restart"
     : spec.name === "open" && hasKeptPane(session)
@@ -419,6 +423,10 @@ function actionCommand(spec: ActionSpec, session: RuntimeSession, input: Dashboa
       ? "Open in Pi"
     : spec.name === "restore" && closed
       ? "Reopen"
+    : spec.name === "evidence" && evidence?.kind === "file"
+      ? "Review diff"
+    : spec.name === "evidence" && evidence?.kind === "site"
+      ? "Open site"
     : spec.name === "next-skill" && availability.enabled
       ? `Next: /${nextSkill(session.workflow, input.interactionState?.skills ?? [])}`
     : spec.name === "pin" && isPinned
@@ -432,7 +440,8 @@ function actionCommand(spec: ActionSpec, session: RuntimeSession, input: Dashboa
     : spec.name === "restore" && closed ? "clear the closure and return to Active without restarting Pi"
     : spec.hint;
   // Request-bound IDs keep a stale click from copying a newer handoff's evidence.
-  const requestSuffix = spec.name === "copy-path" ? `:${encodeURIComponent(session.context?.attention?.requestId ?? "")}`
+  const requestSuffix = spec.name === "evidence" ? `:${evidence?.token ?? ""}`
+    : spec.name === "copy-path" ? `:${encodeURIComponent(visibleAttention(session)?.requestId ?? "")}`
     // Bridge-bound IDs keep a stale palette or card submission from reaching a restarted Pi under the same row.
     : spec.bridgeBound ? `:${encodeURIComponent(session.piSessionId ?? "")}:${encodeURIComponent(session.interaction?.instanceId ?? "")}` : "";
   return makeCommand({
@@ -765,8 +774,13 @@ function markReadAvailability(session: RuntimeSession, input: DashboardCommandIn
   return input.capabilities?.acknowledge === true ? enabled() : disabled("acknowledge unavailable");
 }
 
+function evidenceAvailability(session: RuntimeSession, input: DashboardCommandInput): Availability {
+  if (!handoffEvidence(session)) return disabled("no actionable handoff evidence");
+  return input.capabilities?.evidence === true ? enabled() : disabled("evidence unavailable");
+}
+
 function copyPathAvailability(session: RuntimeSession, input: DashboardCommandInput): Availability {
-  if ((session.status !== "waiting" && session.status !== "idle") || !session.context?.attention?.artifact) return disabled("no handoff evidence path");
+  if (!visibleAttention(session)?.artifact) return disabled("no handoff evidence path");
   return input.capabilities?.copyPath === true ? enabled() : disabled("clipboard unavailable");
 }
 

@@ -1,3 +1,4 @@
+import { handoffEvidence } from "../core/row-lead.js";
 import { plainTerminalText } from "../core/terminal-text.js";
 import { glyphs } from "./glyphs.js";
 import { sessionUndo, type RegistryChange, type SessionUndo, type UndoKind } from "../core/session-undo.js";
@@ -29,8 +30,8 @@ import {
   type CommandPaletteState,
 } from "./command-palette-dialog.js";
 import { isUnread, visibleAttention } from "../core/unread.js";
-import { alwaysExpanded, buildDashboardProjection, buildRenderModel, COCKPIT_TIER_LABELS, needsYouOwners, type AttentionAnnouncement, type CockpitTier, type DashboardProjection, type FilterDisclosure, type RenderCardPanel } from "./render-model.js";
-import { meterGlyph, MIN_LAYOUT_WIDTH, NARROW_LAYOUT_MAX_WIDTH, renderSessions, wrapWords, type PanelViewport, type CardCommandHit, type FooterItem, type SessionListTarget, type TierChip, type SessionsLayout } from "./layout.js";
+import { alwaysExpanded, buildDashboardProjection, buildRenderModel, needsYouOwners, type AttentionAnnouncement, type CockpitTier, type DashboardProjection, type FilterDisclosure, type RenderCardPanel } from "./render-model.js";
+import { COCKPIT_ROW_LABELS, meterGlyph, MIN_LAYOUT_WIDTH, NARROW_LAYOUT_MAX_WIDTH, renderSessions, wrapWords, type PanelViewport, type CardCommandHit, type FooterItem, type SessionListTarget, type TierChip, type SessionsLayout } from "./layout.js";
 import { isMouseSequence, parseMouseEvent, type MouseEvent } from "./mouse.js";
 import { DOWN, PAGE_DOWN, PAGE_UP, UP, hitAt, type DialogHit } from "./dialog-mouse.js";
 import { noColor, quietTheme, stripAnsi, styleToken, type SessionsTheme } from "./theme.js";
@@ -38,6 +39,8 @@ import type { PickerItem } from "./two-column-picker.js";
 import type { FollowSidePaneResult } from "../app/side-pane.js";
 import type { CollapsibleSection, SessionsViewState } from "./dialog.js";
 import { errorMessage, isPromise, type CloseSidePaneResult, type DialogContext, type ResizeSidePaneResult, type SessionDialog, type SessionsViewActions, type SidePaneResult, type SidePaneViewState } from "./dialog.js";
+
+type EvidenceTarget = { managedId: string; evidenceToken: string };
 
 type AsyncAction<T> = () => T | Promise<T>;
 
@@ -110,7 +113,8 @@ export class SessionsView implements Component {
   private replyDrafts = new Map<string, ReplyDraft>();
   private replyEditor: ReplyDraft | undefined;
   private deliveryResults = new Map<string, { target: InteractionTarget; state: "submitting" | "accepted" | "rejected" | "unknown"; text: string; status: RuntimeSession["status"]; emphasis?: boolean; settle?: ReturnType<typeof setTimeout> }>();
-  private cardPanel: { target: InteractionTarget; panel: RenderCardPanel; handleInput: (data: string) => void } | undefined;
+  private shownEvidence?: { token: string; destinationVisible: boolean };
+  private cardPanel: { target: InteractionTarget | EvidenceTarget; panel: RenderCardPanel; handleInput: (data: string) => void } | undefined;
   private panelViewport: PanelViewport = { pageSize: 1, maxOffset: 0 };
   private conversationOpen = false;
   private conversationGeneration = 0;
@@ -222,11 +226,11 @@ export class SessionsView implements Component {
     this.followWanted = actions.followPreference?.followDefault() ?? false;
   }
 
-  /** Reply and answer surfaces use this shell instead of adding a modal or renderer. */
-  setCardPanel(target: InteractionTarget, panel: RenderCardPanel, handleInput: (data: string) => void): void {
+  /** Writers require a bridge; read-only evidence follows the exact visible handoff instead. */
+  setCardPanel(target: InteractionTarget | EvidenceTarget, panel: RenderCardPanel, handleInput: (data: string) => void): void {
     this.replyEditor = undefined;
     this.cardPanel = { target, panel, handleInput };
-    this.workspaceSessionId = target.managedId;
+    if (!("evidenceToken" in target)) this.workspaceSessionId = target.managedId;
     this.panelViewport = { pageSize: 1, maxOffset: 0 };
     this.actions.requestRender?.();
   }
@@ -378,7 +382,9 @@ export class SessionsView implements Component {
       return;
     }
 
+    const focused = this.cardPanel;
     this.reconcileCardPanel();
+    if (focused && "evidenceToken" in focused.target && !this.cardPanel) return;
     if (this.cardPanel) {
       if (this.panelViewport.fallback && isEnterKey(data)) {
         this.executeDashboardCommand(`action:${this.cardPanel.target.managedId}:open`);
@@ -553,6 +559,7 @@ export class SessionsView implements Component {
     if (this.messageExpandedSessionId && selectedId !== this.messageExpandedSessionId) this.messageExpandedSessionId = undefined;
     const height = this.actions.terminalRows?.() ?? process.stdout.rows;
     if (width < MIN_RENDER_WIDTH) {
+      this.shownEvidence = undefined;
       this.panelViewport = { pageSize: 1, maxOffset: 0, fallback: true };
       this.paletteRowTargets = [];
       this.paletteDetailRegion = undefined;
@@ -654,7 +661,7 @@ export class SessionsView implements Component {
         : undefined,
       workspaceEvidenceVisible: workspaceSelected?.id === this.workspaceEvidenceSessionId,
       workspaceFullScreen: this.grouping === "stage" && width < 120 && workspaceSelected !== undefined && workspaceSelected.id === this.workspaceSessionId,
-      cardPanel: this.cardPanel ? { ...this.cardPanel.panel, kind: answering ? "answer" : "reply", statusLine: this.statusNotice } : undefined,
+      cardPanel: this.cardPanel ? { ...this.cardPanel.panel, kind: this.cardPanel.panel.kind ?? (answering ? "answer" : "reply"), statusLine: this.statusNotice } : undefined,
       deliveryResults: new Map([...this.deliveryResults].map(([id, result]) => [id, result.text])),
       deliveryEmphasis: new Set([...this.deliveryResults].flatMap(([id, result]) => result.emphasis ? [id] : [])),
       selectedQuestion: this.interaction.state?.questionProtocol && sameInteractionTarget(this.interaction.target, selected && this.actions.interactionTarget?.(selected)) ? questionSummary(this.interaction.state.pending[0]?.params.questions[0]) : undefined,
@@ -731,7 +738,16 @@ export class SessionsView implements Component {
     }
     // Layouts without a footer band (empty dashboard, short windows) still show the notice on their last row.
     const final = this.conversationOpen || model.workspace?.panel || !notice || layout.footerRow !== undefined ? withFooter : replaceFooter(withFooter, notice, this.theme);
-    return limitRows(final, height, width, this.theme);
+    const lines = limitRows(final, height, width, this.theme);
+    const evidence = model.selected?.evidence;
+    const artifact = model.selected?.attention?.artifact;
+    this.shownEvidence = evidence && artifact ? {
+      token: evidence.token,
+      // A short dock or compact workspace may have cut the destination. Offer the scrollable URL first.
+      destinationVisible: evidence.kind === "site" && !this.dialog && !!model.workspace && !layout.panelViewport?.fallback &&
+        (model.workspace.panel?.kind === "site" ? !!layout.panelViewport : lines.some(line => stripAnsi(line).includes(glyphs.artifact + " " + artifact))),
+    } : undefined;
+    return lines;
   }
 
   disposeInteraction(): void {
@@ -1193,6 +1209,8 @@ export class SessionsView implements Component {
       stopTurn: Boolean(this.actions.stopTurn),
       runConfiguredShortcut: Boolean(this.actions.runDashboardShortcut),
       answerQuestion: Boolean(this.actions.submitAnswer),
+      evidence: Boolean(selectedVisible && this.selectedSessionTarget === selectedVisible.id &&
+        (handoffEvidence(selectedVisible)?.kind === "site" ? this.actions.openHandoffSite : this.actions.readHandoffDiff)),
       copyPath: Boolean(this.actions.copy),
       skills: Boolean(this.actions.skills),
       mcp: Boolean(this.actions.mcpServers),
@@ -1396,6 +1414,7 @@ export class SessionsView implements Component {
       const action = command.id.slice(prefix.length);
       if (action.startsWith("dismiss-result:")) { this.deliveryResults.delete(command.targetSessionId); return; }
       if (action.startsWith("answer:")) { this.openQuestion(); return; }
+      if (action.startsWith("evidence:")) { void this.inspectHandoff(command, action.slice("evidence:".length)); return; }
       if (action.startsWith("copy-path:")) { this.copyHandoffPath(command.targetSessionId); return; }
       if (action.startsWith("stop-turn:")) { this.writeBound(command, "Stop requested", target => this.actions.stopTurn!(target)); return; }
       if (action.startsWith("compact:")) { this.writeBound(command, "Compact", target => this.actions.sendMessage!(target, "/compact", "send")); return; }
@@ -1472,6 +1491,80 @@ export class SessionsView implements Component {
     this.message = "command is not implemented";
   }
 
+  private async inspectHandoff(command: DashboardCommand, token: string): Promise<void> {
+    const selected = this.selectedInteractionSession();
+    const evidence = selected && handoffEvidence(selected);
+    const artifact = selected?.context?.attention?.artifact;
+    if (!selected || selected.id !== command.targetSessionId || !artifact || !evidence || evidence.token !== token || this.shownEvidence?.token !== token) {
+      this.message = "Handoff changed; review the current request";
+      return;
+    }
+    if (this.conversationOpen) this.closeConversation();
+    const site = evidence.kind === "site";
+    const openSite = this.actions.openHandoffSite;
+    const preview = site && openSite !== "link" && !this.shownEvidence.destinationVisible;
+    const target = { managedId: selected.id, evidenceToken: token };
+    const copy = site && this.dashboardCommands().find(action => action.enabled && action.id.startsWith(`action:${selected.id}:copy-path:`));
+    const keys = site ? [preview && `${command.displayKey} ${command.label}`, copy && `${copy.displayKey} Copy`] : ["PgUp/PgDn Scroll"];
+    const heading = "Current working tree vs HEAD (including staged edits)";
+    const panel: RenderCardPanel = {
+      kind: site ? "site" : "diff", offset: 0,
+      body: site ? [artifact] : [heading, `Reading diff${glyphs.ellipsis}`],
+      keyLine: [...keys, "Esc Back"].filter(Boolean).join(` ${glyphs.pendingStep} `),
+    };
+    this.setCardPanel(target, panel, data => {
+      if (matchesKey(data, Key.escape)) { this.clearCardPanel(); return; }
+      if (!site) return;
+      const action = commandForKey(this.dashboardCommands(), data);
+      if (action && ((preview && action.id === command.id) || (copy && action.id === copy.id))) this.executeDashboardCommand(action.id);
+    });
+    if (preview) return;
+
+    // The user can leave and reopen this same handoff while an earlier read is still in flight.
+    const current = () => {
+      this.reconcileCardPanel();
+      return this.cardPanel?.target === target && this.dashboardCommands().some(action => action.id === command.id && action.enabled);
+    };
+    const refresh = this.actions.navigationActions?.refreshStatusEvidence ?? this.actions.refreshStatusEvidence;
+    try {
+      await refresh?.();
+    } catch {
+      if (current()) {
+        panel.body = ["Could not refresh the handoff", artifact];
+        this.actions.requestRender?.();
+      }
+      return;
+    }
+    if (!current()) return;
+    if (this.controller.observationFailure) {
+      panel.body = ["Could not verify the current handoff", artifact];
+    } else if (site) {
+      if (openSite === "link") {
+        panel.body = [{ siteLink: artifact }, "Cmd-click the link to open it in your browser."];
+      } else {
+        try {
+          await openSite!(artifact);
+          if (current()) this.clearCardPanel();
+          return;
+        } catch {
+          if (!current()) return;
+          panel.body = ["Could not open site. Copy the address:", artifact];
+        }
+      }
+    } else {
+      try {
+        const patch = await this.actions.readHandoffDiff!(this.controller.selected()!, token);
+        if (!current()) return;
+        panel.body = [heading, ...(patch ? patch.replace(/\n$/, "").replace(/\t/g, "    ").split("\n") : [artifact, "No changes"])];
+      } catch (error) {
+        if (!current()) return;
+        panel.body = [heading, artifact, plainTerminalText(errorMessage(error))];
+      }
+    }
+    panel.offset = 0;
+    this.actions.requestRender?.();
+  }
+
   private reconcileCardPanel(): void {
     const sessions = this.controller.snapshot().sessions;
     for (const [id, draft] of this.replyDrafts) {
@@ -1483,8 +1576,12 @@ export class SessionsView implements Component {
       if (!sameInteractionTarget(draft.target, session && this.actions.interactionTarget?.(session))) this.questionDrafts.delete(id);
     }
     if (!this.cardPanel) return;
-    const selected = this.controller.selected();
-    if (this.archiveDisclosureSelected || this.selectedSection || this.selectedRepo || this.releaseCueSelected || !sameInteractionTarget(this.cardPanel.target, selected && this.actions.interactionTarget?.(selected))) {
+    const target = this.cardPanel.target;
+    const selected = this.selectedInteractionSession();
+    const matches = "evidenceToken" in target
+      ? selected && selected.id === target.managedId && handoffEvidence(selected)?.token === target.evidenceToken
+      : sameInteractionTarget(target, selected && this.actions.interactionTarget?.(selected));
+    if (!matches) {
       if (this.cardPanel.handleInput === this.questionPanelInput) this.inlineQuestion = undefined;
       this.cardPanel = undefined;
       this.replyEditor = undefined;
@@ -2477,6 +2574,7 @@ export class SessionsView implements Component {
     if ((next.kind === "session" || next.kind === "session-continuation") && !this.controller.selectSession(next.id)) return false;
     const target = next.kind === "release-cue" ? "cue" : next.kind === "archive-disclosure" ? "archive" : next.kind === "section-header" ? next.section : next.kind === "repo-header" ? next.repoKey : next.id;
     if (this.flash?.refusal && target !== previous) this.clearFlash();
+    if (target !== previous && this.cardPanel && "evidenceToken" in this.cardPanel.target) this.clearCardPanel();
     this.initialSelectionPending = false;
     this.releaseCueSelected = next.kind === "release-cue";
     this.archiveDisclosureSelected = next.kind === "archive-disclosure";
@@ -3027,7 +3125,7 @@ function renderHelp(width: number, theme: SessionsTheme | undefined, shortcuts: 
     }
     commandLines.push("");
   }
-  const tier = (id: CockpitTier) => `${meterGlyph(id)} ${COCKPIT_TIER_LABELS[id]}`;
+  const tier = (id: CockpitTier) => `${meterGlyph(id)} ${COCKPIT_ROW_LABELS[id]}`;
   const referenceLines = [
     heading("Status view"),
     `  ${tier("needs-you")}  a waiting or idle parent has a request (question, blocker, or ready handoff)`,

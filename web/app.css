@@ -77,16 +77,13 @@ button { cursor: pointer; }
 .btn:active:not(:disabled), .send:active:not(:disabled), .chip:active:not(:disabled), .option:active, .quota:active { background: var(--press); }
 .btn, .send { min-height: var(--tap); min-width: var(--tap); padding: var(--s2) var(--s4); font-weight: 500; font-size: var(--t-sm); }
 .btn { text-align: left; }
-/* One filled control per screen. `.primary` marks the candidates (Send, Resume, an answer form's Next question or
-   Send answers, the right pane's Open, a sheet's submit); by precedence an open dialog owns the fill, then a session's
-   enabled form key, then Send. The list holds no candidate, and the right pane offers Open only without a form. The
-   others stay outlined; no control is hidden or disabled. The rules below only switch a candidate's fill variables,
-   so a losing candidate is a plain flat control again. */
+/* One filled control: dialog first, then an enabled answer, evidence, then Send or Resume. */
 :is(.btn, .send).primary { --fill-bg: var(--accent); --fill-edge: var(--accent); --fill-text: var(--on-accent); }
 :is(.btn, .send).primary:not(:disabled) { background: var(--fill-bg); border-color: var(--fill-edge); color: var(--fill-text); font-weight: 600; }
 :is(.btn, .send).primary:active:not(:disabled) { background: var(--fill-press, var(--fill-bg)); }
 body:has(dialog[open]) :is(#side, #stage) :is(.btn, .send).primary,
-#app:has(:is(.qform, .dock-form) .form-key:not(:disabled)) .dock .send.primary {
+#app:has(:is(.qform, .dock-form) .form-key:not(:disabled)) .evidence-key,
+#app:has(:is(.qform, .dock-form) .form-key:not(:disabled), .evidence-key) .dock .send.primary {
   --fill-bg: transparent; --fill-edge: var(--edge); --fill-text: var(--text); --fill-hover: var(--hover); --fill-press: var(--press);
 }
 /* Its own rule: a browser without popovers drops only this one. */
@@ -174,7 +171,7 @@ kbd {
 .quota-left { flex: none; white-space: pre; }
 .quota.low { color: var(--warning); }
 
-/* Fleet counts: `6 need you · 1 working · 2 quiet` in tier order, each count a key to its tier. */
+/* Fleet counts: `6 for you · 1 working · 2 resting` in tier order, each count a key to its tier. */
 /* Their own row under the title, so every count keeps its hit box beside the band's other keys. */
 .fleet-row { display: flex; align-items: center; gap: var(--s2); margin: calc(var(--s2) * -1) 0 0 calc(var(--s1) * -1); }
 .fleet { display: flex; flex-wrap: wrap; align-items: center; min-width: 0; }
@@ -207,7 +204,7 @@ kbd {
 }
 .page-status[hidden] { display: none; }
 .fleet-group {
-  flex: none; display: inline-flex; align-items: center; min-height: var(--tap); min-width: var(--tap); padding: 0 var(--s1); border: 0; background: none;
+  flex: none; display: inline-flex; align-items: center; min-height: var(--tap); min-width: var(--tap); padding: 0 calc(var(--s1) * .75); border: 0; background: none;
   font-size: var(--t-sm); font-variant-numeric: tabular-nums; color: var(--muted); white-space: nowrap;
 }
 /* The number carries the tier's tone; the word stays muted. */
@@ -353,6 +350,11 @@ kbd {
 /* A tool call: its words in the code face, muted; the word before it carries the live tone. */
 .row-value.tool .line-text { font-family: var(--mono); font-size: var(--t-xs); }
 .row-value .rec { color: var(--muted); }
+.outcome { margin-top: 0; }
+.outcome .line-text { font-weight: 700; }
+.outcome + .head .title, .row-main > .rec { font-size: var(--t-sm); font-weight: 400; color: var(--muted); }
+.row-main > .rec { margin-top: var(--s1); }
+.row-main[aria-current="page"] .outcome .line-text { text-decoration: underline; text-underline-offset: 0.18em; }
 /* The state word leads the line. Amber marks a request only on the stripe and this word; the request's words stay text. */
 .state-word { font-weight: 500; color: var(--muted); }
 .state-word.request, .state-word.fault, .state-word.live { font-weight: 600; }
@@ -458,12 +460,9 @@ kbd {
 .block .rec .label { font-size: inherit; }
 .ev { display: flex; flex-wrap: wrap; align-items: center; column-gap: var(--s2); min-width: 0; }
 .ev .label { font-size: var(--t-sm); }
-/* The path and Copy stay on one line; the path gives way with an ellipsis, its whole value in its title. */
 .ev-value { display: flex; align-items: center; gap: var(--s2); min-width: 0; max-width: 100%; }
-.ev .path { user-select: text; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.copy-key { flex: none; }
-.ev a.path { color: var(--accent); text-decoration: underline; text-underline-offset: 2px; }
-.copy-key { font-size: var(--t-sm); font-weight: 500; }
+.ev .path { user-select: text; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.copy-key { flex: none; font-size: var(--t-sm); font-weight: 500; }
 .block-acts { display: flex; flex-wrap: wrap; gap: var(--s2); }
 .pre { white-space: pre-wrap; }
 /* A request card's text is the agent's sentence: the size and leading of the replies above it. */
@@ -938,19 +937,26 @@ body.split #side .row:not(.plate):has(> [aria-current="page"]) { border-left-col
 .idle { align-items: center; justify-content: center; text-align: center; gap: var(--s1); }
 .idle .empty { padding: 0; }
 .pane-idle .notice { display: inline-flex; align-items: center; gap: var(--s1); font-size: var(--t-sm); }
-/* The right pane's request: the band names it, the readout states it, the body holds the request and its form. */
-.pane-band { padding-bottom: 0; border-bottom: var(--hairline) solid var(--rule); }
-.pane-band .band-row { gap: var(--s2); }
-.pane-band .band-name { flex: 0 1 auto; }
-.pane-group { flex: none; color: var(--muted); font-size: var(--t-sm); }
-.pane-readout .ro-state { color: var(--warning); font-weight: 600; }
-.pane-readout .ro-model { cursor: default; }
-.pane-body { max-width: var(--measure); }
-.pane-text { display: flex; flex-direction: column; gap: var(--s4); }
-.pane-text:empty { display: none; }
-.pane-body .ask { font-size: var(--t-lg); }
-.pane-ask { font-size: var(--t-lg); font-weight: 600; }
-.pane-body .rec { color: var(--muted); font-size: var(--t-sm); }
+/* Inbox preview: one outcome, quiet identity and evidence, then explicit actions. */
+.preview-band { border-bottom: var(--hairline) solid var(--rule); }
+.preview-id { flex: 1; min-width: 0; display: flex; flex-direction: column; justify-content: center; }
+.preview-id .band-name { flex: none; }
+.preview-identity { color: var(--muted); font-size: var(--t-xs); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.preview-body { max-width: var(--measure); gap: var(--s3); }
+.preview-headline { font-size: var(--t-title); line-height: var(--lh); }
+.preview-copy { font-size: var(--t-prose); line-height: var(--lh-prose); }
+.preview-message, .preview-summary { display: flex; flex-direction: column; gap: var(--s2); padding-top: var(--s3); border-top: var(--hairline) solid var(--rule); }
+.artifact, .preview-artifact { display: flex; flex-direction: column; gap: var(--s2); min-width: 0; }
+.evidence-key { align-self: flex-start; }
+.patch:empty { display: none; }
+.patch [role="status"] { font-size: var(--t-sm); font-weight: 500; }
+.patch pre, .patch summary { font: var(--t-sm)/var(--lh) var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+.patch pre { background: var(--code); padding: var(--s2); user-select: text; }
+.patch summary { display: list-item; padding-block: var(--s3); }
+.preview-actions { display: flex; flex-wrap: wrap; gap: var(--s2); padding-top: var(--s2); }
+.preview-body .ask { font-size: var(--t-lg); }
+.preview-readout .ro-model { overflow: hidden; text-overflow: ellipsis; }
+body.split .preview-body { margin: 0 auto; width: 100%; }
 
 /* Motion answers a touch only; with reduced motion nothing moves or pulses. */
 @media (prefers-reduced-motion: reduce) {
@@ -1131,7 +1137,7 @@ dialog.dragging { transition: none; }
 /* Chrome gives way on a phone: while the reply box has focus the readout and the dock's bar hide, and the dock rides
    above an on-screen keyboard the visual viewport reports (`--kb`, set in web/app.js; 0 without the API). */
 @media (max-width: 759px) {
-  body:has(.dock textarea:focus) :is(.chat-band .readout, .dock-bar) { display: none; }
+  body:has(.dock textarea:focus) :is(.chat-band .readout, .preview-band .readout, .dock-bar) { display: none; }
   .dock { bottom: var(--kb, 0px); }
 }
 
