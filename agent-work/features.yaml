@@ -2837,3 +2837,48 @@
   created_at: '2026-12-11'
   plan_file: agent-work/history/20261213_cockpit-015_control_room.md
   completed_at: '2026-12-13'
+- id: perf-001
+  status: pending
+  title: Render path
+  subtitle: Halve dashboard frame cost and redraws
+  description: Dashboard frames cost half the CPU, redraw only on change, and a hung
+    session no longer delays the next card.
+  priority: 1
+  created_at: '2026-12-14'
+  plan_file: agent-work/plans/perf-001.md
+- id: perf-002
+  status: pending
+  title: Tmux spawns
+  subtitle: Batch tmux calls on hot paths
+  description: Startup sync, attention counts, pins and Enter use batched tmux calls
+    so actions respond sooner and idle spawns drop.
+  priority: 1
+  created_at: '2026-12-14'
+  plan_file: agent-work/plans/perf-002.md
+- id: perf-003
+  status: pending
+  title: Refresh tick
+  subtitle: Cheaper refresh tick and faster startup
+  description: The one-second refresh skips unchanged heartbeats and redundant probes,
+    and the dashboard paints sooner at startup.
+  priority: 1
+  created_at: '2026-12-14'
+  plan_file: agent-work/plans/perf-003.md
+- id: perf-004
+  status: pending
+  title: Web transfer
+  subtitle: Compress and validate web responses
+  description: The web app serves compressed, revalidated files and a compressed event
+    stream, bounds stalled streams, and skips hidden-tab renders.
+  priority: 2
+  created_at: '2026-12-14'
+  plan_file: agent-work/plans/perf-004.md
+- id: perf-005
+  status: pending
+  title: Bridge reads
+  subtitle: Skip unchanged conversation projections in Pi
+  description: The in-session extension answers unchanged conversation reads without
+    re-projecting the branch and builds heartbeats from one branch read.
+  priority: 3
+  created_at: '2026-12-14'
+  plan_file: agent-work/plans/perf-005.md
