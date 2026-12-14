@@ -21,6 +21,18 @@ export function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+export function isObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+export function finiteNumber(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value);
+}
+
+export function nonnegativeFinite(value: unknown): value is number {
+  return finiteNumber(value) && value >= 0;
+}
+
 export async function readJson<T>(path: string, signal?: AbortSignal): Promise<T> {
   const text = await readFile(path, { encoding: "utf8", signal });
   return JSON.parse(text) as T;

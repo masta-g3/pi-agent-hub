@@ -2881,16 +2881,17 @@
   - tidy-002
   completed_at: '2026-12-14'
 - id: tidy-005
-  status: pending
+  status: done
   title: Core validators
   subtitle: Share JSON checks and worktree loops
   description: Core parsers share one set of JSON checks, config toggles are table
     driven, and worktree finish and remove share one loop.
   priority: 2
   created_at: '2026-12-14'
-  plan_file: agent-work/plans/tidy-005.md
+  plan_file: agent-work/history/20261214_tidy-005_core_validators.md
   depends_on:
   - tidy-003
+  completed_at: '2026-12-14'
 - id: tidy-006
   status: pending
   title: Sessions view

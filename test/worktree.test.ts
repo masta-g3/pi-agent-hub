@@ -6,7 +6,7 @@ import { promisify } from "node:util";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { discardWorktreeSession, finishWorktreeSession } from "../src/app/worktree-session.js";
-import { createOwnedWorktree, createOwnedWorktrees, finishOwnedWorktree, branchSlug, PartialWorktreeFailure } from "../src/core/worktree.js";
+import { createOwnedWorktrees, finishOwnedWorktrees, branchSlug, PartialWorktreeFailure } from "../src/core/worktree.js";
 import { createSessionRecord, loadRegistry, updateRegistry } from "../src/core/registry.js";
 import { heartbeatPath, registryPath, worktreesDir } from "../src/core/paths.js";
 import type { ManagedSession } from "../src/core/types.js";
@@ -30,10 +30,10 @@ test("branchSlug keeps readable filesystem-safe names", () => {
   assert.equal(branchSlug("feature/work tree"), "feature-work-tree");
 });
 
-test("createOwnedWorktree creates a hub-owned Git worktree", async () => {
+test("createOwnedWorktrees creates a hub-owned Git worktree", async () => {
   const { repo, env } = await tempRepo();
 
-  const created = await createOwnedWorktree({ cwd: repo, sessionId: "1234567890abcdef", branch: "feature/worktree", env });
+  const created = (await createOwnedWorktrees({ cwds: [repo], sessionId: "1234567890abcdef", branch: "feature/worktree", env })).primary;
 
   assert.equal(created.worktreeRepoRoot, await realpath(repo));
   assert.equal(created.worktreeBaseBranch, "main");
@@ -73,19 +73,19 @@ test("createOwnedWorktrees preflights existing branches before creating any work
   assert.equal((await git(api, ["branch", "--list", "feature/existing"])).trim(), "");
 });
 
-test("createOwnedWorktree rejects invalid branch names before creating a path", async () => {
+test("createOwnedWorktrees rejects invalid branch names before creating a path", async () => {
   const { repo, env } = await tempRepo();
 
   await assert.rejects(
-    createOwnedWorktree({ cwd: repo, sessionId: "bad-branch", branch: "bad branch", env }),
+    createOwnedWorktrees({ cwds: [repo], sessionId: "bad-branch", branch: "bad branch", env }),
     /is not a valid branch name|invalid|fatal/i,
   );
   await assert.rejects(lstat(worktreesDir(env)), /ENOENT/);
 });
 
-test("finishOwnedWorktree merges a clean worktree and removes it", async () => {
+test("finishOwnedWorktrees merges a clean worktree and removes it", async () => {
   const { repo, env } = await tempRepo();
-  const created = await createOwnedWorktree({ cwd: repo, sessionId: "finish-session", branch: "feature/done", env });
+  const created = (await createOwnedWorktrees({ cwds: [repo], sessionId: "finish-session", branch: "feature/done", env })).primary;
   await writeFile(join(created.worktreePath, "feature.txt"), "done\n", "utf8");
   await git(created.worktreePath, ["add", "feature.txt"]);
   await git(created.worktreePath, ["commit", "-m", "feature"]);
@@ -93,14 +93,14 @@ test("finishOwnedWorktree merges a clean worktree and removes it", async () => {
   await writeFile(join(repo, ".pi", "skills.json"), "{}\n", "utf8");
   const session = worktreeSession(created);
 
-  const finished = await finishOwnedWorktree({ session, env });
+  const finished = await finishOwnedWorktrees({ session, env });
 
-  assert.deepEqual(finished, {
-    branch: "feature/done",
-    baseBranch: "main",
-    worktreePath: created.worktreePath,
+  assert.deepEqual(finished.evidence, [{
+    worktree: { path: created.worktreePath, repoRoot: created.worktreeRepoRoot, branch: "feature/done", baseBranch: "main", role: "primary" },
+    merged: true,
+    removed: true,
     branchDeleted: true,
-  });
+  }]);
   assert.equal(await readFile(join(repo, "feature.txt"), "utf8"), "done\n");
   await assert.rejects(lstat(created.worktreePath), /ENOENT/);
   assert.equal((await git(repo, ["branch", "--list", "feature/done"])).trim(), "");
@@ -108,7 +108,7 @@ test("finishOwnedWorktree merges a clean worktree and removes it", async () => {
 
 test("discardWorktreeSession removes a clean worktree branch without merging", async () => {
   const { repo, env } = await tempRepo();
-  const created = await createOwnedWorktree({ cwd: repo, sessionId: "discard-session", branch: "feature/discard", env });
+  const created = (await createOwnedWorktrees({ cwds: [repo], sessionId: "discard-session", branch: "feature/discard", env })).primary;
   await writeFile(join(created.worktreePath, "discard.txt"), "discard\n", "utf8");
   await git(created.worktreePath, ["add", "discard.txt"]);
   await git(created.worktreePath, ["commit", "-m", "discard"]);
@@ -236,7 +236,7 @@ test("finishWorktreeSession does not kill tmux when base repo is dirty", async (
   const bin = await fakeBin(tmuxRoot, { tmux: `#!/bin/sh\necho "$1 $2 $3" >> ${JSON.stringify(log)}\n[ "$1" = "has-session" ] && exit 0\nexit 0\n` });
   const restore = overrideEnv({ PATH: pathWith(bin) });
   try {
-    const created = await createOwnedWorktree({ cwd: repo, sessionId: "dirty-base-session", branch: "feature/base-dirty", env });
+    const created = (await createOwnedWorktrees({ cwds: [repo], sessionId: "dirty-base-session", branch: "feature/base-dirty", env })).primary;
     await writeFile(join(repo, "base-dirty.txt"), "dirty\n", "utf8");
     const session = { ...worktreeSession(created), id: "dirty-base", tmuxSession: "pi-agent-hub-dirty-base" };
     await updateRegistry(() => ({ version: 1, sessions: [session] }), registryPath(env));
@@ -252,7 +252,7 @@ test("finishWorktreeSession does not kill tmux when base repo is dirty", async (
 
 test("closeout does not overwrite a concurrent restart with stopped", async () => {
   const { repo, env } = await tempRepo();
-  const created = await createOwnedWorktree({ cwd: repo, sessionId: "restart-race", branch: "feature/restart-race", env });
+  const created = (await createOwnedWorktrees({ cwds: [repo], sessionId: "restart-race", branch: "feature/restart-race", env })).primary;
   const session = { ...worktreeSession(created), id: "restart-race", tmuxSession: "pi-agent-hub-restart-race", status: "idle" as const };
   const path = registryPath(env);
   await updateRegistry(() => ({ version: 1, sessions: [session] }), path);
@@ -276,7 +276,7 @@ test("closeout does not overwrite a concurrent restart with stopped", async () =
 
 test("closeout preserves harmless concurrent title group and version updates", async () => {
   const { repo, env } = await tempRepo();
-  const created = await createOwnedWorktree({ cwd: repo, sessionId: "metadata-race", branch: "feature/metadata-race", env });
+  const created = (await createOwnedWorktrees({ cwds: [repo], sessionId: "metadata-race", branch: "feature/metadata-race", env })).primary;
   const session = { ...worktreeSession(created), id: "metadata-race", tmuxSession: "pi-agent-hub-metadata-race", status: "idle" as const, title: "before", group: "default" };
   const path = registryPath(env);
   await updateRegistry(() => ({ version: 1, sessions: [session] }), path);
@@ -302,7 +302,7 @@ test("closeout preserves harmless concurrent title group and version updates", a
 
 test("finishWorktreeSession removes parent, subagent rows, and heartbeats after merge", async () => {
   const { repo, env } = await tempRepo();
-  const created = await createOwnedWorktree({ cwd: repo, sessionId: "app-finish-session", branch: "feature/app", env });
+  const created = (await createOwnedWorktrees({ cwds: [repo], sessionId: "app-finish-session", branch: "feature/app", env })).primary;
   await writeFile(join(created.worktreePath, "app.txt"), "app\n", "utf8");
   await git(created.worktreePath, ["add", "app.txt"]);
   await git(created.worktreePath, ["commit", "-m", "app"]);
@@ -334,13 +334,13 @@ test("finishWorktreeSession removes parent, subagent rows, and heartbeats after 
   await assert.rejects(readFile(heartbeatPath(child.id, env), "utf8"), /ENOENT/);
 });
 
-test("finishOwnedWorktree blocks dirty worktrees and keeps files", async () => {
+test("finishOwnedWorktrees blocks dirty worktrees and keeps files", async () => {
   const { repo, env } = await tempRepo();
-  const created = await createOwnedWorktree({ cwd: repo, sessionId: "dirty-session", branch: "feature/dirty", env });
+  const created = (await createOwnedWorktrees({ cwds: [repo], sessionId: "dirty-session", branch: "feature/dirty", env })).primary;
   await writeFile(join(created.worktreePath, "dirty.txt"), "dirty\n", "utf8");
 
   await assert.rejects(
-    finishOwnedWorktree({ session: worktreeSession(created), env }),
+    finishOwnedWorktrees({ session: worktreeSession(created), env }),
     /Worktree has uncommitted changes/,
   );
   assert.equal(await readFile(join(created.worktreePath, "dirty.txt"), "utf8"), "dirty\n");
@@ -363,7 +363,7 @@ function multiWorktreeSession(created: Awaited<ReturnType<typeof createOwnedWork
   };
 }
 
-function worktreeSession(created: Awaited<ReturnType<typeof createOwnedWorktree>>): ManagedSession {
+function worktreeSession(created: Awaited<ReturnType<typeof createOwnedWorktrees>>["primary"]): ManagedSession {
   return {
     id: "session",
     title: "session",

@@ -511,7 +511,7 @@ export default function piAgentHubExtension(pi: ExtensionAPI, dependencies: {
 const ACTIVITY_HEARTBEAT_DELAY_MS = 750;
 /** The positioned workflow, or a lens the producer published without a step, and any orchestration run beside either. */
 function workflowFields(ctx: PiContext): { workflow?: WorkflowRuntimeSnapshot; lens?: WorkflowLens; orchestration?: SessionOrchestration } {
-  const data = workflowEntryData(ctx);
+  const data = latestCustomData(ctx, WORKFLOW_RUNTIME_ENTRY);
   const entry = parseWorkflowEntry(data);
   const orchestration = parseEntryOrchestration(data);
   return {
@@ -536,30 +536,26 @@ function resumedAt(ctx: PiContext): number | undefined {
   return undefined;
 }
 
-function workflowEntryData(ctx: PiContext): unknown {
+/** The data of the latest custom entry of this type on the branch. */
+function latestCustomData(ctx: PiContext, customType: string): unknown {
   try {
     const entries = ctx.sessionManager?.getBranch?.();
     if (!entries) return undefined;
     for (let i = entries.length - 1; i >= 0; i--) {
       const entry = entries[i] as { type?: string; customType?: string; data?: unknown } | undefined;
-      if (entry?.type !== "custom" || entry.customType !== WORKFLOW_RUNTIME_ENTRY) continue;
-      return entry.data;
+      if (entry?.type === "custom" && entry.customType === customType) return entry.data;
     }
   } catch {}
   return undefined;
 }
 
 function sessionContextSnapshot(ctx: PiContext) {
+  // In-memory entry data need not be plain JSON; e.g. String() throws on a prototype-less object.
   try {
-    const entries = ctx.sessionManager?.getBranch?.();
-    if (!entries) return undefined;
-    for (let i = entries.length - 1; i >= 0; i--) {
-      const entry = entries[i] as { type?: string; customType?: string; data?: unknown } | undefined;
-      if (entry?.type !== "custom" || entry.customType !== SESSION_CONTEXT_ENTRY) continue;
-      return parseSessionContext(entry.data);
-    }
-  } catch {}
-  return undefined;
+    return parseSessionContext(latestCustomData(ctx, SESSION_CONTEXT_ENTRY));
+  } catch {
+    return undefined;
+  }
 }
 
 function normalizedName(value: string | undefined): string | undefined { return value?.trim() || undefined; }
