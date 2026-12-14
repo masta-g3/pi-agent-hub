@@ -1489,3 +1489,23 @@ test("MCP startup never holds up session_start, and shutdown stops servers still
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test("a heartbeat build reads the branch once", async () => {
+  let reads = 0;
+  let counting = false;
+  const heartbeat = await heartbeatWithSessionManager({ getBranch: () => { if (counting) reads++; return [WORKFLOW_ENTRY]; } }, async (handlers, ctx) => {
+    counting = true;
+    await handlers.get("session_info_changed")?.({}, ctx);
+    counting = false;
+  });
+  assert.equal(heartbeat.workflow?.ticketId, "workflow-board-001");
+  assert.equal(reads, 1);
+});
+
+test("malformed context data is omitted and the heartbeat still publishes", async () => {
+  const heartbeat = await heartbeatWithSessionManager({ getBranch: () => [WORKFLOW_ENTRY, {
+    type: "custom", customType: "pi-agent-hub-context", data: { version: 1, updatedAt: 1, attention: { kind: { toString: null }, text: "x" } },
+  }] });
+  assert.equal(heartbeat.context, undefined);
+  assert.equal(heartbeat.workflow?.ticketId, "workflow-board-001");
+});
