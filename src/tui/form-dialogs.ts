@@ -5,7 +5,7 @@ import { normalizeGroup } from "../core/registry.js";
 import { isEnterKey } from "./text-input.js";
 import { createForm, editField, moveFocus, setFocus, setValue, validateRequired, type FormState } from "./form.js";
 import type { DialogHit } from "./dialog-mouse.js";
-import { renderForm, wrapWords } from "./layout.js";
+import { clampScroll, renderForm, wrapWords } from "./layout.js";
 import { revealCreated, type FormDialogContext } from "./dialog.js";
 
 export type FormDialogPurpose = "fork" | "forkCompact" | "moveGroup" | "renameSession" | "renameGroup";
@@ -20,85 +20,38 @@ export interface FormDialog {
   detailOffset?: number;
 }
 
-export function openForkDialog(ctx: FormDialogContext): FormDialog | undefined {
-  return openForkForm(ctx, "fork");
-}
+const SUBAGENT_MESSAGES: Record<FormDialogPurpose, string> = {
+  fork: "subagent rows cannot be forked",
+  forkCompact: "subagent rows cannot be forked",
+  moveGroup: "subagent rows follow their parent group",
+  renameSession: "subagent rows cannot be renamed",
+  renameGroup: "subagent rows cannot rename groups",
+};
 
-export function openForkCompactDialog(ctx: FormDialogContext): FormDialog | undefined {
-  return openForkForm(ctx, "forkCompact");
-}
-
-function openForkForm(ctx: FormDialogContext, purpose: "fork" | "forkCompact"): FormDialog | undefined {
+/** Opens the form for `purpose`, bound to the selected session; `returnTmuxSession` applies to renameSession only. */
+export function openFormDialog(ctx: FormDialogContext, purpose: FormDialogPurpose, returnTmuxSession?: string): FormDialog | undefined {
   const selected = ctx.controller.selected();
   if (!selected) return undefined;
-  if (selected.kind === "subagent") {
-    ctx.setMessage("subagent rows cannot be forked");
+  const blocked = (message: string) => {
+    ctx.setMessage(message);
     return undefined;
-  }
-  if (selected.worktreeOwnedByHub === true || selected.worktreePath) {
-    ctx.setMessage("worktree sessions cannot be forked in v1");
-    return undefined;
-  }
-  return {
-    kind: "form",
-    purpose,
-    targetId: selected.id,
-    form: createForm([
-      { key: "group", label: "group", value: selected.group, hint: "session group label" },
-    ]),
   };
-}
-
-export function openMoveGroupDialog(ctx: FormDialogContext): FormDialog | undefined {
-  const selected = ctx.controller.selected();
-  if (!selected) return undefined;
-  if (selected.kind === "subagent") {
-    ctx.setMessage("subagent rows follow their parent group");
-    return undefined;
+  if (selected.kind === "subagent") return blocked(SUBAGENT_MESSAGES[purpose]);
+  const dialog = { kind: "form" as const, purpose, targetId: selected.id };
+  switch (purpose) {
+    case "fork":
+    case "forkCompact":
+      if (selected.worktreeOwnedByHub === true || selected.worktreePath) return blocked("worktree sessions cannot be forked in v1");
+      return { ...dialog, form: createForm([{ key: "group", label: "group", value: selected.group, hint: "session group label" }]) };
+    case "moveGroup": {
+      const choices = moveGroupChoices(ctx, selected.group);
+      return { ...dialog, form: createForm([{ key: "group", label: "group", value: choices[0] ?? "", hint: moveGroupHint(choices.length) }]) };
+    }
+    case "renameSession":
+      if (selected.status === "stopped" || selected.status === "error") return blocked("restart the Pi session before renaming");
+      return { ...dialog, returnTmuxSession, form: createForm([{ key: "title", label: "title", value: selected.title, hint: "exact Pi session name" }]) };
+    case "renameGroup": return { ...dialog, groupFrom: selected.group, form: createForm([{ key: "to", label: "to", value: selected.group, hint: `renames all sessions currently in ${selected.group}` }]) };
   }
-  const choices = moveGroupChoices(ctx, selected.group);
-  return {
-    kind: "form",
-    purpose: "moveGroup",
-    targetId: selected.id,
-    form: createForm([{ key: "group", label: "group", value: choices[0] ?? "", hint: moveGroupHint(choices.length) }]),
-  };
-}
-
-export function openRenameSessionForm(ctx: FormDialogContext, returnTmuxSession?: string): FormDialog | undefined {
-  const selected = ctx.controller.selected();
-  if (!selected) return undefined;
-  if (selected.kind === "subagent") {
-    ctx.setMessage("subagent rows cannot be renamed");
-    return undefined;
-  }
-  if (selected.status === "stopped" || selected.status === "error") {
-    ctx.setMessage("restart the Pi session before renaming");
-    return undefined;
-  }
-  return {
-    kind: "form",
-    purpose: "renameSession",
-    targetId: selected.id,
-    returnTmuxSession,
-    form: createForm([{ key: "title", label: "title", value: selected.title, hint: "exact Pi session name" }]),
-  };
-}
-
-export function openRenameGroupDialog(ctx: FormDialogContext): FormDialog | undefined {
-  const selected = ctx.controller.selected();
-  if (!selected) return undefined;
-  if (selected.kind === "subagent") {
-    ctx.setMessage("subagent rows cannot rename groups");
-    return undefined;
-  }
-  return {
-    kind: "form",
-    purpose: "renameGroup",
-    targetId: selected.id,
-    groupFrom: selected.group,
-    form: createForm([{ key: "to", label: "to", value: selected.group, hint: `renames all sessions currently in ${selected.group}` }]),
-  };
 }
 
 export function handleFormDialogInput(dialog: FormDialog, data: string, ctx: FormDialogContext): FormDialog | undefined {
@@ -269,8 +222,7 @@ export function normalizeDetailOffset(
   const lineCount = wrapWords(detail, inner, inner).length;
   const contentRows = height === undefined ? Number.POSITIVE_INFINITY : Math.max(1, height - 7);
   const detailLimit = contentRows >= 3 ? Math.min(lineCount || 1, 3, contentRows - 2) : 0;
-  const maxOffset = Math.max(0, lineCount - detailLimit);
-  return Math.max(0, Math.min(Math.min(offset ?? 0, maxOffset) + delta, maxOffset));
+  return clampScroll(offset, delta, lineCount, detailLimit);
 }
 
 function moveGroupHint(count: number): string {

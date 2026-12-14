@@ -3,9 +3,8 @@ import { existsSync, readdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { isErrno } from "../core/atomic-json.js";
-import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { createTextInput, type TextInputState } from "./text-input.js";
-import { NARROW_LAYOUT_MAX_WIDTH, renderCursorValue, wrapWords } from "./layout.js";
+import { NARROW_LAYOUT_MAX_WIDTH, clampScroll, frameBox, pad, renderCursorValue, truncate, windowIndexes, wrapWords } from "./layout.js";
 import { darkTheme, styleToken, type SessionsTheme } from "./theme.js";
 import { DIALOG_CONTENT_X, footerHits, type DialogHitSink } from "./dialog-mouse.js";
 
@@ -102,9 +101,9 @@ export function renderRepoPicker(state: RepoPickerState, width: number, theme?: 
   const pathLimit = pathLines.length
     ? Math.max(1, Math.min(3, height && height > 0 ? height - 10 : 3))
     : 0;
-  const pathOffset = Math.max(0, Math.min(state.detailOffset ?? 0, Math.max(0, pathLines.length - pathLimit)));
+  const pathOffset = clampScroll(state.detailOffset, 0, pathLines.length, pathLimit);
   const rowLimit = height && height > 0 ? Math.max(1, height - (narrow ? 8 + pathLimit : 7)) : MAX_VISIBLE_ROWS;
-  const rows = visibleWindow(indexes, selected, rowLimit);
+  const rows = windowIndexes(indexes, selected, rowLimit);
   const lines = [
     styles.accent(state.mode === "browse" ? truncate(`Browse ${compactPath(state.dir ?? "")}`, inner) : "Recent repos"),
     `search: ${renderCursorValue(state.filter.value, state.filter.cursor, inner - 8, "start")}`,
@@ -141,11 +140,7 @@ export function renderRepoPicker(state: RepoPickerState, width: number, theme?: 
     ? `Type search ${glyphs.pendingStep} ${glyphs.right} Open ${glyphs.pendingStep} ${glyphs.left} Up ${glyphs.pendingStep} Enter Select ${glyphs.pendingStep} Tab Recent ${glyphs.pendingStep} Esc Cancel`
     : `Type search ${glyphs.pendingStep} ${glyphs.up}${glyphs.down} Move ${glyphs.pendingStep} ${glyphs.right} Browse into ${glyphs.pendingStep} Enter Select ${glyphs.pendingStep} Tab Browse ${glyphs.pendingStep} Esc Cancel`));
   if (hits) lines.slice(footerStart).forEach((line, index) => hits.out.push(...footerHits(footerStart + index + 1, line, DIALOG_CONTENT_X, inner)));
-  return [
-    `${styles.border(glyphs.topLeft)}${styles.border(glyphs.horizontal.repeat(inner))}${styles.border(glyphs.topRight)}`,
-    ...lines.map((line) => `${styles.border(glyphs.vertical)}${pad(line, inner)}${styles.border(glyphs.vertical)}`),
-    `${styles.border(glyphs.bottomLeft)}${styles.border(glyphs.horizontal.repeat(inner))}${styles.border(glyphs.bottomRight)}`,
-  ];
+  return frameBox(lines, inner, styles.border);
 }
 
 export function visibleRepoIndexes(state: RepoPickerState): number[] {
@@ -162,22 +157,13 @@ export function moveRepoPickerDetail(state: RepoPickerState, delta: number, widt
   const inner = Math.max(1, width - 2);
   const lines = wrapWords(`Path ${state.items[selected]!.detail}`, inner, inner);
   const limit = Math.max(1, Math.min(3, height === undefined ? 3 : height - 10));
-  const maxOffset = Math.max(0, lines.length - limit);
-  const detailOffset = Math.max(0, Math.min(Math.min(state.detailOffset ?? 0, maxOffset) + delta, maxOffset));
-  return { ...state, detailOffset };
+  return { ...state, detailOffset: clampScroll(state.detailOffset, delta, lines.length, limit) };
 }
 
 function selectedIndex(state: RepoPickerState): number | undefined {
   const indexes = visibleRepoIndexes(state);
   if (!indexes.length) return undefined;
   return indexes.includes(state.selected) ? state.selected : indexes[0];
-}
-
-function visibleWindow(indexes: number[], selected: number | undefined, rowLimit: number): number[] {
-  if (indexes.length <= rowLimit) return indexes;
-  const selectedPosition = Math.max(0, selected === undefined ? 0 : indexes.indexOf(selected));
-  const start = Math.max(0, Math.min(selectedPosition - Math.floor(rowLimit / 2), indexes.length - rowLimit));
-  return indexes.slice(start, start + rowLimit);
 }
 
 function expandHome(path: string): string {
@@ -195,14 +181,4 @@ function createStyles(theme: SessionsTheme) {
     border: (text: string) => styleToken(theme, "border", text),
     muted: (text: string) => styleToken(theme, "muted", text),
   };
-}
-
-function pad(value: string, width: number): string {
-  const text = truncate(value, width);
-  return `${text}${" ".repeat(Math.max(0, width - visibleWidth(text)))}`;
-}
-
-function truncate(value: string, width: number): string {
-  if (width <= 1) return "";
-  return truncateToWidth(value, width, glyphs.ellipsis);
 }

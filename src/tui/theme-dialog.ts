@@ -1,6 +1,6 @@
 import { glyphs } from "./glyphs.js";
 import { Key, matchesKey } from "@earendil-works/pi-tui";
-import { NARROW_LAYOUT_MAX_WIDTH, renderDialog, wrapWords } from "./layout.js";
+import { NARROW_LAYOUT_MAX_WIDTH, clampScroll, renderDialog, windowStart, wrapWords } from "./layout.js";
 import { errorMessage, isPromise, type DialogContext, type SessionsViewActions } from "./dialog.js";
 import { parseAutomaticTheme, stripAnsi, styleToken, type SessionsTheme } from "./theme.js";
 import { ENTER, RIGHT, footerHits, type DialogHit } from "./dialog-mouse.js";
@@ -123,12 +123,12 @@ export function renderThemeDialog(dialog: ThemeDialog, width: number, height: nu
   const narrow = width <= NARROW_LAYOUT_MAX_WIDTH;
   const errorLines = dialog.error ? wrapWords(dialog.error, innerWidth, innerWidth) : [];
   const errorLimit = errorLines.length ? Math.max(1, Math.min(3, height === undefined ? 3 : height - 9)) : 0;
-  const errorOffset = Math.max(0, Math.min(dialog.detailOffset ?? 0, Math.max(0, errorLines.length - errorLimit)));
+  const errorOffset = clampScroll(dialog.detailOffset, 0, errorLines.length, errorLimit);
   const visibleErrors = errorLines.slice(errorOffset, errorOffset + errorLimit);
   const footerRows = narrow ? 2 : 1;
   const maxVisible = Math.max(1, (height ?? Number.POSITIVE_INFINITY) - 6 - footerRows - visibleErrors.length);
   const selectedIndex = dialog.selected === "sync" ? 0 : Math.max(0, rows.indexOf(dialog.selected));
-  const start = Math.max(0, Math.min(selectedIndex - Math.floor(maxVisible / 2), rows.length - maxVisible));
+  const start = windowStart(rows.length, selectedIndex, maxVisible);
   const visible = rows.slice(start, start + maxVisible);
   const itemRows = visible.map((row) => renderSelection(row, dialog, automatic, theme));
   if (start > 0 && itemRows.length && visible[0] !== dialog.selected) itemRows[0] = theme ? styleToken(theme, "muted", `  ${glyphs.ellipsis}`) : `  ${glyphs.ellipsis}`;
@@ -160,8 +160,7 @@ function moveThemeDetail(dialog: ThemeDialog, delta: number, ctx: ThemeDialogCon
   const inner = Math.max(20, Math.min(Math.max(20, width - 2), 86));
   const lines = dialog.error ? wrapWords(dialog.error, inner, inner) : [];
   const limit = Math.max(1, Math.min(3, height === undefined ? 3 : height - 9));
-  const maxOffset = Math.max(0, lines.length - limit);
-  return { ...dialog, detailOffset: Math.max(0, Math.min(Math.min(dialog.detailOffset ?? 0, maxOffset) + delta, maxOffset)) };
+  return { ...dialog, detailOffset: clampScroll(dialog.detailOffset, delta, lines.length, limit) };
 }
 
 function renderSelection(row: ThemeDialogSelection, dialog: ThemeDialog, automatic: ReturnType<typeof parseAutomaticTheme>, theme?: SessionsTheme): string {

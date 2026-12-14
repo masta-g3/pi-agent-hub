@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { SessionsController } from "../src/app/controller.js";
 import type { ManagedSession } from "../src/core/types.js";
 import type { DialogContext, SessionDialog } from "../src/tui/dialog.js";
-import { handleFormDialogInput, openForkCompactDialog, openForkDialog, openMoveGroupDialog, openRenameGroupDialog, openRenameSessionForm } from "../src/tui/form-dialogs.js";
+import { handleFormDialogInput, openFormDialog } from "../src/tui/form-dialogs.js";
 import { createPickerDialog, handlePickerDialogInput } from "../src/tui/picker-dialog.js";
 
 function session(id: string, group = "default"): ManagedSession {
@@ -28,7 +28,7 @@ test("move-group form keeps the session selected when it opened", () => {
   const controller = new SessionsController({ version: 1, sessions: [first, second] });
   let moved: string | undefined;
   const ctx = context(controller, { changeGroup: (id) => { moved = id; } });
-  const dialog = openMoveGroupDialog(ctx)!;
+  const dialog = openFormDialog(ctx, "moveGroup")!;
   controller.selectSession(second.id);
 
   handleFormDialogInput(dialog, "\r", ctx);
@@ -46,9 +46,9 @@ test("fork forms and rename forms keep the session selected when they opened", (
     forkSession: (id, input) => { forked.push({ id, compact: input.compact }); },
     renameSession: (id) => { renamed.push(id); },
   });
-  const fork = openForkDialog(ctx)!;
-  const forkCompact = openForkCompactDialog(ctx)!;
-  const rename = openRenameSessionForm(ctx)!;
+  const fork = openFormDialog(ctx, "fork")!;
+  const forkCompact = openFormDialog(ctx, "forkCompact")!;
+  const rename = openFormDialog(ctx, "renameSession")!;
   controller.selectSession(second.id);
 
   handleFormDialogInput(fork, "\r", ctx);
@@ -65,7 +65,7 @@ test("rename-group form keeps its original group target", () => {
   const controller = new SessionsController({ version: 1, sessions: [first, second] });
   let renamed: { from: string; to: string } | undefined;
   const ctx = context(controller, { renameGroup: (from, to) => { renamed = { from, to }; } });
-  const dialog = openRenameGroupDialog(ctx)!;
+  const dialog = openFormDialog(ctx, "renameGroup")!;
   controller.selectSession(second.id);
 
   handleFormDialogInput(dialog, "\r", ctx);
@@ -78,7 +78,7 @@ test("session form aborts when its bound target disappears", () => {
   const controller = new SessionsController({ version: 1, sessions: [first] });
   let renamed = false;
   const ctx = context(controller, { renameSession: () => { renamed = true; } });
-  const dialog = openRenameSessionForm(ctx)!;
+  const dialog = openFormDialog(ctx, "renameSession")!;
   controller.removeSession(first.id);
 
   handleFormDialogInput(dialog, "\r", ctx);
@@ -131,7 +131,7 @@ test("fork reveals the forked session after success", () => {
     revealSession: (id) => { revealed.push(id); },
   };
 
-  handleFormDialogInput(openForkDialog(ctx)!, "\r", ctx);
+  handleFormDialogInput(openFormDialog(ctx, "fork")!, "\r", ctx);
 
   assert.deepEqual(revealed, ["forked-id"]);
 });
