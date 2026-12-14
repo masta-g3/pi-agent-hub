@@ -18,8 +18,8 @@ import { sessionUndo, type RegistryChange, type SessionUndo, type UndoKind } fro
 import { archiveRefusal, nextSkillRefusal, registryActionRefusal, webActions } from "./commands.js";
 import { boundedText, buildInboxSnapshot, displayTitle, inboxChild, inboxDetail } from "./inbox.js";
 
-export const WEB_BODY_CAP = 64 * 1024;
-export const WEB_PING_MS = 4_000;
+const WEB_BODY_CAP = 64 * 1024;
+const WEB_PING_MS = 4_000;
 const CURSOR_CHARS = 256;
 const GROUP_CHARS = 120;
 const TITLE_CHARS = 120;
@@ -138,6 +138,21 @@ function sinceParam(url: URL): string | undefined {
   return since;
 }
 
+/** The page's cursor for an older page of the branch it displays. */
+function cursorParams(url: URL): { before: string; branchId: string } {
+  const before = url.searchParams.get("before");
+  const branchId = url.searchParams.get("branch");
+  if (!before || !branchId || before.length > CURSOR_CHARS || branchId.length > CURSOR_CHARS) throw new HttpError(400, "Invalid conversation cursor");
+  return { before, branchId };
+}
+
+/** The Pi conversation the page displayed: a malformed id is a 400, one the latest row no longer shows a 409. */
+function expectedPi(session: RuntimeSession, body: Record<string, unknown>): string | undefined {
+  if (body.piSessionId !== undefined && typeof body.piSessionId !== "string") throw new HttpError(400, "Invalid target");
+  if (session.piSessionId !== body.piSessionId) throw new HttpError(409, "Session changed; reload the page");
+  return body.piSessionId;
+}
+
 /** The bundled font subsets. A rebuilt subset gets a new version in its name, so a browser may keep each file for good. */
 const FONT_FILES = ["hub-mono-400.v1.woff2", "hub-mono-500.v1.woff2", "hub-mono-700.v1.woff2", "hub-mono-400i.v1.woff2"];
 
@@ -216,7 +231,7 @@ export function createWebServer(deps: WebServerDeps): WebServer {
    * `definite`: a refusal is certain whatever text (such as a title) it carries; only rename and the bridge writes,
    * which wait on Pi, can answer Delivery unknown.
    */
-  const write = async (res: ServerResponse, send: () => Promise<unknown>, after: () => Promise<void>, accepted: (result: any) => Record<string, unknown> = () => ({}), definite = false) => {
+  const write = async (res: ServerResponse, send: () => Promise<unknown>, { after, accepted, definite = false }: { after?: () => Promise<void>; accepted?: (result: any) => Record<string, unknown>; definite?: boolean } = {}) => {
     let result: unknown;
     try {
       result = await send();
@@ -227,8 +242,8 @@ export function createWebServer(deps: WebServerDeps): WebServer {
       return json(res, unknown ? 504 : 409, { status: unknown ? "unknown" : "rejected", error: boundedText(message, 240) ?? "" });
     }
     // Bookkeeping cannot turn confirmed delivery into a rejection.
-    try { await after(); } catch { /* the next refresh shows the true state */ }
-    json(res, 200, { status: "accepted", ...accepted(result) });
+    try { await after?.(); } catch { /* the next refresh shows the true state */ }
+    json(res, 200, { status: "accepted", ...accepted?.(result) });
   };
 
   /** Undo entries live in this process only, the newest few, each for a short time. */
@@ -255,6 +270,7 @@ export function createWebServer(deps: WebServerDeps): WebServer {
     const url = new URL(req.url ?? "/", origin);
     const path = url.pathname;
     const sessionRoute = /^\/api\/sessions\/([a-zA-Z0-9_-]{1,128})(?:\/(answer|reply|read|open|conversation|site|diff|next|shortcut|stop|resume|restart|fork|rename|group|delete|archive|backlog|restore|model|models))?$/u.exec(path);
+    const [, sessionId, action] = sessionRoute ?? [];
 
     // A subagent's read-only view: a GET under its parent, and never a target of any write route.
     const childRoute = /^\/api\/sessions\/([a-zA-Z0-9_-]{1,128})\/agents\/([a-zA-Z0-9_-]{1,128})(\/conversation)?$/u.exec(path);
@@ -262,9 +278,7 @@ export function createWebServer(deps: WebServerDeps): WebServer {
       if (req.method !== "GET" || !deps.identify) throw new HttpError(404, "Not found");
       const [, parentId, childId, paging] = childRoute;
       if (!paging) return json(res, 200, await childView(parentId!, childId!, sinceParam(url)));
-      const before = url.searchParams.get("before");
-      const branchId = url.searchParams.get("branch");
-      if (!before || !branchId || before.length > CURSOR_CHARS || branchId.length > CURSOR_CHARS) throw new HttpError(400, "Invalid conversation cursor");
+      const cursor = cursorParams(url);
       if (!inboxChild(deps.sessions(), parentId!, childId!, now())) throw new HttpError(404, "Session not found");
       const shown = { managedId: childId!, piSessionId: url.searchParams.get("piSessionId") ?? "", instanceId: url.searchParams.get("instanceId") ?? "" };
       let identity: InteractionIdentity;
@@ -273,13 +287,7 @@ export function createWebServer(deps: WebServerDeps): WebServer {
       catch (error) { throw new HttpError(503, error instanceof Error ? error.message : "Session interaction unavailable"); }
       // The bridge the page read from, or a refusal: never a replacement's conversation under the old one.
       if (!sameInteractionTarget({ managedId: childId!, ...identity }, shown)) throw new HttpError(409, "Session changed; reload the page");
-      let page: ConversationRead;
-      try { page = await deps.loadConversation(shown, { before, branchId }); }
-      catch (error) {
-        const message = error instanceof Error ? error.message : "Session interaction unavailable";
-        throw new HttpError(CURSOR_GONE.test(message) ? 409 : 503, message);
-      }
-      return json(res, 200, conversationPage(page));
+      return json(res, 200, await olderPage(shown, cursor));
     }
 
     if (req.method === "GET") {
@@ -325,41 +333,31 @@ export function createWebServer(deps: WebServerDeps): WebServer {
         const session = findSession(url.searchParams.get("session") ?? "");
         return json(res, 200, { actions: await commandsFor(session) });
       }
-      if (sessionRoute && !sessionRoute[2]) {
-        const session = findSession(sessionRoute[1]!);
+      if (sessionRoute && !action) {
+        const session = findSession(sessionId!);
         return json(res, 200, await detail(session, url.searchParams.get("conversation") !== "0", sinceParam(url)));
       }
-      if (sessionRoute?.[2] === "site") {
+      if (action === "site") {
         if (url.searchParams.size !== 1 || !url.searchParams.has("token")) throw new HttpError(400, "Expected a handoff token only");
-        const session = findSession(sessionRoute[1]!);
+        const session = findSession(sessionId!);
         boundEvidence(session, "site", url.searchParams.get("token"));
         const destination = new URL(visibleAttention(session)!.artifact!);
         res.writeHead(302, { ...baseHeaders, "Cache-Control": "no-store", Location: destination.href });
         res.end();
         return;
       }
-      if (sessionRoute?.[2] === "models" && deps.loadModels) {
-        const session = findSession(sessionRoute[1]!);
+      if (action === "models" && deps.loadModels) {
+        const session = findSession(sessionId!);
         const target = boundTarget(session, Object.fromEntries(url.searchParams));
         try { return json(res, 200, await deps.loadModels(target)); }
         catch (error) { throw new HttpError(503, error instanceof Error ? error.message : "Session interaction unavailable"); }
       }
-      if (sessionRoute?.[2] === "conversation") {
-        const before = url.searchParams.get("before");
-        const branchId = url.searchParams.get("branch");
-        if (!before || !branchId || before.length > CURSOR_CHARS || branchId.length > CURSOR_CHARS) throw new HttpError(400, "Invalid conversation cursor");
-        const session = findSession(sessionRoute[1]!);
+      if (action === "conversation") {
+        const cursor = cursorParams(url);
+        const session = findSession(sessionId!);
         const target = interactionTarget(session);
         if (!target) throw new HttpError(503, unavailableReason(session));
-        let page: ConversationRead;
-        try { page = await deps.loadConversation(target, { before, branchId }); }
-        catch (error) {
-          const message = error instanceof Error ? error.message : "Session interaction unavailable";
-          // 409 only when the cursor left the session's branch: the page then drops its history and reloads.
-          // A read that merely failed must leave the history the reader loaded.
-          throw new HttpError(CURSOR_GONE.test(message) ? 409 : 503, message);
-        }
-        return json(res, 200, conversationPage(page));
+        return json(res, 200, await olderPage(target, cursor));
       }
       throw new HttpError(404, "Not found");
     }
@@ -388,19 +386,20 @@ export function createWebServer(deps: WebServerDeps): WebServer {
       if (typeof body.cwd !== "string" || !deps.newSession.options().repos.includes(body.cwd)) throw new HttpError(400, "Choose a listed repository");
       if (!group || [...group].length > GROUP_CHARS) throw new HttpError(400, "Group is required");
       const cwd = body.cwd;
-      return write(res, () => create({ cwd, group }), async () => {}, (id: string) => ({ id }));
+      return write(res, () => create({ cwd, group }), { accepted: (id: string) => ({ id }) });
     }
     if (path === "/api/undo" && deps.undo) {
       const undo = deps.undo;
       if (typeof body.token !== "string" || !body.token || body.token.length > TOKEN_CHARS) throw new HttpError(400, "Invalid token");
       const take = takeUndo(body.token);
       let applied: SessionUndo | undefined;
-      return write(res, () => undo(() => (applied = take())), async () => {}, () => ({ sessionId: applied!.sessionId, label: applied!.label }), true);
+      return write(res, () => undo(() => (applied = take())), { accepted: () => ({ sessionId: applied!.sessionId, label: applied!.label }), definite: true });
     }
-    if (!sessionRoute?.[2] || sessionRoute[2] === "conversation" || sessionRoute[2] === "models" || sessionRoute[2] === "site") throw new HttpError(404, "Not found");
-    const session = findSession(sessionRoute[1]!);
+    if (!action || action === "conversation" || action === "models" || action === "site") throw new HttpError(404, "Not found");
+    const session = findSession(sessionId!);
+    const touch = () => deps.touch(session.id);
 
-    if (sessionRoute[2] === "diff") {
+    if (action === "diff") {
       if (url.search || Object.keys(body).length !== 1 || typeof body.token !== "string") throw new HttpError(400, "Expected a handoff token only");
       const { token } = boundEvidence(session, "file", body.token);
       let patch: string;
@@ -410,25 +409,22 @@ export function createWebServer(deps: WebServerDeps): WebServer {
       return json(res, 200, { patch });
     }
 
-    if (sessionRoute[2] === "resume" && deps.resume) {
+    if (action === "resume" && deps.resume) {
       const resume = deps.resume;
       const shownPi = typeof body.piSessionId === "string" ? body.piSessionId : undefined;
       if ((session.status !== "stopped" && session.status !== "error") || session.piSessionId !== shownPi) throw new HttpError(409, "Session changed; reload the page");
       // The lifecycle re-checks the latest row before it stops anything, so a second tap cannot kill the restarted session.
-      return write(res, () => resume(session.id, { piSessionId: shownPi }), () => deps.touch(session.id));
+      return write(res, () => resume(session.id, { piSessionId: shownPi }), { after: touch });
     }
 
-    if (sessionRoute[2] === "archive" || sessionRoute[2] === "backlog" || sessionRoute[2] === "restore") {
+    if (action === "archive" || action === "backlog" || action === "restore") {
       if (!deps.lifecycle) throw new HttpError(404, "Not found");
       const lifecycle = deps.lifecycle;
-      if (body.piSessionId !== undefined && typeof body.piSessionId !== "string") throw new HttpError(400, "Invalid target");
       const expected: LifecycleTarget = {
-        piSessionId: body.piSessionId as string | undefined,
+        piSessionId: expectedPi(session, body),
         ...(body.bucket === "backlog" || body.bucket === "archived" ? { bucket: body.bucket } : {}),
         ...(body.closure === "done" || body.closure === "abandoned" ? { closure: body.closure } : {}),
       };
-      if (session.piSessionId !== expected.piSessionId) throw new HttpError(409, "Session changed; reload the page");
-      const action = sessionRoute[2];
       // Archive and Backlog act from the lifecycle the page displayed; a change made elsewhere since then rejects.
       const section = body.section === "active" || body.section === "backlog" ? body.section : undefined;
       if (action === "archive") {
@@ -438,28 +434,25 @@ export function createWebServer(deps: WebServerDeps): WebServer {
         if (!section) throw new HttpError(400, "Invalid target");
         const closure = body.closure as SessionClosure | undefined;
         const label = closure ? `Archived · ${CLOSURE_WORDS[closure]}` : "Archived";
-        return write(res, () => lifecycle.archive(session.id, closure, { piSessionId: expected.piSessionId, section }), async () => {}, undoable("lifecycle", session, label));
+        return write(res, () => lifecycle.archive(session.id, closure, { piSessionId: expected.piSessionId, section }), { accepted: undoable("lifecycle", session, label) });
       }
       if (action === "backlog") {
         if (section !== "active") throw new HttpError(400, "Invalid target");
-        return write(res, () => lifecycle.backlog(session.id, { piSessionId: expected.piSessionId, section }), async () => {}, undoable("lifecycle", session, "Backlog"));
+        return write(res, () => lifecycle.backlog(session.id, { piSessionId: expected.piSessionId, section }), { accepted: undoable("lifecycle", session, "Backlog") });
       }
       // Restore needs the bucket it undoes, so it cannot erase a newer decision.
       if (!expected.bucket) throw new HttpError(400, "Invalid target");
-      return write(res, () => lifecycle.restore(session.id, expected), async () => {}, undoable("lifecycle", session, expected.closure ? "Reopened" : "Active"));
+      return write(res, () => lifecycle.restore(session.id, expected), { accepted: undoable("lifecycle", session, expected.closure ? "Reopened" : "Active") });
     }
 
-    if (sessionRoute[2] === "restart" || sessionRoute[2] === "fork" || sessionRoute[2] === "rename" || sessionRoute[2] === "group" || sessionRoute[2] === "delete") {
-      const action = sessionRoute[2];
-      if (body.piSessionId !== undefined && typeof body.piSessionId !== "string") throw new HttpError(400, "Invalid target");
-      const expected = { piSessionId: body.piSessionId as string | undefined };
-      if (session.piSessionId !== expected.piSessionId) throw new HttpError(409, "Session changed; reload the page");
+    if (action === "restart" || action === "fork" || action === "rename" || action === "group" || action === "delete") {
+      const expected = { piSessionId: expectedPi(session, body) };
       if (action === "restart" && deps.restart) {
         const restart = deps.restart;
         if (body.mode !== "resume" && body.mode !== "new") throw new HttpError(400, "Invalid mode");
         refuse(session, "restart");
         const mode = body.mode;
-        return write(res, () => restart(session.id, mode, expected), () => deps.touch(session.id), undefined, true);
+        return write(res, () => restart(session.id, mode, expected), { after: touch, definite: true });
       }
       if (action === "fork" && deps.fork) {
         const fork = deps.fork;
@@ -467,20 +460,21 @@ export function createWebServer(deps: WebServerDeps): WebServer {
         if (body.compact !== undefined && typeof body.compact !== "boolean") throw new HttpError(400, "Invalid fork");
         const compact = body.compact === true;
         refuse(session, compact ? "fork-compact" : "fork");
-        return write(res, () => fork(session.id, { ...(group ? { group } : {}), ...(compact ? { compact } : {}) }, expected), async () => {},
-          (created: { id: string; note?: string }) => ({ id: created.id, ...(created.note ? { note: boundedText(created.note, 240) } : {}) }), true);
+        return write(res, () => fork(session.id, { ...(group ? { group } : {}), ...(compact ? { compact } : {}) }, expected), {
+          accepted: (created: { id: string; note?: string }) => ({ id: created.id, ...(created.note ? { note: boundedText(created.note, 240) } : {}) }), definite: true,
+        });
       }
       if (action === "rename" && deps.rename) {
         const rename = deps.rename;
         const title = oneLine(body.title, TITLE_CHARS, "Name must be one nonblank line of at most 120 characters");
         refuse(session, "rename");
-        return write(res, () => rename(session.id, title, expected), () => deps.touch(session.id));
+        return write(res, () => rename(session.id, title, expected), { after: touch });
       }
       if (action === "group" && deps.moveGroup) {
         const moveGroup = deps.moveGroup;
         const group = oneLine(body.group, GROUP_CHARS, "Group must be one nonblank line of at most 120 characters");
         refuse(session, "move-group");
-        return write(res, () => moveGroup(session.id, group, expected), async () => {}, undoable("group", session, `Group ${group}`), true);
+        return write(res, () => moveGroup(session.id, group, expected), { accepted: undoable("group", session, `Group ${group}`), definite: true });
       }
       if (action === "delete" && deps.deleteSession) {
         const remove = deps.deleteSession;
@@ -489,71 +483,82 @@ export function createWebServer(deps: WebServerDeps): WebServer {
         refuse(session, "delete");
         // The title the user confirmed, in the page's own display form; a renamed session needs a new confirmation.
         if (displayTitle(session) !== title) throw new HttpError(409, "Session changed; reload the page");
-        return write(res, () => remove(session.id, title, expected), async () => {}, undefined, true);
+        return write(res, () => remove(session.id, title, expected), { definite: true });
       }
       throw new HttpError(404, "Not found");
     }
 
-    if (sessionRoute[2] === "open") {
-      if (body.piSessionId !== undefined && typeof body.piSessionId !== "string") throw new HttpError(400, "Invalid target");
-      const expected = { piSessionId: body.piSessionId as string | undefined };
-      if (session.piSessionId !== expected.piSessionId) throw new HttpError(409, "Session changed; reload the page");
-      return write(res, () => deps.open(session.id, expected), async () => {}, undefined, true);
+    if (action === "open") {
+      const expected = { piSessionId: expectedPi(session, body) };
+      return write(res, () => deps.open(session.id, expected), { definite: true });
     }
 
-    if (sessionRoute[2] === "read") {
+    if (action === "read") {
       const shownRequest = typeof body.requestId === "string" ? body.requestId : undefined;
       const shownPi = typeof body.piSessionId === "string" ? body.piSessionId : undefined;
       // An old card must not dismiss a newer request or another conversation.
       if (session.piSessionId !== shownPi || visibleAttention(session)?.requestId !== shownRequest) throw new HttpError(409, "Request changed; reload the page");
       refuse(session, "mark-read");
       // An explicit Mark read: it records the request shown, or none, never one inferred later.
-      return write(res, () => deps.acknowledge(session.id, shownRequest, true, { piSessionId: shownPi }), async () => {}, undoable("read", session, "Marked read"));
+      return write(res, () => deps.acknowledge(session.id, shownRequest, true, { piSessionId: shownPi }), { accepted: undoable("read", session, "Marked read") });
     }
 
     const target = boundTarget(session, body);
-    if (sessionRoute[2] === "next") {
+    if (action === "next") {
       const skill = typeof body.skill === "string" ? body.skill : "";
       const state = await deps.loadState(target);
       const refusal = nextSkillRefusal(state);
       if (refusal) throw new HttpError(409, refusal);
       // Recomputed from fresh state: the page may show a step that has since moved on.
       if (advanceSkill(session, state) !== skill || !skill) throw new HttpError(409, "Next step changed; reload the page");
-      return write(res, () => deps.sendMessage(target, `/skill:${skill}`, "send"), () => deps.touch(session.id));
+      return write(res, () => deps.sendMessage(target, `/skill:${skill}`, "send"), { after: touch });
     }
-    if (sessionRoute[2] === "shortcut") {
+    if (action === "shortcut") {
       if (!deps.runShortcut) throw new HttpError(404, "Not found");
       if (typeof body.index !== "number" || typeof body.send !== "string") throw new HttpError(400, "Invalid shortcut");
       const shortcut = deps.shortcuts?.[body.index];
       if (!shortcut || shortcut.send !== body.send) throw new HttpError(409, "Shortcut changed; reload the page");
       const run = deps.runShortcut;
-      return write(res, () => run(target, shortcut.key, shortcut.send), () => deps.touch(session.id));
+      return write(res, () => run(target, shortcut.key, shortcut.send), { after: touch });
     }
-    if (sessionRoute[2] === "stop" && deps.stop) {
+    if (action === "stop" && deps.stop) {
       const stop = deps.stop;
-      return write(res, () => stop(target), () => deps.touch(session.id));
+      return write(res, () => stop(target), { after: touch });
     }
-    if (sessionRoute[2] === "model" && deps.setModel) {
+    if (action === "model" && deps.setModel) {
       const setModel = deps.setModel;
       const request = parseInteractionRequest({ ...target, version: 1, id: randomUUID(), kind: "set-model", provider: body.provider, model: body.model, ...(body.thinking === undefined ? {} : { thinking: body.thinking }) });
       if (request?.kind !== "set-model") throw new HttpError(400, "Invalid model");
       const choice = { provider: request.provider, model: request.model, ...(request.thinking ? { thinking: request.thinking } : {}) };
-      return write(res, () => setModel(target, choice), () => deps.touch(session.id));
+      return write(res, () => setModel(target, choice), { after: touch });
     }
-    if (sessionRoute[2] !== "answer" && sessionRoute[2] !== "reply") throw new HttpError(404, "Not found");
+    if (action !== "answer" && action !== "reply") throw new HttpError(404, "Not found");
     const envelope = { ...target, version: 1, id: randomUUID() };
-    if (sessionRoute[2] === "answer") {
+    if (action === "answer") {
       const request = parseInteractionRequest({ ...envelope, kind: "submit-answer", toolCallId: body.toolCallId, answers: body.answers });
       if (request?.kind !== "submit-answer") throw new HttpError(400, "Invalid answer");
       const requestId = typeof body.requestId === "string" ? body.requestId : undefined;
-      return write(res, () => deps.submitAnswer(target, request.toolCallId, request.answers), async () => {
+      return write(res, () => deps.submitAnswer(target, request.toolCallId, request.answers), { after: async () => {
         if (requestId) await deps.acknowledge(session.id, requestId, true, { piSessionId: target.piSessionId });
-        await deps.touch(session.id);
-      });
+        await touch();
+      } });
     }
     const request = parseInteractionRequest({ ...envelope, kind: "send-message", text: body.text, delivery: body.delivery });
     if (request?.kind !== "send-message") throw new HttpError(400, "Invalid reply");
-    return write(res, () => deps.sendMessage(target, request.text, request.delivery), () => deps.touch(session.id));
+    return write(res, () => deps.sendMessage(target, request.text, request.delivery), { after: touch });
+  };
+
+  /** An older page of the displayed branch. */
+  const olderPage = async (target: InteractionTarget, cursor: { before: string; branchId: string }) => {
+    let page: ConversationRead;
+    try { page = await deps.loadConversation(target, cursor); }
+    catch (error) {
+      const message = error instanceof Error ? error.message : "Session interaction unavailable";
+      // 409 only when the cursor left the session's branch: the page then drops its history and reloads.
+      // A read that merely failed must leave the history the reader loaded.
+      throw new HttpError(CURSOR_GONE.test(message) ? 409 : 503, message);
+    }
+    return conversationPage(page);
   };
 
   /** The palette entry's reason, as the route's refusal: one list decides both. */
