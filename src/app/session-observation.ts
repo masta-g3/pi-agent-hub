@@ -70,6 +70,7 @@ function observation(session: ManagedSession, result: TmuxPresenceResult, heartb
     presence: result.presence,
     ...(result.error ? { error: result.error } : {}),
     ...(result.exitStatus !== undefined ? { exitStatus: result.exitStatus } : {}),
+    ...(result.attentionOption !== undefined ? { attentionOption: result.attentionOption } : {}),
     ...(heartbeat ? { heartbeat } : {}),
   };
 }

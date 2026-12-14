@@ -43,6 +43,8 @@ export class SessionsController {
   private statusEvidence = new Map<string, { fingerprint: string; evidence: RuntimeStatusEvidence }>();
   /** Why the last tick's tmux query failed; rows keep their state meanwhile, so the refresh loop reports it. */
   private tmuxFailure: string | undefined;
+  /** Each present session's `@pi_hub_needs` from the last tick; `undefined` when that tick's tmux query failed. */
+  private attentionOptions: ReadonlyMap<string, string> | undefined;
   /** The tmux target and Pi conversation each session's cached live metadata came from. */
   private metadataSources = new Map<string, { tmuxSession: string; piSessionId?: string }>();
   /** Rows with live metadata and their ordered visible rows, rebuilt only after the registry, metadata or filter changes. */
@@ -71,6 +73,9 @@ export class SessionsController {
       ? { presenceSnapshot: this.presenceSnapshot }
       : { presence: this.presence });
     this.tmuxFailure = [...observations.values()].find((observation) => observation.presence === "unknown")?.error;
+    this.attentionOptions = ![...observations.values()].some((observation) => observation.presence === "unknown")
+      ? new Map([...observations.values()].flatMap((observation) => observation.attentionOption !== undefined ? [[observation.tmuxSession, observation.attentionOption] as const] : []))
+      : undefined;
 
     // Pi can switch conversations inside the same tmux session. Confirm the new
     // conversation and bridge before taking the registry lock, never from a heartbeat alone.
@@ -185,6 +190,11 @@ export class SessionsController {
   /** The last tick's tmux query error, if it failed; `undefined` after a tick that reached tmux. */
   get observationFailure(): string | undefined {
     return this.tmuxFailure;
+  }
+
+  /** The last tick's observed attention count options by tmux session; `undefined` when presence was unknown. */
+  get observedAttentionOptions(): ReadonlyMap<string, string> | undefined {
+    return this.attentionOptions;
   }
 
   snapshot(): SessionsSnapshot {
