@@ -160,7 +160,7 @@ for (const width of [120, 160]) {
     const controller = new SessionsController({ version: 1, sessions: fleet(30) });
     const view = new SessionsView(controller, () => {}, { terminalRows: () => 35, now: () => NOW });
     const rendered = view.render(width);
-    const state = view as unknown as Pick<SessionsLayout, "rowTargets" | "listStartX">;
+    const state = (view as unknown as { hits: SessionsLayout }).hits;
     assert.equal(state.rowTargets.filter((target) => target?.kind === "session").length, 30);
     const row = state.rowTargets.findIndex((target) => target?.kind === "session" && target.id === "s10");
     assert.ok(row >= 0);

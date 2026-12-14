@@ -2893,17 +2893,18 @@
   - tidy-003
   completed_at: '2026-12-14'
 - id: tidy-006
-  status: pending
+  status: done
   title: Sessions view
   subtitle: Simplify view actions and selection
   description: SessionsView uses one action runner, one header selection field, one
     dialog dispatch map and one hit-map, with identical keys and output.
   priority: 2
   created_at: '2026-12-14'
-  plan_file: agent-work/plans/tidy-006.md
+  plan_file: agent-work/history/20261214_tidy-006_sessions_view.md
   depends_on:
   - tidy-002
   - tidy-004
+  completed_at: '2026-12-14'
 - id: tidy-007
   status: done
   title: Web tidy

@@ -1,7 +1,8 @@
 import { glyphs } from "./glyphs.js";
 import { Key, matchesKey } from "@earendil-works/pi-tui";
 import { NARROW_LAYOUT_MAX_WIDTH, clampScroll, renderDialog, windowStart, wrapWords } from "./layout.js";
-import { errorMessage, isPromise, type DialogContext, type SessionsViewActions } from "./dialog.js";
+import { errorMessage } from "../core/atomic-json.js";
+import { isPromise, type DialogContext, type SessionsViewActions } from "./dialog.js";
 import { parseAutomaticTheme, stripAnsi, styleToken, type SessionsTheme } from "./theme.js";
 import { ENTER, RIGHT, footerHits, type DialogHit } from "./dialog-mouse.js";
 

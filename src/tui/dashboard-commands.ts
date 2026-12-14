@@ -903,10 +903,6 @@ function mainCapability(name: keyof DashboardCommandCapabilities, reason: string
   };
 }
 
-function liveCapability(name: keyof DashboardCommandCapabilities, reason: string): ActionSpec["available"] {
-  return (session, input) => !isLive(session) ? disabled("session is not live") : input.capabilities?.[name] === true ? enabled() : disabled(reason);
-}
-
 function liveMainCapability(name: keyof DashboardCommandCapabilities, reason: string): ActionSpec["available"] {
   return (session, input) => {
     const main = mainAvailability(session);
@@ -919,7 +915,7 @@ function isLive(session: RuntimeSession): boolean {
 }
 
 /** A failed launch whose pane the wrapper kept: Open attaches to read it, and only Restart replaces it. */
-export function hasKeptPane(session: RuntimeSession): boolean {
+function hasKeptPane(session: RuntimeSession): boolean {
   return session.status === "error" && session.statusEvidence?.tmux.exitStatus !== undefined;
 }
 

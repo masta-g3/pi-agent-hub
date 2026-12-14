@@ -2,14 +2,14 @@ import { sessionSection, type SessionSection } from "../core/session-bucket.js";
 import { createSessionTreeIndex, isSubagentSession, type SessionTreeIndex } from "../core/session-tree.js";
 import type { RuntimeSession } from "../core/types.js";
 
-export const ARCHIVED_PARENT_PREVIEW_LIMIT = 5;
+const ARCHIVED_PARENT_PREVIEW_LIMIT = 5;
 
-export interface EffectiveSessionLifecycle {
+interface EffectiveSessionLifecycle {
   section: SessionSection;
   bucketChangedAt?: number;
 }
 
-export interface ArchiveSectionResult<T> {
+interface ArchiveSectionResult<T> {
   rows: T[];
   hiddenParents: number;
   showDisclosure: boolean;
