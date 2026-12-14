@@ -6,22 +6,11 @@ import { join } from "node:path";
 import { heartbeatPath } from "../src/core/paths.js";
 import { applyComputedStatus, computeStatus, HEARTBEAT_STALE_MS, markAcknowledged, readHeartbeat } from "../src/core/status.js";
 import type { ManagedSession, Heartbeat } from "../src/core/types.js";
+import { managedSession, overrideEnv } from "./helpers.js";
 
 const now = 1_000_000;
 
-function session(overrides: Partial<ManagedSession> = {}): ManagedSession {
-  return {
-    id: "s1",
-    title: "api",
-    cwd: "/tmp/api",
-    group: "default",
-    tmuxSession: "pi-agent-hub-s1",
-    status: "running",
-    createdAt: 1,
-    updatedAt: 1,
-    ...overrides,
-  };
-}
+const session = (overrides: Partial<ManagedSession> = {}) => managedSession("s1", { title: "api", cwd: "/tmp/api", status: "running", ...overrides });
 
 function heartbeat(overrides: Partial<Heartbeat> = {}): Heartbeat {
   return {
@@ -36,16 +25,14 @@ function heartbeat(overrides: Partial<Heartbeat> = {}): Heartbeat {
 
 test("malformed heartbeat is treated as missing", async () => {
   const root = await mkdtemp(join(tmpdir(), "pi-agent-hub-heartbeat-"));
-  const previous = process.env.PI_AGENT_HUB_DIR;
-  process.env.PI_AGENT_HUB_DIR = root;
+  const restore = overrideEnv({ PI_AGENT_HUB_DIR: root });
   try {
     const path = heartbeatPath("broken");
     await mkdir(join(root, "heartbeats"));
     await writeFile(path, "", "utf8");
     assert.equal(await readHeartbeat("broken"), undefined);
   } finally {
-    if (previous === undefined) delete process.env.PI_AGENT_HUB_DIR;
-    else process.env.PI_AGENT_HUB_DIR = previous;
+    restore();
     await rm(root, { recursive: true, force: true });
   }
 });

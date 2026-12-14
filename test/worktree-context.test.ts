@@ -2,21 +2,11 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { WORKTREE_GUIDANCE_MAX_LENGTH, renderWorktreeGuidance } from "../src/core/worktree-context.js";
 import type { ManagedSession, ManagedWorktree } from "../src/core/types.js";
+import { managedSession } from "./helpers.js";
 
 function session(worktrees?: ManagedWorktree[], overrides: Partial<ManagedSession> = {}): ManagedSession {
-  return {
-    id: "session-1",
-    title: "feature",
-    cwd: worktrees?.[0]?.path ?? "/repo/api",
-    group: "default",
-    tmuxSession: "pi-agent-hub-session",
-    status: "starting",
-    createdAt: 1,
-    updatedAt: 1,
-    worktreeOwnedByHub: Boolean(worktrees),
-    worktrees,
-    ...overrides,
-  };
+  return managedSession("session-1", { title: "feature", cwd: worktrees?.[0]?.path ?? "/repo/api", tmuxSession: "pi-agent-hub-session", status: "starting",
+    worktreeOwnedByHub: Boolean(worktrees), worktrees, ...overrides });
 }
 
 const primary: ManagedWorktree = {

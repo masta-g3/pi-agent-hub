@@ -8,20 +8,9 @@ import { spawnSync } from "node:child_process";
 import { explainSession, resolveSessionId } from "../src/app/explain-session.js";
 import type { ManagedSession, SessionsRegistry } from "../src/core/types.js";
 import type { SessionObservation } from "../src/app/session-observation.js";
+import { managedSession } from "./helpers.js";
 
-function session(id: string, overrides: Partial<ManagedSession> = {}): ManagedSession {
-  return {
-    id,
-    title: id,
-    cwd: `/tmp/${id}`,
-    group: "default",
-    tmuxSession: `pi-agent-hub-${id}`,
-    status: "waiting",
-    createdAt: 1,
-    updatedAt: 1,
-    ...overrides,
-  };
-}
+const session = (id: string, overrides: Partial<ManagedSession> = {}) => managedSession(id, { status: "waiting", ...overrides });
 
 test("session lookup prefers exact ids and accepts only unique prefixes", () => {
   const sessions = [session("abc"), session("abc-long"), session("def")];

@@ -1,11 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { applySessionUndo, sessionUndo } from "../src/core/session-undo.js";
-import type { ManagedSession } from "../src/core/types.js";
-
-function session(id: string, overrides: Partial<ManagedSession> = {}): ManagedSession {
-  return { id, title: id, cwd: `/tmp/${id}`, group: "default", tmuxSession: `pi-agent-hub-${id}`, status: "idle", createdAt: 1, updatedAt: 1, ...overrides };
-}
+import { managedSession as session } from "./helpers.js";
 
 test("lifecycle undo restores parent and subagent buckets and closure only", () => {
   const before = [

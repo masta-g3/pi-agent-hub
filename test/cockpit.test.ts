@@ -59,7 +59,7 @@ test("project cockpit classifies independent state axes without promotion", () =
 
   const acknowledged = buildRenderModel({ sessions: cockpitFleet().map((row) => row.id === "docs" ? { ...row, acknowledgedAt: COCKPIT_NOW } : row), width: 100, now: COCKPIT_NOW });
   assert.equal(tierOf(acknowledged, "docs"), "quiet");
-  assert.equal(rowOf(acknowledged, "docs")?.needsAttention, false);
+  assert.equal(rowOf(acknowledged, "docs")?.attention, undefined);
 });
 
 test("status view leaves the quiet cue to its tier heading while repo grouping keeps it", () => {

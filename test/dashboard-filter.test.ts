@@ -3,20 +3,10 @@ import assert from "node:assert/strict";
 import { dashboardFilterFromState, dashboardFilterState, parseDashboardFilter, serializeDashboardFilter, matchesDashboardFilter, type DashboardFilter } from "../src/core/dashboard-filter.js";
 import { createSessionTreeIndex, orderedSessionRows } from "../src/core/session-tree.js";
 import type { RuntimeSession } from "../src/core/types.js";
+import { managedSession } from "./helpers.js";
 
 function session(id: string, bucket?: "backlog" | "archived", parentId?: string): RuntimeSession {
-  return {
-    id,
-    title: id,
-    cwd: `/tmp/${id}`,
-    group: "default",
-    tmuxSession: `pi-agent-hub-${id}`,
-    status: "idle",
-    createdAt: 1,
-    updatedAt: 1,
-    ...(bucket ? { bucket } : {}),
-    ...(parentId ? { parentId, kind: "subagent" as const } : {}),
-  };
+  return managedSession(id, { ...(bucket ? { bucket } : {}), ...(parentId ? { parentId, kind: "subagent" as const } : {}) });
 }
 
 const all = new Set(["active", "backlog", "archived"] as const);

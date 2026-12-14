@@ -1,23 +1,15 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { visibleWidth } from "@earendil-works/pi-tui";
-import { boardLaneRows, buildDashboardProjection, buildRenderModel, needsYouOwners, otherRequestCounts, retainSelectionAfterRefresh, type BuildRenderModelInput } from "../src/tui/render-model.js";
+import { buildDashboardProjection, buildRenderModel, needsYouOwners, otherRequestCounts, type BuildRenderModelInput } from "../src/tui/render-model.js";
 import { buildDashboardCommands, selectWorkspaceCommands } from "../src/tui/dashboard-commands.js";
 import { renderSessions, workflowStepMarker } from "../src/tui/layout.js";
 import { darkTheme, lightTheme, stripAnsi, styleToken } from "../src/tui/theme.js";
 import type { ManagedSession, RuntimeSession, SessionStatus } from "../src/core/types.js";
+import { managedSession } from "./helpers.js";
 
 function session(id: string, group: string, status: SessionStatus, title = id): ManagedSession {
-  return {
-    id,
-    title,
-    cwd: `/tmp/${title}`,
-    group,
-    tmuxSession: `pi-agent-hub-${id}`,
-    status,
-    createdAt: 1,
-    updatedAt: 1,
-  };
+  return managedSession(id, { title, cwd: `/tmp/${title}`, group, status });
 }
 
 function modelRows(model: ReturnType<typeof buildRenderModel>) {
@@ -59,7 +51,7 @@ test("new-user coaching teaches the real empty tiers and daily-loop footer", () 
       sessions: [], width,
       cockpitOnboarding: { cohort: "new", phase: "learning" },
     });
-    assert.deepEqual(model.sections.map((section) => section.title), ["NEEDS YOU", "HEALTH", "NEW", "ACTIVE", "QUIET"]);
+    assert.deepEqual(model.sections.map((section) => section.title), ["FOR YOU", "HEALTH", "NEW", "WORKING", "RESTING"]);
     assert.equal(model.guidance.coach, true);
     assert.match(model.footer, /\] Next request · p Reply · : All actions/);
     const rendered = renderSessions(model, darkTheme);
@@ -763,11 +755,9 @@ test("sessions without workflow render no rail", () => {
 test("archived open rows pair the base step with its positional marker instead of the workflow rail", () => {
   const day = 24 * 60 * 60 * 1000;
   const archived = { ...session("a", "default", "stopped"), bucket: "archived" as const, bucketChangedAt: 100, lastActivityAt: 100 + day, workflow: { ...WORKFLOW, activeMode: { id: "fix", short: "FX" } } };
-  const model = buildRenderModel({ sessions: [archived, session("b", "default", "running")], selectedId: "a", width: 110, now: 100 + 2 * day });
   const row = renderSessions(buildRenderModel({ sessions: [archived, session("b", "default", "running")], selectedSection: "archived", width: 110, now: 100 + 2 * day })).lines.map(stripAnsi).find((line) => line.includes("[default] a"));
   assert.match(row ?? "", /\[default\] a\s+EX ◉ · 2d/);
   assert.doesNotMatch(row ?? "", /\[exp|PL|FX|─/);
-  assert.equal(model.selected?.archiveRetentionIn, "5d");
 });
 
 const ARCHIVE_DAY = 24 * 60 * 60 * 1000;
@@ -911,9 +901,6 @@ test("archive labels remain width-safe at sidebar widths and show retention elig
     assert.doesNotMatch(lines.map(stripAnsi).join("\n"), /\[exp/);
     for (const line of lines) assert.ok(visibleWidth(line) <= width, `${width}: ${line}`);
   }
-  const expired = { ...session("expired", "default", "stopped"), bucket: "archived" as const, bucketChangedAt: 0 };
-  const almostEligible = buildRenderModel({ sessions: [expired], selectedId: "expired", width: 100, now: 7 * day - 30_000 });
-  assert.equal(almostEligible.selected?.archiveRetentionIn, "<1m");
 });
 
 test("workflow rail stays width-safe at narrow and wide sizes", () => {
@@ -955,9 +942,6 @@ test("board projection omits orphan and cyclic subagent rows from every lane", (
   const cycleA = { ...session("cycle-a", "cycles", "idle"), kind: "subagent" as const, parentId: "cycle-b" };
   const cycleB = { ...session("cycle-b", "cycles", "idle"), kind: "subagent" as const, parentId: "cycle-a" };
   const rows = [parent, orphan, cycleA, cycleB];
-
-  const lanes = boardLaneRows(rows, rows, { revealAll: true });
-  assert.deepEqual(lanes.map((lane) => [lane.key, lane.rows.map((row) => row.id)]), [["execute", ["parent"]]]);
 
   const model = buildRenderModel({ sessions: rows, grouping: "stage", width: 80, expandedBoardParentIds: new Set(["parent"]) });
   assert.deepEqual(model.sections.flatMap((section) => section.groups.flatMap((group) => group.sessions.map((row) => row.id))), ["parent"]);
@@ -1375,10 +1359,7 @@ test("grouping order and status counts", () => {
     sessions: [session("b", "work", "idle"), session("a", "default", "waiting"), session("e", "default", "error")],
     width: 120,
   });
-  assert.deepEqual(model.sections.map((section) => [section.key, section.statusCounts]), [
-    ["health", { running: 0, waiting: 0, idle: 0, error: 1, stopped: 0 }],
-    ["quiet", { running: 0, waiting: 1, idle: 1, error: 0, stopped: 0 }],
-  ]);
+  assert.deepEqual(model.sections.map((section) => section.key), ["health", "quiet"]);
   const rendered = renderSessions(model).lines.map(stripAnsi).join("\n");
   assert.match(rendered, /HEALTH[\s\S]*× e {3}default[\s\S]*RESTING[\s\S]*◐ a {3}default[\s\S]*○ b {3}work/);
   assert.doesNotMatch(rendered, /1 waiting · 1 error/);
@@ -1396,8 +1377,8 @@ test("rows sort across groups without inferring attention from waiting", () => {
   const rows = modelRows(model);
   // A turn that ended after an earlier read is unread again: it sorts with the other waiting rows.
   assert.deepEqual(rows.map((row) => row.id), ["work-waiting", "z-waiting", "default-waiting", "default-idle"]);
-  assert.equal(rows.find((row) => row.id === "default-waiting")?.needsAttention, false);
-  assert.equal(rows.find((row) => row.id === "work-waiting")?.needsAttention, false);
+  assert.equal(rows.find((row) => row.id === "default-waiting")?.attention, undefined);
+  assert.equal(rows.find((row) => row.id === "work-waiting")?.attention, undefined);
 
   const rendered = renderSessions(buildRenderModel({ sessions, width: 40 })).lines.map(stripAnsi).join("\\n");
   assert.match(rendered, /RESTING/);
@@ -1415,7 +1396,6 @@ test("cockpit flattens groups into row tags and keeps Archived chronological", (
   assert.deepEqual(model.sections.map((section) => [section.key, section.groups.map((group) => group.name)]), [["quiet", [""]], ["archived", [""]]]);
   assert.deepEqual(model.sections[1]?.groups[0]?.sessions.map((row) => row.id), ["archive-new", "archive-old"]);
   assert.equal(model.selected?.archivedAge, "1d");
-  assert.equal(model.selected?.archiveRetentionIn, "6d");
   assert.match(model.footer, /: All actions/);
 
   const rendered = renderSessions(model).lines.map(stripAnsi).join("\n");
@@ -1575,9 +1555,6 @@ test("top summary shows visible totals while the filter bar owns filter text", (
     filter: "doc",
   });
 
-  assert.equal(model.summary.total, 3);
-  assert.equal(model.summary.visibleTotal, 1);
-  assert.deepEqual(model.summary.statusCounts, { running: 0, waiting: 1, idle: 0, error: 0, stopped: 0 });
   const rendered = renderSessions(model).lines.map(stripAnsi);
   assert.match(rendered[0] ?? "", /FLEET.*1\/3 sessions/);
   assert.doesNotMatch(rendered[0] ?? "", /filter:|doc/);
@@ -2003,13 +1980,6 @@ test("filter with zero matches renders no-match state beside recovery controls",
 test("starting displays and counts as running", () => {
   const model = buildRenderModel({ sessions: [session("a", "default", "starting")], width: 100 });
   assert.equal(model.selected?.displayStatus, "running");
-  assert.deepEqual(model.summary.statusCounts, { running: 1, waiting: 0, idle: 0, error: 0, stopped: 0 });
-});
-
-test("selection retention chooses next sibling without jumping groups", () => {
-  const previous = [session("a", "default", "idle"), session("b", "default", "idle"), session("c", "work", "idle")];
-  const next = [session("a", "default", "idle"), session("c", "work", "idle")];
-  assert.equal(retainSelectionAfterRefresh(previous, next, "b"), "a");
 });
 
 test("subagent rows render directly under their parent", () => {
@@ -2140,7 +2110,6 @@ test("attention newer than acknowledgement remains visible until read", () => {
       const rendered = modelRows(buildRenderModel({ sessions: [row], width: 120 }))[0]!;
       const unread = acknowledgedAt === undefined || acknowledgedAt < 100;
       assert.equal(rendered.cockpitTier, unread ? "needs-you" : "quiet");
-      assert.equal(rendered.needsAttention, unread);
       assert.equal(rendered.attention?.kind, unread ? "question" : undefined);
     }
   }
