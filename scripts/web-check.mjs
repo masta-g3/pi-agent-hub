@@ -1330,8 +1330,7 @@ check("Archive asks for an outcome in the palette, posts once and offers Restore
 
 check("an Archive choice never reaches a replaced conversation", async (page) => {
   reset([session("a")]);
-  await open(page, "/#/s/a");
-  await reply(page).waitFor();
+  await openSession(page, "a");
   await page.keyboard.press("A");
   await palItem(page, "Abandoned").waitFor();
   // A poll while choosing keeps the choice; a new conversation ends it.
@@ -1616,6 +1615,11 @@ const turnWith = (page, text) => page.locator(".turn", { hasText: text });
 async function scrollTo(page, top) {
   await page.evaluate((y) => window.scrollTo(0, y), top);
   await page.waitForTimeout(150);
+}
+/** Open a session and wait for its reply box. */
+async function openSession(page, id) {
+  await open(page, `/#/s/${id}`);
+  await reply(page).waitFor();
 }
 async function openChat(page, id = "a") {
   await open(page, `/#/s/${id}`);
@@ -2307,8 +2311,7 @@ check("on a phone the reply area is the box and one key row that never wraps; no
   reset([session("a", { workflow: { ...WORKFLOW, lens: undefined } })]);
   world.skills = [{ name: "plan-md" }, { name: "execute" }, { name: "review" }];
   world.noShortcuts = true;
-  await open(page, "/#/s/a");
-  await reply(page).waitFor();
+  await openSession(page, "a");
   assert.deepEqual((await dockRows(page)).rows, ["reply-field", "composer"]);
   // A request to mark read: Mark read is on the card, the dock keeps its rows.
   change(() => { world.sessions = [session("a", { status: "waiting", workflow: { ...WORKFLOW, lens: undefined }, ...attention("ready", "r1", "Ready") })]; });
@@ -2415,15 +2418,30 @@ const WIDE = { width: 1180, height: 820 };
 const MOD_KEY = process.platform === "darwin" ? "Meta" : "Control";
 const openId = (page) => page.locator('#side .row-main[aria-current="page"] .title').textContent();
 
-/** A desktop browser: wide, with a mouse and no touch. */
-async function desktop(page, fn) {
-  const context = await page.context().browser().newContext({ viewport: WIDE });
-  const wide = await context.newPage();
-  wide.setDefaultTimeout(8_000);
+/** A page in a fresh browser context, closed after `fn`; a page error fails the check. */
+async function withPage(page, options, fn) {
+  const context = await page.context().browser().newContext(options);
+  const fresh = await context.newPage();
+  fresh.setDefaultTimeout(8_000);
   const errors = [];
-  wide.on("pageerror", (error) => errors.push(error.message));
-  try { await fn(wide); assert.deepEqual(errors, [], "page errors"); }
+  fresh.on("pageerror", (error) => errors.push(error.message));
+  try { await fn(fresh); assert.deepEqual(errors, [], "page errors"); }
   finally { await context.close(); }
+}
+
+/** A desktop browser: wide, with a mouse and no touch. */
+const desktop = (page, fn) => withPage(page, { viewport: WIDE }, fn);
+
+/** A screenshot from a fresh context: open `path`, run `show`, let it settle, then write `file` under SHOTS. */
+async function shoot(page, options, path, show, file, settle = 300) {
+  const context = await page.context().browser().newContext(options);
+  const shot = await context.newPage();
+  try {
+    await open(shot, path);
+    await show(shot);
+    await shot.waitForTimeout(settle);
+    await shot.screenshot({ path: join(process.env.SHOTS, file) });
+  } finally { await context.close(); }
 }
 
 check("a wide window keeps the list beside previews and explicit conversations, and a narrow chat stands alone", async (page) => {
@@ -2877,8 +2895,7 @@ check("a marks the shown request read, and does nothing without one", async (pag
     await wide.keyboard.press("a");
     await wide.locator("#app").getByText(/^Accepted/u).waitFor();
     assert.deepEqual(world.calls, ["ack:a:r2"]);
-    await open(wide, "/#/s/b");
-    await reply(wide).waitFor();
+    await openSession(wide, "b");
     await wide.keyboard.press("a");
     await wide.waitForTimeout(300);
     assert.deepEqual(world.calls, ["ack:a:r2"]);
@@ -2917,15 +2934,7 @@ check("Help lists every key in groups on desktop, the controls on touch, and ope
 // ---- look ----
 
 /** A phone in one colour scheme. */
-async function inScheme(page, colorScheme, fn, viewport = VIEWPORT) {
-  const context = await page.context().browser().newContext({ viewport, hasTouch: true, colorScheme });
-  const themed = await context.newPage();
-  themed.setDefaultTimeout(8_000);
-  const errors = [];
-  themed.on("pageerror", (error) => errors.push(error.message));
-  try { await fn(themed); assert.deepEqual(errors, [], "page errors"); }
-  finally { await context.close(); }
-}
+const inScheme = (page, colorScheme, fn, viewport = VIEWPORT) => withPage(page, { viewport, hasTouch: true, colorScheme }, fn);
 const token = (page, name) => page.evaluate((n) => getComputedStyle(document.documentElement).getPropertyValue(n).trim(), name);
 
 /** WCAG contrast of two resolved colours, read back from the browser as `rgb(r, g, b)`. */
@@ -3960,8 +3969,7 @@ check("a micro row opens its subagent without a stamp, and Open parent stamps th
 
 check("a palette session entry and Next select previews; a board card stamps once; an unlisted fork is not stamped", async (page) => {
   reset([session("a", { title: "Auth fix" }), session("b", { title: "Billing" }), session("q", { title: "First ask", status: "waiting", ...attention("ready", "r1", "One") })]);
-  await open(page, "/#/s/a");
-  await reply(page).waitFor();
+  await openSession(page, "a");
   assert.deepEqual(world.opens, [], "a restored URL does not stamp");
   await page.locator(".chat-band").getByRole("button", { name: "Search" }).click();
   await palField(page).fill("bill");
@@ -3984,8 +3992,7 @@ check("a palette session entry and Next select previews; a board card stamps onc
   world.opens = [];
   reset([session("a", { title: "Project Notes" })]);
   await page.setViewportSize(VIEWPORT);
-  await open(page, "/#/s/a");
-  await reply(page).waitFor();
+  await openSession(page, "a");
   stall();
   await page.locator(".chat-band").getByRole("button", { name: "Search" }).click();
   await palItem(page, /^Fork…/u).click();
@@ -4461,8 +4468,7 @@ check("⌘K, : and / open the palette with the open session's actions first, the
   await desktop(page, async (wide) => {
     reset([session("a", { title: "Project Notes", workflow: PAL_WORKFLOW }), session("b", { title: "Other" })]);
     world.skills = [{ name: "review", description: "" }];
-    await open(wide, "/#/s/a");
-    await reply(wide).waitFor();
+    await openSession(wide, "a");
     for (const key of [`${MOD_KEY}+k`, ":", "/"]) {
       await wide.locator("#app .band-name").click();
       await wide.keyboard.press("Escape");
@@ -4499,8 +4505,7 @@ check("the palette's arrows and Enter run an action with its receipt, and an una
   await desktop(page, async (wide) => {
     reset([session("a", { title: "Project Notes", workflow: PAL_WORKFLOW })]);
     world.skills = [{ name: "review", description: "" }];
-    await open(wide, "/#/s/a");
-    await reply(wide).waitFor();
+    await openSession(wide, "a");
     await wide.locator("#app .band-name").click();
     await wide.keyboard.press(`${MOD_KEY}+k`);
     await palItem(wide, /^Reply/u).waitFor();
@@ -4526,8 +4531,7 @@ check("the palette's arrows and Enter run an action with its receipt, and an una
 
 check("a palette session result opens that session, and the search icons open the palette", async (page) => {
   reset([session("a", { title: "Auth fix" }), session("b", { title: "Billing" })]);
-  await open(page, "/#/s/a");
-  await reply(page).waitFor();
+  await openSession(page, "a");
   // The chat band's search icon.
   await page.locator(".chat-band").getByRole("button", { name: "Search" }).click();
   await palField(page).fill("bill");
@@ -4570,8 +4574,7 @@ check("B, A, U, >, a and p act on the open session, do nothing while typing, and
   await desktop(page, async (wide) => {
     reset([session("a", { status: "waiting", workflow: PAL_WORKFLOW, ...attention("ready", "r1", "Plan is ready") })]);
     world.skills = [{ name: "review", description: "" }];
-    await open(wide, "/#/s/a");
-    await reply(wide).waitFor();
+    await openSession(wide, "a");
     // While typing, the keys are text.
     await reply(wide).click();
     await wide.keyboard.type("BAU>a");
@@ -4618,8 +4621,7 @@ const stepField = (page, label) => palette(page).getByLabel(label, { exact: true
 check("Rename… and Move group… are text steps: Enter submits, Esc returns, the typed text never filters, and each shows its receipt", async (page) => {
   await desktop(page, async (wide) => {
     reset([session("a", { title: "Project Notes" }), session("b", { group: "ui" })]);
-    await open(wide, "/#/s/a");
-    await reply(wide).waitFor();
+    await openSession(wide, "a");
     await wide.locator("#app .band-name").click();
     await wide.keyboard.press("R");
     const name = stepField(wide, "New name");
@@ -4694,8 +4696,7 @@ check("Restart… offers two rows, and the summary's slot shows it for a stopped
 check("Fork… opens the new session with its receipt, and a fork-and-compact note shows in it", async (page) => {
   await desktop(page, async (wide) => {
     reset([session("a", { title: "Project Notes", group: "beta" })]);
-    await open(wide, "/#/s/a");
-    await reply(wide).waitFor();
+    await openSession(wide, "a");
     await wide.locator("#app .band-name").click();
     await wide.keyboard.press("f");
     const group = stepField(wide, "Fork into group");
@@ -4707,8 +4708,7 @@ check("Fork… opens the new session with its receipt, and a fork-and-compact no
     await wide.locator(".dock").getByText(/^Accepted · Forked/u).waitFor();
     assert.equal(world.calls.at(-1), "fork:a:beta:false:pi-a");
     // Fork and compact: a later step that failed is named in the receipt, and the new session still opens.
-    await open(wide, "/#/s/a");
-    await reply(wide).waitFor();
+    await openSession(wide, "a");
     world.forkNote = "Forked; compaction did not finish: fork compaction timed out";
     await wide.locator("#app .band-name").click();
     await wide.keyboard.press("F");
@@ -4725,8 +4725,7 @@ check("at 810 and 390, Delete… is the session's last action, under a rule, and
     reset([session("a", { title: "Project Notes", workflow: PAL_WORKFLOW }), session("b")]);
     world.skills = [{ name: "review", description: "" }];
     await page.setViewportSize(viewport);
-    await open(page, "/#/s/a");
-    await reply(page).waitFor();
+    await openSession(page, "a");
     await page.locator(".chat-band").getByRole("button", { name: "Search" }).click();
     await palItem(page, /^Delete…/u).waitFor();
     const facts = await palette(page).locator(".pal-list").evaluate((list) => {
@@ -4756,8 +4755,7 @@ check("at 810 and 390, Delete… is the session's last action, under a rule, and
 check("the palette's fork step sends one request for a double press, a held Enter and a press during the write", async (page) => {
   await desktop(page, async (wide) => {
     reset([session("a", { title: "Project Notes" })]);
-    await open(wide, "/#/s/a");
-    await reply(wide).waitFor();
+    await openSession(wide, "a");
     const forks = () => world.calls.filter((call) => call.startsWith("fork:")).length;
     // A double press on Fork.
     world.hold = null;
@@ -4776,8 +4774,7 @@ check("the palette's fork step sends one request for a double press, a held Ente
     world.hold = undefined;
     await wide.locator("#app .band-name", { hasText: "Fork · Project Notes" }).waitFor();
     // A held Enter in the field: repeats are dropped and the palette closes with the first.
-    await open(wide, "/#/s/a");
-    await reply(wide).waitFor();
+    await openSession(wide, "a");
     await wide.locator("#app .band-name").click();
     await wide.keyboard.press("f");
     await stepField(wide, "Fork into group").waitFor();
@@ -4834,8 +4831,7 @@ check("the direct keys R g r f F d z run the same entries and do nothing while t
   await desktop(page, async (wide) => {
     reset([session("a")]);
     world.undoable = true;
-    await open(wide, "/#/s/a");
-    await reply(wide).waitFor();
+    await openSession(wide, "a");
     await reply(wide).click();
     await wide.keyboard.type("RgrfFdz");
     assert.equal(await reply(wide).inputValue(), "RgrfFdz");
@@ -4894,8 +4890,7 @@ check("the direct keys R g r f F d z run the same entries and do nothing while t
 check("Undo restores an archived session from its receipt, whose Undo key is gone after 8 seconds", async (page) => {
   reset([session("a"), session("b")]);
   world.undoable = true;
-  await open(page, "/#/s/a");
-  await reply(page).waitFor();
+  await openSession(page, "a");
   await page.locator(".chat-band").getByRole("button", { name: "Search" }).click();
   await palItem(page, /^Archive…/u).click();
   await palItem(page, "Done").click();
@@ -4918,8 +4913,7 @@ check("Answer in the palette focuses the preview form without opening chat", asy
   await desktop(page, async (wide) => {
     reset([session("ask", { status: "waiting", ...attention("question", "r1", "Which layout?") }), session("b")]);
     world.pending.set("ask", [QUESTION]);
-    await open(wide, "/#/s/b");
-    await reply(wide).waitFor();
+    await openSession(wide, "b");
     await wide.locator("#app .band-name").click();
     await wide.keyboard.press(`${MOD_KEY}+k`);
     await palField(wide).fill("Session ask");
@@ -4987,8 +4981,7 @@ check("] from chat and the preview's ?N key select the next request in list orde
       session("q2", { title: "Second ask", status: "waiting", ...attention("ready", "r2", "Two") }),
       session("plain", { title: "Plain" }),
     ]);
-    await open(wide, "/#/s/plain");
-    await reply(wide).waitFor();
+    await openSession(wide, "plain");
     const order = await wide.locator("#side .row .title").allTextContents();
     const asks = order.filter((title) => title.endsWith("ask"));
     const key = wide.locator("#app .next-request");
@@ -5043,8 +5036,7 @@ check("the key footer shows at 1440 with a mouse, not at 1180 or on touch, and i
   await page.setViewportSize({ width: 1440, height: 900 });
   assert.equal(await page.locator(".key-foot").isVisible(), false, "never on touch, however wide");
   await desktop(page, async (wide) => {
-    await open(wide, "/#/s/a");
-    await reply(wide).waitFor();
+    await openSession(wide, "a");
     assert.equal(await wide.locator("#side .key-foot").isVisible(), false, "not at 1180");
     await wide.setViewportSize({ width: 1440, height: 900 });
     const foot = wide.locator("#side .key-foot");
@@ -5128,8 +5120,7 @@ check("a long typed search chip stays inside the meter row", async (page) => {
 check("an unavailable action's reason is never cut: on a phone it wraps under the label", async (page) => {
   reset([session("a", { title: "Project Notes", workflow: { ...PAL_WORKFLOW, currentStepComplete: false } })]);
   world.skills = [{ name: "review", description: "" }];
-  await open(page, "/#/s/a");
-  await reply(page).waitFor();
+  await openSession(page, "a");
   await page.locator(".chat-band").getByRole("button", { name: "Search" }).click();
   for (const width of [390, 340]) {
     await page.setViewportSize({ width, height: 844 });
@@ -5146,8 +5137,7 @@ check("direct keys ignore modifiers, repeats and a second quick press, and ] doe
   await desktop(page, async (wide) => {
     reset([session("a", { title: "Project Notes" }), session("q", { title: "Asker", status: "waiting", ...attention("ready", "r1", "Ready") }),
       session("kid", { kind: "subagent", parentId: "a", status: "running", agentName: "helper", piSessionId: undefined, interaction: undefined })]);
-    await open(wide, "/#/s/a");
-    await reply(wide).waitFor();
+    await openSession(wide, "a");
     await wide.locator("#app .band-name").click();
     // Cmd+A, Ctrl+B and Alt+U are the browser's, never Archive, Backlog or Restore.
     for (const key of [`${MOD_KEY}+a`, "Control+b", "Alt+U", "Shift+Meta+B"]) await wide.keyboard.press(key);
@@ -5558,8 +5548,7 @@ check("rows in words: Inbox, Board and Usage tabs mark the current view; Board s
   assert.ok(glyphBox.x - cardBox.x < 24, `glyph ${glyphBox.x - cardBox.x}px from the card's edge`);
   // A view opened from a conversation: Inbox goes to the list, not back to the conversation.
   await page.setViewportSize(VIEWPORT);
-  await open(page, "/#/s/notes");
-  await reply(page).waitFor();
+  await openSession(page, "notes");
   await page.keyboard.press("Escape");
   await reply(page).evaluate((box) => box.blur());
   await page.keyboard.press("u");
@@ -5869,8 +5858,7 @@ check("F3: z and the palette's Undo outlive the receipt's key until the server's
   await desktop(page, async (wide) => {
     reset([session("a", { status: "running" }), session("b", { status: "running" })]);
     world.undoable = true;
-    await open(wide, "/#/s/a");
-    await reply(wide).waitFor();
+    await openSession(wide, "a");
     await wide.locator("#app .band-name").click();
     await wide.keyboard.press("B");
     await wide.locator(".dock").getByText("Backlog · Undo").waitFor();
@@ -6053,8 +6041,7 @@ check("F8: a late fork answer opens the fork only when the reader is still on th
     };
     // Running rows sit in an open tier, so the list shows both.
     reset([session("a", { title: "Project Notes", status: "running" }), session("b", { title: "Other", status: "running" })]);
-    await open(wide, "/#/s/a");
-    await reply(wide).waitFor();
+    await openSession(wide, "a");
     await forkHeld();
     // The reader moves on before the answer arrives.
     await wide.locator("#side .row-main", { hasText: "Other" }).click();
@@ -6079,8 +6066,7 @@ check("F8: a late fork answer opens the fork only when the reader is still on th
       // The page applies the answer in the response's own task; two frames later it has handled it, and stayed.
       await wide.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
       assert.equal(await wide.evaluate(() => location.hash), stay, `the fork does not open over ${stay}`);
-      await open(wide, "/#/s/a");
-      await reply(wide).waitFor();
+      await openSession(wide, "a");
     }
     // Still on the source: the fork opens.
     await forkHeld();
@@ -6092,14 +6078,12 @@ check("F8: a late fork answer opens the fork only when the reader is still on th
 
 check("F8: on a phone, a fork from the palette or the summary's All actions opens the fork while the reader stays on the source", async (page) => {
   reset([session("a", { title: "Project Notes" })]);
-  await open(page, "/#/s/a");
-  await reply(page).waitFor();
+  await openSession(page, "a");
   await page.locator(".chat-band").getByRole("button", { name: "Search" }).click();
   await palItem(page, /^Fork…/u).click();
   await palette(page).getByRole("button", { name: "Fork", exact: true }).click();
   await page.waitForFunction(() => /^#\/s\/fork\d+$/u.test(location.hash));
-  await open(page, "/#/s/a");
-  await reply(page).waitFor();
+  await openSession(page, "a");
   await page.locator(".ro-summary").click();
   await card(page).getByRole("button", { name: /^All actions/u }).click();
   await palItem(page, /^Fork and compact…/u).click();
@@ -6507,8 +6491,7 @@ check("text size: at a 200% root font size on a 390 phone nothing scrolls sidewa
   assert.equal(root, 32, "the root size is doubled");
   assert.ok(Math.abs(body - token * root) < 0.01, `type follows the root size: ${body}px for ${token}rem`);
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "the list does not scroll sideways");
-  await open(page, "/#/s/b");
-  await reply(page).waitFor();
+  await openSession(page, "b");
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "the session does not scroll sideways");
   const title = await page.locator(".chat-band .band-name").evaluate((el) => el.getBoundingClientRect().width);
   assert.ok(title >= 60, `the title keeps room: ${title}`);
@@ -6543,8 +6526,7 @@ check("workspace: enlarged text keeps header keys and Usage columns reachable", 
 check("landmarks: one main in the split view, and a polite status node announces receipts", async (page) => {
   reset([session("a", { status: "running" }), session("b", { status: "running" })]);
   await page.setViewportSize(WIDE);
-  await open(page, "/#/s/a");
-  await reply(page).waitFor();
+  await openSession(page, "a");
   assert.equal(await page.locator("main").count(), 1, "one main");
   assert.equal(await page.locator("#side").getAttribute("aria-label"), "Sessions");
   await reply(page).fill("hello");
@@ -6679,8 +6661,7 @@ check("sheets and Back: navigating from a sheet keeps its destination, and Back 
   await page.waitForURL((url) => url.hash === "#/" || url.hash === "");
   await page.getByText("Auth fix").waitFor();
   // A deep link opened cold, with a sheet: Back closes the sheet, then leaves the session.
-  await open(page, "/#/s/a");
-  await reply(page).waitFor();
+  await openSession(page, "a");
   await page.locator(".ro-summary").click();
   await sheet(page).locator(".card-body").waitFor();
   await page.goBack();
@@ -7118,12 +7099,7 @@ check("request screenshots", async (page) => {
   for (const [name, path, show] of shots) for (const scheme of ["light", "dark"]) for (const [vp, n] of [[VIEWPORT, 390], [{ width: 1440, height: 900 }, 1440]]) {
     reset(REQUEST_FLEET());
     world.pending.set("lps", [POLICY]);
-    const context = await page.context().browser().newContext({ viewport: vp, colorScheme: scheme, hasTouch: n === 390, deviceScaleFactor: 1 });
-    const p = await context.newPage();
-    await open(p, path);
-    await show(p, n === 1440); await p.waitForTimeout(300);
-    await p.screenshot({ path: join(process.env.SHOTS, `request-${name}-${n}-${scheme}.png`) });
-    await context.close();
+    await shoot(page, { viewport: vp, colorScheme: scheme, hasTouch: n === 390, deviceScaleFactor: 1 }, path, (p) => show(p, n === 1440), `request-${name}-${n}-${scheme}.png`);
   }
 });
 
@@ -7146,12 +7122,7 @@ check("phone screenshots", async (page) => {
   for (const [name, path, show, height] of shots) for (const scheme of ["light", "dark"]) for (const width of [360, 390]) {
     reset(REQUEST_FLEET());
     world.pending.set("lps", [POLICY]);
-    const context = await page.context().browser().newContext({ viewport: { width, height: height ?? (width === 360 ? 740 : 844) }, colorScheme: scheme, hasTouch: true, deviceScaleFactor: 1 });
-    const p = await context.newPage();
-    await open(p, path);
-    await show(p); await p.waitForTimeout(300);
-    await p.screenshot({ path: join(process.env.SHOTS, `phone-${name}-${width}-${scheme}.png`) });
-    await context.close();
+    await shoot(page, { viewport: { width, height: height ?? (width === 360 ? 740 : 844) }, colorScheme: scheme, hasTouch: true, deviceScaleFactor: 1 }, path, show, `phone-${name}-${width}-${scheme}.png`);
   }
 });
 
@@ -7597,16 +7568,11 @@ check("palette screenshots", async (page) => {
       ["rename-810", { width: 810, height: 700 }, "/#/s/notes", async (themed) => { await themed.locator(".ro-summary").waitFor(); await themed.locator("#app .band-name").click(); await themed.keyboard.press("R"); }],
     ]) {
       reset(MOCK_LIST());
-      const context = await page.context().browser().newContext({ viewport, colorScheme: scheme, hasTouch: ["palette-390", "help-390", "new-390"].includes(name) });
-      const themed = await context.newPage();
-      try {
-        await open(themed, path);
+      await shoot(page, { viewport, colorScheme: scheme, hasTouch: ["palette-390", "help-390", "new-390"].includes(name) }, path, async (themed) => {
         if (path === "/") await themed.locator(".tier-head").first().waitFor();
         else await reply(themed).waitFor();
         await run(themed);
-        await themed.waitForTimeout(400);
-        await themed.screenshot({ path: join(process.env.SHOTS, `${name}-${scheme}.png`) });
-      } finally { await context.close(); }
+      }, `${name}-${scheme}.png`, 400);
     }
   }
 });
@@ -7653,14 +7619,7 @@ check("readme screenshots", async (page) => {
     world.busy.add("panel");
     say("panel", "user", "Add guest checkout. Validate the address before payment, and keep the cart if payment fails.", Date.now() - 600_000);
     say("panel", "assistant", "Guest checkout now **skips account creation** and validates the address before payment.\n\nNext I connect the payment form:\n- tokenize the card on submit\n- show inline card errors\n- keep the cart if payment fails", Date.now() - 120_000);
-    const context = await page.context().browser().newContext({ viewport, colorScheme: "dark", hasTouch: viewport === VIEWPORT, deviceScaleFactor: 2 });
-    const themed = await context.newPage();
-    try {
-      await open(themed, path);
-      await ready(themed);
-      await themed.waitForTimeout(300);
-      await themed.screenshot({ path: join(process.env.SHOTS, `${name}.png`) });
-    } finally { await context.close(); }
+    await shoot(page, { viewport, colorScheme: "dark", hasTouch: viewport === VIEWPORT, deviceScaleFactor: 2 }, path, ready, `${name}.png`);
   }
 });
 
@@ -7676,14 +7635,7 @@ check("view screenshots", async (page) => {
     ]) {
       reset(BOARD_FLEET());
       world.usage = USAGE_DATA();
-      const context = await page.context().browser().newContext({ viewport, colorScheme: scheme, hasTouch: name === "usage-390" });
-      const themed = await context.newPage();
-      try {
-        await open(themed, path);
-        await run(themed);
-        await themed.waitForTimeout(300);
-        await themed.screenshot({ path: join(process.env.SHOTS, `${name}-${scheme}.png`) });
-      } finally { await context.close(); }
+      await shoot(page, { viewport, colorScheme: scheme, hasTouch: name === "usage-390" }, path, run, `${name}-${scheme}.png`);
     }
   }
 });
@@ -7716,12 +7668,7 @@ check("session screenshots", async (page) => {
   ];
   for (const [name, setup, show] of shots) for (const scheme of ["light", "dark"]) for (const [vp, n] of [[VIEWPORT, 390], [{ width: 1440, height: 900 }, 1440]]) {
     setup();
-    const context = await page.context().browser().newContext({ viewport: vp, colorScheme: scheme, hasTouch: n === 390, deviceScaleFactor: 1 });
-    const p = await context.newPage();
-    await open(p, "/#/s/a");
-    await show(p); await p.waitForTimeout(300);
-    await p.screenshot({ path: join(process.env.SHOTS, `session-${name}-${n}-${scheme}.png`) });
-    await context.close();
+    await shoot(page, { viewport: vp, colorScheme: scheme, hasTouch: n === 390, deviceScaleFactor: 1 }, "/#/s/a", show, `session-${name}-${n}-${scheme}.png`);
   }
 });
 
@@ -8115,15 +8062,8 @@ check("theme screenshots", async (page) => {
     world.pending.set("lps", [POLICY]);
     world.usage = USAGE_DATA();
     talk();
-    const context = await page.context().browser().newContext({ viewport, colorScheme: scheme, hasTouch: viewport === VIEWPORT, deviceScaleFactor: 1 });
-    const p = await context.newPage();
-    try {
-      await open(p, path);
-      await show(p);
-      await hubFonts(p);
-      await p.waitForTimeout(400);
-      await p.screenshot({ path: join(process.env.SHOTS, `theme-${name}-${viewport.width}-${theme}.png`) });
-    } finally { await context.close(); }
+    await shoot(page, { viewport, colorScheme: scheme, hasTouch: viewport === VIEWPORT, deviceScaleFactor: 1 }, path, async (p) => { await show(p); await hubFonts(p); },
+      `theme-${name}-${viewport.width}-${theme}.png`, 400);
   }
 });
 
@@ -8157,8 +8097,7 @@ check("widths: the Inbox fills the window from the tablet step up to the split l
   }
   // A session keeps its reading column below the split layout.
   await page.setViewportSize({ width: 880, height: 900 });
-  await open(page, "/#/s/a");
-  await reply(page).waitFor();
+  await openSession(page, "a");
   assert.deepEqual(await spanOf(page, "#app"), [80, 720, 80], "a session at 880");
 });
 

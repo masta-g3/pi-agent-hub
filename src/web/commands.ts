@@ -73,7 +73,7 @@ export function archiveRefusal(session: RuntimeSession): string | undefined {
 }
 
 /** The web's own limit on Delete beyond the catalog; the `delete` route refuses with the same reason. */
-export function deleteRefusal(session: RuntimeSession): string | undefined {
+function deleteRefusal(session: RuntimeSession): string | undefined {
   return isWorktreeSession(session) ? "Finish or discard its worktree in the dashboard first" : undefined;
 }
 
