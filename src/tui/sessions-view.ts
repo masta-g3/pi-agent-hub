@@ -5,6 +5,7 @@ import { sessionUndo, type RegistryChange, type SessionUndo, type UndoKind } fro
 import { createUsageView, handleUsageInput, renderUsageView } from "./usage-view.js";
 import { mergeUsageSnapshots } from "../core/usage.js";
 import { ConversationReader, renderConversationPane, SelectedInteractionObserver } from "./conversation.js";
+import { conversationToken } from "../core/conversation.js";
 import { answerUnavailableReason, DELIVERY_UNCONFIRMED, INTERACTION_TIMEOUT_MS, sameInteractionTarget, type InteractionTarget, type MessageDelivery, type SessionSkill } from "../core/session-interaction.js";
 import { nextSkill, skillMatches, toSkillCommand, workflowSkillSteps } from "../core/skill-reply.js";
 import { collapsedQuestion, createQuestionDialog, handleQuestionInput, renderQuestionPanel, type QuestionDialog } from "./question-dialog.js";
@@ -780,7 +781,11 @@ export class SessionsView implements Component {
       published = this.interactionChanged(before);
       const older = this.olderConversationRequested;
       this.olderConversationRequested = false;
-      const page = await this.actions.loadConversation!(bound, older ? { before: this.conversationReader.before, branchId: this.conversationReader.branchId } : undefined);
+      const reader = this.conversationReader;
+      // A newest-page poll names the page the reader holds, so an unchanged conversation sends no items.
+      const page = await this.actions.loadConversation!(bound, older ? { before: reader.before, branchId: reader.branchId }
+        : reader.branchId && reader.revision ? { since: conversationToken({ branchId: reader.branchId, revision: reader.revision }) } : undefined);
+      if ("unchanged" in page) return;
       const selected = this.selectedInteractionSession();
       if (boundCurrent() && this.conversationOpen && generation === this.conversationGeneration && sameInteractionTarget(bound, selected && this.actions.interactionTarget?.(selected))) this.conversationReader.accept(page, older);
     } : undefined);

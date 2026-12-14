@@ -39,4 +39,6 @@ Assessment reports (measured, with file:line): `agent-work/tickets/perf-assessme
 
 ## Decisions
 
-(one line per cross-ticket decision, added by the orchestrator)
+- perf-005: the extension must not cache conversation reads on branch shape. Pi stores message objects by reference and extensions may change them in place, so no cheap key is safe; the memo was removed in review.
+- Benchmarks on copied state must rewrite workspace/worktree paths to the copy (or keep all rows present) so archive pruning never targets live paths.
+- Known flake, pre-existing: a lock-contention test in `test/json-store.test.ts` failed once in a full run and passed on rerun (seen in perf-002 and perf-005 runs).

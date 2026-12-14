@@ -464,3 +464,47 @@ test("typing burst in Conversation content focus still dismisses the restart cho
   assert.doesNotMatch(rendered, /Restart selected/);
   assert.match(rendered, /Typing in the dashboard/);
 });
+
+test("Conversation polls send the held newest page's token, keep the view on unchanged, and show a new message on the next poll", async () => {
+  const controller = new SessionsController({ version: 1, sessions: [liveSession("a")] });
+  const options: unknown[] = [];
+  let now = 0;
+  let renders = 0;
+  let items = [{ id: "m1", role: "assistant" as const, text: "First reply" }];
+  const page = (): ConversationPage => ({ branchId: "b", revision: String(items.length), items });
+  const view = new SessionsView(controller, () => {}, {
+    interactionTarget, loadInteractionState: async () => ({ questionProtocol: false, pending: [] }),
+    loadConversation: async (_target, read) => {
+      options.push(read);
+      const current = page();
+      return read && "since" in read && read.since === `${current.branchId}:${current.revision}` ? { branchId: current.branchId, revision: current.revision, unchanged: true } : current;
+    },
+    requestRender: () => { renders++; }, terminalRows: () => 24, now: () => now,
+  });
+  view.render(120); view.handleInput("c"); await tick();
+  assert.deepEqual(options, [undefined], "the first read has no token");
+  const before = stripAnsi(view.render(120).join("\n"));
+  now += 1000; renders = 0;
+  await view.refreshInteraction();
+  assert.deepEqual(options[1], { since: "b:1" });
+  assert.equal(renders, 0, "an unchanged answer changes nothing on screen");
+  assert.equal(stripAnsi(view.render(120).join("\n")), before);
+  items = [...items, { id: "m2", role: "assistant", text: "Second reply" }];
+  now += 1000;
+  await view.refreshInteraction();
+  assert.deepEqual(options[2], { since: "b:1" });
+  assert.match(stripAnsi(view.render(120).join("\n")), /Second reply/);
+  assert.equal(renders, 1);
+  view.disposeInteraction();
+});
+
+test("the reader drops its token when it evicts the newest items, so the next poll reads a page", () => {
+  const reader = new ConversationReader();
+  const big = (id: string) => ({ id, role: "assistant" as const, text: "x".repeat(300 * 1024) });
+  reader.accept({ branchId: "b", revision: "1", items: [big("m3"), big("m4"), big("m5")], before: "m3" });
+  assert.equal(reader.revision, "1");
+  reader.render(60, 10); reader.home();
+  reader.accept({ branchId: "b", revision: "1", items: [big("m1"), big("m2")] }, true);
+  assert.equal(reader.items.at(-1)!.id !== "m5", true, "the newest item was evicted away from the reader's place");
+  assert.equal(reader.revision, undefined);
+});

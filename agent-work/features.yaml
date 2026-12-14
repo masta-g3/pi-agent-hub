@@ -2878,11 +2878,12 @@
   plan_file: agent-work/history/20261214_perf-004_web_transfer.md
   completed_at: '2026-12-14'
 - id: perf-005
-  status: pending
+  status: done
   title: Bridge reads
   subtitle: Skip unchanged conversation projections in Pi
   description: The in-session extension answers unchanged conversation reads without
     re-projecting the branch and builds heartbeats from one branch read.
   priority: 3
   created_at: '2026-12-14'
-  plan_file: agent-work/plans/perf-005.md
+  plan_file: agent-work/history/20261214_perf-005_bridge_reads.md
+  completed_at: '2026-12-14'

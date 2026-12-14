@@ -1,5 +1,5 @@
 import type { InteractionTarget, SessionInteractionState, AnswerInput, MessageDelivery } from "../core/session-interaction.js";
-import type { ConversationPage } from "../core/conversation.js";
+import type { ConversationRead } from "../core/conversation.js";
 import type { SessionsController, SyncPiNameResult } from "../app/controller.js";
 import type { CloseSidePaneResult, FocusSidePaneResult, FollowSidePaneResult, ResizeSidePaneResult, SidePaneResult, SidePaneSlot, SpatialDirection } from "../app/side-pane.js";
 import type { DashboardShortcut } from "../core/dashboard-shortcuts.js";
@@ -172,7 +172,8 @@ export interface SessionsViewActions {
   readHandoffDiff?: (session: import("../core/types.js").RuntimeSession, token: string) => Promise<string>;
   openHandoffSite?: "link" | ((address: string) => Promise<void>);
   loadInteractionState?: (target: InteractionTarget) => Promise<SessionInteractionState>;
-  loadConversation?: (target: InteractionTarget, options?: { before?: string; branchId?: string; limit?: number }) => Promise<ConversationPage>;
+  /** With `since`, the answer may be unchanged instead of a page. */
+  loadConversation?: (target: InteractionTarget, options?: { before?: string; branchId?: string } | { since: string }) => Promise<ConversationRead>;
   submitAnswer?: (target: InteractionTarget, toolCallId: string, answers: AnswerInput[]) => Promise<void>;
   requestRender?: () => void;
   /** Bookkeeping runs only after delivery is confirmed; it cannot change the receipt. */
