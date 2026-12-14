@@ -2928,7 +2928,7 @@
   created_at: '2026-12-14'
   plan_file: agent-work/plans/tidy-008.md
 - id: tidy-009
-  status: pending
+  status: done
   title: Guards and rows
   subtitle: Ordered command guards and row lists
   description: Dashboard command availability guards are ordered check lists, commands
@@ -2936,5 +2936,6 @@
     arrays, with identical output.
   priority: 2
   created_at: '2026-12-14'
-  plan_file: agent-work/plans/tidy-009.md
+  plan_file: agent-work/history/20261214_tidy-009_guards_and_rows.md
   depends_on: [tidy-006]
+  completed_at: '2026-12-14'

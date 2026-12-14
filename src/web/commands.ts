@@ -26,9 +26,9 @@ export interface WebAction {
 }
 
 /**
- * The web's allowlist over the dashboard's command catalog, in palette order, keyed by the catalog action name (the
- * part after `action:<sessionId>:`; configured shortcuts by `shortcut`). A catalog action that is not here is never
- * sent, whatever its capability says, so a new catalog action is not a web action until it is added here.
+ * The web's allowlist over the dashboard's command catalog, in palette order, keyed by the catalog action name each
+ * command carries (`DashboardCommand.action`; configured shortcuts carry `shortcut`). A catalog action that is not
+ * here is never sent, whatever its capability says, so a new catalog action is not a web action until it is added here.
  * `bridge`: the action goes through the session's interaction socket. `web:` names are the web's own entries.
  */
 export const WEB_ACTIONS: readonly { name: string; bridge: boolean }[] = [
@@ -87,18 +87,6 @@ export function registryActionRefusal(sessions: readonly RuntimeSession[], sessi
   return action.enabled ? undefined : action.reason;
 }
 
-/** The catalog action name of a command for this session, or undefined for views, filters and sessions. */
-export function actionName(command: Pick<DashboardCommand, "id">, sessionId: string): string | undefined {
-  if (command.id.startsWith(`shortcut:${sessionId}:`)) return "shortcut";
-  const prefix = `action:${sessionId}:`;
-  if (!command.id.startsWith(prefix)) return undefined;
-  const rest = command.id.slice(prefix.length);
-  // Exact names only; Answer and Evidence are the listed actions whose ids carry bound target suffixes.
-  if (!rest.includes(":")) return rest;
-  if (rest.startsWith("answer:")) return "answer";
-  return /^evidence:[^:]+$/u.test(rest) ? "evidence" : undefined;
-}
-
 const plain = (value: string, limit: number) => boundedText(value.replaceAll(glyphs.ellipsis, "…"), limit) ?? "";
 
 /**
@@ -123,7 +111,7 @@ export function webActions(input: {
   });
   const byName = new Map<string, DashboardCommand[]>();
   for (const command of commands) {
-    const name = actionName(command, session.id);
+    const name = command.targetSessionId === session.id ? command.action : undefined;
     if (name) byName.set(name, [...byName.get(name) ?? [], command]);
   }
   const send = byName.get("send")?.[0];
@@ -141,8 +129,10 @@ export function webActions(input: {
       }
     } else if (name === "evidence") {
       const command = byName.get(name)?.[0];
-      if (!command) continue;
-      entries.push({ command, extra: { token: command.id.slice(`action:${session.id}:evidence:`.length) } });
+      const token = command?.id.slice(`action:${session.id}:evidence:`.length);
+      // Without actionable evidence the command carries no token, and the page lists no Evidence action.
+      if (!command || !token) continue;
+      entries.push({ command, extra: { token } });
     } else {
       const command = byName.get(name)?.[0];
       if (!command) continue;
