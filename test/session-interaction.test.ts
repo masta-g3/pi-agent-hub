@@ -730,3 +730,23 @@ test("the read check accepts tool lines and pages without them, and refuses wron
     ]) await assert.rejects(read([{ ...note, ...bad }]), /Invalid interaction response/, JSON.stringify(bad).slice(0, 60));
   } finally { await new Promise((resolve) => server.close(resolve)); await rm(dir, { recursive: true, force: true }); }
 });
+
+test("an earlier entry changed in place while the leaf stays is read, not answered unchanged", async () => {
+  // Pi stores message objects by reference and lets extensions and tools change them after the append, without a
+  // new leaf entry, so a read must project the branch it is given.
+  const at = "2026-11-28T18:00:00.000Z";
+  const note = { role: "assistant", content: [{ type: "text", text: "first note" }] };
+  const branch: unknown[] = [
+    { type: "message", id: "a1", timestamp: at, message: note },
+    { type: "message", id: "r1", timestamp: at, message: { role: "toolResult", toolName: "bash", toolCallId: "c1", content: [] } },
+  ];
+  const f = await fixture({ getBranch: () => branch });
+  type Read = { branchId: string; revision: string; unchanged?: true; items?: { text: string }[] };
+  try {
+    const page = await f.request({ kind: "read", limit: 20 }) as Read;
+    note.content[0]!.text = "edited note";
+    const after = await f.request({ kind: "read", limit: 20, since: `${page.branchId}:${page.revision}` }) as Read;
+    assert.equal(after.unchanged, undefined);
+    assert.equal(after.items![0]!.text, "edited note");
+  } finally { await f.close(); }
+});

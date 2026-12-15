@@ -328,14 +328,14 @@ test("registry mutator pauses runs refreshes renders and resumes in order", asyn
   const events: string[] = [];
   const mutate = createRegistryMutator({
     pause: async () => { events.push("pause"); },
-    resume: () => { events.push("resume"); },
+    resume: (refreshed) => { events.push(`resume:${refreshed}`); },
     refresh: async () => { events.push("refresh"); },
     render: () => { events.push("render"); },
   });
 
   await mutate(async () => { events.push("action"); });
 
-  assert.deepEqual(events, ["pause", "action", "refresh", "render", "resume"]);
+  assert.deepEqual(events, ["pause", "action", "refresh", "render", "resume:true"]);
 });
 
 test("registry mutator serializes overlapping mutations", async () => {
@@ -343,7 +343,7 @@ test("registry mutator serializes overlapping mutations", async () => {
   const events: string[] = [];
   const mutate = createRegistryMutator({
     pause: async () => { events.push("pause"); },
-    resume: () => { events.push("resume"); },
+    resume: (refreshed) => { events.push(`resume:${refreshed}`); },
     refresh: async () => { events.push("refresh"); },
     render: () => { events.push("render"); },
   });
@@ -361,8 +361,8 @@ test("registry mutator serializes overlapping mutations", async () => {
   await Promise.all([first, second]);
 
   assert.deepEqual(events, [
-    "pause", "first-action", "refresh", "render", "resume",
-    "pause", "second-action", "refresh", "render", "resume",
+    "pause", "first-action", "refresh", "render", "resume:true",
+    "pause", "second-action", "refresh", "render", "resume:true",
   ]);
 });
 
@@ -370,7 +370,7 @@ test("registry mutator resumes and propagates action failures", async () => {
   const events: string[] = [];
   const mutate = createRegistryMutator({
     pause: async () => { events.push("pause"); },
-    resume: () => { events.push("resume"); },
+    resume: (refreshed) => { events.push(`resume:${refreshed}`); },
     refresh: async () => { events.push("refresh"); },
     render: () => { events.push("render"); },
   });
@@ -380,14 +380,14 @@ test("registry mutator resumes and propagates action failures", async () => {
     throw new Error("boom");
   }), /boom/);
 
-  assert.deepEqual(events, ["pause", "action", "resume"]);
+  assert.deepEqual(events, ["pause", "action", "resume:false"]);
 });
 
 test("registry mutator queue survives rejections", async () => {
   const events: string[] = [];
   const mutate = createRegistryMutator({
     pause: async () => { events.push("pause"); },
-    resume: () => { events.push("resume"); },
+    resume: (refreshed) => { events.push(`resume:${refreshed}`); },
     refresh: async () => { events.push("refresh"); },
     render: () => { events.push("render"); },
   });
@@ -395,7 +395,21 @@ test("registry mutator queue survives rejections", async () => {
   await assert.rejects(() => mutate(async () => { throw new Error("boom"); }), /boom/);
   await mutate(async () => { events.push("action"); });
 
-  assert.deepEqual(events, ["pause", "resume", "pause", "action", "refresh", "render", "resume"]);
+  assert.deepEqual(events, ["pause", "resume:false", "pause", "action", "refresh", "render", "resume:true"]);
+});
+
+test("registry mutator resumes without a completed refresh when the post-action refresh fails", async () => {
+  const events: string[] = [];
+  const mutate = createRegistryMutator({
+    pause: async () => { events.push("pause"); },
+    resume: (refreshed) => { events.push(`resume:${refreshed}`); },
+    refresh: async () => { events.push("refresh"); throw new Error("registry busy"); },
+    render: () => { events.push("render"); },
+  });
+
+  await assert.rejects(() => mutate(async () => { events.push("action"); }), /registry busy/);
+
+  assert.deepEqual(events, ["pause", "action", "refresh", "resume:false"]);
 });
 
 test("buildNewFormContext defaults to selected session cwd, group, and additional repos", () => {
@@ -545,52 +559,87 @@ test("dashboard archive detaches only the exact pin for every choice and preserv
   }
 });
 
-test("syncAttentionCounts writes only changed counts and retries failed or reset writes", async () => {
+test("syncAttentionCounts writes only counts that differ from the observed tmux option, in one batch", async () => {
+  const request = { version: 1 as const, updatedAt: 2, attention: { requestId: "r", kind: "question" as const, text: "Choose" } };
+  const base = (id: string) => ({ ...session(id, "/repo", "g"), tmuxSession: `t-${id}`, statusEvidence: {
+    observedAt: 1, reason: "heartbeat-missing" as const, tmux: { state: "present" as const }, heartbeat: { freshness: "missing" as const },
+    acknowledgement: { state: "not-applicable" as const }, workflow: { source: "absent" as const },
+  } });
+  // a waits on the user, so b and c each show one other request.
+  const rows = [{ ...base("a"), status: "waiting" as const, context: request }, { ...base("b"), status: "idle" as const }, { ...base("c"), status: "idle" as const }];
+  const batches: [string, number][][] = [];
+  let fail = new Set<string>();
+  const set = async (counts: [string, number][]) => {
+    batches.push(counts);
+    return counts.map(([name]) => !fail.has(name));
+  };
+  const state = { confirmed: new Map<string, string | undefined>() };
+  const shown = () => [...state.confirmed].filter(([, value]) => value !== undefined).map(([name]) => name).sort();
+
+  // An earlier dashboard left b's badge in place; c lost its option (a restarted session).
+  await syncAttentionCounts(state, rows, new Map([["t-b", "1"]]), set);
+  assert.deepEqual(batches, [[["t-c", 1]]]);
+  assert.deepEqual(shown(), ["t-b", "t-c"], "a badge that already matched is still cleared on shutdown");
+
+  // Unchanged counts over many ticks write nothing.
+  batches.length = 0;
+  for (let tick = 0; tick < 60; tick += 1) await syncAttentionCounts(state, rows, new Map([["t-b", "1"], ["t-c", "1"]]), set);
+  assert.deepEqual(batches, []);
+
+  // An unknown presence tick compares against nothing and writes nothing.
+  await syncAttentionCounts(state, rows, undefined, set);
+  assert.deepEqual(batches, []);
+
+  // The request is answered: every badge clears in one batch; a failed write keeps the badge tracked.
+  fail = new Set(["t-c"]);
+  const cleared = [{ ...rows[0]!, status: "running" as const }, rows[1]!, rows[2]!];
+  await syncAttentionCounts(state, cleared, new Map([["t-b", "1"], ["t-c", "1"]]), set);
+  assert.deepEqual(batches, [[["t-b", 0], ["t-c", 0]]]);
+  assert.deepEqual(shown(), ["t-c"]);
+
+  // A retry next tick; a missing option with a zero count is unchanged.
+  batches.length = 0;
+  fail = new Set();
+  await syncAttentionCounts(state, cleared, new Map([["t-c", "1"]]), set);
+  assert.deepEqual(batches, [[["t-c", 0]]]);
+  assert.deepEqual(shown(), []);
+});
+
+test("syncAttentionCounts does not trust an observation taken before its own earlier write landed", async () => {
   const request = { version: 1 as const, updatedAt: 2, attention: { requestId: "r", kind: "question" as const, text: "Choose" } };
   const base = (id: string) => ({ ...session(id, "/repo", "g"), tmuxSession: `t-${id}`, statusEvidence: {
     observedAt: 1, reason: "heartbeat-missing" as const, tmux: { state: "present" as const }, heartbeat: { freshness: "missing" as const },
     acknowledgement: { state: "not-applicable" as const }, workflow: { source: "absent" as const },
   } });
   const waiting = [{ ...base("a"), status: "waiting" as const, context: request }, { ...base("b"), status: "idle" as const }];
-  const calls: [string, number][] = [];
-  let fail = false;
-  const set = async (name: string, count: number) => {
-    calls.push([name, count]);
-    if (fail) throw new Error("tmux failed");
-  };
-  const state = { counts: new Map<string, number>(), resetAt: 0 };
+  const answered = [{ ...waiting[0]!, status: "running" as const }, waiting[1]!];
+  const batches: [string, number][][] = [];
+  const set = async (counts: [string, number][]) => { batches.push(counts); return counts.map(() => true); };
+  const state = { confirmed: new Map<string, string | undefined>() };
 
-  await syncAttentionCounts(state, waiting, set, 1_000);
-  assert.deepEqual(calls, [["t-a", 0], ["t-b", 1]]);
+  // Two refreshes observed b without a badge; the first queued sync writes it.
+  await syncAttentionCounts(state, waiting, new Map(), set);
+  // The second runs on its stale observation after the request was answered: b must still be cleared.
+  await syncAttentionCounts(state, answered, new Map(), set);
+  assert.deepEqual(batches, [[["t-b", 1]], [["t-b", 0]]]);
+  assert.equal([...state.confirmed.values()].some((value) => value !== undefined), false);
 
-  calls.length = 0;
-  await syncAttentionCounts(state, waiting, set, 2_000);
-  assert.deepEqual(calls, []);
-
-  calls.length = 0;
-  fail = true;
-  const cleared = [{ ...waiting[0]!, status: "running" as const }, waiting[1]!];
-  await syncAttentionCounts(state, cleared, set, 3_000);
-  assert.deepEqual(calls, [["t-b", 0]]);
-
-  calls.length = 0;
-  fail = false;
-  await syncAttentionCounts(state, cleared, set, 4_000);
-  assert.deepEqual(calls, [["t-b", 0]]);
-
-  calls.length = 0;
-  await syncAttentionCounts(state, cleared, set, 16_000);
-  assert.deepEqual(calls, [["t-a", 0], ["t-b", 0]]);
+  // A stale observation without the badge and a failed clear: shutdown must still clear it.
+  batches.length = 0;
+  await syncAttentionCounts(state, waiting, new Map(), set);
+  await syncAttentionCounts(state, answered, new Map(), async (counts) => { batches.push(counts); return counts.map(() => false); });
+  await clearAttentionCounts(state, set);
+  assert.deepEqual(batches, [[["t-b", 1]], [["t-b", 0]], [["t-b", 0]]]);
 });
 
-test("clearAttentionCounts hides every shown count and empties the cache", async () => {
-  const calls: [string, number][] = [];
-  const state = { counts: new Map([["t-a", 2], ["t-b", 0]]) };
+test("clearAttentionCounts hides every shown count in one batch and empties the state", async () => {
+  const batches: [string, number][][] = [];
+  const state = { confirmed: new Map<string, string | undefined>([["t-a", "2"], ["t-b", undefined]]) };
 
-  await clearAttentionCounts(state, async (name, count) => { calls.push([name, count]); });
+  await clearAttentionCounts(state, async (counts) => { batches.push(counts); return counts.map(() => true); });
 
-  assert.deepEqual(calls, [["t-a", 0]]);
-  assert.equal(state.counts.size, 0);
+  assert.deepEqual(batches, [[["t-a", 0]]]);
+  assert.equal(state.confirmed.size, 0);
 });
 
 test("registry mutator resolves with the action result", async () => {

@@ -684,6 +684,70 @@ check("the right pane keeps the request the reader is working on when a new ques
   assert.deepEqual(world.opens, [], "no open from the pane");
 });
 
+check("a hidden tab draws no snapshot but keeps its title count, and when shown draws the latest and leaves a preview removed meanwhile", async (page) => {
+  reset([session("w", { title: "Watched", status: "running" }), session("b", { title: "Other", status: "running" })]);
+  const encodings = [];
+  page.on("response", (response) => { if (response.url().endsWith("/api/events")) encodings.push(response.headers()["content-encoding"]); });
+  await page.setViewportSize({ width: 1000, height: 820 });
+  await open(page, "/#/preview/w");
+  await page.locator("#side").getByText("Other").waitFor();
+  // The browser asks for gzip and the stream arrives compressed, yet each frame lands live.
+  assert.deepEqual(encodings, ["gzip"]);
+  change(() => { world.sessions = [world.sessions[0], session("b", { title: "Other live", status: "running" })]; });
+  await page.locator("#side").getByText("Other live").waitFor();
+  await page.evaluate(() => {
+    Object.defineProperty(document, "hidden", { configurable: true, get: () => true });
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  // The previewed row leaves and comes back unchanged: as a visible tab would, the hidden one leaves the preview.
+  const watched = world.sessions[0];
+  change(() => { world.sessions = [session("b", { title: "Other hidden", status: "waiting", ...attention("ready", "r1", "Plan is ready") })]; });
+  await page.waitForFunction(() => document.title === "(1) Hub");
+  change(() => { world.sessions = [watched, ...world.sessions]; });
+  await page.waitForTimeout(300);
+  // The route changed, but nothing was drawn.
+  assert.equal(await hashOf(page), "#/");
+  assert.equal(await page.locator("#side").getByText("Other hidden").count(), 0);
+  assert.equal(await page.locator("#side").getByText("Other live").count(), 1);
+  await page.evaluate(() => {
+    delete document.hidden;
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await page.locator("#side").getByText("Other hidden").waitFor();
+  assert.equal(await hashOf(page), "#/");
+  assert.doesNotMatch(await page.locator("#app").innerText(), /Watched/u);
+  assert.deepEqual(world.opens, []);
+});
+
+check("a held request that goes and comes back while the tab is hidden lets go, so a newer request owns the pane when shown", async (page) => {
+  reset([ASK("q", "Asker")]);
+  world.pending.set("q", [ONE_Q("q")]);
+  world.pending.set("n", [ONE_Q("n")]);
+  await page.setViewportSize(WIDE_1200);
+  await open(page);
+  const pane = page.locator("#app");
+  await pane.locator(".qform").getByRole("radio", { name: /Beta/u }).check();
+  const asker = world.sessions[0];
+  await page.evaluate(() => {
+    Object.defineProperty(document, "hidden", { configurable: true, get: () => true });
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  // Hidden: the held request goes, a newer one comes above, and the held one comes back unchanged.
+  change(() => { world.sessions = []; });
+  await page.waitForFunction(() => document.title === "Hub");
+  change(() => { world.sessions = [ASK("n", "Newer", { lastActivityAt: Date.now() })]; });
+  await page.waitForFunction(() => document.title === "(1) Hub");
+  change(() => { world.sessions = [...world.sessions, asker]; });
+  await page.waitForFunction(() => document.title === "(2) Hub");
+  await page.evaluate(() => {
+    delete document.hidden;
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await rowOf(page, "Newer").waitFor();
+  await page.waitForTimeout(300);
+  assert.equal(await pane.locator(".band-name").textContent(), "Newer");
+});
+
 check("workspace preview keeps selection across 899/900 but leaves a replaced conversation", async (page) => {
   reset([session("w", { status: "running", activity: { current: { tool: "edit", detail: "config/models.py", at: Date.now() }, recent: [{ tool: "read", detail: "notes.md", at: Date.now() }] },
     ...attention("ready", "previous", "Earlier handoff") }), session("b")]);

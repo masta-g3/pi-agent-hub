@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { startRefreshLoop } from "../src/app/refresh-loop.js";
+import { createRegistryMutator, startRefreshLoop, type RefreshLoopHandle } from "../src/app/refresh-loop.js";
 import { SessionsController } from "../src/app/controller.js";
 import { SessionsView } from "../src/tui/sessions-view.js";
 import { stripAnsi } from "../src/tui/theme.js";
@@ -129,4 +129,49 @@ test("a tmux query that fails keeps the rows and shows the failure until tmux an
       await loop.stop();
     }
   });
+});
+
+/** A real loop behind the real mutator, as the dashboard wires them; counts controller refreshes. */
+function mutatorHarness(failRefresh: () => boolean) {
+  let refreshes = 0;
+  const controller = {
+    refresh: async () => { refreshes += 1; if (failRefresh()) throw new Error("registry busy"); },
+    snapshot: () => ({ selectedId: undefined }),
+    observationFailure: undefined,
+  };
+  const tui = { requestRender: () => {} };
+  let loop: RefreshLoopHandle | undefined = startRefreshLoop(controller as never, tui, undefined, undefined, false);
+  const mutate = createRegistryMutator({
+    async pause() { const current = loop; loop = undefined; await current?.stop(); },
+    resume(refreshed) { loop = startRefreshLoop(controller as never, tui, undefined, undefined, !refreshed); },
+    refresh: () => controller.refresh(),
+    render() {},
+  });
+  return { mutate, refreshes: () => refreshes, stop: () => loop?.stop() };
+}
+
+test("a successful mutation runs one refresh, not a second immediate loop tick", async () => {
+  const harness = mutatorHarness(() => false);
+  try {
+    await harness.mutate(async () => {});
+    // A resumed loop's immediate tick enters refresh synchronously, before the mutation settles.
+    assert.equal(harness.refreshes(), 1);
+  } finally {
+    await harness.stop();
+  }
+});
+
+test("a mutation whose action or refresh fails still gets the loop's immediate tick", async () => {
+  for (const failing of ["action", "refresh"] as const) {
+    let fail = failing === "refresh";
+    const harness = mutatorHarness(() => fail);
+    try {
+      const action = failing === "action" ? async () => { throw new Error("boom"); } : async () => {};
+      await assert.rejects(() => harness.mutate(action));
+      fail = false;
+      assert.equal(harness.refreshes(), failing === "action" ? 1 : 2, failing);
+    } finally {
+      await harness.stop();
+    }
+  }
 });

@@ -1,10 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { request } from "node:http";
-import type { AddressInfo } from "node:net";
+import { randomBytes } from "node:crypto";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { request, type IncomingMessage } from "node:http";
+import { connect, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
+import { brotliDecompressSync, createGunzip, gunzipSync } from "node:zlib";
 import { join } from "node:path";
 import { createWebServer, expectedOrigin, type WebServerDeps } from "../src/web/server.js";
 import { buildDashboardCommands } from "../src/tui/dashboard-commands.js";
@@ -1158,5 +1160,161 @@ test("the snapshot's limits carry no pace, which moves with the clock", async ()
     const snapshot = JSON.parse(/data: (.*)\n/u.exec(new TextDecoder().decode((await reader.read()).value))![1]!);
     await reader.cancel();
     assert.equal("pace" in snapshot.limits[0].windows[0], false);
+  });
+});
+
+/** A GET with exactly these headers (fetch adds its own Accept-Encoding and decodes), its body left encoded. */
+function rawGet(base: string, path: string, headers: Record<string, string> = {}): Promise<{ status: number; headers: Record<string, string | string[] | undefined>; body: Buffer }> {
+  return new Promise((done, fail) => {
+    request(`${base}${path}`, { headers }, (res) => {
+      const chunks: Buffer[] = [];
+      res.on("data", (chunk: Buffer) => chunks.push(chunk));
+      res.on("end", () => done({ status: res.statusCode ?? 0, headers: res.headers, body: Buffer.concat(chunks) }));
+    }).on("error", fail).end();
+  });
+}
+
+test("a missing static file answers 404 no-store, never an empty 200, also for a font cached for good", async () => {
+  await withServer(async (h) => {
+    for (const path of ["/app.js", "/fonts/hub-mono-400.v1.woff2"]) {
+      const response = await rawGet(h.base, path, { "Accept-Encoding": "gzip" });
+      assert.equal(response.status, 404, path);
+      assert.equal(response.headers["cache-control"], "no-store", path);
+      assert.equal(response.headers.etag, undefined, path);
+    }
+  });
+});
+
+test("static files revalidate by ETag, compress when accepted, and a changed file is served fresh", async () => {
+  await withServer(async (h) => {
+    const script = `export const value = "${"page ".repeat(400)}";\n`;
+    await writeFile(join(h.staticDir, "app.js"), script);
+    const plain = await rawGet(h.base, "/app.js");
+    assert.equal(plain.status, 200);
+    assert.equal(plain.headers["content-encoding"], undefined);
+    assert.equal(plain.body.toString(), script);
+    assert.equal(plain.headers["cache-control"], "no-cache");
+    assert.equal(plain.headers.vary, "Accept-Encoding");
+    const tag = plain.headers.etag as string;
+    assert.match(tag, /^W\/"/u);
+    const gzipped = await rawGet(h.base, "/app.js", { "Accept-Encoding": "gzip, deflate" });
+    assert.equal(gzipped.headers["content-encoding"], "gzip");
+    assert.equal(gunzipSync(gzipped.body).toString(), script);
+    assert.ok(gzipped.body.length < script.length / 10);
+    const brotli = await rawGet(h.base, "/app.js", { "Accept-Encoding": "gzip, deflate, br" });
+    assert.equal(brotli.headers["content-encoding"], "br");
+    assert.equal(brotliDecompressSync(brotli.body).toString(), script);
+    // One tag names the bytes, whatever the encoding.
+    assert.equal(gzipped.headers.etag, tag);
+    assert.equal(brotli.headers.etag, tag);
+    const unchanged = await rawGet(h.base, "/app.js", { "Accept-Encoding": "gzip", "If-None-Match": tag });
+    assert.equal(unchanged.status, 304);
+    assert.equal(unchanged.body.length, 0);
+    assert.equal(unchanged.headers.etag, tag);
+    await writeFile(join(h.staticDir, "app.js"), "export const value = 2;\n");
+    const changed = await rawGet(h.base, "/app.js", { "If-None-Match": tag });
+    assert.equal(changed.status, 200);
+    assert.equal(changed.body.toString(), "export const value = 2;\n");
+    assert.notEqual(changed.headers.etag, tag);
+  });
+});
+
+test("fonts keep their lasting cache and are never recompressed", async () => {
+  await withServer(async (h) => {
+    await mkdir(join(h.staticDir, "fonts"));
+    const font = Buffer.alloc(4096, 7);
+    await writeFile(join(h.staticDir, "fonts", "hub-mono-400.v1.woff2"), font);
+    const response = await rawGet(h.base, "/fonts/hub-mono-400.v1.woff2", { "Accept-Encoding": "gzip, br" });
+    assert.equal(response.status, 200);
+    assert.equal(response.headers["cache-control"], "public, max-age=31536000, immutable");
+    assert.equal(response.headers["content-encoding"], undefined);
+    assert.deepEqual(response.body, font);
+  });
+});
+
+test("a gzip client receives each event as it is sent, and a client without gzip gets the plain stream", async () => {
+  await withServer(async (h) => {
+    const plain = await rawStream(h.base, {});
+    assert.equal(plain.res.headers["content-encoding"], undefined);
+    assert.equal((await plain.next()).tiers[0].sessions[0].title, "Ask");
+    const zipped = await rawStream(h.base, { "Accept-Encoding": "gzip, deflate" });
+    assert.equal(zipped.res.headers["content-encoding"], "gzip");
+    assert.equal((await zipped.next()).tiers[0].sessions[0].title, "Ask");
+    // The second frame decodes before anything else is sent: nothing waits in the compressor.
+    h.sessions = [asking({ title: "Renamed" })];
+    h.publish();
+    assert.equal((await zipped.next()).tiers[0].sessions[0].title, "Renamed");
+    assert.equal((await plain.next()).tiers[0].sessions[0].title, "Renamed");
+    plain.res.destroy();
+    zipped.res.destroy();
+  });
+});
+
+/**
+ * The event stream read frame by frame, decoded as a browser does. A frame must arrive well inside the ping interval:
+ * one held back in the compressor fails rather than waits for the next write.
+ */
+async function rawStream(base: string, headers: Record<string, string>) {
+  const res = await new Promise<IncomingMessage>((done, fail) => { request(`${base}/api/events`, { headers }, done).on("error", fail).end(); });
+  const body = res.headers["content-encoding"] === "gzip" ? res.pipe(createGunzip()) : res;
+  let text = "";
+  let ended = false;
+  const waiting: (() => void)[] = [];
+  const wakeAll = () => { for (const wake of waiting.splice(0)) wake(); };
+  body.on("data", (chunk: Buffer) => { text += chunk.toString(); wakeAll(); });
+  for (const event of ["end", "close", "error"]) body.on(event, () => { ended = true; wakeAll(); });
+  const next = async (): Promise<any> => {
+    const deadline = Date.now() + 1_000;
+    for (;;) {
+      const match = /event: snapshot\ndata: (.*)\n\n/u.exec(text);
+      if (match) { text = text.slice(match.index + match[0].length); return JSON.parse(match[1]!); }
+      if (ended) throw new Error("Stream ended before a snapshot");
+      const left = deadline - Date.now();
+      if (left <= 0) throw new Error("No snapshot within 1 s");
+      await new Promise<void>((wake) => { waiting.push(wake); setTimeout(wake, left); });
+    }
+  };
+  return { res, next };
+}
+
+test("a client that stops reading is dropped before its stream holds more than the bound", async () => {
+  for (const encoding of ["identity", "gzip"]) {
+    // Titles that do not repeat, so even the compressed stream grows.
+    let tick = 0;
+    const fleet = () => Array.from({ length: 300 }, (_, index) => asking({ id: `s${index}`, title: randomBytes(60).toString("hex"), piSessionId: `pi-${index}-${tick}` }));
+    const web = createWebServer({ staticDir: tmpdir(), sessions: fleet, loadState: async () => STATE, loadConversation: async () => ({ branchId: "b", revision: "r", items: [] }),
+      submitAnswer: async () => {}, sendMessage: async () => {}, acknowledge: async () => {}, touch: async () => {}, open: async () => {} });
+    await new Promise<void>((done) => web.server.listen(0, "127.0.0.1", done));
+    const port = (web.server.address() as AddressInfo).port;
+    const socket = connect(port, "127.0.0.1");
+    socket.write(`GET /api/events HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nAccept-Encoding: ${encoding}\r\n\r\n`);
+    socket.pause();
+    const connections = () => new Promise<number>((done, fail) => web.server.getConnections((error, count) => error ? fail(error) : done(count)));
+    try {
+      await new Promise((done) => setTimeout(done, 50));
+      assert.equal(await connections(), 1, encoding);
+      let frames = 0;
+      while (await connections() && frames < 2_000) {
+        tick += 1;
+        web.publish();
+        frames += 1;
+        await new Promise((done) => setImmediate(done));
+      }
+      assert.equal(await connections(), 0, `${encoding}: dropped after ${frames} frames`);
+    } finally {
+      socket.destroy();
+      await web.close();
+    }
+  }
+});
+
+test("a frame larger than the bound still reaches a reader with nothing queued", async () => {
+  await withServer(async (h) => {
+    h.theme = { css: "", key: "k".repeat(1_200_000) };
+    for (const headers of [{}, { "Accept-Encoding": "gzip" }] as Record<string, string>[]) {
+      const stream = await rawStream(h.base, headers);
+      assert.equal((await stream.next()).look.length, 1_200_000);
+      stream.res.destroy();
+    }
   });
 });

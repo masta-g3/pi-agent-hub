@@ -18,7 +18,7 @@ import { nextUpdatedAt } from "../core/session-version.js";
 import { nameCommandPath } from "../core/name-command.js";
 import { nextOrderInGroup } from "../core/session-order.js";
 import { isSubagentSession, sessionCascadeIds } from "../core/session-tree.js";
-import { configureManagedSessionStatusBar, EXIT_STATUS_OPTION, killSession, newSession, sessionExists, shellQuote } from "../core/tmux.js";
+import { configureManagedSessionStatusBar, EXIT_STATUS_OPTION, killSession, newSession, sessionExists, shellQuote, type TmuxExec } from "../core/tmux.js";
 import { loadManagedSessionTheme } from "../tui/theme.js";
 import type { ManagedSession, ManagedWorktree, SessionsRegistry, WorktreeLifecycleOutcome, WorktreeLifecycleRepository, WorktreeLifecycleSnapshot } from "../core/types.js";
 
@@ -654,8 +654,9 @@ function lifecycleSnapshot(session: ManagedSession, repositories: WorktreeLifecy
 }
 
 /** The session's tmux status bar in its own Pi theme; `visible: false` hides it while a pin shows the session. */
-export async function configureSessionChrome(session: ManagedSession, visible?: boolean): Promise<void> {
-  await configureManagedSessionStatusBar({ name: session.tmuxSession, title: session.title, cwd: session.cwd, theme: await loadManagedSessionTheme(session), visible });
+/** `name` overrides the tmux target, such as an exact `=name:` one. */
+export async function configureSessionChrome(session: ManagedSession, visible?: boolean, exec?: TmuxExec, name = session.tmuxSession): Promise<void> {
+  await configureManagedSessionStatusBar({ name, title: session.title, cwd: session.cwd, theme: await loadManagedSessionTheme(session), visible }, exec);
 }
 
 /**

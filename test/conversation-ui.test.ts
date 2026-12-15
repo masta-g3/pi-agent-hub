@@ -11,6 +11,7 @@ import { SessionsView } from "../src/tui/sessions-view.js";
 import { SessionsController } from "../src/app/controller.js";
 import { interactionTarget } from "../src/app/session-interaction.js";
 import type { RuntimeSession } from "../src/core/types.js";
+import type { ConversationPage } from "../src/core/conversation.js";
 import type { SessionInteractionState, PendingQuestion } from "../src/core/session-interaction.js";
 import { stripAnsi } from "../src/tui/theme.js";
 import { tick } from "./helpers.js";
@@ -82,20 +83,36 @@ function liveSession(id: string): RuntimeSession {
   return { id, title: `Session ${id}`, group: "default", cwd: "/repo", tmuxSession: `tmux-${id}`, status: "idle", createdAt: 1, updatedAt: 1, piSessionId: `pi-${id}`, interaction: { version: 1, instanceId: `instance-${id}` } };
 }
 const request: PendingQuestion = { toolCallId: "call", params: { questions: [{ header: "Auth", question: "Choose sign-in", options: [{ label: "Email", description: "Link", hasPreview: true }, { label: "Password", description: "Secret" }] }] } };
-test("observer permits one request and drops state from the previous target", async () => {
+test("observer permits one request per target and drops state from the previous target", async () => {
   const observer = new SelectedInteractionObserver();
   let resolve!: (state: SessionInteractionState) => void;
-  let calls = 0;
+  const reads: string[] = [];
   observer.setTarget(target);
-  const pending = observer.poll(0, () => { calls++; return new Promise(done => { resolve = done; }); });
+  const pending = observer.poll(0, (bound) => { reads.push(bound.managedId); return new Promise(done => { resolve = done; }); });
+  await observer.poll(5000, async (bound) => { reads.push(bound.managedId); return { questionProtocol: false, pending: [] }; });
+  assert.deepEqual(reads, [target.managedId], "the same target waits for its request");
+  // A hung request for the old target does not hold back the new one.
   observer.setTarget({ ...target, managedId: "b" });
-  await observer.poll(1000, async () => { calls++; return { questionProtocol: false, pending: [] }; });
-  assert.equal(calls, 1);
+  assert.equal(await observer.poll(1000, async (bound) => { reads.push(bound.managedId); return { questionProtocol: false, pending: [], lastMessage: "b" }; }), true);
+  assert.deepEqual(reads, [target.managedId, "b"]);
   resolve({ answerChannel: "rpiv-events", questionProtocol: true, pending: [request] });
-  await pending;
-  assert.equal(observer.state, undefined);
-  await observer.poll(1000, async () => { calls++; return { questionProtocol: false, pending: [] }; });
-  assert.equal(calls, 2);
+  assert.equal(await pending, false, "the late reply reports a stale target");
+  assert.equal(observer.state?.lastMessage, "b");
+});
+
+test("observer drops a late reply after the selection leaves and returns to the same target", async () => {
+  const observer = new SelectedInteractionObserver();
+  let resolve!: (state: SessionInteractionState) => void;
+  observer.setTarget(target);
+  const hung = observer.poll(0, () => new Promise(done => { resolve = done; }));
+  observer.setTarget({ ...target, managedId: "b" });
+  observer.setTarget(target);
+  const pages: string[] = [];
+  await observer.poll(1, async () => ({ questionProtocol: false, pending: [], lastMessage: "fresh" }), async (_, current) => { if (current()) pages.push("fresh"); });
+  resolve({ questionProtocol: false, pending: [], lastMessage: "stale" });
+  assert.equal(await hung, false);
+  assert.equal(observer.state?.lastMessage, "fresh");
+  assert.deepEqual(pages, ["fresh"]);
 });
 
 test("official preview flags show a Pi marker without disabling the option", () => {
@@ -184,6 +201,93 @@ test("Conversation bounds every width, reads only selected live rows, and never 
   assert.equal(acknowledgements, 0);
   view.handleInput("c"); now += 1000; await view.refreshInteraction();
   assert.deepEqual(reads, ["a", "b"]);
+});
+
+test("a bridge poll requests a render only when what it read differs", async () => {
+  const controller = new SessionsController({ version: 1, sessions: [liveSession("a"), liveSession("b")] });
+  let renders = 0;
+  let now = 0;
+  let said = "first";
+  // Each read decodes a fresh object, as the bridge does.
+  const view = new SessionsView(controller, () => {}, {
+    interactionTarget, loadInteractionState: async () => JSON.parse(JSON.stringify({ questionProtocol: false, pending: [], lastMessage: said })),
+    requestRender: () => { renders++; }, terminalRows: () => 24, now: () => now,
+  });
+  view.render(120);
+  await view.refreshInteraction();
+  assert.equal(renders, 1, "the first read shows new state");
+  now += 1000; renders = 0;
+  await view.refreshInteraction();
+  assert.equal(renders, 0, "an identical reply requests no render");
+  now += 1000; said = "second";
+  await view.refreshInteraction();
+  assert.equal(renders, 1, "a different reply requests one");
+  renders = 0;
+  view.handleInput("j"); await tick();
+  assert.equal(controller.selected()?.id, "b");
+  assert.equal(renders, 1, "a new selection's first read requests one");
+  view.disposeInteraction();
+});
+
+test("a poll whose page read fails again after a good state read still requests a render", async () => {
+  const controller = new SessionsController({ version: 1, sessions: [liveSession("a")] });
+  let renders = 0;
+  let now = 0;
+  const view = new SessionsView(controller, () => {}, {
+    interactionTarget, loadInteractionState: async () => ({ questionProtocol: false, pending: [] }),
+    loadConversation: async () => { throw new Error("page failed"); },
+    requestRender: () => { renders++; }, terminalRows: () => 24, now: () => now,
+  });
+  view.render(120); view.handleInput("c"); await tick();
+  now += 1000; renders = 0;
+  // The state read clears the error before the page read restores it; a frame in between showed the change.
+  await view.refreshInteraction();
+  assert.equal(renders, 1);
+  view.disposeInteraction();
+});
+
+test("leaving a session whose bridge hangs reads the next one at once and ignores the late reply", async () => {
+  const controller = new SessionsController({ version: 1, sessions: [liveSession("a"), liveSession("b")] });
+  let answerA!: (state: SessionInteractionState) => void;
+  const reads: string[] = [];
+  const view = new SessionsView(controller, () => {}, {
+    interactionTarget, terminalRows: () => 24, now: () => 0,
+    loadInteractionState: (bound) => {
+      reads.push(bound.managedId);
+      return bound.managedId === "a" ? new Promise(done => { answerA = done; }) : Promise.resolve({ questionProtocol: false, pending: [], lastMessage: "said by b" });
+    },
+  });
+  view.render(120);
+  const hung = view.refreshInteraction();
+  view.handleInput("j"); await tick();
+  assert.deepEqual(reads, ["a", "b"]);
+  assert.match(stripAnsi(view.render(120).join("\n")), /said by b/);
+  answerA({ questionProtocol: false, pending: [], lastMessage: "said by a" });
+  await hung;
+  assert.doesNotMatch(stripAnsi(view.render(120).join("\n")), /said by a/);
+  view.disposeInteraction();
+});
+
+test("an old conversation page for A arriving after A, B, A is dropped", async () => {
+  const controller = new SessionsController({ version: 1, sessions: [liveSession("a"), liveSession("b")] });
+  const pages: Array<(page: ConversationPage) => void> = [];
+  let now = 0;
+  const view = new SessionsView(controller, () => {}, {
+    interactionTarget, terminalRows: () => 24, now: () => now,
+    loadInteractionState: async () => ({ questionProtocol: false, pending: [] }),
+    loadConversation: (bound) => bound.managedId === "a" ? new Promise(done => { pages.push(done); }) : Promise.resolve({ branchId: "b", revision: "1", items: [] }),
+  });
+  view.render(120); view.handleInput("c"); await tick();
+  assert.equal(pages.length, 1);
+  controller.selectSession("b"); await view.refreshInteraction();
+  controller.selectSession("a"); void view.refreshInteraction(); await tick();
+  assert.equal(pages.length, 2);
+  pages[1]!({ branchId: "a", revision: "2", items: [{ id: "new", role: "assistant", text: "Fresh page" }] }); await tick();
+  pages[0]!({ branchId: "a", revision: "1", items: [{ id: "old", role: "assistant", text: "Stale page" }] }); await tick();
+  const screen = stripAnsi(view.render(120).join("\n"));
+  assert.match(screen, /Fresh page/);
+  assert.doesNotMatch(screen, /Stale page/);
+  view.disposeInteraction();
 });
 
 test("Answer is separate from Open and shortcut reasons are discoverable", () => {
@@ -358,4 +462,48 @@ test("typing burst in Conversation content focus still dismisses the restart cho
   const rendered = stripAnsi(view.render(120).join("\n"));
   assert.doesNotMatch(rendered, /Restart selected/);
   assert.match(rendered, /Typing in the dashboard/);
+});
+
+test("Conversation polls send the held newest page's token, keep the view on unchanged, and show a new message on the next poll", async () => {
+  const controller = new SessionsController({ version: 1, sessions: [liveSession("a")] });
+  const options: unknown[] = [];
+  let now = 0;
+  let renders = 0;
+  let items = [{ id: "m1", role: "assistant" as const, text: "First reply" }];
+  const page = (): ConversationPage => ({ branchId: "b", revision: String(items.length), items });
+  const view = new SessionsView(controller, () => {}, {
+    interactionTarget, loadInteractionState: async () => ({ questionProtocol: false, pending: [] }),
+    loadConversation: async (_target, read) => {
+      options.push(read);
+      const current = page();
+      return read && "since" in read && read.since === `${current.branchId}:${current.revision}` ? { branchId: current.branchId, revision: current.revision, unchanged: true } : current;
+    },
+    requestRender: () => { renders++; }, terminalRows: () => 24, now: () => now,
+  });
+  view.render(120); view.handleInput("c"); await tick();
+  assert.deepEqual(options, [undefined], "the first read has no token");
+  const before = stripAnsi(view.render(120).join("\n"));
+  now += 1000; renders = 0;
+  await view.refreshInteraction();
+  assert.deepEqual(options[1], { since: "b:1" });
+  assert.equal(renders, 0, "an unchanged answer changes nothing on screen");
+  assert.equal(stripAnsi(view.render(120).join("\n")), before);
+  items = [...items, { id: "m2", role: "assistant", text: "Second reply" }];
+  now += 1000;
+  await view.refreshInteraction();
+  assert.deepEqual(options[2], { since: "b:1" });
+  assert.match(stripAnsi(view.render(120).join("\n")), /Second reply/);
+  assert.equal(renders, 1);
+  view.disposeInteraction();
+});
+
+test("the reader drops its token when it evicts the newest items, so the next poll reads a page", () => {
+  const reader = new ConversationReader();
+  const big = (id: string) => ({ id, role: "assistant" as const, text: "x".repeat(300 * 1024) });
+  reader.accept({ branchId: "b", revision: "1", items: [big("m3"), big("m4"), big("m5")], before: "m3" });
+  assert.equal(reader.revision, "1");
+  reader.render(60, 10); reader.home();
+  reader.accept({ branchId: "b", revision: "1", items: [big("m1"), big("m2")] }, true);
+  assert.equal(reader.items.at(-1)!.id !== "m5", true, "the newest item was evicted away from the reader's place");
+  assert.equal(reader.revision, undefined);
 });

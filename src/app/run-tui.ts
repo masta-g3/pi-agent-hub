@@ -27,7 +27,7 @@ import type { RegistryChange } from "../core/session-undo.js";
 import { dashboardFilterFromState, dashboardFilterState, parseDashboardFilter, serializeDashboardFilter } from "../core/dashboard-filter.js";
 import { loadRepoHistory, mergeRepoCwds, rankedRepoCwds } from "../core/repo-history.js";
 import { loadSessionFavorites, saveSessionFavorite, updateSessionFavorite, renameSessionFavorite, removeSessionFavorite } from "../core/session-favorites.js";
-import { attachSessionCommand, cliTuiCommand, configureDashboardStatusBar, configureManagedSessionStatusBar, currentTmuxSession, displayClientMessage, hasTmux, listTmuxClients, realTmuxExec, setDashboardMouse, setSessionAttentionCount, type TmuxClient } from "../core/tmux.js";
+import { attachSessionCommand, cliTuiCommand, configureDashboardStatusBar, configureManagedSessionStatusBar, currentTmuxSession, displayClientMessage, hasTmux, listTmuxClients, realTmuxExec, setDashboardMouse, setSessionAttentionCounts, type TmuxClient } from "../core/tmux.js";
 import { createSidePaneLifecycle, type SidePaneLifecycle } from "./side-pane-lifecycle.js";
 import { DASHBOARD_SESSION, dashboardEnv } from "./dashboard.js";
 import { CLI_FILE, phoneInboxAddress, startWebInbox, stopWebInbox } from "./web-inbox.js";
@@ -109,36 +109,41 @@ export async function deliverAttentionBatch(entries: readonly AttentionDeliveryE
   }
 }
 
-// Restarted tmux sessions lose their user options, so cached counts are periodically re-asserted.
-const ATTENTION_COUNT_RESYNC_MS = 15_000;
+type AttentionCountWriter = (counts: [tmuxSession: string, count: number][]) => Promise<boolean[]>;
 
+/**
+ * Writes a count where this tick's observed `@pi_hub_needs` differs, so a restarted session that lost the option is
+ * repaired on the next tick, or where it differs from the last confirmed value, because a queued sync may run on an
+ * observation taken before an earlier sync's write landed. `confirmed` holds each session's last written or observed
+ * value; shutdown clears every badge in it, including ones an earlier dashboard left. A failed tmux query skips the tick.
+ */
 export async function syncAttentionCounts(
-  state: { counts: Map<string, number>; resetAt: number },
+  state: { confirmed: Map<string, string | undefined> },
   sessions: RuntimeSession[],
-  set: (tmuxSession: string, count: number) => Promise<void>,
-  now = Date.now(),
+  observed: ReadonlyMap<string, string> | undefined,
+  set: AttentionCountWriter,
 ): Promise<void> {
-  if (now - state.resetAt >= ATTENTION_COUNT_RESYNC_MS) {
-    state.counts.clear();
-    state.resetAt = now;
-  }
+  if (!observed) return;
   const counts = otherRequestCounts(sessions);
-  for (const name of state.counts.keys()) if (!counts.has(name)) state.counts.delete(name);
-  await Promise.allSettled([...counts]
-    .filter(([name, count]) => state.counts.get(name) !== count)
-    .map(async ([name, count]) => {
-      await set(name, count);
-      state.counts.set(name, count);
-    }));
+  for (const name of state.confirmed.keys()) if (!counts.has(name)) state.confirmed.delete(name);
+  const writes: [string, number][] = [];
+  for (const [name, count] of counts) {
+    const desired = count > 0 ? String(count) : undefined;
+    if (observed.get(name) !== desired || (state.confirmed.has(name) && state.confirmed.get(name) !== desired)) writes.push([name, count]);
+    else state.confirmed.set(name, desired);
+  }
+  if (!writes.length) return;
+  const landed = await set(writes);
+  writes.forEach(([name, count], index) => {
+    // After a failed write the badge may still show, so keep any value that says so for the retry and shutdown.
+    state.confirmed.set(name, landed[index] ? (count > 0 ? String(count) : undefined) : observed.get(name) ?? state.confirmed.get(name));
+  });
 }
 
-export async function clearAttentionCounts(
-  state: { counts: Map<string, number> },
-  set: (tmuxSession: string, count: number) => Promise<void>,
-): Promise<void> {
-  const shown = [...state.counts].filter(([, count]) => count > 0).map(([name]) => name);
-  state.counts.clear();
-  await Promise.allSettled(shown.map((name) => set(name, 0)));
+export async function clearAttentionCounts(state: { confirmed: Map<string, string | undefined> }, set: AttentionCountWriter): Promise<void> {
+  const shown = [...state.confirmed].filter(([, value]) => value !== undefined).map(([name]) => name);
+  state.confirmed.clear();
+  if (shown.length) await set(shown.map((name) => [name, 0]));
 }
 
 export function buildNewFormContext(input: { cwd: string; sessions: ManagedSession[]; selected?: ManagedSession; historyCwds?: string[]; worktreeDefault?: boolean }): NewFormContext {
@@ -361,10 +366,50 @@ export async function runTui(): Promise<void> {
   const cwd = process.cwd();
   await cleanupRetiredSessionMetadata();
   const controller = new SessionsController();
-  await controller.refresh();
-  let terminalAppearance = noColor() ? "dark" as const : await readDashboardAppearance();
-  const themeCatalog = noColor() ? { options: [], diagnostics: [] } : await loadGlobalThemeCatalog();
-  let themePreference = await effectiveDashboardThemePreference();
+  let view!: SessionsView;
+  let webPorts: number[] = [];
+  let webStatusError: string | undefined;
+  /** A passive read: a failure shows once and reads as off, so attention and pin bookkeeping still run. */
+  const readWebPorts = async () => {
+    try {
+      webPorts = (await readWebStatuses()).map((status) => status.port);
+      webStatusError = undefined;
+    } catch (error) {
+      webPorts = [];
+      const message = `phone inbox status: ${errorMessage(error)}`;
+      // Before the view exists the message waits for the next refresh.
+      if (view && message !== webStatusError) {
+        view.setMessage(message);
+        webStatusError = message;
+      }
+    }
+  };
+  // The startup reads are independent, so they run together; the theme selection below waits on its three inputs.
+  const [
+    initialAppearance, themeCatalog, initialThemePreference,
+    dashboardShortcuts, siteLinks, initialAttentionBell, initialFollowDefault, stallMinutes, initialWebAutostart,
+    attentionNotifyEnabled, worktreeDefault, initialSkillPoolDirs, initialSkillPool, mcpCatalog, repoHistory, ownsDashboardTmux,
+  ] = await Promise.all([
+    noColor() ? "dark" as const : readDashboardAppearance(),
+    noColor() ? { options: [], diagnostics: [] } : loadGlobalThemeCatalog(),
+    effectiveDashboardThemePreference(),
+    effectiveDashboardShortcuts(),
+    dashboardFlag("siteLinks"),
+    dashboardFlag("attentionBell"),
+    dashboardFlag("followDefault"),
+    effectiveStallMinutes(),
+    dashboardFlag("webAutostart"),
+    dashboardFlag("attentionNotify"),
+    effectiveWorktreeDefault(),
+    effectiveSkillPoolDirs(),
+    listSkillPool(),
+    loadMcpCatalog(),
+    loadRepoHistory(),
+    dashboardOwnsTmuxSession(process.env.TMUX, () => currentTmuxSession(realTmuxExec)),
+    controller.refresh(),
+  ]);
+  let terminalAppearance = initialAppearance;
+  let themePreference = initialThemePreference;
   let dashboardTheme = noColor()
     ? dashboardThemeForSetting(themeCatalog, "dark", terminalAppearance)
     : await effectiveDashboardTheme(themeCatalog, themePreference, terminalAppearance);
@@ -384,35 +429,13 @@ export async function runTui(): Promise<void> {
   syncDashboardChrome(theme);
   const terminal = new ProcessTerminal();
   const tui = new TuiMainScreen(terminal, false);
-  const dashboardShortcuts = await effectiveDashboardShortcuts();
-  const siteLinks = await dashboardFlag("siteLinks");
-  let attentionBellEnabled = await dashboardFlag("attentionBell");
-  let followDefaultEnabled = await dashboardFlag("followDefault");
-  const stallMinutes = await effectiveStallMinutes();
-  let webAutostartEnabled = await dashboardFlag("webAutostart");
-  let webPorts: number[] = [];
-  let webStatusError: string | undefined;
-  /** A passive read: a failure shows once and reads as off, so attention and pin bookkeeping still run. */
-  const readWebPorts = async () => {
-    try {
-      webPorts = (await readWebStatuses()).map((status) => status.port);
-      webStatusError = undefined;
-    } catch (error) {
-      webPorts = [];
-      const message = `phone inbox status: ${errorMessage(error)}`;
-      // Before the view exists the message waits for the next refresh.
-      if (view && message !== webStatusError) {
-        view.setMessage(message);
-        webStatusError = message;
-      }
-    }
-  };
-  const attentionNotifyEnabled = await dashboardFlag("attentionNotify");
-  const worktreeDefault = await effectiveWorktreeDefault();
-  let skillPoolDirs = await effectiveSkillPoolDirs();
-  let skillPool = await listSkillPool();
-  const mcpCatalog = await loadMcpCatalog();
-  let historyCwds = rankedRepoCwds((await loadRepoHistory()).repos);
+  let attentionBellEnabled = initialAttentionBell;
+  let followDefaultEnabled = initialFollowDefault;
+  let webAutostartEnabled = initialWebAutostart;
+  let skillPoolDirs = initialSkillPoolDirs;
+  let skillPool = initialSkillPool;
+  let historyCwds = rankedRepoCwds(repoHistory.repos);
+  // Read just before the onboarding write below, so another dashboard's save is not overwritten with defaults.
   const savedViewState = await readJsonOr<unknown | undefined>(uiStatePath(), undefined);
   const initialViewState = normalizeSessionsViewState(savedViewState, { emptyFleet: controller.snapshot().sessions.length === 0 });
   const restoredFilter = initialViewState.filter ? dashboardFilterFromState(initialViewState.filter) : undefined;
@@ -426,18 +449,15 @@ export async function runTui(): Promise<void> {
   let stopThemeLoop: (() => void) | undefined;
   let stopActionLoop: (() => Promise<void>) | undefined;
   let stopped = false;
-  let view!: SessionsView;
+  // Late, as before: the one-shot web autostart below decides from this probe.
   await readWebPorts();
-  const ownsDashboardTmux = await dashboardOwnsTmuxSession(
-    process.env.TMUX,
-    () => currentTmuxSession(realTmuxExec),
-  );
   let attentionState = createAttentionDeliveryState(controller.snapshot().sessions);
   const currentAttentionRequestId = (sessionId: string) => {
     const entry = activeAttentionRequest(attentionState, sessionId);
     return entry && Date.now() < entry.expiresAt ? entry.requestId : undefined;
   };
-  const attentionCounts = { counts: new Map<string, number>(), resetAt: Date.now() };
+  const attentionCounts = { confirmed: new Map<string, string | undefined>() };
+  const writeAttentionCounts: AttentionCountWriter = (counts) => setSessionAttentionCounts(counts, realTmuxExec);
   let attentionCountSync = Promise.resolve();
   let lastSeen = { archived: archivedSessionIds(controller.snapshot().registry.sessions), paneIds: new Set<string>() };
   const sweepState = stateSweeper();
@@ -458,7 +478,8 @@ export async function runTui(): Promise<void> {
     // Registry mutations also refresh outside the loops; serialize writes so shutdown can drain them before clearing.
     if (!stopped) {
       const sessions = controller.snapshot().sessions;
-      attentionCountSync = attentionCountSync.then(() => syncAttentionCounts(attentionCounts, sessions, (name, count) => setSessionAttentionCount(name, count, realTmuxExec)));
+      const observed = controller.observedAttentionOptions;
+      attentionCountSync = attentionCountSync.then(() => syncAttentionCounts(attentionCounts, sessions, observed, writeAttentionCounts));
     }
     await attentionCountSync;
     if (!observation.fresh.length) return;
@@ -487,7 +508,7 @@ export async function runTui(): Promise<void> {
     const actionDrain = stopActionLoop?.() ?? Promise.resolve();
     const refreshDrain = stopLoop?.stop() ?? Promise.resolve();
     const countDrain = ownsDashboardTmux
-      ? Promise.all([refreshDrain, actionDrain]).then(() => attentionCountSync).then(() => clearAttentionCounts(attentionCounts, (name, count) => setSessionAttentionCount(name, count, realTmuxExec)))
+      ? Promise.all([refreshDrain, actionDrain]).then(() => attentionCountSync).then(() => clearAttentionCounts(attentionCounts, writeAttentionCounts))
       : Promise.resolve();
     const finish = () => {
       terminal.write(MOUSE_DISABLE);
@@ -504,10 +525,13 @@ export async function runTui(): Promise<void> {
       stopLoop = undefined;
       await loop?.stop();
     },
-    resume() {
-      if (!stopped) stopLoop = startRefreshLoop(controller, tui, afterRefresh, reportRefreshFailure);
+    resume(refreshed) {
+      if (!stopped) stopLoop = startRefreshLoop(controller, tui, afterRefresh, reportRefreshFailure, !refreshed);
     },
-    refresh: refreshDashboard,
+    async refresh() {
+      await refreshDashboard();
+      reportRefreshFailure(controller.observationFailure);
+    },
     render: () => tui.requestRender(),
   });
   sidePanes = createSidePaneLifecycle({

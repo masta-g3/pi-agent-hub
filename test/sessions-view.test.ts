@@ -282,6 +282,27 @@ test("picking a hidden session from the palette clears and saves the filter with
   assert.match(stripAnsi(view.render(120).join("\n")), /Filter cleared to show docs work/);
 });
 
+test("an active filter keeps both projections cached across keys while commands see the whole fleet", () => {
+  const controller = new SessionsController({ version: 1, sessions: [session("api", "api"), session("api2", "api two"), session("docs", "docs work")] });
+  const view = new SessionsView(controller, () => {}, { terminalRows: () => 30, now: () => 0 });
+  controller.setFilter("api");
+  view.render(120);
+  const cached = () => {
+    const state = view as unknown as { projection?: object; unfilteredCache?: { projection: object } };
+    return [state.projection, state.unfilteredCache?.projection];
+  };
+  const [filtered, unfiltered] = cached();
+  assert.ok(filtered && unfiltered && filtered !== unfiltered);
+  for (const key of ["j", "k", "j"]) {
+    view.handleInput(key);
+    view.render(120);
+  }
+  assert.deepEqual(cached(), [filtered, unfiltered], "no projection rebuild per keypress");
+  view.handleInput(":");
+  for (const char of "docs work") view.handleInput(char);
+  assert.match(stripAnsi(view.render(120).join("\n")), /docs work/, "palette lists a session the filter hides");
+});
+
 test("rename from a hidden session clears and saves the filter with a notice", () => {
   const controller = new SessionsController({ version: 1, sessions: [session("api", "api"), session("docs", "docs")] });
   const saved: SessionsViewState[] = [];

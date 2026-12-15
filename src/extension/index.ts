@@ -156,7 +156,7 @@ export default function piAgentHubExtension(pi: ExtensionAPI, dependencies: {
         || command.updatedAt <= extensionStartedAt || command.updatedAt > Date.now()
         || Date.now() - command.updatedAt >= NAME_COMMAND_TIMEOUT_MS) return;
       lastNameRevision = command.revision;
-      if (sessionContextSnapshot(ctx)?.ticket) return;
+      if (sessionContextSnapshot(activeBranch(ctx))?.ticket) return;
       pi.setSessionName(command.name);
       await heartbeat(currentState, ctx);
     } catch {
@@ -197,6 +197,8 @@ export default function piAgentHubExtension(pi: ExtensionAPI, dependencies: {
     // Unknown right after a compaction, until the next model response.
     const usage = state === "shutdown" ? undefined : ctx.getContextUsage?.();
     const write = heartbeatWrite.then(async () => {
+      // Read when the write runs, as a queued heartbeat must not publish an older branch than its other fields.
+      const branch = activeBranch(ctx);
       await writeJsonAtomic(file, {
         managedSessionId: id,
         ...(state !== "shutdown" && interaction ? { interaction: { version: 1 as const, instanceId: interaction.target.instanceId } } : {}),
@@ -214,8 +216,8 @@ export default function piAgentHubExtension(pi: ExtensionAPI, dependencies: {
         resultPath: process.env.PI_SUBAGENT_RESULT_PATH,
         activeTheme: activeTheme(ctx),
         piSessionName: normalizedName(pi.getSessionName?.()),
-        context: sessionContextSnapshot(ctx),
-        ...workflowFields(ctx),
+        context: sessionContextSnapshot(branch),
+        ...workflowFields(branch),
         ...(state !== "shutdown" && (running.size || recentActions.length || runCalls) ? { activity: {
           ...(running.size ? { current: [...running.values()].at(-1)! } : {}),
           ...(recentActions.length ? { recent: recentActions } : {}),
@@ -509,9 +511,14 @@ export default function piAgentHubExtension(pi: ExtensionAPI, dependencies: {
 }
 
 const ACTIVITY_HEARTBEAT_DELAY_MS = 750;
+/** Pi's active branch, read once per use: Pi rebuilds the array on every call. */
+function activeBranch(ctx: PiContext): readonly unknown[] | undefined {
+  try { return ctx.sessionManager?.getBranch?.(); } catch { return undefined; }
+}
+
 /** The positioned workflow, or a lens the producer published without a step, and any orchestration run beside either. */
-function workflowFields(ctx: PiContext): { workflow?: WorkflowRuntimeSnapshot; lens?: WorkflowLens; orchestration?: SessionOrchestration } {
-  const data = latestCustomData(ctx, WORKFLOW_RUNTIME_ENTRY);
+function workflowFields(branch: readonly unknown[] | undefined): { workflow?: WorkflowRuntimeSnapshot; lens?: WorkflowLens; orchestration?: SessionOrchestration } {
+  const data = latestCustomData(branch, WORKFLOW_RUNTIME_ENTRY);
   const entry = parseWorkflowEntry(data);
   const orchestration = parseEntryOrchestration(data);
   return {
@@ -536,26 +543,20 @@ function resumedAt(ctx: PiContext): number | undefined {
   return undefined;
 }
 
-/** The data of the latest custom entry of this type on the branch. */
-function latestCustomData(ctx: PiContext, customType: string): unknown {
-  try {
-    const entries = ctx.sessionManager?.getBranch?.();
-    if (!entries) return undefined;
-    for (let i = entries.length - 1; i >= 0; i--) {
-      const entry = entries[i] as { type?: string; customType?: string; data?: unknown } | undefined;
-      if (entry?.type === "custom" && entry.customType === customType) return entry.data;
-    }
-  } catch {}
+/** The data of the branch's newest custom entry of this type. */
+function latestCustomData(entries: readonly unknown[] | undefined, customType: string): unknown {
+  if (!entries) return undefined;
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const entry = entries[i] as { type?: string; customType?: string; data?: unknown } | undefined;
+    if (entry?.type === "custom" && entry.customType === customType) return entry.data;
+  }
   return undefined;
 }
 
-function sessionContextSnapshot(ctx: PiContext) {
-  // In-memory entry data need not be plain JSON; e.g. String() throws on a prototype-less object.
-  try {
-    return parseSessionContext(latestCustomData(ctx, SESSION_CONTEXT_ENTRY));
-  } catch {
-    return undefined;
-  }
+function sessionContextSnapshot(entries: readonly unknown[] | undefined) {
+  // Malformed producer data omits the context; it never stops the heartbeat. In-memory entry data need not be
+  // plain JSON; e.g. String() throws on a prototype-less object.
+  try { return parseSessionContext(latestCustomData(entries, SESSION_CONTEXT_ENTRY)); } catch { return undefined; }
 }
 
 function normalizedName(value: string | undefined): string | undefined { return value?.trim() || undefined; }

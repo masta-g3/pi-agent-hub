@@ -12,6 +12,8 @@ export function startRefreshLoop(
   afterRefresh?: (snapshot: ReturnType<SessionsController["snapshot"]>) => void | Promise<void>,
   /** Receives each failed tick's message (a thrown refresh or a failed tmux query), and `undefined` after a clean tick. */
   reportFailure?: (message: string | undefined) => void,
+  /** False when the caller has just refreshed: the first tick then waits one interval. */
+  immediate = true,
 ): RefreshLoopHandle {
   let inFlight: Promise<void> | undefined;
 
@@ -36,7 +38,7 @@ export function startRefreshLoop(
   const runPeriodicTick = () => { void runTick().catch(() => { tui.requestRender(); }); };
 
   const timer = setInterval(runPeriodicTick, 1_000);
-  runPeriodicTick();
+  if (immediate) runPeriodicTick();
   return {
     refresh: runTick,
     async stop() {
@@ -48,7 +50,9 @@ export function startRefreshLoop(
 
 export interface RegistryMutatorDeps {
   pause(): Promise<void>;
-  resume(): void;
+  /** `refreshed` is true only when the post-action refresh completed, so the restarted loop need not tick at once. */
+  resume(refreshed: boolean): void;
+  /** Must report the refresh's health as a loop tick does, since a completed one replaces the loop's first tick. */
   refresh(): Promise<void>;
   render(): void;
 }
@@ -57,14 +61,16 @@ export function createRegistryMutator(deps: RegistryMutatorDeps): <T>(action: ()
   let queue: Promise<unknown> = Promise.resolve();
   return <T>(action: () => Promise<T>) => {
     const run = async () => {
+      let refreshed = false;
       try {
         await deps.pause();
         const result = await action();
         await deps.refresh();
+        refreshed = true;
         deps.render();
         return result;
       } finally {
-        deps.resume();
+        deps.resume(refreshed);
       }
     };
     const result = queue.then(run, run);

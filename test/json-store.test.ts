@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { isErrno, loadStore, updateStore, withFileLock, withLockDir, writeJsonAtomic, type JsonStore } from "../src/core/atomic-json.js";
+import { isErrno, loadStore, readStore, updateStore, withFileLock, withLockDir, writeJsonAtomic, type JsonStore } from "../src/core/atomic-json.js";
 import { tempFile } from "./helpers.js";
 
 interface ListStore {
@@ -53,6 +53,27 @@ test("updateStore persists and returns returned, in-place, and async mutations",
   });
   assert.deepEqual(asyncNext.items, ["a", "b", "c"]);
   assert.deepEqual(JSON.parse(await readFile(path, "utf8")), { version: 1, items: ["a", "b", "c"] });
+});
+
+test("updateStore reuses a basis only when the locked bytes are identical", async () => {
+  const path = await tempPath("state.json");
+  const store = listStore(path);
+  await writeJsonAtomic(path, { version: 1, items: ["a"] });
+  const basis = await readStore(store);
+  let seen: ListStore | undefined;
+  await updateStore(store, (value) => { seen = value; }, basis);
+  assert.equal(seen, basis.value);
+
+  // Another process replaces the file between the caller's read and the lock.
+  await writeJsonAtomic(path, { version: 1, items: ["a", "external"] });
+  const next = await updateStore(store, (value) => { seen = value; return { ...value, items: [...value.items, "mine"] }; }, basis);
+  assert.notEqual(seen, basis.value);
+  assert.deepEqual(next.items, ["a", "external", "mine"]);
+  assert.deepEqual(JSON.parse(await readFile(path, "utf8")).items, ["a", "external", "mine"]);
+
+  // A removed file reads as empty under the lock, whatever the basis held.
+  await rm(path);
+  assert.deepEqual((await updateStore(store, () => {}, basis)).items, []);
 });
 
 test("updateStore serializes concurrent writers", async () => {

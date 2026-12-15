@@ -256,6 +256,8 @@ function ageSince(at) {
 let events;
 let connectedAt = 0;
 let shownLimits;
+/** A hidden tab's snapshot work for when it is shown: undefined when none waits; `reset` when its preview was left. */
+let unshown;
 
 /** iOS can leave a suspended page's stream open but silent, and EventSource only retries a closed one. */
 function connect() {
@@ -271,23 +273,47 @@ function connect() {
     state.stale = false;
     dropReplaced();
     dropSpent();
+    let reset = false;
+    let readDetail = Boolean(wasStale && route());
     if (selected) {
       const current = rows().find((row) => row.id === selected.id);
       if (!current || current.piSessionId !== selected.piSessionId || current.instanceId !== selected.instanceId) {
+        // Left on every snapshot, so a row that goes and comes back while hidden still leaves its preview.
         history.replaceState(null, "", "#/");
-        onRoute();
-      } else if (paneBinding(current) !== paneBinding(selected)) void loadDetail();
+        reset = true;
+      } else if (paneBinding(current) !== paneBinding(selected)) readDetail = true;
     }
-    loadAsks();
     void closeSpentNotifications();
-    render();
-    if (wasStale && route()) void loadDetail();
-    // The usage screen's Limits follow the band's quota: a changed quota reads them again, an unrelated fleet change does not.
-    const limits = JSON.stringify(state.snapshot.limits ?? null);
-    if (limits !== shownLimits) { shownLimits = limits; if (pageView() === "usage") void loadUsage(); }
+    // Checked on every snapshot, so a held request that goes and comes back while hidden still lets go.
+    paneRequest();
+    if (document.hidden) {
+      // A background tab draws nothing and starts no reads. When shown it draws the latest snapshot, and the
+      // visibility handler reads the open view again.
+      unshown = { reset: Boolean(unshown?.reset || reset) };
+      showCount();
+      return;
+    }
+    if (reset) onRoute();
+    showSnapshot(readDetail);
   });
   // A quiet fleet sends no snapshot, so a theme that failed to load is asked for again here.
   events.addEventListener("ping", () => { state.lastEventAt = Date.now(); syncLook(state.snapshot?.look); });
+}
+
+/** Draw the current snapshot and start the reads it calls for. */
+function showSnapshot(readDetail) {
+  loadAsks();
+  render();
+  if (readDetail) void loadDetail();
+  // The usage screen's Limits follow the band's quota: a changed quota reads them again, an unrelated fleet change does not.
+  const limits = JSON.stringify(state.snapshot.limits ?? null);
+  if (limits !== shownLimits) { shownLimits = limits; if (pageView() === "usage") void loadUsage(); }
+}
+
+/** The open request count in the tab's title. */
+function showCount() {
+  const count = state.snapshot?.requestCount ?? 0;
+  document.title = count ? `(${count}) Hub` : "Hub";
 }
 
 /**
@@ -353,7 +379,8 @@ function loadAsks() {
       entry.interaction = { canAnswer: data.interaction.canAnswer, answerUnavailable: data.interaction.answerUnavailable, pending };
       // Send also dismisses the request, so a form answers it only when that request is the one questionnaire.
       if (data.interaction.canAnswer && pending.length === 1) entry.request = pending[0];
-      render();
+      if (document.hidden) unshown ??= { reset: false };
+      else render();
     }).catch(() => { if (state.asks.get(row.id) === entry) state.asks.delete(row.id); });
   }
 }
@@ -3902,8 +3929,7 @@ function render(listToo = true) {
   // The sheet sits outside the rebuilt page, so a lost connection disables its submit here.
   const submit = settings.querySelector(".new-submit");
   if (submit) submit.disabled = !submit.hubReady();
-  const count = state.snapshot?.requestCount ?? 0;
-  document.title = count ? `(${count}) Hub` : "Hub";
+  showCount();
   if (beside && listToo) renderList(side);
   if (view) renderView(view);
   else if (previewRoute()) {
@@ -4443,6 +4469,12 @@ document.addEventListener("keydown", (event) => {
 });
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) return;
+  if (unshown) {
+    const { reset } = unshown;
+    unshown = undefined;
+    if (reset) onRoute();
+    showSnapshot(false);
+  }
   // Returning to the app: do not wait for the stale timer to notice a stream that died in the background.
   // A new stream's first snapshot closes spent notifications; a live stream's snapshot is current.
   if (Date.now() - state.lastEventAt > STALE_MS / 2) connect();
