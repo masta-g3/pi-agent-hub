@@ -1,4 +1,5 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { isObject } from "../core/atomic-json.js";
 import { MANAGED_SESSION_PREFIX } from "../core/names.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
@@ -31,7 +32,7 @@ export async function createDirectMcpClient(serverId: string, config: McpServerC
       }));
     },
     async callTool(name: string, args: unknown) {
-      return client.callTool({ name, arguments: isRecord(args) ? args : {} });
+      return client.callTool({ name, arguments: isObject(args) ? args : {} });
     },
     async close() {
       await client.close();
@@ -51,8 +52,4 @@ function createTransport(config: McpServerConfig): Transport {
   return new StreamableHTTPClientTransport(new URL(config.url), {
     requestInit: { headers: config.headers },
   });
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }

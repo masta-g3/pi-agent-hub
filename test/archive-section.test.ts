@@ -3,20 +3,9 @@ import assert from "node:assert/strict";
 import { orderedSessionRows } from "../src/core/session-tree.js";
 import { archiveSectionRows, effectiveSessionLifecycle } from "../src/tui/archive-section.js";
 import type { RuntimeSession } from "../src/core/types.js";
+import { managedSession } from "./helpers.js";
 
-function session(id: string, overrides: Partial<RuntimeSession> = {}): RuntimeSession {
-  return {
-    id,
-    title: id,
-    cwd: `/tmp/${id}`,
-    group: "default",
-    tmuxSession: `pi-agent-hub-${id}`,
-    status: "stopped",
-    createdAt: 1,
-    updatedAt: 1,
-    ...overrides,
-  };
-}
+const session = (id: string, overrides: Partial<RuntimeSession> = {}) => managedSession(id, { status: "stopped", ...overrides });
 
 function archived(id: string, changedAt: number): RuntimeSession {
   return session(id, { bucket: "archived", bucketChangedAt: changedAt });

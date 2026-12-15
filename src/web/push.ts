@@ -1,7 +1,6 @@
 import { createCipheriv, createECDH, createHmac, createPrivateKey, randomBytes, sign } from "node:crypto";
 import { createAttentionDeliveryState, observeAttentionDelivery, type AttentionDeliveryState } from "../app/attention-delivery.js";
-import { loadStore, updateStore, type JsonStore } from "../core/atomic-json.js";
-import { isObject } from "../core/session-interaction.js";
+import { isObject, loadStore, updateStore, type JsonStore } from "../core/atomic-json.js";
 import { webPushPath } from "../core/paths.js";
 import type { RuntimeSession } from "../core/types.js";
 import { boundedText, buildInboxSnapshot } from "./inbox.js";

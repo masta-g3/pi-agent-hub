@@ -1,6 +1,6 @@
 import { readdir, readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
-import { isErrno } from "./atomic-json.js";
+import { isErrno, isObject, nonnegativeFinite } from "./atomic-json.js";
 import { plainTerminalText } from "./terminal-text.js";
 
 export interface UsageWindow { id: string; label: string; remainingPercent: number; resetAt?: number; durationMs?: number }
@@ -19,38 +19,36 @@ export type UsageBreakdown = "models" | "providers" | "projects";
 export const USAGE_PERIODS: UsagePeriod[] = ["24h", "7d", "30d", "90d", "all"];
 const DAY = 86400000;
 const HOUR = 3600000;
-const record = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v);
-const number = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v) && v >= 0;
 function text(v: unknown, max = 80): string | undefined { if (typeof v !== "string") return; return plainTerminalText(v).trim().slice(0, max) || undefined; }
-function timestamp(v: unknown, now: number): number | undefined { return number(v) && v >= Date.UTC(2000, 0, 1) && v <= now + 400 * DAY ? v : undefined; }
+function timestamp(v: unknown, now: number): number | undefined { return nonnegativeFinite(v) && v >= Date.UTC(2000, 0, 1) && v <= now + 400 * DAY ? v : undefined; }
 function day(v: unknown): v is string { return typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v) && Number.isFinite(Date.parse(v)) && new Date(v).toISOString().slice(0, 10) === v; }
 function rows<T>(v: unknown, cap: number, parse: (v: Record<string, unknown>) => T | undefined): T[] {
   if (!Array.isArray(v)) return [];
-  return v.slice(0, cap).flatMap(item => record(item) ? parse(item) ?? [] : []);
+  return v.slice(0, cap).flatMap(item => isObject(item) ? parse(item) ?? [] : []);
 }
-function cost(v: Record<string, unknown>): boolean { return number(v.cost) && (v.estimatedCost === null || number(v.estimatedCost)); }
+function cost(v: Record<string, unknown>): boolean { return nonnegativeFinite(v.cost) && (v.estimatedCost === null || nonnegativeFinite(v.estimatedCost)); }
 function usageRow(v: Record<string, unknown>): UsageRow | undefined {
   const provider = text(v.provider, 120), model = text(v.model, 120);
-  if (!provider || !model || !cost(v) || ![v.messages, v.input, v.output, v.cacheRead, v.cacheWrite].every(number)) return;
+  if (!provider || !model || !cost(v) || ![v.messages, v.input, v.output, v.cacheRead, v.cacheWrite].every(nonnegativeFinite)) return;
   return { provider, model, messages: v.messages as number, input: v.input as number, output: v.output as number, cacheRead: v.cacheRead as number, cacheWrite: v.cacheWrite as number, cost: v.cost as number, estimatedCost: v.estimatedCost as number | null,
-    ...(v.cacheSavings === null || number(v.cacheSavings) ? { cacheSavings: v.cacheSavings } : {}) };
+    ...(v.cacheSavings === null || nonnegativeFinite(v.cacheSavings) ? { cacheSavings: v.cacheSavings } : {}) };
 }
 export function parseUsageSnapshot(value: unknown, now = Date.now()): UsageSnapshot | undefined {
-  if (!record(value) || value.version !== 1) return;
+  if (!isObject(value) || value.version !== 1) return;
   const producer = text(value.producer), updatedAt = timestamp(value.updatedAt, now);
   if (!producer || updatedAt === undefined) return;
   const accounts = rows(value.accounts, 32, v => {
     const id = text(v.id), provider = text(v.provider, 120), label = text(v.label);
     if (!id || !provider || !label) return;
-    return { producer, id, provider, label, plan: text(v.plan, 40), error: text(v.error, 150), checkedAt: timestamp(v.checkedAt, now), fetchedAt: timestamp(v.fetchedAt, now), resetCredits: number(v.resetCredits) ? v.resetCredits : undefined,
+    return { producer, id, provider, label, plan: text(v.plan, 40), error: text(v.error, 150), checkedAt: timestamp(v.checkedAt, now), fetchedAt: timestamp(v.fetchedAt, now), resetCredits: nonnegativeFinite(v.resetCredits) ? v.resetCredits : undefined,
       windows: rows(v.windows, 8, w => {
         const id = text(w.id), label = text(w.label);
-        if (!id || !label || !number(w.remainingPercent)) return;
-        return { id, label, remainingPercent: Math.min(100, w.remainingPercent), resetAt: timestamp(w.resetAt, now), durationMs: number(w.durationMs) && w.durationMs > 0 ? w.durationMs : undefined };
+        if (!id || !label || !nonnegativeFinite(w.remainingPercent)) return;
+        return { id, label, remainingPercent: Math.min(100, w.remainingPercent), resetAt: timestamp(w.resetAt, now), durationMs: nonnegativeFinite(w.durationMs) && w.durationMs > 0 ? w.durationMs : undefined };
       }) };
   });
   let history: UsageHistory | undefined;
-  if (record(value.history)) {
+  if (isObject(value.history)) {
     const v = value.history, generatedAt = timestamp(v.generatedAt, now), source = text(v.source, 1024), timeZone = text(v.timeZone, 120);
     let validZone = false;
     if (timeZone) { try { new Intl.DateTimeFormat("en", { timeZone }).format(now); validZone = true; } catch (error) { if (!(error instanceof RangeError)) throw error; } }
@@ -60,7 +58,7 @@ export function parseUsageSnapshot(value: unknown, now = Date.now()): UsageSnaps
         providers: rows(v.providers, 64, p => { const id = text(p.id, 120), label = text(p.label); return id && label ? { id, label } : undefined; }),
         daily: rows(v.daily, 50000, r => { const row = usageRow(r); return row && validDay(r.day) ? { ...row, day: r.day } : undefined; }),
         hourly: rows(v.hourly, 10000, r => { const row = usageRow(r), hour = timestamp(r.hour, now); return row && hour !== undefined && hour % HOUR === 0 ? { ...row, hour } : undefined; }),
-        projects: rows(v.projects, 20000, r => { const project = text(r.project, 1024); return project && validDay(r.day) && cost(r) && [r.sessions, r.messages, r.tokens].every(number) ? { day: r.day, project, sessions: r.sessions as number, messages: r.messages as number, tokens: r.tokens as number, cost: r.cost as number, estimatedCost: r.estimatedCost as number | null } : undefined; }),
+        projects: rows(v.projects, 20000, r => { const project = text(r.project, 1024); return project && validDay(r.day) && cost(r) && [r.sessions, r.messages, r.tokens].every(nonnegativeFinite) ? { day: r.day, project, sessions: r.sessions as number, messages: r.messages as number, tokens: r.tokens as number, cost: r.cost as number, estimatedCost: r.estimatedCost as number | null } : undefined; }),
       };
     }
   }

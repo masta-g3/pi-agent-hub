@@ -6,26 +6,14 @@ import type { RuntimeSession, SessionAttention } from "../src/core/types.js";
 import { parseWorkflowEntry } from "../src/core/heartbeat.js";
 import { ORCHESTRATION_RUN_ENTRY } from "./fixtures/orchestration.js";
 import { nerd } from "../src/core/glyph-sets.js";
+import { managedSession } from "./helpers.js";
 
 // The page draws the Nerd Font set: the two step marks that differ from the Unicode set, by name.
 const { ready: DONE, activeStep: ACTIVE } = nerd;
 
 const NOW = 10_000_000;
 
-function session(id: string, overrides: Partial<RuntimeSession> = {}): RuntimeSession {
-  return {
-    id,
-    title: id.toUpperCase(),
-    cwd: `/tmp/${id}`,
-    group: "default",
-    tmuxSession: `pi-agent-hub-${id}`,
-    status: "idle",
-    acknowledgedAt: 5,
-    createdAt: 1,
-    updatedAt: 1,
-    ...overrides,
-  };
-}
+const session = (id: string, overrides: Partial<RuntimeSession> = {}) => managedSession(id, { title: id.toUpperCase(), acknowledgedAt: 5, ...overrides });
 
 function asking(id: string, attention: Partial<SessionAttention> = {}, overrides: Partial<RuntimeSession> = {}): RuntimeSession {
   return session(id, {

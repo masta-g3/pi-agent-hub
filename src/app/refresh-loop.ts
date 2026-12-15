@@ -1,3 +1,4 @@
+import { errorMessage } from "../core/atomic-json.js";
 import type { SessionsController } from "./controller.js";
 
 export interface RefreshLoopHandle {
@@ -19,7 +20,7 @@ export function startRefreshLoop(
       await controller.refresh();
       await afterRefresh?.(controller.snapshot());
     } catch (error) {
-      reportFailure?.(error instanceof Error ? error.message : String(error));
+      reportFailure?.(errorMessage(error));
       throw error;
     }
     // A failed tmux query keeps every row as it was, so it is reported here rather than shown on the rows.

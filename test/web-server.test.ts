@@ -7,19 +7,16 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createWebServer, expectedOrigin, type WebServerDeps } from "../src/web/server.js";
-import { actionName } from "../src/web/commands.js";
+import { buildDashboardCommands } from "../src/tui/dashboard-commands.js";
 import { DELIVERY_UNCONFIRMED, type SessionInteractionState } from "../src/core/session-interaction.js";
 import type { ManagedSession, RuntimeSession } from "../src/core/types.js";
 import type { RegistryChange, SessionUndo } from "../src/core/session-undo.js";
 import type { UsageData } from "../src/core/usage.js";
+import { managedSession } from "./helpers.js";
 
 function asking(overrides: Partial<RuntimeSession> = {}): RuntimeSession {
-  return {
-    id: "ask", title: "Ask", cwd: "/tmp/ask", group: "default", tmuxSession: "pi-agent-hub-ask", status: "waiting", createdAt: 1, updatedAt: 1,
-    piSessionId: "pi-1", interaction: { version: 1, instanceId: "inst-1" },
-    context: { version: 1, updatedAt: 10, attention: { requestId: "req-1", kind: "question", text: "Which one?" } },
-    ...overrides,
-  };
+  return managedSession("ask", { title: "Ask", status: "waiting", piSessionId: "pi-1", interaction: { version: 1, instanceId: "inst-1" },
+    context: { version: 1, updatedAt: 10, attention: { requestId: "req-1", kind: "question", text: "Which one?" } }, ...overrides });
 }
 
 const STATE: SessionInteractionState = {
@@ -916,15 +913,15 @@ test("a reply that is not a palette action is accepted as before", async () => {
   }, [IDLE_PARENT()]);
 });
 
-test("the allowlist matches catalog action ids on exact names only", () => {
-  assert.equal(actionName({ id: "action:ask:send" }, "ask"), "send");
-  assert.equal(actionName({ id: "action:ask:answer:pi-1:inst-1:call-1" }, "ask"), "answer");
-  assert.equal(actionName({ id: "shortcut:ask:0:c:pi-1:inst-1" }, "ask"), "shortcut");
-  // A later catalog id that only starts with an allowed name is not that action.
-  assert.equal(actionName({ id: "action:ask:send:other" }, "ask"), undefined);
-  assert.equal(actionName({ id: "action:ask:archive:all" }, "ask"), undefined);
-  assert.equal(actionName({ id: "action:other:send" }, "ask"), undefined);
-  assert.equal(actionName({ id: "view:next-request" }, "ask"), undefined);
+test("the allowlist matches the exact action name each catalog command carries", () => {
+  const commands = buildDashboardCommands({ sessions: [asking()], selectedId: "ask", interactionState: STATE, configuredShortcuts: [{ key: "c", send: "/c" }], capabilities: { answerQuestion: true } });
+  const ids = (action: string) => commands.filter((command) => command.action === action).map((command) => command.id);
+  assert.deepEqual(ids("send"), ["action:ask:send"]);
+  assert.deepEqual(ids("answer"), ["action:ask:answer:pi-1:inst-1:call-1"]);
+  assert.deepEqual(ids("shortcut"), ["shortcut:ask:0:c:pi-1:inst-1"]);
+  // Fleet-wide commands whose ids share the `action:` prefix are not session actions.
+  assert.equal(commands.find((command) => command.id === "action:close-idle-subagents-all")?.action, undefined);
+  assert.equal(commands.find((command) => command.id === "view:next-request")?.action, undefined);
 });
 
 const managed = (overrides: Partial<ManagedSession> = {}): ManagedSession => ({

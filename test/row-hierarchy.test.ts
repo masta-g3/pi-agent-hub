@@ -3,19 +3,15 @@ import assert from "node:assert/strict";
 import { visibleWidth } from "@earendil-works/pi-tui";
 import type { RuntimeSession } from "../src/core/types.js";
 import { buildRenderModel, type BuildRenderModelInput } from "../src/tui/render-model.js";
-import { renderSessions } from "../src/tui/layout.js";
 import { buildDashboardCommands, selectWorkspaceCommands } from "../src/tui/dashboard-commands.js";
 import { darkTheme, stripAnsi, styleToken } from "../src/tui/theme.js";
+import { managedSession } from "./helpers.js";
+import { renderFleet } from "./tui-helpers.js";
 
 const NOW = 1_800_000_000_000;
-function session(id: string, values: Partial<RuntimeSession> = {}): RuntimeSession {
-  return { id, title: `Title-${id}`, cwd: "/tmp/repo", group: "team", tmuxSession: id,
-    status: "idle", createdAt: NOW - 120_000, updatedAt: NOW, ...values };
-}
-function render(sessions: RuntimeSession[], input: Partial<BuildRenderModelInput> = {}) {
-  return renderSessions(buildRenderModel({ sessions, selectedId: sessions[0]!.id, width: 120,
-    height: 80, now: NOW, guidanceHidden: true, ...input }), darkTheme);
-}
+const session = (id: string, values: Partial<RuntimeSession> = {}) =>
+  managedSession(id, { title: `Title-${id}`, cwd: "/tmp/repo", group: "team", tmuxSession: id, createdAt: NOW - 120_000, updatedAt: NOW, ...values });
+const render = (sessions: RuntimeSession[], input: Partial<BuildRenderModelInput> = {}) => renderFleet(sessions, { height: 80, now: NOW, ...input });
 function titleLine(layout: ReturnType<typeof render>, id: string): string {
   const index = layout.rowTargets.findIndex(target => target?.kind === "session" && target.id === id);
   assert.notEqual(index, -1, `missing title for ${id}`);

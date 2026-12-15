@@ -1,5 +1,5 @@
 import { visibleWidth } from "@earendil-works/pi-tui";
-import { readJsonOr } from "./atomic-json.js";
+import { finiteNumber, isObject, nonnegativeFinite, readJsonOr } from "./atomic-json.js";
 import { plainTerminalText } from "./terminal-text.js";
 import { ACTION_DETAIL_MAX, ACTION_TOOL_MAX } from "./tool-action.js";
 import { heartbeatPath } from "./paths.js";
@@ -177,7 +177,7 @@ export function parseWorkflowSnapshot(value: unknown): WorkflowRuntimeSnapshot |
 }
 
 function workflowSnapshot(data: Record<string, unknown>, steps: WorkflowStep[], activeIndex: number): WorkflowRuntimeSnapshot | undefined {
-  if (typeof data.updatedAt !== "number" || !Number.isFinite(data.updatedAt)) return undefined;
+  if (!finiteNumber(data.updatedAt)) return undefined;
   const ticketId = typeof data.ticketId === "string" ? data.ticketId.trim() : "";
   const currentStepComplete = typeof data.currentStepComplete === "boolean" ? data.currentStepComplete : undefined;
   const activeMode = parseWorkflowMode(data.activeMode);
@@ -200,30 +200,29 @@ function parseWorkflowSteps(value: unknown): WorkflowStep[] | undefined {
   const steps: WorkflowStep[] = [];
   const ids = new Set<string>();
   for (const item of value) {
-    if (!isObject(item) || typeof item.id !== "string" || typeof item.short !== "string") return undefined;
-    const id = item.id.trim();
-    const short = item.short.trim();
-    if (!id || !short || ids.has(id)) return undefined;
-    if (item.label !== undefined && (typeof item.label !== "string" || !item.label.trim())) return undefined;
-    ids.add(id);
-    steps.push({ id, short, ...(typeof item.label === "string" ? { label: item.label.trim() } : {}) });
+    const step = parseWorkflowStep(item);
+    if (!step || ids.has(step.id)) return undefined;
+    ids.add(step.id);
+    steps.push(step);
   }
   return steps;
 }
 
-function parseWorkflowMode(value: unknown): WorkflowModeDisplay | undefined {
+/** A step and a mode share this shape: a trimmed id and short, and a label that is either absent or not blank. */
+function parseWorkflowStep(value: unknown): WorkflowStep | undefined {
   if (!isObject(value) || typeof value.id !== "string" || typeof value.short !== "string") return undefined;
   const id = value.id.trim();
   const short = value.short.trim();
   if (!id || !short) return undefined;
   if (value.label !== undefined && (typeof value.label !== "string" || !value.label.trim())) return undefined;
+  return { id, short, ...(typeof value.label === "string" ? { label: value.label.trim() } : {}) };
+}
+
+function parseWorkflowMode(value: unknown): WorkflowModeDisplay | undefined {
+  const mode = parseWorkflowStep(value);
+  if (!mode || !isObject(value)) return undefined;
   if (value.detail !== undefined && (typeof value.detail !== "string" || !value.detail.trim())) return undefined;
-  return {
-    id,
-    short,
-    ...(typeof value.label === "string" ? { label: value.label.trim() } : {}),
-    ...(typeof value.detail === "string" ? { detail: value.detail.trim() } : {}),
-  };
+  return { ...mode, ...(typeof value.detail === "string" ? { detail: value.detail.trim() } : {}) };
 }
 
 function parseWorkflowActivity(value: unknown): WorkflowActivityDisplay | undefined {
@@ -367,7 +366,7 @@ function parseActiveTheme(value: unknown): ActiveThemeSnapshot | undefined {
   if (isObject(value.tokens)) {
     for (const token of THEME_TOKENS) {
       const tokenValue = value.tokens[token];
-      if (typeof tokenValue === "string" || (typeof tokenValue === "number" && Number.isFinite(tokenValue))) tokens[token] = tokenValue;
+      if (typeof tokenValue === "string" || finiteNumber(tokenValue)) tokens[token] = tokenValue;
     }
   }
   return name || sourcePath || Object.keys(tokens).length
@@ -387,18 +386,6 @@ function nonemptyString(value: unknown): string | undefined {
   return typeof value === "string" && value ? value : undefined;
 }
 
-function nonnegativeFinite(value: unknown): value is number {
-  return typeof value === "number" && Number.isFinite(value) && value >= 0;
-}
-
-function positiveInt(value: unknown): value is number {
-  return Number.isInteger(value) && (value as number) > 0 && (value as number) <= 100;
-}
-
 function nonnegativeInt(value: unknown): value is number {
   return Number.isInteger(value) && (value as number) >= 0 && (value as number) <= PLAN_TASK_MAX;
-}
-
-function isObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }

@@ -3,7 +3,7 @@ import { Key, matchesKey, visibleWidth } from "@earendil-works/pi-tui";
 import type { MouseEvent } from "./mouse.js";
 import type { DashboardCommand, DashboardCommandGroup } from "./dashboard-commands.js";
 import { searchDashboardCommands } from "./dashboard-commands.js";
-import { NARROW_LAYOUT_MAX_WIDTH, renderCursorValue, truncate, wrapWords } from "./layout.js";
+import { NARROW_LAYOUT_MAX_WIDTH, pad, renderCursorValue, truncate, windowStart, wrapWords } from "./layout.js";
 import { createTextInput, editTextInput, isEnterKey, type TextInputState } from "./text-input.js";
 import { darkTheme, styleBgToken, styleToken, type SessionsTheme } from "./theme.js";
 
@@ -287,7 +287,7 @@ function paletteRows(matches: readonly DashboardCommand[], capacity: number): Pa
 
 function windowRows(rows: readonly PaletteRow[], selectedRow: number, capacity: number): PaletteRow[] {
   if (rows.length <= capacity) return [...rows];
-  let start = Math.max(0, Math.min(selectedRow - Math.floor(capacity / 2), rows.length - capacity));
+  const start = windowStart(rows.length, selectedRow, capacity);
   const selectedGroup = rows[selectedRow]?.item?.group;
   if (selectedGroup && !rows.slice(start, start + capacity).some((row) => row.kind === "heading" && row.group === selectedGroup)) {
     let heading = -1;
@@ -326,9 +326,4 @@ function renderItem(item: DashboardCommand, selected: boolean, width: number, th
   }
   const leftPadded = `${left}${" ".repeat(Math.max(1, width - hintWidth - visibleWidth(left)))}`;
   return truncate(`${leftPadded}${styleToken(theme, "muted", truncate(hint, hintWidth))}`, width);
-}
-
-function pad(value: string, width: number): string {
-  const text = truncate(value, width);
-  return `${text}${" ".repeat(Math.max(0, width - visibleWidth(text)))}`;
 }

@@ -9,12 +9,12 @@ import { COCKPIT_RELEASE_CUE, releaseCueVisible } from "../src/tui/cockpit-onboa
 import { darkTheme, stripAnsi, styleToken } from "../src/tui/theme.js";
 import type { RuntimeSession } from "../src/core/types.js";
 import type { AnswerInput, PendingQuestion } from "../src/core/session-interaction.js";
+import { tick } from "./helpers.js";
 
 const session: RuntimeSession = { id: "s", title: "Answer card", cwd: "/tmp/repo", group: "cards", tmuxSession: "s", status: "waiting", piSessionId: "pi-s", interaction: { version: 1, instanceId: "instance" }, createdAt: 1, updatedAt: 1 };
 const question = { header: "Scope", question: "Which change should ship?", options: [{ label: "First", description: "First description", preview: "Real option preview", hasPreview: true }, { label: "Second", description: "Second description" }] };
 const request: PendingQuestion = { toolCallId: "call", params: { questions: [question] } };
 const target = interactionTarget(session)!;
-const tick = () => new Promise(resolve => setImmediate(resolve));
 const text = (view: SessionsView, width = 120) => stripAnsi(view.render(width).join("\n"));
 
 test("the inbox cue teaches all three keys once, including new users", () => {

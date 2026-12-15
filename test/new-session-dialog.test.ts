@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { handleNewSessionInput, openNewSessionDialog, type NewSessionDialog } from '../src/tui/new-session-dialog.js';
-import { setFocus, toggleWorktree } from '../src/tui/new-form.js';
+import { toggleWorktree } from '../src/tui/new-form.js';
+import { setFocus } from '../src/tui/form.js';
 import type { NewSessionDialogContext } from '../src/tui/dialog.js';
 
 test('Enter creates from text fields and activates non-text controls',()=>{

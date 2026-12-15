@@ -2,20 +2,10 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { nextOrderInGroup, orderedSessions } from "../src/core/session-order.js";
 import type { ManagedSession } from "../src/core/types.js";
+import { managedSession } from "./helpers.js";
 
 function session(id: string, group = "default", order?: number, status: ManagedSession["status"] = "idle", lastActivityAt?: number): ManagedSession {
-  return {
-    id,
-    title: id,
-    cwd: `/tmp/${id}`,
-    group,
-    tmuxSession: `pi-agent-hub-${id}`,
-    status,
-    createdAt: 1,
-    updatedAt: 1,
-    ...(order === undefined ? {} : { order }),
-    ...(lastActivityAt === undefined ? {} : { lastActivityAt }),
-  };
+  return managedSession(id, { group, status, ...(order === undefined ? {} : { order }), ...(lastActivityAt === undefined ? {} : { lastActivityAt }) });
 }
 
 test("orderedSessions preserves registry order for unordered rows and uses persisted order", () => {

@@ -4,9 +4,10 @@ import { sliceByColumn, visibleWidth } from "@earendil-works/pi-tui";
 import type { RuntimeSession } from "../src/core/types.js";
 import { SessionsController } from "../src/app/controller.js";
 import { SessionsView } from "../src/tui/sessions-view.js";
-import { buildRenderModel, type BuildRenderModelInput } from "../src/tui/render-model.js";
-import { renderSessions, type SessionsLayout } from "../src/tui/layout.js";
+import { type BuildRenderModelInput } from "../src/tui/render-model.js";
+import { type SessionsLayout } from "../src/tui/layout.js";
 import { darkTheme, stripAnsi, styleToken } from "../src/tui/theme.js";
+import { renderFleet } from "./tui-helpers.js";
 
 const NOW = 1_800_000_000_000;
 const workflow = {
@@ -20,9 +21,7 @@ function fleet(count: number): RuntimeSession[] {
     ...(index === 0 ? { context: { version: 1 as const, updatedAt: NOW, ticket: { id: "dense-001", subtitle: "Keep the selected card rich" } } } : {}),
   }));
 }
-function render(sessions: RuntimeSession[], input: Partial<BuildRenderModelInput> = {}) {
-  return renderSessions(buildRenderModel({ sessions, selectedId: "s0", width: 160, height: 44, now: NOW, guidanceHidden: true, ...input }), darkTheme);
-}
+const render = (sessions: RuntimeSession[], input: Partial<BuildRenderModelInput> = {}) => renderFleet(sessions, { selectedId: "s0", width: 160, height: 44, now: NOW, ...input });
 function titleIndex(layout: SessionsLayout, id: string): number {
   return layout.rowTargets.findIndex((target) => target?.kind === "session" && target.id === id);
 }
@@ -161,7 +160,7 @@ for (const width of [120, 160]) {
     const controller = new SessionsController({ version: 1, sessions: fleet(30) });
     const view = new SessionsView(controller, () => {}, { terminalRows: () => 35, now: () => NOW });
     const rendered = view.render(width);
-    const state = view as unknown as Pick<SessionsLayout, "rowTargets" | "listStartX">;
+    const state = (view as unknown as { hits: SessionsLayout }).hits;
     assert.equal(state.rowTargets.filter((target) => target?.kind === "session").length, 30);
     const row = state.rowTargets.findIndex((target) => target?.kind === "session" && target.id === "s10");
     assert.ok(row >= 0);

@@ -6,6 +6,7 @@ import { visibleWidth } from "@earendil-works/pi-tui";
 import { stripAnsi } from "../src/tui/theme.js";
 import type { ManagedSession } from "../src/core/types.js";
 import type { WebInboxActions } from "../src/tui/dialog.js";
+import { overrideEnv } from "./helpers.js";
 
 const PUBLISHED = "https://rpotec-mini.taila4d4da.ts.net";
 const row: ManagedSession = { id: "api", title: "api", cwd: "/repo/api", group: "default", tmuxSession: "pi-agent-hub-api", status: "idle", createdAt: 1, updatedAt: 1 };
@@ -154,15 +155,14 @@ test("an unpublished inbox shows the local address and how to publish it, withou
 });
 
 test("NO_COLOR shows no QR code and says why", async () => {
-  const saved = process.env.NO_COLOR;
-  process.env.NO_COLOR = "1";
+  const restore = overrideEnv({ NO_COLOR: "1" });
   try {
     const { view } = webView({ ports: [4747] });
     const lines = await openDialog(view);
     assert.ok(!lines.some((line) => line.includes(QR_SGR)));
     assert.match(stripAnsi(lines.join("\n")), /needs color/u);
   } finally {
-    if (saved === undefined) delete process.env.NO_COLOR; else process.env.NO_COLOR = saved;
+    restore();
   }
 });
 

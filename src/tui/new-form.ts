@@ -4,7 +4,7 @@ import { basename, join } from "node:path";
 import { normalizeGroup } from "../core/registry.js";
 import type { SessionFavorite } from "../core/session-favorites.js";
 import { charLength, editKey } from "./text-input.js";
-import { createForm, editField, moveFocus as moveFormFocus, setFocus as setFormFocus, setValue, type FormField, type FormState } from "./form.js";
+import { createForm, editField, setValue, type FormField, type FormState } from "./form.js";
 
 export type RepoFieldKey = `repo:${number}`;
 export type FieldKey = RepoFieldKey | "worktree" | "branch" | "group";
@@ -29,19 +29,11 @@ export interface NewFormContext {
   worktreeDefault?: boolean;
 }
 
-export function moveFocus(state: NewFormState, delta: number): NewFormState {
-  return { ...state, focus: moveFormFocus(state, delta).focus };
-}
-
-export function setFocus(state: NewFormState, key: FieldKey): NewFormState {
-  return { ...state, focus: setFormFocus(state, key).focus };
-}
-
 export function editNewForm(state: NewFormState, data: string): NewFormState | undefined {
   if (state.focus === "worktree") return undefined;
   const key = editKey(data);
   if (!key) return undefined;
-  const edited = editField(state, data) as NewFormState | undefined;
+  const edited = editField(state, data);
   if (!edited) return undefined;
   return key.kind === "edit" ? afterFocusedEdit(state, edited) : edited;
 }
@@ -179,7 +171,7 @@ export function isPrimaryRepoKey(key: FieldKey): boolean {
 }
 
 function applyEdit(state: NewFormState, key: FieldKey, nextValue: string): NewFormState {
-  return afterFieldEdit(state, setValue(state, key, nextValue) as NewFormState, key);
+  return afterFieldEdit(state, setValue(state, key, nextValue), key);
 }
 
 function afterFocusedEdit(previous: NewFormState, next: NewFormState): NewFormState {

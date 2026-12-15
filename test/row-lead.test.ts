@@ -2,21 +2,11 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { handoffEvidence, outcomeHeadline } from "../src/core/row-lead.js";
 import type { RuntimeSession, SessionAttention } from "../src/core/types.js";
+import { managedSession } from "./helpers.js";
 
 function session(attention: SessionAttention, overrides: Partial<RuntimeSession> = {}): RuntimeSession {
-  return {
-    id: "handoff",
-    piSessionId: "pi-handoff",
-    title: "Original session title",
-    cwd: "/repo/project",
-    group: "default",
-    tmuxSession: "pi-agent-hub-handoff",
-    status: "waiting",
-    createdAt: 1,
-    updatedAt: 1,
-    context: { version: 1, updatedAt: 2, attention },
-    ...overrides,
-  };
+  return managedSession("handoff", { piSessionId: "pi-handoff", title: "Original session title", cwd: "/repo/project", tmuxSession: "pi-agent-hub-handoff",
+    status: "waiting", context: { version: 1, updatedAt: 2, attention }, ...overrides });
 }
 
 test("outcome headline prefers the producer title without changing session identity", () => {
