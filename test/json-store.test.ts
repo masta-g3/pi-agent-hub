@@ -5,16 +5,14 @@ import { join } from "node:path";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { isErrno, loadStore, readStore, updateStore, withFileLock, withLockDir, writeJsonAtomic, type JsonStore } from "../src/core/atomic-json.js";
+import { tempFile } from "./helpers.js";
 
 interface ListStore {
   version: 1;
   items: string[];
 }
 
-async function tempPath(name: string) {
-  const dir = await mkdtemp(join(tmpdir(), "pi-agent-hub-json-store-"));
-  return join(dir, name);
-}
+const tempPath = (name: string) => tempFile("pi-agent-hub-json-store-", name);
 
 function listStore(path: string, parse?: (value: ListStore) => ListStore): JsonStore<ListStore> {
   return { path, empty: () => ({ version: 1, items: [] }), parse };

@@ -7,8 +7,8 @@ import { stripAnsi } from "../src/tui/theme.js";
 import { readConversation } from "../src/core/conversation.js";
 import type { RuntimeSession } from "../src/core/types.js";
 import type { AnswerInput, PendingQuestion } from "../src/core/session-interaction.js";
+import { tick } from "./helpers.js";
 
-const tick = () => new Promise<void>(resolve => setImmediate(resolve));
 const session: RuntimeSession = { id: "panel-a", title: "Panel session", group: "default", cwd: "/repo", tmuxSession: "panel-a", status: "idle", createdAt: 1, updatedAt: 1, piSessionId: "pi-panel", interaction: { version: 1, instanceId: "instance-panel" } };
 const request: PendingQuestion = { toolCallId: "drink", params: { questions: [{ header: "Drink", question: "Which drink would you like?", options: [{ label: "Tea", description: "A cup of tea" }, { label: "Coffee", description: "A cup of coffee" }] }] } };
 async function setup(holdSubmission = false, height = 28, secondStatus: RuntimeSession["status"] = "idle") {

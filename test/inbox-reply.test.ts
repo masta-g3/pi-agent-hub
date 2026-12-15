@@ -11,9 +11,9 @@ import type { RuntimeSession } from "../src/core/types.js";
 import { SessionsView } from "../src/tui/sessions-view.js";
 import { dashboardFooter, dashboardHelpSections } from "../src/tui/dashboard-commands.js";
 import { stripAnsi } from "../src/tui/theme.js";
+import { tick } from "./helpers.js";
 
 const session: RuntimeSession = { id: "s", title: "Dashboard UI polish", cwd: "/tmp/repo", group: "cards", tmuxSession: "s", status: "waiting", piSessionId: "pi-s", interaction: { version: 1, instanceId: "instance" }, createdAt: 1, updatedAt: 1 };
-const tick = () => new Promise(resolve => setImmediate(resolve));
 const type = (view: SessionsView, value: string) => { for (const char of value) view.handleInput(char); };
 const text = (view: SessionsView, width = 80) => stripAnsi(view.render(width).join("\n"));
 const SKILLS = ["plan-md", "execute", "review", "reflect", "commit", "write-pr"].map(name => ({ name, description: name === "reflect" ? `${name} skill ${"and more words ".repeat(9).trim()}` : `${name} skill` }));

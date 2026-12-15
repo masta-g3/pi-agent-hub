@@ -2887,3 +2887,106 @@
   created_at: '2026-12-14'
   plan_file: agent-work/history/20261214_perf-005_bridge_reads.md
   completed_at: '2026-12-14'
+- id: tidy-001
+  status: done
+  title: Test helpers
+  subtitle: Share fixtures across test files
+  description: Test files share one helpers module for session factories, env and
+    temp-dir setup, fake binaries, render harness and async primitives, with the same
+    assertions.
+  priority: 2
+  created_at: '2026-12-14'
+  plan_file: agent-work/history/20261214_tidy-001_test_helpers.md
+  completed_at: '2026-12-14'
+- id: tidy-002
+  status: done
+  title: Render model trim
+  subtitle: Drop write-only render model data
+  description: The render model and layout lose fields, exports and duplicated result
+    assembly that no renderer reads, with identical rendered output.
+  priority: 2
+  created_at: '2026-12-14'
+  plan_file: agent-work/history/20261214_tidy-002_render_model_trim.md
+  completed_at: '2026-12-14'
+- id: tidy-003
+  status: done
+  title: App plumbing
+  subtitle: Dedupe side-pane, tmux and lifecycle code
+  description: Side-pane lifecycle, tmux return bindings, worktree closeout, poll
+    loops and lifecycle wrappers share one implementation each, with identical behavior.
+  priority: 2
+  created_at: '2026-12-14'
+  completed_at: '2026-12-14'
+  plan_file: agent-work/history/20261214_tidy-003_app_plumbing.md
+- id: tidy-004
+  status: done
+  title: Dialog primitives
+  subtitle: Share dialog frames and async settle
+  description: Dialogs and pickers share one frame, window math, async settle helper
+    and form opener, and the unused grouped action types are removed.
+  priority: 2
+  created_at: '2026-12-14'
+  plan_file: agent-work/history/20261214_tidy-004_dialog_primitives.md
+  depends_on:
+  - tidy-002
+  completed_at: '2026-12-14'
+- id: tidy-005
+  status: done
+  title: Core validators
+  subtitle: Share JSON checks and worktree loops
+  description: Core parsers share one set of JSON checks, config toggles are table
+    driven, and worktree finish and remove share one loop.
+  priority: 2
+  created_at: '2026-12-14'
+  plan_file: agent-work/history/20261214_tidy-005_core_validators.md
+  depends_on:
+  - tidy-003
+  completed_at: '2026-12-14'
+- id: tidy-006
+  status: done
+  title: Sessions view
+  subtitle: Simplify view actions and selection
+  description: SessionsView uses one action runner, one header selection field, one
+    dialog dispatch map and one hit-map, with identical keys and output.
+  priority: 2
+  created_at: '2026-12-14'
+  plan_file: agent-work/history/20261214_tidy-006_sessions_view.md
+  depends_on:
+  - tidy-002
+  - tidy-004
+  completed_at: '2026-12-14'
+- id: tidy-007
+  status: done
+  title: Web tidy
+  subtitle: Dedupe web routes and page builders
+  description: Web server routes, inbox projection, page DOM builders and the browser
+    check share helpers, with identical responses and page output.
+  priority: 2
+  created_at: '2026-12-14'
+  plan_file: agent-work/history/20261214_tidy-007_web_tidy.md
+  depends_on:
+  - tidy-001
+  - tidy-003
+  completed_at: '2026-12-14'
+- id: tidy-008
+  status: done
+  title: Test harnesses
+  subtitle: Share repeated arrange blocks in tests
+  description: Extension, sessions-view, tmux, controller and side-pane tests build
+    their repeated setup through file-local harnesses, with the same tests and assertions.
+  priority: 2
+  created_at: '2026-12-14'
+  plan_file: agent-work/history/20261214_tidy-008_test_harnesses.md
+  completed_at: '2026-12-14'
+- id: tidy-009
+  status: done
+  title: Guards and rows
+  subtitle: Ordered command guards and row lists
+  description: Dashboard command availability guards are ordered check lists, commands
+    carry their action name, and layout lists use one row array instead of parallel
+    arrays, with identical output.
+  priority: 2
+  created_at: '2026-12-14'
+  plan_file: agent-work/history/20261214_tidy-009_guards_and_rows.md
+  depends_on: [tidy-006]
+  completed_at: '2026-12-14'

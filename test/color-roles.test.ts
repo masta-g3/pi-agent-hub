@@ -13,6 +13,7 @@ import { renderForm, renderSessions } from "../src/tui/layout.js";
 import { createQuestionDialog, handleQuestionInput, renderQuestionPanel } from "../src/tui/question-dialog.js";
 import { buildRenderModel } from "../src/tui/render-model.js";
 import { darkTheme, stripAnsi, styleToken } from "../src/tui/theme.js";
+import { managedSession } from "./helpers.js";
 
 const theme = { ...darkTheme, dim: "#010203", muted: "#040506", error: "#070809" };
 const dimCode = styleToken(theme, "dim", "x").split("x")[0]!;
@@ -33,14 +34,8 @@ const steps = [
   { id: "execute", short: "EX", label: "Execute" },
   { id: "review", short: "RV", label: "Review" },
 ];
-function session(id: string, values: Partial<RuntimeSession> = {}): RuntimeSession {
-  return {
-    id, title: `Session ${id}`, cwd: "/tmp/api", group: "team", tmuxSession: `pi-agent-hub-${id}`,
-    status: "idle", createdAt: 1, updatedAt: 1, lastActivityAt: 1,
-    workflow: { steps, activeIndex: 1, updatedAt: 1 },
-    ...values,
-  };
-}
+const session = (id: string, values: Partial<RuntimeSession> = {}) => managedSession(id, { title: `Session ${id}`, cwd: "/tmp/api", group: "team",
+  lastActivityAt: 1, workflow: { steps, activeIndex: 1, updatedAt: 1 }, ...values });
 const sessions = [
   session("request", { status: "waiting", context: { version: 1, updatedAt: 1,
     ticket: { id: "t1", subtitle: "A complete task subtitle" },

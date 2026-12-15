@@ -17,7 +17,6 @@ import { projectStateCwd } from "../core/multi-repo.js";
 import { allDashboardLifecycles, dashboardFilterState, parseDashboardFilter, serializeDashboardFilter } from "../core/dashboard-filter.js";
 import { formatKey } from "./dashboard-shortcuts.js";
 import type { DashboardShortcut } from "../core/dashboard-shortcuts.js";
-import { effectiveSessionLifecycle } from "./archive-section.js";
 import { buildDashboardCommands, commandForKey, dashboardHelpSections, idleSubagentIds, restartsOnOpen, selectWorkspaceCommands, type DashboardCommand, type DashboardCommandCapabilities } from "./dashboard-commands.js";
 import {
   createCommandPalette,
@@ -31,50 +30,55 @@ import {
   type CommandPaletteState,
 } from "./command-palette-dialog.js";
 import { isUnread, visibleAttention } from "../core/unread.js";
-import { alwaysExpanded, buildDashboardProjection, buildRenderModel, needsYouOwners, type AttentionAnnouncement, type CockpitTier, type DashboardProjection, type FilterDisclosure, type RenderCardPanel } from "./render-model.js";
-import { COCKPIT_ROW_LABELS, meterGlyph, MIN_LAYOUT_WIDTH, NARROW_LAYOUT_MAX_WIDTH, renderSessions, wrapWords, type PanelViewport, type CardCommandHit, type FooterItem, type SessionListTarget, type TierChip, type SessionsLayout } from "./layout.js";
+import { alwaysExpanded, buildDashboardProjection, COCKPIT_ROW_LABELS, buildRenderModel, needsYouOwners, type AttentionAnnouncement, type CockpitTier, type DashboardProjection, type FilterDisclosure, type RenderCardPanel } from "./render-model.js";
+import { meterGlyph, MIN_LAYOUT_WIDTH, NARROW_LAYOUT_MAX_WIDTH, pad, renderSessions, truncate, wrapWords, type PanelViewport, type SessionListTarget, type SessionsLayout } from "./layout.js";
 import { isMouseSequence, parseMouseEvent, type MouseEvent } from "./mouse.js";
 import { DOWN, PAGE_DOWN, PAGE_UP, UP, hitAt, type DialogHit } from "./dialog-mouse.js";
 import { noColor, quietTheme, stripAnsi, styleToken, type SessionsTheme } from "./theme.js";
 import type { PickerItem } from "./two-column-picker.js";
 import type { FollowSidePaneResult } from "../app/side-pane.js";
 import type { CollapsibleSection, SessionsViewState } from "./dialog.js";
-import { errorMessage, isPromise, type CloseSidePaneResult, type DialogContext, type ResizeSidePaneResult, type SessionDialog, type SessionsViewActions, type SidePaneResult, type SidePaneViewState } from "./dialog.js";
+import { errorMessage } from "../core/atomic-json.js";
+import { isPromise, type CloseSidePaneResult, type DialogContext, type ResizeSidePaneResult, type SessionDialog, type SessionsViewActions, type SidePaneResult, type SidePaneViewState } from "./dialog.js";
 
 type EvidenceTarget = { managedId: string; evidenceToken: string };
 
-type AsyncAction<T> = () => T | Promise<T>;
+/** List rows that fold: the archive disclosure, tier sections and repo headers. */
+type ListHeader = Extract<SessionListTarget, { kind: "archive-disclosure" | "section-header" | "repo-header" }>;
 
-function runSyncAsyncAction<T>(action: AsyncAction<T>, handlers: {
-  pending: string;
-  setBusy: (busy: boolean) => void;
-  setMessage: (message: string | undefined) => void;
-  success: (result: T) => void;
-  failure: (error: unknown) => void;
-}): void {
-  try {
-    const result = action();
-    if (!isPromise<T>(result)) {
-      handlers.success(result);
-      return;
-    }
-    handlers.setBusy(true);
-    handlers.setMessage(handlers.pending);
-    void result.then((value) => {
-      handlers.setBusy(false);
-      handlers.success(value);
-      handlers.setMessage(undefined);
-    }).catch((error: unknown) => {
-      handlers.setBusy(false);
-      handlers.failure(error);
-    });
-  } catch (error) {
-    handlers.failure(error);
+function isListHeader(target: SessionListTarget): target is ListHeader {
+  return target.kind === "archive-disclosure" || target.kind === "section-header" || target.kind === "repo-header";
+}
+
+/** One string per list row, so a selection and a click can be compared across renders. */
+function listTargetKey(target: SessionListTarget): string {
+  switch (target.kind) {
+    case "release-cue":
+    case "archive-disclosure": return target.kind;
+    case "section-header": return `section:${target.section}`;
+    case "repo-header": return `repo:${target.repoKey}`;
+    default: return `session:${target.id}`;
   }
 }
+
+/** The row's own value without its kind; selection changes compare these, so a session id can equal a section name. */
+function listTargetValue(target: SessionListTarget): string {
+  switch (target.kind) {
+    case "release-cue": return "cue";
+    case "archive-disclosure": return "archive";
+    case "section-header": return target.section;
+    case "repo-header": return target.repoKey;
+    default: return target.id;
+  }
+}
+
+function sameHeader(target: ListHeader, header: ListHeader | undefined): boolean {
+  return header?.kind === target.kind && listTargetValue(header) === listTargetValue(target);
+}
+
 import { handlePromptInput, openFilterPrompt, promptFilterValue } from "./prompt-dialog.js";
 import { createTextInput, editTextInput, isEnterKey, type TextInputState } from "./text-input.js";
-import { handleFormDialogInput, openForkCompactDialog, openForkDialog, openMoveGroupDialog, openRenameGroupDialog, openRenameSessionForm, renderFormDialog } from "./form-dialogs.js";
+import { handleFormDialogInput, openFormDialog, renderFormDialog } from "./form-dialogs.js";
 import { createRestartDialog, handleArchiveInput, handleRestartDialogInput, handleConfirmInput, openArchiveDialog, openDeleteDialog, openFinishDialog, renderArchiveDialog, renderConfirmDialog, renderRestartDialog, type ConfirmationReview, type RestartDialog } from "./confirm-dialogs.js";
 import { createPickerDialog, handlePickerDialogInput, renderPickerDialog } from "./picker-dialog.js";
 import { handleNewSessionInput, openNewSessionDialog, renderNewSessionDialog } from "./new-session-dialog.js";
@@ -132,8 +136,6 @@ export class SessionsView implements Component {
   private olderConversationRequested = false;
   private dialog: SessionDialog | undefined;
   private usageState = createUsageView();
-  private usageHit?: { row: number; x: number; width: number };
-  private webHit?: { row: number; x: number; width: number };
   private fullWindowWanted = false;
   private helpScroll = 0;
   private helpPageSize = 1;
@@ -160,35 +162,24 @@ export class SessionsView implements Component {
   private dialogHitOwner: unknown;
   private busy = false;
   private archiveExpanded = false;
-  private archiveDisclosureSelected = false;
+  /** The selected archive disclosure, tier section or repo header; the release cue keeps its own flag. */
+  private selectedHeader: ListHeader | undefined;
   private initialSelectionPending = true;
-  private selectedSection: CollapsibleSection | undefined;
   private filterDisclosure: FilterDisclosure = { sections: new Set(), repos: new Set(), projectTrees: new Set(), boardTrees: new Set() };
   private collapsedSections = new Set<CollapsibleSection>();
   private collapsedRepos = new Set<string>();
-  private selectedRepo: string | undefined;
-  private rowTargets: (SessionListTarget | undefined)[] = [];
+  /** Mouse targets from the last fleet render; undefined after a render that drew no fleet. */
+  private hits: SessionsLayout | undefined;
   private selectedRowAnimating = false;
   private followTarget: string | undefined;
   private followTimer: ReturnType<typeof setTimeout> | undefined;
   /** Follow view should reopen on the live selection after its pane closes; `o` and the saved default set it. */
   private followWanted: boolean;
   private followRefused: string | undefined;
-  private tierChipRow: number | undefined;
-  private tierChips: TierChip[] = [];
-  private workspaceRowTargets: (string | undefined)[] = [];
-  private cardCommandHits: CardCommandHit[] = [];
-  private pane: SessionsLayout["pane"];
-  private announcementRowTargets: (string | undefined)[] = [];
   private attentionAnnouncements: readonly AttentionAnnouncement[] = [];
-  private listStartX = 2;
-  private workspaceStartX: number | undefined;
-  private footerRow: number | undefined;
-  private footerItems: FooterItem[] = [];
   private paletteRowTargets: (CommandPaletteRowTarget | undefined)[] = [];
   private paletteBounds: { start: number; end: number } | undefined;
   private paletteDetailRegion: CommandPaletteDetailRegion | undefined;
-  private listWidth = 0;
   private listScrollTop = 0;
   private expandedBoardParentIds = new Set<string>();
   private expandedProjectParentIds = new Set<string>();
@@ -250,6 +241,11 @@ export class SessionsView implements Component {
   /** The status text shown on the card, footer and conversation: message, then flash, then refresh failure. */
   private get statusNotice(): string | undefined {
     return this.message ?? this.flash?.text ?? this.refreshFailure;
+  }
+
+  /** The selected repo header's key, for the render model and projection. */
+  private get selectedRepo(): string | undefined {
+    return this.selectedHeader?.kind === "repo-header" ? this.selectedHeader.repoKey : undefined;
   }
 
   /** The quiet variant while another pane in the window has the keyboard. */
@@ -404,7 +400,7 @@ export class SessionsView implements Component {
     }
     if (matchesKey(data, Key.tab) && (!this.conversationOpen || this.conversationFocus === "fleet")) {
       const answer = commandForKey(this.dashboardCommands(), data);
-      if (answer?.id.startsWith(`action:${this.selectedSessionTarget}:answer:`)) { this.executeDashboardCommand(answer.id); return; }
+      if (answer?.action === "answer" && answer.targetSessionId === this.selectedSessionTarget) { this.executeDashboardCommand(answer.id); return; }
       const selected = this.selectedInteractionSession();
       const questionAttention = selected && (selected.status === "waiting" || selected.status === "idle") && selected.context?.attention?.kind === "question";
       const pendingQuestion = selected && sameInteractionTarget(this.interaction.target, this.actions.interactionTarget?.(selected))
@@ -418,8 +414,7 @@ export class SessionsView implements Component {
         this.closeWorkspace();
         return;
       }
-      const command = commandForKey(this.dashboardCommands(), data);
-      if (command) this.executeDashboardCommand(command.id);
+      this.runKey(data);
       return;
     }
 
@@ -457,29 +452,22 @@ export class SessionsView implements Component {
       return;
     }
     if (this.grouping === "stage" && !this.boardRows().length) {
-      const command = commandForKey(this.dashboardCommands(false, "select a visible session first"), data);
-      if (command) this.executeDashboardCommand(command.id);
+      this.runKey(data, this.dashboardCommands(false, "select a visible session first"));
       return;
     }
     if (this.releaseCueSelected) {
       if (matchesKey(data, Key.down) || data === "j") this.moveSelection(1);
       else if (matchesKey(data, Key.up) || data === "k") this.moveSelection(-1);
       else if (isEnterKey(data)) this.dismissReleaseCue();
-      else {
-        const command = commandForKey(this.dashboardCommands(false, "select a visible session first"), data);
-        if (command) this.executeDashboardCommand(command.id);
-      }
+      else this.runKey(data, this.dashboardCommands(false, "select a visible session first"));
       return;
     }
-    if (this.archiveDisclosureSelected || this.selectedSection || this.selectedRepo) {
+    if (this.selectedHeader) {
       if (matchesKey(data, Key.down) || data === "j") this.moveSelection(1);
       else if (matchesKey(data, Key.up) || data === "k") this.moveSelection(-1);
-      else if (isEnterKey(data)) this.selectedRepo ? this.toggleRepo(this.selectedRepo) : this.selectedSection ? this.toggleSection(this.selectedSection) : this.toggleArchiveDisclosure();
+      else if (isEnterKey(data)) this.toggleHeader(this.selectedHeader);
       else if (data === "i") this.toggleInfo();
-      else {
-        const command = commandForKey(this.dashboardCommands(false, "select a session first"), data);
-        if (command) this.executeDashboardCommand(command.id);
-      }
+      else this.runKey(data, this.dashboardCommands(false, "select a session first"));
       return;
     }
 
@@ -503,11 +491,7 @@ export class SessionsView implements Component {
       this.toggleBoardSubagents();
       return;
     }
-    const command = commandForKey(this.dashboardCommands(), data);
-    if (command) {
-      this.executeDashboardCommand(command.id);
-      return;
-    }
+    if (this.runKey(data)) return;
 
     if (matchesKey(data, Key.down) || data === "j") {
       this.clearPendingRestart();
@@ -530,15 +514,8 @@ export class SessionsView implements Component {
 
   private renderFrame(width: number): string[] {
     this.reconcileDeliveryResults();
-    this.cardCommandHits = [];
-    this.pane = undefined;
+    this.hits = undefined;
     this.selectedRowAnimating = false;
-    this.footerRow = undefined;
-    this.footerItems = [];
-    this.tierChipRow = undefined;
-    this.tierChips = [];
-    this.usageHit = undefined;
-    this.webHit = undefined;
     this.confirmationReview = undefined;
     this.dialogHits = [];
     this.dialogHitOwner = this.dialog ?? this.pendingRestart;
@@ -567,21 +544,10 @@ export class SessionsView implements Component {
       this.paletteDetailRegion = undefined;
       this.conversationActionRows = [];
       this.conversationActions = [];
-      this.rowTargets = [];
-      this.workspaceRowTargets = [];
-      this.announcementRowTargets = [];
-      this.listStartX = 2;
-      this.workspaceStartX = undefined;
-      this.listWidth = 0;
       return limitRows(narrowNotice(width), height, width, this.theme);
     }
-    if (this.dialog || this.pendingRestart) {
-      this.rowTargets = [];
-      this.workspaceRowTargets = [];
-      this.announcementRowTargets = [];
-    }
     if (this.dialog && this.dialogNeedsRoom()) {
-      return ["Resize to use this dialog", "Esc Back"].map((line) => truncateVisible(line, width)).slice(0, height);
+      return ["Resize to use this dialog", "Esc Back"].map((line) => truncate(line, width)).slice(0, height);
     }
     if (this.dialog?.kind === "commandPalette" && (width <= NARROW_LAYOUT_MAX_WIDTH || (height && height < 9))) {
       const commands = this.dashboardCommands();
@@ -622,7 +588,7 @@ export class SessionsView implements Component {
     }
     if (this.initialSelectionPending) {
       this.initialSelectionPending = false;
-      if (!this.controller.hasExplicitSelection && !this.releaseCueSelected && !this.archiveDisclosureSelected && !this.selectedSection && !this.selectedRepo) {
+      if (!this.controller.hasExplicitSelection && !this.releaseCueSelected && !this.selectedHeader) {
         const first = this.visibleListTargets().find((target) => target.kind === "session");
         if (first?.kind === "session" && first.id !== this.controller.snapshot().selectedId) this.selectListTarget(first);
       }
@@ -657,7 +623,7 @@ export class SessionsView implements Component {
       filter,
       filterDisclosure: this.filterDisclosure,
       filterEditing: this.dialog?.kind === "prompt" && this.dialog.purpose === "filter" ? this.dialog.draft : undefined,
-      workspaceCommands: workspaceSelected && !this.archiveDisclosureSelected && !this.selectedSection && !this.selectedRepo
+      workspaceCommands: workspaceSelected && !this.selectedHeader
         ? { ...selectWorkspaceCommands(workspaceSelected, this.dashboardCommands(), 3),
           ...(sameInteractionTarget(this.interaction.target, this.actions.interactionTarget?.(workspaceSelected)) && this.interaction.state?.questionUnavailableReason ? { guidance: `${this.interaction.state.questionUnavailableReason}; Open in Pi` } : {}) }
         : undefined,
@@ -683,8 +649,8 @@ export class SessionsView implements Component {
       pinsHidden: sidePaneState.hidden,
       following: sidePaneState.following === true,
       archiveExpanded: this.archiveExpanded,
-      archiveDisclosureSelected: this.archiveDisclosureSelected,
-      selectedSection: this.selectedSection,
+      archiveDisclosureSelected: this.selectedHeader?.kind === "archive-disclosure",
+      selectedSection: this.selectedHeader?.kind === "section-header" ? this.selectedHeader.section : undefined,
       collapsedSections: this.collapsedSections,
       collapsedRepos: this.collapsedRepos,
       selectedRepo: this.selectedRepo,
@@ -703,27 +669,13 @@ export class SessionsView implements Component {
     const notice = this.statusNotice;
     model.footerNotice = notice;
     const layout = renderSessions(model, this.theme);
-    this.rowTargets = layout.rowTargets;
-    this.cardCommandHits = layout.cardCommandHits;
-    this.pane = layout.pane;
+    // The footer stays untappable under a dialog or the conversation.
+    this.hits = this.dialog || this.conversationOpen ? { ...layout, footerRow: undefined, footerItems: [] } : layout;
     this.panelViewport = layout.panelViewport ?? { pageSize: 1, maxOffset: 0 };
-    this.selectedRowAnimating = !this.archiveDisclosureSelected && !this.selectedSection && !this.selectedRepo && !this.releaseCueSelected
+    this.selectedRowAnimating = !this.selectedHeader && !this.releaseCueSelected
       && (selected?.status === "running" || selected?.status === "starting")
       && layout.rowTargets.some((target) => target?.kind === "session" && target.id === selected.id);
-    this.usageHit = layout.usageHit;
-    this.webHit = layout.webHit;
-    this.tierChipRow = layout.tierChipRow;
-    this.tierChips = layout.tierChips;
-    this.workspaceRowTargets = layout.workspaceRowTargets;
-    this.announcementRowTargets = layout.announcementRowTargets;
-    this.listStartX = layout.listStartX;
-    this.workspaceStartX = layout.workspaceStartX;
-    this.listWidth = layout.listWidth;
     this.listScrollTop = layout.listScrollTop;
-    if (!this.dialog && !this.conversationOpen) {
-      this.footerRow = layout.footerRow;
-      this.footerItems = layout.footerItems;
-    }
     let withFooter = this.conversationOpen ? this.renderConversation(layout.lines, width, panelHeight) : layout.lines;
     this.paletteRowTargets = [];
     this.paletteBounds = undefined;
@@ -739,7 +691,7 @@ export class SessionsView implements Component {
       if (overlay.bounds && selectedRow >= overlay.bounds.start && selectedRow <= overlay.bounds.end) this.selectedRowAnimating = false;
     }
     // Layouts without a footer band (empty dashboard, short windows) still show the notice on their last row.
-    const final = this.conversationOpen || model.workspace?.panel || !notice || layout.footerRow !== undefined ? withFooter : replaceFooter(withFooter, notice, this.theme);
+    const final = this.conversationOpen || model.workspace?.panel || !notice || layout.footerRow !== undefined ? withFooter : replaceFooter(withFooter, notice);
     const lines = limitRows(final, height, width, this.theme);
     const evidence = model.selected?.evidence;
     const artifact = model.selected?.attention?.artifact;
@@ -821,7 +773,7 @@ export class SessionsView implements Component {
 
   /** Exact selected session id; undefined while a synthetic header, disclosure, or cue is selected. */
   get selectedSessionTarget(): string | undefined {
-    if (this.archiveDisclosureSelected || this.selectedSection || this.selectedRepo || this.releaseCueSelected) return undefined;
+    if (this.selectedHeader || this.releaseCueSelected) return undefined;
     return this.controller.selected()?.id;
   }
 
@@ -838,7 +790,7 @@ export class SessionsView implements Component {
   }
 
   private selectedInteractionSession(): RuntimeSession | undefined {
-    if (this.archiveDisclosureSelected || this.selectedSection || this.selectedRepo || this.releaseCueSelected) return undefined;
+    if (this.selectedHeader || this.releaseCueSelected) return undefined;
     const selected = this.controller.selected();
     return selected && this.dashboardProjection(this.controller.snapshot()).visible.some(session => session.id === selected.id) ? selected : undefined;
   }
@@ -918,9 +870,9 @@ export class SessionsView implements Component {
       if (this.conversationFocus !== "fleet") void this.refreshInteraction();
     }
     this.conversationStartY = fleet.length + 1;
-    this.workspaceRowTargets = [];
+    if (this.hits) this.hits.workspaceRowTargets = [];
     const commands = this.dashboardCommands();
-    this.conversationActions = selected ? commands.filter(command => command.enabled && (command.id === `action:${selected.id}:open` || command.id.startsWith(`shortcut:${selected.id}:`))) : [];
+    this.conversationActions = selected ? commands.filter(command => command.enabled && (command.id === `action:${selected.id}:open` || (command.action === "shortcut" && command.targetSessionId === selected.id))) : [];
     if (this.conversationFocus !== "fleet" && this.conversationFocus !== "content" && !this.conversationActions.some(command => command.id === this.conversationFocus)) this.conversationFocus = "content";
     const title = `CONVERSATION ${glyphs.pendingStep} ${selected ? `${selected.title} [${selected.group}]` : "Select a session"}`;
     const actionHeight = Math.min(2, this.conversationActions.length);
@@ -1006,7 +958,7 @@ export class SessionsView implements Component {
     }
     const filterCleared = !this.controller.selectSession(target.id);
     if (filterCleared && !this.clearFilterToShow(target)) return false;
-    this.startRenameSessionDialog(tmuxSession);
+    this.openDialog((ctx) => openFormDialog(ctx, "renameSession", tmuxSession));
     if (this.dialog?.kind !== "form" || this.dialog.purpose !== "renameSession") return false;
     // The form hides the footer, so its help area says the filter was cleared.
     if (filterCleared) {
@@ -1039,7 +991,7 @@ export class SessionsView implements Component {
 
   private selectNextRequest(): void {
     const ids = new Set(this.visibleRequestIds());
-    const current = this.releaseCueSelected || this.archiveDisclosureSelected || this.selectedSection || this.selectedRepo
+    const current = this.releaseCueSelected || this.selectedHeader
       ? undefined
       : this.controller.snapshot().selectedId;
     const targets = this.visibleListTargets();
@@ -1051,7 +1003,7 @@ export class SessionsView implements Component {
 
   private toggleInfo(): void {
     if (this.conversationOpen) this.closeConversation();
-    if (this.archiveDisclosureSelected || this.selectedSection || this.selectedRepo) {
+    if (this.selectedHeader) {
       this.flashMessage("select a session to show status evidence");
       return;
     }
@@ -1072,7 +1024,7 @@ export class SessionsView implements Component {
       if (this.grouping === "stage" && this.lastWidth < 120) this.workspaceSessionId = selectedId;
       this.workspaceEvidenceSessionId = selectedId;
     };
-    const refresh = this.actions.navigationActions?.refreshStatusEvidence ?? this.actions.refreshStatusEvidence;
+    const refresh = this.actions.refreshStatusEvidence;
     if (selected.statusEvidence || !refresh) {
       reveal();
       return;
@@ -1127,9 +1079,7 @@ export class SessionsView implements Component {
     const dialog = open(this.dialogContext());
     if (!dialog) return;
     this.confirmationReview = undefined;
-    this.clearPendingRestart();
-    this.clearFlash();
-    this.message = undefined;
+    this.resetNotice();
     this.dialog = dialog;
   }
 
@@ -1147,9 +1097,7 @@ export class SessionsView implements Component {
     }
     this.controller.setFilter(normalized);
     this.revealedSessionId = undefined;
-    this.archiveDisclosureSelected = false;
-    this.selectedSection = undefined;
-    this.selectedRepo = undefined;
+    this.selectedHeader = undefined;
     this.listScrollTop = 0;
     this.viewStateRevision += 1;
     this.saveViewState();
@@ -1162,32 +1110,6 @@ export class SessionsView implements Component {
     if (!this.controller.selectSession(target.id)) return false;
     this.flashMessage(`Filter cleared to show ${target.title}`, RECEIPT_TTL_MS);
     return true;
-  }
-
-  private startNewDialog() {
-    this.openDialog(openNewSessionDialog);
-  }
-
-  private startForkDialog(compact = false) {
-    this.openDialog(compact ? openForkCompactDialog : openForkDialog);
-  }
-
-  private startGroupDialog() {
-    this.openDialog(openMoveGroupDialog);
-  }
-
-  private startRenameSessionDialog(returnAfterRenameTmuxSession?: string) {
-    const selected = this.controller.selected();
-    if (!selected) return;
-    if (selected.kind === "subagent") {
-      this.message = "subagent rows cannot be renamed";
-      return;
-    }
-    this.openDialog((ctx) => openRenameSessionForm(ctx, returnAfterRenameTmuxSession));
-  }
-
-  private startRenameGroupDialog() {
-    this.openDialog(openRenameGroupDialog);
   }
 
   private pinState(): SidePaneViewState {
@@ -1216,7 +1138,7 @@ export class SessionsView implements Component {
 
   private dashboardCommands(includeSelected = true, interactionBlockedReason?: string): DashboardCommand[] {
     const snapshot = this.controller.snapshot();
-    const blockedReason = interactionBlockedReason ?? ((this.archiveDisclosureSelected || this.selectedSection || this.selectedRepo || (this.grouping === "stage" && !this.boardRows().length))
+    const blockedReason = interactionBlockedReason ?? ((this.selectedHeader || (this.grouping === "stage" && !this.boardRows().length))
       ? "select a visible session first"
       : undefined);
     const selected = includeSelected && !blockedReason ? this.controller.selected() : undefined;
@@ -1326,9 +1248,7 @@ export class SessionsView implements Component {
   }
 
   private openCommandPalette(): void {
-    this.clearPendingRestart();
-    this.clearFlash();
-    this.message = undefined;
+    this.resetNotice();
     const commands = this.dashboardCommands();
     this.dialog = { kind: "commandPalette", state: normalizeCommandPalette(createCommandPalette(), commands) };
   }
@@ -1370,13 +1290,18 @@ export class SessionsView implements Component {
     if (!hit) return false;
     const now = this.actions.now?.() ?? Date.now();
     const target = `dialog:${hit.id}`;
-    const elapsed = this.lastMouseClick?.target === target ? now - this.lastMouseClick.at : undefined;
-    const doubleClick = elapsed !== undefined && elapsed >= 0 && elapsed <= DOUBLE_CLICK_MS;
+    const doubleClick = this.isDoubleClick(target, now);
     if (hit.select) this.dialog = hit.select(this.dialogContext());
     if (hit.key) this.dispatchInput(hit.key);
     if (doubleClick && hit.confirm) this.dispatchInput(hit.confirm);
     this.lastMouseClick = doubleClick ? undefined : { target, at: now };
     return true;
+  }
+
+  /** A second press on the same target within DOUBLE_CLICK_MS of the recorded click. */
+  private isDoubleClick(target: string, now: number): boolean {
+    const elapsed = this.lastMouseClick?.target === target ? now - this.lastMouseClick.at : undefined;
+    return elapsed !== undefined && elapsed >= 0 && elapsed <= DOUBLE_CLICK_MS;
   }
 
   private dialogWheelKeys(): [string, string] | undefined {
@@ -1410,9 +1335,7 @@ export class SessionsView implements Component {
   private executeDashboardCommand(commandId: string): void {
     const command = this.dashboardCommands().find((item) => item.id === commandId);
     if (this.dialog?.kind === "commandPalette") this.dialog = undefined;
-    this.clearPendingRestart();
-    this.clearFlash();
-    this.message = undefined;
+    this.resetNotice();
     if (!command) {
       this.message = "command target changed and is no longer available";
       return;
@@ -1444,39 +1367,37 @@ export class SessionsView implements Component {
       this.executeFilterCommand(command.id);
       return;
     }
-    if (command.id.startsWith("action:") && command.targetSessionId) {
-      const prefix = `action:${command.targetSessionId}:`;
-      const action = command.id.slice(prefix.length);
-      if (action.startsWith("dismiss-result:")) { this.deliveryResults.delete(command.targetSessionId); return; }
-      if (action.startsWith("answer:")) { this.openQuestion(); return; }
-      if (action.startsWith("evidence:")) { void this.inspectHandoff(command, action.slice("evidence:".length)); return; }
-      if (action.startsWith("copy-path:")) { this.copyHandoffPath(command.targetSessionId); return; }
-      if (action.startsWith("stop-turn:")) { this.writeBound(command, "Stop requested", target => this.actions.stopTurn!(target)); return; }
-      if (action.startsWith("compact:")) { this.writeBound(command, "Compact", target => this.actions.sendMessage!(target, "/compact", "send")); return; }
-      const slot = action.match(/^slot-([1-4])$/)?.[1];
+    if (command.action && command.targetSessionId) {
+      const slot = command.action.match(/^slot-([1-4])$/)?.[1];
       if (slot) {
         this.closeConversation();
         this.assignSidePaneSlot(command.targetSessionId, Number(slot) as 1 | 2 | 3 | 4);
         return;
       }
-      switch (action) {
+      switch (command.action) {
+        case "dismiss-result": this.deliveryResults.delete(command.targetSessionId); return;
+        case "answer": this.openQuestion(); return;
+        case "evidence": void this.inspectHandoff(command, command.id.slice(`action:${command.targetSessionId}:evidence:`.length)); return;
+        case "copy-path": this.copyHandoffPath(command.targetSessionId); return;
+        case "stop-turn": this.writeBound(command, "Stop requested", target => this.actions.stopTurn!(target)); return;
+        case "compact": this.writeBound(command, "Compact", target => this.actions.sendMessage!(target, "/compact", "send")); return;
         case "focus-follow": this.focusFollow(command.targetSessionId!); return;
         case "open": this.attachSelected(); return;
         case "restart": this.restartSelected(); return;
         case "send": this.startReply(); return;
         case "next-skill": this.sendNextSkill(); return;
-        case "rename": this.startRenameSessionDialog(); return;
+        case "rename": this.openDialog((ctx) => openFormDialog(ctx, "renameSession")); return;
         case "sync-name": this.syncPiNameSelected(); return;
-        case "fork": this.startForkDialog(); return;
-        case "fork-compact": this.startForkDialog(true); return;
-        case "move-group": this.startGroupDialog(); return;
-        case "rename-group": this.startRenameGroupDialog(); return;
+        case "fork": this.openDialog((ctx) => openFormDialog(ctx, "fork")); return;
+        case "fork-compact": this.openDialog((ctx) => openFormDialog(ctx, "forkCompact")); return;
+        case "move-group": this.openDialog((ctx) => openFormDialog(ctx, "moveGroup")); return;
+        case "rename-group": this.openDialog((ctx) => openFormDialog(ctx, "renameGroup")); return;
         case "archive": this.openDialog((ctx) => openArchiveDialog(ctx, command.targetSessionId!)); return;
         case "backlog": this.backlogSelected(); return;
         case "restore": this.restoreSelectedBucket(); return;
-        case "delete": this.startDeleteDialog(); return;
+        case "delete": this.openDialog(openDeleteDialog); return;
         case "close-idle-subagents": this.closeIdleSubagents(command.targetSessionId); return;
-        case "finish-worktree": this.startFinishDialog(); return;
+        case "finish-worktree": this.openDialog(openFinishDialog); return;
         case "skills": this.startPicker("skills"); return;
         case "mcp": this.startPicker("mcp"); return;
         case "pin": this.closeConversation(); this.pinSidePane(command.targetSessionId); return;
@@ -1502,7 +1423,7 @@ export class SessionsView implements Component {
     switch (command.id) {
       case "project:skills": this.startPicker("skills"); return;
       case "project:mcp": this.startPicker("mcp"); return;
-      case "action:new": this.startNewDialog(); return;
+      case "action:new": this.openDialog(openNewSessionDialog); return;
       case "action:close-idle-subagents-all": this.closeIdleSubagents(); return;
       case "view:conversation": this.toggleConversation(); return;
       case "view:follow": this.toggleFollow(command.targetSessionId); return;
@@ -1539,7 +1460,7 @@ export class SessionsView implements Component {
     const openSite = this.actions.openHandoffSite;
     const preview = site && openSite !== "link" && !this.shownEvidence.destinationVisible;
     const target = { managedId: selected.id, evidenceToken: token };
-    const copy = site && this.dashboardCommands().find(action => action.enabled && action.id.startsWith(`action:${selected.id}:copy-path:`));
+    const copy = site && this.dashboardCommands().find(action => action.enabled && action.action === "copy-path" && action.targetSessionId === selected.id);
     const keys = site ? [preview && `${command.displayKey} ${command.label}`, copy && `${copy.displayKey} Copy`] : ["PgUp/PgDn Scroll"];
     const heading = "Current working tree vs HEAD (including staged edits)";
     const panel: RenderCardPanel = {
@@ -1560,7 +1481,7 @@ export class SessionsView implements Component {
       this.reconcileCardPanel();
       return this.cardPanel?.target === target && this.dashboardCommands().some(action => action.id === command.id && action.enabled);
     };
-    const refresh = this.actions.navigationActions?.refreshStatusEvidence ?? this.actions.refreshStatusEvidence;
+    const refresh = this.actions.refreshStatusEvidence;
     try {
       await refresh?.();
     } catch {
@@ -1732,11 +1653,7 @@ export class SessionsView implements Component {
       this.message = "filter command is not implemented";
       return;
     }
-    this.revealedSessionId = undefined;
     this.applyFilter(filter);
-    this.archiveDisclosureSelected = false;
-    this.selectedSection = undefined;
-    this.listScrollTop = 0;
   }
 
   revealSession(targetId: string | undefined): boolean {
@@ -1770,9 +1687,7 @@ export class SessionsView implements Component {
     }
     if (this.grouping === "project" && revealsDescendant) this.expandedProjectParentIds.add(ownerId);
     this.revealedSessionId = targetId;
-    this.archiveDisclosureSelected = false;
-    this.selectedSection = undefined;
-    this.selectedRepo = undefined;
+    this.selectedHeader = undefined;
     this.listScrollTop = 0;
     this.viewStateRevision += 1;
     return true;
@@ -1941,52 +1856,34 @@ export class SessionsView implements Component {
   }
 
   private pinSidePane(sessionId: string) {
-    this.clearPendingRestart();
-    this.clearFlash();
-    this.message = undefined;
+    this.resetNotice();
     const session = this.controller.snapshot().sessions.find((item) => item.id === sessionId);
     const pin = this.actions.pinSidePane;
     if (!session || !pin) {
       this.message = session ? "pin transport unavailable" : "session is no longer available";
       return;
     }
-    const pending = `pinning ${session.title}...`;
-    runSyncAsyncAction(() => pin(sessionId), {
-      pending,
-      setBusy: (busy) => { this.busy = busy; },
-      setMessage: (message) => { if (!message || this.message === pending) this.message = message; },
-      success: (result: SidePaneResult) => {
-        if (result.kind === "capacity") this.flashMessage(result.capacity ? `pin capacity ${result.capacity}; close a pin or widen` : "pinning needs 100 columns; use Enter instead");
-        else this.flashMessage(result.kind === "focused" ? `focused ${glyphs.pendingStep} ${session.title}` : `pinned ${glyphs.pendingStep} ${session.title}`);
-      },
-      failure: (error) => { this.message = errorMessage(error); },
+    this.runPaneAction(() => pin(sessionId), (result: SidePaneResult) => {
+      if (result.kind === "capacity") this.flashMessage(result.capacity ? `pin capacity ${result.capacity}; close a pin or widen` : "pinning needs 100 columns; use Enter instead");
+      else this.flashMessage(result.kind === "focused" ? `focused ${glyphs.pendingStep} ${session.title}` : `pinned ${glyphs.pendingStep} ${session.title}`);
     });
   }
 
   private assignSidePaneSlot(sessionId: string, slot: 1 | 2 | 3 | 4) {
-    this.clearPendingRestart();
-    this.clearFlash();
-    this.message = undefined;
+    this.resetNotice();
     const session = this.controller.snapshot().sessions.find((item) => item.id === sessionId);
     const assign = this.actions.assignSidePaneSlot;
     if (!session || !assign) {
       this.message = session ? "slot assignment unavailable" : "session is no longer available";
       return;
     }
-    const pending = `assigning slot ${slot}...`;
-    runSyncAsyncAction(() => assign(sessionId, slot), {
-      pending,
-      setBusy: (busy) => { this.busy = busy; },
-      setMessage: (message) => { if (!message || this.message === pending) this.message = message; },
-      success: (result: SidePaneResult) => {
-        if (result.kind === "occupied") {
-          const occupant = this.controller.snapshot().sessions.find((item) => item.tmuxSession === result.session)?.title ?? result.session;
-          this.flashMessage(`Slot ${slot} contains ${occupant}; close it first`);
-        } else if (result.kind === "capacity") {
-          this.flashMessage(result.capacity ? `pin capacity ${result.capacity}; close a pin or widen` : "pinning needs 100 columns; use Enter instead");
-        } else this.flashMessage(result.kind === "focused" ? `focused slot ${slot} ${glyphs.pendingStep} ${session.title}` : `slot ${slot} ${glyphs.pendingStep} ${session.title}`);
-      },
-      failure: (error) => { this.message = errorMessage(error); },
+    this.runPaneAction(() => assign(sessionId, slot), (result: SidePaneResult) => {
+      if (result.kind === "occupied") {
+        const occupant = this.controller.snapshot().sessions.find((item) => item.tmuxSession === result.session)?.title ?? result.session;
+        this.flashMessage(`Slot ${slot} contains ${occupant}; close it first`);
+      } else if (result.kind === "capacity") {
+        this.flashMessage(result.capacity ? `pin capacity ${result.capacity}; close a pin or widen` : "pinning needs 100 columns; use Enter instead");
+      } else this.flashMessage(result.kind === "focused" ? `focused slot ${slot} ${glyphs.pendingStep} ${session.title}` : `slot ${slot} ${glyphs.pendingStep} ${session.title}`);
     });
   }
 
@@ -2059,9 +1956,7 @@ export class SessionsView implements Component {
   }
 
   private toggleFollow(sessionId: string | undefined) {
-    this.clearPendingRestart();
-    this.clearFlash();
-    this.message = undefined;
+    this.resetNotice();
     const following = this.followView();
     const follow = this.actions.followSidePane;
     const unfollow = this.actions.unfollowSidePane;
@@ -2072,79 +1967,46 @@ export class SessionsView implements Component {
     if (!following) this.closeConversation();
     this.followWanted = !following;
     this.cancelFollowSchedule();
-    const pending = following ? "leaving follow view..." : "opening follow view...";
-    runSyncAsyncAction<FollowSidePaneResult | CloseSidePaneResult>(() => following ? unfollow() : follow(sessionId!), {
-      pending,
-      setBusy: (busy) => { this.busy = busy; },
-      setMessage: (message) => { if (!message || this.message === pending) this.message = message; },
-      success: (result) => {
-        if (result.kind === "refused") this.flashMessage(result.reason);
-        else if (result.kind === "unavailable") this.flashMessage("follow view is already closed");
-      },
-      failure: (error) => { this.message = errorMessage(error); },
+    this.runPaneAction<FollowSidePaneResult | CloseSidePaneResult>(() => following ? unfollow() : follow(sessionId!), (result) => {
+      if (result.kind === "refused") this.flashMessage(result.reason);
+      else if (result.kind === "unavailable") this.flashMessage("follow view is already closed");
     });
   }
 
   private focusFollow(sessionId: string) {
-    this.clearPendingRestart();
-    this.clearFlash();
-    this.message = undefined;
+    this.resetNotice();
     const focus = this.actions.focusFollow;
     if (!focus) {
       this.message = "follow focus unavailable";
       return;
     }
-    runSyncAsyncAction(() => focus(sessionId), {
-      pending: "focusing follow pane...",
-      setBusy: (busy) => { this.busy = busy; },
-      setMessage: (message) => { if (!message || this.message === "focusing follow pane...") this.message = message; },
-      // A hidden follow pane cannot take the keyboard; open the session full screen instead.
-      success: (result) => {
-        const session = this.controller.snapshot().sessions.find((item) => item.id === sessionId);
-        if (result.kind === "focused") this.startReturnTrip(sessionId);
-        else if (session) this.acknowledgeAndAttach(sessionId, questionRequestId(session));
-      },
-      failure: (error) => { this.message = errorMessage(error); },
+    // A hidden follow pane cannot take the keyboard; open the session full screen instead.
+    this.runPaneAction(() => focus(sessionId), (result) => {
+      const session = this.controller.snapshot().sessions.find((item) => item.id === sessionId);
+      if (result.kind === "focused") this.startReturnTrip(sessionId);
+      else if (session) this.acknowledgeAndAttach(sessionId, questionRequestId(session));
     });
   }
 
   private focusSidePaneSlot(slot: 1 | 2 | 3 | 4) {
-    this.clearPendingRestart();
-    this.clearFlash();
-    this.message = undefined;
+    this.resetNotice();
     const focus = this.actions.focusSidePaneSlot;
     if (!focus) {
       this.message = "slot focus unavailable";
       return;
     }
-    const pending = `focusing slot ${slot}...`;
-    runSyncAsyncAction(() => focus(slot), {
-      pending,
-      setBusy: (busy) => { this.busy = busy; },
-      setMessage: (message) => { if (!message || this.message === pending) this.message = message; },
-      success: (result) => { if (result.kind === "unavailable") this.flashMessage(`slot ${slot} is empty`); },
-      failure: (error) => { this.message = errorMessage(error); },
-    });
+    this.runPaneAction(() => focus(slot), (result) => { if (result.kind === "unavailable") this.flashMessage(`slot ${slot} is empty`); });
   }
 
   private closeSidePane(sessionId: string) {
-    this.clearPendingRestart();
-    this.clearFlash();
-    this.message = undefined;
+    this.resetNotice();
     const close = this.actions.closeSidePane;
     const title = this.controller.snapshot().sessions.find((item) => item.id === sessionId)?.title ?? sessionId;
     if (!close) {
       this.message = "close pin transport unavailable";
       return;
     }
-    const pending = `closing ${title}...`;
-    runSyncAsyncAction(() => close(sessionId), {
-      pending,
-      setBusy: (busy) => { this.busy = busy; },
-      setMessage: (message) => { if (!message || this.message === pending) this.message = message; },
-      success: (result: CloseSidePaneResult) => this.flashMessage(result.kind === "closed" ? `pin closed ${glyphs.pendingStep} ${title}` : `${title} is not pinned`),
-      failure: (error) => { this.message = errorMessage(error); },
-    });
+    this.runPaneAction(() => close(sessionId), (result: CloseSidePaneResult) => this.flashMessage(result.kind === "closed" ? `pin closed ${glyphs.pendingStep} ${title}` : `${title} is not pinned`));
   }
 
   private resizeSidePane(delta: -1 | 1) {
@@ -2153,14 +2015,7 @@ export class SessionsView implements Component {
       this.message = "resize transport unavailable";
       return;
     }
-    const pending = "resizing pins...";
-    runSyncAsyncAction(() => resize(delta), {
-      pending,
-      setBusy: (busy) => { this.busy = busy; },
-      setMessage: (message) => { if (!message || this.message === pending) this.message = message; },
-      success: (result: ResizeSidePaneResult) => this.flashMessage(result.kind === "resized" ? `pin split ${glyphs.pendingStep} ${result.splitPercent}%` : "pin layout cannot be resized"),
-      failure: (error) => { this.message = errorMessage(error); },
-    });
+    this.runPaneAction(() => resize(delta), (result: ResizeSidePaneResult) => this.flashMessage(result.kind === "resized" ? `pin split ${glyphs.pendingStep} ${result.splitPercent}%` : "pin layout cannot be resized"));
   }
 
   private focusSidePaneDirection(direction: "left" | "right") {
@@ -2172,20 +2027,13 @@ export class SessionsView implements Component {
   private returnToCockpit() {
     const returnToCockpit = this.actions.returnToCockpit;
     if (!returnToCockpit) return;
-    const pending = "returning to cockpit...";
-    runSyncAsyncAction(() => returnToCockpit(), {
-      pending,
-      setBusy: (busy) => { this.busy = busy; },
-      setMessage: (message) => { if (!message || this.message === pending) this.message = message; },
-      success: (result) => {
-        if (result.kind === "focused") this.completeAttentionReturn();
-      },
-      failure: (error) => { this.message = errorMessage(error); },
+    this.runPaneAction(() => returnToCockpit(), (result) => {
+      if (result.kind === "focused") this.completeAttentionReturn();
     });
   }
 
-  completeFullScreenReturn(key: "ctrl-q"): void {
-    if (key === "ctrl-q") this.completeAttentionReturn();
+  completeFullScreenReturn(_key: "ctrl-q"): void {
+    this.completeAttentionReturn();
   }
 
   private completeAttentionReturn(): void {
@@ -2207,56 +2055,59 @@ export class SessionsView implements Component {
       if (!this.workspaceSessionId) this.moveSelection(event.delta);
       return;
     }
-    const footerItem = event.kind === "press" && event.y - 1 === this.footerRow
-      ? this.footerItems.find((item) => event.x >= item.x && event.x < item.x + item.width)
-      : undefined;
+    const hits = this.hits;
+    if (!hits) {
+      this.lastMouseClick = undefined;
+      return;
+    }
+    const row = event.y - 1;
+    const press = event.kind === "press";
+    const footerItem = press && row === hits.footerRow ? hits.footerItems.find((item) => spans(item, event.x)) : undefined;
     if (footerItem) {
       // A footer tap is the same input as its key, so every availability guard still applies.
       this.lastMouseClick = undefined;
       this.dispatchInput(footerItem.key === "Enter" ? "\r" : footerItem.key === "Esc" ? "\u001b" : footerItem.key);
       return;
     }
-    const announcementTarget = event.kind === "press" ? this.announcementRowTargets[event.y - 1] : undefined;
+    const announcementTarget = press ? hits.announcementRowTargets[row] : undefined;
     if (announcementTarget) {
       this.lastMouseClick = undefined;
       this.executeDashboardCommand(announcementTarget);
       return;
     }
-    if (event.kind === "press" && this.usageHit && event.y - 1 === this.usageHit.row && event.x >= this.usageHit.x && event.x < this.usageHit.x + this.usageHit.width) {
+    if (press && hits.usageHit?.row === row && spans(hits.usageHit, event.x)) {
       this.executeDashboardCommand("view:usage");
       if (this.dialog?.kind === "usage") this.usageState.tab = "limits";
       return;
     }
     // Opens the address dialog; stopping stays a deliberate palette choice.
-    if (event.kind === "press" && this.webHit && event.y - 1 === this.webHit.row && event.x >= this.webHit.x && event.x < this.webHit.x + this.webHit.width) {
+    if (press && hits.webHit?.row === row && spans(hits.webHit, event.x)) {
       this.openPhoneInbox();
       return;
     }
-    const tierChip = event.kind === "press" && event.y - 1 === this.tierChipRow
-      ? this.tierChips.find((chip) => event.x >= chip.x && event.x < chip.x + chip.width)
-      : undefined;
+    const tierChip = press && row === hits.tierChipRow ? hits.tierChips.find((chip) => spans(chip, event.x)) : undefined;
     if (tierChip) {
       this.lastMouseClick = undefined;
       this.jumpToCockpitTier(tierChip.tier);
       return;
     }
-    const cardHit = this.cardCommandHits.find(hit => hit.row === event.y - 1 && event.x >= hit.x && event.x < hit.x + hit.width);
+    const cardHit = hits.cardCommandHits.find(hit => hit.row === row && spans(hit, event.x));
     if (cardHit) {
       this.lastMouseClick = undefined;
       this.executeDashboardCommand(cardHit.commandId);
       return;
     }
-    const workspaceTarget = this.workspaceStartX !== undefined && event.x >= this.workspaceStartX && event.x < this.lastWidth
-      ? this.workspaceRowTargets[event.y - 1]
+    const workspaceTarget = hits.workspaceStartX !== undefined && event.x >= hits.workspaceStartX && event.x < this.lastWidth
+      ? hits.workspaceRowTargets[row]
       : undefined;
     if (workspaceTarget) {
       this.lastMouseClick = undefined;
       this.executeDashboardCommand(workspaceTarget);
       return;
     }
-    const inList = event.x >= this.listStartX && event.x < this.listStartX + this.listWidth;
+    const inList = spans({ x: hits.listStartX, width: hits.listWidth }, event.x);
     // A click on the side pane's card acts on the selected session, like a click on its docked card.
-    const target = inList ? this.rowTargets[event.y - 1] : this.pane && event.x >= this.pane.x ? this.pane.targets[event.y - 1] : undefined;
+    const target = inList ? hits.rowTargets[row] : hits.pane && event.x >= hits.pane.x ? hits.pane.targets[row] : undefined;
     if (!target) {
       this.lastMouseClick = undefined;
       return;
@@ -2268,17 +2119,14 @@ export class SessionsView implements Component {
       this.lastMouseClick = undefined;
       return;
     }
-    const targetKey = target.kind === "release-cue" ? target.kind : target.kind === "archive-disclosure" ? target.kind : target.kind === "section-header" ? `section:${target.section}` : target.kind === "repo-header" ? `repo:${target.repoKey}` : `session:${target.id}`;
+    const targetKey = listTargetKey(target);
     const now = this.actions.now?.() ?? Date.now();
-    const elapsed = this.lastMouseClick ? now - this.lastMouseClick.at : undefined;
-    const doubleClick = this.lastMouseClick?.target === targetKey && elapsed !== undefined && elapsed >= 0 && elapsed <= DOUBLE_CLICK_MS;
+    const doubleClick = this.isDoubleClick(targetKey, now);
     this.lastMouseClick = doubleClick ? undefined : { target: targetKey, at: now };
     if (doubleClick) {
       if (target.kind === "release-cue") this.dismissReleaseCue();
-      else if (target.kind === "archive-disclosure") this.toggleArchiveDisclosure();
-      else if (target.kind === "section-header") this.toggleSection(target.section);
-      else if (target.kind === "repo-header") this.toggleRepo(target.repoKey);
-      else this.activateFleetSelection();
+      else if (isListHeader(target)) this.toggleHeader(target);
+      else this.runKey("\r");
     }
   }
 
@@ -2289,8 +2137,7 @@ export class SessionsView implements Component {
     if (!ownerId) return;
     this.revealedSessionId = undefined;
     this.releaseCueSelected = false;
-    this.archiveDisclosureSelected = false;
-    this.selectedSection = undefined;
+    this.selectedHeader = undefined;
     const sections = this.controller.snapshot().filter?.trim() ? this.filterDisclosure.sections : this.collapsedSections;
     if (!alwaysExpanded(tier) && sections.delete(tier)) {
       this.viewStateRevision += 1;
@@ -2427,15 +2274,15 @@ export class SessionsView implements Component {
     if (dialog) this.dialog = dialog;
   }
 
-  private activateFleetSelection(): void {
-    const command = commandForKey(this.dashboardCommands(), "\r");
+  /** Runs the catalog command bound to `data`; false when no command has that key. */
+  private runKey(data: string, commands = this.dashboardCommands()): boolean {
+    const command = commandForKey(commands, data);
     if (command) this.executeDashboardCommand(command.id);
+    return command !== undefined;
   }
 
   private attachSelected() {
-    this.clearPendingRestart();
-    this.clearFlash();
-    this.message = undefined;
+    this.resetNotice();
     const selected = this.controller.selected();
     if (!selected) return;
     if (restartsOnOpen(selected)) {
@@ -2447,15 +2294,9 @@ export class SessionsView implements Component {
     const focusPinned = this.actions.focusPinnedSession;
     // While following, Open means full screen; Enter already types into the follow pane.
     if (requestId && focusPinned && !this.followView()) {
-      runSyncAsyncAction(() => focusPinned(selected.id), {
-        pending: "locating questionnaire...",
-        setBusy: (busy) => { this.busy = busy; },
-        setMessage: (message) => { if (!message || this.message === "locating questionnaire...") this.message = message; },
-        success: (result) => {
-          if (result.kind === "focused") this.startReturnTrip(selected.id);
-          else this.acknowledgeAndAttach(selected.id, requestId);
-        },
-        failure: (error) => { this.message = errorMessage(error); },
+      this.runPaneAction(() => focusPinned(selected.id), (result) => {
+        if (result.kind === "focused") this.startReturnTrip(selected.id);
+        else this.acknowledgeAndAttach(selected.id, requestId);
       });
       return;
     }
@@ -2528,7 +2369,6 @@ export class SessionsView implements Component {
 
   private acknowledgeSession(sessionId: string, requestId?: string, dismiss = false): unknown {
     if (this.actions.acknowledgeSession) return this.actions.acknowledgeSession(sessionId, requestId, dismiss);
-    if (this.actions.acknowledge) return this.actions.acknowledge();
     return this.controller.acknowledgeSession(sessionId, undefined, requestId, dismiss);
   }
 
@@ -2591,30 +2431,22 @@ export class SessionsView implements Component {
     const targets = this.visibleListTargets();
     if (!targets.length) return;
     const previousId = this.controller.snapshot().selectedId;
-    const index = Math.max(0, targets.findIndex((target) => target.kind === "release-cue"
-      ? this.releaseCueSelected
-      : target.kind === "archive-disclosure"
-        ? this.archiveDisclosureSelected
-        : target.kind === "section-header"
-          ? this.selectedSection === target.section
-          : target.kind === "repo-header"
-            ? this.selectedRepo === target.repoKey
-            : !this.releaseCueSelected && !this.archiveDisclosureSelected && !this.selectedSection && !this.selectedRepo && target.id === previousId));
+    const index = Math.max(0, targets.findIndex((target) => target.kind === "release-cue" ? this.releaseCueSelected
+      : isListHeader(target) ? sameHeader(target, this.selectedHeader)
+      : !this.releaseCueSelected && !this.selectedHeader && target.id === previousId));
     const next = targets[(index + delta + targets.length) % targets.length];
     if (next) this.selectListTarget(next);
   }
 
   private selectListTarget(next: SessionListTarget): boolean {
-    const previous = this.releaseCueSelected ? "cue" : this.archiveDisclosureSelected ? "archive" : this.selectedSection ?? this.selectedRepo ?? this.controller.snapshot().selectedId;
+    const previous = this.releaseCueSelected ? "cue" : this.selectedHeader ? listTargetValue(this.selectedHeader) : this.controller.snapshot().selectedId;
     if ((next.kind === "session" || next.kind === "session-continuation") && !this.controller.selectSession(next.id)) return false;
-    const target = next.kind === "release-cue" ? "cue" : next.kind === "archive-disclosure" ? "archive" : next.kind === "section-header" ? next.section : next.kind === "repo-header" ? next.repoKey : next.id;
+    const target = listTargetValue(next);
     if (this.flash?.refusal && target !== previous) this.clearFlash();
     if (target !== previous && this.cardPanel && "evidenceToken" in this.cardPanel.target) this.clearCardPanel();
     this.initialSelectionPending = false;
     this.releaseCueSelected = next.kind === "release-cue";
-    this.archiveDisclosureSelected = next.kind === "archive-disclosure";
-    this.selectedSection = next.kind === "section-header" ? next.section : undefined;
-    this.selectedRepo = next.kind === "repo-header" ? next.repoKey : undefined;
+    this.selectedHeader = isListHeader(next) ? next : undefined;
     return true;
   }
 
@@ -2660,42 +2492,34 @@ export class SessionsView implements Component {
     const targets = this.visibleListTargets();
     if (!targets.length) {
       this.releaseCueSelected = false;
-      this.archiveDisclosureSelected = false;
-      this.selectedSection = undefined;
-      this.selectedRepo = undefined;
+      this.selectedHeader = undefined;
       return;
     }
     if (this.releaseCueSelected) {
       if (targets.some((target) => target.kind === "release-cue")) return;
       this.releaseCueSelected = false;
     }
-    if (this.archiveDisclosureSelected) {
-      if (targets.some((target) => target.kind === "archive-disclosure")) return;
-      this.archiveDisclosureSelected = false;
-    }
-    if (this.selectedSection && targets.some((target) => target.kind === "section-header" && target.section === this.selectedSection)) return;
-    this.selectedSection = undefined;
-    if (this.selectedRepo && targets.some((target) => target.kind === "repo-header" && target.repoKey === this.selectedRepo)) return;
-    this.selectedRepo = undefined;
+    const header = this.selectedHeader;
+    if (header && targets.some((target) => isListHeader(target) && sameHeader(target, header))) return;
+    this.selectedHeader = undefined;
     const selectedId = this.controller.snapshot().selectedId;
     if (targets.some((target) => target.kind === "session" && target.id === selectedId)) return;
     const snapshot = this.controller.snapshot();
     const projection = this.dashboardProjection(snapshot, undefined);
-    const { allRows, allTree: tree } = projection;
-    const selectedRow = allRows.find((row) => row.id === selectedId);
+    const selectedRow = projection.allRows.find((row) => row.id === selectedId);
     if (selectedRow && !snapshot.filter?.trim()) {
       const tier = projection.cockpitTierById.get(selectedRow.id);
       if (this.grouping === "project" && this.fleetGrouping === "repo" && tier !== "archived") {
         const ownerId = projection.cockpitOwnerById.get(selectedRow.id);
         const repoKey = ownerId ? projection.repoIdentityByOwnerId.get(ownerId)?.key : undefined;
         if (repoKey && this.collapsedRepos.has(repoKey)) {
-          this.selectedRepo = repoKey;
+          this.selectedHeader = { kind: "repo-header", repoKey };
           return;
         }
       }
       if (this.grouping === "project" && (this.fleetGrouping === "status" || tier === "archived")
         && tier && !alwaysExpanded(tier) && this.collapsedSections.has(tier)) {
-        this.selectedSection = tier;
+        this.selectedHeader = { kind: "section-header", section: tier };
         return;
       }
     }
@@ -2706,6 +2530,12 @@ export class SessionsView implements Component {
     }
     const fallback = [...targets].reverse().find((target) => target.kind === "session") ?? targets[0];
     if (fallback) this.selectListTarget(fallback);
+  }
+
+  private toggleHeader(header: ListHeader): void {
+    if (header.kind === "repo-header") this.toggleRepo(header.repoKey);
+    else if (header.kind === "section-header") this.toggleSection(header.section);
+    else this.toggleArchiveDisclosure();
   }
 
   private toggleArchiveDisclosure() {
@@ -2842,16 +2672,12 @@ export class SessionsView implements Component {
 
   private toggleGrouping() {
     const previousId = this.controller.snapshot().selectedId;
-    const exactSelection = !this.archiveDisclosureSelected && !this.selectedSection && !this.selectedRepo && !this.releaseCueSelected;
+    const exactSelection = !this.selectedHeader && !this.releaseCueSelected;
     const ownerId = exactSelection ? this.topLevelBoardParentId(previousId) : undefined;
     this.revealedSessionId = exactSelection ? previousId : undefined;
-    this.clearPendingRestart();
-    this.clearFlash();
-    this.message = undefined;
+    this.resetNotice();
     this.grouping = this.grouping === "project" ? "stage" : "project";
-    this.archiveDisclosureSelected = false;
-    this.selectedSection = undefined;
-    this.selectedRepo = undefined;
+    this.selectedHeader = undefined;
     this.releaseCueSelected = false;
     if (ownerId && ownerId !== previousId) {
       (this.grouping === "stage" ? this.expandedBoardParentIds : this.expandedProjectParentIds).add(ownerId);
@@ -2876,16 +2702,12 @@ export class SessionsView implements Component {
       return;
     }
     const selectedId = this.controller.snapshot().selectedId;
-    const exactSelection = !this.archiveDisclosureSelected && !this.selectedSection && !this.selectedRepo && !this.releaseCueSelected;
+    const exactSelection = !this.selectedHeader && !this.releaseCueSelected;
     this.revealedSessionId = exactSelection ? selectedId : undefined;
-    this.clearPendingRestart();
-    this.clearFlash();
-    this.message = undefined;
+    this.resetNotice();
     this.fleetGrouping = this.fleetGrouping === "status" ? "repo" : "status";
     this.releaseCueSelected = false;
-    this.archiveDisclosureSelected = false;
-    this.selectedSection = undefined;
-    this.selectedRepo = undefined;
+    this.selectedHeader = undefined;
     this.viewStateRevision += 1;
     this.saveViewState();
     this.normalizeListSelection();
@@ -2943,25 +2765,7 @@ export class SessionsView implements Component {
     this.clearPendingRestart();
     this.clearFlash();
     const sync = this.actions.syncPiName ?? ((sessionId: string) => this.controller.syncPiName(sessionId));
-    try {
-      const result = sync(selected.id);
-      const apply = (syncResult: SyncPiNameResult) => { this.message = syncPiNameMessage(syncResult); };
-      if (isPromise(result)) {
-        this.busy = true;
-        this.message = "syncing Pi name...";
-        void result.then((syncResult) => {
-          this.busy = false;
-          apply(syncResult);
-        }).catch((error: unknown) => {
-          this.busy = false;
-          this.message = errorMessage(error);
-        });
-      } else {
-        apply(result);
-      }
-    } catch (error) {
-      this.message = errorMessage(error);
-    }
+    this.runAction(() => sync(selected.id), "syncing Pi name...", (result) => { this.message = syncPiNameMessage(result); });
   }
 
   private restartSelected() {
@@ -3004,12 +2808,11 @@ export class SessionsView implements Component {
     this.runAction(() => this.actions.restartAll?.(), "restarting active sessions...");
   }
 
-  private startDeleteDialog() {
-    this.openDialog(openDeleteDialog);
-  }
-
-  private startFinishDialog() {
-    this.openDialog(openFinishDialog);
+  /** Clears a pending restart choice, the flash and the message before a new command speaks. */
+  private resetNotice(): void {
+    this.clearPendingRestart();
+    this.clearFlash();
+    this.message = undefined;
   }
 
   private clearPendingRestart() {
@@ -3064,10 +2867,10 @@ export class SessionsView implements Component {
     if (this.flash.expiresAt <= now) this.flash = undefined;
   }
 
-  private runAction(action: () => unknown, pendingMessage: string, onSuccess?: (result: unknown) => void): void {
+  private runAction<T>(action: () => T | Promise<T>, pendingMessage: string, onSuccess?: (result: T) => void): void {
     try {
       const result = action();
-      if (!isPromise(result)) {
+      if (!isPromise<T>(result)) {
         onSuccess?.(result);
         return;
       }
@@ -3086,6 +2889,30 @@ export class SessionsView implements Component {
     }
   }
 
+  /**
+   * Like `runAction` for pin and follow transport calls, but without a pending text: their busy state shows none,
+   * and the message clears after the success handler runs.
+   */
+  private runPaneAction<T>(action: () => T | Promise<T>, onSuccess: (result: T) => void): void {
+    try {
+      const result = action();
+      if (!isPromise<T>(result)) {
+        onSuccess(result);
+        return;
+      }
+      this.busy = true;
+      void result.then((value) => {
+        this.busy = false;
+        onSuccess(value);
+        this.message = undefined;
+      }).catch((error: unknown) => {
+        this.busy = false;
+        this.message = errorMessage(error);
+      });
+    } catch (error) {
+      this.message = errorMessage(error);
+    }
+  }
 }
 
 function questionRequestId(session: RuntimeSession): string | undefined {
@@ -3123,6 +2950,11 @@ function overlayCommandPalette(
   return { lines, rowTargets, bounds: { start, end: start + panelHeight - 1 } };
 }
 
+/** Whether terminal column `x` falls in the item's `width` columns starting at `item.x`. */
+function spans(item: { x: number; width: number }, x: number): boolean {
+  return x >= item.x && x < item.x + item.width;
+}
+
 function spatialDirection(data: string): "left" | "right" | undefined {
   for (const direction of ["left", "right"] as const) {
     if (matchesKey(data, Key.alt(direction))) return direction;
@@ -3148,10 +2980,10 @@ function renderHelp(width: number, theme: SessionsTheme | undefined, shortcuts: 
     return [heading(section.label), ...(section.paletteNote ? [muted("  via : palette")] : []), ...section.commands.map(command => {
       const key = formatKey(command.displayKey ?? "");
       const labelWidth = cells - 4 - keyWidth;
-      const label = truncateVisible(command.label, labelWidth);
+      const label = truncate(command.label, labelWidth);
       const hintWidth = labelWidth - visibleWidth(label) - 3;
-      const hint = width >= 120 && hintWidth >= 12 ? muted(` ${glyphs.pendingStep} ${truncateVisible(command.hint, hintWidth)}`) : "";
-      return `  ${padVisibleLine(`${label}${hint}`, labelWidth)}  ${" ".repeat(keyWidth - visibleWidth(key))}${heading(key)}`;
+      const hint = width >= 120 && hintWidth >= 12 ? muted(` ${glyphs.pendingStep} ${truncate(command.hint, hintWidth)}`) : "";
+      return `  ${pad(`${label}${hint}`, labelWidth)}  ${" ".repeat(keyWidth - visibleWidth(key))}${heading(key)}`;
     })];
   };
   const commandLines: string[] = [];
@@ -3161,7 +2993,7 @@ function renderHelp(width: number, theme: SessionsTheme | undefined, shortcuts: 
     const left = sectionLines(sections[index]!, columnWidth);
     const right = columns === 2 ? sectionLines(sections[index + 1]!, inner - columnWidth - 4) : [];
     for (let row = 0; row < Math.max(left.length, right.length); row += 1) {
-      commandLines.push(columns === 2 ? `${padVisibleLine(left[row] ?? "", columnWidth)}    ${right[row] ?? ""}` : left[row]!);
+      commandLines.push(columns === 2 ? `${pad(left[row] ?? "", columnWidth)}    ${right[row] ?? ""}` : left[row]!);
     }
     commandLines.push("");
   }
@@ -3217,21 +3049,16 @@ function renderHelp(width: number, theme: SessionsTheme | undefined, shortcuts: 
   const body = [heading("pi agent hub help"), ...content.slice(offset, offset + pageSize), `${glyphs.up}${glyphs.down}/PgUp/PgDn Scroll ${glyphs.pendingStep} Esc Back`];
   const rendered = [
     border(`${glyphs.topLeft}${glyphs.horizontal.repeat(inner)}${glyphs.topRight}`),
-    ...body.map((line) => `${border(glyphs.vertical)}${padVisibleLine(line, inner)}${border(glyphs.vertical)}`),
+    ...body.map((line) => `${border(glyphs.vertical)}${pad(line, inner)}${border(glyphs.vertical)}`),
     border(`${glyphs.bottomLeft}${glyphs.horizontal.repeat(inner)}${glyphs.bottomRight}`),
   ];
   return { lines: height && height < 5 ? limitRows(["Help: enlarge pane", "Esc Back"], height, width, theme) : rendered, offset, maxOffset, pageSize };
 }
 
-function padVisibleLine(line: string, width: number): string {
-  const text = truncateVisible(line, width);
-  return `${text}${" ".repeat(Math.max(0, width - visibleWidth(text)))}`;
-}
-
 function limitRows(lines: string[], height: number | undefined, width: number, theme?: SessionsTheme): string[] {
   if (!height || height <= 0 || lines.length <= height) return lines;
   const marker = theme ? styleToken(theme, "muted", `${glyphs.ellipsis} resize for full help`) : `${glyphs.ellipsis} resize for full help`;
-  return [...lines.slice(0, Math.max(0, height - 1)), truncateVisible(marker, Math.max(1, width))];
+  return [...lines.slice(0, Math.max(0, height - 1)), truncate(marker, Math.max(1, width))];
 }
 
 function narrowNotice(width: number): string[] {
@@ -3240,30 +3067,13 @@ function narrowNotice(width: number): string[] {
     "pi agent hub",
     "pane too narrow",
     `widen to ${glyphs.atLeast}${MIN_RENDER_WIDTH} cols`,
-  ].map((line) => truncateVisible(line, safeWidth));
+  ].map((line) => truncate(line, safeWidth));
 }
 
-function replaceFooter(lines: string[], message: string, theme?: SessionsTheme): string[] {
+/** The dashboard is frameless: the notice replaces the last row. */
+function replaceFooter(lines: string[], message: string): string[] {
   if (!lines.length) return lines;
-  const lastLine = stripAnsi(lines.at(-1) ?? "");
-  if (!lastLine.startsWith(glyphs.bottomLeft)) {
-    // Frameless phone layouts keep the footer on the last row.
-    return [...lines.slice(0, -1), truncateVisible(message, Math.max(1, visibleWidth(lastLine)))];
-  }
-  if (lines.length < 3) return lines;
-  const copy = lines.slice();
-  const footerIndex = copy.length - 2;
-  const width = stripAnsi(copy[footerIndex] ?? "").length;
-  const inner = Math.max(0, width - 2);
-  const border = (text: string) => theme ? styleToken(theme, "border", text) : text;
-  const text = truncateVisible(message, inner);
-  copy[footerIndex] = `${border(glyphs.vertical)}${text}${" ".repeat(Math.max(0, inner - visibleWidth(text)))}${border(glyphs.vertical)}`;
-  return copy;
-}
-
-function truncateVisible(value: string, width: number): string {
-  if (width <= 1) return "";
-  return truncateToWidth(value, width, glyphs.ellipsis);
+  return [...lines.slice(0, -1), truncate(message, Math.max(1, visibleWidth(stripAnsi(lines.at(-1)!))))];
 }
 
 function questionSummary(question?: { header: string; question: string }): { header: string; question: string } | undefined {

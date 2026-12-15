@@ -39,6 +39,8 @@ Do not run these concurrently: both rebuild `dist`. If the linked Hub is in use,
 
 For an isolated full-suite run, use a temporary copy of the approved source, including new feature files and its `package.json` and lockfile. Install matching dependencies there with `npm ci --ignore-scripts`, then run `npm test` from that temporary source root. The existing build creates `dist/cli.js`; CLI tests need that launcher and the real package name/version metadata. This keeps the live checkout's `dist` unchanged. Remove the temporary copy afterward.
 
+Before writing test setup, check `test/helpers.ts`. It holds the session factory (`managedSession`; a file with other defaults wraps it in one line), env and temp-dir helpers (`overrideEnv`, `withEnv`, `withTempHubDir`), the stub-binary and Git repo helpers and `deferred`/`tick`; the render harness lives in `test/tui-helpers.ts`. Use these helpers instead of adding a per-file copy.
+
 Test a new conversation item role, result field or request kind of the interaction bridge through `requestSessionInteraction` (the fixture in `test/session-interaction.test.ts`), and assert that the role or field survives the round trip, not only through the function that produces it: the client checks each response's shape and rejects a role it does not know or a checked field with an unexpected value, which a direct unit test never reaches. The conversation roles are one list, `CONVERSATION_ROLES` in `src/core/conversation.ts`.
 
 Direct Node TypeScript execution does not resolve this repo's `.js` source imports. A temporary `tsc --outDir` build with a type-only `package.json` can run focused tests, but is not sufficient for the full CLI suite.

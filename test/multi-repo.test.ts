@@ -15,20 +15,10 @@ import {
   removeMultiRepoWorkspace,
 } from "../src/core/multi-repo.js";
 import type { ManagedSession } from "../src/core/types.js";
+import { managedSession } from "./helpers.js";
 
-function session(root: string, overrides: Partial<ManagedSession> = {}): ManagedSession {
-  return {
-    id: "session-one",
-    title: "api",
-    cwd: join(root, "api"),
-    group: "default",
-    tmuxSession: "pi-agent-hub-session",
-    status: "starting",
-    createdAt: 1,
-    updatedAt: 1,
-    ...overrides,
-  };
-}
+const session = (root: string, overrides: Partial<ManagedSession> = {}) =>
+  managedSession("session-one", { title: "api", cwd: join(root, "api"), tmuxSession: "pi-agent-hub-session", status: "starting", ...overrides });
 
 test("dedupeBasenames appends stable numeric suffixes", () => {
   assert.deepEqual(dedupeBasenames(["/a/src", "/b/src", "/c/api", "/d/src"]), ["src", "src-1", "api", "src-2"]);

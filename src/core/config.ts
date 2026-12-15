@@ -1,6 +1,6 @@
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
-import { loadStore, updateStore, type JsonStore } from "./atomic-json.js";
+import { isObject, loadStore, updateStore, type JsonStore } from "./atomic-json.js";
 import { validateDashboardShortcuts, type DashboardShortcut } from "./dashboard-shortcuts.js";
 import { DEFAULT_STALL_MINUTES, type StallMinutes } from "./run-view.js";
 import { RUN_STEP_MAX } from "./heartbeat.js";
@@ -31,6 +31,10 @@ export interface SessionsConfig {
     stallMinutes?: Record<string, number>;
   };
 }
+
+/** Dashboard on/off settings; each is off unless the config sets it. */
+const DASHBOARD_FLAGS = ["attentionBell", "attentionNotify", "followDefault", "siteLinks", "webAutostart"] as const;
+export type DashboardFlag = typeof DASHBOARD_FLAGS[number];
 
 export interface DashboardThemePreference {
   syncPi: boolean;
@@ -83,25 +87,17 @@ export async function effectiveDashboardShortcuts(env: NodeJS.ProcessEnv = proce
   return validateDashboardShortcuts((await loadSessionsConfig(env)).dashboard?.shortcuts);
 }
 
-export async function effectiveDashboardAttentionBell(env: NodeJS.ProcessEnv = process.env): Promise<boolean> {
-  return (await loadSessionsConfig(env)).dashboard?.attentionBell ?? false;
+export async function dashboardFlag(key: DashboardFlag, env: NodeJS.ProcessEnv = process.env): Promise<boolean> {
+  return (await loadSessionsConfig(env)).dashboard?.[key] ?? false;
 }
 
-export async function effectiveDashboardAttentionNotify(env: NodeJS.ProcessEnv = process.env): Promise<boolean> {
-  return (await loadSessionsConfig(env)).dashboard?.attentionNotify ?? false;
+export async function setDashboardFlag(key: DashboardFlag, enabled: boolean, env: NodeJS.ProcessEnv = process.env): Promise<void> {
+  await updateSessionsConfig((config) => ({ ...config, dashboard: { ...config.dashboard, [key]: enabled } }), env);
 }
 
 /** The default stall limits with the configured overrides applied. */
 export async function effectiveStallMinutes(env: NodeJS.ProcessEnv = process.env): Promise<StallMinutes> {
   return { ...DEFAULT_STALL_MINUTES, ...(await loadSessionsConfig(env)).dashboard?.stallMinutes };
-}
-
-export async function effectiveDashboardSiteLinks(env: NodeJS.ProcessEnv = process.env): Promise<boolean> {
-  return (await loadSessionsConfig(env)).dashboard?.siteLinks ?? false;
-}
-
-export async function effectiveDashboardFollowDefault(env: NodeJS.ProcessEnv = process.env): Promise<boolean> {
-  return (await loadSessionsConfig(env)).dashboard?.followDefault ?? false;
 }
 
 export async function setSkillPoolDirs(poolDirs: string[], env: NodeJS.ProcessEnv = process.env): Promise<void> {
@@ -152,22 +148,6 @@ export async function setDashboardThemePreference(preference: DashboardThemePref
   }, env);
 }
 
-export async function setDashboardAttentionBell(enabled: boolean, env: NodeJS.ProcessEnv = process.env): Promise<void> {
-  await updateSessionsConfig((config) => ({ ...config, dashboard: { ...config.dashboard, attentionBell: enabled } }), env);
-}
-
-export async function effectiveDashboardWebAutostart(env: NodeJS.ProcessEnv = process.env): Promise<boolean> {
-  return (await loadSessionsConfig(env)).dashboard?.webAutostart ?? false;
-}
-
-export async function setDashboardWebAutostart(enabled: boolean, env: NodeJS.ProcessEnv = process.env): Promise<void> {
-  await updateSessionsConfig((config) => ({ ...config, dashboard: { ...config.dashboard, webAutostart: enabled } }), env);
-}
-
-export async function setDashboardFollowDefault(enabled: boolean, env: NodeJS.ProcessEnv = process.env): Promise<void> {
-  await updateSessionsConfig((config) => ({ ...config, dashboard: { ...config.dashboard, followDefault: enabled } }), env);
-}
-
 function sessionsConfigStore(env: NodeJS.ProcessEnv): JsonStore<SessionsConfig> {
   return {
     path: configPath(env),
@@ -185,26 +165,20 @@ function validateConfig(config: SessionsConfig): void {
   if (config.skills?.poolDirs && !Array.isArray(config.skills.poolDirs)) throw new Error("Invalid skills.poolDirs in pi-agent-hub config");
   if (config.skills?.poolDirs?.some((dir) => typeof dir !== "string")) throw new Error("Invalid skills.poolDirs in pi-agent-hub config");
   if (config.mcp?.catalogPath !== undefined && typeof config.mcp.catalogPath !== "string") throw new Error("Invalid mcp.catalogPath in pi-agent-hub config");
-  if (config.session !== undefined && !isPlainObject(config.session)) throw new Error("Invalid session config in pi-agent-hub config");
+  if (config.session !== undefined && !isObject(config.session)) throw new Error("Invalid session config in pi-agent-hub config");
   if (config.session?.prelude !== undefined && typeof config.session.prelude !== "string") throw new Error("Invalid session.prelude in pi-agent-hub config");
   if (config.session?.worktreeDefault !== undefined && typeof config.session.worktreeDefault !== "boolean") throw new Error("Invalid session.worktreeDefault in pi-agent-hub config");
-  if (config.dashboard !== undefined && !isPlainObject(config.dashboard)) throw new Error("Invalid dashboard config in pi-agent-hub config");
+  if (config.dashboard !== undefined && !isObject(config.dashboard)) throw new Error("Invalid dashboard config in pi-agent-hub config");
   if (config.dashboard?.themeSync !== undefined && typeof config.dashboard.themeSync !== "boolean") throw new Error("Invalid dashboard.themeSync in pi-agent-hub config");
   if (config.dashboard?.theme !== undefined && typeof config.dashboard.theme !== "string") throw new Error("Invalid dashboard.theme in pi-agent-hub config");
-  if (config.dashboard?.attentionBell !== undefined && typeof config.dashboard.attentionBell !== "boolean") throw new Error("Invalid dashboard.attentionBell in pi-agent-hub config");
-  if (config.dashboard?.attentionNotify !== undefined && typeof config.dashboard.attentionNotify !== "boolean") throw new Error("Invalid dashboard.attentionNotify in pi-agent-hub config");
-  if (config.dashboard?.followDefault !== undefined && typeof config.dashboard.followDefault !== "boolean") throw new Error("Invalid dashboard.followDefault in pi-agent-hub config");
-  if (config.dashboard?.siteLinks !== undefined && typeof config.dashboard.siteLinks !== "boolean") throw new Error("Invalid dashboard.siteLinks in pi-agent-hub config");
-  if (config.dashboard?.webAutostart !== undefined && typeof config.dashboard.webAutostart !== "boolean") throw new Error("Invalid dashboard.webAutostart in pi-agent-hub config");
+  for (const key of DASHBOARD_FLAGS) {
+    if (config.dashboard?.[key] !== undefined && typeof config.dashboard[key] !== "boolean") throw new Error(`Invalid dashboard.${key} in pi-agent-hub config`);
+  }
   const stall = config.dashboard?.stallMinutes;
-  if (stall !== undefined && (!isPlainObject(stall) || Object.entries(stall).some(([step, minutes]) => !step.trim() || [...step].length > RUN_STEP_MAX || !Number.isInteger(minutes) || (minutes as number) <= 0))) {
+  if (stall !== undefined && (!isObject(stall) || Object.entries(stall).some(([step, minutes]) => !step.trim() || [...step].length > RUN_STEP_MAX || !Number.isInteger(minutes) || (minutes as number) <= 0))) {
     throw new Error(`Invalid dashboard.stallMinutes in pi-agent-hub config: use a step short of 1–${RUN_STEP_MAX} characters, such as RV, and whole minutes above 0`);
   }
   validateDashboardShortcuts(config.dashboard?.shortcuts);
-}
-
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function expandPath(path: string): string {

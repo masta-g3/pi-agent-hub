@@ -1,7 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { homedir } from "node:os";
-import { addRepo, createNewForm, cycleCwdSuggestion, editNewForm, removeFocusedRepo, setFocus, setRepoValue, submission, toggleWorktree, validateNewForm, type NewFormState } from "../src/tui/new-form.js";
+import { addRepo, createNewForm, cycleCwdSuggestion, editNewForm, removeFocusedRepo, setRepoValue, submission, toggleWorktree, validateNewForm, type NewFormState } from "../src/tui/new-form.js";
+import { setFocus } from "../src/tui/form.js";
 
 const LEFT = "\u001b[D";
 

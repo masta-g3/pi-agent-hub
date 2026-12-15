@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SessionsController } from "../src/app/controller.js";
@@ -12,31 +12,21 @@ import { nameCommandPath } from "../src/core/name-command.js";
 import { heartbeatPath, registryPath } from "../src/core/paths.js";
 import { loadRegistry, updateRegistry } from "../src/core/registry.js";
 import type { ManagedSession } from "../src/core/types.js";
+import { managedSession, overrideEnv, fakeBin, loggingTmux, pathWith } from "./helpers.js";
 
-function row(overrides: Partial<ManagedSession> = {}): ManagedSession {
-  return {
-    id: "source-session", title: "source", cwd: "/tmp/project", group: "default", tmuxSession: "pi-agent-hub-source",
-    status: "waiting", createdAt: 1, updatedAt: 1, piSessionId: "pi-1", ...overrides,
-  };
-}
+const row = (overrides: Partial<ManagedSession> = {}) =>
+  managedSession("source-session", { title: "source", cwd: "/tmp/project", tmuxSession: "pi-agent-hub-source", status: "waiting", piSessionId: "pi-1", ...overrides });
 
 /** A temp Hub dir and a stub tmux that logs every call; the live Hub and the default tmux server are never reached. */
 async function isolated(fn: (env: { root: string; log: string; commands(): Promise<string> }) => Promise<void>): Promise<void> {
   const root = await mkdtemp(join(tmpdir(), "pi-agent-hub-target-"));
-  const bin = join(root, "bin");
   const log = join(root, "tmux.log");
-  await mkdir(bin);
-  await writeFile(join(bin, "tmux"), `#!/bin/sh\necho "$@" >> ${JSON.stringify(log)}\n[ "$1" = "has-session" ] && exit 0\nexit 0\n`, "utf8");
-  await chmod(join(bin, "tmux"), 0o755);
-  const oldDir = process.env.PI_AGENT_HUB_DIR;
-  const oldPath = process.env.PATH;
-  process.env.PI_AGENT_HUB_DIR = join(root, "hub");
-  process.env.PATH = `${bin}:${oldPath ?? ""}`;
+  const bin = await fakeBin(root, { tmux: loggingTmux(log, `[ "$1" = "has-session" ] && exit 0\n`) });
+  const restore = overrideEnv({ PI_AGENT_HUB_DIR: join(root, "hub"), PATH: pathWith(bin) });
   try {
     await fn({ root, log, commands: () => readFile(log, "utf8").catch(() => "") });
   } finally {
-    if (oldDir === undefined) delete process.env.PI_AGENT_HUB_DIR; else process.env.PI_AGENT_HUB_DIR = oldDir;
-    process.env.PATH = oldPath;
+    restore();
     await rm(root, { recursive: true, force: true });
   }
 }

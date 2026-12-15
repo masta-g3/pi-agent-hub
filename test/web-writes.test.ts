@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -12,10 +12,9 @@ import { loadRegistry, updateRegistry } from "../src/core/registry.js";
 import type { ManagedSession } from "../src/core/types.js";
 import { webWrites, type WebApps } from "../src/web/run-web.js";
 import { createWebServer } from "../src/web/server.js";
+import { managedSession, overrideEnv, fakeBin, loggingTmux, pathWith } from "./helpers.js";
 
-function row(overrides: Partial<ManagedSession> = {}): ManagedSession {
-  return { id: "s1", title: "Notes", cwd: "/tmp/project", group: "default", tmuxSession: "pi-agent-hub-s1", status: "waiting", createdAt: 1, updatedAt: 1, piSessionId: "pi-1", ...overrides };
-}
+const row = (overrides: Partial<ManagedSession> = {}) => managedSession("s1", { title: "Notes", cwd: "/tmp/project", status: "waiting", piSessionId: "pi-1", ...overrides });
 
 /** Another Hub process replacing the conversation, as a restart-new does. */
 const replace = () => updateRegistry((registry) => ({ ...registry, sessions: registry.sessions.map((item) => item.id === "s1" ? { ...item, piSessionId: "pi-2", updatedAt: item.updatedAt + 1 } : item) }));
@@ -38,19 +37,13 @@ interface World {
  */
 async function withWeb(sessions: ManagedSession[], fn: (world: World) => Promise<void>, presence: World["presence"] = "present"): Promise<void> {
   const root = await mkdtemp(join(tmpdir(), "pi-agent-hub-web-writes-"));
-  const bin = join(root, "bin");
   const log = join(root, "tmux.log");
   const history = join(root, "saved.jsonl");
   const staticDir = join(root, "static");
-  await mkdir(bin);
   await mkdir(staticDir);
   await writeFile(history, "{}\n", "utf8");
-  await writeFile(join(bin, "tmux"), `#!/bin/sh\necho "$@" >> ${JSON.stringify(log)}\nexit 0\n`, "utf8");
-  await chmod(join(bin, "tmux"), 0o755);
-  const oldDir = process.env.PI_AGENT_HUB_DIR;
-  const oldPath = process.env.PATH;
-  process.env.PI_AGENT_HUB_DIR = join(root, "hub");
-  process.env.PATH = `${bin}:${oldPath ?? ""}`;
+  const bin = await fakeBin(root, { tmux: loggingTmux(log) });
+  const restore = overrideEnv({ PI_AGENT_HUB_DIR: join(root, "hub"), PATH: pathWith(bin) });
   const world = { log: () => readFile(log, "utf8").catch(() => ""), clock: 1_000_000, presence } as World;
   const once = async (key: "beforeQueued" | "beforeApp") => { const hook = world[key]; world[key] = undefined; await hook?.(); };
   const gated = <A extends unknown[], R>(app: (...args: A) => Promise<R>) => async (...args: A) => { await once("beforeApp"); return app(...args); };
@@ -86,8 +79,7 @@ async function withWeb(sessions: ManagedSession[], fn: (world: World) => Promise
     };
     try { await fn(world); } finally { await web.close(); }
   } finally {
-    if (oldDir === undefined) delete process.env.PI_AGENT_HUB_DIR; else process.env.PI_AGENT_HUB_DIR = oldDir;
-    process.env.PATH = oldPath;
+    restore();
     await rm(root, { recursive: true, force: true });
   }
 }

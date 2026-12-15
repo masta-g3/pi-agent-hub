@@ -10,6 +10,8 @@ import type { RuntimeSession } from "../src/core/types.js";
 import { usageFixture, USAGE_NOW } from "./usage-fixture.js";
 import { parseWorkflowEntry } from "../src/core/heartbeat.js";
 import { ORCHESTRATION_EPIC_ENTRY, ORCHESTRATION_RUN_ENTRY, ORCHESTRATION_TICKET_ENTRY } from "./fixtures/orchestration.js";
+import { managedSession } from "./helpers.js";
+import { dockStart } from "./tui-helpers.js";
 
 const NOW = USAGE_NOW;
 const mocha: SessionsTheme = {
@@ -23,12 +25,8 @@ const workflow = {
   steps: [{ id: "plan", short: "PL", label: "Plan" }, { id: "execute", short: "EX", label: "Execute" }, { id: "review", short: "RV", label: "Review" }],
 };
 
-function session(id: string, overrides: Partial<RuntimeSession> = {}): RuntimeSession {
-  return {
-    id, title: `Session ${id}`, cwd: "/tmp/hub-repo", group: "panel", tmuxSession: `pi-agent-hub-${id}`,
-    status: "running", createdAt: NOW, updatedAt: NOW, lastActivityAt: NOW, ...overrides,
-  };
-}
+const session = (id: string, overrides: Partial<RuntimeSession> = {}) => managedSession(id, { title: `Session ${id}`, cwd: "/tmp/hub-repo", group: "panel",
+  status: "running", createdAt: NOW, updatedAt: NOW, lastActivityAt: NOW, ...overrides });
 
 function request(kind: "question" | "ready" | "blocked", text: string): Partial<RuntimeSession> {
   return { status: "waiting", context: { version: 1, updatedAt: NOW, attention: { kind, requestId: `r-${kind}`, text } } };
@@ -527,12 +525,6 @@ test("moving the selection never moves list rows or the footer: the card sits be
     }
   }
 });
-
-/** The first row below the dock rule, or -1 when the card does not dock. */
-function dockStart(layout: ReturnType<typeof render>): number {
-  const rule = layout.lines.findIndex((line, index) => index > 0 && /^─{20,}$/u.test(stripAnsi(line).trim()));
-  return rule < 0 ? -1 : rule + 1;
-}
 
 test("requests and faults override workflow labels; notes and tool calls share DOING outside a workflow", () => {
   const lens = { doing: "Render the detail pane", progress: { completed: 8, total: 17 } };

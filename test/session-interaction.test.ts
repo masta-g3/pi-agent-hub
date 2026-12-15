@@ -6,6 +6,7 @@ import { updateRegistry } from "../src/core/registry.js";
 import { EventEmitter, once } from "node:events";
 import { startSessionInteraction, type InteractionAdapter } from "../src/extension/session-interaction.js";
 import { requestSessionInteraction, interactionSocketPath, LAST_MESSAGE_CHARS, parseInteractionRequest, parsePendingQuestions, thinkingLevels, INTERACTION_BYTE_CAP, MODEL_ID_CHARS, MODEL_LIST_MAX, SKILL_LIST_MAX, SKILL_DESCRIPTION_CHARS, type InteractionRequest, type PiModelInfo, type SessionInteractionState, type SessionModels } from "../src/core/session-interaction.js";
+import { overrideEnv } from "./helpers.js";
 
 test("bridge binds identities, pages branches, and guards/replays configured dispatch", async () => {
   const dir = await mkdtemp("/tmp/hc13.");
@@ -66,8 +67,7 @@ const prompt = (f: Awaited<ReturnType<typeof fixture>>, toolCallId = "call") => 
 
 test("dashboard follows a Pi conversation switch only when the live bridge confirms both identities", async () => {
   const f = await fixture();
-  const previous = process.env.PI_AGENT_HUB_DIR;
-  process.env.PI_AGENT_HUB_DIR = f.dir;
+  const restore = overrideEnv({ PI_AGENT_HUB_DIR: f.dir });
   try {
     const registry = await updateRegistry(() => ({ version: 1, sessions: [{
       id: "managed", title: "Old", piSessionId: "old", sessionFile: "/old.jsonl", cwd: f.dir,
@@ -88,8 +88,7 @@ test("dashboard follows a Pi conversation switch only when the live bridge confi
     assert.deepEqual(await refresh("other", f.server.target.instanceId), ["Old", "old", "/old.jsonl"]);
     assert.deepEqual(await refresh("pi", f.server.target.instanceId), ["Current", "pi", "/current.jsonl"]);
   } finally {
-    if (previous === undefined) delete process.env.PI_AGENT_HUB_DIR;
-    else process.env.PI_AGENT_HUB_DIR = previous;
+    restore();
     await f.close();
   }
 });

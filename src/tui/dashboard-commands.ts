@@ -28,6 +28,8 @@ export interface DashboardCommand {
   displayKey?: string;
   bindings: DashboardKeyBinding[];
   targetSessionId?: string;
+  /** The catalog action name for session actions (`answer`, `dismiss-result` and `shortcut` included); the ID adds its target bindings. */
+  action?: string;
   attentionRequestId?: string;
   enabled: boolean;
   disabledReason?: string;
@@ -126,6 +128,74 @@ interface ActionSpec {
 const sessionSearchTargets = new WeakMap<DashboardCommand, RuntimeSession>();
 const statuses: SessionStatus[] = ["starting", "running", "waiting", "idle", "error", "stopped"];
 
+/** One availability condition: its refusal reason, or undefined when it passes. */
+type Check = (session: RuntimeSession, input: DashboardCommandInput) => string | undefined;
+
+/** The first failing check disables the action, so argument order is the precedence of refusal reasons. */
+function guards(...checks: Check[]): ActionSpec["available"] {
+  return (session, input) => {
+    for (const check of checks) {
+      const reason = check(session, input);
+      if (reason !== undefined) return disabled(reason);
+    }
+    return enabled();
+  };
+}
+
+const capable = (name: keyof DashboardCommandCapabilities, reason: string): Check => (_session, input) => input.capabilities?.[name] === true ? undefined : reason;
+const live = (reason: string): Check => (session) => isLive(session) ? undefined : reason;
+const delivery = (state: "idle" | "busy", reason: string): Check => (_session, input) => input.interactionState?.messageDelivery === state ? undefined : reason;
+const notSubagent: Check = (session) => session.kind === "subagent" ? "unavailable for subagents" : undefined;
+const notClosed: Check = (session) => sessionClosure(session) ? "session is closed; Reopen it first" : undefined;
+const FOLLOWING_REASON = "leave follow view first (o)";
+const notFollowing: Check = (_session, input) => input.pinState?.following ? FOLLOWING_REASON : undefined;
+
+/** A live parent whose bound bridge reports message delivery; Reply, Stop turn, Compact and Next skill all need it. */
+const bridge = (name: keyof DashboardCommandCapabilities, reason: string): Check[] => [notSubagent, live("session is not live"), capable(name, reason),
+  (session, input) => !session.piSessionId || !session.interaction ? "Reload Pi in this session to enable message delivery"
+    : !input.interactionState ? "Checking Pi message delivery; try again shortly"
+    : input.interactionState.messageDelivery ? undefined : "Reload Pi in this session to enable message delivery"];
+const sendChecks = bridge("sendMessage", "send transport unavailable");
+
+// The catalog below reads these when the module loads, so they stay above it.
+const mainAvailability = guards(notSubagent);
+const sendAvailability = guards(...sendChecks);
+const stopTurnAvailability = guards(...bridge("stopTurn", "stop transport unavailable"), delivery("busy", "Pi is not working"));
+/** Compact goes through Reply's send path; Pi runs `/compact` only while idle. */
+const compactAvailability = guards(...sendChecks, delivery("idle", "Pi is busy"));
+const nextSkillAvailability = guards(...sendChecks,
+  (session) => session.workflow ? undefined : "no workflow step to continue",
+  (session) => session.workflow?.currentStepComplete ? undefined : "current workflow step is not complete",
+  (session, input) => nextSkill(session.workflow, input.interactionState?.skills ?? []) ? undefined : "next workflow step is not a skill loaded in this session",
+  delivery("idle", "Pi is busy; reply with Steer or Queue instead"));
+const renameAvailability = guards(notSubagent, live("restart the Pi session before renaming"),
+  (session) => session.context?.ticket ? "linked ticket owns the session name" : undefined,
+  capable("renameSession", "rename transport unavailable"));
+const forkAvailability = guards(notSubagent,
+  (session) => session.worktreeOwnedByHub === true || session.worktreePath ? "Hub-owned worktree sessions cannot be forked" : undefined,
+  capable("forkSession", "fork unavailable"));
+/** Open archived parents stay eligible so the chooser can still record Done or Abandoned. */
+const archiveAvailability = guards(notSubagent, notClosed);
+const backlogAvailability = guards(notSubagent, (session) => session.bucket === "backlog" ? "session is already in Backlog" : undefined, notClosed);
+const restoreAvailability = guards(notSubagent, (session) => session.bucket || sessionClosure(session) ? undefined : "session already active");
+const markReadAvailability = guards((session) => isUnread(session) ? undefined : "session has no unread attention", capable("acknowledge", "acknowledge unavailable"));
+const evidenceAvailability = guards((session) => handoffEvidence(session) ? undefined : "no actionable handoff evidence", capable("evidence", "evidence unavailable"));
+const copyPathAvailability = guards((session) => visibleAttention(session)?.artifact ? undefined : "no handoff evidence path", capable("copyPath", "clipboard unavailable"));
+const focusFollowAvailability = guards((session, input) => input.pinState?.following && isLive(session) ? undefined : "follow view is off",
+  capable("focusFollow", "follow focus transport unavailable"));
+const closePinAvailability = guards(notFollowing, (session, input) => input.pinState?.slots.includes(session.id) ? undefined : "session is not pinned",
+  capable("closeSidePane", "close pin transport unavailable"));
+const resizeAvailability = guards(notFollowing,
+  (_session, input) => (input.pinState?.count ?? 0) < 2 ? "pin at least two sessions to resize" : undefined,
+  (_session, input) => input.pinState?.constrained ? "pin layout is constrained; widen the dashboard before resizing" : undefined,
+  capable("resizeSidePane", "resize transport unavailable"));
+const worktreeAvailability = guards(notSubagent,
+  (session) => session.worktreeOwnedByHub === true || session.worktreePath || session.worktrees?.length ? undefined : "no Hub-owned worktree",
+  capable("finishWorktree", "worktree finish unavailable"));
+const closeIdleSubagentsAvailability = guards((session) => session.kind === "subagent" ? "select the parent session" : undefined,
+  capable("closeIdleSubagents", "close subagents unavailable"),
+  (session, input) => idleSubagentIds(input.sessions, session.id).length ? undefined : "no idle subagents");
+
 const slotActionSpecs: ActionSpec[] = [1, 2, 3, 4].map((slot) => ({
   name: `slot-${slot}`,
   label: `Assign slot ${slot}`,
@@ -139,11 +209,11 @@ const actionSpecs: ActionSpec[] = [
   // Listed only while following a live row, so Enter types into the follow pane before `open` claims it.
   { name: "focus-follow", label: "Type in follow pane", hint: "move the keyboard into the follow pane; Ctrl+Q returns", keys: ["Enter", "C-m", "C-j"], available: focusFollowAvailability },
   { name: "open", label: "Open in Pi", footerLabel: "Open in Pi", hint: "attach to the session; stopped sessions restart; a failed launch opens its kept pane", keys: ["Enter", "C-m", "C-j"], available: openAvailability },
-  { name: "restart", label: `Restart choices${glyphs.ellipsis}`, hint: "resume, start a new conversation, or restart Active sessions", keys: ["r"], available: mainCapability("restart", "restart unavailable") },
+  { name: "restart", label: `Restart choices${glyphs.ellipsis}`, hint: "resume, start a new conversation, or restart Active sessions", keys: ["r"], available: guards(notSubagent, capable("restart", "restart unavailable")) },
   { name: "send", label: "Reply", hint: "send, steer now, or queue for later from this card", keys: ["p"], available: sendAvailability },
   { name: "next-skill", label: "Next skill", hint: "send the next workflow step's skill once the current step is complete", keys: [">"], available: nextSkillAvailability },
   { name: "rename", label: `Rename${glyphs.ellipsis}`, hint: "change the Pi session name", keys: ["R", "e"], available: renameAvailability },
-  { name: "sync-name", label: "Sync Pi name", hint: "read the latest native Pi name", keys: ["N", "M-n"], available: mainCapability("syncPiName", "Pi name sync unavailable") },
+  { name: "sync-name", label: "Sync Pi name", hint: "read the latest native Pi name", keys: ["N", "M-n"], available: guards(notSubagent, capable("syncPiName", "Pi name sync unavailable")) },
   { name: "fork", label: `Fork${glyphs.ellipsis}`, hint: "fork the saved conversation", keys: ["f"], available: forkAvailability },
   { name: "fork-compact", label: `Fork and compact${glyphs.ellipsis}`, hint: "fork, reset the name and inherited ticket/workflow metadata, then compact", keys: ["F"], available: forkAvailability },
   { name: "move-group", label: `Move group${glyphs.ellipsis}`, hint: "change this session's group", keys: ["g"], available: mainAvailability },
@@ -151,11 +221,11 @@ const actionSpecs: ActionSpec[] = [
   { name: "archive", label: `Archive${glyphs.ellipsis}`, hint: "record done or abandoned, or archive only, without stopping Pi", keys: ["A"], available: archiveAvailability },
   { name: "backlog", label: "Backlog", hint: "move to Backlog without stopping Pi", keys: ["B"], available: backlogAvailability },
   { name: "restore", label: "Restore active", hint: "return this session to Active", keys: ["U"], available: restoreAvailability },
-  { name: "delete", label: `Delete${glyphs.ellipsis}`, hint: "remove the Hub session record", keys: ["d"], available: capability("deleteSession", "delete unavailable") },
+  { name: "delete", label: `Delete${glyphs.ellipsis}`, hint: "remove the Hub session record", keys: ["d"], available: guards(capable("deleteSession", "delete unavailable")) },
   { name: "close-idle-subagents", label: "Close idle subagents", hint: "stop finished, waiting and failed subagents under this session; running ones stay", keys: ["X"], available: closeIdleSubagentsAvailability },
   { name: "finish-worktree", label: `Finish worktree${glyphs.ellipsis}`, hint: "finish or discard the Hub-owned worktree", keys: ["w"], available: worktreeAvailability },
-  { name: "skills", label: `Skills${glyphs.ellipsis}`, hint: "edit project skills", keys: ["s"], available: mainCapability("skills", "Skills catalog unavailable") },
-  { name: "mcp", label: `MCP${glyphs.ellipsis}`, hint: "edit project MCP servers", keys: ["m"], available: mainCapability("mcp", "MCP catalog unavailable") },
+  { name: "skills", label: `Skills${glyphs.ellipsis}`, hint: "edit project skills", keys: ["s"], available: guards(notSubagent, capable("skills", "Skills catalog unavailable")) },
+  { name: "mcp", label: `MCP${glyphs.ellipsis}`, hint: "edit project MCP servers", keys: ["m"], available: guards(notSubagent, capable("mcp", "MCP catalog unavailable")) },
   { name: "pin", label: "Pin next free slot", footerLabel: "Next", hint: "show this live session in the lowest free slot", keys: ["P"], available: pinAvailability },
   ...slotActionSpecs,
   { name: "close-pin", label: "Close pin", footerLabel: "Close", hint: "close this session's pinned pane without stopping Pi", keys: ["x"], available: closePinAvailability },
@@ -203,12 +273,12 @@ export function buildDashboardCommands(input: DashboardCommandInput): DashboardC
   const selected = input.selectedId ? input.sessions.find((session) => session.id === input.selectedId) : undefined;
   if (selected) {
     if (input.capabilities?.answerQuestion && input.interactionState?.questionProtocol && selected.interaction && isLive(selected) && selected.kind !== "subagent" && input.interactionState.pending.length) commands.push(makeCommand({
-      id: `action:${selected.id}:answer:${encodeURIComponent(selected.piSessionId ?? "")}:${encodeURIComponent(selected.interaction.instanceId)}:${encodeURIComponent(input.interactionState.pending[0]!.toolCallId)}`, group: "actions", label: "Answer", hint: "answer the pending questionnaire on its card", displayKey: "Tab", bindings: [{ key: "Tab" }], targetSessionId: selected.id,
+      id: `action:${selected.id}:answer:${encodeURIComponent(selected.piSessionId ?? "")}:${encodeURIComponent(selected.interaction.instanceId)}:${encodeURIComponent(input.interactionState.pending[0]!.toolCallId)}`, group: "actions", label: "Answer", hint: "answer the pending questionnaire on its card", displayKey: "Tab", bindings: [{ key: "Tab" }], targetSessionId: selected.id, action: "answer",
       enabled: !input.interactionBlockedReason && !answerUnavailableReason(input.interactionState), disabledReason: input.interactionBlockedReason ?? answerUnavailableReason(input.interactionState), searchText: "answer question questionnaire",
     }));
     if (input.deliveryResult && input.deliveryResult !== "submitting") commands.push(makeCommand({
       id: `action:${selected.id}:dismiss-result:${encodeURIComponent(selected.piSessionId ?? "")}:${encodeURIComponent(selected.interaction?.instanceId ?? "")}`,
-      group: "actions", label: "Dismiss result", hint: "hide this session's delivery result", targetSessionId: selected.id,
+      group: "actions", label: "Dismiss result", hint: "hide this session's delivery result", targetSessionId: selected.id, action: "dismiss-result",
       enabled: !input.interactionBlockedReason, disabledReason: input.interactionBlockedReason, searchText: "dismiss result receipt delivery",
     }));
     for (const spec of actionSpecs) {
@@ -254,7 +324,7 @@ export function selectWorkspaceCommands(
     if (attention.kind === "ready") {
       actionNames = ["evidence", "next-skill", "open", "send", "copy-path", "mark-read"];
     } else if (attention.kind === "question") {
-      const answer = commands.find((command) => command.targetSessionId === session.id && command.id.startsWith(`action:${session.id}:answer`));
+      const answer = commands.find((command) => command.targetSessionId === session.id && command.action === "answer");
       // Why Hub cannot answer stands on its own; it does not depend on which action leads.
       guidance = answer && !answer.enabled ? answer.disabledReason : undefined;
       actionNames = ["answer", "open", "mark-read"];
@@ -292,7 +362,7 @@ export function selectWorkspaceCommands(
   const actionsByName = new Map(
     commands
       .filter((command) => command.group === "actions" && command.targetSessionId === session.id && command.enabled)
-      .map((command) => [command.id.slice(`action:${session.id}:`.length).split(":")[0]!, command]),
+      .map((command) => [command.action, command]),
   );
   if (actionsByName.has("answer") && !actionNames.includes("answer")) actionNames = ["answer", "open", ...actionNames.filter(name => name !== "open")];
   if (attention?.kind === "question" && actionsByName.has("answer")) {
@@ -304,7 +374,7 @@ export function selectWorkspaceCommands(
   const reopen = closed ? actionsByName.get("restore") : undefined;
   // Live requests and errors keep their primary action; Reopen stays reachable just behind it.
   if (reopen && !selectedActions.includes(reopen)) selectedActions.splice(1, 0, reopen);
-  const configured = commands.filter(command => command.enabled && command.targetSessionId === session.id && command.id.startsWith("shortcut:"));
+  const configured = commands.filter(command => command.enabled && command.targetSessionId === session.id && command.action === "shortcut");
   const actions = [...selectedActions.slice(0, 1), ...configured, ...selectedActions.slice(1)].slice(0, Math.max(0, maxCount));
   const evidenceCommand = commands.find((command) => command.id === `action:${session.id}:info`);
   const moreCommand = commands.find((command) => command.id === "view:palette");
@@ -452,6 +522,7 @@ function actionCommand(spec: ActionSpec, session: RuntimeSession, input: Dashboa
     // While following a live row, Enter belongs to focus-follow; Open stays a palette/workspace action.
     ...(spec.name === "open" && input.pinState?.following && isLive(session) ? { bindings: [] } : { displayKey: spec.keys[0], bindings: spec.keys.map((key) => ({ key })) }),
     targetSessionId: session.id,
+    action: spec.name,
     enabled: availability.enabled,
     disabledReason: availability.reason,
     searchText: `${spec.keys.join(" ")} ${label} ${hint}`,
@@ -485,6 +556,7 @@ function configuredCommand(shortcut: DashboardShortcut, index: number, session: 
     displayKey: shortcut.key,
     bindings: [{ key: shortcut.key }],
     targetSessionId: session.id,
+    action: "shortcut",
     enabled: availability.enabled,
     disabledReason: availability.reason,
     searchText: `${shortcut.key} ${shortcut.label ?? ""} ${shortcut.send} configured shortcut`,
@@ -696,94 +768,6 @@ function openAvailability(session: RuntimeSession, input: DashboardCommandInput)
   return input.capabilities?.restart === true ? enabled() : disabled("restart transport unavailable");
 }
 
-/** A live parent whose bound bridge reports message delivery; Reply, Stop turn and Compact all need it. */
-function bridgeAvailability(name: keyof DashboardCommandCapabilities, reason: string): ActionSpec["available"] {
-  return (session, input) => {
-    const live = liveMainCapability(name, reason)(session, input);
-    if (!live.enabled) return live;
-    if (!session.piSessionId || !session.interaction) return disabled("Reload Pi in this session to enable message delivery");
-    if (!input.interactionState) return disabled("Checking Pi message delivery; try again shortly");
-    if (!input.interactionState.messageDelivery) return disabled("Reload Pi in this session to enable message delivery");
-    return enabled();
-  };
-}
-
-function sendAvailability(session: RuntimeSession, input: DashboardCommandInput): Availability {
-  return bridgeAvailability("sendMessage", "send transport unavailable")(session, input);
-}
-
-function stopTurnAvailability(session: RuntimeSession, input: DashboardCommandInput): Availability {
-  const bridge = bridgeAvailability("stopTurn", "stop transport unavailable")(session, input);
-  if (!bridge.enabled) return bridge;
-  return input.interactionState?.messageDelivery === "busy" ? enabled() : disabled("Pi is not working");
-}
-
-/** Compact goes through Reply's send path; Pi runs `/compact` only while idle. */
-function compactAvailability(session: RuntimeSession, input: DashboardCommandInput): Availability {
-  const send = sendAvailability(session, input);
-  if (!send.enabled) return send;
-  return input.interactionState?.messageDelivery === "idle" ? enabled() : disabled("Pi is busy");
-}
-
-function nextSkillAvailability(session: RuntimeSession, input: DashboardCommandInput): Availability {
-  const send = sendAvailability(session, input);
-  if (!send.enabled) return send;
-  if (!session.workflow) return disabled("no workflow step to continue");
-  if (!session.workflow.currentStepComplete) return disabled("current workflow step is not complete");
-  if (!nextSkill(session.workflow, input.interactionState?.skills ?? [])) return disabled("next workflow step is not a skill loaded in this session");
-  if (input.interactionState?.messageDelivery !== "idle") return disabled("Pi is busy; reply with Steer or Queue instead");
-  return enabled();
-}
-
-function renameAvailability(session: RuntimeSession, input: DashboardCommandInput): Availability {
-  const main = mainAvailability(session);
-  if (!main.enabled) return main;
-  if (!isLive(session)) return disabled("restart the Pi session before renaming");
-  if (session.context?.ticket) return disabled("linked ticket owns the session name");
-  return input.capabilities?.renameSession === true ? enabled() : disabled("rename transport unavailable");
-}
-
-function forkAvailability(session: RuntimeSession, input: DashboardCommandInput): Availability {
-  const main = mainAvailability(session);
-  if (!main.enabled) return main;
-  if (session.worktreeOwnedByHub === true || session.worktreePath) return disabled("Hub-owned worktree sessions cannot be forked");
-  return input.capabilities?.forkSession === true ? enabled() : disabled("fork unavailable");
-}
-
-function backlogAvailability(session: RuntimeSession): Availability {
-  const main = mainAvailability(session);
-  if (!main.enabled) return main;
-  return session.bucket === "backlog" ? disabled("session is already in Backlog") : archiveAvailability(session);
-}
-
-/** Open archived parents stay eligible so the chooser can still record Done or Abandoned. */
-function archiveAvailability(session: RuntimeSession): Availability {
-  const main = mainAvailability(session);
-  if (!main.enabled) return main;
-  return sessionClosure(session) ? disabled("session is closed; Reopen it first") : enabled();
-}
-
-function restoreAvailability(session: RuntimeSession): Availability {
-  const main = mainAvailability(session);
-  if (!main.enabled) return main;
-  return session.bucket || sessionClosure(session) ? enabled() : disabled("session already active");
-}
-
-function markReadAvailability(session: RuntimeSession, input: DashboardCommandInput): Availability {
-  if (!isUnread(session)) return disabled("session has no unread attention");
-  return input.capabilities?.acknowledge === true ? enabled() : disabled("acknowledge unavailable");
-}
-
-function evidenceAvailability(session: RuntimeSession, input: DashboardCommandInput): Availability {
-  if (!handoffEvidence(session)) return disabled("no actionable handoff evidence");
-  return input.capabilities?.evidence === true ? enabled() : disabled("evidence unavailable");
-}
-
-function copyPathAvailability(session: RuntimeSession, input: DashboardCommandInput): Availability {
-  if (!visibleAttention(session)?.artifact) return disabled("no handoff evidence path");
-  return input.capabilities?.copyPath === true ? enabled() : disabled("clipboard unavailable");
-}
-
 function slotAvailability(slot: number): ActionSpec["available"] {
   return (session, input) => {
     if (input.pinState?.following) return disabled(FOLLOWING_REASON);
@@ -803,8 +787,6 @@ function slotAvailability(slot: number): ActionSpec["available"] {
     return pinCountAvailability(state);
   };
 }
-
-const FOLLOWING_REASON = "leave follow view first (o)";
 
 function followCommand(input: DashboardCommandInput): DashboardCommand {
   const following = input.pinState?.following === true;
@@ -831,11 +813,6 @@ function followCommand(input: DashboardCommandInput): DashboardCommand {
   });
 }
 
-function focusFollowAvailability(session: RuntimeSession, input: DashboardCommandInput): Availability {
-  if (!input.pinState?.following || !isLive(session)) return disabled("follow view is off");
-  return input.capabilities?.focusFollow === true ? enabled() : disabled("follow focus transport unavailable");
-}
-
 function pinAvailability(session: RuntimeSession, input: DashboardCommandInput): Availability {
   if (input.pinState?.following) return disabled(FOLLOWING_REASON);
   if (!isLive(session)) return disabled("session is not live");
@@ -857,61 +834,10 @@ function pinCountAvailability(state: DashboardPinState): Availability {
   return enabled();
 }
 
-function closePinAvailability(session: RuntimeSession, input: DashboardCommandInput): Availability {
-  if (input.pinState?.following) return disabled(FOLLOWING_REASON);
-  if (!input.pinState?.slots.includes(session.id)) return disabled("session is not pinned");
-  return input.capabilities?.closeSidePane === true ? enabled() : disabled("close pin transport unavailable");
-}
-
-function resizeAvailability(_session: RuntimeSession, input: DashboardCommandInput): Availability {
-  if (input.pinState?.following) return disabled(FOLLOWING_REASON);
-  if ((input.pinState?.count ?? 0) < 2) return disabled("pin at least two sessions to resize");
-  if (input.pinState?.constrained) return disabled("pin layout is constrained; widen the dashboard before resizing");
-  return input.capabilities?.resizeSidePane === true ? enabled() : disabled("resize transport unavailable");
-}
-
-function worktreeAvailability(session: RuntimeSession, input: DashboardCommandInput): Availability {
-  if (session.kind === "subagent") return disabled("unavailable for subagents");
-  if (!(session.worktreeOwnedByHub === true || session.worktreePath || session.worktrees?.length)) return disabled("no Hub-owned worktree");
-  return input.capabilities?.finishWorktree === true ? enabled() : disabled("worktree finish unavailable");
-}
-
 /** Subagents under `ownerId`, or in the whole fleet, that are not starting or running. */
 export function idleSubagentIds(sessions: readonly RuntimeSession[], ownerId?: string): string[] {
   const rows = ownerId === undefined ? sessions : createSessionTreeIndex(sessions).descendants(ownerId);
   return rows.filter((session) => session.kind === "subagent" && session.status !== "starting" && session.status !== "running").map((session) => session.id);
-}
-
-function closeIdleSubagentsAvailability(session: RuntimeSession, input: DashboardCommandInput): Availability {
-  if (session.kind === "subagent") return disabled("select the parent session");
-  if (input.capabilities?.closeIdleSubagents !== true) return disabled("close subagents unavailable");
-  return idleSubagentIds(input.sessions, session.id).length ? enabled() : disabled("no idle subagents");
-}
-
-function mainAvailability(session: RuntimeSession): Availability {
-  return session.kind === "subagent" ? disabled("unavailable for subagents") : enabled();
-}
-
-function capability(name: keyof DashboardCommandCapabilities, reason: string): ActionSpec["available"] {
-  return (_session, input) => input.capabilities?.[name] === true ? enabled() : disabled(reason);
-}
-
-function mainCapability(name: keyof DashboardCommandCapabilities, reason: string): ActionSpec["available"] {
-  return (session, input) => {
-    const main = mainAvailability(session);
-    return main.enabled ? (input.capabilities?.[name] === true ? enabled() : disabled(reason)) : main;
-  };
-}
-
-function liveCapability(name: keyof DashboardCommandCapabilities, reason: string): ActionSpec["available"] {
-  return (session, input) => !isLive(session) ? disabled("session is not live") : input.capabilities?.[name] === true ? enabled() : disabled(reason);
-}
-
-function liveMainCapability(name: keyof DashboardCommandCapabilities, reason: string): ActionSpec["available"] {
-  return (session, input) => {
-    const main = mainAvailability(session);
-    return !main.enabled ? main : !isLive(session) ? disabled("session is not live") : input.capabilities?.[name] === true ? enabled() : disabled(reason);
-  };
 }
 
 function isLive(session: RuntimeSession): boolean {
@@ -919,7 +845,7 @@ function isLive(session: RuntimeSession): boolean {
 }
 
 /** A failed launch whose pane the wrapper kept: Open attaches to read it, and only Restart replaces it. */
-export function hasKeptPane(session: RuntimeSession): boolean {
+function hasKeptPane(session: RuntimeSession): boolean {
   return session.status === "error" && session.statusEvidence?.tmux.exitStatus !== undefined;
 }
 

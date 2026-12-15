@@ -7,20 +7,9 @@ import assert from "node:assert/strict";
 import { buildRenderModel } from "../src/tui/render-model.js";
 import { renderDialog, renderSessions, renderForm } from "../src/tui/layout.js";
 import { darkTheme, lightTheme, loadActiveTheme, loadManagedSessionTheme, loadSessionsTheme, stripAnsi, stripAnsiExceptItalics, styleBgToken, styleToken, surfaceTokens, themeFromPiTheme } from "../src/tui/theme.js";
-import type { ManagedSession } from "../src/core/types.js";
+import { managedSession } from "./helpers.js";
 
-function session(): ManagedSession {
-  return {
-    id: "s1",
-    title: "api",
-    cwd: "/tmp/api",
-    group: "default",
-    tmuxSession: "pi-agent-hub-s1",
-    status: "waiting",
-    createdAt: 1,
-    updatedAt: 1,
-  };
-}
+const session = () => managedSession("s1", { title: "api", cwd: "/tmp/api", status: "waiting" });
 
 test("themeFromPiTheme resolves vars for sessions tokens", () => {
   const theme = themeFromPiTheme({

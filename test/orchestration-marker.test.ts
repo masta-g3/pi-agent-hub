@@ -2,28 +2,19 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { visibleWidth } from "@earendil-works/pi-tui";
 import type { RuntimeSession, WorkflowRuntimeSnapshot } from "../src/core/types.js";
-import { buildRenderModel, type BuildRenderModelInput } from "../src/tui/render-model.js";
-import { renderSessions } from "../src/tui/layout.js";
-import { darkTheme, stripAnsi } from "../src/tui/theme.js";
+import { type BuildRenderModelInput } from "../src/tui/render-model.js";
+import { stripAnsi } from "../src/tui/theme.js";
 import { parseEntryOrchestration, parseWorkflowEntry } from "../src/core/heartbeat.js";
 import { ORCHESTRATION_EPIC_ENTRY, ORCHESTRATION_PLANNING_ENTRY } from "./fixtures/orchestration.js";
+import { managedSession } from "./helpers.js";
+import { renderFleet, rowLine as lineOf } from "./tui-helpers.js";
 
 const NOW = 1_800_000_000_000;
 const STEPS = [{ id: "plan-md", short: "PL" }, { id: "execute", short: "EX" }, { id: "review", short: "RV" }];
 const runnerWorkflow = (ticketId: string, activeIndex = 1): WorkflowRuntimeSnapshot => ({ steps: STEPS, activeIndex, ticketId, updatedAt: NOW });
-function session(id: string, values: Partial<RuntimeSession> = {}): RuntimeSession {
-  return { id, title: `Title-${id}`, cwd: "/tmp/repo", group: "team", tmuxSession: id,
-    status: "running", createdAt: NOW - 120_000, updatedAt: NOW, lastActivityAt: NOW - 180_000, ...values };
-}
-function render(sessions: RuntimeSession[], input: Partial<BuildRenderModelInput> = {}) {
-  return renderSessions(buildRenderModel({ sessions, selectedId: sessions[0]!.id, width: 120,
-    height: 60, now: NOW, guidanceHidden: true, ...input }), darkTheme);
-}
-function lineOf(layout: ReturnType<typeof render>, id: string): string {
-  const index = layout.rowTargets.findIndex(target => target?.kind === "session" && target.id === id);
-  assert.notEqual(index, -1, `missing row for ${id}`);
-  return stripAnsi(layout.lines[index]!);
-}
+const session = (id: string, values: Partial<RuntimeSession> = {}) => managedSession(id, { title: `Title-${id}`, cwd: "/tmp/repo", group: "team", tmuxSession: id,
+  status: "running", createdAt: NOW - 120_000, updatedAt: NOW, lastActivityAt: NOW - 180_000, ...values });
+const render = (sessions: RuntimeSession[], input: Partial<BuildRenderModelInput> = {}) => renderFleet(sessions, { height: 60, now: NOW, ...input });
 
 const epic = parseWorkflowEntry(ORCHESTRATION_EPIC_ENTRY) as { lens: NonNullable<RuntimeSession["lens"]> };
 const orchestration = parseEntryOrchestration(ORCHESTRATION_EPIC_ENTRY)!;

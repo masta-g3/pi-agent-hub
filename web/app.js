@@ -30,6 +30,7 @@ const LIST_MARKS = { done: nerd.ready, active: nerd.activeStep, pending: nerd.pe
 const STEP_MARKS = { done: nerd.ready, active: nerd.running, pending: nerd.pendingStep };
 /** The band's fleet counts in plain words, and the tone of each count's number. */
 const FLEET_WORDS = { "needs-you": "for you", health: "fault", new: "new", active: "working", quiet: "resting" };
+const fleetWord = (tier, count) => `${FLEET_WORDS[tier]}${tier === "health" && count > 1 ? "s" : ""}`;
 const FLEET_TONES = { "needs-you": "request", health: "fault", active: "live" };
 const METER_CELLS = 8;
 // The tier counts that carry a tone: your move and fault.
@@ -43,6 +44,10 @@ const STATUS_GLYPHS = { starting: nerd.running, running: nerd.running, waiting: 
 const KIND_GLYPHS = { question: nerd.requestQuestion, ready: nerd.requestReady, blocked: nerd.requestBlocked };
 const KIND_LABELS = { question: "Question", ready: "Ready", blocked: "Blocked" };
 const STATUS_WORDS = { starting: "Starting", running: "Working", waiting: "Waiting", idle: "Idle", error: "Error", stopped: "Stopped" };
+const isLive = (row) => row.status === "running" || row.status === "starting";
+/** A subagent's state mark: its request's glyph, else its status's, toned request, fault or live. */
+const stateGlyph = (row, kind, attrs) => h("span", { class: `glyph${kind ? " request" : row.status === "error" ? " fault" : isLive(row) ? " live" : ""}`, ...attrs },
+  kind ? KIND_GLYPHS[kind] : STATUS_GLYPHS[row.status] ?? "·");
 // You and the agent are told apart by layout; other kinds keep a visible name.
 const ROLE_LABELS = { user: "You", assistant: "Agent", question: "Question", answer: "Your answer" };
 const QUIET_ROLES = new Set(["user", "assistant"]);
@@ -98,6 +103,8 @@ const desk = matchMedia("(hover: hover) and (pointer: fine)");
 // Ctrl+K and Ctrl+B move the caret in a macOS text box, so Apple devices use Command.
 const APPLE = /Mac|iPhone|iPad/u.test(navigator.platform);
 const MOD = APPLE ? "⌘" : "Ctrl+";
+/** The band's Search key, which opens All actions. */
+const searchKey = (extraClass = "") => h("button", { class: `icon-btn find${extraClass}`, type: "button", "aria-label": "Search", title: `All actions (${MOD}K)`, onclick: () => openPalette() }, icon("search"));
 const SIDE_KEY = "hub.sessionList";
 // A browser that blocks storage throws on access: the choice then lasts for the visit.
 const stored = (use) => { try { return use(localStorage); } catch { return undefined; } };
@@ -622,6 +629,10 @@ async function write(session, action, body, what, { onAccepted, timeout, gone = 
   return receipt.kind;
 }
 
+/** `?N ›` in the band: the other sessions' requests; a tap opens the next one. */
+const nextRequestKey = (count, extraClass, onclick) => h("button", { class: `next-request${extraClass}`, type: "button", "aria-label": `Next request, ${count} waiting`, title: "Next request (])", onclick },
+  h("span", { class: "key-face" }, `?${count} ›`));
+
 /** Counts route changes, so a write's advance knows the reader never left, even for the same address. */
 let viewGeneration = 0;
 /** A write to a session with a visible request may advance; the next requests are read in Next request order now. */
@@ -727,8 +738,11 @@ async function undoLast() {
 }
 
 const target = (session) => ({ piSessionId: session.piSessionId, instanceId: session.instanceId });
-const markRead = (session) => write(session, "read", { piSessionId: session.piSessionId, requestId: session.attention?.requestId }, undefined,
-  { onAccepted: undoable(session.id), advance: true, spend: session.attention?.requestId });
+/** Mark read records the request shown, or none. */
+const markRead = (shown, requestId) => write(shown, "read", { piSessionId: shown.piSessionId, requestId }, undefined, { onAccepted: undoable(shown.id), advance: true, spend: requestId });
+/** Restore names the bucket it undoes. */
+const restore = (shown, bucket) => write(shown, "restore", { piSessionId: shown.piSessionId, bucket, ...(shown.closure ? { closure: shown.closure } : {}) }, undefined, { onAccepted: undoable(shown.id) });
+const sendText = (shown, text, what) => write(shown, "reply", { ...target(shown), text, delivery: "send" }, what);
 const resumable = (session) => session.status === "stopped" || session.status === "error";
 
 // ---- shared pieces ----
@@ -796,7 +810,7 @@ function titleFacts(session, withStep = true, hidden = session.hiddenChildReques
   const step = withStep && !closure && (compact || !session.stepper || session.mode) && stepWord(session);
   // The state word says what the row is about; the dot says only that the agent works, or that a turn waits unread. A
   // request is always unread, and its stripe and word already say so. A board card's glyph says it instead.
-  const dot = !withStep ? undefined : session.status === "running" || session.status === "starting" ? ["live", "Working"] : session.unread && !session.attention ? ["unread", "Unread"] : undefined;
+  const dot = !withStep ? undefined : isLive(session) ? ["live", "Working"] : session.unread && !session.attention ? ["unread", "Unread"] : undefined;
   return [
     session.runningSubagents ? h("span", { class: "live mono" }, `${nerd.subagents}${session.runningSubagents}`) : undefined,
     // Amber marks a request row only on its stripe and word, so there the hidden child count reads muted.
@@ -896,13 +910,11 @@ const lineWord = (word, tone) => h("span", { class: `state-word${tone ? ` ${tone
 
 /** One subagent under its parent: branch mark, state, name, its step, then its DOING or task. Opens read only. */
 function microRow(parent, child) {
-  const live = child.status === "running" || child.status === "starting";
   const word = STATUS_WORDS[child.status] ?? child.status;
   return h("li", {}, h("a", { class: "micro", href: `#/s/${parent.id}/a/${child.id}`, "data-focus": `child:${parent.id}:${child.id}`, onclick: (event) => openChildFromList(event, parent.id, child.id) },
     h("span", { class: "branch", "aria-hidden": "true" }, "└"),
     // The child's own request replaces its state glyph, as on the dashboard's micro row.
-    child.attention ? h("span", { class: "glyph request", title: KIND_LABELS[child.attention], "aria-hidden": "true" }, KIND_GLYPHS[child.attention])
-      : h("span", { class: `glyph${live ? " live" : child.status === "error" ? " fault" : ""}`, title: word, "aria-hidden": "true" }, STATUS_GLYPHS[child.status] ?? "·"),
+    stateGlyph(child, child.attention, { title: child.attention ? KIND_LABELS[child.attention] : word, "aria-hidden": "true" }),
     h("span", { class: "sr" }, `${child.attention ? KIND_LABELS[child.attention] : word}, `),
     // A runner of one of the parent's tickets is named by it.
     h("span", { class: "micro-name" }, child.ticket ? `${nerd.orchestration} ${child.ticket}` : child.name),
@@ -959,10 +971,9 @@ function questionCount(session) {
 function rowParts(session, board, tier, preview = false) {
   const attention = session.attention;
   const fault = session.status === "error";
-  const live = session.status === "running" || session.status === "starting";
   // A board card keeps a state glyph; an Inbox parent row says its state in a word.
   const glyph = () => attention ? h("span", { class: "glyph request", title: KIND_LABELS[attention.kind] }, KIND_GLYPHS[attention.kind])
-    : h("span", { class: `glyph${fault ? " fault" : live ? " live" : ""}`, title: STATUS_WORDS[session.status] ?? session.status }, STATUS_GLYPHS[session.status]);
+    : h("span", { class: `glyph${fault ? " fault" : isLive(session) ? " live" : ""}`, title: STATUS_WORDS[session.status] ?? session.status }, STATUS_GLYPHS[session.status]);
   const open = session.id === route();
   // A question is a normal row with an Answer key, which opens its conversation with the form focused: the form is
   // there, or the reason Hub cannot answer it. Beside its open chat the key would go nowhere.
@@ -1367,7 +1378,7 @@ function fleetMeter(root, limits) {
     const cells = Math.max(1, Math.round(count * METER_CELLS / scale));
     const face = [h("b", { class: FLEET_TONES[tier] }, String(count),
       h("span", { class: "fleet-cells", "aria-hidden": "true" }, Array.from({ length: cells }, () => h("i")))),
-      ` ${FLEET_WORDS[tier]}${tier === "health" && count > 1 ? "s" : ""}`];
+      ` ${fleetWord(tier, count)}`];
     // Grouped by repo there are no tier headings to jump to: the counts are a reading.
     return state.byRepo ? h("span", { class: `fleet-group ${tier}` }, face)
       : h("button", { class: `fleet-group ${tier}`, type: "button", "data-tier": tier, onclick: () => showTier(root, tier) }, face);
@@ -1402,10 +1413,10 @@ function syncListView(root) {
       h("span", { class: "band-fill" }),
       sideToggle(),
       // Below 760 these two live in the list's bottom dock (`listDock()`).
-      h("button", { class: "icon-btn find wide-only", type: "button", "aria-label": "Search", title: `All actions (${MOD}K)`, onclick: () => openPalette() }, icon("search")),
+      searchKey(" wide-only"),
       h("button", { class: "icon-btn wide-only", type: "button", "aria-label": "New session", disabled: state.stale, onclick: openNewSession }, icon("plus")),
       connection(true),
-      h("button", { class: "icon-btn", type: "button", "aria-label": "Notifications", onclick: openSettings }, icon("bell"))),
+      h("button", { class: "icon-btn", type: "button", "aria-label": "Notifications", onclick: () => renderSettings() }, icon("bell"))),
     fleetMeter(root, snapshot?.limits),
     staleBanner());
   // The band is cheap to draw and reads many states; what it shows is its key. Its chips also hold the filters they remove.
@@ -1806,7 +1817,7 @@ function requestBlock(session, interaction, card, { reply, canRead, blocked, pre
       const box = showComposer(session.id);
       if (box) { box.value = reuse; box.dispatchEvent(new Event("input")); box.focus(); }
     } }, "Use as reply"),
-    canRead && h("button", { class: "btn read-key", type: "button", disabled: blocked, title: "Mark read (a)", onclick: () => markRead(session) }, "Mark read"))]);
+    canRead && h("button", { class: "btn read-key", type: "button", disabled: blocked, title: "Mark read (a)", onclick: () => markRead(session, session.attention?.requestId) }, "Mark read"))]);
   return { tone: attention ? "request" : session.status === "error" ? "fault" : "read", parts };
 }
 
@@ -2251,6 +2262,9 @@ const tokenCount = (n) => n >= 1e6 ? `${+(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `$
 
 const stateTone = (session) => session.attention ? "request" : session.status;
 const stateWord = (session) => session.attention ? KIND_LABELS[session.attention.kind] : STATUS_WORDS[session.status] ?? session.status;
+/** The readout's state segment: the request's or the status's glyph, then the state word. */
+const stateSegment = (session, attrs) => h("span", { class: "ro-seg ro-state", ...attrs },
+  h("span", { class: `ro-glyph is-${stateTone(session)}`, "aria-hidden": "true" }, session.attention ? KIND_GLYPHS[session.attention.kind] : STATUS_GLYPHS[session.status]), stateWord(session));
 
 /** The workflow position: the step label (`stepLabel()`) and its place, `RV` and `3/5`, kept when the step is complete. */
 function stepPosition(session) {
@@ -2294,8 +2308,7 @@ function syncReadout(root, session, card, key, writable) {
   if (pad.matches) { summary.setAttribute("aria-expanded", String(dropped)); summary.removeAttribute("aria-haspopup"); }
   else { summary.setAttribute("aria-haspopup", "dialog"); summary.removeAttribute("aria-expanded"); }
   sync(summary, [
-    ["state", JSON.stringify([stateTone(session), stateWord(session), session.status, session.attention?.kind]), () => h("span", { class: "ro-seg ro-state", "data-fact": "state" },
-      h("span", { class: `ro-glyph is-${stateTone(session)}`, "aria-hidden": "true" }, session.attention ? KIND_GLYPHS[session.attention.kind] : STATUS_GLYPHS[session.status]), stateWord(session))],
+    ["state", JSON.stringify([stateTone(session), stateWord(session), session.status, session.attention?.kind]), () => stateSegment(session, { "data-fact": "state" })],
     // The readout owns the mode: its short here, its full name as the title.
     ["step", JSON.stringify([step ?? null, step?.mode && card?.mode]), step && (() => h("span", { class: "ro-seg ro-step mono", "data-fact": "step", title: step.mode ? card?.mode : undefined },
       step.mode ? h("span", { class: "mode" }, step.name) : step.name, step.at && step.of && h("span", { class: "ro-pos" }, ` ${step.at}/${step.of}`)))],
@@ -2356,7 +2369,7 @@ function renderDetail() {
         : h("span", { class: "band-fill" }),
       // Synced in place: a request elsewhere never rebuilds the band under a press.
       h("span", { class: `next-slot${parent ? " in-child" : ""}` }),
-      h("button", { class: "icon-btn find", type: "button", "aria-label": "Search", title: `All actions (${MOD}K)`, onclick: () => openPalette() }, icon("search")),
+      searchKey(),
       connection(true)),
     staleBanner(),
     session && h("div", { class: "readout" }))];
@@ -2375,8 +2388,7 @@ function renderDetail() {
   syncReadout(app.hubParts.get("band").el.querySelector(".readout"), session, detail.data.card, detail.id, !parent);
   // The other sessions' requests: `?N ›` opens the next one, as `]` does. Below 760 the dock's `Next · N` replaces it.
   const others = requestRows().filter((row) => row.id !== route()).length;
-  sync(app.hubParts.get("band").el.querySelector(".next-slot"), [["next", String(others), others > 0 && (() => h("button", { class: "next-request", type: "button",
-    "aria-label": `Next request, ${others} waiting`, title: "Next request (])", onclick: openNextRequest }, h("span", { class: "key-face" }, `?${others} ›`)))]]);
+  sync(app.hubParts.get("band").el.querySelector(".next-slot"), [["next", String(others), others > 0 && (() => nextRequestKey(others, "", openNextRequest))]]);
   // The drop-down and the margin card stick under the band, whose height changes with the readout and banners.
   document.documentElement.style.setProperty("--band-h", `${app.hubParts.get("band").el.offsetHeight}px`);
   const placed = app.hubParts.get("card")?.el;
@@ -2407,7 +2419,7 @@ function renderDetail() {
   // A question that can be answered here is shown once, as the form.
   const answering = new Set(interaction?.canAnswer ? interaction.pending.map((pending) => pending.toolCallId) : []);
   let lastAt;
-  const working = session.status === "running" || session.status === "starting";
+  const working = isLive(session);
   const shown = (chat?.items ?? []).filter((item) => item.role !== "question" || !answering.has(item.toolCallId));
   const turns = [];
   const folds = new Map();     // folded item id -> the turn line's part key, so a new note can be revealed through it
@@ -2787,15 +2799,14 @@ function renderSubs() {
   if (entry.host === "sheet" && !entry.open?.()) { state.subs = undefined; return; }
   const root = entry.host === "pop" ? subsPop : settings.lastChild;
   const children = detail.data?.card?.subagents ?? [];
-  const running = children.filter((child) => child.status === "running" || child.status === "starting");
+  const running = children.filter(isLive);
   const done = children.filter((child) => !running.includes(child));
   // Until the reader toggles it, OTHER is open when there is nothing above it.
   const doneOpen = entry.done ?? !running.length;
   const row = (child) => {
-    const live = running.includes(child);
     return h("li", { class: "row sub-row" }, h("a", { class: "row-main", href: `#/s/${entry.id}/a/${child.id}`, onclick: (event) => { event.preventDefault(); openChild(entry.id, child.id); } },
       h("div", { class: "head" },
-        h("span", { class: `glyph${live ? " live" : child.status === "error" ? " fault" : ""}`, "aria-hidden": "true" }, STATUS_GLYPHS[child.status] ?? "·"),
+        stateGlyph(child, undefined, { "aria-hidden": "true" }),
         h("span", { class: "title" }, child.name),
         // One word per state, the same as the list's micro row says.
         h("span", { class: "meta" }, [STATUS_WORDS[child.status] ?? child.status, child.step && h("span", { class: "step" }, child.step), child.age].filter(Boolean).flatMap((part, index) => index ? [" · ", part] : [part]), h("span", { class: "go", "aria-hidden": "true" }, " ›"))),
@@ -2937,7 +2948,7 @@ function syncCard(root, host) {
   // The request the summary sits beside, as the dashboard card resolves it: a questionnaire the bridge holds, else the row's.
   const request = parent ? undefined : interaction?.pending?.length ? "question" : live.attention?.kind;
   // A running parent between tool calls is thinking, as the dashboard card says.
-  const thinking = !parent && !card.now && (live.status === "running" || live.status === "starting");
+  const thinking = !parent && !card.now && isLive(live);
   // Separate parts: a live update to the body never rebuilds the buttons under a tap.
   sync(root, [
     ["body", JSON.stringify([card, liveSection, live.steps, live.ticketId, live.subtitle, live.closure, live.orchestrator, memo.list, Boolean(parent), Boolean(detail.data.details), memo.details, memo.log, request, thinking]),
@@ -3036,7 +3047,7 @@ function cardBody(live, card, memo, showSubs, details, { request, thinking, quie
     h("div", { class: "card-value" }, memo.log ? h("ul", { class: "card-log" }, card.log.map((entry) => h("li", {},
       h("span", { class: "log-age" }, ageShort(entry.at)), h("span", { class: "log-text" }, entry.text)))) : undefined)));
   if (card.subagents.length) {
-    const running = card.subagents.filter((child) => child.status === "running" || child.status === "starting");
+    const running = card.subagents.filter(isLive);
     // Running ones by name; when all are done, how many. The label is the key to the list.
     const value = running.length ? running.slice(0, 3).map((child) => [h("span", { class: "live" }, `${nerd.running} `), child.name, child.step && h("span", { class: "mono muted" }, ` ${child.step}`)]).flatMap((part, index) => index ? [" · ", part] : [part])
       // Not running: counted by their own state word, as the list and the panel say it.
@@ -3074,9 +3085,9 @@ function cardActions(live, shown, card, { blocked, idle, host }) {
   const close = host === "sheet" && h("button", { class: "btn quiet", type: "button", onclick: () => leaveSheet() }, "Close");
   const key = (label, onclick, title) => h("button", { class: "btn", type: "button", disabled: blocked, title, onclick }, label);
   const first = resumable(shown) ? key("Restart…", () => openPalette({ step: "restart" }), "Restart (r)")
-    : idle ? key("Compact", () => write(live, "reply", { ...target(shown), text: "/compact", delivery: "send" }, "Compact"), "Summarize the conversation to free context") : undefined;
+    : idle ? key("Compact", () => sendText(shown, "/compact", "Compact"), "Summarize the conversation to free context") : undefined;
   const second = card.section === "active" ? key("Archive…", () => openPalette({ step: "archive" }), "Archive (A)")
-    : key("Restore", () => write(live, "restore", { piSessionId: shown.piSessionId, bucket: card.section, ...(shown.closure ? { closure: shown.closure } : {}) }, undefined, { onAccepted: undoable(live.id) }), "Restore active (U)");
+    : key("Restore", () => restore(shown, card.section), "Restore active (U)");
   const all = h("button", { class: "btn all-actions", type: "button", onclick: () => openPalette() }, "All actions", h("kbd", { class: "hint", "aria-hidden": "true" }, `${MOD}K`));
   return h("div", { class: "card-actions" }, h("div", { class: "card-buttons" }, first, second, all), close);
 }
@@ -3144,9 +3155,6 @@ function showStatus(text) {
 
 /** Run one listed action on the target it was listed for. Writes show their receipt in the dock. */
 function runAction(action, shown) {
-  const session = { id: shown.id };
-  const bound = { piSessionId: shown.piSessionId, instanceId: shown.instanceId };
-  const reply = (text, what) => write(session, "reply", { ...bound, text, delivery: "send" }, what);
   if (ACTION_STEPS[action.name]) { openPalette({ step: ACTION_STEPS[action.name], actions: state.palette?.actions, shown }); return; }
   closePalette();
   const run = {
@@ -3154,14 +3162,14 @@ function runAction(action, shown) {
     evidence: () => activateEvidence(action.token),
     answer: () => answerSession(shown.id),
     send: () => showComposer(shown.id)?.focus(),
-    "next-skill": () => write(session, "next", { ...bound, skill: action.skill }),
-    shortcut: () => write(session, "shortcut", { ...bound, index: action.index, send: action.send }),
-    "mark-read": () => write(session, "read", { piSessionId: shown.piSessionId, requestId: shown.requestId }, undefined, { onAccepted: undoable(shown.id), advance: true, spend: shown.requestId }),
-    backlog: () => write(session, "backlog", { piSessionId: shown.piSessionId, section: shown.section }, undefined, { onAccepted: undoable(shown.id) }),
-    restore: () => write(session, "restore", { piSessionId: shown.piSessionId, bucket: shown.section, ...(shown.closure ? { closure: shown.closure } : {}) }, undefined, { onAccepted: undoable(shown.id) }),
+    "next-skill": () => write(shown, "next", { ...target(shown), skill: action.skill }),
+    shortcut: () => write(shown, "shortcut", { ...target(shown), index: action.index, send: action.send }),
+    "mark-read": () => markRead(shown, shown.requestId),
+    backlog: () => write(shown, "backlog", { piSessionId: shown.piSessionId, section: shown.section }, undefined, { onAccepted: undoable(shown.id) }),
+    restore: () => restore(shown, shown.section),
     "web:undo": () => undoLast(),
-    "web:compact": () => reply("/compact", "Compact"),
-    "web:reload": () => reply("/reload"),
+    "web:compact": () => sendText(shown, "/compact", "Compact"),
+    "web:reload": () => sendText(shown, "/reload"),
   }[action.name];
   // A write's promise, so a direct key holds until it settles.
   return run?.();
@@ -3504,7 +3512,7 @@ function renderPalette() {
         // A press keeps the caret in the field, so the phone's keyboard stays up.
         onpointerdown: (event) => event.preventDefault(),
         onclick: () => { entry.at = index; choose(entry, item); } },
-        row && h("span", { class: `glyph${row.attention ? " request" : row.status === "error" ? " fault" : row.status === "running" || row.status === "starting" ? " live" : ""}`, "aria-hidden": "true" },
+        row && h("span", { class: `glyph${row.attention ? " request" : row.status === "error" ? " fault" : isLive(row) ? " live" : ""}`, "aria-hidden": "true" },
           row.attention ? KIND_GLYPHS[row.attention.kind] : STATUS_GLYPHS[row.status]),
         h("span", { class: "pal-label" }, item.label),
         item.detail && h("span", { class: item.group === "go" ? "pal-detail request" : "pal-detail" }, item.detail),
@@ -3592,7 +3600,7 @@ function viewBand(view, extra) {
     h("h1", { class: "band-name brand" }, brand(), h("span", { class: "sr" }, ` · ${VIEW_TITLES[view]}`)),
     viewTabs(view),
     extra,
-    h("button", { class: "icon-btn find", type: "button", "aria-label": "Search", title: `All actions (${MOD}K)`, onclick: () => openPalette() }, icon("search")),
+    searchKey(),
     connection(true),
     view === "board" && close("close")), staleBanner());
 }
@@ -3822,11 +3830,11 @@ function syncPreview(root, session, data, { passive = false, error } = {}) {
       h("div", { class: "band-row" }, !passive && backLink(), sideOff && sideToggle(), h("div", { class: "preview-id" },
         h("h1", { class: "band-name", title: session.title }, session.title), identity && h("p", { class: "preview-identity" }, identity)),
         h("span", { class: "band-fill" }),
-        otherRequests.length > 0 && h("button", { class: "next-request wide-only", type: "button", "aria-label": `Next request, ${otherRequests.length} waiting`, title: "Next request (])", onclick: () => { const next = requestsAfter(session.id)[0]; if (next) openPreview(next.id); } }, h("span", { class: "key-face" }, `?${otherRequests.length} ›`)),
-        h("button", { class: "icon-btn find", type: "button", "aria-label": "Search", title: `All actions (${MOD}K)`, onclick: () => openPalette() }, icon("search")),
+        otherRequests.length > 0 && nextRequestKey(otherRequests.length, " wide-only", () => { const next = requestsAfter(session.id)[0]; if (next) openPreview(next.id); }),
+        searchKey(),
         connection(true)), staleBanner(),
       h("div", { class: "readout preview-readout" },
-        h("span", { class: "ro-seg ro-state" }, h("span", { class: `ro-glyph is-${stateTone(session)}`, "aria-hidden": "true" }, attention ? KIND_GLYPHS[attention.kind] : STATUS_GLYPHS[session.status]), stateWord(session)),
+        stateSegment(session),
         session.contextUse && h("span", { class: "ro-seg ro-ctx" }, h("span", { class: "ro-label" }, "CTX"), h("span", { class: "count" }, `${session.contextUse.percent}%`)),
         session.modelTag && h("span", { class: "ro-model quiet mono" }, session.modelTag)))],
     ["body", paneBinding(session), () => h("main", { class: "detail preview-body", id: "request-pane", onfocusin: hold, oninput: hold, onchange: hold })],
@@ -3836,7 +3844,7 @@ function syncPreview(root, session, data, { passive = false, error } = {}) {
   const memo = cardMemo(session.id);
   const summary = () => cardBody(session, card, memo, undefined, data.details, {
     request: interaction?.pending?.length ? "question" : attention?.kind,
-    thinking: !card.now && (session.status === "running" || session.status === "starting"), quiet: !headline && !interaction?.lastMessage && !session.closure,
+    thinking: !card.now && isLive(session), quiet: !headline && !interaction?.lastMessage && !session.closure,
   });
   sync(body, [
     ["headline", headline ?? "", headline && (() => h("h2", { class: "preview-headline" }, headline))],
@@ -3870,7 +3878,7 @@ function syncPane(root) {
   if (!row) {
     const tiers = state.snapshot?.tiers ?? [];
     const digest = ["Nothing needs you", ...tiers.filter((tier) => tier.tier !== "needs-you" && tier.sessions.length)
-      .map((tier) => `${tier.sessions.length} ${FLEET_WORDS[tier.tier]}${tier.tier === "health" && tier.sessions.length > 1 ? "s" : ""}`)].join(" · ");
+      .map((tier) => `${tier.sessions.length} ${fleetWord(tier.tier, tier.sessions.length)}`)].join(" · ");
     sync(root, [["idle", digest, () => h("main", { class: "detail idle pane-idle" },
       h("p", { class: "empty" }, digest), h("p", { class: "notice" }, h("kbd", {}, "]"), " Next request · ", h("kbd", {}, "n"), " New session"))],
       ["carried", JSON.stringify([carried, carried && receiptKey(carried)]), carried && state.receipts.has(carried) && (() => receiptLine(carried, true))]]);
@@ -4297,13 +4305,7 @@ async function openNewSession() {
       form.busy = true;
       form.receipt = { kind: "submitting", text: "Starting…" };
       draw();
-      let result = {};
-      let status = 0;
-      try {
-        const response = await fetch("/api/sessions", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ cwd: form.cwd, group: form.group }), signal: AbortSignal.timeout(60_000) });
-        status = response.status;
-        result = await response.json().catch(() => ({}));
-      } catch { /* a lost response is unknown */ }
+      const { data: result, status } = await post("/api/sessions", { cwd: form.cwd, group: form.group }, { timeout: 60_000 });
       form.busy = false;
       if (status === 200 && result.id) {
         // The user moved on while it started; the new session is in the list.
@@ -4312,7 +4314,7 @@ async function openNewSession() {
         return;
       }
       // Accepted without an id means the response was cut off: the session may exist.
-      form.receipt = status === 0 || status === 504 || status === 200
+      form.receipt = status === undefined || status === 504 || status === 200
         ? { kind: "unknown", text: "Delivery unknown · Check the list before retrying" }
         : { kind: "rejected", text: `Rejected · ${result.error ?? `HTTP ${status}`}` };
       draw();
@@ -4362,10 +4364,6 @@ async function renderSettings(message) {
   // The list band's menu: Help is reachable without a keyboard.
   sheet.append(h("div", { class: "sheet-foot" }, h("button", { class: "btn quiet", type: "button", onclick: openHelp }, HELP), close));
   openSheet("Notifications", () => sheet);
-}
-
-async function openSettings() {
-  await renderSettings();
 }
 
 navigator.serviceWorker?.addEventListener("message", (event) => {

@@ -31,17 +31,17 @@ export function createForm<K extends string, F extends FormField<K> = FormField<
   };
 }
 
-export function moveFocus<K extends string, F extends FormField<K>>(state: FormState<K, F>, delta: number): FormState<K, F> {
+export function moveFocus<S extends FormState>(state: S, delta: number): S {
   const idx = state.order.indexOf(state.focus);
   const next = state.order[(idx + delta + state.order.length) % state.order.length];
   return { ...state, focus: next ?? state.focus };
 }
 
-export function setFocus<K extends string, F extends FormField<K>>(state: FormState<K, F>, key: K): FormState<K, F> {
+export function setFocus<S extends FormState>(state: S, key: S["focus"]): S {
   return { ...state, focus: key };
 }
 
-export function editField<K extends string, F extends FormField<K>>(state: FormState<K, F>, data: string): FormState<K, F> | undefined {
+export function editField<S extends FormState>(state: S, data: string): S | undefined {
   const key = editKey(data);
   if (!key) return undefined;
   return applyTextInput(state, key.apply(fieldInput(state.fields[state.focus])), key.kind === "move");
@@ -68,14 +68,14 @@ export function value<K extends string, F extends FormField<K>>(state: FormState
   return state.fields[key].value;
 }
 
-export function setValue<K extends string, F extends FormField<K>>(state: FormState<K, F>, key: K, newValue: string, cursor = charLength(newValue)): FormState<K, F> {
+export function setValue<S extends FormState>(state: S, key: S["focus"], newValue: string, cursor = charLength(newValue)): S {
   return {
     ...state,
     fields: { ...state.fields, [key]: { ...state.fields[key], value: newValue, cursor, error: undefined } },
   };
 }
 
-function applyTextInput<K extends string, F extends FormField<K>>(state: FormState<K, F>, input: { value: string; cursor: number }, keepError = false): FormState<K, F> {
+function applyTextInput<S extends FormState>(state: S, input: { value: string; cursor: number }, keepError = false): S {
   const field = state.fields[state.focus];
   return {
     ...state,

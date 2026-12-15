@@ -1,12 +1,11 @@
 import { loadRegistry } from "../core/registry.js";
 import { isSubagentSession } from "../core/session-tree.js";
-import { configureManagedSessionStatusBar, listSessions, realTmuxExec, type TmuxExec } from "../core/tmux.js";
+import { listSessions, realTmuxExec, type TmuxExec } from "../core/tmux.js";
 import { readHeartbeat } from "../core/heartbeat.js";
 import { isFreshHeartbeat } from "../core/status.js";
 import { NAME_COMMAND_TIMEOUT_MS, publishNameCommand } from "../core/name-command.js";
-import { loadManagedSessionTheme } from "../tui/theme.js";
 import { resolveSession } from "./delete-session.js";
-import { SESSION_CHANGED, SessionTargetChanged, type ExpectedSession } from "./session-lifecycle.js";
+import { configureSessionChrome, SESSION_CHANGED, SessionTargetChanged, type ExpectedSession } from "./session-lifecycle.js";
 
 export {
   managedPiCommand,
@@ -55,14 +54,8 @@ export async function syncManagedSessionStatusBars(hiddenSessions: ReadonlySet<s
     while (next < present.length) {
       const session = present[next++]!;
       try {
-        await configureManagedSessionStatusBar({
-          // Exact target: a session that vanished since the list must not match another by prefix.
-          name: `=${session.tmuxSession}:`,
-          title: session.title,
-          cwd: session.cwd,
-          theme: await loadManagedSessionTheme(session),
-          visible: !hiddenSessions.has(session.tmuxSession),
-        }, exec);
+        // Exact target: a session that vanished since the list must not match another by prefix.
+        await configureSessionChrome(session, !hiddenSessions.has(session.tmuxSession), exec, `=${session.tmuxSession}:`);
       } catch (error) {
         failures.push(error);
       }

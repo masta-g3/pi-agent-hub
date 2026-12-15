@@ -11,29 +11,10 @@ import { loadRegistry, updateRegistry } from "../src/core/registry.js";
 import { access, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-
-function deferred<T = void>() {
-  let resolve!: (value: T | PromiseLike<T>) => void;
-  let reject!: (reason?: unknown) => void;
-  const promise = new Promise<T>((done, fail) => {
-    resolve = done;
-    reject = fail;
-  });
-  return { promise, resolve, reject };
-}
+import { managedSession, overrideEnv, deferred } from "./helpers.js";
 
 function session(id: string, cwd: string, group: string, additionalCwds?: string[]): ManagedSession {
-  return {
-    id,
-    title: id,
-    cwd,
-    group,
-    ...(additionalCwds?.length ? { additionalCwds } : {}),
-    tmuxSession: `pi-agent-hub-${id}`,
-    status: "idle",
-    createdAt: 1,
-    updatedAt: 1,
-  };
+  return managedSession(id, { cwd, group, ...(additionalCwds?.length ? { additionalCwds } : {}) });
 }
 
 function attention(sessionId: string, kind: AttentionDeliveryEntry["kind"] = "question"): AttentionDeliveryEntry {
@@ -532,9 +513,8 @@ test("buildNewFormContext dedupes selected registry and history paths by rank", 
 });
 
 test("dashboard archive detaches only the exact pin for every choice and preserves parent and child status", async () => {
-  const oldDir = process.env.PI_AGENT_HUB_DIR;
   const root = await mkdtemp(join(tmpdir(), "pi-agent-hub-archive-"));
-  process.env.PI_AGENT_HUB_DIR = root;
+  const restore = overrideEnv({ PI_AGENT_HUB_DIR: root });
   try {
     const base = { cwd: "/tmp/p", group: "default", createdAt: 1, updatedAt: 1 };
     const parent: ManagedSession = { ...base, id: "parent", title: "parent", tmuxSession: "pi-agent-hub-parent", status: "running", piSessionId: "pi-1" };
@@ -574,8 +554,7 @@ test("dashboard archive detaches only the exact pin for every choice and preserv
       ["plain", "idle", "archived", undefined],
     ]);
   } finally {
-    if (oldDir === undefined) delete process.env.PI_AGENT_HUB_DIR;
-    else process.env.PI_AGENT_HUB_DIR = oldDir;
+    restore();
     await rm(root, { recursive: true, force: true });
   }
 });

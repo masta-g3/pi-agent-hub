@@ -4,10 +4,11 @@ import { visibleWidth } from "@earendil-works/pi-tui";
 import type { RuntimeSession, WorkflowLensRun, WorkflowRuntimeSnapshot } from "../src/core/types.js";
 import { gaugeOrder, runView } from "../src/core/run-view.js";
 import { parseHeartbeat, parseWorkflowEntry } from "../src/core/heartbeat.js";
-import { buildRenderModel, type BuildRenderModelInput } from "../src/tui/render-model.js";
+import { type BuildRenderModelInput } from "../src/tui/render-model.js";
 import { buildDashboardCommands, selectWorkspaceCommands } from "../src/tui/dashboard-commands.js";
-import { renderSessions } from "../src/tui/layout.js";
-import { darkTheme, stripAnsi } from "../src/tui/theme.js";
+import { stripAnsi } from "../src/tui/theme.js";
+import { managedSession } from "./helpers.js";
+import { renderFleet } from "./tui-helpers.js";
 
 const NOW = 1_800_000_000_000;
 const MIN = 60_000;
@@ -131,14 +132,11 @@ test("heartbeats carry run tickets and the pull request; one malformed ticket dr
   assert.equal(broken?.nodes.length, RUN.nodes.length);
 });
 
-function session(id: string, values: Partial<RuntimeSession> = {}): RuntimeSession {
-  return { id, title: `Title-${id}`, cwd: "/tmp/repo", group: "team", tmuxSession: id, status: "running", createdAt: NOW - 120 * MIN, updatedAt: NOW, lastActivityAt: NOW - 120 * MIN, ...values };
-}
+const session = (id: string, values: Partial<RuntimeSession> = {}) => managedSession(id, { title: `Title-${id}`, cwd: "/tmp/repo", group: "team", tmuxSession: id,
+  status: "running", createdAt: NOW - 120 * MIN, updatedAt: NOW, lastActivityAt: NOW - 120 * MIN, ...values });
 const orchestrator = (values: Partial<RuntimeSession> = {}) => session("orch", { title: "Hub Quality Audit", lens: { doing: "003 at review", progress: { completed: 2, total: 5, unit: "committed" }, run: RUN }, orchestration: { ticketIds: IDS }, ...values });
 const runnerWorkflow = (ticketId: string, short: string): WorkflowRuntimeSnapshot => ({ steps: STEPS, activeIndex: STEPS.findIndex((step) => step.short === short), ticketId, updatedAt: NOW - MIN, lens: { doing: "Reviewing changes" } });
-function render(sessions: RuntimeSession[], input: Partial<BuildRenderModelInput> = {}) {
-  return renderSessions(buildRenderModel({ sessions, selectedId: "orch", width: 140, height: 60, now: NOW, guidanceHidden: true, ...input }), darkTheme);
-}
+const render = (sessions: RuntimeSession[], input: Partial<BuildRenderModelInput> = {}) => renderFleet(sessions, { selectedId: "orch", width: 140, height: 60, now: NOW, ...input });
 const text = (layout: ReturnType<typeof render>) => layout.lines.map(stripAnsi);
 
 test("an orchestrator row carries its count badge, failed children, a gauge and the stalled ticket; its age is the last move", () => {

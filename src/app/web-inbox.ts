@@ -1,6 +1,6 @@
 import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
-import { isErrno } from "../core/atomic-json.js";
+import { errorMessage, isErrno } from "../core/atomic-json.js";
 import { CLI_COMMAND, STATE_ENV } from "../core/names.js";
 import { agentDir, sessionsStateDir } from "../core/paths.js";
 import { newSession, realTmuxExec, sessionExists, shellQuote, type TmuxExec } from "../core/tmux.js";
@@ -74,7 +74,7 @@ export async function stopWebInbox(deps: WaitOptions & {
       signalled.push(status.pid);
     } catch (error) {
       // ESRCH: it exited between the check and the signal, which is what Stop wants.
-      if (!isErrno(error, "ESRCH")) failures.push(`pid ${status.pid}: ${error instanceof Error ? error.message : String(error)}`);
+      if (!isErrno(error, "ESRCH")) failures.push(`pid ${status.pid}: ${errorMessage(error)}`);
     }
   }
   // One deadline for all: they were signalled together, so they exit together.

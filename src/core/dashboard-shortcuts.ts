@@ -1,3 +1,5 @@
+import { isObject } from "./atomic-json.js";
+
 export interface DashboardShortcut {
   key: string;
   label?: string;
@@ -44,7 +46,7 @@ export function validateDashboardShortcuts(value: unknown): DashboardShortcut[] 
 
 export function validateDashboardShortcut(value: unknown, index: number): DashboardShortcut {
   const prefix = `Invalid dashboard.shortcuts[${index}]`;
-  if (!isPlainObject(value)) throw new Error(`${prefix} in pi-agent-hub config`);
+  if (!isObject(value)) throw new Error(`${prefix} in pi-agent-hub config`);
   if (typeof value.key !== "string") throw new Error(`${prefix}.key in pi-agent-hub config`);
   if (typeof value.send !== "string") throw new Error(`${prefix}.send in pi-agent-hub config`);
   const key = normalizeDashboardShortcutKey(value.key);
@@ -66,8 +68,4 @@ export function validateDashboardShortcut(value: unknown, index: number): Dashbo
     shortcut.syncPiNameAfterMs = delay;
   }
   return shortcut;
-}
-
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }

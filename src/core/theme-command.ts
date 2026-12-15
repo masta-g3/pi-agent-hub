@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
-import { isErrno, readJson, writeJsonAtomic } from "./atomic-json.js";
+import { isErrno, isObject, nonnegativeFinite, readJson, writeJsonAtomic } from "./atomic-json.js";
 import { sessionsStateDir } from "./paths.js";
 
 export interface ThemeCommand {
@@ -42,12 +42,12 @@ export async function publishThemeCommand(
 }
 
 function parseThemeCommand(value: unknown): ThemeCommand {
-  if (!isPlainObject(value)
+  if (!isObject(value)
     || value.version !== 1
     || typeof value.revision !== "string" || !value.revision.trim()
     || typeof value.themeSetting !== "string" || !validSetting(value.themeSetting)
     || typeof value.resolvedTheme !== "string" || !value.resolvedTheme.trim() || value.resolvedTheme.includes("/")
-    || typeof value.updatedAt !== "number" || !Number.isFinite(value.updatedAt) || value.updatedAt < 0) {
+    || !nonnegativeFinite(value.updatedAt)) {
     throw new Error("Invalid theme command");
   }
   return {
@@ -64,8 +64,4 @@ function validSetting(value: string): boolean {
   if (!trimmed) return false;
   const parts = trimmed.split("/");
   return parts.length === 1 || (parts.length === 2 && parts.every((part) => Boolean(part.trim())));
-}
-
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }

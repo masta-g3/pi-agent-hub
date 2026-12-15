@@ -8,10 +8,10 @@ import { closeSubagentRows } from "../src/app/delete-session.js";
 import { createSessionRecord, loadRegistry, updateRegistry } from "../src/core/registry.js";
 import { registryPath } from "../src/core/paths.js";
 import { buildDashboardCommands, commandForKey, idleSubagentIds } from "../src/tui/dashboard-commands.js";
+import { managedSession } from "./helpers.js";
 
-function session(id: string, values: Partial<RuntimeSession> = {}): RuntimeSession {
-  return { id, title: `Session ${id}`, cwd: `/repo/${id}`, group: "default", tmuxSession: `tmux-${id}`, status: "running", createdAt: 1, updatedAt: 1, ...values };
-}
+const session = (id: string, values: Partial<RuntimeSession> = {}) =>
+  managedSession(id, { title: `Session ${id}`, cwd: `/repo/${id}`, tmuxSession: `tmux-${id}`, status: "running", ...values });
 
 const parent = session("parent");
 const other = session("other");

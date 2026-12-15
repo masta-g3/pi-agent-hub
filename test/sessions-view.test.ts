@@ -1,5 +1,5 @@
 import { interactionTarget } from "../src/app/session-interaction.js";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { visibleWidth } from "@earendil-works/pi-tui";
 import { SessionsController } from "../src/app/controller.js";
@@ -9,6 +9,9 @@ import { CONFIRM_ARM_MS } from "../src/tui/confirm-dialogs.js";
 import { darkTheme, stripAnsi } from "../src/tui/theme.js";
 import type { ManagedSession, RuntimeSession } from "../src/core/types.js";
 import type { SessionsViewActions, SessionsViewState } from "../src/tui/dialog.js";
+import type { NewFormSubmission } from "../src/tui/new-form.js";
+import { managedSession, overrideEnv } from "./helpers.js";
+import { viewOf } from "./tui-helpers.js";
 
 function fleetText(lines: string[]): string {
   const start = 0;
@@ -37,25 +40,13 @@ function readySession(id: string, title: string): RuntimeSession {
   return { ...session(id, title), piSessionId: `pi-${id}`, interaction: { version: 1, instanceId: "instance" } };
 }
 
-function session(id: string, title: string): ManagedSession {
-  return {
-    id,
-    title,
-    cwd: `/tmp/${title}`,
-    group: "default",
-    tmuxSession: `pi-agent-hub-${id}`,
-    status: "idle",
-    createdAt: 1,
-    updatedAt: 1,
-  };
-}
+const session = (id: string, title: string) => managedSession(id, { title, cwd: `/tmp/${title}` });
 
 test("first render selects the first cockpit session without overriding later cursor moves", () => {
   const request = { ...session("request", "Request"), status: "waiting" as const,
     context: { version: 1 as const, updatedAt: 2, attention: { requestId: "req-1", kind: "question" as const, text: "Choose" } } };
   const error = { ...session("error", "Error"), status: "error" as const };
-  const controller = new SessionsController({ version: 1, sessions: [error, request] });
-  const view = new SessionsView(controller, () => {}, { terminalRows: () => 30 });
+  const { controller, view } = viewOf([error, request], { terminalRows: () => 30 });
   assert.equal(controller.selected()?.id, "error");
   view.render(160);
   assert.equal(controller.selected()?.id, "request");
@@ -78,8 +69,7 @@ test("first render preserves explicit controller selection and pre-render naviga
     view.render(160);
     assert.equal(controller.selected()?.id, "error");
   }
-  const controller = new SessionsController({ version: 1, sessions: [error, request] });
-  const view = new SessionsView(controller, () => {});
+  const { controller, view } = viewOf([error, request]);
   view.handleInput("k");
   const selected = controller.selected()?.id;
   view.render(160);
@@ -89,8 +79,7 @@ test("first render preserves explicit controller selection and pre-render naviga
 test("footer request navigation reflects visible requests and backlog state", () => {
   const request = { ...session("request", "Request"), status: "waiting" as const,
     context: { version: 1 as const, updatedAt: 2, attention: { requestId: "req-1", kind: "question" as const, text: "Choose" } } };
-  const controller = new SessionsController({ version: 1, sessions: [request, session("quiet", "Quiet")] });
-  const view = new SessionsView(controller, () => {}, { terminalRows: () => 30 });
+  const { controller, view } = viewOf([request, session("quiet", "Quiet")], { terminalRows: () => 30 });
   for (const width of [80, 160]) assert.match(stripAnsi(view.render(width).at(-1)!), /\] Next request/);
   assert.match(stripAnsi(view.render(160).at(-1)!), /b Backlog/);
   view.handleInput("b");
@@ -100,7 +89,7 @@ test("footer request navigation reflects visible requests and backlog state", ()
 });
 
 test("persisted new-user state reaches the live empty SessionsView", () => {
-  const view = new SessionsView(new SessionsController({ version: 1, sessions: [] }), () => {}, {
+  const { view } = viewOf([], {
     initialViewState: { grouping: "project", cockpitOnboarding: { cohort: "new", phase: "learning" } },
     terminalRows: () => 28,
   });
@@ -128,8 +117,7 @@ test("narrow workspace keeps evidence behind i and Enter opens directly", async 
     context: { version: 1 as const, updatedAt: now, attention: { kind: "question" as const, text: "Choose rollout order" } },
   };
   const opened: string[] = [];
-  const controller = new SessionsController({ version: 1, sessions: [explained] });
-  const view = new SessionsView(controller, () => {}, {
+  const { view } = viewOf([explained], {
     now: () => now,
     attachOutsideTmux: (tmuxSession) => { opened.push(tmuxSession); },
     switchInsideTmux: (tmuxSession) => { opened.push(tmuxSession); },
@@ -189,8 +177,7 @@ test("info waits for matching evidence from a refresh", async () => {
 });
 
 test("info stays closed when refresh produces no matching evidence", async () => {
-  const controller = new SessionsController({ version: 1, sessions: [session("api", "api")] });
-  const view = new SessionsView(controller, () => {}, { refreshStatusEvidence: async () => {} });
+  const { view } = viewOf([session("api", "api")], { refreshStatusEvidence: async () => {} });
 
   view.render(60);
   view.handleInput("i");
@@ -221,8 +208,7 @@ test("workspace evidence follows width changes and wide Escape still clears filt
   const now = 100_000;
   const base = session("api", "api");
   const explained = { ...base, statusEvidence: computeStatus({ session: base, tmux: { presence: "present" }, now }).evidence };
-  const controller = new SessionsController({ version: 1, sessions: [explained] });
-  const view = new SessionsView(controller, () => {}, { now: () => now });
+  const { controller, view } = viewOf([explained], { now: () => now });
 
   view.render(100);
   view.handleInput("i");
@@ -331,7 +317,7 @@ test("rename from a hidden session clears and saves the filter with a notice", (
 test("mark read uses current idle attention even after announcement expiry", () => {
   const requests: (string | undefined)[] = [];
   const selected = { ...session("idle-request", "idle-request"), status: "idle" as const, context: { version: 1 as const, updatedAt: 2, attention: { requestId: "req-current", kind: "ready" as const, text: "Review result" } } };
-  const view = new SessionsView(new SessionsController({ version: 1, sessions: [selected] }), () => {}, {
+  const { view } = viewOf([selected], {
     acknowledgeSession: (_id, requestId) => { requests.push(requestId); },
     now: () => 10_000,
   });
@@ -342,7 +328,7 @@ test("mark read uses current idle attention even after announcement expiry", () 
 test("copy path copies the exact current handoff evidence", () => {
   const copied: string[] = [];
   const selected = { ...session("handoff", "handoff"), status: "idle" as const, context: { version: 1 as const, updatedAt: 2, attention: { requestId: "req-1", kind: "ready" as const, text: "Review result", artifact: "/tmp/agent work/v.md" } } };
-  const view = new SessionsView(new SessionsController({ version: 1, sessions: [selected] }), () => {}, {
+  const { view } = viewOf([selected], {
     copy: (text) => { copied.push(text); },
     now: () => 10_000,
   });
@@ -362,8 +348,7 @@ test("copy path copies the exact current handoff evidence", () => {
 });
 
 test("restored lifecycle filter reaches the controller before rendering", () => {
-  const controller = new SessionsController({ version: 1, sessions: [session("active", "active")] });
-  const view = new SessionsView(controller, () => {}, {
+  const { controller, view } = viewOf([session("active", "active")], {
     initialViewState: { grouping: "project", filter: { text: "active", lifecycle: ["active"] } },
   });
   assert.equal(controller.snapshot().filter, "lifecycle:active active");
@@ -371,8 +356,7 @@ test("restored lifecycle filter reaches the controller before rendering", () => 
 });
 
 test("filter mode filters live and escape clears", () => {
-  const controller = new SessionsController({ version: 1, sessions: [session("api", "api"), session("docs", "docs")] });
-  const view = new SessionsView(controller, () => {});
+  const { controller, view } = viewOf([session("api", "api"), session("docs", "docs")]);
 
   view.handleInput("/");
   view.handleInput("d");
@@ -425,8 +409,7 @@ test("filter input supports cursor movement", () => {
 });
 
 test("committed filter stays above results and escape clears", () => {
-  const controller = new SessionsController({ version: 1, sessions: [session("api", "api"), session("docs", "docs")] });
-  const view = new SessionsView(controller, () => {});
+  const { controller, view } = viewOf([session("api", "api"), session("docs", "docs")]);
   view.handleInput("/");
   view.handleInput("d");
   view.handleInput("o");
@@ -442,8 +425,7 @@ test("committed filter stays above results and escape clears", () => {
 });
 
 test("filter editor is visible with an empty draft and slash leaves narrow workspace", () => {
-  const controller = new SessionsController({ version: 1, sessions: [session("api", "api")] });
-  const view = new SessionsView(controller, () => {}, { now: () => 0 });
+  const { view } = viewOf([session("api", "api")], { now: () => 0 });
   view.render(60);
   view.handleInput("i");
   assert.match(stripAnsi(view.render(60).join("\n")), /FLEET/);
@@ -459,7 +441,7 @@ test("slash closes narrow evidence state without clearing wide evidence", () => 
   const base = session("api", "api");
   const current = { ...base, statusEvidence: computeStatus({ session: base, tmux: { presence: "present" }, now: 100_000 }).evidence };
   for (const width of [60, 120]) {
-    const view = new SessionsView(new SessionsController({ version: 1, sessions: [current] }), () => {});
+    const { view } = viewOf([current]);
     view.render(width);
     view.handleInput("i");
     assert.match(stripAnsi(view.render(width).join("\n")), /LIVE DETAILS/);
@@ -529,7 +511,7 @@ test("help overlay opens and closes", () => {
 });
 
 test("Help derives configured shortcuts from the command catalog", () => {
-  const view = new SessionsView(new SessionsController({ version: 1, sessions: [session("api", "api")] }), () => {}, {
+  const { view } = viewOf([session("api", "api")], {
     dashboardShortcuts: [{ key: "C-x", label: "Summarize", send: "/summary" }],
     runDashboardShortcut: () => {},
   });
@@ -586,7 +568,7 @@ test("theme settings stay bounded by short terminal height", () => {
 
 test("t opens theme settings with a selected session and suppresses session shortcuts", () => {
   let sent = false;
-  const view = new SessionsView(new SessionsController({ version: 1, sessions: [session("api", "api")] }), () => {}, {
+  const { view } = viewOf([session("api", "api")], {
     themeSettings: () => ({ names: ["dark", "light"], setting: "dark", syncPi: true }),
     sendMessage: () => { sent = true; },
   });
@@ -615,7 +597,7 @@ test("help overlay stays within terminal width", () => {
 });
 
 test("narrow dashboard renders width-safe notice", () => {
-  const view = new SessionsView(new SessionsController({ version: 1, sessions: [session("api", "api")] }), () => {});
+  const { view } = viewOf([session("api", "api")]);
 
   for (const width of [10, 25, 29]) {
     const rendered = view.render(width);
@@ -627,8 +609,7 @@ test("narrow dashboard renders width-safe notice", () => {
 });
 
 test("narrow dashboard guards dialogs", () => {
-  const controller = new SessionsController({ version: 1, sessions: [session("api", "api")] });
-  const view = new SessionsView(controller, () => {});
+  const { view } = viewOf([session("api", "api")]);
 
   view.handleInput("?");
   for (const line of view.render(25)) assert.ok(visibleWidth(line) <= 25, line);
@@ -643,8 +624,7 @@ test("narrow dashboard guards dialogs", () => {
 
 test("narrow mouse press is ignored", () => {
   const opened: string[] = [];
-  const controller = new SessionsController({ version: 1, sessions: [session("api", "api"), session("docs", "docs")] });
-  const view = new SessionsView(controller, () => {}, {
+  const { controller, view } = viewOf([session("api", "api"), session("docs", "docs")], {
     switchInsideTmux: (sessionId) => { opened.push(sessionId); },
   });
 
@@ -656,7 +636,7 @@ test("narrow mouse press is ignored", () => {
 });
 
 test("width 40 keeps normal dashboard layout", () => {
-  const view = new SessionsView(new SessionsController({ version: 1, sessions: [session("api", "api")] }), () => {});
+  const { view } = viewOf([session("api", "api")]);
   const rendered = stripAnsi(view.render(40).join("\n"));
 
   assert.match(rendered, /api/);
@@ -678,8 +658,7 @@ test("K, J and Shift+arrows no longer reorder or show a message, and rows keep t
 
 test("archive backlog and restore shortcuts call lifecycle actions", () => {
   const events: string[] = [];
-  const controller = new SessionsController({ version: 1, sessions: [session("api", "api")] });
-  const view = new SessionsView(controller, () => {}, {
+  const { controller, view } = viewOf([session("api", "api")], {
     archiveSession: (id) => { events.push(`archive:${id}`); },
     backlogSession: (id) => { events.push(`backlog:${id}`); },
     restoreSession: (id) => { events.push(`restore:${id}`); },
@@ -711,7 +690,7 @@ test("section shortcuts block subagent rows", () => {
 test("direct mark-read obeys the shared command availability", () => {
   let acknowledged: string | undefined;
   const running = { ...session("api", "api"), status: "running" as const };
-  const view = new SessionsView(new SessionsController({ version: 1, sessions: [running] }), () => {}, {
+  const { view } = viewOf([running], {
     acknowledgeSession: (id) => { acknowledged = id; },
   });
 
@@ -723,7 +702,7 @@ test("direct mark-read obeys the shared command availability", () => {
 
 test("N syncs selected session title from Pi name", async () => {
   const synced: string[] = [];
-  const view = new SessionsView(new SessionsController({ version: 1, sessions: [session("api", "api")] }), () => {}, {
+  const { view } = viewOf([session("api", "api")], {
     syncPiName: (sessionId) => {
       synced.push(sessionId);
       return Promise.resolve({ status: "synced", name: "Pi Name" });
@@ -739,7 +718,7 @@ test("N syncs selected session title from Pi name", async () => {
 
 test("Alt+N remains a sync compatibility alias", async () => {
   const synced: string[] = [];
-  const view = new SessionsView(new SessionsController({ version: 1, sessions: [session("api", "api")] }), () => {}, {
+  const { view } = viewOf([session("api", "api")], {
     syncPiName: (sessionId) => {
       synced.push(sessionId);
       return Promise.resolve({ status: "synced", name: "Pi Name" });
@@ -753,7 +732,7 @@ test("Alt+N remains a sync compatibility alias", async () => {
 });
 
 test("N reports when the selected session has no Pi name", async () => {
-  const view = new SessionsView(new SessionsController({ version: 1, sessions: [session("api", "api")] }), () => {}, {
+  const { view } = viewOf([session("api", "api")], {
     syncPiName: () => Promise.resolve({ status: "unnamed" }),
   });
 
@@ -819,8 +798,7 @@ test("v toggles repo fleet grouping and S retains it across the workflow board",
 test("view switches retain the exact selected descendant and folded repo reveals", () => {
   const parent = { ...session("parent", "Parent"), cwd: "/repos/api", status: "running" as const };
   const child = { ...session("child", "Child"), kind: "subagent" as const, parentId: "parent", agentName: "worker", status: "running" as const };
-  const controller = new SessionsController({ version: 1, sessions: [parent, child] });
-  const view = new SessionsView(controller, () => {}, { terminalRows: () => 30 });
+  const { controller, view } = viewOf([parent, child], { terminalRows: () => 30 });
   view.render(100);
   view.handleInput("v");
   view.handleInput("\u001b[C");
@@ -829,25 +807,24 @@ test("view switches retain the exact selected descendant and folded repo reveals
   view.handleInput("S");
   view.render(100);
   assert.equal(controller.snapshot().selectedId, "child");
-  const state = view as unknown as { collapsedRepos: Set<string>; rowTargets: ({ kind: string; id?: string } | undefined)[] };
-  assert.ok(state.rowTargets.some((target) => target?.kind === "session" && target.id === "child"));
+  const state = view as unknown as { collapsedRepos: Set<string>; hits: { rowTargets: ({ kind: string; id?: string } | undefined)[] } };
+  assert.ok(state.hits.rowTargets.some((target) => target?.kind === "session" && target.id === "child"));
   state.collapsedRepos.add("/repos/api");
   view.handleInput("S");
   view.render(100);
   assert.equal(controller.snapshot().selectedId, "child");
-  assert.ok(state.rowTargets.some((target) => target?.kind === "session" && target.id === "child"));
+  assert.ok(state.hits.rowTargets.some((target) => target?.kind === "session" && target.id === "child"));
   assert.ok(state.collapsedRepos.has("/repos/api"));
 });
 
 test("repo filters preserve other folds and removed selections repair to remaining headers", () => {
   const alpha = { ...session("alpha", "Alpha"), cwd: "/repos/alpha" };
   const beta = { ...session("beta", "Beta"), cwd: "/repos/beta" };
-  const controller = new SessionsController({ version: 1, sessions: [alpha, beta] });
-  const view = new SessionsView(controller, () => {}, { initialViewState: { grouping: "project", fleetGrouping: "repo" } });
-  const state = view as unknown as { collapsedRepos: Set<string>; selectedRepo?: string };
+  const { controller, view } = viewOf([alpha, beta], { initialViewState: { grouping: "project", fleetGrouping: "repo" } });
+  const state = view as unknown as { collapsedRepos: Set<string>; selectedHeader?: object; selectedRepo?: string };
   state.collapsedRepos.add("/repos/alpha");
   state.collapsedRepos.add("/repos/beta");
-  state.selectedRepo = "/repos/alpha";
+  state.selectedHeader = { kind: "repo-header", repoKey: "/repos/alpha" };
   controller.setFilter("Alpha");
   view.render(100);
   assert.ok(state.collapsedRepos.has("/repos/beta"));
@@ -865,8 +842,8 @@ test("repo headers cannot open a stale session workspace or refresh its evidence
     initialViewState: { grouping: "project", fleetGrouping: "repo" },
     refreshStatusEvidence: async () => { refreshes += 1; },
   });
-  const state = view as unknown as { selectedRepo?: string; workspaceSessionId?: string; workspaceEvidenceSessionId?: string };
-  state.selectedRepo = "/repos/api";
+  const state = view as unknown as { selectedHeader?: object; selectedRepo?: string; workspaceSessionId?: string; workspaceEvidenceSessionId?: string };
+  state.selectedHeader = { kind: "repo-header", repoKey: "/repos/api" };
   view.render(60);
   view.handleInput("i");
   view.render(60);
@@ -881,15 +858,15 @@ test("mouse selection of archive disclosure clears the previous repo target", ()
   const active = { ...session("api", "API"), cwd: "/repos/api" };
   const rows = Array.from({ length: 7 }, (_, index) => ({ ...session(`old-${index}`, `Old ${index}`),
     cwd: "/repos/api", bucket: "archived" as const, bucketChangedAt: index + 1 }));
-  const view = new SessionsView(new SessionsController({ version: 1, sessions: [active, ...rows] }), () => {}, {
+  const { view } = viewOf([active, ...rows], {
     initialViewState: { grouping: "project", fleetGrouping: "repo" }, terminalRows: () => 50,
   });
-  const state = view as unknown as { selectedRepo?: string; archiveExpanded: boolean; listStartX: number; rowTargets: ({ kind: string } | undefined)[] };
-  state.selectedRepo = "/repos/api";
+  const state = view as unknown as { selectedHeader?: object; selectedRepo?: string; archiveExpanded: boolean; hits: { listStartX: number; rowTargets: ({ kind: string } | undefined)[] } };
+  state.selectedHeader = { kind: "repo-header", repoKey: "/repos/api" };
   view.render(100);
-  const row = state.rowTargets.findIndex((target) => target?.kind === "archive-disclosure");
+  const row = state.hits.rowTargets.findIndex((target) => target?.kind === "archive-disclosure");
   assert.ok(row >= 0);
-  view.handleInput(`\u001b[<0;${state.listStartX + 1};${row + 1}M`);
+  view.handleInput(`\u001b[<0;${state.hits.listStartX + 1};${row + 1}M`);
   assert.equal(state.selectedRepo, undefined);
   view.handleInput("\r");
   assert.equal(state.archiveExpanded, true);
@@ -898,17 +875,30 @@ test("mouse selection of archive disclosure clears the previous repo target", ()
 test("repo archive reveal does not create invisible disclosure keyboard targets", () => {
   const rows = Array.from({ length: 7 }, (_, index) => ({ ...session(`old-${index}`, `Old ${index}`),
     cwd: "/repos/api", bucket: "archived" as const, bucketChangedAt: index + 1 }));
-  const controller = new SessionsController({ version: 1, sessions: rows });
-  const view = new SessionsView(controller, () => {}, {
+  const { view } = viewOf(rows, {
     initialViewState: { grouping: "project", fleetGrouping: "repo", collapsedSections: ["archived"] },
     terminalRows: () => 40,
   });
   view.revealSession("old-0");
   view.render(100);
-  const state = view as unknown as { rowTargets: ({ kind: string; id?: string } | undefined)[]; visibleListTargets(): { kind: string; id?: string }[] };
-  assert.ok(state.rowTargets.some((target) => target?.kind === "session" && target.id === "old-0"));
+  const state = view as unknown as { hits: { rowTargets: ({ kind: string; id?: string } | undefined)[] }; visibleListTargets(): { kind: string; id?: string }[] };
+  assert.ok(state.hits.rowTargets.some((target) => target?.kind === "session" && target.id === "old-0"));
   assert.equal(state.visibleListTargets().some((target) => target.kind === "archive-disclosure"),
-    state.rowTargets.some((target) => target?.kind === "archive-disclosure"));
+    state.hits.rowTargets.some((target) => target?.kind === "archive-disclosure"));
+});
+
+test("a refusal stays when the selection moves to a header whose value equals the session id", () => {
+  // A session id may equal a section name; moving from session "quiet" to the QUIET header keeps the refusal.
+  const { controller, view } = viewOf([
+    managedSession("other", { status: "stopped" }),
+    managedSession("quiet", { status: "stopped", lastActivityAt: 50 }),
+  ], { terminalRows: () => 30, initialViewState: { grouping: "project", dismissedReleaseCueId: "seen" } });
+  controller.selectSession("quiet");
+  view.render(100);
+  view.handleInput("X");
+  view.handleInput("k");
+  assert.equal(view.selectedSessionTarget, undefined);
+  assert.match(stripAnsi(view.render(100).join("\n")), /close subagents unavailable/);
 });
 
 test("repo headers select without folding and Enter toggles the exact repo", () => {
@@ -940,8 +930,7 @@ test("repo headers select without folding and Enter toggles the exact repo", () 
 test("Space expands and collapses the selected board parent tree", () => {
   const parent = { ...session("parent", "api"), workflow: { ...VIEW_WORKFLOW, activeIndex: 1 } };
   const child = { ...session("child", "other"), kind: "subagent" as const, parentId: "parent", agentName: "worker" };
-  const controller = new SessionsController({ version: 1, sessions: [parent, child] });
-  const view = new SessionsView(controller, () => {});
+  const { controller, view } = viewOf([parent, child]);
 
   view.handleInput("S");
   assert.doesNotMatch(fleetText(view.render(120)), /worker/);
@@ -963,8 +952,7 @@ test("revealing a parent keeps its subagent tree collapsed while revealing a chi
   const child = { ...session("child", "other"), kind: "subagent" as const, parentId: "parent", agentName: "worker" };
 
   for (const grouping of ["project", "stage"] as const) {
-    const controller = new SessionsController({ version: 1, sessions: [parent, child] });
-    const view = new SessionsView(controller, () => {});
+    const { view } = viewOf([parent, child]);
     if (grouping === "stage") view.handleInput("S");
 
     view.revealSession("parent");
@@ -984,7 +972,7 @@ test("hidden child request badges clear when the tree becomes visible", () => {
     agentName: "worker",
     context: { version: 1 as const, updatedAt: 2, attention: { kind: "question" as const, text: "Choose" } },
   };
-  const view = new SessionsView(new SessionsController({ version: 1, sessions: [parent, child] }), () => {});
+  const { view } = viewOf([parent, child]);
 
   assert.match(fleetText(view.render(120)), /\?1 child[\s\S]*api {2}default[\s\S]*\bapi \?1/);
   view.handleInput("\u001b[C");
@@ -1000,8 +988,7 @@ test("hidden child request badges clear when the tree becomes visible", () => {
 test("left and right arrows target the selected parent tree itself", () => {
   const parent = session("parent", "parent");
   const child = { ...session("child", "child"), kind: "subagent" as const, parentId: parent.id };
-  const controller = new SessionsController({ version: 1, sessions: [parent, child] });
-  const view = new SessionsView(controller, () => {});
+  const { view } = viewOf([parent, child]);
   view.render(100);
   view.handleInput("\u001b[C");
   assert.match(fleetText(view.render(100)), /subagent/);
@@ -1012,8 +999,7 @@ test("left and right arrows target the selected parent tree itself", () => {
 test("left and right arrows expand and collapse the selected project tree", () => {
   const parent = { ...session("parent", "api"), workflow: { ...VIEW_WORKFLOW, activeIndex: 1 } };
   const child = { ...session("child", "other"), kind: "subagent" as const, parentId: "parent", agentName: "worker" };
-  const controller = new SessionsController({ version: 1, sessions: [parent, child] });
-  const view = new SessionsView(controller, () => {});
+  const { controller, view } = viewOf([parent, child]);
 
   assert.doesNotMatch(fleetText(view.render(120)), /worker/);
   view.handleInput("\u001b[C");
@@ -1029,8 +1015,7 @@ test("left and right arrows expand and collapse the selected project tree", () =
 test("left and right arrows collapse and expand the selected board tree", () => {
   const parent = { ...session("parent", "api"), workflow: { ...VIEW_WORKFLOW, activeIndex: 1 } };
   const child = { ...session("child", "other"), kind: "subagent" as const, parentId: "parent", agentName: "worker" };
-  const controller = new SessionsController({ version: 1, sessions: [parent, child] });
-  const view = new SessionsView(controller, () => {});
+  const { controller, view } = viewOf([parent, child]);
 
   view.handleInput("S");
   view.handleInput("\u001b[C");
@@ -1087,7 +1072,7 @@ test("Space remains configurable outside board mode but is reserved for board di
   let calls = 0;
   const parent = { ...{ ...session("parent", "api"), piSessionId: "pi-parent", interaction: { version: 1 as const, instanceId: "instance" } }, workflow: { ...VIEW_WORKFLOW, activeIndex: 1 } };
   const child = { ...session("child", "other"), kind: "subagent" as const, parentId: "parent", agentName: "worker" };
-  const view = new SessionsView(new SessionsController({ version: 1, sessions: [parent, child] }), () => {}, {
+  const { view } = viewOf([parent, child], {
     interactionTarget,
     loadInteractionState: async () => ({ questionProtocol: false, pending: [] }),
     dashboardShortcuts: [{ key: " ", send: "ping" }],
@@ -1107,8 +1092,7 @@ test("Space remains configurable outside board mode but is reserved for board di
 test("board filters reveal collapsed child matches without persisting expansion", () => {
   const parent = { ...session("parent", "api"), workflow: { ...VIEW_WORKFLOW, activeIndex: 1 } };
   const child = { ...session("child", "other"), kind: "subagent" as const, parentId: "parent", agentName: "worker-special" };
-  const controller = new SessionsController({ version: 1, sessions: [parent, child] });
-  const view = new SessionsView(controller, () => {});
+  const { view } = viewOf([parent, child]);
 
   view.handleInput("S");
   view.handleInput("/");
@@ -1130,7 +1114,7 @@ test("board filters reveal collapsed child matches without persisting expansion"
 test("an empty board filter draft keeps collapsed navigation and rendering aligned", () => {
   const parent = { ...session("parent", "api"), workflow: { ...VIEW_WORKFLOW, activeIndex: 1 } };
   const child = { ...session("child", "other"), kind: "subagent" as const, parentId: "parent", agentName: "worker" };
-  const view = new SessionsView(new SessionsController({ version: 1, sessions: [parent, child] }), () => {});
+  const { view } = viewOf([parent, child]);
 
   view.handleInput("S");
   view.handleInput("/");
@@ -1142,8 +1126,7 @@ test("an empty board filter draft keeps collapsed navigation and rendering align
 
 test("view state saves preserve onboarding and release cue fields", () => {
   const saved: SessionsViewState[] = [];
-  const controller = new SessionsController({ version: 1, sessions: [session("api", "api")] });
-  const view = new SessionsView(controller, () => {}, {
+  const { view } = viewOf([session("api", "api")], {
     initialViewState: {
       grouping: "project",
       collapsedSections: ["archived"],
@@ -1165,8 +1148,7 @@ test("view state saves preserve onboarding and release cue fields", () => {
 
 test("existing-user release cue is target-safe and dismisses without changing session selection", () => {
   const saved: SessionsViewState[] = [];
-  const controller = new SessionsController({ version: 1, sessions: [session("api", "api"), { ...session("work", "work"), status: "running", lastActivityAt: 1 }] });
-  const view = new SessionsView(controller, () => {}, {
+  const { controller, view } = viewOf([session("api", "api"), { ...session("work", "work"), status: "running", lastActivityAt: 1 }], {
     initialViewState: { grouping: "project" },
     saveViewState: (state) => { saved.push(state); },
   });
@@ -1187,7 +1169,7 @@ test("existing-user release cue is target-safe and dismisses without changing se
 test("release cue double-click dismisses the exact synthetic row", () => {
   let now = 100;
   const saved: SessionsViewState[] = [];
-  const view = new SessionsView(new SessionsController({ version: 1, sessions: [session("api", "api")] }), () => {}, {
+  const { view } = viewOf([session("api", "api")], {
     initialViewState: { grouping: "project" },
     saveViewState: (state) => { saved.push(state); },
     now: () => now,
@@ -1203,8 +1185,7 @@ test("release cue double-click dismisses the exact synthetic row", () => {
 });
 
 test("v inside filter mode edits the filter instead of toggling views", () => {
-  const controller = new SessionsController({ version: 1, sessions: [session("api", "api")] });
-  const view = new SessionsView(controller, () => {});
+  const { controller, view } = viewOf([session("api", "api")]);
 
   view.handleInput("/");
   view.handleInput("v");
@@ -1227,8 +1208,7 @@ test("stage grouping snaps selection to the first eligible Active row", () => {
 
 test("board empty state blocks pin actions on hidden non-Active selections", () => {
   const pinned: string[] = [];
-  const controller = new SessionsController({ version: 1, sessions: [{ ...session("plain", "plain"), bucket: "backlog", bucketChangedAt: 1 }] });
-  const view = new SessionsView(controller, () => {}, {
+  const { view } = viewOf([{ ...session("plain", "plain"), bucket: "backlog", bucketChangedAt: 1 }], {
     pinSidePane: (sessionId) => { pinned.push(sessionId); return { kind: "pinned", session: `pi-agent-hub-${sessionId}`, slot: 1 }; },
     sidePaneState: () => ({ slots: [undefined, undefined, undefined, undefined], capacity: 2, constrained: false, splitPercent: 50 }),
   });
@@ -1242,8 +1222,7 @@ test("board empty state blocks pin actions on hidden non-Active selections", () 
 });
 
 test("the empty board keeps footer keys tappable beside a message", () => {
-  const controller = new SessionsController({ version: 1, sessions: [{ ...session("plain", "plain"), bucket: "backlog", bucketChangedAt: 1 }] });
-  const view = new SessionsView(controller, () => {}, { terminalRows: () => 20, now: () => 0 });
+  const { view } = viewOf([{ ...session("plain", "plain"), bucket: "backlog", bucketChangedAt: 1 }], { terminalRows: () => 20, now: () => 0 });
   view.handleInput("S");
   view.handleInput("]");
   const lines = view.render(80).map(stripAnsi);
@@ -1255,7 +1234,7 @@ test("the empty board keeps footer keys tappable beside a message", () => {
 });
 
 test("a long message beside the 50-column pin sidebar keeps a tappable key", () => {
-  const view = new SessionsView(new SessionsController({ version: 1, sessions: [session("api", "api")] }), () => {}, {
+  const { view } = viewOf([session("api", "api")], {
     terminalRows: () => 20, now: () => 0,
     sidePaneState: () => ({ slots: ["api", undefined, undefined, undefined], capacity: 2, constrained: false, splitPercent: 50 }),
   });
@@ -1326,8 +1305,7 @@ test("P pins or focuses exact selected identity and x closes only that selected 
 });
 
 test("slot badges preserve holes and focused identity", () => {
-  const controller = new SessionsController({ version: 1, sessions: [session("api", "API"), session("docs", "Docs")] });
-  const view = new SessionsView(controller, () => {}, {
+  const { view } = viewOf([session("api", "API"), session("docs", "Docs")], {
     sidePaneState: () => ({ slots: ["api", undefined, "docs", undefined], activeSessionId: "docs", capacity: 4, constrained: false, splitPercent: 50 }),
   });
   const rendered = stripAnsi(view.render(100).join("\n"));
@@ -1337,8 +1315,7 @@ test("slot badges preserve holes and focused identity", () => {
 
 test("canonical Alt+Arrow intents move spatially and Ctrl+Q returns", () => {
   const events: string[] = [];
-  const controller = new SessionsController({ version: 1, sessions: [session("api", "api")] });
-  const view = new SessionsView(controller, () => {}, {
+  const { view } = viewOf([session("api", "api")], {
     focusSidePaneDirection: (direction) => { events.push(direction); return { kind: "focused" }; },
     returnToCockpit: () => { events.push("return"); return { kind: "focused" }; },
   });
@@ -1348,8 +1325,7 @@ test("canonical Alt+Arrow intents move spatially and Ctrl+Q returns", () => {
 
 test("pin mode Enter opens directly below 120 instead of opening the full workspace", () => {
   const opened: string[] = [];
-  const controller = new SessionsController({ version: 1, sessions: [session("api", "api")] });
-  const view = new SessionsView(controller, () => {}, {
+  const { view } = viewOf([session("api", "api")], {
     switchInsideTmux: (tmuxSession) => { opened.push(tmuxSession); },
     sidePaneState: () => ({ slots: ["api", undefined, undefined, undefined], activeSessionId: "api", capacity: 2, constrained: false, splitPercent: 50 }),
   });
@@ -1375,8 +1351,7 @@ test("pinning from the narrow workspace returns input to fleet navigation", () =
 
 test("plus and minus resize through the catalog only when two pins are available", () => {
   const deltas: number[] = [];
-  const controller = new SessionsController({ version: 1, sessions: [session("api", "api"), session("docs", "docs")] });
-  const view = new SessionsView(controller, () => {}, {
+  const { view } = viewOf([session("api", "api"), session("docs", "docs")], {
     resizeSidePane: (delta) => { deltas.push(delta); return { kind: "resized", splitPercent: delta > 0 ? 60 : 50 }; },
     sidePaneState: () => ({ slots: ["api", "docs", undefined, undefined], capacity: 2, constrained: false, splitPercent: 50 }),
   });
@@ -1387,8 +1362,7 @@ test("plus and minus resize through the catalog only when two pins are available
 
 test("F and 1 are reserved while o remains available for configured sends", async () => {
   const sent: string[] = [];
-  const controller = new SessionsController({ version: 1, sessions: [readySession("api", "api")] });
-  const view = new SessionsView(controller, () => {}, {
+  const { view } = viewOf([readySession("api", "api")], {
     interactionTarget,
     loadInteractionState: async () => ({ questionProtocol: false, pending: [] }),
     dashboardShortcuts: ["1", "F", "o"].map((key) => ({ key, send: `send-${key}` })),
@@ -1504,8 +1478,7 @@ test("tier chip mouse click selects each exact first owner and reveals collapsed
 test("header chip, separator and fleet hit maps do not overlap", () => {
   const needs = { ...session("needs", "needs"), status: "waiting" as const, context: { version: 1 as const, updatedAt: 2, attention: { kind: "question" as const, text: "Choose" } } };
   const active = { ...session("active", "active"), status: "running" as const };
-  const controller = new SessionsController({ version: 1, sessions: [needs, active] });
-  const view = new SessionsView(controller, () => {});
+  const { controller, view } = viewOf([needs, active]);
   const rendered = view.render(100);
   const activeRow = rowIndexFor(rendered, "active");
 
@@ -1523,8 +1496,7 @@ test("header chip, separator and fleet hit maps do not overlap", () => {
 
 test("workspace actions ignore the terminal outer border", () => {
   const switched: string[] = [];
-  const controller = new SessionsController({ version: 1, sessions: [session("api", "api")] });
-  const view = new SessionsView(controller, () => {}, {
+  const { view } = viewOf([session("api", "api")], {
     switchInsideTmux: (tmuxSession) => { switched.push(tmuxSession); },
   });
   const rendered = view.render(120);
@@ -1539,8 +1511,7 @@ test("workspace actions ignore the terminal outer border", () => {
 test("tier chips reach an orphan subagent presentation owner", () => {
   const quiet = session("quiet", "quiet");
   const orphan = { ...session("orphan", "orphan"), status: "running" as const, kind: "subagent" as const, parentId: "missing", agentName: "scout", taskPreview: "Inspect orphan" };
-  const controller = new SessionsController({ version: 1, sessions: [quiet, orphan] });
-  const view = new SessionsView(controller, () => {});
+  const { controller, view } = viewOf([quiet, orphan]);
   const rendered = view.render(100);
   const { row, x } = tierChipPosition(rendered, "WORKING 1");
 
@@ -1592,8 +1563,7 @@ test("summary text outside Status and hidden chip coordinates never select or op
 });
 
 test("phone chip targets use the frameless summary row and disappear after resizing", () => {
-  const controller = new SessionsController({ version: 1, sessions: [session("quiet", "quiet"), { ...session("active", "active"), status: "running" as const }] });
-  const view = new SessionsView(controller, () => {});
+  const { controller, view } = viewOf([session("quiet", "quiet"), { ...session("active", "active"), status: "running" as const }]);
   const rendered = view.render(60);
   const { row, x } = tierChipPosition(rendered, "RESTING 1");
   assert.equal(row, 0);
@@ -1638,8 +1608,7 @@ test("Enter on a red subagent with live tmux attaches instead of restarting", ()
     }).evidence,
   };
   const events: string[] = [];
-  const controller = new SessionsController({ version: 1, sessions: [parent, child] });
-  const view = new SessionsView(controller, () => {}, {
+  const { view } = viewOf([parent, child], {
     now: () => now,
     switchInsideTmux: (tmuxSession) => { events.push(`open:${tmuxSession}`); },
     restart: (id) => { events.push(`restart:${id}`); },
@@ -1653,8 +1622,7 @@ test("Enter on a red subagent with live tmux attaches instead of restarting", ()
 
 test("single mouse click selects without opening", () => {
   const switched: string[] = [];
-  const controller = new SessionsController({ version: 1, sessions: [session("api", "api"), session("docs", "docs")] });
-  const view = new SessionsView(controller, () => {}, {
+  const { controller, view } = viewOf([session("api", "api"), session("docs", "docs")], {
     switchInsideTmux: (tmuxSession) => { switched.push(tmuxSession); },
   });
   const rendered = view.render(100);
@@ -1674,8 +1642,7 @@ test("card continuation rows select and double-click open the live session", () 
     workflow: { ...VIEW_WORKFLOW, activeIndex: 1, ticketId: `${id}-001`, lens: { doing: "Working" } },
     context: { version: 1 as const, updatedAt: 1, ticket: { id: `${id}-001`, subtitle: `${title} subtitle` } },
   });
-  const controller = new SessionsController({ version: 1, sessions: [rich("api", "api"), rich("docs", "docs")] });
-  const view = new SessionsView(controller, () => {}, {
+  const { controller, view } = viewOf([rich("api", "api"), rich("docs", "docs")], {
     now: () => now,
     attachOutsideTmux: (tmuxSession) => { switched.push(tmuxSession); },
     switchInsideTmux: (tmuxSession) => { switched.push(tmuxSession); },
@@ -1697,8 +1664,7 @@ test("card continuation rows select and double-click open the live session", () 
 test("double-click opens the live session at narrow widths", () => {
   const switched: string[] = [];
   let now = 100;
-  const controller = new SessionsController({ version: 1, sessions: [session("api", "api"), session("docs", "docs")] });
-  const view = new SessionsView(controller, () => {}, {
+  const { controller, view } = viewOf([session("api", "api"), session("docs", "docs")], {
     now: () => now,
     attachOutsideTmux: (tmuxSession) => { switched.push(tmuxSession); },
     switchInsideTmux: (tmuxSession) => { switched.push(tmuxSession); },
@@ -1718,8 +1684,7 @@ test("double-click opens the live session at narrow widths", () => {
 test("double-click opens the live session directly when the workspace is persistent", () => {
   const switched: string[] = [];
   let now = 100;
-  const controller = new SessionsController({ version: 1, sessions: [session("api", "api"), session("docs", "docs")] });
-  const view = new SessionsView(controller, () => {}, {
+  const { controller, view } = viewOf([session("api", "api"), session("docs", "docs")], {
     now: () => now,
     attachOutsideTmux: (tmuxSession) => { switched.push(tmuxSession); },
     switchInsideTmux: (tmuxSession) => { switched.push(tmuxSession); },
@@ -1737,8 +1702,7 @@ test("double-click opens the live session directly when the workspace is persist
 
 test("persistent workspace double-click obeys the catalog availability guard", () => {
   let now = 100;
-  const controller = new SessionsController({ version: 1, sessions: [session("api", "api")] });
-  const view = new SessionsView(controller, () => {}, { now: () => now });
+  const { view } = viewOf([session("api", "api")], { now: () => now });
   const rendered = view.render(120);
   const apiClick = mousePressAtLine(rowIndexFor(rendered, "api"));
 
@@ -1756,8 +1720,7 @@ test("navigation follows the shared projection across lifecycle sections and sub
   const child = { ...session("child", "child"), kind: "subagent" as const, parentId: "active", agentName: "child" };
   const backlog = { ...session("backlog", "backlog"), bucket: "backlog" as const };
   const archived = { ...session("archived", "archived"), bucket: "archived" as const };
-  const controller = new SessionsController({ version: 1, sessions: [parent, child, backlog, archived] });
-  const view = new SessionsView(controller, () => {});
+  const { controller, view } = viewOf([parent, child, backlog, archived]);
 
   // The default project tree is collapsed, so navigation starts on the parent.
   view.render(100);
@@ -1805,8 +1768,7 @@ test("all non-attention tiers can collapse and retain counts", () => {
   const running = { ...session("running", "running"), status: "running" as const };
   const quiet = session("quiet", "quiet");
   const saved: SessionsViewState[] = [];
-  const controller = new SessionsController({ version: 1, sessions: [running, quiet] });
-  const view = new SessionsView(controller, () => {}, {
+  const { view } = viewOf([running, quiet], {
     initialViewState: { grouping: "project", collapsedSections: ["active", "quiet"] },
     saveViewState: (state) => saved.push(state),
   });
@@ -1828,7 +1790,7 @@ test("filtered tier folds are interactive and do not persist", () => {
       ...(tier === "archived" ? { bucket: "archived" as const } : {}),
     };
     const saved: SessionsViewState[] = [];
-    const view = new SessionsView(new SessionsController({ version: 1, sessions: [row] }), () => {}, {
+    const { view } = viewOf([row], {
       initialViewState: { grouping: "project", collapsedSections: [tier] },
       saveViewState: (state) => saved.push(state),
     });
@@ -1853,8 +1815,7 @@ test("filtered tier folds are interactive and do not persist", () => {
 test("filtered fleet trees collapse and restore their unfiltered expansion", () => {
   const parent = session("parent", "api");
   const child = { ...session("child", "other"), kind: "subagent" as const, parentId: "parent", agentName: "worker-special" };
-  const controller = new SessionsController({ version: 1, sessions: [parent, child] });
-  const view = new SessionsView(controller, () => {});
+  const { controller, view } = viewOf([parent, child]);
   view.handleInput("\u001b[C");
   view.handleInput("/");
   for (const char of "worker-special") view.handleInput(char);
@@ -1900,8 +1861,7 @@ test("archive disclosure toggles with keyboard and blocks stale session actions"
     bucketChangedAt: 700 - index,
   }));
   const events: string[] = [];
-  const controller = new SessionsController({ version: 1, sessions: archived });
-  const view = new SessionsView(controller, () => {}, {
+  const { view } = viewOf(archived, {
     archiveSession: (id) => { events.push(`archive:${id}`); },
     pinSidePane: (id) => { events.push(`pin:${id}`); return { kind: "pinned", session: `pi-agent-hub-${id}`, slot: 1 }; },
     sidePaneState: () => ({ slots: [undefined, undefined, undefined, undefined], capacity: 2, constrained: false, splitPercent: 50 }),
@@ -1933,13 +1893,13 @@ test("every session-dependent route is inert while archive disclosure is selecte
 
   for (const key of keys) {
     const events: string[] = [];
-    const view = new SessionsView(new SessionsController({ version: 1, sessions: archived }), () => {}, {
+    const { view } = viewOf(archived, {
       dashboardShortcuts: [{ key: "x", send: "status" }],
       runDashboardShortcut: () => { events.push("shortcut"); },
       syncPiName: () => { events.push("sync"); return { status: "unavailable" }; },
       skills: () => { events.push("skills"); return []; },
       mcpServers: () => { events.push("mcp"); return []; },
-      acknowledge: () => { events.push("acknowledge"); },
+      acknowledgeSession: () => { events.push("acknowledge"); },
       archiveSession: () => { events.push("archive"); },
       backlogSession: () => { events.push("backlog"); },
       restoreSession: () => { events.push("restore"); },
@@ -1963,7 +1923,7 @@ test("global new-session action remains available on archive disclosure", () => 
     bucket: "archived" as const,
     bucketChangedAt: 700 - index,
   }));
-  const view = new SessionsView(new SessionsController({ version: 1, sessions: archived }), () => {});
+  const { view } = viewOf(archived);
   for (let index = 0; index < 5; index += 1) view.handleInput("j");
 
   view.handleInput("n");
@@ -1979,7 +1939,7 @@ test("archive disclosure toggles on double-click without opening a session", () 
     bucket: "archived" as const,
     bucketChangedAt: 700 - index,
   }));
-  const view = new SessionsView(new SessionsController({ version: 1, sessions: archived }), () => {}, {
+  const { view } = viewOf(archived, {
     now: () => now,
     switchInsideTmux: (id) => { switched.push(id); },
   });
@@ -2002,8 +1962,7 @@ test("archive filter reveals hidden matches and clearing restores collapse", () 
     bucket: "archived" as const,
     bucketChangedAt: 700 - index,
   }));
-  const controller = new SessionsController({ version: 1, sessions: archived });
-  const view = new SessionsView(controller, () => {});
+  const { controller, view } = viewOf(archived);
 
   view.handleInput("/");
   for (const character of "archive-6") view.handleInput(character);
@@ -2023,8 +1982,7 @@ test("archive disclosure selection repairs when pruning removes the toggle", () 
     bucket: "archived" as const,
     bucketChangedAt: 700 - index,
   }));
-  const controller = new SessionsController({ version: 1, sessions: archived });
-  const view = new SessionsView(controller, () => {});
+  const { controller, view } = viewOf(archived);
   for (let index = 0; index < 5; index += 1) view.handleInput("j");
 
   controller.snapshot().registry.sessions.splice(5, 2);
@@ -2037,8 +1995,7 @@ test("archive disclosure selection repairs when pruning removes the toggle", () 
 test("double-click restarts a stopped session at narrow widths", () => {
   const restarted: string[] = [];
   let now = 100;
-  const controller = new SessionsController({ version: 1, sessions: [{ ...session("api", "api"), status: "stopped" }] });
-  const view = new SessionsView(controller, () => {}, {
+  const { view } = viewOf([{ ...session("api", "api"), status: "stopped" }], {
     now: () => now,
     restart: (sessionId) => { restarted.push(sessionId); },
   });
@@ -2056,8 +2013,7 @@ test("double-click restarts a stopped session at narrow widths", () => {
 test("double-click expires and is cancelled by keyboard input", () => {
   const switched: string[] = [];
   let now = 100;
-  const controller = new SessionsController({ version: 1, sessions: [session("api", "api"), session("docs", "docs")] });
-  const view = new SessionsView(controller, () => {}, {
+  const { view } = viewOf([session("api", "api"), session("docs", "docs")], {
     now: () => now,
     switchInsideTmux: (tmuxSession) => { switched.push(tmuxSession); },
   });
@@ -2077,8 +2033,7 @@ test("double-click expires and is cancelled by keyboard input", () => {
 test("clicking a different row starts a new double-click sequence", () => {
   const switched: string[] = [];
   let now = 100;
-  const controller = new SessionsController({ version: 1, sessions: [session("api", "api"), session("docs", "docs")] });
-  const view = new SessionsView(controller, () => {}, {
+  const { controller, view } = viewOf([session("api", "api"), session("docs", "docs")], {
     now: () => now,
     switchInsideTmux: (tmuxSession) => { switched.push(tmuxSession); },
   });
@@ -2095,8 +2050,7 @@ test("clicking a different row starts a new double-click sequence", () => {
 test("non-row mouse input cancels a pending double-click", () => {
   const switched: string[] = [];
   let now = 100;
-  const controller = new SessionsController({ version: 1, sessions: [session("api", "api"), session("docs", "docs")] });
-  const view = new SessionsView(controller, () => {}, {
+  const { view } = viewOf([session("api", "api"), session("docs", "docs")], {
     now: () => now,
     switchInsideTmux: (tmuxSession) => { switched.push(tmuxSession); },
   });
@@ -2124,8 +2078,7 @@ test("non-row mouse input cancels a pending double-click", () => {
 
 test("mouse section headers block stale actions and session rows restore exact workspace targets", () => {
   const switched: string[] = [];
-  const controller = new SessionsController({ version: 1, sessions: [session("api", "api"), session("docs", "docs")] });
-  const view = new SessionsView(controller, () => {}, {
+  const { controller, view } = viewOf([session("api", "api"), session("docs", "docs")], {
     switchInsideTmux: (tmuxSession) => { switched.push(tmuxSession); },
   });
   const rendered = view.render(120);
@@ -2152,8 +2105,7 @@ test("mouse section headers block stale actions and session rows restore exact w
 
 test("workspace More commands click opens the palette and stale action IDs stay inert", () => {
   const switched: string[] = [];
-  const controller = new SessionsController({ version: 1, sessions: [session("api", "api"), session("docs", "docs")] });
-  const view = new SessionsView(controller, () => {}, {
+  const { controller, view } = viewOf([session("api", "api"), session("docs", "docs")], {
     switchInsideTmux: (tmuxSession) => { switched.push(tmuxSession); },
   });
   const rendered = view.render(120);
@@ -2175,8 +2127,7 @@ test("workspace More commands click opens the palette and stale action IDs stay 
 });
 
 test("mouse sequences are consumed while rename form is open", () => {
-  const controller = new SessionsController({ version: 1, sessions: [session("api", "api"), session("docs", "docs")] });
-  const view = new SessionsView(controller, () => {}, { renameSession: () => {} });
+  const { controller, view } = viewOf([session("api", "api"), session("docs", "docs")], { renameSession: () => {} });
   view.render(100);
   view.handleInput("R");
   view.handleInput("\u001b[<0;3;4M");
@@ -2188,8 +2139,7 @@ test("mouse sequences are consumed while rename form is open", () => {
 
 test("mouse press only dismisses restart choices and wheel is ignored", () => {
   const opened: string[] = [];
-  const controller = new SessionsController({ version: 1, sessions: [session("api", "api"), session("docs", "docs")] });
-  const view = new SessionsView(controller, () => {}, {
+  const { controller, view } = viewOf([session("api", "api"), session("docs", "docs")], {
     switchInsideTmux: (sessionId) => { opened.push(sessionId); },
     restart: () => {},
   });
@@ -2211,8 +2161,7 @@ function manyViewSessions(count: number): ManagedSession[] {
 }
 
 test("short dashboard renders to terminal rows and clicks visible rows", () => {
-  const controller = new SessionsController({ version: 1, sessions: manyViewSessions(20) });
-  const view = new SessionsView(controller, () => {}, { terminalRows: () => 15 });
+  const { controller, view } = viewOf(manyViewSessions(20), { terminalRows: () => 15 });
   const rendered = view.render(100);
 
   assert.equal(rendered.length, 15);
@@ -2222,8 +2171,7 @@ test("short dashboard renders to terminal rows and clicks visible rows", () => {
 });
 
 test("sidebar dashboard renders readable primary controls", () => {
-  const controller = new SessionsController({ version: 1, sessions: manyViewSessions(3) });
-  const view = new SessionsView(controller, () => {}, {
+  const { view } = viewOf(manyViewSessions(3), {
     terminalRows: () => 15,
     sidePaneState: () => ({ slots: ["s0", undefined, undefined, undefined], activeSessionId: "s0", capacity: 2, constrained: false, splitPercent: 50 }),
   });
@@ -2234,8 +2182,7 @@ test("sidebar dashboard renders readable primary controls", () => {
 });
 
 test("mouse hit map follows scrolled list window", () => {
-  const controller = new SessionsController({ version: 1, sessions: manyViewSessions(25) });
-  const view = new SessionsView(controller, () => {}, { terminalRows: () => 15 });
+  const { controller, view } = viewOf(manyViewSessions(25), { terminalRows: () => 15 });
   for (let i = 0; i < 15; i += 1) view.handleInput("j");
   const rendered = view.render(100);
   const visibleTarget = stripAnsi(rendered.find((line) => line.includes("session-15")) ?? "");
@@ -2267,8 +2214,7 @@ test("mouse clicks outside the selected card remain inert in short windows", () 
 });
 
 test("mouse wheel keeps selected row inside the bounded render", () => {
-  const controller = new SessionsController({ version: 1, sessions: manyViewSessions(20) });
-  const view = new SessionsView(controller, () => {}, { terminalRows: () => 15 });
+  const { controller, view } = viewOf(manyViewSessions(20), { terminalRows: () => 15 });
 
   for (let i = 0; i < 12; i += 1) view.handleInput("\u001b[<65;5;5M");
   const rendered = view.render(100).map(stripAnsi);
@@ -2278,8 +2224,7 @@ test("mouse wheel keeps selected row inside the bounded render", () => {
 });
 
 test("short help dialog scrolls with visible controls", () => {
-  const controller = new SessionsController({ version: 1, sessions: [session("api", "api")] });
-  const view = new SessionsView(controller, () => {}, { terminalRows: () => 12 });
+  const { view } = viewOf([session("api", "api")], { terminalRows: () => 12 });
 
   view.handleInput("?");
   const rendered = view.render(100).map(stripAnsi);
@@ -2288,226 +2233,183 @@ test("short help dialog scrolls with visible controls", () => {
   assert.match(rendered.at(-2) ?? "", /PgUp\/PgDn Scroll · Esc Back/);
 });
 
+/** Runs the test as if inside tmux; `t.after` restores `TMUX` even when the test fails. */
+function insideTmux(t: TestContext): void {
+  t.after(overrideEnv({ TMUX: "/tmp/tmux" }));
+}
+
 test("enter triggers attach action outside tmux", () => {
-  const oldTmux = process.env.TMUX;
-  delete process.env.TMUX;
+  const restore = overrideEnv({ TMUX: undefined });
   try {
     let attached: string | undefined;
-    const controller = new SessionsController({ version: 1, sessions: [session("api", "api")] });
-    const view = new SessionsView(controller, () => {}, { attachOutsideTmux: (tmuxSession) => { attached = tmuxSession; } });
+    const { view } = viewOf([session("api", "api")], { attachOutsideTmux: (tmuxSession) => { attached = tmuxSession; } });
     view.handleInput("\r");
     assert.equal(attached, "pi-agent-hub-api");
   } finally {
-    if (oldTmux === undefined) delete process.env.TMUX;
-    else process.env.TMUX = oldTmux;
+    restore();
   }
 });
 
-test("enter inside tmux flashes switch command then restores footer without touching clipboard", () => {
-  const oldTmux = process.env.TMUX;
-  process.env.TMUX = "/tmp/tmux";
-  try {
-    let now = 100;
-    let switched: string | undefined;
-    let copied: string | undefined;
-    const controller = new SessionsController({ version: 1, sessions: [session("api", "api")] });
-    const view = new SessionsView(controller, () => {}, {
-      attachOutsideTmux: () => { throw new Error("outside attach should not run inside tmux"); },
-      switchInsideTmux: (tmuxSession) => { switched = tmuxSession; },
-      copy: (text) => { copied = text; },
-      now: () => now,
-    });
+test("enter inside tmux flashes switch command then restores footer without touching clipboard", (t) => {
+  insideTmux(t);
+  let now = 100;
+  let switched: string | undefined;
+  let copied: string | undefined;
+  const { view } = viewOf([session("api", "api")], {
+    attachOutsideTmux: () => { throw new Error("outside attach should not run inside tmux"); },
+    switchInsideTmux: (tmuxSession) => { switched = tmuxSession; },
+    copy: (text) => { copied = text; },
+    now: () => now,
+  });
 
-    view.render(100);
-    view.handleInput("\r");
+  view.render(100);
+  view.handleInput("\r");
 
-    assert.equal(switched, "pi-agent-hub-api");
-    assert.equal(copied, undefined);
-    assert.match(view.render(100).join("\n"), /tmux switch-client -t pi-agent-hub-api/);
-    now = 1_700;
-    const rendered = view.render(100).join("\n");
-    assert.doesNotMatch(rendered, /tmux switch-client -t pi-agent-hub-api/);
-    // The card shows `: Actions`, so the footer leaves it out.
-    assert.match(stripAnsi(rendered), /\] Next request {4}p Reply {4}\? Help/);
-  } finally {
-    if (oldTmux === undefined) delete process.env.TMUX;
-    else process.env.TMUX = oldTmux;
-  }
+  assert.equal(switched, "pi-agent-hub-api");
+  assert.equal(copied, undefined);
+  assert.match(view.render(100).join("\n"), /tmux switch-client -t pi-agent-hub-api/);
+  now = 1_700;
+  const rendered = view.render(100).join("\n");
+  assert.doesNotMatch(rendered, /tmux switch-client -t pi-agent-hub-api/);
+  // The card shows `: Actions`, so the footer leaves it out.
+  assert.match(stripAnsi(rendered), /\] Next request {4}p Reply {4}\? Help/);
 });
 
-test("enter on waiting session marks read before switching inside tmux", async () => {
-  const oldTmux = process.env.TMUX;
-  process.env.TMUX = "/tmp/tmux";
-  try {
-    let resolveAcknowledge: (() => void) | undefined;
-    const events: string[] = [];
-    const waiting = { ...session("api", "api"), status: "waiting" as const };
-    const controller = new SessionsController({ version: 1, sessions: [waiting] });
-    const view = new SessionsView(controller, () => {}, {
-      acknowledge: () => new Promise<void>((resolve) => {
-        events.push("acknowledge");
-        resolveAcknowledge = resolve;
-      }),
-      switchInsideTmux: (tmuxSession) => { events.push(`switch:${tmuxSession}`); },
-    });
+test("enter on waiting session marks read before switching inside tmux", async (t) => {
+  insideTmux(t);
+  let resolveAcknowledge: (() => void) | undefined;
+  const events: string[] = [];
+  const waiting = { ...session("api", "api"), status: "waiting" as const };
+  const { view } = viewOf([waiting], {
+    acknowledgeSession: () => new Promise<void>((resolve) => {
+      events.push("acknowledge");
+      resolveAcknowledge = resolve;
+    }),
+    switchInsideTmux: (tmuxSession) => { events.push(`switch:${tmuxSession}`); },
+  });
 
-    view.handleInput("\r");
+  view.handleInput("\r");
 
-    assert.deepEqual(events, ["acknowledge"]);
-    resolveAcknowledge?.();
-    await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(events, ["acknowledge"]);
+  resolveAcknowledge?.();
+  await new Promise((resolve) => setImmediate(resolve));
 
-    assert.deepEqual(events, ["acknowledge", "switch:pi-agent-hub-api"]);
-    const rendered = stripAnsi(view.render(100).join("\n"));
-    assert.doesNotMatch(rendered, /marking read/);
-    assert.match(rendered, /tmux switch-client -t pi-agent-hub-api/);
-  } finally {
-    if (oldTmux === undefined) delete process.env.TMUX;
-    else process.env.TMUX = oldTmux;
-  }
+  assert.deepEqual(events, ["acknowledge", "switch:pi-agent-hub-api"]);
+  const rendered = stripAnsi(view.render(100).join("\n"));
+  assert.doesNotMatch(rendered, /marking read/);
+  assert.match(rendered, /tmux switch-client -t pi-agent-hub-api/);
 });
 
-test("question Answer focuses the exact pinned session without opening another target", async () => {
-  const oldTmux = process.env.TMUX;
-  process.env.TMUX = "/tmp/tmux";
-  try {
-    const events: string[] = [];
-    const waiting = { ...session("api", "api"), status: "waiting" as const,
-      context: { version: 1 as const, updatedAt: 2, attention: { requestId: "question-1", kind: "question" as const, text: "Choose release" } } };
-    const controller = new SessionsController({ version: 1, sessions: [waiting, session("docs", "docs")] });
-    const view = new SessionsView(controller, () => {}, {
-      focusPinnedSession: async (id) => { events.push(`focus:${id}`); return { kind: "focused" }; },
-      switchInsideTmux: (tmuxSession) => { events.push(`switch:${tmuxSession}`); },
-      acknowledgeSession: (id, requestId) => { events.push(`ack:${id}:${requestId}`); },
-    });
+test("question Answer focuses the exact pinned session without opening another target", async (t) => {
+  insideTmux(t);
+  const events: string[] = [];
+  const waiting = { ...session("api", "api"), status: "waiting" as const,
+    context: { version: 1 as const, updatedAt: 2, attention: { requestId: "question-1", kind: "question" as const, text: "Choose release" } } };
+  const { view } = viewOf([waiting, session("docs", "docs")], {
+    focusPinnedSession: async (id) => { events.push(`focus:${id}`); return { kind: "focused" }; },
+    switchInsideTmux: (tmuxSession) => { events.push(`switch:${tmuxSession}`); },
+    acknowledgeSession: (id, requestId) => { events.push(`ack:${id}:${requestId}`); },
+  });
 
-    view.handleInput("\r");
-    await new Promise((resolve) => setImmediate(resolve));
+  view.handleInput("\r");
+  await new Promise((resolve) => setImmediate(resolve));
 
-    assert.deepEqual(events, ["focus:api"]);
-  } finally {
-    if (oldTmux === undefined) delete process.env.TMUX;
-    else process.env.TMUX = oldTmux;
-  }
+  assert.deepEqual(events, ["focus:api"]);
 });
 
-test("new-user question coaching retires only after successful focus and Ctrl+Q return", async () => {
-  const oldTmux = process.env.TMUX;
-  process.env.TMUX = "/tmp/tmux";
-  try {
+test("new-user question coaching retires only after successful focus and Ctrl+Q return", async (t) => {
+  insideTmux(t);
+  const saved: SessionsViewState[] = [];
+  const waiting = { ...session("api", "api"), status: "waiting" as const,
+    context: { version: 1 as const, updatedAt: 2, attention: { requestId: "question-1", kind: "question" as const, text: "Choose release" } } };
+  const { view } = viewOf([waiting], {
+    initialViewState: { grouping: "project", cockpitOnboarding: { cohort: "new", phase: "learning" } },
+    saveViewState: (state) => { saved.push(state); },
+    focusPinnedSession: async () => ({ kind: "focused" }),
+    switchInsideTmux: async () => {},
+    returnToCockpit: async () => ({ kind: "focused" }),
+  });
+
+  view.handleInput("\r");
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(saved.at(-1)?.cockpitOnboarding, { cohort: "new", phase: "awaiting-return", sessionId: "api" });
+
+  view.handleInput("\u001bq");
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(saved.at(-1)?.cockpitOnboarding?.phase, "awaiting-return");
+
+  view.handleInput("\u0011");
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(saved.at(-1)?.cockpitOnboarding, { cohort: "new", phase: "complete" });
+});
+
+test("failed question focus or handoff never starts the coaching trip", async (t) => {
+  insideTmux(t);
+  const waiting = { ...session("api", "api"), status: "waiting" as const,
+    context: { version: 1 as const, updatedAt: 2, attention: { requestId: "question-1", kind: "question" as const, text: "Choose release" } } };
+  for (const actions of [
+    { focusPinnedSession: async () => { throw new Error("focus failed"); }, switchInsideTmux: async () => {} },
+    { focusPinnedSession: async () => ({ kind: "unavailable" as const }), switchInsideTmux: async () => { throw new Error("switch failed"); } },
+  ]) {
     const saved: SessionsViewState[] = [];
-    const waiting = { ...session("api", "api"), status: "waiting" as const,
-      context: { version: 1 as const, updatedAt: 2, attention: { requestId: "question-1", kind: "question" as const, text: "Choose release" } } };
-    const view = new SessionsView(new SessionsController({ version: 1, sessions: [waiting] }), () => {}, {
+    const { view } = viewOf([waiting], {
       initialViewState: { grouping: "project", cockpitOnboarding: { cohort: "new", phase: "learning" } },
       saveViewState: (state) => { saved.push(state); },
-      focusPinnedSession: async () => ({ kind: "focused" }),
-      switchInsideTmux: async () => {},
-      returnToCockpit: async () => ({ kind: "focused" }),
-    });
-
-    view.handleInput("\r");
-    await new Promise((resolve) => setImmediate(resolve));
-    assert.deepEqual(saved.at(-1)?.cockpitOnboarding, { cohort: "new", phase: "awaiting-return", sessionId: "api" });
-
-    view.handleInput("\u001bq");
-    await new Promise((resolve) => setImmediate(resolve));
-    assert.equal(saved.at(-1)?.cockpitOnboarding?.phase, "awaiting-return");
-
-    view.handleInput("\u0011");
-    await new Promise((resolve) => setImmediate(resolve));
-    assert.deepEqual(saved.at(-1)?.cockpitOnboarding, { cohort: "new", phase: "complete" });
-  } finally {
-    if (oldTmux === undefined) delete process.env.TMUX;
-    else process.env.TMUX = oldTmux;
-  }
-});
-
-test("failed question focus or handoff never starts the coaching trip", async () => {
-  const oldTmux = process.env.TMUX;
-  process.env.TMUX = "/tmp/tmux";
-  try {
-    const waiting = { ...session("api", "api"), status: "waiting" as const,
-      context: { version: 1 as const, updatedAt: 2, attention: { requestId: "question-1", kind: "question" as const, text: "Choose release" } } };
-    for (const actions of [
-      { focusPinnedSession: async () => { throw new Error("focus failed"); }, switchInsideTmux: async () => {} },
-      { focusPinnedSession: async () => ({ kind: "unavailable" as const }), switchInsideTmux: async () => { throw new Error("switch failed"); } },
-    ]) {
-      const saved: SessionsViewState[] = [];
-      const view = new SessionsView(new SessionsController({ version: 1, sessions: [waiting] }), () => {}, {
-        initialViewState: { grouping: "project", cockpitOnboarding: { cohort: "new", phase: "learning" } },
-        saveViewState: (state) => { saved.push(state); },
-        acknowledgeSession: () => {},
-        ...actions,
-      });
-      view.handleInput("\r");
-      await new Promise((resolve) => setImmediate(resolve));
-      await new Promise((resolve) => setImmediate(resolve));
-      assert.equal(saved.some((state) => state.cockpitOnboarding?.phase === "awaiting-return"), false);
-    }
-  } finally {
-    if (oldTmux === undefined) delete process.env.TMUX;
-    else process.env.TMUX = oldTmux;
-  }
-});
-
-test("a fulfilled but unavailable handoff does not start the coaching trip", async () => {
-  const oldTmux = process.env.TMUX;
-  process.env.TMUX = "/tmp/tmux";
-  try {
-    const saved: SessionsViewState[] = [];
-    const waiting = { ...session("api", "api"), status: "waiting" as const,
-      context: { version: 1 as const, updatedAt: 2, attention: { requestId: "question-1", kind: "question" as const, text: "Choose release" } } };
-    const view = new SessionsView(new SessionsController({ version: 1, sessions: [waiting] }), () => {}, {
-      initialViewState: { grouping: "project", cockpitOnboarding: { cohort: "new", phase: "learning" } },
-      saveViewState: (state) => { saved.push(state); },
-      focusPinnedSession: async () => ({ kind: "unavailable" }),
       acknowledgeSession: () => {},
-      switchInsideTmux: async () => false,
+      ...actions,
     });
     view.handleInput("\r");
     await new Promise((resolve) => setImmediate(resolve));
     await new Promise((resolve) => setImmediate(resolve));
     assert.equal(saved.some((state) => state.cockpitOnboarding?.phase === "awaiting-return"), false);
-  } finally {
-    if (oldTmux === undefined) delete process.env.TMUX;
-    else process.env.TMUX = oldTmux;
   }
 });
 
-test("coaching completes after opening any session full screen and returning, then shows the daily loop", async () => {
-  const oldTmux = process.env.TMUX;
-  process.env.TMUX = "/tmp/tmux";
-  try {
-    const saved: SessionsViewState[] = [];
-    const view = new SessionsView(new SessionsController({ version: 1, sessions: [session("api", "api")] }), () => {}, {
-      initialViewState: { grouping: "project", cockpitOnboarding: { cohort: "new", phase: "learning" } },
-      saveViewState: (state) => { saved.push(state); },
-      switchInsideTmux: async () => {},
-    });
-    assert.match(stripAnsi(view.render(100).join("\n")), /GETTING STARTED/);
-    assert.doesNotMatch(stripAnsi(view.render(100).join("\n")), /NEW DAILY LOOP/);
+test("a fulfilled but unavailable handoff does not start the coaching trip", async (t) => {
+  insideTmux(t);
+  const saved: SessionsViewState[] = [];
+  const waiting = { ...session("api", "api"), status: "waiting" as const,
+    context: { version: 1 as const, updatedAt: 2, attention: { requestId: "question-1", kind: "question" as const, text: "Choose release" } } };
+  const { view } = viewOf([waiting], {
+    initialViewState: { grouping: "project", cockpitOnboarding: { cohort: "new", phase: "learning" } },
+    saveViewState: (state) => { saved.push(state); },
+    focusPinnedSession: async () => ({ kind: "unavailable" }),
+    acknowledgeSession: () => {},
+    switchInsideTmux: async () => false,
+  });
+  view.handleInput("\r");
+  await new Promise((resolve) => setImmediate(resolve));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(saved.some((state) => state.cockpitOnboarding?.phase === "awaiting-return"), false);
+});
 
-    view.handleInput("\r");
-    await new Promise((resolve) => setImmediate(resolve));
-    assert.deepEqual(saved.at(-1)?.cockpitOnboarding, { cohort: "new", phase: "awaiting-return", sessionId: "api" });
+test("coaching completes after opening any session full screen and returning, then shows the daily loop", async (t) => {
+  insideTmux(t);
+  const saved: SessionsViewState[] = [];
+  const { view } = viewOf([session("api", "api")], {
+    initialViewState: { grouping: "project", cockpitOnboarding: { cohort: "new", phase: "learning" } },
+    saveViewState: (state) => { saved.push(state); },
+    switchInsideTmux: async () => {},
+  });
+  assert.match(stripAnsi(view.render(100).join("\n")), /GETTING STARTED/);
+  assert.doesNotMatch(stripAnsi(view.render(100).join("\n")), /NEW DAILY LOOP/);
 
-    view.completeFullScreenReturn("ctrl-q");
-    assert.deepEqual(saved.at(-1)?.cockpitOnboarding, { cohort: "new", phase: "complete" });
-    const after = stripAnsi(view.render(100).join("\n"));
-    assert.doesNotMatch(after, /GETTING STARTED/);
-    assert.match(after, /NEW DAILY LOOP/);
-  } finally {
-    if (oldTmux === undefined) delete process.env.TMUX;
-    else process.env.TMUX = oldTmux;
-  }
+  view.handleInput("\r");
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(saved.at(-1)?.cockpitOnboarding, { cohort: "new", phase: "awaiting-return", sessionId: "api" });
+
+  view.completeFullScreenReturn("ctrl-q");
+  assert.deepEqual(saved.at(-1)?.cockpitOnboarding, { cohort: "new", phase: "complete" });
+  const after = stripAnsi(view.render(100).join("\n"));
+  assert.doesNotMatch(after, /GETTING STARTED/);
+  assert.match(after, /NEW DAILY LOOP/);
 });
 
 test("coaching completes after focusing a pinned session and returning with Ctrl+Q", async () => {
   const saved: SessionsViewState[] = [];
   const waiting = { ...session("api", "api"), status: "waiting" as const,
     context: { version: 1 as const, updatedAt: 2, attention: { requestId: "question-1", kind: "question" as const, text: "Choose release" } } };
-  const view = new SessionsView(new SessionsController({ version: 1, sessions: [waiting] }), () => {}, {
+  const { view } = viewOf([waiting], {
     initialViewState: { grouping: "project", cockpitOnboarding: { cohort: "new", phase: "learning" } },
     saveViewState: (state) => { saved.push(state); },
     focusPinnedSession: async () => ({ kind: "focused" }),
@@ -2522,34 +2424,27 @@ test("coaching completes after focusing a pinned session and returning with Ctrl
   assert.deepEqual(saved.at(-1)?.cockpitOnboarding, { cohort: "new", phase: "complete" });
 });
 
-test("a failed open leaves coaching learning", async () => {
-  const oldTmux = process.env.TMUX;
-  process.env.TMUX = "/tmp/tmux";
-  try {
-    for (const switchInsideTmux of [async () => { throw new Error("switch failed"); }, async () => false as const]) {
-      const saved: SessionsViewState[] = [];
-      const view = new SessionsView(new SessionsController({ version: 1, sessions: [session("api", "api")] }), () => {}, {
-        initialViewState: { grouping: "project", cockpitOnboarding: { cohort: "new", phase: "learning" } },
-        saveViewState: (state) => { saved.push(state); },
-        switchInsideTmux,
-      });
-      view.handleInput("\r");
-      await new Promise((resolve) => setImmediate(resolve));
-      await new Promise((resolve) => setImmediate(resolve));
-      assert.equal(saved.some((state) => state.cockpitOnboarding?.phase !== "learning"), false);
-      view.completeFullScreenReturn("ctrl-q");
-      assert.equal(saved.some((state) => state.cockpitOnboarding?.phase === "complete"), false);
-    }
-  } finally {
-    if (oldTmux === undefined) delete process.env.TMUX;
-    else process.env.TMUX = oldTmux;
+test("a failed open leaves coaching learning", async (t) => {
+  insideTmux(t);
+  for (const switchInsideTmux of [async () => { throw new Error("switch failed"); }, async () => false as const]) {
+    const saved: SessionsViewState[] = [];
+    const { view } = viewOf([session("api", "api")], {
+      initialViewState: { grouping: "project", cockpitOnboarding: { cohort: "new", phase: "learning" } },
+      saveViewState: (state) => { saved.push(state); },
+      switchInsideTmux,
+    });
+    view.handleInput("\r");
+    await new Promise((resolve) => setImmediate(resolve));
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(saved.some((state) => state.cockpitOnboarding?.phase !== "learning"), false);
+    view.completeFullScreenReturn("ctrl-q");
+    assert.equal(saved.some((state) => state.cockpitOnboarding?.phase === "complete"), false);
   }
 });
 
 test("the coaching cue's dismiss key completes coaching and the daily loop cue appears", () => {
   const saved: SessionsViewState[] = [];
-  const controller = new SessionsController({ version: 1, sessions: [session("api", "api")] });
-  const view = new SessionsView(controller, () => {}, {
+  const { view } = viewOf([session("api", "api")], {
     initialViewState: { grouping: "project", cockpitOnboarding: { cohort: "new", phase: "learning" } },
     saveViewState: (state) => { saved.push(state); },
   });
@@ -2568,8 +2463,7 @@ test("the coaching cue's dismiss key completes coaching and the daily loop cue a
 
 test("coaching completes after typing into the follow pane and returning", async () => {
   const saved: SessionsViewState[] = [];
-  const controller = new SessionsController({ version: 1, sessions: [session("api", "api")] });
-  const view = new SessionsView(controller, () => {}, {
+  const { view } = viewOf([session("api", "api")], {
     initialViewState: { grouping: "project", cockpitOnboarding: { cohort: "new", phase: "learning" } },
     saveViewState: (state) => { saved.push(state); },
     sidePaneState: () => ({ slots: ["api", undefined, undefined, undefined], capacity: 2, constrained: false, splitPercent: 50, following: true }),
@@ -2588,7 +2482,7 @@ test("coaching completes after typing into the follow pane and returning", async
 
 test("full-screen Ctrl+Q receipt completes a persisted pending trip", () => {
   const saved: SessionsViewState[] = [];
-  const view = new SessionsView(new SessionsController({ version: 1, sessions: [session("api", "api")] }), () => {}, {
+  const { view } = viewOf([session("api", "api")], {
     initialViewState: { grouping: "project", cockpitOnboarding: { cohort: "new", phase: "awaiting-return", sessionId: "api" } },
     saveViewState: (state) => { saved.push(state); },
   });
@@ -2598,80 +2492,58 @@ test("full-screen Ctrl+Q receipt completes a persisted pending trip", () => {
   assert.deepEqual(saved.at(-1)?.cockpitOnboarding, { cohort: "new", phase: "complete" });
 });
 
-test("question Answer falls back to acknowledge then open when the exact session is not pinned", async () => {
-  const oldTmux = process.env.TMUX;
-  process.env.TMUX = "/tmp/tmux";
-  try {
-    const events: string[] = [];
-    const waiting = { ...session("api", "api"), status: "waiting" as const,
-      context: { version: 1 as const, updatedAt: 2, attention: { requestId: "question-1", kind: "question" as const, text: "Choose release" } } };
-    const controller = new SessionsController({ version: 1, sessions: [waiting] });
-    const view = new SessionsView(controller, () => {}, {
-      focusPinnedSession: async (id) => { events.push(`focus:${id}`); return { kind: "unavailable" }; },
-      switchInsideTmux: (tmuxSession) => { events.push(`switch:${tmuxSession}`); },
-      acknowledgeSession: (id, requestId) => { events.push(`ack:${id}:${requestId}`); },
-    });
+test("question Answer falls back to acknowledge then open when the exact session is not pinned", async (t) => {
+  insideTmux(t);
+  const events: string[] = [];
+  const waiting = { ...session("api", "api"), status: "waiting" as const,
+    context: { version: 1 as const, updatedAt: 2, attention: { requestId: "question-1", kind: "question" as const, text: "Choose release" } } };
+  const { view } = viewOf([waiting], {
+    focusPinnedSession: async (id) => { events.push(`focus:${id}`); return { kind: "unavailable" }; },
+    switchInsideTmux: (tmuxSession) => { events.push(`switch:${tmuxSession}`); },
+    acknowledgeSession: (id, requestId) => { events.push(`ack:${id}:${requestId}`); },
+  });
 
-    view.handleInput("\r");
-    await new Promise((resolve) => setImmediate(resolve));
+  view.handleInput("\r");
+  await new Promise((resolve) => setImmediate(resolve));
 
-    assert.deepEqual(events, ["focus:api", "ack:api:question-1", "switch:pi-agent-hub-api"]);
-  } finally {
-    if (oldTmux === undefined) delete process.env.TMUX;
-    else process.env.TMUX = oldTmux;
-  }
+  assert.deepEqual(events, ["focus:api", "ack:api:question-1", "switch:pi-agent-hub-api"]);
 });
 
-test("Answer revalidates question context before choosing the pin route", () => {
-  const oldTmux = process.env.TMUX;
-  process.env.TMUX = "/tmp/tmux";
-  try {
-    const events: string[] = [];
-    const selected = { ...session("api", "api"), status: "waiting" as const,
-      context: { version: 1 as const, updatedAt: 2, attention: { requestId: "question-1", kind: "question" as "question" | "ready", text: "Choose release" } } };
-    const controller = new SessionsController({ version: 1, sessions: [selected] });
-    const view = new SessionsView(controller, () => {}, {
-      focusPinnedSession: (id) => { events.push(`focus:${id}`); return { kind: "focused" }; },
-      switchInsideTmux: (tmuxSession) => { events.push(`switch:${tmuxSession}`); },
-      acknowledgeSession: (id) => { events.push(`ack:${id}`); },
-    });
+test("Answer revalidates question context before choosing the pin route", (t) => {
+  insideTmux(t);
+  const events: string[] = [];
+  const selected = { ...session("api", "api"), status: "waiting" as const,
+    context: { version: 1 as const, updatedAt: 2, attention: { requestId: "question-1", kind: "question" as "question" | "ready", text: "Choose release" } } };
+  const { view } = viewOf([selected], {
+    focusPinnedSession: (id) => { events.push(`focus:${id}`); return { kind: "focused" }; },
+    switchInsideTmux: (tmuxSession) => { events.push(`switch:${tmuxSession}`); },
+    acknowledgeSession: (id) => { events.push(`ack:${id}`); },
+  });
 
-    selected.context.attention = { requestId: "ready-2", kind: "ready", text: "Review result" };
-    view.handleInput("\r");
+  selected.context.attention = { requestId: "ready-2", kind: "ready", text: "Review result" };
+  view.handleInput("\r");
 
-    assert.deepEqual(events, ["ack:api", "switch:pi-agent-hub-api"]);
-  } finally {
-    if (oldTmux === undefined) delete process.env.TMUX;
-    else process.env.TMUX = oldTmux;
-  }
+  assert.deepEqual(events, ["ack:api", "switch:pi-agent-hub-api"]);
 });
 
-test("narrow question flow routes Answer directly to Pi", async () => {
-  const oldTmux = process.env.TMUX;
-  process.env.TMUX = "/tmp/tmux";
-  try {
-    const events: string[] = [];
-    const waiting = { ...session("api", "api"), status: "idle" as const,
-      context: { version: 1 as const, updatedAt: 2, attention: { requestId: "question-1", kind: "question" as const, text: "Choose release" } } };
-    const controller = new SessionsController({ version: 1, sessions: [waiting] });
-    const view = new SessionsView(controller, () => {}, {
-      focusPinnedSession: (id) => { events.push(`focus:${id}`); return { kind: "focused" }; },
-      switchInsideTmux: (tmuxSession) => { events.push(`switch:${tmuxSession}`); },
-    });
+test("narrow question flow routes Answer directly to Pi", async (t) => {
+  insideTmux(t);
+  const events: string[] = [];
+  const waiting = { ...session("api", "api"), status: "idle" as const,
+    context: { version: 1 as const, updatedAt: 2, attention: { requestId: "question-1", kind: "question" as const, text: "Choose release" } } };
+  const { view } = viewOf([waiting], {
+    focusPinnedSession: (id) => { events.push(`focus:${id}`); return { kind: "focused" }; },
+    switchInsideTmux: (tmuxSession) => { events.push(`switch:${tmuxSession}`); },
+  });
 
-    view.render(80);
-    view.handleInput("\r");
-    await new Promise((resolve) => setImmediate(resolve));
-    assert.deepEqual(events, ["focus:api"]);
-  } finally {
-    if (oldTmux === undefined) delete process.env.TMUX;
-    else process.env.TMUX = oldTmux;
-  }
+  view.render(80);
+  view.handleInput("\r");
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(events, ["focus:api"]);
 });
 
 test("external rename action selects the target session and opens rename dialog", () => {
-  const controller = new SessionsController({ version: 1, sessions: [session("api", "api"), session("docs", "docs")] });
-  const view = new SessionsView(controller, () => {});
+  const { controller, view } = viewOf([session("api", "api"), session("docs", "docs")]);
 
   controller.move(1);
 
@@ -2684,150 +2556,122 @@ test("external rename action selects the target session and opens rename dialog"
   assert.doesNotMatch(rendered, /rename api:/);
 });
 
-test("external rename action switches back to the session after rename", async () => {
-  const oldTmux = process.env.TMUX;
-  process.env.TMUX = "/tmp/tmux";
-  try {
-    let resolveRename: (() => void) | undefined;
-    const events: string[] = [];
-    const controller = new SessionsController({ version: 1, sessions: [session("api", "api")] });
-    const view = new SessionsView(controller, () => {}, {
-      renameSession: (id, title) => new Promise<void>((resolve) => {
-        events.push(`rename:${id}:${title}`);
-        resolveRename = resolve;
-      }),
-      switchInsideTmux: (tmuxSession) => { events.push(`switch:${tmuxSession}`); },
-    });
+test("external rename action switches back to the session after rename", async (t) => {
+  insideTmux(t);
+  let resolveRename: (() => void) | undefined;
+  const events: string[] = [];
+  const { view } = viewOf([session("api", "api")], {
+    renameSession: (id, title) => new Promise<void>((resolve) => {
+      events.push(`rename:${id}:${title}`);
+      resolveRename = resolve;
+    }),
+    switchInsideTmux: (tmuxSession) => { events.push(`switch:${tmuxSession}`); },
+  });
 
-    assert.equal(view.openRenameForTmuxSession("pi-agent-hub-api"), true);
-    view.handleInput(" ");
-    view.handleInput("v");
-    view.handleInput("2");
-    view.handleInput("\r");
+  assert.equal(view.openRenameForTmuxSession("pi-agent-hub-api"), true);
+  view.handleInput(" ");
+  view.handleInput("v");
+  view.handleInput("2");
+  view.handleInput("\r");
 
-    assert.deepEqual(events, ["rename:api:api v2"]);
-    resolveRename?.();
-    await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(events, ["rename:api:api v2"]);
+  resolveRename?.();
+  await new Promise((resolve) => setImmediate(resolve));
 
-    assert.deepEqual(events, ["rename:api:api v2", "switch:pi-agent-hub-api"]);
-  } finally {
-    if (oldTmux === undefined) delete process.env.TMUX;
-    else process.env.TMUX = oldTmux;
-  }
+  assert.deepEqual(events, ["rename:api:api v2", "switch:pi-agent-hub-api"]);
 });
 
-test("inside tmux switch action errors show in footer", async () => {
-  const oldTmux = process.env.TMUX;
-  process.env.TMUX = "/tmp/tmux";
-  try {
-    let now = 100;
-    const controller = new SessionsController({ version: 1, sessions: [session("api", "api")] });
-    const view = new SessionsView(controller, () => {}, {
-      switchInsideTmux: async () => { throw new Error("switch failed"); },
-      now: () => now,
-    });
+test("inside tmux switch action errors show in footer", async (t) => {
+  insideTmux(t);
+  let now = 100;
+  const { view } = viewOf([session("api", "api")], {
+    switchInsideTmux: async () => { throw new Error("switch failed"); },
+    now: () => now,
+  });
 
-    view.handleInput("\r");
-    await new Promise((resolve) => setImmediate(resolve));
-    now = 2_000;
+  view.handleInput("\r");
+  await new Promise((resolve) => setImmediate(resolve));
+  now = 2_000;
 
-    assert.match(view.render(100).join("\n"), /switch failed: switch failed/);
-  } finally {
-    if (oldTmux === undefined) delete process.env.TMUX;
-    else process.env.TMUX = oldTmux;
-  }
+  assert.match(view.render(100).join("\n"), /switch failed: switch failed/);
 });
 
-test("enter on stopped session restarts instead of switching to missing tmux session", async () => {
-  const oldTmux = process.env.TMUX;
-  process.env.TMUX = "/tmp/tmux";
-  try {
-    const stopped = { ...session("api", "api"), status: "stopped" as const };
-    const restarted: string[] = [];
-    const switched: string[] = [];
-    const controller = new SessionsController({ version: 1, sessions: [stopped] });
-    const view = new SessionsView(controller, () => {}, {
-      restart: async (id) => { restarted.push(id); },
-      switchInsideTmux: (tmuxSession) => { switched.push(tmuxSession); },
-    });
+test("enter on stopped session restarts instead of switching to missing tmux session", async (t) => {
+  insideTmux(t);
+  const stopped = { ...session("api", "api"), status: "stopped" as const };
+  const restarted: string[] = [];
+  const switched: string[] = [];
+  const { view } = viewOf([stopped], {
+    restart: async (id) => { restarted.push(id); },
+    switchInsideTmux: (tmuxSession) => { switched.push(tmuxSession); },
+  });
 
-    view.handleInput("\r");
-    await new Promise((resolve) => setImmediate(resolve));
+  view.handleInput("\r");
+  await new Promise((resolve) => setImmediate(resolve));
 
-    assert.deepEqual(restarted, ["api"]);
-    assert.deepEqual(switched, []);
-  } finally {
-    if (oldTmux === undefined) delete process.env.TMUX;
-    else process.env.TMUX = oldTmux;
-  }
+  assert.deepEqual(restarted, ["api"]);
+  assert.deepEqual(switched, []);
 });
 
-test("enter on a failed launch opens its kept pane instead of restarting", async () => {
-  const oldTmux = process.env.TMUX;
-  process.env.TMUX = "/tmp/tmux";
-  try {
-    const now = 10_000;
-    const base = { ...session("api", "api"), status: "running" as const };
-    const decision = computeStatus({ session: base, tmux: { presence: "present", exitStatus: 3 }, now });
-    const exited = { ...base, status: decision.status, error: decision.error, statusEvidence: decision.evidence };
-    const restarted: string[] = [];
-    const switched: string[] = [];
-    const controller = new SessionsController({ version: 1, sessions: [exited] });
-    const view = new SessionsView(controller, () => {}, {
-      now: () => now,
-      restart: async (id) => { restarted.push(id); },
-      switchInsideTmux: (tmuxSession) => { switched.push(tmuxSession); },
-    });
+test("enter on a failed launch opens its kept pane instead of restarting", async (t) => {
+  insideTmux(t);
+  const now = 10_000;
+  const base = { ...session("api", "api"), status: "running" as const };
+  const decision = computeStatus({ session: base, tmux: { presence: "present", exitStatus: 3 }, now });
+  const exited = { ...base, status: decision.status, error: decision.error, statusEvidence: decision.evidence };
+  const restarted: string[] = [];
+  const switched: string[] = [];
+  const { view } = viewOf([exited], {
+    now: () => now,
+    restart: async (id) => { restarted.push(id); },
+    switchInsideTmux: (tmuxSession) => { switched.push(tmuxSession); },
+  });
 
-    view.handleInput("\r");
-    await new Promise((resolve) => setImmediate(resolve));
+  view.handleInput("\r");
+  await new Promise((resolve) => setImmediate(resolve));
 
-    assert.deepEqual(restarted, []);
-    assert.deepEqual(switched, [exited.tmuxSession]);
-  } finally {
-    if (oldTmux === undefined) delete process.env.TMUX;
-    else process.env.TMUX = oldTmux;
-  }
+  assert.deepEqual(restarted, []);
+  assert.deepEqual(switched, [exited.tmuxSession]);
 });
 
-test("enter on error session restarts instead of switching to missing tmux session", async () => {
-  const oldTmux = process.env.TMUX;
-  process.env.TMUX = "/tmp/tmux";
-  try {
-    const dead = { ...session("api", "api"), status: "error" as const };
-    const restarted: string[] = [];
-    const switched: string[] = [];
-    const controller = new SessionsController({ version: 1, sessions: [dead] });
-    const view = new SessionsView(controller, () => {}, {
-      restart: async (id) => { restarted.push(id); },
-      switchInsideTmux: (tmuxSession) => { switched.push(tmuxSession); },
-    });
+test("enter on error session restarts instead of switching to missing tmux session", async (t) => {
+  insideTmux(t);
+  const dead = { ...session("api", "api"), status: "error" as const };
+  const restarted: string[] = [];
+  const switched: string[] = [];
+  const { view } = viewOf([dead], {
+    restart: async (id) => { restarted.push(id); },
+    switchInsideTmux: (tmuxSession) => { switched.push(tmuxSession); },
+  });
 
-    view.handleInput("\r");
-    await new Promise((resolve) => setImmediate(resolve));
+  view.handleInput("\r");
+  await new Promise((resolve) => setImmediate(resolve));
 
-    assert.deepEqual(restarted, ["api"]);
-    assert.deepEqual(switched, []);
-  } finally {
-    if (oldTmux === undefined) delete process.env.TMUX;
-    else process.env.TMUX = oldTmux;
-  }
+  assert.deepEqual(restarted, ["api"]);
+  assert.deepEqual(switched, []);
 });
 
 test("enter on stopped session without restart action reports unavailable transport", () => {
-  const controller = new SessionsController({ version: 1, sessions: [{ ...session("api", "api"), status: "stopped" }] });
-  const view = new SessionsView(controller, () => {});
+  const { view } = viewOf([{ ...session("api", "api"), status: "stopped" }]);
 
   view.handleInput("\r");
 
   assert.match(view.render(100).join("\n"), /restart transport unavailable/);
 });
 
-test("new form worktree row toggles with space", () => {
+/** Opens the new-session form on an empty dashboard whose default repo is `/tmp/api`; `created()` returns the submission. */
+function openNewForm(knownCwds?: string[]) {
+  let created: NewFormSubmission | undefined;
   const view = new SessionsView(new SessionsController(), () => {}, {
-    newFormContext: () => ({ cwd: "/tmp/api" }),
+    createSession: (input) => { created = input; },
+    newFormContext: () => ({ cwd: "/tmp/api", knownCwds }),
   });
   view.handleInput("n");
+  return { view, created: () => created };
+}
+
+test("new form worktree row toggles with space", () => {
+  const { view } = openNewForm();
   view.handleInput("\u0007");
   view.handleInput("\u001b[Z");
 
@@ -2840,12 +2684,7 @@ test("new form worktree row toggles with space", () => {
 });
 
 test("new form worktree toggle submits a branch without a title input", () => {
-  let created: { cwd: string; group: string; worktree?: { branch: string } } | undefined;
-  const view = new SessionsView(new SessionsController(), () => {}, {
-    createSession: (input) => { created = input; },
-    newFormContext: () => ({ cwd: "/tmp/api" }),
-  });
-  view.handleInput("n");
+  const { view, created } = openNewForm();
   view.handleInput("\u0014");
   const rendered = view.render(120).join("\n");
   assert.match(rendered, /worktree\s+\[x\] on/);
@@ -2855,62 +2694,42 @@ test("new form worktree toggle submits a branch without a title input", () => {
   for (const char of "feature/api") view.handleInput(char);
   view.handleInput("\u0019");
 
-  assert.deepEqual(created, { cwd: "/tmp/api", group: "api", worktree: { branch: "feature/api" } });
+  assert.deepEqual(created(), { cwd: "/tmp/api", group: "api", worktree: { branch: "feature/api" } });
 });
 
 test("new form worktree toggle can turn off without title state", () => {
-  let created: { cwd: string; group: string; worktree?: { branch: string } } | undefined;
-  const view = new SessionsView(new SessionsController(), () => {}, {
-    createSession: (input) => { created = input; },
-    newFormContext: () => ({ cwd: "/tmp/api" }),
-  });
-  view.handleInput("n");
+  const { view, created } = openNewForm();
   view.handleInput("\u0014");
   view.handleInput("\u0014");
   const rendered = view.render(120).join("\n");
   assert.match(rendered, /worktree\s+\[ \] off/);
   assert.doesNotMatch(rendered, /\n│▎?\s+title\s/);
   view.handleInput("\u0019");
-  assert.deepEqual(created, { cwd: "/tmp/api", group: "api" });
+  assert.deepEqual(created(), { cwd: "/tmp/api", group: "api" });
 });
 
 test("new form printable a and x edit the focused field instead of activating shortcuts", () => {
-  let created: { cwd: string; group: string } | undefined;
-  const view = new SessionsView(new SessionsController(), () => {}, {
-    createSession: (input) => { created = input; },
-    newFormContext: () => ({ cwd: "/tmp/api" }),
-  });
-  view.handleInput("n");
+  const { view, created } = openNewForm();
   view.handleInput("\u0007");
   view.handleInput("x");
   view.handleInput("a");
   view.handleInput("\u0019");
-  assert.deepEqual(created, { cwd: "/tmp/api", group: "apixa" });
+  assert.deepEqual(created(), { cwd: "/tmp/api", group: "apixa" });
 });
 
 test("new form preserves a user-edited group across primary cwd changes", () => {
-  let created: { cwd: string; group: string } | undefined;
-  const view = new SessionsView(new SessionsController(), () => {}, {
-    createSession: (input) => { created = input; },
-    newFormContext: () => ({ cwd: "/tmp/api", knownCwds: ["/tmp/api", "/tmp/web"] }),
-  });
-  view.handleInput("n");
+  const { view, created } = openNewForm(["/tmp/api", "/tmp/web"]);
   view.handleInput("\u0007");
   for (let i = 0; i < "api".length; i += 1) view.handleInput("\u007f");
   for (const char of "backend") view.handleInput(char);
   for (let i = 0; i < 4; i += 1) view.handleInput("\u001b[Z");
   view.handleInput("\u000e");
   view.handleInput("\u0019");
-  assert.deepEqual(created, { cwd: "/tmp/web", group: "backend" });
+  assert.deepEqual(created(), { cwd: "/tmp/web", group: "backend" });
 });
 
 test("new form worktree mode supports additional repos", () => {
-  let created: unknown;
-  const view = new SessionsView(new SessionsController(), () => {}, {
-    createSession: (input) => { created = input; },
-    newFormContext: () => ({ cwd: "/tmp/api" }),
-  });
-  view.handleInput("n");
+  const { view, created } = openNewForm();
   view.handleInput("\u0012");
   for (const char of "/tmp/web") view.handleInput(char);
   view.handleInput("\u0014");
@@ -2918,67 +2737,47 @@ test("new form worktree mode supports additional repos", () => {
   for (const char of "feature/api") view.handleInput(char);
   view.handleInput("\u0019");
 
-  assert.deepEqual(created, { cwd: "/tmp/api", group: "api", additionalCwds: ["/tmp/web"], worktree: { branch: "feature/api" } });
+  assert.deepEqual(created(), { cwd: "/tmp/api", group: "api", additionalCwds: ["/tmp/web"], worktree: { branch: "feature/api" } });
 });
 
 test("new form add repo shortcut submits one additional cwd", () => {
-  let created: { cwd: string; group: string; additionalCwds?: string[] } | undefined;
-  const view = new SessionsView(new SessionsController(), () => {}, {
-    createSession: (input) => { created = input; },
-    newFormContext: () => ({ cwd: "/tmp/api" }),
-  });
-  view.handleInput("n");
+  const { view, created } = openNewForm();
   view.handleInput("\u0012");
   assert.match(view.render(120).join("\n"), /Additional/);
   for (const char of "/tmp/web") view.handleInput(char);
   view.handleInput("\u0019");
 
-  assert.deepEqual(created, { cwd: "/tmp/api", group: "api", additionalCwds: ["/tmp/web"] });
+  assert.deepEqual(created(), { cwd: "/tmp/api", group: "api", additionalCwds: ["/tmp/web"] });
 });
 
 test("new form add repo shortcut supports more than two additional cwds", () => {
-  let created: { cwd: string; group: string; additionalCwds?: string[] } | undefined;
-  const view = new SessionsView(new SessionsController(), () => {}, {
-    createSession: (input) => { created = input; },
-    newFormContext: () => ({ cwd: "/tmp/api" }),
-  });
-  view.handleInput("n");
+  const { view, created } = openNewForm();
   for (const repo of ["/tmp/web", "/tmp/shared", "/tmp/docs"]) {
     view.handleInput("\u0012");
     for (const char of repo) view.handleInput(char);
   }
   view.handleInput("\u0019");
 
-  assert.deepEqual(created, { cwd: "/tmp/api", group: "api", additionalCwds: ["/tmp/web", "/tmp/shared", "/tmp/docs"] });
+  assert.deepEqual(created(), { cwd: "/tmp/api", group: "api", additionalCwds: ["/tmp/web", "/tmp/shared", "/tmp/docs"] });
 });
 
 test("new form remove shortcut removes focused extra repo and omits blank rows", () => {
-  let created: { cwd: string; group: string; additionalCwds?: string[] } | undefined;
-  const view = new SessionsView(new SessionsController(), () => {}, {
-    createSession: (input) => { created = input; },
-    newFormContext: () => ({ cwd: "/tmp/api" }),
-  });
-  view.handleInput("n");
+  const { view, created } = openNewForm();
   view.handleInput("\u0012");
   for (const char of "/tmp/web") view.handleInput(char);
   view.handleInput("\u0012");
   view.handleInput("\u0018");
   view.handleInput("\u0019");
 
-  assert.deepEqual(created, { cwd: "/tmp/api", group: "api", additionalCwds: ["/tmp/web"] });
+  assert.deepEqual(created(), { cwd: "/tmp/api", group: "api", additionalCwds: ["/tmp/web"] });
 });
 
 test("new form remove shortcut is a no-op on primary repo", () => {
-  let created: { cwd: string; group: string; additionalCwds?: string[] } | undefined;
-  const view = new SessionsView(new SessionsController(), () => {}, {
-    createSession: (input) => { created = input; },
-    newFormContext: () => ({ cwd: "/tmp/api" }),
-  });
-  view.handleInput("n");
+  const { view, created } = openNewForm();
   view.handleInput("\u0018");
   view.handleInput("\u0019");
 
-  assert.deepEqual(created, { cwd: "/tmp/api", group: "api" });
+  assert.deepEqual(created(), { cwd: "/tmp/api", group: "api" });
 });
 
 test("new form can default to selected session cwd, group, and all additional repos", () => {
@@ -3011,10 +2810,7 @@ test("new form can default to selected session cwd, group, and all additional re
 });
 
 test("new form per-field validation focuses first invalid field on create", () => {
-  const view = new SessionsView(new SessionsController(), () => {}, {
-    newFormContext: () => ({ cwd: "/tmp/api" }),
-  });
-  view.handleInput("n");
+  const { view } = openNewForm();
   for (let i = 0; i < "/tmp/api".length; i += 1) view.handleInput("\u007f");
   view.handleInput("\u0019");
   const invalid = view.render(120).join("\n");
@@ -3025,42 +2821,27 @@ test("new form per-field validation focuses first invalid field on create", () =
 });
 
 test("new form ctrl-n cycles primary cwd suggestions and updates group only", () => {
-  let created: { cwd: string; group: string } | undefined;
-  const view = new SessionsView(new SessionsController(), () => {}, {
-    createSession: (input) => { created = input; },
-    newFormContext: () => ({ cwd: "/tmp/api", knownCwds: ["/tmp/web", "/tmp/api"] }),
-  });
-  view.handleInput("n");
+  const { view, created } = openNewForm(["/tmp/web", "/tmp/api"]);
   view.handleInput("\u000e");
   const rendered = view.render(120).join("\n");
   assert.match(rendered, /\/tmp\/web/);
   assert.match(rendered, /web/);
   view.handleInput("\u0019");
-  assert.deepEqual(created, { cwd: "/tmp/web", group: "web" });
+  assert.deepEqual(created(), { cwd: "/tmp/web", group: "web" });
 });
 
 test("new form ctrl-n cycles cwd suggestions on extra repo fields", () => {
-  let created: { cwd: string; group: string; additionalCwds?: string[] } | undefined;
-  const view = new SessionsView(new SessionsController(), () => {}, {
-    createSession: (input) => { created = input; },
-    newFormContext: () => ({ cwd: "/tmp/api", knownCwds: ["/tmp/api", "/tmp/web"] }),
-  });
-  view.handleInput("n");
+  const { view, created } = openNewForm(["/tmp/api", "/tmp/web"]);
   view.handleInput("\u0012");
   view.handleInput("\u000e");
   view.handleInput("\u000e");
   view.handleInput("\u0019");
 
-  assert.deepEqual(created, { cwd: "/tmp/api", group: "api", additionalCwds: ["/tmp/web"] });
+  assert.deepEqual(created(), { cwd: "/tmp/api", group: "api", additionalCwds: ["/tmp/web"] });
 });
 
 test("new form repo picker selects primary cwd and updates group", () => {
-  let created: { cwd: string; group: string } | undefined;
-  const view = new SessionsView(new SessionsController(), () => {}, {
-    createSession: (input) => { created = input; },
-    newFormContext: () => ({ cwd: "/tmp/api", knownCwds: ["/tmp/api", "/tmp/web-client"] }),
-  });
-  view.handleInput("n");
+  const { view, created } = openNewForm(["/tmp/api", "/tmp/web-client"]);
   view.handleInput("\u000f");
   assert.match(view.render(120).join("\n"), /Recent repos/);
   for (const char of "client") view.handleInput(char);
@@ -3069,46 +2850,33 @@ test("new form repo picker selects primary cwd and updates group", () => {
   assert.match(view.render(120).join("\n"), /web-client/);
   view.handleInput("\u0019");
 
-  assert.deepEqual(created, { cwd: "/tmp/web-client", group: "web-client" });
+  assert.deepEqual(created(), { cwd: "/tmp/web-client", group: "web-client" });
 });
 
 test("new form repo picker selects extra repo without changing group", () => {
-  let created: { cwd: string; group: string; additionalCwds?: string[] } | undefined;
-  const view = new SessionsView(new SessionsController(), () => {}, {
-    createSession: (input) => { created = input; },
-    newFormContext: () => ({ cwd: "/tmp/api", knownCwds: ["/tmp/api", "/tmp/web"] }),
-  });
-  view.handleInput("n");
+  const { view, created } = openNewForm(["/tmp/api", "/tmp/web"]);
   view.handleInput("\u0012");
   view.handleInput("\u000f");
   for (const char of "web") view.handleInput(char);
   view.handleInput("\r");
   view.handleInput("\u0019");
 
-  assert.deepEqual(created, { cwd: "/tmp/api", group: "api", additionalCwds: ["/tmp/web"] });
+  assert.deepEqual(created(), { cwd: "/tmp/api", group: "api", additionalCwds: ["/tmp/web"] });
 });
 
 test("new form repo picker escape preserves form state", () => {
-  let created: { cwd: string; group: string } | undefined;
-  const view = new SessionsView(new SessionsController(), () => {}, {
-    createSession: (input) => { created = input; },
-    newFormContext: () => ({ cwd: "/tmp/api", knownCwds: ["/tmp/api", "/tmp/web"] }),
-  });
-  view.handleInput("n");
+  const { view, created } = openNewForm(["/tmp/api", "/tmp/web"]);
   view.handleInput("\u000f");
   for (const char of "web") view.handleInput(char);
   view.handleInput("\u001b");
   assert.match(view.render(120).join("\n"), /New session/);
   view.handleInput("\u0019");
 
-  assert.deepEqual(created, { cwd: "/tmp/api", group: "api" });
+  assert.deepEqual(created(), { cwd: "/tmp/api", group: "api" });
 });
 
 test("new form repo picker enter with no match stays open", () => {
-  const view = new SessionsView(new SessionsController(), () => {}, {
-    newFormContext: () => ({ cwd: "/tmp/api", knownCwds: ["/tmp/api", "/tmp/web"] }),
-  });
-  view.handleInput("n");
+  const { view } = openNewForm(["/tmp/api", "/tmp/web"]);
   view.handleInput("\u000f");
   for (const char of "zzz") view.handleInput(char);
   view.handleInput("\r");
@@ -3119,10 +2887,7 @@ test("new form repo picker enter with no match stays open", () => {
 });
 
 test("new form ctrl-o outside repo fields is a no-op", () => {
-  const view = new SessionsView(new SessionsController(), () => {}, {
-    newFormContext: () => ({ cwd: "/tmp/api", knownCwds: ["/tmp/api", "/tmp/web"] }),
-  });
-  view.handleInput("n");
+  const { view } = openNewForm(["/tmp/api", "/tmp/web"]);
   view.handleInput("\t");
   view.handleInput("\u000f");
 
@@ -3138,8 +2903,7 @@ function steppingClock(): () => number {
 
 test("delete dialog cancels a confirm typed too soon after opening", () => {
   let deleted: string | undefined;
-  const controller = new SessionsController({ version: 1, sessions: [session("api", "api")] });
-  const view = new SessionsView(controller, () => {}, { now: () => 1_000, deleteSession: (id) => { deleted = id; } });
+  const { view } = viewOf([session("api", "api")], { now: () => 1_000, deleteSession: (id) => { deleted = id; } });
 
   view.handleInput("d");
   view.render(100);
@@ -3154,8 +2918,7 @@ test("delete dialog cancels a confirm typed too soon after opening", () => {
 test("delete dialog cancels on any key that is not an offered choice", () => {
   for (const key of ["x", "w", "s", "D", "\r"]) {
     let deleted: string | undefined;
-    const controller = new SessionsController({ version: 1, sessions: [session("api", "api")] });
-    const view = new SessionsView(controller, () => {}, { now: steppingClock(), deleteSession: (id) => { deleted = id; } });
+    const { view } = viewOf([session("api", "api")], { now: steppingClock(), deleteSession: (id) => { deleted = id; } });
 
     view.handleInput("d");
     view.render(100);
@@ -3169,8 +2932,7 @@ test("delete dialog cancels on any key that is not an offered choice", () => {
 
 test("delete dialog requires confirmation and escape cancels", () => {
   let deleted: string | undefined;
-  const controller = new SessionsController({ version: 1, sessions: [session("api", "api")] });
-  const view = new SessionsView(controller, () => {}, { deleteSession: (id) => { deleted = id; } });
+  const { view } = viewOf([session("api", "api")], { deleteSession: (id) => { deleted = id; } });
 
   view.handleInput("d");
   const rendered = view.render(100).join("\n");
@@ -3227,8 +2989,7 @@ test("delete dialog keeps full delete on d confirmation", () => {
 test("delete dialog does not offer subagent-only cleanup for selected subagent", () => {
   const parent = session("api", "api");
   const child = { ...session("child", "smoke"), kind: "subagent" as const, parentId: parent.id, agentName: "smoke" };
-  const controller = new SessionsController({ version: 1, sessions: [parent, child] });
-  const view = new SessionsView(controller, () => {}, { closeSubagents: () => {}, deleteSession: () => {} });
+  const { controller, view } = viewOf([parent, child], { closeSubagents: () => {}, deleteSession: () => {} });
 
   controller.move(1);
   view.handleInput("d");
@@ -3346,7 +3107,7 @@ test("finish worktree dialog confirms with second w", () => {
 
 test("finish worktree key explains non-worktree sessions", () => {
   let finished: string | undefined;
-  const view = new SessionsView(new SessionsController({ version: 1, sessions: [session("api", "api")] }), () => {}, {
+  const { view } = viewOf([session("api", "api")], {
     finishWorktree: (id) => { finished = id; },
   });
 
@@ -3358,8 +3119,7 @@ test("finish worktree key explains non-worktree sessions", () => {
 
 test("a refused key shows briefly, clears when the selection moves, and keeps footer keycaps tappable", () => {
   let now = 0;
-  const controller = new SessionsController({ version: 1, sessions: [session("api", "api"), session("docs", "docs")] });
-  const view = new SessionsView(controller, () => {}, { terminalRows: () => 24, now: () => now });
+  const { view } = viewOf([session("api", "api"), session("docs", "docs")], { terminalRows: () => 24, now: () => now });
   view.render(100);
 
   view.handleInput("w");
@@ -3382,8 +3142,7 @@ test("a refused key shows briefly, clears when the selection moves, and keeps fo
 });
 
 test("Escape dismisses a showing message before it clears the filter", () => {
-  const controller = new SessionsController({ version: 1, sessions: [session("api", "api"), session("docs", "docs")] });
-  const view = new SessionsView(controller, () => {}, { now: () => 0 });
+  const { controller, view } = viewOf([session("api", "api"), session("docs", "docs")], { now: () => 0 });
   controller.setFilter("api");
   view.render(100);
   view.handleInput("P");
@@ -3401,8 +3160,7 @@ test("delete dialog ignores repeated confirm while async delete is pending", asy
   let calls = 0;
   let finish!: () => void;
   const pending = new Promise<void>((resolve) => { finish = resolve; });
-  const controller = new SessionsController({ version: 1, sessions: [session("api", "api")] });
-  const view = new SessionsView(controller, () => {}, { now: steppingClock(), deleteSession: () => { calls += 1; return pending; } });
+  const { view } = viewOf([session("api", "api")], { now: steppingClock(), deleteSession: () => { calls += 1; return pending; } });
 
   view.handleInput("d");
   view.render(100);
@@ -3416,8 +3174,7 @@ test("delete dialog ignores repeated confirm while async delete is pending", asy
 });
 
 test("delete dialog keeps async errors visible", async () => {
-  const controller = new SessionsController({ version: 1, sessions: [session("api", "api")] });
-  const view = new SessionsView(controller, () => {}, { now: steppingClock(), deleteSession: async () => { throw new Error("delete failed"); } });
+  const { view } = viewOf([session("api", "api")], { now: steppingClock(), deleteSession: async () => { throw new Error("delete failed"); } });
 
   view.handleInput("d");
   view.render(100);
@@ -3438,8 +3195,7 @@ test("controller removeSession keeps neighboring selection", () => {
 
 test("group dialog moves selected session to typed group", () => {
   let moved: { id: string; group: string } | undefined;
-  const controller = new SessionsController({ version: 1, sessions: [session("api", "api")] });
-  const view = new SessionsView(controller, () => {}, { changeGroup: (id, group) => { moved = { id, group }; } });
+  const { view } = viewOf([session("api", "api")], { changeGroup: (id, group) => { moved = { id, group }; } });
 
   view.handleInput("g");
   const rendered = view.render(100).join("\n");
@@ -3455,8 +3211,7 @@ test("group dialog moves selected session to typed group", () => {
 
 test("group dialog validates blank group and escape cancels", () => {
   let moved: { id: string; group: string } | undefined;
-  const controller = new SessionsController({ version: 1, sessions: [session("api", "api")] });
-  const view = new SessionsView(controller, () => {}, { changeGroup: (id, group) => { moved = { id, group }; } });
+  const { view } = viewOf([session("api", "api")], { changeGroup: (id, group) => { moved = { id, group }; } });
 
   view.handleInput("g");
   view.handleInput("\r");
@@ -3516,8 +3271,7 @@ test("group dialog cycles groups from the filtered dashboard", () => {
 
 test("R opens rename form for selected session title", () => {
   let renamed: { id: string; title: string } | undefined;
-  const controller = new SessionsController({ version: 1, sessions: [session("api", "api")] });
-  const view = new SessionsView(controller, () => {}, {
+  const { view } = viewOf([session("api", "api")], {
     renameSession: (id, title) => { renamed = { id, title }; },
   });
 
@@ -3535,8 +3289,7 @@ test("R opens rename form for selected session title", () => {
 
 test("R requires stopped and error sessions to restart before rename", () => {
   for (const status of ["stopped", "error"] as const) {
-    const controller = new SessionsController({ version: 1, sessions: [{ ...session("api", "api"), status }] });
-    const view = new SessionsView(controller, () => {});
+    const { view } = viewOf([{ ...session("api", "api"), status }]);
     view.handleInput("R");
     const rendered = stripAnsi(view.render(100).join("\n"));
     assert.match(rendered, /restart the Pi session before renaming/);
@@ -3546,8 +3299,7 @@ test("R requires stopped and error sessions to restart before rename", () => {
 
 test("narrow rename form keeps a long title and cursor visible", () => {
   const title = "Market Snapshot Workflow Review and Export";
-  const controller = new SessionsController({ version: 1, sessions: [session("market", title)] });
-  const view = new SessionsView(controller, () => {}, { renameSession: () => {} });
+  const { view } = viewOf([session("market", title)], { renameSession: () => {} });
 
   view.handleInput("R");
   const rendered = view.render(42);
@@ -3561,8 +3313,7 @@ test("narrow rename form keeps a long title and cursor visible", () => {
 
 test("rename form supports cursor movement and mid-line editing", () => {
   let renamed: { id: string; title: string } | undefined;
-  const controller = new SessionsController({ version: 1, sessions: [session("api", "api")] });
-  const view = new SessionsView(controller, () => {}, { renameSession: (id, title) => { renamed = { id, title }; } });
+  const { view } = viewOf([session("api", "api")], { renameSession: (id, title) => { renamed = { id, title }; } });
 
   view.handleInput("R");
   view.handleInput("\u001b[D");
@@ -3575,8 +3326,7 @@ test("rename form supports cursor movement and mid-line editing", () => {
 
 test("rename form supports word movement and word backspace", () => {
   let renamed: { id: string; title: string } | undefined;
-  const controller = new SessionsController({ version: 1, sessions: [session("api", "alpha beta gamma")] });
-  const view = new SessionsView(controller, () => {}, { renameSession: (id, title) => { renamed = { id, title }; } });
+  const { view } = viewOf([session("api", "alpha beta gamma")], { renameSession: (id, title) => { renamed = { id, title }; } });
 
   view.handleInput("R");
   view.handleInput("\u001b[1;5D");
@@ -3588,8 +3338,7 @@ test("rename form supports word movement and word backspace", () => {
 
 test("rename form validates blank title", () => {
   let renamed: { id: string; title: string } | undefined;
-  const controller = new SessionsController({ version: 1, sessions: [session("api", "api")] });
-  const view = new SessionsView(controller, () => {}, { renameSession: (id, title) => { renamed = { id, title }; } });
+  const { view } = viewOf([session("api", "api")], { renameSession: (id, title) => { renamed = { id, title }; } });
 
   view.handleInput("R");
   for (let i = 0; i < "api".length; i += 1) view.handleInput("\u007f");
@@ -3626,7 +3375,7 @@ test("custom dashboard shortcut blocks subagent stopped and error rows", () => {
 
   for (let i = 0; i < blockedSessions.length; i += 1) {
     let called = false;
-    const view = new SessionsView(new SessionsController({ version: 1, sessions: [blockedSessions[i]!] }), () => {}, {
+    const { view } = viewOf([blockedSessions[i]!], {
       dashboardShortcuts: [{ key: "C-n", send: "/session-name-refresh" }],
       runDashboardShortcut: () => { called = true; },
     });
@@ -3638,7 +3387,7 @@ test("custom dashboard shortcut blocks subagent stopped and error rows", () => {
 
 test("custom dashboard shortcuts only run in normal mode", () => {
   let called = false;
-  const view = new SessionsView(new SessionsController({ version: 1, sessions: [session("api", "api")] }), () => {}, {
+  const { view } = viewOf([session("api", "api")], {
     dashboardShortcuts: [{ key: "C-n", send: "/session-name-refresh" }],
     runDashboardShortcut: () => { called = true; },
   });
@@ -3650,7 +3399,7 @@ test("custom dashboard shortcuts only run in normal mode", () => {
 });
 
 test("custom dashboard shortcut reports unavailable without a transport action", () => {
-  const view = new SessionsView(new SessionsController({ version: 1, sessions: [session("api", "api")] }), () => {}, {
+  const { view } = viewOf([session("api", "api")], {
     dashboardShortcuts: [{ key: "C-n", send: "/session-name-refresh" }],
   });
 
@@ -3667,7 +3416,7 @@ const messageActions = {
 test("p opens a reply editor and submits message to selected live session", async () => {
   const sent: unknown[] = [];
   let now = 100;
-  const view = new SessionsView(new SessionsController({ version: 1, sessions: [readySession("api", "api")] }), () => {}, {
+  const { view } = viewOf([readySession("api", "api")], {
     ...messageActions,
     sendMessage: async (target, message, delivery) => { sent.push({ target, message, delivery }); },
     now: () => now,
@@ -3715,7 +3464,7 @@ test("reply editor keeps input, recipient and controls visible in narrow themed 
 
 test("reply editor validates blank message and escape leaves focus", async () => {
   const sent: string[] = [];
-  const view = new SessionsView(new SessionsController({ version: 1, sessions: [readySession("api", "api")] }), () => {}, {
+  const { view } = viewOf([readySession("api", "api")], {
     ...messageActions,
     sendMessage: (_target, message) => { sent.push(message); },
   });
@@ -3740,7 +3489,7 @@ test("send shortcut blocks subagent stopped and error rows", () => {
 
   for (let i = 0; i < blockedSessions.length; i += 1) {
     let called = false;
-    const view = new SessionsView(new SessionsController({ version: 1, sessions: [blockedSessions[i]!] }), () => {}, {
+    const { view } = viewOf([blockedSessions[i]!], {
       sendMessage: () => { called = true; },
     });
     view.handleInput("p");
@@ -3751,7 +3500,7 @@ test("send shortcut blocks subagent stopped and error rows", () => {
 
 test("send shortcut allows all live statuses with a ready bridge", async () => {
   for (const status of ["starting", "running", "waiting", "idle"] as const) {
-    const view = new SessionsView(new SessionsController({ version: 1, sessions: [{ ...readySession(status, status), status }] }), () => {}, {
+    const { view } = viewOf([{ ...readySession(status, status), status }], {
       ...messageActions,
       sendMessage: () => {},
     });
@@ -3762,7 +3511,7 @@ test("send shortcut allows all live statuses with a ready bridge", async () => {
 });
 
 test("send shortcut reports unavailable without a transport action", () => {
-  const view = new SessionsView(new SessionsController({ version: 1, sessions: [session("api", "api")] }), () => {});
+  const { view } = viewOf([session("api", "api")]);
 
   view.handleInput("p");
 
@@ -3809,7 +3558,7 @@ test("busy reply exposes steer and queue while preserving text and bounded layou
   for (const queue of [false, true]) {
     const sent: unknown[] = [];
     // Pi's busy state, not the dashboard's waiting label, controls delivery choices.
-    const view = new SessionsView(new SessionsController({ version: 1, sessions: [{ ...readySession("api", "api"), status: "waiting" }] }), () => {}, {
+    const { view } = viewOf([{ ...readySession("api", "api"), status: "waiting" }], {
       interactionTarget,
       loadInteractionState: async () => ({ questionProtocol: false, pending: [], messageDelivery: "busy" }),
       sendMessage: (target, message, delivery) => { sent.push({ target, message, delivery }); },
@@ -3843,7 +3592,7 @@ test("send requires a message-capable bridge and rejects a replaced Pi instance"
   let capable = false;
   let now = 0;
   let sends = 0;
-  const view = new SessionsView(new SessionsController({ version: 1, sessions: [selected] }), () => {}, {
+  const { view } = viewOf([selected], {
     interactionTarget,
     loadInteractionState: async () => ({ questionProtocol: false, pending: [], ...(capable ? { messageDelivery: "idle" as const } : {}) }),
     sendMessage: () => { sends++; }, now: () => now,
@@ -3862,7 +3611,7 @@ test("send requires a message-capable bridge and rejects a replaced Pi instance"
 });
 
 test("reply action errors show on the card", async () => {
-  const view = new SessionsView(new SessionsController({ version: 1, sessions: [readySession("api", "api")] }), () => {}, {
+  const { view } = viewOf([readySession("api", "api")], {
     ...messageActions,
     sendMessage: async () => { throw new Error("send failed"); },
   });
@@ -3877,8 +3626,7 @@ test("reply action errors show on the card", async () => {
 });
 
 test("e remains a rename alias", () => {
-  const controller = new SessionsController({ version: 1, sessions: [session("api", "api")] });
-  const view = new SessionsView(controller, () => {}, { renameSession: () => {} });
+  const { view } = viewOf([session("api", "api")], { renameSession: () => {} });
 
   view.handleInput("e");
 
@@ -3887,8 +3635,7 @@ test("e remains a rename alias", () => {
 
 test("group rename dialog renames selected session current group", () => {
   let renamed: { from: string; to: string } | undefined;
-  const controller = new SessionsController({ version: 1, sessions: [{ ...session("api", "api"), group: "backend" }, { ...session("docs", "docs"), group: "backend" }] });
-  const view = new SessionsView(controller, () => {}, { renameGroup: (from, to) => { renamed = { from, to }; } });
+  const { view } = viewOf([{ ...session("api", "api"), group: "backend" }, { ...session("docs", "docs"), group: "backend" }], { renameGroup: (from, to) => { renamed = { from, to }; } });
 
   view.handleInput("G");
   const rendered = view.render(100).join("\n");
@@ -3905,8 +3652,7 @@ test("group rename dialog renames selected session current group", () => {
 
 test("group rename dialog validates blank group", () => {
   let renamed: { from: string; to: string } | undefined;
-  const controller = new SessionsController({ version: 1, sessions: [{ ...session("api", "api"), group: "backend" }] });
-  const view = new SessionsView(controller, () => {}, { renameGroup: (from, to) => { renamed = { from, to }; } });
+  const { view } = viewOf([{ ...session("api", "api"), group: "backend" }], { renameGroup: (from, to) => { renamed = { from, to }; } });
 
   view.handleInput("G");
   for (let i = 0; i < "backend".length; i += 1) view.handleInput("\u007f");
@@ -3927,8 +3673,7 @@ test("Shift+F opens the fork form and submits compact mode", () => {
 });
 
 test("fork dialog reports async action errors", async () => {
-  const controller = new SessionsController({ version: 1, sessions: [session("api", "api")] });
-  const view = new SessionsView(controller, () => {}, { forkSession: async () => { throw new Error("history is not saved yet"); } });
+  const { view } = viewOf([session("api", "api")], { forkSession: async () => { throw new Error("history is not saved yet"); } });
   view.handleInput("f");
   view.handleInput("\r");
   await new Promise((resolve) => setImmediate(resolve));
@@ -3937,8 +3682,7 @@ test("fork dialog reports async action errors", async () => {
 
 test("fork dialog blocks other registry writes while async action is pending", () => {
   let resolveFork: (() => void) | undefined;
-  const controller = new SessionsController({ version: 1, sessions: [session("api", "api")] });
-  const view = new SessionsView(controller, () => {}, { forkSession: () => new Promise<void>((resolve) => { resolveFork = resolve; }) });
+  const { controller, view } = viewOf([session("api", "api")], { forkSession: () => new Promise<void>((resolve) => { resolveFork = resolve; }) });
   view.handleInput("f");
   view.handleInput("\r");
   view.handleInput("a");
@@ -4183,8 +3927,7 @@ test("setTheme updates rendered ANSI without changing visible width", () => {
 test("restart requires confirmation and supports new conversation", () => {
   const restarted: string[] = [];
   const fresh: string[] = [];
-  const controller = new SessionsController({ version: 1, sessions: [session("api", "api")] });
-  const view = new SessionsView(controller, () => {}, { restart: (id) => restarted.push(id), restartNew: (id) => fresh.push(id) });
+  const { view } = viewOf([session("api", "api")], { restart: (id) => restarted.push(id), restartNew: (id) => fresh.push(id) });
   view.handleInput("r");
   const rendered = view.render(100).join("\n");
   assert.match(rendered, /Restart session/);
@@ -4204,8 +3947,7 @@ test("restart requires confirmation and supports new conversation", () => {
 
 test("restart dialog stays open until answered", () => {
   let now = 100;
-  const controller = new SessionsController({ version: 1, sessions: [session("api", "api")] });
-  const view = new SessionsView(controller, () => {}, { now: () => now, restart: () => {} });
+  const { view } = viewOf([session("api", "api")], { now: () => now, restart: () => {} });
   view.handleInput("r");
   now = 2_200;
   assert.match(view.render(100).join("\n"), /Restart session/);
@@ -4213,8 +3955,7 @@ test("restart dialog stays open until answered", () => {
 
 test("restart dialog supports restart all", () => {
   let restartedAll = false;
-  const controller = new SessionsController({ version: 1, sessions: [session("api", "api"), session("docs", "docs")] });
-  const view = new SessionsView(controller, () => {}, { restart: () => {}, restartAll: () => { restartedAll = true; } });
+  const { view } = viewOf([session("api", "api"), session("docs", "docs")], { restart: () => {}, restartAll: () => { restartedAll = true; } });
 
   view.handleInput("r");
   view.render(100);
@@ -4226,8 +3967,7 @@ test("restart dialog supports restart all", () => {
 
 test("escape cancels pending restart", () => {
   const restarted: string[] = [];
-  const controller = new SessionsController({ version: 1, sessions: [session("api", "api")] });
-  const view = new SessionsView(controller, () => {}, { restart: (id) => restarted.push(id), now: () => 100 });
+  const { view } = viewOf([session("api", "api")], { restart: (id) => restarted.push(id), now: () => 100 });
   view.handleInput("r");
   view.handleInput("\u001b");
   view.handleInput("r");
@@ -4236,8 +3976,7 @@ test("escape cancels pending restart", () => {
 
 test("escape clearing filter also cancels hidden pending restart", () => {
   const restarted: string[] = [];
-  const controller = new SessionsController({ version: 1, sessions: [session("api", "api")] });
-  const view = new SessionsView(controller, () => {}, { restart: (id) => restarted.push(id), now: () => 100 });
+  const { view } = viewOf([session("api", "api")], { restart: (id) => restarted.push(id), now: () => 100 });
   view.handleInput("/");
   view.handleInput("a");
   view.handleInput("\r");
@@ -4250,8 +3989,7 @@ test("escape clearing filter also cancels hidden pending restart", () => {
 test("restart confirmation ignores non-confirmation keys", () => {
   const restarted: string[] = [];
   const switched: string[] = [];
-  const controller = new SessionsController({ version: 1, sessions: [session("api", "api")] });
-  const view = new SessionsView(controller, () => {}, {
+  const { view } = viewOf([session("api", "api")], {
     restart: (id) => restarted.push(id),
     switchInsideTmux: (tmuxSession) => { switched.push(tmuxSession); },
     now: () => 100,
@@ -4275,8 +4013,7 @@ test("restart confirmation ignores non-confirmation keys", () => {
 
 test("zero-match filter blocks selected actions", () => {
   const restarted: string[] = [];
-  const controller = new SessionsController({ version: 1, sessions: [session("api", "api")] });
-  const view = new SessionsView(controller, () => {}, { restart: (id) => restarted.push(id) });
+  const { view } = viewOf([session("api", "api")], { restart: (id) => restarted.push(id) });
   view.handleInput("/");
   for (const char of "zzz") view.handleInput(char);
   assert.match(view.render(100).join("\n"), /No sessions match/);
@@ -4288,8 +4025,7 @@ test("zero-match filter blocks selected actions", () => {
 
 test("filter matching ignores parent cwd directories for action selection", () => {
   const restarted: string[] = [];
-  const controller = new SessionsController({ version: 1, sessions: [{ ...session("api", "api"), cwd: "/tmp/hidden-parent/api" }] });
-  const view = new SessionsView(controller, () => {}, { restart: (id) => restarted.push(id) });
+  const { view } = viewOf([{ ...session("api", "api"), cwd: "/tmp/hidden-parent/api" }], { restart: (id) => restarted.push(id) });
   view.handleInput("/");
   for (const char of "hidden") view.handleInput(char);
   assert.match(view.render(100).join("\n"), /No sessions match/);
@@ -4299,21 +4035,14 @@ test("filter matching ignores parent cwd directories for action selection", () =
   assert.deepEqual(restarted, []);
 });
 
-test("starting no-match filter clears stale attach flash", () => {
-  const oldTmux = process.env.TMUX;
-  process.env.TMUX = "/tmp/tmux";
-  try {
-    const controller = new SessionsController({ version: 1, sessions: [session("api", "api")] });
-    const view = new SessionsView(controller, () => {}, { switchInsideTmux: () => {} });
-    view.handleInput("\r");
-    assert.match(view.render(100).join("\n"), /switch-client/);
-    view.handleInput("/");
-    for (const char of "zzz") view.handleInput(char);
-    assert.doesNotMatch(view.render(100).join("\n"), /switch-client/);
-  } finally {
-    if (oldTmux === undefined) delete process.env.TMUX;
-    else process.env.TMUX = oldTmux;
-  }
+test("starting no-match filter clears stale attach flash", (t) => {
+  insideTmux(t);
+  const { view } = viewOf([session("api", "api")], { switchInsideTmux: () => {} });
+  view.handleInput("\r");
+  assert.match(view.render(100).join("\n"), /switch-client/);
+  view.handleInput("/");
+  for (const char of "zzz") view.handleInput(char);
+  assert.doesNotMatch(view.render(100).join("\n"), /switch-client/);
 });
 
 test("attention band locates the exact request without hijacking Enter or selected-row acknowledgement", async () => {
@@ -4365,8 +4094,7 @@ test("attention band locates the exact request without hijacking Enter or select
 
 test("command palette toggles the persisted attention bell without adding a binding", async () => {
   let enabled = false;
-  const controller = new SessionsController({ version: 1, sessions: [session("api", "api")] });
-  const view = new SessionsView(controller, () => {}, {
+  const { view } = viewOf([session("api", "api")], {
     terminalRows: () => 30,
     attentionDelivery: {
       attentionBellEnabled: () => enabled,
@@ -4386,7 +4114,7 @@ test("command palette toggles the persisted attention bell without adding a bind
 
 test("attention bell write failure keeps the effective value unchanged", async () => {
   let enabled = false;
-  const view = new SessionsView(new SessionsController({ version: 1, sessions: [session("api", "api")] }), () => {}, {
+  const { view } = viewOf([session("api", "api")], {
     terminalRows: () => 30,
     attentionDelivery: {
       attentionBellEnabled: () => enabled,
@@ -4403,8 +4131,7 @@ test("attention bell write failure keeps the effective value unchanged", async (
 });
 
 test("colon opens the bottom command ledger and Escape returns to the cockpit", () => {
-  const controller = new SessionsController({ version: 1, sessions: [session("api", "api")] });
-  const view = new SessionsView(controller, () => {}, { terminalRows: () => 30 });
+  const { view } = viewOf([session("api", "api")], { terminalRows: () => 30 });
 
   view.render(100);
   view.handleInput(":");
@@ -4420,7 +4147,7 @@ test("colon opens the bottom command ledger and Escape returns to the cockpit", 
 test("command palette stays bounded and never executes hidden rows at short heights", () => {
   for (const height of [3, 4, 5]) {
     let opened = 0;
-    const view = new SessionsView(new SessionsController({ version: 1, sessions: [session("api", "api")] }), () => {}, {
+    const { view } = viewOf([session("api", "api")], {
       attachOutsideTmux: () => { opened += 1; },
       terminalRows: () => height,
     });
@@ -4435,7 +4162,7 @@ test("command palette stays bounded and never executes hidden rows at short heig
   }
 
   for (const height of [6, 7, 8, 9]) {
-    const view = new SessionsView(new SessionsController({ version: 1, sessions: [session("api", "api")] }), () => {}, {
+    const { view } = viewOf([session("api", "api")], {
       attachOutsideTmux: () => {},
       terminalRows: () => height,
     });
@@ -4486,8 +4213,7 @@ test("palette session results follow cockpit order before hidden rows", () => {
 });
 
 test("palette mouse clicks execute items and outside clicks close without leaking", () => {
-  const controller = new SessionsController({ version: 1, sessions: [session("api", "api"), session("docs", "docs")] });
-  const view = new SessionsView(controller, () => {}, { terminalRows: () => 30 });
+  const { controller, view } = viewOf([session("api", "api"), session("docs", "docs")], { terminalRows: () => 30 });
 
   view.render(100);
   view.handleInput(":");
@@ -4551,8 +4277,7 @@ test("palette reveals an older collapsed Archived result from the workflow board
 });
 
 test("palette action target cannot drift when selection changes", () => {
-  const controller = new SessionsController({ version: 1, sessions: [session("api", "api"), session("docs", "docs")] });
-  const view = new SessionsView(controller, () => {}, { terminalRows: () => 30 });
+  const { controller, view } = viewOf([session("api", "api"), session("docs", "docs")], { terminalRows: () => 30 });
 
   view.render(100);
   view.handleInput(":");
@@ -4569,7 +4294,7 @@ test("palette action target cannot drift when selection changes", () => {
 test("palette shows blocked actions with reasons and does not execute them", () => {
   const child = { ...session("child", "child"), kind: "subagent" as const, parentId: "owner", agentName: "worker" };
   let archived = false;
-  const view = new SessionsView(new SessionsController({ version: 1, sessions: [child] }), () => {}, {
+  const { view } = viewOf([child], {
     archiveSession: () => { archived = true; },
     terminalRows: () => 30,
   });
@@ -4586,7 +4311,7 @@ test("palette shows blocked actions with reasons and does not execute them", () 
 
 test("palette and direct configured keys execute dashboard shortcuts", async () => {
   const sent: string[] = [];
-  const view = new SessionsView(new SessionsController({ version: 1, sessions: [readySession("api", "api")] }), () => {}, {
+  const { view } = viewOf([readySession("api", "api")], {
     interactionTarget,
     loadInteractionState: async () => ({ questionProtocol: false, pending: [] }),
     dashboardShortcuts: [{ key: "C-x", label: "Summarize", send: "/summary" }, { key: "z", label: "Verify", send: "/verify" }],
@@ -4628,8 +4353,7 @@ test("palette exposes named status filters and direct Help", () => {
 
 test("resize below the minimum width clears stale workspace hit targets", () => {
   const switched: string[] = [];
-  const controller = new SessionsController({ version: 1, sessions: [session("api", "api")] });
-  const view = new SessionsView(controller, () => {}, {
+  const { view } = viewOf([session("api", "api")], {
     switchInsideTmux: (tmuxSession) => { switched.push(tmuxSession); },
   });
   const wide = view.render(120);
@@ -4652,8 +4376,7 @@ test("colon is inert below the minimum dashboard width", () => {
 test("A opens a target-bound Archive chooser where d, x and a archive without falling through and Esc changes nothing", () => {
   const events: string[] = [];
   const api = { ...session("api", "Project API"), status: "waiting" as const, piSessionId: "pi-api" };
-  const controller = new SessionsController({ version: 1, sessions: [api] });
-  const view = new SessionsView(controller, () => {}, {
+  const { view } = viewOf([api], {
     archiveSession: (id, closure, expected) => { events.push(`archive:${id}:${closure ?? "only"}:${expected.piSessionId}`); },
     deleteSession: (id) => { events.push(`delete:${id}`); },
     acknowledgeSession: (id) => { events.push(`ack:${id}`); },
@@ -4684,7 +4407,7 @@ test("A opens a target-bound Archive chooser where d, x and a archive without fa
 
 test("C is not a session command while c still toggles Conversation", () => {
   const events: string[] = [];
-  const view = new SessionsView(new SessionsController({ version: 1, sessions: [{ ...session("api", "api"), status: "running" as const }] }), () => {}, {
+  const { view } = viewOf([{ ...session("api", "api"), status: "running" as const }], {
     archiveSession: () => { events.push("archive"); },
     restoreSession: () => { events.push("restore"); },
   });
@@ -4698,7 +4421,7 @@ test("C is not a session command while c still toggles Conversation", () => {
 test("palette and workspace Archive rows open the same target-bound chooser", () => {
   const events: string[] = [];
   const api = { ...session("api", "api"), status: "idle" as const, piSessionId: "pi-api" };
-  const view = new SessionsView(new SessionsController({ version: 1, sessions: [api] }), () => {}, {
+  const { view } = viewOf([api], {
     archiveSession: (id, closure, expected) => { events.push(`archive:${id}:${closure ?? "only"}:${expected.piSessionId}`); },
     terminalRows: () => 30,
   });
@@ -4726,8 +4449,7 @@ test("a stale Archive chooser refuses replaced or vanished targets for every cho
     const events: string[] = [];
     const api = { ...session("api", "api"), status: "waiting" as const, piSessionId: "pi-old" };
     const web = { ...session("web", "web"), status: "waiting" as const, piSessionId: "pi-web" };
-    const controller = new SessionsController({ version: 1, sessions: [api, web] });
-    const view = new SessionsView(controller, () => {}, {
+    const { controller, view } = viewOf([api, web], {
       archiveSession: (id, closure) => { events.push(`archive:${id}:${closure ?? "only"}`); },
       deleteSession: (id) => { events.push(`delete:${id}`); },
       acknowledgeSession: (id) => { events.push(`ack:${id}`); },
@@ -4751,7 +4473,7 @@ test("a stale Archive chooser refuses replaced or vanished targets for every cho
 test("archived open parents record an outcome through A while Archive only stays a no-op", () => {
   const events: string[] = [];
   const archived = { ...session("old", "old"), bucket: "archived" as const, bucketChangedAt: 10, piSessionId: "pi-old" };
-  const view = new SessionsView(new SessionsController({ version: 1, sessions: [archived] }), () => {}, {
+  const { view } = viewOf([archived], {
     archiveSession: (id, closure, expected) => { events.push(`archive:${id}:${closure ?? "only"}:${expected.piSessionId}`); },
   });
 
@@ -4769,8 +4491,7 @@ test("closed parents reopen only through U, block A and B, and children cannot a
   const closed = { ...session("done", "done"), status: "stopped" as const, closure: "done" as const, bucket: "archived" as const, bucketChangedAt: 10 };
   const parent = { ...session("parent", "parent"), status: "running" as const };
   const child = { ...session("child", "child"), status: "running" as const, kind: "subagent" as const, parentId: "parent", agentName: "scout" };
-  const controller = new SessionsController({ version: 1, sessions: [parent, child, closed] });
-  const view = new SessionsView(controller, () => {}, {
+  const { controller, view } = viewOf([parent, child, closed], {
     archiveSession: (id) => { events.push(`archive:${id}`); },
     restoreSession: (id) => { events.push(`restore:${id}`); },
     backlogSession: (id) => { events.push(`backlog:${id}`); },
@@ -4800,31 +4521,24 @@ function requestSession(id: string, lastActivityAt: number): ManagedSession {
     context: { version: 1, updatedAt: 2, attention: { requestId: `req-${id}`, kind: "blocked", text: "Need input" } } } as ManagedSession;
 }
 
-test("openNextRequest opens the top request other than the origin through the Enter path", async () => {
-  const oldTmux = process.env.TMUX;
-  process.env.TMUX = "/tmp/tmux";
-  try {
-    const events: string[] = [];
-    const controller = new SessionsController({ version: 1, sessions: [session("plain", "plain"), requestSession("a", 30), requestSession("b", 20), requestSession("c", 10)] });
-    const view = new SessionsView(controller, () => {}, {
-      switchInsideTmux: (tmuxSession) => { events.push(`switch:${tmuxSession}`); },
-      acknowledgeSession: (id, requestId) => { events.push(`ack:${id}:${requestId}`); },
-    });
+test("openNextRequest opens the top request other than the origin through the Enter path", async (t) => {
+  insideTmux(t);
+  const events: string[] = [];
+  const { controller, view } = viewOf([session("plain", "plain"), requestSession("a", 30), requestSession("b", 20), requestSession("c", 10)], {
+    switchInsideTmux: (tmuxSession) => { events.push(`switch:${tmuxSession}`); },
+    acknowledgeSession: (id, requestId) => { events.push(`ack:${id}:${requestId}`); },
+  });
 
-    assert.equal(view.openNextRequest("pi-agent-hub-a"), true);
-    await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(view.openNextRequest("pi-agent-hub-a"), true);
+  await new Promise((resolve) => setImmediate(resolve));
 
-    assert.equal(controller.selected()?.id, "b");
-    assert.deepEqual(events, ["ack:b:req-b", "switch:pi-agent-hub-b"]);
-  } finally {
-    if (oldTmux === undefined) delete process.env.TMUX;
-    else process.env.TMUX = oldTmux;
-  }
+  assert.equal(controller.selected()?.id, "b");
+  assert.deepEqual(events, ["ack:b:req-b", "switch:pi-agent-hub-b"]);
 });
 
 test("openNextRequest stays on the dashboard when nothing else needs you", () => {
   const events: string[] = [];
-  const view = new SessionsView(new SessionsController({ version: 1, sessions: [session("plain", "plain"), requestSession("a", 30)] }), () => {}, {
+  const { view } = viewOf([session("plain", "plain"), requestSession("a", 30)], {
     switchInsideTmux: (tmuxSession) => { events.push(`switch:${tmuxSession}`); },
     acknowledgeSession: (id) => { events.push(`ack:${id}`); },
   });
@@ -4836,8 +4550,7 @@ test("openNextRequest stays on the dashboard when nothing else needs you", () =>
 
 test("] cycles visible request rows without opening or acknowledging", () => {
   const events: string[] = [];
-  const controller = new SessionsController({ version: 1, sessions: [session("plain", "plain"), requestSession("a", 30), requestSession("b", 20)] });
-  const view = new SessionsView(controller, () => {}, {
+  const { controller, view } = viewOf([session("plain", "plain"), requestSession("a", 30), requestSession("b", 20)], {
     switchInsideTmux: (tmuxSession) => { events.push(`switch:${tmuxSession}`); },
     acknowledgeSession: (id) => { events.push(`ack:${id}`); },
   });
@@ -4855,8 +4568,7 @@ test("] cycles visible request rows without opening or acknowledging", () => {
 
 test("] visits blockers before a newer ready handoff", () => {
   const ready = { ...requestSession("ready", 40), context: { version: 1, updatedAt: 2, attention: { requestId: "req-ready", kind: "ready", text: "Done" } } } as ManagedSession;
-  const controller = new SessionsController({ version: 1, sessions: [session("plain", "plain"), ready, requestSession("a", 30)] });
-  const view = new SessionsView(controller, () => {}, {});
+  const { controller, view } = viewOf([session("plain", "plain"), ready, requestSession("a", 30)], {});
   view.render(120);
   controller.selectSession("plain");
 
@@ -4867,8 +4579,7 @@ test("] visits blockers before a newer ready handoff", () => {
 });
 
 test("] keeps the filter and reports when no request row is visible", () => {
-  const controller = new SessionsController({ version: 1, sessions: [session("plain", "plain"), requestSession("a", 30)] });
-  const view = new SessionsView(controller, () => {}, {});
+  const { controller, view } = viewOf([session("plain", "plain"), requestSession("a", 30)], {});
   controller.setFilter("plain");
   view.render(120);
 
@@ -4917,8 +4628,7 @@ test("visible unselected runners and synthetic selections do not request animati
   const idle = session("idle", "idle");
   const running = { ...session("busy", "busy"), status: "running" as const };
   const starting = { ...session("starting", "starting"), status: "starting" as const };
-  const controller = new SessionsController({ version: 1, sessions: [idle, running, starting] });
-  const view = new SessionsView(controller, () => {});
+  const { controller, view } = viewOf([idle, running, starting]);
   controller.selectSession("idle");
   const rendered = view.render(120);
   assert.ok(rendered.some(line => stripAnsi(line).includes("busy")));
@@ -4943,15 +4653,14 @@ function tapFooterKey(view: SessionsView, lines: string[], key: string): void {
 }
 
 test("phone footer taps follow the same dashboard key paths", () => {
-  const view = new SessionsView(new SessionsController({ version: 1, sessions: manyViewSessions(3) }), () => {}, { terminalRows: () => 22, now: () => 0 });
+  const { view } = viewOf(manyViewSessions(3), { terminalRows: () => 22, now: () => 0 });
   tapFooterKey(view, view.render(60), "?");
   assert.match(stripAnsi(view.render(60).join("\n")), /Session actions/);
 });
 
 test("phone coaching Next footer tap selects the next request without opening or acknowledging", () => {
   const events: string[] = [];
-  const controller = new SessionsController({ version: 1, sessions: [requestSession("a", 30), requestSession("b", 20)] });
-  const view = new SessionsView(controller, () => {}, {
+  const { controller, view } = viewOf([requestSession("a", 30), requestSession("b", 20)], {
     terminalRows: () => 22,
     initialViewState: { grouping: "project", cockpitOnboarding: { cohort: "new", phase: "learning" } },
     switchInsideTmux: (id) => { events.push(`switch:${id}`); },
@@ -4965,13 +4674,13 @@ test("phone coaching Next footer tap selects the next request without opening or
 });
 
 test("phone dashboards render down to 30 columns", () => {
-  const view = new SessionsView(new SessionsController({ version: 1, sessions: manyViewSessions(3) }), () => {}, { terminalRows: () => 20 });
+  const { view } = viewOf(manyViewSessions(3), { terminalRows: () => 20 });
   assert.match(stripAnsi(view.render(30).join("\n")), /session-0/);
   assert.match(stripAnsi(view.render(29).join("\n")), /pane too narrow/);
 });
 
 test("messages lead a frameless phone footer and its keycaps stay tappable", () => {
-  const view = new SessionsView(new SessionsController({ version: 1, sessions: manyViewSessions(2) }), () => {}, { terminalRows: () => 20 });
+  const { view } = viewOf(manyViewSessions(2), { terminalRows: () => 20 });
   view.handleInput("P");
   const lines = view.render(44);
   assert.equal(lines.length, 20);
@@ -4983,7 +4692,7 @@ test("messages lead a frameless phone footer and its keycaps stay tappable", () 
 });
 
 test("hidden pins leave pin mode so phones can open the workspace", () => {
-  const view = new SessionsView(new SessionsController({ version: 1, sessions: manyViewSessions(2) }), () => {}, {
+  const { view } = viewOf(manyViewSessions(2), {
     terminalRows: () => 20,
     sidePaneState: () => ({ slots: ["s0", undefined, undefined, undefined], capacity: 0, constrained: true, hidden: true, splitPercent: 50 }),
   });
@@ -5120,42 +4829,36 @@ test("o toggles follow view and explains each refusal", () => {
   assert.deepEqual([...pinned.events, ...narrow.events, ...stopped.events], []);
 });
 
-test("Enter types into the follow pane on live rows, restarts stopped rows, and Open stays full screen", async () => {
-  const oldTmux = process.env.TMUX;
-  process.env.TMUX = "/tmp/tmux";
-  try {
-    const waiting = { ...session("api", "api"), status: "waiting" as const,
-      context: { version: 1 as const, updatedAt: 2, attention: { requestId: "question-1", kind: "question" as const, text: "Choose release" } } };
-    const off = { ...session("off", "off"), status: "stopped" as const };
-    const { controller, view, events } = followView({ sessions: [waiting, off] });
-    controller.selectSession("api");
-    view.handleInput("\r");
-    await new Promise((resolve) => setImmediate(resolve));
-    assert.deepEqual(events, ["focus-follow:api"]);
-    assert.doesNotMatch(stripAnsi(view.render(130).join("\n")), /Open in Pi\s+Enter/, "Enter belongs to the follow pane while following");
+test("Enter types into the follow pane on live rows, restarts stopped rows, and Open stays full screen", async (t) => {
+  insideTmux(t);
+  const waiting = { ...session("api", "api"), status: "waiting" as const,
+    context: { version: 1 as const, updatedAt: 2, attention: { requestId: "question-1", kind: "question" as const, text: "Choose release" } } };
+  const off = { ...session("off", "off"), status: "stopped" as const };
+  const { controller, view, events } = followView({ sessions: [waiting, off] });
+  controller.selectSession("api");
+  view.handleInput("\r");
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(events, ["focus-follow:api"]);
+  assert.doesNotMatch(stripAnsi(view.render(130).join("\n")), /Open in Pi\s+Enter/, "Enter belongs to the follow pane while following");
 
-    events.length = 0;
-    view.handleInput(":");
-    for (const char of "open in pi") view.handleInput(char);
-    view.handleInput("\r");
-    await new Promise((resolve) => setImmediate(resolve));
-    assert.deepEqual(events, ["ack:api", "switch:pi-agent-hub-api"], "palette Open goes full screen, never into the follow pane");
+  events.length = 0;
+  view.handleInput(":");
+  for (const char of "open in pi") view.handleInput(char);
+  view.handleInput("\r");
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(events, ["ack:api", "switch:pi-agent-hub-api"], "palette Open goes full screen, never into the follow pane");
 
-    events.length = 0;
-    controller.selectSession("off");
-    view.handleInput("\r");
-    await new Promise((resolve) => setImmediate(resolve));
-    assert.deepEqual(events, ["restart:off"]);
+  events.length = 0;
+  controller.selectSession("off");
+  view.handleInput("\r");
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(events, ["restart:off"]);
 
-    const plain = followView({ following: false });
-    plain.controller.selectSession("docs");
-    plain.view.handleInput("\r");
-    await new Promise((resolve) => setImmediate(resolve));
-    assert.deepEqual(plain.events, ["switch:pi-agent-hub-docs"]);
-  } finally {
-    if (oldTmux === undefined) delete process.env.TMUX;
-    else process.env.TMUX = oldTmux;
-  }
+  const plain = followView({ following: false });
+  plain.controller.selectSession("docs");
+  plain.view.handleInput("\r");
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(plain.events, ["switch:pi-agent-hub-docs"]);
 });
 
 test("pin commands and Conversation are refused while following", () => {
@@ -5453,8 +5156,7 @@ test("a lifecycle-only filter keeps the archive preview; a text filter shows eve
     bucket: "archived" as const,
     bucketChangedAt: 700 - index,
   }));
-  const controller = new SessionsController({ version: 1, sessions: archived });
-  const view = new SessionsView(controller, () => {});
+  const { controller, view } = viewOf(archived);
 
   controller.setFilter("lifecycle:active,archived");
   const lifecycleOnly = stripAnsi(view.render(80).join("\n"));

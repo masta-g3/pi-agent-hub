@@ -1,9 +1,7 @@
-import { unlink } from "node:fs/promises";
 import { isErrno } from "../core/atomic-json.js";
 import { removeMultiRepoWorkspace } from "../core/multi-repo.js";
-import { heartbeatPath, usageDir } from "../core/paths.js";
+import { usageDir } from "../core/paths.js";
 import { readUsageDir, type UsageData, type UsageCache } from "../core/usage.js";
-import { nameCommandPath } from "../core/name-command.js";
 import { loadRegistry, normalizeGroup, readRegistry, renameGroup as renameRegistryGroup, updateRegistry, withRegistryLock } from "../core/registry.js";
 import { nextUpdatedAt } from "../core/session-version.js";
 import { applySessionUndo, type RegistryChange, type SessionUndo } from "../core/session-undo.js";
@@ -17,6 +15,7 @@ import { killSession, realTmuxExec, sessionPresence, sessionPresenceSnapshot, ty
 import type { SessionsRegistry, ManagedSession, RuntimeSession, PiAgentHubContextV1, RuntimeStatusEvidence, SessionBucket, SessionClosure, WorkflowModeDisplay, WorktreeLifecycleSnapshot } from "../core/types.js";
 import { observeSessions, type HeartbeatCache, type SessionObservation } from "./session-observation.js";
 import { identifySession } from "./session-interaction.js";
+import { removeSessionFiles } from "./session-lifecycle.js";
 
 export interface SessionsSnapshot {
   registry: SessionsRegistry;
@@ -603,11 +602,7 @@ function expiredArchivedCascadeIds(
 
 async function removeDashboardState(session: ManagedSession): Promise<void> {
   await removeMultiRepoWorkspace(session);
-  for (const file of [heartbeatPath(session.id), nameCommandPath(session.id)]) {
-    await unlink(file).catch((error: unknown) => {
-      if (!isErrno(error, "ENOENT")) throw error;
-    });
-  }
+  await removeSessionFiles(session.id);
 }
 
 /**
