@@ -22,11 +22,11 @@ const RUN: WorkflowLensRun = {
     { label: "004 EX", state: "active" }, { label: "005", state: "pending" }, { label: "PR #37", state: "pending", gate: true },
   ],
   tickets: [
-    { id: "audit-001", state: "committed", since: NOW - 90 * MIN, commit: "6f6ad1d" },
+    { id: "audit-001", state: "committed", since: NOW - 90 * MIN, commit: "6f6ad1d", title: "Check session ownership before launch" },
     { id: "audit-002", state: "committed", since: NOW - 80 * MIN },
     { id: "audit-003", state: "running", step: "RV", since: NOW - 50 * MIN, title: "Truthful row states" },
     { id: "audit-004", state: "running", step: "EX", since: NOW - 9 * MIN, title: "Extension faults", blocker: "Waits on a flaky test" },
-    { id: "audit-005", state: "queued", since: NOW - 90 * MIN },
+    { id: "audit-005", state: "queued", since: NOW - 90 * MIN, title: "Update docs" },
   ],
   pr: { label: "#37", state: "open" },
 };
@@ -162,13 +162,16 @@ test("an orchestrator row carries its count badge, failed children, a gauge and 
 
 test("the selected orchestrator's card is a ticket table instead of repeated lists", () => {
   const rows = [orchestrator(), session("r3", { kind: "subagent", parentId: "orch", agentName: "ticket-runner", workflow: runnerWorkflow("audit-003", "RV") })];
-  const card = text(render(rows)).map((line) => line.slice(50)).join("\n");
-  assert.match(card, /RUN\s+■■■▲□\s+2\/5 committed\s+◇ #37 open/);
-  assert.match(card, /STEPS\s+EX 1\s+RV 1\s+✓2\s+·1/);
+  const card = text(render(rows, { width: 148 })).map((line) => line.slice(50)).join("\n");
+  assert.match(card, /RUN\s+2\/5 committed\s+◇ #37 open/);
+  assert.doesNotMatch(card, /STEPS/);
   assert.match(card, /BLOCKED\s+004 Waits on a flaky test/);
-  assert.match(card, /TICKETS\s+▲ 003\s+Truthful row states\s+RV\s+50m\s+Reviewing changes/);
-  assert.match(card, /■ 001 002\s+2 committed/);
-  assert.match(card, /□ 005\s+1 queued/);
+  assert.match(card, /TICKETS\s+✓ 001\s+Check session ownership before launch\s+Done/);
+  assert.match(card, /✓ 002\s+Done/);
+  assert.match(card, /▲ 003\s+Truthful row states\s+RV\s+50m\s+Reviewing changes/);
+  assert.match(card, /! 004\s+Extension faults\s+EX\s+9m/);
+  assert.match(card, /□ 005\s+Update docs\s+Queued/);
+  assert.deepEqual([...card.matchAll(/[✓▲!□] (00\d)/g)].map((match) => match[1]), ["001", "002", "003", "004", "005"]);
   for (const gone of [/TIX/, /\bNOW\b/, /\bSUB\b/, /WHERE/]) assert.doesNotMatch(card, gone);
 });
 
@@ -187,9 +190,15 @@ test("a short run keeps its gauge, a long one gets a cell per ticket where it fi
     state: index < 20 ? "committed" as const : index === 20 ? "running" as const : index === 21 ? "parked" as const : index === 22 ? "running" as const : "queued" as const,
     ...(index === 20 ? { step: "EX" } : index === 22 ? { step: "RV" } : {}), since: index === 22 ? NOW - 90 * MIN : NOW - MIN }));
   const mixedRun = orchestrator({ lens: { run: { ...run(mixedKinds), pr: { label: "#9", state: "open" } } }, orchestration: { ticketIds: mixedKinds.map((each) => each.id) } });
+  const page = (cardScrollOffset: number) => text(render([mixedRun], { width: 120, height: 16, cardScrollOffset })).map((line) => line.slice(50)).join("\n");
+  assert.match(page(0), /✓ 001\s+Done/);
+  assert.doesNotMatch(page(0), /024/);
+  assert.match(page(20), /● 021\s+EX/);
+  assert.match(page(20), /! 022\s+Parked/);
+  assert.match(page(20), /□ 024\s+Queued/);
   for (let width = 30; width <= 70; width += 1) {
     const runLine = text(render([mixedRun], { width, height: 40 })).find((line) => /RUN\s/.test(line) && line.includes("committed"));
-    // The gauge gives way; the count and the pull request state never get cut for it.
+    // The pull request drops whole before the count would be cut.
     if (runLine) assert.match(runLine, /20\/24 committed(\s+◇ #9 open)?\s*$/, `${width}: ${runLine}`);
   }
   assert.match(rowOf(tickets(20), { grouping: "stage" }), new RegExp(`■${"□".repeat(19)}`));

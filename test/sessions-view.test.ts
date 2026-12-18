@@ -102,7 +102,7 @@ test("persisted new-user state reaches the live empty SessionsView", () => {
   assert.doesNotMatch(text, /No managed Pi sessions yet/);
 });
 
-test("narrow workspace keeps evidence behind i and Enter opens directly", async () => {
+test("narrow fleet shows Details by default and Enter opens directly", async () => {
   const base = session("api", "Project API");
   const now = 100_000;
   const explained = {
@@ -125,8 +125,6 @@ test("narrow workspace keeps evidence behind i and Enter opens directly", async 
     sendMessage: () => {},
   });
 
-  view.render(60);
-  view.handleInput("i");
   let workspace = stripAnsi(view.render(60).join("\n"));
   assert.match(workspace, /\? Project API/);
   assert.match(workspace, /LIVE DETAILS/);
@@ -188,7 +186,7 @@ test("info stays closed when refresh produces no matching evidence", async () =>
   assert.match(rendered, /status evidence unavailable/);
 });
 
-test("narrow workspace closes when selection changes outside the gated screen", () => {
+test("fleet Details start open and the toggle follows selection", () => {
   const now = 100_000;
   const sessions = ["api", "docs"].map((id) => {
     const base = session(id, id);
@@ -197,11 +195,14 @@ test("narrow workspace closes when selection changes outside the gated screen", 
   const controller = new SessionsController({ version: 1, sessions });
   const view = new SessionsView(controller, () => {}, { now: () => now });
 
-  view.render(60);
-  view.handleInput("i");
   assert.match(stripAnsi(view.render(60).join("\n")), /LIVE DETAILS/);
   controller.selectSession("docs");
+  assert.match(stripAnsi(view.render(60).join("\n")), /LIVE DETAILS/);
+  view.handleInput("i");
+  controller.selectSession("api");
   assert.doesNotMatch(stripAnsi(view.render(60).join("\n")), /LIVE DETAILS/);
+  view.handleInput("i");
+  assert.match(stripAnsi(view.render(60).join("\n")), /LIVE DETAILS/);
 });
 
 test("workspace evidence follows width changes and wide Escape still clears filtering", () => {
@@ -210,8 +211,6 @@ test("workspace evidence follows width changes and wide Escape still clears filt
   const explained = { ...base, statusEvidence: computeStatus({ session: base, tmux: { presence: "present" }, now }).evidence };
   const { controller, view } = viewOf([explained], { now: () => now });
 
-  view.render(100);
-  view.handleInput("i");
   assert.match(stripAnsi(view.render(100).join("\n")), /LIVE DETAILS/);
   view.render(120);
   assert.match(stripAnsi(view.render(120).join("\n")), /LIVE DETAILS/);
@@ -437,13 +436,11 @@ test("filter editor is visible with an empty draft and slash leaves narrow works
   assert.doesNotMatch(stripAnsi(view.render(60).join("\n")), /FILTERING|FILTERED/);
 });
 
-test("slash closes narrow evidence state without clearing wide evidence", () => {
+test("filtering keeps fleet Details visible at both widths", () => {
   const base = session("api", "api");
   const current = { ...base, statusEvidence: computeStatus({ session: base, tmux: { presence: "present" }, now: 100_000 }).evidence };
   for (const width of [60, 120]) {
     const { view } = viewOf([current]);
-    view.render(width);
-    view.handleInput("i");
     assert.match(stripAnsi(view.render(width).join("\n")), /LIVE DETAILS/);
     view.handleInput("/");
     view.handleInput("\r");

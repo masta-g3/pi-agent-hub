@@ -147,6 +147,7 @@ export class SessionsView implements Component {
   /** Most recent recorded B/A/U/a/g change; in memory only, replaced by the next one. */
   private undo: SessionUndo | undefined;
   private workspaceSessionId: string | undefined;
+  private fleetDetails = true;
   private workspaceEvidenceSessionId: string | undefined;
   private messageExpandedSessionId: string | undefined;
   private cardScrollOffset = 0;
@@ -627,7 +628,7 @@ export class SessionsView implements Component {
         ? { ...selectWorkspaceCommands(workspaceSelected, this.dashboardCommands(), 3),
           ...(sameInteractionTarget(this.interaction.target, this.actions.interactionTarget?.(workspaceSelected)) && this.interaction.state?.questionUnavailableReason ? { guidance: `${this.interaction.state.questionUnavailableReason}; Open in Pi` } : {}) }
         : undefined,
-      workspaceEvidenceVisible: workspaceSelected?.id === this.workspaceEvidenceSessionId,
+      workspaceEvidenceVisible: !!workspaceSelected && this.detailsVisible(workspaceSelected),
       workspaceFullScreen: this.grouping === "stage" && width < 120 && workspaceSelected !== undefined && workspaceSelected.id === this.workspaceSessionId,
       cardPanel: this.cardPanel ? { ...this.cardPanel.panel, kind: this.cardPanel.panel.kind ?? (answering ? "answer" : "reply"), statusLine: this.statusNotice } : undefined,
       deliveryResults: new Map([...this.deliveryResults].map(([id, result]) => [id, result.text])),
@@ -1001,6 +1002,15 @@ export class SessionsView implements Component {
     if (next) this.selectListTarget(next);
   }
 
+  private fleetCard(): boolean {
+    return this.grouping !== "stage" && !this.pinMode();
+  }
+
+  private detailsVisible(session: RuntimeSession): boolean {
+    if (this.fleetCard() && session.statusEvidence) return this.fleetDetails;
+    return this.workspaceEvidenceSessionId === session.id;
+  }
+
   private toggleInfo(): void {
     if (this.conversationOpen) this.closeConversation();
     if (this.selectedHeader) {
@@ -1010,7 +1020,9 @@ export class SessionsView implements Component {
     const selected = this.controller.selected();
     if (!selected) return;
     const selectedId = selected.id;
-    if (this.workspaceEvidenceSessionId === selectedId) {
+    if (this.detailsVisible(selected)) {
+      if (this.fleetCard()) this.fleetDetails = false;
+      this.cardScrollOffset = 0;
       this.workspaceEvidenceSessionId = undefined;
       return;
     }
@@ -1022,7 +1034,9 @@ export class SessionsView implements Component {
         return;
       }
       if (this.grouping === "stage" && this.lastWidth < 120) this.workspaceSessionId = selectedId;
-      this.workspaceEvidenceSessionId = selectedId;
+      this.cardScrollOffset = 0;
+      if (this.fleetCard() && current.statusEvidence) this.fleetDetails = true;
+      else this.workspaceEvidenceSessionId = selectedId;
     };
     const refresh = this.actions.refreshStatusEvidence;
     if (selected.statusEvidence || !refresh) {
