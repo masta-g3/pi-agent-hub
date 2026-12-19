@@ -1,8 +1,8 @@
 import { sessionsStateDir } from "../core/paths.js";
 import { mcpResultToText, normalizeMcpInputSchema } from "./adapter.js";
 import { loadMcpCatalog, loadProjectMcpState } from "./config.js";
-import { createDirectMcpClient, type DirectMcpClient } from "./direct-client.js";
-import { McpPoolClient } from "./pool-client.js";
+import type { createDirectMcpClient, DirectMcpClient } from "./direct-client.js";
+import type { McpPoolClient } from "./pool-client.js";
 import { toPiToolName } from "./tool-names.js";
 
 export interface PiToolApi {
@@ -29,8 +29,6 @@ export interface RegisterMcpToolsOptions {
 export async function registerMcpTools(pi: PiToolApi, cwd: string, options: RegisterMcpToolsOptions = {}): Promise<() => Promise<void>> {
   const catalog = await loadMcpCatalog(options.catalogPath);
   const project = await loadProjectMcpState(cwd);
-  const createClient = options.createClient ?? createDirectMcpClient;
-  const createPoolClient = options.createPoolClient ?? ((socketPath) => new McpPoolClient(socketPath));
   const clients: DirectMcpClient[] = [];
   const usedNames = new Set<string>();
   const failures: string[] = [];
@@ -44,9 +42,16 @@ export async function registerMcpTools(pi: PiToolApi, cwd: string, options: Regi
       signal?.throwIfAborted();
       const server = catalog.servers[serverId];
       if (!server) throw new Error("enabled but missing from catalog");
-      client = server.type === "stdio" && server.pool
-        ? pooledClient(serverId, createPoolClient(options.poolSocketPath ?? `${sessionsStateDir()}/pool/pool.sock`))
-        : await createClient(serverId, server, { signal });
+      if (server.type === "stdio" && server.pool) {
+        const { McpPoolClient } = await import("./pool-client.js");
+        signal?.throwIfAborted();
+        const socketPath = options.poolSocketPath ?? `${sessionsStateDir()}/pool/pool.sock`;
+        client = pooledClient(serverId, options.createPoolClient?.(socketPath) ?? new McpPoolClient(socketPath));
+      } else {
+        const createClient = options.createClient ?? (await import("./direct-client.js")).createDirectMcpClient;
+        signal?.throwIfAborted();
+        client = await createClient(serverId, server, { signal });
+      }
       tools = await client.listTools({ signal });
       signal?.throwIfAborted();
     } catch (error) {

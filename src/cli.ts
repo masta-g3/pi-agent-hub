@@ -13,7 +13,6 @@ import { dashboardEnv, openDashboard } from "./app/dashboard.js";
 import { deleteManagedSession } from "./app/delete-session.js";
 import { explainSession } from "./app/explain-session.js";
 import { addManagedSession, forkManagedSession, restartManagedSession, startManagedSession, stopManagedSession } from "./app/session-lifecycle.js";
-import { startMcpPool } from "./mcp/pool-daemon.js";
 import { inspectState } from "./app/state-doctor.js";
 import { DEFAULT_WEB_PORT } from "./web/port.js";
 
@@ -174,6 +173,7 @@ async function fork(argv: string[]) {
 }
 
 async function mcpPool() {
+  const { startMcpPool } = await import("./mcp/pool-daemon.js");
   const pool = await startMcpPool({ socketPath: `${sessionsStateDir()}/pool/pool.sock` });
   console.log(`MCP pool listening at ${pool.socketPath}`);
   await new Promise<void>((resolve) => {
