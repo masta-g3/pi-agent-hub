@@ -3823,8 +3823,6 @@ function syncPreview(root, session, data, { passive = false, error } = {}) {
   const request = data && requestBlock(session, interaction, card, { canRead: session.unread, blocked, preview: true });
   const hold = () => { if (passive) holdPane(session); };
   const otherRequests = requestsAfter(session.id);
-  const message = interaction?.lastMessage;
-  const showMessage = message && ![headline, attention?.text, attention?.recommendation].includes(message);
   sync(root, [
     ["head", JSON.stringify([passive, session.id, session.title, identity, state.stale, roomy.matches, sideOff, otherRequests.length, attention?.kind, session.status, session.contextUse, session.modelTag]), () => h("header", { class: "band preview-band" },
       h("div", { class: "band-row" }, !passive && backLink(), sideOff && sideToggle(), h("div", { class: "preview-id" },
@@ -3841,6 +3839,10 @@ function syncPreview(root, session, data, { passive = false, error } = {}) {
     ["dock", paneBinding(session), () => { const dock = h("footer", { class: "dock preview-dock", onpointerdown: keepDockFocus, onfocusin: hold, oninput: hold, onchange: hold }); dock.hubStrip = chipStrip(); return dock; }],
   ]);
   const body = root.hubParts.get("body").el;
+  // A failed poll must not collapse the page under the reader. The body belongs to this exact
+  // session, bridge and request. Keep only its displayed text, never stale interaction controls.
+  const message = data?.unavailable && session.canInteract ? body.hubParts?.get("message")?.key : interaction?.lastMessage;
+  const showMessage = message && ![headline, attention?.text, attention?.recommendation].includes(message);
   const memo = cardMemo(session.id);
   const summary = () => cardBody(session, card, memo, undefined, data.details, {
     request: interaction?.pending?.length ? "question" : attention?.kind,

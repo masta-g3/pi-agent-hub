@@ -966,6 +966,26 @@ check("preview desktop holds the selected request, shows bounded context and nev
   assert.deepEqual(world.opens, []);
 });
 
+check("preview phone keeps the reading position through a failed bridge poll and recovery", async (page) => {
+  reset([session("a")]);
+  const message = "Long paragraph for the phone reader.\n\n".repeat(80);
+  world.said.set("a", message);
+  await open(page, "/#/preview/a");
+  const latest = page.locator(".preview-message");
+  await latest.waitFor();
+  const y = await page.evaluate(async () => { await document.fonts.ready; window.scrollTo(0, 700); return window.scrollY; });
+  assert.ok(y > 0);
+  world.stateError = "Bridge interrupted";
+  await page.locator(".preview-dock", { hasText: world.stateError }).waitFor();
+  assert.equal(await page.evaluate(() => window.scrollY), y);
+  assert.equal(await latest.count(), 1);
+  assert.equal(await page.locator(".preview-dock textarea").count(), 0);
+  world.stateError = undefined;
+  world.said.set("a", message + "Recovered");
+  await latest.getByText("Recovered").waitFor();
+  assert.equal(await page.evaluate(() => window.scrollY), y);
+});
+
 check("preview phone Back and Conversation are distinct and the composer advances without opening the destination", async (page) => {
   reset([session("a", { title: "First", status: "waiting", lastActivityAt: 20, ...attention("ready", "ra", "First done") }),
     session("b", { title: "Second", status: "waiting", lastActivityAt: 10, ...attention("ready", "rb", "Second done") })]);
