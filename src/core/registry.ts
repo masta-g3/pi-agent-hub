@@ -57,6 +57,7 @@ export interface NewSessionInput {
   cwd: string;
   group?: string;
   additionalCwds?: string[];
+  workspaceInstructions?: string;
   now?: number;
 }
 
@@ -71,6 +72,7 @@ export function createSessionRecord(input: NewSessionInput): ManagedSession {
     title,
     cwd,
     ...(additionalCwds.length ? { additionalCwds, workspaceCwd: multiRepoWorkspaceDir(id) } : {}),
+    ...(additionalCwds.length && input.workspaceInstructions ? { workspaceInstructions: input.workspaceInstructions } : {}),
     group: normalizeGroup(input.group),
     tmuxSession: tmuxSessionName(id),
     status: "starting",

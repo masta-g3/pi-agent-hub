@@ -129,7 +129,11 @@ function handleNewFormInput(dialog: NewSessionDialog, data: string, ctx: NewSess
 function createSession(dialog: NewSessionDialog, ctx: NewSessionDialogContext): NewSessionDialog | undefined {
   const result = validateNewForm(dialog.form, ctx.actions.isDirectory);
   if (!result.ok) return { ...dialog, actionFocus: undefined, optionsExpanded: dialog.optionsExpanded || !isRepoKey(result.state.focus), form: result.state };
-  ctx.runAction(() => ctx.actions.createSession?.(submission(result.state)), "creating session...", (id) => revealCreated(ctx, id));
+  const input = submission(result.state);
+  if (input.additionalCwds?.length && dialog.favorite?.workspaceInstructions) {
+    input.workspaceInstructions = dialog.favorite.workspaceInstructions;
+  }
+  ctx.runAction(() => ctx.actions.createSession?.(input), "creating session...", (id) => revealCreated(ctx, id));
   return undefined;
 }
 

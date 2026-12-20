@@ -178,6 +178,7 @@ export interface ManagedSession {
   title: string;
   cwd: string;
   additionalCwds?: string[];
+  workspaceInstructions?: string;
   workspaceCwd?: string;
   group: string;
   tmuxSession: string;

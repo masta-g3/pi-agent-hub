@@ -145,6 +145,7 @@ export function applyFavorite(state: NewFormState, favorite: SessionFavorite): N
 }
 
 export interface NewFormSubmission {
+  workspaceInstructions?: string;
   cwd: string;
   group: string;
   additionalCwds?: string[];

@@ -736,9 +736,9 @@ export async function runTui(): Promise<void> {
     },
     favorites: {
       load: () => loadSessionFavorites(),
-      save: (name, cwds) => saveSessionFavorite(name, cwds),
+      save: (name, cwds, instructions) => saveSessionFavorite(name, cwds, undefined, instructions),
       update: (id, cwds) => updateSessionFavorite(id, cwds),
-      rename: (id, name) => renameSessionFavorite(id, name),
+      rename: (id, name, instructions) => renameSessionFavorite(id, name, undefined, instructions),
       remove: (id) => removeSessionFavorite(id),
     },
     isDirectory(path) {

@@ -9,6 +9,7 @@ export interface SessionFavorite {
   id: string;
   name: string;
   cwds: string[];
+  workspaceInstructions?: string;
 }
 
 export interface SessionFavorites {
@@ -28,6 +29,7 @@ export async function saveSessionFavorite(
   name: string,
   cwds: string[],
   path = sessionFavoritesPath(),
+  instructions?: string,
 ): Promise<SessionFavorites> {
   const normalizedName = normalizeFavoriteName(name);
   const normalizedCwds = normalizeFavoriteCwds(cwds);
@@ -35,7 +37,7 @@ export async function saveSessionFavorite(
     assertUniqueName(store, normalizedName);
     return {
       version: 1,
-      favorites: [...store.favorites, { id: randomUUID(), name: normalizedName, cwds: normalizedCwds }],
+      favorites: [...store.favorites, { id: randomUUID(), name: normalizedName, cwds: normalizedCwds, ...instructionFields(instructions) }],
     };
   });
 }
@@ -58,13 +60,15 @@ export async function renameSessionFavorite(
   id: string,
   name: string,
   path = sessionFavoritesPath(),
+  instructions?: string,
 ): Promise<SessionFavorites> {
   const normalizedName = normalizeFavoriteName(name);
   return updateStore(favoritesStore(path), (store) => {
     const index = favoriteIndex(store, id);
     assertUniqueName(store, normalizedName, id);
     const favorites = store.favorites.slice();
-    favorites[index] = { ...favorites[index]!, name: normalizedName };
+    const { workspaceInstructions, ...favorite } = favorites[index]!;
+    favorites[index] = { ...favorite, name: normalizedName, ...instructionFields(instructions ?? workspaceInstructions) };
     return { version: 1, favorites };
   });
 }
@@ -107,11 +111,18 @@ function parseSessionFavorites(value: SessionFavorites): SessionFavorites {
     if (name !== favorite.name || cwds.length !== favorite.cwds.length || cwds.some((cwd, index) => cwd !== favorite.cwds[index])) {
       throw new Error("Invalid session favorite");
     }
+    if (favorite.workspaceInstructions !== undefined) instructionFields(favorite.workspaceInstructions);
     if (ids.has(favorite.id) || names.has(name)) throw new Error("Invalid session favorite");
     ids.add(favorite.id);
     names.add(name);
   }
   return value;
+}
+
+function instructionFields(text?: string): Pick<SessionFavorite, "workspaceInstructions"> {
+  if (text === undefined) return {};
+  if (typeof text !== "string" || /\p{Cc}/u.test(text.replaceAll("\n", ""))) throw new Error("Invalid workspace instructions");
+  return text.trim() ? { workspaceInstructions: text } : {};
 }
 
 function normalizeFavoriteName(name: string): string {

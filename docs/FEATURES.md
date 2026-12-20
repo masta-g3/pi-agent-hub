@@ -429,7 +429,9 @@ Press `n` to create a session.
 
 Bracketed directory and option values are editable fields, `▾` marks a picker, and actions are listed separately. The focused control changes the help/error area near the bottom; the footer controls stay fixed.
 
-A favorite stores a name and an ordered set of directories, with Primary first. Applying one replaces the draft directories and seeds the editable Group from the favorite name. It does not change the worktree choice or branch and never starts a session. In the favorites picker, use `Ctrl+U` to start updating from the current draft, `Ctrl+R` to rename, and `Ctrl+X` to start removal. Update and removal show a confirmation screen; press `Enter` to confirm.
+A favorite stores a name and an ordered set of directories, with Primary first. Applying one replaces the draft directories and seeds the editable Group from the favorite name. It does not change the worktree choice or branch and never starts a session. In the favorites picker, use `Ctrl+U` to start updating from the current draft, `Ctrl+R` to edit the name or workspace instructions, and `Ctrl+X` to start removal. Update and removal show a confirmation screen; press `Enter` to confirm. Updating directories preserves the saved instructions.
+
+In Save or Edit, press `Tab` to reach **Workspace instructions**. Paste multiple lines or use `Ctrl+J` for a new line. `Ctrl+U` clears the field. Press `Enter` to save, then apply the favorite. For multi-repo sessions, Hub copies the instructions into the generated workspace `AGENTS.md` before the repository sections. They are context, not a prompt. Editing a favorite does not change existing sessions, even after restart. Single-directory sessions do not use workspace instructions.
 
 The recent-directory picker uses known paths, not filesystem scanning. Additional directories become links in a runtime workspace. The primary directory owns skills and MCP configuration.
 

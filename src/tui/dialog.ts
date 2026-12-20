@@ -60,9 +60,9 @@ export interface ProjectPickerTarget {
 
 export interface FavoritesActions {
   load: () => SessionFavorites | Promise<SessionFavorites>;
-  save: (name: string, cwds: string[]) => SessionFavorites | Promise<SessionFavorites>;
+  save: (name: string, cwds: string[], instructions?: string) => SessionFavorites | Promise<SessionFavorites>;
   update: (id: string, cwds: string[]) => SessionFavorites | Promise<SessionFavorites>;
-  rename: (id: string, name: string) => SessionFavorites | Promise<SessionFavorites>;
+  rename: (id: string, name: string, instructions?: string) => SessionFavorites | Promise<SessionFavorites>;
   remove: (id: string) => SessionFavorites | Promise<SessionFavorites>;
 }
 

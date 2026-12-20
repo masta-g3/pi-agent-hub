@@ -156,13 +156,13 @@ function isPrintable(data: string): boolean {
   return [...data].length === 1 && data >= " " && data !== "\u007f";
 }
 
-function bracketedPaste(data: string): string | undefined {
+export function bracketedPaste(data: string, multiline = false): string | undefined {
   const start = "\u001b[200~";
   const end = "\u001b[201~";
   if (!data.startsWith(start) || !data.endsWith(end)) return undefined;
   return data
     .slice(start.length, -end.length)
-    .replace(/\r\n/g, " ")
-    .replace(/[\t-\r\u0085\u2028\u2029]/g, " ")
+    .replace(/\r\n?|[\n\u0085\u2028\u2029]/g, multiline ? "\n" : " ")
+    .replace(/[\t\v\f]/g, " ")
     .replace(/[\u0000-\u0008\u000e-\u001f\u007f-\u009f]/g, "");
 }

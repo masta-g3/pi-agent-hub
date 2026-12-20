@@ -5,15 +5,16 @@ import { applyFavorite, favoriteCwds } from "./new-form.js";
 import type { NewSessionDialog } from "./new-session-dialog.js";
 import { errorMessage } from "../core/atomic-json.js";
 import { isPromise, type NewSessionDialogContext } from "./dialog.js";
-import { createForm, editField, type FormState } from "./form.js";
+import { createForm, editField, moveFocus, setFocus, setValue, type FormField, type FormState } from "./form.js";
 import { NARROW_LAYOUT_MAX_WIDTH, renderCursorValue, renderDialog, renderForm, windowStart, wrapWords } from "./layout.js";
 import { normalizeDetailOffset } from "./form-dialogs.js";
-import { createTextInput, editTextInput, isEnterKey, type TextInputState } from "./text-input.js";
+import { bracketedPaste, createTextInput, editTextInput, insertText, isEnterKey, type TextInputState } from "./text-input.js";
 import { styleToken } from "./theme.js";
 import { DIALOG_CONTENT_X, ENTER, footerHits, type DialogHit } from "./dialog-mouse.js";
 
 export type FavoritesDialogMode = "picker" | "save" | "rename" | "update" | "remove";
-type NameForm = FormState<"name">;
+type FavoriteField = "name" | "instructions";
+type NameForm = FormState<FavoriteField>;
 
 export interface FavoritesDialog {
   kind: "sessionFavorites";
@@ -39,7 +40,7 @@ export function openFavoritesDialog(
     draft,
     mode,
     search: createTextInput(),
-    ...(mode === "save" ? { edit: nameForm(draft.form.fields.group.value) } : {}),
+    ...(mode === "save" ? { edit: saveForm(draft) } : {}),
     loading: true,
   };
   return retryLoad(dialog, ctx);
@@ -94,12 +95,12 @@ export function renderFavoritesDialog(dialog: FavoritesDialog, width: number, ct
 
 function handlePickerInput(dialog: FavoritesDialog, data: string, ctx: NewSessionDialogContext): FavoritesDialog | NewSessionDialog {
   if (matchesKey(data, Key.ctrl("s"))) {
-    return { ...dialog, mode: "save", edit: nameForm(dialog.draft.form.fields.group.value), error: undefined };
+    return { ...dialog, mode: "save", edit: saveForm(dialog.draft), error: undefined };
   }
   const selected = selectedFavorite(dialog);
   if (matchesKey(data, Key.ctrl("u"))) return selected ? { ...dialog, mode: "update", error: undefined } : dialog;
   if (matchesKey(data, Key.ctrl("r"))) {
-    return selected ? { ...dialog, mode: "rename", edit: nameForm(selected.name), error: undefined } : dialog;
+    return selected ? { ...dialog, mode: "rename", edit: nameForm(selected.name, selected.workspaceInstructions), error: undefined } : dialog;
   }
   if (matchesKey(data, Key.ctrl("x"))) return selected ? { ...dialog, mode: "remove", error: undefined } : dialog;
   if (matchesKey(data, Key.down) || matchesKey(data, Key.up)) {
@@ -126,8 +127,20 @@ function handlePickerInput(dialog: FavoritesDialog, data: string, ctx: NewSessio
 }
 
 function handleNameInput(dialog: FavoritesDialog, data: string, ctx: NewSessionDialogContext): FavoritesDialog {
-  if (isEnterKey(data)) return submitMutation(dialog, ctx);
   if (!dialog.edit) return dialog;
+  if (matchesKey(data, Key.tab) || matchesKey(data, Key.shift("tab")) || matchesKey(data, Key.down) || matchesKey(data, Key.up)) {
+    return { ...dialog, edit: moveFocus(dialog.edit, 1), detailOffset: 0 };
+  }
+  if (dialog.edit.focus === "instructions") {
+    const field = dialog.edit.fields.instructions;
+    if (matchesKey(data, Key.ctrl("u"))) return { ...dialog, edit: setValue(dialog.edit, "instructions", "") };
+    const text = matchesKey(data, Key.ctrl("j")) ? "\n" : bracketedPaste(data, true);
+    if (text !== undefined) {
+      const input = insertText(createTextInput(field.value, field.cursor), text);
+      return { ...dialog, edit: setValue(dialog.edit, "instructions", input.value, input.cursor), error: undefined };
+    }
+  }
+  if (isEnterKey(data)) return submitMutation(dialog, ctx);
   const edit = editField(dialog.edit, data);
   return edit ? { ...dialog, edit, error: undefined, detailOffset: 0 } : dialog;
 }
@@ -140,11 +153,11 @@ function submitMutation(dialog: FavoritesDialog, ctx: NewSessionDialogContext): 
   if (dialog.mode === "save") {
     const name = dialog.edit?.fields.name.value.trim() ?? "";
     if (!name) return nameError(dialog, "Favorite name is required");
-    if (actions?.save) invoke = () => actions.save!(name, favoriteCwds(dialog.draft.form));
+    if (actions?.save) invoke = () => actions.save!(name, favoriteCwds(dialog.draft.form), dialog.edit?.fields.instructions.value);
   } else if (dialog.mode === "rename") {
     const name = dialog.edit?.fields.name.value.trim() ?? "";
     if (!name) return nameError(dialog, "Favorite name is required");
-    if (selected && actions?.rename) invoke = () => actions.rename!(selected.id, name);
+    if (selected && actions?.rename) invoke = () => actions.rename!(selected.id, name, dialog.edit?.fields.instructions.value);
   } else if (dialog.mode === "update") {
     if (selected && actions?.update) invoke = () => actions.update!(selected.id, favoriteCwds(dialog.draft.form));
   } else if (dialog.mode === "remove") {
@@ -198,7 +211,9 @@ function renderPicker(dialog: FavoritesDialog, width: number, ctx: NewSessionDia
 
 function renderName(dialog: FavoritesDialog, width: number, ctx: NewSessionDialogContext, hits?: DialogHit[]): string[] {
   const name = dialog.edit?.fields.name;
-  const title = dialog.mode === "save" ? "Save favorite" : "Rename favorite";
+  const instructions = dialog.edit?.fields.instructions;
+  const title = dialog.mode === "save" ? "Save favorite" : "Edit favorite";
+  const lineBreak = glyphs.enter.length === 1 ? glyphs.enter : "|";
   const paths = namePaths(dialog);
   const details = paths.length ? paths : ["No directories."];
   const narrow = width <= NARROW_LAYOUT_MAX_WIDTH;
@@ -206,6 +221,8 @@ function renderName(dialog: FavoritesDialog, width: number, ctx: NewSessionDialo
     title,
     fields: [
       { key: "name", label: "Name", value: name?.value ?? "", cursor: name?.cursor, error: name?.error ?? dialog.error, hint: narrow ? pathDetail(paths) : undefined },
+      { key: "instructions", label: "Workspace instructions", value: instructions?.value.replaceAll("\n", lineBreak) ?? "", cursor: instructions?.cursor,
+        frame: "input", hint: `Optional, multi-repo only ${glyphs.pendingStep} Ctrl+J New line ${glyphs.pendingStep} Ctrl+U Clear` },
       ...(narrow ? [] : details.map((path, index) => ({
         key: `path:${index}`,
         label: paths.length ? (index === 0 ? "Primary" : "Extra") : "Directory",
@@ -214,12 +231,16 @@ function renderName(dialog: FavoritesDialog, width: number, ctx: NewSessionDialo
         truncate: "start" as const,
       }))),
     ],
-    focus: "name",
+    focus: dialog.edit?.focus ?? "name",
     compact: true,
-    hits: hits && { out: hits, target: () => undefined },
+    hits: hits && { out: hits, target: (key) => {
+      const edit = dialog.edit;
+      if (!edit || (key !== "name" && key !== "instructions")) return undefined;
+      return { id: `favorite:${key}`, select: () => ({ ...dialog, edit: setFocus(edit, key), detailOffset: 0 }) };
+    } },
     height: ctx.viewport.height,
     detailOffset: dialog.detailOffset,
-    footer: dialog.loading ? `Loading${glyphs.ellipsis} ${glyphs.pendingStep} Esc Cancel` : !dialog.favorites ? `Enter Retry ${glyphs.pendingStep} Esc Cancel` : dialog.pending ? (dialog.mode === "save" ? "Saving..." : "Renaming...") : `Enter Save ${glyphs.pendingStep} Esc Cancel`,
+    footer: dialog.loading ? `Loading${glyphs.ellipsis} ${glyphs.pendingStep} Esc Cancel` : !dialog.favorites ? `Enter Retry ${glyphs.pendingStep} Esc Cancel` : dialog.pending ? (dialog.mode === "save" ? "Saving..." : "Updating...") : `Enter Save ${glyphs.pendingStep} Tab Field ${glyphs.pendingStep} Esc Cancel`,
   }, width, ctx.theme);
 }
 
@@ -256,7 +277,8 @@ function pickerViewport(dialog: FavoritesDialog, width: number, height: number):
   const inner = Math.max(20, Math.min(width - 2, 86));
   const detailRows: FavoriteDetailRow[] = [
     ...(selected
-      ? [`Primary  ${selected.cwds[0] ?? ""}`, ...selected.cwds.slice(1).map((cwd) => `Extra    ${cwd}`)]
+      ? [`Primary  ${selected.cwds[0] ?? ""}`, ...selected.cwds.slice(1).map((cwd) => `Extra    ${cwd}`),
+         ...(selected.workspaceInstructions ? [`Instructions  ${selected.workspaceInstructions}`] : [])]
         .flatMap((line) => wrapWords(line, inner, inner))
         .map((text) => ({ text }))
       : []),
@@ -264,7 +286,7 @@ function pickerViewport(dialog: FavoritesDialog, width: number, height: number):
   ];
   const footers = dialog.loading ? [`Loading${glyphs.ellipsis} ${glyphs.pendingStep} Esc Cancel`] : !dialog.favorites
     ? [`Enter Retry ${glyphs.pendingStep} Esc Cancel`]
-    : [`Ctrl+S Save ${glyphs.pendingStep} Ctrl+U Update ${glyphs.pendingStep} PgUp/PgDn Read`, `Ctrl+R Rename ${glyphs.pendingStep} Ctrl+X Remove`, `${glyphs.up}${glyphs.down} Select ${glyphs.pendingStep} Enter Apply ${glyphs.pendingStep} Esc Cancel`];
+    : [`Ctrl+S Save ${glyphs.pendingStep} Ctrl+U Update ${glyphs.pendingStep} PgUp/PgDn Read`, `Ctrl+R Edit ${glyphs.pendingStep} Ctrl+X Remove`, `${glyphs.up}${glyphs.down} Select ${glyphs.pendingStep} Enter Apply ${glyphs.pendingStep} Esc Cancel`];
   const rowBudget = Math.max(3, height - 4);
   const preferredDetails = Math.min(2, detailRows.length);
   const listLimit = Math.max(1, Math.min(8, rowBudget - 1 - footers.length - preferredDetails));
@@ -357,13 +379,20 @@ function filteredFavorites(dialog: FavoritesDialog): SessionFavorite[] {
     .sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
 }
 
-function nameForm(value: string): NameForm {
-  return createForm([{ key: "name" as const, label: "name", value }], "name");
+function saveForm(draft: NewSessionDialog): NameForm {
+  return nameForm(draft.form.fields.group.value, draft.favorite?.workspaceInstructions);
+}
+
+function nameForm(value: string, instructions = ""): NameForm {
+  return createForm<FavoriteField, FormField<FavoriteField>>([
+    { key: "name", label: "name", value },
+    { key: "instructions", label: "instructions", value: instructions },
+  ], "name");
 }
 
 function nameError(dialog: FavoritesDialog, error: string): FavoritesDialog {
   if (!dialog.edit) return { ...dialog, error };
-  return { ...dialog, edit: { ...dialog.edit, fields: { ...dialog.edit.fields, name: { ...dialog.edit.fields.name, error } } } };
+  return { ...dialog, edit: { ...dialog.edit, focus: "name", fields: { ...dialog.edit.fields, name: { ...dialog.edit.fields.name, error } } } };
 }
 
 function displayDraftCwds(dialog: FavoritesDialog): string[] {

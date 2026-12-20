@@ -26,6 +26,7 @@ export interface SessionInput {
   cwd: string;
   group?: string;
   additionalCwds?: string[];
+  workspaceInstructions?: string;
   worktree?: { branch: string };
 }
 
@@ -77,7 +78,7 @@ async function addManagedSessionImpl(input: SessionInput): Promise<ManagedSessio
   for (const cwd of [originalCwd, ...originalAdditionalCwds]) {
     if (!statSync(resolve(cwd), { throwIfNoEntry: false })?.isDirectory()) throw new Error(`Not an existing directory: ${cwd}`);
   }
-  let record = createSessionRecord({ cwd: originalCwd, group: input.group, additionalCwds: input.additionalCwds });
+  let record = createSessionRecord({ ...input, cwd: originalCwd });
   try {
     if (input.worktree) {
       const created = await createOwnedWorktrees({ cwds: [record.cwd, ...(record.additionalCwds ?? [])], sessionId: record.id, branch: input.worktree.branch });
@@ -243,6 +244,7 @@ async function forkManagedSessionImpl(sourceId: string, input: ForkInput = {}): 
     cwd: source.cwd,
     group: input.group ?? source.group,
     additionalCwds: source.additionalCwds,
+    workspaceInstructions: source.workspaceInstructions,
   });
   // Checked again after the read-only preparation, right before the workspace is written.
   if (input.expected) assertExpectedSession(await loadRegistry(), sourceId, input.expected, false);
