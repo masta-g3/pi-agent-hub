@@ -845,7 +845,7 @@ test("the commands route lists only the web's actions, in the table's order, wit
   await withServer(async (h) => {
     h.state = IDLE;
     const { actions } = await actionsOf(h);
-    assert.deepEqual(actions.map((action) => action.name), ["send", "next-skill", "shortcut", "rename", "move-group", "restart", "fork", "fork-compact", "mark-read", "archive", "backlog", "restore", "web:compact", "web:reload", "delete"]);
+    assert.deepEqual(actions.map((action) => action.name), ["send", "next-skill", "shortcut", "rename", "move-group", "restart", "fork", "fork-compact", "mark-read", "later", "wake", "archive", "backlog", "restore", "web:compact", "web:reload", "delete"]);
     const by = (name: string) => actions.find((action) => action.name === name);
     assert.deepEqual(by("send"), { name: "send", label: "Reply", hint: "send, steer now, or queue for later from this card", key: "p", enabled: true });
     assert.deepEqual(by("next-skill"), { name: "next-skill", label: "Next: /review", hint: by("next-skill").hint, key: ">", enabled: true, skill: "review" });

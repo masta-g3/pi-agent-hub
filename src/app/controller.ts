@@ -53,6 +53,8 @@ export class SessionsController {
   private metadataRevision = 0;
   /** The last refresh's clock: every row's snooze is due or deferred against this one time. */
   private clock = Date.now();
+  /** Refreshes that threw since this controller started; delivery observers compare it between observations. */
+  private failedRefreshes = 0;
   private selectedId: string | undefined;
   private explicitSelection = false;
   private filter: string | undefined;
@@ -69,6 +71,15 @@ export class SessionsController {
   }
 
   async refresh(now = Date.now()): Promise<void> {
+    try {
+      await this.refreshOnce(now);
+    } catch (error) {
+      this.failedRefreshes += 1;
+      throw error;
+    }
+  }
+
+  private async refreshOnce(now: number): Promise<void> {
     this.usage = await readUsageDir(usageDir(), this.usageCache, now);
     const observed = await readRegistry();
     this.registry = observed.value;
@@ -191,6 +202,14 @@ export class SessionsController {
     this.workflowModes.delete(id);
     this.liveDetails.delete(id);
     this.interactions.delete(id);
+  }
+
+  /**
+   * The clock of the last completed refresh (rows it observed carry `statusEvidence.observedAt` equal to it) and how many
+   * refreshes have thrown so far, so an observer can tell that one failed since it last looked.
+   */
+  get lastRefresh(): { at: number; failures: number } {
+    return { at: this.clock, failures: this.failedRefreshes };
   }
 
   /** The last tick's tmux query error, if it failed; `undefined` after a tick that reached tmux. */

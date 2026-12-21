@@ -158,12 +158,12 @@ export function createPushSender(options: { path?: string; fetch?: typeof fetch;
 }
 
 /** Announces each producer request once, and only when the phone inbox shows it. */
-export function createRequestNotifier(initial: RuntimeSession[], announce: (message: PushMessage, kind: SessionAttentionKind) => void, now = Date.now()): { observe(sessions: RuntimeSession[], now?: number): void } {
+export function createRequestNotifier(initial: RuntimeSession[], announce: (message: PushMessage, kind: SessionAttentionKind) => void, now = Date.now(), failures = 0): { observe(sessions: RuntimeSession[], now?: number, failures?: number): void } {
   // Requests that already exist when the server starts are not news.
-  let state: AttentionDeliveryState = createAttentionDeliveryState(initial, now);
+  let state: AttentionDeliveryState = createAttentionDeliveryState(initial, now, failures);
   return {
-    observe(sessions, at = Date.now()) {
-      const observation = observeAttentionDelivery(state, sessions, at);
+    observe(sessions, at = Date.now(), count = state.failures) {
+      const observation = observeAttentionDelivery(state, sessions, at, count);
       state = observation.state;
       if (!observation.fresh.length) return;
       const shown = new Map(buildInboxSnapshot(sessions, at).tiers.flatMap((tier) => tier.sessions).map((row) => [row.id, row]));
@@ -172,7 +172,8 @@ export function createRequestNotifier(initial: RuntimeSession[], announce: (mess
         if (row?.attention?.requestId !== entry.requestId) continue;
         announce({
           title: row.title,
-          body: `${KIND_LABELS[row.attention.kind]} · ${boundedText(row.attention.text, 240)}`,
+          // A reminder keeps the request's tag, so it replaces any notification still shown for it.
+          body: `${entry.reminder ? "Reminder · " : ""}${KIND_LABELS[row.attention.kind]} · ${boundedText(row.attention.text, 240)}`,
           tag: `${row.id}:${entry.requestId}`,
           // The exact request the tap is about: the page previews it only while it is still the one open.
           url: `/#/alert/${row.id}?${new URLSearchParams({ c: row.piSessionId ?? "", r: entry.requestId })}`,

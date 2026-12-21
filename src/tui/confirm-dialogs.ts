@@ -3,6 +3,8 @@ import { Key, matchesKey, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { sessionCascadeIds } from "../core/session-tree.js";
 import { isWorktreeSession, primaryWorktree } from "../core/worktree.js";
 import type { ManagedSession, SessionClosure } from "../core/types.js";
+import { effectiveSnooze, outstandingAttention } from "../core/unread.js";
+import { SNOOZE_PRESETS, snoozeUntil, wakeTime } from "../core/snooze.js";
 import { errorMessage } from "../core/atomic-json.js";
 import { isPromise, type ConfirmDialogContext } from "./dialog.js";
 import { renderDialog } from "./layout.js";
@@ -47,6 +49,15 @@ export interface ArchiveDialog {
   kind: "archive";
   targetId: string;
   piSessionId?: string;
+}
+
+/** Binds Later to the exact parent, conversation, request and snooze revision listed when it opened. */
+export interface LaterDialog {
+  kind: "later";
+  targetId: string;
+  piSessionId: string;
+  requestId: string;
+  revision?: string;
 }
 
 export interface RestartDialog extends BoundedConfirmation {
@@ -122,6 +133,63 @@ export function renderArchiveDialog(dialog: ArchiveDialog, width: number, ctx: C
     hits.push(...footerHits(2 + rows.length, rows.at(-1)!, DIALOG_CONTENT_X, innerWidth));
   }
   return renderDialog("Archive session", rows, width, ctx.theme);
+}
+
+const LATER_KEYS = ["1", "2", "3"] as const;
+
+/** `expected` is the command's binding: the request and snooze the palette or card listed. */
+export function openLaterDialog(ctx: ConfirmDialogContext, targetId: string, expected: { piSessionId: string; requestId: string; revision?: string }): LaterDialog | undefined {
+  const target = ctx.controller.snapshot().sessions.find((session) => session.id === targetId);
+  if (!target || !laterTargetCurrent(target, expected)) {
+    ctx.setMessage("Request changed; Later cancelled");
+    return undefined;
+  }
+  return { kind: "later", targetId, ...expected };
+}
+
+const laterTargetCurrent = (target: Parameters<typeof effectiveSnooze>[0], expected: { piSessionId: string; requestId: string; revision?: string }) =>
+  target.kind !== "subagent" && target.piSessionId === expected.piSessionId && outstandingAttention(target)?.requestId === expected.requestId
+    && effectiveSnooze(target)?.revision === expected.revision;
+
+/** Consumes every key while open. The deadline is computed when a choice is made, never when the chooser opened. */
+export function handleLaterInput(dialog: LaterDialog, data: string, ctx: ConfirmDialogContext): LaterDialog | undefined {
+  if (matchesKey(data, Key.escape)) { ctx.setMessage(undefined); return undefined; }
+  const index = LATER_KEYS.indexOf(data as typeof LATER_KEYS[number]);
+  if (index < 0) return dialog;
+  const target = ctx.controller.snapshot().sessions.find((session) => session.id === dialog.targetId);
+  const expected = { piSessionId: dialog.piSessionId, requestId: dialog.requestId, ...(dialog.revision ? { revision: dialog.revision } : {}) };
+  if (!target || !laterTargetCurrent(target, expected)) {
+    ctx.setMessage("Request changed; Later cancelled");
+    return undefined;
+  }
+  const now = ctx.now();
+  const until = snoozeUntil(SNOOZE_PRESETS[index]!.id, now);
+  ctx.runAction(
+    () => ctx.actions.snoozeRequest ? ctx.actions.snoozeRequest(target.id, until, expected) : ctx.controller.snoozeRequest(target.id, until, expected, now),
+    "deferring request...",
+    () => ctx.flashMessage(`Later ${wakeTime(until, now)} ${glyphs.right} ${target.title}`),
+  );
+  return undefined;
+}
+
+export function renderLaterDialog(dialog: LaterDialog, width: number, ctx: ConfirmDialogContext, hits?: DialogHit[]): string[] {
+  const target = ctx.controller.snapshot().sessions.find((session) => session.id === dialog.targetId);
+  const now = ctx.now();
+  const innerWidth = Math.max(20, Math.min(width - 2, 86));
+  const choice = (key: string, label: string, detail: string) => `${key}  ${label.padEnd(18)}${ctx.theme ? styleToken(ctx.theme, "muted", detail) : detail}`;
+  const rows = [
+    target ? target.title : "target unavailable",
+    "",
+    ...SNOOZE_PRESETS.map((preset, index) => choice(LATER_KEYS[index]!, preset.label, wakeTime(snoozeUntil(preset.id, now), now))),
+    "",
+    ...wrapTextWithAnsi("Hides this request until then; it stays unread. A new request shows at once.", innerWidth),
+    hintLine("Esc Cancel", ctx.theme),
+  ];
+  if (hits) {
+    LATER_KEYS.forEach((key, index) => hits.push({ id: `later:${key}`, row: 5 + index, key }));
+    hits.push(...footerHits(2 + rows.length, rows.at(-1)!, DIALOG_CONTENT_X, innerWidth));
+  }
+  return renderDialog("Later", rows, width, ctx.theme);
 }
 
 function archiveTargetAvailable(target: ManagedSession | undefined, piSessionId: string | undefined): boolean {

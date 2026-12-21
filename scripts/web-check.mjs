@@ -251,6 +251,19 @@ web = createWebServer({
       return written(() => { world.sessions = world.sessions.map((row) => { if (row.id !== id) return row; const { bucket, bucketChangedAt, closure, ...rest } = row; return rest; }); });
     },
   },
+  // Later and Wake, applied to the in-memory fleet as the controller applies them: only the snooze changes.
+  snooze: {
+    async later(id, until, expected) {
+      world.calls.push(`later:${id}:${until}:${expected.requestId}:${expected.revision ?? ""}`);
+      failing();
+      change(() => { world.sessions = world.sessions.map((row) => row.id === id ? { ...row, snooze: { piSessionId: expected.piSessionId, requestId: expected.requestId, revision: `rev${world.next += 1}`, until }, deferred: true } : row); });
+    },
+    async wake(id, expected) {
+      world.calls.push(`wake:${id}:${expected.requestId}:${expected.revision}`);
+      failing();
+      change(() => { world.sessions = world.sessions.map((row) => { if (row.id !== id) return row; const { snooze, deferred, ...rest } = row; return rest; }); });
+    },
+  },
   usage: () => world.usage,
   theme: () => world.theme ?? { css: "", key: "none" },
   push: {
@@ -530,7 +543,7 @@ check("the request card is the turn's footer: head, Recommends, Evidence and its
   assert.deepEqual(await page.evaluate(() => window.copied), ["/Users/me/.local/share/agent-worktrees/x/hub/agent-work/workflow-display-install.md"]);
   // Use as reply and Mark read in one row at the card's end.
   const acts = await block.locator(".block-acts button").allTextContents();
-  assert.deepEqual(acts, ["Use as reply", "Mark read"]);
+  assert.deepEqual(acts, ["Use as reply", "Mark read", "Later…"]);
   const tops = await block.locator(".block-acts button").evaluateAll((all) => all.map((el) => Math.round(el.getBoundingClientRect().top)));
   assert.equal(new Set(tops).size, 1, "one row");
   await block.getByRole("button", { name: "Use as reply" }).click();
@@ -4747,7 +4760,7 @@ check("⌘K, : and / open the palette with the open session's actions first, the
     const heads = await palette(wide).locator(".pal-head").allTextContents();
     assert.deepEqual(heads, ["Project Notes", "Go", "Filter"], "no Sessions until text is typed");
     const labels = await palette(wide).locator(".pal-item .pal-label").allTextContents();
-    assert.deepEqual(labels.slice(0, 15), ["Reply", "Next: /review", "Commit", "Rename…", "Move group…", "Restart…", "Fork…", "Fork and compact…", "Mark read", "Archive…", "Backlog", "Restore active", "Compact", "Reload Pi", "Delete…"]);
+    assert.deepEqual(labels.slice(0, 17), ["Reply", "Next: /review", "Commit", "Rename…", "Move group…", "Restart…", "Fork…", "Fork and compact…", "Mark read", "Later…", "Wake", "Archive…", "Backlog", "Restore active", "Compact", "Reload Pi", "Delete…"]);
     for (const label of ["Next request", "Help", "Status: Waiting", "Lifecycle: Archived", "Group: default"]) assert.ok(labels.includes(label), label);
     // Dashboard-only, and Undo while this page holds no token.
     for (const label of ["Restart choices…", "Open in Pi", "Skills…", "Pin next free slot"]) assert.equal(labels.includes(label), false, label);
@@ -9319,6 +9332,29 @@ check("alert taps: a replaced, answered or vanished request stays in the inbox a
   assert.equal(await page.locator(".alert-note").count(), 0);
 });
 
+check("alert taps: a request deferred before its notification cleared says it is under Later, never answered; a deferred replacement says replaced", async (page) => {
+  const until = Date.now() + 3_600_000;
+  reset([snoozedRow("q1", "r1", until, { title: "Deferred ask" }),
+    snoozedRow("q2", "r9", until, { title: "Replaced ask" }),
+    session("d", { title: "Done one", status: "idle", ...attention("ready", "r3", "Shipped"), dismissedRequestId: "r3", acknowledgedAt: 20 })]);
+  await open(page);
+  await page.getByRole("button", { name: /^Resting/u }).waitFor();
+  const stays = async (url, note) => {
+    await tap(page, url);
+    await page.locator(".alert-note", { hasText: note }).waitFor();
+    assert.ok(["", "#/"].includes(new URL(page.url()).hash), `still on the list for ${url}`);
+    assert.equal(await page.locator(".preview-band").count(), 0, "a deferred request is not previewed");
+  };
+  // The exact tapped request is still outstanding, only deferred: the note says so and names where to find it.
+  await stays(alertUrl("q1", "pi-q1", "r1"), "deferred with Later");
+  assert.doesNotMatch(await page.locator(".alert-note").textContent(), /answered|marked read/u);
+  // Another request, deferred now, replaced the tapped one.
+  await stays(alertUrl("q2", "pi-q2", "r1"), "replaced by a newer one");
+  await stays(alertUrl("d", "pi-d", "r3"), "answered or marked read");
+  noWrites();
+  assert.deepEqual(laterCalls(), []);
+});
+
 check("alert taps: a request replaced while its detail is read is not opened as the tapped one", async (page) => {
   reset([session("q1", { title: "First ask", status: "waiting", ...attention("question", "r1", "Which layout?") })]);
   await open(page);
@@ -9452,6 +9488,150 @@ check("alert taps: the service worker keeps alert addresses, opens a cold window
   const warm = run(["tab"]);
   await warm.click(url);
   assert.deepEqual(warm.log, [["close"], ["focus", "tab"], ["message", "tab", url]]);
+});
+
+
+// ---- Later and Wake (mobile-supervision-006) ----
+
+/** The fixture's snooze, as the controller leaves it on the row: deferred until `until`. */
+const snoozedRow = (id, requestId, until, extra = {}) => session(id, { status: "waiting", ...attention("question", requestId, `Defer ${id}?`),
+  snooze: { piSessionId: `pi-${id}`, requestId, revision: `rev-${id}`, until }, deferred: true, ...extra });
+const laterCalls = () => world.calls.filter((call) => /^(later|wake|ack):/u.test(call));
+
+check("Later from the session card offers three presets, posts the shown request once, and the row shows its wake time", async (page) => {
+  reset([session("a", { status: "waiting", ...attention("ready", "r1", "Plan is ready") }), session("b", { status: "waiting", ...attention("question", "r2", "Which?") })]);
+  await open(page, "/#/s/a");
+  await page.getByText("Plan is ready").first().waitFor();
+  await page.getByRole("button", { name: "Later…" }).click();
+  await palette(page).getByText("Later", { exact: true }).first().waitFor();
+  for (const label of ["30 minutes", "2 hours", "Tomorrow at 9 AM"]) await palItem(page, label).waitFor();
+  await palette(page).getByText("Hub's clock").waitFor();
+  // Esc goes back to the list without a write; a second Esc closes.
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Escape");
+  await palette(page).waitFor({ state: "detached" });
+  assert.deepEqual(laterCalls(), []);
+  await page.getByRole("button", { name: "Later…" }).click();
+  // The list owns the choice keys, as Archive's outcomes do.
+  await page.keyboard.press("2");
+  await page.locator(".dock").getByText(/^Later · /u).waitFor();
+  const [call] = laterCalls();
+  assert.match(call, /^later:a:\d+:r1:$/u);
+  assert.equal(laterCalls().length, 1, "posted once");
+  assert.ok(Math.abs(Number(call.split(":")[2]) - (Date.now() + 2 * 3_600_000)) < 60_000, "the host computed two hours");
+  // Not a read: no ack, and the row moves to its ordinary tier (Resting, folded) with a muted time instead of its age.
+  await open(page);
+  await page.getByRole("button", { name: /^Resting/u }).click();
+  const row = rowOf(page, "Session a");
+  await row.locator(".age.later").getByText(/^Later \d\d:\d\d$|^Later [A-Z][a-z]{2} \d\d:\d\d$/u).waitFor();
+  assert.equal(await row.locator(".state-word.request").count(), 0, "no longer a request row");
+  assert.equal(await page.locator(".next-request").count(), 0, "Next request skips it");
+});
+
+check("Later · N finds deferred requests in the palette filter, and Wake brings the request back at once", async (page) => {
+  reset([snoozedRow("a", "r1", Date.now() + 3_600_000), session("b", { status: "waiting", ...attention("question", "r2", "Which?") }), session("c", { status: "running" })]);
+  await open(page);
+  // Resting folds the deferred row: the filter is how it is found.
+  await page.getByRole("button", { name: /^Resting/u }).waitFor();
+  assert.equal(await rowOf(page, "Session a").count(), 0);
+  await page.keyboard.press(":");
+  await palField(page).fill("later");
+  await palItem(page, "Later · 1").click();
+  await page.keyboard.press("Escape");
+  await palette(page).waitFor({ state: "detached" });
+  await rowOf(page, "Session a").locator(".age.later").waitFor();
+  assert.deepEqual(await page.locator(".row .title").allTextContents(), ["Session a"]);
+  await page.getByRole("button", { name: "Remove Later" }).waitFor();
+  // Wake on the deferred session's request block: bound to the exact revision shown.
+  await open(page, "/#/s/a");
+  await page.getByRole("button", { name: "Wake" }).click();
+  await page.locator(".dock").getByText(/^Accepted · Woke/u).waitFor();
+  assert.deepEqual(laterCalls(), ["wake:a:r1:rev-a"]);
+  await page.getByRole("button", { name: "Later…" }).waitFor();
+  assert.equal(await page.getByRole("button", { name: "Wake" }).count(), 0);
+});
+
+check("a stale Later or Wake is refused: the request or its snooze changed since the page listed it", async (page) => {
+  reset([session("a", { status: "waiting", ...attention("question", "r1", "First?") })]);
+  await open(page, "/#/s/a");
+  await page.getByRole("button", { name: "Later…" }).click();
+  await palItem(page, "30 minutes").waitFor();
+  // Another surface defers it before this choice lands.
+  change(() => { world.sessions = [snoozedRow("a", "r1", Date.now() + 600_000)]; });
+  await page.waitForTimeout(200);
+  if (await palette(page).count()) await palItem(page, "30 minutes").click().catch(() => {});
+  await page.waitForTimeout(300);
+  assert.deepEqual(laterCalls(), [], "nothing written for an unseen snooze");
+  // A stale Wake for an older revision is refused by the route.
+  const answer = await page.evaluate(async () => (await fetch("/api/sessions/a/wake", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ piSessionId: "pi-a", requestId: "r1", revision: "old" }) })).status);
+  assert.equal(answer, 409);
+  assert.deepEqual(laterCalls(), []);
+});
+
+check("narrow phone: the request block keeps Mark read and Later on screen without overflow", async (page) => {
+  reset([session("a", { status: "waiting", ...attention("blocked", "r1", "Need the staging token before continuing with the deploy") })]);
+  await page.setViewportSize({ width: 320, height: 640 });
+  await open(page, "/#/s/a");
+  const later = page.getByRole("button", { name: "Later…" });
+  await later.waitFor();
+  await page.getByRole("button", { name: "Mark read" }).waitFor();
+  const box = await later.boundingBox();
+  assert.ok(box && box.x >= 0 && box.x + box.width <= 320, "inside the screen");
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true, "no sideways scroll");
+});
+
+check("split preview: Later moves the pane on; a note on the held request survives a snooze from another surface", async (page) => {
+  reset([ASK("q", "Asker"), session("r", { status: "waiting", ...attention("ready", "rr", "Plan is ready") })]);
+  world.pending.set("q", [{ toolCallId: "call-3", params: { questions: THREE } }]);
+  await page.setViewportSize(WIDE_1200);
+  await open(page);
+  const pane = page.locator("#app");
+  const form = pane.locator(".qform");
+  await form.getByText("Question 1 of 3 · Layout").waitFor();
+  // The reader engages the form and writes a note.
+  await form.getByRole("radio", { name: /Bubbles/u }).check();
+  await form.getByRole("button", { name: "Add a note" }).click();
+  await form.getByLabel("Note").fill("keep this");
+  await form.getByLabel("Note").evaluate((input) => { input.hubTag = true; input.setSelectionRange(4, 4); });
+  // The terminal defers the same request: the pane keeps it, with the same form, its note, focus and caret.
+  change(() => { world.sessions = world.sessions.map((row) => row.id === "q" ? { ...row, snooze: { piSessionId: "pi-q", requestId: "r-q", revision: "rev-t", until: Date.now() + 1_800_000 }, deferred: true } : row); });
+  await pane.getByRole("button", { name: "Wake" }).waitFor();
+  await page.waitForTimeout(300);
+  assert.deepEqual(await form.getByLabel("Note").evaluate((input) => [input.hubTag, document.activeElement === input, input.selectionStart]), [true, true, 4]);
+  await page.locator("#side").getByRole("button", { name: /^Resting/u }).click();
+  await rowOf(page, "Asker").locator(".age.later").waitFor();
+  assert.equal(await pane.locator(".band-name").textContent(), "Asker");
+  assert.equal(await form.getByLabel("Note").inputValue(), "keep this");
+  assert.equal(await form.getByRole("radio", { name: /Bubbles/u }).isChecked(), true);
+  assert.deepEqual(world.calls, [], "the refresh sent nothing");
+  // Wake from the pane brings it back as due; Later from the pane lets it go and the next request shows.
+  await pane.getByRole("button", { name: "Wake" }).click();
+  await pane.getByText(/Accepted · Woke/u).waitFor();
+  await pane.getByRole("button", { name: "Later…" }).click();
+  await palItem(page, "30 minutes").click();
+  await pane.locator(".band-name", { hasText: "Session r" }).waitFor();
+  assert.deepEqual(world.calls.map((call) => call.split(":").slice(0, 2).join(":")), ["wake:q", "later:q"]);
+  assert.deepEqual(world.opens, [], "the pane opened nothing");
+});
+
+check("observations: deferring closes the request's notification; the other request's stays; after Wake a new one may show", async (page) => {
+  reset([session("a", { status: "waiting", ...attention("question", "r1", "Which?") }), session("b", { status: "waiting", ...attention("ready", "r2", "Ready") })]);
+  await stubNotifications(page);
+  await open(page);
+  await page.locator(".fleet-row").first().waitFor();
+  await page.evaluate(() => { window.notify("a:r1"); window.notify("b:r2"); });
+  // Deferred elsewhere: Later means not now, so its notification leaves this device on the next snapshot.
+  change(() => { world.sessions = world.sessions.map((row) => row.id === "a" ? { ...row, snooze: { piSessionId: "pi-a", requestId: "r1", revision: "rev-a", until: Date.now() + 600_000 }, deferred: true } : row); });
+  await page.waitForFunction(() => window.closedTags.includes("a:r1"));
+  assert.deepEqual(await page.evaluate(() => window.shown.map((n) => n.tag)), ["b:r2"]);
+  // Woken: a reminder notification with the same tag is open again and stays.
+  change(() => { world.sessions = world.sessions.map((row) => { if (row.id !== "a") return row; const { snooze, deferred, ...rest } = row; return rest; }); });
+  await rowOf(page, "Session a").locator(".state-word.request").waitFor();
+  await page.evaluate(() => window.notify("a:r1"));
+  change(() => { world.sessions = world.sessions.map((row) => row.id === "b" ? { ...row, title: "B renamed" } : row); });
+  await rowOf(page, "B renamed").waitFor();
+  await page.waitForTimeout(200);
+  assert.deepEqual((await page.evaluate(() => window.shown.map((n) => n.tag))).sort(), ["a:r1", "b:r2"]);
 });
 
 // ---- run ----

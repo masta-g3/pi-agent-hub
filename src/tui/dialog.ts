@@ -12,7 +12,7 @@ import type { PickerItem } from "./two-column-picker.js";
 import type { SessionsTheme } from "./theme.js";
 import type { PromptDialog } from "./prompt-dialog.js";
 import type { FormDialog } from "./form-dialogs.js";
-import type { ArchiveDialog, ConfirmDialog } from "./confirm-dialogs.js";
+import type { ArchiveDialog, ConfirmDialog, LaterDialog } from "./confirm-dialogs.js";
 import type { PickerDialog } from "./picker-dialog.js";
 import type { NewSessionDialog, RepoPickerDialog } from "./new-session-dialog.js";
 import type { ThemeDialog, ThemeDialogInput } from "./theme-dialog.js";
@@ -141,6 +141,9 @@ export interface SessionsViewActions {
   /** Without a closure, archive records no outcome; `expected` binds the chooser's parent conversation. */
   archiveSession?: (sessionId: string, closure: SessionClosure | undefined, expected: { piSessionId?: string }) => unknown;
   backlogSession?: (sessionId: string) => unknown;
+  /** Later and Wake on the exact request and snooze revision the user saw; both go through the serialized mutator. */
+  snoozeRequest?: (sessionId: string, until: number, expected: { piSessionId: string; requestId: string; revision?: string }) => unknown;
+  wakeRequest?: (sessionId: string, expected: { piSessionId: string; requestId: string; revision: string }) => unknown;
   restoreSession?: (sessionId: string) => unknown;
   undoChange?: (undo: SessionUndo) => unknown;
   renameSession?: (sessionId: string, title: string) => unknown;
@@ -174,7 +177,7 @@ export interface SessionsViewActions {
   terminalRows?: () => number;
 }
 
-export type SessionDialog = { kind: "usage" } | { kind: "help" } | CommandPaletteDialog | PromptDialog | FormDialog | ConfirmDialog | ArchiveDialog | PickerDialog | NewSessionDialog | RepoPickerDialog | FavoritesDialog | ThemeDialog | PhoneInboxDialog;
+export type SessionDialog = { kind: "usage" } | { kind: "help" } | CommandPaletteDialog | PromptDialog | FormDialog | ConfirmDialog | ArchiveDialog | LaterDialog | PickerDialog | NewSessionDialog | RepoPickerDialog | FavoritesDialog | ThemeDialog | PhoneInboxDialog;
 
 export interface DialogContext {
   viewport: { width: number; height?: number };
@@ -203,7 +206,7 @@ export type DialogContextFor<Actions extends object> = Omit<DialogContext, "acti
 
 export type PromptDialogContext = Omit<DialogContext, "actions">;
 export type FormDialogContext = DialogContextFor<Pick<SessionsViewActions, "forkSession" | "changeGroup" | "renameSession" | "renameGroup" | "sendMessage" | "interactionTarget">>;
-export type ConfirmDialogContext = DialogContextFor<Pick<SessionsViewActions, "deleteSession" | "closeSubagents" | "discardWorktree" | "finishWorktree" | "restart" | "restartNew" | "restartAll" | "archiveSession">>;
+export type ConfirmDialogContext = DialogContextFor<Pick<SessionsViewActions, "deleteSession" | "closeSubagents" | "discardWorktree" | "finishWorktree" | "restart" | "restartNew" | "restartAll" | "archiveSession" | "snoozeRequest">>;
 export type PickerDialogContext = DialogContextFor<Pick<SessionsViewActions, "pickerTarget" | "skillPoolDir" | "skillPoolDirExtraCount" | "saveSkillPoolDir" | "applySkills" | "applyMcpServers">>;
 export type NewSessionDialogContext = DialogContextFor<Pick<SessionsViewActions, "createSession" | "newFormContext" | "isDirectory" | "favorites">>;
 

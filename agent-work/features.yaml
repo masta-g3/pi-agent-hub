@@ -3044,7 +3044,7 @@
   plan_file: agent-work/history/20261221_mobile-supervision-005_request_snooze.md
   completed_at: '2026-12-21'
 - id: mobile-supervision-006
-  status: pending
+  status: done
   title: Snooze controls
   subtitle: Wake requests and deliver reminders
   description: Choose Later, find deferred requests, wake them early and receive eligible
@@ -3054,3 +3054,5 @@
   depends_on:
   - mobile-supervision-001
   - mobile-supervision-005
+  plan_file: agent-work/history/20261221_mobile-supervision-006_snooze_controls.md
+  completed_at: '2026-12-21'

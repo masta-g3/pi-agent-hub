@@ -17,7 +17,8 @@ import type { RuntimeSession, SessionBucket, SessionClosure } from "../core/type
 import { accountStale, aggregateUsage, mergeUsageBuckets, USAGE_PERIODS, usagePace, windowExpired, type UsageData, type UsagePeriod } from "../core/usage.js";
 import { coLocateCatchAll, displayOption, formatQuestionText } from "../core/question-text.js";
 import { handoffEvidence, type HandoffEvidence } from "../core/row-lead.js";
-import { outstandingAttention, visibleAttention } from "../core/unread.js";
+import { effectiveSnooze, outstandingAttention, visibleAttention } from "../core/unread.js";
+import { isSnoozePreset, snoozeUntil } from "../core/snooze.js";
 import { sessionUndo, type RegistryChange, type SessionUndo, type UndoKind } from "../core/session-undo.js";
 import { archiveRefusal, nextSkillRefusal, registryActionRefusal, webActions } from "./commands.js";
 import { boundedText, buildInboxSnapshot, displayTitle, inboxChild, inboxDetail } from "./inbox.js";
@@ -76,6 +77,11 @@ export interface WebServerDeps {
   /** Resolves with the registry change when the row changed, so the web can offer Undo. */
   acknowledge(sessionId: string, requestId: string | undefined, dismiss: boolean, expected: { piSessionId?: string }): Promise<RegistryChange | void>;
   touch(sessionId: string): Promise<void>;
+  /** Later… and Wake on the exact request and snooze revision the page showed; the host computes the deadline. */
+  snooze?: {
+    later(sessionId: string, until: number, expected: { piSessionId: string; requestId: string; revision?: string }): Promise<unknown>;
+    wake(sessionId: string, expected: { piSessionId: string; requestId: string; revision: string }): Promise<unknown>;
+  };
   /** The user's own open of a parent: stamps it inside the registry lock only while it is the conversation the page displayed. */
   open(sessionId: string, expected: { piSessionId?: string }): Promise<void>;
   /** Configured dashboard shortcuts, offered as buttons and run through the guarded shortcut request. */
@@ -349,7 +355,7 @@ export function createWebServer(deps: WebServerDeps): WebServer {
     if (!origin) throw new HttpError(403, "Host not allowed");
     const url = new URL(req.url ?? "/", origin);
     const path = url.pathname;
-    const sessionRoute = /^\/api\/sessions\/([a-zA-Z0-9_-]{1,128})(?:\/(answer|reply|read|open|conversation|site|diff|next|shortcut|stop|resume|restart|fork|rename|group|delete|archive|backlog|restore|model|models))?$/u.exec(path);
+    const sessionRoute = /^\/api\/sessions\/([a-zA-Z0-9_-]{1,128})(?:\/(answer|reply|read|open|conversation|site|diff|next|shortcut|stop|resume|restart|fork|rename|group|delete|archive|backlog|restore|later|wake|model|models))?$/u.exec(path);
     const [, sessionId, action] = sessionRoute ?? [];
 
     // A subagent's read-only view: a GET under its parent, and never a target of any write route.
@@ -595,6 +601,22 @@ export function createWebServer(deps: WebServerDeps): WebServer {
       refuse(session, "mark-read");
       // An explicit Mark read: it records the request shown, or none, never one inferred later.
       return write(res, () => deps.acknowledge(session.id, shownRequest, true, { piSessionId: shownPi }), { accepted: undoable("read", session, "Marked read") });
+    }
+
+    if ((action === "later" || action === "wake") && deps.snooze) {
+      const snooze = deps.snooze;
+      const shownPi = typeof body.piSessionId === "string" ? body.piSessionId : undefined;
+      const shownRequest = typeof body.requestId === "string" ? body.requestId : undefined;
+      const shownRevision = typeof body.revision === "string" && body.revision ? body.revision : undefined;
+      if (action === "later" && !isSnoozePreset(body.preset)) throw new HttpError(400, "Unknown Later choice");
+      // The exact request and snooze the page listed; a change since then rejects before anything is written.
+      if (!shownPi || !shownRequest || session.piSessionId !== shownPi || outstandingAttention(session)?.requestId !== shownRequest
+        || effectiveSnooze(session)?.revision !== shownRevision) throw new HttpError(409, "Request changed; reload the page");
+      refuse(session, action);
+      const expected = { piSessionId: shownPi, requestId: shownRequest };
+      if (action === "wake") return write(res, () => snooze.wake(session.id, { ...expected, revision: shownRevision! }), { definite: true });
+      const until = snoozeUntil(body.preset as Parameters<typeof snoozeUntil>[0], now());
+      return write(res, () => snooze.later(session.id, until, { ...expected, ...(shownRevision ? { revision: shownRevision } : {}) }), { accepted: () => ({ until }), definite: true });
     }
 
     const target = boundTarget(session, body);

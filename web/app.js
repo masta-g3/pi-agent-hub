@@ -585,7 +585,8 @@ async function loadDetail() {
 let paneDetailToken = 0;
 /** Read the passive split preview without selecting, opening or acknowledging it. */
 function paneBinding(row) {
-  return JSON.stringify([row.id, row.piSessionId, row.instanceId, row.attention?.requestId]);
+  // The outstanding request, due or deferred: another surface's Later must not rebuild the pane under the reader.
+  return JSON.stringify([row.id, row.piSessionId, row.instanceId, shownRequestId(row)]);
 }
 function loadPaneDetail(row, refresh = false) {
   const binding = paneBinding(row);
@@ -873,6 +874,8 @@ async function undoLast() {
 
 const target = (session) => ({ piSessionId: session.piSessionId, instanceId: session.instanceId });
 /** Mark read records the request shown, or none. */
+/** Wake ends the exact snooze the page showed; the request comes back as due at once. */
+const wake = (shown) => write({ id: shown.id }, "wake", { piSessionId: shown.piSessionId, requestId: shown.requestId, revision: shown.revision }, "Woke");
 const markRead = (shown, requestId) => write(shown, "read", { piSessionId: shown.piSessionId, requestId }, undefined, { onAccepted: undoable(shown.id), advance: true, spend: requestId });
 /** Restore names the bucket it undoes. */
 const restore = (shown, bucket) => write(shown, "restore", { piSessionId: shown.piSessionId, bucket, ...(shown.closure ? { closure: shown.closure } : {}) }, undefined, { onAccepted: undoable(shown.id) });
@@ -951,8 +954,18 @@ function titleFacts(session, withStep = true, hidden = session.hiddenChildReques
     hidden > 0 ? h("span", { class: session.attention ? "child-asks" : "request" }, `?${hidden} child`) : undefined,
     closure ? h("span", { class: "step" }, closure) : step && h("span", { class: `step${session.mode ? " mode" : ""}` }, step),
     dot && h("span", { class: `state-dot ${dot[0]}`, role: "img", "aria-label": dot[1], title: dot[1] }),
-    session.age && h("span", { class: "age" }, session.age),
+    // A deferred request's wake time takes the age's place, as on the dashboard.
+    session.snooze?.deferred ? h("span", { class: "age later" }, `Later ${laterTime(session.snooze.until)}`) : session.age && h("span", { class: "age" }, session.age),
   ];
+}
+
+/** `14:30` today, else `Tue 09:00` within a week, else `Jan 5 09:00`, in this device's own time zone. */
+function laterTime(until) {
+  const at = new Date(until);
+  const clockText = at.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", hour12: false });
+  if (at.toDateString() === new Date().toDateString()) return clockText;
+  if (until > Date.now() && until - Date.now() < 6 * 86_400_000) return `${at.toLocaleDateString("en-US", { weekday: "short" })} ${clockText}`;
+  return `${at.toLocaleDateString("en-US", { month: "short", day: "numeric" })} ${clockText}`;
 }
 
 /** The dashboard's eight-cell meter, filled by class. The number beside it is the reading; the cells only show it. */
@@ -1308,9 +1321,9 @@ const FILTER_STATUSES = ["starting", "running", "waiting", "idle", "error", "sto
 const FILTER_LIFECYCLES = ["active", "backlog", "archived"];
 const titleCase = (value) => `${value[0]?.toUpperCase() ?? ""}${value.slice(1)}`;
 /** The dashboard's filter labels: "Status: Waiting", "Lifecycle: Backlog", "Group: beta". */
-const filterLabel = (filter) => filter.kind === "text" ? `Search: ${filter.value}` : `${titleCase(filter.kind)}: ${filter.kind === "group" ? filter.value : titleCase(filter.value)}`;
+const filterLabel = (filter) => filter.kind === "later" ? "Later" : filter.kind === "text" ? `Search: ${filter.value}` : `${titleCase(filter.kind)}: ${filter.kind === "group" ? filter.value : titleCase(filter.value)}`;
 /** A chip names the value only, as the mockup's meter row does. */
-const chipLabel = (filter) => filter.kind === "text" ? `"${filter.value}"` : filter.kind === "group" ? filter.value : titleCase(filter.value);
+const chipLabel = (filter) => filter.kind === "later" ? "Later" : filter.kind === "text" ? `"${filter.value}"` : filter.kind === "group" ? filter.value : titleCase(filter.value);
 const filtering = () => state.filters.length > 0;
 /** The typed text chips, lowercased: the search that also reveals matching subagents. */
 const textQueries = () => state.filters.filter((filter) => filter.kind === "text").map((filter) => filter.value.toLowerCase());
@@ -1321,7 +1334,8 @@ const sectionOf = (tier) => tier === "backlog" || tier === "archived" ? tier : "
 function passes(session, section) {
   const values = (kind) => state.filters.filter((filter) => filter.kind === kind).map((filter) => filter.value);
   const [status, lifecycle, group, text] = [values("status"), values("lifecycle"), values("group"), textQueries()];
-  return (!status.length || status.includes(session.status)) && (!lifecycle.length || lifecycle.includes(section))
+  const later = state.filters.some((filter) => filter.kind === "later");
+  return (!later || Boolean(session.snooze?.deferred)) && (!status.length || status.includes(session.status)) && (!lifecycle.length || lifecycle.includes(section))
     && (!group.length || group.includes(session.group))
     && (!text.length || text.some((query) => matches(session, query)) || Boolean(session.children?.some((child) => childHit(child, text))));
 }
@@ -1950,15 +1964,22 @@ function requestBlock(session, interaction, card, { reply, canRead, blocked, pre
   const reuse = attention?.recommendation && session.canInteract ? attention.recommendation : undefined;
   // Mark read binds the conversation and request it shows, so a new request rebuilds the row.
   const readKey = canRead ? `${session.piSessionId}:${shownRequestId(session) ?? ""}` : "";
-  if (reuse || canRead) parts.push(["acts", JSON.stringify([reuse, readKey, blocked]), () => h("div", { class: "block-acts" },
+  // Later… while the request is due, Wake while it is deferred: quiet keys beside Mark read, bound to what is shown.
+  const deferred = Boolean(session.snooze?.deferred && session.snooze.requestId === shownRequestId(session));
+  const later = !deferred && attention?.requestId && session.piSessionId && !session.closure && !spentRequest(session);
+  const snoozeKey = deferred || later ? `${deferred ? "wake" : "later"}:${session.piSessionId}:${shownRequestId(session)}:${session.snooze?.revision ?? ""}` : "";
+  if (reuse || canRead || snoozeKey) parts.push(["acts", JSON.stringify([reuse, readKey, blocked, snoozeKey]), () => h("div", { class: "block-acts" },
     reuse && h("button", { class: "btn", type: "button", onclick: () => {
       // Prefill only: nothing is sent until Send.
       setDraft(draftKey(session), reuse);
       const box = showComposer(session.id);
       if (box) { box.value = reuse; box.dispatchEvent(new Event("input")); box.focus(); }
     } }, "Use as reply"),
-    canRead && h("button", { class: "btn read-key", type: "button", disabled: blocked, title: "Mark read (a)", onclick: () => markRead(session, shownRequestId(session)) }, "Mark read"))]);
-  return { tone: attention ? "request" : session.status === "error" ? "fault" : "read", parts };
+    canRead && h("button", { class: "btn read-key", type: "button", disabled: blocked, title: "Mark read (a)", onclick: () => markRead(session, shownRequestId(session)) }, "Mark read"),
+    later && h("button", { class: "btn quiet later-key", type: "button", disabled: blocked, title: "Defer this request; it stays unread", onclick: () => openPalette({ step: "later", shown: shownTarget(session) }) }, "Later…"),
+    deferred && h("button", { class: "btn quiet wake-key", type: "button", disabled: blocked, title: "Show this request again now", onclick: () => wake(shownTarget(session)) }, "Wake"))]);
+  // A deferred request is still the request on this block, so its tone (and the block) stays.
+  return { tone: attention || session.snooze?.deferred ? "request" : session.status === "error" ? "fault" : "read", parts };
 }
 
 let localId = 0;
@@ -3448,7 +3469,7 @@ const PALETTE = "Palette";
 /** The dashboard's keys for the open session's actions; each asks the commands route first. */
 const DIRECT_KEYS = { p: "send", ">": "next-skill", a: "mark-read", A: "archive", B: "backlog", U: "restore", R: "rename", g: "move-group", r: "restart", f: "fork", F: "fork-compact", d: "delete" };
 /** Actions that open a step inside the palette, bound to the target captured when it opened. */
-const ACTION_STEPS = { archive: "archive", restart: "restart", delete: "delete", rename: "rename", "move-group": "group", fork: "fork", "fork-compact": "fork-compact" };
+const ACTION_STEPS = { later: "later", archive: "archive", restart: "restart", delete: "delete", rename: "rename", "move-group": "group", fork: "fork", "fork-compact": "fork-compact" };
 /** Text steps: the field's label, its starting value, its submit key, and the write it sends. */
 const TEXT_STEPS = {
   // Opens with the current title selected, as the dashboard's rename does: typing replaces it, an arrow edits it.
@@ -3457,8 +3478,12 @@ const TEXT_STEPS = {
   fork: { label: "Fork into group", value: (shown) => shown.group, submit: "Fork" },
   "fork-compact": { label: "Fork and compact into group", value: (shown) => shown.group, submit: "Fork and compact" },
 };
-const STEP_HEADINGS = { turns: "Jump to turn", archive: "Archive as", restart: "Restart", delete: "Delete", rename: "Rename", group: "Move group", fork: "Fork", "fork-compact": "Fork and compact" };
+const STEP_HEADINGS = { turns: "Jump to turn", later: "Later", archive: "Archive as", restart: "Restart", delete: "Delete", rename: "Rename", group: "Move group", fork: "Fork", "fork-compact": "Fork and compact" };
+/** Steps whose list owns single keys: each choice's key picks it. */
+const KEYED_STEPS = new Set(["archive", "later"]);
 const OUTCOMES = [["done", "Done", "d"], ["abandoned", "Abandoned", "x"], [undefined, "Archive only", "a"]];
+/** The host computes each deadline; the page shows the choice, the route sends only its name. */
+const LATER = [["30m", "30 minutes", "1"], ["2h", "2 hours", "2"], ["tomorrow", "Tomorrow at 9 AM", "3", "Hub's clock"]];
 const RESTARTS = [["resume", "Resume conversation", "restart Pi with this conversation"], ["new", "New conversation", "restart Pi with a new conversation"]];
 
 /** The lifecycle section a parent sits in, from the live snapshot. */
@@ -3466,7 +3491,7 @@ const sectionNow = (id) => state.snapshot?.archived?.some((row) => row.id === id
 /** The open parent's row, never a subagent's view. */
 const openRow = () => route() && !childRoute() ? rows().find((row) => row.id === route()) : undefined;
 /** What an action binds: the conversation, request and lifecycle shown when it was listed. */
-const shownTarget = (row) => ({ id: row.id, title: row.title, group: row.group, piSessionId: row.piSessionId, instanceId: row.instanceId, requestId: shownRequestId(row), section: sectionNow(row.id), closure: row.closure });
+const shownTarget = (row) => ({ id: row.id, title: row.title, group: row.group, piSessionId: row.piSessionId, instanceId: row.instanceId, requestId: shownRequestId(row), section: sectionNow(row.id), closure: row.closure, revision: row.snooze?.revision });
 const sameShown = (a, b) => a.piSessionId === b.piSessionId && a.instanceId === b.instanceId && a.section === b.section && a.closure === b.closure;
 const loadActions = (id) => getJson(`/api/commands?session=${encodeURIComponent(id)}`).then((data) => data.actions);
 
@@ -3511,6 +3536,7 @@ function runAction(action, shown) {
     "next-skill": () => write(shown, "next", { ...target(shown), skill: action.skill }),
     shortcut: () => write(shown, "shortcut", { ...target(shown), index: action.index, send: action.send }),
     "mark-read": () => markRead(shown, shown.requestId),
+    wake: () => wake(shown),
     backlog: () => write(shown, "backlog", { piSessionId: shown.piSessionId, section: shown.section }, undefined, { onAccepted: undoable(shown.id) }),
     restore: () => restore(shown, shown.section),
     "web:undo": () => undoLast(),
@@ -3596,7 +3622,7 @@ function closePalette() {
 function paletteShell(entry) {
   const chips = h("span", { class: "pal-chips" });
   const list = h("div", { class: "pal-list", role: "listbox", id: "pal-list", "aria-label": "Results",
-    onkeydown: (event) => { if (entry.step === "archive" && event.target === list) paletteKeys(event, entry); } });
+    onkeydown: (event) => { if (KEYED_STEPS.has(entry.step) && event.target === list) paletteKeys(event, entry); } });
   const foot = h("p", { class: "pal-foot", role: "status" });
   const input = h("input", { class: "pal-input", type: "text", autocomplete: "off", spellcheck: false, enterKeyHint: "go", role: "combobox", "aria-expanded": "true",
     "aria-controls": "pal-list", "aria-label": "Find a session, action or filter", placeholder: "Session, action or filter",
@@ -3654,7 +3680,7 @@ function enterStep(entry, step) {
   entry.input.value = "";
   entry.reason = undefined;
   entry.stepBody = step === "delete" ? deleteStep(entry) : TEXT_STEPS[step] ? textStep(entry, step) : undefined;
-  if (step === "archive") entry.stepFocus = entry.list;
+  if (KEYED_STEPS.has(step)) entry.stepFocus = entry.list;
   renderPalette();
   (entry.stepFocus ?? entry.input).focus();
   if (TEXT_STEPS[step]?.select) entry.stepFocus.select();
@@ -3784,6 +3810,21 @@ function paletteItems(entry) {
       write({ id: shown.id }, "archive", { piSessionId: shown.piSessionId, section: shown.section, ...(closure ? { closure } : {}) }, undefined, { onAccepted: undoable(shown.id) });
     } }));
   }
+  if (entry.step === "later") {
+    const shown = entry.shown;
+    // The host sets the deadline; the row then shows it in this device's own time.
+    return LATER.filter(([, label]) => hit(label)).map(([preset, label, key, detail]) => ({ group: "step", id: `l:${preset}`, label, key, detail, run: () => {
+      closePalette();
+      // Only the hold on this exact request, as it stands when the choice is made; a newer one stays.
+      const hold = state.paneHeld;
+      write({ id: shown.id }, "later", { piSessionId: shown.piSessionId, requestId: shown.requestId, revision: shown.revision, preset }, undefined,
+        { onAccepted: (data) => {
+          // The reader chose to defer it: the pane moves on to the next request.
+          if (hold && state.paneHeld === hold && hold.id === shown.id && hold.piSessionId === shown.piSessionId && hold.requestId === shown.requestId) state.paneHeld = undefined;
+          return { kind: "accepted", text: `Later · ${laterTime(data.until)}` };
+        } });
+    } }));
+  }
   if (entry.step === "turns") return turnItems(entry, hit);
   if (entry.step === "restart") {
     const shown = entry.shown;
@@ -3821,6 +3862,10 @@ function paletteItems(entry) {
     group: "filter", id: `f:${filter.kind}:${filter.value}`, label: filterLabel(filter), on: state.filters.some((applied) => sameFilter(applied, filter)),
     run: () => { toggleFilter(filter); renderPalette(); },
   }));
+  // Only while something is deferred, or while the filter is on so it can be turned off.
+  const later = rows().filter((row) => row.snooze?.deferred).length;
+  const laterOn = state.filters.some((applied) => applied.kind === "later");
+  if ((later || laterOn) && hit("Later")) filters.push({ group: "filter", id: "f:later", label: `Later · ${later}`, on: laterOn, run: () => { toggleFilter({ kind: "later", value: "" }); renderPalette(); } });
   if (hit(REPO_GROUPING)) filters.push({ group: "filter", id: "f:repo", label: REPO_GROUPING, key: "v", on: state.byRepo, run: toggleRepo });
   const typed = entry.text.trim();
   if (typed) filters.unshift({ group: "filter", id: "f:text", label: `Search for “${typed}”`, run: () => {
@@ -3850,7 +3895,7 @@ function renderPalette() {
     if (inStep) entry.input.focus();
     if (row) fetchActions(entry);
   }
-  entry.list.tabIndex = entry.step === "archive" ? 0 : -1;
+  entry.list.tabIndex = KEYED_STEPS.has(entry.step) ? 0 : -1;
   if (entry.stepBody) {
     // The step owns the body; a live update leaves its field, its text and its focus alone.
     entry.field.hidden = true;
@@ -3888,7 +3933,7 @@ function renderPalette() {
       const row = item.session;
       nodes.push(h("button", { class: `pal-item${item.reason ? " off" : ""}${item.danger ? " danger" : ""}`, type: "button", role: "option", id: `pal-${index}`, tabIndex: -1, title: item.hint,
         "aria-selected": String(index === entry.at), "aria-disabled": item.reason ? "true" : undefined,
-        "aria-label": entry.step === "archive" ? item.label : undefined, "aria-keyshortcuts": entry.step === "archive" ? item.key : undefined,
+        "aria-label": KEYED_STEPS.has(entry.step) ? item.label : undefined, "aria-keyshortcuts": KEYED_STEPS.has(entry.step) ? item.key : undefined,
         // A press keeps the caret in the field, so the phone's keyboard stays up.
         onpointerdown: (event) => event.preventDefault(),
         onclick: () => { entry.at = index; choose(entry, item); } },
@@ -3901,6 +3946,7 @@ function renderPalette() {
         item.reason ? h("span", { class: "pal-why" }, item.reason) : item.key && h("kbd", { class: "pal-key" }, item.key)));
     });
     if (entry.step === "archive") nodes.push(h("p", { class: "pal-note" }, "Ends failed and stopped subagents; Pi and running ones keep going."));
+    if (entry.step === "later") nodes.push(h("p", { class: "pal-note" }, "Hides this request until then; it stays unread. A new request shows at once."));
     if (entry.step === "turns" && !turnsCurrent(entry.turns)) nodes.push(h("p", { class: "pal-note notice" }, "Conversation changed · Open Jump to turn again"));
     else if (entry.step === "turns" && !items.some((item) => item.turn)) nodes.splice(1, 0, h("p", { class: "pal-note notice" }, entry.text.trim() ? "No matching prompts loaded" : "No prompts loaded"));
     else if (!items.length && (entry.actions || !entry.shown || entry.text.trim())) nodes.push(h("p", { class: "pal-note notice" }, "No matches"));
@@ -3908,7 +3954,7 @@ function renderPalette() {
     entry.list.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: "nearest" });
   }
   entry.input.setAttribute("aria-activedescendant", items.length ? `pal-${entry.at}` : "");
-  entry.list.setAttribute("aria-activedescendant", entry.step === "archive" && items.length ? `pal-${entry.at}` : "");
+  entry.list.setAttribute("aria-activedescendant", KEYED_STEPS.has(entry.step) && items.length ? `pal-${entry.at}` : "");
   const foot = entry.reason ?? (desk.matches ? "↑↓ Move · Enter Run · Esc Close" : "");
   if (entry.foot.textContent !== foot) entry.foot.textContent = foot;
   entry.foot.classList.toggle("reason", Boolean(entry.reason));
@@ -4184,13 +4230,17 @@ function renderList(root) {
 function paneRequest() {
   if (!split() || route() || pageView()) return undefined;
   const open = requestRows();
-  const held = state.paneHeld && open.find((row) => row.id === state.paneHeld.id && row.piSessionId === state.paneHeld.piSessionId && row.attention.requestId === state.paneHeld.requestId);
+  // The held request stays while it is outstanding, also once another surface defers it: a draft or note on it stays.
+  const hold = state.paneHeld;
+  const same = (row) => row.id === hold.id && row.piSessionId === hold.piSessionId;
+  const held = hold && (open.find((row) => same(row) && row.attention.requestId === hold.requestId)
+    ?? (hold.requestId ? rows().find((row) => same(row) && row.snooze?.deferred && row.snooze.requestId === hold.requestId) : undefined));
   // A hold ends with its request: handled here or gone, it never comes back to displace the first request.
   if (state.paneHeld && !held) state.paneHeld = undefined;
   return held ?? open[0];
 }
 /** The reader engaged the pane's request: it stays until they send, leave the list's `#/`, or the request goes. */
-const holdPane = (row) => { state.paneHeld = { id: row.id, piSessionId: row.piSessionId, requestId: row.attention.requestId }; };
+const holdPane = (row) => { state.paneHeld = { id: row.id, piSessionId: row.piSessionId, requestId: shownRequestId(row) }; };
 
 /** One selected Inbox workspace. It uses the bounded detail read and never reads conversation history. */
 function cardLog(entries) {
@@ -4887,7 +4937,9 @@ function alertGone(row, intent) {
   alertIntent = undefined;
   state.alertNote = !row ? "That session is no longer in the inbox."
     : (row.piSessionId ?? "") !== intent.piSessionId ? "That session's conversation was replaced, so its request is gone."
-    : row.attention?.requestId && !spentRequest(row) ? "That request was replaced by a newer one. It is in the list."
+    // Still outstanding, only deferred: never say answered. A deferred replacement is still a replacement.
+    : row.snooze?.deferred && row.snooze.requestId === intent.requestId ? `That request is deferred with Later until ${laterTime(row.snooze.until)}. Find it under All actions → Filter → Later.`
+    : (row.attention?.requestId && !spentRequest(row)) || row.snooze?.deferred ? "That request was replaced by a newer one. It is in the list."
     : "That request was answered or marked read.";
   render();
 }

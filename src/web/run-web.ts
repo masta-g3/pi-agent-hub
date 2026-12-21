@@ -59,7 +59,7 @@ export async function runWeb(options: { port?: number } = {}): Promise<void> {
       (failures) => { for (const failure of failures) console.error(`${CLI_COMMAND} web: push failed: ${failure}`); },
       (error: unknown) => { console.error(`${CLI_COMMAND} web: push failed: ${error instanceof Error ? error.message : String(error)}`); },
     );
-  });
+  }, Date.now(), controller.lastRefresh.failures);
 
   // Resolved once before the server listens, so the first page already has the theme; a failed read never blocks startup.
   const theme = await startWebTheme({ report: (message) => console.error(`${CLI_COMMAND} web: theme not loaded: ${message}`) });
@@ -99,7 +99,8 @@ export async function runWeb(options: { port?: number } = {}): Promise<void> {
     // Beside archive pruning: at most hourly, off the refresh path, so a slow probe never delays a tick.
     void sweepState().catch((error: unknown) => console.error(`${CLI_COMMAND} web: state cleanup failed: ${error instanceof Error ? error.message : String(error)}`));
     web.publish();
-    notifier.observe(controller.snapshot().sessions);
+    const refreshed = controller.lastRefresh;
+    notifier.observe(controller.snapshot().sessions, refreshed.at, refreshed.failures);
   };
   const render = { requestRender() {} };
   let lastRefreshFailure: string | undefined;
@@ -169,7 +170,7 @@ const APPS: WebApps = {
   rename: renameManagedSession,
 };
 
-type WebWrites = Pick<WebServerDeps, "acknowledge" | "open" | "resume" | "restart" | "fork" | "rename" | "moveGroup" | "deleteSession" | "undo" | "lifecycle">;
+type WebWrites = Pick<WebServerDeps, "acknowledge" | "snooze" | "open" | "resume" | "restart" | "fork" | "rename" | "moveGroup" | "deleteSession" | "undo" | "lifecycle">;
 
 /**
  * The web's registry and lifecycle writes. `mutate` is the web's serialized registry mutator; `lifecycle` the same,
@@ -223,6 +224,11 @@ export function webWrites(deps: {
   return {
     // Kept when the refresh after it fails, like the lifecycle writes, so its undo receipt is not lost.
     acknowledge: (id, requestId, dismiss, expected) => lifecycle(() => controller.acknowledgeSession(id, Date.now(), requestId, dismiss, expected)),
+    snooze: {
+      // Kept when the refresh after it fails, as Mark read is: the registry write already landed.
+      later: (id, until, expected) => lifecycle(() => controller.snoozeRequest(id, until, expected, now())),
+      wake: (id, expected) => lifecycle(() => controller.wakeRequest(id, expected, now())),
+    },
     open: (id, expected) => mutate(() => controller.touchSession(id, now(), undefined, { piSessionId: expected.piSessionId, strict: true })),
     resume: (id, expected) => restart(id, "resume", expected, true),
     restart: (id, mode, expected) => restart(id, mode, expected, false),

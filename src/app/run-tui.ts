@@ -451,7 +451,7 @@ export async function runTui(): Promise<void> {
   let stopped = false;
   // Late, as before: the one-shot web autostart below decides from this probe.
   await readWebPorts();
-  let attentionState = createAttentionDeliveryState(controller.snapshot().sessions);
+  let attentionState = createAttentionDeliveryState(controller.snapshot().sessions, Date.now(), controller.lastRefresh.failures);
   const currentAttentionRequestId = (sessionId: string) => {
     const entry = activeAttentionRequest(attentionState, sessionId);
     return entry && Date.now() < entry.expiresAt ? entry.requestId : undefined;
@@ -466,7 +466,8 @@ export async function runTui(): Promise<void> {
     // Beside archive pruning: at most hourly, off the refresh path, so a slow probe never delays a tick.
     void sweepState().catch((error: unknown) => view.setMessage(`State cleanup failed: ${errorMessage(error)}`));
     await readWebPorts();
-    const observation = observeAttentionDelivery(attentionState, controller.snapshot().sessions);
+    const refreshed = controller.lastRefresh;
+    const observation = observeAttentionDelivery(attentionState, controller.snapshot().sessions, refreshed.at, refreshed.failures);
     attentionState = observation.state;
     view.setAttentionAnnouncements(observation.active);
     if (!ownsDashboardTmux) return;
@@ -696,6 +697,8 @@ export async function runTui(): Promise<void> {
       await runSessionShortcut(target, shortcut.key, shortcut.send);
     },
     acknowledgeSession: (sessionId, requestId, dismiss) => mutateRegistry(() => controller.acknowledgeSession(sessionId, Date.now(), requestId, dismiss)),
+    snoozeRequest: (sessionId, until, expected) => mutateRegistry(() => controller.snoozeRequest(sessionId, until, expected)),
+    wakeRequest: (sessionId, expected) => mutateRegistry(() => controller.wakeRequest(sessionId, expected)),
     attentionDelivery: {
       attentionBellEnabled: () => attentionBellEnabled,
       async setAttentionBell(enabled) {
