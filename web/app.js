@@ -1861,9 +1861,10 @@ function shortPath(path) {
   return parts.length > 2 ? `…/${parts.slice(-2).join("/")}` : path;
 }
 
-/** The patch lives only inside this exact artifact's keyed element. Leaving it drops even a pending result. */
+/** Only the exact artifact can receive a result. A deferred pane can keep a completed patch, never a pending read. */
 async function reviewDiff(id, token, output) {
   const loading = h("p", { role: "status" }, "Reading changes…");
+  output.hubComplete = false;
   output.replaceChildren(loading);
   const { kind, data } = await post(`/api/sessions/${encodeURIComponent(id)}/diff`, { token });
   if (!loading.isConnected) return;
@@ -1871,6 +1872,7 @@ async function reviewDiff(id, token, output) {
     output.replaceChildren(h("p", { class: "notice", role: "alert" }, data.error ?? "Changes unavailable. Try again."));
     return;
   }
+  output.hubComplete = true;
   const [header, ...hunks] = data.patch.split(/(?=^@@ )/mu);
   output.replaceChildren(h("p", { role: "status" }, "Current working tree vs HEAD"),
     data.patch ? h("pre", {}, header) : h("p", {}, "No changes."),
@@ -4268,7 +4270,6 @@ function syncPreview(root, session, data, { passive = false, error } = {}) {
   const open = session.canInteract && Boolean(interaction);
   const asking = interaction?.canAnswer && interaction.pending.length && !spentRequest(session);
   const resting = session.status === "idle" || session.status === "waiting";
-  const headline = asking ? undefined : attention?.title ?? attention?.text ?? (resting && !attention ? card?.lastOutcome : undefined);
   const scope = session.ticketCount ? `${session.ticketCount} ${session.ticketCount === 1 ? "ticket" : "tickets"}` : session.ticketId;
   const identity = [...new Set([session.group, session.repo?.label, scope].filter(Boolean))].join(" · ");
   const outcome = session.subtitle ?? card?.goal;
@@ -4294,12 +4295,20 @@ function syncPreview(root, session, data, { passive = false, error } = {}) {
     ["dock", paneBinding(session), () => { const dock = h("footer", { class: "dock preview-dock", onpointerdown: keepDockFocus, onfocusin: hold, oninput: hold, onchange: hold }); dock.hubStrip = chipStrip(); return dock; }],
   ]);
   const body = root.hubParts.get("body").el;
+  // This body is keyed by paneBinding. On external deferral keep only what the reader saw,
+  // never a proof, a pending read or controls from the due handoff.
+  const deferred = passive && state.paneHeld && session.snooze?.deferred && !attention && !interaction?.pending.length;
+  if (passive && handoff) body.hubHandoff = { title: attention.title, text: attention.text, recommendation: attention.recommendation };
+  else if (!deferred) body.hubHandoff = undefined;
+  const copy = attention ?? body.hubHandoff;
+  const headline = asking ? undefined : copy?.title ?? copy?.text ?? (resting && !copy ? card?.lastOutcome : undefined);
+  const patch = deferred && body.hubHandoff && (body.hubParts?.get("artifact")?.el.hubEvidence?.output ?? body.hubParts?.get("held-patch")?.el);
   // A failed poll must not collapse the page under the reader. The body belongs to this exact
   // session, bridge and request. Keep only its displayed text, never stale interaction controls.
   const message = data?.unavailable && session.canInteract ? body.hubMessage : interaction?.lastMessage;
   body.hubMessage = message;
-  const showMessage = message && ![headline, attention?.text, attention?.recommendation].includes(message);
-  const foldMessage = Boolean(isLive(session) || attention || asking);
+  const showMessage = message && ![headline, copy?.text, copy?.recommendation].includes(message);
+  const foldMessage = Boolean(isLive(session) || copy || asking);
   const memo = cardMemo(session.id);
   const summaryKey = JSON.stringify([handoff, card, session.status, session.closure, session.steps, session.stepDone, session.modelTag, session.contextUse, outcome, session.orchestrator, memo.list, data?.details, headline, attention?.kind, asking, Boolean(showMessage)]);
   if (body.hubPreview?.key !== summaryKey) {
@@ -4318,9 +4327,10 @@ function syncPreview(root, session, data, { passive = false, error } = {}) {
   sync(body, [
     ["outcome", outcome ?? "", !handoff && outcome && (() => h("p", { class: "card-context preview-copy" }, outcome))],
     ["headline", headline ?? "", headline && (() => h("h2", { class: "preview-headline" }, headline))],
-    ["request-text", attention?.text ?? "", !asking && attention?.text && attention.text !== headline && (() => h("p", { class: "pre preview-copy" }, attention.text))],
-    ["recommendation", attention?.recommendation ?? "", attention?.recommendation && (() => h("p", { class: "pre preview-copy" }, attention.recommendation))],
+    ["request-text", copy?.text ?? "", !asking && copy?.text && copy.text !== headline && (() => h("p", { class: "pre preview-copy" }, copy.text))],
+    ["recommendation", copy?.recommendation ?? "", copy?.recommendation && (() => h("p", { class: "pre preview-copy" }, copy.recommendation))],
     artifactPart(session, true, handoff),
+    ["held-patch", true, patch?.hubComplete && (() => patch)],
     ["request", request?.tone, !handoff && request?.parts.length && (() => h("section", { class: `block ${request.tone}` }))],
     ...(foldMessage ? [progress] : []),
     ["completed", completed?.count, completed && (() => disclosure("completed", `${completed.count} of ${completed.count} complete`))],
@@ -4970,7 +4980,8 @@ async function resolveAlert() {
   if (!current(data.session)) { alertGone(data.session, intent); return; }
   // The list and the read disagree. A snapshot that came during the read may be the newer one: read again now.
   // Otherwise the list lags, and the next snapshot reads again.
-  if (!current(rows().find((row) => row.id === intent.id))) { if (state.snapshotAt !== seen) void resolveAlert(); return; }
+  const listed = rows().find((row) => row.id === intent.id);
+  if (!current(listed) || paneBinding(listed) !== paneBinding(data.session)) { if (state.snapshotAt !== seen) void resolveAlert(); return; }
   // A sheet opened during the read: decide again, with a fresh read, once it has closed.
   if (afterSheet(() => resolveAlert())) return;
   alertIntent = undefined;

@@ -9408,6 +9408,25 @@ check("alert taps: a request replaced while its detail is read is not opened as 
   noWrites();
 });
 
+check("alert taps: a restarted bridge waits for the matching list snapshot and a fresh read", async (page) => {
+  const row = session("a", { status: "waiting", ...attention("ready", "r1", "Check changes") });
+  reset([row]);
+  await open(page);
+  await rowOf(page, row.title).waitFor();
+  row.interaction = { version: 1, instanceId: "restarted" };
+  row.title = "Restarted";
+  const read = () => page.waitForResponse((response) => response.url().endsWith("/sessions/a?conversation=0"));
+  await Promise.all([read(), tap(page, alertUrl("a", "pi-a", "r1"))]);
+  await page.waitForTimeout(200);
+  assert.equal(await page.locator(".preview-band, .alert-note").count(), 0);
+  const fresh = read();
+  web.publish();
+  await fresh;
+  await page.locator(".preview-band .band-name", { hasText: "Restarted" }).waitFor();
+  await page.locator("#request-pane .preview-headline", { hasText: "Check changes" }).waitFor();
+  noWrites();
+});
+
 check("alert taps: a warm tap that outruns the event stream previews once the list shows the request; the preview's Back returns to the list", async (page) => {
   reset([session("a", { title: "Auth fix" })]);
   await open(page);
@@ -9578,6 +9597,50 @@ check("narrow phone: the request block keeps Mark read and Later on screen witho
   const box = await later.boundingBox();
   assert.ok(box && box.x >= 0 && box.x + box.width <= 320, "inside the screen");
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true, "no sideways scroll");
+});
+
+check("split preview: a deferred held handoff keeps only displayed copy and a completed diff", async (page) => {
+  await page.setViewportSize(WIDE_1200);
+  const pane = page.locator("#request-pane");
+  const reads = [];
+  page.on("request", (req) => { if (req.url().endsWith("/diff")) reads.push(req.postDataJSON()); });
+  for (const late of [false, true]) {
+    const row = handoffSession("models.py");
+    reset([row]);
+    const release = Promise.withResolvers();
+    await page.route("**/diff", async (route) => {
+      if (late) await release.promise;
+      await route.fulfill({ json: { patch: "@@ changes @@\n+displayed line" } });
+    });
+    await open(page);
+    await pane.getByRole("button", { name: "Review diff" }).click();
+    if (late) await pane.getByText("Reading changes…").waitFor();
+    else await pane.getByText("+displayed line").waitFor();
+    change(() => { Object.assign(row, { snooze: { piSessionId: "pi-a", requestId: "ra", revision: "rev-t", until: Date.now() + 600_000 }, deferred: true }); });
+    await pane.getByRole("button", { name: "Wake" }).waitFor();
+    release.resolve();
+    await page.unrouteAll({ behavior: "wait" });
+    await page.keyboard.press("V");
+    await page.waitForTimeout(200);
+    for (const text of [row.context.attention.title, row.context.attention.text, row.context.attention.recommendation]) {
+      assert.equal(await pane.getByText(text, { exact: true }).count(), 1);
+    }
+    assert.equal(await pane.getByText("+displayed line").count(), late ? 0 : 1);
+    assert.equal(await pane.getByText("Reading changes…").count(), 0);
+    assert.equal(await pane.getByRole("button", { name: /Review diff|Use as reply|Later…/u }).count(), 0);
+    await pane.getByRole("button", { name: "Mark read" }).waitFor();
+    if (late) {
+      change(() => { world.sessions = [session("a", { status: "waiting", ...attention("ready", "rb", "Replacement") })]; });
+      await pane.getByText("Replacement", { exact: true }).waitFor();
+    } else {
+      change(() => { row.interaction = { version: 1, instanceId: "restarted" }; });
+      await pane.locator(".patch").waitFor({ state: "detached" });
+    }
+    assert.equal(await pane.locator(".patch").count(), 0);
+    assert.equal(await pane.getByText(row.context.attention.text).count(), 0);
+    noWrites();
+  }
+  assert.equal(reads.length, 2);
 });
 
 check("split preview: Later moves the pane on; a note on the held request survives a snooze from another surface", async (page) => {
