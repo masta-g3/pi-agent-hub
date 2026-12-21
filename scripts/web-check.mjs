@@ -595,7 +595,7 @@ check("with nothing open the right pane shows the first request and its form, st
   // Questions come before ready handoffs: the question shows first, with its form.
   await pane.locator(".band-name", { hasText: "Asker" }).waitFor();
   await pane.locator(".qform").getByText("Question 1 of 3 · Layout").waitFor();
-  await pane.locator(".readout").getByText("Question").waitFor();
+  await pane.locator(".preview-band").getByText("Question").waitFor();
   assert.equal(await hashOf(page), "");
   await page.waitForTimeout(300);
   assert.deepEqual(world.opens, [], "showing it is not an open");
@@ -1207,7 +1207,7 @@ check("act and advance never fires after the reader left, for a palette action e
   // Left and came back to the same address while the write was in flight: still no advance.
   await page.unroute("**/api/sessions/a/read");
   await page.route("**/api/sessions/c/read", async (route) => { await new Promise((resolve) => setTimeout(resolve, 600)); await route.continue(); });
-  await page.locator(".block").getByRole("button", { name: "Mark read" }).click();
+  await page.locator("#request-pane").getByRole("button", { name: "Mark read" }).click();
   await page.locator("#side").getByText("Session b", { exact: true }).click();
   await page.locator("#side").getByText("Session c", { exact: true }).click();
   await assertSoon(() => assert.ok(world.calls.includes("ack:c:rc")));

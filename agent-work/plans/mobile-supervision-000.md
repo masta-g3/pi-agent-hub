@@ -27,5 +27,9 @@ Make it easier to answer the right requests, find a past prompt, send a screensh
 - 003/004: Require an ordinary caption for 1–4 PNG/JPEG/WebP screenshots. Keep images out of slash commands and questionnaires. Resize locally. Pi may retain sent content. Accepted means Hub dispatched all blocks together to Pi, not that the model received them; keep Send, Steer and Queue. `interaction.canSendImages` gates UI and 003 documents its image-only transport for 004.
 - 005/006: Keep deferred parents in their normal runtime tier, with muted time and a Later · N filter. Exclude that request from For you, request counts and Next request. A new request overrides deferral at once.
 - 001/005/006: Each running surface may remind once on observed expiry, subject to existing delivery rules and device choice. Manual wake and restart after expiry resurface silently. No catch-up queue. Use the exact snooze revision, not just its deadline, for stale wake protection.
-- 006: GitHub main now includes split Inbox ready actions (2b6d0b0). Keep the primary action, archive shortcuts and preview identity; Later and Wake are secondary controls there too.
+- 006: GitHub main now includes split Inbox ready actions (2b6d0b0). Keep the primary action, archive shortcuts and preview identity; Later and Wake are secondary controls there too. Two tests also failed on an isolated export of that main commit. The user approved test selectors only: locate Question in `.preview-band` and Mark read in `#request-pane`, preserving all behavior assertions. Both checks now pass. No application fix was needed.
+
+## Integration checkpoint
+
+001–005 integrated into draft PR #46. Next: 006 controls and reminders on the updated integration branch, then combined verification and integration review. Keep 005’s Undo and no-ID read discoveries outside this feature.
 - 002 includes desktop previous/next turn keys outside typing. All UI tickets require named passing browser checks, not a successful skip. Verify the merged app with `npm test` and `npm run test:web` sequentially before PR readiness.
