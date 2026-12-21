@@ -1490,6 +1490,46 @@ check("Archive asks for an outcome in the palette, posts once and offers Restore
   await card(page).getByRole("button", { name: "Archive…" }).waitFor();
 });
 
+check("Archive shortcuts show each outcome key and submit the bound session once", async (page) => {
+  for (const [key, label, closure] of [["d", "Done", "done"], ["x", "Abandoned", "abandoned"], ["a", "Archive only", undefined]]) {
+    reset([session("a"), session("b")]);
+    await openSession(page, "b");
+    await page.keyboard.press("A");
+    const choice = palItem(page, label);
+    await choice.waitFor();
+    assert.deepEqual(await choice.locator("kbd").allTextContents(), [key]);
+    await page.keyboard.press(key);
+    await page.locator(".dock").getByText(/^Accepted/u).waitFor();
+    assert.deepEqual(world.calls, [`archive:b:${closure}:pi-b`]);
+    assert.equal(await palette(page).count(), 0);
+  }
+});
+
+check("Archive shortcuts leave search text, modified keys and keyboard navigation alone", async (page) => {
+  reset([session("a")]);
+  await openSession(page, "a");
+  await page.keyboard.press("A");
+  await palItem(page, "Done").waitFor();
+  await page.keyboard.press("Control+a");
+  await page.keyboard.press("Shift+d");
+  await page.evaluate(() => {
+    for (const flags of [{ repeat: true }, { isComposing: true }]) {
+      document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "x", bubbles: true, ...flags }));
+    }
+  });
+  await palField(page).click();
+  await page.keyboard.type("abandoned");
+  assert.equal(await palField(page).inputValue(), "abandoned");
+  assert.deepEqual(world.calls, []);
+  await page.keyboard.press("Escape");
+  await palField(page).fill("archive");
+  await palItem(page, /^Archive…/u).click();
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Enter");
+  await page.locator(".dock").getByText(/^Accepted/u).waitFor();
+  assert.deepEqual(world.calls, ["archive:a:abandoned:pi-a"]);
+});
+
 check("an Archive choice never reaches a replaced conversation", async (page) => {
   reset([session("a")]);
   await openSession(page, "a");

@@ -3123,7 +3123,7 @@ const TEXT_STEPS = {
   "fork-compact": { label: "Fork and compact into group", value: (shown) => shown.group, submit: "Fork and compact" },
 };
 const STEP_HEADINGS = { archive: "Archive as", restart: "Restart", delete: "Delete", rename: "Rename", group: "Move group", fork: "Fork", "fork-compact": "Fork and compact" };
-const OUTCOMES = [["done", "Done"], ["abandoned", "Abandoned"], [undefined, "Archive only"]];
+const OUTCOMES = [["done", "Done", "d"], ["abandoned", "Abandoned", "x"], [undefined, "Archive only", "a"]];
 const RESTARTS = [["resume", "Resume conversation", "restart Pi with this conversation"], ["new", "New conversation", "restart Pi with a new conversation"]];
 
 /** The lifecycle section a parent sits in, from the live snapshot. */
@@ -3258,7 +3258,8 @@ function closePalette() {
 /** The field (applied filters as chips, then the text), the results, and one footer line. Built once per opening. */
 function paletteShell(entry) {
   const chips = h("span", { class: "pal-chips" });
-  const list = h("div", { class: "pal-list", role: "listbox", id: "pal-list", "aria-label": "Results" });
+  const list = h("div", { class: "pal-list", role: "listbox", id: "pal-list", "aria-label": "Results",
+    onkeydown: (event) => { if (entry.step === "archive" && event.target === list) paletteKeys(event, entry); } });
   const foot = h("p", { class: "pal-foot", role: "status" });
   const input = h("input", { class: "pal-input", type: "text", autocomplete: "off", spellcheck: false, enterKeyHint: "go", role: "combobox", "aria-expanded": "true",
     "aria-controls": "pal-list", "aria-label": "Find a session, action or filter", placeholder: "Session, action or filter",
@@ -3275,6 +3276,16 @@ function paletteShell(entry) {
 function paletteKeys(event, entry) {
   if (event.isComposing || event.keyCode === 229) return;
   const items = entry.items ?? [];
+  // The outcome list owns single keys. The search field always accepts literal text.
+  if (event.target === entry.list && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey) {
+    const outcome = items.find((item) => item.key === event.key);
+    if (outcome) {
+      event.preventDefault();
+      event.stopPropagation();
+      if (!event.repeat) choose(entry, outcome);
+      return;
+    }
+  }
   if (event.key === "ArrowDown" || event.key === "ArrowUp") {
     event.preventDefault();
     if (!items.length) return;
@@ -3305,6 +3316,7 @@ function enterStep(entry, step) {
   entry.input.value = "";
   entry.reason = undefined;
   entry.stepBody = step === "delete" ? deleteStep(entry) : TEXT_STEPS[step] ? textStep(entry, step) : undefined;
+  if (step === "archive") entry.stepFocus = entry.list;
   renderPalette();
   (entry.stepFocus ?? entry.input).focus();
   if (TEXT_STEPS[step]?.select) entry.stepFocus.select();
@@ -3417,7 +3429,7 @@ function paletteItems(entry) {
   const hit = (...texts) => !query || texts.filter(Boolean).join("\n").toLowerCase().includes(query);
   if (entry.step === "archive") {
     const shown = entry.shown;
-    return OUTCOMES.filter(([, label]) => hit(label)).map(([closure, label]) => ({ group: "step", id: `o:${label}`, label, run: () => {
+    return OUTCOMES.filter(([, label]) => hit(label)).map(([closure, label, key]) => ({ group: "step", id: `o:${label}`, label, key, run: () => {
       closePalette();
       write({ id: shown.id }, "archive", { piSessionId: shown.piSessionId, section: shown.section, ...(closure ? { closure } : {}) }, undefined, { onAccepted: undoable(shown.id) });
     } }));
@@ -3479,12 +3491,13 @@ function renderPalette() {
   // The palette acts on the conversation it was opened for; a replacement drops the step and reads its own actions.
   const row = entry.shown && rows().find((item) => item.id === entry.shown.id);
   if (entry.shown && (!row || !sameShown(shownTarget(row), entry.shown))) {
-    const inStep = Boolean(entry.stepBody);
+    const inStep = Boolean(entry.stepFocus);
     Object.assign(entry, { step: undefined, stepBody: undefined, stepFocus: undefined, actions: undefined, shown: row && shownTarget(row) });
     entry.field.hidden = false;
     if (inStep) entry.input.focus();
     if (row) fetchActions(entry);
   }
+  entry.list.tabIndex = entry.step === "archive" ? 0 : -1;
   if (entry.stepBody) {
     // The step owns the body; a live update leaves its field, its text and its focus alone.
     entry.field.hidden = true;
@@ -3518,6 +3531,7 @@ function renderPalette() {
       const row = item.session;
       nodes.push(h("button", { class: `pal-item${item.reason ? " off" : ""}${item.danger ? " danger" : ""}`, type: "button", role: "option", id: `pal-${index}`, tabIndex: -1, title: item.hint,
         "aria-selected": String(index === entry.at), "aria-disabled": item.reason ? "true" : undefined,
+        "aria-label": entry.step === "archive" ? item.label : undefined, "aria-keyshortcuts": entry.step === "archive" ? item.key : undefined,
         // A press keeps the caret in the field, so the phone's keyboard stays up.
         onpointerdown: (event) => event.preventDefault(),
         onclick: () => { entry.at = index; choose(entry, item); } },
@@ -3534,6 +3548,7 @@ function renderPalette() {
     entry.list.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: "nearest" });
   }
   entry.input.setAttribute("aria-activedescendant", items.length ? `pal-${entry.at}` : "");
+  entry.list.setAttribute("aria-activedescendant", entry.step === "archive" && items.length ? `pal-${entry.at}` : "");
   const foot = entry.reason ?? (desk.matches ? "↑↓ Move · Enter Run · Esc Close" : "");
   if (entry.foot.textContent !== foot) entry.foot.textContent = foot;
   entry.foot.classList.toggle("reason", Boolean(entry.reason));
