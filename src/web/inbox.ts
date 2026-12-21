@@ -16,7 +16,7 @@ import { ticketDisplay } from "../core/ticket-display.js";
 import { ageLabel } from "../tui/age.js";
 import { effectiveSessionLifecycle } from "../tui/archive-section.js";
 import { modelTag } from "../tui/model-badge.js";
-import { buildDashboardProjection, isUnopened, runnerTicket, type DashboardProjection } from "../tui/render-model.js";
+import { buildDashboardProjection, isUnopened, orchestratorRun, runnerTicket, type DashboardProjection } from "../tui/render-model.js";
 import { isUnread, visibleAttention } from "../core/unread.js";
 import { worktreeMarker } from "../core/worktree-lifecycle.js";
 import { placementReason, statusEvidenceFacts } from "../tui/status-evidence.js";
@@ -100,7 +100,7 @@ export interface InboxSession {
 }
 
 /** What a status line leads with: `rowLead()`'s kind, a request by its kind. */
-export type InboxLineKind = `request-${SessionAttentionKind}` | "error" | "stale" | "doing" | "next" | "done" | "now" | "sub" | "said" | "task";
+export type InboxLineKind = `request-${SessionAttentionKind}` | "error" | "stale" | "doing" | "now" | "sub" | "said" | "task";
 
 /** The dashboard's stepper, already fitted: a row of toned text parts, each node starting at a `start` part. */
 export interface InboxStepper { kind: "step" | "run"; label: string; parts: StepperPart[] }
@@ -126,13 +126,13 @@ interface InboxDetails { tmux: string; heartbeat?: string; read?: string; placem
 
 /** The selected session's card: the dashboard card's fields, bounded plain text, absent when empty. */
 export interface InboxCard {
+  stage?: { index: number; total: number };
+  run?: ReturnType<typeof previewRun>;
   section: SessionSection;
   /** The producer's most recent ready outcome, including after it was read. */
   lastOutcome?: string;
   goal?: string;
   doing?: string;
-  done?: string;
-  next?: string;
   /** An errored session's whole fault, bounded at the text limit rather than the row line's. */
   error?: string;
   /** The current workflow step's nodes with every label, as the dashboard card draws them. */
@@ -293,7 +293,29 @@ export function inboxDetail(sessions: RuntimeSession[], id: string, now: number)
   const descendants = projection.allTree.descendants(row.id);
   const section = sectionOf(row, projection);
   const details = inboxDetails(row, projection, now);
-  return { session: inboxSession(row, descendants, now, projection, section !== "archived", repoOf(projection, row)), card: inboxCard(row, descendants, section, now), ...(details ? { details } : {}) };
+  const card = inboxCard(row, descendants, section, now);
+  if (row.lens?.run?.tickets?.length) card.run = previewRun(row, projection, now);
+  return { session: inboxSession(row, descendants, now, projection, section !== "archived", repoOf(projection, row)), card, ...(details ? { details } : {}) };
+}
+
+/** Keep the dashboard's runner overrides, without sending its clocks or runner internals. */
+function previewRun(row: RuntimeSession, projection: DashboardProjection, now: number) {
+  const run = orchestratorRun(row, projection.allTree, now);
+  if (!run) return undefined;
+  const labels = new Map<string, string>();
+  for (const child of projection.allTree.descendants(row.id)) {
+    if (!runnerTicket(child, row)) continue;
+    for (const step of child.workflow!.steps) {
+      const label = boundedText(step.label, TITLE_CHARS);
+      if (label) labels.set(step.short, label);
+    }
+  }
+  return {
+    done: run.done, pr: run.pr,
+    tickets: run.tickets.map(({ short, title, kind, step, blocker, commit }) => ({
+      short, title, kind, step: step && (labels.get(step) ?? step), blocker, commit,
+    })),
+  };
 }
 
 const running = (row: RuntimeSession) => row.status === "starting" || row.status === "running";
@@ -385,9 +407,7 @@ function statusLine(row: RuntimeSession, descendants: readonly RuntimeSession[],
     activity: row.activity,
     stepper: Boolean(workflowStepper(row.workflow) || lensRun(row)),
     doing: (row.workflow?.lens ?? row.lens)?.doing,
-    next: progress?.next,
     child: child && { agentName: child.agentName ?? "subagent", ...(child.taskPreview?.trim() ? { taskPreview: child.taskPreview } : {}) },
-    done: progress?.done,
     said: row.context?.attention,
     task: subtitle ?? progress?.goal,
   });
@@ -446,6 +466,8 @@ function inboxCard(row: RuntimeSession, descendants: readonly RuntimeSession[], 
   const action = (tool: string, detail: string | undefined) => text(`${tool}${detail ? ` ${detail}` : ""}`)!;
   const branch = row.worktreeBranch ?? row.worktreeLifecycle?.repositories?.find((item) => item.role === "primary" && item.state !== "cleaned")?.branch;
   const stepper = stepperOf(row, CARD_STEPPER_CELLS, "full");
+  const stages = workflowStepper(row.workflow)?.stages;
+  const active = stages?.findIndex(stage => stage.state === "active");
   const lastOutcome = row.context?.attention?.kind === "ready" ? text(outcomeHeadline(row.context.attention)) : undefined;
   return {
     section,
@@ -454,9 +476,8 @@ function inboxCard(row: RuntimeSession, descendants: readonly RuntimeSession[], 
     ...(subtitle ? {} : optional("goal", progress?.goal ?? (row.kind === "subagent" ? row.taskPreview : undefined), CARD_CHARS)),
     // As the board's recap: the producer's activity when its lens says nothing.
     ...optional("doing", lens?.doing || activityLabel(row.workflow?.activity), CARD_CHARS),
-    ...optional("done", progress?.done, CARD_CHARS),
-    ...optional("next", progress?.next, CARD_CHARS),
     ...(row.status === "error" && text(row.error, TEXT_CHARS) ? { error: text(row.error, TEXT_CHARS) } : {}),
+    ...(stages && active !== undefined && active >= 0 ? { stage: { index: active + 1, total: stages.length } } : {}),
     ...(stepper ? { stepper } : {
       ...(lens?.stages?.length ? { stages: lens.stages.map((stage) => ({ label: text(stage.label, 40) ?? "", state: stage.state })) } : {}),
       ...(lens?.pass ? { pass: lens.pass } : {}),

@@ -16,7 +16,7 @@ const request = "PR #6 conflicts are resolved: master is merged in, all checks p
 const ready = session("ready", { title: "Business history", status: "waiting", acknowledgedAt: undefined,
   context: { version: 1, updatedAt: NOW, attention: { kind: "ready", requestId: "r", text: request, recommendation: "Stop the 3 jobs, then merge PR #6.", title: "PR #6 mergeable" } } });
 const done = session("done", { title: "Long Way Page", group: "homepage",
-  context: { version: 1, updatedAt: NOW, progress: { done: "Built a shared bare-instrument machine at /long-way with working wear, snapping, dead parts, and auto-growth.", updatedAt: NOW } } });
+  context: { version: 1, updatedAt: NOW, progress: { goal: "Build a bare-instrument machine at /long-way with working wear and snapping", updatedAt: NOW } } });
 const pinned = session("pinned", { title: "Pinned elsewhere", group: "oro" });
 const fleet = [ready, done];
 

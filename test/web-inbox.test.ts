@@ -297,18 +297,18 @@ test("a row's stepper is bounded plain text and fits a phone row for a plan of t
   assert.ok([...text].length <= 28, text);
 });
 
-test("a row without a stepper leads with the agent's own note before its tool call", () => {
-  const live = { status: "running" as const, activity: { current: { tool: "read", detail: "a.ts", at: NOW } } };
-  const note = (progress: Record<string, string>) => ({ context: { version: 1 as const, updatedAt: 1, progress: { ...progress, updatedAt: 1 } } });
-  const rows = new Map(buildInboxSnapshot([
-    session("next", { ...note({ done: "Read it", next: "Compare it" }) }),
-    // A working agent's NEXT predicted the turn now running, so the row shows what it finished.
-    session("done", { ...live, ...note({ done: "Read it", next: "Stale guess" }) }),
-    session("tool", { ...live }),
-  ], NOW).tiers.flatMap((tier) => tier.sessions).map((row) => [row.id, row.line]));
-  assert.deepEqual(rows.get("next"), { kind: "next", text: "Compare it" });
-  assert.deepEqual(rows.get("done"), { kind: "done", text: "Read it" });
-  assert.deepEqual(rows.get("tool"), { kind: "now", text: "read a.ts", tone: "live" });
+test("legacy progress never displaces a tool or goal and stays out of the card API", () => {
+  const progress = { goal: "Ship the card", done: "Read it", next: "Compare it", updatedAt: 1 };
+  const context = { version: 1 as const, updatedAt: 1, progress };
+  const live = session("live", { context, status: "running", activity: { current: { tool: "read", detail: "a.ts", at: NOW } } });
+  const idle = session("idle", { context });
+  const rows = new Map(buildInboxSnapshot([live, idle], NOW).tiers.flatMap((tier) => tier.sessions).map((row) => [row.id, row.line]));
+  assert.deepEqual(rows.get("idle"), { kind: "task", text: "Ship the card" });
+  assert.deepEqual(rows.get("live"), { kind: "now", text: "read a.ts", tone: "live" });
+  const card = inboxDetail([live], live.id, NOW)!.card;
+  assert.equal(card.goal, progress.goal);
+  assert.equal(card.now, "read a.ts");
+  assert.equal("done" in card || "next" in card, false);
 });
 
 test("the card carries the stepper with every label, the list's count, and stages only for a lens without a step", () => {
@@ -357,7 +357,7 @@ test("the card carries the dashboard card's fields, bounded, windowed and withou
   const parent = session("card", {
     status: "running", cwd: "/src/hub",
     model: { provider: "anthropic", id: "claude-opus-4-5", thinking: "high" }, contextUsage: { tokens: 84_000, window: 200_000 },
-    context: { version: 1, updatedAt: 1, progress: { goal: "Ship the card", done: "Wrote tests", updatedAt: 1 } },
+    context: { version: 1, updatedAt: 1, progress: { goal: "Ship the card", updatedAt: 1 } },
     activity: { current: { tool: "edit", detail: "web/app.js", at: NOW }, recent: [1, 2, 3, 4].map((n) => ({ tool: "read", detail: `f${n}`, at: NOW - n })) },
     workflow: { steps: [{ id: "execute", short: "exe" }], activeIndex: 0, updatedAt: 1,
       lens: { doing: `\x1b[1mWiring\x1b[0m <b>card</b> ${"z".repeat(400)}`, stages: [{ label: "build", state: "active" }], progress: { completed: 9, total: 20, unit: "tasks" }, pass: 2,
@@ -368,8 +368,6 @@ test("the card carries the dashboard card's fields, bounded, windowed and withou
   const card = detail.card;
   assert.equal(card.section, "active");
   assert.equal(card.goal, "Ship the card");
-  assert.equal(card.done, "Wrote tests");
-  assert.equal(card.next, undefined);
   assert.equal(card.doing!.startsWith("Wiring <b>card</b> z"), true);
   assert.equal([...card.doing!].length, 240);
   // The readout owns the task count, from the row: the card does not repeat it.
@@ -394,15 +392,13 @@ test("the card carries the dashboard card's fields, bounded, windowed and withou
 test("an orchestrator without a published goal never borrows its last planning ticket or earlier progress", () => {
   const parent = session("s", { orchestration: { ticketIds: ["art-039", "art-040"] },
     context: { version: 1, updatedAt: 1, ticket: { id: "art-039", subtitle: "Make a gallery" },
-      progress: { goal: "Old task", next: "Choose materials", done: "Drew a map", updatedAt: 1 } } });
+      progress: { goal: "Old task", updatedAt: 1 } } });
   const detail = inboxDetail([parent], parent.id, 10)!;
   assert.equal(detail.session.ticketCount, 2);
   assert.equal(detail.session.ticketId, undefined);
   assert.equal(detail.session.subtitle, undefined);
   assert.equal(detail.session.line, undefined);
   assert.equal(detail.card.goal, undefined);
-  assert.equal(detail.card.done, undefined);
-  assert.equal(detail.card.next, undefined);
 });
 
 test("the card names no goal under ticket copy and no live tool for a stopped session", () => {
@@ -478,7 +474,7 @@ test("each row leads with the dashboard's status fact, labelled as the dashboard
     session("doing", { ...live, activity: { current: { tool: "read", at: NOW } }, lens: { doing: "Implementing" } }),
     session("now", { ...live, activity: { current: { tool: "bash", detail: "npm test", at: NOW } } }),
     session("last", { ...live, activity: { recent: [{ tool: "edit", detail: "a.ts", at: NOW }] } }),
-    session("stale", { activity: { current: { tool: "bash", at: NOW } }, context: { version: 1, updatedAt: 1, progress: { done: "Wrote it", updatedAt: 1 } } }),
+    session("stale", { activity: { current: { tool: "bash", at: NOW } } }),
     session("sub", { ...live }),
     session("kid", { kind: "subagent", parentId: "sub", status: "running", agentName: "critic", taskPreview: "review app.css" }),
     session("said", { context: { version: 1, updatedAt: 1, attention: { kind: "ready", text: "Handoff text", title: "Handoff" } } }),
@@ -495,7 +491,7 @@ test("each row leads with the dashboard's status fact, labelled as the dashboard
   assert.deepEqual(rows.get("doing"), { kind: "doing", text: "Implementing" });
   assert.deepEqual(rows.get("now"), { kind: "now", text: "bash npm test", tone: "live" });
   assert.deepEqual(rows.get("last"), { kind: "now", text: "edit a.ts", tone: "live" });
-  assert.deepEqual(rows.get("stale"), { kind: "done", text: "Wrote it" }, "a tool call shows only while the agent works");
+  assert.equal(rows.get("stale"), undefined, "a tool call shows only while the agent works");
   assert.deepEqual(rows.get("sub"), { kind: "sub", text: "critic review app.css" });
   assert.deepEqual(rows.get("said"), { kind: "said", text: "Handoff" });
   assert.deepEqual(rows.get("task"), { kind: "task", text: "Ship rows" });

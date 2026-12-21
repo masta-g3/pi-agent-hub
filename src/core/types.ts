@@ -108,11 +108,9 @@ export interface SessionActivity {
   calls?: number;
 }
 
-/** A producer's plain-words note on what the agent achieved and what comes next. */
+/** The producer's goal for the session. */
 export interface SessionProgress {
-  goal?: string;
-  done?: string;
-  next?: string;
+  goal: string;
   updatedAt: number;
 }
 

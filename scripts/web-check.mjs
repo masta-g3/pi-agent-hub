@@ -322,7 +322,7 @@ check("control room lists outcomes, identities and cues before activity and rest
     handoff("writers", "Workflow Models", "llmpedia_social", "Post writers updated to GPT-6.3 Astra", "config/models.py"),
     handoff("chart", "Price Engine Workflow", "records", "Owned chart now matches wanted chart", "https://www.mg3.dev/records"),
     session("hub", { status: "running" }), session("map", { status: "running" }),
-    ...Array.from({ length: 4 }, (_, i) => session(`rest${i}`, { context: { version: 1, updatedAt: 1, progress: { done: "Last outcome", updatedAt: 1 } } })),
+    ...Array.from({ length: 4 }, (_, i) => session(`rest${i}`, { context: { version: 1, updatedAt: 1, progress: { goal: "Review outcomes", updatedAt: 1 } } })),
     ...Array.from({ length: 35 }, (_, i) => session(`arch${i}`, { bucket: "archived", archivedAt: Date.now() })),
   ]);
   await open(page);
@@ -943,6 +943,7 @@ check("preview desktop holds the selected request, shows bounded context and nev
   const pane = page.locator("#app");
   await pane.getByRole("heading", { name: "Owned chart now matches wanted chart" }).waitFor();
   await pane.locator(".preview-identity", { hasText: "records" }).waitFor();
+  await pane.locator(".preview-message summary").click();
   await pane.getByText("Live; tests 191/191 and 90/90.").waitFor();
   await pane.getByText("https://www.mg3.dev/records").waitFor();
   assert.equal(await pane.locator('.preview-artifact a').count(), 0, "destinations are not direct links");
@@ -973,7 +974,7 @@ check("preview uses one outcome for a run, a ticket and a regular session", asyn
   reset([session("a", { title: "Map Art Epic", group: "map", context, orchestration: run })]);
   await open(page, "/#/preview/a");
   const pane = page.locator("#app");
-  await pane.locator(".preview-summary").waitFor();
+  await pane.locator(".card-context").waitFor();
   assert.match(await pane.locator(".preview-identity").textContent(), /3 tickets/);
   assert.doesNotMatch(await pane.innerText(), /art-039|Capture the baseline|Old result|Old prediction|Compare the artwork/);
   const outcome = async (text) => assertSoon(async () => {
@@ -988,6 +989,58 @@ check("preview uses one outcome for a run, a ticket and a regular session", asyn
   assert.match(await pane.locator(".preview-identity").textContent(), /art-039/);
   change(() => { world.sessions[0].context = { version: 1, updatedAt: 2, progress }; });
   await outcome(progress.goal);
+  assert.deepEqual(world.opens, []);
+});
+
+check("preview consolidates run tickets and keeps message, log and details independent", async (page) => {
+  const tickets = [{ id: "art-039", title: "Baseline gallery", state: "running", step: "EX", since: 1 },
+    { id: "art-040", title: "District portraits", state: "queued", since: 1 }];
+  const run = { label: "RUN", tickets, stepOrder: ["EX", "RV"], nodes: [{ label: "039 EX", state: "active" }, { label: "040", state: "pending" }] };
+  reset([session("a", { status: "running", orchestration: { ticketIds: tickets.map(t => t.id), goal: "Choose the art" },
+    lens: { run, doing: "Waiting on the gallery", list: { label: "TIX", items: [{ state: "active", text: "Baseline gallery" }], before: 0, after: 0 } },
+    contextUsage: { tokens: 30, window: 100 }, activity: { current: { tool: "agent", detail: "wait", at: Date.now() }, recent: [{ tool: "read", detail: "result.md", at: Date.now() }] } }),
+    session("child", { parentId: "a", kind: "subagent", agentName: "gallery worker", status: "running", workflow: { ...FLOW(2), updatedAt: 2, ticketId: "art-039" } })]);
+  world.said.set("a", "Planning complete");
+  await open(page, "/#/preview/a");
+  const body = page.locator(".preview-body");
+  await body.locator(".preview-message summary").waitFor();
+  assert.match(await page.locator(".preview-readout").innerText(), /1 worker active/);
+  const text = await body.innerText();
+  assert.match(text, /0\/2 committed/);
+  assert.match(text, /Baseline gallery\s*Review/);
+  assert.equal(text.split("Baseline gallery").length, 2);
+  assert.match(text, /District portraits\s*Queued/);
+  assert.doesNotMatch(text, /Planning complete|agent wait|TIX|result.md|Waiting on the gallery/);
+  await body.locator(".log-key").click();
+  await body.getByText(/result.md/).waitFor();
+  await body.locator(".preview-message summary").click();
+  await body.locator(".details-key").click();
+  assert.match(await body.innerText(), /agent wait/);
+  assert.match(await body.innerText(), /30%/);
+  assert.match(await body.innerText(), /Planning complete/);
+  await body.locator(".log-key").click();
+  assert.doesNotMatch(await body.innerText(), /result.md/);
+  assert.match(await body.innerText(), /agent wait/);
+  assert.deepEqual(world.opens, []);
+});
+
+check("preview keeps an answer, highlights planning and prioritizes a blocker", async (page) => {
+  const progress = { goal: "Explain the view", done: "Compared screenshots", next: "Try closing the legend", updatedAt: 1 };
+  reset([session("a", { context: { version: 1, updatedAt: 1, progress } })]);
+  world.said.set("a", "The legend covers the pier.");
+  await open(page, "/#/preview/a");
+  const body = page.locator(".preview-body");
+  await body.getByText("The legend covers the pier.").waitFor();
+  assert.doesNotMatch(await body.innerText(), /Compared screenshots|Try closing/);
+  change(() => { Object.assign(world.sessions[0], { status: "running", workflow: { ...FLOW(0), lens: { doing: "Writing plan",
+    stages: [{ label: "inspect", state: "done" }, { label: "draft", state: "active" }] } } }); });
+  await body.getByText(/Stage 2 of 2/).waitFor();
+  assert.match(await body.innerText(), /Writing plan/);
+  assert.doesNotMatch(await body.innerText(), /inspect|covers the pier/);
+  change(() => { world.sessions[0] = session("a", { status: "waiting", ...attention("blocked", "r1", "Missing phone view") }); });
+  await body.locator(".preview-headline").waitFor();
+  await body.locator(".preview-message summary").waitFor();
+  assert.doesNotMatch(await body.innerText(), /covers the pier/);
   assert.deepEqual(world.opens, []);
 });
 
@@ -3492,7 +3545,7 @@ check("the phone layout has no sideways scroll and every tappable keeps a 44px b
 
 const SUMMARY = () => session("a", {
   status: "waiting",
-  context: { version: 1, updatedAt: 10, progress: { goal: "Restyle the web app", done: "Tokens in", next: "Contrast", updatedAt: 10 } },
+  context: { version: 1, updatedAt: 10, progress: { goal: "Restyle the web app", updatedAt: 10 } },
   workflow: { ...WORKFLOW, lens: { ...LENS, list: { label: "Phase 2", items: [
     { state: "done", text: "Item one" }, { state: "done", text: "Item two" }, { state: "done", text: "Item three" },
     { state: "active", text: "Item four" }, { state: "pending", text: "Item five" }, { state: "pending", text: "Item six" },
@@ -3603,7 +3656,6 @@ check("the summary shows GOAL, the stepper, DOING, WHERE and the list window at 
   const sheet = card(page);
   await sheet.getByText("Restyle the web app").waitFor();
   await sheet.getByText("Wiring the skill composer").waitFor();
-  assert.equal(await sheet.getByText("Tokens in").count(), 0, "DONE and NEXT only without DOING");
   // The list: the open item and one either side; the rest are counts from the producer's window.
   const items = () => sheet.locator(".card-list li").allTextContents();
   assert.deepEqual(await items(), [`${nerd.ready}Item three`, `${nerd.activeStep}Item four`, "·Item five"]);
@@ -5501,7 +5553,7 @@ const WORDS_FLEET = () => {
     session("w", { title: "Working row", status: "running", lastActivityAt: minutes(0), activity: { current: { tool: "bash", detail: "mkdir -p /tmp/x", at: 1 } } }),
     session("s", { title: "Stepper row", status: "running", workflow: { steps: STEPS_PEX, activeIndex: 1, updatedAt: 1, lens: { stages: [{ label: "build", state: "active" }, { label: "verify", state: "pending" }] } } }),
     session("m", { title: "Mode stepper", status: "running", workflow: { steps: STEPS_PEX, activeIndex: 1, updatedAt: 1, activeMode: { id: "auto", short: "AUTO" }, lens: { stages: [{ label: "build", state: "active" }] } } }),
-    session("d", { title: "Done row", status: "idle", workflow: { steps: STEPS_PEX, activeIndex: 2, updatedAt: 1, currentStepComplete: true }, context: { version: 1, updatedAt: 1, progress: { done: "Wrote the docs", updatedAt: 1 } } }),
+    session("d", { title: "Done row", status: "idle", workflow: { steps: STEPS_PEX, activeIndex: 2, updatedAt: 1, currentStepComplete: true }, context: { version: 1, updatedAt: 1, progress: { goal: "Write the docs", updatedAt: 1 } } }),
     session("u", { title: "Unread quiet", status: "waiting", context: { version: 1, updatedAt: 1, progress: { goal: "Ship rows", updatedAt: 1 } } }),
   ];
 };
@@ -7285,7 +7337,7 @@ const STEP_FLEET = () => {
       list: { label: "CLOSE", head: "1 commit", items: items(["done", "Plan archived"], ["done", "rules a1b2c3d Publish plan phases as lens nodes"]), before: 0, after: 0 } }),
     at("ask", "Release decision", 1, { doing: "Waiting", stages: [...phases(1, 2), gate("accept", "pending", 0, 5)] }, { status: "waiting", ...attention("question", "r-ask", "Approve the package rollout?") }),
     session("open", { title: "Card Summary Idea", group: "hub", status: "idle", lastActivityAt: Date.now() - 120_000,
-      context: { version: 1, updatedAt: 10, progress: { goal: "Assess card summaries", done: "Read the lens producer and the card renderer", next: "Compare the card fields against the plan data", updatedAt: 10 } } }),
+      context: { version: 1, updatedAt: 10, progress: { goal: "Assess card summaries", updatedAt: 10 } } }),
   ];
 };
 
@@ -7316,12 +7368,12 @@ check("step nodes: every workflow step's row and summary fit at 390 and 1180 wit
     const asking = page.locator(".row", { hasText: "Release decision" });
     assert.equal(await asking.locator(".step-nodes").count(), 0);
     if (viewport.width > 600) assert.equal(await asking.locator(".head .step").textContent(), "Execute");
-    // Resting keeps one identity line. Its progress note stays in the preview.
+    // Resting keeps one identity line. The goal stays in the preview.
     await page.getByRole("button", { name: /Resting/u }).click();
     const open_ = page.locator(".row", { hasText: "Card Summary Idea" });
     assert.equal(await open_.locator(".status-line, .step-nodes").count(), 0);
     await open_.locator(".row-main").click();
-    await page.locator(".preview-summary").getByText("Compare the card fields against the plan data").waitFor();
+    await page.locator(".card-context").filter({ hasText: "Assess card summaries" }).waitFor();
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), true, `no sideways scroll at ${viewport.width}`);
   }
   // The summary: every node whole, wrapping between nodes, values in one column.
@@ -7479,45 +7531,25 @@ check("a board card shows its ticket line, the full stepper with the meter, coun
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), true);
 });
 
-check("the summary hides DONE under a ready request and NEXT under any request, says Thinking…, shows the whole fault and names the idle age", async (page) => {
-  const notes = { context: { version: 1, updatedAt: 10, progress: { done: "Read the renderer", next: "Compare the fields", updatedAt: 10 } } };
-  const withNotes = (extra) => ({ ...notes, context: { ...notes.context, ...extra.context } });
+check("the summary keeps the goal and live tool, ignores legacy notes, says Thinking…, shows the whole fault and names the idle age", async (page) => {
+  const progress = { goal: "Review the card", done: "Read the renderer", next: "Compare the fields", updatedAt: 10 };
   const long = `pi exited: ${"stack frame ".repeat(40)}end of trace`;
   reset([
-    session("rdy", { title: "Handoff", status: "waiting", ...withNotes({ context: { attention: { requestId: "r1", kind: "ready", text: "Plan ready" } } }) }),
-    session("ask", { title: "Asking", status: "waiting", ...withNotes({ context: { attention: { requestId: "r2", kind: "question", text: "Which one?" } } }) }),
-    session("pq", { title: "Pending form", status: "idle", ...notes }),
+    session("live", { title: "Live card", status: "running", context: { version: 1, updatedAt: 10, progress }, activity: { current: { tool: "read", detail: "a.ts", at: Date.now() } } }),
     session("think", { title: "Thinking", status: "running" }),
     session("err", { title: "Broken", status: "error", error: long }),
     session("quiet", { title: "Quiet", status: "idle", lastActivityAt: Date.now() - 3 * 3_600_000 }),
   ]);
-  world.pending.set("pq", [QUESTION]);
-  // A questionnaire wins over a ready marker, as on the dashboard card: DONE stays.
-  change(() => { world.sessions = [...world.sessions, session("rdyq", { title: "Ready with form", status: "waiting", ...withNotes({ context: { attention: { requestId: "r3", kind: "ready", text: "Done" } } }) })]; });
-  world.pending.set("rdyq", [QUESTION]);
-  const labels = () => card(page).locator(".card-field > .card-label").allTextContents();
   const summary = async (id) => {
     await open(page, `/#/s/${id}`);
     await page.locator(".ro-summary").click();
     await card(page).locator(".card-body").waitFor();
   };
-  await summary("rdy");
-  await assertSoon(async () => assert.deepEqual((await labels()).filter((label) => label === "Done" || label === "Next"), []));
-  // The request clears with the summary open: both notes return.
-  change(() => { world.sessions = world.sessions.map((row) => row.id === "rdy" ? { ...row, status: "idle", ...notes } : row); });
-  await assertSoon(async () => assert.deepEqual((await labels()).filter((label) => label === "Done" || label === "Next"), ["Done", "Next"]));
-  await page.keyboard.press("Escape");
-  await summary("ask");
-  await assertSoon(async () => assert.deepEqual((await labels()).filter((label) => label === "Done" || label === "Next"), ["Done"]));
-  await page.keyboard.press("Escape");
-  // A questionnaire the bridge holds is a question, even without the row's request.
-  await summary("pq");
-  await assertSoon(async () => assert.deepEqual((await labels()).filter((label) => label === "Done" || label === "Next"), ["Done"]));
-  world.pending.delete("pq");
-  await assertSoon(async () => assert.deepEqual((await labels()).filter((label) => label === "Done" || label === "Next"), ["Done", "Next"]));
-  await page.keyboard.press("Escape");
-  await summary("rdyq");
-  await assertSoon(async () => assert.deepEqual((await labels()).filter((label) => label === "Done" || label === "Next"), ["Done"]));
+  await summary("live");
+  const body = card(page).locator(".card-body");
+  await body.getByText(progress.goal).waitFor();
+  await body.getByText("read a.ts").waitFor();
+  assert.doesNotMatch(await body.innerText(), /Read the renderer|Compare the fields/);
   await page.keyboard.press("Escape");
   await summary("think");
   assert.equal(await card(page).locator(".card-field", { hasText: "Now" }).locator(".card-value").textContent(), "Thinking…");
@@ -7711,7 +7743,7 @@ const README_FLEET = () => {
     session("job", { title: "Export pipeline", group: "data", status: "running", model: { provider: "openai", id: "gpt-5.1-codex" }, lastActivityAt: minutes(3),
       activity: { current: { tool: "bash", detail: "uv run python scripts/export_reports.py --dry-run", at: Date.now() } } }),
     session("ipad", { title: "Tablet navigation", group: "mobile", status: "idle", lastActivityAt: minutes(40), acknowledgedAt: Date.now(),
-      context: { version: 1, updatedAt: 5, progress: { done: "Menu rows now open with one tap on tablets.", updatedAt: 5 } } }),
+      context: { version: 1, updatedAt: 5, progress: { goal: "Open menu rows with one tap on tablets", updatedAt: 5 } } }),
   ];
 };
 const DOCS_QUESTION = { toolCallId: "call-docs", params: { questions: [{ question: "Which changelog section wins when two releases touch the same feature?", header: "Changelog", options: [

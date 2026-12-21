@@ -20,7 +20,7 @@
   /* One family: the terminal dashboard's font, bundled (see web/fonts/NOTICE.md). A character it lacks falls to the system's mono. */
   --mono: "Hub Mono", ui-monospace, "SF Mono", Menlo, monospace;
   /* Type follows the reader's text size: rem over a 16px root. Spacing, hit boxes and meter cells stay px. */
-  --t-xs: 0.72rem; --t-sm: 0.78rem; --t-md: 0.875rem; --t-input: 1rem; --t-prose: 0.9375rem; --t-lg: 1rem; --t-title: 1.125rem;
+  --t-xs: 0.72rem; --t-sm: 0.78rem; --t-md: 0.875rem; --t-input: 1rem; --t-prose: 0.9375rem; --t-lg: 1rem; --t-title: 1.125rem; --t-outcome: 1.375rem;
   --lh: 1.35; --lh-prose: 1.6; --lh-code: 1.45; --measure: 70ch;
   --s1: 4px; --s2: 8px; --s3: 12px; --s4: 16px; --s5: 24px;
   --r-cap: 4px; --r-key: 6px; --r-plate: 8px; --r-input: 10px; --r-sheet: 14px; --r-bubble: 14px; --r-tail: 4px;
@@ -369,6 +369,7 @@ kbd {
 /* A tool call: its words in the code face, muted; the word before it carries the live tone. */
 .row-value.tool .line-text { font-family: var(--mono); font-size: var(--t-xs); }
 .outcome { margin-top: 0; }
+body.split .list .outcome { font-size: var(--t-md); }
 .outcome .line-text { font-weight: 700; }
 .outcome + .head .title, .row-main > .rec { font-size: var(--t-sm); font-weight: 400; color: var(--muted); }
 .row-main > .rec { margin-top: var(--s1); }
@@ -981,7 +982,14 @@ body.split .chat-band .band-row { padding-left: var(--s1); }
 .preview-body { max-width: var(--measure); gap: var(--s3); }
 .preview-headline { font-size: var(--t-title); line-height: var(--lh); }
 .preview-copy { font-size: var(--t-prose); line-height: var(--lh-prose); }
-.preview-message, .preview-summary { display: flex; flex-direction: column; gap: var(--s2); padding-top: var(--s3); border-top: var(--hairline) solid var(--rule); }
+.preview-body > section.preview-message, .preview-summary { display: flex; flex-direction: column; gap: var(--s2); padding-top: var(--s3); border-top: var(--hairline) solid var(--rule); }
+.preview-body > details { border-top: var(--hairline) solid var(--rule); min-width: 0; }
+.preview-body > details > summary { display: list-item; font-size: var(--t-sm); line-height: var(--tap); }
+.preview-body > details + details { margin-top: calc(-1 * var(--s3)); }
+.preview-body > details[open] { padding-bottom: var(--s3); }
+.preview-run ul { margin-top: var(--s2); display: grid; gap: var(--s2); }
+.preview-run li { display: grid; grid-template-columns: fit-content(25%) 1fr fit-content(34%); align-items: baseline; gap: var(--s2); font-size: var(--t-sm); }
+.preview-run li .request { grid-column: 2 / -1; color: var(--warning); }
 .artifact, .preview-artifact { display: flex; flex-direction: column; gap: var(--s2); min-width: 0; }
 .evidence-key { align-self: flex-start; }
 .patch:empty { display: none; }
@@ -991,8 +999,11 @@ body.split .chat-band .band-row { padding-left: var(--s1); }
 .patch summary { display: list-item; padding-block: var(--s3); }
 .preview-actions { display: flex; flex-wrap: wrap; gap: var(--s2); padding-top: var(--s2); }
 .preview-body .ask { font-size: var(--t-lg); }
-.preview-readout .ro-model { overflow: hidden; text-overflow: ellipsis; }
 body.split .preview-body { width: 100%; max-width: var(--column); margin-inline: auto; padding: var(--s5); gap: var(--s5); }
+body.split .preview-band .band-name { font-size: var(--t-lg); }
+body.split .preview-body .card-context:has(+ .preview-headline) { font-size: var(--t-md); color: var(--muted); }
+body.split .preview-headline { font-size: var(--t-outcome); line-height: 1.25; text-wrap: balance; }
+body.split .preview-body :is(.evidence-key, .block-acts .btn, .preview-actions .btn) { font-size: var(--t-md); }
 body.split .preview-body .ask { font-size: var(--t-title); font-weight: 600; line-height: var(--lh-code); }
 
 /* Motion answers a touch only; with reduced motion nothing moves or pulses. */

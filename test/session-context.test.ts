@@ -93,26 +93,23 @@ test("generic context rejects malformed versions, fields, and text bounds", () =
   ]) assert.equal(parseSessionContext(value), undefined);
 });
 
-test("progress goal accepts 80 Unicode characters and invalid goal does not hide other fields", () => {
+test("progress goal accepts 80 Unicode characters and rejects invalid values", () => {
   const parse = (progress: unknown) => parseSessionContext({ version: 1, updatedAt: 1, progress })?.progress;
   assert.deepEqual(parse({ goal: " Debug   limits ", updatedAt: 2 }), { goal: "Debug limits", updatedAt: 2 });
   assert.equal(parse({ goal: "😀".repeat(80), updatedAt: 2 })?.goal, "😀".repeat(80));
-  for (const goal of ["x".repeat(81), 42, " "]) assert.deepEqual(parse({ goal, done: "Read source", updatedAt: 2 }), { done: "Read source", updatedAt: 2 });
+  for (const goal of ["x".repeat(81), 42, " "]) assert.equal(parse({ goal, done: "Read source", updatedAt: 2 }), undefined);
 });
 
-test("progress notes are bounded, optional, and isolated from ticket and attention", () => {
+test("progress ignores legacy done and next without affecting ticket or attention", () => {
   const ticket = { id: "ticket-1" };
   const attention = { kind: "question", text: "Choose", requestId: "r-1" };
   const parse = (progress: unknown) => parseSessionContext({ version: 1, updatedAt: 1, ticket, attention, progress });
-  assert.deepEqual(parse({ done: " Wrote   the parser ", next: "Run tests", updatedAt: 5, extra: true })?.progress, { done: "Wrote the parser", next: "Run tests", updatedAt: 5 });
-  assert.deepEqual(parse({ next: "Run tests", updatedAt: 5 })?.progress, { next: "Run tests", updatedAt: 5 });
-  // An over-long field is dropped on its own; the other one stays.
-  assert.deepEqual(parse({ done: "x".repeat(121), next: "Run tests", updatedAt: 5 })?.progress, { next: "Run tests", updatedAt: 5 });
-  assert.deepEqual(parse({ done: "x".repeat(120), updatedAt: 5 })?.progress, { done: "x".repeat(120), updatedAt: 5 });
-  for (const progress of [{ done: "", next: " ", updatedAt: 5 }, { updatedAt: 5 }, { done: "Wrote", next: "x".repeat(121), updatedAt: Number.NaN }, { done: "Wrote" }, "Wrote", 3]) {
+  const legacy = { done: "Wrote the parser", next: "Run tests", updatedAt: 5 };
+  assert.deepEqual(parse({ ...legacy, goal: "Ship parser" })?.progress, { goal: "Ship parser", updatedAt: 5 });
+  for (const progress of [legacy, { updatedAt: 5 }, { goal: "Ship parser", updatedAt: Number.NaN }, { goal: "Ship parser" }, "Wrote", 3]) {
     const context = parse(progress);
     assert.equal(context?.progress, undefined, JSON.stringify(progress));
-    // A malformed note never hides the ticket or the request.
+    // Invalid progress never hides the ticket or the request.
     assert.deepEqual(context?.ticket, ticket);
     assert.deepEqual(context?.attention, attention);
   }

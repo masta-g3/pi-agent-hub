@@ -2467,9 +2467,7 @@ function rosterLines(session: RenderSession, width: number, styles: LayoutStyles
     activity: session.activity,
     stepper: Boolean(stepper),
     doing: lensOf(session)?.doing,
-    next: session.progress?.next,
     child: session.boardExpanded ? undefined : session.runningSubagent,
-    done: session.progress?.done,
     task: session.ticketSubtitle ?? session.ticketDescription ?? session.progress?.goal,
   });
   const check = workflow?.currentStepComplete && lead ? `${styles.text(glyphs.ready)} ` : "";
@@ -2496,9 +2494,9 @@ function rosterLines(session: RenderSession, width: number, styles: LayoutStyles
   } else if (lead) {
     const text = lead.kind === "said" ? lead.attention.title ?? lead.attention.text : lead.text;
     const doing = lead.kind === "doing";
-    const prefix = position && !doing ? { next: "Next: ", done: "Done: ", said: "Said: ", task: "Task: " }[lead.kind] : "";
+    const prefix = position && !doing ? { said: "Said: ", task: "Task: " }[lead.kind] : "";
     const tone = position ? styles.accent : doing && live ? styles.live : styles.muted;
-    const ink = lead.kind === "said" || lead.kind === "task" ? styles.muted : styles.text;
+    const ink = doing ? styles.text : styles.muted;
     prose(position ?? lead.kind.toUpperCase(), tone, prefix + plainAttentionText(text), ink, doing ? 1 : 2);
   } else if (workflow && position) {
     const activity = !workflow.currentStepComplete && activityLabel(workflow.activity);
@@ -2523,7 +2521,7 @@ const SAID_LINES = 14;
 
 /**
  * The selected session's fields in fixed order: the request (ASK/RDY/BLK) or ERR, GOAL without ticket copy,
- * WHERE, the stepper named after the workflow step, the lens DOING (else the DONE and NEXT progress note),
+ * WHERE, the stepper named after the workflow step, the lens DOING,
  * the lens list, the live NOW tool call, SUB, then SAID, the agent's latest message. Below the roster a
  * card with a stepper shows WHERE after NOW. A label appears only with a value. Returns the fields with where the
  * work (from WHERE) and the message (SAID) start, so a wide card can set each in its own column.
@@ -2559,17 +2557,11 @@ function detailFieldSections(session: RenderSession, width: number, styles: Layo
   // The side pane has rows to spare: a blank row separates request, position, activity, progress and message.
   const group = () => { if (!compact && lines.length && lines.at(-1)!.line !== "") lines.push({ line: "", priority: 4 }); };
   group();
-  const note = (label: string, value: string | undefined) => {
-    if (value) lines.push(...fieldLines(label, styles.muted, wrapWords(plainAttentionText(value), proseWidth, proseWidth).map(styles.text), [2]));
-  };
-  if (!options.replying && !session.ticketSubtitle && !session.ticketDescription) note("GOAL", session.progress?.goal);
+  const goal = session.progress?.goal;
+  if (!options.replying && !session.ticketSubtitle && !session.ticketDescription && goal) {
+    lines.push(...fieldLines("GOAL", styles.muted, wrapWords(plainAttentionText(goal), proseWidth, proseWidth).map(styles.text), [2]));
+  }
   const workStart = lines.length;
-  const notes = () => {
-    // A ready handoff already says what was done.
-    if (request?.kind !== "ready") note("DONE", session.progress?.done);
-    // An open request is what comes next; the note's guess would only repeat it.
-    if (!request) note("NEXT", session.progress?.next);
-  };
   // Position first: the workflow rail, then the nodes inside the current step. The short dock shows its
   // first rows only, and the stepper already names the step, so there the rail follows the live call.
   const runCard = session.run && !options.replying ? runCardLines(session, width, styles) : undefined;
@@ -2580,11 +2572,8 @@ function detailFieldSections(session: RenderSession, width: number, styles: Layo
   const railLast = compact && positioned;
   if (where && !railLast) lines.push({ line: where, priority: 3 });
   lines.push(...stepper);
-  // The producer's DOING replaces the progress note; without one the side pane shows the agent's own
-  // summary here and the short dock shows it after the live call.
   const doing = lensOf(session)?.doing;
   if (doing) lines.push(...fieldLines("DOING", styles.muted, wrapWords(plainAttentionText(doing), proseWidth, proseWidth).map(styles.strong), [1]));
-  else if (!compact) notes();
   group();
   if (runCard) lines.push(...runCard.tickets);
   else if (!options.replying) lines.push(...lensListLines(session, valueWidth, styles, compact));
@@ -2596,7 +2585,6 @@ function detailFieldSections(session: RenderSession, width: number, styles: Layo
   const thinking = !options.replying && !runCard && !now.length && session.displayStatus === "running" && session.kind !== "subagent";
   if (thinking) now.push(styles.text(`Thinking${glyphs.ellipsis}`));
   if (now.length) lines.push(...fieldLines("NOW", styles.live, now, [2]));
-  if (compact && !doing) notes();
   if (where && railLast) lines.push({ line: where, priority: 3 });
   // A collapsed tree is doing whatever its running subagents are doing; an expanded tree lists them.
   const child = session.boardExpanded || options.replying || runCard ? undefined : session.runningSubagent;
