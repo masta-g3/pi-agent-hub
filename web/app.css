@@ -723,6 +723,8 @@ dialog:focus-visible { outline: none; }
 .steps { padding-left: var(--s5); list-style: decimal; color: var(--muted); }
 .repos { display: flex; flex-direction: column; gap: var(--s2); max-height: 40dvh; overflow-y: auto; padding-bottom: var(--skirt); }
 .repos .path { overflow-wrap: anywhere; }
+.alert-modes { display: flex; flex-direction: column; gap: var(--s2); }
+.alert-note { padding: var(--s3) var(--s4) 0; }
 
 /* Help: grouped like the dashboard's, keys right-aligned. */
 .help section { display: flex; flex-direction: column; gap: var(--s2); }

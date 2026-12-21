@@ -53,9 +53,9 @@ export async function runWeb(options: { port?: number } = {}): Promise<void> {
   };
 
   const push = createPushSender();
-  const notifier = createRequestNotifier(controller.snapshot().sessions, (message) => {
+  const notifier = createRequestNotifier(controller.snapshot().sessions, (message, kind) => {
     // Push is best effort; a failed delivery must not stop the refresh loop.
-    push.notify(message).then(
+    push.notify(message, kind).then(
       (failures) => { for (const failure of failures) console.error(`${CLI_COMMAND} web: push failed: ${failure}`); },
       (error: unknown) => { console.error(`${CLI_COMMAND} web: push failed: ${error instanceof Error ? error.message : String(error)}`); },
     );

@@ -21,6 +21,7 @@ import { visibleAttention } from "../core/unread.js";
 import { sessionUndo, type RegistryChange, type SessionUndo, type UndoKind } from "../core/session-undo.js";
 import { archiveRefusal, nextSkillRefusal, registryActionRefusal, webActions } from "./commands.js";
 import { boundedText, buildInboxSnapshot, displayTitle, inboxChild, inboxDetail } from "./inbox.js";
+import { ALERT_MODES, type AlertMode } from "./push.js";
 
 const WEB_BODY_CAP = 64 * 1024;
 const WEB_PING_MS = 4_000;
@@ -102,8 +103,9 @@ export interface WebServerDeps {
   instanceId?: string;
   push?: {
     publicKey(): Promise<string>;
-    subscribe(subscription: PushSubscriptionInput): Promise<void>;
+    subscribe(subscription: PushSubscriptionInput, mode?: AlertMode): Promise<void>;
     unsubscribe(endpoint: string): Promise<void>;
+    status(endpoint: string): Promise<AlertMode | "off">;
   };
 }
 
@@ -442,9 +444,15 @@ export function createWebServer(deps: WebServerDeps): WebServer {
     if (path === "/api/push/subscribe" && deps.push) {
       const keys = isObject(body.keys) ? body.keys : {};
       if (typeof body.endpoint !== "string" || typeof keys.p256dh !== "string" || typeof keys.auth !== "string") throw new HttpError(400, "Invalid subscription");
-      try { await deps.push.subscribe({ endpoint: body.endpoint, p256dh: keys.p256dh, auth: keys.auth }); }
+      if (body.mode !== undefined && !ALERT_MODES.includes(body.mode as AlertMode)) throw new HttpError(400, "Unknown alert choice");
+      try { await deps.push.subscribe({ endpoint: body.endpoint, p256dh: keys.p256dh, auth: keys.auth }, body.mode as AlertMode | undefined); }
       catch (error) { throw new HttpError(400, error instanceof Error ? error.message : "Invalid subscription"); }
       return json(res, 200, { ok: true });
+    }
+    // A POST, so the device's endpoint never rides a URL or a log line.
+    if (path === "/api/push/status" && deps.push) {
+      if (typeof body.endpoint !== "string") throw new HttpError(400, "Invalid subscription");
+      return json(res, 200, { mode: await deps.push.status(body.endpoint) });
     }
     if (path === "/api/push/unsubscribe" && deps.push) {
       if (typeof body.endpoint !== "string") throw new HttpError(400, "Invalid subscription");
