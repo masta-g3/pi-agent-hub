@@ -8209,6 +8209,240 @@ check("type: a session's replies and your own messages are set at 15px on a phon
   }
 });
 
+// ---- mobile-supervision-002: jump to a turn ----
+
+const SKILL_ONLY = '<skill name="review" location="/s/review/SKILL.md">\nReview body\n</skill>';
+/** A conversation of `pages` twenty-item pages: prompts with repeated text, a skill-only prompt, an untimed prompt, notes, tool calls and replies. */
+function turnsFixture(id, rounds) {
+  const start = Date.now() - rounds * 10 * 60_000;
+  for (let round = 1; round <= rounds; round += 1) {
+    const at = start + round * 10 * 60_000;
+    if (round === 3) say(id, "user", SKILL_ONLY, at);
+    else if (round === 5) {
+      // No time: an extension older than message times.
+      const entry = say(id, "user", `Prompt ${round}: check the leak`);
+      delete entry.timestamp;
+    } else say(id, "user", round % 4 === 0 ? "Same words" : `Prompt ${round}: check the leak`, at);
+    work(id, `Looking ${round}`, [["bash", { command: `npm test ${round}` }]], at + 1_000);
+    say(id, "assistant", `Answer ${round}\nsecond line\nthird line`, at + 2_000);
+  }
+}
+const turnList = (page) => palette(page).locator(".pal-item");
+const turnLabels = (page) => palette(page).locator(".pal-item .pal-prompt").allTextContents();
+async function openTurnsStep(page) {
+  await page.locator(".chat-band").getByRole("button", { name: "Search" }).click();
+  await palItem(page, "Jump to turn…").click();
+  await palette(page).locator(".pal-head", { hasText: "Jump to turn" }).waitFor();
+}
+/** The prompt's place under the band and the summary drop: just under, never behind them. */
+const underBand = (page, text) => page.evaluate((words) => {
+  const turn = [...document.querySelectorAll(".turn.is-user")].find((el) => el.textContent.includes(words));
+  const band = document.querySelector(".band").getBoundingClientRect().bottom;
+  return Math.round(turn.getBoundingClientRect().top - band);
+}, text);
+
+for (const [width, name] of [[VIEWPORT.width, "phone"], [WIDE.width, "desktop"]]) {
+  check(`turns (${name}): Jump to turn lists loaded prompts oldest first, jumps to the exact one, keeps the draft and writes nothing`, async (page) => {
+    await withPage(page, width === WIDE.width ? { viewport: WIDE } : { viewport: VIEWPORT, hasTouch: true }, async (view) => {
+      reset([session("a", { title: "Leak hunt" })]);
+      turnsFixture("a", 12);
+      world.extraItems = [];
+      await openChat(view);
+      await reply(view).fill("half a thought");
+      await reply(view).evaluate((box) => box.blur());
+      const writes = world.calls.length;
+      const opens = world.opens.length;
+      await openTurnsStep(view);
+      // The newest page holds the last 20 items, rounds 7–12: their prompts, oldest first, none from notes, tools or replies.
+      const labels = await turnLabels(view);
+      assert.deepEqual(labels, ["Prompt 7: check the leak", "Same words", "Prompt 9: check the leak", "Prompt 10: check the leak", "Prompt 11: check the leak", "Same words"]);
+      // The newest prompt is picked first; the step starts with Earlier and ends with Latest.
+      assert.equal(await turnList(view).first().locator(".pal-label").textContent(), "Earlier prompts");
+      assert.equal(await turnList(view).last().locator(".pal-label").textContent(), "Latest");
+      assert.equal(await palette(view).locator('.pal-item[aria-selected="true"] .pal-prompt').textContent(), "Same words");
+      assert.match(await palette(view).locator(".pal-item .pal-lead").first().textContent(), /\d/u, "a time beside a timed prompt");
+      // The first of the two repeated prompts: the exact item, not the first match of its text.
+      const firstSame = turnList(view).filter({ hasText: "Same words" }).first();
+      await firstSame.click();
+      await palette(view).waitFor({ state: "detached" });
+      await view.waitForTimeout(200);
+      const target = await view.evaluate(() => {
+        const prompts = [...document.querySelectorAll(".turn.is-user")];
+        const band = document.querySelector(".band").getBoundingClientRect().bottom;
+        const same = prompts.filter((el) => el.textContent.includes("Same words"));
+        return { first: Math.round(same[0].getBoundingClientRect().top - band), second: Math.round(same[1].getBoundingClientRect().top - band), focused: document.activeElement === same[0] };
+      });
+      assert.ok(target.first >= 0 && target.first <= 16, `the first Same words sits under the band: ${JSON.stringify(target)}`);
+      assert.ok(target.second > target.first + 50, "not the later Same words");
+      assert.equal(target.focused, true, "the jumped-to prompt takes focus");
+      await view.locator(".pill", { hasText: "Latest" }).waitFor();
+      // Earlier prompts loads one page, keeps the pick and lists the skill-only prompt by its folded name.
+      await openTurnsStep(view);
+      await palItem(view, "Earlier prompts").click();
+      await view.waitForFunction(() => [...document.querySelectorAll(".pal-prompt")].some((el) => el.textContent === "/review"));
+      const more = await turnLabels(view);
+      assert.deepEqual(more.slice(0, 4), ["Prompt 1: check the leak", "Prompt 2: check the leak", "/review", "Same words"]);
+      assert.equal(more.includes("Prompt 5: check the leak"), true, "an untimed prompt is listed");
+      const untimed = turnList(view).filter({ hasText: "Prompt 5: check the leak" });
+      assert.equal(await untimed.locator(".pal-lead").textContent(), "", "no time for an untimed prompt");
+      assert.equal(await palette(view).locator(".pal-item", { hasText: "Earlier prompts" }).count(), 0, "the start of the conversation has no Earlier");
+      // Typing narrows the prompts and picks the first match; Enter jumps there.
+      await palField(view).fill("Prompt 2");
+      assert.equal(await palette(view).locator('.pal-item[aria-selected="true"] .pal-prompt').textContent(), "Prompt 2: check the leak");
+      await palField(view).fill("");
+      await turnList(view).filter({ hasText: "/review" }).click();
+      await palette(view).waitFor({ state: "detached" });
+      await view.waitForTimeout(200);
+      const skill = await view.evaluate(() => {
+        const turn = [...document.querySelectorAll(".turn.is-user")].find((el) => el.querySelector(".attach summary")?.textContent === "/review");
+        return Math.round(turn.getBoundingClientRect().top - document.querySelector(".band").getBoundingClientRect().bottom);
+      });
+      assert.ok(skill >= 0 && skill <= 16, `the skill-only prompt sits under the band: ${skill}`);
+      // Latest returns to the live end; the draft stays, nothing was written or stamped.
+      await view.locator(".pill", { hasText: "Latest" }).click();
+      await view.waitForTimeout(300);
+      assert.ok(await fromEnd(view) <= 2, "Latest returns to the end");
+      assert.equal(await view.locator(".pill").count(), 0);
+      assert.equal(await reply(view).inputValue(), "half a thought");
+      assert.equal(world.calls.length, writes, `no writes: ${world.calls.slice(writes)}`);
+      assert.equal(world.opens.length, opens, "no open stamps");
+    });
+  });
+}
+
+check("turns: a live arrival while reading a jumped-to prompt near the end shows New messages and keeps the place", async (page) => {
+  reset([session("a")]);
+  turnsFixture("a", 3);
+  await openChat(page);
+  await openTurnsStep(page);
+  // The newest prompt sits inside the follow margin: the jump must still hold the reader there.
+  await turnList(page).filter({ hasText: "Prompt 2: check the leak" }).click();
+  await palette(page).waitFor({ state: "detached" });
+  await page.waitForTimeout(200);
+  const y = await page.evaluate(() => window.scrollY);
+  const at = await underBand(page, "Prompt 2: check the leak");
+  // Reopened, the step picks the prompt jumped to, though it sits below the line near the end.
+  await openTurnsStep(page);
+  assert.equal(await palette(page).locator('.pal-item[aria-selected="true"] .pal-prompt').textContent(), "Prompt 2: check the leak");
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Escape");
+  await palette(page).waitFor({ state: "detached" });
+  assert.equal(await page.evaluate(() => window.scrollY), y, "closing the step keeps the place");
+  say("a", "assistant", "Arrived while reading");
+  await page.locator(".pill", { hasText: "New messages" }).waitFor({ timeout: 4_000 });
+  assert.equal(await page.evaluate(() => window.scrollY), y, "the reader stays");
+  assert.equal(await underBand(page, "Prompt 2: check the leak"), at);
+  await page.locator(".pill").click();
+  await page.waitForTimeout(300);
+  assert.ok(await fromEnd(page) <= 2);
+  await turnWith(page, "Arrived while reading").waitFor();
+});
+
+check("turns: an empty or failed earlier page offers Retry in the step without looping; a changed chat drops the step", async (page) => {
+  reset([session("a")]);
+  // Only agent output on the newest page: no prompt loaded.
+  say("a", "user", "Very first prompt");
+  for (let index = 0; index < 22; index += 1) say("a", "assistant", `Note ${index}`);
+  await openChat(page);
+  // Every Earlier request the page sends, also those the stub refuses.
+  let earlierSent = 0;
+  page.on("request", (request) => { if (request.url().includes("/conversation?before=")) earlierSent += 1; });
+  await openTurnsStep(page);
+  await palette(page).getByText("No prompts loaded").waitFor();
+  world.failEarlier = new Error("Session interaction timed out");
+  const before = earlierSent;
+  await palItem(page, "Earlier prompts").click();
+  await palItem(page, /^Retry earlier prompts/u).waitFor();
+  await palette(page).getByText(/Could not load earlier messages · /u).waitFor();
+  await page.waitForTimeout(1_500);
+  assert.equal(earlierSent, before + 1, "one request, no automatic retries");
+  world.failEarlier = undefined;
+  await palItem(page, /^Retry earlier prompts/u).click();
+  await palette(page).locator(".pal-prompt", { hasText: "Very first prompt" }).waitFor();
+  assert.equal(earlierSent, before + 2, "one more request for Retry");
+  // A new conversation under the open step: the step and its prompts go, as any step bound to the old one does.
+  change(() => { world.sessions = [session("a", { piSessionId: "pi-a-new", interaction: { version: 1, instanceId: "inst-a-new" } })]; });
+  await palette(page).locator(".pal-head", { hasText: "Jump to turn" }).waitFor({ state: "detached", timeout: 4_000 });
+  assert.equal(await palette(page).locator(".pal-prompt").count(), 0);
+});
+
+check("turns: a subagent's read-only chat jumps too and writes nothing; a preview offers no Jump to turn", async (page) => {
+  reset([session("p", { status: "running" }), session("k", { kind: "subagent", parentId: "p", status: "running", agentName: "kid" })]);
+  world.bridges.set("k", "ik");
+  say("k", "user", "Child task prompt");
+  for (let index = 0; index < 8; index += 1) say("k", "assistant", `Child note ${index}\nsecond\nthird`);
+  await open(page, "/#/s/p/a/k");
+  await turnWith(page, "Child note 7").waitFor();
+  const writes = world.calls.filter((call) => !call.startsWith("identify:")).length;
+  await openTurnsStep(page);
+  await turnList(page).filter({ hasText: "Child task prompt" }).click();
+  await palette(page).waitFor({ state: "detached" });
+  await page.waitForTimeout(200);
+  const at = await underBand(page, "Child task prompt");
+  assert.ok(at >= 0 && at <= 16, `the child's prompt sits under the band: ${at}`);
+  await page.locator(".dock .pill", { hasText: "Latest" }).click();
+  await page.waitForTimeout(300);
+  assert.ok(await fromEnd(page) <= 2);
+  assert.equal(world.calls.filter((call) => !call.startsWith("identify:")).length, writes, "no writes");
+  // A preview is not a conversation: no step to jump in.
+  await open(page, "/#/preview/p");
+  await page.getByRole("button", { name: "Search" }).first().click();
+  await palette(page).locator(".pal-head", { hasText: "Go" }).waitFor();
+  assert.equal(await palItem(page, "Jump to turn…").count(), 0);
+});
+
+check("turns: J and K step through prompts on a fine pointer, never while typing, and K at the first loaded prompt says so", async (page) => {
+  await desktop(page, async (wide) => {
+    reset([session("a")]);
+    turnsFixture("a", 6);
+    await openChat(wide);
+    await wide.evaluate(() => document.activeElement?.blur());
+    /** The prompt that has focus: its typed words, or its folded skill name. */
+    const focused = () => wide.evaluate(() => {
+      const el = document.activeElement;
+      if (!el?.matches(".turn.is-user")) return undefined;
+      return el.querySelector(".attach summary")?.textContent ?? el.querySelector(".turn-body").textContent;
+    });
+    const steps = [];
+    for (const key of ["Shift+K", "Shift+K", "Shift+K", "Shift+K"]) {
+      await wide.keyboard.press(key);
+      await wide.waitForTimeout(120);
+      steps.push(await focused());
+    }
+    assert.deepEqual(steps, ["Prompt 6: check the leak", "Prompt 5: check the leak", "Same words", "/review"], "K from the end goes back one prompt at a time");
+    // A prompt with history above it sits just under the band.
+    const at = await underBand(wide, "Prompt 2: check the leak").then(() => wide.evaluate(() => Math.round(document.activeElement.getBoundingClientRect().top - document.querySelector(".band").getBoundingClientRect().bottom)));
+    assert.ok(at >= 0 && at <= 16, `the prompt sits under the band: ${at}`);
+    await wide.keyboard.press("Shift+K");
+    await wide.keyboard.press("Shift+K");
+    await wide.waitForTimeout(120);
+    assert.equal(await focused(), "Prompt 1: check the leak");
+    await wide.keyboard.press("Shift+K");
+    await wide.locator(".page-status", { hasText: "First prompt" }).waitFor();
+    await wide.keyboard.press("Shift+J");
+    await wide.waitForTimeout(120);
+    assert.equal(await focused(), "Prompt 2: check the leak", "J goes to the next prompt");
+    const y = await wide.evaluate(() => window.scrollY);
+    // Typing: J and K are letters in the reply box.
+    await reply(wide).click();
+    await wide.keyboard.type("JK");
+    assert.equal(await reply(wide).inputValue(), "JK");
+    // Past the newest prompt, J returns to the live end.
+    await reply(wide).evaluate((box) => box.blur());
+    await wide.evaluate((top) => window.scrollTo(0, top), y);
+    for (let index = 0; index < 6; index += 1) await wide.keyboard.press("Shift+J");
+    await wide.waitForTimeout(300);
+    assert.ok(await fromEnd(wide) <= 2, "J past the newest prompt goes to Latest");
+    // At the live end J has nothing after it, and the place stays.
+    await wide.keyboard.press("Shift+J");
+    await wide.waitForTimeout(200);
+    assert.ok(await fromEnd(wide) <= 2, "J at the live end stays");
+    // Help names the keys.
+    await wide.keyboard.press("?");
+    await wide.locator("dialog").getByText("Next or previous prompt in the conversation").waitFor();
+  });
+});
+
 // ---- run ----
 
 const filter = process.argv[2];

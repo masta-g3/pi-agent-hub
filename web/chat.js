@@ -67,3 +67,9 @@ export function splitPrompt(text) {
   if (skill) { attachments.push(skill.part); rest = skill.rest; }
   return { attachments, text: attachments.length ? rest.trim() : text };
 }
+
+/** A prompt's one-line label for Jump to turn: the words typed, else the names of what Pi expanded, such as `/review`. */
+export function promptLabel(text) {
+  const { attachments, text: typed } = splitPrompt(text);
+  return typed.trim().replace(/\s+/gu, " ") || attachments.map((part) => `${part.kind === "skill" ? "/" : "@"}${part.name}`).join(" ");
+}
