@@ -1,6 +1,6 @@
 // Phone inbox for pi-agent-hub. Producer text only ever reaches the page through text nodes.
 import { acceptPage, clearTranscript, newTranscript } from "/transcript.js";
-import { settleSent, splitPrompt } from "/chat.js";
+import { promptLabel, settleSent, splitPrompt } from "/chat.js";
 import { renderMarkdown } from "/markdown.js";
 import { skillMatches, toSkillCommand } from "/skill-reply.js";
 // The dashboard's glyph tables: the page always draws the Nerd Font set, from its bundled font.
@@ -163,6 +163,8 @@ const rows = () => [...state.snapshot?.tiers.flatMap((tier) => tier.sessions) ??
 const archivedNow = (id) => Boolean(state.snapshot?.archived?.some((row) => row.id === id));
 const CHAT_ROUTE = /^#\/s\/([a-zA-Z0-9_-]+)(?:\/a\/([a-zA-Z0-9_-]+))?$/;
 const PREVIEW_ROUTE = /^#\/preview\/([a-zA-Z0-9_-]+)$/;
+/** A notification tap (src/web/push.ts): the session, its conversation `c` and the request `r` the alert was about. */
+const ALERT_ROUTE = /^#\/alert\/([a-zA-Z0-9_-]+)\?(.*)$/;
 /** Inbox parent rows select a bounded preview. Board and direct conversation links keep `#/s/`. */
 function previewHref(id) { return `#/preview/${id}`; }
 /** The selected parent. A subagent's view keeps its parent here, so the list and every parent path stay on the parent. */
@@ -412,6 +414,7 @@ function connect() {
     }
     if (reset) onRoute();
     showSnapshot(readDetail);
+    void resolveAlert();
   });
   // A quiet fleet sends no snapshot, so a theme that failed to load is asked for again here.
   events.addEventListener("ping", () => { state.lastEventAt = Date.now(); syncLook(state.snapshot?.look); });
@@ -642,6 +645,13 @@ function applyDetail(id, data, preview = false) {
   }
   const branchId = chat.branchId;
   const appended = acceptPage(chat, data.conversation);
+  // A jump and an Earlier read belong to the branch they were made on; a late answer is ignored by its token.
+  if (branchId !== chat.branchId) {
+    chat.hold = undefined;
+    earlierToken += 1;
+    state.earlier = false;
+    if (state.readFail?.retry === retryEarlier) state.readFail = undefined;
+  }
   // A reply sent on a branch the session has left will not be recorded on this one.
   state.sent = branchId !== undefined && branchId !== chat.branchId ? [] : settleSent(state.sent, appended);
   // Not for a first or replaced page: those open at the end.
@@ -669,19 +679,22 @@ async function loadEarlier(again = false) {
     : `/api/sessions/${chat.id}/conversation?before=${encodeURIComponent(before)}&branch=${encodeURIComponent(branchId)}`;
   let failure;
   // Past the wait it says so, with Retry, as the session read does.
-  const slow = setTimeout(() => { if (token === earlierToken && state.chat === chat && !state.readFail) readFailed(chat.id, "Still loading…", retryEarlier); }, READ_WAIT_MS);
+  // Only for the transcript and cursor the page is requested for.
+  const current = () => state.chat === chat && chat.branchId === branchId && chat.before === before;
+  const slow = setTimeout(() => { if (token === earlierToken && current() && !state.readFail) readFailed(chat.id, "Still loading…", retryEarlier); }, READ_WAIT_MS);
   try { page = await getJson(path); }
   catch (error) { refused = error.status === 409; failure = error; }
   finally { clearTimeout(slow); }
   if (token !== earlierToken) return;
   state.earlier = false;
-  if (failure && !refused && state.chat === chat) state.readFail = { id: chat.id, text: `Could not load earlier messages · ${failure.message}`, retry: retryEarlier };
+  if (failure && !refused && current()) state.readFail = { id: chat.id, text: `Could not load earlier messages · ${failure.message}`, retry: retryEarlier };
   else if (page && state.readFail?.retry === retryEarlier) state.readFail = undefined;
   // Apply only to the transcript and cursor the page was requested for.
-  const current = state.chat === chat && chat.branchId === branchId && chat.before === before;
-  if (current && refused) {
+  const applies = current();
+  if (applies && refused) {
     // The cursor is no longer on the session's branch: start again from the newest page.
     clearTranscript(chat);
+    chat.hold = undefined;
     void loadDetail();
   }
   // Keep the message that was first where it is on screen. Its element may be rebuilt, so it is found by id.
@@ -690,10 +703,14 @@ async function loadEarlier(again = false) {
   // Its body, not the turn: the time stamp above it can come or go as earlier messages arrive.
   const top = () => app.hubParts?.get("body")?.el.hubParts?.get(anchor)?.el.querySelector(".turn-body")?.getBoundingClientRect().top;
   const was = top();
-  if (current && page) acceptPage(chat, page, true);
+  if (applies && page) acceptPage(chat, page, true);
   render(false);
   const now = top();
-  if (current && page && was !== undefined && now !== undefined) window.scrollBy(0, now - was);
+  if (applies && page && was !== undefined && now !== undefined) {
+    window.scrollBy(0, now - was);
+    // A jumped-to prompt stays where it is: the shift above it is not the reader scrolling.
+    if (chat.hold?.id) chat.hold.y = window.scrollY;
+  }
 }
 
 /**
@@ -1452,13 +1469,13 @@ function stampOpen(id) {
 }
 
 /** Select an Inbox preview. This is a read only navigation until the reader acts. */
-function openPreview(id) {
-  if (afterSheet(() => openPreview(id))) return;
+function openPreview(id, read, replace = false) {
+  if (afterSheet(() => openPreview(id, read, replace))) return;
   if (id === previewRoute()) return;
   const href = previewHref(id);
   const row = rows().find((session) => session.id === id);
-  const seed = row && state.paneDetail?.binding === paneBinding(row) ? { id, data: state.paneDetail.data } : undefined;
-  if (route()) history.replaceState(history.state, "", href);
+  const seed = read ? { id, data: read } : row && state.paneDetail?.binding === paneBinding(row) ? { id, data: state.paneDetail.data } : undefined;
+  if (route() || replace) history.replaceState(history.state, "", href);
   else history.pushState(entryFrom(), "", href);
   onRoute(seed);
 }
@@ -1547,7 +1564,9 @@ function syncListView(root) {
   const list = root.hubParts.get("list").el;
   const sections = listSections();
   const empty = !snapshot ? "Loading sessions…" : filtering() && !sections.length ? "No matches" : !snapshot.tiers.length ? "No active sessions." : undefined;
-  const parts = [["empty", empty, empty && (() => h("p", { class: "empty" }, empty))]];
+  const note = state.alertNote;
+  const parts = [["alert-note", note ?? "", note && (() => h("p", { class: "notice alert-note", role: "status" }, note))],
+    ["empty", empty, empty && (() => h("p", { class: "empty" }, empty))]];
   const groups = [];
   const sep = () => [" ", h("span", { class: "sep", "aria-hidden": "true" }, "·"), " "];
   for (const tier of sections) {
@@ -2423,6 +2442,8 @@ let shownHeight = 0;
 /** After a render: a reader at the end sees new content from its first line. */
 function followTranscript(body) {
   const chat = state.chat;
+  // Following again, by a reply, a question's step or Latest: a jump made before no longer holds.
+  if (chat?.following) chat.hold = undefined;
   const reveal = state.reveal;
   state.reveal = undefined;
   const height = document.documentElement.scrollHeight;
@@ -2446,15 +2467,113 @@ function followTranscript(body) {
   if (first === prompt && fromEnd() > 0) chat.following = false;
 }
 
+/** The pill over the dock: New messages after an arrival, else Latest while a jump left the reader upthread. */
+function pillPart(chat) {
+  const label = chat?.newMessages ? "New messages ↓" : chat?.hold && !chat.following ? "Latest ↓" : "";
+  return ["pill", label, label && (() => h("button", { class: "pill", type: "button", onclick: goToEnd }, label))];
+}
+
 function goToEnd() {
   const chat = state.chat;
   if (!chat) return;
+  chat.hold = undefined;
   chat.following = true;
   chat.newMessages = false;
   render(false);
   scrollToEnd();
   // More than a page may have arrived while the reader was away from the end.
   void loadDetail();
+}
+
+// ---- turns: jump to a prompt in the open conversation ----
+
+/*
+ * A jump sets `chat.hold = { y, id }` (the scroll position and the prompt jumped to): until the reader scrolls themselves,
+ * the scroll handler keeps them reading rather than following, even inside the follow margin. Their own scroll leaves
+ * `{ released: true }`, which only keeps Latest offered. Page memory.
+ */
+/** Room left above a prompt placed under the band. */
+const TURN_GAP = 8;
+
+/** The prompts this transcript holds, oldest first: recorded user messages only, never replies not yet recorded. */
+const promptItems = (chat) => chat.items.filter((item) => item.role === "user" && promptLabel(item.text));
+
+/** The transcript a jump step was opened on: the open view, its conversation and branch. */
+const turnsShown = () => state.detail?.id === viewKey() && Boolean(state.detail.data) && !previewRoute() && !pageView();
+const turnsBinding = () => state.chat && state.chat.id === viewKey() && turnsShown()
+  ? { chat: state.chat, key: viewKey(), piSessionId: state.chat.piSessionId, branchId: state.chat.branchId } : undefined;
+const turnsCurrent = (bound) => Boolean(bound) && state.chat === bound.chat && viewKey() === bound.key && turnsShown()
+  && bound.chat.piSessionId === bound.piSessionId && (bound.branchId === undefined || bound.chat.branchId === bound.branchId);
+
+/** Where a prompt is placed: just under the band, and under the summary when it is open in place. */
+function readingLine() {
+  const band = app.querySelector(".band")?.getBoundingClientRect().bottom ?? 0;
+  const card = placedCard();
+  const drop = card?.classList.contains("open") && !card.hubMargin ? card.getBoundingClientRect().bottom : 0;
+  return Math.max(band, drop) + TURN_GAP;
+}
+const turnEl = (id) => app.hubParts?.get("body")?.el.hubParts?.get(`t:${id}`)?.el;
+
+/** The prompt being read: the one jumped to, else the newest at or above the reading line; the newest while following. */
+function readingPrompt(chat) {
+  const prompts = promptItems(chat);
+  if (chat.following) return prompts.at(-1)?.id;
+  if (chat.hold?.id && prompts.some((item) => item.id === chat.hold.id)) return chat.hold.id;
+  const line = readingLine() + 2;
+  return (prompts.findLast((item) => (turnEl(item.id)?.getBoundingClientRect().top ?? Infinity) <= line) ?? prompts[0])?.id;
+}
+
+/** Place one prompt under the band and keep the reader there: a live arrival then shows New messages, never moves them. */
+function revealTurn(bound, id) {
+  if (!turnsCurrent(bound) || !bound.chat.items.some((item) => item.id === id && item.role === "user")) { showStatus("Conversation changed · Prompt not shown"); return false; }
+  const chat = bound.chat;
+  chat.following = false;
+  chat.hold = { y: window.scrollY, id };
+  render(false);
+  const el = turnEl(id);
+  if (!el) return false;
+  window.scrollTo(0, Math.max(0, el.getBoundingClientRect().top + window.scrollY - readingLine()));
+  chat.hold.y = window.scrollY;
+  // The reply box or answer the palette was opened from keeps focus, with its draft; otherwise the prompt takes it.
+  if (!document.activeElement?.matches?.(".dock textarea, [data-answer] *")) {
+    el.tabIndex = -1;
+    el.focus({ preventScroll: true });
+  }
+  return true;
+}
+
+/** `J` and `K` on a fine pointer: the next or previous prompt from the reading line. Past the last, Latest. */
+function stepTurn(delta) {
+  const bound = turnsBinding();
+  // At the live end there is nothing after: J waits, K starts at the newest prompt.
+  if (!bound || (delta > 0 && bound.chat.following)) return;
+  const line = readingLine();
+  const placed = promptItems(bound.chat).map((item) => ({ id: item.id, top: turnEl(item.id)?.getBoundingClientRect().top })).filter((item) => item.top !== undefined);
+  // Still on the last jump: step from that prompt, which near the end may sit below the line. Else from the line; from
+  // the live end, back starts at the newest prompt wherever it sits.
+  const from = bound.chat.hold?.id ? placed.findIndex((item) => item.id === bound.chat.hold.id) : -1;
+  const next = from >= 0 ? placed[from + delta]
+    : delta > 0 ? placed.find((item) => item.top > line + 2) : bound.chat.following ? placed.at(-1) : placed.findLast((item) => item.top < line - 2);
+  if (next) { revealTurn(bound, next.id); return; }
+  if (delta > 0) { if (!bound.chat.following) goToEnd(); return; }
+  showStatus(bound.chat.before ? "First loaded prompt · Earlier messages loads more" : "First prompt");
+}
+
+/**
+ * The palette's Jump to turn step: Earlier (one page per press, with its pending, failure and Retry), the prompts
+ * oldest first with their time, then Latest. Bound to the transcript it was opened on; a changed one lists nothing.
+ */
+function turnItems(entry, hit) {
+  const bound = entry.turns;
+  if (!turnsCurrent(bound)) return [];
+  const chat = bound.chat;
+  const failed = state.readFail?.retry === retryEarlier ? state.readFail.text : undefined;
+  const earlier = chat.before ? [failed
+    ? { group: "step", id: "turn:earlier", label: "Retry earlier prompts", detail: failed, run: () => { void loadEarlier(true); } }
+    : { group: "step", id: "turn:earlier", label: "Earlier prompts", reason: state.earlier ? "Loading…" : undefined, run: () => { void loadEarlier(); } }] : [];
+  const prompts = promptItems(chat).map((item) => ({ group: "step", id: `turn:${item.id}`, turn: true, lead: item.at !== undefined ? timeLabel(item.at) : undefined,
+    label: promptLabel(item.text), hint: promptLabel(item.text), run: () => { closePalette(); revealTurn(bound, item.id); } })).filter((item) => hit(item.label, item.lead));
+  return [...earlier, ...prompts, { group: "step", id: "turn:latest", label: "Latest", run: () => { closePalette(); goToEnd(); } }];
 }
 
 /** Token counts as the dashboard's Usage view writes them: 840, 84k, 1.2M. */
@@ -2699,7 +2818,7 @@ function renderDetail() {
   if (parent) {
     // Read only: no composer, chips or lifecycle; the strip where a reply box would go names that.
     sync(dock, [
-      ["pill", "pill", chat?.newMessages && (() => h("button", { class: "pill", type: "button", onclick: goToEnd }, "New messages ↓"))],
+      pillPart(chat),
       ["readonly", parent.id, () => h("div", { class: "readonly" }, h("span", { class: "live mono", "aria-hidden": "true" }, nerd.subagents), h("span", { class: "grow" }, "Read only"),
         h("button", { class: "btn", type: "button", onclick: (event) => { stampOpen(route()); openParent(event); } }, "Open parent"))],
     ]);
@@ -2724,7 +2843,7 @@ function syncSessionDock(dock, body, session, { chat, interaction, unavailable, 
   const typing = document.activeElement?.matches?.(".dock textarea");
   const strip = dock.hubStrip;
   sync(dock, [
-    ["pill", "pill", chat?.newMessages && (() => h("button", { class: "pill", type: "button", onclick: goToEnd }, "New messages ↓"))],
+    pillPart(chat),
     ["receipt", receiptKey(session.id), receipt && (() => receiptLine(session.id))],
     // Act and advance: the request just handled, with its Undo, still bound to that session.
     ...(() => { const from = state.carried?.to === (passive ? "pane" : session.id) ? state.carried.from : undefined;
@@ -3314,7 +3433,7 @@ const TEXT_STEPS = {
   fork: { label: "Fork into group", value: (shown) => shown.group, submit: "Fork" },
   "fork-compact": { label: "Fork and compact into group", value: (shown) => shown.group, submit: "Fork and compact" },
 };
-const STEP_HEADINGS = { archive: "Archive as", restart: "Restart", delete: "Delete", rename: "Rename", group: "Move group", fork: "Fork", "fork-compact": "Fork and compact" };
+const STEP_HEADINGS = { turns: "Jump to turn", archive: "Archive as", restart: "Restart", delete: "Delete", rename: "Rename", group: "Move group", fork: "Fork", "fork-compact": "Fork and compact" };
 const OUTCOMES = [["done", "Done"], ["abandoned", "Abandoned"], [undefined, "Archive only"]];
 const RESTARTS = [["resume", "Resume conversation", "restart Pi with this conversation"], ["new", "New conversation", "restart Pi with a new conversation"]];
 
@@ -3454,7 +3573,8 @@ function paletteShell(entry) {
   const foot = h("p", { class: "pal-foot", role: "status" });
   const input = h("input", { class: "pal-input", type: "text", autocomplete: "off", spellcheck: false, enterKeyHint: "go", role: "combobox", "aria-expanded": "true",
     "aria-controls": "pal-list", "aria-label": "Find a session, action or filter", placeholder: "Session, action or filter",
-    oninput: (event) => { entry.text = event.target.value; entry.at = 0; entry.reason = undefined; renderPalette(); },
+    // In Jump to turn, typed text picks the first matching prompt; Earlier and Latest stay in the list.
+    oninput: (event) => { entry.text = event.target.value; entry.at = entry.step === "turns" && entry.text.trim() ? -1 : 0; entry.reason = undefined; renderPalette(); },
     onkeydown: (event) => paletteKeys(event, entry) });
   Object.assign(entry, { input, chips, list, foot });
   // Touch has no Esc: a Close key at the field's end.
@@ -3502,8 +3622,20 @@ function enterStep(entry, step) {
   if (TEXT_STEPS[step]?.select) entry.stepFocus.select();
 }
 
+/** Jump to turn: bound to the open transcript, with the prompt being read selected. */
+function openTurns(entry) {
+  const bound = turnsBinding();
+  if (!bound) return;
+  entry.turns = bound;
+  enterStep(entry, "turns");
+  const reading = readingPrompt(bound.chat);
+  const at = entry.items.findIndex((item) => item.id === `turn:${reading}`);
+  entry.at = at < 0 ? Math.max(0, entry.items.length - 1) : at;
+  renderPalette();
+}
+
 function leaveStep(entry) {
-  Object.assign(entry, { step: undefined, stepBody: undefined, stepFocus: undefined, at: 0, reason: undefined });
+  Object.assign(entry, { step: undefined, stepBody: undefined, stepFocus: undefined, turns: undefined, at: 0, reason: undefined });
   entry.field.hidden = false;
   renderPalette();
   entry.input.focus();
@@ -3614,6 +3746,7 @@ function paletteItems(entry) {
       write({ id: shown.id }, "archive", { piSessionId: shown.piSessionId, section: shown.section, ...(closure ? { closure } : {}) }, undefined, { onAccepted: undoable(shown.id) });
     } }));
   }
+  if (entry.step === "turns") return turnItems(entry, hit);
   if (entry.step === "restart") {
     const shown = entry.shown;
     // Restarting a working session ends its turn: these two rows are the confirmation.
@@ -3641,6 +3774,8 @@ function paletteItems(entry) {
     { group: "go", id: "go:usage", label: "Usage", key: "u", run: () => openView("usage") },
     { group: "go", id: "go:help", label: "Help", key: "?", run: openHelp },
   ].filter((item) => hit(item.label, item.detail));
+  // The open conversation's prompts, as a local step: nothing is written or stamped.
+  if (turnsBinding()) go.unshift(...[{ group: "go", id: "go:turns", label: "Jump to turn…", run: () => openTurns(entry) }].filter((item) => hit(item.label)));
   const filters = [
     ...FILTER_STATUSES.map((value) => ({ kind: "status", value })), ...FILTER_LIFECYCLES.map((value) => ({ kind: "lifecycle", value })),
     ...groupNames().map((value) => ({ kind: "group", value })),
@@ -3691,10 +3826,14 @@ function renderPalette() {
     entry.foot.classList.remove("reason");
     return;
   }
+  // Jump to turn keeps its pick by prompt, as earlier prompts arrive above it.
+  const picked = entry.step === "turns" && entry.at >= 0 ? entry.items?.[entry.at]?.id : undefined;
   const items = paletteItems(entry);
   entry.items = items;
+  const kept = picked ? items.findIndex((item) => item.id === picked) : entry.at < 0 ? Math.max(0, items.findIndex((item) => item.turn)) : -1;
+  if (kept >= 0) entry.at = kept;
   entry.at = Math.max(0, Math.min(entry.at, items.length - 1));
-  const key = JSON.stringify([items.map((item) => [item.id, item.label, item.detail, item.key, item.reason, item.on, item.hint]), entry.at, entry.shown?.title, Boolean(entry.actions), entry.error, entry.step, state.filters.map(filterLabel)]);
+  const key = JSON.stringify([items.map((item) => [item.id, item.label, item.detail, item.key, item.reason, item.on, item.hint, item.lead]), turnsCurrent(entry.turns), entry.at, entry.shown?.title, Boolean(entry.actions), entry.error, entry.step, state.filters.map(filterLabel)]);
   if (entry.key !== key) {
     entry.key = key;
     entry.chips.replaceChildren(...entry.step ? [] : filterChips(() => entry.input.focus()));
@@ -3715,13 +3854,16 @@ function renderPalette() {
         onclick: () => { entry.at = index; choose(entry, item); } },
         row && h("span", { class: `glyph${row.attention ? " request" : row.status === "error" ? " fault" : isLive(row) ? " live" : ""}`, "aria-hidden": "true" },
           row.attention ? KIND_GLYPHS[row.attention.kind] : STATUS_GLYPHS[row.status]),
-        h("span", { class: "pal-label" }, item.label),
+        item.turn && h("span", { class: "pal-lead" }, item.lead ?? ""),
+        h("span", { class: item.turn ? "pal-label pal-prompt" : "pal-label" }, item.label),
         item.detail && h("span", { class: item.group === "go" ? "pal-detail request" : "pal-detail" }, item.detail),
         item.on && h("span", { class: "pal-on" }, nerd.ready, h("span", { class: "sr" }, " applied")),
         item.reason ? h("span", { class: "pal-why" }, item.reason) : item.key && h("kbd", { class: "pal-key" }, item.key)));
     });
     if (entry.step === "archive") nodes.push(h("p", { class: "pal-note" }, "Ends failed and stopped subagents; Pi and running ones keep going."));
-    if (!items.length && (entry.actions || !entry.shown || entry.text.trim())) nodes.push(h("p", { class: "pal-note notice" }, "No matches"));
+    if (entry.step === "turns" && !turnsCurrent(entry.turns)) nodes.push(h("p", { class: "pal-note notice" }, "Conversation changed · Open Jump to turn again"));
+    else if (entry.step === "turns" && !items.some((item) => item.turn)) nodes.splice(1, 0, h("p", { class: "pal-note notice" }, entry.text.trim() ? "No matching prompts loaded" : "No prompts loaded"));
+    else if (!items.length && (entry.actions || !entry.shown || entry.text.trim())) nodes.push(h("p", { class: "pal-note notice" }, "No matches"));
     entry.list.replaceChildren(...nodes);
     entry.list.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: "nearest" });
   }
@@ -4166,6 +4308,10 @@ function openListHref(href) {
 }
 
 function onRoute(seed) {
+  // A notification tap becomes the list plus a one-time intent; any other route lets a waiting intent go.
+  const alerted = takeAlert();
+  if (!alerted) alertIntent = undefined;
+  state.alertNote = undefined;
   viewGeneration += 1;
   paneDetailToken += 1;
   state.paneDetail = undefined;
@@ -4196,6 +4342,7 @@ function onRoute(seed) {
   if (kept && !kept.chat?.following) window.scrollTo(0, kept.y);
   if (id) void loadDetail();
   if (pageView() === "usage") void loadUsage();
+  if (alerted) void resolveAlert();
 }
 
 // ---- notifications ----
@@ -4217,21 +4364,45 @@ async function postPush(path, body) {
   if (!response.ok) throw new Error((await response.json().catch(() => ({}))).error ?? `HTTP ${response.status}`);
 }
 
-async function enablePush() {
-  // iOS only accepts the permission request directly inside the tap, so it comes before any other await.
-  if (await Notification.requestPermission() !== "granted") throw new Error("Notifications are blocked for Hub in this device's settings");
-  const registration = await navigator.serviceWorker.register("/sw.js");
-  await navigator.serviceWorker.ready;
-  const { key } = await getJson("/api/push/key");
-  const subscription = await registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBytes(key) });
-  await postPush("/api/push/subscribe", subscription.toJSON());
+/**
+ * This device's alert choice as Hub stored it: `all`, `asks` (questions and blockers) or `off`. A browser subscription
+ * Hub no longer has reads as off with `lost`, and choosing again registers that same subscription without a prompt.
+ */
+async function alertChoice() {
+  const subscription = await pushSubscription();
+  if (!subscription) return { mode: "off" };
+  const response = await fetch("/api/push/status", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ endpoint: subscription.endpoint }) });
+  if (!response.ok) throw new Error((await response.json().catch(() => ({}))).error ?? `HTTP ${response.status}`);
+  const { mode } = await response.json();
+  return mode === "off" ? { mode, lost: true } : { mode };
 }
 
-async function disablePush() {
-  const subscription = await pushSubscription();
-  if (!subscription) return;
-  await postPush("/api/push/unsubscribe", { endpoint: subscription.endpoint });
-  await subscription.unsubscribe();
+/**
+ * Store a choice for this device. `permission` is the prompt the tap started: iOS accepts the request only directly
+ * inside the tap, so the caller asks before any await, and only when the browser has no subscription. Off removes Hub's
+ * record first, so a failed write leaves the device as it was.
+ */
+async function setAlertChoice(mode, permission) {
+  if (mode === "off") {
+    const subscription = await pushSubscription();
+    if (!subscription) return;
+    await postPush("/api/push/unsubscribe", { endpoint: subscription.endpoint });
+    await subscription.unsubscribe();
+    return;
+  }
+  if (permission && await permission !== "granted") throw new Error("Notifications are blocked for Hub in this device's settings");
+  const registration = await navigator.serviceWorker.register("/sw.js");
+  await navigator.serviceWorker.ready;
+  const key = keyBytes((await getJson("/api/push/key")).key);
+  let subscription = await registration.pushManager.getSubscription();
+  // A subscription made for keys Hub no longer has (its file was deleted) cannot deliver: replace it, without a prompt.
+  const bound = subscription?.options?.applicationServerKey;
+  if (subscription && !(bound && key.length === bound.byteLength && new Uint8Array(bound).every((byte, at) => byte === key[at]))) {
+    await subscription.unsubscribe();
+    subscription = undefined;
+  }
+  subscription ??= await registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
+  await postPush("/api/push/subscribe", { ...subscription.toJSON(), mode });
 }
 
 let sheetToken = 0;
@@ -4386,6 +4557,7 @@ function helpSheet() {
       [[`${MOD}K`, ":", "/"], "All actions: sessions, actions and filters"],
       [["j", "k"], "Next or previous session"],
       [["]"], "Next request"],
+      [["J", "K"], "Next or previous prompt in the conversation"],
       roomy.matches && [[`${MOD}B`], "Show or hide the session list"],
       [["?"], "Help"],
     ]],
@@ -4444,6 +4616,7 @@ function helpSheet() {
   ] : [
     ["Find", [
       ["Search", "All actions: sessions, actions and filters"],
+      ["Search, then Jump to turn", "Go to one of your prompts, or back to the latest message"],
       [pad.matches ? "?N › in the title bar" : "Next request at the bottom", "Next request"],
       ["A count in the band, such as 4 need you", "Jump to that tier"],
       ["New session", "Start a session in a known repository"],
@@ -4542,6 +4715,14 @@ async function openNewSession() {
   draw();
 }
 
+const ALERT_CHOICES = [
+  ["all", "All requests", "Questions, blockers and ready handoffs"],
+  ["asks", "Questions and blockers", "Not when an agent is ready for you"],
+  ["off", "Off", "No notifications on this device"],
+];
+/** One change at a time: a second tap waits for the first, and the sheet shows only what Hub confirmed. */
+let alertChange = Promise.resolve();
+
 async function renderSettings(message) {
   const close = closeButton();
   const supported = "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
@@ -4554,14 +4735,36 @@ async function renderSettings(message) {
           h("ol", { class: "steps" }, h("li", {}, "Tap the Share button in Safari."), h("li", {}, "Choose Add to Home Screen."), h("li", {}, "Open Hub from the Home Screen and come back here.")))
       : h("p", { class: "notice" }, "This browser cannot receive notifications from Hub."));
   } else {
-    const on = Boolean(await pushSubscription());
+    let choice;
+    // A sheet closed or replaced during the read stays that way.
+    const token = sheetToken;
+    try { choice = await alertChoice(); }
+    catch (error) { message ??= `Could not read this device's choice · ${error.message}`; }
+    if (token !== sheetToken) return;
+    const subscribed = Boolean(choice?.mode !== "off" || choice?.lost);
+    const choose = (mode) => {
+      if (!choice || mode === choice.mode) return;
+      for (const input of sheet.querySelectorAll(".alert-modes input")) input.disabled = true;
+      // Asked inside the tap, before any await; a device that already has a subscription is not asked again.
+      const permission = mode !== "off" && !subscribed ? Notification.requestPermission() : undefined;
+      const change = alertChange.then(() => setAlertChoice(mode, permission));
+      alertChange = change.catch(() => {});
+      // Redrawn from what Hub stored, so a failed change never shows as made. A sheet closed meanwhile stays closed.
+      const redraw = async (text) => {
+        if (!settings.open || settings.getAttribute("aria-label") !== "Notifications") { if (text) showStatus(text); return; }
+        await renderSettings(text);
+        // The tapped or arrowed choice was replaced: keyboard focus returns to the stored one.
+        settings.querySelector(".alert-modes input:checked")?.focus();
+      };
+      change.then(() => redraw(), (error) => redraw(error.message));
+    };
     sheet.append(
-      h("p", { class: "notice" }, on ? "This device gets a notification when an agent asks, hands off or is blocked." : "Get a notification when an agent asks, hands off or is blocked."),
-      h("button", { class: `btn${on ? "" : " primary"}`, type: "button", onclick: async (event) => {
-        event.target.disabled = true;
-        try { await (on ? disablePush() : enablePush()); await renderSettings(); }
-        catch (error) { await renderSettings(error.message); }
-      } }, on ? "Turn off notifications" : "Turn on notifications"));
+      h("p", { class: "notice" }, "Each device keeps its own choice. The inbox shows every request either way."),
+      h("div", { class: "alert-modes", role: "radiogroup", "aria-label": "Notify this device about" }, ALERT_CHOICES.map(([mode, label, description]) => h("label", { class: "option" },
+        h("input", { type: "radio", name: "alert-mode", value: mode, checked: choice?.mode === mode, disabled: !choice, onchange: () => choose(mode) }),
+        h("span", {}, h("span", { class: "option-label" }, label), h("div", { class: "option-desc" }, description))))),
+      ...[choice?.lost && h("p", { class: "notice" }, "Hub no longer has this device. Choose again to restore notifications."),
+        Notification.permission === "denied" && h("p", { class: "notice" }, "Notifications are blocked for Hub in this device's settings. Allow them there, then choose again.")].filter(Boolean));
   }
   if (message) sheet.append(h("p", { class: "receipt rejected", role: "status" }, message));
   // The list band's menu: Help is reachable without a keyboard.
@@ -4569,9 +4772,70 @@ async function renderSettings(message) {
   openSheet("Notifications", () => sheet);
 }
 
+/** The request a notification tap names, until it is previewed, found gone, or the reader goes elsewhere. */
+let alertIntent;
+
+/** Turn an alert route into the list plus an intent. The route itself never stays in history. */
+function takeAlert() {
+  const match = ALERT_ROUTE.exec(location.hash);
+  if (!match) return false;
+  const params = new URLSearchParams(match[2]);
+  alertIntent = { id: match[1], piSessionId: params.get("c") ?? "", requestId: params.get("r") ?? "" };
+  history.replaceState(history.state, "", "#/");
+  return true;
+}
+
+/** Why a tapped request is not previewed: said in the list, which stays where it is. */
+function alertGone(row, intent) {
+  alertIntent = undefined;
+  state.alertNote = !row ? "That session is no longer in the inbox."
+    : (row.piSessionId ?? "") !== intent.piSessionId ? "That session's conversation was replaced, so its request is gone."
+    : row.attention?.requestId && !spentRequest(row) ? "That request was replaced by a newer one. It is in the list."
+    : "That request was answered or marked read.";
+  render();
+}
+
+/**
+ * Preview the tapped request only while it is the one open. It waits for a live snapshot, binds through a fresh bounded
+ * detail read (never a cached one), and renders only once the live list shows the same request. While the list lags,
+ * each new snapshot reads again, so only a fresh read, never snapshot timing, says the request is gone. A sheet open
+ * meanwhile closes first. It opens, reads or acknowledges nothing else.
+ */
+async function resolveAlert() {
+  const intent = alertIntent;
+  if (!intent || intent.reading || !state.snapshot || state.stale) return;
+  const current = (row) => Boolean(row) && (row.piSessionId ?? "") === intent.piSessionId && row.attention?.requestId === intent.requestId && !spentRequest(row);
+  intent.reading = true;
+  const seen = state.snapshotAt;
+  let data;
+  try { data = await getJson(`/api/sessions/${intent.id}?conversation=0`); }
+  catch (error) {
+    if (alertIntent !== intent) return;
+    if (error.status === 404) { alertGone(undefined, intent); return; }
+    alertIntent = undefined;
+    state.alertNote = `Could not load that request · ${error.message}`;
+    render();
+    return;
+  } finally { intent.reading = false; }
+  if (alertIntent !== intent) return;
+  if (!current(data.session)) { alertGone(data.session, intent); return; }
+  // The list and the read disagree. A snapshot that came during the read may be the newer one: read again now.
+  // Otherwise the list lags, and the next snapshot reads again.
+  if (!current(rows().find((row) => row.id === intent.id))) { if (state.snapshotAt !== seen) void resolveAlert(); return; }
+  // A sheet opened during the read: decide again, with a fresh read, once it has closed.
+  if (afterSheet(() => resolveAlert())) return;
+  alertIntent = undefined;
+  // The preview takes the alert's own entry, so Back returns to the screen the tap left.
+  openPreview(intent.id, data, true);
+}
+
 navigator.serviceWorker?.addEventListener("message", (event) => {
   // A tap on a notification: any open sheet and its entry go first.
-  if (typeof event.data?.url === "string" && event.data.url.startsWith("/#/")) { const hash = event.data.url.slice(2); leaveSheet(() => { location.hash = hash; }); }
+  if (typeof event.data?.url === "string" && event.data.url.startsWith("/#/")) {
+    const hash = event.data.url.slice(1);
+    // Marked as opened from the screen it interrupts, so the preview's Back steps back to it instead of adding an entry.
+    leaveSheet(() => { history.pushState(entryFrom(), "", hash); onRoute(); });
+  }
 });
 
 /**
@@ -4628,6 +4892,7 @@ new ResizeObserver(() => {
 window.addEventListener("scroll", () => { if (!restoring) anchor = readingAnchor(); }, { passive: true });
 
 // Single keys follow the terminal dashboard where it has the same action: j k / : ] n p > V a A B U R g r f F d z i ?
+// J and K step through the open conversation's prompts, which the dashboard does not have.
 document.addEventListener("keydown", (event) => {
   // 229: Safari's key for an input method's text. A held key acts once.
   if (event.isComposing || event.keyCode === 229 || event.altKey) return;
@@ -4651,6 +4916,8 @@ document.addEventListener("keydown", (event) => {
   const run = direct ? () => directKey(direct) : {
     V: () => activateEvidence((openRow() ?? paneRequest())?.evidence?.token),
     j: () => stepSession(1), k: () => stepSession(-1), "/": () => openPalette(), ":": () => openPalette(),
+    // The open conversation's next or previous prompt, with a mouse or trackpad; touch has Jump to turn.
+    J: () => { if (desk.matches) stepTurn(1); }, K: () => { if (desk.matches) stepTurn(-1); },
     // A subagent's view is read only, as its band says; next request starts from its parent's screen.
     "]": () => { if (!childRoute()) openNextRequest(); },
     n: () => { if (!state.stale) void openNewSession(); },
@@ -4677,6 +4944,7 @@ document.addEventListener("visibilitychange", () => {
     unshown = undefined;
     if (reset) onRoute();
     showSnapshot(false);
+    void resolveAlert();
   }
   // Returning to the app: do not wait for the stale timer to notice a stream that died in the background.
   // A new stream's first snapshot closes spent notifications; a live stream's snapshot is current.
@@ -4693,11 +4961,20 @@ window.addEventListener("scroll", () => {
   const chat = state.chat;
   if (!chat || !route()) return;
   // A prompt can sit just inside the normal follow margin. A font reflow must not pull it under the band.
+  // A jump near the end stays put until the reader scrolls: a resize's restore moves it with them.
+  const hold = chat.following ? undefined : chat.hold;
+  if (hold?.id) {
+    if (restoring) hold.y = window.scrollY;
+    if (Math.abs(window.scrollY - hold.y) <= 1) return;
+    // The reader moved on: Latest stays, the place is theirs.
+    chat.hold = { released: true };
+  }
   const following = fromEnd() <= (app.hubParts?.get("body")?.el.hubQuestion ? 1 : FOLLOW_PX);
   if (following === chat.following) return;
   chat.following = following;
   // The reader came back to the end by hand.
   if (following && chat.newMessages) goToEnd();
+  else if (following && chat.hold) { chat.hold = undefined; render(false); }
 }, { passive: true });
 setInterval(() => {
   if (document.hidden || state.stale || state.pending.size || detailLoading) return;

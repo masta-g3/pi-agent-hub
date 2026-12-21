@@ -392,7 +392,7 @@ tailscale serve reset         # stop sharing
 
 Anyone who can open the page can make your agents act, change their model, resume them, archive or backlog them, and start new sessions in your known repositories, so do not publish it with Tailscale Funnel or a public tunnel. The server refuses requests whose `Host` is not a loopback name or a `.ts.net` name, and writes that do not come from the page's own origin.
 
-To get notifications on an iPhone, open the `https://…ts.net` address in Safari, choose **Share → Add to Home Screen**, open Hub from the Home Screen, then tap the bell, then **Turn on notifications**. iOS offers notifications only to Home Screen web apps. Other browsers can subscribe from a normal tab.
+To get notifications on an iPhone, open the `https://…ts.net` address in Safari, choose **Share → Add to Home Screen**, open Hub from the Home Screen, then tap the bell and choose **All requests** or **Questions and blockers**. iOS offers notifications only to Home Screen web apps. Other browsers can subscribe from a normal tab.
 
 The dashboard can start and stop the server: see [Start from the dashboard](WEB.md#start-from-the-dashboard). It runs `pi-hub web` in the tmux session `pi-hub-web`, from your home directory, with the dashboard's resolved `PI_CODING_AGENT_DIR` and `PI_AGENT_HUB_DIR`, so the server reads the same state. If that tmux session already exists without a running server, Start refuses; attach with `tmux attach -t pi-hub-web` to see why. Stop sends `SIGTERM` to every running server in the state directory and waits for each to exit.
 
@@ -402,7 +402,7 @@ The address dialog reads `tailscale serve status --json` and never changes Serve
 
 `dashboard.webAutostart` starts the server once when the dashboard opens, if none runs and tmux is available. It defaults to `false`. Use the unbound **Start phone inbox with dashboard: On/Off** action in the `:` palette to persist it. A server that exits later is not restarted, and a failed start shows a message without blocking the dashboard.
 
-`pi-hub web` runs as a headless dashboard: it refreshes session status and prunes expired archived rows like the terminal dashboard, with or without one open. It sends a notification for each new request that carries a producer request ID; requests that existed when it started send none. Notification text is encrypted for the device, so the browser's push service cannot read it. Signing keys and device subscriptions (at most 16) live in `web-push.json` under the global state directory; delete the file to forget all devices.
+`pi-hub web` runs as a headless dashboard: it refreshes session status and prunes expired archived rows like the terminal dashboard, with or without one open. When it observes a new request with a producer request ID in the inbox's active tiers, it tries to notify each device whose choice includes that kind; requests that existed when it started send none, and changing a choice sends nothing. Delivery depends on the server's refresh and the push service, so it is neither instant nor guaranteed. Notification text is encrypted for the device, so the browser's push service cannot read it. Signing keys and device subscriptions (at most 16) with each device's choice live in `web-push.json` under the global state directory; a subscription without a choice gets all requests. Delete the file to forget all devices; a device then chooses again on the bell, which replaces its subscription without a new permission prompt.
 
 ### Dashboard view state
 

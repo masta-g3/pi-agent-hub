@@ -723,6 +723,8 @@ dialog:focus-visible { outline: none; }
 .steps { padding-left: var(--s5); list-style: decimal; color: var(--muted); }
 .repos { display: flex; flex-direction: column; gap: var(--s2); max-height: 40dvh; overflow-y: auto; padding-bottom: var(--skirt); }
 .repos .path { overflow-wrap: anywhere; }
+.alert-modes { display: flex; flex-direction: column; gap: var(--s2); }
+.alert-note { padding: var(--s3) var(--s4) 0; }
 
 /* Help: grouped like the dashboard's, keys right-aligned. */
 .help section { display: flex; flex-direction: column; gap: var(--s2); }
@@ -773,6 +775,9 @@ dialog[open]:has(> .palette) { display: flex; flex-direction: column; padding: 0
 .pal-label { flex: none; max-width: 60%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--t-md); }
 .pal-detail { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
 .pal-detail.request { color: var(--warning); }
+/* Jump to turn: the prompt's time in a muted fixed column, then as much of the prompt as fits. */
+.pal-lead { flex: none; min-width: 5ch; color: var(--muted); font-size: var(--t-xs); font-variant-numeric: tabular-nums; }
+.pal-label.pal-prompt { flex: 1; max-width: none; }
 .pal-on { color: var(--accent); font-weight: 700; }
 .pal-why, .pal-key { margin-left: auto; flex: none; }
 /* The reason is the row's point: never cut. When it does not fit beside the label it wraps under it, whole. */
