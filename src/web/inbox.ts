@@ -17,7 +17,7 @@ import { ageLabel } from "../tui/age.js";
 import { effectiveSessionLifecycle } from "../tui/archive-section.js";
 import { modelTag } from "../tui/model-badge.js";
 import { buildDashboardProjection, isUnopened, runnerTicket, type DashboardProjection } from "../tui/render-model.js";
-import { isUnread, visibleAttention } from "../core/unread.js";
+import { effectiveSnooze, isUnread, visibleAttention } from "../core/unread.js";
 import { worktreeMarker } from "../core/worktree-lifecycle.js";
 import { placementReason, statusEvidenceFacts } from "../tui/status-evidence.js";
 
@@ -65,6 +65,11 @@ export interface InboxSession {
   evidence?: HandoffEvidence;
   /** Mark read has something to do: the dashboard's own rule, so the chat chip and the palette agree. */
   unread: boolean;
+  /**
+   * The snooze still bound to this row's outstanding request, before or after its deadline, so a later snooze or wake
+   * can name its revision. `deferred` says it hides the request at the last refresh; the request stays unread.
+   */
+  snooze?: { requestId: string; revision: string; until: number; deferred?: true };
   /**
    * The one status line the dashboard's roster leads with (`rowLead()`), by its kind, which the page words; plain and
    * bounded. Absent when the row leads with its `stepper`.
@@ -496,6 +501,7 @@ function cardList(list: NonNullable<InboxCard["list"]>): NonNullable<InboxCard["
 function inboxSession(row: RuntimeSession, descendants: readonly RuntimeSession[], now: number, projection: DashboardProjection, withChildren = true, repo?: InboxSession["repo"], onBoard = false): InboxSession {
   const target = interactionTarget(row);
   const attention = visibleAttention(row);
+  const snooze = effectiveSnooze(row);
   const evidence = handoffEvidence(row);
   // Unlike prose, the exact path must survive display and copy, including consecutive spaces.
   const artifact = artifactText(attention?.artifact);
@@ -546,6 +552,7 @@ function inboxSession(row: RuntimeSession, descendants: readonly RuntimeSession[
     } } : {}),
     ...(evidence ? { evidence } : {}),
     unread: isUnread(row),
+    ...(snooze ? { snooze: { requestId: snooze.requestId, revision: snooze.revision, until: snooze.until, ...(row.deferred ? { deferred: true as const } : {}) } } : {}),
     ...(line ? { line } : {}),
     ...(stepper ? { stepper } : {}),
     ...(boardStepper ? { boardStepper } : {}),

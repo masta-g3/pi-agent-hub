@@ -124,6 +124,8 @@ export function markAcknowledged(session: ManagedSession, now = Date.now(), allo
     acknowledgedAt: now,
     status: session.status === "waiting" ? "idle" : session.status,
     ...(dismissedRequestId ? { dismissedRequestId } : {}),
+    // Reading a snoozed request ends its snooze.
+    ...(dismissedRequestId && session.snooze?.requestId === dismissedRequestId ? { snooze: undefined } : {}),
   }, now);
 }
 

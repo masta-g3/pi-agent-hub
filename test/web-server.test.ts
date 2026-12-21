@@ -494,6 +494,14 @@ test("mark read follows the dashboard rule: it refuses a row already read and ac
     h.sessions = [asking({ status: "idle", acknowledgedAt: 50, context: { version: 1, updatedAt: 10, attention: { requestId: "req-b", kind: "blocked", text: "Need access" } } })];
     assert.equal((await h.post("/api/sessions/ask/read", { piSessionId: "pi-1", requestId: "req-b" })).status, 200);
     assert.deepEqual(h.calls, ["ack:ask:req-b:true:pi-1"]);
+
+    // A snoozed request on an idle row is still unread, so its card can mark it read by its ID.
+    h.calls.length = 0;
+    h.sessions = [asking({ status: "idle", deferred: true, snooze: { piSessionId: "pi-1", requestId: "req-c", revision: "r1", until: Date.now() + 60_000 },
+      context: { version: 1, updatedAt: 10, attention: { requestId: "req-c", kind: "blocked", text: "Later" } } })];
+    assert.equal((await h.post("/api/sessions/ask/read", { piSessionId: "pi-1" })).status, 409);
+    assert.equal((await h.post("/api/sessions/ask/read", { piSessionId: "pi-1", requestId: "req-c" })).status, 200);
+    assert.deepEqual(h.calls, ["ack:ask:req-c:true:pi-1"]);
   });
 });
 

@@ -1807,14 +1807,14 @@ function requestBlock(session, interaction, card, { reply, canRead, blocked, pre
         } }, `Another questionnaire · ${count} ${count === 1 ? "question" : "questions"}`)]);
         continue;
       }
-      parts.push([`form:${request.toolCallId}`, formStateKey(session, request), () => questionForm(session, request, attention?.requestId)]);
+      parts.push([`form:${request.toolCallId}`, JSON.stringify([formStateKey(session, request), shownRequestId(session)]), () => questionForm(session, request, shownRequestId(session))]);
     }
   } else if (answerable && (pending.length || (preview && attention?.kind === "question" && interaction))) {
     parts.push(["unavailable", interaction.answerUnavailable, () => h("p", { class: "notice" }, `${interaction.answerUnavailable ?? "Direct answering unavailable"}. Open this session in Pi to answer.`)]);
   }
   const reuse = attention?.recommendation && session.canInteract ? attention.recommendation : undefined;
   // Mark read binds the conversation and request it shows, so a new request rebuilds the row.
-  const readKey = canRead ? `${session.piSessionId}:${attention?.requestId ?? ""}` : "";
+  const readKey = canRead ? `${session.piSessionId}:${shownRequestId(session) ?? ""}` : "";
   if (reuse || canRead) parts.push(["acts", JSON.stringify([reuse, readKey, blocked]), () => h("div", { class: "block-acts" },
     reuse && h("button", { class: "btn", type: "button", onclick: () => {
       // Prefill only: nothing is sent until Send.
@@ -1822,7 +1822,7 @@ function requestBlock(session, interaction, card, { reply, canRead, blocked, pre
       const box = showComposer(session.id);
       if (box) { box.value = reuse; box.dispatchEvent(new Event("input")); box.focus(); }
     } }, "Use as reply"),
-    canRead && h("button", { class: "btn read-key", type: "button", disabled: blocked, title: "Mark read (a)", onclick: () => markRead(session, session.attention?.requestId) }, "Mark read"))]);
+    canRead && h("button", { class: "btn read-key", type: "button", disabled: blocked, title: "Mark read (a)", onclick: () => markRead(session, shownRequestId(session)) }, "Mark read"))]);
   return { tone: attention ? "request" : session.status === "error" ? "fault" : "read", parts };
 }
 
@@ -3127,11 +3127,13 @@ const sectionNow = (id) => state.snapshot?.archived?.some((row) => row.id === id
 /** The open parent's row, never a subagent's view. */
 const openRow = () => route() && !childRoute() ? rows().find((row) => row.id === route()) : undefined;
 /** What an action binds: the conversation, request and lifecycle shown when it was listed. */
-const shownTarget = (row) => ({ id: row.id, title: row.title, group: row.group, piSessionId: row.piSessionId, instanceId: row.instanceId, requestId: row.attention?.requestId, section: sectionNow(row.id), closure: row.closure });
+const shownTarget = (row) => ({ id: row.id, title: row.title, group: row.group, piSessionId: row.piSessionId, instanceId: row.instanceId, requestId: shownRequestId(row), section: sectionNow(row.id), closure: row.closure });
 const sameShown = (a, b) => a.piSessionId === b.piSessionId && a.instanceId === b.instanceId && a.section === b.section && a.closure === b.closure;
 const loadActions = (id) => getJson(`/api/commands?session=${encodeURIComponent(id)}`).then((data) => data.actions);
 
 /** Parents with a visible request this page has not answered or marked read, in list order. */
+/** The request a read names: the due one, or the snoozed one, which stays unread. */
+const shownRequestId = (row) => row.attention?.requestId ?? (row.snooze?.deferred ? row.snooze.requestId : undefined);
 const requestRows = () => shownRows().filter((row) => row.attention && !spentRequest(row));
 /** The other requests in Next request order from `id`'s place in the list: those after it, then from the top. */
 function requestsAfter(id) {
