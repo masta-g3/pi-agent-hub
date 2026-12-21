@@ -181,6 +181,9 @@ const STATIC_FILES: Record<string, { file: string; type: string; cache?: string 
   "/glyph-sets.js": { file: fileURLToPath(new URL("../core/glyph-sets.js", import.meta.url)), type: "text/javascript; charset=utf-8" },
   // Shared with the dashboard: the compiled module next to this compiled server, not a file in `web/`.
   "/transcript.js": { file: fileURLToPath(new URL("../core/transcript.js", import.meta.url)), type: "text/javascript; charset=utf-8" },
+  // The image reply's limits and header reader, shared with the server and the bridge.
+  "/image-header.js": { file: fileURLToPath(new URL("../core/image-header.js", import.meta.url)), type: "text/javascript; charset=utf-8" },
+  "/screenshots.js": { file: "screenshots.js", type: "text/javascript; charset=utf-8" },
   "/sw.js": { file: "sw.js", type: "text/javascript; charset=utf-8" },
   "/manifest.webmanifest": { file: "manifest.webmanifest", type: "application/manifest+json" },
   "/icon-192.png": { file: "icon-192.png", type: "image/png" },

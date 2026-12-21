@@ -1,10 +1,12 @@
 // Phone inbox for pi-agent-hub. Producer text only ever reaches the page through text nodes.
 import { acceptPage, clearTranscript, newTranscript } from "/transcript.js";
-import { settleSent, splitPrompt } from "/chat.js";
+import { promptLabel, settleSent, splitPrompt } from "/chat.js";
 import { renderMarkdown } from "/markdown.js";
 import { skillMatches, toSkillCommand } from "/skill-reply.js";
 // The dashboard's glyph tables: the page always draws the Nerd Font set, from its bundled font.
 import { nerd, nerdIcons, webIcons } from "/glyph-sets.js";
+import { CAPTION_BYTES_MAX, IMAGE_BYTES_MAX, IMAGE_COUNT_MAX, IMAGE_REPLY_TYPE } from "/image-header.js";
+import { base64, imageFiles, openImage, prepareImage } from "/screenshots.js";
 
 const STALE_MS = 10_000;
 const DETAIL_POLL_MS = 1_500;
@@ -18,6 +20,10 @@ const FORK_TIMEOUT_MS = 30_000;
 const UNDO_RECEIPT_MS = 8_000;
 // The server's `UNDO_TTL_MS` (src/web/server.ts): an undo token is spent or forgotten there after ten minutes.
 const UNDO_TOKEN_MS = 10 * 60_000;
+// An image reply's body can take the server's whole 30 s upload window and then the bridge's.
+const IMAGE_WRITE_TIMEOUT_MS = 45_000;
+// Picked files waiting to be read and prepared images, across every draft in this tab.
+const SHOT_TAB_BYTES_MAX = 40 * 1024 * 1024;
 // The dashboard's receipt words for a reply delivered while the agent works.
 const DELIVERY_RECEIPTS = { steer: "Steer requested", followUp: "Queued" };
 // At most this many question rows read their questionnaire, for the row's count and the right pane's form.
@@ -78,6 +84,7 @@ const state = {
   carried: undefined,          // an act-and-advance receipt shown on its destination: { from, to } (to is a session id or "pane")
   forms: new Map(),            // "id:piSessionId:toolCallId" -> per-question { option, selected:Set, text, notes }; mirrored to sessionStorage
   drafts: new Map(),           // "id:piSessionId" -> reply text; mirrored to sessionStorage
+  shots: new Map(),            // "id:piSessionId" -> { items: [{ id, status, mimeType?, bytes?, width?, height?, thumb?, error?, size }], note? }; page memory only
   receipts: new Map(),         // session id -> { kind, text }
   pending: new Set(),          // session ids with a write in flight
   listY: 0,                    // list scroll position, restored on return
@@ -211,7 +218,11 @@ function draftOf(key) {
   if (!state.drafts.has(key)) { const text = tabStore((store) => store.getItem(DRAFT_STORE + key)); if (text) state.drafts.set(key, text); }
   return state.drafts.get(key);
 }
-function setDraft(key, text) { state.drafts.set(key, text); saveDrafts(); }
+/** Each edit to a draft gets a new revision, so an accepted image send clears only the text it sent. Page memory. */
+const draftRevisions = new Map();
+let draftRevision = 0;
+const revisionOf = (key) => draftRevisions.get(key);
+function setDraft(key, text) { state.drafts.set(key, text); draftRevisions.set(key, draftRevision += 1); saveDrafts(); }
 function dropDraft(key) {
   state.drafts.delete(key);
   tabStore((store) => store.removeItem(DRAFT_STORE + key));
@@ -230,6 +241,112 @@ function dropReplaced() {
   const stored = tabStore((store) => Object.keys(store)) ?? [];
   for (const key of new Set([...state.drafts.keys(), ...stored.filter((item) => item.startsWith(DRAFT_STORE)).map((item) => item.slice(DRAFT_STORE.length))])) if (spent(key)) dropDraft(key);
   for (const key of new Set([...state.forms.keys(), ...stored.filter((item) => item.startsWith(FORM_STORE)).map((item) => item.slice(FORM_STORE.length))])) if (spent(key)) dropForm(key);
+  for (const key of [...state.shots.keys()]) if (spent(key)) dropShots(key, state.shots.get(key).items.map((item) => item.id));
+}
+
+// ---- screenshots for an image reply: page memory only, never storage, bound to the exact conversation ----
+
+let shotId = 0;
+/** The image the preview sheet shows, so dropping it closes the sheet too. */
+let shownShot;
+/** Reads run one at a time, so two large photos are never decoded together. */
+let shotQueue = Promise.resolve();
+const shotsOf = (key) => state.shots.get(key);
+/** Bytes still held by removed images whose file waits in the read queue or is being read. */
+let shotsReleasing = 0;
+const shotBytes = () => shotsReleasing + [...state.shots.values()].flatMap((entry) => entry.items).reduce((sum, item) => sum + item.size, 0);
+/** Redraw the strip of every composer showing this conversation; one that has gone redraws from state when rebuilt. */
+const redrawShots = (key) => { for (const el of document.querySelectorAll(`.dock .compose[data-draft="${CSS.escape(key)}"]`)) el.hubShots?.(); };
+function noteShots(key, note) {
+  const entry = shotsOf(key);
+  if (entry) entry.note = note;
+  if (note) announce(note);
+}
+
+/** Drop these images from a draft and release what they hold. */
+function dropShots(key, ids) {
+  const entry = shotsOf(key);
+  if (!entry) return;
+  for (const item of entry.items) {
+    if (!ids.includes(item.id)) continue;
+    // A pending image's file stays held by its read until that read ends, so its bytes still count until then.
+    if (item.status === "pending") { item.releasing = true; shotsReleasing += item.size; }
+    item.thumb?.close(); item.bytes = undefined; item.status = "removed";
+    if (shownShot === item) leaveSheet();
+  }
+  entry.items = entry.items.filter((item) => item.status !== "removed");
+  if (!entry.items.length) state.shots.delete(key);
+}
+
+/** Add picked, pasted or dropped files to a draft. Nothing uploads: they wait in the page until Send. */
+function addShots(key, files) {
+  // A picker can answer after the conversation was replaced: its files go nowhere.
+  const row = rows().find((session) => session.id === key.slice(0, key.indexOf(":")));
+  if (!files.length || (row && draftKey(row) !== key)) return;
+  const entry = shotsOf(key) ?? { items: [] };
+  state.shots.set(key, entry);
+  const room = IMAGE_COUNT_MAX - entry.items.length;
+  const notes = [];
+  if (files.length > room) notes.push(`Up to ${IMAGE_COUNT_MAX} images; ${files.length - Math.max(room, 0)} not added`);
+  let budget = SHOT_TAB_BYTES_MAX - shotBytes();
+  for (const file of files.slice(0, Math.max(room, 0))) {
+    // A refused file is a failed tile, so the caption cannot go without it until it is removed.
+    // While pending, an image holds its file or, if larger, the most its prepared copy can be.
+    const size = Math.max(file.size, IMAGE_BYTES_MAX);
+    if (size > budget) { entry.items.push({ id: shotId += 1, status: "failed", error: "This tab holds enough images; send or remove some first", size: 0 }); continue; }
+    budget -= size;
+    const item = { id: shotId += 1, status: "pending", size };
+    entry.items.push(item);
+    shotQueue = shotQueue.then(() => readShot(key, item, file));
+  }
+  noteShots(key, notes.join(". ") || undefined);
+  if (!entry.items.length) state.shots.delete(key);
+  redrawShots(key);
+}
+
+/** Read one file into its own tile; a tile removed meanwhile, or a replaced conversation, takes nothing. */
+async function readShot(key, item, file) {
+  try {
+    if (item.status !== "pending") return;
+    const image = await prepareImage(file).catch((error) => error);
+    if (item.status !== "pending") { image.thumb?.close(); return; }
+    if (image instanceof Error) {
+      Object.assign(item, { status: "failed", error: image.message, size: 0 });
+      announce(`Image not added: ${image.message}`);
+    } else Object.assign(item, image, { status: "ready", size: image.bytes.length });
+    redrawShots(key);
+  } finally {
+    if (item.releasing) { item.releasing = false; shotsReleasing -= item.size; }
+  }
+}
+
+/** Why the draft's images cannot be sent now, or undefined. Caption-only Send waits until they are removed too. */
+function shotsBlocked(entry, canSend) {
+  if (!entry?.items.length) return undefined;
+  if (entry.items.some((item) => item.status === "pending")) return "Preparing images…";
+  if (entry.items.some((item) => item.status === "failed")) return "Remove the image that could not be added";
+  if (!canSend) return "Images unavailable here: reload Pi or switch to a model that accepts images, or remove them";
+  return undefined;
+}
+
+/** The full image in a sheet, decoded only while it shows. */
+function previewShot(key, item) {
+  const entry = shotsOf(key);
+  const index = entry?.items.indexOf(item) ?? -1;
+  if (index < 0 || item.status !== "ready") return;
+  const canvas = h("canvas", { class: "shot-full", width: item.width, height: item.height, role: "img", "aria-label": `Image ${index + 1}, ${item.width} by ${item.height}` });
+  const isOpen = openSheet("Image preview", () => h("div", { class: "sheet shot-sheet" },
+    h("h2", {}, `Image ${index + 1} of ${entry.items.length}`),
+    canvas,
+    h("p", { class: "notice" }, `${item.width} × ${item.height} · ${Math.ceil(item.bytes.length / 1024)} KB · sent to Pi with your caption`),
+    h("div", { class: "sheet-foot" }, closeButton(), h("button", { class: "btn", type: "button", onclick: () => { dropShots(key, [item.id]); noteShots(key); leaveSheet(); redrawShots(key); } }, "Remove"))));
+  // The decoded pixels go with the sheet, however it closes.
+  shownShot = item;
+  settings.addEventListener("close", () => { canvas.width = canvas.height = 0; if (shownShot === item) shownShot = undefined; }, { once: true });
+  void openImage(item).then((bitmap) => {
+    if (isOpen() && item.status === "ready") canvas.getContext("2d").drawImage(bitmap, 0, 0);
+    bitmap.close();
+  }, () => {});
 }
 
 /** How long the agent has been working: 45s, 2m, 1h 5m. */
@@ -528,6 +645,13 @@ function applyDetail(id, data, preview = false) {
   }
   const branchId = chat.branchId;
   const appended = acceptPage(chat, data.conversation);
+  // A jump and an Earlier read belong to the branch they were made on; a late answer is ignored by its token.
+  if (branchId !== chat.branchId) {
+    chat.hold = undefined;
+    earlierToken += 1;
+    state.earlier = false;
+    if (state.readFail?.retry === retryEarlier) state.readFail = undefined;
+  }
   // A reply sent on a branch the session has left will not be recorded on this one.
   state.sent = branchId !== undefined && branchId !== chat.branchId ? [] : settleSent(state.sent, appended);
   // Not for a first or replaced page: those open at the end.
@@ -555,19 +679,22 @@ async function loadEarlier(again = false) {
     : `/api/sessions/${chat.id}/conversation?before=${encodeURIComponent(before)}&branch=${encodeURIComponent(branchId)}`;
   let failure;
   // Past the wait it says so, with Retry, as the session read does.
-  const slow = setTimeout(() => { if (token === earlierToken && state.chat === chat && !state.readFail) readFailed(chat.id, "Still loading…", retryEarlier); }, READ_WAIT_MS);
+  // Only for the transcript and cursor the page is requested for.
+  const current = () => state.chat === chat && chat.branchId === branchId && chat.before === before;
+  const slow = setTimeout(() => { if (token === earlierToken && current() && !state.readFail) readFailed(chat.id, "Still loading…", retryEarlier); }, READ_WAIT_MS);
   try { page = await getJson(path); }
   catch (error) { refused = error.status === 409; failure = error; }
   finally { clearTimeout(slow); }
   if (token !== earlierToken) return;
   state.earlier = false;
-  if (failure && !refused && state.chat === chat) state.readFail = { id: chat.id, text: `Could not load earlier messages · ${failure.message}`, retry: retryEarlier };
+  if (failure && !refused && current()) state.readFail = { id: chat.id, text: `Could not load earlier messages · ${failure.message}`, retry: retryEarlier };
   else if (page && state.readFail?.retry === retryEarlier) state.readFail = undefined;
   // Apply only to the transcript and cursor the page was requested for.
-  const current = state.chat === chat && chat.branchId === branchId && chat.before === before;
-  if (current && refused) {
+  const applies = current();
+  if (applies && refused) {
     // The cursor is no longer on the session's branch: start again from the newest page.
     clearTranscript(chat);
+    chat.hold = undefined;
     void loadDetail();
   }
   // Keep the message that was first where it is on screen. Its element may be rebuilt, so it is found by id.
@@ -576,19 +703,23 @@ async function loadEarlier(again = false) {
   // Its body, not the turn: the time stamp above it can come or go as earlier messages arrive.
   const top = () => app.hubParts?.get("body")?.el.hubParts?.get(anchor)?.el.querySelector(".turn-body")?.getBoundingClientRect().top;
   const was = top();
-  if (current && page) acceptPage(chat, page, true);
+  if (applies && page) acceptPage(chat, page, true);
   render(false);
   const now = top();
-  if (current && page && was !== undefined && now !== undefined) window.scrollBy(0, now - was);
+  if (applies && page && was !== undefined && now !== undefined) {
+    window.scrollBy(0, now - was);
+    // A jumped-to prompt stays where it is: the shift above it is not the reader scrolling.
+    if (chat.hold?.id) chat.hold.y = window.scrollY;
+  }
 }
 
 /**
  * One POST, sent once: a lost response is unknown, never retried. Returns the receipt kind and the answer's body.
  * 504 and a lost response are `unknown`, any other refusal `rejected`.
  */
-async function post(path, body, { timeout = WRITE_TIMEOUT_MS } = {}) {
+async function post(path, body, { timeout = WRITE_TIMEOUT_MS, type = "application/json" } = {}) {
   try {
-    const response = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(timeout) });
+    const response = await fetch(path, { method: "POST", headers: { "Content-Type": type }, body: JSON.stringify(body), signal: AbortSignal.timeout(timeout) });
     const data = await response.json().catch(() => ({}));
     return { kind: response.ok ? "accepted" : response.status === 504 ? "unknown" : "rejected", data, status: response.status };
   } catch {
@@ -607,7 +738,7 @@ function receiptOf({ kind, data, status }, what) {
  * Every write shows a receipt and is sent once. Returns the receipt kind. `what` names the change on an accepted
  * receipt; `onAccepted(data)` gets the accepted answer (an undo token, a fork's id and note) and may return the receipt.
  */
-async function write(session, action, body, what, { onAccepted, timeout, gone = false, advance = false, spend } = {}) {
+async function write(session, action, body, what, { onAccepted, timeout, type, gone = false, advance = false, spend } = {}) {
   if (state.pending.has(session.id) || state.stale) return undefined;
   // Act and advance: where the reader is and the requests after this one, read before the write.
   const origin = advance ? advanceFrom(session.id) : undefined;
@@ -616,7 +747,7 @@ async function write(session, action, body, what, { onAccepted, timeout, gone = 
   detailToken += 1;
   state.receipts.set(session.id, { kind: "submitting", text: "Submitting…" });
   render();
-  const answer = await post(`/api/sessions/${session.id}/${action}`, body, { timeout });
+  const answer = await post(`/api/sessions/${session.id}/${action}`, body, { timeout, type });
   const receipt = (answer.kind === "accepted" && onAccepted?.(answer.data)) || receiptOf(answer, what);
   state.pending.delete(session.id);
   state.receipts.set(session.id, receipt);
@@ -1968,8 +2099,14 @@ function composer(session, interaction, blocked, keys) {
   }
   const send = (delivery, typed) => async () => {
     const text = (typed ?? box.value).trim();
+    const shots = shotsOf(key);
+    // Images and a caption go together or not at all: nothing here sends the caption alone while images wait.
+    const refuse = shots?.items.length && (shotsBlocked(shots, canImage()) ?? (!text ? "Add a caption to send images"
+      : text.startsWith("/") ? "Images cannot go with a slash command" : new TextEncoder().encode(text).length > CAPTION_BYTES_MAX ? "Caption longer than 64 KiB" : undefined));
+    if (refuse) { noteShots(key, refuse); drawShots(); box.focus(); return; }
     if (!text) { box.focus(); return; }
     if (blocked || state.pending.has(session.id) || state.stale) return;
+    if (shots?.items.length) { await sendShots(delivery, text, shots.items.slice(), revisionOf(key)); return; }
     // `/review rest` runs as Pi's `/skill:review rest`; the draft keeps what was typed.
     const wire = toSkillCommand(text, skills());
     // Pi runs a slash command, and records a skill expanded, not as typed, so only the receipt reports those.
@@ -1990,10 +2127,38 @@ function composer(session, interaction, blocked, keys) {
     stepPick = undefined;
     suggest();
     // Keep anything typed while the reply was in flight.
-    if ((draftOf(key) ?? "").trim() !== text) return;
+    clearSent(() => (draftOf(key) ?? "").trim() === text);
+  };
+  /** After an accepted send: the draft clears only while `unchanged()` says it still holds what was sent. */
+  const clearSent = (unchanged) => {
+    if (!unchanged()) return;
     dropDraft(key);
     const shown = document.querySelector(`.dock textarea[data-draft="${CSS.escape(key)}"]`);
     if (shown) { shown.value = ""; fitComposer(shown); shown.dispatchEvent(new Event("input")); }
+  };
+  /**
+   * A caption and these images as one image reply, under 003's own content type, so a server from before images refuses
+   * it whole. Accepted means Hub handed every block to Pi. Only the images sent leave the draft; a rejected or unknown
+   * send keeps them, and nothing is sent again by itself.
+   */
+  const sendShots = async (delivery, text, items, revision) => {
+    const images = items.map((item) => ({ mimeType: item.mimeType, data: base64(item.bytes) }));
+    const count = items.length;
+    noteShots(key);
+    const what = [DELIVERY_RECEIPTS[delivery], `${count} ${count === 1 ? "image" : "images"} handed to Pi`].filter(Boolean).join(" · ");
+    const reply = { localId: localId += 1, text, delivery, status: "sending", images: count };
+    if (state.chat?.id === session.id) { state.sent = [...state.sent, reply]; state.chat.following = true; }
+    const result = await write(session, "reply", { ...target(session), text, delivery, images }, what, { advance: true, type: IMAGE_REPLY_TYPE, timeout: IMAGE_WRITE_TIMEOUT_MS });
+    state.sent = result === "accepted" || result === "unknown"
+      ? state.sent.map((entry) => entry.localId === reply.localId ? { ...entry, status: result } : entry)
+      : state.sent.filter((entry) => entry.localId !== reply.localId);
+    render(false);
+    if (result !== "accepted") { if (result === "unknown") noteShots(key, "Images kept: check Pi before sending them again"); redrawShots(key); return; }
+    stepPick = undefined;
+    dropShots(key, items.map((item) => item.id));
+    redrawShots(key);
+    // Any edit after Send, even one back to the same text, is newer and stays.
+    clearSent(() => revisionOf(key) === revision);
   };
   // The box grows upward; under it one quiet row: the keys, then the send buttons at the right.
   const row = h("div", { class: "composer" }, keys);
@@ -2023,7 +2188,56 @@ function composer(session, interaction, blocked, keys) {
     blocked = value;
     for (const button of row.querySelectorAll(".send")) button.disabled = blocked;
   };
-  const compose = h("div", { class: "compose" }, suggestions, h("span", { class: "reply-field" }, box, clear), row, keyLine);
+  const canImage = () => Boolean(live()?.canSendImages);
+  // The device's own picker: a phone offers its photos and camera, a desktop its files. Nothing uploads until Send.
+  const picker = h("input", { type: "file", accept: "image/png,image/jpeg,image/webp", multiple: true, hidden: true, tabindex: -1, "aria-hidden": "true",
+    onchange: () => { const files = [...picker.files]; picker.value = ""; addShots(key, files); box.focus(); } });
+  const imageKey = h("button", { class: "chip image-key", type: "button", title: "Add screenshots or photos to this reply", onclick: () => picker.click() }, "Image");
+  const shotStrip = h("div", { class: "shots", role: "group", "aria-label": "Attached images" });
+  /** The strip above the field: a tile per image, then one line for what is wrong or what to know. */
+  function drawShots() {
+    const entry = shotsOf(key);
+    const can = canImage();
+    imageKey.hidden = !can || (entry?.items.length ?? 0) >= IMAGE_COUNT_MAX;
+    const items = entry?.items ?? [];
+    // Polls call this too: an unchanged strip stays, so focus on a tile survives.
+    const drawn = JSON.stringify([can, entry?.note, items.map((item) => [item.id, item.status])]);
+    if (shotStrip.hubKey === drawn) return;
+    shotStrip.hubKey = drawn;
+    const refocus = shotStrip.contains(document.activeElement);
+    const tiles = items.map((item, index) => {
+      const name = `Image ${index + 1}`;
+      const face = item.status === "ready"
+        ? (() => { const canvas = h("canvas", { class: "shot-thumb", width: item.thumb.width, height: item.thumb.height }); canvas.getContext("2d").drawImage(item.thumb, 0, 0); return canvas; })()
+        : h("span", { class: `shot-state${item.status === "failed" ? " fault" : ""}` }, item.status === "failed" ? "!" : "…");
+      return h("span", { class: `shot ${item.status}` },
+        h("button", { class: "shot-open", type: "button", disabled: item.status !== "ready", "aria-label": item.status === "ready" ? `Preview ${name}` : item.status === "failed" ? `${name}: ${item.error}` : `${name}: preparing`, title: item.error,
+          onclick: () => previewShot(key, item) }, face),
+        h("button", { class: "shot-x", type: "button", "aria-label": `Remove ${name}`, onclick: () => { dropShots(key, [item.id]); noteShots(key); drawShots(); } }, icon("close")));
+    });
+    const failed = items.find((item) => item.status === "failed");
+    const note = entry?.note ?? (failed ? `Not added: ${failed.error}` : !can && items.length ? shotsBlocked(entry, false) : items.length ? "Kept on this page only: a reload drops them" : undefined);
+    shotStrip.replaceChildren(...tiles, note && h("p", { class: `shot-note${entry?.note || failed || !can ? " fault" : ""}`, role: "status" }, note));
+    shotStrip.hidden = !items.length;
+    // A removed tile's focus moves to the next tile's remove key, else the reply box.
+    if (refocus && !shotStrip.contains(document.activeElement)) (shotStrip.querySelector(".shot-x") ?? box).focus();
+    if (state.chat?.following) scrollToEnd();
+  }
+  const takeFiles = (event, transfer) => {
+    const files = canImage() ? imageFiles(transfer) : [];
+    if (!files.length) return false;
+    event.preventDefault();
+    addShots(key, files);
+    return true;
+  };
+  box.addEventListener("paste", (event) => takeFiles(event, event.clipboardData));
+  row.prepend(imageKey);
+  const compose = h("div", { class: "compose", "data-draft": key,
+    ondragover: (event) => { if (canImage() && event.dataTransfer?.types.includes("Files")) event.preventDefault(); },
+    ondrop: (event) => { if (takeFiles(event, event.dataTransfer)) box.focus(); } },
+  suggestions, shotStrip, h("span", { class: "reply-field" }, box, clear), row, keyLine, picker);
+  drawShots();
+  compose.hubShots = drawShots;
   compose.hubSuggest = suggest;
   compose.hubBlock = block;
   compose.hubDeliver = deliver;
@@ -2218,7 +2432,7 @@ function localTurn(reply) {
   return h("article", { class: `turn is-user local ${reply.status}` },
     h("div", { class: "turn-role sr" }, ROLE_LABELS.user),
     h("div", { class: "turn-body pre" }, reply.text),
-    h("div", { class: "turn-state" }, status));
+    h("div", { class: "turn-state" }, reply.images ? `${status} · ${reply.images} ${reply.images === 1 ? "image" : "images"}` : status));
 }
 
 const fromEnd = () => document.documentElement.scrollHeight - window.scrollY - window.innerHeight;
@@ -2228,6 +2442,8 @@ let shownHeight = 0;
 /** After a render: a reader at the end sees new content from its first line. */
 function followTranscript(body) {
   const chat = state.chat;
+  // Following again, by a reply, a question's step or Latest: a jump made before no longer holds.
+  if (chat?.following) chat.hold = undefined;
   const reveal = state.reveal;
   state.reveal = undefined;
   const height = document.documentElement.scrollHeight;
@@ -2251,15 +2467,113 @@ function followTranscript(body) {
   if (first === prompt && fromEnd() > 0) chat.following = false;
 }
 
+/** The pill over the dock: New messages after an arrival, else Latest while a jump left the reader upthread. */
+function pillPart(chat) {
+  const label = chat?.newMessages ? "New messages ↓" : chat?.hold && !chat.following ? "Latest ↓" : "";
+  return ["pill", label, label && (() => h("button", { class: "pill", type: "button", onclick: goToEnd }, label))];
+}
+
 function goToEnd() {
   const chat = state.chat;
   if (!chat) return;
+  chat.hold = undefined;
   chat.following = true;
   chat.newMessages = false;
   render(false);
   scrollToEnd();
   // More than a page may have arrived while the reader was away from the end.
   void loadDetail();
+}
+
+// ---- turns: jump to a prompt in the open conversation ----
+
+/*
+ * A jump sets `chat.hold = { y, id }` (the scroll position and the prompt jumped to): until the reader scrolls themselves,
+ * the scroll handler keeps them reading rather than following, even inside the follow margin. Their own scroll leaves
+ * `{ released: true }`, which only keeps Latest offered. Page memory.
+ */
+/** Room left above a prompt placed under the band. */
+const TURN_GAP = 8;
+
+/** The prompts this transcript holds, oldest first: recorded user messages only, never replies not yet recorded. */
+const promptItems = (chat) => chat.items.filter((item) => item.role === "user" && promptLabel(item.text));
+
+/** The transcript a jump step was opened on: the open view, its conversation and branch. */
+const turnsShown = () => state.detail?.id === viewKey() && Boolean(state.detail.data) && !previewRoute() && !pageView();
+const turnsBinding = () => state.chat && state.chat.id === viewKey() && turnsShown()
+  ? { chat: state.chat, key: viewKey(), piSessionId: state.chat.piSessionId, branchId: state.chat.branchId } : undefined;
+const turnsCurrent = (bound) => Boolean(bound) && state.chat === bound.chat && viewKey() === bound.key && turnsShown()
+  && bound.chat.piSessionId === bound.piSessionId && (bound.branchId === undefined || bound.chat.branchId === bound.branchId);
+
+/** Where a prompt is placed: just under the band, and under the summary when it is open in place. */
+function readingLine() {
+  const band = app.querySelector(".band")?.getBoundingClientRect().bottom ?? 0;
+  const card = placedCard();
+  const drop = card?.classList.contains("open") && !card.hubMargin ? card.getBoundingClientRect().bottom : 0;
+  return Math.max(band, drop) + TURN_GAP;
+}
+const turnEl = (id) => app.hubParts?.get("body")?.el.hubParts?.get(`t:${id}`)?.el;
+
+/** The prompt being read: the one jumped to, else the newest at or above the reading line; the newest while following. */
+function readingPrompt(chat) {
+  const prompts = promptItems(chat);
+  if (chat.following) return prompts.at(-1)?.id;
+  if (chat.hold?.id && prompts.some((item) => item.id === chat.hold.id)) return chat.hold.id;
+  const line = readingLine() + 2;
+  return (prompts.findLast((item) => (turnEl(item.id)?.getBoundingClientRect().top ?? Infinity) <= line) ?? prompts[0])?.id;
+}
+
+/** Place one prompt under the band and keep the reader there: a live arrival then shows New messages, never moves them. */
+function revealTurn(bound, id) {
+  if (!turnsCurrent(bound) || !bound.chat.items.some((item) => item.id === id && item.role === "user")) { showStatus("Conversation changed · Prompt not shown"); return false; }
+  const chat = bound.chat;
+  chat.following = false;
+  chat.hold = { y: window.scrollY, id };
+  render(false);
+  const el = turnEl(id);
+  if (!el) return false;
+  window.scrollTo(0, Math.max(0, el.getBoundingClientRect().top + window.scrollY - readingLine()));
+  chat.hold.y = window.scrollY;
+  // The reply box or answer the palette was opened from keeps focus, with its draft; otherwise the prompt takes it.
+  if (!document.activeElement?.matches?.(".dock textarea, [data-answer] *")) {
+    el.tabIndex = -1;
+    el.focus({ preventScroll: true });
+  }
+  return true;
+}
+
+/** `J` and `K` on a fine pointer: the next or previous prompt from the reading line. Past the last, Latest. */
+function stepTurn(delta) {
+  const bound = turnsBinding();
+  // At the live end there is nothing after: J waits, K starts at the newest prompt.
+  if (!bound || (delta > 0 && bound.chat.following)) return;
+  const line = readingLine();
+  const placed = promptItems(bound.chat).map((item) => ({ id: item.id, top: turnEl(item.id)?.getBoundingClientRect().top })).filter((item) => item.top !== undefined);
+  // Still on the last jump: step from that prompt, which near the end may sit below the line. Else from the line; from
+  // the live end, back starts at the newest prompt wherever it sits.
+  const from = bound.chat.hold?.id ? placed.findIndex((item) => item.id === bound.chat.hold.id) : -1;
+  const next = from >= 0 ? placed[from + delta]
+    : delta > 0 ? placed.find((item) => item.top > line + 2) : bound.chat.following ? placed.at(-1) : placed.findLast((item) => item.top < line - 2);
+  if (next) { revealTurn(bound, next.id); return; }
+  if (delta > 0) { if (!bound.chat.following) goToEnd(); return; }
+  showStatus(bound.chat.before ? "First loaded prompt · Earlier messages loads more" : "First prompt");
+}
+
+/**
+ * The palette's Jump to turn step: Earlier (one page per press, with its pending, failure and Retry), the prompts
+ * oldest first with their time, then Latest. Bound to the transcript it was opened on; a changed one lists nothing.
+ */
+function turnItems(entry, hit) {
+  const bound = entry.turns;
+  if (!turnsCurrent(bound)) return [];
+  const chat = bound.chat;
+  const failed = state.readFail?.retry === retryEarlier ? state.readFail.text : undefined;
+  const earlier = chat.before ? [failed
+    ? { group: "step", id: "turn:earlier", label: "Retry earlier prompts", detail: failed, run: () => { void loadEarlier(true); } }
+    : { group: "step", id: "turn:earlier", label: "Earlier prompts", reason: state.earlier ? "Loading…" : undefined, run: () => { void loadEarlier(); } }] : [];
+  const prompts = promptItems(chat).map((item) => ({ group: "step", id: `turn:${item.id}`, turn: true, lead: item.at !== undefined ? timeLabel(item.at) : undefined,
+    label: promptLabel(item.text), hint: promptLabel(item.text), run: () => { closePalette(); revealTurn(bound, item.id); } })).filter((item) => hit(item.label, item.lead));
+  return [...earlier, ...prompts, { group: "step", id: "turn:latest", label: "Latest", run: () => { closePalette(); goToEnd(); } }];
 }
 
 /** Token counts as the dashboard's Usage view writes them: 840, 84k, 1.2M. */
@@ -2504,7 +2818,7 @@ function renderDetail() {
   if (parent) {
     // Read only: no composer, chips or lifecycle; the strip where a reply box would go names that.
     sync(dock, [
-      ["pill", "pill", chat?.newMessages && (() => h("button", { class: "pill", type: "button", onclick: goToEnd }, "New messages ↓"))],
+      pillPart(chat),
       ["readonly", parent.id, () => h("div", { class: "readonly" }, h("span", { class: "live mono", "aria-hidden": "true" }, nerd.subagents), h("span", { class: "grow" }, "Read only"),
         h("button", { class: "btn", type: "button", onclick: (event) => { stampOpen(route()); openParent(event); } }, "Open parent"))],
     ]);
@@ -2529,7 +2843,7 @@ function syncSessionDock(dock, body, session, { chat, interaction, unavailable, 
   const typing = document.activeElement?.matches?.(".dock textarea");
   const strip = dock.hubStrip;
   sync(dock, [
-    ["pill", "pill", chat?.newMessages && (() => h("button", { class: "pill", type: "button", onclick: goToEnd }, "New messages ↓"))],
+    pillPart(chat),
     ["receipt", receiptKey(session.id), receipt && (() => receiptLine(session.id))],
     // Act and advance: the request just handled, with its Undo, still bound to that session.
     ...(() => { const from = state.carried?.to === (passive ? "pane" : session.id) ? state.carried.from : undefined;
@@ -2559,8 +2873,9 @@ function syncSessionDock(dock, body, session, { chat, interaction, unavailable, 
   if (!open) strip.lastChild.replaceChildren();
   dock.hubParts.get("composer")?.el.hubBlock?.(blocked);
   dock.hubParts.get("composer")?.el.hubDeliver?.(interaction?.messageDelivery === "busy");
-  // New skills or steps refresh the suggestions only.
+  // New skills or steps refresh the suggestions only; a changed image capability, the image strip.
   dock.hubParts.get("composer")?.el.hubSuggest?.();
+  dock.hubParts.get("composer")?.el.hubShots?.();
   const box = dock.querySelector("textarea");
   if (box && !box.style.height) fitComposer(box);
   if (typing) box?.focus();
@@ -3118,7 +3433,7 @@ const TEXT_STEPS = {
   fork: { label: "Fork into group", value: (shown) => shown.group, submit: "Fork" },
   "fork-compact": { label: "Fork and compact into group", value: (shown) => shown.group, submit: "Fork and compact" },
 };
-const STEP_HEADINGS = { archive: "Archive as", restart: "Restart", delete: "Delete", rename: "Rename", group: "Move group", fork: "Fork", "fork-compact": "Fork and compact" };
+const STEP_HEADINGS = { turns: "Jump to turn", archive: "Archive as", restart: "Restart", delete: "Delete", rename: "Rename", group: "Move group", fork: "Fork", "fork-compact": "Fork and compact" };
 const OUTCOMES = [["done", "Done"], ["abandoned", "Abandoned"], [undefined, "Archive only"]];
 const RESTARTS = [["resume", "Resume conversation", "restart Pi with this conversation"], ["new", "New conversation", "restart Pi with a new conversation"]];
 
@@ -3260,7 +3575,8 @@ function paletteShell(entry) {
   const foot = h("p", { class: "pal-foot", role: "status" });
   const input = h("input", { class: "pal-input", type: "text", autocomplete: "off", spellcheck: false, enterKeyHint: "go", role: "combobox", "aria-expanded": "true",
     "aria-controls": "pal-list", "aria-label": "Find a session, action or filter", placeholder: "Session, action or filter",
-    oninput: (event) => { entry.text = event.target.value; entry.at = 0; entry.reason = undefined; renderPalette(); },
+    // In Jump to turn, typed text picks the first matching prompt; Earlier and Latest stay in the list.
+    oninput: (event) => { entry.text = event.target.value; entry.at = entry.step === "turns" && entry.text.trim() ? -1 : 0; entry.reason = undefined; renderPalette(); },
     onkeydown: (event) => paletteKeys(event, entry) });
   Object.assign(entry, { input, chips, list, foot });
   // Touch has no Esc: a Close key at the field's end.
@@ -3308,8 +3624,20 @@ function enterStep(entry, step) {
   if (TEXT_STEPS[step]?.select) entry.stepFocus.select();
 }
 
+/** Jump to turn: bound to the open transcript, with the prompt being read selected. */
+function openTurns(entry) {
+  const bound = turnsBinding();
+  if (!bound) return;
+  entry.turns = bound;
+  enterStep(entry, "turns");
+  const reading = readingPrompt(bound.chat);
+  const at = entry.items.findIndex((item) => item.id === `turn:${reading}`);
+  entry.at = at < 0 ? Math.max(0, entry.items.length - 1) : at;
+  renderPalette();
+}
+
 function leaveStep(entry) {
-  Object.assign(entry, { step: undefined, stepBody: undefined, stepFocus: undefined, at: 0, reason: undefined });
+  Object.assign(entry, { step: undefined, stepBody: undefined, stepFocus: undefined, turns: undefined, at: 0, reason: undefined });
   entry.field.hidden = false;
   renderPalette();
   entry.input.focus();
@@ -3420,6 +3748,7 @@ function paletteItems(entry) {
       write({ id: shown.id }, "archive", { piSessionId: shown.piSessionId, section: shown.section, ...(closure ? { closure } : {}) }, undefined, { onAccepted: undoable(shown.id) });
     } }));
   }
+  if (entry.step === "turns") return turnItems(entry, hit);
   if (entry.step === "restart") {
     const shown = entry.shown;
     // Restarting a working session ends its turn: these two rows are the confirmation.
@@ -3447,6 +3776,8 @@ function paletteItems(entry) {
     { group: "go", id: "go:usage", label: "Usage", key: "u", run: () => openView("usage") },
     { group: "go", id: "go:help", label: "Help", key: "?", run: openHelp },
   ].filter((item) => hit(item.label, item.detail));
+  // The open conversation's prompts, as a local step: nothing is written or stamped.
+  if (turnsBinding()) go.unshift(...[{ group: "go", id: "go:turns", label: "Jump to turn…", run: () => openTurns(entry) }].filter((item) => hit(item.label)));
   const filters = [
     ...FILTER_STATUSES.map((value) => ({ kind: "status", value })), ...FILTER_LIFECYCLES.map((value) => ({ kind: "lifecycle", value })),
     ...groupNames().map((value) => ({ kind: "group", value })),
@@ -3497,10 +3828,14 @@ function renderPalette() {
     entry.foot.classList.remove("reason");
     return;
   }
+  // Jump to turn keeps its pick by prompt, as earlier prompts arrive above it.
+  const picked = entry.step === "turns" && entry.at >= 0 ? entry.items?.[entry.at]?.id : undefined;
   const items = paletteItems(entry);
   entry.items = items;
+  const kept = picked ? items.findIndex((item) => item.id === picked) : entry.at < 0 ? Math.max(0, items.findIndex((item) => item.turn)) : -1;
+  if (kept >= 0) entry.at = kept;
   entry.at = Math.max(0, Math.min(entry.at, items.length - 1));
-  const key = JSON.stringify([items.map((item) => [item.id, item.label, item.detail, item.key, item.reason, item.on, item.hint]), entry.at, entry.shown?.title, Boolean(entry.actions), entry.error, entry.step, state.filters.map(filterLabel)]);
+  const key = JSON.stringify([items.map((item) => [item.id, item.label, item.detail, item.key, item.reason, item.on, item.hint, item.lead]), turnsCurrent(entry.turns), entry.at, entry.shown?.title, Boolean(entry.actions), entry.error, entry.step, state.filters.map(filterLabel)]);
   if (entry.key !== key) {
     entry.key = key;
     entry.chips.replaceChildren(...entry.step ? [] : filterChips(() => entry.input.focus()));
@@ -3521,13 +3856,16 @@ function renderPalette() {
         onclick: () => { entry.at = index; choose(entry, item); } },
         row && h("span", { class: `glyph${row.attention ? " request" : row.status === "error" ? " fault" : isLive(row) ? " live" : ""}`, "aria-hidden": "true" },
           row.attention ? KIND_GLYPHS[row.attention.kind] : STATUS_GLYPHS[row.status]),
-        h("span", { class: "pal-label" }, item.label),
+        item.turn && h("span", { class: "pal-lead" }, item.lead ?? ""),
+        h("span", { class: item.turn ? "pal-label pal-prompt" : "pal-label" }, item.label),
         item.detail && h("span", { class: item.group === "go" ? "pal-detail request" : "pal-detail" }, item.detail),
         item.on && h("span", { class: "pal-on" }, nerd.ready, h("span", { class: "sr" }, " applied")),
         item.reason ? h("span", { class: "pal-why" }, item.reason) : item.key && h("kbd", { class: "pal-key" }, item.key)));
     });
     if (entry.step === "archive") nodes.push(h("p", { class: "pal-note" }, "Ends failed and stopped subagents; Pi and running ones keep going."));
-    if (!items.length && (entry.actions || !entry.shown || entry.text.trim())) nodes.push(h("p", { class: "pal-note notice" }, "No matches"));
+    if (entry.step === "turns" && !turnsCurrent(entry.turns)) nodes.push(h("p", { class: "pal-note notice" }, "Conversation changed · Open Jump to turn again"));
+    else if (entry.step === "turns" && !items.some((item) => item.turn)) nodes.splice(1, 0, h("p", { class: "pal-note notice" }, entry.text.trim() ? "No matching prompts loaded" : "No prompts loaded"));
+    else if (!items.length && (entry.actions || !entry.shown || entry.text.trim())) nodes.push(h("p", { class: "pal-note notice" }, "No matches"));
     entry.list.replaceChildren(...nodes);
     entry.list.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: "nearest" });
   }
@@ -4221,6 +4559,7 @@ function helpSheet() {
       [[`${MOD}K`, ":", "/"], "All actions: sessions, actions and filters"],
       [["j", "k"], "Next or previous session"],
       [["]"], "Next request"],
+      [["J", "K"], "Next or previous prompt in the conversation"],
       roomy.matches && [[`${MOD}B`], "Show or hide the session list"],
       [["?"], "Help"],
     ]],
@@ -4279,6 +4618,7 @@ function helpSheet() {
   ] : [
     ["Find", [
       ["Search", "All actions: sessions, actions and filters"],
+      ["Search, then Jump to turn", "Go to one of your prompts, or back to the latest message"],
       [pad.matches ? "?N › in the title bar" : "Next request at the bottom", "Next request"],
       ["A count in the band, such as 4 need you", "Jump to that tier"],
       ["New session", "Start a session in a known repository"],
@@ -4554,6 +4894,7 @@ new ResizeObserver(() => {
 window.addEventListener("scroll", () => { if (!restoring) anchor = readingAnchor(); }, { passive: true });
 
 // Single keys follow the terminal dashboard where it has the same action: j k / : ] n p > V a A B U R g r f F d z i ?
+// J and K step through the open conversation's prompts, which the dashboard does not have.
 document.addEventListener("keydown", (event) => {
   // 229: Safari's key for an input method's text. A held key acts once.
   if (event.isComposing || event.keyCode === 229 || event.altKey) return;
@@ -4577,6 +4918,8 @@ document.addEventListener("keydown", (event) => {
   const run = direct ? () => directKey(direct) : {
     V: () => activateEvidence((openRow() ?? paneRequest())?.evidence?.token),
     j: () => stepSession(1), k: () => stepSession(-1), "/": () => openPalette(), ":": () => openPalette(),
+    // The open conversation's next or previous prompt, with a mouse or trackpad; touch has Jump to turn.
+    J: () => { if (desk.matches) stepTurn(1); }, K: () => { if (desk.matches) stepTurn(-1); },
     // A subagent's view is read only, as its band says; next request starts from its parent's screen.
     "]": () => { if (!childRoute()) openNextRequest(); },
     n: () => { if (!state.stale) void openNewSession(); },
@@ -4620,11 +4963,20 @@ window.addEventListener("scroll", () => {
   const chat = state.chat;
   if (!chat || !route()) return;
   // A prompt can sit just inside the normal follow margin. A font reflow must not pull it under the band.
+  // A jump near the end stays put until the reader scrolls: a resize's restore moves it with them.
+  const hold = chat.following ? undefined : chat.hold;
+  if (hold?.id) {
+    if (restoring) hold.y = window.scrollY;
+    if (Math.abs(window.scrollY - hold.y) <= 1) return;
+    // The reader moved on: Latest stays, the place is theirs.
+    chat.hold = { released: true };
+  }
   const following = fromEnd() <= (app.hubParts?.get("body")?.el.hubQuestion ? 1 : FOLLOW_PX);
   if (following === chat.following) return;
   chat.following = following;
   // The reader came back to the end by hand.
   if (following && chat.newMessages) goToEnd();
+  else if (following && chat.hold) { chat.hold = undefined; render(false); }
 }, { passive: true });
 setInterval(() => {
   if (document.hidden || state.stale || state.pending.size || detailLoading) return;

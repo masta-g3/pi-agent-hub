@@ -3002,13 +3002,15 @@
   plan_file: agent-work/history/20261220_mobile-supervision-001_selective_notifications.md
   completed_at: '2026-12-20'
 - id: mobile-supervision-002
-  status: pending
+  status: done
   title: Turn navigation
   subtitle: Jump between prompts in chat
   description: Navigate a live web conversation by user prompt, load older turns on
     demand and return to the latest message without indexing history.
   priority: 2
   created_at: '2026-12-20'
+  plan_file: agent-work/history/20261220_mobile-supervision-002_turn_navigation.md
+  completed_at: '2026-12-20'
 - id: mobile-supervision-003
   status: done
   title: Image delivery
@@ -3020,7 +3022,7 @@
   plan_file: agent-work/history/20261220_mobile-supervision-003_image_reply_transport.md
   completed_at: '2026-12-20'
 - id: mobile-supervision-004
-  status: pending
+  status: done
   title: Screenshot replies
   subtitle: Attach screenshots from phone or desktop
   description: Add, preview, resize and remove images in the web reply composer while
@@ -3029,6 +3031,8 @@
   created_at: '2026-12-20'
   depends_on:
   - mobile-supervision-003
+  plan_file: agent-work/history/20261221_mobile-supervision-004_screenshot_replies.md
+  completed_at: '2026-12-21'
 - id: mobile-supervision-005
   status: done
   title: Request snoozing
