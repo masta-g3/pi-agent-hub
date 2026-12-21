@@ -19,11 +19,126 @@ export type AnswerInput = ({ questionIndex: number; kind: "option"; optionIndex:
   | { questionIndex: number; kind: "custom"; text: string }
   | { questionIndex: number; kind: "multi"; optionIndices: number[] }) & { notes?: string };
 export type MessageDelivery = "send" | "steer" | "followUp";
+const DELIVERIES: readonly unknown[] = ["send", "steer", "followUp"];
+/**
+ * An image reply: a caption and 1–4 screenshots sent to Pi together. The web takes it only under its own content type,
+ * which a server from before images refuses, and the bridge only as its own kind, which an older bridge refuses, so a
+ * caption never goes without its images.
+ */
+export const IMAGE_REPLY_TYPE = "application/vnd.pi-hub.image-reply+json";
+export const IMAGE_MIME_TYPES = ["image/png", "image/jpeg", "image/webp"] as const;
+export type ImageMimeType = (typeof IMAGE_MIME_TYPES)[number];
+export interface ReplyImage { mimeType: ImageMimeType; data: string }
+export const IMAGE_COUNT_MAX = 4;
+/** Decoded bytes, each and together. */
+export const IMAGE_BYTES_MAX = 1024 * 1024;
+export const IMAGE_TOTAL_BYTES_MAX = 4 * 1024 * 1024;
+export const IMAGE_PIXELS_MAX = 16_000_000;
+export const CAPTION_BYTES_MAX = 64 * 1024;
+/** The serialised image reply, base64 and envelope included: the web body and the bridge frame. */
+export const IMAGE_FRAME_CAP = 6 * 1024 * 1024;
+/** How an image frame starts, so the bridge admits a larger buffer only for one. */
+export const IMAGE_FRAME_PREFIX = '{"kind":"send-images",';
+export const IMAGES_UNAVAILABLE = "Images unavailable: reload Pi or switch to a model that accepts images";
+const IMAGE_BASE64_MAX = Math.ceil(IMAGE_BYTES_MAX / 3) * 4;
+
+/** Width and height read from the header, or undefined when the bytes are not a complete image of that type. */
+export function imageDimensions(bytes: Buffer, mimeType: ImageMimeType): { width: number; height: number } | undefined {
+  const size = (width: number, height: number) => width > 0 && height > 0 ? { width, height } : undefined;
+  // Each format's chunks or segments are walked by their declared lengths, which must tile the file exactly.
+  if (mimeType === "image/png") {
+    if (bytes.length < 8 || !bytes.subarray(0, 8).equals(PNG_SIGNATURE)) return;
+    let at = 8;
+    let header: { width: number; height: number } | undefined;
+    let data = false;
+    while (at + 12 <= bytes.length) {
+      const length = bytes.readUInt32BE(at);
+      const type = bytes.toString("latin1", at + 4, at + 8);
+      const next = at + 12 + length;
+      if (next > bytes.length) return;
+      if (at === 8) { if (type !== "IHDR" || length !== 13) return; header = size(bytes.readUInt32BE(at + 8), bytes.readUInt32BE(at + 12)); }
+      if (type === "IDAT" && length > 0) data = true;
+      if (type === "IEND") return length === 0 && next === bytes.length && data ? header : undefined;
+      at = next;
+    }
+    return;
+  }
+  if (mimeType === "image/jpeg") {
+    if (bytes.length < 4 || bytes[0] !== 0xff || bytes[1] !== 0xd8 || bytes[bytes.length - 2] !== 0xff || bytes[bytes.length - 1] !== 0xd9) return;
+    let at = 2;
+    let header: { width: number; height: number } | undefined;
+    while (at + 4 <= bytes.length) {
+      if (bytes[at] !== 0xff) return;
+      const marker = bytes[at + 1]!;
+      if (marker === 0xff) { at++; continue; }
+      if (marker === 0x01 || marker >= 0xd0 && marker <= 0xd9) return;
+      const length = bytes.readUInt16BE(at + 2);
+      if (length < 2 || at + 2 + length > bytes.length) return;
+      // The frame header comes before the scan, and the scan's own header must fit.
+      if (marker === 0xda) return header && length >= 8 && at + 2 + length < bytes.length - 2 ? header : undefined;
+      if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) {
+        if (header || length < 8) return;
+        header = size(bytes.readUInt16BE(at + 7), bytes.readUInt16BE(at + 5));
+        if (!header) return;
+      }
+      at += 2 + length;
+    }
+    return;
+  }
+  if (bytes.length < 20 || bytes.toString("latin1", 0, 4) !== "RIFF" || bytes.toString("latin1", 8, 12) !== "WEBP" || bytes.readUInt32LE(4) + 8 !== bytes.length) return;
+  let at = 12;
+  let header: { width: number; height: number } | undefined;
+  let data = false;
+  while (at + 8 <= bytes.length) {
+    const type = bytes.toString("latin1", at, at + 4);
+    const length = bytes.readUInt32LE(at + 4);
+    const body = at + 8;
+    const next = body + length + (length & 1);
+    if (next > bytes.length) return;
+    if (at === 12) {
+      if (type === "VP8 " && length >= 10 && bytes[body + 3] === 0x9d && bytes[body + 4] === 0x01 && bytes[body + 5] === 0x2a) header = size(bytes.readUInt16LE(body + 6) & 0x3fff, bytes.readUInt16LE(body + 8) & 0x3fff);
+      else if (type === "VP8L" && length >= 5 && bytes[body] === 0x2f) { const bits = bytes.readUInt32LE(body + 1); header = size((bits & 0x3fff) + 1, ((bits >>> 14) & 0x3fff) + 1); }
+      else if (type === "VP8X" && length === 10) header = size(bytes.readUIntLE(body + 4, 3) + 1, bytes.readUIntLE(body + 7, 3) + 1);
+      if (!header) return;
+    }
+    if ((type === "VP8 " || type === "VP8L" || type === "ANMF") && length > 0) data = true;
+    at = next;
+  }
+  return at === bytes.length && data ? header : undefined;
+}
+const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+
+/**
+ * Why a caption and images cannot be sent, or undefined when they can. Both the web and the bridge check: neither trusts
+ * the page's own decoding. Only the header is read; Pi still decodes the image.
+ */
+export function imageReplyError(text: unknown, images: unknown): string | undefined {
+  if (typeof text !== "string" || !text.trim()) return "Add a caption to send images";
+  if (Buffer.byteLength(text) > CAPTION_BYTES_MAX) return "Caption longer than 64 KiB";
+  if (/^\s*\//u.test(text)) return "Images cannot go with a slash command";
+  if (!Array.isArray(images) || images.length < 1 || images.length > IMAGE_COUNT_MAX) return "Attach one to four images";
+  let total = 0;
+  for (const image of images) {
+    if (!isObject(image) || Object.keys(image).length !== 2 || typeof image.data !== "string" || typeof image.mimeType !== "string") return "Invalid image";
+    if (!(IMAGE_MIME_TYPES as readonly string[]).includes(image.mimeType)) return "Only PNG, JPEG and WebP images";
+    if (image.data.length > IMAGE_BASE64_MAX) return "Image larger than 1 MiB";
+    const bytes = Buffer.from(image.data, "base64");
+    if (!image.data || bytes.toString("base64") !== image.data) return "Image data is not valid base64";
+    if (bytes.length > IMAGE_BYTES_MAX) return "Image larger than 1 MiB";
+    total += bytes.length;
+    if (total > IMAGE_TOTAL_BYTES_MAX) return "Images larger than 4 MiB together";
+    const dimensions = imageDimensions(bytes, image.mimeType as ImageMimeType);
+    if (!dimensions) return "Image is incomplete or not the type it claims";
+    if (dimensions.width * dimensions.height > IMAGE_PIXELS_MAX) return "Image larger than 16 megapixels";
+  }
+}
 export const LAST_MESSAGE_CHARS = 2_000;
 export const SKILL_LIST_MAX = 48;
 export const SKILL_DESCRIPTION_CHARS = 160;
 export interface SessionSkill { name: string; description?: string }
 export interface SessionInteractionState { answerChannel?: "rpiv-events"; questionProtocol: boolean; pending: PendingQuestion[]; questionUnavailableReason?: string; shortcutDisabledReason?: string; messageDelivery?: "idle" | "busy";
+  /** The bridge takes `send-images` and the current model accepts image input. An older bridge never sets it. */
+  imageInput?: true;
   /** The agent's latest text to the user on the live branch, bounded; shown on the selected session only. */
   lastMessage?: string;
   /** Skills loaded in this Pi session that `/skill:<name>` runs; reply completion and workflow chips use them. */
@@ -37,7 +152,7 @@ const MODEL_NAME_CHARS = 80;
 export const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
 export type ThinkingLevelName = (typeof THINKING_LEVELS)[number];
 /** The fields of Pi's `Model` that decide what it offers. */
-export interface PiModelInfo { provider: string; id: string; name?: string; reasoning?: boolean; thinkingLevelMap?: Partial<Record<string, string | null>> }
+export interface PiModelInfo { provider: string; id: string; name?: string; reasoning?: boolean; thinkingLevelMap?: Partial<Record<string, string | null>>; input?: readonly string[] }
 export interface SessionModelEntry { provider: string; id: string; name?: string; levels: ThinkingLevelName[] }
 export interface SessionModels { current?: { provider: string; id: string }; thinking?: string; models: SessionModelEntry[] }
 /**
@@ -83,6 +198,8 @@ export type InteractionRequest = InteractionTarget & { version: 1; id: string } 
   | { kind: "submit-answer"; toolCallId: string; answers: AnswerInput[] }
   | { kind: "run-shortcut"; key: string; expectedSend: string }
   | { kind: "send-message"; text: string; delivery: MessageDelivery }
+  /** A literal caption and its images, dispatched to Pi together; never expanded as a command or template. */
+  | { kind: "send-images"; text: string; images: ReplyImage[]; delivery: MessageDelivery }
   | { kind: "stop" }
   | { kind: "models" }
   /** Switch model, then thinking level. `model` is the model id: the envelope's `id` is the request id. */
@@ -129,7 +246,8 @@ export function parseInteractionRequest(value: unknown): InteractionRequest | un
     || value.kind === "set-model" && modelId(value.provider) && modelId(value.model) && (value.thinking === undefined || (THINKING_LEVELS as readonly unknown[]).includes(value.thinking))
     || value.kind === "read" && (value.before === undefined || text(value.before)) && (value.branchId === undefined || text(value.branchId)) && (value.limit === undefined || Number.isInteger(value.limit) && Number(value.limit) > 0 && Number(value.limit) <= 20)
       && (value.since === undefined || text(value.since) && value.before === undefined) && (value.tools === undefined || value.tools === true)
-    || value.kind === "send-message" && typeof value.text === "string" && Boolean(value.text.trim()) && typeof value.delivery === "string" && ["send", "steer", "followUp"].includes(value.delivery)
+    || value.kind === "send-message" && typeof value.text === "string" && Boolean(value.text.trim()) && DELIVERIES.includes(value.delivery) && value.images === undefined
+    || value.kind === "send-images" && DELIVERIES.includes(value.delivery) && imageReplyError(value.text, value.images) === undefined
     || value.kind === "run-shortcut" && text(value.key) && text(value.expectedSend)
     || value.kind === "submit-answer" && text(value.toolCallId) && Array.isArray(value.answers) && value.answers.length <= 4 && value.answers.every(isAnswerInput)) return value as unknown as InteractionRequest;
 }
@@ -152,8 +270,11 @@ export function parsePendingQuestions(value: unknown): PendingQuestion[] | undef
 }
 export function requestSessionInteraction(request: InteractionRequest, env: NodeJS.ProcessEnv = process.env, timeoutMs = INTERACTION_TIMEOUT_MS): Promise<InteractionResult> {
   const path = interactionSocketPath(request.managedId, env);
-  const frame = JSON.stringify(request) + "\n";
-  if (Buffer.byteLength(frame) > INTERACTION_BYTE_CAP) return Promise.reject(new Error("Interaction request too large"));
+  const images = request.kind === "send-images";
+  // An image frame leads with its kind, so the bridge can admit it before the whole frame arrives.
+  const { kind, ...rest } = request;
+  const frame = JSON.stringify(images ? { kind, ...rest } : request) + "\n";
+  if (Buffer.byteLength(frame) > (images ? IMAGE_FRAME_CAP : INTERACTION_BYTE_CAP)) return Promise.reject(new Error("Interaction request too large"));
   return new Promise((resolve, reject) => {
     const socket = createConnection(path);
     let buffer = Buffer.alloc(0);
@@ -205,6 +326,7 @@ function validResult(request: InteractionRequest, value: unknown): value is Inte
     && (value.questionUnavailableReason === undefined || typeof value.questionUnavailableReason === "string")
     && (value.shortcutDisabledReason === undefined || typeof value.shortcutDisabledReason === "string")
     && (value.messageDelivery === undefined || value.messageDelivery === "idle" || value.messageDelivery === "busy")
+    && (value.imageInput === undefined || value.imageInput === true)
     && (value.lastMessage === undefined || typeof value.lastMessage === "string" && [...value.lastMessage].length <= LAST_MESSAGE_CHARS + 1)
     && (value.skills === undefined || Array.isArray(value.skills) && value.skills.length <= SKILL_LIST_MAX && value.skills.every(isSessionSkill));
   if (kind === "read") return typeof value.branchId === "string" && typeof value.revision === "string"

@@ -385,7 +385,7 @@ test("stop aborts a working agent once and refuses an idle one", async () => {
 test("/compact and /reload run Pi's own commands while idle, and never reach the model as text", async () => {
   let idle = true;
   const ran: string[] = [];
-  const sent: string[] = [];
+  const sent: unknown[] = [];
   let commands: { name: string; source: string }[] = [];
   const f = await fixture({ isIdle: () => idle, getCommands: () => commands, sendUserMessage: (text) => { sent.push(text); },
     compact: (instructions, done) => { ran.push(`compact:${instructions ?? ""}`); done.onComplete(); }, reload: () => { ran.push("reload"); } });
