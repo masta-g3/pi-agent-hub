@@ -4358,7 +4358,7 @@ function syncPreview(root, session, data, { passive = false, error } = {}) {
   } else if (request?.parts.length) sync(body.hubParts.get("request").el, request.parts);
   if (completed) sync(body.hubParts.get("completed").el.lastElementChild, [["list", summaryKey, () => completed.checklist]]);
   if (showMessage) sync(body.hubParts.get("message").el.lastElementChild, [
-    ["copy", message, () => h("p", { class: "pre preview-copy" }, message)],
+    ["copy", message, () => h("div", { class: "preview-copy md" }, renderMarkdown(message, h))],
   ]);
   if (card?.log.length) sync(body.hubParts.get("log").el.lastElementChild, [["calls", JSON.stringify(card.log), () => cardLog(card.log)]]);
   if (extra.length) sync(body.hubParts.get("details").el.lastElementChild, [["fields", summaryKey, () => h("div", { class: "card-fields" }, extra)]]);

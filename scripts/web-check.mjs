@@ -1847,6 +1847,24 @@ const MARKDOWN = [
   "<img src=x onerror=\"window.hacked = 1\"> <script>window.hacked = 1</script>",
 ].join("\n");
 
+check("Inbox previews render the latest message as Markdown without opening the conversation", async (page) => {
+  reset([session("a", { status: "waiting", ...attention("ready", "ra", "Ready for review") })]);
+  world.said.set("a", MARKDOWN.replace("const answer = 42;", "x".repeat(200)));
+  for (const viewport of [WIDE_1200, VIEWPORT]) {
+    await page.setViewportSize(viewport);
+    await open(page);
+    if (viewport === VIEWPORT) await rowOf(page, "Session a").locator(".row-main").click();
+    const latest = page.locator(".preview-message");
+    await latest.waitFor();
+    assert.deepEqual(await latest.locator("h2, strong, pre code, td.md-right").allTextContents(), ["Result", "two", "x".repeat(200), "556"]);
+    assert.deepEqual(await latest.locator("a").allTextContents(), ["the docs"]);
+    assert.equal(await latest.locator("img, script").count(), 0);
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "wide code stays inside the preview");
+  }
+  assert.deepEqual(world.reads, []);
+  assert.deepEqual(world.opens, []);
+});
+
 check("an agent message renders Markdown as elements", async (page) => {
   reset([session("a")]);
   say("a", "assistant", MARKDOWN);
