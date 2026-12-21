@@ -47,7 +47,7 @@ interface Harness {
   post(path: string, body: unknown, headers?: Record<string, string>): Promise<Response>;
 }
 
-async function withServer(fn: (h: Harness) => Promise<void>, sessions: RuntimeSession[] = [asking()], clock: () => number = () => 1_000): Promise<void> {
+async function withServer(fn: (h: Harness) => Promise<void>, sessions: RuntimeSession[] = [asking()], clock: () => number = () => 1_000, push?: WebServerDeps["push"]): Promise<void> {
   const staticDir = await mkdtemp(join(tmpdir(), "pi-agent-hub-web-"));
   await writeFile(join(staticDir, "index.html"), "<!doctype html><title>Hub</title>");
   const h = { calls: [] as string[], sessions, staticDir, undone: [] } as unknown as Harness;
@@ -109,6 +109,7 @@ async function withServer(fn: (h: Harness) => Promise<void>, sessions: RuntimeSe
     usage: () => h.usage,
     theme: () => h.theme ?? { css: "", key: "none" },
     instanceId: "instance-1",
+    ...(push ? { push } : {}),
   };
   const web = createWebServer(deps);
   await new Promise<void>((done) => web.server.listen(0, "127.0.0.1", done));
@@ -347,6 +348,39 @@ test("earlier messages are read from the displayed branch and cursor only", asyn
     });
     assert.equal(status, 403);
   });
+});
+
+test("the push routes subscribe with a choice, read back this device's choice only, and refuse a bad one", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "pi-agent-hub-push-route-"));
+  const path = join(dir, "web-push.json");
+  const { createPushSender } = await import("../src/web/push.js");
+  const { createECDH } = await import("node:crypto");
+  const keys = () => { const ecdh = createECDH("prime256v1"); ecdh.generateKeys(); return { p256dh: ecdh.getPublicKey().toString("base64url"), auth: randomBytes(16).toString("base64url") }; };
+  const recipients: string[] = [];
+  const sender = createPushSender({ path, fetch: async (url) => { recipients.push(String(url)); return new Response(null, { status: 201 }); } });
+  try {
+    await withServer(async (h) => {
+      const phone = { endpoint: "https://push.example.net/send/phone", keys: keys() };
+      const laptop = { endpoint: "https://push.example.net/send/laptop", keys: keys() };
+      const status = async (endpoint: string) => ((await (await h.post("/api/push/status", { endpoint })).json()) as { mode: string }).mode;
+      assert.equal(await status(phone.endpoint), "off");
+      assert.equal((await h.post("/api/push/subscribe", { ...phone, mode: "asks" })).status, 200);
+      // An older page sends no choice: the device gets every request.
+      assert.equal((await h.post("/api/push/subscribe", laptop)).status, 200);
+      assert.equal((await h.post("/api/push/subscribe", { ...laptop, mode: "loud" })).status, 400);
+      assert.equal(await status(phone.endpoint), "asks");
+      assert.equal(await status(laptop.endpoint), "all");
+      // The read is a POST from the page's own origin: an endpoint never rides a URL.
+      assert.equal((await h.post("/api/push/status", { endpoint: phone.endpoint }, { Origin: "https://evil.example.com" })).status, 403);
+      assert.equal((await h.post("/api/push/status", {})).status, 400);
+      const answer = await (await h.post("/api/push/status", { endpoint: phone.endpoint })).json();
+      assert.deepEqual(answer, { mode: "asks" }, "no other device or key is returned");
+      await sender.notify({ title: "T", body: "B", tag: "t", url: "/#/" }, "ready");
+      assert.deepEqual(recipients, [laptop.endpoint]);
+      assert.equal((await h.post("/api/push/unsubscribe", { endpoint: laptop.endpoint })).status, 200);
+      assert.equal(await status(laptop.endpoint), "off");
+    }, undefined, undefined, sender);
+  } finally { await rm(dir, { recursive: true, force: true }); }
 });
 
 test("writes require a JSON body from the page's own origin", async () => {

@@ -2992,13 +2992,15 @@
   - tidy-006
   completed_at: '2026-12-14'
 - id: mobile-supervision-001
-  status: pending
+  status: done
   title: Selective notifications
   subtitle: Choose which requests alert each device
   description: Choose all requests, questions and blockers, or no alerts per web device,
     and open the matching request preview from an alert.
   priority: 2
   created_at: '2026-12-20'
+  plan_file: agent-work/history/20261220_mobile-supervision-001_selective_notifications.md
+  completed_at: '2026-12-20'
 - id: mobile-supervision-002
   status: done
   title: Turn navigation
@@ -3010,13 +3012,15 @@
   plan_file: agent-work/history/20261220_mobile-supervision-002_turn_navigation.md
   completed_at: '2026-12-20'
 - id: mobile-supervision-003
-  status: pending
+  status: done
   title: Image delivery
   subtitle: Send images through Pi replies
   description: Carry bounded, validated images from a web reply through the existing
     exact-target Pi bridge without storing attachments in Hub.
   priority: 1
   created_at: '2026-12-20'
+  plan_file: agent-work/history/20261220_mobile-supervision-003_image_reply_transport.md
+  completed_at: '2026-12-20'
 - id: mobile-supervision-004
   status: pending
   title: Screenshot replies

@@ -4,11 +4,13 @@
 // Usage: node scripts/web-check.mjs [name filter]
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createECDH, randomBytes } from "node:crypto";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createConnection, createServer } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { runInNewContext } from "node:vm";
 
 const repo = dirname(dirname(fileURLToPath(import.meta.url)));
 const VIEWPORT = { width: 390, height: 844 };
@@ -46,6 +48,7 @@ const { ORCHESTRATION_RUN_ENTRY } = await import(pathToFileURL(join(repo, "dist/
 const { applySessionUndo } = await import(pathToFileURL(join(repo, "dist/src/core/session-undo.js")).href);
 const { nerd, nerdIcons, webIcons } = await import(pathToFileURL(join(repo, "dist/src/core/glyph-sets.js")).href);
 const { webTheme, webThemeSheet } = await import(pathToFileURL(join(repo, "dist/src/web/theme.js")).href);
+const { createPushSender } = await import(pathToFileURL(join(repo, "dist/src/web/push.js")).href);
 
 // ---- in-memory fleet ----
 
@@ -70,8 +73,10 @@ function reset(sessions) {
       { provider: "anthropic", id: "claude-sonnet-5", levels: ["off", "low", "medium", "high"] },
       { provider: "openai", id: "gpt-plain", levels: ["off"] },
     ], failEarlier: undefined, oldBridge: false, readDelayMs: 0, openReads: 0, maxOpenReads: 0, next: 0, undoable: false, forkNote: undefined, actionError: undefined,
-    detailStatus: 0, detailHold: false, detailHeld: [], stateError: undefined, theme: undefined,
+    detailStatus: 0, detailHold: false, detailHeld: [], stateError: undefined, theme: undefined, pushFail: undefined,
   };
+  rmSync(pushPath, { force: true });
+  pushed.length = 0;
   web?.publish();
 }
 
@@ -112,6 +117,12 @@ function written(mutate) {
 }
 const failing = () => { if (world.actionError) throw new Error(world.actionError); };
 const held = () => new Promise((resolve) => { world.hold = resolve; });
+
+// Push: the real sender and its store in a throwaway directory; its transport records recipients and sends nothing.
+const pushDir = mkdtempSync(join(tmpdir(), "pi-agent-hub-web-push-"));
+const pushPath = join(pushDir, "web-push.json");
+const pushed = [];
+const pushSender = createPushSender({ path: pushPath, fetch: async (url) => { pushed.push(String(url)); return new Response(null, { status: 201 }); } });
 
 web = createWebServer({
   staticDir: join(repo, "web"),
@@ -241,6 +252,12 @@ web = createWebServer({
   },
   usage: () => world.usage,
   theme: () => world.theme ?? { css: "", key: "none" },
+  push: {
+    publicKey: () => pushSender.publicKey(),
+    async subscribe(subscription, mode) { if (world.pushFail) throw new Error(world.pushFail); await pushSender.subscribe(subscription, mode); },
+    unsubscribe: (endpoint) => pushSender.unsubscribe(endpoint),
+    status: (endpoint) => pushSender.status(endpoint),
+  },
 });
 // A slow usage read, as a large history makes one: the route aggregates synchronously, so the check delays the response.
 const serveUsage = web.server.listeners("request")[0];
@@ -8443,6 +8460,377 @@ check("turns: J and K step through prompts on a fine pointer, never while typing
   });
 });
 
+// ---- mobile-supervision-001: selective notifications ----
+
+/**
+ * A browser push stack the page reads as the real one: a registration, its push manager and a subscription with real
+ * P-256 keys, kept in localStorage so a reload finds it. `window.prompts` counts permission prompts; `window.permission`
+ * is what the prompt answers.
+ */
+async function fakePush(page, name, { permission = "granted" } = {}) {
+  const ecdh = createECDH("prime256v1");
+  ecdh.generateKeys();
+  const keys = { endpoint: `https://push.example.net/send/${name}`, p256dh: ecdh.getPublicKey().toString("base64url"), auth: randomBytes(16).toString("base64url") };
+  await page.addInitScript(({ keys, permission }) => {
+    if (!navigator.serviceWorker) return;
+    window.permission ??= permission;
+    window.prompts = 0;
+    window.subscribes = 0;
+    const subscription = () => localStorage.getItem("fake-sub") ? {
+      endpoint: keys.endpoint,
+      options: { applicationServerKey: Uint8Array.from(JSON.parse(localStorage.getItem("fake-sub"))).buffer },
+      toJSON: () => ({ endpoint: keys.endpoint, expirationTime: null, keys: { p256dh: keys.p256dh, auth: keys.auth } }),
+      unsubscribe: async () => { localStorage.removeItem("fake-sub"); return true; },
+    } : null;
+    const registration = {
+      pushManager: { getSubscription: async () => subscription(), subscribe: async (options) => { window.subscribes += 1; localStorage.setItem("fake-sub", JSON.stringify([...options.applicationServerKey])); return subscription(); } },
+      getNotifications: async () => [],
+    };
+    navigator.serviceWorker.register = async () => registration;
+    navigator.serviceWorker.getRegistration = async () => registration;
+    Object.defineProperty(navigator.serviceWorker, "ready", { get: () => Promise.resolve(registration) });
+    Object.defineProperty(Notification, "permission", { get: () => window.permission });
+    Notification.requestPermission = async () => { window.prompts += 1; return window.permission; };
+  }, { keys, permission });
+  return keys.endpoint;
+}
+
+const alertSheet = (page) => page.locator("dialog[open]");
+const alertRadio = (page, name) => alertSheet(page).getByRole("radio", { name: new RegExp(`^${name}`, "u") });
+async function openAlerts(page) {
+  await page.getByRole("button", { name: "Notifications" }).click();
+  await alertSheet(page).getByText("Notify this device").waitFor();
+  await alertSheet(page).locator(".alert-modes input:not([disabled])").first().waitFor();
+}
+async function checkedChoice(page) {
+  await alertSheet(page).locator(".alert-modes input:not([disabled])").first().waitFor();
+  return alertSheet(page).locator(".alert-modes input:checked").getAttribute("value");
+}
+const recipientsOf = async (kind) => {
+  pushed.length = 0;
+  await pushSender.notify({ title: "T", body: "B", tag: "t", url: "/#/" }, kind);
+  return pushed.map((url) => url.slice(url.lastIndexOf("/") + 1)).sort();
+};
+
+check("alerts: each device keeps its own choice of all, questions and blockers, or off, and reloads it", async (page) => {
+  reset([session("a")]);
+  // An older Hub's device: no choice stored, so it hears every request.
+  const legacy = createECDH("prime256v1");
+  legacy.generateKeys();
+  writeFileSync(pushPath, JSON.stringify({ version: 1, subscriptions: [{ endpoint: "https://push.example.net/send/legacy", p256dh: legacy.getPublicKey().toString("base64url"), auth: randomBytes(16).toString("base64url"), createdAt: 1 }] }));
+  const phoneEndpoint = await fakePush(page, "phone");
+  await open(page);
+  await openAlerts(page);
+  assert.equal(await checkedChoice(page), "off");
+  await alertRadio(page, "Questions and blockers").check();
+  await assertSoon(async () => assert.equal(await checkedChoice(page), "asks"));
+  assert.equal(await page.evaluate(() => window.prompts), 1, "one permission prompt for a new subscription");
+  assert.equal(await pushSender.status(phoneEndpoint), "asks");
+
+  await withPage(page, { viewport: { width: 1200, height: 820 } }, async (laptop) => {
+    await fakePush(laptop, "laptop");
+    await open(laptop);
+    await openAlerts(laptop);
+    await alertRadio(laptop, "All requests").check();
+    await assertSoon(async () => assert.equal(await checkedChoice(laptop), "all"));
+  });
+  assert.deepEqual(await recipientsOf("ready"), ["laptop", "legacy"]);
+  assert.deepEqual(await recipientsOf("question"), ["laptop", "legacy", "phone"]);
+  assert.deepEqual(await recipientsOf("blocked"), ["laptop", "legacy", "phone"]);
+
+  // Switching reuses the subscription: no prompt, no new subscribe, and nothing is sent by the switch itself.
+  pushed.length = 0;
+  await alertRadio(page, "All requests").check();
+  await assertSoon(async () => assert.equal(await checkedChoice(page), "all"));
+  assert.deepEqual(await page.evaluate(() => [window.prompts, window.subscribes]), [1, 1]);
+  assert.deepEqual(pushed, []);
+  await page.reload();
+  await openAlerts(page);
+  assert.equal(await checkedChoice(page), "all", "a reload reads the stored choice");
+  assert.equal(await page.evaluate(() => window.prompts), 0, "reading the choice never prompts");
+
+  // Off removes this device only.
+  await alertRadio(page, "Off").check();
+  await assertSoon(async () => assert.equal(await checkedChoice(page), "off"));
+  assert.equal(await pushSender.status(phoneEndpoint), "off");
+  assert.equal(await page.evaluate(() => localStorage.getItem("fake-sub")), null);
+  assert.deepEqual(await recipientsOf("question"), ["laptop", "legacy"]);
+  assert.equal(world.calls.filter((call) => call.startsWith("ack:")).length + world.opens.length, 0, "no read or open");
+});
+
+check("alerts: a failed change keeps the stored choice, a denied permission says so, and a device Hub lost recovers without a prompt", async (page) => {
+  reset([session("a")]);
+  const endpoint = await fakePush(page, "phone");
+  await open(page);
+  await openAlerts(page);
+  await alertRadio(page, "All requests").check();
+  await assertSoon(async () => assert.equal(await checkedChoice(page), "all"));
+  world.pushFail = "store is read only";
+  await alertRadio(page, "Questions and blockers").click();
+  await alertSheet(page).getByText("store is read only").waitFor();
+  assert.equal(await checkedChoice(page), "all", "a refused change is not shown as made");
+  assert.equal(await pushSender.status(endpoint), "all");
+  world.pushFail = undefined;
+
+  // Hub forgot this device (its file was deleted); the browser still holds the subscription.
+  rmSync(pushPath, { force: true });
+  await page.reload();
+  await openAlerts(page);
+  assert.equal(await checkedChoice(page), "off");
+  await alertSheet(page).getByText("Hub no longer has this device").waitFor();
+  await alertRadio(page, "Questions and blockers").check();
+  await assertSoon(async () => assert.equal(await checkedChoice(page), "asks"));
+  // Hub's keys went with the file, so the old subscription cannot deliver: it is replaced for the new key, without a prompt.
+  assert.deepEqual(await page.evaluate(() => [window.prompts, window.subscribes]), [0, 1], "a new subscription, no prompt");
+  const boundKey = Buffer.from(await page.evaluate(() => JSON.parse(localStorage.getItem("fake-sub")))).toString("base64url");
+  assert.equal(boundKey, await pushSender.publicKey(), "bound to Hub's current key");
+  assert.equal(await pushSender.status(endpoint), "asks");
+  // Closing while the redraw after a change reads the stored choice leaves the sheet closed.
+  await page.evaluate(() => { const real = window.fetch; window.fetch = (url, init) => String(url).endsWith("/api/push/status") ? new Promise((done) => setTimeout(() => done(real(url, init)), 600)) : real(url, init); });
+  await alertRadio(page, "All requests").click();
+  await assertSoon(async () => assert.equal(await pushSender.status(endpoint), "all"));
+  await page.keyboard.press("Escape");
+  await sheetGone(page);
+  await page.waitForTimeout(1_000);
+  assert.equal(await sheet(page).count(), 0, "a late status read does not reopen a closed sheet");
+
+  await withPage(page, { viewport: VIEWPORT, hasTouch: true }, async (denied) => {
+    await fakePush(denied, "denied", { permission: "denied" });
+    await open(denied);
+    await openAlerts(denied);
+    await alertSheet(denied).getByText(/blocked for Hub in this device's settings\. Allow them there/u).waitFor();
+    await alertRadio(denied, "All requests").click();
+    await alertSheet(denied).locator(".receipt.rejected", { hasText: "Notifications are blocked" }).waitFor();
+    assert.equal(await checkedChoice(denied), "off");
+    assert.equal(await pushSender.status("https://push.example.net/send/denied"), "off");
+  });
+});
+
+check("alerts: the choices are full-width radio rows on a phone and wide, and work from the keyboard", async (page) => {
+  reset([session("a")]);
+  await fakePush(page, "phone");
+  for (const viewport of [VIEWPORT, { width: 1200, height: 820 }]) {
+    await page.setViewportSize(viewport);
+    await open(page);
+    await openAlerts(page);
+    const rowsAt = await alertSheet(page).locator(".alert-modes .option").evaluateAll((all) => all.map((el) => el.getBoundingClientRect()).map((box) => [box.height, box.width]));
+    assert.equal(rowsAt.length, 3);
+    for (const [height, width] of rowsAt) assert.ok(height >= 44 && width >= rowsAt[0][1] - 1, `a full-width tap row at ${viewport.width}: ${rowsAt}`);
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `no sideways scroll at ${viewport.width}`);
+    await alertSheet(page).getByRole("button", { name: "Help" }).waitFor();
+    assert.doesNotMatch(await alertSheet(page).textContent(), /undefined|false|null/u, "no stray values in the sheet");
+    await page.keyboard.press("Escape");
+    await sheetGone(page);
+  }
+  await page.setViewportSize({ width: 1200, height: 820 });
+  await openAlerts(page);
+  await alertRadio(page, "Off").focus();
+  await page.keyboard.press("ArrowUp");
+  await assertSoon(async () => assert.equal(await checkedChoice(page), "asks"));
+  await assertSoon(async () => assert.equal(await page.evaluate(() => document.activeElement?.value), "asks"), 3_000);
+  // The focused choice shows the page's focus ring.
+  assert.notEqual(await page.evaluate(() => getComputedStyle(document.activeElement).outlineStyle), "none");
+});
+
+/** Deliver a notification tap to an open page, as the service worker does. */
+const tap = (page, url) => page.evaluate((url) => navigator.serviceWorker.dispatchEvent(new MessageEvent("message", { data: { url } })), url);
+const alertUrl = (id, piSessionId, requestId) => `/#/alert/${id}?${new URLSearchParams({ c: piSessionId, r: requestId })}`;
+const noWrites = () => assert.deepEqual([world.opens, world.calls.filter((call) => /^(ack|answer|send|open):/u.test(call))], [[], []], "a tap opens, reads and answers nothing");
+
+check("alert taps: an open page previews the exact request, from a sheet too, and Back returns", async (page) => {
+  reset([session("q1", { title: "First ask", status: "waiting", ...attention("question", "r1", "Which layout?") }),
+    session("b", { title: "Builder", status: "waiting", ...attention("blocked", "r2", "Need a key") }), session("a", { title: "Auth fix" })]);
+  await openSession(page, "a");
+  await reply(page).fill("half a thought");
+  await blurReply(page);
+  await tap(page, alertUrl("b", "pi-b", "r2"));
+  await page.locator(".preview-band .band-name", { hasText: "Builder" }).waitFor();
+  assert.equal(new URL(page.url()).hash, "#/preview/b");
+  await page.getByText("Need a key").first().waitFor();
+  noWrites();
+  // The preview's own Back returns to the chat it interrupted, without adding an entry.
+  const depth = await historyLength(page);
+  await page.locator(".preview-band .back").click();
+  await reply(page).waitFor();
+  assert.equal(new URL(page.url()).hash, "#/s/a");
+  assert.equal(await historyLength(page), depth);
+  assert.equal(await reply(page).inputValue(), "half a thought", "the draft stays");
+  // From the list with a sheet open: the sheet goes and does not come back.
+  await open(page);
+  await page.getByRole("button", { name: "Notifications" }).click();
+  await sheet(page).waitFor();
+  await tap(page, alertUrl("q1", "pi-q1", "r1"));
+  await page.locator(".preview-band .band-name", { hasText: "First ask" }).waitFor();
+  assert.equal(await sheet(page).count(), 0);
+  noWrites();
+  await page.goBack();
+  await page.waitForURL((url) => url.hash === "#/" || url.hash === "");
+  await page.waitForTimeout(200);
+  assert.equal(await sheet(page).count(), 0, "Back does not reopen the bell's sheet");
+  // Afterwards a row is the normal preview.
+  await rowOf(page, "Builder").locator(".row-main").click();
+  await page.waitForURL(/#\/preview\/b$/u);
+  noWrites();
+});
+
+check("alert taps: a replaced, answered or vanished request stays in the inbox and says why", async (page) => {
+  reset([session("q1", { title: "First ask", status: "waiting", ...attention("question", "r9", "Newer question") }),
+    session("d", { title: "Done one", status: "idle", ...attention("ready", "r3", "Shipped"), dismissedRequestId: "r3", acknowledgedAt: 20 }),
+    session("n", { title: "New convo", status: "waiting", piSessionId: "pi-n2", ...attention("question", "r4", "Again?") })]);
+  await open(page);
+  await rowOf(page, "First ask").waitFor();
+  const stays = async (url, note) => {
+    await tap(page, url);
+    await page.locator(".alert-note", { hasText: note }).waitFor();
+    assert.ok(["", "#/"].includes(new URL(page.url()).hash), `still on the list for ${url}`);
+    assert.equal(await page.locator(".preview-band").count(), 0);
+  };
+  await stays(alertUrl("q1", "pi-q1", "r1"), "replaced by a newer one");
+  await stays(alertUrl("d", "pi-d", "r3"), "answered or marked read");
+  await stays(alertUrl("n", "pi-n", "r4"), "conversation was replaced");
+  await stays(alertUrl("gone", "pi-gone", "r5"), "no longer in the inbox");
+  noWrites();
+  // The note goes with the next navigation.
+  await rowOf(page, "First ask").locator(".row-main").click();
+  await page.waitForURL(/#\/preview\/q1$/u);
+  assert.equal(await page.locator(".alert-note").count(), 0);
+});
+
+check("alert taps: a request replaced while its detail is read is not opened as the tapped one", async (page) => {
+  reset([session("q1", { title: "First ask", status: "waiting", ...attention("question", "r1", "Which layout?") })]);
+  await open(page);
+  await rowOf(page, "First ask").waitFor();
+  world.detailHold = true;
+  await tap(page, alertUrl("q1", "pi-q1", "r1"));
+  await assertSoon(() => assert.equal(world.detailHeld.length, 1));
+  change(() => { world.sessions = [session("q1", { title: "First ask", status: "waiting", ...attention("question", "r2", "Another question") })]; });
+  await page.getByText("Another question").first().waitFor();
+  world.detailHold = false;
+  releaseDetail(false);
+  await page.locator(".alert-note", { hasText: "replaced by a newer one" }).waitFor();
+  assert.equal(await page.locator(".preview-band").count(), 0);
+  noWrites();
+  // The replacement snapshot arrives while the old answer is still on its way: it is read again, and said gone.
+  reset([session("q1", { title: "First ask", status: "waiting", ...attention("question", "r1", "Which layout?") })]);
+  await open(page);
+  await rowOf(page, "First ask").waitFor();
+  world.detailHold = true;
+  await tap(page, alertUrl("q1", "pi-q1", "r1"));
+  await assertSoon(() => assert.equal(world.detailHeld.length, 1));
+  world.detailHold = false;
+  const oldAnswer = world.detailHeld;
+  world.detailHeld = [];
+  change(() => { world.sessions = [session("q1", { title: "First ask", status: "waiting", ...attention("question", "r2", "Another question") })]; });
+  await page.getByText("Another question").first().waitFor();
+  // The old answer, read before the change, still names r1.
+  world.sessions = [session("q1", { title: "First ask", status: "waiting", ...attention("question", "r1", "Which layout?") })];
+  world.detailHold = true;
+  for (const answer of oldAnswer) answer(false);
+  await assertSoon(() => assert.equal(world.detailHeld.length, 1));
+  world.detailHold = false;
+  world.sessions = [session("q1", { title: "First ask", status: "waiting", ...attention("question", "r2", "Another question") })];
+  releaseDetail(false);
+  await page.locator(".alert-note", { hasText: "replaced by a newer one" }).waitFor();
+  assert.equal(await page.locator(".preview-band").count(), 0);
+  noWrites();
+  // A sheet opened during the read: the preview waits for it to close and checks the request again then.
+  reset([session("q1", { title: "First ask", status: "waiting", ...attention("question", "r1", "Which layout?") })]);
+  await open(page);
+  await rowOf(page, "First ask").waitFor();
+  world.detailHold = true;
+  await tap(page, alertUrl("q1", "pi-q1", "r1"));
+  await assertSoon(() => assert.equal(world.detailHeld.length, 1));
+  await page.getByRole("button", { name: "Notifications" }).click();
+  await sheet(page).waitFor();
+  world.detailHold = false;
+  releaseDetail(false);
+  await page.locator(".preview-band .band-name", { hasText: "First ask" }).waitFor();
+  assert.equal(await sheet(page).count(), 0);
+  noWrites();
+});
+
+check("alert taps: a warm tap that outruns the event stream previews once the list shows the request; the preview's Back returns to the list", async (page) => {
+  reset([session("a", { title: "Auth fix" })]);
+  await open(page);
+  await page.locator(".fleet-row").first().waitFor();
+  // The request exists on the server, but this page's stream is silent, so its list does not show it yet.
+  stall();
+  try {
+    world.sessions = [session("a", { title: "Auth fix", status: "waiting", ...attention("question", "r1", "Which layout?") })];
+    await tap(page, alertUrl("a", "pi-a", "r1"));
+    await page.waitForTimeout(600);
+    assert.equal(await page.locator(".alert-note").count(), 0, "not called gone before the list catches up");
+    assert.equal(await page.locator(".preview-band").count(), 0);
+  } finally { resume(); }
+  await page.locator(".preview-band .band-name", { hasText: "Auth fix" }).waitFor({ timeout: 20_000 });
+  noWrites();
+  const before = await historyLength(page);
+  await page.locator(".preview-band .back").click();
+  await page.waitForURL((url) => url.hash === "#/" || url.hash === "");
+  assert.equal(await historyLength(page), before, "Back steps back rather than adding an entry");
+  await page.waitForTimeout(300);
+  assert.equal(await page.locator(".preview-band").count(), 0);
+});
+
+check("alert taps: a cold start waits for the first live snapshot, then previews; a later route drops the intent", async (page) => {
+  reset([session("q1", { title: "First ask", status: "waiting", ...attention("question", "r1", "Which layout?") }), session("a", { title: "Auth fix" })]);
+  stall();
+  try {
+    await open(page, alertUrl("q1", "pi-q1", "r1"));
+    await page.waitForTimeout(600);
+    assert.equal(new URL(page.url()).hash, "#/", "the alert address becomes the list at once");
+    assert.equal(await page.locator(".preview-band").count(), 0, "nothing opens before a snapshot");
+  } finally { resume(); }
+  await page.locator(".preview-band .band-name", { hasText: "First ask" }).waitFor({ timeout: 15_000 });
+  assert.equal(new URL(page.url()).hash, "#/preview/q1");
+  noWrites();
+  // Leaving before the snapshot lets the intent go.
+  stall();
+  try {
+    await open(page, alertUrl("q1", "pi-q1", "r1"));
+    await page.waitForTimeout(300);
+    await page.evaluate(() => { location.hash = "#/s/a"; });
+    await reply(page).waitFor();
+  } finally { resume(); }
+  await page.locator(".conn.on").waitFor({ timeout: 20_000 });
+  await page.waitForTimeout(500);
+  assert.equal(new URL(page.url()).hash, "#/s/a", "a late snapshot never steals the screen");
+});
+
+check("alert taps: the service worker keeps alert addresses, opens a cold window and messages a warm one", async () => {
+  const source = readFileSync(join(repo, "web/sw.js"), "utf8");
+  const run = (clients) => {
+    const handlers = {};
+    const log = [];
+    const self = {
+      addEventListener: (type, fn) => { handlers[type] = fn; },
+      skipWaiting() {},
+      registration: { showNotification: async (title, options) => { log.push(["show", title, options.data.url, options.tag]); } },
+      clients: {
+        claim: async () => {},
+        matchAll: async () => clients.map((name) => ({ focus: async () => { log.push(["focus", name]); }, postMessage: (data) => { log.push(["message", name, data.url]); } })),
+        openWindow: async (url) => { log.push(["open", url]); },
+      },
+    };
+    runInNewContext(source, { self, String });
+    const event = (extra) => { let wait; return [{ waitUntil: (promise) => { wait = promise; }, ...extra }, () => wait]; };
+    return {
+      log,
+      async push(message) { const [e, wait] = event({ data: { json: () => message } }); handlers.push(e); await wait(); },
+      async click(url) { const [e, wait] = event({ notification: { close: () => log.push(["close"]), data: { url } } }); handlers.notificationclick(e); await wait(); },
+    };
+  };
+  const url = "/#/alert/q1?c=pi-q1&r=r1";
+  const cold = run([]);
+  await cold.push({ title: "Ask", body: "Question · Which?", tag: "q1:r1", url });
+  await cold.push({ title: "Evil", url: "https://evil.example.com/" });
+  await cold.click(url);
+  assert.deepEqual(cold.log, [["show", "Ask", url, "q1:r1"], ["show", "Evil", "/", undefined], ["close"], ["open", url]]);
+  const warm = run(["tab"]);
+  await warm.click(url);
+  assert.deepEqual(warm.log, [["close"], ["focus", "tab"], ["message", "tab", url]]);
+});
+
 // ---- run ----
 
 const filter = process.argv[2];
@@ -8468,6 +8856,7 @@ for (const { name, fn } of checks) {
 }
 await browser.close();
 await web.close();
+rmSync(pushDir, { recursive: true, force: true });
 proxy.close();
 for (const pair of pairs) pair.client.destroy();
 console.log(failed ? `${failed} failed` : "all web checks passed");

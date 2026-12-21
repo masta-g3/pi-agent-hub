@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createECDH, createPublicKey, randomBytes, verify } from "node:crypto";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createPushSender, createRequestNotifier, encryptPushPayload, vapidAuthorization, type PushMessage } from "../src/web/push.js";
@@ -75,7 +75,7 @@ test("notify sends one encrypted push per device and drops a device the service 
     await assert.rejects(sender.subscribe({ ...phone, auth: "short" }), /Invalid/);
 
     const message: PushMessage = { title: "Ask", body: "Question · Which one?", tag: "ask:req-1", url: "/#/s/ask" };
-    const failures = await sender.notify(message);
+    const failures = await sender.notify(message, "question");
     assert.deepEqual(requests.map((request) => request.url).sort(), [broken.endpoint, laptop.endpoint, phone.endpoint].sort());
     assert.equal(requests[0]!.headers["Content-Encoding"], "aes128gcm");
     assert.match(requests[0]!.headers.Authorization!, /^vapid t=/u);
@@ -84,13 +84,66 @@ test("notify sends one encrypted push per device and drops a device the service 
 
     gone.add(laptop.endpoint);
     requests.length = 0;
-    await sender.notify(message);
-    await sender.notify(message);
+    await sender.notify(message, "question");
+    await sender.notify(message, "question");
     assert.equal(requests.filter((request) => request.url === laptop.endpoint).length, 1, "a gone device is removed");
     await sender.unsubscribe(phone.endpoint);
     requests.length = 0;
-    await sender.notify(message);
+    await sender.notify(message, "question");
     assert.deepEqual(requests.map((request) => request.url), [broken.endpoint]);
+  });
+});
+
+test("each device keeps its own alert choice: old devices get everything, restricted ones only questions and blockers", async () => {
+  await withStore(async (path) => {
+    const recipients: string[] = [];
+    const names = () => recipients.map((url) => url.slice(url.lastIndexOf("/") + 1)).sort();
+    const transport = async (url: string | URL | Request) => { recipients.push(String(url)); return new Response(null, { status: 201 }); };
+    const [legacy, odd, phone, laptop] = [device("legacy"), device("odd"), device("phone"), device("laptop")];
+    // A store an older Hub wrote has no choice; an unknown one reads as everything too.
+    await writeFile(path, JSON.stringify({ version: 1, subscriptions: [
+      { ...legacy, createdAt: 1 },
+      { ...odd, createdAt: 2, mode: "bogus" },
+    ] }));
+    const sender = createPushSender({ path, fetch: transport });
+    await sender.subscribe(phone, "asks");
+    await sender.subscribe(laptop);
+    assert.equal(await sender.status(legacy.endpoint), "all");
+    assert.equal(await sender.status(odd.endpoint), "all");
+    assert.equal(await sender.status(phone.endpoint), "asks");
+    assert.equal(await sender.status(laptop.endpoint), "all");
+    assert.equal(await sender.status("https://push.example.net/send/unknown"), "off");
+    await assert.rejects(sender.subscribe(phone, "loud" as never), /choice/u);
+
+    const sent = async (kind: "ready" | "question" | "blocked") => {
+      recipients.length = 0;
+      await sender.notify({ title: "T", body: "B", tag: "t", url: "/#/" }, kind);
+      return names();
+    };
+    assert.deepEqual(await sent("ready"), ["laptop", "legacy", "odd"]);
+    assert.deepEqual(await sent("question"), ["laptop", "legacy", "odd", "phone"]);
+    assert.deepEqual(await sent("blocked"), ["laptop", "legacy", "odd", "phone"]);
+
+    // Switching keeps the device's keys and sends nothing by itself.
+    recipients.length = 0;
+    await sender.subscribe(phone, "all");
+    await sender.subscribe(laptop, "asks");
+    assert.deepEqual(names(), []);
+    // A second process reading the same file sees the same choices.
+    const reopened = createPushSender({ path, fetch: transport });
+    assert.equal(await reopened.status(phone.endpoint), "all");
+    assert.equal(await reopened.status(laptop.endpoint), "asks");
+    recipients.length = 0;
+    await reopened.notify({ title: "T", body: "B", tag: "t", url: "/#/" }, "ready");
+    assert.deepEqual(names(), ["legacy", "odd", "phone"]);
+
+    // Off is unsubscribe: the device gets nothing and reads back as off.
+    await reopened.unsubscribe(laptop.endpoint);
+    assert.equal(await reopened.status(laptop.endpoint), "off");
+    assert.deepEqual(await sent("question"), ["legacy", "odd", "phone"]);
+    const store = JSON.parse(await readFile(path, "utf8"));
+    assert.deepEqual(store.subscriptions.map((entry: { endpoint: string; mode?: string }) => [entry.endpoint.slice(-6), entry.mode ?? null]),
+      [["legacy", null], ["nd/odd", "bogus"], ["/phone", "all"]]);
   });
 });
 
@@ -105,13 +158,14 @@ test("the device list keeps the 16 newest subscriptions", async () => {
 });
 
 function asking(id: string, requestId: string, overrides: Partial<RuntimeSession> = {}): RuntimeSession {
-  return managedSession(id, { title: id.toUpperCase(), status: "waiting",
+  return managedSession(id, { title: id.toUpperCase(), status: "waiting", piSessionId: `pi-${id}`,
     context: { version: 1, updatedAt: 10, attention: { requestId, kind: "question", text: `Question ${requestId}?` } }, ...overrides });
 }
 
 test("only a new request that the inbox shows is announced, once", () => {
   const sent: PushMessage[] = [];
-  const notifier = createRequestNotifier([asking("old", "req-0")], (message) => { sent.push(message); }, 1_000);
+  const kinds: string[] = [];
+  const notifier = createRequestNotifier([asking("old", "req-0")], (message, kind) => { sent.push(message); kinds.push(kind); }, 1_000);
   notifier.observe([asking("old", "req-0")], 2_000);
   assert.equal(sent.length, 0, "requests present at startup are not announced");
 
@@ -123,7 +177,8 @@ test("only a new request that the inbox shows is announced, once", () => {
     asking("read", "req-4", { status: "idle", acknowledgedAt: 20, dismissedRequestId: "req-4" }),
   ];
   notifier.observe(fleet, 3_000);
-  assert.equal(JSON.stringify(sent), JSON.stringify([{ title: "ASK", body: "Question · Question req-1?", tag: "ask:req-1", url: "/#/s/ask" }]));
+  // The tap names the exact session, conversation and request, so the page can tell a replacement apart.
+  assert.equal(JSON.stringify(sent), JSON.stringify([{ title: "ASK", body: "Question · Question req-1?", tag: "ask:req-1", url: "/#/alert/ask?c=pi-ask&r=req-1" }]));
   notifier.observe(fleet, 4_000);
   notifier.observe(fleet, 60_000);
   assert.equal(sent.length, 1);
@@ -132,5 +187,6 @@ test("only a new request that the inbox shows is announced, once", () => {
   const bodies = sent.map((message) => message.body);
   assert.equal(bodies.length, 2);
   assert.equal(bodies[1]!.startsWith("Ready · xxx"), true);
+  assert.deepEqual(kinds, ["question", "ready"]);
   assert.equal([...bodies[1]!].length <= 250, true);
 });

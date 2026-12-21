@@ -156,6 +156,8 @@ const rows = () => [...state.snapshot?.tiers.flatMap((tier) => tier.sessions) ??
 const archivedNow = (id) => Boolean(state.snapshot?.archived?.some((row) => row.id === id));
 const CHAT_ROUTE = /^#\/s\/([a-zA-Z0-9_-]+)(?:\/a\/([a-zA-Z0-9_-]+))?$/;
 const PREVIEW_ROUTE = /^#\/preview\/([a-zA-Z0-9_-]+)$/;
+/** A notification tap (src/web/push.ts): the session, its conversation `c` and the request `r` the alert was about. */
+const ALERT_ROUTE = /^#\/alert\/([a-zA-Z0-9_-]+)\?(.*)$/;
 /** Inbox parent rows select a bounded preview. Board and direct conversation links keep `#/s/`. */
 function previewHref(id) { return `#/preview/${id}`; }
 /** The selected parent. A subagent's view keeps its parent here, so the list and every parent path stay on the parent. */
@@ -295,6 +297,7 @@ function connect() {
     }
     if (reset) onRoute();
     showSnapshot(readDetail);
+    void resolveAlert();
   });
   // A quiet fleet sends no snapshot, so a theme that failed to load is asked for again here.
   events.addEventListener("ping", () => { state.lastEventAt = Date.now(); syncLook(state.snapshot?.look); });
@@ -1349,13 +1352,13 @@ function stampOpen(id) {
 }
 
 /** Select an Inbox preview. This is a read only navigation until the reader acts. */
-function openPreview(id) {
-  if (afterSheet(() => openPreview(id))) return;
+function openPreview(id, read, replace = false) {
+  if (afterSheet(() => openPreview(id, read, replace))) return;
   if (id === previewRoute()) return;
   const href = previewHref(id);
   const row = rows().find((session) => session.id === id);
-  const seed = row && state.paneDetail?.binding === paneBinding(row) ? { id, data: state.paneDetail.data } : undefined;
-  if (route()) history.replaceState(history.state, "", href);
+  const seed = read ? { id, data: read } : row && state.paneDetail?.binding === paneBinding(row) ? { id, data: state.paneDetail.data } : undefined;
+  if (route() || replace) history.replaceState(history.state, "", href);
   else history.pushState(entryFrom(), "", href);
   onRoute(seed);
 }
@@ -1444,7 +1447,9 @@ function syncListView(root) {
   const list = root.hubParts.get("list").el;
   const sections = listSections();
   const empty = !snapshot ? "Loading sessions…" : filtering() && !sections.length ? "No matches" : !snapshot.tiers.length ? "No active sessions." : undefined;
-  const parts = [["empty", empty, empty && (() => h("p", { class: "empty" }, empty))]];
+  const note = state.alertNote;
+  const parts = [["alert-note", note ?? "", note && (() => h("p", { class: "notice alert-note", role: "status" }, note))],
+    ["empty", empty, empty && (() => h("p", { class: "empty" }, empty))]];
   const groups = [];
   const sep = () => [" ", h("span", { class: "sep", "aria-hidden": "true" }, "·"), " "];
   for (const tier of sections) {
@@ -4102,6 +4107,10 @@ function openListHref(href) {
 }
 
 function onRoute(seed) {
+  // A notification tap becomes the list plus a one-time intent; any other route lets a waiting intent go.
+  const alerted = takeAlert();
+  if (!alerted) alertIntent = undefined;
+  state.alertNote = undefined;
   viewGeneration += 1;
   paneDetailToken += 1;
   state.paneDetail = undefined;
@@ -4132,6 +4141,7 @@ function onRoute(seed) {
   if (kept && !kept.chat?.following) window.scrollTo(0, kept.y);
   if (id) void loadDetail();
   if (pageView() === "usage") void loadUsage();
+  if (alerted) void resolveAlert();
 }
 
 // ---- notifications ----
@@ -4153,21 +4163,45 @@ async function postPush(path, body) {
   if (!response.ok) throw new Error((await response.json().catch(() => ({}))).error ?? `HTTP ${response.status}`);
 }
 
-async function enablePush() {
-  // iOS only accepts the permission request directly inside the tap, so it comes before any other await.
-  if (await Notification.requestPermission() !== "granted") throw new Error("Notifications are blocked for Hub in this device's settings");
-  const registration = await navigator.serviceWorker.register("/sw.js");
-  await navigator.serviceWorker.ready;
-  const { key } = await getJson("/api/push/key");
-  const subscription = await registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBytes(key) });
-  await postPush("/api/push/subscribe", subscription.toJSON());
+/**
+ * This device's alert choice as Hub stored it: `all`, `asks` (questions and blockers) or `off`. A browser subscription
+ * Hub no longer has reads as off with `lost`, and choosing again registers that same subscription without a prompt.
+ */
+async function alertChoice() {
+  const subscription = await pushSubscription();
+  if (!subscription) return { mode: "off" };
+  const response = await fetch("/api/push/status", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ endpoint: subscription.endpoint }) });
+  if (!response.ok) throw new Error((await response.json().catch(() => ({}))).error ?? `HTTP ${response.status}`);
+  const { mode } = await response.json();
+  return mode === "off" ? { mode, lost: true } : { mode };
 }
 
-async function disablePush() {
-  const subscription = await pushSubscription();
-  if (!subscription) return;
-  await postPush("/api/push/unsubscribe", { endpoint: subscription.endpoint });
-  await subscription.unsubscribe();
+/**
+ * Store a choice for this device. `permission` is the prompt the tap started: iOS accepts the request only directly
+ * inside the tap, so the caller asks before any await, and only when the browser has no subscription. Off removes Hub's
+ * record first, so a failed write leaves the device as it was.
+ */
+async function setAlertChoice(mode, permission) {
+  if (mode === "off") {
+    const subscription = await pushSubscription();
+    if (!subscription) return;
+    await postPush("/api/push/unsubscribe", { endpoint: subscription.endpoint });
+    await subscription.unsubscribe();
+    return;
+  }
+  if (permission && await permission !== "granted") throw new Error("Notifications are blocked for Hub in this device's settings");
+  const registration = await navigator.serviceWorker.register("/sw.js");
+  await navigator.serviceWorker.ready;
+  const key = keyBytes((await getJson("/api/push/key")).key);
+  let subscription = await registration.pushManager.getSubscription();
+  // A subscription made for keys Hub no longer has (its file was deleted) cannot deliver: replace it, without a prompt.
+  const bound = subscription?.options?.applicationServerKey;
+  if (subscription && !(bound && key.length === bound.byteLength && new Uint8Array(bound).every((byte, at) => byte === key[at]))) {
+    await subscription.unsubscribe();
+    subscription = undefined;
+  }
+  subscription ??= await registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
+  await postPush("/api/push/subscribe", { ...subscription.toJSON(), mode });
 }
 
 let sheetToken = 0;
@@ -4480,6 +4514,14 @@ async function openNewSession() {
   draw();
 }
 
+const ALERT_CHOICES = [
+  ["all", "All requests", "Questions, blockers and ready handoffs"],
+  ["asks", "Questions and blockers", "Not when an agent is ready for you"],
+  ["off", "Off", "No notifications on this device"],
+];
+/** One change at a time: a second tap waits for the first, and the sheet shows only what Hub confirmed. */
+let alertChange = Promise.resolve();
+
 async function renderSettings(message) {
   const close = closeButton();
   const supported = "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
@@ -4492,14 +4534,36 @@ async function renderSettings(message) {
           h("ol", { class: "steps" }, h("li", {}, "Tap the Share button in Safari."), h("li", {}, "Choose Add to Home Screen."), h("li", {}, "Open Hub from the Home Screen and come back here.")))
       : h("p", { class: "notice" }, "This browser cannot receive notifications from Hub."));
   } else {
-    const on = Boolean(await pushSubscription());
+    let choice;
+    // A sheet closed or replaced during the read stays that way.
+    const token = sheetToken;
+    try { choice = await alertChoice(); }
+    catch (error) { message ??= `Could not read this device's choice · ${error.message}`; }
+    if (token !== sheetToken) return;
+    const subscribed = Boolean(choice?.mode !== "off" || choice?.lost);
+    const choose = (mode) => {
+      if (!choice || mode === choice.mode) return;
+      for (const input of sheet.querySelectorAll(".alert-modes input")) input.disabled = true;
+      // Asked inside the tap, before any await; a device that already has a subscription is not asked again.
+      const permission = mode !== "off" && !subscribed ? Notification.requestPermission() : undefined;
+      const change = alertChange.then(() => setAlertChoice(mode, permission));
+      alertChange = change.catch(() => {});
+      // Redrawn from what Hub stored, so a failed change never shows as made. A sheet closed meanwhile stays closed.
+      const redraw = async (text) => {
+        if (!settings.open || settings.getAttribute("aria-label") !== "Notifications") { if (text) showStatus(text); return; }
+        await renderSettings(text);
+        // The tapped or arrowed choice was replaced: keyboard focus returns to the stored one.
+        settings.querySelector(".alert-modes input:checked")?.focus();
+      };
+      change.then(() => redraw(), (error) => redraw(error.message));
+    };
     sheet.append(
-      h("p", { class: "notice" }, on ? "This device gets a notification when an agent asks, hands off or is blocked." : "Get a notification when an agent asks, hands off or is blocked."),
-      h("button", { class: `btn${on ? "" : " primary"}`, type: "button", onclick: async (event) => {
-        event.target.disabled = true;
-        try { await (on ? disablePush() : enablePush()); await renderSettings(); }
-        catch (error) { await renderSettings(error.message); }
-      } }, on ? "Turn off notifications" : "Turn on notifications"));
+      h("p", { class: "notice" }, "Each device keeps its own choice. The inbox shows every request either way."),
+      h("div", { class: "alert-modes", role: "radiogroup", "aria-label": "Notify this device about" }, ALERT_CHOICES.map(([mode, label, description]) => h("label", { class: "option" },
+        h("input", { type: "radio", name: "alert-mode", value: mode, checked: choice?.mode === mode, disabled: !choice, onchange: () => choose(mode) }),
+        h("span", {}, h("span", { class: "option-label" }, label), h("div", { class: "option-desc" }, description))))),
+      ...[choice?.lost && h("p", { class: "notice" }, "Hub no longer has this device. Choose again to restore notifications."),
+        Notification.permission === "denied" && h("p", { class: "notice" }, "Notifications are blocked for Hub in this device's settings. Allow them there, then choose again.")].filter(Boolean));
   }
   if (message) sheet.append(h("p", { class: "receipt rejected", role: "status" }, message));
   // The list band's menu: Help is reachable without a keyboard.
@@ -4507,9 +4571,70 @@ async function renderSettings(message) {
   openSheet("Notifications", () => sheet);
 }
 
+/** The request a notification tap names, until it is previewed, found gone, or the reader goes elsewhere. */
+let alertIntent;
+
+/** Turn an alert route into the list plus an intent. The route itself never stays in history. */
+function takeAlert() {
+  const match = ALERT_ROUTE.exec(location.hash);
+  if (!match) return false;
+  const params = new URLSearchParams(match[2]);
+  alertIntent = { id: match[1], piSessionId: params.get("c") ?? "", requestId: params.get("r") ?? "" };
+  history.replaceState(history.state, "", "#/");
+  return true;
+}
+
+/** Why a tapped request is not previewed: said in the list, which stays where it is. */
+function alertGone(row, intent) {
+  alertIntent = undefined;
+  state.alertNote = !row ? "That session is no longer in the inbox."
+    : (row.piSessionId ?? "") !== intent.piSessionId ? "That session's conversation was replaced, so its request is gone."
+    : row.attention?.requestId && !spentRequest(row) ? "That request was replaced by a newer one. It is in the list."
+    : "That request was answered or marked read.";
+  render();
+}
+
+/**
+ * Preview the tapped request only while it is the one open. It waits for a live snapshot, binds through a fresh bounded
+ * detail read (never a cached one), and renders only once the live list shows the same request. While the list lags,
+ * each new snapshot reads again, so only a fresh read, never snapshot timing, says the request is gone. A sheet open
+ * meanwhile closes first. It opens, reads or acknowledges nothing else.
+ */
+async function resolveAlert() {
+  const intent = alertIntent;
+  if (!intent || intent.reading || !state.snapshot || state.stale) return;
+  const current = (row) => Boolean(row) && (row.piSessionId ?? "") === intent.piSessionId && row.attention?.requestId === intent.requestId && !spentRequest(row);
+  intent.reading = true;
+  const seen = state.snapshotAt;
+  let data;
+  try { data = await getJson(`/api/sessions/${intent.id}?conversation=0`); }
+  catch (error) {
+    if (alertIntent !== intent) return;
+    if (error.status === 404) { alertGone(undefined, intent); return; }
+    alertIntent = undefined;
+    state.alertNote = `Could not load that request · ${error.message}`;
+    render();
+    return;
+  } finally { intent.reading = false; }
+  if (alertIntent !== intent) return;
+  if (!current(data.session)) { alertGone(data.session, intent); return; }
+  // The list and the read disagree. A snapshot that came during the read may be the newer one: read again now.
+  // Otherwise the list lags, and the next snapshot reads again.
+  if (!current(rows().find((row) => row.id === intent.id))) { if (state.snapshotAt !== seen) void resolveAlert(); return; }
+  // A sheet opened during the read: decide again, with a fresh read, once it has closed.
+  if (afterSheet(() => resolveAlert())) return;
+  alertIntent = undefined;
+  // The preview takes the alert's own entry, so Back returns to the screen the tap left.
+  openPreview(intent.id, data, true);
+}
+
 navigator.serviceWorker?.addEventListener("message", (event) => {
   // A tap on a notification: any open sheet and its entry go first.
-  if (typeof event.data?.url === "string" && event.data.url.startsWith("/#/")) { const hash = event.data.url.slice(2); leaveSheet(() => { location.hash = hash; }); }
+  if (typeof event.data?.url === "string" && event.data.url.startsWith("/#/")) {
+    const hash = event.data.url.slice(1);
+    // Marked as opened from the screen it interrupts, so the preview's Back steps back to it instead of adding an entry.
+    leaveSheet(() => { history.pushState(entryFrom(), "", hash); onRoute(); });
+  }
 });
 
 /**
@@ -4618,6 +4743,7 @@ document.addEventListener("visibilitychange", () => {
     unshown = undefined;
     if (reset) onRoute();
     showSnapshot(false);
+    void resolveAlert();
   }
   // Returning to the app: do not wait for the stale timer to notice a stream that died in the background.
   // A new stream's first snapshot closes spent notifications; a live stream's snapshot is current.
