@@ -966,6 +966,31 @@ check("preview desktop holds the selected request, shows bounded context and nev
   assert.deepEqual(world.opens, []);
 });
 
+check("preview uses one outcome for a run, a ticket and a regular session", async (page) => {
+  const progress = { goal: "Compare the artwork", done: "Old result", next: "Old prediction", updatedAt: 1 };
+  const context = { version: 1, updatedAt: 1, progress, ticket: { id: "art-039", subtitle: "Capture the baseline" } };
+  const run = { ticketIds: ["art-039", "art-040", "art-041"], goal: "Choose a direction for the pilot" };
+  reset([session("a", { title: "Map Art Epic", group: "map", context, orchestration: run })]);
+  await open(page, "/#/preview/a");
+  const pane = page.locator("#app");
+  await pane.locator(".preview-summary").waitFor();
+  assert.match(await pane.locator(".preview-identity").textContent(), /3 tickets/);
+  assert.doesNotMatch(await pane.innerText(), /art-039|Capture the baseline|Old result|Old prediction|Compare the artwork/);
+  const outcome = async (text) => assertSoon(async () => {
+    assert.equal((await pane.innerText()).split(text).length, 2);
+  });
+  await outcome(run.goal);
+  change(() => { world.sessions[0].orchestration = { ticketIds: ["art-040"], goal: "Build the pilot" }; });
+  await outcome("Build the pilot");
+  assert.match(await pane.locator(".preview-identity").textContent(), /1 ticket\b/);
+  change(() => { delete world.sessions[0].orchestration; });
+  await outcome(context.ticket.subtitle);
+  assert.match(await pane.locator(".preview-identity").textContent(), /art-039/);
+  change(() => { world.sessions[0].context = { version: 1, updatedAt: 2, progress }; });
+  await outcome(progress.goal);
+  assert.deepEqual(world.opens, []);
+});
+
 check("preview phone keeps the reading position through a failed bridge poll and recovery", async (page) => {
   reset([session("a")]);
   const message = "Long paragraph for the phone reader.\n\n".repeat(80);

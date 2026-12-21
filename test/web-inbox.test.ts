@@ -391,6 +391,20 @@ test("the card carries the dashboard card's fields, bounded, windowed and withou
   assert.equal(inboxDetail([parent, ...kids], "kid1", NOW), undefined);
 });
 
+test("an orchestrator without a published goal never borrows its last planning ticket or earlier progress", () => {
+  const parent = session("s", { orchestration: { ticketIds: ["art-039", "art-040"] },
+    context: { version: 1, updatedAt: 1, ticket: { id: "art-039", subtitle: "Make a gallery" },
+      progress: { goal: "Old task", next: "Choose materials", done: "Drew a map", updatedAt: 1 } } });
+  const detail = inboxDetail([parent], parent.id, 10)!;
+  assert.equal(detail.session.ticketCount, 2);
+  assert.equal(detail.session.ticketId, undefined);
+  assert.equal(detail.session.subtitle, undefined);
+  assert.equal(detail.session.line, undefined);
+  assert.equal(detail.card.goal, undefined);
+  assert.equal(detail.card.done, undefined);
+  assert.equal(detail.card.next, undefined);
+});
+
 test("the card names no goal under ticket copy and no live tool for a stopped session", () => {
   const card = inboxDetail([session("s", { status: "stopped", context: { version: 1, updatedAt: 1, ticket: { id: "t-1", subtitle: "Sub" }, progress: { goal: "Goal", updatedAt: 1 } },
     activity: { current: { tool: "bash", at: NOW } } })], "s", NOW)!.card;

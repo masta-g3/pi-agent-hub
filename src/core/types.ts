@@ -76,9 +76,10 @@ export interface WorkflowLens {
   run?: WorkflowLensRun;
 }
 
-/** The ticket ids of an orchestration run a producer publishes, independent of its workflow position. */
+/** The run's scope, independent of the parent's current workflow position or linked ticket. */
 export interface SessionOrchestration {
   ticketIds: string[];
+  goal?: string;
 }
 
 export interface WorkflowActivityDisplay {

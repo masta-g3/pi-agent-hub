@@ -89,6 +89,7 @@ export interface InboxSession {
   /** The dashboard's title markers: the worktree's state (`⎇`, `⇡` awaiting merge, `⚠` check), an orchestrator's `⊛`, `⧉N` repositories (only above one), and `new`. */
   worktree?: WorktreeKind;
   orchestrator?: true;
+  ticketCount?: number;
   repoCount?: number;
   unopened?: true;
   runningSubagents: number;
@@ -340,10 +341,13 @@ function searchTerms(row: RuntimeSession): string[] {
   return [...new Set(searchableValues(row).flatMap((value) => boundedText(value, SEARCH_CHARS) ?? []))];
 }
 
-/** The ticket copy the dashboard shows (`ticketDisplay()`): none for another ticket than the workflow's. */
-function ticketCopyOf(row: RuntimeSession): string | undefined {
+/** A run owns its outcome. The parent's last planning ticket and prior progress don't describe it. */
+function sessionCopy(row: RuntimeSession) {
+  if (row.kind !== "subagent" && row.orchestration) {
+    return { subtitle: row.orchestration.goal, ticketCount: row.orchestration.ticketIds.length };
+  }
   const ticket = ticketDisplay(row);
-  return ticket.ticketSubtitle ?? ticket.ticketDescription;
+  return { ticketId: ticket.ticketId, subtitle: ticket.ticketSubtitle ?? ticket.ticketDescription, progress: row.context?.progress };
 }
 
 /** A lens run, shown only without a positioned stepper. */
@@ -370,9 +374,8 @@ function stepperOf(row: RuntimeSession, cells: number, form: "full" | "compact" 
 }
 
 /** The row's status line: the dashboard's pick (`rowLead`), in the web's own bounds; the page words it by its kind. */
-function statusLine(row: RuntimeSession, descendants: readonly RuntimeSession[], attention: ReturnType<typeof visibleAttention>, now: number): InboxSession["line"] {
+function statusLine(row: RuntimeSession, descendants: readonly RuntimeSession[], attention: ReturnType<typeof visibleAttention>, now: number, { subtitle, progress }: ReturnType<typeof sessionCopy>): InboxSession["line"] {
   const child = descendants.filter(running).sort(byCreation)[0];
-  const ticketCopy = ticketCopyOf(row);
   const silentSince = row.statusEvidence?.reason === "heartbeat-stale" ? row.statusEvidence.heartbeat.updatedAt : undefined;
   const lead = rowLead({
     attention,
@@ -382,11 +385,11 @@ function statusLine(row: RuntimeSession, descendants: readonly RuntimeSession[],
     activity: row.activity,
     stepper: Boolean(workflowStepper(row.workflow) || lensRun(row)),
     doing: (row.workflow?.lens ?? row.lens)?.doing,
-    next: row.context?.progress?.next,
+    next: progress?.next,
     child: child && { agentName: child.agentName ?? "subagent", ...(child.taskPreview?.trim() ? { taskPreview: child.taskPreview } : {}) },
-    done: row.context?.progress?.done,
+    done: progress?.done,
     said: row.context?.attention,
-    task: ticketCopy ?? row.context?.progress?.goal,
+    task: subtitle ?? progress?.goal,
   });
   // The row draws its `stepper` in this line's place.
   if (!lead || lead.kind === "stepper") return undefined;
@@ -439,17 +442,16 @@ export function inboxChild(sessions: RuntimeSession[], parentId: string, childId
 function inboxCard(row: RuntimeSession, descendants: readonly RuntimeSession[], section: SessionSection, now: number): InboxCard {
   const text = (value: string | undefined, limit = CARD_CHARS) => boundedText(value, limit);
   const lens = row.workflow?.lens ?? row.lens;
-  const progress = row.context?.progress;
+  const { subtitle, progress } = sessionCopy(row);
   const action = (tool: string, detail: string | undefined) => text(`${tool}${detail ? ` ${detail}` : ""}`)!;
   const branch = row.worktreeBranch ?? row.worktreeLifecycle?.repositories?.find((item) => item.role === "primary" && item.state !== "cleaned")?.branch;
-  const ticketCopy = ticketCopyOf(row);
   const stepper = stepperOf(row, CARD_STEPPER_CELLS, "full");
   const lastOutcome = row.context?.attention?.kind === "ready" ? text(outcomeHeadline(row.context.attention)) : undefined;
   return {
     section,
     ...(lastOutcome ? { lastOutcome } : {}),
     // A subagent's goal is the task its parent gave it.
-    ...(ticketCopy ? {} : optional("goal", progress?.goal ?? (row.kind === "subagent" ? row.taskPreview : undefined), CARD_CHARS)),
+    ...(subtitle ? {} : optional("goal", progress?.goal ?? (row.kind === "subagent" ? row.taskPreview : undefined), CARD_CHARS)),
     // As the board's recap: the producer's activity when its lens says nothing.
     ...optional("doing", lens?.doing || activityLabel(row.workflow?.activity), CARD_CHARS),
     ...optional("done", progress?.done, CARD_CHARS),
@@ -502,8 +504,10 @@ function inboxSession(row: RuntimeSession, descendants: readonly RuntimeSession[
   const text = attention && boundedText(attention.text, TEXT_CHARS);
   const step = row.workflow?.steps[row.workflow.activeIndex];
   const action = row.activity?.current;
+  const copy = sessionCopy(row);
+  const { ticketId, subtitle, ticketCount } = copy;
   const lensProgress = (row.workflow?.lens ?? row.lens)?.progress;
-  const line = statusLine(row, descendants, attention, now);
+  const line = statusLine(row, descendants, attention, now, copy);
   // A request or a fault takes the status line, as on the dashboard; otherwise a stepper leads it.
   const stepper = line ? undefined : stepperOf(row, ROW_STEPPER_CELLS, "compact");
   const boardStepper = stepper && onBoard ? stepperOf(row, BOARD_STEPPER_CELLS, "board") : undefined;
@@ -519,8 +523,8 @@ function inboxSession(row: RuntimeSession, descendants: readonly RuntimeSession[
     group: boundedText(row.group, TITLE_CHARS) ?? "",
     status: row.status,
     ...(ageFrom === undefined ? {} : { age: ageLabel(Math.max(0, now - ageFrom), "now") }),
-    ...optional("ticketId", ticketDisplay(row).ticketId, TITLE_CHARS),
-    ...optional("subtitle", ticketCopyOf(row), 240),
+    ...optional("ticketId", ticketId, TITLE_CHARS),
+    ...optional("subtitle", subtitle, 240),
     // The producer's label names the step; the id only stands in when there is no short either.
     ...optional("step", step?.label ?? (step?.short ? undefined : step?.id), TITLE_CHARS),
     ...optional("stepShort", step?.short, 16),
@@ -562,7 +566,7 @@ function inboxSession(row: RuntimeSession, descendants: readonly RuntimeSession[
     } } : {}),
     ...(repo ? { repo } : {}),
     ...(row.kind !== "subagent" && worktreeKind(row) ? { worktree: worktreeKind(row) } : {}),
-    ...(row.kind !== "subagent" && row.orchestration?.ticketIds.length ? { orchestrator: true as const } : {}),
+    ...(ticketCount ? { orchestrator: true as const, ticketCount } : {}),
     ...(row.kind !== "subagent" ? repoCountOf(row) : {}),
     ...(isUnopened(row, projection.allRows, projection.allTree) ? { unopened: true as const } : {}),
     runningSubagents: descendants.filter(running).length,

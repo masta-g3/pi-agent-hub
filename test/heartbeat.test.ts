@@ -466,7 +466,11 @@ test("heartbeat orchestration is validated apart from the workflow and lens", ()
   const now = 10_000;
   const lens = parseWorkflowEntry(ORCHESTRATION_TICKET_ENTRY)!.lens;
   const beat = (orchestration: unknown) => parseHeartbeat({ ...core, state: "running", stateSince: now, updatedAt: now, lens, orchestration }, "api")!;
-  assert.deepEqual(beat({ ticketIds: ["web-002"] }).orchestration, { ticketIds: ["web-002"] });
+  const run = parseEntryOrchestration({ orchestration: { tickets: [{ id: "web-002" }], goal: "Choose a direction" } });
+  assert.deepEqual(beat(run).orchestration, { ticketIds: ["web-002"], goal: "Choose a direction" });
+  for (const goal of [undefined, 7, " ", "x".repeat(121)]) {
+    assert.deepEqual(beat({ ticketIds: ["web-002"], goal }).orchestration, { ticketIds: ["web-002"] });
+  }
   for (const bad of [{ ticketIds: [] }, { ticketIds: ["web-002", "web-002"] }, { ticketIds: ["bad"] }, { tickets: [{ id: "web-002" }] }, "web-002"]) {
     const parsed = beat(bad);
     assert.equal(parsed.orchestration, undefined, JSON.stringify(bad));

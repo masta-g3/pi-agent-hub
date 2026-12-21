@@ -2991,10 +2991,10 @@ function listWindow(list, all) {
  * The summary's fields, each fact once: the readout owns state, step place, tasks, context and model, and the
  * conversation owns the request and the latest message, so none of those show here. A label never shows without a value.
  */
-function cardBody(live, card, memo, showSubs, details, { request, thinking, quiet }) {
+function cardBody(live, card, memo, showSubs, details, { request, thinking, quiet, preview = false }) {
   const field = (label, ...value) => h("div", { class: "card-field" }, h("span", { class: "card-label" }, label), h("div", { class: "card-value" }, ...value));
   const fields = [];
-  if (card.goal) fields.push(field("Goal", card.goal));
+  if (!preview && card.goal) fields.push(field("Goal", card.goal));
   // The nodes inside the current step, under its name; the readout owns the place among the steps.
   if (card.stepper) fields.push(h("div", { class: "card-field" }, h("span", { class: "card-label step-name" }, card.stepper.label), h("div", { class: "card-value" }, stepperNodes(card.stepper, "full"))));
   if (card.doing) fields.push(field("Doing", h("strong", {}, card.doing)));
@@ -3066,7 +3066,7 @@ function cardBody(live, card, memo, showSubs, details, { request, thinking, quie
   }
   const reported = fields.some((node) => !hubOwned.has(node));
   const lifecycle = card.section === "archived" ? `Archived${live.closure ? ` · ${CLOSURE_LABELS[live.closure]}` : ""}` : card.section === "backlog" ? "Backlog" : undefined;
-  const context = [live.ticketId, live.subtitle].filter(Boolean).join(" · ");
+  const context = preview ? "" : [live.ticketId, live.subtitle].filter(Boolean).join(" · ");
   return [
     lifecycle && h("p", { class: "card-lifecycle muted" }, lifecycle),
     context && h("p", { class: "card-context" }, context),
@@ -3819,7 +3819,9 @@ function syncPreview(root, session, data, { passive = false, error } = {}) {
   const asking = interaction?.canAnswer && interaction.pending.length && !spentRequest(session);
   const resting = session.status === "idle" || session.status === "waiting";
   const headline = asking ? undefined : attention?.title ?? attention?.text ?? (resting && !attention ? card?.lastOutcome : undefined);
-  const identity = [...new Set([session.group, session.repo?.label, session.ticketId].filter(Boolean))].join(" · ");
+  const scope = session.ticketCount ? `${session.ticketCount} ${session.ticketCount === 1 ? "ticket" : "tickets"}` : session.ticketId;
+  const identity = [...new Set([session.group, session.repo?.label, scope].filter(Boolean))].join(" · ");
+  const outcome = session.subtitle ?? card?.goal;
   const request = data && requestBlock(session, interaction, card, { canRead: session.unread, blocked, preview: true });
   const hold = () => { if (passive) holdPane(session); };
   const otherRequests = requestsAfter(session.id);
@@ -3846,16 +3848,17 @@ function syncPreview(root, session, data, { passive = false, error } = {}) {
   const memo = cardMemo(session.id);
   const summary = () => cardBody(session, card, memo, undefined, data.details, {
     request: interaction?.pending?.length ? "question" : attention?.kind,
-    thinking: !card.now && isLive(session), quiet: !headline && !interaction?.lastMessage && !session.closure,
+    preview: true, thinking: !card.now && isLive(session), quiet: !outcome && !headline && !interaction?.lastMessage && !session.closure,
   });
   sync(body, [
+    ["outcome", outcome ?? "", outcome && (() => h("p", { class: "card-context preview-copy" }, outcome))],
     ["headline", headline ?? "", headline && (() => h("h2", { class: "preview-headline" }, headline))],
     ["request-text", attention?.text ?? "", !asking && attention?.text && attention.text !== headline && (() => h("p", { class: "pre preview-copy" }, attention.text))],
     ["recommendation", attention?.recommendation ?? "", attention?.recommendation && (() => h("p", { class: "pre preview-copy" }, attention.recommendation))],
     artifactPart(session, true),
     ["request", request?.parts.length ? request.tone : "", request?.parts.length && (() => h("section", { class: `block ${request.tone}` }))],
     ["message", message ?? "", showMessage && (() => h("section", { class: "preview-message" }, h("p", { class: "label" }, "Latest message"), h("p", { class: "pre preview-copy" }, message)))],
-    ["summary", JSON.stringify([card, session.status, session.closure, session.steps, session.subtitle, session.ticketId, memo, data?.details, headline, asking]), card && (() => h("section", { class: "preview-summary" }, summary()))],
+    ["summary", JSON.stringify([card, session.status, session.closure, session.steps, outcome, session.orchestrator, memo, data?.details, headline, asking]), card && (() => h("section", { class: "preview-summary" }, summary()))],
     ["error", error ?? "", error && (() => h("p", { class: "notice" }, error))],
     ["loading", String(Boolean(!data && !error)), !data && !error && (() => h("p", { class: "notice" }, "Loading…"))],
     ["actions", session.id, () => h("div", { class: "preview-actions" },
