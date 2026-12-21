@@ -4,7 +4,7 @@ import { answerUnavailableReason, type SessionInteractionState } from "../core/s
 import type { DashboardShortcut } from "../core/dashboard-shortcuts.js";
 import { createSessionTreeIndex, matchesFilter } from "../core/session-tree.js";
 import { sessionClosure } from "../core/session-bucket.js";
-import { isUnread, visibleAttention } from "../core/unread.js";
+import { effectiveSnooze, isUnread, outstandingAttention, visibleAttention } from "../core/unread.js";
 import { handoffEvidence } from "../core/row-lead.js";
 import { parseDashboardFilter } from "../core/dashboard-filter.js";
 import { nextSkill } from "../core/skill-reply.js";
@@ -66,6 +66,8 @@ export interface DashboardCommandCapabilities {
   followSidePane?: boolean;
   focusFollow?: boolean;
   acknowledge?: boolean;
+  /** Later and Wake: defer or resurface the exact request. */
+  snooze?: boolean;
   attentionBell?: boolean;
   followDefault?: boolean;
   webInbox?: boolean;
@@ -178,6 +180,11 @@ const forkAvailability = guards(notSubagent,
 const archiveAvailability = guards(notSubagent, notClosed);
 const backlogAvailability = guards(notSubagent, (session) => session.bucket === "backlog" ? "session is already in Backlog" : undefined, notClosed);
 const restoreAvailability = guards(notSubagent, (session) => session.bucket || sessionClosure(session) ? undefined : "session already active");
+/** A parent's request with an ID can be deferred, also again while deferred; no-ID requests and subagents cannot. */
+const laterAvailability = guards(notSubagent, notClosed,
+  (session) => outstandingAttention(session)?.requestId && session.piSessionId ? undefined : "no request to defer",
+  capable("snooze", "snooze unavailable"));
+const wakeAvailability = guards(notSubagent, (session) => session.deferred && effectiveSnooze(session) ? undefined : "no deferred request", capable("snooze", "snooze unavailable"));
 const markReadAvailability = guards((session) => isUnread(session) ? undefined : "session has no unread attention", capable("acknowledge", "acknowledge unavailable"));
 const evidenceAvailability = guards((session) => handoffEvidence(session) ? undefined : "no actionable handoff evidence", capable("evidence", "evidence unavailable"));
 const copyPathAvailability = guards((session) => visibleAttention(session)?.artifact ? undefined : "no handoff evidence path", capable("copyPath", "clipboard unavailable"));
@@ -236,6 +243,9 @@ const actionSpecs: ActionSpec[] = [
   { name: "evidence", label: "Evidence", hint: "inspect the exact evidence from this handoff", keys: ["V"], available: evidenceAvailability },
   { name: "copy-path", label: "Copy path", hint: "copy the handoff evidence path", keys: ["y"], available: copyPathAvailability },
   { name: "mark-read", label: "Mark read", hint: "acknowledge the selected waiting session", keys: ["a"], available: markReadAvailability },
+  // Keyless like Stop turn: a new letter would break configured shortcuts that use it.
+  { name: "later", label: `Later${glyphs.ellipsis}`, hint: "defer this request for 30 minutes, 2 hours or until tomorrow at 9 AM; it stays unread", keys: [], available: laterAvailability },
+  { name: "wake", label: "Wake", hint: "show the deferred request again now", keys: [], available: wakeAvailability },
   // No direct keys, since reserving one would break existing configured shortcuts that use it.
   { name: "stop-turn", label: "Stop turn", hint: "interrupt the agent's turn; Pi stays open", keys: [], bridgeBound: true, available: stopTurnAvailability },
   { name: "compact", label: "Compact", hint: "summarize the conversation to free context", keys: [], bridgeBound: true, available: compactAvailability },
@@ -322,14 +332,14 @@ export function selectWorkspaceCommands(
   if (attention) {
     // The request line already says what is needed; guidance only names a concrete obstacle.
     if (attention.kind === "ready") {
-      actionNames = ["evidence", "next-skill", "open", "send", "copy-path", "mark-read"];
+      actionNames = ["evidence", "next-skill", "open", "send", "copy-path", "mark-read", "later"];
     } else if (attention.kind === "question") {
       const answer = commands.find((command) => command.targetSessionId === session.id && command.action === "answer");
       // Why Hub cannot answer stands on its own; it does not depend on which action leads.
       guidance = answer && !answer.enabled ? answer.disabledReason : undefined;
-      actionNames = ["answer", "open", "mark-read"];
+      actionNames = ["answer", "open", "mark-read", "later"];
     } else {
-      actionNames = ["send", "open", "copy-path", "mark-read"];
+      actionNames = ["send", "open", "copy-path", "mark-read", "later"];
     }
   } else if (session.kind === "subagent") {
     actionNames = ["open", "info"];
@@ -351,6 +361,9 @@ export function selectWorkspaceCommands(
     actionNames = ["open", "archive", "restore", "delete"];
   } else if (session.bucket === "backlog") {
     actionNames = ["open", "restore", "archive"];
+  } else if (session.deferred) {
+    // The deferred request is not shown as due; Wake brings it back at once.
+    actionNames = ["open", "wake", "send", "mark-read", "archive"];
   } else if (session.status === "idle" || session.status === "waiting") {
     // Hub status can read waiting while the bound bridge still works; Stop turn shows only when enabled.
     actionNames = ["next-skill", "open", "send", "stop-turn", "archive"];
@@ -366,7 +379,7 @@ export function selectWorkspaceCommands(
   );
   if (actionsByName.has("answer") && !actionNames.includes("answer")) actionNames = ["answer", "open", ...actionNames.filter(name => name !== "open")];
   if (attention?.kind === "question" && actionsByName.has("answer")) {
-    actionNames = ["answer", "send", "open", "mark-read"];
+    actionNames = ["answer", "send", "open", "mark-read", "later"];
     guidance = undefined;
     guidanceAction = undefined;
   }
@@ -512,6 +525,8 @@ function actionCommand(spec: ActionSpec, session: RuntimeSession, input: Dashboa
   // Request-bound IDs keep a stale click from copying a newer handoff's evidence.
   const requestSuffix = spec.name === "evidence" ? `:${evidence?.token ?? ""}`
     : spec.name === "copy-path" ? `:${encodeURIComponent(visibleAttention(session)?.requestId ?? "")}`
+    // The exact conversation, request and snooze revision listed: a stale entry never defers or wakes a later one.
+    : spec.name === "later" || spec.name === "wake" ? `:${encodeURIComponent(session.piSessionId ?? "")}:${encodeURIComponent(outstandingAttention(session)?.requestId ?? "")}:${encodeURIComponent(effectiveSnooze(session)?.revision ?? "")}`
     // Bridge-bound IDs keep a stale palette or card submission from reaching a restarted Pi under the same row.
     : spec.bridgeBound ? `:${encodeURIComponent(session.piSessionId ?? "")}:${encodeURIComponent(session.interaction?.instanceId ?? "")}` : "";
   return makeCommand({
@@ -586,6 +601,9 @@ function filterCommands(input: DashboardCommandInput): DashboardCommand[] {
     filterCommand("filter:lifecycle:archived", "Lifecycle: Archived", "show Archived sessions"),
     ...statuses.map((status) => filterCommand(`filter:status:${status}`, `Status: ${titleCase(status)}`, `show ${status} sessions`)),
   ];
+  // Only while something is deferred: the filter has nothing to find otherwise.
+  const later = input.sessions.filter((session) => session.deferred).length;
+  if (later) filters.push(filterCommand("filter:later", `Later ${glyphs.pendingStep} ${later}`, "show sessions with a deferred request"));
   const groups = [...new Set(input.sessions.map((session) => session.group))].sort((a, b) => compareCaseInsensitive(a, b));
   for (const group of groups) filters.push(filterCommand(`filter:group:${encodeURIComponent(group)}`, `Group: ${group}`, `show sessions in ${group}`));
   return filters;

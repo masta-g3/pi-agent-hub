@@ -4,6 +4,9 @@ import { isObject } from "./atomic-json.js";
 import { sessionsStateDir } from "./paths.js";
 import { CONVERSATION_ROLES, conversationToken, TOOL_LINES_MAX, type ConversationRead } from "./conversation.js";
 import { ACTION_DETAIL_MAX, ACTION_TOOL_MAX } from "./tool-action.js";
+import { CAPTION_BYTES_MAX, IMAGE_BYTES_MAX, IMAGE_COUNT_MAX, IMAGE_MIME_TYPES, IMAGE_PIXELS_MAX, IMAGE_TOTAL_BYTES_MAX, IMAGE_REPLY_TYPE, imageDimensions, type ImageMimeType } from "./image-header.js";
+
+export { CAPTION_BYTES_MAX, IMAGE_BYTES_MAX, IMAGE_COUNT_MAX, IMAGE_MIME_TYPES, IMAGE_PIXELS_MAX, IMAGE_TOTAL_BYTES_MAX, IMAGE_REPLY_TYPE, imageDimensions, type ImageMimeType };
 
 export const INTERACTION_BYTE_CAP = 256 * 1024;
 export const OPTION_PREVIEW_BYTE_CAP = 8 * 1024;
@@ -19,11 +22,47 @@ export type AnswerInput = ({ questionIndex: number; kind: "option"; optionIndex:
   | { questionIndex: number; kind: "custom"; text: string }
   | { questionIndex: number; kind: "multi"; optionIndices: number[] }) & { notes?: string };
 export type MessageDelivery = "send" | "steer" | "followUp";
+const DELIVERIES: readonly unknown[] = ["send", "steer", "followUp"];
+export interface ReplyImage { mimeType: ImageMimeType; data: string }
+/** The serialised image reply, base64 and envelope included: the web body and the bridge frame. */
+export const IMAGE_FRAME_CAP = 6 * 1024 * 1024;
+/** How an image frame starts, so the bridge admits a larger buffer only for one. */
+export const IMAGE_FRAME_PREFIX = '{"kind":"send-images",';
+export const IMAGES_UNAVAILABLE = "Images unavailable: reload Pi or switch to a model that accepts images";
+const IMAGE_BASE64_MAX = Math.ceil(IMAGE_BYTES_MAX / 3) * 4;
+
+
+/**
+ * Why a caption and images cannot be sent, or undefined when they can. Both the web and the bridge check: neither trusts
+ * the page's own decoding. Only the header is read; Pi still decodes the image.
+ */
+export function imageReplyError(text: unknown, images: unknown): string | undefined {
+  if (typeof text !== "string" || !text.trim()) return "Add a caption to send images";
+  if (Buffer.byteLength(text) > CAPTION_BYTES_MAX) return "Caption longer than 64 KiB";
+  if (/^\s*\//u.test(text)) return "Images cannot go with a slash command";
+  if (!Array.isArray(images) || images.length < 1 || images.length > IMAGE_COUNT_MAX) return "Attach one to four images";
+  let total = 0;
+  for (const image of images) {
+    if (!isObject(image) || Object.keys(image).length !== 2 || typeof image.data !== "string" || typeof image.mimeType !== "string") return "Invalid image";
+    if (!(IMAGE_MIME_TYPES as readonly string[]).includes(image.mimeType)) return "Only PNG, JPEG and WebP images";
+    if (image.data.length > IMAGE_BASE64_MAX) return "Image larger than 1 MiB";
+    const bytes = Buffer.from(image.data, "base64");
+    if (!image.data || bytes.toString("base64") !== image.data) return "Image data is not valid base64";
+    if (bytes.length > IMAGE_BYTES_MAX) return "Image larger than 1 MiB";
+    total += bytes.length;
+    if (total > IMAGE_TOTAL_BYTES_MAX) return "Images larger than 4 MiB together";
+    const dimensions = imageDimensions(bytes, image.mimeType as ImageMimeType);
+    if (!dimensions) return "Image is incomplete or not the type it claims";
+    if (dimensions.width * dimensions.height > IMAGE_PIXELS_MAX) return "Image larger than 16 megapixels";
+  }
+}
 export const LAST_MESSAGE_CHARS = 2_000;
 export const SKILL_LIST_MAX = 48;
 export const SKILL_DESCRIPTION_CHARS = 160;
 export interface SessionSkill { name: string; description?: string }
 export interface SessionInteractionState { answerChannel?: "rpiv-events"; questionProtocol: boolean; pending: PendingQuestion[]; questionUnavailableReason?: string; shortcutDisabledReason?: string; messageDelivery?: "idle" | "busy";
+  /** The bridge takes `send-images` and the current model accepts image input. An older bridge never sets it. */
+  imageInput?: true;
   /** The agent's latest text to the user on the live branch, bounded; shown on the selected session only. */
   lastMessage?: string;
   /** Skills loaded in this Pi session that `/skill:<name>` runs; reply completion and workflow chips use them. */
@@ -37,7 +76,7 @@ const MODEL_NAME_CHARS = 80;
 export const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
 export type ThinkingLevelName = (typeof THINKING_LEVELS)[number];
 /** The fields of Pi's `Model` that decide what it offers. */
-export interface PiModelInfo { provider: string; id: string; name?: string; reasoning?: boolean; thinkingLevelMap?: Partial<Record<string, string | null>> }
+export interface PiModelInfo { provider: string; id: string; name?: string; reasoning?: boolean; thinkingLevelMap?: Partial<Record<string, string | null>>; input?: readonly string[] }
 export interface SessionModelEntry { provider: string; id: string; name?: string; levels: ThinkingLevelName[] }
 export interface SessionModels { current?: { provider: string; id: string }; thinking?: string; models: SessionModelEntry[] }
 /**
@@ -83,6 +122,8 @@ export type InteractionRequest = InteractionTarget & { version: 1; id: string } 
   | { kind: "submit-answer"; toolCallId: string; answers: AnswerInput[] }
   | { kind: "run-shortcut"; key: string; expectedSend: string }
   | { kind: "send-message"; text: string; delivery: MessageDelivery }
+  /** A literal caption and its images, dispatched to Pi together; never expanded as a command or template. */
+  | { kind: "send-images"; text: string; images: ReplyImage[]; delivery: MessageDelivery }
   | { kind: "stop" }
   | { kind: "models" }
   /** Switch model, then thinking level. `model` is the model id: the envelope's `id` is the request id. */
@@ -129,7 +170,8 @@ export function parseInteractionRequest(value: unknown): InteractionRequest | un
     || value.kind === "set-model" && modelId(value.provider) && modelId(value.model) && (value.thinking === undefined || (THINKING_LEVELS as readonly unknown[]).includes(value.thinking))
     || value.kind === "read" && (value.before === undefined || text(value.before)) && (value.branchId === undefined || text(value.branchId)) && (value.limit === undefined || Number.isInteger(value.limit) && Number(value.limit) > 0 && Number(value.limit) <= 20)
       && (value.since === undefined || text(value.since) && value.before === undefined) && (value.tools === undefined || value.tools === true)
-    || value.kind === "send-message" && typeof value.text === "string" && Boolean(value.text.trim()) && typeof value.delivery === "string" && ["send", "steer", "followUp"].includes(value.delivery)
+    || value.kind === "send-message" && typeof value.text === "string" && Boolean(value.text.trim()) && DELIVERIES.includes(value.delivery) && value.images === undefined
+    || value.kind === "send-images" && DELIVERIES.includes(value.delivery) && imageReplyError(value.text, value.images) === undefined
     || value.kind === "run-shortcut" && text(value.key) && text(value.expectedSend)
     || value.kind === "submit-answer" && text(value.toolCallId) && Array.isArray(value.answers) && value.answers.length <= 4 && value.answers.every(isAnswerInput)) return value as unknown as InteractionRequest;
 }
@@ -152,8 +194,11 @@ export function parsePendingQuestions(value: unknown): PendingQuestion[] | undef
 }
 export function requestSessionInteraction(request: InteractionRequest, env: NodeJS.ProcessEnv = process.env, timeoutMs = INTERACTION_TIMEOUT_MS): Promise<InteractionResult> {
   const path = interactionSocketPath(request.managedId, env);
-  const frame = JSON.stringify(request) + "\n";
-  if (Buffer.byteLength(frame) > INTERACTION_BYTE_CAP) return Promise.reject(new Error("Interaction request too large"));
+  const images = request.kind === "send-images";
+  // An image frame leads with its kind, so the bridge can admit it before the whole frame arrives.
+  const { kind, ...rest } = request;
+  const frame = JSON.stringify(images ? { kind, ...rest } : request) + "\n";
+  if (Buffer.byteLength(frame) > (images ? IMAGE_FRAME_CAP : INTERACTION_BYTE_CAP)) return Promise.reject(new Error("Interaction request too large"));
   return new Promise((resolve, reject) => {
     const socket = createConnection(path);
     let buffer = Buffer.alloc(0);
@@ -205,6 +250,7 @@ function validResult(request: InteractionRequest, value: unknown): value is Inte
     && (value.questionUnavailableReason === undefined || typeof value.questionUnavailableReason === "string")
     && (value.shortcutDisabledReason === undefined || typeof value.shortcutDisabledReason === "string")
     && (value.messageDelivery === undefined || value.messageDelivery === "idle" || value.messageDelivery === "busy")
+    && (value.imageInput === undefined || value.imageInput === true)
     && (value.lastMessage === undefined || typeof value.lastMessage === "string" && [...value.lastMessage].length <= LAST_MESSAGE_CHARS + 1)
     && (value.skills === undefined || Array.isArray(value.skills) && value.skills.length <= SKILL_LIST_MAX && value.skills.every(isSessionSkill));
   if (kind === "read") return typeof value.branchId === "string" && typeof value.revision === "string"

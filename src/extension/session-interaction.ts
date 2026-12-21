@@ -1,11 +1,11 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { chmod, lstat, mkdir, unlink } from "node:fs/promises";
 import { createServer, type Socket } from "node:net";
 import { dirname } from "node:path";
 import { isErrno, isObject } from "../core/atomic-json.js";
 import { effectiveDashboardShortcuts } from "../core/config.js";
 import { conversationText, conversationToken, lastAssistantText, questionCallArguments, readConversation } from "../core/conversation.js";
-import { LAST_MESSAGE_CHARS, SKILL_DESCRIPTION_CHARS, SKILL_LIST_MAX, SKILL_NAME, OPTION_PREVIEW_BYTE_CAP, INTERACTION_BYTE_CAP, INTERACTION_TIMEOUT_MS, DELIVERY_UNCONFIRMED, interactionSocketPath, probeSocket, isWriteRequest, parseInteractionRequest, parsePendingQuestions, sameInteractionTarget, sessionModels, thinkingLevels, type InteractionRequest, type InteractionResponse, type InteractionResult, type InteractionTarget, type PendingQuestion, type PiModelInfo, type SessionInteractionState, type SessionSkill, type ThinkingLevelName } from "../core/session-interaction.js";
+import { LAST_MESSAGE_CHARS, SKILL_DESCRIPTION_CHARS, SKILL_LIST_MAX, SKILL_NAME, OPTION_PREVIEW_BYTE_CAP, INTERACTION_BYTE_CAP, INTERACTION_TIMEOUT_MS, DELIVERY_UNCONFIRMED, IMAGE_FRAME_CAP, IMAGE_FRAME_PREFIX, IMAGES_UNAVAILABLE, interactionSocketPath, probeSocket, isWriteRequest, parseInteractionRequest, parsePendingQuestions, sameInteractionTarget, sessionModels, thinkingLevels, type InteractionRequest, type InteractionResponse, type InteractionResult, type InteractionTarget, type PendingQuestion, type PiModelInfo, type SessionInteractionState, type SessionSkill, type ThinkingLevelName } from "../core/session-interaction.js";
 
 function boundedPreview(source: string, bytes: number): string | undefined {
   if (bytes < 2) return;
@@ -33,7 +33,7 @@ export interface InteractionAdapter {
   hasPendingMessages(): boolean;
   getEditorText(): string;
   uiPromptOpen(): boolean;
-  sendUserMessage(text: string, options: { expandPromptTemplates: boolean; deliverAs?: "steer" | "followUp" }): void;
+  sendUserMessage(content: string | PiUserContent[], options: { expandPromptTemplates: boolean; deliverAs?: "steer" | "followUp" }): void;
   /** Abort the running agent turn, as Escape does in Pi. */
   abort(): void;
   /** Pi's own `/compact` and `/reload`, which its terminal input handles and a sent message cannot reach. */
@@ -63,6 +63,11 @@ function loadedSkills(commands: ReturnType<InteractionAdapter["getCommands"]>): 
   }
   return skills;
 }
+/** Pi's user message blocks, as `sendUserMessage` takes them. */
+export type PiUserContent = { type: "text"; text: string } | { type: "image"; data: string; mimeType: string };
+/** Image frames held at once across connections; another one waits for none and is closed. */
+const IMAGE_FRAMES_IN_FLIGHT = 2;
+const IMAGE_PREFIX = Buffer.from(IMAGE_FRAME_PREFIX);
 const RELOAD_DELAY_MS = 100;
 /** Pi refuses a compaction it cannot run at once; one still running after this is accepted. Under the client's timeout. */
 const COMPACT_REFUSAL_WAIT_MS = 2_000;
@@ -85,6 +90,8 @@ export async function startSessionInteraction(adapter: InteractionAdapter) {
   let active = true;
   let branchId: string = randomUUID();
   let dispatching = false;
+  let imageFrames = 0;
+  const imageInput = () => !adapter.readOnly && Boolean(adapter.listModels().current?.input?.includes("image"));
   const questionnaires = new Map<string, PendingQuestion>();
   const unsupported = new Set<string>();
   let questionProtocol = false;
@@ -189,7 +196,7 @@ export async function startSessionInteraction(adapter: InteractionAdapter) {
     }
     if (request.kind === "state") {
       const pending = structuredClone(pendingQuestions());
-      const state: SessionInteractionState = { answerChannel: "rpiv-events", questionProtocol, pending, questionUnavailableReason: unavailableReason(), shortcutDisabledReason: disabled(pending), messageDelivery: adapter.isIdle() ? "idle" : "busy" };
+      const state: SessionInteractionState = { answerChannel: "rpiv-events", questionProtocol, pending, questionUnavailableReason: unavailableReason(), shortcutDisabledReason: disabled(pending), messageDelivery: adapter.isIdle() ? "idle" : "busy", ...(imageInput() ? { imageInput: true as const } : {}) };
       // Include the full response envelope, including the caller's ID, in the preview budget.
       let budget = INTERACTION_BYTE_CAP - Buffer.byteLength(JSON.stringify({ version: 1, id: request.id, ...target, ok: true, result: state })) - 1;
       const branch = adapter.getBranch();
@@ -251,6 +258,17 @@ export async function startSessionInteraction(adapter: InteractionAdapter) {
       adapter.abort();
       return { accepted: true };
     }
+    if (request.kind === "send-images") {
+      if (request.delivery === "send" && !adapter.isIdle()) throw new Error("Pi started working; choose Steer now or Queue for later");
+      // The model is read at dispatch: one switched since the page loaded may not take images.
+      if (!imageInput()) throw new Error(IMAGES_UNAVAILABLE);
+      checkRequest();
+      // Every block in one message, the caption literal: never a command, skill or template.
+      adapter.sendUserMessage([{ type: "text", text: request.text }, ...request.images.map(({ mimeType, data }) => ({ type: "image" as const, data, mimeType }))], {
+        deliverAs: request.delivery === "followUp" ? "followUp" : "steer", expandPromptTemplates: false,
+      });
+      return { accepted: true };
+    }
     if (request.kind === "send-message") {
       const builtIn = /^\/(compact|reload)(?:\s+([\s\S]*))?$/.exec(request.text.trim());
       // An extension command of the same name is the user's own, and runs as any command does.
@@ -297,19 +315,33 @@ export async function startSessionInteraction(adapter: InteractionAdapter) {
     const timer = setTimeout(() => socket.destroy(), INTERACTION_TIMEOUT_MS);
     socket.on("error", () => socket.destroy());
     socket.on("close", () => { clearTimeout(timer); clients.delete(socket); });
-    let buffer = Buffer.alloc(0);
+    let chunks: Buffer[] = [];
+    let size = 0;
     let received = false;
+    // A frame past the ordinary cap is admitted only when it starts as an image frame and a slot is free; the slot is
+    // released when the connection closes, on every path, including the connection timeout.
+    let imageSlot = false;
+    socket.on("close", () => { if (imageSlot) { imageSlot = false; imageFrames--; } });
     socket.on("data", (chunk: Buffer) => {
       if (received) return;
-      if (buffer.length + chunk.length > INTERACTION_BYTE_CAP) { socket.destroy(); return; }
-      buffer = Buffer.concat([buffer, chunk]);
-      const newline = buffer.indexOf(10);
+      const newline = chunk.indexOf(10);
+      const end = newline < 0 ? chunk.length : newline;
+      if (size + end > INTERACTION_BYTE_CAP && !imageSlot) {
+        const head = Buffer.concat([...chunks, chunk]).subarray(0, IMAGE_PREFIX.length);
+        if (adapter.readOnly || !head.equals(IMAGE_PREFIX) || imageFrames >= IMAGE_FRAMES_IN_FLIGHT) { socket.destroy(); return; }
+        imageSlot = true;
+        imageFrames++;
+      }
+      if (size + end > IMAGE_FRAME_CAP) { socket.destroy(); return; }
+      chunks.push(newline < 0 ? chunk : chunk.subarray(0, newline));
+      size += end;
       if (newline < 0) return;
       received = true;
       let request: InteractionRequest | undefined;
-      try { request = parseInteractionRequest(JSON.parse(buffer.subarray(0, newline).toString("utf8"))); } catch {}
-      buffer = Buffer.alloc(0);
-      if (!request) { socket.destroy(); return; }
+      try { request = parseInteractionRequest(JSON.parse(Buffer.concat(chunks, size).toString("utf8"))); } catch {}
+      chunks = [];
+      // The prefix only admits the buffer; a repeated `kind` must not carry another request past the ordinary cap.
+      if (!request || imageSlot && request.kind !== "send-images") { socket.destroy(); return; }
       const identity = { version: 1 as const, id: request.id, ...target };
       const failure = (error: string): InteractionResponse => ({ ...identity, ok: false, error });
       const send = (response: InteractionResponse) => {
@@ -330,7 +362,8 @@ export async function startSessionInteraction(adapter: InteractionAdapter) {
         return;
       }
       const write = isWriteRequest(request);
-      const fingerprint = JSON.stringify(request);
+      // A fixed-size digest: a receipt never holds a request's text or images.
+      const fingerprint = createHash("sha256").update(JSON.stringify(request)).digest("base64");
       const existing = receipts.get(request.id);
       if (existing) { if (existing.fingerprint !== fingerprint) send(failure("Request ID already used")); else void existing.promise.then(send); return; }
       if (write && receipts.size >= 128) {

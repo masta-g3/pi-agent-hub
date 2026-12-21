@@ -6,8 +6,9 @@ import { acceptPage, newTranscript } from "../src/core/transcript.js";
 interface Sent { localId: number; text: string; delivery: "send" | "steer" | "followUp"; status: string }
 
 // The page ships as plain browser modules, so the test loads the same file the phone does.
-const { settleSent } = await import(new URL("../../web/chat.js", import.meta.url).href) as {
+const { promptLabel, settleSent } = await import(new URL("../../web/chat.js", import.meta.url).href) as {
   settleSent(sent: Sent[], appended: ConversationItem[]): Sent[];
+  promptLabel(text: string): string;
 };
 
 type Entry = { type: "message"; id: string; message: { role: string; content: string } };
@@ -175,4 +176,13 @@ test("a tool-only change moves the revision", () => {
   const first = withTools(entries).revision;
   (entries[0] as { message: { content: unknown[] } }).message.content.push(call("c2", "bash", { command: "pwd" }));
   assert.notEqual(withTools(entries).revision, first);
+});
+
+test("a prompt's jump label is the words typed on one line, else the names of what Pi expanded", () => {
+  assert.equal(promptLabel("  fix the\n\nleak  "), "fix the leak");
+  const skill = '<skill name="review" location="/s/review/SKILL.md">\nBody\n</skill>';
+  assert.equal(promptLabel(`${skill}\n\nfocus on the dock`), "focus on the dock");
+  assert.equal(promptLabel(skill), "/review");
+  assert.equal(promptLabel('<file name="/jobs/1/task.md">\nTask body\n</file>\n'), "@task.md");
+  assert.equal(promptLabel("   "), "");
 });

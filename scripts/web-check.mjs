@@ -4,11 +4,13 @@
 // Usage: node scripts/web-check.mjs [name filter]
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createECDH, randomBytes } from "node:crypto";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createConnection, createServer } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { runInNewContext } from "node:vm";
 
 const repo = dirname(dirname(fileURLToPath(import.meta.url)));
 const VIEWPORT = { width: 390, height: 844 };
@@ -46,6 +48,7 @@ const { ORCHESTRATION_RUN_ENTRY } = await import(pathToFileURL(join(repo, "dist/
 const { applySessionUndo } = await import(pathToFileURL(join(repo, "dist/src/core/session-undo.js")).href);
 const { nerd, nerdIcons, webIcons } = await import(pathToFileURL(join(repo, "dist/src/core/glyph-sets.js")).href);
 const { webTheme, webThemeSheet } = await import(pathToFileURL(join(repo, "dist/src/web/theme.js")).href);
+const { createPushSender } = await import(pathToFileURL(join(repo, "dist/src/web/push.js")).href);
 
 // ---- in-memory fleet ----
 
@@ -70,8 +73,10 @@ function reset(sessions) {
       { provider: "anthropic", id: "claude-sonnet-5", levels: ["off", "low", "medium", "high"] },
       { provider: "openai", id: "gpt-plain", levels: ["off"] },
     ], failEarlier: undefined, oldBridge: false, readDelayMs: 0, openReads: 0, maxOpenReads: 0, next: 0, undoable: false, forkNote: undefined, actionError: undefined,
-    detailStatus: 0, detailHold: false, detailHeld: [], stateError: undefined, theme: undefined,
+    detailStatus: 0, detailHold: false, detailHeld: [], stateError: undefined, theme: undefined, imageInput: false, images: [], pushFail: undefined,
   };
+  rmSync(pushPath, { force: true });
+  pushed.length = 0;
   web?.publish();
 }
 
@@ -113,12 +118,18 @@ function written(mutate) {
 const failing = () => { if (world.actionError) throw new Error(world.actionError); };
 const held = () => new Promise((resolve) => { world.hold = resolve; });
 
+// Push: the real sender and its store in a throwaway directory; its transport records recipients and sends nothing.
+const pushDir = mkdtempSync(join(tmpdir(), "pi-agent-hub-web-push-"));
+const pushPath = join(pushDir, "web-push.json");
+const pushed = [];
+const pushSender = createPushSender({ path: pushPath, fetch: async (url) => { pushed.push(String(url)); return new Response(null, { status: 201 }); } });
+
 web = createWebServer({
   staticDir: join(repo, "web"),
   sessions: () => world.sessions,
   async loadState(target) {
     if (world.stateError) throw new Error(world.stateError);
-    return { answerChannel: "rpiv-events", questionProtocol: true, pending: world.pending.get(target.managedId) ?? [], messageDelivery: world.busy.has(target.managedId) ? "busy" : "idle", skills: world.skills,
+    return { answerChannel: "rpiv-events", questionProtocol: true, pending: world.pending.get(target.managedId) ?? [], messageDelivery: world.busy.has(target.managedId) ? "busy" : "idle", skills: world.skills, ...(world.imageInput ? { imageInput: true } : {}),
       ...(world.said.has(target.managedId) ? { lastMessage: world.said.get(target.managedId) } : {}) };
   },
   async loadConversation(target, options = {}) {
@@ -140,8 +151,9 @@ web = createWebServer({
     world.calls.push(`answer:${target.managedId}:${toolCallId}:${JSON.stringify(answers)}`);
     world.pending.delete(target.managedId);
   },
-  async sendMessage(target, text, delivery) {
-    world.calls.push(`send:${target.managedId}:${delivery}:${text}`);
+  async sendMessage(target, text, delivery, images) {
+    world.calls.push(`send:${target.managedId}:${delivery}:${text}${images ? `:${images.length} images` : ""}`);
+    if (images) world.images.push({ id: target.managedId, images });
     if (world.hold === null) await held();
     if (world.fail) throw world.fail;
     // Pi records a message to an idle agent at once; a steered or queued one later.
@@ -239,8 +251,27 @@ web = createWebServer({
       return written(() => { world.sessions = world.sessions.map((row) => { if (row.id !== id) return row; const { bucket, bucketChangedAt, closure, ...rest } = row; return rest; }); });
     },
   },
+  // Later and Wake, applied to the in-memory fleet as the controller applies them: only the snooze changes.
+  snooze: {
+    async later(id, until, expected) {
+      world.calls.push(`later:${id}:${until}:${expected.requestId}:${expected.revision ?? ""}`);
+      failing();
+      change(() => { world.sessions = world.sessions.map((row) => row.id === id ? { ...row, snooze: { piSessionId: expected.piSessionId, requestId: expected.requestId, revision: `rev${world.next += 1}`, until }, deferred: true } : row); });
+    },
+    async wake(id, expected) {
+      world.calls.push(`wake:${id}:${expected.requestId}:${expected.revision}`);
+      failing();
+      change(() => { world.sessions = world.sessions.map((row) => { if (row.id !== id) return row; const { snooze, deferred, ...rest } = row; return rest; }); });
+    },
+  },
   usage: () => world.usage,
   theme: () => world.theme ?? { css: "", key: "none" },
+  push: {
+    publicKey: () => pushSender.publicKey(),
+    async subscribe(subscription, mode) { if (world.pushFail) throw new Error(world.pushFail); await pushSender.subscribe(subscription, mode); },
+    unsubscribe: (endpoint) => pushSender.unsubscribe(endpoint),
+    status: (endpoint) => pushSender.status(endpoint),
+  },
 });
 // A slow usage read, as a large history makes one: the route aggregates synchronously, so the check delays the response.
 const serveUsage = web.server.listeners("request")[0];
@@ -512,7 +543,7 @@ check("the request card is the turn's footer: head, Recommends, Evidence and its
   assert.deepEqual(await page.evaluate(() => window.copied), ["/Users/me/.local/share/agent-worktrees/x/hub/agent-work/workflow-display-install.md"]);
   // Use as reply and Mark read in one row at the card's end.
   const acts = await block.locator(".block-acts button").allTextContents();
-  assert.deepEqual(acts, ["Use as reply", "Mark read"]);
+  assert.deepEqual(acts, ["Use as reply", "Mark read", "Later…"]);
   const tops = await block.locator(".block-acts button").evaluateAll((all) => all.map((el) => Math.round(el.getBoundingClientRect().top)));
   assert.equal(new Set(tops).size, 1, "one row");
   await block.getByRole("button", { name: "Use as reply" }).click();
@@ -577,7 +608,7 @@ check("with nothing open the right pane shows the first request and its form, st
   // Questions come before ready handoffs: the question shows first, with its form.
   await pane.locator(".band-name", { hasText: "Asker" }).waitFor();
   await pane.locator(".qform").getByText("Question 1 of 3 · Layout").waitFor();
-  await pane.locator(".readout").getByText("Question").waitFor();
+  await pane.locator(".preview-band").getByText("Question").waitFor();
   assert.equal(await hashOf(page), "");
   await page.waitForTimeout(300);
   assert.deepEqual(world.opens, [], "showing it is not an open");
@@ -1189,7 +1220,7 @@ check("act and advance never fires after the reader left, for a palette action e
   // Left and came back to the same address while the write was in flight: still no advance.
   await page.unroute("**/api/sessions/a/read");
   await page.route("**/api/sessions/c/read", async (route) => { await new Promise((resolve) => setTimeout(resolve, 600)); await route.continue(); });
-  await page.locator(".block").getByRole("button", { name: "Mark read" }).click();
+  await page.locator("#request-pane").getByRole("button", { name: "Mark read" }).click();
   await page.locator("#side").getByText("Session b", { exact: true }).click();
   await page.locator("#side").getByText("Session c", { exact: true }).click();
   await assertSoon(() => assert.ok(world.calls.includes("ack:c:rc")));
@@ -1815,6 +1846,24 @@ const MARKDOWN = [
   "See [the docs](https://example.com/docs) and [a trap](javascript:alert(1)).", "",
   "<img src=x onerror=\"window.hacked = 1\"> <script>window.hacked = 1</script>",
 ].join("\n");
+
+check("Inbox previews render the latest message as Markdown without opening the conversation", async (page) => {
+  reset([session("a", { status: "waiting", ...attention("ready", "ra", "Ready for review") })]);
+  world.said.set("a", MARKDOWN.replace("const answer = 42;", "x".repeat(200)));
+  for (const viewport of [WIDE_1200, VIEWPORT]) {
+    await page.setViewportSize(viewport);
+    await open(page);
+    if (viewport === VIEWPORT) await rowOf(page, "Session a").locator(".row-main").click();
+    const latest = page.locator(".preview-message");
+    await latest.waitFor();
+    assert.deepEqual(await latest.locator("h2, strong, pre code, td.md-right").allTextContents(), ["Result", "two", "x".repeat(200), "556"]);
+    assert.deepEqual(await latest.locator("a").allTextContents(), ["the docs"]);
+    assert.equal(await latest.locator("img, script").count(), 0);
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "wide code stays inside the preview");
+  }
+  assert.deepEqual(world.reads, []);
+  assert.deepEqual(world.opens, []);
+});
 
 check("an agent message renders Markdown as elements", async (page) => {
   reset([session("a")]);
@@ -4729,7 +4778,7 @@ check("⌘K, : and / open the palette with the open session's actions first, the
     const heads = await palette(wide).locator(".pal-head").allTextContents();
     assert.deepEqual(heads, ["Project Notes", "Go", "Filter"], "no Sessions until text is typed");
     const labels = await palette(wide).locator(".pal-item .pal-label").allTextContents();
-    assert.deepEqual(labels.slice(0, 15), ["Reply", "Next: /review", "Commit", "Rename…", "Move group…", "Restart…", "Fork…", "Fork and compact…", "Mark read", "Archive…", "Backlog", "Restore active", "Compact", "Reload Pi", "Delete…"]);
+    assert.deepEqual(labels.slice(0, 17), ["Reply", "Next: /review", "Commit", "Rename…", "Move group…", "Restart…", "Fork…", "Fork and compact…", "Mark read", "Later…", "Wake", "Archive…", "Backlog", "Restore active", "Compact", "Reload Pi", "Delete…"]);
     for (const label of ["Next request", "Help", "Status: Waiting", "Lifecycle: Archived", "Group: default"]) assert.ok(labels.includes(label), label);
     // Dashboard-only, and Undo while this page holds no token.
     for (const label of ["Restart choices…", "Open in Pi", "Skills…", "Pin next free slot"]) assert.equal(labels.includes(label), false, label);
@@ -7905,6 +7954,487 @@ async function assertSoon(fn, ms = 3_000) {
   }
 }
 
+// ---- mobile-supervision-004: screenshot replies ----
+
+/**
+ * A synthetic image drawn in the page: a gradient, or noise that defeats compression. `orientation` adds an EXIF
+ * rotation to a JPEG, as a phone camera writes one. Returns Playwright's file payload.
+ */
+async function synthImage(page, { width = 320, height = 200, type = "image/png", noise = false, orientation, name } = {}) {
+  const data = await page.evaluate(async ({ width, height, type, noise, orientation }) => {
+    const canvas = new OffscreenCanvas(width, height);
+    const context = canvas.getContext("2d");
+    if (noise) {
+      const pixels = context.createImageData(width, height);
+      for (let at = 0; at < pixels.data.length; at += 65536) crypto.getRandomValues(pixels.data.subarray(at, at + 65536));
+      for (let index = 3; index < pixels.data.length; index += 4) pixels.data[index] = 255;
+      context.putImageData(pixels, 0, 0);
+    } else {
+      const gradient = context.createLinearGradient(0, 0, width, height);
+      gradient.addColorStop(0, "#225e66"); gradient.addColorStop(1, "#f4d35e");
+      context.fillStyle = gradient; context.fillRect(0, 0, width, height);
+    }
+    let bytes = new Uint8Array(await (await canvas.convertToBlob({ type, quality: 0.9 })).arrayBuffer());
+    if (orientation) {
+      // APP1 Exif with one IFD entry: Orientation (0x0112), SHORT, the value given.
+      const tiff = [0x49, 0x49, 0x2a, 0, 8, 0, 0, 0, 1, 0, 0x12, 0x01, 3, 0, 1, 0, 0, 0, orientation, 0, 0, 0, 0, 0, 0, 0];
+      const body = [0x45, 0x78, 0x69, 0x66, 0, 0, ...tiff];
+      const app1 = [0xff, 0xe1, (body.length + 2) >> 8, (body.length + 2) & 255, ...body];
+      bytes = new Uint8Array([0xff, 0xd8, ...app1, ...bytes.subarray(2)]);
+    }
+    let text = "";
+    for (const byte of bytes) text += String.fromCharCode(byte);
+    return btoa(text);
+  }, { width, height, type, noise, orientation });
+  return { name: name ?? `shot.${type.split("/")[1]}`, mimeType: type, buffer: Buffer.from(data, "base64") };
+}
+/** Width and height from a PNG, JPEG or WebP the bridge received. */
+const { imageDimensions } = await import(pathToFileURL(join(repo, "dist/src/core/image-header.js")).href);
+const received = (image) => { const bytes = Buffer.from(image.data, "base64"); return { mimeType: image.mimeType, bytes: bytes.length, ...imageDimensions(bytes, image.mimeType) }; };
+const imageKey = (page) => page.locator(".dock .compose").getByRole("button", { name: "Image", exact: true });
+const shotTiles = (page) => page.locator(".dock .shots .shot");
+/** Pick files through the Image key, as the device's picker would hand them over. */
+async function pickImages(page, files) {
+  const chooser = page.waitForEvent("filechooser");
+  await imageKey(page).click();
+  await (await chooser).setFiles(files);
+}
+/** Every POST the page makes, with its content type and body size. */
+function watchPosts(page) {
+  const posts = [];
+  page.on("request", (request) => { if (request.method() === "POST") posts.push({ url: request.url(), type: request.headers()["content-type"], size: request.postDataBuffer()?.length ?? 0 }); });
+  return posts;
+}
+/** Wait until each tile is ready or failed: no tile still preparing. */
+const shotsSettled = (page) => page.waitForFunction(() => !document.querySelector(".dock .shots .shot.pending"));
+
+check("screenshots: on a phone the Image key picks, previews and removes images, and nothing uploads before Send", async (page) => {
+  reset([session("a")]);
+  world.imageInput = true;
+  const posts = watchPosts(page);
+  await openSession(page, "a");
+  await imageKey(page).waitFor();
+  assert.equal(await page.locator(".dock .shots").isHidden(), true, "no strip until an image is added");
+  // A cancelled picker adds nothing.
+  const cancelled = page.waitForEvent("filechooser");
+  await imageKey(page).click();
+  await (await cancelled).setFiles([]);
+  await page.waitForTimeout(150);
+  assert.equal(await shotTiles(page).count(), 0);
+
+  await pickImages(page, [await synthImage(page, { width: 390, height: 844 }), await synthImage(page, { type: "image/jpeg" })]);
+  await shotsSettled(page);
+  assert.equal(await shotTiles(page).count(), 2);
+  await page.locator(".dock .shots").getByRole("button", { name: "Preview Image 1" }).waitFor();
+  await page.locator(".dock .shot-note", { hasText: "Kept on this page only: a reload drops them" }).waitFor();
+  assert.deepEqual(posts, [], "picking never uploads");
+  const tile = await page.locator(".dock .shot-open").first().boundingBox();
+  assert.ok(tile.width >= 44 && tile.height >= 44, "a tile is a full tap target");
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "no sideways scroll on a phone");
+
+  // The full preview opens in a sheet and can remove the image.
+  await page.locator(".dock .shots").getByRole("button", { name: "Preview Image 1" }).click();
+  const sheet = page.locator("dialog[open]");
+  await sheet.getByText("Image 1 of 2").waitFor();
+  await sheet.getByText(/^390 × 844/u).waitFor();
+  await sheet.getByRole("button", { name: "Remove" }).click();
+  await sheet.waitFor({ state: "hidden" });
+  assert.equal(await shotTiles(page).count(), 1);
+  await page.locator(".dock .shots").getByRole("button", { name: "Remove Image 1" }).click();
+  assert.equal(await shotTiles(page).count(), 0);
+  assert.equal(await page.locator(".dock .shots").isHidden(), true);
+  assert.deepEqual(posts, [], "previewing and removing never upload");
+  assert.deepEqual(sends(), []);
+});
+
+check("screenshots: a wrong type, a damaged file and a fifth image are refused with a reason, and the valid images stay", async (page) => {
+  reset([session("a")]);
+  world.imageInput = true;
+  await openSession(page, "a");
+  const good = await synthImage(page);
+  const truncated = { ...good, name: "cut.png", buffer: good.buffer.subarray(0, 60) };
+  const text = { name: "notes.png", mimeType: "image/png", buffer: Buffer.from("not an image at all") };
+  await pickImages(page, [good, truncated, text]);
+  await shotsSettled(page);
+  assert.equal(await page.locator(".dock .shot.ready").count(), 1);
+  assert.equal(await page.locator(".dock .shot.failed").count(), 2);
+  await page.locator(".dock .shots").getByRole("button", { name: "Image 2: Image is incomplete or damaged" }).waitFor();
+  await page.locator(".dock .shots").getByRole("button", { name: "Image 3: Only PNG, JPEG and WebP images" }).waitFor();
+  await page.locator(".dock .shot-note.fault", { hasText: "Not added: Image is incomplete or damaged" }).waitFor();
+  // A failed tile blocks the reply until it is removed: the caption never goes alone.
+  await reply(page).fill("see attached");
+  await page.getByRole("button", { name: "Send" }).click();
+  await page.locator(".dock .shot-note", { hasText: "Remove the image that could not be added" }).waitFor();
+  assert.deepEqual(sends(), []);
+  await page.locator(".dock .shots").getByRole("button", { name: "Remove Image 3" }).click();
+  await page.locator(".dock .shots").getByRole("button", { name: "Remove Image 2" }).click();
+  assert.equal(await page.locator(".dock .shot.ready").count(), 1, "the valid image stays");
+
+  // Four at most: the rest are named and not added.
+  await pickImages(page, [good, good, good, good]);
+  await shotsSettled(page);
+  assert.equal(await shotTiles(page).count(), 4);
+  await page.locator(".dock .shot-note", { hasText: "Up to 4 images; 1 not added" }).waitFor();
+  assert.equal(await imageKey(page).isHidden(), true, "no Image key once four are attached");
+});
+
+check("screenshots: images over the tab's budget are failed tiles, so the caption cannot go without them", async (page) => {
+  reset([session("a")]);
+  world.imageInput = true;
+  await openSession(page, "a");
+  // Hold the first read, so its bytes still count when the next file arrives.
+  await page.evaluate(() => { window.slowRead = Blob.prototype.arrayBuffer; Blob.prototype.arrayBuffer = function () { return new Promise((done) => setTimeout(() => done(window.slowRead.call(this)), 1_500)); }; });
+  const big = (name) => ({ name, mimeType: "image/png", buffer: Buffer.alloc(24 * 1024 * 1024, 1) });
+  await pickImages(page, [big("one.png"), big("two.png")]);
+  await page.locator(".dock .shots").getByRole("button", { name: "Image 2: This tab holds enough images; send or remove some first" }).waitFor();
+  // Only the refused tile is left, so it alone must hold the caption back.
+  await page.locator(".dock .shots").getByRole("button", { name: "Remove Image 1" }).click();
+  assert.equal(await page.locator(".dock .shot.failed").count(), 1);
+  await reply(page).fill("caption");
+  await page.getByRole("button", { name: "Send", exact: true }).click();
+  await page.locator(".dock .shot-note.fault").waitFor();
+  assert.deepEqual(sends(), []);
+});
+
+/** Hold every file read in the page until `release()` runs in it. */
+const holdReads = (page) => page.evaluate(() => {
+  window.heldReads = [];
+  window.slowRead = Blob.prototype.arrayBuffer;
+  Blob.prototype.arrayBuffer = function () { return new Promise((done) => window.heldReads.push(() => done(window.slowRead.call(this)))); };
+  window.release = () => { Blob.prototype.arrayBuffer = window.slowRead; for (const run of window.heldReads.splice(0)) run(); };
+});
+const MIB = 1024 * 1024;
+const blob = (name, bytes) => ({ name, mimeType: "image/png", buffer: Buffer.alloc(bytes, 1) });
+const refusedTile = (page) => page.locator(".dock .shot.failed .shot-open[aria-label$='This tab holds enough images; send or remove some first']");
+
+check("screenshots: a removed image still being read keeps its bytes counted until the read ends", async (page) => {
+  reset([session("a")]);
+  world.imageInput = true;
+  await openSession(page, "a");
+  await holdReads(page);
+  await pickImages(page, [blob("one.png", 24 * MIB)]);
+  await page.locator(".dock .shot.pending").waitFor();
+  await page.locator(".dock .shots").getByRole("button", { name: "Remove Image 1" }).click();
+  assert.equal(await shotTiles(page).count(), 0);
+  // Its file is still held by the queued read: a second large file does not fit yet.
+  await pickImages(page, [blob("two.png", 24 * MIB)]);
+  await refusedTile(page).waitFor();
+  await page.locator(".dock .shots").getByRole("button", { name: "Remove Image 1" }).click();
+  await page.evaluate(() => window.release());
+  await page.waitForFunction(() => window.heldReads.length === 0);
+  await page.waitForTimeout(200);
+  // Once the read ends the bytes are free again.
+  await pickImages(page, [blob("three.png", 24 * MIB)]);
+  await shotsSettled(page);
+  assert.equal(await refusedTile(page).count(), 0);
+});
+
+check("screenshots: a pending image reserves room for its prepared copy, not just its file", async (page) => {
+  reset([session("a")]);
+  world.imageInput = true;
+  await openSession(page, "a");
+  const small = await synthImage(page, { width: 40, height: 40 });
+  await holdReads(page);
+  // 39.3 MiB of files plus a small one fits by file size (40 MiB), but not with 1 MiB reserved for the small one's prepared copy.
+  const third = Math.round(13.1 * MIB);
+  await pickImages(page, [blob("one.png", third), blob("two.png", third), blob("three.png", third), small]);
+  await page.locator(".dock .shot.pending").first().waitFor();
+  await page.locator(".dock .shots").getByRole("button", { name: "Image 4: This tab holds enough images; send or remove some first" }).waitFor();
+  await page.evaluate(() => window.release());
+  await shotsSettled(page);
+  // Prepared or failed, an image counts only what it now holds: after removal new images fit again.
+  for (const index of [4, 3, 2, 1]) await page.locator(".dock .shots").getByRole("button", { name: `Remove Image ${index}` }).click();
+  await pickImages(page, [await synthImage(page), await synthImage(page)]);
+  await shotsSettled(page);
+  assert.equal(await page.locator(".dock .shot.ready").count(), 2);
+});
+
+check("screenshots: an edit made while an image reply is sending survives it, even back to the same text or only spaces", async (page) => {
+  reset([session("a")]);
+  world.imageInput = true;
+  await openSession(page, "a");
+  for (const [label, edit] of [["away and back", async () => { await reply(page).press("End"); await page.keyboard.type("!"); await page.keyboard.press("Backspace"); }],
+    ["a trailing space", async () => { await reply(page).press("End"); await page.keyboard.type(" "); }]]) {
+    await pickImages(page, [await synthImage(page)]);
+    await shotsSettled(page);
+    await reply(page).fill("same caption");
+    world.hold = null;
+    await page.getByRole("button", { name: "Send", exact: true }).click();
+    await page.getByText("Submitting…").waitFor();
+    await edit();
+    const kept = await reply(page).inputValue();
+    world.hold();
+    await page.getByText(/^Accepted · 1 image handed to Pi/u).waitFor();
+    assert.equal(await reply(page).inputValue(), kept, `the edit ${label} stays`);
+    assert.equal(await shotTiles(page).count(), 0, "the sent image leaves");
+    await page.waitForFunction(() => !document.querySelector(".receipt.submitting"));
+  }
+  // Away to another session and back mid-send: no edit clears the caption; an edit on return stays.
+  reset([session("a"), session("b")]);
+  world.imageInput = true;
+  for (const [label, edit, expected] of [["no edit", async () => {}, ""], ["an edit on return", async () => { await reply(page).press("End"); await page.keyboard.type(" "); await page.keyboard.press("Backspace"); }, "trip"]]) {
+    await openSession(page, "a");
+    await pickImages(page, [await synthImage(page)]);
+    await shotsSettled(page);
+    await reply(page).fill("trip");
+    world.hold = null;
+    await page.getByRole("button", { name: "Send", exact: true }).click();
+    await page.getByText("Submitting…").waitFor();
+    await page.evaluate(() => { location.hash = "#/s/b"; });
+    await page.locator(".dock textarea[data-draft='b:pi-b']").waitFor();
+    await page.evaluate(() => { location.hash = "#/s/a"; });
+    await page.locator(".dock textarea[data-draft='a:pi-a']").waitFor();
+    await edit();
+    world.hold();
+    await page.waitForFunction(() => !document.querySelector(".receipt.submitting"));
+    await assertSoon(async () => assert.equal(await reply(page).inputValue(), expected, `after ${label}`));
+    assert.equal(await shotTiles(page).count(), 0);
+  }
+  reset([session("a")]);
+  world.imageInput = true;
+  await openSession(page, "a");
+  // Without an edit, an accepted image reply clears its caption.
+  await pickImages(page, [await synthImage(page)]);
+  await shotsSettled(page);
+  await reply(page).fill("plain");
+  await page.getByRole("button", { name: "Send", exact: true }).click();
+  await page.getByText(/^Accepted · 1 image handed to Pi/u).waitFor();
+  await assertSoon(async () => assert.equal(await reply(page).inputValue(), ""));
+  assert.deepEqual(sends(), ["send:a:send:plain:1 images"]);
+});
+
+check("screenshots: a large screenshot is resized under 1 MiB and a rotated phone photo is sent upright", async (page) => {
+  reset([session("a")]);
+  world.imageInput = true;
+  await openSession(page, "a");
+  const big = await synthImage(page, { width: 2400, height: 1600, noise: true, name: "big.png" });
+  assert.ok(big.buffer.length > 1024 * 1024, "the fixture is over 1 MiB");
+  const photo = await synthImage(page, { width: 400, height: 300, type: "image/jpeg", orientation: 6, name: "photo.jpg" });
+  const webp = await synthImage(page, { width: 200, height: 120, type: "image/webp", name: "small.webp" });
+  await pickImages(page, [big, photo, webp]);
+  await shotsSettled(page);
+  assert.equal(await page.locator(".dock .shot.ready").count(), 3);
+  await reply(page).fill("three images");
+  await page.getByRole("button", { name: "Send" }).click();
+  await page.getByText(/^Accepted · 3 images handed to Pi/u).waitFor();
+  const [resized, upright, small] = world.images[0].images.map(received);
+  assert.ok(resized.bytes <= 1024 * 1024, `resized to ${resized.bytes} bytes`);
+  assert.ok(Math.abs(resized.width / resized.height - 1.5) < 0.01, "the aspect ratio stays");
+  assert.deepEqual([upright.width, upright.height], [300, 400], "EXIF rotation is applied");
+  assert.deepEqual(small, { mimeType: "image/webp", bytes: webp.buffer.length, width: 200, height: 120 }, "a small WebP goes as it is");
+});
+
+check("screenshots: on a desktop a pasted or dropped image joins the reply; a text paste stays text", async (page) => {
+  reset([session("a")]);
+  world.imageInput = true;
+  await page.setViewportSize(WIDE_1200);
+  await openSession(page, "a");
+  const file = await synthImage(page, { width: 1440, height: 900 });
+  const dispatch = (kind, withText) => page.evaluate(({ data, kind, withText }) => {
+    const bytes = Uint8Array.from(atob(data), (char) => char.charCodeAt(0));
+    const transfer = new DataTransfer();
+    if (withText) transfer.setData("text/plain", "copied words");
+    transfer.items.add(new File([bytes], "screen.png", { type: "image/png" }));
+    const box = document.querySelector(".dock textarea");
+    if (kind === "paste") box.dispatchEvent(new ClipboardEvent("paste", { clipboardData: transfer, bubbles: true, cancelable: true }));
+    else {
+      const compose = document.querySelector(".dock .compose");
+      compose.dispatchEvent(new DragEvent("dragover", { dataTransfer: transfer, bubbles: true, cancelable: true }));
+      compose.dispatchEvent(new DragEvent("drop", { dataTransfer: transfer, bubbles: true, cancelable: true }));
+    }
+  }, { data: file.buffer.toString("base64"), kind, withText });
+  await reply(page).focus();
+  await dispatch("paste", false);
+  await dispatch("drop", false);
+  await shotsSettled(page);
+  assert.equal(await page.locator(".dock .shot.ready").count(), 2);
+  // Copied text with an image beside it is still a text paste.
+  await dispatch("paste", true);
+  await page.waitForTimeout(150);
+  assert.equal(await shotTiles(page).count(), 2);
+  await reply(page).fill("");
+  await page.keyboard.insertText("plain words");
+  assert.equal(await reply(page).inputValue(), "plain words");
+  // The keyboard reaches each tile and its remove key; Ctrl+Enter in the box sends.
+  await page.locator(".dock .shots").getByRole("button", { name: "Remove Image 2" }).focus();
+  await page.keyboard.press("Enter");
+  assert.equal(await shotTiles(page).count(), 1);
+  assert.equal(await page.evaluate(() => document.activeElement?.getAttribute("aria-label")), "Remove Image 1", "focus moves to the next remove key");
+  await reply(page).focus();
+  await page.keyboard.press("Control+Enter");
+  await page.getByText(/^Accepted · 1 image handed to Pi/u).waitFor();
+  assert.deepEqual(sends(), ["send:a:send:plain words:1 images"]);
+});
+
+check("screenshots: Send posts the caption and images once under the image type; Steer and Queue carry them while busy", async (page) => {
+  reset([session("a")]);
+  fill("a", 3);
+  world.imageInput = true;
+  const posts = watchPosts(page);
+  await openChat(page);
+  await pickImages(page, [await synthImage(page)]);
+  await shotsSettled(page);
+  await reply(page).fill("  what is this error?  ");
+  await page.getByRole("button", { name: "Send" }).click();
+  await page.getByText(/^Accepted · 1 image handed to Pi/u).waitFor();
+  const replies = posts.filter((post) => post.url.endsWith("/api/sessions/a/reply"));
+  assert.equal(replies.length, 1, "sent once");
+  assert.equal(replies[0].type, "application/vnd.pi-hub.image-reply+json");
+  assert.deepEqual(sends(), ["send:a:send:what is this error?:1 images"]);
+  await page.locator(".turn.local .turn-state", { hasText: "Sent · 1 image" }).waitFor();
+  assert.equal(await reply(page).inputValue(), "");
+  assert.equal(await shotTiles(page).count(), 0, "sent images leave the draft");
+
+  change(() => { world.busy.add("a"); world.sessions = [session("a", { status: "running" })]; });
+  await page.getByRole("button", { name: "Stop" }).waitFor({ state: "attached" });
+  for (const [key, delivery, word] of [["Steer", "steer", "Steer requested"], ["Queue", "followUp", "Queued"]]) {
+    await pickImages(page, [await synthImage(page)]);
+    await shotsSettled(page);
+    await reply(page).fill(`${key} with image`);
+    await page.getByRole("button", { name: key }).click();
+    await page.getByText(new RegExp(`^Accepted · ${word} · 1 image handed to Pi`, "u")).waitFor();
+    assert.equal(sends().at(-1), `send:a:${delivery}:${key} with image:1 images`);
+  }
+  assert.equal(world.images.length, 3);
+});
+
+check("screenshots: no caption, a slash command or a picture still preparing never sends, and the caption never goes alone", async (page) => {
+  reset([session("a")]);
+  world.imageInput = true;
+  world.skills = [{ name: "review", description: "Review it" }];
+  await openSession(page, "a");
+  await pickImages(page, [await synthImage(page)]);
+  await shotsSettled(page);
+  await page.getByRole("button", { name: "Send" }).click();
+  await page.locator(".dock .shot-note", { hasText: "Add a caption to send images" }).waitFor();
+  await reply(page).fill("/review the screen");
+  await page.getByRole("button", { name: "Send" }).click();
+  await page.locator(".dock .shot-note", { hasText: "Images cannot go with a slash command" }).waitFor();
+  assert.deepEqual(sends(), []);
+  // A large picture still preparing holds the reply.
+  await reply(page).fill("look");
+  await page.evaluate(() => { window.slowDecode = createImageBitmap; window.createImageBitmap = (...args) => new Promise((done) => setTimeout(() => done(window.slowDecode(...args)), 800)); });
+  await pickImages(page, [await synthImage(page)]);
+  await page.locator(".dock .shot.pending").waitFor();
+  await page.getByRole("button", { name: "Send" }).click();
+  await page.locator(".dock .shot-note", { hasText: "Preparing images…" }).waitFor();
+  assert.deepEqual(sends(), []);
+  await shotsSettled(page);
+  await page.getByRole("button", { name: "Send" }).click();
+  await page.getByText(/^Accepted · 2 images handed to Pi/u).waitFor();
+  assert.deepEqual(sends(), ["send:a:send:look:2 images"]);
+});
+
+check("screenshots: unsent images follow their conversation across switching, not into another session, a reload or a new conversation", async (page) => {
+  reset([session("a"), session("b")]);
+  world.imageInput = true;
+  await openSession(page, "a");
+  await pickImages(page, [await synthImage(page)]);
+  await shotsSettled(page);
+  await reply(page).fill("for a only");
+  await page.evaluate(() => { location.hash = "#/s/b"; });
+  await page.locator(".dock textarea[data-draft='b:pi-b']").waitFor();
+  assert.equal(await shotTiles(page).count(), 0, "another session has none");
+  await page.evaluate(() => { location.hash = "#/s/a"; });
+  await page.locator(".dock textarea[data-draft='a:pi-a']").waitFor();
+  assert.equal(await page.locator(".dock .shot.ready").count(), 1, "kept on return");
+  // Nothing about the image reaches storage: only the text draft does.
+  await page.waitForTimeout(500);
+  const stored = await page.evaluate(() => JSON.stringify({ ...sessionStorage, ...localStorage }));
+  assert.ok(!/image|iVBOR|\/9j\//u.test(stored), "no image in storage");
+  assert.ok(stored.includes("for a only"), "the caption draft is stored as before");
+  assert.equal(await page.evaluate(async () => (await caches.keys()).length), 0, "no cache holds images");
+
+  // A new conversation in the same session drops them.
+  change(() => { world.sessions = [session("a", { piSessionId: "pi-a2" }), session("b")]; });
+  await page.locator(".dock textarea[data-draft='a:pi-a2']").waitFor();
+  assert.equal(await shotTiles(page).count(), 0, "a replaced conversation drops its images");
+
+  await pickImages(page, [await synthImage(page)]);
+  await shotsSettled(page);
+  await page.reload();
+  await reply(page).waitFor();
+  assert.equal(await shotTiles(page).count(), 0, "a reload drops them");
+  assert.deepEqual(sends(), []);
+});
+
+check("screenshots: a rejected or unknown send keeps the images and is not retried; text typed and images added during a send survive", async (page) => {
+  reset([session("a")]);
+  world.imageInput = true;
+  await openSession(page, "a");
+  await pickImages(page, [await synthImage(page)]);
+  await shotsSettled(page);
+  world.fail = new Error("Pi started working; choose Steer now or Queue for later");
+  await reply(page).fill("first try");
+  await page.getByRole("button", { name: "Send" }).click();
+  await page.getByText(/^Rejected · Pi started working/u).waitFor();
+  assert.equal(await page.locator(".dock .shot.ready").count(), 1, "kept after rejection");
+  assert.equal(await reply(page).inputValue(), "first try");
+
+  world.fail = new Error(DELIVERY_UNCONFIRMED);
+  await page.getByRole("button", { name: "Send" }).click();
+  await page.getByText(/^Delivery unknown/u).first().waitFor();
+  await page.locator(".dock .shot-note", { hasText: "Images kept: check Pi before sending them again" }).waitFor();
+  await page.waitForTimeout(2_000);
+  assert.equal(sends().length, 2, "never resent by itself");
+
+  world.fail = undefined;
+  world.hold = null;
+  await page.getByRole("button", { name: "Send" }).click();
+  await page.getByText("Submitting…").waitFor();
+  await reply(page).fill("a newer thought");
+  await pickImages(page, [await synthImage(page, { width: 100, height: 100 })]);
+  await shotsSettled(page);
+  world.hold();
+  await page.getByText(/^Accepted · 1 image handed to Pi/u).waitFor();
+  assert.equal(await reply(page).inputValue(), "a newer thought", "newer text stays");
+  assert.equal(await page.locator(".dock .shot.ready").count(), 1, "the image added during the send stays");
+  assert.equal(world.images.at(-1).images.length, 1);
+});
+
+check("screenshots: no Image key without image support; images left when support goes are held back until removed", async (page) => {
+  reset([session("a"), session("b", { parentId: "a", kind: "subagent", tmuxSession: "pi-agent-hub-b" })]);
+  await openSession(page, "a");
+  await page.waitForTimeout(300);
+  assert.equal(await imageKey(page).isVisible(), false, "no key while Pi's model takes no images");
+  change(() => { world.imageInput = true; });
+  await imageKey(page).waitFor();
+  await pickImages(page, [await synthImage(page)]);
+  await shotsSettled(page);
+  // The bridge stops offering images (a text-only model): the reply is held, never sent as caption only.
+  world.imageInput = false;
+  await page.locator(".dock .shot-note.fault", { hasText: "Images unavailable here" }).waitFor();
+  await reply(page).fill("caption");
+  await page.getByRole("button", { name: "Send" }).click();
+  await page.waitForTimeout(300);
+  assert.deepEqual(sends(), []);
+  await page.locator(".dock .shots").getByRole("button", { name: "Remove Image 1" }).click();
+  await page.getByRole("button", { name: "Send" }).click();
+  await page.getByText(/^Accepted/u).waitFor();
+  assert.deepEqual(sends(), ["send:a:send:caption"], "text alone goes once the images are removed");
+  // A subagent is read only: no reply box, no Image key.
+  await open(page, "/#/s/a/a/b");
+  await page.getByText("Read only").waitFor();
+  assert.equal(await imageKey(page).count(), 0);
+});
+
+check("screenshots: from the tablet step the strip and Image key sit in the reply box and keep the chip row", async (page) => {
+  reset([session("a")]);
+  world.imageInput = true;
+  for (const width of [TABLET, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    await openSession(page, "a");
+    await pickImages(page, [await synthImage(page), await synthImage(page)]);
+    await shotsSettled(page);
+    const box = await page.locator(".dock .compose").boundingBox();
+    const strip = await page.locator(".dock .shots").boundingBox();
+    const field = await reply(page).boundingBox();
+    assert.ok(strip.y >= box.y && strip.y + strip.height <= field.y + 1, `the strip sits above the field at ${width}`);
+    await page.locator(".dock .compose-keys").waitFor({ state: "attached" });
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `no sideways scroll at ${width}`);
+  }
+});
+
 // ---- web-quiet-007: the terminal's font ----
 
 const HUB_FACES = ['400 13px "Hub Mono"', '500 13px "Hub Mono"', '700 13px "Hub Mono"', 'italic 400 13px "Hub Mono"'];
@@ -8350,6 +8880,841 @@ check("type: a session's replies and your own messages are set at 15px on a phon
   }
 });
 
+// ---- mobile-supervision-002: jump to a turn ----
+
+const SKILL_ONLY = '<skill name="review" location="/s/review/SKILL.md">\nReview body\n</skill>';
+/** A conversation of `pages` twenty-item pages: prompts with repeated text, a skill-only prompt, an untimed prompt, notes, tool calls and replies. */
+function turnsFixture(id, rounds) {
+  const start = Date.now() - rounds * 10 * 60_000;
+  for (let round = 1; round <= rounds; round += 1) {
+    const at = start + round * 10 * 60_000;
+    if (round === 3) say(id, "user", SKILL_ONLY, at);
+    else if (round === 5) {
+      // No time: an extension older than message times.
+      const entry = say(id, "user", `Prompt ${round}: check the leak`);
+      delete entry.timestamp;
+    } else say(id, "user", round % 4 === 0 ? "Same words" : `Prompt ${round}: check the leak`, at);
+    work(id, `Looking ${round}`, [["bash", { command: `npm test ${round}` }]], at + 1_000);
+    say(id, "assistant", `Answer ${round}\nsecond line\nthird line`, at + 2_000);
+  }
+}
+const turnList = (page) => palette(page).locator(".pal-item");
+const turnLabels = (page) => palette(page).locator(".pal-item .pal-prompt").allTextContents();
+async function openTurnsStep(page) {
+  await page.locator(".chat-band").getByRole("button", { name: "Search" }).click();
+  await palItem(page, "Jump to turn…").click();
+  await palette(page).locator(".pal-head", { hasText: "Jump to turn" }).waitFor();
+}
+/** The prompt's place under the band and the summary drop: just under, never behind them. */
+const underBand = (page, text) => page.evaluate((words) => {
+  const turn = [...document.querySelectorAll(".turn.is-user")].find((el) => el.textContent.includes(words));
+  const band = document.querySelector(".band").getBoundingClientRect().bottom;
+  return Math.round(turn.getBoundingClientRect().top - band);
+}, text);
+
+for (const [width, name] of [[VIEWPORT.width, "phone"], [WIDE.width, "desktop"]]) {
+  check(`turns (${name}): Jump to turn lists loaded prompts oldest first, jumps to the exact one, keeps the draft and writes nothing`, async (page) => {
+    await withPage(page, width === WIDE.width ? { viewport: WIDE } : { viewport: VIEWPORT, hasTouch: true }, async (view) => {
+      reset([session("a", { title: "Leak hunt" })]);
+      turnsFixture("a", 12);
+      world.extraItems = [];
+      await openChat(view);
+      await reply(view).fill("half a thought");
+      await reply(view).evaluate((box) => box.blur());
+      const writes = world.calls.length;
+      const opens = world.opens.length;
+      await openTurnsStep(view);
+      // The newest page holds the last 20 items, rounds 7–12: their prompts, oldest first, none from notes, tools or replies.
+      const labels = await turnLabels(view);
+      assert.deepEqual(labels, ["Prompt 7: check the leak", "Same words", "Prompt 9: check the leak", "Prompt 10: check the leak", "Prompt 11: check the leak", "Same words"]);
+      // The newest prompt is picked first; the step starts with Earlier and ends with Latest.
+      assert.equal(await turnList(view).first().locator(".pal-label").textContent(), "Earlier prompts");
+      assert.equal(await turnList(view).last().locator(".pal-label").textContent(), "Latest");
+      assert.equal(await palette(view).locator('.pal-item[aria-selected="true"] .pal-prompt').textContent(), "Same words");
+      assert.match(await palette(view).locator(".pal-item .pal-lead").first().textContent(), /\d/u, "a time beside a timed prompt");
+      // The first of the two repeated prompts: the exact item, not the first match of its text.
+      const firstSame = turnList(view).filter({ hasText: "Same words" }).first();
+      await firstSame.click();
+      await palette(view).waitFor({ state: "detached" });
+      await view.waitForTimeout(200);
+      const target = await view.evaluate(() => {
+        const prompts = [...document.querySelectorAll(".turn.is-user")];
+        const band = document.querySelector(".band").getBoundingClientRect().bottom;
+        const same = prompts.filter((el) => el.textContent.includes("Same words"));
+        return { first: Math.round(same[0].getBoundingClientRect().top - band), second: Math.round(same[1].getBoundingClientRect().top - band), focused: document.activeElement === same[0] };
+      });
+      assert.ok(target.first >= 0 && target.first <= 16, `the first Same words sits under the band: ${JSON.stringify(target)}`);
+      assert.ok(target.second > target.first + 50, "not the later Same words");
+      assert.equal(target.focused, true, "the jumped-to prompt takes focus");
+      await view.locator(".pill", { hasText: "Latest" }).waitFor();
+      // Earlier prompts loads one page, keeps the pick and lists the skill-only prompt by its folded name.
+      await openTurnsStep(view);
+      await palItem(view, "Earlier prompts").click();
+      await view.waitForFunction(() => [...document.querySelectorAll(".pal-prompt")].some((el) => el.textContent === "/review"));
+      const more = await turnLabels(view);
+      assert.deepEqual(more.slice(0, 4), ["Prompt 1: check the leak", "Prompt 2: check the leak", "/review", "Same words"]);
+      assert.equal(more.includes("Prompt 5: check the leak"), true, "an untimed prompt is listed");
+      const untimed = turnList(view).filter({ hasText: "Prompt 5: check the leak" });
+      assert.equal(await untimed.locator(".pal-lead").textContent(), "", "no time for an untimed prompt");
+      assert.equal(await palette(view).locator(".pal-item", { hasText: "Earlier prompts" }).count(), 0, "the start of the conversation has no Earlier");
+      // Typing narrows the prompts and picks the first match; Enter jumps there.
+      await palField(view).fill("Prompt 2");
+      assert.equal(await palette(view).locator('.pal-item[aria-selected="true"] .pal-prompt').textContent(), "Prompt 2: check the leak");
+      await palField(view).fill("");
+      await turnList(view).filter({ hasText: "/review" }).click();
+      await palette(view).waitFor({ state: "detached" });
+      await view.waitForTimeout(200);
+      const skill = await view.evaluate(() => {
+        const turn = [...document.querySelectorAll(".turn.is-user")].find((el) => el.querySelector(".attach summary")?.textContent === "/review");
+        return Math.round(turn.getBoundingClientRect().top - document.querySelector(".band").getBoundingClientRect().bottom);
+      });
+      assert.ok(skill >= 0 && skill <= 16, `the skill-only prompt sits under the band: ${skill}`);
+      // Latest returns to the live end; the draft stays, nothing was written or stamped.
+      await view.locator(".pill", { hasText: "Latest" }).click();
+      await view.waitForTimeout(300);
+      assert.ok(await fromEnd(view) <= 2, "Latest returns to the end");
+      assert.equal(await view.locator(".pill").count(), 0);
+      assert.equal(await reply(view).inputValue(), "half a thought");
+      assert.equal(world.calls.length, writes, `no writes: ${world.calls.slice(writes)}`);
+      assert.equal(world.opens.length, opens, "no open stamps");
+    });
+  });
+}
+
+check("turns: a live arrival while reading a jumped-to prompt near the end shows New messages and keeps the place", async (page) => {
+  reset([session("a")]);
+  turnsFixture("a", 3);
+  await openChat(page);
+  await openTurnsStep(page);
+  // The newest prompt sits inside the follow margin: the jump must still hold the reader there.
+  await turnList(page).filter({ hasText: "Prompt 2: check the leak" }).click();
+  await palette(page).waitFor({ state: "detached" });
+  await page.waitForTimeout(200);
+  const y = await page.evaluate(() => window.scrollY);
+  const at = await underBand(page, "Prompt 2: check the leak");
+  // Reopened, the step picks the prompt jumped to, though it sits below the line near the end.
+  await openTurnsStep(page);
+  assert.equal(await palette(page).locator('.pal-item[aria-selected="true"] .pal-prompt').textContent(), "Prompt 2: check the leak");
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Escape");
+  await palette(page).waitFor({ state: "detached" });
+  assert.equal(await page.evaluate(() => window.scrollY), y, "closing the step keeps the place");
+  say("a", "assistant", "Arrived while reading");
+  await page.locator(".pill", { hasText: "New messages" }).waitFor({ timeout: 4_000 });
+  assert.equal(await page.evaluate(() => window.scrollY), y, "the reader stays");
+  assert.equal(await underBand(page, "Prompt 2: check the leak"), at);
+  await page.locator(".pill").click();
+  await page.waitForTimeout(300);
+  assert.ok(await fromEnd(page) <= 2);
+  await turnWith(page, "Arrived while reading").waitFor();
+});
+
+check("turns: an empty or failed earlier page offers Retry in the step without looping; a changed chat drops the step", async (page) => {
+  reset([session("a")]);
+  // Only agent output on the newest page: no prompt loaded.
+  say("a", "user", "Very first prompt");
+  for (let index = 0; index < 22; index += 1) say("a", "assistant", `Note ${index}`);
+  await openChat(page);
+  // Every Earlier request the page sends, also those the stub refuses.
+  let earlierSent = 0;
+  page.on("request", (request) => { if (request.url().includes("/conversation?before=")) earlierSent += 1; });
+  await openTurnsStep(page);
+  await palette(page).getByText("No prompts loaded").waitFor();
+  world.failEarlier = new Error("Session interaction timed out");
+  const before = earlierSent;
+  await palItem(page, "Earlier prompts").click();
+  await palItem(page, /^Retry earlier prompts/u).waitFor();
+  await palette(page).getByText(/Could not load earlier messages · /u).waitFor();
+  await page.waitForTimeout(1_500);
+  assert.equal(earlierSent, before + 1, "one request, no automatic retries");
+  world.failEarlier = undefined;
+  await palItem(page, /^Retry earlier prompts/u).click();
+  await palette(page).locator(".pal-prompt", { hasText: "Very first prompt" }).waitFor();
+  assert.equal(earlierSent, before + 2, "one more request for Retry");
+  // A new conversation under the open step: the step and its prompts go, as any step bound to the old one does.
+  change(() => { world.sessions = [session("a", { piSessionId: "pi-a-new", interaction: { version: 1, instanceId: "inst-a-new" } })]; });
+  await palette(page).locator(".pal-head", { hasText: "Jump to turn" }).waitFor({ state: "detached", timeout: 4_000 });
+  assert.equal(await palette(page).locator(".pal-prompt").count(), 0);
+});
+
+check("turns: a subagent's read-only chat jumps too and writes nothing; a preview offers no Jump to turn", async (page) => {
+  reset([session("p", { status: "running" }), session("k", { kind: "subagent", parentId: "p", status: "running", agentName: "kid" })]);
+  world.bridges.set("k", "ik");
+  say("k", "user", "Child task prompt");
+  for (let index = 0; index < 8; index += 1) say("k", "assistant", `Child note ${index}\nsecond\nthird`);
+  await open(page, "/#/s/p/a/k");
+  await turnWith(page, "Child note 7").waitFor();
+  const writes = world.calls.filter((call) => !call.startsWith("identify:")).length;
+  await openTurnsStep(page);
+  await turnList(page).filter({ hasText: "Child task prompt" }).click();
+  await palette(page).waitFor({ state: "detached" });
+  await page.waitForTimeout(200);
+  const at = await underBand(page, "Child task prompt");
+  assert.ok(at >= 0 && at <= 16, `the child's prompt sits under the band: ${at}`);
+  await page.locator(".dock .pill", { hasText: "Latest" }).click();
+  await page.waitForTimeout(300);
+  assert.ok(await fromEnd(page) <= 2);
+  assert.equal(world.calls.filter((call) => !call.startsWith("identify:")).length, writes, "no writes");
+  // A preview is not a conversation: no step to jump in.
+  await open(page, "/#/preview/p");
+  await page.getByRole("button", { name: "Search" }).first().click();
+  await palette(page).locator(".pal-head", { hasText: "Go" }).waitFor();
+  assert.equal(await palItem(page, "Jump to turn…").count(), 0);
+});
+
+check("turns: J and K step through prompts on a fine pointer, never while typing, and K at the first loaded prompt says so", async (page) => {
+  await desktop(page, async (wide) => {
+    reset([session("a")]);
+    turnsFixture("a", 6);
+    await openChat(wide);
+    await wide.evaluate(() => document.activeElement?.blur());
+    /** The prompt that has focus: its typed words, or its folded skill name. */
+    const focused = () => wide.evaluate(() => {
+      const el = document.activeElement;
+      if (!el?.matches(".turn.is-user")) return undefined;
+      return el.querySelector(".attach summary")?.textContent ?? el.querySelector(".turn-body").textContent;
+    });
+    const steps = [];
+    for (const key of ["Shift+K", "Shift+K", "Shift+K", "Shift+K"]) {
+      await wide.keyboard.press(key);
+      await wide.waitForTimeout(120);
+      steps.push(await focused());
+    }
+    assert.deepEqual(steps, ["Prompt 6: check the leak", "Prompt 5: check the leak", "Same words", "/review"], "K from the end goes back one prompt at a time");
+    // A prompt with history above it sits just under the band.
+    const at = await underBand(wide, "Prompt 2: check the leak").then(() => wide.evaluate(() => Math.round(document.activeElement.getBoundingClientRect().top - document.querySelector(".band").getBoundingClientRect().bottom)));
+    assert.ok(at >= 0 && at <= 16, `the prompt sits under the band: ${at}`);
+    await wide.keyboard.press("Shift+K");
+    await wide.keyboard.press("Shift+K");
+    await wide.waitForTimeout(120);
+    assert.equal(await focused(), "Prompt 1: check the leak");
+    await wide.keyboard.press("Shift+K");
+    await wide.locator(".page-status", { hasText: "First prompt" }).waitFor();
+    await wide.keyboard.press("Shift+J");
+    await wide.waitForTimeout(120);
+    assert.equal(await focused(), "Prompt 2: check the leak", "J goes to the next prompt");
+    const y = await wide.evaluate(() => window.scrollY);
+    // Typing: J and K are letters in the reply box.
+    await reply(wide).click();
+    await wide.keyboard.type("JK");
+    assert.equal(await reply(wide).inputValue(), "JK");
+    // Past the newest prompt, J returns to the live end.
+    await reply(wide).evaluate((box) => box.blur());
+    await wide.evaluate((top) => window.scrollTo(0, top), y);
+    for (let index = 0; index < 6; index += 1) await wide.keyboard.press("Shift+J");
+    await wide.waitForTimeout(300);
+    assert.ok(await fromEnd(wide) <= 2, "J past the newest prompt goes to Latest");
+    // At the live end J has nothing after it, and the place stays.
+    await wide.keyboard.press("Shift+J");
+    await wide.waitForTimeout(200);
+    assert.ok(await fromEnd(wide) <= 2, "J at the live end stays");
+    // Help names the keys.
+    await wide.keyboard.press("?");
+    await wide.locator("dialog").getByText("Next or previous prompt in the conversation").waitFor();
+  });
+});
+
+// ---- mobile-supervision-001: selective notifications ----
+
+/**
+ * A browser push stack the page reads as the real one: a registration, its push manager and a subscription with real
+ * P-256 keys, kept in localStorage so a reload finds it. `window.prompts` counts permission prompts; `window.permission`
+ * is what the prompt answers.
+ */
+async function fakePush(page, name, { permission = "granted" } = {}) {
+  const ecdh = createECDH("prime256v1");
+  ecdh.generateKeys();
+  const keys = { endpoint: `https://push.example.net/send/${name}`, p256dh: ecdh.getPublicKey().toString("base64url"), auth: randomBytes(16).toString("base64url") };
+  await page.addInitScript(({ keys, permission }) => {
+    if (!navigator.serviceWorker) return;
+    window.permission ??= permission;
+    window.prompts = 0;
+    window.subscribes = 0;
+    const subscription = () => localStorage.getItem("fake-sub") ? {
+      endpoint: keys.endpoint,
+      options: { applicationServerKey: Uint8Array.from(JSON.parse(localStorage.getItem("fake-sub"))).buffer },
+      toJSON: () => ({ endpoint: keys.endpoint, expirationTime: null, keys: { p256dh: keys.p256dh, auth: keys.auth } }),
+      unsubscribe: async () => { localStorage.removeItem("fake-sub"); return true; },
+    } : null;
+    const registration = {
+      pushManager: { getSubscription: async () => subscription(), subscribe: async (options) => { window.subscribes += 1; localStorage.setItem("fake-sub", JSON.stringify([...options.applicationServerKey])); return subscription(); } },
+      getNotifications: async () => [],
+    };
+    navigator.serviceWorker.register = async () => registration;
+    navigator.serviceWorker.getRegistration = async () => registration;
+    Object.defineProperty(navigator.serviceWorker, "ready", { get: () => Promise.resolve(registration) });
+    Object.defineProperty(Notification, "permission", { get: () => window.permission });
+    Notification.requestPermission = async () => { window.prompts += 1; return window.permission; };
+  }, { keys, permission });
+  return keys.endpoint;
+}
+
+const alertSheet = (page) => page.locator("dialog[open]");
+const alertRadio = (page, name) => alertSheet(page).getByRole("radio", { name: new RegExp(`^${name}`, "u") });
+async function openAlerts(page) {
+  await page.getByRole("button", { name: "Notifications" }).click();
+  await alertSheet(page).getByText("Notify this device").waitFor();
+  await alertSheet(page).locator(".alert-modes input:not([disabled])").first().waitFor();
+}
+async function checkedChoice(page) {
+  await alertSheet(page).locator(".alert-modes input:not([disabled])").first().waitFor();
+  return alertSheet(page).locator(".alert-modes input:checked").getAttribute("value");
+}
+const recipientsOf = async (kind) => {
+  pushed.length = 0;
+  await pushSender.notify({ title: "T", body: "B", tag: "t", url: "/#/" }, kind);
+  return pushed.map((url) => url.slice(url.lastIndexOf("/") + 1)).sort();
+};
+
+check("alerts: each device keeps its own choice of all, questions and blockers, or off, and reloads it", async (page) => {
+  reset([session("a")]);
+  // An older Hub's device: no choice stored, so it hears every request.
+  const legacy = createECDH("prime256v1");
+  legacy.generateKeys();
+  writeFileSync(pushPath, JSON.stringify({ version: 1, subscriptions: [{ endpoint: "https://push.example.net/send/legacy", p256dh: legacy.getPublicKey().toString("base64url"), auth: randomBytes(16).toString("base64url"), createdAt: 1 }] }));
+  const phoneEndpoint = await fakePush(page, "phone");
+  await open(page);
+  await openAlerts(page);
+  assert.equal(await checkedChoice(page), "off");
+  await alertRadio(page, "Questions and blockers").check();
+  await assertSoon(async () => assert.equal(await checkedChoice(page), "asks"));
+  assert.equal(await page.evaluate(() => window.prompts), 1, "one permission prompt for a new subscription");
+  assert.equal(await pushSender.status(phoneEndpoint), "asks");
+
+  await withPage(page, { viewport: { width: 1200, height: 820 } }, async (laptop) => {
+    await fakePush(laptop, "laptop");
+    await open(laptop);
+    await openAlerts(laptop);
+    await alertRadio(laptop, "All requests").check();
+    await assertSoon(async () => assert.equal(await checkedChoice(laptop), "all"));
+  });
+  assert.deepEqual(await recipientsOf("ready"), ["laptop", "legacy"]);
+  assert.deepEqual(await recipientsOf("question"), ["laptop", "legacy", "phone"]);
+  assert.deepEqual(await recipientsOf("blocked"), ["laptop", "legacy", "phone"]);
+
+  // Switching reuses the subscription: no prompt, no new subscribe, and nothing is sent by the switch itself.
+  pushed.length = 0;
+  await alertRadio(page, "All requests").check();
+  await assertSoon(async () => assert.equal(await checkedChoice(page), "all"));
+  assert.deepEqual(await page.evaluate(() => [window.prompts, window.subscribes]), [1, 1]);
+  assert.deepEqual(pushed, []);
+  await page.reload();
+  await openAlerts(page);
+  assert.equal(await checkedChoice(page), "all", "a reload reads the stored choice");
+  assert.equal(await page.evaluate(() => window.prompts), 0, "reading the choice never prompts");
+
+  // Off removes this device only.
+  await alertRadio(page, "Off").check();
+  await assertSoon(async () => assert.equal(await checkedChoice(page), "off"));
+  assert.equal(await pushSender.status(phoneEndpoint), "off");
+  assert.equal(await page.evaluate(() => localStorage.getItem("fake-sub")), null);
+  assert.deepEqual(await recipientsOf("question"), ["laptop", "legacy"]);
+  assert.equal(world.calls.filter((call) => call.startsWith("ack:")).length + world.opens.length, 0, "no read or open");
+});
+
+check("alerts: a failed change keeps the stored choice, a denied permission says so, and a device Hub lost recovers without a prompt", async (page) => {
+  reset([session("a")]);
+  const endpoint = await fakePush(page, "phone");
+  await open(page);
+  await openAlerts(page);
+  await alertRadio(page, "All requests").check();
+  await assertSoon(async () => assert.equal(await checkedChoice(page), "all"));
+  world.pushFail = "store is read only";
+  await alertRadio(page, "Questions and blockers").click();
+  await alertSheet(page).getByText("store is read only").waitFor();
+  assert.equal(await checkedChoice(page), "all", "a refused change is not shown as made");
+  assert.equal(await pushSender.status(endpoint), "all");
+  world.pushFail = undefined;
+
+  // Hub forgot this device (its file was deleted); the browser still holds the subscription.
+  rmSync(pushPath, { force: true });
+  await page.reload();
+  await openAlerts(page);
+  assert.equal(await checkedChoice(page), "off");
+  await alertSheet(page).getByText("Hub no longer has this device").waitFor();
+  await alertRadio(page, "Questions and blockers").check();
+  await assertSoon(async () => assert.equal(await checkedChoice(page), "asks"));
+  // Hub's keys went with the file, so the old subscription cannot deliver: it is replaced for the new key, without a prompt.
+  assert.deepEqual(await page.evaluate(() => [window.prompts, window.subscribes]), [0, 1], "a new subscription, no prompt");
+  const boundKey = Buffer.from(await page.evaluate(() => JSON.parse(localStorage.getItem("fake-sub")))).toString("base64url");
+  assert.equal(boundKey, await pushSender.publicKey(), "bound to Hub's current key");
+  assert.equal(await pushSender.status(endpoint), "asks");
+  // Closing while the redraw after a change reads the stored choice leaves the sheet closed.
+  await page.evaluate(() => { const real = window.fetch; window.fetch = (url, init) => String(url).endsWith("/api/push/status") ? new Promise((done) => setTimeout(() => done(real(url, init)), 600)) : real(url, init); });
+  await alertRadio(page, "All requests").click();
+  await assertSoon(async () => assert.equal(await pushSender.status(endpoint), "all"));
+  await page.keyboard.press("Escape");
+  await sheetGone(page);
+  await page.waitForTimeout(1_000);
+  assert.equal(await sheet(page).count(), 0, "a late status read does not reopen a closed sheet");
+
+  await withPage(page, { viewport: VIEWPORT, hasTouch: true }, async (denied) => {
+    await fakePush(denied, "denied", { permission: "denied" });
+    await open(denied);
+    await openAlerts(denied);
+    await alertSheet(denied).getByText(/blocked for Hub in this device's settings\. Allow them there/u).waitFor();
+    await alertRadio(denied, "All requests").click();
+    await alertSheet(denied).locator(".receipt.rejected", { hasText: "Notifications are blocked" }).waitFor();
+    assert.equal(await checkedChoice(denied), "off");
+    assert.equal(await pushSender.status("https://push.example.net/send/denied"), "off");
+  });
+});
+
+check("alerts: the choices are full-width radio rows on a phone and wide, and work from the keyboard", async (page) => {
+  reset([session("a")]);
+  await fakePush(page, "phone");
+  for (const viewport of [VIEWPORT, { width: 1200, height: 820 }]) {
+    await page.setViewportSize(viewport);
+    await open(page);
+    await openAlerts(page);
+    const rowsAt = await alertSheet(page).locator(".alert-modes .option").evaluateAll((all) => all.map((el) => el.getBoundingClientRect()).map((box) => [box.height, box.width]));
+    assert.equal(rowsAt.length, 3);
+    for (const [height, width] of rowsAt) assert.ok(height >= 44 && width >= rowsAt[0][1] - 1, `a full-width tap row at ${viewport.width}: ${rowsAt}`);
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `no sideways scroll at ${viewport.width}`);
+    await alertSheet(page).getByRole("button", { name: "Help" }).waitFor();
+    assert.doesNotMatch(await alertSheet(page).textContent(), /undefined|false|null/u, "no stray values in the sheet");
+    await page.keyboard.press("Escape");
+    await sheetGone(page);
+  }
+  await page.setViewportSize({ width: 1200, height: 820 });
+  await openAlerts(page);
+  await alertRadio(page, "Off").focus();
+  await page.keyboard.press("ArrowUp");
+  await assertSoon(async () => assert.equal(await checkedChoice(page), "asks"));
+  await assertSoon(async () => assert.equal(await page.evaluate(() => document.activeElement?.value), "asks"), 3_000);
+  // The focused choice shows the page's focus ring.
+  assert.notEqual(await page.evaluate(() => getComputedStyle(document.activeElement).outlineStyle), "none");
+});
+
+/** Deliver a notification tap to an open page, as the service worker does. */
+const tap = (page, url) => page.evaluate((url) => navigator.serviceWorker.dispatchEvent(new MessageEvent("message", { data: { url } })), url);
+const alertUrl = (id, piSessionId, requestId) => `/#/alert/${id}?${new URLSearchParams({ c: piSessionId, r: requestId })}`;
+const noWrites = () => assert.deepEqual([world.opens, world.calls.filter((call) => /^(ack|answer|send|open):/u.test(call))], [[], []], "a tap opens, reads and answers nothing");
+
+check("alert taps: an open page previews the exact request, from a sheet too, and Back returns", async (page) => {
+  reset([session("q1", { title: "First ask", status: "waiting", ...attention("question", "r1", "Which layout?") }),
+    session("b", { title: "Builder", status: "waiting", ...attention("blocked", "r2", "Need a key") }), session("a", { title: "Auth fix" })]);
+  await openSession(page, "a");
+  await reply(page).fill("half a thought");
+  await blurReply(page);
+  await tap(page, alertUrl("b", "pi-b", "r2"));
+  await page.locator(".preview-band .band-name", { hasText: "Builder" }).waitFor();
+  assert.equal(new URL(page.url()).hash, "#/preview/b");
+  await page.getByText("Need a key").first().waitFor();
+  noWrites();
+  // The preview's own Back returns to the chat it interrupted, without adding an entry.
+  const depth = await historyLength(page);
+  await page.locator(".preview-band .back").click();
+  await reply(page).waitFor();
+  assert.equal(new URL(page.url()).hash, "#/s/a");
+  assert.equal(await historyLength(page), depth);
+  assert.equal(await reply(page).inputValue(), "half a thought", "the draft stays");
+  // From the list with a sheet open: the sheet goes and does not come back.
+  await open(page);
+  await page.getByRole("button", { name: "Notifications" }).click();
+  await sheet(page).waitFor();
+  await tap(page, alertUrl("q1", "pi-q1", "r1"));
+  await page.locator(".preview-band .band-name", { hasText: "First ask" }).waitFor();
+  assert.equal(await sheet(page).count(), 0);
+  noWrites();
+  await page.goBack();
+  await page.waitForURL((url) => url.hash === "#/" || url.hash === "");
+  await page.waitForTimeout(200);
+  assert.equal(await sheet(page).count(), 0, "Back does not reopen the bell's sheet");
+  // Afterwards a row is the normal preview.
+  await rowOf(page, "Builder").locator(".row-main").click();
+  await page.waitForURL(/#\/preview\/b$/u);
+  noWrites();
+});
+
+check("alert taps: a replaced, answered or vanished request stays in the inbox and says why", async (page) => {
+  reset([session("q1", { title: "First ask", status: "waiting", ...attention("question", "r9", "Newer question") }),
+    session("d", { title: "Done one", status: "idle", ...attention("ready", "r3", "Shipped"), dismissedRequestId: "r3", acknowledgedAt: 20 }),
+    session("n", { title: "New convo", status: "waiting", piSessionId: "pi-n2", ...attention("question", "r4", "Again?") })]);
+  await open(page);
+  await rowOf(page, "First ask").waitFor();
+  const stays = async (url, note) => {
+    await tap(page, url);
+    await page.locator(".alert-note", { hasText: note }).waitFor();
+    assert.ok(["", "#/"].includes(new URL(page.url()).hash), `still on the list for ${url}`);
+    assert.equal(await page.locator(".preview-band").count(), 0);
+  };
+  await stays(alertUrl("q1", "pi-q1", "r1"), "replaced by a newer one");
+  await stays(alertUrl("d", "pi-d", "r3"), "answered or marked read");
+  await stays(alertUrl("n", "pi-n", "r4"), "conversation was replaced");
+  await stays(alertUrl("gone", "pi-gone", "r5"), "no longer in the inbox");
+  noWrites();
+  // The note goes with the next navigation.
+  await rowOf(page, "First ask").locator(".row-main").click();
+  await page.waitForURL(/#\/preview\/q1$/u);
+  assert.equal(await page.locator(".alert-note").count(), 0);
+});
+
+check("alert taps: a request deferred before its notification cleared says it is under Later, never answered; a deferred replacement says replaced", async (page) => {
+  const until = Date.now() + 3_600_000;
+  reset([snoozedRow("q1", "r1", until, { title: "Deferred ask" }),
+    snoozedRow("q2", "r9", until, { title: "Replaced ask" }),
+    session("d", { title: "Done one", status: "idle", ...attention("ready", "r3", "Shipped"), dismissedRequestId: "r3", acknowledgedAt: 20 })]);
+  await open(page);
+  await page.getByRole("button", { name: /^Resting/u }).waitFor();
+  const stays = async (url, note) => {
+    await tap(page, url);
+    await page.locator(".alert-note", { hasText: note }).waitFor();
+    assert.ok(["", "#/"].includes(new URL(page.url()).hash), `still on the list for ${url}`);
+    assert.equal(await page.locator(".preview-band").count(), 0, "a deferred request is not previewed");
+  };
+  // The exact tapped request is still outstanding, only deferred: the note says so and names where to find it.
+  await stays(alertUrl("q1", "pi-q1", "r1"), "deferred with Later");
+  assert.doesNotMatch(await page.locator(".alert-note").textContent(), /answered|marked read/u);
+  // Another request, deferred now, replaced the tapped one.
+  await stays(alertUrl("q2", "pi-q2", "r1"), "replaced by a newer one");
+  await stays(alertUrl("d", "pi-d", "r3"), "answered or marked read");
+  noWrites();
+  assert.deepEqual(laterCalls(), []);
+});
+
+check("alert taps: a request replaced while its detail is read is not opened as the tapped one", async (page) => {
+  reset([session("q1", { title: "First ask", status: "waiting", ...attention("question", "r1", "Which layout?") })]);
+  await open(page);
+  await rowOf(page, "First ask").waitFor();
+  world.detailHold = true;
+  await tap(page, alertUrl("q1", "pi-q1", "r1"));
+  await assertSoon(() => assert.equal(world.detailHeld.length, 1));
+  change(() => { world.sessions = [session("q1", { title: "First ask", status: "waiting", ...attention("question", "r2", "Another question") })]; });
+  await page.getByText("Another question").first().waitFor();
+  world.detailHold = false;
+  releaseDetail(false);
+  await page.locator(".alert-note", { hasText: "replaced by a newer one" }).waitFor();
+  assert.equal(await page.locator(".preview-band").count(), 0);
+  noWrites();
+  // The replacement snapshot arrives while the old answer is still on its way: it is read again, and said gone.
+  reset([session("q1", { title: "First ask", status: "waiting", ...attention("question", "r1", "Which layout?") })]);
+  await open(page);
+  await rowOf(page, "First ask").waitFor();
+  world.detailHold = true;
+  await tap(page, alertUrl("q1", "pi-q1", "r1"));
+  await assertSoon(() => assert.equal(world.detailHeld.length, 1));
+  world.detailHold = false;
+  const oldAnswer = world.detailHeld;
+  world.detailHeld = [];
+  change(() => { world.sessions = [session("q1", { title: "First ask", status: "waiting", ...attention("question", "r2", "Another question") })]; });
+  await page.getByText("Another question").first().waitFor();
+  // The old answer, read before the change, still names r1.
+  world.sessions = [session("q1", { title: "First ask", status: "waiting", ...attention("question", "r1", "Which layout?") })];
+  world.detailHold = true;
+  for (const answer of oldAnswer) answer(false);
+  await assertSoon(() => assert.equal(world.detailHeld.length, 1));
+  world.detailHold = false;
+  world.sessions = [session("q1", { title: "First ask", status: "waiting", ...attention("question", "r2", "Another question") })];
+  releaseDetail(false);
+  await page.locator(".alert-note", { hasText: "replaced by a newer one" }).waitFor();
+  assert.equal(await page.locator(".preview-band").count(), 0);
+  noWrites();
+  // A sheet opened during the read: the preview waits for it to close and checks the request again then.
+  reset([session("q1", { title: "First ask", status: "waiting", ...attention("question", "r1", "Which layout?") })]);
+  await open(page);
+  await rowOf(page, "First ask").waitFor();
+  world.detailHold = true;
+  await tap(page, alertUrl("q1", "pi-q1", "r1"));
+  await assertSoon(() => assert.equal(world.detailHeld.length, 1));
+  await page.getByRole("button", { name: "Notifications" }).click();
+  await sheet(page).waitFor();
+  world.detailHold = false;
+  releaseDetail(false);
+  await page.locator(".preview-band .band-name", { hasText: "First ask" }).waitFor();
+  assert.equal(await sheet(page).count(), 0);
+  noWrites();
+});
+
+check("alert taps: a restarted bridge waits for the matching list snapshot and a fresh read", async (page) => {
+  const row = session("a", { status: "waiting", ...attention("ready", "r1", "Check changes") });
+  reset([row]);
+  await open(page);
+  await rowOf(page, row.title).waitFor();
+  row.interaction = { version: 1, instanceId: "restarted" };
+  row.title = "Restarted";
+  const read = () => page.waitForResponse((response) => response.url().endsWith("/sessions/a?conversation=0"));
+  await Promise.all([read(), tap(page, alertUrl("a", "pi-a", "r1"))]);
+  await page.waitForTimeout(200);
+  assert.equal(await page.locator(".preview-band, .alert-note").count(), 0);
+  const fresh = read();
+  web.publish();
+  await fresh;
+  await page.locator(".preview-band .band-name", { hasText: "Restarted" }).waitFor();
+  await page.locator("#request-pane .preview-headline", { hasText: "Check changes" }).waitFor();
+  noWrites();
+});
+
+check("alert taps: a warm tap that outruns the event stream previews once the list shows the request; the preview's Back returns to the list", async (page) => {
+  reset([session("a", { title: "Auth fix" })]);
+  await open(page);
+  await page.locator(".fleet-row").first().waitFor();
+  // The request exists on the server, but this page's stream is silent, so its list does not show it yet.
+  stall();
+  try {
+    world.sessions = [session("a", { title: "Auth fix", status: "waiting", ...attention("question", "r1", "Which layout?") })];
+    await tap(page, alertUrl("a", "pi-a", "r1"));
+    await page.waitForTimeout(600);
+    assert.equal(await page.locator(".alert-note").count(), 0, "not called gone before the list catches up");
+    assert.equal(await page.locator(".preview-band").count(), 0);
+  } finally { resume(); }
+  await page.locator(".preview-band .band-name", { hasText: "Auth fix" }).waitFor({ timeout: 20_000 });
+  noWrites();
+  const before = await historyLength(page);
+  await page.locator(".preview-band .back").click();
+  await page.waitForURL((url) => url.hash === "#/" || url.hash === "");
+  assert.equal(await historyLength(page), before, "Back steps back rather than adding an entry");
+  await page.waitForTimeout(300);
+  assert.equal(await page.locator(".preview-band").count(), 0);
+});
+
+check("alert taps: a cold start waits for the first live snapshot, then previews; a later route drops the intent", async (page) => {
+  reset([session("q1", { title: "First ask", status: "waiting", ...attention("question", "r1", "Which layout?") }), session("a", { title: "Auth fix" })]);
+  stall();
+  try {
+    await open(page, alertUrl("q1", "pi-q1", "r1"));
+    await page.waitForTimeout(600);
+    assert.equal(new URL(page.url()).hash, "#/", "the alert address becomes the list at once");
+    assert.equal(await page.locator(".preview-band").count(), 0, "nothing opens before a snapshot");
+  } finally { resume(); }
+  await page.locator(".preview-band .band-name", { hasText: "First ask" }).waitFor({ timeout: 15_000 });
+  assert.equal(new URL(page.url()).hash, "#/preview/q1");
+  noWrites();
+  // Leaving before the snapshot lets the intent go.
+  stall();
+  try {
+    await open(page, alertUrl("q1", "pi-q1", "r1"));
+    await page.waitForTimeout(300);
+    await page.evaluate(() => { location.hash = "#/s/a"; });
+    await reply(page).waitFor();
+  } finally { resume(); }
+  await page.locator(".conn.on").waitFor({ timeout: 20_000 });
+  await page.waitForTimeout(500);
+  assert.equal(new URL(page.url()).hash, "#/s/a", "a late snapshot never steals the screen");
+});
+
+check("alert taps: the service worker keeps alert addresses, opens a cold window and messages a warm one", async () => {
+  const source = readFileSync(join(repo, "web/sw.js"), "utf8");
+  const run = (clients) => {
+    const handlers = {};
+    const log = [];
+    const self = {
+      addEventListener: (type, fn) => { handlers[type] = fn; },
+      skipWaiting() {},
+      registration: { showNotification: async (title, options) => { log.push(["show", title, options.data.url, options.tag]); } },
+      clients: {
+        claim: async () => {},
+        matchAll: async () => clients.map((name) => ({ focus: async () => { log.push(["focus", name]); }, postMessage: (data) => { log.push(["message", name, data.url]); } })),
+        openWindow: async (url) => { log.push(["open", url]); },
+      },
+    };
+    runInNewContext(source, { self, String });
+    const event = (extra) => { let wait; return [{ waitUntil: (promise) => { wait = promise; }, ...extra }, () => wait]; };
+    return {
+      log,
+      async push(message) { const [e, wait] = event({ data: { json: () => message } }); handlers.push(e); await wait(); },
+      async click(url) { const [e, wait] = event({ notification: { close: () => log.push(["close"]), data: { url } } }); handlers.notificationclick(e); await wait(); },
+    };
+  };
+  const url = "/#/alert/q1?c=pi-q1&r=r1";
+  const cold = run([]);
+  await cold.push({ title: "Ask", body: "Question · Which?", tag: "q1:r1", url });
+  await cold.push({ title: "Evil", url: "https://evil.example.com/" });
+  await cold.click(url);
+  assert.deepEqual(cold.log, [["show", "Ask", url, "q1:r1"], ["show", "Evil", "/", undefined], ["close"], ["open", url]]);
+  const warm = run(["tab"]);
+  await warm.click(url);
+  assert.deepEqual(warm.log, [["close"], ["focus", "tab"], ["message", "tab", url]]);
+});
+
+
+// ---- Later and Wake (mobile-supervision-006) ----
+
+/** The fixture's snooze, as the controller leaves it on the row: deferred until `until`. */
+const snoozedRow = (id, requestId, until, extra = {}) => session(id, { status: "waiting", ...attention("question", requestId, `Defer ${id}?`),
+  snooze: { piSessionId: `pi-${id}`, requestId, revision: `rev-${id}`, until }, deferred: true, ...extra });
+const laterCalls = () => world.calls.filter((call) => /^(later|wake|ack):/u.test(call));
+
+check("Later from the session card offers three presets, posts the shown request once, and the row shows its wake time", async (page) => {
+  reset([session("a", { status: "waiting", ...attention("ready", "r1", "Plan is ready") }), session("b", { status: "waiting", ...attention("question", "r2", "Which?") })]);
+  await open(page, "/#/s/a");
+  await page.getByText("Plan is ready").first().waitFor();
+  await page.getByRole("button", { name: "Later…" }).click();
+  await palette(page).getByText("Later", { exact: true }).first().waitFor();
+  for (const label of ["30 minutes", "2 hours", "Tomorrow at 9 AM"]) await palItem(page, label).waitFor();
+  await palette(page).getByText("Hub's clock").waitFor();
+  // Esc goes back to the list without a write; a second Esc closes.
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Escape");
+  await palette(page).waitFor({ state: "detached" });
+  assert.deepEqual(laterCalls(), []);
+  await page.getByRole("button", { name: "Later…" }).click();
+  // The list owns the choice keys, as Archive's outcomes do.
+  await page.keyboard.press("2");
+  await page.locator(".dock").getByText(/^Later · /u).waitFor();
+  const [call] = laterCalls();
+  assert.match(call, /^later:a:\d+:r1:$/u);
+  assert.equal(laterCalls().length, 1, "posted once");
+  assert.ok(Math.abs(Number(call.split(":")[2]) - (Date.now() + 2 * 3_600_000)) < 60_000, "the host computed two hours");
+  // Not a read: no ack, and the row moves to its ordinary tier (Resting, folded) with a muted time instead of its age.
+  await open(page);
+  await page.getByRole("button", { name: /^Resting/u }).click();
+  const row = rowOf(page, "Session a");
+  await row.locator(".age.later").getByText(/^Later \d\d:\d\d$|^Later [A-Z][a-z]{2} \d\d:\d\d$/u).waitFor();
+  assert.equal(await row.locator(".state-word.request").count(), 0, "no longer a request row");
+  assert.equal(await page.locator(".next-request").count(), 0, "Next request skips it");
+});
+
+check("Later · N finds deferred requests in the palette filter, and Wake brings the request back at once", async (page) => {
+  reset([snoozedRow("a", "r1", Date.now() + 3_600_000), session("b", { status: "waiting", ...attention("question", "r2", "Which?") }), session("c", { status: "running" })]);
+  await open(page);
+  // Resting folds the deferred row: the filter is how it is found.
+  await page.getByRole("button", { name: /^Resting/u }).waitFor();
+  assert.equal(await rowOf(page, "Session a").count(), 0);
+  await page.keyboard.press(":");
+  await palField(page).fill("later");
+  await palItem(page, "Later · 1").click();
+  await page.keyboard.press("Escape");
+  await palette(page).waitFor({ state: "detached" });
+  await rowOf(page, "Session a").locator(".age.later").waitFor();
+  assert.deepEqual(await page.locator(".row .title").allTextContents(), ["Session a"]);
+  await page.getByRole("button", { name: "Remove Later" }).waitFor();
+  // Wake on the deferred session's request block: bound to the exact revision shown.
+  await open(page, "/#/s/a");
+  await page.getByRole("button", { name: "Wake" }).click();
+  await page.locator(".dock").getByText(/^Accepted · Woke/u).waitFor();
+  assert.deepEqual(laterCalls(), ["wake:a:r1:rev-a"]);
+  await page.getByRole("button", { name: "Later…" }).waitFor();
+  assert.equal(await page.getByRole("button", { name: "Wake" }).count(), 0);
+});
+
+check("a stale Later or Wake is refused: the request or its snooze changed since the page listed it", async (page) => {
+  reset([session("a", { status: "waiting", ...attention("question", "r1", "First?") })]);
+  await open(page, "/#/s/a");
+  await page.getByRole("button", { name: "Later…" }).click();
+  await palItem(page, "30 minutes").waitFor();
+  // Another surface defers it before this choice lands.
+  change(() => { world.sessions = [snoozedRow("a", "r1", Date.now() + 600_000)]; });
+  await page.waitForTimeout(200);
+  if (await palette(page).count()) await palItem(page, "30 minutes").click().catch(() => {});
+  await page.waitForTimeout(300);
+  assert.deepEqual(laterCalls(), [], "nothing written for an unseen snooze");
+  // A stale Wake for an older revision is refused by the route.
+  const answer = await page.evaluate(async () => (await fetch("/api/sessions/a/wake", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ piSessionId: "pi-a", requestId: "r1", revision: "old" }) })).status);
+  assert.equal(answer, 409);
+  assert.deepEqual(laterCalls(), []);
+});
+
+check("narrow phone: the request block keeps Mark read and Later on screen without overflow", async (page) => {
+  reset([session("a", { status: "waiting", ...attention("blocked", "r1", "Need the staging token before continuing with the deploy") })]);
+  await page.setViewportSize({ width: 320, height: 640 });
+  await open(page, "/#/s/a");
+  const later = page.getByRole("button", { name: "Later…" });
+  await later.waitFor();
+  await page.getByRole("button", { name: "Mark read" }).waitFor();
+  const box = await later.boundingBox();
+  assert.ok(box && box.x >= 0 && box.x + box.width <= 320, "inside the screen");
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true, "no sideways scroll");
+});
+
+check("split preview: a deferred held handoff keeps only displayed copy and a completed diff", async (page) => {
+  await page.setViewportSize(WIDE_1200);
+  const pane = page.locator("#request-pane");
+  const reads = [];
+  page.on("request", (req) => { if (req.url().endsWith("/diff")) reads.push(req.postDataJSON()); });
+  for (const late of [false, true]) {
+    const row = handoffSession("models.py");
+    reset([row]);
+    const release = Promise.withResolvers();
+    await page.route("**/diff", async (route) => {
+      if (late) await release.promise;
+      await route.fulfill({ json: { patch: "@@ changes @@\n+displayed line" } });
+    });
+    await open(page);
+    await pane.getByRole("button", { name: "Review diff" }).click();
+    if (late) await pane.getByText("Reading changes…").waitFor();
+    else await pane.getByText("+displayed line").waitFor();
+    change(() => { Object.assign(row, { snooze: { piSessionId: "pi-a", requestId: "ra", revision: "rev-t", until: Date.now() + 600_000 }, deferred: true }); });
+    await pane.getByRole("button", { name: "Wake" }).waitFor();
+    release.resolve();
+    await page.unrouteAll({ behavior: "wait" });
+    await page.keyboard.press("V");
+    await page.waitForTimeout(200);
+    for (const text of [row.context.attention.title, row.context.attention.text, row.context.attention.recommendation]) {
+      assert.equal(await pane.getByText(text, { exact: true }).count(), 1);
+    }
+    assert.equal(await pane.getByText("+displayed line").count(), late ? 0 : 1);
+    assert.equal(await pane.getByText("Reading changes…").count(), 0);
+    assert.equal(await pane.getByRole("button", { name: /Review diff|Use as reply|Later…/u }).count(), 0);
+    await pane.getByRole("button", { name: "Mark read" }).waitFor();
+    if (late) {
+      change(() => { world.sessions = [session("a", { status: "waiting", ...attention("ready", "rb", "Replacement") })]; });
+      await pane.getByText("Replacement", { exact: true }).waitFor();
+    } else {
+      change(() => { row.interaction = { version: 1, instanceId: "restarted" }; });
+      await pane.locator(".patch").waitFor({ state: "detached" });
+    }
+    assert.equal(await pane.locator(".patch").count(), 0);
+    assert.equal(await pane.getByText(row.context.attention.text).count(), 0);
+    noWrites();
+  }
+  assert.equal(reads.length, 2);
+});
+
+check("split preview: Later moves the pane on; a note on the held request survives a snooze from another surface", async (page) => {
+  reset([ASK("q", "Asker"), session("r", { status: "waiting", ...attention("ready", "rr", "Plan is ready") })]);
+  world.pending.set("q", [{ toolCallId: "call-3", params: { questions: THREE } }]);
+  await page.setViewportSize(WIDE_1200);
+  await open(page);
+  const pane = page.locator("#app");
+  const form = pane.locator(".qform");
+  await form.getByText("Question 1 of 3 · Layout").waitFor();
+  // The reader engages the form and writes a note.
+  await form.getByRole("radio", { name: /Bubbles/u }).check();
+  await form.getByRole("button", { name: "Add a note" }).click();
+  await form.getByLabel("Note").fill("keep this");
+  await form.getByLabel("Note").evaluate((input) => { input.hubTag = true; input.setSelectionRange(4, 4); });
+  // The terminal defers the same request: the pane keeps it, with the same form, its note, focus and caret.
+  change(() => { world.sessions = world.sessions.map((row) => row.id === "q" ? { ...row, snooze: { piSessionId: "pi-q", requestId: "r-q", revision: "rev-t", until: Date.now() + 1_800_000 }, deferred: true } : row); });
+  await pane.getByRole("button", { name: "Wake" }).waitFor();
+  await page.waitForTimeout(300);
+  assert.deepEqual(await form.getByLabel("Note").evaluate((input) => [input.hubTag, document.activeElement === input, input.selectionStart]), [true, true, 4]);
+  await page.locator("#side").getByRole("button", { name: /^Resting/u }).click();
+  await rowOf(page, "Asker").locator(".age.later").waitFor();
+  assert.equal(await pane.locator(".band-name").textContent(), "Asker");
+  assert.equal(await form.getByLabel("Note").inputValue(), "keep this");
+  assert.equal(await form.getByRole("radio", { name: /Bubbles/u }).isChecked(), true);
+  assert.deepEqual(world.calls, [], "the refresh sent nothing");
+  // Wake from the pane brings it back as due; Later from the pane lets it go and the next request shows.
+  await pane.getByRole("button", { name: "Wake" }).click();
+  await pane.getByText(/Accepted · Woke/u).waitFor();
+  await pane.getByRole("button", { name: "Later…" }).click();
+  await palItem(page, "30 minutes").click();
+  await pane.locator(".band-name", { hasText: "Session r" }).waitFor();
+  assert.deepEqual(world.calls.map((call) => call.split(":").slice(0, 2).join(":")), ["wake:q", "later:q"]);
+  assert.deepEqual(world.opens, [], "the pane opened nothing");
+});
+
+check("observations: deferring closes the request's notification; the other request's stays; after Wake a new one may show", async (page) => {
+  reset([session("a", { status: "waiting", ...attention("question", "r1", "Which?") }), session("b", { status: "waiting", ...attention("ready", "r2", "Ready") })]);
+  await stubNotifications(page);
+  await open(page);
+  await page.locator(".fleet-row").first().waitFor();
+  await page.evaluate(() => { window.notify("a:r1"); window.notify("b:r2"); });
+  // Deferred elsewhere: Later means not now, so its notification leaves this device on the next snapshot.
+  change(() => { world.sessions = world.sessions.map((row) => row.id === "a" ? { ...row, snooze: { piSessionId: "pi-a", requestId: "r1", revision: "rev-a", until: Date.now() + 600_000 }, deferred: true } : row); });
+  await page.waitForFunction(() => window.closedTags.includes("a:r1"));
+  assert.deepEqual(await page.evaluate(() => window.shown.map((n) => n.tag)), ["b:r2"]);
+  // Woken: a reminder notification with the same tag is open again and stays.
+  change(() => { world.sessions = world.sessions.map((row) => { if (row.id !== "a") return row; const { snooze, deferred, ...rest } = row; return rest; }); });
+  await rowOf(page, "Session a").locator(".state-word.request").waitFor();
+  await page.evaluate(() => window.notify("a:r1"));
+  change(() => { world.sessions = world.sessions.map((row) => row.id === "b" ? { ...row, title: "B renamed" } : row); });
+  await rowOf(page, "B renamed").waitFor();
+  await page.waitForTimeout(200);
+  assert.deepEqual((await page.evaluate(() => window.shown.map((n) => n.tag))).sort(), ["a:r1", "b:r2"]);
+});
+
 // ---- run ----
 
 const filter = process.argv[2];
@@ -8375,6 +9740,7 @@ for (const { name, fn } of checks) {
 }
 await browser.close();
 await web.close();
+rmSync(pushDir, { recursive: true, force: true });
 proxy.close();
 for (const pair of pairs) pair.client.destroy();
 console.log(failed ? `${failed} failed` : "all web checks passed");

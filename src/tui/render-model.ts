@@ -4,7 +4,8 @@ import { basename, dirname, parse, resolve, sep } from "node:path";
 import { sessionClosure, type SessionSection } from "../core/session-bucket.js";
 import { parseDashboardFilter } from "../core/dashboard-filter.js";
 import { handoffEvidence, type HandoffEvidence } from "../core/row-lead.js";
-import { visibleAttention } from "../core/unread.js";
+import { effectiveSnooze, visibleAttention } from "../core/unread.js";
+import { wakeTime } from "../core/snooze.js";
 import { contextPercent } from "../core/heartbeat.js";
 import { ticketDisplay } from "../core/ticket-display.js";
 import { runView, type RunnerFacts, type RunView, type StallMinutes } from "../core/run-view.js";
@@ -44,6 +45,8 @@ export interface RenderSession {
   closure?: SessionClosure;
   archivedAge?: string;
   activityAge?: string;
+  /** `Later 14:30`: the deferred request's wake time, shown in the age slot while it is deferred. */
+  laterAt?: string;
   /** How long Pi has not reported while its pane lives; absent while it reports or its pane is gone. */
   notReportingAge?: string;
   status: SessionStatus;
@@ -1069,6 +1072,7 @@ function toRenderSession(session: RuntimeSession, selected: boolean, sessions: R
     ...(closure ? { closure } : {}),
     ...archivedAge(lifecycle.section, lifecycle.bucketChangedAt, now),
     activityAge: activityAge(ageAt, now),
+    ...laterAt(session, now),
     ...notReporting(session.statusEvidence, now),
     status: session.status,
     statusEvidence: session.statusEvidence,
@@ -1123,6 +1127,11 @@ function archivedAge(section: SessionSection, changedAt: number | undefined, now
 function notReporting(evidence: RuntimeSession["statusEvidence"], now: number | undefined): Pick<RenderSession, "notReportingAge"> {
   const since = evidence?.reason === "heartbeat-stale" ? evidence.heartbeat.updatedAt : undefined;
   return since === undefined || now === undefined ? {} : { notReportingAge: ageLabel(Math.max(0, now - since)) };
+}
+
+function laterAt(session: RuntimeSession, now: number | undefined): Pick<RenderSession, "laterAt"> {
+  const snooze = session.deferred ? effectiveSnooze(session) : undefined;
+  return snooze ? { laterAt: `Later ${wakeTime(snooze.until, now ?? Date.now())}` } : {};
 }
 
 function activityAge(lastActivityAt: number | undefined, now: number | undefined): string | undefined {

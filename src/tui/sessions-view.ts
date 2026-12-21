@@ -79,7 +79,7 @@ function sameHeader(target: ListHeader, header: ListHeader | undefined): boolean
 import { handlePromptInput, openFilterPrompt, promptFilterValue } from "./prompt-dialog.js";
 import { createTextInput, editTextInput, isEnterKey, type TextInputState } from "./text-input.js";
 import { handleFormDialogInput, openFormDialog, renderFormDialog } from "./form-dialogs.js";
-import { createRestartDialog, handleArchiveInput, handleRestartDialogInput, handleConfirmInput, openArchiveDialog, openDeleteDialog, openFinishDialog, renderArchiveDialog, renderConfirmDialog, renderRestartDialog, type ConfirmationReview, type RestartDialog } from "./confirm-dialogs.js";
+import { createRestartDialog, handleArchiveInput, handleLaterInput, openLaterDialog, renderLaterDialog, handleRestartDialogInput, handleConfirmInput, openArchiveDialog, openDeleteDialog, openFinishDialog, renderArchiveDialog, renderConfirmDialog, renderRestartDialog, type ConfirmationReview, type RestartDialog } from "./confirm-dialogs.js";
 import { createPickerDialog, handlePickerDialogInput, renderPickerDialog } from "./picker-dialog.js";
 import { handleNewSessionInput, openNewSessionDialog, renderNewSessionDialog } from "./new-session-dialog.js";
 import { handleFavoritesInput, renderFavoritesDialog } from "./session-favorites-dialog.js";
@@ -101,7 +101,7 @@ const BURST_QUIET_MS = 600;
 /** Held navigation keys auto-repeat faster than BURST_GAP_MS. */
 const REPEATABLE_KEYS = new Set(["j", "k", "+", "-"]);
 /** Dialogs whose keys are choices, not text. */
-const COMMAND_DIALOGS = new Set<SessionDialog["kind"]>(["confirm", "archive", "help", "usage", "phoneInbox"]);
+const COMMAND_DIALOGS = new Set<SessionDialog["kind"]>(["confirm", "archive", "later", "help", "usage", "phoneInbox"]);
 
 interface ReplyDraft {
   target: InteractionTarget;
@@ -358,6 +358,7 @@ export class SessionsView implements Component {
       else if (this.dialog.kind === "form") this.dialog = handleFormDialogInput(this.dialog, data, this.dialogContext());
       else if (this.dialog.kind === "confirm") this.dialog = handleConfirmInput(this.dialog, data, this.dialogContext(), this.confirmationReview);
       else if (this.dialog.kind === "archive") this.dialog = handleArchiveInput(this.dialog, data, this.dialogContext());
+      else if (this.dialog.kind === "later") this.dialog = handleLaterInput(this.dialog, data, this.dialogContext());
       else if (this.dialog.kind === "phoneInbox") this.dialog = handlePhoneInboxInput(this.dialog, data, this.dialogContext());
       else if (this.dialog.kind === "picker") this.dialog = handlePickerDialogInput(this.dialog, data, this.dialogContext());
       else if (this.dialog.kind === "theme") this.dialog = handleThemeDialogInput(this.dialog, data, this.dialogContext());
@@ -579,6 +580,7 @@ export class SessionsView implements Component {
     if (this.dialog?.kind === "sessionFavorites") return this.dialogRows(renderFavoritesDialog(this.dialog, width, this.dialogContext(), hits), height, width);
     if (this.dialog?.kind === "form") return this.dialogRows(renderFormDialog(this.dialog, width, this.dialogContext(), height, hits), height, width);
     if (this.dialog?.kind === "archive") return this.dialogRows(renderArchiveDialog(this.dialog, width, this.dialogContext(), hits), height, width);
+    if (this.dialog?.kind === "later") return this.dialogRows(renderLaterDialog(this.dialog, width, this.dialogContext(), hits), height, width);
     if (this.dialog?.kind === "phoneInbox") return this.dialogRows(renderPhoneInboxDialog(this.dialog, width, height, this.dialogContext(), hits), height, width);
     if (this.dialog?.kind === "confirm" || this.pendingRestart) {
       const rendered = this.dialog?.kind === "confirm"
@@ -1184,6 +1186,7 @@ export class SessionsView implements Component {
       followSidePane: Boolean(this.actions.followSidePane && this.actions.unfollowSidePane),
       focusFollow: Boolean(this.actions.focusFollow),
       acknowledge: true,
+      snooze: true,
       attentionBell: Boolean(this.actions.attentionDelivery?.setAttentionBell),
       followDefault: Boolean(this.actions.followPreference),
       webInbox: Boolean(this.actions.webInbox),
@@ -1407,6 +1410,20 @@ export class SessionsView implements Component {
         case "move-group": this.openDialog((ctx) => openFormDialog(ctx, "moveGroup")); return;
         case "rename-group": this.openDialog((ctx) => openFormDialog(ctx, "renameGroup")); return;
         case "archive": this.openDialog((ctx) => openArchiveDialog(ctx, command.targetSessionId!)); return;
+        case "later": {
+          const bound = snoozeBinding(command);
+          if (bound) this.openDialog((ctx) => openLaterDialog(ctx, command.targetSessionId!, bound));
+          return;
+        }
+        case "wake": {
+          const bound = snoozeBinding(command);
+          const target = this.controller.snapshot().sessions.find((session) => session.id === command.targetSessionId);
+          if (!bound?.revision || !target) { this.message = "Request changed; Wake cancelled"; return; }
+          const expected = { piSessionId: bound.piSessionId, requestId: bound.requestId, revision: bound.revision };
+          this.runAction(() => this.actions.wakeRequest ? this.actions.wakeRequest(target.id, expected) : this.controller.wakeRequest(target.id, expected, this.actions.now?.() ?? Date.now()),
+            "waking request...", () => { this.message = `Woke ${glyphs.right} ${target.title}`; });
+          return;
+        }
         case "backlog": this.backlogSelected(); return;
         case "restore": this.restoreSelectedBucket(); return;
         case "delete": this.openDialog(openDeleteDialog); return;
@@ -1662,6 +1679,7 @@ export class SessionsView implements Component {
     if (commandId === "filter:clear") filter = undefined;
     else if (commandId.startsWith("filter:lifecycle:")) filter = `lifecycle:${commandId.slice("filter:lifecycle:".length)}`;
     else if (commandId.startsWith("filter:status:")) filter = serializeDashboardFilter({ lifecycle: allDashboardLifecycles(), status: commandId.slice("filter:status:".length) as SessionStatus });
+    else if (commandId === "filter:later") filter = serializeDashboardFilter({ lifecycle: allDashboardLifecycles(), later: true });
     else if (commandId.startsWith("filter:group:")) filter = serializeDashboardFilter({ lifecycle: allDashboardLifecycles(), group: decodeURIComponent(commandId.slice("filter:group:".length)) });
     else {
       this.message = "filter command is not implemented";
@@ -3112,4 +3130,10 @@ function replyChipRow(ids: string[], pick: number, width: number, theme: Session
     if (visibleWidth(row) <= room) return (start ? muted(glyphs.ellipsis) : "") + row;
   }
   return truncateToWidth(chip(ids[pick]!, pick), room);
+}
+
+/** The conversation, request and snooze revision a Later or Wake command was listed for (its ID suffix). */
+function snoozeBinding(command: DashboardCommand): { piSessionId: string; requestId: string; revision?: string } | undefined {
+  const [piSessionId, requestId, revision] = command.id.slice(`action:${command.targetSessionId}:${command.action}:`.length).split(":").map(decodeURIComponent);
+  return piSessionId && requestId ? { piSessionId, requestId, ...(revision ? { revision } : {}) } : undefined;
 }

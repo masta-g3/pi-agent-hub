@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { isErrno } from "../core/atomic-json.js";
 import { removeMultiRepoWorkspace } from "../core/multi-repo.js";
 import { usageDir } from "../core/paths.js";
@@ -9,10 +10,10 @@ import { ARCHIVE_PRUNE_AFTER_MS, closeBucket, moveToBucket, restoreBucket, sessi
 import { nextOrderInGroup } from "../core/session-order.js";
 import { createSessionTreeIndex, orderedSessionRows, isSubagentSession, sessionCascadeIds } from "../core/session-tree.js";
 import { readPiSessionName } from "../core/pi-session-name.js";
-import { readRequestId, visibleAttention } from "../core/unread.js";
+import { effectiveSnooze, outstandingAttention, readRequestId, validSnooze } from "../core/unread.js";
 import { applyComputedStatus, computeStatus, isFreshHeartbeat, markAcknowledged, markInteracted, readHeartbeat } from "../core/status.js";
 import { killSession, realTmuxExec, sessionPresence, sessionPresenceSnapshot, type TmuxExec, type TmuxPresence, type TmuxPresenceResult } from "../core/tmux.js";
-import type { SessionsRegistry, ManagedSession, RuntimeSession, PiAgentHubContextV1, RuntimeStatusEvidence, SessionBucket, SessionClosure, WorkflowModeDisplay, WorktreeLifecycleSnapshot } from "../core/types.js";
+import type { SessionsRegistry, ManagedSession, RuntimeSession, PiAgentHubContextV1, SessionSnooze, RuntimeStatusEvidence, SessionBucket, SessionClosure, WorkflowModeDisplay, WorktreeLifecycleSnapshot } from "../core/types.js";
 import { observeSessions, type HeartbeatCache, type SessionObservation } from "./session-observation.js";
 import { identifySession } from "./session-interaction.js";
 import { removeSessionFiles } from "./session-lifecycle.js";
@@ -50,6 +51,10 @@ export class SessionsController {
   /** Rows with live metadata and their ordered visible rows, rebuilt only after the registry, metadata or filter changes. */
   private rowsCache?: { source: readonly ManagedSession[]; revision: number; sessions: RuntimeSession[]; filter?: string; visible?: RuntimeSession[] };
   private metadataRevision = 0;
+  /** The last refresh's clock: every row's snooze is due or deferred against this one time. */
+  private clock = Date.now();
+  /** Refreshes that threw since this controller started; delivery observers compare it between observations. */
+  private failedRefreshes = 0;
   private selectedId: string | undefined;
   private explicitSelection = false;
   private filter: string | undefined;
@@ -66,6 +71,15 @@ export class SessionsController {
   }
 
   async refresh(now = Date.now()): Promise<void> {
+    try {
+      await this.refreshOnce(now);
+    } catch (error) {
+      this.failedRefreshes += 1;
+      throw error;
+    }
+  }
+
+  private async refreshOnce(now: number): Promise<void> {
     this.usage = await readUsageDir(usageDir(), this.usageCache, now);
     const observed = await readRegistry();
     this.registry = observed.value;
@@ -131,6 +145,7 @@ export class SessionsController {
           const heartbeat = foreign && observation.heartbeat ? { ...observation.heartbeat, piSessionId: undefined, piSessionFile: undefined } : observation.heartbeat;
           let updated = applyComputedStatus(session, computed, now, heartbeat);
           if (!foreign) updated = applyObservedWorktreeLifecycle(updated, session, observation.heartbeat?.context?.worktree, observation.heartbeat, now);
+          updated = pruneSnooze(updated, foreign || !isFreshHeartbeat(observation.heartbeat, now) ? undefined : { requestId: observation.heartbeat.context?.attention?.requestId }, now);
           observedEvidence.set(session.id, { fingerprint: statusEvidenceFingerprint(updated), evidence: computed.evidence });
           const piName = !foreign && typeof observation.heartbeat?.piSessionName === "string" ? observation.heartbeat.piSessionName.trim() : "";
           const title = piName && isFreshHeartbeat(observation.heartbeat, now) && piName !== updated.title
@@ -174,6 +189,7 @@ export class SessionsController {
       }
     }
     for (const id of this.metadataSources.keys()) if (!latestById.has(id)) this.clearLiveMetadata(id);
+    this.clock = now;
     this.metadataRevision += 1;
     for (const session of prunedSessions) await removeDashboardState(session);
     this.repairSelection();
@@ -186,6 +202,14 @@ export class SessionsController {
     this.workflowModes.delete(id);
     this.liveDetails.delete(id);
     this.interactions.delete(id);
+  }
+
+  /**
+   * The clock of the last completed refresh (rows it observed carry `statusEvidence.observedAt` equal to it) and how many
+   * refreshes have thrown so far, so an observer can tell that one failed since it last looked.
+   */
+  get lastRefresh(): { at: number; failures: number } {
+    return { at: this.clock, failures: this.failedRefreshes };
   }
 
   /** The last tick's tmux query error, if it failed; `undefined` after a tick that reached tmux. */
@@ -240,10 +264,16 @@ export class SessionsController {
       if (expected) throw new Error("Request changed; reload the page");
       return undefined;
     }
-    const { allowIdle, readId } = read;
+    const { allowIdle, readId, seen } = read;
     let failure: string | undefined;
     const change = await this.mutateRegistry((latest) => {
-      if (expected && latest.sessions.find((session) => session.id === id)?.piSessionId !== expected.piSessionId) {
+      const current = latest.sessions.find((session) => session.id === id);
+      // A read made from an older view must not replace a read recorded since.
+      if (current && readId && current.dismissedRequestId !== seen && current.dismissedRequestId !== readId) {
+        if (expected) failure = "Request changed; reload the page";
+        return latest;
+      }
+      if (expected && current?.piSessionId !== expected.piSessionId) {
         failure = "Request changed; reload the page";
         return latest;
       }
@@ -272,7 +302,8 @@ export class SessionsController {
         sessions: latest.sessions.map((session) => {
           if (session.id !== id) return session;
           const touched = markInteracted(session, now);
-          return plan ? markAcknowledged(touched, now, plan.allowIdle, plan.readId) : touched;
+          // As in `acknowledgeSession`: a read from an older view never replaces a read recorded since.
+          return plan && !(plan.readId && session.dismissedRequestId !== plan.seen && session.dismissedRequestId !== plan.readId) ? markAcknowledged(touched, now, plan.allowIdle, plan.readId) : touched;
         }),
       };
     });
@@ -280,17 +311,63 @@ export class SessionsController {
   }
 
   /** How a read of `id` applies, or `undefined` when the request it names is no longer current. */
-  private readPlan(id: string, requestId: string | undefined, dismiss: boolean, guarded: boolean): { allowIdle: boolean; readId?: string } | undefined {
+  private readPlan(id: string, requestId: string | undefined, dismiss: boolean, guarded: boolean): { allowIdle: boolean; readId?: string; seen?: string } | undefined {
     const runtime = this.sessionsWithMetadata().find((session) => session.id === id);
     const stale = requestId !== undefined
       ? (runtime?.status !== "waiting" && runtime?.status !== "idle") || runtime.context?.attention?.requestId !== requestId
       // A caller that showed no request must not read one that arrived since.
-      : guarded && runtime !== undefined && visibleAttention(runtime)?.requestId !== undefined;
+      : guarded && runtime !== undefined && outstandingAttention(runtime)?.requestId !== undefined;
     if (stale) return undefined;
-    // An idle row is read only for a request it shows; a handoff opened by any path records its ID.
-    const allowIdle = requestId !== undefined || (runtime !== undefined && visibleAttention(runtime) !== undefined);
+    // An idle row is read only for a request it has, snoozed or not; a handoff opened by any path records its ID.
+    const allowIdle = requestId !== undefined || (runtime !== undefined && outstandingAttention(runtime) !== undefined);
     const readId = runtime ? readRequestId(runtime, requestId, dismiss) : undefined;
-    return { allowIdle, ...(readId ? { readId } : {}) };
+    return { allowIdle, ...(readId ? { readId } : {}), ...(runtime?.dismissedRequestId ? { seen: runtime.dismissedRequestId } : {}) };
+  }
+
+  /**
+   * Defers the exact request the caller saw until `until`. `expected.revision` is the snooze the caller saw on that
+   * request, or none; a different one since rejects, so two surfaces cannot overwrite each other's snooze unseen.
+   * Changes only the snooze, never read state, recency or lifecycle. Returns the new snooze.
+   */
+  async snoozeRequest(id: string, until: number, expected: SnoozeTarget & { revision?: string }, now = Date.now()): Promise<SessionSnooze> {
+    if (!Number.isFinite(until) || until <= now) throw new Error("Snooze must end in the future");
+    const runtime = this.sessionsWithMetadata().find((session) => session.id === id);
+    // The last observation must still show this request in this conversation; the lock rechecks the registry side.
+    if (!runtime || runtime.kind === "subagent" || runtime.piSessionId !== expected.piSessionId
+      || outstandingAttention(runtime)?.requestId !== expected.requestId || effectiveSnooze(runtime)?.revision !== expected.revision) {
+      throw new Error("Request changed; reload the page");
+    }
+    // The producer may have cleared or replaced the request since this controller's last refresh: only a fresh
+    // heartbeat that still names it may be snoozed. A change after this read is pruned by the next refresh.
+    const beat = await readHeartbeat(id);
+    if (!isFreshHeartbeat(beat, now) || beat.piSessionId !== expected.piSessionId || beat.context?.attention?.requestId !== expected.requestId) {
+      throw new Error("Request changed; reload the page");
+    }
+    const snooze: SessionSnooze = { piSessionId: expected.piSessionId, requestId: expected.requestId, revision: randomUUID(), until };
+    // Exact stored revision: a snooze on any other request, or one set since, is not "none".
+    await this.snoozeMutation(id, expected, (current) => validSnooze(current.snooze)?.revision === expected.revision, snooze, now);
+    return snooze;
+  }
+
+  /** Ends the exact snooze `expected.revision` names now; an older or replaced snooze rejects. Read state is unchanged. */
+  async wakeRequest(id: string, expected: SnoozeTarget & { revision: string }, now = Date.now()): Promise<void> {
+    await this.snoozeMutation(id, expected, (current) => sameSnoozeTarget(current, expected)?.revision === expected.revision, undefined, now);
+  }
+
+  private async snoozeMutation(id: string, expected: SnoozeTarget, matches: (current: ManagedSession) => boolean, snooze: SessionSnooze | undefined, now: number): Promise<void> {
+    let failure: string | undefined;
+    await this.mutateRegistry((latest) => {
+      const current = latest.sessions.find((session) => session.id === id);
+      failure = !current || isSubagentSession(current) || sessionClosure(current) || current.piSessionId !== expected.piSessionId
+        || (current.status !== "waiting" && current.status !== "idle") || current.dismissedRequestId === expected.requestId || !matches(current)
+        ? "Request changed; reload the page" : undefined;
+      if (failure) return latest;
+      return {
+        ...latest,
+        sessions: latest.sessions.map((session) => session.id === id ? withSnooze(session, snooze, now) : session),
+      };
+    });
+    if (failure) throw new Error(failure);
   }
 
   /** `expected` rejects a missing, replaced or subagent latest row inside the mutation, as `moveSessionToBucket` does. */
@@ -352,7 +429,7 @@ export class SessionsController {
       const ids = sessionCascadeIds(latest.sessions, id);
       return {
         ...latest,
-        sessions: latest.sessions.map((session) => session.id === id ? closeBucket(session, closure, now) : ids.has(session.id) ? moveToBucket(session, "archived", now) : session),
+        sessions: latest.sessions.map((session) => session.id === id ? withSnooze(closeBucket(session, closure, now), undefined, now) : ids.has(session.id) ? moveToBucket(session, "archived", now) : session),
       };
     });
     if (failure) throw new Error(failure);
@@ -518,9 +595,11 @@ export class SessionsController {
       const workflow = session.workflow && activeMode ? { ...session.workflow, activeMode } : session.workflow;
       const evidence = this.statusEvidence.get(session.id);
       const statusEvidence = evidence?.fingerprint === statusEvidenceFingerprint(session) ? evidence.evidence : undefined;
-      return interaction || context || workflow !== session.workflow || statusEvidence || live
+      const row: RuntimeSession = interaction || context || workflow !== session.workflow || statusEvidence || live
         ? { ...session, ...(interaction ? { interaction } : {}), ...(context ? { context } : {}), workflow, ...live, ...(statusEvidence ? { statusEvidence } : {}) }
         : session;
+      const snooze = session.snooze && effectiveSnooze(row);
+      return snooze && snooze.until > this.clock ? { ...row, deferred: true } : row;
     });
   }
 }
@@ -617,4 +696,31 @@ function parentTargetFailure(current: ManagedSession | undefined, expected: Pare
     : (expected.strict || expected.piSessionId !== undefined) && current.piSessionId !== expected.piSessionId ? `session conversation changed; ${action} cancelled`
     : expected.section !== undefined && sessionSection(current) !== expected.section ? "session lifecycle changed; reload the page"
     : undefined;
+}
+
+/** The exact conversation and producer request a snooze or wake acts on. */
+export interface SnoozeTarget { piSessionId: string; requestId: string }
+
+function sameSnoozeTarget(session: ManagedSession, target: SnoozeTarget): SessionSnooze | undefined {
+  const snooze = validSnooze(session.snooze);
+  return snooze?.piSessionId === target.piSessionId && snooze.requestId === target.requestId ? snooze : undefined;
+}
+
+function withSnooze(session: ManagedSession, snooze: SessionSnooze | undefined, now: number): ManagedSession {
+  if (!snooze && session.snooze === undefined) return session;
+  const { snooze: _snooze, ...rest } = session;
+  return { ...rest, ...(snooze ? { snooze } : {}), updatedAt: nextUpdatedAt(session.updatedAt, now) };
+}
+
+/**
+ * Drops a snooze that can never apply again: malformed, on a subagent or closed parent, for another conversation, for
+ * a request read since, or a fresh heartbeat whose request is another one or none. A missing, stale or foreign heartbeat
+ * and a passed deadline keep it, so the original stays identifiable after expiry and across restarts.
+ */
+function pruneSnooze(session: ManagedSession, fresh: { requestId?: string } | undefined, now: number): ManagedSession {
+  if (session.snooze === undefined) return session;
+  const snooze = validSnooze(session.snooze);
+  const obsolete = !snooze || isSubagentSession(session) || sessionClosure(session) !== undefined || session.piSessionId !== snooze.piSessionId
+    || session.dismissedRequestId === snooze.requestId || (fresh !== undefined && fresh.requestId !== snooze.requestId);
+  return obsolete ? withSnooze(session, undefined, now) : session;
 }

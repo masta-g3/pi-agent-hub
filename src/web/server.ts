@@ -10,19 +10,25 @@ import { isErrno } from "../core/atomic-json.js";
 import { interactionTarget } from "../app/session-interaction.js";
 import { isObject } from "../core/atomic-json.js";
 import type { ConversationRead } from "../core/conversation.js";
-import { DELIVERY_UNCONFIRMED, parseInteractionRequest, sameInteractionTarget, type AnswerInput, type InteractionIdentity, type InteractionTarget, type MessageDelivery, type SessionInteractionState, type SessionModels, type ThinkingLevelName } from "../core/session-interaction.js";
+import { DELIVERY_UNCONFIRMED, IMAGE_FRAME_CAP, IMAGE_REPLY_TYPE, IMAGES_UNAVAILABLE, imageReplyError, parseInteractionRequest, sameInteractionTarget, type AnswerInput, type InteractionIdentity, type InteractionTarget, type MessageDelivery, type ReplyImage, type SessionInteractionState, type SessionModels, type ThinkingLevelName } from "../core/session-interaction.js";
 import { nextSkill, workflowSkillSteps } from "../core/skill-reply.js";
 import type { SessionSection } from "../core/session-bucket.js";
 import type { RuntimeSession, SessionBucket, SessionClosure } from "../core/types.js";
 import { accountStale, aggregateUsage, mergeUsageBuckets, USAGE_PERIODS, usagePace, windowExpired, type UsageData, type UsagePeriod } from "../core/usage.js";
 import { coLocateCatchAll, displayOption, formatQuestionText } from "../core/question-text.js";
 import { handoffEvidence, type HandoffEvidence } from "../core/row-lead.js";
-import { visibleAttention } from "../core/unread.js";
+import { effectiveSnooze, outstandingAttention, visibleAttention } from "../core/unread.js";
+import { isSnoozePreset, snoozeUntil } from "../core/snooze.js";
 import { sessionUndo, type RegistryChange, type SessionUndo, type UndoKind } from "../core/session-undo.js";
 import { archiveRefusal, nextSkillRefusal, registryActionRefusal, webActions } from "./commands.js";
 import { boundedText, buildInboxSnapshot, displayTitle, inboxChild, inboxDetail } from "./inbox.js";
+import { ALERT_MODES, type AlertMode } from "./push.js";
 
 const WEB_BODY_CAP = 64 * 1024;
+/** Image replies read at once; another is refused rather than queued, so memory stays bounded. */
+const IMAGE_UPLOADS = 2;
+/** An image body that has not arrived by then is dropped, and its slot freed. */
+const IMAGE_BODY_TIMEOUT_MS = 30_000;
 const WEB_PING_MS = 4_000;
 /** The most an event stream with a backlog may hold unsent, counting the frame about to be sent. */
 const WEB_STREAM_QUEUE_BYTES = 1024 * 1024;
@@ -59,7 +65,8 @@ export interface WebServerDeps {
    */
   loadConversation(target: InteractionTarget, options?: { before: string; branchId: string } | { since: string }): Promise<ConversationRead>;
   submitAnswer(target: InteractionTarget, toolCallId: string, answers: AnswerInput[]): Promise<void>;
-  sendMessage(target: InteractionTarget, text: string, delivery: MessageDelivery): Promise<void>;
+  /** With images, Pi gets the caption and every image as one message, or nothing. */
+  sendMessage(target: InteractionTarget, text: string, delivery: MessageDelivery, images?: ReplyImage[]): Promise<void>;
   /** Abort the running agent turn. */
   stop?(target: InteractionTarget): Promise<void>;
   /** A bridge's identity from its managed id alone: a subagent's heartbeat names no bridge. Read only. */
@@ -70,6 +77,11 @@ export interface WebServerDeps {
   /** Resolves with the registry change when the row changed, so the web can offer Undo. */
   acknowledge(sessionId: string, requestId: string | undefined, dismiss: boolean, expected: { piSessionId?: string }): Promise<RegistryChange | void>;
   touch(sessionId: string): Promise<void>;
+  /** Later… and Wake on the exact request and snooze revision the page showed; the host computes the deadline. */
+  snooze?: {
+    later(sessionId: string, until: number, expected: { piSessionId: string; requestId: string; revision?: string }): Promise<unknown>;
+    wake(sessionId: string, expected: { piSessionId: string; requestId: string; revision: string }): Promise<unknown>;
+  };
   /** The user's own open of a parent: stamps it inside the registry lock only while it is the conversation the page displayed. */
   open(sessionId: string, expected: { piSessionId?: string }): Promise<void>;
   /** Configured dashboard shortcuts, offered as buttons and run through the guarded shortcut request. */
@@ -102,8 +114,9 @@ export interface WebServerDeps {
   instanceId?: string;
   push?: {
     publicKey(): Promise<string>;
-    subscribe(subscription: PushSubscriptionInput): Promise<void>;
+    subscribe(subscription: PushSubscriptionInput, mode?: AlertMode): Promise<void>;
     unsubscribe(endpoint: string): Promise<void>;
+    status(endpoint: string): Promise<AlertMode | "off">;
   };
 }
 
@@ -174,6 +187,9 @@ const STATIC_FILES: Record<string, { file: string; type: string; cache?: string 
   "/glyph-sets.js": { file: fileURLToPath(new URL("../core/glyph-sets.js", import.meta.url)), type: "text/javascript; charset=utf-8" },
   // Shared with the dashboard: the compiled module next to this compiled server, not a file in `web/`.
   "/transcript.js": { file: fileURLToPath(new URL("../core/transcript.js", import.meta.url)), type: "text/javascript; charset=utf-8" },
+  // The image reply's limits and header reader, shared with the server and the bridge.
+  "/image-header.js": { file: fileURLToPath(new URL("../core/image-header.js", import.meta.url)), type: "text/javascript; charset=utf-8" },
+  "/screenshots.js": { file: "screenshots.js", type: "text/javascript; charset=utf-8" },
   "/sw.js": { file: "sw.js", type: "text/javascript; charset=utf-8" },
   "/manifest.webmanifest": { file: "manifest.webmanifest", type: "application/manifest+json" },
   "/icon-192.png": { file: "icon-192.png", type: "image/png" },
@@ -246,6 +262,7 @@ export function createWebServer(deps: WebServerDeps): WebServer {
   const now = deps.now ?? Date.now;
   const streams = new Set<EventStream>();
   let published: string | undefined;
+  let imageUploads = 0;
 
   const drop = (stream: EventStream) => {
     streams.delete(stream);
@@ -338,7 +355,7 @@ export function createWebServer(deps: WebServerDeps): WebServer {
     if (!origin) throw new HttpError(403, "Host not allowed");
     const url = new URL(req.url ?? "/", origin);
     const path = url.pathname;
-    const sessionRoute = /^\/api\/sessions\/([a-zA-Z0-9_-]{1,128})(?:\/(answer|reply|read|open|conversation|site|diff|next|shortcut|stop|resume|restart|fork|rename|group|delete|archive|backlog|restore|model|models))?$/u.exec(path);
+    const sessionRoute = /^\/api\/sessions\/([a-zA-Z0-9_-]{1,128})(?:\/(answer|reply|read|open|conversation|site|diff|next|shortcut|stop|resume|restart|fork|rename|group|delete|archive|backlog|restore|later|wake|model|models))?$/u.exec(path);
     const [, sessionId, action] = sessionRoute ?? [];
 
     // A subagent's read-only view: a GET under its parent, and never a target of any write route.
@@ -436,15 +453,25 @@ export function createWebServer(deps: WebServerDeps): WebServer {
 
     if (req.method !== "POST") throw new HttpError(405, "Method not allowed");
     if (req.headers.origin !== origin) throw new HttpError(403, "Origin not allowed");
+    // Image replies have their own type, on the reply route only: a server from before images refuses it whole.
+    if (action === "reply" && contentType(req) === IMAGE_REPLY_TYPE) return imageReply(req, res, sessionId!);
     if (!/^application\/json\b/iu.test(req.headers["content-type"] ?? "")) throw new HttpError(403, "JSON body required");
     const body = await readBody(req);
+    // Images travel only as an image reply; anywhere else they are refused, never dropped.
+    if (body.images !== undefined) throw new HttpError(400, `Images need ${IMAGE_REPLY_TYPE} on the reply route`);
 
     if (path === "/api/push/subscribe" && deps.push) {
       const keys = isObject(body.keys) ? body.keys : {};
       if (typeof body.endpoint !== "string" || typeof keys.p256dh !== "string" || typeof keys.auth !== "string") throw new HttpError(400, "Invalid subscription");
-      try { await deps.push.subscribe({ endpoint: body.endpoint, p256dh: keys.p256dh, auth: keys.auth }); }
+      if (body.mode !== undefined && !ALERT_MODES.includes(body.mode as AlertMode)) throw new HttpError(400, "Unknown alert choice");
+      try { await deps.push.subscribe({ endpoint: body.endpoint, p256dh: keys.p256dh, auth: keys.auth }, body.mode as AlertMode | undefined); }
       catch (error) { throw new HttpError(400, error instanceof Error ? error.message : "Invalid subscription"); }
       return json(res, 200, { ok: true });
+    }
+    // A POST, so the device's endpoint never rides a URL or a log line.
+    if (path === "/api/push/status" && deps.push) {
+      if (typeof body.endpoint !== "string") throw new HttpError(400, "Invalid subscription");
+      return json(res, 200, { mode: await deps.push.status(body.endpoint) });
     }
     if (path === "/api/push/unsubscribe" && deps.push) {
       if (typeof body.endpoint !== "string") throw new HttpError(400, "Invalid subscription");
@@ -569,10 +596,27 @@ export function createWebServer(deps: WebServerDeps): WebServer {
       const shownRequest = typeof body.requestId === "string" ? body.requestId : undefined;
       const shownPi = typeof body.piSessionId === "string" ? body.piSessionId : undefined;
       // An old card must not dismiss a newer request or another conversation.
-      if (session.piSessionId !== shownPi || visibleAttention(session)?.requestId !== shownRequest) throw new HttpError(409, "Request changed; reload the page");
+      // A snoozed request is still unread, so its card may mark it read.
+      if (session.piSessionId !== shownPi || outstandingAttention(session)?.requestId !== shownRequest) throw new HttpError(409, "Request changed; reload the page");
       refuse(session, "mark-read");
       // An explicit Mark read: it records the request shown, or none, never one inferred later.
       return write(res, () => deps.acknowledge(session.id, shownRequest, true, { piSessionId: shownPi }), { accepted: undoable("read", session, "Marked read") });
+    }
+
+    if ((action === "later" || action === "wake") && deps.snooze) {
+      const snooze = deps.snooze;
+      const shownPi = typeof body.piSessionId === "string" ? body.piSessionId : undefined;
+      const shownRequest = typeof body.requestId === "string" ? body.requestId : undefined;
+      const shownRevision = typeof body.revision === "string" && body.revision ? body.revision : undefined;
+      if (action === "later" && !isSnoozePreset(body.preset)) throw new HttpError(400, "Unknown Later choice");
+      // The exact request and snooze the page listed; a change since then rejects before anything is written.
+      if (!shownPi || !shownRequest || session.piSessionId !== shownPi || outstandingAttention(session)?.requestId !== shownRequest
+        || effectiveSnooze(session)?.revision !== shownRevision) throw new HttpError(409, "Request changed; reload the page");
+      refuse(session, action);
+      const expected = { piSessionId: shownPi, requestId: shownRequest };
+      if (action === "wake") return write(res, () => snooze.wake(session.id, { ...expected, revision: shownRevision! }), { definite: true });
+      const until = snoozeUntil(body.preset as Parameters<typeof snoozeUntil>[0], now());
+      return write(res, () => snooze.later(session.id, until, { ...expected, ...(shownRevision ? { revision: shownRevision } : {}) }), { accepted: () => ({ until }), definite: true });
     }
 
     const target = boundTarget(session, body);
@@ -618,6 +662,27 @@ export function createWebServer(deps: WebServerDeps): WebServer {
     const request = parseInteractionRequest({ ...envelope, kind: "send-message", text: body.text, delivery: body.delivery });
     if (request?.kind !== "send-message") throw new HttpError(400, "Invalid reply");
     return write(res, () => deps.sendMessage(target, request.text, request.delivery), { after: touch });
+  };
+
+  /** A caption and its images to the displayed parent, under the reply route's guards, in one bridge request. */
+  const imageReply = async (req: IncomingMessage, res: ServerResponse, sessionId: string) => {
+    if (imageUploads >= IMAGE_UPLOADS) throw new HttpError(429, "Another image reply is uploading; try again");
+    // Held until the reply settles, so no more than two payloads are in memory at once.
+    imageUploads++;
+    try {
+      const body = await readBody(req, IMAGE_FRAME_CAP, IMAGE_BODY_TIMEOUT_MS);
+      const session = findSession(sessionId);
+      const target = boundTarget(session, body);
+      const request = parseInteractionRequest({ ...target, version: 1, id: randomUUID(), kind: "send-images", text: body.text, images: body.images, delivery: body.delivery });
+      // The page shows why: each reason is fixed text and never echoes the caption or image data.
+      if (request?.kind !== "send-images") throw new HttpError(400, imageReplyError(body.text, body.images) ?? "Invalid image reply");
+      let state: SessionInteractionState;
+      try { state = await deps.loadState(target); }
+      catch (error) { throw new HttpError(503, error instanceof Error ? error.message : "Session interaction unavailable"); }
+      // A bridge from before images never offers them; one that does still checks the model at dispatch.
+      if (!state.imageInput) throw new HttpError(409, IMAGES_UNAVAILABLE);
+      return await write(res, () => deps.sendMessage(target, request.text, request.delivery, request.images), { after: () => deps.touch(session.id) });
+    } finally { imageUploads--; }
   };
 
   /** An older page of the displayed branch. */
@@ -693,6 +758,7 @@ export function createWebServer(deps: WebServerDeps): WebServer {
           ...(state.answerChannel ? {} : { answerUnavailable: "Reload Pi in this session to answer from Hub" }),
           ...(state.questionUnavailableReason ? { answerUnavailable: state.questionUnavailableReason } : {}),
           messageDelivery: state.messageDelivery ?? "idle",
+          ...(state.imageInput ? { canSendImages: true } : {}),
           ...(skills.length ? { skills } : {}),
           ...(steps ? { steps } : {}),
           ...(advanceSkill(session, state) ? { nextSkill: advanceSkill(session, state) } : {}),
@@ -723,6 +789,8 @@ export function createWebServer(deps: WebServerDeps): WebServer {
   const server = createServer((req, res) => {
     routes(req, res).catch((error: unknown) => {
       if (res.headersSent) { res.end(); return; }
+      // A body that stopped arriving is not waited for: the connection closes after the answer.
+      if (error instanceof HttpError && error.status === 408) res.setHeader("Connection", "close");
       if (error instanceof HttpError) json(res, error.status, { error: error.message });
       else json(res, 500, { error: error instanceof Error ? error.message : "Internal error" });
     });
@@ -825,16 +893,29 @@ function json(res: ServerResponse, status: number, value: unknown): void {
   res.end(JSON.stringify(value));
 }
 
-async function readBody(req: IncomingMessage): Promise<Record<string, unknown>> {
+/** The media type alone, lowercase. */
+const contentType = (req: IncomingMessage) => (req.headers["content-type"] ?? "").split(";")[0]!.trim().toLowerCase();
+
+async function readBody(req: IncomingMessage, cap = WEB_BODY_CAP, timeoutMs?: number): Promise<Record<string, unknown>> {
+  if (Number(req.headers["content-length"]) > cap) throw new HttpError(413, "Request too large");
   const chunks: Buffer[] = [];
   let size = 0;
-  for await (const chunk of req as AsyncIterable<Buffer>) {
-    size += chunk.length;
-    if (size > WEB_BODY_CAP) throw new HttpError(413, "Request too large");
-    chunks.push(chunk);
-  }
+  const read = (async () => {
+    for await (const chunk of req as AsyncIterable<Buffer>) {
+      size += chunk.length;
+      if (size > cap) throw new HttpError(413, "Request too large");
+      chunks.push(chunk);
+    }
+  })();
+  let timer: NodeJS.Timeout | undefined;
+  if (timeoutMs !== undefined) {
+    // The 408 answers while the body still hangs; the server's error path then closes the connection.
+    read.catch(() => {});
+    const timeout = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new HttpError(408, "Request timed out")), timeoutMs); });
+    try { await Promise.race([read, timeout]); } finally { clearTimeout(timer); }
+  } else await read;
   let value: unknown;
-  try { value = JSON.parse(Buffer.concat(chunks).toString("utf8")); } catch { throw new HttpError(400, "Invalid JSON"); }
+  try { value = JSON.parse(Buffer.concat(chunks, size).toString("utf8")); } catch { throw new HttpError(400, "Invalid JSON"); }
   if (!isObject(value)) throw new HttpError(400, "Invalid JSON");
   return value;
 }

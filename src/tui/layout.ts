@@ -1791,6 +1791,12 @@ function cardKeyRows(workspace: RenderWorkspace, width: number, styles: LayoutSt
   } : { key: command.label.replaceAll(" ", "\u00a0"), label: "", commandId: command.id });
   let rows = layoutKeyRows(items, width, styles, wrap);
   let shortened = items;
+  // Later is a quiet extra: it leaves the card before any other label shortens, and stays in the palette.
+  const later = workspace.actions.find((command) => command.action === "later");
+  if (rows.length > 1 && later) {
+    shortened = shortened.filter((item) => item.commandId !== later.id);
+    rows = layoutKeyRows(shortened, width, styles, wrap);
+  }
   for (const [full, short] of SHORT_KEY_LABELS) {
     if (rows.length <= 1) break;
     shortened = shortened.map((item) => item.label === full ? { ...item, label: short } : item);
@@ -1813,8 +1819,9 @@ function rowModel(session: RenderSession, styles: LayoutStyles): string {
   return session.model ? styles.muted(modelBadge(session.model)) : "";
 }
 
-/** Running rows show how long they have run; the spinner already says "now". */
+/** Running rows show how long they have run; the spinner already says "now". A deferred request's wake time takes the slot. */
 function rowAge(session: RenderSession): string | undefined {
+  if (session.laterAt) return session.laterAt;
   return session.displayStatus === "running" && session.activityAge === "now" ? undefined : session.activityAge;
 }
 

@@ -2988,5 +2988,71 @@
   priority: 2
   created_at: '2026-12-14'
   plan_file: agent-work/history/20261214_tidy-009_guards_and_rows.md
-  depends_on: [tidy-006]
+  depends_on:
+  - tidy-006
   completed_at: '2026-12-14'
+- id: mobile-supervision-001
+  status: done
+  title: Selective notifications
+  subtitle: Choose which requests alert each device
+  description: Choose all requests, questions and blockers, or no alerts per web device,
+    and open the matching request preview from an alert.
+  priority: 2
+  created_at: '2026-12-20'
+  plan_file: agent-work/history/20261220_mobile-supervision-001_selective_notifications.md
+  completed_at: '2026-12-20'
+- id: mobile-supervision-002
+  status: done
+  title: Turn navigation
+  subtitle: Jump between prompts in chat
+  description: Navigate a live web conversation by user prompt, load older turns on
+    demand and return to the latest message without indexing history.
+  priority: 2
+  created_at: '2026-12-20'
+  plan_file: agent-work/history/20261220_mobile-supervision-002_turn_navigation.md
+  completed_at: '2026-12-20'
+- id: mobile-supervision-003
+  status: done
+  title: Image delivery
+  subtitle: Send images through Pi replies
+  description: Carry bounded, validated images from a web reply through the existing
+    exact-target Pi bridge without storing attachments in Hub.
+  priority: 1
+  created_at: '2026-12-20'
+  plan_file: agent-work/history/20261220_mobile-supervision-003_image_reply_transport.md
+  completed_at: '2026-12-20'
+- id: mobile-supervision-004
+  status: done
+  title: Screenshot replies
+  subtitle: Attach screenshots from phone or desktop
+  description: Add, preview, resize and remove images in the web reply composer while
+    retaining unsent work on navigation or failed delivery.
+  priority: 2
+  created_at: '2026-12-20'
+  depends_on:
+  - mobile-supervision-003
+  plan_file: agent-work/history/20261221_mobile-supervision-004_screenshot_replies.md
+  completed_at: '2026-12-21'
+- id: mobile-supervision-005
+  status: done
+  title: Request snoozing
+  subtitle: Defer one request across Hub
+  description: Defer an exact request across restarts and both inboxes without marking
+    it read, hiding new requests or changing the session lifecycle.
+  priority: 1
+  created_at: '2026-12-20'
+  plan_file: agent-work/history/20261221_mobile-supervision-005_request_snooze.md
+  completed_at: '2026-12-21'
+- id: mobile-supervision-006
+  status: done
+  title: Snooze controls
+  subtitle: Wake requests and deliver reminders
+  description: Choose Later, find deferred requests, wake them early and receive eligible
+    expiry reminders in the terminal and web app.
+  priority: 2
+  created_at: '2026-12-20'
+  depends_on:
+  - mobile-supervision-001
+  - mobile-supervision-005
+  plan_file: agent-work/history/20261221_mobile-supervision-006_snooze_controls.md
+  completed_at: '2026-12-21'

@@ -13,6 +13,8 @@ export interface DashboardFilter {
   status?: SessionStatus;
   /** Exact `group:` token: the session's group label. */
   group?: string;
+  /** `is:later`: parents whose request is snoozed now. */
+  later?: true;
 }
 
 export interface DashboardFilterState {
@@ -20,7 +22,10 @@ export interface DashboardFilterState {
   lifecycle: SessionSection[];
   status?: SessionStatus;
   group?: string;
+  later?: true;
 }
+
+export const LATER_FILTER = "is:later";
 
 const SESSION_STATUSES: readonly SessionStatus[] = ["starting", "running", "waiting", "idle", "error", "stopped"];
 
@@ -61,8 +66,13 @@ export function parseDashboardFilter(value: string | undefined): DashboardFilter
   let lifecycle: Set<SessionSection> | undefined;
   let status: SessionStatus | undefined;
   let group: string | undefined;
+  let later = false;
   for (const part of filterWords(value?.trim() ?? "")) {
     const lower = part.toLowerCase();
+    if (lower === LATER_FILTER) {
+      later = true;
+      continue;
+    }
     // An unknown status and a bare `group:` stay text: a typo narrows the fleet instead of dropping the
     // filter, and typing "group: api" still reads as words.
     const statusValue = lower.startsWith("status:") ? lower.slice("status:".length) : undefined;
@@ -91,19 +101,20 @@ export function parseDashboardFilter(value: string | undefined): DashboardFilter
     lifecycle: lifecycle ?? allDashboardLifecycles(),
     ...(status ? { status } : {}),
     ...(group ? { group } : {}),
+    ...(later ? { later: true as const } : {}),
     ...(text ? { text } : {}),
   };
 }
 
 export function dashboardFilterFromState(value: unknown): DashboardFilter | undefined {
   if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
-  const state = value as { text?: unknown; lifecycle?: unknown; status?: unknown; group?: unknown };
+  const state = value as { text?: unknown; lifecycle?: unknown; status?: unknown; group?: unknown; later?: unknown };
   if (!Array.isArray(state.lifecycle)) return undefined;
   const lifecycle = [...new Set(state.lifecycle.filter((item): item is SessionSection => DASHBOARD_LIFECYCLES.includes(item as SessionSection)))];
   const text = typeof state.text === "string" ? state.text.trim() : "";
   const status = SESSION_STATUSES.find((candidate) => candidate === state.status);
   const group = typeof state.group === "string" && state.group ? state.group : undefined;
-  return { lifecycle: new Set(lifecycle), ...(status ? { status } : {}), ...(group ? { group } : {}), ...(text ? { text } : {}) };
+  return { lifecycle: new Set(lifecycle), ...(status ? { status } : {}), ...(group ? { group } : {}), ...(state.later === true ? { later: true as const } : {}), ...(text ? { text } : {}) };
 }
 
 export function dashboardFilterState(filter: DashboardFilter): DashboardFilterState {
@@ -112,6 +123,7 @@ export function dashboardFilterState(filter: DashboardFilter): DashboardFilterSt
     lifecycle,
     ...(filter.status ? { status: filter.status } : {}),
     ...(filter.group ? { group: filter.group } : {}),
+    ...(filter.later ? { later: true as const } : {}),
     ...(filter.text?.trim() ? { text: filter.text.trim() } : {}),
   };
 }
@@ -123,6 +135,7 @@ export function serializeDashboardFilter(filter: DashboardFilter): string | unde
     ...(!allSelected ? [`lifecycle:${lifecycle.join(",")}`] : []),
     ...(filter.status ? [`status:${filter.status}`] : []),
     ...(filter.group ? [`group:${quoteFilterValue(filter.group)}`] : []),
+    ...(filter.later ? [LATER_FILTER] : []),
     ...(filter.text?.trim() ? [filter.text.trim()] : []),
   ];
   return parts.length ? parts.join(" ") : undefined;
@@ -136,6 +149,7 @@ export function matchesDashboardFilter(
   if (!filter.lifecycle.has(effectiveLifecycle(session, tree))) return false;
   if (filter.status && session.status !== filter.status) return false;
   if (filter.group !== undefined && session.group !== filter.group) return false;
+  if (filter.later && !session.deferred) return false;
   if (!filter.text) return true;
   return searchableValues(session, tree).some((value) => value.toLowerCase().includes(filter.text!.toLowerCase()));
 }

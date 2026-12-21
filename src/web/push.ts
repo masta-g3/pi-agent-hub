@@ -2,7 +2,7 @@ import { createCipheriv, createECDH, createHmac, createPrivateKey, randomBytes, 
 import { createAttentionDeliveryState, observeAttentionDelivery, type AttentionDeliveryState } from "../app/attention-delivery.js";
 import { isObject, loadStore, updateStore, type JsonStore } from "../core/atomic-json.js";
 import { webPushPath } from "../core/paths.js";
-import type { RuntimeSession } from "../core/types.js";
+import type { RuntimeSession, SessionAttentionKind } from "../core/types.js";
 import { boundedText, buildInboxSnapshot } from "./inbox.js";
 import type { PushSubscriptionInput } from "./server.js";
 
@@ -12,10 +12,16 @@ const VAPID_LIFETIME_SECONDS = 12 * 3_600;
 // Push services require a contact URL in the token; Hub has no operator address to offer.
 const VAPID_SUBJECT = "https://github.com/masta-g3/pi-agent-hub";
 const KIND_LABELS = { question: "Question", ready: "Ready", blocked: "Blocked" } as const;
+/** What a device chose to hear about: every request, or only questions and blockers. Off is no subscription. */
+export const ALERT_MODES = ["all", "asks"] as const;
+export type AlertMode = typeof ALERT_MODES[number];
+const isAlertMode = (value: unknown): value is AlertMode => ALERT_MODES.includes(value as AlertMode);
 
 export interface PushMessage { title: string; body: string; tag: string; url: string }
 interface VapidKeys { publicKey: string; privateKey: string }
-interface PushSubscription extends PushSubscriptionInput { createdAt: number }
+/** `mode` is kept as stored; anything but `asks`, including none from an older Hub, means every request. */
+interface PushSubscription extends PushSubscriptionInput { createdAt: number; mode?: unknown }
+const wants = (subscription: PushSubscription, kind: SessionAttentionKind) => subscription.mode !== "asks" || kind !== "ready";
 interface PushStore { version: 1; vapid?: VapidKeys; subscriptions: PushSubscription[] }
 
 const hmac = (key: Buffer, data: Buffer) => createHmac("sha256", key).update(data).digest();
@@ -78,10 +84,13 @@ function validSubscription(value: unknown): value is PushSubscription {
 
 export interface PushSender {
   publicKey(): Promise<string>;
-  subscribe(subscription: PushSubscriptionInput): Promise<void>;
+  /** Adds the device, or changes its choice; `all` when the page names none. */
+  subscribe(subscription: PushSubscriptionInput, mode?: AlertMode): Promise<void>;
   unsubscribe(endpoint: string): Promise<void>;
-  /** Sends to every device; returns one line per failed delivery. */
-  notify(message: PushMessage): Promise<string[]>;
+  /** This device's stored choice; `off` when it is not subscribed. */
+  status(endpoint: string): Promise<AlertMode | "off">;
+  /** Sends to every device whose choice includes `kind`; returns one line per failed delivery. */
+  notify(message: PushMessage, kind: SessionAttentionKind): Promise<string[]>;
 }
 
 export function createPushSender(options: { path?: string; fetch?: typeof fetch; now?: () => number } = {}): PushSender {
@@ -102,8 +111,9 @@ export function createPushSender(options: { path?: string; fetch?: typeof fetch;
 
   return {
     async publicKey() { return (await vapidKeys()).publicKey; },
-    async subscribe(subscription) {
-      const entry = { endpoint: subscription.endpoint, p256dh: subscription.p256dh, auth: subscription.auth, createdAt: now() };
+    async subscribe(subscription, mode = "all") {
+      if (!isAlertMode(mode)) throw new Error("Unknown alert choice");
+      const entry = { endpoint: subscription.endpoint, p256dh: subscription.p256dh, auth: subscription.auth, createdAt: now(), mode };
       if (!/^https:/u.test(entry.endpoint)) throw new Error("Push endpoint must use https");
       if (!validSubscription(entry)) throw new Error("Invalid push subscription");
       await updateStore(store, (value) => ({
@@ -112,8 +122,12 @@ export function createPushSender(options: { path?: string; fetch?: typeof fetch;
       }));
     },
     async unsubscribe(endpoint) { await remove([endpoint]); },
-    async notify(message) {
-      const { subscriptions } = await loadStore(store);
+    async status(endpoint) {
+      const found = (await loadStore(store)).subscriptions.find((item) => item.endpoint === endpoint);
+      return !found ? "off" : found.mode === "asks" ? "asks" : "all";
+    },
+    async notify(message, kind) {
+      const subscriptions = (await loadStore(store)).subscriptions.filter((item) => wants(item, kind));
       if (!subscriptions.length) return [];
       const vapid = await vapidKeys();
       const payload = Buffer.from(JSON.stringify(message));
@@ -144,12 +158,12 @@ export function createPushSender(options: { path?: string; fetch?: typeof fetch;
 }
 
 /** Announces each producer request once, and only when the phone inbox shows it. */
-export function createRequestNotifier(initial: RuntimeSession[], announce: (message: PushMessage) => void, now = Date.now()): { observe(sessions: RuntimeSession[], now?: number): void } {
+export function createRequestNotifier(initial: RuntimeSession[], announce: (message: PushMessage, kind: SessionAttentionKind) => void, now = Date.now(), failures = 0): { observe(sessions: RuntimeSession[], now?: number, failures?: number): void } {
   // Requests that already exist when the server starts are not news.
-  let state: AttentionDeliveryState = createAttentionDeliveryState(initial, now);
+  let state: AttentionDeliveryState = createAttentionDeliveryState(initial, now, failures);
   return {
-    observe(sessions, at = Date.now()) {
-      const observation = observeAttentionDelivery(state, sessions, at);
+    observe(sessions, at = Date.now(), count = state.failures) {
+      const observation = observeAttentionDelivery(state, sessions, at, count);
       state = observation.state;
       if (!observation.fresh.length) return;
       const shown = new Map(buildInboxSnapshot(sessions, at).tiers.flatMap((tier) => tier.sessions).map((row) => [row.id, row]));
@@ -158,10 +172,12 @@ export function createRequestNotifier(initial: RuntimeSession[], announce: (mess
         if (row?.attention?.requestId !== entry.requestId) continue;
         announce({
           title: row.title,
-          body: `${KIND_LABELS[row.attention.kind]} · ${boundedText(row.attention.text, 240)}`,
+          // A reminder keeps the request's tag, so it replaces any notification still shown for it.
+          body: `${entry.reminder ? "Reminder · " : ""}${KIND_LABELS[row.attention.kind]} · ${boundedText(row.attention.text, 240)}`,
           tag: `${row.id}:${entry.requestId}`,
-          url: `/#/s/${row.id}`,
-        });
+          // The exact request the tap is about: the page previews it only while it is still the one open.
+          url: `/#/alert/${row.id}?${new URLSearchParams({ c: row.piSessionId ?? "", r: entry.requestId })}`,
+        }, row.attention.kind);
       }
     },
   };

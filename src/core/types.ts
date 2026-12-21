@@ -126,6 +126,17 @@ export interface SessionAttention {
   artifact?: string;
 }
 
+/**
+ * The user's deferral of one exact producer request in one Pi conversation, until a finite time. `revision` is new for
+ * every snooze, so a stale wake or re-snooze cannot act on a later one with the same deadline.
+ */
+export interface SessionSnooze {
+  piSessionId: string;
+  requestId: string;
+  revision: string;
+  until: number;
+}
+
 export type WorktreeLifecycleState = "active" | "awaiting-merge" | "cleanup-pending" | "check-needed" | "cleaned";
 export type WorktreeLifecycleOutcome = "merged" | "discarded";
 
@@ -187,6 +198,8 @@ export interface ManagedSession {
   acknowledgedAt?: number;
   /** Producer request the user explicitly marked read; open questions and blockers stay visible until then. */
   dismissedRequestId?: string;
+  /** Deferral of the current request; kept past its deadline until that request is replaced, read or closed. */
+  snooze?: SessionSnooze;
   lastActivityAt?: number;
   /** Set on create/fork; removed by the user's first open, pin focus, answer, or send, never by agent activity. */
   unopened?: true;
@@ -263,6 +276,8 @@ export interface RuntimeSession extends ManagedSession {
   model?: HeartbeatModel;
   contextUsage?: ContextUsage;
   statusEvidence?: RuntimeStatusEvidence;
+  /** The outstanding request is snoozed at the last refresh's clock; see `effectiveSnooze()`. Never persisted. */
+  deferred?: true;
 }
 
 export interface SessionsRegistry {
