@@ -24,6 +24,7 @@ Make it easier to answer the right requests, find a past prompt, send a screensh
 ## Decisions
 
 - Keep the unpublished local preview commit and pending edits outside this run. Only the parent updates this document; use the integration copy for current decisions.
-- 003/004: Require an ordinary caption for 1–4 PNG/JPEG/WebP screenshots. Keep images out of slash commands and questionnaires. Resize locally. Only Pi retains sent content.
+- 003/004: Require an ordinary caption for 1–4 PNG/JPEG/WebP screenshots. Keep images out of slash commands and questionnaires. Resize locally. Pi may retain sent content. Accepted means Hub dispatched all blocks together to Pi, not that the model received them; keep Send, Steer and Queue. `interaction.canSendImages` gates UI and 003 documents its image-only transport for 004.
 - 005/006: Keep deferred parents in their normal runtime tier, with muted time and a Later · N filter. Exclude that request from For you, request counts and Next request. A new request overrides deferral at once.
-- 001/005/006: Each running surface may remind once on observed expiry, subject to existing delivery rules and device choice. Manual wake and restart after expiry resurface silently. No catch-up queue.
+- 001/005/006: Each running surface may remind once on observed expiry, subject to existing delivery rules and device choice. Manual wake and restart after expiry resurface silently. No catch-up queue. Use the exact snooze revision, not just its deadline, for stale wake protection.
+- 002 includes desktop previous/next turn keys outside typing. All UI tickets require named passing browser checks, not a successful skip. Verify the merged app with `npm test` and `npm run test:web` sequentially before PR readiness.
