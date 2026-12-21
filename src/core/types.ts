@@ -76,9 +76,10 @@ export interface WorkflowLens {
   run?: WorkflowLensRun;
 }
 
-/** The ticket ids of an orchestration run a producer publishes, independent of its workflow position. */
+/** The run's scope, independent of the parent's current workflow position or linked ticket. */
 export interface SessionOrchestration {
   ticketIds: string[];
+  goal?: string;
 }
 
 export interface WorkflowActivityDisplay {
@@ -107,11 +108,9 @@ export interface SessionActivity {
   calls?: number;
 }
 
-/** A producer's plain-words note on what the agent achieved and what comes next. */
+/** The producer's goal for the session. */
 export interface SessionProgress {
-  goal?: string;
-  done?: string;
-  next?: string;
+  goal: string;
   updatedAt: number;
 }
 

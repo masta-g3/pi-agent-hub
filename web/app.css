@@ -20,7 +20,7 @@
   /* One family: the terminal dashboard's font, bundled (see web/fonts/NOTICE.md). A character it lacks falls to the system's mono. */
   --mono: "Hub Mono", ui-monospace, "SF Mono", Menlo, monospace;
   /* Type follows the reader's text size: rem over a 16px root. Spacing, hit boxes and meter cells stay px. */
-  --t-xs: 0.72rem; --t-sm: 0.78rem; --t-md: 0.875rem; --t-input: 1rem; --t-prose: 0.9375rem; --t-lg: 1rem; --t-title: 1.125rem;
+  --t-xs: 0.72rem; --t-sm: 0.78rem; --t-md: 0.875rem; --t-input: 1rem; --t-prose: 0.9375rem; --t-lg: 1rem; --t-title: 1.125rem; --t-outcome: 1.625rem;
   --lh: 1.35; --lh-prose: 1.6; --lh-code: 1.45; --measure: 70ch;
   --s1: 4px; --s2: 8px; --s3: 12px; --s4: 16px; --s5: 24px;
   --r-cap: 4px; --r-key: 6px; --r-plate: 8px; --r-input: 10px; --r-sheet: 14px; --r-bubble: 14px; --r-tail: 4px;
@@ -79,13 +79,13 @@ button { cursor: pointer; }
 .btn:active:not(:disabled), .send:active:not(:disabled), .chip:active:not(:disabled), .option:active, .quota:active { background: var(--press); }
 .btn, .send { min-height: var(--tap); min-width: var(--tap); padding: var(--s2) var(--s4); font-weight: 500; font-size: var(--t-sm); }
 .btn { text-align: left; }
-/* One filled control: dialog first, then an enabled answer, evidence, then Send or Resume. */
+/* One filled control: dialog first, then an answer, the handoff step, evidence, then Send or Resume. */
 :is(.btn, .send).primary { --fill-bg: var(--accent); --fill-edge: var(--accent); --fill-text: var(--on-accent); }
 :is(.btn, .send).primary:not(:disabled) { background: var(--fill-bg); border-color: var(--fill-edge); color: var(--fill-text); font-weight: 600; }
 :is(.btn, .send).primary:active:not(:disabled) { background: var(--fill-press, var(--fill-bg)); }
 body:has(dialog[open]) :is(#side, #stage) :is(.btn, .send).primary,
 #app:has(:is(.qform, .dock-form) .form-key:not(:disabled)) .evidence-key,
-#app:has(:is(.qform, .dock-form) .form-key:not(:disabled), .evidence-key) .dock .send.primary {
+#app:has(:is(.qform, .dock-form) .form-key:not(:disabled), .handoff .primary, .evidence-key) .dock .send.primary {
   --fill-bg: transparent; --fill-edge: var(--edge); --fill-text: var(--text); --fill-hover: var(--hover); --fill-press: var(--press);
 }
 /* Its own rule: a browser without popovers drops only this one. */
@@ -402,7 +402,7 @@ kbd {
 .sp-muted, .sp-dim { color: var(--muted); }
 .sp-accent { color: var(--accent); font-weight: 700; }
 .clamp { display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
-.clamp2 { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.clamp2, body.split .list .outcome .one-line { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 /* A question row's keys under its ask: Answer, which opens the session's form, and how many questions it asks. */
 .ask-keys { display: flex; align-items: center; gap: var(--s2); margin-top: calc(var(--s2) * -1); padding: 0 var(--s4) var(--s1) calc(var(--s4) - var(--stripe) + var(--gutter) - var(--s2)); }
 .ask-count { color: var(--muted); font-size: var(--t-sm); }
@@ -959,6 +959,10 @@ body.split #side {
   overflow-y: auto; overscroll-behavior: contain; border-right: var(--hairline) solid var(--rule); background: var(--page);
 }
 body.split #app { max-width: var(--column-wide); }
+body.split .list .row-main { --t-sm: var(--t-md); font-size: var(--t-lg); padding-block: var(--s3); }
+body.split .list .disclose { padding-top: var(--s3); font-size: var(--t-lg); line-height: var(--lh); }
+body.split .list .outcome { font-size: var(--t-lg); line-height: var(--lh); }
+body.split .list .outcome .one-line { white-space: normal; }
 body.split .back { display: none; }
 body.split .chat-band .band-row { padding-left: var(--s1); }
 /* The fleet counts line up with the readout. A narrow sidebar puts the tabs below its keys. */
@@ -986,7 +990,14 @@ body.split .chat-band .band-row { padding-left: var(--s1); }
 .preview-body { max-width: var(--measure); gap: var(--s3); }
 .preview-headline { font-size: var(--t-title); line-height: var(--lh); }
 .preview-copy { font-size: var(--t-prose); line-height: var(--lh-prose); }
-.preview-message, .preview-summary { display: flex; flex-direction: column; gap: var(--s2); padding-top: var(--s3); border-top: var(--hairline) solid var(--rule); }
+.preview-body > section.preview-message, .preview-summary { display: flex; flex-direction: column; gap: var(--s2); padding-top: var(--s3); border-top: var(--hairline) solid var(--rule); }
+.preview-body > details { border-top: var(--hairline) solid var(--rule); min-width: 0; }
+.preview-body > details > summary { display: list-item; font-size: var(--t-sm); line-height: var(--tap); }
+.preview-body > details + details { margin-top: calc(-1 * var(--s3)); }
+.preview-body > details[open] { padding-bottom: var(--s3); }
+.preview-run ul { margin-top: var(--s2); display: grid; gap: var(--s2); }
+.preview-run li { display: grid; grid-template-columns: fit-content(25%) 1fr fit-content(34%); align-items: baseline; gap: var(--s2); font-size: var(--t-sm); }
+.preview-run li .request { grid-column: 2 / -1; color: var(--warning); }
 .artifact, .preview-artifact { display: flex; flex-direction: column; gap: var(--s2); min-width: 0; }
 .evidence-key { align-self: flex-start; }
 .patch:empty { display: none; }
@@ -996,8 +1007,23 @@ body.split .chat-band .band-row { padding-left: var(--s1); }
 .patch summary { display: list-item; padding-block: var(--s3); }
 .preview-actions { display: flex; flex-wrap: wrap; gap: var(--s2); padding-top: var(--s2); }
 .preview-body .ask { font-size: var(--t-lg); }
-.preview-readout .ro-model { overflow: hidden; text-overflow: ellipsis; }
 body.split .preview-body { width: 100%; max-width: var(--column); margin-inline: auto; padding: var(--s5); gap: var(--s5); }
+body.split .preview-band .band-name { font-size: var(--t-lg); }
+body.split .preview-band .band-row > .ro-state { margin-inline: var(--s3); }
+.handoff { display: flex; align-items: center; flex-wrap: wrap; gap: var(--s2); }
+.handoff:empty { display: none; }
+.handoff .block-acts { display: contents; }
+.handoff .btn { font-size: var(--t-md); }
+.handoff .block-acts .btn { border-color: transparent; padding-inline: var(--s2); color: var(--muted); }
+.handoff .ev, .handoff .patch { flex-basis: 100%; min-width: 0; }
+.handoff .ev { color: var(--muted); margin-top: var(--s1); }
+body.split .preview-body > details + details { margin-top: calc(-1 * var(--s5)); border-top: 0; }
+body.split .preview-body > details[open] { padding-bottom: var(--s4); }
+body.split .preview-body > .preview-completed > summary { color: var(--text); }
+body.split .preview-body .card-context:has(+ .preview-headline) { font-size: var(--t-md); color: var(--muted); }
+body.split .preview-headline { font-size: var(--t-outcome); line-height: 1.25; text-wrap: balance; }
+body.split .preview-body :is(.evidence-key, .block-acts .btn, .preview-actions .btn, .path, .ev .label),
+body.split .preview-body > details > summary { font-size: var(--t-md); }
 body.split .preview-body .ask { font-size: var(--t-title); font-weight: 600; line-height: var(--lh-code); }
 
 /* Motion answers a touch only; with reduced motion nothing moves or pulses. */

@@ -996,7 +996,7 @@ function stepperNodes(stepper, form) {
  */
 const LINE_WORDS = {
   "request-ready": ["Ready", "request"], "request-question": ["Asks", "request"], "request-blocked": ["Blocked", "request"],
-  error: ["Error", "fault"], now: ["Working", "live"], stale: ["Stale"], doing: ["Doing"], next: ["Next"], done: ["Done"], sub: ["Subagent"], said: ["Said"], task: ["Task"],
+  error: ["Error", "fault"], now: ["Working", "live"], stale: ["Stale"], doing: ["Doing"], sub: ["Subagent"], said: ["Said"], task: ["Task"],
 };
 /** Parents whose subagents are unfolded in the list: page memory, never stored. */
 const unfolded = new Set();
@@ -1867,11 +1867,18 @@ async function reviewDiff(id, token, output) {
 }
 
 /** Keep the whole destination visible. Only the server's bound evidence projection authorizes a control. */
-function artifactPart(session, preview) {
+function artifactPart(session, preview, handoff = false) {
   const artifact = session.attention?.artifact;
   // Chat can briefly retain its last detail after the row disappears from the fleet.
   const proof = session.evidence && !spentRequest(session) && (preview || openRow()?.evidence?.token === session.evidence.token) ? session.evidence : undefined;
-  return ["artifact", [artifact, proof?.token], artifact && (() => evidence(session.id, artifact, proof, preview))];
+  return ["artifact", [artifact, proof?.token, handoff], (artifact || handoff) && (() => {
+    const { row, button, output } = artifact ? evidence(session.id, artifact, proof, preview) : {};
+    if (!handoff) return h("div", { class: preview ? "preview-artifact" : "artifact" }, row, button, output);
+    // Keep the action row in keyboard order and the patch bound to this exact evidence token.
+    const group = h("section", { class: "handoff", "aria-label": "Handoff actions" });
+    group.hubEvidence = { row, button, output };
+    return group;
+  })];
 }
 
 function evidence(id, artifact, proof, preview) {
@@ -1883,8 +1890,7 @@ function evidence(id, artifact, proof, preview) {
     setTimeout(() => { key.textContent = "Copy"; }, 1500);
   } }, "Copy");
   const row = h("div", { class: "ev" }, h("span", { class: "label" }, "Evidence"), h("span", { class: "ev-value" }, face, copy));
-  const root = h("div", { class: preview ? "preview-artifact" : "artifact" }, row);
-  if (!proof) return root;
+  if (!proof) return { row };
   const site = proof.kind === "site";
   const output = h("section", { class: "patch", "aria-label": "File changes" });
   const button = h("button", { class: "btn primary evidence-key", type: "button", "data-token": proof.token,
@@ -1895,9 +1901,7 @@ function evidence(id, artifact, proof, preview) {
       if (site) window.open(`/api/sessions/${encodeURIComponent(id)}/site?token=${encodeURIComponent(proof.token)}`, "_blank", "noopener,noreferrer");
       else void reviewDiff(id, proof.token, output);
     } }, site ? "Open site" : "Review diff");
-  root.append(button);
-  if (!site) root.append(output);
-  return root;
+  return { row, button, output: site ? undefined : output };
 }
 
 /**
@@ -2834,9 +2838,14 @@ function renderDetail() {
   renderCardSheet();
 }
 
+function nextSkillButton(session, skill, blocked, handoff = false) {
+  return h("button", { class: handoff ? "btn primary" : "chip primary", type: "button", disabled: blocked,
+    onclick: () => write(session, "next", { ...target(session), skill }) }, `${handoff ? "Run" : "Next:"} /${skill}`);
+}
+
 /** The preview and the conversation share the same bound reply, receipts and phone controls. */
-function syncSessionDock(dock, body, session, { chat, interaction, unavailable, open, blocked, passive, loading }) {
-  const next = open ? interaction?.nextSkill : undefined;
+function syncSessionDock(dock, body, session, { chat, interaction, unavailable, open, blocked, passive, loading, handoff }) {
+  const next = open && !handoff ? interaction?.nextSkill : undefined;
   const shortcuts = open ? interaction?.shortcuts ?? [] : [];
   const receipt = state.receipts.get(session.id);
   // The composer is rebuilt only for another conversation or bridge; the draft is in state, so only focus needs restoring.
@@ -2864,7 +2873,7 @@ function syncSessionDock(dock, body, session, { chat, interaction, unavailable, 
     strip.hubKey = chipsKey;
     strip.firstChild.replaceChildren(...[
       // The dashboard's `>`: only offered while the step is complete and Pi idle; the server checks again.
-      next && h("button", { class: "chip primary", type: "button", disabled: blocked, onclick: () => write(session, "next", { ...target(session), skill: next }) }, `Next: /${next}`),
+      next && nextSkillButton(session, next, blocked),
       ...shortcuts.map((shortcut) => h("button", { class: "chip", type: "button", disabled: blocked || Boolean(shortcut.disabled), title: shortcut.disabled ?? shortcut.send,
         onclick: () => write(session, "shortcut", { ...target(session), index: shortcut.index, send: shortcut.send }) }, shortcut.label)),
     ].filter(Boolean));
@@ -3311,21 +3320,30 @@ function listWindow(list, all) {
  * The summary's fields, each fact once: the readout owns state, step place, tasks, context and model, and the
  * conversation owns the request and the latest message, so none of those show here. A label never shows without a value.
  */
-function cardBody(live, card, memo, showSubs, details, { request, thinking, quiet }) {
+function cardBody(live, card, memo, showSubs, details, { request, thinking, quiet, preview = false }) {
   const field = (label, ...value) => h("div", { class: "card-field" }, h("span", { class: "card-label" }, label), h("div", { class: "card-value" }, ...value));
   const fields = [];
-  if (card.goal) fields.push(field("Goal", card.goal));
-  // The nodes inside the current step, under its name; the readout owns the place among the steps.
-  if (card.stepper) fields.push(h("div", { class: "card-field" }, h("span", { class: "card-label step-name" }, card.stepper.label), h("div", { class: "card-value" }, stepperNodes(card.stepper, "full"))));
-  if (card.doing) fields.push(field("Doing", h("strong", {}, card.doing)));
-  else {
-    // As the dashboard card: a ready handoff already says what was done, and an open request is what comes next.
-    if (card.done && request !== "ready") fields.push(field("Done", card.done));
-    if (card.next && !request) fields.push(field("Next", card.next));
+  // The conversation keeps its flat summary. In a preview, route secondary facts to Details.
+  const extra = preview ? preview.extra : fields;
+  const run = preview && card.run;
+  if (preview) {
+    if (live.modelTag) extra.push(field("Model", live.modelTag));
+    if (live.contextUse) extra.push(field("Context", `${live.contextUse.percent}%`));
+  } else if (card.goal) fields.push(field("Goal", card.goal));
+  if (run) fields.push(previewTickets(run));
+  else if (card.stepper) {
+    const target = card.doing || live.stepDone ? extra : fields;
+    target.push(h("div", { class: "card-field" }, h("span", { class: "card-label step-name" }, card.stepper.label), h("div", { class: "card-value" }, stepperNodes(card.stepper, "full"))));
   }
-  // Kept although the activity line names the live tool too: the summary can be open with the conversation scrolled away.
-  if (card.now) fields.push(field("Now", h("span", { class: "live" }, card.now)));
-  else if (thinking) fields.push(field("Now", "Thinking…"));
+  if (card.doing) {
+    const stage = preview && !live.stepDone && card.stage;
+    (run || live.stepDone ? extra : fields).push(field(live.stepDone && preview ? "Step" : "Doing", h("strong", {}, card.doing),
+      stage && h("span", { class: "muted" }, ` · Stage ${stage.index} of ${stage.total}`)));
+  }
+  // A tool is the lead only when no higher-level activity explains the live work.
+  const tools = live.orchestrator || card.doing || request ? extra : fields;
+  if (card.now) tools.push(field("Now", h("span", { class: "live" }, card.now)));
+  else if (thinking) tools.push(field("Now", "Thinking…"));
   // Hub's own fields (a WHERE with only the place, and Details) are not reports; `reported` skips them below.
   const hubOwned = new Set();
   // WHERE: one printed line, no boxes. The rail and stages, the lens's own words, then repo and branch.
@@ -3345,40 +3363,46 @@ function cardBody(live, card, memo, showSubs, details, { request, thinking, quie
     (card.repo || live.orchestrator) && card.branch && " · ",
     card.branch && [worktreeGlyph(card.worktree ?? "active"), worktree[1] ? ` ${worktree[1]}` : "", ` ${card.branch}`],
   ];
-  if (rail.length || place) fields.push(field("Where", h("p", { class: "card-where" },
+  if (rail.length || place) extra.push(field("Where", h("p", { class: "card-where" },
     // Each part draws its own separator before it; the one that starts a line is clipped, so none ends or starts one.
     rail.length ? h("span", { class: "where-rail" }, rail.map((part) => h("span", { class: "where-part" }, part))) : undefined,
     place && h("span", { class: "where-place muted" }, place))));
-  if (!rail.length && place) hubOwned.add(fields.at(-1));
-  if (card.list) {
+  if (!rail.length && place) hubOwned.add(extra.at(-1));
+  if (card.list && !run) {
     const list = card.list;
-    const shown = listWindow(list, memo.list);
-    fields.push(field(list.label,
-      list.progress ? h("div", { class: "list-head" }, listMeter(list), h("span", { class: "count" }, taskCount(list.progress)), list.head && h("span", { class: "muted" }, list.head))
+    // Without a producer count, only a complete, nonempty window can speak for the list.
+    const complete = preview?.handoff && !list.after && list.items.length > 0 &&
+      (list.progress ? list.progress.completed === list.progress.total : !list.before) &&
+      list.items.every((item) => item.state === "done");
+    const shown = listWindow(list, complete || memo.list);
+    const checklist = field(list.label,
+      list.progress && !complete ? h("div", { class: "list-head" }, listMeter(list), h("span", { class: "count" }, taskCount(list.progress)), list.head && h("span", { class: "muted" }, list.head))
         : list.head && h("div", {}, list.head),
       shown.before ? h("div", { class: "muted" }, `${LIST_MARKS.done} ${shown.before} earlier`) : undefined,
       h("ul", { class: "card-list" }, shown.items.map((item) => h("li", { class: `is-${item.state}` }, h("span", { class: "mark", "aria-hidden": "true" }, LIST_MARKS[item.state]), h("span", {}, item.text)))),
       shown.after ? h("div", { class: "muted" }, `${LIST_MARKS.pending} ${shown.after} more`) : undefined,
-      shown.folded ? unfold(memo, "list", `Show ${shown.folded} more`) : undefined));
+      shown.folded ? unfold(memo, "list", `Show ${shown.folded} more`) : undefined);
+    if (complete) preview.completed = { checklist, count: list.progress?.total ?? list.items.length };
+    else fields.push(checklist);
   }
   // Finished tool calls, folded at rest as on the dashboard card: NOW shows the live one.
-  if (card.log.length) fields.push(h("div", { class: "card-field" },
+  if (!preview && card.log.length) fields.push(h("div", { class: "card-field" },
     h("button", { class: "card-label sub-key log-key", type: "button", "aria-expanded": String(Boolean(memo.log)), onclick: () => { memo.log = !memo.log; render(false); } }, `Log ${memo.log ? nerd.expanded : nerd.collapsed}`),
-    h("div", { class: "card-value" }, memo.log ? h("ul", { class: "card-log" }, card.log.map((entry) => h("li", {},
-      h("span", { class: "log-age" }, ageShort(entry.at)), h("span", { class: "log-text" }, entry.text)))) : undefined)));
+    h("div", { class: "card-value" }, memo.log ? cardLog(card.log) : undefined)));
   if (card.subagents.length) {
     const running = card.subagents.filter(isLive);
     // Running ones by name; when all are done, how many. The label is the key to the list.
     const value = running.length ? running.slice(0, 3).map((child) => [h("span", { class: "live" }, `${nerd.running} `), child.name, child.step && h("span", { class: "mono muted" }, ` ${child.step}`)]).flatMap((part, index) => index ? [" · ", part] : [part])
       // Not running: counted by their own state word, as the list and the panel say it.
       : [...new Set(card.subagents.map((child) => child.status))].map((status) => `${card.subagents.filter((child) => child.status === status).length} ${(STATUS_WORDS[status] ?? status).toLowerCase()}`).join(" · ");
-    fields.push(showSubs
+    extra.push(showSubs
       ? h("div", { class: "card-field" }, h("button", { class: "card-label sub-key", type: "button", "aria-label": `Sub, ${card.subagents.length} subagents`, onclick: showSubs }, "Sub ›"),
           h("div", { class: "card-value" }, h("span", {}, value)))
       : field("Sub", h("span", {}, value)));
   }
   // Last, folded at rest: the dashboard's `i` facts as one muted line.
-  if (details) {
+  if (details && preview) extra.push(field("Status", detailsLine(details)));
+  else if (details) {
     fields.push(h("div", { class: "card-field" },
       h("button", { class: "card-label sub-key details-key", type: "button", "aria-expanded": String(Boolean(memo.details)), onclick: () => toggleDetails(memo) }, `Details ${memo.details ? nerd.expanded : nerd.collapsed}`),
       h("div", { class: "card-value" }, memo.details ? h("span", { class: "muted details-line" }, detailsLine(details)) : undefined)));
@@ -3386,7 +3410,7 @@ function cardBody(live, card, memo, showSubs, details, { request, thinking, quie
   }
   const reported = fields.some((node) => !hubOwned.has(node));
   const lifecycle = card.section === "archived" ? `Archived${live.closure ? ` · ${CLOSURE_LABELS[live.closure]}` : ""}` : card.section === "backlog" ? "Backlog" : undefined;
-  const context = [live.ticketId, live.subtitle].filter(Boolean).join(" · ");
+  const context = preview ? "" : [live.ticketId, live.subtitle].filter(Boolean).join(" · ");
   return [
     lifecycle && h("p", { class: "card-lifecycle muted" }, lifecycle),
     context && h("p", { class: "card-context" }, context),
@@ -3434,7 +3458,7 @@ const TEXT_STEPS = {
   "fork-compact": { label: "Fork and compact into group", value: (shown) => shown.group, submit: "Fork and compact" },
 };
 const STEP_HEADINGS = { turns: "Jump to turn", archive: "Archive as", restart: "Restart", delete: "Delete", rename: "Rename", group: "Move group", fork: "Fork", "fork-compact": "Fork and compact" };
-const OUTCOMES = [["done", "Done"], ["abandoned", "Abandoned"], [undefined, "Archive only"]];
+const OUTCOMES = [["done", "Done", "d"], ["abandoned", "Abandoned", "x"], [undefined, "Archive only", "a"]];
 const RESTARTS = [["resume", "Resume conversation", "restart Pi with this conversation"], ["new", "New conversation", "restart Pi with a new conversation"]];
 
 /** The lifecycle section a parent sits in, from the live snapshot. */
@@ -3571,7 +3595,8 @@ function closePalette() {
 /** The field (applied filters as chips, then the text), the results, and one footer line. Built once per opening. */
 function paletteShell(entry) {
   const chips = h("span", { class: "pal-chips" });
-  const list = h("div", { class: "pal-list", role: "listbox", id: "pal-list", "aria-label": "Results" });
+  const list = h("div", { class: "pal-list", role: "listbox", id: "pal-list", "aria-label": "Results",
+    onkeydown: (event) => { if (entry.step === "archive" && event.target === list) paletteKeys(event, entry); } });
   const foot = h("p", { class: "pal-foot", role: "status" });
   const input = h("input", { class: "pal-input", type: "text", autocomplete: "off", spellcheck: false, enterKeyHint: "go", role: "combobox", "aria-expanded": "true",
     "aria-controls": "pal-list", "aria-label": "Find a session, action or filter", placeholder: "Session, action or filter",
@@ -3589,6 +3614,16 @@ function paletteShell(entry) {
 function paletteKeys(event, entry) {
   if (event.isComposing || event.keyCode === 229) return;
   const items = entry.items ?? [];
+  // The outcome list owns single keys. The search field always accepts literal text.
+  if (event.target === entry.list && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey) {
+    const outcome = items.find((item) => item.key === event.key);
+    if (outcome) {
+      event.preventDefault();
+      event.stopPropagation();
+      if (!event.repeat) choose(entry, outcome);
+      return;
+    }
+  }
   if (event.key === "ArrowDown" || event.key === "ArrowUp") {
     event.preventDefault();
     if (!items.length) return;
@@ -3619,6 +3654,7 @@ function enterStep(entry, step) {
   entry.input.value = "";
   entry.reason = undefined;
   entry.stepBody = step === "delete" ? deleteStep(entry) : TEXT_STEPS[step] ? textStep(entry, step) : undefined;
+  if (step === "archive") entry.stepFocus = entry.list;
   renderPalette();
   (entry.stepFocus ?? entry.input).focus();
   if (TEXT_STEPS[step]?.select) entry.stepFocus.select();
@@ -3743,7 +3779,7 @@ function paletteItems(entry) {
   const hit = (...texts) => !query || texts.filter(Boolean).join("\n").toLowerCase().includes(query);
   if (entry.step === "archive") {
     const shown = entry.shown;
-    return OUTCOMES.filter(([, label]) => hit(label)).map(([closure, label]) => ({ group: "step", id: `o:${label}`, label, run: () => {
+    return OUTCOMES.filter(([, label]) => hit(label)).map(([closure, label, key]) => ({ group: "step", id: `o:${label}`, label, key, run: () => {
       closePalette();
       write({ id: shown.id }, "archive", { piSessionId: shown.piSessionId, section: shown.section, ...(closure ? { closure } : {}) }, undefined, { onAccepted: undoable(shown.id) });
     } }));
@@ -3808,12 +3844,13 @@ function renderPalette() {
   // The palette acts on the conversation it was opened for; a replacement drops the step and reads its own actions.
   const row = entry.shown && rows().find((item) => item.id === entry.shown.id);
   if (entry.shown && (!row || !sameShown(shownTarget(row), entry.shown))) {
-    const inStep = Boolean(entry.stepBody);
+    const inStep = Boolean(entry.stepFocus);
     Object.assign(entry, { step: undefined, stepBody: undefined, stepFocus: undefined, actions: undefined, shown: row && shownTarget(row) });
     entry.field.hidden = false;
     if (inStep) entry.input.focus();
     if (row) fetchActions(entry);
   }
+  entry.list.tabIndex = entry.step === "archive" ? 0 : -1;
   if (entry.stepBody) {
     // The step owns the body; a live update leaves its field, its text and its focus alone.
     entry.field.hidden = true;
@@ -3851,6 +3888,7 @@ function renderPalette() {
       const row = item.session;
       nodes.push(h("button", { class: `pal-item${item.reason ? " off" : ""}${item.danger ? " danger" : ""}`, type: "button", role: "option", id: `pal-${index}`, tabIndex: -1, title: item.hint,
         "aria-selected": String(index === entry.at), "aria-disabled": item.reason ? "true" : undefined,
+        "aria-label": entry.step === "archive" ? item.label : undefined, "aria-keyshortcuts": entry.step === "archive" ? item.key : undefined,
         // A press keeps the caret in the field, so the phone's keyboard stays up.
         onpointerdown: (event) => event.preventDefault(),
         onclick: () => { entry.at = index; choose(entry, item); } },
@@ -3870,6 +3908,7 @@ function renderPalette() {
     entry.list.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: "nearest" });
   }
   entry.input.setAttribute("aria-activedescendant", items.length ? `pal-${entry.at}` : "");
+  entry.list.setAttribute("aria-activedescendant", entry.step === "archive" && items.length ? `pal-${entry.at}` : "");
   const foot = entry.reason ?? (desk.matches ? "↑↓ Move · Enter Run · Esc Close" : "");
   if (entry.foot.textContent !== foot) entry.foot.textContent = foot;
   entry.foot.classList.toggle("reason", Boolean(entry.reason));
@@ -4154,6 +4193,22 @@ function paneRequest() {
 const holdPane = (row) => { state.paneHeld = { id: row.id, piSessionId: row.piSessionId, requestId: row.attention.requestId }; };
 
 /** One selected Inbox workspace. It uses the bounded detail read and never reads conversation history. */
+function cardLog(entries) {
+  return h("ul", { class: "card-log" }, entries.map((entry) => h("li", {},
+    h("span", { class: "log-age" }, ageShort(entry.at)), h("span", { class: "log-text" }, entry.text))));
+}
+
+function previewTickets(run) {
+  const labels = { done: "Committed", queued: "Queued", failed: "Failed", parked: "Parked" };
+  return h("div", { class: "preview-run" },
+    h("strong", {}, `${run.done}/${run.tickets.length} committed`),
+    run.pr && h("span", { class: "muted" }, `  PR ${run.pr.label} ${run.pr.state ?? ""}`),
+    h("ul", {}, run.tickets.map(ticket => h("li", {},
+      h("span", { class: "muted" }, ticket.short), h("span", {}, ticket.title, ticket.commit && ` ${ticket.commit}`),
+      h("strong", { class: ticket.kind === "active" ? "live" : ticket.kind === "failed" ? "fault" : "" }, labels[ticket.kind] ?? ticket.step ?? "Running"),
+      ticket.blocker && h("span", { class: "request" }, ticket.blocker)))));
+}
+
 function syncPreview(root, session, data, { passive = false, error } = {}) {
   if (data && paneBinding(data.session) !== paneBinding(session)) data = undefined;
   const attention = session.attention;
@@ -4164,52 +4219,92 @@ function syncPreview(root, session, data, { passive = false, error } = {}) {
   const asking = interaction?.canAnswer && interaction.pending.length && !spentRequest(session);
   const resting = session.status === "idle" || session.status === "waiting";
   const headline = asking ? undefined : attention?.title ?? attention?.text ?? (resting && !attention ? card?.lastOutcome : undefined);
-  const identity = [...new Set([session.group, session.repo?.label, session.ticketId].filter(Boolean))].join(" · ");
+  const scope = session.ticketCount ? `${session.ticketCount} ${session.ticketCount === 1 ? "ticket" : "tickets"}` : session.ticketId;
+  const identity = [...new Set([session.group, session.repo?.label, scope].filter(Boolean))].join(" · ");
+  const outcome = session.subtitle ?? card?.goal;
   const request = data && requestBlock(session, interaction, card, { canRead: session.unread, blocked, preview: true });
+  const desktop = split();
+  const inlineState = desktop && !session.runningSubagents;
+  const handoff = desktop && attention?.kind === "ready" && !interaction?.pending.length && session.status !== "error";
+  const next = handoff && open && interaction.nextSkill;
   const hold = () => { if (passive) holdPane(session); };
   const otherRequests = requestsAfter(session.id);
   sync(root, [
-    ["head", JSON.stringify([passive, session.id, session.title, identity, state.stale, roomy.matches, sideOff, otherRequests.length, attention?.kind, session.status, session.contextUse, session.modelTag]), () => h("header", { class: "band preview-band" },
+    ["head", JSON.stringify([passive, session.id, session.title, identity, state.stale, roomy.matches, sideOff, otherRequests.length, attention?.kind, session.status, session.runningSubagents]), () => h("header", { class: "band preview-band" },
       h("div", { class: "band-row" }, !passive && backLink(), sideOff && sideToggle(), h("div", { class: "preview-id" },
         h("h1", { class: "band-name", title: session.title }, session.title), identity && h("p", { class: "preview-identity" }, identity)),
-        h("span", { class: "band-fill" }),
+        inlineState && stateSegment(session),
         otherRequests.length > 0 && nextRequestKey(otherRequests.length, " wide-only", () => { const next = requestsAfter(session.id)[0]; if (next) openPreview(next.id); }),
         searchKey(),
         connection(true)), staleBanner(),
-      h("div", { class: "readout preview-readout" },
+      !inlineState && h("div", { class: "readout preview-readout" },
         stateSegment(session),
-        session.contextUse && h("span", { class: "ro-seg ro-ctx" }, h("span", { class: "ro-label" }, "CTX"), h("span", { class: "count" }, `${session.contextUse.percent}%`)),
-        session.modelTag && h("span", { class: "ro-model quiet mono" }, session.modelTag)))],
+        session.runningSubagents > 0 && h("span", { class: "ro-seg" }, `${session.runningSubagents} ${session.runningSubagents === 1 ? "worker" : "workers"} active`)))],
     ["body", paneBinding(session), () => h("main", { class: "detail preview-body", id: "request-pane", onfocusin: hold, oninput: hold, onchange: hold })],
     ["dock", paneBinding(session), () => { const dock = h("footer", { class: "dock preview-dock", onpointerdown: keepDockFocus, onfocusin: hold, oninput: hold, onchange: hold }); dock.hubStrip = chipStrip(); return dock; }],
   ]);
   const body = root.hubParts.get("body").el;
   // A failed poll must not collapse the page under the reader. The body belongs to this exact
   // session, bridge and request. Keep only its displayed text, never stale interaction controls.
-  const message = data?.unavailable && session.canInteract ? body.hubParts?.get("message")?.key : interaction?.lastMessage;
+  const message = data?.unavailable && session.canInteract ? body.hubMessage : interaction?.lastMessage;
+  body.hubMessage = message;
   const showMessage = message && ![headline, attention?.text, attention?.recommendation].includes(message);
+  const foldMessage = Boolean(isLive(session) || attention || asking);
   const memo = cardMemo(session.id);
-  const summary = () => cardBody(session, card, memo, undefined, data.details, {
-    request: interaction?.pending?.length ? "question" : attention?.kind,
-    thinking: !card.now && isLive(session), quiet: !headline && !interaction?.lastMessage && !session.closure,
-  });
+  const summaryKey = JSON.stringify([handoff, card, session.status, session.closure, session.steps, session.stepDone, session.modelTag, session.contextUse, outcome, session.orchestrator, memo.list, data?.details, headline, attention?.kind, asking, Boolean(showMessage)]);
+  if (body.hubPreview?.key !== summaryKey) {
+    const preview = { extra: [], handoff };
+    if (handoff && outcome) preview.extra.push(h("p", { class: "card-context" }, outcome));
+    const summary = card && cardBody(session, card, memo, undefined, data.details, {
+      request: interaction?.pending?.length ? "question" : attention?.kind,
+      preview, thinking: !card.now && isLive(session), quiet: !outcome && !headline && !message && !session.closure,
+    });
+    body.hubPreview = { key: summaryKey, summary, extra: preview.extra, completed: preview.completed };
+  }
+  const { summary, extra, completed } = body.hubPreview;
+  const progress = ["summary", summaryKey, summary?.some(Boolean) && (() => h("section", { class: "preview-summary" }, summary))];
+  // Keep the disclosure nodes while their contents refresh. A new pane binding resets them.
+  const disclosure = (name, label) => h("details", { class: `preview-${name}` }, h("summary", { class: `${name}-key` }, label), h("div", {}));
   sync(body, [
+    ["outcome", outcome ?? "", !handoff && outcome && (() => h("p", { class: "card-context preview-copy" }, outcome))],
     ["headline", headline ?? "", headline && (() => h("h2", { class: "preview-headline" }, headline))],
     ["request-text", attention?.text ?? "", !asking && attention?.text && attention.text !== headline && (() => h("p", { class: "pre preview-copy" }, attention.text))],
     ["recommendation", attention?.recommendation ?? "", attention?.recommendation && (() => h("p", { class: "pre preview-copy" }, attention.recommendation))],
-    artifactPart(session, true),
-    ["request", request?.parts.length ? request.tone : "", request?.parts.length && (() => h("section", { class: `block ${request.tone}` }))],
-    ["message", message ?? "", showMessage && (() => h("section", { class: "preview-message" }, h("p", { class: "label" }, "Latest message"), h("p", { class: "pre preview-copy" }, message)))],
-    ["summary", JSON.stringify([card, session.status, session.closure, session.steps, session.subtitle, session.ticketId, memo, data?.details, headline, asking]), card && (() => h("section", { class: "preview-summary" }, summary()))],
+    artifactPart(session, true, handoff),
+    ["request", request?.tone, !handoff && request?.parts.length && (() => h("section", { class: `block ${request.tone}` }))],
+    ...(foldMessage ? [progress] : []),
+    ["completed", completed?.count, completed && (() => disclosure("completed", `${completed.count} of ${completed.count} complete`))],
+    ["message", foldMessage, showMessage && (() => foldMessage ? disclosure("message", "Latest message")
+      : h("section", { class: "preview-message" }, h("p", { class: "label" }, "Latest message"), h("div", {})))],
+    ...(!foldMessage ? [progress] : []),
+    ["log", true, card?.log.length && (() => disclosure("log", "Log"))],
+    ["details", true, extra.length && (() => disclosure("details", "Details"))],
     ["error", error ?? "", error && (() => h("p", { class: "notice" }, error))],
     ["loading", String(Boolean(!data && !error)), !data && !error && (() => h("p", { class: "notice" }, "Loading…"))],
     ["actions", session.id, () => h("div", { class: "preview-actions" },
       h("button", { class: "btn conversation-key", type: "button", onclick: () => openSession(session.id) }, "Conversation"))],
   ]);
-  if (request?.parts.length) sync(body.hubParts.get("request").el, request.parts);
+  if (handoff) {
+    const actions = body.hubParts.get("artifact").el;
+    const { row, button, output } = actions.hubEvidence;
+    button?.classList.toggle("primary", !next);
+    sync(actions, [
+      ["next", [next, blocked], next && (() => nextSkillButton(session, next, blocked, true))],
+      ["proof", true, button && (() => button)],
+      ...(request?.parts ?? []),
+      ["path", true, row && (() => row)],
+      ["patch", true, output && (() => output)],
+    ]);
+  } else if (request?.parts.length) sync(body.hubParts.get("request").el, request.parts);
+  if (completed) sync(body.hubParts.get("completed").el.lastElementChild, [["list", summaryKey, () => completed.checklist]]);
+  if (showMessage) sync(body.hubParts.get("message").el.lastElementChild, [
+    ["copy", message, () => h("p", { class: "pre preview-copy" }, message)],
+  ]);
+  if (card?.log.length) sync(body.hubParts.get("log").el.lastElementChild, [["calls", JSON.stringify(card.log), () => cardLog(card.log)]]);
+  if (extra.length) sync(body.hubParts.get("details").el.lastElementChild, [["fields", summaryKey, () => h("div", { class: "card-fields" }, extra)]]);
   const dock = root.hubParts.get("dock").el;
   document.documentElement.style.setProperty("--band-h", `${root.hubParts.get("head").el.offsetHeight}px`);
-  syncSessionDock(dock, body, session, { interaction, unavailable: data?.unavailable, open, blocked, passive, loading: !data });
+  syncSessionDock(dock, body, session, { interaction, unavailable: data?.unavailable, open, blocked, passive, loading: !data, handoff });
   if (state.answerFocus === session.id && data) {
     state.answerFocus = undefined;
     const form = body.querySelector(".block .qform");

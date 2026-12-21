@@ -102,7 +102,7 @@ Hub works on its own. These Pi packages fill in the rest of the dashboard: ticke
 
 | Package | What Hub shows | Install |
 | --- | --- | --- |
-| [Rules](https://github.com/masta-g3/rules) | Linked tickets, requests (`ASK`, `RDY`, `BLK`), the workflow step, the plan checklist, progress notes, and the `S` workflow board | Clone and run its sync script. See [Rules workflow](docs/CONFIG.md#rules-workflow) |
+| [Rules](https://github.com/masta-g3/rules) | Linked tickets, requests (`ASK`, `RDY`, `BLK`), session goals, the workflow step, the plan checklist, and the `S` workflow board | Clone and run its sync script. See [Rules workflow](docs/CONFIG.md#rules-workflow) |
 | [pi-tmux-subagents](https://github.com/masta-g3/pi-tmux-subagents) | Child agents nested under their parent, with their own status and task | `pi install npm:pi-tmux-subagents` |
 | [rpiv-ask-user-question](https://www.npmjs.com/package/@juicesharp/rpiv-ask-user-question) 2.15.0+ | Answering an agent's question on its card with `Tab` | `pi install npm:@juicesharp/rpiv-ask-user-question` |
 | [pi-accounts](https://github.com/masta-g3/pi-accounts) | Quota bars in the header and the `u` Usage view: cost, tokens, and limits | `pi install git:github.com/masta-g3/pi-accounts` |

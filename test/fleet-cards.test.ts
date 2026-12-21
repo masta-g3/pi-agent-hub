@@ -94,7 +94,7 @@ function cardTitle(rendered: ReturnType<typeof render>): string {
 }
 
 const open = session("open", {
-  context: { version: 1, updatedAt: NOW, progress: { goal: "Debug provider limits", done: "Read the timer", next: "Fix the timer", updatedAt: NOW } },
+  context: { version: 1, updatedAt: NOW, progress: { goal: "Debug provider limits", updatedAt: NOW } },
   lens: { doing: "Editing src/limits.ts", stages: [{ label: "explore", state: "done" }, { label: "change", state: "active" }, { label: "verify", state: "pending" }] },
 });
 
@@ -146,7 +146,7 @@ test("ticket copy hides GOAL and workflow cards retain their existing fields", (
   assert.deepEqual(cardLines(render([workflowGoal]), "rich"), cardLines(render([rich]), "rich"));
 });
 
-test("open Answer and Reply panels drop GOAL with suppressed progress fields", () => {
+test("open Answer and Reply panels drop GOAL", () => {
   for (const width of [60, 160]) for (const kind of ["answer", "reply"] as const) {
     const commands = buildDashboardCommands({ sessions: [open], selectedId: open.id, capabilities: { openSession: true, sendMessage: true } });
     const rendered = render([open], { width, height: 60, workspaceCommands: selectWorkspaceCommands(open, commands, 3), cardPanel: { kind, body: ["Panel input"], keyLine: "Enter Send   Esc Close", offset: 0 } });
@@ -157,15 +157,13 @@ test("open Answer and Reply panels drop GOAL with suppressed progress fields", (
   }
 });
 
-test("resting rows keep goals and progress in the selected card", () => {
+test("resting rows keep goals in the selected card", () => {
   const quiet = { ...open, status: "idle" as const, lens: undefined, context: { version: 1 as const, updatedAt: NOW, progress: { goal: "Debug provider limits", updatedAt: NOW } } };
   for (const width of [60, 100, 160]) {
     const rendered = render([session("selected", { status: "idle" }), quiet], { width });
     assert.deepEqual(cardLines(rendered, "open"), []);
     assert.match(cardLines(render([quiet], { width }), "open").join("\n"), /GOAL {5}Debug provider limits/);
   }
-  const withDone = { ...quiet, context: { ...quiet.context, progress: { ...quiet.context.progress, done: "Read limits" } } };
-  assert.match(cardLines(render([withDone]), "open").join("\n"), /DONE {5}Read limits/);
 });
 
 test("open card labels and stages fit narrow terminals", () => {

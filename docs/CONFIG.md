@@ -22,7 +22,7 @@ bash ./sync-prompts.sh
 
 Start a new Pi session, or run `/reload` in an existing one. In a Hub-managed session, try `/skill:plan-md` with a task. Once the workflow starts, return with `Ctrl+Q` and press `S` to see its lane. For tracked work, initialize the project with `/skill:project-init`, then use the ticket workflow described in Rules.
 
-Ticket and plan display uses project files. Rules' optional automatic naming and turn-end attention also use model calls and need working provider access. `/session-metadata-status` reports their state; `/session-metadata-disable` turns those optional calls off. Installing Rules alone does not make every waiting session an explicit request.
+Rules reads tickets and plans from project files. The main agent names sessions and raises requests explicitly, without a separate model call. A waiting session alone is not a request.
 
 ### Tmux subagents
 
@@ -197,9 +197,7 @@ The optional producer-neutral `worktree` field is independently validated. It co
 
 Hub retains only this normalized lifecycle snapshot, not the full generic context. It accepts newer revisions only from the matching Pi conversation and rejects the outgoing identity during restart-new. Hub-owned worktree mappings remain authoritative: producer metadata cannot claim ownership or enable Finish/Discard.
 
-The optional `progress` field is a producer's plain-words note: `goal` (the session's task, up to 80 characters), `done` (what the agent achieved) and `next` (what follows), each up to 120 characters, plus a finite `updatedAt`. An over-long field is dropped on its own, and a malformed note never hides the ticket or request.
-
-The selected card shows GOAL first when no ticket subtitle or description is present; an open Answer/Reply panel hides GOAL. A nonempty lens `doing` replaces DONE/NEXT. Without it, the card shows those progress notes. A roster row without a request, fault, stepper or lens `doing` shows NEXT while the agent rests, else DONE, ahead of its live tool call, and uses GOAL as its final TASK fallback when no ticket copy is present.
+The optional `progress` object requires a nonblank `goal` (the session's intended outcome, up to 80 characters) and a finite `updatedAt`. Hub ignores `done` and `next`. Invalid progress does not hide a ticket or request.
 
 Attention can include an optional nonblank `requestId` of at most 64 characters. The producer owns this identity: attention remains visible without it, but only an unseen session/request ID pair is eligible for transient delivery. Unknown fields are ignored. Hub copies the latest valid snapshot into its heartbeat. It does not read producer files or persist context in `registry.json`.
 
@@ -263,7 +261,7 @@ The producer owns step order, ids, short codes, and optional labels. `activeStep
 
 `lens` fills the selected fleet card and the roster status line; Hub draws it under any step id. Every field is optional and validates on its own, so one malformed field is dropped without hiding the rest or the rail:
 
-- `doing`: one line, up to 160 characters. The card shows it as `DOING` in place of DONE/NEXT; the roster line shows it after requests, faults and the stepper.
+- `doing`: one line, up to 160 characters. The card shows it as `DOING`. The roster gives requests, faults, stale status and the stepper priority over it.
 - `stages`: 1–32 `{ label, state, progress?, gate? }`, the nodes of the current step. The label is up to 24 characters; the state is `done`, `active` or `pending`; `progress` is the node's own `{ completed, total }`; `gate: true` marks a check that ends the step. A malformed `progress` or `gate` is dropped without hiding its node. For a session with a workflow position Hub draws them as the stepper: one line labelled with the active step's `label` in capitals (else its `short`), on the card and as the roster status line. A done node is `✓`, the active one `◉`, a pending one `·`; a gate is `◆`, `◈` or `◇`. Narrow widths shorten it, labels first and the active node's count last; [Structure](STRUCTURE.md) has the order. A lens-only session has no step to name, so its stages follow the count on `WHERE`.
 - `progress`: `{ completed, total, unit? }`, unit up to 16 characters. `WHERE` shows its meter and count. The roster line shows them at its right edge unless that line is the stepper, which carries its own counts. The board shows the count as its square bar.
 - `pass`: an integer of 2 or more, shown as `pass N` after the stepper's active node, or on `WHERE` for a lens-only session.
@@ -293,11 +291,17 @@ The producer chooses the node and list wording; Hub draws any label the same way
 }
 ```
 
-Unlike the mode, the lens is work state: `registry.json` keeps it with the base workflow, so a stale or stopped session keeps its card. Without a lens the card shows DONE/NEXT and `WHERE` with the rail only.
+Unlike the mode, the lens is work state: `registry.json` keeps it with the base workflow, so a stale or stopped session keeps its card. A workflow without a lens still shows its position in `WHERE`.
 
 An entry without `activeStep` but with a valid `lens` is a lens-only snapshot, such as an orchestrator's run: Hub carries it as the heartbeat's and the session's top-level `lens`, beside an absent workflow, and keeps it in `registry.json` the same way. The card shows its DOING, a `WHERE` line without a rail (stages, a count naming its `unit`, such as `2/6 committed`, then the summary), and its list, when supplied. Hub invents no step position: the session has no rail, no workflow lane, and stays in `OTHER ACTIVE` on the board. Rules publishes this shape from `set_orchestration`.
 
-An entry can also carry `orchestration: { tickets: [{ id, … }] }`, with or without `activeStep`. Hub reads only the ticket ids: 1–24 unique ids like `web-002`, each at most 80 characters, compared in lowercase; any malformed or repeated id drops the whole field without touching the workflow or lens. The heartbeat carries them as `orchestration: { ticketIds }`, and `registry.json` keeps them like the lens until a fresh heartbeat omits them. A session with ticket ids gets the `⊛` title badge; a direct subagent child whose workflow `ticketId` is one of them shows `⊛ <ticket-id>` in place of its agent name.
+An entry can also carry `orchestration: { goal?, tickets: [{ id, … }] }`, with or without `activeStep`. The optional goal describes the whole run (up to 120 characters). An invalid goal is ignored. Hub reads the ticket ids: 1–24 unique ids like `web-002`, each at most 80 characters, compared in lowercase; any malformed or repeated id drops the whole field without touching the workflow or lens. The heartbeat carries `orchestration: { ticketIds, goal? }`, and `registry.json` keeps it like the lens until a fresh heartbeat omits it. A session with ticket ids gets the `⊛` title badge; a direct subagent child whose workflow `ticketId` is one of them shows `⊛ <ticket-id>` in place of its agent name.
+
+The web preview shows the session goal, ticket subtitle or description, or orchestrator’s run goal. A run shows the ticket count instead of the last linked ticket ID. Without a run goal, the goal stays blank.
+
+In the split Inbox, a **Ready** handoff leads with the result. If there’s a goal or ticket description, it appears in **Details**. When available, **Run /skill** sends the next workflow step immediately. In an interactive session, **Use as reply** copies a recommendation into the reply box without sending it.
+
+The web preview keeps the latest answer open unless the agent is working or has a request. In those cases, expand **Latest message** to read it. **Log** shows recent tool calls. **Details** shows the model, context usage, work location and supporting activity. Each opens independently. For runs with ticket data, one list shows the tickets, their stages and the committed count. The active worker count comes from live subagents, not ticket states.
 
 The lens `run` may also carry `tickets` (1–32 entries of `{ id, state, since, title?, step?, blocker?, commit? }`, with `state` one of `queued`, `running`, `gated`, `parked`, `committed`, `since` a millisecond time, and `step` a step short of at most 16 characters) and `pr: { label, state? }` with `state` one of `open`, `checks-failed`, `merged`. When a lens-only entry also carries `steps`, Hub keeps their shorts as the run's `stepOrder`: it orders STEPS and the gauge by it, sorts steps outside it last, and treats a runner as ahead only when both steps are in it. Hub keeps no list of step names of its own. Any malformed ticket drops `tickets` but keeps the nodes. With them, the badge counts committed tickets, the row names the ticket that has waited longest in its step, and the card shows a ticket table; without them Hub reads the same facts from the nodes and the ticket ids, with no times. A direct runner child whose workflow reports a later step than the ticket's overrides the step, and a runner in error marks its ticket failed.
 
@@ -431,7 +435,7 @@ The lowercase `b` dashboard command toggles Backlog in the saved lifecycle selec
 
 Supported key spelling includes plain single characters, `C-x`/`ctrl+x`, and `M-x`/`alt+x`. Built-in dashboard and tmux focus/return keys are reserved, including `1`–`4` exact slot assignment, `M-1`–`M-4` (`Alt+1`–`Alt+4`) slot focus, `P` next-free/focus, `o` follow view, `x` selected-pin close, `+`/`-` resize, `M-q` (`Alt+Q`, reserved for Pi message editing), `C-q` return, the intent palette `:`, theme settings `t`, and fleet grouping `v`; conflicting entries are rejected rather than shadowing Hub behavior. `Ctrl+N` is configurable in normal dashboard mode, but forms and the command palette keep precedence for their own cycling/navigation behavior. Every built-in dashboard key is reserved, including `F` (Fork and compact), `S` (workflow board), and `o` (follow view); `O` and `L` are available for explicit configured sends. Move any configured `v`, `o`, or `z` send to a free key before starting the dashboard; `v` is reserved for fleet grouping, `o` for follow view, and `z` for Undo. Shifted digit characters such as `!` are also available. `send` must be one nonblank line; this is not a shell-command or macro facility.
 
-Legacy `syncPiNameAfterMs` values remain readable but schedule no delayed copy. Native Pi name changes trigger an immediate heartbeat. `/session-name-refresh` is producer-provided and can be configured as an ordinary one-line text send.
+Legacy `syncPiNameAfterMs` values remain readable but schedule no delayed copy. Native Pi name changes trigger an immediate heartbeat. The example uses Rules’ `/session-name-refresh` to reread a linked ticket’s title. To rename an unlinked session, press `R`.
 
 ## New-session worktree default
 

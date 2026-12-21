@@ -1131,7 +1131,7 @@ function activityAge(lastActivityAt: number | undefined, now: number | undefined
 }
 
 /** The run of an orchestrator without a workflow position, with each direct runner child's own step and state. */
-function orchestratorRun(session: RuntimeSession, tree: SessionTreeIndex<RuntimeSession>, now: number | undefined, limits: StallMinutes | undefined): RunView | undefined {
+export function orchestratorRun(session: RuntimeSession, tree: SessionTreeIndex<RuntimeSession>, now: number | undefined, limits?: StallMinutes): RunView | undefined {
   const run = !session.workflow && session.orchestration?.ticketIds.length ? session.lens?.run : undefined;
   if (!run) return undefined;
   const runners = new Map<string, RunnerFacts>();

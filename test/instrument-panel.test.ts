@@ -236,11 +236,11 @@ test("ERROR replaces activity, and WHERE drops the mode, the meter, then the cou
   // The side pane narrows with the window, so each width shows one more piece dropped. The step's nodes
   // and the pass sit on the stepper line, never on WHERE.
   assert.deepEqual([130, 120, 100, 60, 46, 30].map((width) => where(width)), WHERE_LADDER);
-  // Without a lens WHERE shows the rail only, and DONE/NEXT keep the DOING line's place.
+  // Without a lens WHERE shows the rail only.
   const bare = session("bare", { title: "Bare", context: { version: 1, updatedAt: NOW, progress }, workflow: panelWorkflow(1, { activity: { id: "a", label: "Reviewing" } }) });
   const card = cardText(render([bare], { width: 130, selectedId: "bare" }));
   assert.ok(card.some((line) => /^ *WHERE {4}PL✓ EX◉ RV· RF· CM·$/.test(line)), card.join("\n"));
-  assert.ok(card.some((line) => /^ *DONE {5}Roster rows work/.test(line)) && card.some((line) => /^ *NEXT {5}Build the detail pane/.test(line)), card.join("\n"));
+  assert.match(card.join("\n"), /GOAL +Build the detail pane/);
   assert.ok(!card.some((line) => /DOING|PLAN|Reviewing|3\/8/.test(line)), card.join("\n"));
   // The roster never carries WHERE.
   for (const width of [120, 80, 46]) {
@@ -464,8 +464,8 @@ const missionLens = {
   list: { label: "PLAN", head: "Roster and detail pane", before: 3, after: 4,
     items: checklist.map((task, index) => ({ state: task.done ? "done" as const : index === 5 ? "active" as const : "pending" as const, text: task.text })) },
 };
-const progress = { done: "Roster rows work end to end.", next: "Build the detail pane.", updatedAt: NOW };
-/** A running agent executing its plan: workflow activity, a live tool call, four finished calls and a progress note. */
+const progress = { goal: "Build the detail pane", updatedAt: NOW };
+/** A running agent executing its plan: workflow activity, a live tool call, four finished calls and a goal. */
 const mission = session("mission", {
   title: "Mission control",
   workflow: panelWorkflow(1, { lens: missionLens }),
@@ -542,11 +542,7 @@ test("requests and faults override workflow labels; notes and tool calls share D
     { row: session("step", { ...stepped, ...withProgress }), children: [child("step")], label: "EXECUTE", text: /EXECUTE {2}✓ ◉ 2 ··$/, tone: "accent" },
     { row: session("doing", { ...lensed, ...withProgress }), children: [child("doing")], label: "EXECUTE", text: /Render the detail pane .* ▰{4}▱{4} 8\/17$/, tone: "accent" },
     { row: session("paused", { ...lensed, ...withProgress, status: "idle" }), children: [child("paused")], label: "EXECUTE", text: /Render the detail pane/, tone: "accent" },
-    // The agent's own note outranks its tool call: what comes next while it rests, else what it finished.
-    { row: session("next", { ...busy, ...withProgress, status: "idle" }), children: [child("next")], label: "EXECUTE", text: /Next: Build the detail pane\./, tone: "accent" },
-    // A working agent's NEXT is stale: it predicted the turn now running.
-    { row: session("done", { ...busy, ...withProgress }), children: [child("done")], label: "EXECUTE", text: /Done: Roster rows work end to end\./, tone: "accent" },
-    { row: session("executing", busy), label: "EXECUTE", text: /bash {4}npm run typecheck/, tone: "accent" },
+    { row: session("executing", { ...busy, ...withProgress }), label: "EXECUTE", text: /bash {4}npm run typecheck/, tone: "accent" },
     { row: session("tool", { activity: busy.activity }), children: [child("tool")], label: "DOING", text: /bash {4}npm run typecheck/, tone: "success" },
     { row: session("note", { lens }), label: "DOING", text: /Render the detail pane/, tone: "success" },
     { row: session("sub", { status: "idle" }), children: [child("sub")], label: "SUB", text: /scout Find tile loaders/, tone: "success" },
@@ -619,22 +615,15 @@ test("workflow steps stay off titles even when a request, fault or short window 
   assert.equal(moduleLines(short, "f").length, 1);
 });
 
-test("a session without a workflow shows its note on the list row: NEXT, else DONE, before its tool call", () => {
-  const call = { current: act("read", "src/tui/layout.ts", 3) };
-  const note = (value: Record<string, string>) => ({ context: { version: 1 as const, updatedAt: NOW, progress: { goal: "Assess card summaries", ...value, updatedAt: NOW } } });
-  const rows = [
-    session("next", { status: "idle", ...note({ done: "Read the lens producer.", next: "Compare the card fields." }) }),
-    session("done", { activity: call, ...note({ done: "Read the lens producer.", next: "A guess about the turn now running." }) }),
-    session("tool", { activity: call, ...note({}) }),
-  ];
-  const layout = render([session("selected", { status: "idle" }), ...rows], { width: 130 });
-  assert.equal(moduleLines(layout, "next").length, 1);
-  assert.match(moduleLines(layout, "done")[1]!, /^ +DONE {5}Read the lens producer\.$/);
-  assert.match(moduleLines(layout, "tool")[1]!, /^ +DOING {4}read +src\/tui\/layout\.ts$/);
-  // No stage track anywhere: the row and the card show only what the session wrote.
-  const card = cardText(render(rows, { width: 130, selectedId: "next" }));
-  assert.deepEqual(["GOAL", "DONE", "NEXT"].map((label) => card.findIndex((line) => new RegExp(`^ *${label} `).test(line))).every((index, at, all) => index >= 0 && (at === 0 || index > all[at - 1]!)), true, card.join("\n"));
-  assert.ok(!card.some((line) => /WHERE|explore|change|verify/.test(line)), card.join("\n"));
+test("legacy progress cannot displace the live tool or add fields beside the goal", () => {
+  const progress = { goal: "Assess card summaries", done: "Read the lens producer", next: "Compare the card fields", updatedAt: NOW };
+  const row = session("tool", { activity: { current: act("read", "src/tui/layout.ts", 3) }, context: { version: 1, updatedAt: NOW, progress } });
+  const layout = render([row], { width: 130, selectedId: row.id });
+  assert.match(moduleLines(layout, row.id)[1]!, /DOING {4}read +src\/tui\/layout\.ts$/);
+  const card = cardText(layout).join("\n");
+  assert.match(card, /GOAL +Assess card summaries/);
+  assert.match(card, /NOW +3s +read +src\/tui\/layout\.ts/);
+  assert.doesNotMatch(card, /DONE|NEXT|Read the lens|Compare the card|WHERE|explore|change|verify/);
 });
 
 test("a long step name is cut to the label column, and a stepper replaces a lens summary", () => {
@@ -681,7 +670,7 @@ test("the side pane orders the card's fields and windows the PLAN checklist arou
   assert.match(card[0]!, /▸ .* Mission control ↳1 +panel/);
   assert.match(card[1]!, /^ +hub-repo$/);
   assert.match(card[2]!, /^ +Two-pane mission control$/);
-  // Position leads: the rail, then the step's nodes; the producer's DOING takes the progress note's place; the message closes the card.
+  // Position leads: the rail, then the step's nodes; then the producer's DOING; the message closes the card.
   const order = ["WHERE", "EXECUTE", "DOING", "PLAN", "NOW", "SUB", "── SAID ─", "Enter Open in Pi"]
     .map((label) => card.findIndex((line) => new RegExp(`^ *${label}`).test(line)));
   assert.ok(order.every((index) => index > 2), `${order.join(",")}\n${card.join("\n")}`);
@@ -783,11 +772,8 @@ test("with a reply panel open the pane keeps request, DOING and SAID, drops posi
     const sessions = [subject, critic, ...panelFleet];
     const tall = cardText(render(sessions, { width: 130, height: 60, selectedId: "mission", selectedMessage: said, cardPanel: replyPanel }));
     for (const label of ["WHERE", "PLAN", "NOW", "LOG", "SUB"]) assert.ok(!tall.some((line) => new RegExp(`^ *${label}\\b`).test(line)), `${label}\n${tall.join("\n")}`);
-    // A lens's DOING stays; without one the progress note does.
     if (subject === asking) assert.ok(tall.some((line) => /^ *DOING {4}Render the detail pane/.test(line)), tall.join("\n"));
-    else assert.ok(tall.some((line) => /^ *DONE {5}Roster rows work/.test(line)), tall.join("\n"));
-    // NEXT steps aside while a request says what comes next.
-    assert.equal(tall.some((line) => /^ *NEXT\b/.test(line)), subject === running, tall.join("\n"));
+    else assert.ok(!tall.some((line) => /^ *DOING\b/.test(line)), tall.join("\n"));
     assert.ok(tall.some((line) => /^ *── SAID ─/.test(line)) && tall.some((line) => /^ *Roster rows are in/.test(line)), tall.join("\n"));
     if (subject === asking) assert.ok(tall.some((line) => /^ *ASK {6}Should the checklist/.test(line)), tall.join("\n"));
     // At 24 rows context is cut from its end; the panel's input and keys stay.
@@ -804,7 +790,7 @@ test("with a reply panel open the pane keeps request, DOING and SAID, drops posi
 
 test("every line fits the terminal width with and without a theme", () => {
   const sessions = [...missionFleet, session("long", { title: "x".repeat(200), group: "g".repeat(80), worktreeBranch: "b".repeat(300), status: "waiting",
-    context: { version: 1, updatedAt: NOW, attention: { kind: "blocked", requestId: "b", text: "word ".repeat(80), recommendation: "r".repeat(300), artifact: "/".repeat(200) }, progress: { done: "d".repeat(400), next: "n".repeat(400), updatedAt: NOW } } })];
+    context: { version: 1, updatedAt: NOW, attention: { kind: "blocked", requestId: "b", text: "word ".repeat(80), recommendation: "r".repeat(300), artifact: "/".repeat(200) }, progress: { goal: "g".repeat(80), updatedAt: NOW } } })];
   for (const width of [30, 46, 80, 100, 130, 200]) {
     for (const selectedId of ["mission", "long", "asking", "failing"]) {
       for (const input of [{}, { cardPanel: replyPanel }] as Partial<BuildRenderModelInput>[]) {
@@ -857,7 +843,7 @@ test("resting rows reserve last reports, tasks and progress for their cards", ()
   const quiet = (id: string, values: Partial<RuntimeSession>) => session(id, { status: "idle", acknowledgedAt: 2, ...values });
   const handoff = quiet("handoff", { title: "Read handoff", context: { version: 1, updatedAt: 1, attention: { kind: "ready", text: "Shipped the export job; homepage feeds again." } } });
   const ticketed = quiet("ticketed", { title: "Ticketed", context: { version: 1, updatedAt: 1, ticket: { id: "t-1", subtitle: "Tidy the export queue" } } });
-  const progress = quiet("progress", { title: "Progressed", context: { version: 1, updatedAt: 3, progress: { done: "Merged the queue cleanup.", updatedAt: 3 } } });
+  const progress = quiet("progress", { title: "Progressed", context: { version: 1, updatedAt: 3, progress: { goal: "Merge the queue cleanup", updatedAt: 3 } } });
   const bare = quiet("bare", { title: "Bare" });
   const layout = render([picked, handoff, ticketed, progress, bare], { width: 130, height: 40 });
   for (const row of [handoff, ticketed, progress, bare]) {
@@ -865,7 +851,7 @@ test("resting rows reserve last reports, tasks and progress for their cards", ()
     assert.equal(list.length, 1);
     assert.ok(list[0]!.includes(row.title));
   }
-  for (const [row, expected] of [[handoff, /SAID[\s\S]*Shipped the export job/], [ticketed, /Tidy the export queue/], [progress, /DONE +Merged the queue cleanup/]] as const) {
+  for (const [row, expected] of [[handoff, /SAID[\s\S]*Shipped the export job/], [ticketed, /Tidy the export queue/], [progress, /GOAL +Merge the queue cleanup/]] as const) {
     assert.match(cardText(render([row], { width: 130, selectedId: row.id })).join("\n"), expected);
   }
 });
