@@ -1226,3 +1226,28 @@ dialog.dragging { transition: none; }
 /* Touch: no grey tap flash on rows, headings and palette items; a press fills the plate instead. */
 :is(.row-main, .micro, .tier-head, .pal-item) { -webkit-tap-highlight-color: transparent; }
 :is(.row-main, .micro, .tier-head, .pal-item):active { background: var(--plate); }
+
+/* Images for a reply: a strip of thumbnails above the field, only while it holds one. */
+.shots { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); padding: var(--s1) var(--s1) 0; }
+.shots[hidden] { display: none; }
+.shot { position: relative; flex: none; display: flex; }
+.shot-open {
+  display: grid; place-items: center; width: calc(var(--tap) + var(--s4)); height: calc(var(--tap) + var(--s4)); padding: 0; overflow: hidden;
+  background: var(--code); border: var(--hairline) solid var(--rule); border-radius: var(--r-key); color: var(--muted);
+}
+.shot-open:focus-visible, .shot-x:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.shot.failed .shot-open { border-color: var(--error); }
+.shot-thumb { width: 100%; height: 100%; object-fit: cover; }
+.shot-state { font: 600 var(--t-sm)/1 var(--mono); }
+.shot-state.fault { color: var(--error); }
+.shot-x {
+  position: absolute; top: calc(-1 * var(--s2)); right: calc(-1 * var(--s2)); display: grid; place-items: center;
+  width: 28px; height: 28px; padding: 0; border: var(--hairline) solid var(--edge); border-radius: 50%; background: var(--plate); color: var(--text); font-size: var(--t-sm);
+}
+/* The visible dot stays small; its touch target reaches the 44px tap size. */
+.shot-x::after { content: ""; position: absolute; inset: -8px; }
+.shot-note { flex-basis: 100%; margin: 0; color: var(--muted); font-size: var(--t-xs); padding: 0 var(--s1); }
+.shot-note.fault { color: var(--error); }
+.image-key[hidden] { display: none; }
+.composer > .image-key { flex: none; }
+.shot-sheet canvas { display: block; max-width: 100%; max-height: 60dvh; width: auto; height: auto; margin: 0 auto; object-fit: contain; background: var(--code); border-radius: var(--r-key); }

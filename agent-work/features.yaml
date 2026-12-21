@@ -3018,7 +3018,7 @@
   plan_file: agent-work/history/20261220_mobile-supervision-003_image_reply_transport.md
   completed_at: '2026-12-20'
 - id: mobile-supervision-004
-  status: pending
+  status: done
   title: Screenshot replies
   subtitle: Attach screenshots from phone or desktop
   description: Add, preview, resize and remove images in the web reply composer while
@@ -3027,6 +3027,8 @@
   created_at: '2026-12-20'
   depends_on:
   - mobile-supervision-003
+  plan_file: agent-work/history/20261221_mobile-supervision-004_screenshot_replies.md
+  completed_at: '2026-12-21'
 - id: mobile-supervision-005
   status: pending
   title: Request snoozing

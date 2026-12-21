@@ -5,6 +5,8 @@ import { renderMarkdown } from "/markdown.js";
 import { skillMatches, toSkillCommand } from "/skill-reply.js";
 // The dashboard's glyph tables: the page always draws the Nerd Font set, from its bundled font.
 import { nerd, nerdIcons, webIcons } from "/glyph-sets.js";
+import { CAPTION_BYTES_MAX, IMAGE_BYTES_MAX, IMAGE_COUNT_MAX, IMAGE_REPLY_TYPE } from "/image-header.js";
+import { base64, imageFiles, openImage, prepareImage } from "/screenshots.js";
 
 const STALE_MS = 10_000;
 const DETAIL_POLL_MS = 1_500;
@@ -18,6 +20,10 @@ const FORK_TIMEOUT_MS = 30_000;
 const UNDO_RECEIPT_MS = 8_000;
 // The server's `UNDO_TTL_MS` (src/web/server.ts): an undo token is spent or forgotten there after ten minutes.
 const UNDO_TOKEN_MS = 10 * 60_000;
+// An image reply's body can take the server's whole 30 s upload window and then the bridge's.
+const IMAGE_WRITE_TIMEOUT_MS = 45_000;
+// Picked files waiting to be read and prepared images, across every draft in this tab.
+const SHOT_TAB_BYTES_MAX = 40 * 1024 * 1024;
 // The dashboard's receipt words for a reply delivered while the agent works.
 const DELIVERY_RECEIPTS = { steer: "Steer requested", followUp: "Queued" };
 // At most this many question rows read their questionnaire, for the row's count and the right pane's form.
@@ -78,6 +84,7 @@ const state = {
   carried: undefined,          // an act-and-advance receipt shown on its destination: { from, to } (to is a session id or "pane")
   forms: new Map(),            // "id:piSessionId:toolCallId" -> per-question { option, selected:Set, text, notes }; mirrored to sessionStorage
   drafts: new Map(),           // "id:piSessionId" -> reply text; mirrored to sessionStorage
+  shots: new Map(),            // "id:piSessionId" -> { items: [{ id, status, mimeType?, bytes?, width?, height?, thumb?, error?, size }], note? }; page memory only
   receipts: new Map(),         // session id -> { kind, text }
   pending: new Set(),          // session ids with a write in flight
   listY: 0,                    // list scroll position, restored on return
@@ -209,7 +216,11 @@ function draftOf(key) {
   if (!state.drafts.has(key)) { const text = tabStore((store) => store.getItem(DRAFT_STORE + key)); if (text) state.drafts.set(key, text); }
   return state.drafts.get(key);
 }
-function setDraft(key, text) { state.drafts.set(key, text); saveDrafts(); }
+/** Each edit to a draft gets a new revision, so an accepted image send clears only the text it sent. Page memory. */
+const draftRevisions = new Map();
+let draftRevision = 0;
+const revisionOf = (key) => draftRevisions.get(key);
+function setDraft(key, text) { state.drafts.set(key, text); draftRevisions.set(key, draftRevision += 1); saveDrafts(); }
 function dropDraft(key) {
   state.drafts.delete(key);
   tabStore((store) => store.removeItem(DRAFT_STORE + key));
@@ -228,6 +239,112 @@ function dropReplaced() {
   const stored = tabStore((store) => Object.keys(store)) ?? [];
   for (const key of new Set([...state.drafts.keys(), ...stored.filter((item) => item.startsWith(DRAFT_STORE)).map((item) => item.slice(DRAFT_STORE.length))])) if (spent(key)) dropDraft(key);
   for (const key of new Set([...state.forms.keys(), ...stored.filter((item) => item.startsWith(FORM_STORE)).map((item) => item.slice(FORM_STORE.length))])) if (spent(key)) dropForm(key);
+  for (const key of [...state.shots.keys()]) if (spent(key)) dropShots(key, state.shots.get(key).items.map((item) => item.id));
+}
+
+// ---- screenshots for an image reply: page memory only, never storage, bound to the exact conversation ----
+
+let shotId = 0;
+/** The image the preview sheet shows, so dropping it closes the sheet too. */
+let shownShot;
+/** Reads run one at a time, so two large photos are never decoded together. */
+let shotQueue = Promise.resolve();
+const shotsOf = (key) => state.shots.get(key);
+/** Bytes still held by removed images whose file waits in the read queue or is being read. */
+let shotsReleasing = 0;
+const shotBytes = () => shotsReleasing + [...state.shots.values()].flatMap((entry) => entry.items).reduce((sum, item) => sum + item.size, 0);
+/** Redraw the strip of every composer showing this conversation; one that has gone redraws from state when rebuilt. */
+const redrawShots = (key) => { for (const el of document.querySelectorAll(`.dock .compose[data-draft="${CSS.escape(key)}"]`)) el.hubShots?.(); };
+function noteShots(key, note) {
+  const entry = shotsOf(key);
+  if (entry) entry.note = note;
+  if (note) announce(note);
+}
+
+/** Drop these images from a draft and release what they hold. */
+function dropShots(key, ids) {
+  const entry = shotsOf(key);
+  if (!entry) return;
+  for (const item of entry.items) {
+    if (!ids.includes(item.id)) continue;
+    // A pending image's file stays held by its read until that read ends, so its bytes still count until then.
+    if (item.status === "pending") { item.releasing = true; shotsReleasing += item.size; }
+    item.thumb?.close(); item.bytes = undefined; item.status = "removed";
+    if (shownShot === item) leaveSheet();
+  }
+  entry.items = entry.items.filter((item) => item.status !== "removed");
+  if (!entry.items.length) state.shots.delete(key);
+}
+
+/** Add picked, pasted or dropped files to a draft. Nothing uploads: they wait in the page until Send. */
+function addShots(key, files) {
+  // A picker can answer after the conversation was replaced: its files go nowhere.
+  const row = rows().find((session) => session.id === key.slice(0, key.indexOf(":")));
+  if (!files.length || (row && draftKey(row) !== key)) return;
+  const entry = shotsOf(key) ?? { items: [] };
+  state.shots.set(key, entry);
+  const room = IMAGE_COUNT_MAX - entry.items.length;
+  const notes = [];
+  if (files.length > room) notes.push(`Up to ${IMAGE_COUNT_MAX} images; ${files.length - Math.max(room, 0)} not added`);
+  let budget = SHOT_TAB_BYTES_MAX - shotBytes();
+  for (const file of files.slice(0, Math.max(room, 0))) {
+    // A refused file is a failed tile, so the caption cannot go without it until it is removed.
+    // While pending, an image holds its file or, if larger, the most its prepared copy can be.
+    const size = Math.max(file.size, IMAGE_BYTES_MAX);
+    if (size > budget) { entry.items.push({ id: shotId += 1, status: "failed", error: "This tab holds enough images; send or remove some first", size: 0 }); continue; }
+    budget -= size;
+    const item = { id: shotId += 1, status: "pending", size };
+    entry.items.push(item);
+    shotQueue = shotQueue.then(() => readShot(key, item, file));
+  }
+  noteShots(key, notes.join(". ") || undefined);
+  if (!entry.items.length) state.shots.delete(key);
+  redrawShots(key);
+}
+
+/** Read one file into its own tile; a tile removed meanwhile, or a replaced conversation, takes nothing. */
+async function readShot(key, item, file) {
+  try {
+    if (item.status !== "pending") return;
+    const image = await prepareImage(file).catch((error) => error);
+    if (item.status !== "pending") { image.thumb?.close(); return; }
+    if (image instanceof Error) {
+      Object.assign(item, { status: "failed", error: image.message, size: 0 });
+      announce(`Image not added: ${image.message}`);
+    } else Object.assign(item, image, { status: "ready", size: image.bytes.length });
+    redrawShots(key);
+  } finally {
+    if (item.releasing) { item.releasing = false; shotsReleasing -= item.size; }
+  }
+}
+
+/** Why the draft's images cannot be sent now, or undefined. Caption-only Send waits until they are removed too. */
+function shotsBlocked(entry, canSend) {
+  if (!entry?.items.length) return undefined;
+  if (entry.items.some((item) => item.status === "pending")) return "Preparing images…";
+  if (entry.items.some((item) => item.status === "failed")) return "Remove the image that could not be added";
+  if (!canSend) return "Images unavailable here: reload Pi or switch to a model that accepts images, or remove them";
+  return undefined;
+}
+
+/** The full image in a sheet, decoded only while it shows. */
+function previewShot(key, item) {
+  const entry = shotsOf(key);
+  const index = entry?.items.indexOf(item) ?? -1;
+  if (index < 0 || item.status !== "ready") return;
+  const canvas = h("canvas", { class: "shot-full", width: item.width, height: item.height, role: "img", "aria-label": `Image ${index + 1}, ${item.width} by ${item.height}` });
+  const isOpen = openSheet("Image preview", () => h("div", { class: "sheet shot-sheet" },
+    h("h2", {}, `Image ${index + 1} of ${entry.items.length}`),
+    canvas,
+    h("p", { class: "notice" }, `${item.width} × ${item.height} · ${Math.ceil(item.bytes.length / 1024)} KB · sent to Pi with your caption`),
+    h("div", { class: "sheet-foot" }, closeButton(), h("button", { class: "btn", type: "button", onclick: () => { dropShots(key, [item.id]); noteShots(key); leaveSheet(); redrawShots(key); } }, "Remove"))));
+  // The decoded pixels go with the sheet, however it closes.
+  shownShot = item;
+  settings.addEventListener("close", () => { canvas.width = canvas.height = 0; if (shownShot === item) shownShot = undefined; }, { once: true });
+  void openImage(item).then((bitmap) => {
+    if (isOpen() && item.status === "ready") canvas.getContext("2d").drawImage(bitmap, 0, 0);
+    bitmap.close();
+  }, () => {});
 }
 
 /** How long the agent has been working: 45s, 2m, 1h 5m. */
@@ -583,9 +700,9 @@ async function loadEarlier(again = false) {
  * One POST, sent once: a lost response is unknown, never retried. Returns the receipt kind and the answer's body.
  * 504 and a lost response are `unknown`, any other refusal `rejected`.
  */
-async function post(path, body, { timeout = WRITE_TIMEOUT_MS } = {}) {
+async function post(path, body, { timeout = WRITE_TIMEOUT_MS, type = "application/json" } = {}) {
   try {
-    const response = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(timeout) });
+    const response = await fetch(path, { method: "POST", headers: { "Content-Type": type }, body: JSON.stringify(body), signal: AbortSignal.timeout(timeout) });
     const data = await response.json().catch(() => ({}));
     return { kind: response.ok ? "accepted" : response.status === 504 ? "unknown" : "rejected", data, status: response.status };
   } catch {
@@ -604,7 +721,7 @@ function receiptOf({ kind, data, status }, what) {
  * Every write shows a receipt and is sent once. Returns the receipt kind. `what` names the change on an accepted
  * receipt; `onAccepted(data)` gets the accepted answer (an undo token, a fork's id and note) and may return the receipt.
  */
-async function write(session, action, body, what, { onAccepted, timeout, gone = false, advance = false, spend } = {}) {
+async function write(session, action, body, what, { onAccepted, timeout, type, gone = false, advance = false, spend } = {}) {
   if (state.pending.has(session.id) || state.stale) return undefined;
   // Act and advance: where the reader is and the requests after this one, read before the write.
   const origin = advance ? advanceFrom(session.id) : undefined;
@@ -613,7 +730,7 @@ async function write(session, action, body, what, { onAccepted, timeout, gone = 
   detailToken += 1;
   state.receipts.set(session.id, { kind: "submitting", text: "Submitting…" });
   render();
-  const answer = await post(`/api/sessions/${session.id}/${action}`, body, { timeout });
+  const answer = await post(`/api/sessions/${session.id}/${action}`, body, { timeout, type });
   const receipt = (answer.kind === "accepted" && onAccepted?.(answer.data)) || receiptOf(answer, what);
   state.pending.delete(session.id);
   state.receipts.set(session.id, receipt);
@@ -1963,8 +2080,14 @@ function composer(session, interaction, blocked, keys) {
   }
   const send = (delivery, typed) => async () => {
     const text = (typed ?? box.value).trim();
+    const shots = shotsOf(key);
+    // Images and a caption go together or not at all: nothing here sends the caption alone while images wait.
+    const refuse = shots?.items.length && (shotsBlocked(shots, canImage()) ?? (!text ? "Add a caption to send images"
+      : text.startsWith("/") ? "Images cannot go with a slash command" : new TextEncoder().encode(text).length > CAPTION_BYTES_MAX ? "Caption longer than 64 KiB" : undefined));
+    if (refuse) { noteShots(key, refuse); drawShots(); box.focus(); return; }
     if (!text) { box.focus(); return; }
     if (blocked || state.pending.has(session.id) || state.stale) return;
+    if (shots?.items.length) { await sendShots(delivery, text, shots.items.slice(), revisionOf(key)); return; }
     // `/review rest` runs as Pi's `/skill:review rest`; the draft keeps what was typed.
     const wire = toSkillCommand(text, skills());
     // Pi runs a slash command, and records a skill expanded, not as typed, so only the receipt reports those.
@@ -1985,10 +2108,38 @@ function composer(session, interaction, blocked, keys) {
     stepPick = undefined;
     suggest();
     // Keep anything typed while the reply was in flight.
-    if ((draftOf(key) ?? "").trim() !== text) return;
+    clearSent(() => (draftOf(key) ?? "").trim() === text);
+  };
+  /** After an accepted send: the draft clears only while `unchanged()` says it still holds what was sent. */
+  const clearSent = (unchanged) => {
+    if (!unchanged()) return;
     dropDraft(key);
     const shown = document.querySelector(`.dock textarea[data-draft="${CSS.escape(key)}"]`);
     if (shown) { shown.value = ""; fitComposer(shown); shown.dispatchEvent(new Event("input")); }
+  };
+  /**
+   * A caption and these images as one image reply, under 003's own content type, so a server from before images refuses
+   * it whole. Accepted means Hub handed every block to Pi. Only the images sent leave the draft; a rejected or unknown
+   * send keeps them, and nothing is sent again by itself.
+   */
+  const sendShots = async (delivery, text, items, revision) => {
+    const images = items.map((item) => ({ mimeType: item.mimeType, data: base64(item.bytes) }));
+    const count = items.length;
+    noteShots(key);
+    const what = [DELIVERY_RECEIPTS[delivery], `${count} ${count === 1 ? "image" : "images"} handed to Pi`].filter(Boolean).join(" · ");
+    const reply = { localId: localId += 1, text, delivery, status: "sending", images: count };
+    if (state.chat?.id === session.id) { state.sent = [...state.sent, reply]; state.chat.following = true; }
+    const result = await write(session, "reply", { ...target(session), text, delivery, images }, what, { advance: true, type: IMAGE_REPLY_TYPE, timeout: IMAGE_WRITE_TIMEOUT_MS });
+    state.sent = result === "accepted" || result === "unknown"
+      ? state.sent.map((entry) => entry.localId === reply.localId ? { ...entry, status: result } : entry)
+      : state.sent.filter((entry) => entry.localId !== reply.localId);
+    render(false);
+    if (result !== "accepted") { if (result === "unknown") noteShots(key, "Images kept: check Pi before sending them again"); redrawShots(key); return; }
+    stepPick = undefined;
+    dropShots(key, items.map((item) => item.id));
+    redrawShots(key);
+    // Any edit after Send, even one back to the same text, is newer and stays.
+    clearSent(() => revisionOf(key) === revision);
   };
   // The box grows upward; under it one quiet row: the keys, then the send buttons at the right.
   const row = h("div", { class: "composer" }, keys);
@@ -2018,7 +2169,56 @@ function composer(session, interaction, blocked, keys) {
     blocked = value;
     for (const button of row.querySelectorAll(".send")) button.disabled = blocked;
   };
-  const compose = h("div", { class: "compose" }, suggestions, h("span", { class: "reply-field" }, box, clear), row, keyLine);
+  const canImage = () => Boolean(live()?.canSendImages);
+  // The device's own picker: a phone offers its photos and camera, a desktop its files. Nothing uploads until Send.
+  const picker = h("input", { type: "file", accept: "image/png,image/jpeg,image/webp", multiple: true, hidden: true, tabindex: -1, "aria-hidden": "true",
+    onchange: () => { const files = [...picker.files]; picker.value = ""; addShots(key, files); box.focus(); } });
+  const imageKey = h("button", { class: "chip image-key", type: "button", title: "Add screenshots or photos to this reply", onclick: () => picker.click() }, "Image");
+  const shotStrip = h("div", { class: "shots", role: "group", "aria-label": "Attached images" });
+  /** The strip above the field: a tile per image, then one line for what is wrong or what to know. */
+  function drawShots() {
+    const entry = shotsOf(key);
+    const can = canImage();
+    imageKey.hidden = !can || (entry?.items.length ?? 0) >= IMAGE_COUNT_MAX;
+    const items = entry?.items ?? [];
+    // Polls call this too: an unchanged strip stays, so focus on a tile survives.
+    const drawn = JSON.stringify([can, entry?.note, items.map((item) => [item.id, item.status])]);
+    if (shotStrip.hubKey === drawn) return;
+    shotStrip.hubKey = drawn;
+    const refocus = shotStrip.contains(document.activeElement);
+    const tiles = items.map((item, index) => {
+      const name = `Image ${index + 1}`;
+      const face = item.status === "ready"
+        ? (() => { const canvas = h("canvas", { class: "shot-thumb", width: item.thumb.width, height: item.thumb.height }); canvas.getContext("2d").drawImage(item.thumb, 0, 0); return canvas; })()
+        : h("span", { class: `shot-state${item.status === "failed" ? " fault" : ""}` }, item.status === "failed" ? "!" : "…");
+      return h("span", { class: `shot ${item.status}` },
+        h("button", { class: "shot-open", type: "button", disabled: item.status !== "ready", "aria-label": item.status === "ready" ? `Preview ${name}` : item.status === "failed" ? `${name}: ${item.error}` : `${name}: preparing`, title: item.error,
+          onclick: () => previewShot(key, item) }, face),
+        h("button", { class: "shot-x", type: "button", "aria-label": `Remove ${name}`, onclick: () => { dropShots(key, [item.id]); noteShots(key); drawShots(); } }, icon("close")));
+    });
+    const failed = items.find((item) => item.status === "failed");
+    const note = entry?.note ?? (failed ? `Not added: ${failed.error}` : !can && items.length ? shotsBlocked(entry, false) : items.length ? "Kept on this page only: a reload drops them" : undefined);
+    shotStrip.replaceChildren(...tiles, note && h("p", { class: `shot-note${entry?.note || failed || !can ? " fault" : ""}`, role: "status" }, note));
+    shotStrip.hidden = !items.length;
+    // A removed tile's focus moves to the next tile's remove key, else the reply box.
+    if (refocus && !shotStrip.contains(document.activeElement)) (shotStrip.querySelector(".shot-x") ?? box).focus();
+    if (state.chat?.following) scrollToEnd();
+  }
+  const takeFiles = (event, transfer) => {
+    const files = canImage() ? imageFiles(transfer) : [];
+    if (!files.length) return false;
+    event.preventDefault();
+    addShots(key, files);
+    return true;
+  };
+  box.addEventListener("paste", (event) => takeFiles(event, event.clipboardData));
+  row.prepend(imageKey);
+  const compose = h("div", { class: "compose", "data-draft": key,
+    ondragover: (event) => { if (canImage() && event.dataTransfer?.types.includes("Files")) event.preventDefault(); },
+    ondrop: (event) => { if (takeFiles(event, event.dataTransfer)) box.focus(); } },
+  suggestions, shotStrip, h("span", { class: "reply-field" }, box, clear), row, keyLine, picker);
+  drawShots();
+  compose.hubShots = drawShots;
   compose.hubSuggest = suggest;
   compose.hubBlock = block;
   compose.hubDeliver = deliver;
@@ -2213,7 +2413,7 @@ function localTurn(reply) {
   return h("article", { class: `turn is-user local ${reply.status}` },
     h("div", { class: "turn-role sr" }, ROLE_LABELS.user),
     h("div", { class: "turn-body pre" }, reply.text),
-    h("div", { class: "turn-state" }, status));
+    h("div", { class: "turn-state" }, reply.images ? `${status} · ${reply.images} ${reply.images === 1 ? "image" : "images"}` : status));
 }
 
 const fromEnd = () => document.documentElement.scrollHeight - window.scrollY - window.innerHeight;
@@ -2554,8 +2754,9 @@ function syncSessionDock(dock, body, session, { chat, interaction, unavailable, 
   if (!open) strip.lastChild.replaceChildren();
   dock.hubParts.get("composer")?.el.hubBlock?.(blocked);
   dock.hubParts.get("composer")?.el.hubDeliver?.(interaction?.messageDelivery === "busy");
-  // New skills or steps refresh the suggestions only.
+  // New skills or steps refresh the suggestions only; a changed image capability, the image strip.
   dock.hubParts.get("composer")?.el.hubSuggest?.();
+  dock.hubParts.get("composer")?.el.hubShots?.();
   const box = dock.querySelector("textarea");
   if (box && !box.style.height) fitComposer(box);
   if (typing) box?.focus();
