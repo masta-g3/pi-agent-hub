@@ -23,13 +23,16 @@ Make it easier to answer the right requests, find a past prompt, send a screensh
 
 ## Decisions
 
-- Keep the unpublished local preview commit and pending edits outside this run. Only the parent updates this document; use the integration copy for current decisions.
+- Use published `main` only, not changes from the local source checkout. The split preview is now part of published `main`.
 - 003/004: Require an ordinary caption for 1–4 PNG/JPEG/WebP screenshots. Keep images out of slash commands and questionnaires. Resize locally. Pi may retain sent content. Accepted means Hub dispatched all blocks together to Pi, not that the model received them; keep Send, Steer and Queue. `interaction.canSendImages` gates UI and 003 documents its image-only transport for 004.
 - 005/006: Keep deferred parents in their normal runtime tier, with muted time and a Later · N filter. Exclude that request from For you, request counts and Next request. A new request overrides deferral at once.
 - 001/005/006: Each running surface may remind once on observed expiry, subject to existing delivery rules and device choice. Manual wake and restart after expiry resurface silently. No catch-up queue. Use the exact snooze revision, not just its deadline, for stale wake protection.
-- 006: GitHub main now includes split Inbox ready actions (2b6d0b0). Keep the primary action, archive shortcuts and preview identity; Later and Wake are secondary controls there too. Two tests also failed on an isolated export of that main commit. The user approved test selectors only: locate Question in `.preview-band` and Mark read in `#request-pane`, preserving all behavior assertions. Both checks now pass. No application fix was needed.
+- 002: Desktop `J` and `K` move between prompts outside typing. Touch users have Jump to turn and Latest.
+- 006: Keep the split Inbox’s primary action, archive shortcuts and preview identity. Later and Wake are secondary controls. The terminal drops the Later key before shortening primary labels. Tomorrow uses the host calendar; the browser displays the deadline in device time.
+- 001/006: An alert tap waits for the list and detail to agree on the bridge instance. If a second screen defers a held ready handoff, keep only its displayed copy and completed diff in that exact pane. Drop stale evidence controls and late results.
 
 ## Integration checkpoint
 
-001–005 integrated into draft PR #46. Next: 006 controls and reminders on the updated integration branch, then combined verification and integration review. Keep 005’s Undo and no-ID read discoveries outside this feature.
-- 002 includes desktop previous/next turn keys outside typing. All UI tickets require named passing browser checks, not a successful skip. Verify the merged app with `npm test` and `npm run test:web` sequentially before PR readiness.
+All six tickets are integrated in [PR #46](https://github.com/masta-g3/pi-agent-hub/pull/46). The six plans are archived under `agent-work/history/`. The integration review’s two regression checks passed with the full browser suite (316 checks). The user-approved corrections to two outdated split-pane selectors preserve the behavior assertions on `main` at `2b6d0b0`. The phone comparison in `agent-work/tickets/mobile-supervision-006/` uses a fictional handoff at 390 × 844 with image input enabled on the candidate.
+
+Outside this feature: Undo Mark read returns a snoozed request as due. A stale Mark read can hide a newer legacy request without an ID. Review those behaviors separately.
