@@ -297,7 +297,9 @@ An entry without `activeStep` but with a valid `lens` is a lens-only snapshot, s
 
 An entry can also carry `orchestration: { goal?, tickets: [{ id, … }] }`, with or without `activeStep`. The optional goal describes the whole run (up to 120 characters). An invalid goal is ignored. Hub reads the ticket ids: 1–24 unique ids like `web-002`, each at most 80 characters, compared in lowercase; any malformed or repeated id drops the whole field without touching the workflow or lens. The heartbeat carries `orchestration: { ticketIds, goal? }`, and `registry.json` keeps it like the lens until a fresh heartbeat omits it. A session with ticket ids gets the `⊛` title badge; a direct subagent child whose workflow `ticketId` is one of them shows `⊛ <ticket-id>` in place of its agent name.
 
-The web preview shows one outcome under the title: a regular session’s goal, a ticket’s subtitle or description, or the orchestrator’s run goal. A run shows the ticket count instead of the last linked ticket ID. Without a run goal the outcome stays blank.
+The web preview shows the session goal, ticket subtitle or description, or orchestrator’s run goal. A run shows the ticket count instead of the last linked ticket ID. Without a run goal, the goal stays blank.
+
+In the split Inbox, a **Ready** handoff leads with the result. If there’s a goal or ticket description, it appears in **Details**. When available, **Run /skill** sends the next workflow step immediately. In an interactive session, **Use as reply** copies a recommendation into the reply box without sending it.
 
 The web preview keeps the latest answer open unless the agent is working or has a request. In those cases, expand **Latest message** to read it. **Log** shows recent tool calls. **Details** shows the model, context usage, work location and supporting activity. Each opens independently. For runs with ticket data, one list shows the tickets, their stages and the committed count. The active worker count comes from live subagents, not ticket states.
 

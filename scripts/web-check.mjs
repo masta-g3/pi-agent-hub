@@ -933,6 +933,49 @@ check("handoff evidence: tracked file review uses collapsible text hunks; late r
   } finally { rmSync(cwd, { recursive: true, force: true }); }
 });
 
+check("desktop handoff groups actions, folds completed work and sends the exact next skill once", async (page) => {
+  const list = { label: "FOUND", before: 0, after: 0, progress: { completed: 4, total: 4 },
+    items: ["Keep ticket names", "Preserve progress", "Show the latest reply", "Check the result"].map((text) => ({ state: "done", text })) };
+  reset([session("a", { status: "waiting", title: "Rules Hub Review", group: "hub",
+    context: { version: 1, updatedAt: 1, attention: { requestId: "ready-a", kind: "ready", title: "Review complete: all four findings fixed",
+      text: "The final review found no remaining issues.", recommendation: "Run /reflect to update the docs.", artifact: "https://example.org/review" } },
+    workflow: { steps: [{ id: "review", short: "RV" }, { id: "reflect", short: "RF" }], activeIndex: 0, currentStepComplete: true, updatedAt: 1, lens: { list } } })]);
+  world.skills = [{ name: "reflect", description: "" }];
+  await page.setViewportSize(WIDE_1200);
+  await open(page);
+  const pane = page.locator(".preview-body");
+  const run = pane.getByRole("button", { name: "Run /reflect" });
+  await run.waitFor();
+  assert.equal(await page.locator(".dock .chip.primary").count(), 0);
+  const proof = pane.locator(".handoff .evidence-key");
+  await run.focus();
+  await page.keyboard.press("Tab");
+  assert.equal(await proof.evaluate((button) => document.activeElement === button && !button.classList.contains("primary")), true);
+  const done = pane.locator("details.preview-completed");
+  assert.match(await done.locator("summary").innerText(), /4 of 4/);
+  assert.equal(await done.locator("ul").isVisible(), false);
+  for (const width of [900, 1274]) {
+    await page.setViewportSize({ width, height: 850 });
+    await page.evaluate(() => document.fonts.ready);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
+    if (process.env.SHOTS) await page.screenshot({ path: join(process.env.SHOTS, `handoff-${width}.png`) });
+  }
+  await done.locator("summary").click();
+  assert.equal(await done.locator("li:visible").count(), 4);
+  // A producer can list all the items without reporting a separate total.
+  change(() => { delete list.progress; list.items.pop(); });
+  await done.locator("summary", { hasText: "3 of 3" }).waitFor();
+  change(() => { list.before = 1; });
+  await pane.locator(".preview-summary .card-list").waitFor();
+  assert.equal(await done.count(), 0);
+  change(() => { list.before = 0; list.progress = { completed: 3, total: 3 }; list.items[0].state = "attention"; });
+  await pane.locator(".preview-summary .card-list .is-attention").waitFor();
+  assert.equal(await done.count(), 0);
+  assert.deepEqual(sends(), []);
+  await run.click();
+  await assertSoon(() => assert.deepEqual(sends(), ["send:a:send:/skill:reflect"]));
+});
+
 check("preview desktop holds the selected request, shows bounded context and never opens it", async (page) => {
   const handoff = session("a", { title: "Price Engine Workflow", group: "records", status: "waiting", lastActivityAt: 30, context: { version: 1, updatedAt: 10,
     attention: { requestId: "ra", kind: "ready", title: "Owned chart now matches wanted chart", text: "Owned charts show current asks.", recommendation: "Open Tainy – Data and try show all pressings.", artifact: "https://www.mg3.dev/records" } } });
@@ -946,7 +989,8 @@ check("preview desktop holds the selected request, shows bounded context and nev
   await pane.locator(".preview-message summary").click();
   await pane.getByText("Live; tests 191/191 and 90/90.").waitFor();
   await pane.getByText("https://www.mg3.dev/records").waitFor();
-  assert.equal(await pane.locator('.preview-artifact a').count(), 0, "destinations are not direct links");
+  assert.equal(await pane.locator('.handoff a').count(), 0, "destinations are not direct links");
+  await pane.locator(".handoff .evidence-key.primary").waitFor();
   assert.equal(await hashOf(page), "");
   assert.deepEqual(world.opens, []);
   assert.deepEqual(world.calls, []);

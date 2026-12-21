@@ -1731,11 +1731,18 @@ async function reviewDiff(id, token, output) {
 }
 
 /** Keep the whole destination visible. Only the server's bound evidence projection authorizes a control. */
-function artifactPart(session, preview) {
+function artifactPart(session, preview, handoff = false) {
   const artifact = session.attention?.artifact;
   // Chat can briefly retain its last detail after the row disappears from the fleet.
   const proof = session.evidence && !spentRequest(session) && (preview || openRow()?.evidence?.token === session.evidence.token) ? session.evidence : undefined;
-  return ["artifact", [artifact, proof?.token], artifact && (() => evidence(session.id, artifact, proof, preview))];
+  return ["artifact", [artifact, proof?.token, handoff], (artifact || handoff) && (() => {
+    const { row, button, output } = artifact ? evidence(session.id, artifact, proof, preview) : {};
+    if (!handoff) return h("div", { class: preview ? "preview-artifact" : "artifact" }, row, button, output);
+    // Keep the action row in keyboard order and the patch bound to this exact evidence token.
+    const group = h("section", { class: "handoff", "aria-label": "Handoff actions" });
+    group.hubEvidence = { row, button, output };
+    return group;
+  })];
 }
 
 function evidence(id, artifact, proof, preview) {
@@ -1747,8 +1754,7 @@ function evidence(id, artifact, proof, preview) {
     setTimeout(() => { key.textContent = "Copy"; }, 1500);
   } }, "Copy");
   const row = h("div", { class: "ev" }, h("span", { class: "label" }, "Evidence"), h("span", { class: "ev-value" }, face, copy));
-  const root = h("div", { class: preview ? "preview-artifact" : "artifact" }, row);
-  if (!proof) return root;
+  if (!proof) return { row };
   const site = proof.kind === "site";
   const output = h("section", { class: "patch", "aria-label": "File changes" });
   const button = h("button", { class: "btn primary evidence-key", type: "button", "data-token": proof.token,
@@ -1759,9 +1765,7 @@ function evidence(id, artifact, proof, preview) {
       if (site) window.open(`/api/sessions/${encodeURIComponent(id)}/site?token=${encodeURIComponent(proof.token)}`, "_blank", "noopener,noreferrer");
       else void reviewDiff(id, proof.token, output);
     } }, site ? "Open site" : "Review diff");
-  root.append(button);
-  if (!site) root.append(output);
-  return root;
+  return { row, button, output: site ? undefined : output };
 }
 
 /**
@@ -2515,9 +2519,14 @@ function renderDetail() {
   renderCardSheet();
 }
 
+function nextSkillButton(session, skill, blocked, handoff = false) {
+  return h("button", { class: handoff ? "btn primary" : "chip primary", type: "button", disabled: blocked,
+    onclick: () => write(session, "next", { ...target(session), skill }) }, `${handoff ? "Run" : "Next:"} /${skill}`);
+}
+
 /** The preview and the conversation share the same bound reply, receipts and phone controls. */
-function syncSessionDock(dock, body, session, { chat, interaction, unavailable, open, blocked, passive, loading }) {
-  const next = open ? interaction?.nextSkill : undefined;
+function syncSessionDock(dock, body, session, { chat, interaction, unavailable, open, blocked, passive, loading, handoff }) {
+  const next = open && !handoff ? interaction?.nextSkill : undefined;
   const shortcuts = open ? interaction?.shortcuts ?? [] : [];
   const receipt = state.receipts.get(session.id);
   // The composer is rebuilt only for another conversation or bridge; the draft is in state, so only focus needs restoring.
@@ -2545,7 +2554,7 @@ function syncSessionDock(dock, body, session, { chat, interaction, unavailable, 
     strip.hubKey = chipsKey;
     strip.firstChild.replaceChildren(...[
       // The dashboard's `>`: only offered while the step is complete and Pi idle; the server checks again.
-      next && h("button", { class: "chip primary", type: "button", disabled: blocked, onclick: () => write(session, "next", { ...target(session), skill: next }) }, `Next: /${next}`),
+      next && nextSkillButton(session, next, blocked),
       ...shortcuts.map((shortcut) => h("button", { class: "chip", type: "button", disabled: blocked || Boolean(shortcut.disabled), title: shortcut.disabled ?? shortcut.send,
         onclick: () => write(session, "shortcut", { ...target(session), index: shortcut.index, send: shortcut.send }) }, shortcut.label)),
     ].filter(Boolean));
@@ -3041,14 +3050,20 @@ function cardBody(live, card, memo, showSubs, details, { request, thinking, quie
   if (!rail.length && place) hubOwned.add(extra.at(-1));
   if (card.list && !run) {
     const list = card.list;
-    const shown = listWindow(list, memo.list);
-    fields.push(field(list.label,
-      list.progress ? h("div", { class: "list-head" }, listMeter(list), h("span", { class: "count" }, taskCount(list.progress)), list.head && h("span", { class: "muted" }, list.head))
+    // Without a producer count, only a complete, nonempty window can speak for the list.
+    const complete = preview?.handoff && !list.after && list.items.length > 0 &&
+      (list.progress ? list.progress.completed === list.progress.total : !list.before) &&
+      list.items.every((item) => item.state === "done");
+    const shown = listWindow(list, complete || memo.list);
+    const checklist = field(list.label,
+      list.progress && !complete ? h("div", { class: "list-head" }, listMeter(list), h("span", { class: "count" }, taskCount(list.progress)), list.head && h("span", { class: "muted" }, list.head))
         : list.head && h("div", {}, list.head),
       shown.before ? h("div", { class: "muted" }, `${LIST_MARKS.done} ${shown.before} earlier`) : undefined,
       h("ul", { class: "card-list" }, shown.items.map((item) => h("li", { class: `is-${item.state}` }, h("span", { class: "mark", "aria-hidden": "true" }, LIST_MARKS[item.state]), h("span", {}, item.text)))),
       shown.after ? h("div", { class: "muted" }, `${LIST_MARKS.pending} ${shown.after} more`) : undefined,
-      shown.folded ? unfold(memo, "list", `Show ${shown.folded} more`) : undefined));
+      shown.folded ? unfold(memo, "list", `Show ${shown.folded} more`) : undefined);
+    if (complete) preview.completed = { checklist, count: list.progress?.total ?? list.items.length };
+    else fields.push(checklist);
   }
   // Finished tool calls, folded at rest as on the dashboard card: NOW shows the live one.
   if (!preview && card.log.length) fields.push(h("div", { class: "card-field" },
@@ -3863,16 +3878,21 @@ function syncPreview(root, session, data, { passive = false, error } = {}) {
   const identity = [...new Set([session.group, session.repo?.label, scope].filter(Boolean))].join(" · ");
   const outcome = session.subtitle ?? card?.goal;
   const request = data && requestBlock(session, interaction, card, { canRead: session.unread, blocked, preview: true });
+  const desktop = split();
+  const inlineState = desktop && !session.runningSubagents;
+  const handoff = desktop && attention?.kind === "ready" && !interaction?.pending.length && session.status !== "error";
+  const next = handoff && open && interaction.nextSkill;
   const hold = () => { if (passive) holdPane(session); };
   const otherRequests = requestsAfter(session.id);
   sync(root, [
     ["head", JSON.stringify([passive, session.id, session.title, identity, state.stale, roomy.matches, sideOff, otherRequests.length, attention?.kind, session.status, session.runningSubagents]), () => h("header", { class: "band preview-band" },
       h("div", { class: "band-row" }, !passive && backLink(), sideOff && sideToggle(), h("div", { class: "preview-id" },
         h("h1", { class: "band-name", title: session.title }, session.title), identity && h("p", { class: "preview-identity" }, identity)),
+        inlineState && stateSegment(session),
         otherRequests.length > 0 && nextRequestKey(otherRequests.length, " wide-only", () => { const next = requestsAfter(session.id)[0]; if (next) openPreview(next.id); }),
         searchKey(),
         connection(true)), staleBanner(),
-      h("div", { class: "readout preview-readout" },
+      !inlineState && h("div", { class: "readout preview-readout" },
         stateSegment(session),
         session.runningSubagents > 0 && h("span", { class: "ro-seg" }, `${session.runningSubagents} ${session.runningSubagents === 1 ? "worker" : "workers"} active`)))],
     ["body", paneBinding(session), () => h("main", { class: "detail preview-body", id: "request-pane", onfocusin: hold, oninput: hold, onchange: hold })],
@@ -3886,27 +3906,29 @@ function syncPreview(root, session, data, { passive = false, error } = {}) {
   const showMessage = message && ![headline, attention?.text, attention?.recommendation].includes(message);
   const foldMessage = Boolean(isLive(session) || attention || asking);
   const memo = cardMemo(session.id);
-  const summaryKey = JSON.stringify([card, session.status, session.closure, session.steps, session.stepDone, session.modelTag, session.contextUse, outcome, session.orchestrator, memo.list, data?.details, headline, attention?.kind, asking, Boolean(showMessage)]);
+  const summaryKey = JSON.stringify([handoff, card, session.status, session.closure, session.steps, session.stepDone, session.modelTag, session.contextUse, outcome, session.orchestrator, memo.list, data?.details, headline, attention?.kind, asking, Boolean(showMessage)]);
   if (body.hubPreview?.key !== summaryKey) {
-    const preview = { extra: [] };
+    const preview = { extra: [], handoff };
+    if (handoff && outcome) preview.extra.push(h("p", { class: "card-context" }, outcome));
     const summary = card && cardBody(session, card, memo, undefined, data.details, {
       request: interaction?.pending?.length ? "question" : attention?.kind,
       preview, thinking: !card.now && isLive(session), quiet: !outcome && !headline && !message && !session.closure,
     });
-    body.hubPreview = { key: summaryKey, summary, extra: preview.extra };
+    body.hubPreview = { key: summaryKey, summary, extra: preview.extra, completed: preview.completed };
   }
-  const { summary, extra } = body.hubPreview;
+  const { summary, extra, completed } = body.hubPreview;
   const progress = ["summary", summaryKey, summary?.some(Boolean) && (() => h("section", { class: "preview-summary" }, summary))];
-  // Keep the disclosure nodes while their contents refresh. A new pane binding resets all three.
+  // Keep the disclosure nodes while their contents refresh. A new pane binding resets them.
   const disclosure = (name, label) => h("details", { class: `preview-${name}` }, h("summary", { class: `${name}-key` }, label), h("div", {}));
   sync(body, [
-    ["outcome", outcome ?? "", outcome && (() => h("p", { class: "card-context preview-copy" }, outcome))],
+    ["outcome", outcome ?? "", !handoff && outcome && (() => h("p", { class: "card-context preview-copy" }, outcome))],
     ["headline", headline ?? "", headline && (() => h("h2", { class: "preview-headline" }, headline))],
     ["request-text", attention?.text ?? "", !asking && attention?.text && attention.text !== headline && (() => h("p", { class: "pre preview-copy" }, attention.text))],
     ["recommendation", attention?.recommendation ?? "", attention?.recommendation && (() => h("p", { class: "pre preview-copy" }, attention.recommendation))],
-    artifactPart(session, true),
-    ["request", request?.parts.length ? request.tone : "", request?.parts.length && (() => h("section", { class: `block ${request.tone}` }))],
+    artifactPart(session, true, handoff),
+    ["request", request?.tone, !handoff && request?.parts.length && (() => h("section", { class: `block ${request.tone}` }))],
     ...(foldMessage ? [progress] : []),
+    ["completed", completed?.count, completed && (() => disclosure("completed", `${completed.count} of ${completed.count} complete`))],
     ["message", foldMessage, showMessage && (() => foldMessage ? disclosure("message", "Latest message")
       : h("section", { class: "preview-message" }, h("p", { class: "label" }, "Latest message"), h("div", {})))],
     ...(!foldMessage ? [progress] : []),
@@ -3917,7 +3939,19 @@ function syncPreview(root, session, data, { passive = false, error } = {}) {
     ["actions", session.id, () => h("div", { class: "preview-actions" },
       h("button", { class: "btn conversation-key", type: "button", onclick: () => openSession(session.id) }, "Conversation"))],
   ]);
-  if (request?.parts.length) sync(body.hubParts.get("request").el, request.parts);
+  if (handoff) {
+    const actions = body.hubParts.get("artifact").el;
+    const { row, button, output } = actions.hubEvidence;
+    button?.classList.toggle("primary", !next);
+    sync(actions, [
+      ["next", [next, blocked], next && (() => nextSkillButton(session, next, blocked, true))],
+      ["proof", true, button && (() => button)],
+      ...(request?.parts ?? []),
+      ["path", true, row && (() => row)],
+      ["patch", true, output && (() => output)],
+    ]);
+  } else if (request?.parts.length) sync(body.hubParts.get("request").el, request.parts);
+  if (completed) sync(body.hubParts.get("completed").el.lastElementChild, [["list", summaryKey, () => completed.checklist]]);
   if (showMessage) sync(body.hubParts.get("message").el.lastElementChild, [
     ["copy", message, () => h("p", { class: "pre preview-copy" }, message)],
   ]);
@@ -3925,7 +3959,7 @@ function syncPreview(root, session, data, { passive = false, error } = {}) {
   if (extra.length) sync(body.hubParts.get("details").el.lastElementChild, [["fields", summaryKey, () => h("div", { class: "card-fields" }, extra)]]);
   const dock = root.hubParts.get("dock").el;
   document.documentElement.style.setProperty("--band-h", `${root.hubParts.get("head").el.offsetHeight}px`);
-  syncSessionDock(dock, body, session, { interaction, unavailable: data?.unavailable, open, blocked, passive, loading: !data });
+  syncSessionDock(dock, body, session, { interaction, unavailable: data?.unavailable, open, blocked, passive, loading: !data, handoff });
   if (state.answerFocus === session.id && data) {
     state.answerFocus = undefined;
     const form = body.querySelector(".block .qform");
