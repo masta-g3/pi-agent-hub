@@ -154,7 +154,7 @@ Accounts deduplicate by producer + account ID, keeping the newest `fetchedAt`, t
 - Dashboard view preferences: `ui-state.json`
 - Running web app servers: `web/<pid>.json`
 - Interaction bridge sockets: `interactions/<session-id>.sock`
-- Phone inbox push keys and device subscriptions: `web-push.json`
+- Web app push keys and device subscriptions: `web-push.json`
 - Named new-session directory favorites: `session-favorites.json`
 - Dashboard tmux session: `pi-agent-hub`
 - Managed Pi tmux sessions: `pi-agent-hub-<first-12-session-id-chars>`
@@ -404,7 +404,7 @@ Each running server writes `web/<pid>.json` under the global state directory (`p
 
 The address dialog reads `tailscale serve status --json` and never changes Serve. The page counts as published only through an HTTPS Serve root mount (`/`) that proxies to a running inbox port, because it loads root-relative files such as `/app.js`; the dialog then shows `https://<host>`, with `:<port>` when Serve does not use 443. Without Tailscale, or for any other setup, it shows `http://127.0.0.1:<port>` and the command `tailscale serve --bg <port>`.
 
-`dashboard.webAutostart` starts the server once when the dashboard opens, if none runs and tmux is available. It defaults to `false`. Use the unbound **Start phone inbox with dashboard: On/Off** action in the `:` palette to persist it. A server that exits later is not restarted, and a failed start shows a message without blocking the dashboard.
+`dashboard.webAutostart` starts the server once when the dashboard opens, if none runs and tmux is available. It defaults to `false`. Use the unbound **Start web app with dashboard: On/Off** action in the `:` palette to persist it. A server that exits later is not restarted, and a failed start shows a message without blocking the dashboard.
 
 `pi-hub web` runs as a headless dashboard: it refreshes session status and prunes expired archived rows like the terminal dashboard, with or without one open. When it observes a new request with a producer request ID in the inbox's active tiers, it tries to notify each device whose choice includes that kind; requests that existed when it started send none, and changing a choice sends nothing. A deferral (**Later**) it saw can end with one reminder, **Reminder · …**, with the request's own tag and link, to devices whose choice includes that kind; [Requests and notifications](FEATURES.md#requests-and-notifications) has when one is sent. Delivery depends on the server's refresh and the push service, so it is neither instant nor guaranteed. Notification text is encrypted for the device, so the browser's push service cannot read it. Signing keys and device subscriptions (at most 16) with each device's choice live in `web-push.json` under the global state directory; a subscription without a choice gets all requests. Delete the file to forget all devices; a device then chooses again on the bell, which replaces its subscription without a new permission prompt.
 

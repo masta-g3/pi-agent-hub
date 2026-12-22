@@ -1,6 +1,6 @@
 /**
  * A small QR Code encoder (ISO/IEC 18004): byte mode, error correction level M, versions 1–10, which holds up to
- * 213 bytes. Enough for a phone inbox address; the full standard is out of scope.
+ * 213 bytes. Enough for a web app address; the full standard is out of scope.
  */
 
 /** Level M per version 1–10: EC codewords per block, then [block count, data codewords per block] groups. */

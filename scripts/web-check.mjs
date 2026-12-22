@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Browser checks for the phone inbox page (`web/`), run by `npm run test:web`.
+// Browser checks for the web app page (`web/`), run by `npm run test:web`.
 // The page is served by the built web server over an in-memory fleet: no registry, tmux or Pi.
 // Usage: node scripts/web-check.mjs [name filter]
 import assert from "node:assert/strict";

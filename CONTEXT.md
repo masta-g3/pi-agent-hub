@@ -6,9 +6,18 @@
 
 The daily loop is `]` Next request, `V` to inspect a file or website when offered, `Tab` Answer or `p` Reply, then `]` again. Inspecting a handoff is separate from opening the session or marking it read. `Enter` opens Pi, `i` toggles Details, and `Alt+W` opens the next request from inside Pi. Pins and follow view are opt-in for hands-on work. Pi runs the agents; tmux keeps them alive. Hub also organizes sessions and attaches project-local Skills and MCP.
 
+## Two sibling surfaces
+
+Hub has two front ends: the terminal dashboard and the web app. The web app started as a small phone inbox. It is now a sibling of the dashboard, not a lesser companion.
+
+- **Shared:** features, philosophy and aesthetic. Both show the same fleet, facts, order and actions, and both stay calm and minimal.
+- **Different where the medium calls for it:** each one tries to be the best tool for its medium. The terminal uses the keyboard, tmux and dense text. The web uses touch, pointer, responsive layout, images and push notifications. Features, visuals and concepts may differ when that makes one of them better.
+- **New features:** design each one for both surfaces, and give each its own best version. If one surface does not get it, the plan states the reason. Do not copy a pattern across only for symmetry.
+- **Current gaps:** pins, panes and opening Pi stay in the terminal because they depend on tmux. Worktree creation and finish, multi-repo sessions, and the Skills and MCP pickers are missing from the web only because nobody has needed them there yet. Add them when needed.
+
 ## Target user
 
-The primary user is a Pi power user who runs multiple coding-agent sessions at once and wants one terminal dashboard to supervise them. In practice, the maintainer is the main user and their workflow should be prioritized.
+The primary user is a Pi power user who runs multiple coding-agent sessions at once and wants one place to supervise them, in the terminal or in a browser. In practice, the maintainer is the main user and their workflow should be prioritized.
 
 Secondary users are other Pi users who install the npm/Pi package and want the same tmux-backed session dashboard. External adoption is useful, but the product should not become generic at the expense of the maintainer's daily workflow.
 
@@ -25,7 +34,7 @@ This is a TypeScript npm package, CLI/TUI, Pi extension, and local web server (`
 The project is successful when:
 
 - The user supervises agents from one list where they ask, hand off results, and get replies without opening each session.
-- `pi-hub` is the fastest, most reliable way for the primary user to manage many Pi sessions from one terminal.
+- `pi-hub` is the fastest, most reliable way for the primary user to manage many Pi sessions, from a terminal or a browser.
 - Session state is understandable, recoverable, and does not surprise the user.
 - Pi remains the agent runtime, and tmux keeps sessions alive.
 - Features reduce dashboard friction without adding enterprise-style abstractions.
@@ -34,9 +43,9 @@ The project is successful when:
 
 ## Operating assumptions
 
-- The tool is local-first and terminal-first.
+- The tool is local-first. It runs on the user's machine, and tmux hosts the sessions for both surfaces.
 - Users already have Pi, Node.js, and tmux available.
-- The dashboard should stay keyboard-driven and practical for daily operation.
+- Both surfaces should be practical for daily operation. The dashboard stays keyboard-driven.
 - Runtime state should be explicit and stored under Hub/Pi state directories, not hidden in source repositories except for project-scoped Pi configuration.
 - Source repositories belong to the user. Hub may create explicit hub-owned worktrees and symlink workspaces, but it should not become a general Git manager.
 - Groups and lifecycle buckets are organizational labels for dashboard rows, not first-class project-management records.
@@ -63,7 +72,7 @@ Use these terms consistently:
 - **Dashboard**: the `pi-hub` terminal UI for viewing and controlling managed sessions.
 - **Request**: an explicit agent question, ready handoff, or blocker.
 - **Reply**: text sent from the selected card through Pi's bridge, using Send, Steer, or Queue.
-- **Web app**: the `pi-hub web` page for answering, replying, and reading sessions from a phone, tablet, or desktop browser. It is served on localhost and published with Tailscale Serve. The dashboard labels it **Phone inbox**. It is a companion to the dashboard, not a second dashboard.
+- **Web app**: the `pi-hub web` front end for supervising managed sessions from a phone, tablet, or desktop browser. It is a sibling of the dashboard (see [Two sibling surfaces](#two-sibling-surfaces)). It is served on localhost and published with Tailscale Serve.
 - **Registry**: Hub's local record of managed sessions.
 - **Heartbeat**: live state reported from the Pi extension into Hub state.
 - **Group**: a simple session label used for dashboard organization.

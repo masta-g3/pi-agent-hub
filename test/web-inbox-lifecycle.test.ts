@@ -109,7 +109,7 @@ test("stop keeps going when a server exits before its signal, and reports other 
       live.delete(pid);
     },
     alive: (pid) => live.has(pid),
-  }), (error: Error) => error.message === "phone inbox: pid 44: EPERM");
+  }), (error: Error) => error.message === "web app: pid 44: EPERM");
   assert.deepEqual(killed, [42, 43, 44]);
 });
 

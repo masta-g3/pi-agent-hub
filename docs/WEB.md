@@ -1,6 +1,6 @@
 # Web app
 
-`pi-hub web` serves a web app for a phone, a tablet and a desktop browser. The dashboard calls it **Phone inbox**. It lists requests first, then every other active parent session, in the Status view's tiers and order, each as the dashboard's row (see **List rows**). It answers, replies and reads sessions away from the terminal; it is not a second dashboard.
+`pi-hub web` serves a web app for a phone, a tablet and a desktop browser. It lists requests first, then every other active parent session, in the Status view's tiers and order, each as the dashboard's row (see **List rows**). It is a sibling of the terminal dashboard: it shares the dashboard's features, philosophy and look, and differs where a browser or a touch screen calls for it.
 
 For setup, publishing with Tailscale, and push notifications, see [Web app setup](CONFIG.md#web-app).
 
@@ -133,9 +133,9 @@ Session actions in the palette stay bound to the session they were opened for.
 
 ## Start from the dashboard
 
-From the dashboard, **Phone inbox: Off** in the `:` palette starts `pi-hub web` in its own tmux session, `pi-hub-web`, so it keeps running after the dashboard quits. **Phone inbox: On** stops it, including a server you started by hand. While it runs, the header ends with a muted `web`; it is the first header signal to drop when the header is narrow. **Start phone inbox with dashboard** saves `dashboard.webAutostart`. Publishing the page with Tailscale Serve stays a manual step.
+From the dashboard, **Web app: Off** in the `:` palette starts `pi-hub web` in its own tmux session, `pi-hub-web`, so it keeps running after the dashboard quits. **Web app: On** stops it, including a server you started by hand. While it runs, the header ends with a muted `web`; it is the first header signal to drop when the header is narrow. **Start web app with dashboard** saves `dashboard.webAutostart`. Publishing the page with Tailscale Serve stays a manual step.
 
-Click `web`, or choose **Phone inbox address** in the `:` palette, to open the address dialog. It copies the address the phone can use (on macOS), draws a black-on-white QR code to scan with the phone camera, and `o` opens the address in the desktop browser. The QR code appears only for a Tailscale address; for `127.0.0.1` the dialog shows the command that publishes the page instead. It also stays hidden with `NO_COLOR`, or when the window is too small, which the dialog says. Neither the dialog nor its click ever stops the server.
+Click `web`, or choose **Web app address** in the `:` palette, to open the address dialog. It copies the address the phone can use (on macOS), draws a black-on-white QR code to scan with the phone camera, and `o` opens the address in the desktop browser. The QR code appears only for a Tailscale address; for `127.0.0.1` the dialog shows the command that publishes the page instead. It also stays hidden with `NO_COLOR`, or when the window is too small, which the dialog says. Neither the dialog nor its click ever stops the server.
 
 ## Not in the web app
 

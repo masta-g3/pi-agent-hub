@@ -1,4 +1,4 @@
-// Phone inbox for pi-agent-hub. Producer text only ever reaches the page through text nodes.
+// Web app for pi-agent-hub. Producer text only ever reaches the page through text nodes.
 import { acceptPage, clearTranscript, newTranscript } from "/transcript.js";
 import { promptLabel, settleSent, splitPrompt } from "/chat.js";
 import { renderMarkdown } from "/markdown.js";

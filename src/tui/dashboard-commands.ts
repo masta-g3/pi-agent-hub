@@ -628,7 +628,7 @@ function viewCommands(input: DashboardCommandInput): DashboardCommand[] {
   const webAutostartOn = input.webAutostartEnabled === true;
   // Global toggles: not gated by interactionBlockedReason, which reports a missing session selection.
   const webAvailable = input.capabilities?.webInbox === true;
-  const webReason = webAvailable ? undefined : "phone inbox unavailable";
+  const webReason = webAvailable ? undefined : "web app unavailable";
   return [
     makeCommand({ id: "action:new", group: "views", label: "New session", hint: "create a managed Pi session", displayKey: "n", bindings: [{ key: "n" }], enabled: true, searchText: "n new session create" }),
     makeCommand({ id: "view:conversation", group: "views", label: input.conversation ? "Return to overview" : "Conversation", helpLabel: "Show/hide conversation", hint: "read the selected live conversation", displayKey: "c", bindings: [{ key: "c" }], enabled: !input.pinState?.count, disabledReason: input.pinState?.following ? FOLLOWING_REASON : input.pinState?.count ? "Close pinned panes to use Conversation" : undefined, searchText: "c conversation read overview" }),
@@ -720,33 +720,33 @@ function viewCommands(input: DashboardCommandInput): DashboardCommand[] {
     makeCommand({
       id: webOn ? "view:web-stop" : "view:web-start",
       group: "views",
-      label: `Phone inbox: ${webOn ? "On" : "Off"}`,
-      helpLabel: "Phone inbox",
-      helpHint: "start or stop pi-hub web for the phone page",
+      label: `Web app: ${webOn ? "On" : "Off"}`,
+      helpLabel: "Web app",
+      helpHint: "start or stop pi-hub web for your phone or browser",
       hint: webOn ? "stop pi-hub web" : "start pi-hub web in tmux session pi-hub-web",
       enabled: webAvailable,
       disabledReason: webReason,
-      searchText: `phone inbox pi-hub web server tailscale ${webOn ? "on stop disable off" : "off start enable on"}`,
+      searchText: `web app pi-hub web server tailscale phone ${webOn ? "on stop disable off" : "off start enable on"}`,
     }),
     ...(webOn ? [makeCommand({
       id: "view:web-address",
       group: "views",
-      label: "Phone inbox address",
-      hint: "copy, scan or open the phone inbox address",
+      label: "Web app address",
+      hint: "copy, scan or open the web app address",
       enabled: webAvailable,
       disabledReason: webReason,
-      searchText: "phone inbox address url qr code copy scan open tailscale",
+      searchText: "web app address url qr code copy scan open tailscale phone",
     })] : []),
     makeCommand({
       id: "view:web-autostart",
       group: "views",
-      label: `Start phone inbox with dashboard: ${webAutostartOn ? "On" : "Off"}`,
-      helpLabel: "Start phone inbox with dashboard",
+      label: `Start web app with dashboard: ${webAutostartOn ? "On" : "Off"}`,
+      helpLabel: "Start web app with dashboard",
       helpHint: "start pi-hub web when the dashboard opens",
       hint: `turn ${webAutostartOn ? "off" : "on"} starting pi-hub web when the dashboard opens`,
       enabled: webAvailable,
       disabledReason: webReason,
-      searchText: `start phone inbox with dashboard autostart automatic pi-hub web ${webAutostartOn ? "on disable off" : "off enable on"}`,
+      searchText: `start web app with dashboard autostart automatic pi-hub web phone ${webAutostartOn ? "on disable off" : "off enable on"}`,
     }),
     ...[1, 2, 3, 4].map((slot) => {
       const sessionId = input.pinState?.slots?.[slot - 1];

@@ -45,14 +45,14 @@ async function palette(view: SessionsView, query: string): Promise<string> {
 
 const frame = (view: SessionsView) => stripAnsi(view.render(100).join("\n"));
 
-test("palette starts the phone inbox when off and stops it when on", async () => {
+test("palette starts the web app when off and stops it when on", async () => {
   const { view, events } = webView();
-  assert.match(await palette(view, "phone inbox"), /Phone inbox: Off/);
+  assert.match(await palette(view, "web app"), /Web app: Off/);
   assert.deepEqual(events, ["start"]);
-  assert.match(frame(view), /phone inbox on 127\.0\.0\.1:4747/);
-  assert.match(await palette(view, "phone inbox"), /Phone inbox: On/);
+  assert.match(frame(view), /web app on 127\.0\.0\.1:4747/);
+  assert.match(await palette(view, "web app"), /Web app: On/);
   assert.deepEqual(events, ["start", "stop"]);
-  assert.match(frame(view), /phone inbox off/);
+  assert.match(frame(view), /web app off/);
 });
 
 test("a stale entry is refused instead of reversing the state", async () => {
@@ -60,8 +60,8 @@ test("a stale entry is refused instead of reversing the state", async () => {
   const started = webView();
   started.view.render(100);
   started.view.handleInput(":");
-  for (const char of "phone inbox") started.view.handleInput(char);
-  assert.match(frame(started.view), /Phone inbox: Off/);
+  for (const char of "web app") started.view.handleInput(char);
+  assert.match(frame(started.view), /Web app: Off/);
   started.setPorts([4747]);
   started.view.handleInput("\r");
   await new Promise((done) => setImmediate(done));
@@ -72,7 +72,7 @@ test("a stale entry is refused instead of reversing the state", async () => {
   const gone = webView({ ports: [4747] });
   gone.view.render(100);
   gone.view.handleInput(":");
-  for (const char of "phone inbox") gone.view.handleInput(char);
+  for (const char of "web app") gone.view.handleInput(char);
   gone.setPorts([]);
   gone.view.handleInput("\r");
   await new Promise((done) => setImmediate(done));
@@ -81,28 +81,28 @@ test("a stale entry is refused instead of reversing the state", async () => {
 
 test("stop reports when the server exited on its own meanwhile", async () => {
   const { view } = webView({ ports: [4747], stop: async () => 0 });
-  await palette(view, "phone inbox");
-  assert.match(frame(view), /phone inbox already off/);
+  await palette(view, "web app");
+  assert.match(frame(view), /web app already off/);
 });
 
 test("a failed start shows its error and the dashboard keeps working", async () => {
-  const { view } = webView({ start: async () => { throw new Error("phone inbox did not start; check tmux attach -t pi-hub-web"); } });
-  await palette(view, "phone inbox");
-  assert.match(frame(view), /phone inbox did not start/);
+  const { view } = webView({ start: async () => { throw new Error("web app did not start; check tmux attach -t pi-hub-web"); } });
+  await palette(view, "web app");
+  assert.match(frame(view), /web app did not start/);
   view.handleInput("j");
   assert.ok(view.render(100).length > 0);
 });
 
 test("palette toggles the saved autostart setting", async () => {
   const { view, events } = webView();
-  assert.match(await palette(view, "start phone inbox with"), /Start phone inbox with dashboard: Off/);
+  assert.match(await palette(view, "start web app with"), /Start web app with dashboard: Off/);
   assert.deepEqual(events, ["autostart:true"]);
-  assert.match(frame(view), /start phone inbox with dashboard · On/);
+  assert.match(frame(view), /start web app with dashboard · On/);
 });
 
 test("the toggle works with no session to select", async () => {
   const { view, events } = webView({ sessions: [] });
-  await palette(view, "phone inbox");
+  await palette(view, "web app");
   assert.deepEqual(events, ["start"]);
 });
 
@@ -110,7 +110,7 @@ const settle = () => new Promise((done) => setImmediate(done));
 const QR_SGR = "\u001b[38;2;0;0;0;48;2;255;255;255m";
 
 async function openDialog(view: SessionsView, width = 100): Promise<string[]> {
-  await palette(view, "phone inbox address");
+  await palette(view, "web app address");
   await settle();
   return view.render(width);
 }
@@ -120,7 +120,7 @@ test("the address dialog shows a published address with a black-on-white QR code
   const { view } = webView({ ports: [4747], copies });
   const lines = await openDialog(view);
   const text = stripAnsi(lines.join("\n"));
-  assert.match(text, /Phone inbox/u);
+  assert.match(text, /Web app/u);
   assert.match(text, /https:\/\/rpotec-mini\.taila4d4da\.ts\.net/u);
   assert.match(text, /Scan with the phone camera\./u);
   // Version 3 plus the quiet zone: 37 columns, 19 lines.
@@ -180,7 +180,7 @@ test("o opens the exact address once, reports the result in the dialog, and Esc 
   assert.match(frame(view), /Opened in browser/u);
   assert.match(frame(view), /o Open in browser · Esc Close/u);
   view.handleInput("\u001b");
-  assert.doesNotMatch(frame(view), /Phone inbox\n/u);
+  assert.doesNotMatch(frame(view), /Web app\n/u);
   assert.doesNotMatch(frame(view), /Scan with the phone camera/u);
 });
 
@@ -208,7 +208,7 @@ test("a browser result after the dialog closed changes nothing", async () => {
   view.handleInput("\u001b");
   finish();
   await settle();
-  assert.doesNotMatch(frame(view), /Opened in browser|Phone inbox\b.*\n.*https/su);
+  assert.doesNotMatch(frame(view), /Opened in browser|Web app\b.*\n.*https/su);
 });
 
 test("without a browser action the footer offers no o, and dashboard keys are consumed", async () => {
@@ -222,10 +222,10 @@ test("without a browser action the footer offers no o, and dashboard keys are co
 
 test("the address entry appears only while a server runs, and a vanished server reports off", async () => {
   const off = webView();
-  assert.doesNotMatch(await palette(off.view, "phone inbox address"), /Phone inbox address/u);
+  assert.doesNotMatch(await palette(off.view, "web app address"), /Web app address/u);
   const gone = webView({ ports: [4747], address: async () => undefined });
   await openDialog(gone.view);
-  assert.match(frame(gone.view), /phone inbox off/u);
+  assert.match(frame(gone.view), /web app off/u);
   assert.doesNotMatch(frame(gone.view), /Scan with/u);
 });
 
@@ -235,7 +235,7 @@ test("a lookup that finishes after another dialog opened neither copies nor repl
   const { view } = webView({ ports: [4747], copies, address: () => new Promise((done) => { finish = done; }) });
   view.render(100);
   view.handleInput(":");
-  for (const char of "phone inbox address") view.handleInput(char);
+  for (const char of "web app address") view.handleInput(char);
   view.handleInput("\r");
   await settle();
   // In-session Alt+R hands the dashboard a Rename while the lookup still runs.
@@ -253,8 +253,8 @@ test("Esc during the lookup, or another dialog opened and closed meanwhile, disc
     const copies: string[] = [];
     let finish!: (value: { address: string; published: boolean; port: number }) => void;
     const { view } = webView({ ports: [4747], copies, address: () => new Promise((done) => { finish = done; }) });
-    await palette(view, "phone inbox address");
-    assert.match(frame(view), /Reading the phone inbox address/u, interrupt);
+    await palette(view, "web app address");
+    assert.match(frame(view), /Reading the web app address/u, interrupt);
     if (interrupt === "escape") view.handleInput("\u001b");
     else {
       assert.ok(view.openRenameForTmuxSession(row.tmuxSession));
@@ -263,7 +263,7 @@ test("Esc during the lookup, or another dialog opened and closed meanwhile, disc
     finish({ address: PUBLISHED, published: true, port: 4747 });
     await settle();
     assert.deepEqual(copies, [], interrupt);
-    assert.doesNotMatch(frame(view), /Phone inbox\b|Scan with the phone camera/u, interrupt);
+    assert.doesNotMatch(frame(view), /Web app\b|Scan with the phone camera/u, interrupt);
   }
 });
 

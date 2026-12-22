@@ -3,6 +3,7 @@
 ## Product Boundaries
 
 - Keep Hub Pi-native and small: Pi is the agent runtime, tmux is the durable process substrate, and Agent Deck architecture stays out unless explicitly requested.
+- The terminal dashboard and the web app (`pi-hub web`) are siblings. They share features, philosophy and aesthetic, and each differs only where that makes it better for its medium. Consider both surfaces in every user-facing change; never treat the web as secondary. See **Two sibling surfaces** in `CONTEXT.md`.
 - Groups and lifecycle buckets are dashboard labels, not first-class records/projects. Custom dashboard shortcuts stay config-driven Pi text sends, not shell commands, macros, or event systems.
 
 ## Names and State Paths

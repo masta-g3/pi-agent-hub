@@ -68,7 +68,7 @@ const STARTUP_HEARTBEAT_DELAYS_MS = [250, 1_000, 3_000];
 const SETTLED_HEARTBEAT_DELAYS_MS = [1_000, 3_000, 6_000];
 const COMMAND_INTERVAL_MS = 1_000;
 const FORK_COMPACT_INSTRUCTIONS = "This session branches from the prior conversation. Another agent will continue that prior work. Preserve product decisions and unresolved context from the discussion that code and docs cannot show. Stop pursuing the prior task and wait for a new task from the user, which may be related or unrelated.";
-/** Runs Pi's reload for a `/reload` sent from the dashboard or the phone inbox. */
+/** Runs Pi's reload for a `/reload` sent from the dashboard or the web app. */
 const RELOAD_COMMAND = "hub-reload";
 const FORK_RESET_TIMEOUT_MS = 5_000;
 const FORK_RESET_POLL_MS = 50;

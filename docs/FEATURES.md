@@ -396,7 +396,7 @@ A phone and a desktop can attach to the same dashboard. tmux sizes the shared wi
 
 ### Web app
 
-`pi-hub web` serves a web app for phone, tablet, and desktop browsers. The dashboard calls it **Phone inbox**. See [Web app](WEB.md) for the page and [Web app setup](CONFIG.md#web-app) to publish it.
+`pi-hub web` serves a web app for phone, tablet, and desktop browsers. See [Web app](WEB.md) for the page and [Web app setup](CONFIG.md#web-app) to publish it.
 
 ## Return shortcuts
 

@@ -60,7 +60,7 @@ export interface PanelViewport { pageSize: number; maxOffset: number; fallback?:
 
 export interface SessionsLayout {
   usageHit?: { row: number; x: number; width: number };
-  /** The header's `web` signal, shown while the phone inbox runs. */
+  /** The header's `web` signal, shown while the web app runs. */
   webHit?: { row: number; x: number; width: number };
   panelViewport?: PanelViewport;
   cardCommandHits: CardCommandHit[];
@@ -720,7 +720,7 @@ const WEB_GAP_WIDTH = displayWidth(WEB_GAP);
 
 /**
  * The brand is the header's lowest priority: it shows only when mode, signals and quota leave room.
- * The phone inbox's `web` is fitted last, into whatever gap remains, so it never shortens anything else.
+ * The web app's `web` is fitted last, into whatever gap remains, so it never shortens anything else.
  */
 function headerWithQuota(mode: string, right: string, model: RenderModel, width: number, styles: LayoutStyles): HeaderSummary {
   const brandWidth = displayWidth(BRAND) + 2;

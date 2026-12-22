@@ -2185,7 +2185,7 @@ export class SessionsView implements Component {
    */
   private openPhoneInbox() {
     const web = this.actions.webInbox;
-    if (!web) { this.message = "phone inbox unavailable"; return; }
+    if (!web) { this.message = "web app unavailable"; return; }
     const loading: PhoneInboxDialog = { kind: "phoneInbox", loading: true };
     this.openDialog(() => loading);
     const settle = (apply: () => void) => {
@@ -2194,7 +2194,7 @@ export class SessionsView implements Component {
       this.actions.requestRender?.();
     };
     web.address().then((found) => settle(() => {
-      if (!found) { this.dialog = undefined; this.flashMessage("phone inbox off"); return; }
+      if (!found) { this.dialog = undefined; this.flashMessage("web app off"); return; }
       this.actions.copy?.(found.address);
       this.dialog = { kind: "phoneInbox", ...found };
     }), (error: unknown) => settle(() => { this.dialog = undefined; this.message = errorMessage(error); }));
@@ -2203,24 +2203,24 @@ export class SessionsView implements Component {
   /** The palette drops a start or stop entry whose state changed before Enter, so neither reverses what the user saw. */
   private startWebInbox() {
     const web = this.actions.webInbox;
-    if (!web) { this.message = "phone inbox unavailable"; return; }
-    this.runAction(() => web.start(), "starting phone inbox...", (status) => this.flashMessage(`phone inbox on 127.0.0.1:${(status as { port: number }).port}`));
+    if (!web) { this.message = "web app unavailable"; return; }
+    this.runAction(() => web.start(), "starting web app...", (status) => this.flashMessage(`web app on 127.0.0.1:${(status as { port: number }).port}`));
   }
 
   private stopWebInbox() {
     const web = this.actions.webInbox;
-    if (!web) { this.message = "phone inbox unavailable"; return; }
-    this.runAction(() => web.stop(), "stopping phone inbox...", (stopped) => this.flashMessage(stopped ? "phone inbox off" : "phone inbox already off"));
+    if (!web) { this.message = "web app unavailable"; return; }
+    this.runAction(() => web.stop(), "stopping web app...", (stopped) => this.flashMessage(stopped ? "web app off" : "web app already off"));
   }
 
   private toggleWebAutostart() {
     const web = this.actions.webInbox;
-    if (!web) { this.message = "phone inbox unavailable"; return; }
+    if (!web) { this.message = "web app unavailable"; return; }
     const next = !web.autostart();
     this.runAction(
       () => web.setAutostart(next),
-      "saving phone inbox autostart...",
-      () => this.flashMessage(`start phone inbox with dashboard ${glyphs.pendingStep} ${next ? "On" : "Off"}`),
+      "saving web app autostart...",
+      () => this.flashMessage(`start web app with dashboard ${glyphs.pendingStep} ${next ? "On" : "Off"}`),
     );
   }
 

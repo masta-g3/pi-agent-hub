@@ -51,7 +51,7 @@ export async function startWebInbox(deps: WaitOptions & {
     env: { ...dashboardEnv(env), PI_CODING_AGENT_DIR: agentDir(env), [STATE_ENV]: sessionsStateDir(env) },
   }, exec);
   const started = await poll(async () => (await read())[0], deps);
-  if (!started) throw new Error(`phone inbox did not start; check tmux attach -t ${WEB_TMUX_SESSION}, or run ${manual}`);
+  if (!started) throw new Error(`web app did not start; check tmux attach -t ${WEB_TMUX_SESSION}, or run ${manual}`);
   return started;
 }
 
@@ -80,7 +80,7 @@ export async function stopWebInbox(deps: WaitOptions & {
   // One deadline for all: they were signalled together, so they exit together.
   const exited = await poll(async () => signalled.every((pid) => !alive(pid)) || undefined, deps);
   if (!exited) for (const pid of signalled.filter(alive)) failures.push(`pid ${pid} did not exit`);
-  if (failures.length) throw new Error(`phone inbox: ${failures.join("; ")}`);
+  if (failures.length) throw new Error(`web app: ${failures.join("; ")}`);
   return running.length;
 }
 

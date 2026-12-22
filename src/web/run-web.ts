@@ -26,7 +26,7 @@ import { cleanupRetiredSessionMetadata } from "../app/state-migration.js";
 const NEW_SESSION_REPOS = 20;
 const RESUME_SETTLE_MS = 60_000;
 
-/** A headless dashboard: the same refresh and registry bookkeeping as the TUI, serving the phone inbox on loopback. */
+/** A headless dashboard: the same refresh and registry bookkeeping as the TUI, serving the web app on loopback. */
 export async function runWeb(options: { port?: number } = {}): Promise<void> {
   const port = options.port ?? DEFAULT_WEB_PORT;
   // Installed first: a signal during startup still runs the one cleanup in serveUntilShutdown().

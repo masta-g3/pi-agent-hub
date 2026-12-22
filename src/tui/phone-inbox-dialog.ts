@@ -61,9 +61,9 @@ export function renderPhoneInboxDialog(dialog: PhoneInboxDialog, width: number, 
   const tone = (token: "accent" | "muted" | "text" | "error", text: string) => theme ? styleToken(theme, token, text) : text;
   if ("loading" in dialog) {
     const footer = tone("muted", "Esc Close");
-    const rows = [tone("muted", `Reading the phone inbox address${glyphs.ellipsis}`), footer];
+    const rows = [tone("muted", `Reading the web app address${glyphs.ellipsis}`), footer];
     hits?.push(...footerHits(2 + rows.length, footer, DIALOG_CONTENT_X, innerWidth(width)));
-    return renderDialog("Phone inbox", rows, width, theme);
+    return renderDialog("Web app", rows, width, theme);
   }
   const inner = innerWidth(width);
   const qr = dialog.published && !noColor() && qrBlocks ? qrLines(dialog.address) : undefined;
@@ -91,7 +91,7 @@ export function renderPhoneInboxDialog(dialog: PhoneInboxDialog, width: number, 
   const rows = [tone("accent", truncate(dialog.address, inner)), ...middle, footer];
   // renderDialog adds the top border, title and rule above the rows.
   hits?.push(...footerHits(2 + rows.length, footer, DIALOG_CONTENT_X, inner));
-  return renderDialog("Phone inbox", rows, width, theme);
+  return renderDialog("Web app", rows, width, theme);
 }
 
 /** Consumes every key while open, like the archive chooser, so letters never reach dashboard commands. */
