@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { colorToOklch, parseColor } from "@earendil-works/pi-tui";
 import { startWebTheme, webTheme, webThemeSheet, type WebPalette } from "../src/web/theme.js";
 import { validTheme } from "./fixtures/pi-theme.js";
 
@@ -62,12 +63,38 @@ test("a light theme keeps its surfaces and has its weak colours lifted, not drop
   assert.notEqual(palette.tokens["--edge"], "#b8c68a");
 });
 
+for (const theme of [
+  {
+    name: "catppuccin-latte",
+    colors: { accent: "#1e66f5", success: "#40a02b", warning: "#df8e1d", error: "#d20f39", text: "#4c4f69", muted: "#6c6f85", border: "#acb0be", userMessageBg: "#e6e9ef", toolPendingBg: "#dce0e8" },
+    export: { pageBg: "#eff1f5", cardBg: "#e6e9ef" },
+  },
+  {
+    name: "solarized-dark",
+    colors: { accent: "#268bd2", success: "#859900", warning: "#b58900", error: "#dc322f", text: "#93a1a1", muted: "#839496", border: "#2f5a66", userMessageBg: "#073642", toolPendingBg: "#0b3c49" },
+    export: { pageBg: "#002b36", cardBg: "#073642" },
+  },
+]) {
+  test(`${theme.name}: weak inks keep their hue and most of their chroma when made readable`, () => {
+    const palette = webTheme(theme)!;
+    assertReadable(palette, theme.name);
+    for (const ink of ["accent", "success", "warning", "error"] as const) {
+      const source = colorToOklch(parseColor(theme.colors[ink]));
+      const adjusted = colorToOklch(parseColor(palette.tokens[`--${ink}`]!));
+      const delta = Math.abs(source.h - adjusted.h);
+      assert.ok(Math.min(delta, 360 - delta) <= 3, `${ink}: hue changed from ${source.h} to ${adjusted.h}`);
+      assert.ok(adjusted.c >= source.c * 0.6, `${ink}: chroma fell from ${source.c} to ${adjusted.c}`);
+    }
+  });
+}
+
 test("surfaces that do not separate and a weak state colour are adjusted", () => {
   const flat = { ...CITRUS_DARK, vars: { ...CITRUS_DARK.vars, red: "#8a4a44" }, colors: { ...CITRUS_DARK.colors, toolPendingBg: "panel" }, export: { pageBg: "#172016", cardBg: "#172016" } };
   assert.ok(contrast("#8a4a44", "#172016") < 4.5);
   const palette = webTheme(flat)!;
   assert.notEqual(palette.tokens["--band"], palette.tokens["--page"]);
   assert.notEqual(palette.tokens["--error"], "#8a4a44");
+  assert.equal(palette.tokens["--success"], flat.vars.green.toLowerCase(), "the already readable green stays unchanged");
   assertReadable(palette, "flat");
 });
 
