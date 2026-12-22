@@ -1,0 +1,67 @@
+# Web polish epic
+
+**Goal:** The web app looks and moves like a commercial app that people pay for, and still reads as the sibling of the terminal dashboard.
+
+## Acceptance criteria
+
+- The maintainer approves the visual changes from before/after mockups in a real theme, and the shipped screens match them.
+- The same matched screens win a blind before/after comparison at phone and desktop sizes, or each exception is fixed or listed.
+- Every root cause accepted from the flow study is fixed, and a repeat run of the affected flows no longer reports it.
+- The existing browser checks (touch size, contrast, sideways scroll, theme sync) pass.
+
+## Decisions (maintainer, 2026-12-22)
+
+- Fixed: the bundled terminal font, theme sync with the terminal, the overall feel.
+- Free to change: layout, spacing, alignment, panels, headers, rows and components. The study also explores a new look within those limits, so the mockups show a rework and a bolder option.
+- Visuals first, light UX, no new features, except fixes for the known friction below. Other feature ideas go to the closing review or to their own tickets.
+- Phone and desktop count equally: draw both before approval.
+- Approve mockups first, then build only the approved groups.
+- The flow study runs after the stage 1 fixes land.
+- Findings must name the underlying cause and the screens it affects. A problem seen in one scenario only is not a design rule.
+- The December web research and the web-quiet decisions are input, not limits. Say so when a proposal reverses one.
+
+## Test seams
+
+- The browser checks and their screenshot runs over the fixed fleet.
+- A disposable Hub with real Pi sessions for simulated users; never the live Hub.
+- The blind before/after judging method in the development guide.
+
+## Tickets
+
+- `web-polish-001` Static UI study: works when ranked visual gaps, their causes and before/after mockups for phone and desktop are ready for approval.
+- `web-polish-002` Flow study: works when GPT Terra testers have run varied micro flows with visual capture, and their reports are merged into root causes and an improvement plan. Blocked by 001, its fix tickets and 004.
+- `web-polish-003` Commercial gap review: works when the largest remaining gaps to a paid app are ranked as proposals. Blocked by 002 and its fix tickets.
+- `web-polish-004` Live activity: works when live notes and tool calls stay in view without jumps, and the overview shows the live call. Takes known friction 3 and the first cause of 2; runs first.
+
+## Known friction (input to 002)
+
+Reported by the maintainer on 2026-12-22. Examples of what the study looks for, not its full scope. Testers must not be told about them, so an independent report counts as confirmation.
+
+1. **The overview lacks your last prompt.** It shows the agent's latest message but not the directive it answers. While the agent works on a new prompt the overview has no message at all, because the old answer is dropped. Check how often the prompt only repeats the ticket or goal, how to shorten long prompts and skill commands, and whether the terminal card needs it too.
+2. **Live activity looks stuck or skips steps.** Causes read from the code, not yet reproduced:
+   - The overview moves the live tool call into the folded Details when the session reports a "Doing" label. The terminal card shows both. The label changes rarely, and 27 of 37 live sessions carried one, some of them out of date.
+   - Every surface samples only the latest tool call: the agent publishes at most every 750 ms and the Hub reads once a second. Shorter calls never show as live. The published list of recent calls could fill the gap, without faster polling.
+   - The agent's thoughts are never sent. "Thinking" is a fixed word, and the note under it changes only when the agent writes a new one.
+
+   - In the conversation, Pi's bridge names only the first 30 calls after each note and then counts the rest, so an open list stops naming new calls during a long run without notes (found in 004).
+
+   Reproduce with a scripted agent that runs fast, slow and parallel calls. Compare calls run with calls shown in the web overview, web conversation, terminal card and Pi itself. Record delay, requests and CPU before and after any change. Do not fix it by polling faster without that evidence.
+3. **The conversation jumps, or new activity lands off screen, while the agent works.** Reproduced on 2026-12-22 with the browser check fixture at phone and desktop sizes, reading a running turn:
+   - Opening the tool list turns off following, even at the end of the page. Every later note and tool call then lands below the screen, behind the "New messages" key.
+   - The newest note replaces the one before it. When a short note replaces a long one, the page shrinks and moved about 800 px up in one step under the reader. The next long note moves it again.
+   - A note taller than the screen also turns off following, so the next long note is not followed.
+
+   Plain following works: with the list closed and notes that fit the screen, new text stayed visible in every run.
+
+   Wanted: live text stays in view in a stable place as it is replaced, an open tool list keeps following until the reader scrolls away, and a reader who has scrolled away is never moved. Check the smoothness of the change too, not only the final position.
+
+## Not yet specified
+
+- Stage 1 fix tickets: registered from the groups approved in 001, then added as blockers of 002.
+- Stage 2 fix tickets: registered from the plan approved in 002, then added as blockers of 003.
+
+## Out of scope
+
+- The web theme picker: a feature, tracked on its own in the `web` epic.
+- Refinement ideas handled in other sessions, such as conversation branching. Check for overlap in the web files before each build ticket.
+- Visual changes to the terminal dashboard. Note any finding that also applies there.

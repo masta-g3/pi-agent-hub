@@ -3056,3 +3056,60 @@
   - mobile-supervision-005
   plan_file: agent-work/history/20261221_mobile-supervision-006_snooze_controls.md
   completed_at: '2026-12-21'
+- id: web-polish-001
+  status: pending
+  title: Static UI study
+  subtitle: Ranked visual gaps with approved mockups
+  description: Compare every web screen with top commercial apps, name the causes
+    of the unpolished look, and present before/after mockups for phone and desktop
+    for approval.
+  priority: 1
+  created_at: '2026-12-22'
+  references:
+  - agent-work/plans/web-polish-000.md
+- id: web-polish-002
+  status: pending
+  title: Flow study
+  subtitle: Simulated users expose unpolished web flows
+  description: GPT Terra testers run varied micro flows and capture friction, jumps
+    and rough transitions; reports merge into root causes and an improvement plan.
+  priority: 2
+  created_at: '2026-12-22'
+  depends_on:
+  - web-polish-001
+  - web-polish-004
+  references:
+  - agent-work/plans/web-polish-000.md
+- id: web-polish-003
+  status: pending
+  title: Commercial gap review
+  subtitle: Rank what a paid app adds
+  description: After the visual and flow fixes land, propose the largest remaining
+    gaps between the web app and a commercial app people pay for.
+  priority: 3
+  created_at: '2026-12-22'
+  depends_on:
+  - web-polish-002
+  references:
+  - agent-work/plans/web-polish-000.md
+- id: web-038
+  status: pending
+  title: Web theme picker
+  subtitle: Preview and choose themes in browser
+  description: Choose the Pi theme from the web app with a live preview; the choice
+    saves to the same setting as the terminal picker, so both stay in sync.
+  priority: 2
+  created_at: '2026-12-22'
+- id: web-polish-004
+  status: done
+  title: Live activity
+  subtitle: Live work stays visible and steady
+  description: While an agent works, the web conversation keeps new notes and tool
+    calls in view without jumps, and the overview shows the live tool call beside
+    the Doing label.
+  priority: 1
+  created_at: '2026-12-22'
+  references:
+  - agent-work/plans/web-polish-000.md
+  plan_file: agent-work/history/20261222_web-polish-004_live_activity.md
+  completed_at: '2026-12-22'
