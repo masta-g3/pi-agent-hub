@@ -3065,6 +3065,8 @@
     for approval.
   priority: 1
   created_at: '2026-12-22'
+  depends_on:
+  - web-polish-005
   references:
   - agent-work/plans/web-polish-000.md
 - id: web-polish-002
@@ -3113,3 +3115,14 @@
   - agent-work/plans/web-polish-000.md
   plan_file: agent-work/history/20261222_web-polish-004_live_activity.md
   completed_at: '2026-12-22'
+- id: web-polish-005
+  status: pending
+  title: Theme colours
+  subtitle: State colours keep hue in themes
+  description: On the web, green, amber, red and accent keep the hue of the Pi theme
+    while still passing the text contrast limits, in every installed light and dark
+    theme.
+  priority: 1
+  created_at: '2026-12-22'
+  references:
+  - agent-work/plans/web-polish-000.md

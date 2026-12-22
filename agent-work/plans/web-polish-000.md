@@ -17,6 +17,12 @@
 - Phone and desktop count equally: draw both before approval.
 - Approve mockups first, then build only the approved groups.
 - The flow study runs after the stage 1 fixes land.
+- Fix the lost state colours first (005), so the before images start from the right colours.
+- Compare the same six scenes before and after: crowded Inbox, passive request preview, opened question, running conversation, sparse summary, dialog. Use the maintainer's theme, catppuccin-latte, plus one dark theme.
+- "Rework" aligns everything to one reading column. "Bolder" changes the structure: one continuous header, an explicit decision area and an anchored side panel. Both show the same content and features.
+- Commercial references: public images, and empty new chats in the installed Claude and ChatGPT apps, cropped. Keep these images out of Git.
+- The run stops for the maintainer twice: at the mockup groups, and at the flow fix plan. Only the maintainer merges the PR.
+- Ticket workers run on gpt-6.3-astra; an independent astra challenges the main design decisions.
 - Findings must name the underlying cause and the screens it affects. A problem seen in one scenario only is not a design rule.
 - The December web research and the web-quiet decisions are input, not limits. Say so when a proposal reverses one.
 
@@ -28,10 +34,11 @@
 
 ## Tickets
 
-- `web-polish-001` Static UI study: works when ranked visual gaps, their causes and before/after mockups for phone and desktop are ready for approval.
+- `web-polish-001` Static UI study: works when ranked visual gaps, their causes and before/after mockups for phone and desktop are ready for approval. Blocked by 005.
 - `web-polish-002` Flow study: works when GPT Terra testers have run varied micro flows with visual capture, and their reports are merged into root causes and an improvement plan. Blocked by 001, its fix tickets and 004.
 - `web-polish-003` Commercial gap review: works when the largest remaining gaps to a paid app are ranked as proposals. Blocked by 002 and its fix tickets.
-- `web-polish-004` Live activity: works when live notes and tool calls stay in view without jumps, and the overview shows the live call. Takes known friction 3 and the first cause of 2; runs first.
+- `web-polish-004` Live activity: works when live notes and tool calls stay in view without jumps, and the overview shows the live call. Takes known friction 3 and the first cause of 2. Done.
+- `web-polish-005` Theme colours: works when state colours keep the theme's hue and still pass contrast in every installed theme.
 
 ## Known friction (input to 002)
 
