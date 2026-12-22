@@ -68,6 +68,7 @@ Use this section while developing. Move entries into a versioned section before 
 - Keep pin and return keys working after a full-screen open and across several tmux clients.
 - A fork whose launch fails leaves no row or workspace behind.
 - Web app: while the agent works, new notes and tool calls stay in view without the page jumping, also with the tool list open, and the overview shows the live tool call beside **Doing**.
+- Web app: status labels and controls keep your Pi theme's colours instead of fading to grey when Hub adjusts contrast.
 - Keep fresh attention requests visible after earlier requests were acknowledged. The dashboard, row order and web app now agree on which requests are unread.
 - Stop losing registry rows when Hub and `pi-tmux-subagents` write at once: both lock `registry.lock` again. A lock left by a crashed Hub process no longer blocks writes, a failing refresh shows `Refresh failed: …` in the dashboard, and an unreadable `registry.json` names itself and its `registry.json.prev` copy. After upgrading, restart every dashboard and `pi-hub web`.
 
