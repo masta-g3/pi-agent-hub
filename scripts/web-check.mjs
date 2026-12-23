@@ -358,7 +358,7 @@ const check = (name, fn) => checks.push({ name, fn });
 const reply = (page) => page.getByLabel("Reply");
 const sends = () => world.calls.filter((call) => call.startsWith("send:"));
 const palette = (page) => page.locator("dialog[open] .palette");
-const palField = (page) => page.getByLabel("Find a session, action or filter");
+const palField = (page) => page.locator("dialog[open] .pal-input");
 const palItem = (page, name) => palette(page).getByRole("option", { name, exact: typeof name === "string" });
 /** Apply typed text as a filter chip, as Enter on the palette's "Filter sessions by" row does, and close the palette. */
 async function searchFor(page, text) {
@@ -1408,12 +1408,14 @@ check("after Mark read the next request opens, with the receipt and Undo bound t
   // Undo acts on the first session and does not navigate back.
   await receipt.getByRole("button", { name: "Undo" }).click();
   await assertSoon(() => assert.ok(world.calls.includes("undo:Marked read")));
+  // It says plainly what was reversed.
+  await page.locator(".dock .receipt", { hasText: "Session a · Mark read undone" }).waitFor();
   await page.waitForTimeout(300);
   assert.equal(await hashOf(page), "#/preview/b");
   // The last request: Mark read stays on the page.
   change(() => { world.sessions = world.sessions.filter((row) => row.id === "b"); });
   await page.locator(".block").getByRole("button", { name: "Mark read" }).click();
-  // The new receipt, not the "Undone · Marked read" one that can still be on screen.
+  // The new receipt, not the "Mark read undone" one that can still be on screen.
   await page.locator(".dock .receipt", { hasText: /^Marked read/u }).waitFor();
   await page.waitForTimeout(300);
   assert.equal(await hashOf(page), "#/preview/b");
@@ -1613,6 +1615,78 @@ check("a session the reader picked stays after Mark read or an answer and shows 
     assert.equal(await hashOf(page), "#/preview/c", `${at}: the last request stays`);
     assert.deepEqual(world.opens, [], `${at}: advancing records no open`);
   }
+});
+
+check("a preview that stays after an answer or Mark read keeps its content, never shows Loading or the answered form, and starts with no empty rule", async (page) => {
+  /** Every state of the preview body from now on, as its parts' classes. */
+  const watch = () => page.evaluate(() => {
+    window.hubFrames = [];
+    const snap = () => { const body = document.querySelector("#app .preview-body"); if (body) window.hubFrames.push([...body.children].map((el) => `${el.className}${el.classList.contains("notice") ? `:${el.textContent}` : ""}`).join("|")); };
+    new MutationObserver(snap).observe(document.querySelector("#app"), { subtree: true, childList: true });
+  });
+  const frames = () => page.evaluate(() => window.hubFrames);
+  const firstRule = () => page.evaluate(() => getComputedStyle(document.querySelector("#app .preview-body").firstElementChild).borderTopWidth);
+  for (const viewport of [VIEWPORT, { width: 1440, height: 900 }]) {
+    await page.setViewportSize(viewport);
+    reset(QUEUE());
+    world.undoable = true;
+    await open(page);
+    await rowOf(page, "Second").locator(".row-main").click();
+    await page.waitForURL(/#\/preview\/b$/u);
+    await markReadKey(page).waitFor();
+    await watch();
+    await markReadKey(page).click();
+    await page.locator("#app .receipt", { hasText: /^Marked read/u }).waitFor();
+    await page.waitForTimeout(500);
+    assert.deepEqual((await frames()).filter((frame) => !frame.includes("preview-headline")), [], `${viewport.width} Mark read`);
+    reset([ASK("q", "Asker", { lastActivityAt: 40 }), ...QUEUE()]);
+    world.undoable = true;
+    world.pending.set("q", [QUESTION]);
+    await open(page);
+    await rowOf(page, "Asker").getByRole("button", { name: "Answer Asker" }).click();
+    await page.waitForURL(/#\/preview\/q$/u);
+    await page.locator("#app .qform").getByRole("radio", { name: /Bubbles/u }).check();
+    await watch();
+    await page.locator("#app").getByRole("button", { name: "Send answer" }).click();
+    await page.locator("#app .receipt", { hasText: /^Accepted · Bubbles · /u }).waitFor();
+    await page.waitForTimeout(500);
+    const seen = await frames();
+    assert.ok(seen.length && seen.every((frame) => frame.includes("block") && !frame.includes("Loading")), `${viewport.width} answer: ${seen.join(" / ")}`);
+    assert.equal(await page.locator("#app .qform").count(), 0);
+    assert.equal(await firstRule(), "0px", `${viewport.width}: the band already rules off the top`);
+  }
+  // A preview whose first part is the summary does not rule it off from the band.
+  reset([session("z", { title: "Plain", status: "idle" })]);
+  await open(page, "/#/preview/z");
+  await page.locator("#app .preview-summary").waitFor();
+  assert.equal(await firstRule(), "0px");
+});
+
+check("Markdown list numbers and bullets start at the text column's edge on a phone, and wrapped lines hang under the text", async (page) => {
+  reset([session("m", { title: "Lists" })]);
+  say("m", "user", "Show lists");
+  say("m", "assistant", `Steps:\n\n${Array.from({ length: 10 }, (_, index) => `${index + 1}. Step ${index + 1}${index === 1 ? " with a long tail that wraps onto another line on a phone" : ""}`).join("\n")}\n\nThen:\n\n- A bullet\n  - A nested one\n\nPlain paragraph after.`);
+  await open(page, "/#/s/m");
+  await page.getByText("Plain paragraph after.").waitFor();
+  const read = await page.evaluate(() => {
+    const md = [...document.querySelectorAll(".turn.is-assistant .md")].at(-1);
+    const edge = [...md.querySelectorAll(":scope > p")].at(-1).getBoundingClientRect().left;
+    const items = [...md.querySelectorAll(":scope > :is(ol, ul) > li")].map((li) => {
+      const text = document.createRange();
+      text.selectNodeContents(li.firstChild);
+      const lines = [...text.getClientRects()].map((rect) => Math.round(rect.left));
+      return { marker: Math.round(li.getBoundingClientRect().left - edge), lines: [...new Set(lines)] };
+    });
+    const nested = md.querySelector("li li").getBoundingClientRect().left - md.querySelector("li").getBoundingClientRect().left;
+    return { items, nested, scroll: document.documentElement.scrollWidth - innerWidth };
+  });
+  assert.ok(read.items.every((item) => item.marker === 0), JSON.stringify(read.items));
+  // Each item's lines, wrapped ones included, start at one place right of its marker, the same for 1 and 10.
+  const ordered = read.items.slice(0, 10);
+  assert.equal(new Set(ordered.flatMap((item) => item.lines)).size, 1, JSON.stringify(ordered));
+  assert.ok(ordered[1].lines.length === 1 && ordered[0].lines[0] > 0);
+  assert.ok(read.nested > 0, "a nested list keeps its indent");
+  assert.equal(read.scroll, 0);
 });
 
 check("five requests in a row from Next request take one action each, and ] does the same", async (page) => {
@@ -6188,7 +6262,7 @@ check("the direct keys R g r f F d z run the same entries and do nothing while t
     await wide.keyboard.press("Escape");
     await palette(wide).waitFor({ state: "detached" });
     await wide.keyboard.press("z");
-    await wide.locator(".dock").getByText("Undone · Backlog").waitFor();
+    await wide.locator(".dock").getByText("Backlog undone", { exact: true }).waitFor();
     assert.equal(world.calls.at(-1), "undo:Backlog");
     assert.equal(world.sessions[0].bucket, undefined);
     // z after the server's token lifetime sends nothing.
@@ -6225,7 +6299,7 @@ check("Undo restores an archived session from its receipt, whose Undo key is gon
   const undo = page.locator(".dock .receipt").getByRole("button", { name: "Undo" });
   await page.locator(".dock").getByText("Archived · Done · Undo").waitFor();
   await press(page, undo);
-  await page.locator(".dock").getByText("Undone · Archived · Done").waitFor();
+  await page.locator(".dock").getByText("Archive undone", { exact: true }).waitFor();
   assert.equal(world.calls.at(-1), "undo:Archived · Done");
   assert.equal(world.sessions.find((row) => row.id === "a").bucket, undefined);
   // A second change offers Undo again, for eight seconds only.
@@ -10368,6 +10442,8 @@ check("find: typing in an open conversation lists its loaded prompts above the f
   const opens = world.opens.length;
   const reads = promptReads();
   await page.locator(".chat-band").getByRole("button", { name: "Search" }).click();
+  // The field names what it finds here: your prompts too.
+  assert.deepEqual(await palField(page).evaluate((el) => [el.placeholder, el.getAttribute("aria-label")]), ["Prompt, session or action", "Find a prompt, session or action"]);
   await palField(page).fill("backup");
   await promptsHead(page).waitFor();
   assert.equal(await promptsHead(page).textContent(), "Your prompts in Docs refresh");
@@ -10460,6 +10536,7 @@ check("find: Enter keeps a matching session or action, an empty page and a previ
   for (const path of ["/#/preview/a", "/"]) {
     await open(page, path);
     await page.getByRole("button", { name: "Search" }).first().click();
+    assert.deepEqual(await palField(page).evaluate((el) => [el.placeholder, el.getAttribute("aria-label")]), ["Session, action or filter", "Find a session, action or filter"], path);
     await palField(page).fill("leak");
     await palette(page).locator(".pal-item", { hasText: "Filter sessions by" }).waitFor();
     assert.equal(await promptsHead(page).count(), 0, path);

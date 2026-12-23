@@ -180,7 +180,20 @@ export function story(f, goal, theme) {
       f.publish();
     },
     stop(id) { retire(id,'idle'); message(id,'Stopped at your request.'); log(id,'stopped'); f.publish(); },
-    answer(id) { w.pending.delete(id); start(id,null,false,'I applied your choices and finished the update.'); log(id,'answered'); f.publish(); },
+    answer(id,toolCallId,answers) {
+      // Pi records the answer as the tool's result, which the page shows as the reader's choice (role "answer").
+      const q = w.pending.get(id)?.find(item => item.toolCallId === toolCallId)?.params.questions;
+      if (q && answers) {
+        const details = {cancelled:false,answers:answers.map(a => ({questionIndex:a.questionIndex,question:q[a.questionIndex].question,kind:a.kind,
+          answer:a.kind==='option' ? q[a.questionIndex].options[a.optionIndex].label : a.kind==='custom' ? a.text : null,
+          ...(a.kind==='multi' ? {selected:a.optionIndices.map(i => q[a.questionIndex].options[i].label)} : {}),...(a.notes ? {notes:a.notes} : {})}))};
+        const branch = w.branches.get(id) ?? [];
+        branch.push({type:'message',id:`m${w.next += 1}`,timestamp:new Date().toISOString(),
+          message:{role:'toolResult',toolCallId,toolName:'ask_user_question',content:[{type:'text',text:'answered'}],details,isError:false}});
+        w.branches.set(id,branch);
+      }
+      w.pending.delete(id); start(id,null,false,'I applied your choices and finished the update.'); log(id,'answered'); f.publish();
+    },
     model(id,choice) { change(() => patch(id,{model:{provider:choice.provider,id:choice.model,thinking:choice.thinking}})); },
     create({cwd,group}) {
       const id = `fresh${++serial}`;

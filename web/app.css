@@ -650,9 +650,15 @@ details > summary { min-height: var(--tap); display: flex; align-items: center; 
 .md h2 { font-size: var(--t-prose); font-weight: 700; }
 .md h3, .md h4, .md h5, .md h6 { font-size: var(--t-prose); font-weight: 600; color: var(--muted); }
 .md :is(h1, h2, h3, h4, h5, h6):not(:first-child) { margin-top: var(--s2); }
-.md ul, .md ol { padding-left: 1.25em; display: flex; flex-direction: column; gap: var(--s1); }
-.md ul { list-style: disc; }
-.md ol { list-style: decimal; }
+/* Markers start at the text column's left edge, as the paragraphs do; wrapped lines hang under the item's text. */
+.md ul, .md ol { padding-left: 0; display: flex; flex-direction: column; gap: var(--s1); list-style: none; }
+.md li { position: relative; padding-left: 1.25em; }
+/* Room for two digits, the dot and a space; a list past 99 shows its number over the gap. */
+.md ol > li { padding-left: 4ch; }
+.md li::before { position: absolute; left: 0; }
+.md ul > li::before { content: "•"; }
+/* `list-item` is the built-in counter, so an `<ol start>` keeps its first number. */
+.md ol > li::before { content: counter(list-item) "."; font-variant-numeric: tabular-nums; }
 .md li > :is(ul, ol, .md-code, .md-table, p, blockquote) { margin-top: var(--s1); }
 .md a { color: var(--accent); text-decoration: underline; text-underline-offset: 2px; }
 .md code { font-family: var(--mono); font-size: 0.87em; background: var(--code); padding: 1px var(--s1); border-radius: var(--r-cap); }
@@ -1022,6 +1028,8 @@ body.split .back { display: none; }
 .preview-headline { font-size: var(--t-outcome); line-height: 1.25; text-wrap: balance; color: var(--ink); }
 .preview-body > section.preview-message, .preview-summary { display: flex; flex-direction: column; gap: var(--s2); padding-top: var(--s3); border-top: var(--hairline) solid var(--rule); }
 .preview-body > details { border-top: var(--hairline) solid var(--rule); min-width: 0; }
+/* A rule only parts a section from what is above it: the band already rules off the top. */
+.preview-body > :is(section.preview-message, .preview-summary, details):first-child { padding-top: 0; border-top: 0; }
 .preview-body > details > summary { display: list-item; font-size: var(--t-sm); line-height: var(--tap); }
 .preview-body > details + details { margin-top: calc(-1 * var(--s4)); border-top: 0; }
 .preview-body > details[open] { padding-bottom: var(--s4); }

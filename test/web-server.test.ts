@@ -1098,18 +1098,19 @@ test("delete refuses a wrong title, a stale conversation, a worktree session, a 
 test("archive, backlog, restore, group and mark read answer with an undo token; a no-op change mints none", async () => {
   await withServer(async (h) => {
     const changed = (field: keyof ManagedSession, before: unknown, after: unknown): RegistryChange => ({ before: [managed({ [field]: before })], after: [managed({ [field]: after })] });
-    const cases: [string, unknown, RegistryChange, string][] = [
-      ["archive", { piSessionId: "pi-1", section: "active", closure: "done" }, changed("bucket", undefined, "archived"), "Archived · Done"],
-      ["backlog", { piSessionId: "pi-1", section: "active" }, changed("bucket", undefined, "backlog"), "Backlog"],
-      ["restore", { piSessionId: "pi-1", bucket: "backlog" }, changed("bucket", "backlog", undefined), "Active"],
-      ["group", { piSessionId: "pi-1", group: "ui" }, changed("group", "default", "ui"), "Group ui"],
-      ["read", { piSessionId: "pi-1", requestId: "req-1" }, changed("acknowledgedAt", undefined, 5), "Marked read"],
+    const cases: [string, unknown, RegistryChange, string, string][] = [
+      ["archive", { piSessionId: "pi-1", section: "active", closure: "done" }, changed("bucket", undefined, "archived"), "Archived · Done", "Archive undone"],
+      ["backlog", { piSessionId: "pi-1", section: "active" }, changed("bucket", undefined, "backlog"), "Backlog", "Backlog undone"],
+      ["restore", { piSessionId: "pi-1", bucket: "backlog" }, changed("bucket", "backlog", undefined), "Active", "Restore undone"],
+      ["group", { piSessionId: "pi-1", group: "ui" }, changed("group", "default", "ui"), "Group ui", "Move undone"],
+      ["read", { piSessionId: "pi-1", requestId: "req-1" }, changed("acknowledgedAt", undefined, 5), "Marked read", "Mark read undone"],
     ];
-    for (const [action, body, change, label] of cases) {
+    for (const [action, body, change, label, undone] of cases) {
       h.change = change;
       const answer = await (await h.post(`/api/sessions/ask/${action}`, body)).json() as any;
       assert.equal(answer.status, "accepted", action);
       assert.equal(answer.undo.label, label, action);
+      assert.equal(answer.undo.undone, undone, action);
       assert.match(answer.undo.token, /^[0-9a-f-]{36}$/u);
       h.change = { before: change.before, after: change.before };
       assert.deepEqual(await (await h.post(`/api/sessions/ask/${action}`, body)).json(), { status: "accepted" }, `${action} no-op`);

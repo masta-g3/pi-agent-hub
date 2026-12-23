@@ -41,6 +41,15 @@ The checks of both sides in `scripts/web-check.mjs` define what must still work.
 - [x] Check that editing a prompt and following a fork link set the queue flag and Back correctly.
 - [x] Correct the docs where the two sides describe the same screen.
 
+### Phase 3: Last touches
+
+From the repeated user test; approved by the parent after the execute gate.
+- [x] In an open conversation the palette field names what it finds: prompts too (placeholder and accessible name). Elsewhere unchanged. (check)
+- [x] An undo receipt says plainly what was reversed (`Archive undone`, `Move undone`, `Mark read undone`, …) for every undoable change, with no old state word alone at its end. (check)
+- [x] A preview that stays after an answer shows no empty rule, and keeps its content until the fresh read arrives, never with stale controls or the answered form. (check)
+- [x] Numbered and bulleted lists in Markdown on a phone align their markers with the text column's left edge. (check)
+- [x] The simulator records Pi's answer item after a question, so the conversation shows the reader's choice.
+
 ## Acceptance Criteria
 
 - [x] Editing an earlier prompt and moving between an original and its forks work on the web and in the terminal as on `main`. (checks from PR #49)
@@ -60,6 +69,9 @@ The checks of both sides in `scripts/web-check.mjs` define what must still work.
 - Fixed a crash (`web-nav-001` shape) in `renderDetail`: a snapshot before the route's first read read `state.readFail.text` with no detail. It made `Fork links: leaving an open edit…` fail about 1 run in 3.
 - Added a check: a fork link, a link back and a new fork from an edit each clear the queue flag, and Back leads to the list.
 - Validation: `npm test` 2383/2384 pass (one lock-timing test failed once under load, passed 3/3 alone); full web checks 422/422.
+
+- Phase 3: the palette field reads "Prompt, session or action" in an open conversation. The server now sends each undo's plain receipt (`undone`: Archive/Backlog/Restore/Move/Mark read undone) with its token; the page shows it. A preview whose request left keeps the same conversation's read until the fresh one, with no form and blocked controls; the first section under the band has no rule. Markdown list markers sit at the column edge with a hanging indent (`counter(list-item)` keeps `start`). The simulator records Pi's `ask_user_question` tool result, so "Your answer" shows; `prove.mjs` asserts it.
+- Validation after Phase 3: `npm test` 2383/2384 (one skipped), web checks 424/424, simulator `./go A prove` passed.
 
 ## Discovered Work
 

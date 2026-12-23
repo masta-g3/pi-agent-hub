@@ -366,14 +366,17 @@ export function createWebServer(deps: WebServerDeps): WebServer {
 
   /** Undo entries live in this process only, the newest few, each for a short time. */
   const undos = new Map<string, { undo: SessionUndo; expiresAt: number }>();
-  /** The accepted answer's undo token for an explicit action, when it changed a recorded field. */
-  const undoable = (kind: UndoKind, session: RuntimeSession, label: string) => (change: RegistryChange | undefined | void) => {
+  /**
+   * The accepted answer's undo token for an explicit action, when it changed a recorded field. `label` names the change;
+   * `undone` is the plain receipt once it is reversed, such as `Archive undone`, so no old state word stands alone.
+   */
+  const undoable = (kind: UndoKind, session: RuntimeSession, label: string, undone: string) => (change: RegistryChange | undefined | void) => {
     const undo = sessionUndo(kind, change || undefined, session.id, displayTitle(session), label);
     if (!undo) return {};
     const token = randomUUID();
     undos.set(token, { undo, expiresAt: now() + UNDO_TTL_MS });
     while (undos.size > UNDO_ENTRIES) undos.delete(undos.keys().next().value!);
-    return { undo: { token, label } };
+    return { undo: { token, label, undone } };
   };
   const takeUndo = (token: string) => () => {
     const entry = undos.get(token);
@@ -586,15 +589,15 @@ export function createWebServer(deps: WebServerDeps): WebServer {
         if (!section) throw new HttpError(400, "Invalid target");
         const closure = body.closure as SessionClosure | undefined;
         const label = closure ? `Archived · ${CLOSURE_WORDS[closure]}` : "Archived";
-        return write(res, () => lifecycle.archive(session.id, closure, { piSessionId: expected.piSessionId, section }), { accepted: undoable("lifecycle", session, label) });
+        return write(res, () => lifecycle.archive(session.id, closure, { piSessionId: expected.piSessionId, section }), { accepted: undoable("lifecycle", session, label, "Archive undone") });
       }
       if (action === "backlog") {
         if (section !== "active") throw new HttpError(400, "Invalid target");
-        return write(res, () => lifecycle.backlog(session.id, { piSessionId: expected.piSessionId, section }), { accepted: undoable("lifecycle", session, "Backlog") });
+        return write(res, () => lifecycle.backlog(session.id, { piSessionId: expected.piSessionId, section }), { accepted: undoable("lifecycle", session, "Backlog", "Backlog undone") });
       }
       // Restore needs the bucket it undoes, so it cannot erase a newer decision.
       if (!expected.bucket) throw new HttpError(400, "Invalid target");
-      return write(res, () => lifecycle.restore(session.id, expected), { accepted: undoable("lifecycle", session, expected.closure ? "Reopened" : "Active") });
+      return write(res, () => lifecycle.restore(session.id, expected), { accepted: undoable("lifecycle", session, expected.closure ? "Reopened" : "Active", "Restore undone") });
     }
 
     if (action === "restart" || action === "fork" || action === "rename" || action === "group" || action === "delete") {
@@ -626,7 +629,7 @@ export function createWebServer(deps: WebServerDeps): WebServer {
         const moveGroup = deps.moveGroup;
         const group = oneLine(body.group, GROUP_CHARS, "Group must be one nonblank line of at most 120 characters");
         refuse(session, "move-group");
-        return write(res, () => moveGroup(session.id, group, expected), { accepted: undoable("group", session, `Group ${group}`), definite: true });
+        return write(res, () => moveGroup(session.id, group, expected), { accepted: undoable("group", session, `Group ${group}`, "Move undone"), definite: true });
       }
       if (action === "delete" && deps.deleteSession) {
         const remove = deps.deleteSession;
@@ -653,7 +656,7 @@ export function createWebServer(deps: WebServerDeps): WebServer {
       if (session.piSessionId !== shownPi || outstandingAttention(session)?.requestId !== shownRequest) throw new HttpError(409, "Request changed; reload the page");
       refuse(session, "mark-read");
       // An explicit Mark read: it records the request shown, or none, never one inferred later.
-      return write(res, () => deps.acknowledge(session.id, shownRequest, true, { piSessionId: shownPi }), { accepted: undoable("read", session, "Marked read") });
+      return write(res, () => deps.acknowledge(session.id, shownRequest, true, { piSessionId: shownPi }), { accepted: undoable("read", session, "Marked read", "Mark read undone") });
     }
 
     if ((action === "later" || action === "wake") && deps.snooze) {

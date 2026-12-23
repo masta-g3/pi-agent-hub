@@ -926,7 +926,7 @@ function undoable(sessionId) {
   return (data) => {
     if (!data.undo) return undefined;
     dropUndo();
-    const undo = { token: data.undo.token, label: data.undo.label, sessionId, title: rows().find((row) => row.id === sessionId)?.title, until: Date.now() + UNDO_TOKEN_MS };
+    const undo = { token: data.undo.token, label: data.undo.label, undone: data.undo.undone, sessionId, title: rows().find((row) => row.id === sessionId)?.title, until: Date.now() + UNDO_TOKEN_MS };
     state.undo = undo;
     undoTimer = setTimeout(() => { fadeUndoKey(undo); render(); }, UNDO_RECEIPT_MS);
     return { kind: "accepted", text: undo.label, undo: undo.token };
@@ -947,7 +947,7 @@ async function undoLast() {
   // Not a session path: the token names the change.
   const answer = await post("/api/undo", { token: undo.token });
   state.pending.delete(undo.sessionId);
-  const receipt = answer.kind === "accepted" ? { kind: "accepted", text: `Undone · ${undo.label}` } : receiptOf(answer);
+  const receipt = answer.kind === "accepted" ? { kind: "accepted", text: undo.undone } : receiptOf(answer);
   // An undone Mark read brings the request back.
   if (answer.kind === "accepted") for (const key of state.spent) if (key.startsWith(`${undo.sessionId}:`)) state.spent.delete(key);
   state.receipts.set(undo.sessionId, receipt);
@@ -4324,7 +4324,9 @@ function paletteShell(entry) {
     onkeydown: (event) => { if (KEYED_STEPS.has(entry.step) && event.target === list) paletteKeys(event, entry); } });
   const foot = h("p", { class: "pal-foot", role: "status" });
   const input = h("input", { class: "pal-input", type: "text", autocomplete: "off", spellcheck: false, enterKeyHint: "go", role: "combobox", "aria-expanded": "true",
-    "aria-controls": "pal-list", "aria-label": "Find a session, action or filter", placeholder: "Session, action or filter",
+    // In a conversation typed text also finds its prompts, so the field says so.
+    "aria-controls": "pal-list", "aria-label": entry.prompts ? "Find a prompt, session or action" : "Find a session, action or filter",
+    placeholder: entry.prompts ? "Prompt, session or action" : "Session, action or filter",
     // In Jump to turn, typed text picks the first matching prompt; Earlier and Latest stay in the list.
     oninput: (event) => { if (!PROMPT_STEPS.has(entry.step)) entry.items = undefined; entry.text = event.target.value; entry.at = PROMPT_STEPS.has(entry.step) && entry.text.trim() ? -1 : 0; entry.reason = undefined; renderPalette(); },
     onkeydown: (event) => paletteKeys(event, entry) });
@@ -5020,11 +5022,17 @@ const wordsOf = (text) => text.toLowerCase().replace(/\s+/gu, " ").trim().replac
 const sameWords = (a, b) => Boolean(a && b) && wordsOf(a) === wordsOf(b);
 
 function syncPreview(root, session, data, { passive = false, error } = {}) {
-  if (data && paneBinding(data.session) !== paneBinding(session)) data = undefined;
+  // The same conversation and bridge whose request just left (an answer, Mark read): its text stays until the fresh read,
+  // without the request's form, and every control waits for that read. Any other change shows nothing of the old read.
+  const read = data?.session;
+  const settling = Boolean(read) && paneBinding(read) !== paneBinding(session)
+    && read.id === session.id && read.piSessionId === session.piSessionId && read.instanceId === session.instanceId;
+  if (settling) data = { ...data, interaction: data.interaction && { ...data.interaction, pending: [], settling: true } };
+  else if (data && paneBinding(read) !== paneBinding(session)) data = undefined;
   const attention = session.attention;
   const interaction = answerable(session, data);
   const card = data?.card;
-  const blocked = state.pending.has(session.id) || state.stale || !data;
+  const blocked = state.pending.has(session.id) || state.stale || !data || settling;
   const open = session.canInteract && Boolean(interaction);
   const asking = showsForm(session, interaction);
   const resting = session.status === "idle" || session.status === "waiting";
