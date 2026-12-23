@@ -3149,6 +3149,9 @@
   depends_on:
   - web-polish-002
   - web-polish-011
+  - web-polish-012
+  - web-polish-013
+  - web-polish-014
   references:
   - agent-work/plans/web-polish-000.md
 - id: web-038
@@ -3282,3 +3285,42 @@
   - agent-work/plans/web-polish-002.md
   plan_file: agent-work/history/20261223_web-polish-011_live_call_gaps.md
   completed_at: '2026-12-23'
+- id: web-polish-012
+  status: pending
+  title: Stay after answering
+  subtitle: Keep people in the chosen session
+  description: After an answer, reply or Mark read you stay in a session you picked
+    and see what was accepted; Next request still moves you through the queue.
+  priority: 2
+  created_at: '2026-12-23'
+  depends_on:
+  - web-polish-002
+  references:
+  - agent-work/plans/web-polish-000.md
+  plan_file: agent-work/plans/web-polish-012.md
+- id: web-polish-013
+  status: pending
+  title: Find your way
+  subtitle: Search prompts and name the controls
+  description: Search finds your own prompts in the open conversation, rotation keeps
+    your place, and Actions, Helpers and Board are visible by name.
+  priority: 2
+  created_at: '2026-12-23'
+  depends_on:
+  - web-polish-002
+  references:
+  - agent-work/plans/web-polish-000.md
+  plan_file: agent-work/plans/web-polish-013.md
+- id: web-polish-014
+  status: pending
+  title: Overview context
+  subtitle: Last prompt and recent tool calls
+  description: The web overview shows your last prompt when it adds something, and
+    both surfaces list the three latest finished tool calls under Now.
+  priority: 2
+  created_at: '2026-12-23'
+  depends_on:
+  - web-polish-002
+  references:
+  - agent-work/plans/web-polish-000.md
+  plan_file: agent-work/plans/web-polish-014.md

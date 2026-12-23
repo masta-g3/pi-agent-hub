@@ -28,6 +28,9 @@
 - Codex quota (maintainer, 2026-12-22): Astra builds until 10% of the week is left; then Claude Opus finishes the build tickets and the rest is kept for the Terra testers.
 - Previews have the conversation's model picker (maintainer, 2026-12-22, `c002b5b`). This replaces the line in 007 that previews have no model key. Keep it when merging.
 - Ticket workers run on gpt-6.3-astra; an independent astra challenges the main design decisions.
+- Flow fixes (maintainer, 2026-12-23): build all eight groups of the flow study, A to H, including F, which the study recommended to hold.
+- Next request is a queue and keeps advancing; a session the reader picked stays open after an answer. On the web, subagents are called Helpers.
+- Claude Opus builds 012 to 014: Codex stood at 11% of the week when they were planned.
 - Findings must name the underlying cause and the screens it affects. A problem seen in one scenario only is not a design rule.
 - The December web research and the web-quiet decisions are input, not limits. Say so when a proposal reverses one.
 
@@ -44,6 +47,9 @@
 - `web-polish-003` Commercial gap review: works when the largest remaining gaps to a paid app are ranked as proposals. Blocked by 002 and its fix tickets.
 - `web-polish-004` Live activity: works when live notes and tool calls stay in view without jumps, and the overview shows the live call. Takes known friction 3 and the first cause of 2. Done.
 - `web-polish-011` Live call gaps: works when the calls each surface misses are measured and a fix is recommended. Takes the rest of known friction 2. Its result joins the plan of 002.
+- `web-polish-012` Stay after answering: works when a session the reader picked stays open after an answer and shows what was accepted, while Next request still moves through the queue. Flow groups A and C. Blocked by 002.
+- `web-polish-013` Find your way: works when Search finds loaded prompts, rotation keeps the reader's place, and Actions, Helpers and Board are visible by name. Flow groups B, D, E and F. Blocked by 002.
+- `web-polish-014` Overview context: works when the web overview shows the last prompt and both surfaces name the three latest finished calls. Flow groups G and H. Blocked by 002.
 - `web-polish-006` Quiet navigation: works when text tones differ in every theme and the navigation matches the mockup. Group A and the shared tokens.
 - `web-polish-007` Session sheet: works when preview and conversation share one centred column and the fixed summary column is gone. Group C. Blocked by 006.
 - `web-polish-008` Inbox rows: works when rows match the mockup and keep order, folding and title fitting. Group B. Blocked by 006.
@@ -75,7 +81,7 @@ Reported by the maintainer on 2026-12-22. Examples of what the study looks for, 
 
 ## Not yet specified
 
-- Stage 2 fix tickets: registered from the plan approved in 002, then added as blockers of 003.
+- Nothing open.
 
 ## Out of scope
 
@@ -86,6 +92,6 @@ Reported by the maintainer on 2026-12-22. Examples of what the study looks for, 
 ## Run state (parent orchestrator, 2026-12-23 01:25)
 
 - Merged into web-polish-integration: 001, 004 to 011, `main` with PR #48 (historical forks), and two commits from the maintainer's preview session (`c002b5b` model picker, `273609c` stalled steps). Draft PR #47 is open and mergeable. Last full checks: 2,314 unit tests; 343 browser checks before 011 (no product code since).
-- 002: Phases 1 to 4 are built in its worktree, not committed. 12 GPT Terra testers, 72 goals. The page `agent-work/decks/web-polish-flows.html` offers groups A to H; the worker recommends all but F (hold). Next: the maintainer decides, then review, reflect, commit, merge.
-- After that: register fix tickets for the approved groups as blockers of 003, build and re-run the affected flows with the simulator, then 003 (proposals only), a final code-critic on the whole diff, CHANGELOG, README images, and mark the PR ready.
+- 002: Phases 1 to 4 are built in its worktree, not committed. 12 GPT Terra testers, 72 goals. The page `agent-work/decks/web-polish-flows.html` offers groups A to H; the worker recommends all but F (hold). Decided on 2026-12-23: all eight. Next: review, reflect, commit, merge.
+- After that: build 012, 013 and 014 at the same time (Claude Opus), re-run the affected flows with the simulator, then 003 (proposals only), a final code-critic on the whole diff, CHANGELOG, README images, and mark the PR ready.
 - Codex week: 13% left. At 10% builders switch to Claude Opus.
