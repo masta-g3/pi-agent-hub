@@ -26,6 +26,7 @@
 - When a build ticket and the deck differ on a visual value, the deck wins; on behaviour, the plan wins. Where the real page needs something the still pictures do not show, follow the same rules of type, space and tone.
 - No `--secondary` token. Use `--muted` wherever findings.md or mock.css says secondary: it is 4 to 6% stronger, looks the same and is contrast-checked for every theme, also custom ones.
 - Codex quota (maintainer, 2026-12-22): Astra builds until 10% of the week is left; then Claude Opus finishes the build tickets and the rest is kept for the Terra testers.
+- Previews have the conversation's model picker (maintainer, 2026-12-22, `c002b5b`). This replaces the line in 007 that previews have no model key. Keep it when merging.
 - Ticket workers run on gpt-6.3-astra; an independent astra challenges the main design decisions.
 - Findings must name the underlying cause and the screens it affects. A problem seen in one scenario only is not a design rule.
 - The December web research and the web-quiet decisions are input, not limits. Say so when a proposal reverses one.
