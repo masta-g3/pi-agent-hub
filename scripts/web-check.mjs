@@ -164,6 +164,8 @@ web = createWebServer({
   async submitAnswer(target, toolCallId, answers) {
     world.calls.push(`answer:${target.managedId}:${toolCallId}:${JSON.stringify(answers)}`);
     world.pending.delete(target.managedId);
+    // What the session does next, before the answer's response: its heartbeat, another question.
+    world.onAnswer?.(target.managedId, toolCallId);
   },
   async sendMessage(target, text, delivery, images) {
     world.calls.push(`send:${target.managedId}:${delivery}:${text}${images ? `:${images.length} images` : ""}`);
@@ -631,6 +633,14 @@ check("Inbox rows: long outcomes stop at two lines; on desktop the status column
 
 /** The page's URL hash. */
 const hashOf = (page) => page.evaluate(() => location.hash);
+/** The open entry was reached through the queue (Next request or an advance), as `history.state.queue` records it. */
+const markQueued = (page) => page.evaluate(() => history.replaceState({ ...history.state, queue: true }, "", location.href));
+const queuedNow = (page) => page.evaluate(() => Boolean(history.state?.queue));
+/** Open a path as if Next request had brought the reader there. */
+async function openQueued(page, path) {
+  await open(page, path);
+  await markQueued(page);
+}
 const WIDE_1200 = { width: 1200, height: 820 };
 
 check("with nothing open the right pane shows the first request and its form, stamps nothing, and shows the next after an answer", async (page) => {
@@ -1248,7 +1258,8 @@ check("preview phone Back and Conversation are distinct and the composer advance
   reset([session("a", { title: "First", status: "waiting", lastActivityAt: 20, ...attention("ready", "ra", "First done") }),
     session("b", { title: "Second", status: "waiting", lastActivityAt: 10, ...attention("ready", "rb", "Second done") })]);
   await open(page);
-  await rowOf(page, "First").locator(".row-main").click();
+  // Next request enters the queue: an accepted reply there advances.
+  await page.getByRole("button", { name: /^Next request/u }).click();
   await assertSoon(async () => assert.equal(await hashOf(page), "#/preview/a"));
   await page.getByRole("button", { name: "Conversation" }).waitFor();
   assert.deepEqual(world.opens, [], "preview is not an open");
@@ -1313,7 +1324,7 @@ check("act and advance never fires after the reader left, for a palette action e
     session("c", { status: "waiting", lastActivityAt: 10, ...attention("ready", "rc", "C done") })]);
   world.undoable = true;
   await page.setViewportSize(WIDE_1200);
-  await open(page, "/#/s/a");
+  await openQueued(page, "/#/s/a");
   await page.locator(".block").getByRole("button", { name: "Mark read" }).waitFor();
   await page.route("**/api/sessions/a/read", async (route) => { await new Promise((resolve) => setTimeout(resolve, 600)); await route.continue(); });
   await page.locator(".block").getByRole("button", { name: "Mark read" }).click();
@@ -1346,7 +1357,7 @@ check("act and advance never fires after the reader left, for a palette action e
   // A palette Mark read on the open session advances; on a session the reader does not show, it cannot (the palette binds the open one).
   reset([session("e", { status: "waiting", lastActivityAt: 30, ...attention("ready", "re", "E done") }), session("f", { status: "waiting", lastActivityAt: 20, ...attention("ready", "rf", "F done") })]);
   world.undoable = true;
-  await open(page, "/#/s/f");
+  await openQueued(page, "/#/s/f");
   await page.locator(".block").getByRole("button", { name: "Mark read" }).waitFor();
   await page.keyboard.press(`${MOD_KEY}+k`);
   await palItem(page, /^Mark read/u).click();
@@ -1364,7 +1375,7 @@ check("with no request the right pane shows a one-line digest of the fleet", asy
 check("after Mark read the next request opens, with the receipt and Undo bound to the first; with none left the page stays", async (page) => {
   reset([session("a", { status: "waiting", lastActivityAt: 30, ...attention("ready", "ra", "First done") }), session("b", { status: "waiting", lastActivityAt: 20, ...attention("ready", "rb", "Second done") })]);
   world.undoable = true;
-  await open(page, "/#/s/a");
+  await openQueued(page, "/#/s/a");
   await page.locator(".block").getByRole("button", { name: "Mark read" }).click();
   await page.waitForURL(/#\/preview\/b$/u);
   await page.locator(".band-name", { hasText: "Session b" }).waitFor();
@@ -1390,15 +1401,15 @@ check("after Send answers or an accepted reply the next request opens, also when
   // The request stays in the snapshot after the answer: the page must not reopen it, nor lose the receipt.
   reset([ASK("q", "Asker"), session("r", { status: "waiting", ...attention("ready", "rr", "Plan is ready") })]);
   world.pending.set("q", [QUESTION]);
-  await open(page, "/#/s/q");
+  await openQueued(page, "/#/s/q");
   await page.getByRole("radio", { name: /Transcript/u }).check();
   await page.getByRole("button", { name: "Send answer" }).click();
   await page.waitForURL(/#\/preview\/r$/u);
-  await page.locator(".dock .receipt", { hasText: "Asker · Accepted" }).waitFor();
+  await page.locator(".dock .receipt", { hasText: "Asker · Accepted · Transcript" }).waitFor();
   // The late snapshot clears it; the receipt stays on this screen.
   change(() => { world.sessions = world.sessions.map((row) => row.id === "q" ? { ...row, context: undefined } : row); });
   await rowOf(page, "Asker").waitFor({ state: "detached" }).catch(() => {});
-  await page.locator(".dock .receipt", { hasText: "Asker · Accepted" }).waitFor();
+  await page.locator(".dock .receipt", { hasText: "Asker · Accepted · Transcript" }).waitFor();
   // A reply to a session with a request: back to the first one, which asks again.
   change(() => { world.sessions = [ASK("q", "Asker", attention("question", "r-q2", "Again?")), ...world.sessions.filter((row) => row.id !== "q")]; });
   await reply(page).fill("go ahead");
@@ -1414,6 +1425,360 @@ check("after Send answers or an accepted reply the next request opens, also when
   await page.getByText(/^Accepted/u).waitFor();
   await page.waitForTimeout(300);
   assert.equal(await hashOf(page), "#/s/a");
+});
+
+/** Record, from now on, every DOM state the answer form passes through: its tool call, tally and whether a receipt says Accepted. */
+const recordForms = (page) => page.evaluate(() => {
+  window.formStates = [];
+  const note = () => window.formStates.push({ tool: document.querySelector("#app .qform")?.dataset.tool ?? "", tally: document.querySelector("#app .qform .q-count")?.textContent ?? "",
+    accepted: Boolean([...document.querySelectorAll("#app .receipt")].some((el) => /Accepted/u.test(el.textContent))) });
+  new MutationObserver(note).observe(document.getElementById("app"), { subtree: true, childList: true, characterData: true, attributes: true });
+  note();
+});
+const formStates = (page) => page.evaluate(() => window.formStates);
+
+check("after Send answers no frame shows the answered form again, though the heartbeat moves on and the old question is still read", async (page) => {
+  reset([ASK("q", "Asker"), session("r", { status: "waiting", ...attention("ready", "rr", "Plan is ready") })]);
+  world.pending.set("q", [{ toolCallId: "call-3", params: { questions: THREE } }]);
+  await open(page, "/#/s/q");
+  const form = page.locator("#app .qform");
+  await form.getByRole("radio", { name: /Bubbles/u }).check();
+  await page.locator("#app").getByRole("button", { name: "Next question" }).click();
+  await form.getByRole("checkbox", { name: /Times/u }).check();
+  await page.locator("#app").getByRole("button", { name: "Next question" }).click();
+  await form.getByRole("radio", { name: /Yes/u }).check();
+  await form.getByText("3 answered").waitFor();
+  // Before the answer's response: the heartbeat says running and drops the request, while Pi still lists the question for a moment.
+  world.onAnswer = (id, call) => {
+    world.pending.set(id, [{ toolCallId: call, params: { questions: THREE } }]);
+    change(() => { world.sessions = world.sessions.map((row) => row.id === id ? { ...row, status: "running", context: undefined } : row); });
+    setTimeout(() => world.pending.delete(id), 2_000);
+  };
+  world.readDelayMs = 400;
+  await recordForms(page);
+  await page.getByRole("button", { name: "Send answers" }).click();
+  await page.locator(".dock .receipt", { hasText: /^Accepted · 3 answers · /u }).waitFor();
+  // Two more polls: the first still lists the call, the later one does not.
+  await page.waitForTimeout(3_500);
+  const states = await formStates(page);
+  assert.ok(states.length > 3, "the recorder saw the page change");
+  assert.deepEqual(states.filter((item) => item.tally === "0 answered"), [], "no frame resets the tally");
+  assert.deepEqual(states.filter((item) => item.accepted && item.tool), [], "no frame after acceptance shows the form");
+  assert.equal(await hashOf(page), "#/s/q", "a session the reader opened stays");
+  assert.equal(answers().length, 1);
+});
+
+check("a refused or unknown answer keeps the choices; a second questionnaire and a new question in the same session still show", async (page) => {
+  reset([ASK("q", "Asker"), session("r", { status: "waiting", ...attention("ready", "rr", "Plan is ready") })]);
+  world.pending.set("q", [{ toolCallId: "call-3", params: { questions: THREE } }, ONE_Q("q2")]);
+  await open(page, "/#/s/q");
+  const form = page.locator("#app .qform");
+  await form.getByRole("radio", { name: /Bubbles/u }).check();
+  await page.locator("#app").getByRole("button", { name: "Next question" }).click();
+  await form.getByRole("checkbox", { name: /Times/u }).check();
+  await page.locator("#app").getByRole("button", { name: "Next question" }).click();
+  await form.getByRole("radio", { name: /Yes/u }).check();
+  for (const [how, answer] of [["refused", (route) => route.fulfill({ status: 409, contentType: "application/json", body: JSON.stringify({ error: "Request changed; reload the page" }) })], ["unknown", (route) => route.abort()]]) {
+    await page.route("**/api/sessions/q/answer", answer);
+    await page.locator("#app").getByRole("button", { name: "Send answers" }).click();
+    await page.locator(".dock .receipt", { hasText: how === "refused" ? /^Rejected/u : /^Delivery unknown/u }).waitFor();
+    await page.unroute("**/api/sessions/q/answer");
+    assert.equal(await form.getByRole("radio", { name: /Yes/u }).isChecked(), true, `${how}: the choice stays`);
+    await form.getByText("3 answered").waitFor();
+  }
+  // Accepted: the other questionnaire takes its place, and the answered one does not come back.
+  world.onAnswer = (id) => world.pending.set(id, [ONE_Q("q2")]);
+  await recordForms(page);
+  await page.locator("#app").getByRole("button", { name: "Send answers" }).click();
+  await page.locator(".dock .receipt", { hasText: /^Accepted · 3 answers/u }).waitFor();
+  // The snapshot still names the request: the other questionnaire shows at once, and no frame after acceptance is without a form.
+  await form.getByText("Question for q2").waitFor();
+  const after = (await formStates(page)).filter((item) => item.accepted);
+  assert.deepEqual(after.filter((item) => item.tool !== "call-q2"), [], "after acceptance only the other questionnaire shows");
+  // The answer dismissed the request; the late snapshot changes nothing.
+  change(() => { world.sessions = world.sessions.map((row) => row.id === "q" ? { ...row, context: undefined } : row); });
+  await page.waitForTimeout(300);
+  await form.getByText("Question for q2").waitFor();
+  // A new question in the same session, under a new request: it appears.
+  change(() => { world.sessions = world.sessions.map((row) => row.id === "q" ? ASK("q", "Asker", attention("question", "r-q-new", "Again?")) : row); });
+  world.pending.set("q", [ONE_Q("q2"), ONE_Q("q3", "Again")]);
+  await page.locator("#app").getByRole("button", { name: /Another questionnaire/u }).click();
+  await form.getByText("Question for q3").waitFor();
+  assert.equal(answers().length, 1);
+});
+
+check("a form shows only for the bridge on screen, and the note keeps what is typed while an answer is sent", async (page) => {
+  reset([ASK("q", "Asker")]);
+  world.pending.set("q", [QUESTION]);
+  await open(page, "/#/s/q");
+  const form = page.locator("#app .qform");
+  await form.getByRole("radio", { name: /Bubbles/u }).check();
+  // The bridge is replaced while the detail read is held: the old questionnaire cannot be sent to the new bridge.
+  world.detailHold = true;
+  change(() => { world.sessions = world.sessions.map((row) => row.id === "q" ? { ...row, interaction: { version: 1, instanceId: "inst-q-2" } } : row); });
+  await form.waitFor({ state: "detached" });
+  assert.equal(await page.getByText(/Direct answering unavailable/u).count(), 0, "waiting for a read is not a refusal");
+  world.detailHold = false;
+  releaseDetail();
+  await form.getByRole("radio", { name: /Bubbles/u }).waitFor();
+  // A slow send: the note and its key are disabled with the choices, so nothing typed is lost.
+  await form.getByRole("button", { name: "Add a note" }).click();
+  await form.getByLabel("Note").fill("keep me");
+  let release;
+  await page.route("**/api/sessions/q/answer", async (route) => { await new Promise((resolve) => { release = resolve; }); await route.continue(); });
+  await page.locator("#app").getByRole("button", { name: "Send answer" }).click();
+  await assertSoon(async () => assert.equal(await form.getByLabel("Note").isDisabled(), true));
+  assert.equal(await form.getByRole("radio", { name: /Bubbles/u }).isDisabled(), true);
+  release();
+  await page.locator(".dock .receipt", { hasText: /^Accepted · Bubbles/u }).waitFor();
+  assert.deepEqual(answers(), ['answer:q:call-1:[{"questionIndex":0,"kind":"option","optionIndex":1,"notes":"keep me"}]']);
+});
+
+/** Three requests, in list order a, b, c. */
+const QUEUE = () => [session("a", { title: "First", status: "waiting", lastActivityAt: 30, ...attention("ready", "ra", "First done") }),
+  session("b", { title: "Second", status: "waiting", lastActivityAt: 20, ...attention("ready", "rb", "Second done") }),
+  session("c", { title: "Third", status: "waiting", lastActivityAt: 10, ...attention("ready", "rc", "Third done") })];
+const markReadKey = (page) => page.locator("#app .read-key");
+const nextKey = (page) => page.locator("#app").getByRole("button", { name: /^Next request/u });
+/** Mark read, then the page is at `hash` with its receipt and still offers Next request. */
+async function markReadStays(page, hash, what) {
+  await markReadKey(page).click();
+  await page.locator("#app .receipt", { hasText: /^Marked read/u }).waitFor();
+  await page.waitForTimeout(300);
+  assert.equal(await hashOf(page), hash, `${what}: stays`);
+  await nextKey(page).first().waitFor();
+}
+
+check("a session the reader picked stays after Mark read or an answer and shows what was accepted; Next request advances, at 390, 820 and 1440", async (page) => {
+  for (const viewport of [VIEWPORT, { width: 820, height: 1180 }, { width: 1440, height: 900 }]) {
+    await page.setViewportSize(viewport);
+    const at = `${viewport.width}`;
+    // A row.
+    reset(QUEUE());
+    world.undoable = true;
+    await open(page);
+    await rowOf(page, "Second").locator(".row-main").click();
+    await page.waitForURL(/#\/preview\/b$/u);
+    await markReadStays(page, "#/preview/b", `${at} row`);
+    assert.equal(await queuedNow(page), false);
+    // Answer on a row: the receipt names the choice, the reply box is there, Next request counts the others.
+    reset([ASK("q", "Asker", { lastActivityAt: 40 }), ...QUEUE()]);
+    world.undoable = true;
+    world.pending.set("q", [QUESTION]);
+    await open(page);
+    await rowOf(page, "Asker").getByRole("button", { name: "Answer Asker" }).click();
+    await page.waitForURL(/#\/preview\/q$/u);
+    await page.locator("#app .qform").getByRole("radio", { name: /Bubbles/u }).check();
+    await page.locator("#app").getByRole("button", { name: "Send answer" }).click();
+    await page.locator("#app .receipt", { hasText: /^Accepted · Bubbles · /u }).waitFor();
+    await page.waitForTimeout(300);
+    assert.equal(await hashOf(page), "#/preview/q", `${at} Answer: stays`);
+    assert.equal(await page.locator("#app .qform").count(), 0);
+    await reply(page).waitFor();
+    assert.match(await nextKey(page).first().getAttribute("aria-label"), /Next request, 3 waiting/u);
+    // Next request enters the queue: the next three advance with no extra step.
+    await nextKey(page).first().click();
+    await page.waitForURL(/#\/preview\/a$/u);
+    for (const [from, to] of [["a", "b"], ["b", "c"]]) {
+      await markReadKey(page).click();
+      await page.waitForURL(new RegExp(`#/preview/${to}$`, "u"));
+      await page.locator("#app .receipt", { hasText: `${({ a: "First", b: "Second" })[from]} · Marked read` }).waitFor();
+    }
+    // The last request: the page stays.
+    await markReadKey(page).click();
+    await page.locator("#app .receipt", { hasText: /^Marked read/u }).waitFor();
+    await page.waitForTimeout(300);
+    assert.equal(await hashOf(page), "#/preview/c", `${at}: the last request stays`);
+    assert.deepEqual(world.opens, [], `${at}: advancing records no open`);
+  }
+});
+
+check("five requests in a row from Next request take one action each, and ] does the same", async (page) => {
+  reset(["a", "b", "c", "d", "e"].map((id, index) => session(id, { title: `Q ${id}`, status: "waiting", lastActivityAt: 50 - index, ...attention("ready", `r${id}`, `${id} done`) })));
+  world.undoable = true;
+  await open(page);
+  await page.getByRole("button", { name: /^Next request/u }).click();
+  for (const id of ["a", "b", "c", "d"]) {
+    await page.waitForURL(new RegExp(`#/preview/${id}$`, "u"));
+    await markReadKey(page).click();
+  }
+  await page.waitForURL(/#\/preview\/e$/u);
+  await markReadKey(page).click();
+  await page.locator("#app .receipt", { hasText: /^Marked read/u }).waitFor();
+  assert.deepEqual(world.calls.filter((call) => call.startsWith("ack:")), ["ack:a:ra", "ack:b:rb", "ack:c:rc", "ack:d:rd", "ack:e:re"]);
+  // `]` and the palette's Next request are the same queue.
+  await desktop(page, async (wide) => {
+    reset(QUEUE());
+    world.undoable = true;
+    await open(wide, "/#/s/c");
+    await reply(wide).waitFor();
+    await wide.locator("#app .band-name").click();
+    await wide.keyboard.press("]");
+    await wide.waitForURL(/#\/preview\/a$/u);
+    await markReadKey(wide).click();
+    await wide.waitForURL(/#\/preview\/b$/u);
+    await wide.keyboard.press(`${MOD_KEY}+k`);
+    await palItem(wide, /^Next request/u).click();
+    await wide.waitForURL(/#\/preview\/c$/u);
+    await markReadKey(wide).click();
+    await wide.waitForURL(/#\/preview\/b$/u);
+  });
+});
+
+check("a palette session, a link, a notification, a board card and Open parent are picks: the page stays", async (page) => {
+  // A link.
+  reset(QUEUE());
+  world.undoable = true;
+  await open(page, "/#/preview/b");
+  await markReadStays(page, "#/preview/b", "link");
+  // A palette session, from a queued preview.
+  reset(QUEUE());
+  world.undoable = true;
+  await open(page);
+  await page.getByRole("button", { name: /^Next request/u }).click();
+  await page.waitForURL(/#\/preview\/a$/u);
+  await page.locator("#app").getByRole("button", { name: "Search" }).first().click();
+  await palField(page).fill("Third");
+  await palItem(page, /^Third/u).click();
+  await page.waitForURL(/#\/preview\/c$/u);
+  await markReadStays(page, "#/preview/c", "palette session");
+  // A notification tap.
+  reset(QUEUE());
+  world.undoable = true;
+  await open(page);
+  await tap(page, alertUrl("b", "pi-b", "rb"));
+  await page.waitForURL(/#\/preview\/b$/u);
+  await markReadStays(page, "#/preview/b", "notification");
+  // A board card opens the conversation.
+  reset([...QUEUE(), ...BOARD_FLEET().map((row) => row.id === "notes" ? { ...row, status: "waiting", ...attention("ready", "rn", "Notes done") } : row)]);
+  world.undoable = true;
+  await page.setViewportSize({ width: 810, height: 900 });
+  await open(page, "/#/board");
+  await lanes(page).nth(1).getByText("Project Notes").click();
+  await page.waitForURL(/#\/s\/notes$/u);
+  await markReadStays(page, "#/s/notes", "board card");
+  // Open parent, from a subagent reached from a queued conversation: Back's entry leaves the queue.
+  await page.setViewportSize(VIEWPORT);
+  reset([session("a", { title: "Parent", status: "waiting", ...attention("ready", "ra", "Parent done"), lastActivityAt: 30 }), ...KIDS(), session("b", { title: "Other", status: "waiting", ...attention("ready", "rb", "Other done") })]);
+  world.undoable = true;
+  await openQueued(page, "/#/s/a");
+  await page.getByRole("button", { name: "2 running helpers" }).click();
+  await subs(page).getByText("critic").click();
+  await page.waitForURL(/#\/s\/a\/a\/k1$/u);
+  await page.getByRole("button", { name: "Open parent" }).click();
+  await page.waitForURL(/#\/s\/a$/u);
+  await assertSoon(async () => assert.equal(await queuedNow(page), false));
+  await markReadStays(page, "#/s/a", "Open parent");
+});
+
+check("queue intent survives reload, Back and Conversation; picking the open session again, even during a slow send, stays", async (page) => {
+  reset(QUEUE());
+  world.undoable = true;
+  await open(page);
+  await page.getByRole("button", { name: /^Next request/u }).click();
+  await page.waitForURL(/#\/preview\/a$/u);
+  // Back to the list and Forward again: the entry keeps its intent.
+  await page.goBack();
+  await page.waitForURL((url) => url.hash === "");
+  await page.goForward();
+  await page.waitForURL(/#\/preview\/a$/u);
+  await page.reload();
+  await markReadKey(page).waitFor();
+  assert.equal(await queuedNow(page), true, "reload keeps it");
+  // Conversation from the queue's preview keeps it: a reply there advances.
+  await page.locator("#app").getByRole("button", { name: "Conversation" }).click();
+  await page.waitForURL(/#\/s\/a$/u);
+  await reply(page).fill("go on");
+  await page.getByRole("button", { name: "Send", exact: true }).click();
+  await page.waitForURL(/#\/preview\/b$/u);
+  // Conversation from a picked preview does not.
+  await page.goto(`${base}/#/`);
+  await rowOf(page, "Third").locator(".row-main").click();
+  await page.waitForURL(/#\/preview\/c$/u);
+  await page.locator("#app").getByRole("button", { name: "Conversation" }).click();
+  await page.waitForURL(/#\/s\/c$/u);
+  await markReadStays(page, "#/s/c", "Conversation from a pick");
+  // Beside the list: the open session picked again leaves the queue without a navigation, also while a send is out.
+  reset(QUEUE());
+  world.undoable = true;
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await open(page);
+  await page.locator("#app").getByText("First done").first().waitFor();
+  await page.keyboard.press("]");
+  await page.waitForURL(/#\/preview\/a$/u);
+  assert.equal(await queuedNow(page), true);
+  await rowOf(page, "First").locator(".row-main").click();
+  assert.equal(await queuedNow(page), false);
+  await markReadStays(page, "#/preview/a", "picked again");
+  reset(QUEUE());
+  world.undoable = true;
+  await open(page);
+  await page.locator("#app").getByText("First done").first().waitFor();
+  await page.keyboard.press("]");
+  await page.waitForURL(/#\/preview\/a$/u);
+  await page.route("**/api/sessions/a/read", async (route) => { await new Promise((resolve) => setTimeout(resolve, 500)); await route.continue(); });
+  await markReadKey(page).click();
+  await rowOf(page, "First").locator(".row-main").click();
+  await page.locator("#app .receipt", { hasText: /^Marked read/u }).waitFor();
+  await page.waitForTimeout(300);
+  assert.equal(await hashOf(page), "#/preview/a", "a pick during the send cancels its advance");
+});
+
+check("a picked session stays after an image reply and after Later, keeps the reply box and Next request, and `]` works at once after an answer", async (page) => {
+  await desktop(page, async (wide) => {
+    reset(QUEUE());
+    world.imageInput = true;
+    await open(wide, "/#/s/b");
+    await reply(wide).waitFor();
+    await pickImages(wide, [await synthImage(wide)]);
+    await shotsSettled(wide);
+    await reply(wide).fill("see this");
+    await wide.getByRole("button", { name: "Send", exact: true }).click();
+    await wide.locator("#app .receipt", { hasText: /1 image handed to Pi/u }).waitFor();
+    await wide.waitForTimeout(300);
+    assert.equal(await hashOf(wide), "#/s/b");
+    // The reply box stays usable and Next request one key away.
+    await reply(wide).fill("and more");
+    assert.equal(await reply(wide).isEnabled(), true);
+    await nextKey(wide).first().waitFor();
+    // Later on a picked preview: the request goes, the page stays on it.
+    await open(wide, "/#/preview/c");
+    await wide.locator("#app").getByRole("button", { name: "Later…" }).click();
+    await wide.keyboard.press("1");
+    await wide.locator("#app .receipt", { hasText: /^Later · /u }).waitFor();
+    await wide.waitForTimeout(300);
+    assert.equal(await hashOf(wide), "#/preview/c");
+    // An answer on a picked session leaves the keyboard in the reply box.
+    reset([ASK("q", "Asker"), ...QUEUE()]);
+    world.pending.set("q", [QUESTION]);
+    await open(wide, "/#/s/q");
+    await wide.locator("#app .qform").getByRole("radio", { name: /Bubbles/u }).check();
+    await wide.locator("#app").getByRole("button", { name: "Send answer" }).click();
+    await wide.locator("#app .receipt", { hasText: /^Accepted · Bubbles/u }).waitFor();
+    // Focus rests on the session, not a field: a repeated Enter does nothing, and `]` goes to the next request at once.
+    await assertSoon(async () => assert.equal(await wide.evaluate(() => document.activeElement?.matches("main.detail")), true));
+    await wide.keyboard.press("Enter");
+    await wide.waitForTimeout(200);
+    assert.equal(await hashOf(wide), "#/s/q");
+    await wide.keyboard.press("]");
+    await wide.waitForURL(/#\/preview\/a$/u);
+    // A reader who went to the reply box during the send keeps it and the draft.
+    reset([ASK("q", "Asker"), ...QUEUE()]);
+    world.pending.set("q", [QUESTION]);
+    await open(wide, "/#/s/q");
+    await wide.locator("#app .qform").getByRole("radio", { name: /Bubbles/u }).check();
+    let release;
+    await wide.route("**/api/sessions/q/answer", async (route) => { await new Promise((resolve) => { release = resolve; }); await route.continue(); });
+    await wide.locator("#app").getByRole("button", { name: "Send answer" }).click();
+    await reply(wide).click();
+    await wide.keyboard.type("thanks ]");
+    release();
+    await wide.locator("#app .receipt", { hasText: /^Accepted · Bubbles/u }).waitFor();
+    await wide.waitForTimeout(200);
+    assert.equal(await wide.evaluate(() => document.activeElement?.matches(".dock textarea")), true);
+    assert.equal(await reply(wide).inputValue(), "thanks ]");
+    assert.equal(await hashOf(wide), "#/s/q");
+  });
 });
 
 check("Next and configured shortcuts sit inside the composer and send their writes", async (page) => {
@@ -7421,7 +7786,7 @@ check("honest loading: a read held past its wait says Still loading, Retry reads
 check("act and advance from the palette while its sheet's step back is still out carries the receipt and Undo onto the next request", async (page) => {
   reset([session("a", { status: "waiting", lastActivityAt: 30, ...attention("ready", "ra", "First done") }), session("b", { status: "waiting", lastActivityAt: 20, ...attention("ready", "rb", "Second done") })]);
   world.undoable = true;
-  await open(page, "/#/s/a");
+  await openQueued(page, "/#/s/a");
   await page.locator(".block").getByRole("button", { name: "Mark read" }).waitFor();
   // The palette's step back lands only after the write is accepted.
   await page.evaluate(() => { const back = history.back.bind(history); history.back = () => setTimeout(back, 400); });
@@ -7694,9 +8059,9 @@ check("sheets and Back: navigating from a sheet keeps its destination, and Back 
   await page.waitForURL((url) => url.hash === "#/" || url.hash === "");
   await page.waitForTimeout(200);
   assert.equal(await sheet(page).count(), 0, "Back does not reopen the bell's sheet");
-  // Act and advance stays in previews and sends no open; Back from there returns to the list.
+  // Act and advance from Next request stays in previews and sends no open; Back from there returns to the list.
   const opensBeforeAdvance = [...world.opens];
-  await rowOf(page, "First ask").locator(".row-main").click();
+  await listDock(page).getByRole("button", { name: /^Next request/u }).click();
   await page.waitForURL(/#\/preview\/q1$/u);
   await page.locator(".block").getByRole("button", { name: "Mark read" }).click();
   await page.waitForURL(/#\/preview\/q2$/u);

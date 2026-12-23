@@ -3287,7 +3287,7 @@
   plan_file: agent-work/history/20261223_web-polish-011_live_call_gaps.md
   completed_at: '2026-12-23'
 - id: web-polish-012
-  status: pending
+  status: done
   title: Stay after answering
   subtitle: Keep people in the chosen session
   description: After an answer, reply or Mark read you stay in a session you picked
@@ -3298,7 +3298,8 @@
   - web-polish-002
   references:
   - agent-work/plans/web-polish-000.md
-  plan_file: agent-work/plans/web-polish-012.md
+  plan_file: agent-work/history/20261223_web-polish-012_stay_after_answering.md
+  completed_at: '2026-12-23'
 - id: web-polish-013
   status: done
   title: Find your way

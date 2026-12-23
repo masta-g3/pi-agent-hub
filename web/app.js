@@ -76,6 +76,7 @@ const state = {
   reveal: undefined,           // id of the new message to read from its start
   asks: new Map(),             // session id -> a question row's questionnaire read: { requestId, piSessionId, instanceId, interaction?, request? }
   spent: new Set(),            // "id:requestId" answered or marked read here, until the snapshot drops it; page memory
+  retired: new Map(),          // "id:piSessionId:instanceId:toolCallId" answered here -> the detail read count then, until a later read of that bridge drops the call; page memory
   activeForms: new Map(),      // "id:piSessionId" -> the toolCallId of the questionnaire shown open; page memory
   replyInstead: new Set(),     // "id:toolCallId" forms a phone reader set aside with Reply instead; page memory
   paneHeld: undefined,         // the right pane's request the reader is working on: { id, piSessionId, requestId }; page memory
@@ -470,8 +471,51 @@ async function getJson(path, signal) {
 function dropSpent() {
   const open = new Set(rows().filter((row) => row.attention?.requestId).map((row) => `${row.id}:${row.attention.requestId}`));
   for (const key of state.spent) if (!open.has(key)) state.spent.delete(key);
+  // A replaced conversation or bridge cannot show the retired questionnaire again.
+  for (const [key, entry] of state.retired) {
+    const row = rows().find((session) => session.id === entry.id);
+    if (row?.piSessionId !== entry.piSessionId || row.instanceId !== entry.instanceId) state.retired.delete(key);
+  }
 }
 const spentRequest = (row) => Boolean(row.attention?.requestId && state.spent.has(`${row.id}:${row.attention.requestId}`));
+
+/** Detail reads started, so a retired questionnaire waits for a read that began after its answer was accepted. */
+let readCount = 0;
+const retiredKey = (session, request) => JSON.stringify([session.id, session.piSessionId, session.instanceId, request.toolCallId]);
+/** An accepted answer retires its exact questionnaire: this session, conversation, bridge and tool call. */
+const retire = (session, request) => state.retired.set(retiredKey(session, request), { id: session.id, piSessionId: session.piSessionId, instanceId: session.instanceId, toolCallId: request.toolCallId, at: readCount });
+/**
+ * A read begun after the answer that no longer lists the call, or is of another bridge, settles its retirement at that
+ * read's number. The entry stays until the bridge changes (`dropSpent()`), so an older read that lands later never shows it.
+ */
+function settleRetired(data, seq) {
+  data.seq = seq;
+  const read = data.session;
+  if (!read || !data.interaction) return;
+  const listed = new Set((data.interaction.pending ?? []).map((request) => request.toolCallId));
+  for (const entry of state.retired.values()) {
+    if (entry.id !== read.id || seq <= entry.at || entry.settled !== undefined) continue;
+    if (entry.piSessionId !== read.piSessionId || entry.instanceId !== read.instanceId || !listed.has(entry.toolCallId)) entry.settled = seq;
+  }
+}
+/** A retired call stays hidden in every read that began before its retirement settled, or carries no read number. */
+const retiredIn = (session, request, data) => {
+  const entry = state.retired.get(retiredKey(session, request));
+  return Boolean(entry) && (entry.settled === undefined || !(data.seq > entry.settled));
+};
+/**
+ * The questionnaires a detail read offers the session on screen: none from a read of another conversation or bridge,
+ * never one answered here. A form, its send and its retirement then all use that confirmed identity.
+ */
+function answerable(session, data) {
+  const interaction = data?.interaction;
+  if (!interaction?.pending?.length) return interaction;
+  const read = data.session;
+  const same = read?.piSessionId === session.piSessionId && read?.instanceId === session.instanceId;
+  const pending = same ? interaction.pending.filter((request) => !retiredIn(session, request, data)) : [];
+  // `settling`: what was held back waits for a fresh read, so nothing says answering is unavailable meanwhile.
+  return pending.length === interaction.pending.length ? interaction : { ...interaction, pending, settling: true };
+}
 
 /**
  * A question row's questionnaire, read once per request with the bounded `?conversation=0` read: the row's question
@@ -489,7 +533,9 @@ function loadAsks() {
     if (state.asks.has(row.id)) continue;
     const entry = { requestId: row.attention.requestId, piSessionId: row.piSessionId, instanceId: row.instanceId };
     state.asks.set(row.id, entry);
+    const seq = readCount += 1;
     getJson(`/api/sessions/${row.id}?conversation=0`).then((data) => {
+      settleRetired(data, seq);
       const read = data.session;
       if (state.asks.get(row.id) !== entry || !data.interaction || read?.piSessionId !== entry.piSessionId || read.instanceId !== entry.instanceId
         || read.attention?.requestId !== entry.requestId) return;
@@ -564,6 +610,7 @@ async function loadDetail() {
       const current = () => token === detailToken && viewKey() === id;
       // Any read for this view still out past the wait says so, also one a newer call has marked stale.
       const slow = setTimeout(() => { if (viewKey() === id && !state.readFail) readFailed(id, "Still loading…"); }, READ_WAIT_MS);
+      const seq = readCount += 1;
       try { data = await getJson(child ? `/api/sessions/${route()}/agents/${child}${since}` : `/api/sessions/${id}${since}`, controller.signal); }
       catch (error) {
         // Let go of by Retry, which reads again; else the failure and its reason show.
@@ -571,6 +618,7 @@ async function loadDetail() {
         if (error.status !== 404) { if (current()) readFailed(id, `Could not load · ${error.message}`); continue; }
         missing = true;
       } finally { clearTimeout(slow); if (detailAbort === controller) detailAbort = undefined; }
+      if (!child && !missing) settleRetired(data, seq);
       if (!current()) continue;
       if (state.readFail?.id === id && !state.readFail.retry) state.readFail = undefined;
       if (missing || !data.session) state.detail = { id, missing: true };
@@ -592,7 +640,9 @@ function loadPaneDetail(row, refresh = false) {
   if ((cached && !refresh) || state.paneDetail?.loading === binding) return;
   const token = paneDetailToken += 1;
   state.paneDetail = { ...cached, loading: binding };
+  const seq = readCount += 1;
   getJson(`/api/sessions/${row.id}?conversation=0`).then((data) => {
+    settleRetired(data, seq);
     if (token !== paneDetailToken || paneRequest()?.id !== row.id) return;
     if (paneBinding(data.session) !== binding) { state.paneDetail = undefined; return; }
     state.paneDetail = { binding, data };
@@ -620,7 +670,7 @@ function applyDetail(id, data, preview = false) {
   // Only for the same bridge instance: a replaced bridge waits for a good read before anything can be sent to it.
   const bridgeFailed = !data.parent && data.unavailable && data.session.canInteract;
   if (bridgeFailed && last?.interaction && state.chat?.id === id && last.session.piSessionId === data.session.piSessionId && last.session.instanceId === data.session.instanceId) {
-    state.detail = { id, data: { ...data, interaction: last.interaction, unavailable: undefined } };
+    state.detail = { id, data: { ...data, interaction: last.interaction, seq: last.seq, unavailable: undefined } };
     state.readFail = { id, text: `Conversation unavailable · ${data.unavailable}` };
     return;
   }
@@ -779,10 +829,20 @@ const nextRequestPart = (count, onclick = openNextRequest) => ["next", count, co
 
 /** Counts route changes, so a write's advance knows the reader never left, even for the same address. */
 let viewGeneration = 0;
-/** A write to a session with a visible request may advance; the next requests are read in Next request order now. */
+/**
+ * The reader works through the queue: the open session was reached by Next request or an advance (`history.state.queue`,
+ * written by the code that navigates), or nothing is open and the right pane shows the next request by itself.
+ */
+const queued = () => !route() || Boolean(history.state?.queue);
+/** A history entry's state with the queue flag set or cleared, so an entry never inherits it by accident. */
+function withQueue(entry, queue) {
+  const { queue: _, ...rest } = entry ?? {};
+  return queue ? { ...rest, queue: true } : rest;
+}
+/** A write to a session with a visible request reached through the queue advances; the next requests are read in Next request order now. */
 function advanceFrom(id) {
   const row = rows().find((session) => session.id === id);
-  if (!row?.attention || spentRequest(row)) return undefined;
+  if (!row?.attention || spentRequest(row) || !queued()) return undefined;
   // Only the request in view: the open session, or the right pane's.
   if (route() ? route() !== id || childRoute() : paneRequest()?.id !== id) return undefined;
   return { id, view: viewGeneration, hash: location.hash, next: requestsAfter(id).map((session) => session.id) };
@@ -794,8 +854,8 @@ function advanceFrom(id) {
  * receipt and Undo show on the destination, still bound to the origin.
  */
 function advanceAfter(origin) {
-  // The hash too: a navigation whose hashchange has not run yet has already left.
-  if (viewGeneration !== origin.view || location.hash !== origin.hash) return;
+  // The hash too: a navigation whose hashchange has not run yet has already left. Picking this session again leaves the queue.
+  if (viewGeneration !== origin.view || location.hash !== origin.hash || !queued()) return;
   if (!route()) {
     if (split()) {
       const next = origin.next.find((id) => requestRows().some((row) => row.id === id));
@@ -810,8 +870,8 @@ function advanceAfter(origin) {
   if (!next) return;
   // The receipt lands with the route: a navigation queued behind a closing sheet's step back would otherwise clear it.
   const go = () => {
-    if (viewGeneration !== origin.view || location.hash !== origin.hash) return;
-    openPreview(next);
+    if (viewGeneration !== origin.view || location.hash !== origin.hash || !queued()) return;
+    openPreview(next, undefined, false, true);
     state.carried = { from: origin.id, to: next };
     render(false);
   };
@@ -1296,11 +1356,25 @@ function answerKeys(card) {
   };
 }
 
-/** The one answer send, from the session's form or the right pane's. Accepted, the form is spent. */
+/** What an accepted answer chose: the option's label for one question, else the count. Long labels are cut. */
+function answerLabel(request, answers) {
+  if (answers.length > 1) return `${answers.length} answers`;
+  const [answer] = answers;
+  const options = request.questions[answer.questionIndex].options;
+  const label = answer.kind === "custom" ? "Your answer" : (answer.optionIndices ?? [answer.optionIndex]).map((index) => options[index].label).join(", ");
+  return label.length > RECEIPT_LABEL_MAX ? `${label.slice(0, RECEIPT_LABEL_MAX - 1).trimEnd()}…` : label;
+}
+const RECEIPT_LABEL_MAX = 40;
+
+/**
+ * The one answer send, from the session's form or the right pane's. `session` carries the conversation and bridge the
+ * detail confirmed (`answerable()`). Accepted, the exact questionnaire is retired before anything renders, then the form is spent.
+ */
 async function sendAnswers(session, request, requestId) {
   const current = answersFor(request, formFor(session, request));
   if (!current) return undefined;
-  const sent = await write(session, "answer", { ...target(session), toolCallId: request.toolCallId, requestId, answers: current }, undefined, { advance: true, spend: requestId });
+  const sent = await write(session, "answer", { ...target(session), toolCallId: request.toolCallId, requestId, answers: current }, answerLabel(request, current),
+    { advance: true, spend: requestId, onAccepted: () => { retire(session, request); } });
   if (sent !== "accepted") return sent;
   dropForm(formKey(session, request));
   if (state.asks.get(session.id)?.request?.toolCallId === request.toolCallId) state.asks.delete(session.id);
@@ -1309,7 +1383,7 @@ async function sendAnswers(session, request, requestId) {
 }
 
 /** A per-question note (8,192 UTF-16 units, as in the dashboard). It never counts as an answer. */
-const noteField = (entry, focus) => h("input", { class: "field note-field", type: "text", autocomplete: "off", value: entry.notes, maxLength: 8192, placeholder: "Note for the agent", "aria-label": "Note",
+const noteField = (entry, focus, busy) => h("input", { class: "field note-field", type: "text", autocomplete: "off", value: entry.notes, maxLength: 8192, placeholder: "Note for the agent", "aria-label": "Note", disabled: busy,
   enterKeyHint: "done", "data-role": "note", "data-focus": focus, oninput: (event) => { entry.notes = event.target.value; saveDrafts(); } });
 
 /** The dashboard's `[Recommended]`: the server strips an explicit marker from the option and flags it. */
@@ -1317,10 +1391,10 @@ const recommendedBadge = (option) => option.recommended && h("span", { class: "b
 /** A lone trailing catch-all stays a choice, with the typed answer on its row, as the dashboard's question panel does. */
 const catchAllRow = (option, typed) => h("div", { class: "catch-row" }, option, typed);
 
-/** Answer selects the preview and focuses the form once it is there. */
-function answerSession(id) {
+/** Answer selects the preview and focuses the form once it is there. A row's Answer is a pick; `queue` keeps the queue's. */
+function answerSession(id, queue = false) {
   state.answerFocus = id;
-  openPreview(id);
+  openPreview(id, undefined, false, queue);
   render(false);
 }
 
@@ -1501,27 +1575,37 @@ function stampOpen(id) {
   void post(`/api/sessions/${id}/open`, { piSessionId: row.piSessionId }).finally(() => stamping.delete(id));
 }
 
-/** Select an Inbox preview. This is a read only navigation until the reader acts. */
-function openPreview(id, read, replace = false) {
-  if (afterSheet(() => openPreview(id, read, replace))) return;
-  if (id === previewRoute()) return;
+/** The session already shown was picked again: its entry takes the new intent, without a navigation. */
+function keepIntent(queue) {
+  if (Boolean(history.state?.queue) !== queue) history.replaceState(withQueue(history.state, queue), "", location.href);
+}
+
+/**
+ * Select an Inbox preview. This is a read only navigation until the reader acts. `queue` marks Next request and an
+ * advance: an accepted answer there opens the next request; any other pick stays.
+ */
+function openPreview(id, read, replace = false, queue = false) {
+  if (afterSheet(() => openPreview(id, read, replace, queue))) return;
+  leaveQueue = undefined;
+  if (id === previewRoute()) { keepIntent(queue); return; }
   const href = previewHref(id);
   const row = rows().find((session) => session.id === id);
   const seed = read ? { id, data: read } : row && state.paneDetail?.binding === paneBinding(row) ? { id, data: state.paneDetail.data } : undefined;
-  if (route() || replace) history.replaceState(history.state, "", href);
-  else history.pushState(entryFrom(), "", href);
+  if (route() || replace) history.replaceState(withQueue(history.state, queue), "", href);
+  else history.pushState(withQueue(entryFrom(), queue), "", href);
   onRoute(seed);
 }
 
 /** From a session, the new one takes its history entry, so Back still leads to the list. */
-function openSession(id) {
-  if (afterSheet(() => openSession(id))) return;
+function openSession(id, queue = false) {
+  if (afterSheet(() => openSession(id, queue))) return;
+  leaveQueue = undefined;
   stampOpen(id);
   // The open session keeps its transcript and place; from one of its subagents the row returns to it.
-  if (id === route() && !childRoute() && !previewRoute()) return;
-  if (route()) history.replaceState(history.state, "", `#/s/${id}`);
+  if (id === route() && !childRoute() && !previewRoute()) { keepIntent(queue); return; }
+  if (route()) history.replaceState(withQueue(history.state, queue), "", `#/s/${id}`);
   // From the board, Back names the board it returns to.
-  else history.pushState(entryFrom(), "", `#/s/${id}`);
+  else history.pushState(withQueue(entryFrom(), queue), "", `#/s/${id}`);
   onRoute();
 }
 
@@ -1737,16 +1821,23 @@ function questionForm(session, request, requestId) {
     focusChoiceOf(base, page, true);
   };
   const send = async () => {
+    const view = viewGeneration;
     const sent = await sendAnswers(session, request, requestId);
-    // Send is disabled while it writes, which drops focus: refused, it goes back to Send, else to the reply box.
-    if (sent !== "accepted" && document.activeElement === document.body) focusKey(`send:${base}`);
+    // A late answer after the reader moved on leaves their focus where it is.
+    if (view !== viewGeneration) return;
+    // Send is disabled while it writes, which drops focus: refused, it goes back to Send. Accepted on a session the
+    // reader picked, the page stays and focus rests on its body, not a field, so `]`, `j`/`k` and `p` act at once and a
+    // repeated Enter does nothing. A reader who moved focus meanwhile (into the reply box, say) keeps it.
+    if (document.activeElement !== document.body) return;
+    if (sent !== "accepted") focusKey(`send:${base}`);
+    else if (!queued()) focusBody();
   };
   const forward = () => { if (!last) go(at + 1); else if (answersFor(request, form)) void send(); };
   const keys = answerKeys({
     option: (_, index) => radios()[index],
     go,
     typed: () => focusKey(`typed:${base}:${at}`),
-    note: () => { entry.noteOpen = true; render(false); focusKey(`note:${base}:${at}`); },
+    note: () => { if (busy) return; entry.noteOpen = true; render(false); focusKey(`note:${base}:${at}`); },
     // Enter sends only from the last page; before it, it moves on.
     commit: () => { if (!last) { if (answered(question, entry)) go(at + 1); } else if (answersFor(request, form)) void send(); else if (answered(question, entry)) go(nextUnanswered(request, form, at)); },
     enter: () => { if (answered(question, entry) || last) forward(); },
@@ -1798,9 +1889,9 @@ function questionForm(session, request, requestId) {
       question.context && h("p", { class: "notice pre" }, question.context),
       question.multiSelect && h("div", { class: "label" }, "Choose any"),
       question.catchAll ? [...options.slice(0, -1), catchAllRow(options.at(-1), typedRow)] : [...options, typedRow],
-      noteOpen && noteField(entry, `note:${base}:${at}`)),
+      noteOpen && noteField(entry, `note:${base}:${at}`, busy)),
     h("div", { class: "q-foot" },
-      !noteOpen && h("button", { class: "link-btn q-note", type: "button", "data-focus": `note:${base}:${at}:open`, onclick: () => { entry.noteOpen = true; render(false); focusKey(`note:${base}:${at}`); } }, "Add a note", hint("n")),
+      !noteOpen && h("button", { class: "link-btn q-note", type: "button", disabled: busy, "data-focus": `note:${base}:${at}:open`, onclick: () => { entry.noteOpen = true; render(false); focusKey(`note:${base}:${at}`); } }, "Add a note", hint("n")),
       h("span", { class: "q-keys", "aria-hidden": "true" }, hint(`1–${Math.min(9, question.options.length)}`), " choose · ", hint("Enter"), last ? " send" : " next"), sendRow));
   const inputs = options.map((option) => option.querySelector("input"));
   root.hubPatch = () => {
@@ -1815,6 +1906,14 @@ function questionForm(session, request, requestId) {
   root.dataset.tool = request.toolCallId;
   root.hubFoot = root.querySelector(".q-foot");
   return root;
+}
+
+/** The open session's body takes focus without moving: a resting place outside every field and key. */
+function focusBody() {
+  const body = app.hubParts?.get("body")?.el;
+  if (!body) return;
+  body.tabIndex = -1;
+  body.focus({ preventScroll: true });
 }
 
 /** On Answer or a page change, don't scroll past a long prompt to focus an option below the dock. */
@@ -1839,7 +1938,13 @@ function formStateKey(session, request) {
   return JSON.stringify([request, at, Boolean(form[at].notes) || Boolean(form[at].noteOpen), state.pending.has(session.id), state.stale]);
 }
 
-const showsForm = (session, interaction) => interaction?.canAnswer && interaction.pending.length > 0 && !spentRequest(session);
+/** This page answered a questionnaire of this conversation and bridge: its other questionnaires are still open. */
+const answeredHere = (session) => [...state.retired.values()].some((entry) => entry.id === session.id && entry.piSessionId === session.piSessionId && entry.instanceId === session.instanceId);
+/**
+ * A spent request hides its form (Mark read). An answer spends it too, but `answerable()` already holds back the exact
+ * call answered, so another questionnaire in the same session shows at once.
+ */
+const showsForm = (session, interaction) => interaction?.canAnswer && interaction.pending.length > 0 && (!spentRequest(session) || answeredHere(session));
 
 /** A request card's head: what the agent wants from you. */
 const REQUEST_HEADS = { ready: "Ready for you", question: "Asks you", blocked: "Blocked" };
@@ -1965,7 +2070,7 @@ function requestBlock(session, interaction, card, { reply, canRead, blocked, pre
       }
       parts.push([`form:${request.toolCallId}`, JSON.stringify([formStateKey(session, request), shownRequestId(session)]), () => questionForm(session, request, shownRequestId(session))]);
     }
-  } else if (!spentRequest(session) && (pending.length || (preview && attention?.kind === "question" && interaction))) {
+  } else if (!spentRequest(session) && !interaction?.settling && (pending.length || (preview && attention?.kind === "question" && interaction))) {
     parts.push(["unavailable", interaction.answerUnavailable, () => h("p", { class: "notice" }, `${interaction.answerUnavailable ?? "Direct answering unavailable"}. Open this session in Pi to answer.`)]);
   }
   const reuse = attention?.recommendation && session.canInteract ? attention.recommendation : undefined;
@@ -2793,7 +2898,9 @@ function renderDetail() {
   const header = app.hubParts.get("band").el;
   const intro = header.querySelector(".intro");
   if (intro.textContent !== context) intro.textContent = intro.title = context;
-  const { interaction, unavailable } = detail.data;
+  const { unavailable } = detail.data;
+  // A subagent's view has no form; a parent's questionnaires only from a read of the conversation and bridge on screen.
+  const interaction = parent ? detail.data.interaction : answerable(session, detail.data);
   const others = requestRows().filter((row) => row.id !== route()).length;
   sync(header.querySelector(".next-slot"), [nextRequestPart(pad.matches && others)]);
   syncReadout(header.querySelector(".readout"), session, detail.data.card, detail.id, !parent, !parent && showsForm(session, interaction), others);
@@ -3281,7 +3388,8 @@ function openParent(event) {
   if (afterSheet(() => openParent())) return;
   const id = route();
   if (!id) return;
-  if (history.state?.fromParent) { history.back(); return; }
+  // Open parent is a pick: the parent's entry leaves the queue once Back lands on it.
+  if (history.state?.fromParent) { leaveQueue = `#/s/${id}`; history.back(); return; }
   history.replaceState(null, "", `#/s/${id}`);
   onRoute();
 }
@@ -3341,8 +3449,10 @@ function renderCardSheet() {
 /** One card renderer for the bottom sheet and the disclosure under the readout. */
 function syncCard(root, host) {
   const detail = state.detail;
-  const { card, session: shown, interaction, unavailable, parent } = detail.data;
+  const { card, session: shown, unavailable, parent } = detail.data;
   const live = parent ? shown : rows().find((row) => row.id === detail.id) ?? shown;
+  // As the session screen reads it: never a questionnaire answered here.
+  const interaction = parent ? detail.data.interaction : answerable(live, detail.data);
   const memo = cardMemo(detail.id);
   const current = live.piSessionId === shown.piSessionId && live.instanceId === shown.instanceId;
   // The live list knows the lifecycle before the next detail read does.
@@ -3574,7 +3684,7 @@ function requestsAfter(id) {
 const nextRequest = () => requestsAfter(route())[0];
 function openNextRequest() {
   const next = nextRequest();
-  if (next) openPreview(next.id); else showStatus(route() ? "No other requests" : "No requests");
+  if (next) openPreview(next.id, undefined, false, true); else showStatus(route() ? "No other requests" : "No requests");
 }
 
 /** One transient line for what a key could not do; it never replaces a receipt. */
@@ -3595,7 +3705,8 @@ function runAction(action, shown) {
   const run = {
     // The chat shows the form; the first option takes focus once it is there.
     evidence: () => activateEvidence(action.token),
-    answer: () => answerSession(shown.id),
+    // An action on the session shown, not a pick: it keeps the way that session was reached.
+    answer: () => answerSession(shown.id, queued()),
     send: () => showComposer(shown.id)?.focus(),
     "next-skill": () => write(shown, "next", { ...target(shown), skill: action.skill }),
     shortcut: () => write(shown, "shortcut", { ...target(shown), index: action.index, send: action.send }),
@@ -4361,7 +4472,7 @@ const sameWords = (a, b) => Boolean(a && b) && wordsOf(a) === wordsOf(b);
 function syncPreview(root, session, data, { passive = false, error } = {}) {
   if (data && paneBinding(data.session) !== paneBinding(session)) data = undefined;
   const attention = session.attention;
-  const interaction = data?.interaction;
+  const interaction = answerable(session, data);
   const card = data?.card;
   const blocked = state.pending.has(session.id) || state.stale || !data;
   const open = session.canInteract && Boolean(interaction);
@@ -4375,7 +4486,7 @@ function syncPreview(root, session, data, { passive = false, error } = {}) {
   const next = handoff && open && interaction.nextSkill;
   const hold = () => { if (passive) holdPane(session); };
   const others = requestsAfter(session.id).length;
-  const nextRequest = nextRequestPart(others, () => { const next = requestsAfter(session.id)[0]; if (next) openPreview(next.id); });
+  const nextRequest = nextRequestPart(others, () => { const next = requestsAfter(session.id)[0]; if (next) openPreview(next.id, undefined, false, true); });
   sync(root, [
     ["head", JSON.stringify([passive, session.id, session.title, identity, state.stale, roomy.matches, sideOff, pad.matches]), () => h("header", { class: "band preview-band" },
       h("div", { class: "band-row" }, !passive && backLink(), sideOff && sideToggle(), h("div", { class: "preview-id" },
@@ -4451,7 +4562,8 @@ function syncPreview(root, session, data, { passive = false, error } = {}) {
   const links = body.hubParts.get("actions").el;
   sync(links, [
     ["details", true, extra.length && (() => disclosure("details", "Details"))],
-    ["conversation", session.id, () => h("button", { class: "btn conversation-key", type: "button", onclick: () => openSession(session.id) }, "Conversation")],
+    // The conversation keeps the way its preview was reached: the queue's preview or the right pane, or a pick.
+    ["conversation", session.id, () => h("button", { class: "btn conversation-key", type: "button", onclick: () => openSession(session.id, queued()) }, "Conversation")],
   ]);
   if (handoff) {
     const actions = body.hubParts.get("artifact").el;
@@ -4571,7 +4683,10 @@ function openListHref(href) {
   if (chat) openSession(chat);
 }
 
+/** Open parent's step back clears the queue flag of the parent's entry it lands on (that hash only); browser Back keeps it. */
+let leaveQueue;
 function onRoute(seed) {
+  if (leaveQueue) { if (location.hash === leaveQueue) keepIntent(false); leaveQueue = undefined; }
   // A notification tap becomes the list plus a one-time intent; any other route lets a waiting intent go.
   const alerted = takeAlert();
   if (!alerted) alertIntent = undefined;
