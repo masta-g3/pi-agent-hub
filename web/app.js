@@ -772,9 +772,10 @@ async function write(session, action, body, what, { onAccepted, timeout, type, g
   return receipt.kind;
 }
 
-/** `?N ›` in the band: the other sessions' requests; a tap opens the next one. */
-const nextRequestKey = (count, extraClass, onclick) => h("button", { class: `next-request${extraClass}`, type: "button", "aria-label": `Next request, ${count} waiting`, title: "Next request (])", onclick },
-  h("span", { class: "key-face" }, `?${count} ›`));
+/** Other sessions' requests: beside the title from 760, in the measured readout on a phone. */
+const nextRequestPart = (count, onclick = openNextRequest) => ["next", count, count && (() => h("button", {
+  class: pad.matches ? "next-request" : "next-key", type: "button", "aria-label": `Next request, ${count} waiting`, title: "Next request (])", onclick,
+}, pad.matches ? h("span", { class: "key-face" }, `?${count} ›`) : ["Next", h("span", {}, " request"), ` · ${count}`]))];
 
 /** Counts route changes, so a write's advance knows the reader never left, even for the same address. */
 let viewGeneration = 0;
@@ -1709,7 +1710,7 @@ function answersFor(request, form) {
  * `Back`, then `Next question` until the last question, where `Send answers` (`Send answer` for one) sends them all.
  * Choosing never moves on by itself. The page shown, the answers and the notes live in the form state, so a rebuild
  * keeps them. Returns the form; its submit sits inside it. It is rebuilt only for another page (`formStateKey()`);
- * `hubPatch()` sets choices, marks and the submit's state in place, so the typed answer keeps focus and caret.
+ * `hubPatch()` sets choices, the tally and the submit's state in place, so the typed answer keeps focus and caret.
  */
 function questionForm(session, request, requestId) {
   const form = formFor(session, request);
@@ -1776,9 +1777,7 @@ function questionForm(session, request, requestId) {
       option.preview && h("pre", { class: "preview" }, option.preview)), optionIndex < 9 && hint(String(optionIndex + 1)));
   });
   const typedRow = h("span", { class: "typed" }, typed, hint("t"));
-  const progress = h("span", { class: "q-count", "aria-hidden": "true" });
-  const marks = h("span", { class: "q-marks", "aria-hidden": "true" });
-  const tally = h("span", { class: "sr" });
+  const tally = count > 1 && h("span", { class: "q-count" });
   const noteOpen = Boolean(entry.notes) || Boolean(entry.noteOpen);
   const submit = last
     ? h("button", { class: "btn primary", type: "button", disabled: true, "data-send": request.toolCallId, "data-focus": `send:${base}`,
@@ -1788,13 +1787,11 @@ function questionForm(session, request, requestId) {
   submit.classList.add("form-key");
   const sendRow = h("span", { class: "q-send", "data-answer": "" },
     at > 0 && h("button", { class: "btn quiet q-back", type: "button", disabled: busy, "data-focus": `back:${base}`, onclick: () => go(at - 1) }, "Back"),
-    count > 1 && progress, submit);
+    submit);
   root = h("div", { class: "qform", "data-answer": "", onkeydown: keys },
     h("section", { class: "question", "data-question": String(at) },
       h("div", { class: "q-head", tabIndex: -1 },
-        count > 1 && marks,
-        h("span", { class: "label q-pos" }, count > 1 ? `Question ${at + 1} of ${count} · ${question.header}` : question.header),
-        count > 1 && tally),
+        h("span", { class: "q-pos" }, count > 1 ? `Question ${at + 1} of ${count}  ${question.header}` : question.header), tally),
       h("p", { class: "ask pre" }, question.ask),
       question.conditions.length ? h("ul", { class: "conditions" }, question.conditions.map((condition) => h("li", {}, condition))) : undefined,
       question.context && h("p", { class: "notice pre" }, question.context),
@@ -1802,17 +1799,11 @@ function questionForm(session, request, requestId) {
       question.catchAll ? [...options.slice(0, -1), catchAllRow(options.at(-1), typedRow)] : [...options, typedRow],
       noteOpen && noteField(entry, `note:${base}:${at}`)),
     h("div", { class: "q-foot" },
-      // Back, the count and the form's key: one group, which a phone docks at the screen's foot (`renderDetail()`).
-      sendRow,
       !noteOpen && h("button", { class: "link-btn q-note", type: "button", "data-focus": `note:${base}:${at}:open`, onclick: () => { entry.noteOpen = true; render(false); focusKey(`note:${base}:${at}`); } }, "Add a note", hint("n")),
-      h("span", { class: "grow" }),
-      h("span", { class: "q-keys", "aria-hidden": "true" }, hint(`1–${Math.min(9, question.options.length)}`), " choose · ", hint("Enter"), last ? " send" : " next")));
+      h("span", { class: "q-keys", "aria-hidden": "true" }, hint(`1–${Math.min(9, question.options.length)}`), " choose · ", hint("Enter"), last ? " send" : " next"), sendRow));
   const inputs = options.map((option) => option.querySelector("input"));
   root.hubPatch = () => {
-    const done = request.questions.map((item, index) => answered(item, form[index]));
-    marks.replaceChildren(...done.map((isDone, index) => h("span", { class: `q-mark${index === at ? " now" : isDone ? " done" : ""}` }, index === at ? nerd.running : isDone ? nerd.ready : nerd.idle)));
-    tally.textContent = `${done.filter(Boolean).length} of ${count} answered`;
-    progress.textContent = tally.textContent;
+    if (tally) tally.textContent = `${request.questions.filter((item, index) => answered(item, form[index])).length} answered`;
     inputs.forEach((input, index) => { input.checked = question.multiSelect ? entry.selected.has(index) : entry.option === index; });
     if (typed.value !== entry.text) typed.value = entry.text;
     if (last) submit.disabled = busy || !answersFor(request, form);
@@ -1846,6 +1837,8 @@ function formStateKey(session, request) {
   const at = Math.min(form.page ?? 0, request.questions.length - 1);
   return JSON.stringify([request, at, Boolean(form[at].notes) || Boolean(form[at].noteOpen), state.pending.has(session.id), state.stale]);
 }
+
+const showsForm = (session, interaction) => interaction?.canAnswer && interaction.pending.length > 0 && !spentRequest(session);
 
 /** A request card's head: what the agent wants from you. */
 const REQUEST_HEADS = { ready: "Ready for you", question: "Asks you", blocked: "Blocked" };
@@ -1941,8 +1934,9 @@ function requestBlock(session, interaction, card, { reply, canRead, blocked, pre
   const pending = interaction?.pending ?? [];
   if (!attention && !pending.length && session.status !== "error" && !canRead) return undefined;
   const parts = [];
+  const asking = showsForm(session, interaction);
   if (attention && !preview) {
-    parts.push(["head", attention.kind, () => h("div", { class: "block-head" }, h("span", { class: "glyph request" }, KIND_GLYPHS[attention.kind]), REQUEST_HEADS[attention.kind] ?? KIND_LABELS[attention.kind])]);
+    if (!asking) parts.push(["head", attention.kind, () => h("div", { class: "block-head" }, h("span", { class: "glyph request" }, KIND_GLYPHS[attention.kind]), REQUEST_HEADS[attention.kind] ?? KIND_LABELS[attention.kind])]);
     // Left out only when the reply above says it as whole sentences; when unsure, it shows.
     const said = reply && saysWhole(flat(reply.text), flat(attention.text));
     if ((!pending.length || !interaction?.canAnswer) && !said) parts.push(["text", attention.text, () => h("p", { class: "pre" }, attention.text)]);
@@ -1954,8 +1948,7 @@ function requestBlock(session, interaction, card, { reply, canRead, blocked, pre
     parts.push(["fault", fault, () => h("div", {}, h("div", { class: "block-head" }, h("span", { class: "glyph fault" }, nerd.error), "Fault"), h("p", { class: "pre" }, fault ?? "Session reported an error"))]);
   }
   // An answered request's questionnaire stays in the detail until the next read: it is not offered again.
-  const answerable = !spentRequest(session);
-  if (answerable && pending.length && interaction.canAnswer) {
+  if (asking) {
     // One questionnaire is open at a time: the one chosen here, else the first. The others wait as one-line keys.
     const memo = draftKey(session);
     const active = pending.find((request) => request.toolCallId === state.activeForms.get(memo)) ?? pending[0];
@@ -1971,7 +1964,7 @@ function requestBlock(session, interaction, card, { reply, canRead, blocked, pre
       }
       parts.push([`form:${request.toolCallId}`, JSON.stringify([formStateKey(session, request), shownRequestId(session)]), () => questionForm(session, request, shownRequestId(session))]);
     }
-  } else if (answerable && (pending.length || (preview && attention?.kind === "question" && interaction))) {
+  } else if (!spentRequest(session) && (pending.length || (preview && attention?.kind === "question" && interaction))) {
     parts.push(["unavailable", interaction.answerUnavailable, () => h("p", { class: "notice" }, `${interaction.answerUnavailable ?? "Direct answering unavailable"}. Open this session in Pi to answer.`)]);
   }
   const reuse = attention?.recommendation && session.canInteract ? attention.recommendation : undefined;
@@ -2015,7 +2008,7 @@ function chipStrip() {
   const fixed = h("span", { class: "strip-slot" });
   const steps = h("span", { class: "strip-slot steps-row", role: "group", "aria-label": "Workflow steps" });
   steps.addEventListener("focusout", (event) => steps.hubFocusOut?.(event));
-  return h("div", { class: "chips compose-keys" }, fixed, steps);
+  return h("div", { class: "compose-keys" }, fixed, steps);
 }
 
 function composer(session, interaction, blocked, keys) {
@@ -2199,7 +2192,8 @@ function composer(session, interaction, blocked, keys) {
     clearSent(() => revisionOf(key) === revision);
   };
   // The box grows upward; under it one quiet row: the keys, then the send buttons at the right.
-  const row = h("div", { class: "composer" }, keys);
+  const tools = h("div", { class: "compose-tools" }, keys);
+  const row = h("div", { class: "composer" }, tools);
   /** While the agent works, an empty box offers Stop; with text it offers Queue and Steer. */
   function offer() {
     if (!busy) return;
@@ -2213,7 +2207,7 @@ function composer(session, interaction, blocked, keys) {
     box.placeholder = busy ? "Steer now, or Queue for later" : "Reply";
     for (const button of row.querySelectorAll(".send")) button.remove();
     row.append(...busy
-      ? [h("button", { class: "send ghost", type: "button", disabled: blocked, title: "Deliver after the agent finishes", onclick: send("followUp") }, "Queue"),
+      ? [h("button", { class: "send", type: "button", disabled: blocked, title: "Deliver after the agent finishes", onclick: send("followUp") }, "Queue"),
          h("button", { class: "send", type: "button", disabled: blocked, title: "Deliver now, while it works", onclick: send("steer") }, "Steer"),
          h("button", { class: "send stop", type: "button", disabled: blocked, title: "Interrupt the agent", onclick: () => write(session, "stop", target(session), "Stop requested") }, "Stop")]
       : [h("button", { class: "send primary", type: "button", disabled: blocked, onclick: send("send") }, "Send")]);
@@ -2269,7 +2263,7 @@ function composer(session, interaction, blocked, keys) {
     return true;
   };
   box.addEventListener("paste", (event) => takeFiles(event, event.clipboardData));
-  row.prepend(imageKey);
+  tools.prepend(imageKey);
   const compose = h("div", { class: "compose", "data-draft": key,
     ondragover: (event) => { if (canImage() && event.dataTransfer?.types.includes("Files")) event.preventDefault(); },
     ondrop: (event) => { if (takeFiles(event, event.dataTransfer)) box.focus(); } },
@@ -2293,25 +2287,15 @@ function showComposer(id) {
 }
 
 /**
- * Below 760 a session's dock owns its thumb keys: the open form's Back, count and key docked at the foot with the
- * composer hidden, `Reply instead` / `Answer instead` to switch between them (the page, answers, notes and the reply
- * draft stay), and `Next · N` for the other requests. From 760 the form's row stays inline and the band holds `?N ›`.
+ * A phone moves the form's keys beside Reply instead. Keep the same form and reply box through a switch.
  */
 function syncDockBar(dock, body, session, open) {
   const form = body.querySelector(".block .qform");
   const phone = !pad.matches;
   const formId = form && `${session.id}:${form.dataset.tool}`;
-  const replying = Boolean(form) && state.replyInstead.has(formId);
-  const docked = phone && Boolean(form) && !(open && replying);
-  const slot = dock.hubParts.get("form").el;
-  if (docked) { if (form.hubSend.parentElement !== slot) slot.replaceChildren(form.hubSend); }
-  else {
-    slot.replaceChildren();
-    if (form && form.hubSend.parentElement !== form.hubFoot) form.hubFoot.prepend(form.hubSend);
-  }
+  const docked = phone && Boolean(form) && !(open && state.replyInstead.has(formId));
   const compose = dock.hubParts.get("composer")?.el;
   if (compose) compose.hidden = docked;
-  const others = requestRows().filter((row) => row.id !== session.id).length;
   const mode = phone && form && open ? (docked ? "Reply instead" : "Answer instead") : undefined;
   const toggle = () => {
     if (docked) { showComposer(session.id)?.focus(); return; }
@@ -2319,13 +2303,21 @@ function syncDockBar(dock, body, session, open) {
     render(false);
     focusChoiceOf(formId, form.hubPage);
   };
-  sync(dock.hubParts.get("bar").el, [
-    ["mode", JSON.stringify([mode, formId, form?.hubPage]), mode && (() => h("button", { class: "link-btn mode-key", type: "button", onclick: toggle }, mode))],
-    ["fill", "", () => h("span", { class: "band-fill" })],
-    ["next", String(others), phone && others > 0 && (() => h("button", { class: "btn next-key", type: "button", "aria-label": `Next request, ${others} waiting`, title: "Next request (])", onclick: openNextRequest }, `Next · ${others}`))],
+  sync(dock.hubParts.get("form").el, [
+    ["mode", [mode, formId, form?.hubPage], mode && (() => h("button", { class: "link-btn mode-key", type: "button", onclick: toggle }, mode))],
+    ["send", form?.hubSend, docked && (() => form.hubSend)],
   ]);
-  dock.hubParts.get("bar").el.hidden = !mode && !(phone && others > 0);
-  if (docked) document.documentElement.style.setProperty("--dock-h", `${dock.offsetHeight}px`);
+  if (!docked && form && !form.hubSend.parentElement) form.hubFoot.append(form.hubSend);
+  if (docked) {
+    // Measure before moving focus, then keep the clearance when the keys wrap.
+    if (!dock.hubFit) {
+      dock.hubFit = () => {
+        if (dock.isConnected && dock.querySelector(".q-send")) document.documentElement.style.setProperty("--dock-h", `${dock.offsetHeight}px`);
+      };
+      new ResizeObserver(dock.hubFit).observe(dock);
+    }
+    dock.hubFit();
+  }
 }
 
 /**
@@ -2540,8 +2532,7 @@ function followTranscript(body) {
   if (height === shownHeight && !entering && !reveal) return;
   shownHeight = height;
   if (!chat?.following) return;
-  // Keep a neighbouring request heading intact. Long recommendations above a form must not push it off screen.
-  const prompt = entering && form && (form.matches(".block-head + .qform") ? form.parentElement : form);
+  const prompt = entering && form?.querySelector(".question");
   // A pending question replaces its conversation item, so the form is its reveal target.
   const first = prompt || (reveal && body.hubParts.get(body.hubFolds?.get(reveal) ?? `t:${reveal}`)?.el);
   if (!first) { if (atEnd()) scrollToEnd(); return; }
@@ -2673,12 +2664,11 @@ function stepPosition(session) {
 }
 
 /**
- * The readout under the title: three sibling keys on one line, never nested. The summary key holds the readings (state,
- * step and place, tasks, context); `↳N` opens the subagents; the model key at the right opens the model
- * panel. Each is its own keyed part, so a heartbeat that changes a reading never replaces the model key under a press.
+ * The readout under the title: summary readings, subagents, model and a phone's Next request are sibling keys.
+ * Each is its own keyed part, so a heartbeat that changes a reading never replaces the model key under a press.
  * The readout owns these facts on the session screen (`data-fact`); the summary repeats none of them.
  */
-function syncReadout(root, session, card, key, writable) {
+function syncReadout(root, session, card, key, writable, asking, others) {
   const step = stepPosition(session);
   const use = session.contextUse;
   const high = use && use.percent >= CONTEXT_HIGH;
@@ -2691,16 +2681,17 @@ function syncReadout(root, session, card, key, writable) {
       ? h("button", { class: "ro-sub mono", type: "button", "aria-label": `${subs} running subagents`, onclick: () => openSubs(session.id) }, `${nerd.subagents}${subs}`)
       : h("span", { class: "ro-sub mono" }, `${nerd.subagents}${subs}`))],
     modelPart(session, card, writable),
+    nextRequestPart(!pad.matches && writable && others),
   ]);
   const summary = root.hubParts.get("summary").el;
   // Set in place: the key keeps its node, so a press survives a change of state.
-  summary.setAttribute("aria-label", `${stateWord(session)}, session card`);
+  summary.setAttribute("aria-label", asking ? "Session card" : `${stateWord(session)}, session card`);
   for (const button of [summary, root.parentElement.querySelector(".band-id")]) {
     if (pad.matches) button.setAttribute("aria-expanded", String(Boolean(placedCard())));
     else button.setAttribute("aria-haspopup", "dialog");
   }
   sync(summary, [
-    ["state", JSON.stringify([stateTone(session), stateWord(session), session.status, session.attention?.kind]), () => stateSegment(session, { "data-fact": "state" })],
+    ["state", [stateTone(session), stateWord(session)], !asking && (() => stateSegment(session, { "data-fact": "state" }))],
     // The readout owns the mode: its short here, its full name as the title.
     ["step", JSON.stringify([step ?? null, step?.mode && card?.mode]), step && (() => h("span", { class: "ro-seg ro-step mono", "data-fact": "step", title: step.mode ? card?.mode : undefined },
       step.mode ? h("span", { class: "mode" }, step.name) : step.name, step.at && step.of && h("span", { class: "ro-pos" }, ` ${step.at}/${step.of}`)))],
@@ -2711,23 +2702,25 @@ function syncReadout(root, session, card, key, writable) {
     ["chev", true, !pad.matches && summaryChevron],
   ]);
   fitReadout(root);
-  if (!root.hubFit) { root.hubFit = true; new ResizeObserver(() => fitReadout(root)).observe(root); }
 }
 
 /**
- * The narrow drop order, by measure, because the model's width at the right edge varies: the whole task reading (a
+ * The narrow drop order, by measure: shorten Next request, then drop the whole task reading (a
  * bare count beside the step would read as its position), the context cells, the CTX word, `↳N`, then the step
  * position, each only while the line does not fit. State, context percent and model stay; past that the step name
  * ends in an ellipsis.
  */
-const READOUT_DROPS = ["drop-tasks", "drop-ctx-cells", "drop-ctx-word", "drop-sub", "drop-pos"];
+const READOUT_DROPS = ["drop-next", "drop-tasks", "drop-ctx-cells", "drop-ctx-word", "drop-sub", "drop-pos"];
 function fitReadout(root) {
   if (!root.isConnected) return;
+  if (!root.hubFit) { root.hubFit = true; new ResizeObserver(() => fitReadout(root)).observe(root); }
   // Measured with nothing shrinking, so an ellipsis cannot hide an overflow.
   root.classList.add("measure");
   root.classList.remove(...READOUT_DROPS);
   for (const name of READOUT_DROPS) { if (root.scrollWidth <= root.clientWidth) break; root.classList.add(name); }
   root.classList.remove("measure");
+  // At enlarged text sizes a resize can move Next request onto a second line.
+  document.documentElement.style.setProperty("--band-h", `${root.parentElement.offsetHeight}px`);
 }
 
 function backLink(parent) {
@@ -2766,7 +2759,7 @@ function renderDetail() {
         : h("span", { class: "band-fill" }),
       session && !parent && pad.matches && h("button", { class: "btn all-actions", type: "button", "data-focus": "chat-actions", onclick: () => openPalette() }, "Actions"),
       // Synced in place: a request elsewhere never rebuilds the band under a press.
-      h("span", { class: `next-slot${parent ? " in-child" : ""}` }),
+      h("span", { class: "next-slot" }),
       searchKey(),
       connection(true)),
     staleBanner(),
@@ -2791,16 +2784,14 @@ function renderDetail() {
   const header = app.hubParts.get("band").el;
   const intro = header.querySelector(".intro");
   if (intro.textContent !== context) intro.textContent = intro.title = context;
-  syncReadout(header.querySelector(".readout"), session, detail.data.card, detail.id, !parent);
-  // The other sessions' requests: `?N ›` opens the next one, as `]` does. Below 760 the dock's `Next · N` replaces it.
+  const { interaction, unavailable } = detail.data;
   const others = requestRows().filter((row) => row.id !== route()).length;
-  sync(header.querySelector(".next-slot"), [["next", String(others), others > 0 && (() => nextRequestKey(others, "", openNextRequest))]]);
-  document.documentElement.style.setProperty("--band-h", `${header.offsetHeight}px`);
+  sync(header.querySelector(".next-slot"), [nextRequestPart(pad.matches && others)]);
+  syncReadout(header.querySelector(".readout"), session, detail.data.card, detail.id, !parent, !parent && showsForm(session, interaction), others);
   const placed = placedCard();
   if (placed) syncCard(placed, "place");
   const body = app.hubParts.get("body").el;
   const dock = app.hubParts.get("dock").el;
-  const { interaction, unavailable } = detail.data;
   const chat = state.chat?.id === detail.id ? state.chat : undefined;
   // A subagent's view has nothing to answer: its request shows on the parent.
   const open = session.canInteract && !unavailable;
@@ -2946,8 +2937,6 @@ function syncSessionDock(dock, body, session, { chat, interaction, unavailable, 
           h("button", { class: "send primary", type: "button", disabled: blocked, onclick: () => write(session, "resume", { piSessionId: session.piSessionId }) }, "Resume"))
       // A starting session gets its bridge in a moment; nothing to do but wait.
       : h("p", { class: "notice" }, session.status === "starting" ? "Session is starting…" : `${unavailable ?? "Session is not running"}. Open it in the terminal dashboard.`))],
-    // Below 760: the reply-or-answer switch at the left, the other requests' Next at the right; none when neither applies.
-    ["bar", "bar", () => h("div", { class: "dock-bar" })],
     ["form", "form", () => h("div", { class: "dock-form" })],
     ["composer", `${draftKey(session)}:${session.instanceId}`, open && (() => composer(session, interaction, blocked, strip))],
   ]);
@@ -4332,7 +4321,7 @@ function syncPreview(root, session, data, { passive = false, error } = {}) {
   const card = data?.card;
   const blocked = state.pending.has(session.id) || state.stale || !data;
   const open = session.canInteract && Boolean(interaction);
-  const asking = interaction?.canAnswer && interaction.pending.length && !spentRequest(session);
+  const asking = showsForm(session, interaction);
   const resting = session.status === "idle" || session.status === "waiting";
   const scope = session.ticketCount ? `${session.ticketCount} ${session.ticketCount === 1 ? "ticket" : "tickets"}` : session.ticketId;
   const identity = [...new Set([session.group, session.repo?.label, scope].filter(Boolean))].join(" · ");
@@ -4341,25 +4330,28 @@ function syncPreview(root, session, data, { passive = false, error } = {}) {
   const handoff = split() && attention?.kind === "ready" && !interaction?.pending.length && session.status !== "error";
   const next = handoff && open && interaction.nextSkill;
   const hold = () => { if (passive) holdPane(session); };
-  const otherRequests = requestsAfter(session.id);
+  const others = requestsAfter(session.id).length;
+  const nextRequest = nextRequestPart(others, () => { const next = requestsAfter(session.id)[0]; if (next) openPreview(next.id); });
   sync(root, [
-    ["head", JSON.stringify([passive, session.id, session.title, identity, state.stale, roomy.matches, sideOff, otherRequests.length, attention?.kind, session.status, session.runningSubagents]), () => h("header", { class: "band preview-band" },
+    ["head", JSON.stringify([passive, session.id, session.title, identity, state.stale, roomy.matches, sideOff, pad.matches]), () => h("header", { class: "band preview-band" },
       h("div", { class: "band-row" }, !passive && backLink(), sideOff && sideToggle(), h("div", { class: "preview-id" },
         h("h1", { class: "band-name", title: session.title }, session.title), identity && h("p", { class: "preview-identity" }, identity)),
-        otherRequests.length > 0 && nextRequestKey(otherRequests.length, " wide-only", () => { const next = requestsAfter(session.id)[0]; if (next) openPreview(next.id); }),
-        searchKey(),
-        connection(true)), staleBanner(),
+        h("span", { class: "next-slot" }), searchKey(), connection(true)), staleBanner(),
       h("div", { class: "readout preview-readout" }))],
     ["body", paneBinding(session), () => h("main", { class: "detail preview-body", id: "request-pane", onfocusin: hold, oninput: hold, onchange: hold })],
     ["dock", paneBinding(session), () => { const dock = h("footer", { class: "dock preview-dock", onpointerdown: keepDockFocus, onfocusin: hold, oninput: hold, onchange: hold }); dock.hubStrip = chipStrip(); return dock; }],
   ]);
-  const readout = root.hubParts.get("head").el.querySelector(".preview-readout");
-  const workers = session.runningSubagents;
+  const header = root.hubParts.get("head").el;
+  const readout = header.querySelector(".readout");
+  const subs = session.runningSubagents;
+  sync(header.querySelector(".next-slot"), pad.matches ? [nextRequest] : []);
   sync(readout, [
-    ["state", session.status, () => stateSegment(session)],
-    ["workers", workers, workers > 0 && (() => h("span", { class: "ro-seg" }, `${workers} ${workers === 1 ? "worker" : "workers"} active`))],
+    ["state", [stateTone(session), stateWord(session)], !asking && (() => stateSegment(session))],
+    ["sub", subs, subs && (() => h("span", { class: "ro-sub" }, `${subs} ${subs === 1 ? "worker" : "workers"} active`))],
     modelPart(session, card, true),
+    ...(!pad.matches ? [nextRequest] : []),
   ]);
+  fitReadout(readout);
   const body = root.hubParts.get("body").el;
   // This body is keyed by paneBinding. On external deferral keep only what the reader saw,
   // never a proof, a pending read or controls from the due handoff.
@@ -4418,10 +4410,10 @@ function syncPreview(root, session, data, { passive = false, error } = {}) {
     const { row, button, output } = actions.hubEvidence;
     button?.classList.toggle("primary", !next);
     sync(actions, [
+      ["path", true, row && (() => row)],
       ["next", [next, blocked], next && (() => nextSkillButton(session, next, blocked, true))],
       ["proof", true, button && (() => button)],
       ...(request?.parts ?? []),
-      ["path", true, row && (() => row)],
       ["patch", true, output && (() => output)],
     ]);
   } else if (request?.parts.length) sync(body.hubParts.get("request").el, request.parts);
@@ -4432,7 +4424,6 @@ function syncPreview(root, session, data, { passive = false, error } = {}) {
   if (card?.log.length) sync(body.hubParts.get("log").el.lastElementChild, [["calls", JSON.stringify(card.log), () => cardLog(card.log)]]);
   if (extra.length) sync(links.hubParts.get("details").el.lastElementChild, [["fields", summaryKey, () => h("div", { class: "card-fields" }, extra)]]);
   const dock = root.hubParts.get("dock").el;
-  document.documentElement.style.setProperty("--band-h", `${root.hubParts.get("head").el.offsetHeight}px`);
   syncSessionDock(dock, body, session, { interaction, unavailable: data?.unavailable, open, blocked, passive, loading: !data, handoff });
   if (state.answerFocus === session.id && data) {
     state.answerFocus = undefined;

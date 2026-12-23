@@ -3182,7 +3182,7 @@
   plan_file: agent-work/history/20261222_web-polish-008_inbox_rows.md
   completed_at: '2026-12-22'
 - id: web-polish-009
-  status: pending
+  status: done
   title: Decisions and replies
   subtitle: Unboxed questions and one reply box
   description: Questions and handoffs show progress once and one clear action, and
@@ -3195,7 +3195,8 @@
   - agent-work/plans/web-polish-000.md
   - agent-work/tickets/web-polish-001/findings.md
   - agent-work/decks/web-polish-mockups.html
-  plan_file: agent-work/plans/web-polish-009.md
+  plan_file: agent-work/history/20261222_web-polish-009_decisions_and_replies.md
+  completed_at: '2026-12-22'
 - id: web-polish-010
   status: pending
   title: Dialogs and views
