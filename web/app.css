@@ -554,7 +554,7 @@ details > summary { min-height: var(--tap); display: flex; align-items: center; 
 .earlier:disabled { color: var(--muted); }
 .start { color: var(--muted); font-size: var(--t-xs); text-align: center; }
 .turn { display: flex; flex-direction: column; gap: var(--s1); min-width: 0; }
-.turn:focus { outline: none; }
+.turn:focus, main.detail:focus { outline: none; }
 .stamp { align-self: center; color: var(--muted); font-size: var(--t-xs); font-variant-numeric: tabular-nums; padding-bottom: var(--s2); }
 .turn-role { color: var(--muted); font-size: var(--t-xs); font-weight: 600; }
 .turn-body, .preview-copy { max-width: var(--measure); font-size: var(--t-prose); line-height: var(--lh-prose); min-width: 0; color: var(--ink); }
