@@ -6,8 +6,8 @@
 :root {
   color-scheme: light dark;
   /* Light: three surface steps (page, band, plate), petrol for controls. */
-  --page: #ececea; --band: #f7f7f5; --plate: #ffffff;
-  --text: #1c1c1a; --muted: #5a5a55; --rule: #d3d3cd; --edge: #878780; --accent: #225e66; --on-accent: #ffffff;
+  --page: #ececea; --band: #e4e4e0; --plate: #dbdbd6;
+  --text: #1c1c1a; --muted: #5a5a55; --rule: #d3d3cd; --edge: #76766f; --accent: #225e66; --on-accent: #ffffff;
   --success: #2f6a1e; --warning: #7d4f00; --error: #a2372e;
   /* Derived from the active Pi or grey palette. */
   --ink: color-mix(in srgb, var(--text) 42%, light-dark(black, white));
@@ -107,13 +107,10 @@ body:has(dialog[open]) :is(#side, #stage) :is(.btn, .send).primary,
 body:has(.model-pop:popover-open) :is(#side, #stage) :is(.btn, .send).primary {
   --fill-bg: transparent; --fill-edge: var(--edge); --fill-text: var(--text); --fill-hover: var(--hover); --fill-press: var(--press);
 }
-/* Next: /skill and the picked step: an accent key, never filled. */
-.chip.primary { border-color: var(--accent); color: var(--accent); }
 /* A chosen option: an accent edge, no fill. */
 .btn[aria-pressed="true"] { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
 .btn.quiet { border-color: transparent; color: var(--accent); }
-.send.stop { border-color: var(--error); color: var(--error); }
-.btn:disabled, .send:disabled, .chip:disabled, .chip.primary:disabled { border-color: var(--rule); color: var(--muted); cursor: default; }
+.btn:disabled, .send:disabled, .chip:disabled { border-color: var(--rule); color: var(--muted); cursor: default; }
 .btn.quiet:disabled { border-color: transparent; }
 .send[hidden] { display: none; }
 .chip { flex: none; min-height: var(--tap); padding: 0 var(--s3); font-size: var(--t-sm); font-weight: 500; white-space: nowrap; }
@@ -240,6 +237,7 @@ kbd {
 
 /* Only a conversation makes the title and readings summary keys. */
 .chat-band, .preview-band { background: var(--paper); padding-block: calc(var(--safe-t) + var(--s2)) 0; }
+:is(.chat-band, .preview-band)::after { content: ""; display: block; margin-top: calc(-1 * var(--hairline)); border-bottom: var(--hairline) solid var(--rule); }
 :is(.chat-band, .preview-band) .band-row { gap: 0; }
 :is(.chat-band, .preview-band) .band-name { color: var(--ink); font-weight: 500; font-size: var(--t-md); }
 @media (min-width: 760px) {
@@ -257,7 +255,6 @@ kbd {
 .band-name-row .band-name { flex: 0 1 auto; }
 /* A subagent's name gives way last: its parent's crumb shrinks first, the name keeps at most the whole row. */
 .band-name-row:has(> .crumb) .band-name { flex: none; max-width: calc(100% - 2em); }
-/* Below 760 a subagent's band gives the next-request key's room to the two names; the palette keeps Next request. */
 .band-name-row > .crumb { flex: 0 1 auto; min-width: 0; display: flex; }
 .crumb-sep { flex: none; white-space: pre; }
 .crumb-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -266,7 +263,6 @@ kbd {
 .readout {
   display: flex; align-items: center; gap: var(--s2); min-height: var(--tap); overflow: hidden; white-space: nowrap;
   color: var(--muted); font-size: var(--t-sm); font-variant-numeric: tabular-nums;
-  box-shadow: inset 0 calc(-1 * var(--hairline)) var(--rule);
 }
 @media (max-width: 759px) { .readout { margin-top: calc(-1 * var(--s1)); } }
 .ro-state { color: var(--text); }
@@ -297,8 +293,11 @@ kbd {
   .ro-summary:hover { background: var(--plate); }
   button.ro-model:hover { text-decoration: underline; }
 }
-/* Narrow drop order, set by `fitReadout()` in web/app.js as the line measures: the whole task reading, context cells,
-   the CTX word, `↳N`, step place. While it measures nothing shrinks. */
+/* Shorten Next request before dropping any readings. Measure before letting a long step shrink. */
+.readout:empty, .readout:has(> .ro-summary:only-child:empty), .ro-summary:empty, .readout.drop-next .next-key span { display: none; }
+.readout:has(.next-key) { font-size: var(--t-xs); }
+.readout:has(.next-key) .ro-summary { gap: var(--s1); }
+.readout .next-key { flex: none; margin-left: auto; padding: 0; }
 .readout.measure .ro-summary, .readout.measure .ro-step { flex-shrink: 0; }
 .readout.drop-tasks .ro-tasks, .readout.drop-ctx-cells .ro-ctx-cells, .readout.drop-ctx-word .ro-ctx .ro-label,
 .readout.drop-sub .ro-sub, .readout.drop-pos .ro-pos { display: none; }
@@ -455,43 +454,47 @@ kbd {
 .micro-text { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .micro.more { color: var(--accent); font-weight: 600; }
 
-/* The answer form: one question at a time, full-width options, then Back, the form's key and Add a note. */
-.qform { display: flex; flex-direction: column; gap: var(--s3); }
-.q-head { display: flex; align-items: center; gap: var(--s2); min-width: 0; }
-.q-marks { display: inline-flex; gap: var(--s1); color: var(--muted); font-size: var(--t-md); }
-.q-mark.now { color: var(--text); }
-.q-mark.done { color: var(--accent); }
-.q-pos { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--t-sm); }
+/* One question, one reading of progress. The radios and checks carry the choice, not the whole row. */
+.qform, .question { display: flex; flex-direction: column; min-width: 0; }
+.qform { gap: var(--s2); }
+.q-head, .q-foot { display: flex; align-items: center; flex-wrap: wrap; gap: var(--s2); }
+.q-head { margin-bottom: var(--s3); font-size: var(--t-sm); }
+.q-pos { color: var(--warning); font-weight: 500; white-space: pre-wrap; }
+.q-count { margin-left: auto; color: var(--muted); white-space: nowrap; }
+.question .ask { color: var(--ink); font-size: var(--t-lg); font-weight: 500; line-height: 1.5; text-wrap: pretty; margin-bottom: var(--s4); }
+.question :is(.conditions, .notice) { margin-bottom: var(--s2); }
+.question .option { padding: var(--s2) 0; border: 0; border-radius: 0; }
+.question .option + :is(.option, .catch-row) { border-top: var(--hairline) solid var(--rule); }
+.question .option-label { color: var(--ink); font-weight: 500; }
+.question .option-desc { line-height: 1.55; font-size: var(--small); }
+.question > :is(.typed, .note-field) { margin-top: var(--s3); }
+.q-foot .form-key { min-width: 25%; padding-inline: var(--s5); font-size: var(--small); }
+.q-note { margin-right: auto; }
+.q-note .hint { margin-left: var(--s1); }
+.q-keys { display: none; color: var(--muted); font-size: var(--t-xs); padding-right: var(--s2); }
+.q-send { display: contents; }
+.q-foot:not(:has(.q-note)) { justify-content: end; }
 @media (min-width: 760px) {
-  .qform .question { gap: var(--s3); }
-  .qform .ask { margin-bottom: var(--s2); }
-  .qform .option { padding: var(--s3) var(--s4); }
-  .qform .option-label { font-size: var(--t-lg); }
-  .qform .option-desc { font-size: var(--t-md); }
-  .qform .q-foot { margin-top: var(--s2); }
+  .question .ask { font-size: var(--t-title); }
+  .question .option { padding-block: var(--s3); }
+  .question .option-label { font-size: var(--t-lg); }
+  .question .option-desc { font-size: var(--t-md); }
 }
-.q-foot { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); }
-.q-foot .btn.primary { display: inline-flex; align-items: center; gap: var(--s2); }
-.q-foot > .grow { flex: 1; }
-.q-keys { display: none; color: var(--muted); font-size: var(--t-xs); white-space: nowrap; }
 .other-form { align-self: flex-start; }
 /* Answer key hints: on a fine pointer each keeps its space and shows while the pointer or focus is in the card. */
 .hint { display: none; flex: none; color: var(--muted); visibility: hidden; }
 .typed { position: relative; display: block; }
-.note > summary { gap: var(--s2); }
-.note .field { margin-top: var(--s1); }
 @media (hover: hover) and (pointer: fine) {
   .hint { display: inline-block; }
   [data-answer]:hover .hint, [data-answer]:focus-within .hint { visibility: visible; }
-  .q-keys { display: inline-flex; align-items: center; gap: 2px; }
+  .q-keys { display: inline-flex; align-items: center; gap: var(--s1); }
   .q-keys .hint { visibility: visible; }
   .typed .field { padding-right: calc(var(--s3) + 3ch); }
   .typed .hint { position: absolute; top: 50%; right: var(--s3); transform: translateY(-50%); }
 }
 .option .grow { flex: 1; min-width: 0; }
-/* The dashboard's `[Recommended]`: a word in the control color beside the label; on a chosen option it takes the option's text color. */
-.badge { flex: none; color: var(--accent); font-size: var(--t-xs); font-weight: 600; }
-.option .badge { display: inline-block; margin-left: var(--s2); }
+.badge { display: block; color: var(--accent); font-size: var(--t-xs); margin-top: var(--s1); }
+@media (min-width: 760px) { .badge { display: inline-block; margin: 0 0 0 var(--s2); } }
 /* A lone trailing catch-all shares its row with the typed answer. */
 .catch-row { display: flex; gap: var(--s2); align-items: stretch; min-width: 0; }
 .catch-row > .option { flex: none; max-width: 50%; }
@@ -502,35 +505,41 @@ kbd {
 
 /* Detail */
 .detail { flex: 1; padding-block: var(--inset); display: flex; flex-direction: column; gap: var(--s4); }
-.block { background: var(--plate); border-radius: var(--r-plate); border-left: var(--stripe) solid var(--warning); padding: var(--s3); display: flex; flex-direction: column; gap: var(--s3); }
-.block.fault { border-left-color: var(--error); }
-/* Only the head and the stripe carry the request tone. */
+.block { display: flex; flex-direction: column; gap: var(--s2); }
+.block.fault { background: var(--plate); border-radius: var(--r-plate); border-left: var(--stripe) solid var(--error); padding: var(--s3); }
 .block-head { font-weight: 600; color: var(--warning); }
 .block.fault .block-head { color: var(--error); }
 .block-head .glyph { display: inline-block; margin-right: var(--s1); text-align: left; }
-/* An unread turn with no request: only its Mark read row, no plate or stripe. */
-.block.read { background: none; border-left-color: transparent; padding: 0; }
 .block .rec .label { font-size: inherit; }
-.ev { display: flex; flex-wrap: wrap; align-items: center; column-gap: var(--s2); min-width: 0; }
+.ev { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s3); min-width: 0; }
 .ev .label { font-size: var(--t-sm); }
 .ev-value { display: flex; align-items: center; gap: var(--s2); min-width: 0; max-width: 100%; }
-.ev .path { user-select: text; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
-.copy-key { flex: none; font-size: var(--t-sm); font-weight: 500; }
-.block-acts { display: flex; flex-wrap: wrap; gap: var(--s2); }
+.ev .path { color: var(--muted); user-select: text; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.copy-key { flex: none; }
+.block-acts { display: flex; flex-wrap: wrap; gap: var(--s5); }
+.block-acts .btn, .copy-key, .q-note, .conversation-key { border: 0; padding-inline: 0; font-size: var(--small); font-weight: 400; }
+.block-acts .btn:enabled { color: var(--text); }
+.conversation-key { color: var(--accent); }
+.block:has(.qform) .block-acts { margin-top: var(--s2); }
+/* With the send keys docked, let the note share the row with Mark read and Later in source order. */
+.block:has(.qform):not(:has(.q-send)) {
+  flex-flow: row wrap; gap: var(--s4) var(--s5);
+  & :is(.qform, .q-foot, .block-acts) { display: contents; }
+  & .q-keys { display: none; }
+  & .q-note { margin-right: 0; }
+  & .question, & > :not(.qform, .block-acts) { flex-basis: 100%; }
+}
 .pre { white-space: pre-wrap; }
 /* A request card's text is the agent's sentence: the size and leading of the replies above it. */
-.block .pre { font-size: var(--t-prose); line-height: var(--lh-prose); }
+.block > .pre { font-size: var(--t-prose); line-height: var(--lh-prose); }
 .path { font: var(--t-sm)/var(--lh) var(--mono); user-select: all; }
 /* On a plate the code tint steps down to the page, so it still reads as a tint. */
-.block, dialog { --code: var(--page); }
+.block.fault, dialog { --code: var(--page); }
 .block .path { width: fit-content; max-width: 100%; padding: 1px var(--s1); border-radius: var(--r-cap); background: var(--code); }
 .notice { color: var(--muted); }
-.question { display: flex; flex-direction: column; gap: var(--s2); padding-top: var(--s3); border-top: var(--hairline) solid var(--rule); }
-.question:first-of-type { border-top: 0; padding-top: 0; }
-.ask { font-weight: 600; }
 .conditions { padding-left: var(--s4); list-style: disc; }
 .option { display: flex; gap: var(--s3); align-items: flex-start; min-height: var(--tap); padding: var(--s2) var(--s3); cursor: pointer; }
-.option:has(input:checked) { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+:where(dialog) .option:has(input:checked) { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
 /* An option never shrinks below its text: a long path wraps inside it instead of being cut by the next one. */
 .option { flex: none; }
 .option input { flex: none; width: 18px; height: 18px; margin: 1px 0 0; accent-color: var(--accent); cursor: inherit; }
@@ -548,9 +557,10 @@ kbd {
   transition: border-color var(--d-hover) var(--ease);
 }
 .field:focus { border-color: var(--accent); outline: none; }
-.field:not(.compose .field):focus, .compose:focus-within { box-shadow: inset 0 0 0 1px var(--accent); }
+.field:not(.compose .field):focus { box-shadow: inset 0 0 0 1px var(--accent); }
 /* On a plate (a sheet, a request block or a card), a field sits one step down so it still reads as a well. */
-dialog .field, .block .field, .plate .field { background: var(--page); }
+dialog .field, .plate .field { background: var(--page); }
+.question .field { color: var(--ink); background: transparent; }
 details > summary { min-height: var(--tap); display: flex; align-items: center; color: var(--accent); font-weight: 600; cursor: pointer; }
 
 /* Transcript: a chat. Your messages are bubbles on the right; the agent writes on the page, full width,
@@ -668,30 +678,29 @@ details > summary { min-height: var(--tap); display: flex; align-items: center; 
 }
 .dock .receipt { padding: 0 var(--s2); }
 .dock .notice { font-size: var(--t-sm); padding: 0 var(--s2); }
-.chips { display: flex; gap: var(--s2); overflow-x: auto; scrollbar-width: none; padding-bottom: var(--skirt); }
-/* The composer: one box holding the reply field and, under it, a quiet row of keys with the send buttons at the right. */
-.compose {
-  display: flex; flex-direction: column; gap: var(--s1); padding: var(--s1);
-  background: var(--plate); border: var(--hairline) solid var(--edge); border-radius: var(--r-input);
-  transition: border-color var(--d-hover) var(--ease);
+/* A single reply box. Only the shortcuts scroll, leaving delivery at the right. */
+.compose { display: flex; flex-direction: column; padding: var(--s2) var(--s3); background: var(--band); border-radius: var(--r-sheet); }
+.compose:focus-within { outline: 2px solid var(--accent); }
+.compose .field {
+  flex: 1; resize: none; max-height: var(--composer-max); line-height: var(--lh);
+  padding: var(--s3) var(--s1) var(--s2); border: 0; color: var(--ink); background: transparent;
 }
-.compose:focus-within { border-color: var(--accent); }
-.compose .field { border-color: transparent; background: transparent; }
-.compose .field:focus { border-color: transparent; }
-.composer { display: flex; align-items: center; gap: var(--s2); min-width: 0; }
-/* Next and the steps keep an accent edge; shortcuts read as muted text keys. One row; it scrolls with a fade at the end
-   (a mask reads only alpha, so any opaque token draws it). */
-.compose-keys {
-  flex: 1; min-width: 0; flex-wrap: nowrap; padding-bottom: 0;
-  -webkit-mask-image: linear-gradient(90deg, var(--text) 85%, transparent); mask-image: linear-gradient(90deg, var(--text) 85%, transparent);
-}
-.compose-keys:not(:has(button)) { -webkit-mask-image: none; mask-image: none; }
-.strip-slot { display: contents; }
-.compose-keys .chip:not(.primary) { border-color: transparent; color: var(--muted); padding: 0 var(--s2); }
-.compose-keys .chip:not(.primary):disabled { color: var(--muted); opacity: 0.6; }
-.dock textarea { flex: 1; display: block; resize: none; max-height: var(--composer-max); line-height: var(--lh); padding: var(--s2) var(--s3); }
+@media (min-width: 760px) { .compose { padding: var(--s3) var(--s4); } }
+.composer { display: flex; align-items: center; gap: var(--s2); }
+.compose-tools { flex: 1; min-width: 0; display: flex; gap: var(--s1); overflow-x: auto; scrollbar-width: none; }
+.compose-keys, .strip-slot { display: contents; }
+.composer :is(.chip, .send) { min-width: var(--tap); border-radius: var(--r-input); font-size: var(--small); }
+@media (forced-colors: none) { .composer :is(.chip, .send) { border: 0; } }
+.composer .chip { font-weight: 400; background: var(--paper); }
+.composer .chip:enabled { color: var(--accent); }
+.steps-row .primary { outline: 2px solid var(--accent); outline-offset: -2px; }
+.compose-tools .chip:focus-visible { outline-offset: -2px; text-decoration: underline; text-underline-offset: 3px; }
 .send { flex: none; padding: 0 var(--s4); }
-.composer .send + .send, .composer .ghost { padding: 0 var(--s3); }
+.send.stop:enabled { color: var(--error); background: var(--paper); }
+@container stage (width < 16rem) {
+  .composer .send { padding-inline: var(--s1); }
+  .composer .chip { padding-inline: var(--s2); }
+}
 .pill {
   position: absolute; bottom: 100%; left: 50%; transform: translateX(-50%); margin-bottom: var(--s2);
   min-height: var(--tap); padding: 0 var(--s4); white-space: nowrap;
@@ -701,12 +710,10 @@ details > summary { min-height: var(--tap); display: flex; align-items: center; 
 .closed { display: flex; align-items: center; gap: var(--s2); }
 .closed .grow { flex: 1; }
 
-/* Skill completion and step chips above the reply box */
-/* The skill list floats above the dock: it adds no row. */
 /* The skill list floats above the dock (its sticky box is the containing block), so it never covers the chip strip. */
-.suggest { position: absolute; left: calc(var(--safe-l) + var(--s3)); right: calc(var(--safe-r) + var(--s3)); bottom: calc(100% + var(--s2)); z-index: 3; }
+.suggest { position: absolute; left: calc(var(--safe-l) + var(--inset)); right: calc(var(--safe-r) + var(--inset)); bottom: calc(100% + var(--s2)); z-index: 3; }
 .suggest:empty { display: none; }
-.skills { margin: 0; padding: var(--s1) 0; list-style: none; background: var(--plate); border: var(--hairline) solid var(--rule); border-radius: var(--r-plate); box-shadow: 0 8px 24px var(--shadow); max-height: 40dvh; overflow-y: auto; animation: pop var(--d-pop) var(--ease); }
+.skills { padding: var(--s1) 0; background: var(--paper); border: var(--hairline) solid var(--rule); border-radius: var(--r-plate); box-shadow: 0 8px 24px var(--shadow); max-height: 40dvh; overflow-y: auto; animation: pop var(--d-pop) var(--ease); }
 .skill {
   display: flex; flex-direction: column; align-items: flex-start; gap: 2px; width: 100%; min-height: var(--tap);
   padding: var(--s2) var(--s3); border: 0; background: none; text-align: left;
@@ -714,8 +721,7 @@ details > summary { min-height: var(--tap); display: flex; align-items: center; 
 .skill:active, .skill:focus-visible { background: var(--page); }
 .skill-name { font-family: var(--mono); font-size: var(--t-sm); font-weight: 600; color: var(--accent); }
 .skill-desc { color: var(--muted); font-size: var(--t-xs); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-.steps-row .chip { font-family: var(--mono); font-weight: 500; font-size: var(--t-xs); }
-.skill[aria-selected="true"] { background: var(--page); box-shadow: inset var(--stripe) 0 0 var(--accent); }
+.skill[aria-selected="true"] { background: var(--chosen); box-shadow: inset var(--stripe) 0 0 var(--accent); }
 /* What Enter and the arrows do while the list or the chips show, as the dashboard's key line; a fine pointer only. */
 .reply-keys-host { display: none; }
 .reply-keys { display: none; color: var(--muted); font-size: var(--t-xs); padding: 0 var(--s2); }
@@ -730,7 +736,7 @@ details > summary { min-height: var(--tap); display: flex; align-items: center; 
 @media (hover: hover) and (pointer: fine) {
   .reply-keys-host:not(:empty), .reply-keys { display: block; }
   .clear-reply { display: none; }
-  .reply-field:has(.clear-reply:not([hidden])) textarea { padding-right: var(--s3); }
+  .reply-field:has(.clear-reply:not([hidden])) textarea { padding-right: var(--s1); }
 }
 @keyframes pop { from { opacity: 0; transform: translateY(4px); } }
 
@@ -981,11 +987,14 @@ body.split .back { display: none; }
 .preview-body > details > summary { display: list-item; font-size: var(--t-sm); line-height: var(--tap); }
 .preview-body > details + details { margin-top: calc(-1 * var(--s4)); border-top: 0; }
 .preview-body > details[open] { padding-bottom: var(--s4); }
-.preview-readout { flex-wrap: wrap; row-gap: 0; }
 .preview-run ul { margin-top: var(--s2); display: grid; gap: var(--s2); }
 .preview-run li { display: grid; grid-template-columns: fit-content(25%) 1fr fit-content(34%); align-items: baseline; gap: var(--s2); font-size: var(--t-sm); }
 .preview-run li .request { grid-column: 2 / -1; color: var(--warning); }
 .artifact, .preview-artifact { display: flex; flex-direction: column; gap: var(--s2); min-width: 0; }
+.preview-copy + .preview-copy { color: var(--ink); font-size: var(--t-lg); font-weight: 500; padding-block: var(--s2); }
+.preview-artifact, .handoff:not(:empty) { background: var(--soft); border-radius: var(--r-input); padding: var(--s3) var(--s4); }
+.preview-artifact { gap: var(--s1); }
+.preview-artifact .evidence-key { width: 100%; text-align: center; }
 .evidence-key { align-self: flex-start; }
 .patch:empty { display: none; }
 .patch [role="status"] { font-size: var(--t-sm); font-weight: 500; }
@@ -996,20 +1005,16 @@ body.split .back { display: none; }
 .preview-actions .details-key { font-size: var(--small); font-weight: 500; }
 .preview-actions .details-key::before { content: ""; border: var(--s1) solid transparent; border-left-color: currentColor; margin-right: var(--s1); }
 .preview-details[open] .details-key::before { transform: rotate(90deg); }
-.preview-actions .conversation-key { border: 0; color: var(--accent); font-size: var(--small); padding-inline: 0; }
-.preview-body .ask { font-size: var(--t-lg); }
-.handoff { display: flex; align-items: center; flex-wrap: wrap; gap: var(--s2); }
+.handoff { display: flex; align-items: center; flex-wrap: wrap; gap: var(--s4); }
 .handoff:empty { display: none; }
 .handoff .block-acts { display: contents; }
-.handoff .btn { font-size: var(--t-md); }
-.handoff .block-acts .btn { border-color: transparent; padding-inline: var(--s2); color: var(--muted); }
+.handoff > .btn { font-size: var(--t-md); }
 .handoff .ev, .handoff .patch { flex-basis: 100%; min-width: 0; }
 .handoff .ev { color: var(--muted); margin-top: var(--s1); }
 body.split .preview-body > .preview-completed > summary { color: var(--text); }
 body.split .preview-body .card-context:has(+ .preview-headline) { font-size: var(--t-md); color: var(--muted); }
-body.split .preview-body :is(.evidence-key, .block-acts .btn, .path, .ev .label),
+body.split .preview-body :is(.evidence-key, .path, .ev .label),
 body.split .preview-body > details > summary { font-size: var(--t-md); }
-body.split .preview-body .ask { font-size: var(--t-title); font-weight: 600; line-height: var(--lh-code); }
 
 /* Motion answers a touch only; with reduced motion nothing moves or pulses. */
 @media (prefers-reduced-motion: reduce) {
@@ -1190,44 +1195,34 @@ body.view-board #app { max-width: none; }
 /* Details in the summary: a quiet key, then one muted line. */
 .details-key, .log-key { white-space: nowrap; }
 
-/* Phone thumb rows (below 760). The list: Search, Next request while requests exist, New, in a bar at the foot that
-   stays in the flow, so the last row scrolls clear of it. A session: one 44px bar above the composer or the docked form,
-   with Reply instead / Answer instead at the left and Next · N at the right. From 760 none of them shows. */
+/* Phone thumb rows. Next request stays at the foot of the list and at the head of a session. */
 .list-dock {
   position: sticky; bottom: 0; z-index: 2; display: flex; align-items: center; gap: var(--s2);
   padding: var(--s2) calc(var(--safe-r) + var(--s3)) max(var(--safe-b), var(--s2)) calc(var(--safe-l) + var(--s3));
   background: var(--band);
 }
-.next-key { flex: 0 1 auto; min-width: 0; border-color: var(--warning); color: var(--warning); font-weight: 600; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.list-dock .next-key { flex: 1; border: 0; font-size: var(--t-md); font-weight: 500; white-space: normal; }
-.dock-bar { display: flex; align-items: center; gap: var(--s2); min-height: var(--tap); }
-.dock-bar[hidden], .dock-form:empty, .compose[hidden] { display: none; }
-.dock-bar .next-key { padding: 0 var(--s3); }
-.mode-key { padding: 0 var(--s1); font-weight: 500; }
-.q-send { display: contents; }
-.q-count { color: var(--muted); font-size: var(--t-sm); white-space: nowrap; }
-.qform .q-count { display: none; }
+.next-key { border: 0; color: var(--warning); font-weight: 500; text-align: center; white-space: nowrap; }
+.list-dock .next-key { flex: 1; min-width: 0; font-size: var(--t-md); white-space: normal; }
+.dock-form { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); }
+.dock-form:empty, .compose[hidden] { display: none; }
+.mode-key { padding: 0 var(--s3) 0 0; color: var(--text); font-size: var(--small); font-weight: 400; }
 /* Tab between choices, the note and the footer without leaving focus under a sticky band. */
-:root:has(.dock-form:not(:empty)) { scroll-padding-block: var(--band-h) var(--dock-h); }
-.dock-form .q-send { display: flex; align-items: center; gap: var(--s2); }
-.dock-form .q-count { margin-right: auto; }
-.dock-form .form-key { flex: 0 1 auto; justify-content: center; }
-@media (max-width: 759px) {
-  .wide-only, .chat-band .next-slot { display: none; }
-}
-@media (min-width: 760px) {
-  .list-dock, .dock-bar { display: none; }
-}
+:root:has(.dock-form .q-send) { scroll-padding-block: var(--band-h) var(--dock-h); }
+.dock:has(.q-send) { padding-block: var(--s1) max(var(--safe-b), var(--s3)); }
+.dock-form .btn { padding: 0 var(--s1); }
+.dock-form .form-key { flex: 1 0 14ch; font-size: var(--t-md); text-align: center; border-radius: var(--r-input); }
+@media (max-width: 759px) { .wide-only { display: none; } }
+@media (min-width: 760px) { .list-dock { display: none; } }
 
 /* A sheet's grabber: the one place a drag starts, so the body keeps its own scroll. A centered dialog has none. */
 .grabber { display: flex; justify-content: center; align-items: flex-start; height: var(--s5); margin: calc(var(--s4) * -1) calc(var(--s4) * -1) 0; padding-top: var(--s2); touch-action: none; cursor: grab; }
 .grabber-bar { width: 36px; height: 4px; border-radius: 2px; background: var(--rule); }
 dialog { transition: transform var(--d-sheet) var(--ease); }
 dialog.dragging { transition: none; }
-/* Chrome gives way on a phone: while the reply box has focus the readout and the dock's bar hide, and the dock rides
+/* Chrome gives way on a phone: while the reply box has focus the readout and Answer instead hide, and the dock rides
    above an on-screen keyboard the visual viewport reports (`--kb`, set in web/app.js; 0 without the API). */
 @media (max-width: 759px) {
-  body:has(.dock textarea:focus) :is(.chat-band .readout, .preview-band .readout, .dock-bar) { display: none; }
+  body:has(.dock textarea:focus) :is(.readout, .dock-form) { display: none; }
   .dock { bottom: var(--kb, 0px); }
 }
 
@@ -1263,5 +1258,4 @@ dialog.dragging { transition: none; }
 .shot-note { flex-basis: 100%; margin: 0; color: var(--muted); font-size: var(--t-xs); padding: 0 var(--s1); }
 .shot-note.fault { color: var(--error); }
 .image-key[hidden] { display: none; }
-.composer > .image-key { flex: none; }
 .shot-sheet canvas { display: block; max-width: 100%; max-height: 60dvh; width: auto; height: auto; margin: 0 auto; object-fit: contain; background: var(--code); border-radius: var(--r-key); }
