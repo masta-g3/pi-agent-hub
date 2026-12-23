@@ -3199,3 +3199,12 @@
   priority: 3
   created_at: '2026-12-23'
   discovered_from: branching-002
+- id: tui-copy-001
+  status: pending
+  title: Terminal refusal wording
+  subtitle: Drop reload the page in terminal
+  description: Several session errors tell the user to reload the page, which is wrong
+    when the terminal dashboard shows them.
+  priority: 3
+  created_at: '2026-12-23'
+  discovered_from: branching-003
