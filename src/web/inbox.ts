@@ -416,7 +416,7 @@ function statusLine(row: RuntimeSession, descendants: readonly RuntimeSession[],
     activity: row.activity,
     stepper: Boolean(workflowStepper(row.workflow) || lensRun(row)),
     doing: (row.workflow?.lens ?? row.lens)?.doing,
-    child: child && { agentName: child.agentName ?? "subagent", ...(child.taskPreview?.trim() ? { taskPreview: child.taskPreview } : {}) },
+    child: child && { agentName: child.agentName ?? "helper", ...(child.taskPreview?.trim() ? { taskPreview: child.taskPreview } : {}) },
     said: row.context?.attention,
     task: subtitle ?? progress?.goal,
   });

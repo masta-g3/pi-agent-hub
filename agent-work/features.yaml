@@ -3300,7 +3300,7 @@
   - agent-work/plans/web-polish-000.md
   plan_file: agent-work/plans/web-polish-012.md
 - id: web-polish-013
-  status: pending
+  status: done
   title: Find your way
   subtitle: Search prompts and name the controls
   description: Search finds your own prompts in the open conversation, rotation keeps
@@ -3311,7 +3311,8 @@
   - web-polish-002
   references:
   - agent-work/plans/web-polish-000.md
-  plan_file: agent-work/plans/web-polish-013.md
+  plan_file: agent-work/history/20261223_web-polish-013_find_your_way.md
+  completed_at: '2026-12-23'
 - id: web-polish-014
   status: pending
   title: Overview context

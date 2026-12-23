@@ -335,11 +335,11 @@ const sends = () => world.calls.filter((call) => call.startsWith("send:"));
 const palette = (page) => page.locator("dialog[open] .palette");
 const palField = (page) => page.getByLabel("Find a session, action or filter");
 const palItem = (page, name) => palette(page).getByRole("option", { name, exact: typeof name === "string" });
-/** Apply typed text as a filter chip, as Enter on the palette's "Search for" row does, and close the palette. */
+/** Apply typed text as a filter chip, as Enter on the palette's "Filter sessions by" row does, and close the palette. */
 async function searchFor(page, text) {
   await page.getByRole("button", { name: "Search" }).first().click();
   await palField(page).fill(text);
-  await palItem(page, `Search for “${text}”`).click();
+  await palItem(page, `Filter sessions by “${text}”`).click();
   await page.keyboard.press("Escape");
   await palette(page).waitFor({ state: "detached" });
 }
@@ -1158,7 +1158,7 @@ check("preview consolidates run tickets and keeps message, log and details indep
   await open(page, "/#/preview/a");
   const body = page.locator(".preview-body");
   await body.locator(".preview-message summary").waitFor();
-  assert.match(await page.locator(".preview-readout").innerText(), /1 worker active/);
+  assert.match(await page.locator(".preview-readout").innerText(), /1 helper active/);
   assert.equal(await page.locator(".preview-readout .ro-model").textContent(), "opus4.5 high");
   await page.locator(".preview-readout button.ro-model").click();
   await panel(page).getByRole("button", { name: "medium" }).click();
@@ -1664,7 +1664,7 @@ check("Archive asks for an outcome in the palette, posts once and offers Restore
   await page.getByRole("button", { name: "Archive…" }).click();
   // The summary's sheet gives way to the palette's outcome step.
   await palette(page).getByText("Archive as").waitFor();
-  await palette(page).getByText("Ends failed and stopped subagents; Pi and running ones keep going.").waitFor();
+  await palette(page).getByText("Ends failed and stopped helpers; Pi and running ones keep going.").waitFor();
   await palItem(page, "Done").click();
   await page.locator(".dock").getByText(/^Accepted/u).waitFor();
   assert.deepEqual(world.calls, ["archive:a:done:pi-a"]);
@@ -1858,7 +1858,7 @@ check("a live mode names the step in accent on the title, readout and micro row,
   const stopped = rowOf(page, "Stopped mode").locator(".head > .step");
   assert.equal(await stopped.textContent(), `EX ${nerd.ready}`);
   assert.notEqual(await stopped.evaluate((el) => getComputedStyle(el).color), accent);
-  await press(page, rowOf(page, "Mode row").getByRole("button", { name: "Mode row: subagents" }));
+  await press(page, rowOf(page, "Mode row").getByRole("button", { name: "Mode row: helpers" }));
   const micro = microsOf(page, "Mode row").first().locator(".step");
   assert.equal(await micro.textContent(), "FIX");
   assert.equal(await micro.evaluate((el) => getComputedStyle(el).color), accent);
@@ -3732,7 +3732,7 @@ check("dialogs: keyboard selection moves one tint; hints stay flat", async (page
   assert.deepEqual(await palette(page).locator("kbd").first().evaluate((el) => [getComputedStyle(el).borderWidth, getComputedStyle(el).boxShadow]), ["0px", "none"]);
   assert.deepEqual(await filled(page), []);
   await palField(page).fill("long pasted query ".repeat(40));
-  const search = palItem(page, /^Search for/u);
+  const search = palItem(page, /^Filter sessions by/u);
   assert.equal((await search.boundingBox()).height, 44, "a long paste leaves room for the other results");
 });
 
@@ -4056,15 +4056,15 @@ check("the readout shows the context percent at every width, in the warning tone
   assert.ok((await readoutShows(page, 250)).seen.includes("ctx"), "the percent never drops");
 });
 
-check("a narrow readout drops the task reading, context cells, the CTX word, ↳N, then the step place; state, percent and model stay on one line", async (page) => {
+check("a narrow readout drops the task reading, context cells, the CTX word, the step place, then Helpers to ↳N and the count; state, percent and model stay on one line", async (page) => {
   reset([READOUT(), ...READOUT_KIDS]);
-  // At 390 and 340, as the mockup: the step and its place stay; no task reading at all.
+  // At 390 and 340, as mock frame E: the step stays without its place; no task reading at all.
   for (const width of [390, 340]) {
     await page.setViewportSize({ width, height: 700 });
     await open(page, "/#/s/a");
     await page.locator(".readout .ro-model").waitFor();
     const { seen } = await readoutShows(page);
-    for (const name of ["state", "step", "pos", "ctx", "model"]) assert.ok(seen.includes(name), `${name} at ${width}: ${seen}`);
+    for (const name of ["state", "step", "ctx", "model"]) assert.ok(seen.includes(name), `${name} at ${width}: ${seen}`);
     assert.equal(seen.includes("tasks") || seen.includes("cells"), false, `no task reading at ${width}: ${seen}`);
   }
   // Context cells exist from the tablet step, so the whole order is measured there.
@@ -4073,7 +4073,7 @@ check("a narrow readout drops the task reading, context cells, the CTX word, ↳
   await page.setViewportSize({ width: TABLET, height: 900 });
   await page.waitForFunction((band) => !band.isConnected, phoneBand);
   await page.locator(".ro-ctx-cells").waitFor();
-  const order = ["tasks", "ctxCells", "ctxWord", "sub", "pos"];
+  const order = ["tasks", "ctxCells", "ctxWord", "pos", "sub"];
   let dropped = 0;
   // Each narrower line hides the next readings in order, and never more than the line needs.
   for (const width of [760, 520, 480, 440, 420, 400, 380, 340, 320, 300, 280, 260, 240]) {
@@ -4088,6 +4088,18 @@ check("a narrow readout drops the task reading, context cells, the CTX word, ↳
     assert.equal(shown.height, 44, `one line at ${width}`);
   }
   assert.equal(dropped, order.length, "all five drop at the narrowest");
+  // Mock frame E at 390: the step without its place, Helpers whole, the model and Next keep their text.
+  change(() => { world.sessions = [...world.sessions, session("other", { status: "waiting", ...attention("question", "q-o", "Which?") })]; });
+  await page.setViewportSize({ width: 390, height: 700 });
+  await open(page, "/#/s/a");
+  await page.locator(".readout .next-key").waitFor();
+  await hubFonts(page);
+  await assertSoon(async () => {
+    const shown = await readoutShows(page);
+    assert.equal(shown.seen.includes("pos"), false, `no step place at 390: ${shown.seen}`);
+    for (const name of ["state", "step", "ctx", "sub", "model"]) assert.ok(shown.seen.includes(name), `${name} at 390: ${shown.seen}`);
+    assert.equal(await page.locator(".readout .ro-sub").innerText(), "Helpers 2");
+  });
 });
 
 check("a subagent's readout shows its model as text, not a key", async (page) => {
@@ -4682,7 +4694,7 @@ check("without popover support the model and subagent panels open as sheets from
   await card(page).getByRole("radio", { name: /claude-opus-4-5/u }).waitFor();
   await page.keyboard.press("Escape");
   await card(page).waitFor({ state: "detached" });
-  await page.getByRole("button", { name: "2 running subagents" }).click();
+  await page.getByRole("button", { name: "2 running helpers" }).click();
   await card(page).getByText("critic").waitFor();
 });
 
@@ -4744,7 +4756,7 @@ check("preview selection never stamps; explicit Conversation stamps once and res
 check("a micro row opens its subagent without a stamp, and Open parent stamps the parent", async (page) => {
   reset(LIST_KIDS());
   await open(page);
-  await press(page, rowOf(page, "Project Notes").getByRole("button", { name: "Project Notes: subagents" }));
+  await press(page, rowOf(page, "Project Notes").getByRole("button", { name: "Project Notes: helpers" }));
   await press(page, microsOf(page, "Project Notes").first());
   await page.waitForURL(/#\/s\/p\/a\/k1$/u);
   await page.getByText("Read only").waitFor();
@@ -4800,7 +4812,7 @@ check("↳N opens the subagent list; a child opens read only with its readout an
   say("a", "assistant", "Parent message");
   await open(page, "/#/s/a");
   await page.getByText("Parent message").waitFor();
-  await page.getByRole("button", { name: "2 running subagents" }).click();
+  await page.getByRole("button", { name: "2 running helpers" }).click();
   await subs(page).getByText("Running").waitFor();
   assert.deepEqual(await subs(page).locator(".sub-row .title").allTextContents(), ["critic", "scout"], "OTHER folded at rest");
   await subs(page).getByText("review app.css against the spec").waitFor();
@@ -4838,13 +4850,13 @@ check("a child without a bridge shows its card and the not-available line", asyn
   await page.waitForURL(/#\/s\/a$/u);
 });
 
-check("SUB in the summary opens the list, with OTHER open when nothing runs; in split the parent row stays selected", async (page) => {
+check("Helpers in the summary opens the list, with OTHER open when nothing runs; in split the parent row stays selected", async (page) => {
   reset([session("a", { status: "running" }), session("b", { status: "running" }), KIDS()[2]]);
   world.bridges.set("k3", "inst-k3");
   await page.setViewportSize({ width: 1180, height: 820 });
   await open(page, "/#/s/a");
   await page.locator(".ro-summary").click();
-  await page.locator(".card-host").getByRole("button", { name: /Sub/u }).click();
+  await page.locator(".card-host").getByRole("button", { name: /^Helpers/u }).click();
   // With nothing running, OTHER opens by itself.
   await subs(page).getByText("old-scout").waitFor();
   assert.equal(await subs(page).getByRole("button", { name: /Other/u }).getAttribute("aria-expanded"), "true");
@@ -4855,15 +4867,16 @@ check("SUB in the summary opens the list, with OTHER open when nothing runs; in 
   assert.equal(await row.locator(".title").textContent(), "Session a");
 });
 
-check("an archived parent shows its subagent count, but ↳N and SUB do not open the list", async (page) => {
+check("an archived parent shows its helper count, but Helpers in the readout and the summary do not open the list", async (page) => {
   reset([session("a", { status: "running", bucket: "archived", bucketChangedAt: 5 }), ...KIDS()]);
   await open(page, "/#/s/a");
-  await page.locator(".readout .ro-sub").getByText(`${nerd.subagents}2`).waitFor();
-  assert.equal(await page.getByRole("button", { name: "2 running subagents" }).count(), 0);
+  await page.locator(".readout span.ro-sub", { hasText: "Helpers" }).waitFor();
+  assert.equal(await page.locator(".readout .ro-sub").innerText(), "Helpers 2");
+  assert.equal(await page.getByRole("button", { name: "2 running helpers" }).count(), 0);
   await page.locator(".ro-summary").click();
   await card(page).getByText("critic").waitFor();
-  assert.ok((await card(page).locator(".card-label").allTextContents()).includes("Sub"), "Sub stays as a label");
-  assert.equal(await card(page).getByRole("button", { name: /^Sub/u }).count(), 0);
+  assert.ok((await card(page).locator(".card-label").allTextContents()).includes("Helpers"), "Helpers stays as a label");
+  assert.equal(await card(page).getByRole("button", { name: /^Helpers/u }).count(), 0);
 });
 
 check("muted on the readout and on-accent on accent read at 4.5:1 in both schemes", async (page) => {
@@ -4979,7 +4992,7 @@ check("Inbox rows: at 200% a request title keeps twelve characters alongside chi
     await hubFonts(page);
     const title = row.locator(".title");
     assert.ok(await title.evaluate((el) => el.clientWidth >= el.scrollWidth), `all of ${titleText} fits at ${width}`);
-    assert.equal(await row.locator(".child-asks").innerText(), "?1 child");
+    assert.equal(await row.locator(".child-asks").innerText(), "?1 helper");
     assert.equal(await row.locator(".head .live").innerText(), `${nerd.subagents}1`);
     assert.ok(await row.evaluate((el) => el.scrollWidth <= el.clientWidth), `no spill at ${width}`);
   }
@@ -4989,7 +5002,7 @@ check("a parent's gutter key unfolds its subagents; a micro row opens the child 
   reset(LIST_KIDS());
   await open(page);
   const parent = rowOf(page, "Project Notes");
-  const fold = parent.getByRole("button", { name: "Project Notes: subagents" });
+  const fold = parent.getByRole("button", { name: "Project Notes: helpers" });
   await fold.waitFor();
   assert.equal(await fold.getAttribute("aria-expanded"), "false");
   assert.equal(await page.locator(".micro").count(), 0, "folded by default");
@@ -5034,7 +5047,7 @@ check("a waiting subagent shows its request in its micro row and Waiting in the 
   reset(LIST_KIDS());
   await open(page);
   const parent = rowOf(page, "Project Notes");
-  await press(page, parent.getByRole("button", { name: "Project Notes: subagents" }));
+  await press(page, parent.getByRole("button", { name: "Project Notes: helpers" }));
   const waiting = microsOf(page, "Project Notes").filter({ hasText: "asker" });
   await waiting.waitFor();
   // As the dashboard's micro row: the child's own request replaces its state glyph.
@@ -5051,7 +5064,7 @@ check("a waiting subagent shows its request in its micro row and Waiting in the 
   assert.deepEqual(host, [true, "0px", "rgba(0, 0, 0, 0)"], "no stripe or plate on the children");
   change(() => { world.sessions = LIST_KIDS(); });
   await open(page, "/#/s/p");
-  await page.getByRole("button", { name: "1 running subagents" }).click();
+  await page.getByRole("button", { name: "1 running helpers" }).click();
   await subs(page).getByRole("button", { name: /Other/u }).click();
   assert.match(await subs(page).locator(".sub-row", { hasText: "asker" }).locator(".meta").textContent(), /^Waiting/u);
   assert.match(await subs(page).locator(".sub-row", { hasText: "helper-notes" }).locator(".meta").textContent(), /^Working/u);
@@ -5060,7 +5073,7 @@ check("a waiting subagent shows its request in its micro row and Waiting in the 
 check("a search reveals a matching subagent without unfolding its parent", async (page) => {
   reset(LIST_KIDS());
   await open(page);
-  const fold = () => page.getByRole("button", { name: "Project Notes: subagents" });
+  const fold = () => page.getByRole("button", { name: "Project Notes: helpers" });
   const micros = () => page.locator(".micro");
   await rowOf(page, "Project Notes").waitFor();
   // A child matches on what its micro row shows: its name and its DOING, else its task.
@@ -5626,7 +5639,7 @@ check("Delete… is last, under a rule, and needs its second key; Keep deletes n
   assert.ok(error, "the theme has an error tone");
   assert.notEqual(tone, await palItem(page, /^Rename…/u).evaluate((el) => getComputedStyle(el).color), "Delete reads in another tone");
   await remove.click();
-  await palette(page).getByText("Delete stops this session and its subagents and forgets them in Hub. Pi conversations stay on disk.").waitFor();
+  await palette(page).getByText("Delete stops this session and its helpers and forgets them in Hub. Pi conversations stay on disk.").waitFor();
   await palette(page).locator(".pal-step-title", { hasText: "Project Notes" }).waitFor();
   // Keep, with a finger's press: nothing is deleted.
   await press(page, palette(page).getByRole("button", { name: "Keep" }));
@@ -6129,18 +6142,90 @@ check("at 900 the board stacks its lanes, each row with its step rail", async (p
   await lanes(page).first().waitFor();
 });
 
-check("a phone gets no board: the palette says why and #/board shows the list", async (page) => {
+const NARROW_BOARD = "The board needs more width. Rotate or use a wider screen.";
+check("a phone's Board and Usage bands keep Search, the connection and Close on one row at 360, 375 and 390; the tabs move under them when needed", async (page) => {
+  reset(BOARD_FLEET());
+  world.usage = USAGE_DATA();
+  for (const width of [360, 375, 390]) {
+    await page.setViewportSize({ width, height: 800 });
+    for (const path of ["/#/board", "/#/usage"]) {
+      await open(page, path);
+      await page.locator(".view-close").waitFor();
+      await hubFonts(page);
+      const band = await page.evaluate(() => {
+        const top = (selector) => Math.round(document.querySelector(`.view-band .band-row > ${selector}`).getBoundingClientRect().top);
+        const tabs = document.querySelector(".view-band .tabs").getBoundingClientRect();
+        return { brand: top(".brand"), find: top(".find"), close: top(".view-close"), tabs: Math.round(tabs.top), tabsHeight: tabs.height, over: document.documentElement.scrollWidth - innerWidth };
+      });
+      assert.equal(band.find, band.close, `Search and Close share a row at ${width} on ${path}: ${JSON.stringify(band)}`);
+      assert.ok(band.close <= band.brand, `Close stays on the brand's row at ${width} on ${path}: ${JSON.stringify(band)}`);
+      assert.ok(band.tabsHeight >= 44 && band.over <= 0, `${width} on ${path}: ${JSON.stringify(band)}`);
+    }
+  }
+});
+
+check("a phone's Board tab, palette entry and S show the width the board needs; rotation swaps the message and the board without a new snapshot", async (page) => {
   reset(BOARD_FLEET());
   await open(page);
   await page.getByRole("button", { name: "Search" }).first().click();
   const entry = palItem(page, /^Board/u);
   await entry.waitFor();
-  assert.match(await entry.textContent(), /Needs a wider screen/u);
-  assert.equal(await entry.getAttribute("aria-disabled"), "true");
-  await page.keyboard.press("Escape");
-  await open(page, "/#/board");
-  await page.locator(".row .title", { hasText: "Spec web" }).waitFor();
+  assert.equal(await entry.getAttribute("aria-disabled"), null, "the palette's Board entry opens the page");
+  await entry.click();
+  await page.waitForURL(/#\/board$/u);
+  const message = page.locator(".board .empty", { hasText: NARROW_BOARD });
+  await message.waitFor();
   assert.equal(await lanes(page).count(), 0);
+  assert.equal(await page.locator(".board .row").count(), 0, "no cards below the tablet step");
+  assert.equal(await page.locator(".band .tab[aria-current]").textContent(), "Board");
+  // Rotation shows the board itself, with no extra tap; back below the step, the message again, from the snapshot the page holds.
+  for (const [width, board] of [[759, false], [TABLET, true], [390, false], [820, true]]) {
+    await page.setViewportSize({ width, height: 700 });
+    if (board) await lanes(page).first().waitFor();
+    else await message.waitFor();
+    assert.equal(await lanes(page).count() > 0, board, `board at ${width}`);
+    assert.equal(await message.count(), board ? 0 : 1, `message at ${width}`);
+  }
+  // The Inbox tab returns to the list; S from the list opens the page too.
+  await page.setViewportSize(VIEWPORT);
+  await page.locator(".band .tab", { hasText: "Inbox" }).click();
+  await page.locator(".row .title", { hasText: "Spec web" }).waitFor();
+  await page.keyboard.press("S");
+  await message.waitFor();
+  await page.keyboard.press("Escape");
+  await page.locator(".row .title", { hasText: "Spec web" }).waitFor();
+});
+
+check("stacked lanes show a long step name when it fits and its short when it does not, at 760, 820 and 1200; a card opens and Back returns", async (page) => {
+  // The server bounds a step's name to 60 characters, so a stacked lane fits it from the tablet step at the default text size.
+  const steps = [{ id: "plan-md", short: "PL", label: "Plan" }, { id: "execute", short: "EX", label: "Execute the approved implementation plan with every check and every review note" }, { id: "review", short: "RV", label: "Review" }];
+  const long = "Execute the approved implementation plan with every check a…";
+  reset(BOARD_FLEET().map((row) => row.workflow ? { ...row, workflow: { ...row.workflow, steps } } : row));
+  for (const width of [TABLET, 820, 1100]) {
+    await page.setViewportSize({ width, height: 900 });
+    await open(page, "/#/board");
+    await lanes(page).first().waitFor();
+    assert.deepEqual(await laneHeads(page), ["Plan 1", `${long} 2`, "Review 0", "Other active 1"], `at ${width}`);
+  }
+  // Enlarged text: the long name no longer fits, so its lane keeps the short, named in full for assistive tech and the pointer.
+  await page.setViewportSize({ width: TABLET, height: 900 });
+  await page.evaluate(() => { document.documentElement.style.fontSize = "200%"; });
+  await assertSoon(async () => assert.deepEqual(await laneHeads(page), ["Plan 1", "EX 2", "Review 0", "Other active 1"]));
+  assert.equal(await page.locator(".board .lane-name").nth(1).getAttribute("aria-label"), long);
+  assert.equal(await page.locator(".board .lane-name").nth(1).getAttribute("title"), long);
+  await page.evaluate(() => { document.documentElement.style.fontSize = ""; });
+  await assertSoon(async () => assert.deepEqual(await laneHeads(page), ["Plan 1", `${long} 2`, "Review 0", "Other active 1"]));
+  // Columns from 1200 keep the full name, ending in an ellipsis when long, and never the short.
+  await page.setViewportSize({ width: 1200, height: 900 });
+  await assertSoon(async () => assert.equal(await page.locator(".board .lane-name:visible").count(), 0));
+  assert.equal(await page.locator(".board .lane-title:visible").count(), 4);
+  // A card opens its session, and Back returns to the board.
+  await page.setViewportSize({ width: 820, height: 900 });
+  await lanes(page).nth(1).getByText("Project Notes").click();
+  await page.locator(".chat-band .band-name", { hasText: "Project Notes" }).waitFor();
+  await page.goBack();
+  await lanes(page).first().waitFor();
+  assert.deepEqual(await laneHeads(page), ["Plan 1", `${long} 2`, "Review 0", "Other active 1"]);
 });
 
 const LIFECYCLE = (state) => ({ worktreeLifecycle: { version: 1, recordId: "r", producer: "rules", revision: 1, updatedAt: 1,
@@ -6165,16 +6250,16 @@ check("rows keep new only outside the NEW heading; micro rows name runners and c
   assert.deepEqual(await hubHead(page).evaluate((head) => [...head.children].map((el) => el.className)), ["title", "fill", "live mono", "request", "step", "state-dot live"]);
   assert.equal(await page.locator(".row", { hasText: "Check Pending" }).locator(".wt-mark").count(), 0, "the worktree check is the summary's");
   // Folded: both child requests are hidden.
-  assert.equal(await hubHead(page).locator(".request").textContent(), "?2 child");
-  await page.getByRole("button", { name: "Hub Quality Audit: subagents" }).click();
+  assert.equal(await hubHead(page).locator(".request").textContent(), "?2 helper");
+  await page.getByRole("button", { name: "Hub Quality Audit: helpers" }).click();
   const micro = page.locator(".micro-list .micro");
   await micro.first().waitFor();
   assert.deepEqual(await micro.locator(".micro-name").allTextContents(), ["⊛ audit-003", "helper"]);
   assert.equal(await micro.nth(1).locator(".glyph.request").textContent(), nerd.requestBlocked);
   // The shown child's request is no longer counted; the nested one still is.
-  assert.equal(await hubHead(page).locator(".request").textContent(), "?1 child");
+  assert.equal(await hubHead(page).locator(".request").textContent(), "?1 helper");
   // A runner is found by the ticket its micro row shows: folded, the search reveals only the matching child.
-  await page.getByRole("button", { name: "Hub Quality Audit: subagents" }).click();
+  await page.getByRole("button", { name: "Hub Quality Audit: helpers" }).click();
   await searchFor(page, "audit-003");
   assert.deepEqual(await micro.locator(".micro-name").allTextContents(), ["⊛ audit-003"]);
   // Repo grouping has no NEW heading, so the row says new; so does a board card.
@@ -6288,7 +6373,7 @@ check("rows in words: parent rows carry no glyph, model tag, repo count or workt
     session("kid", { kind: "subagent", parentId: "hub", status: "waiting", agentName: "kid", piSessionId: undefined, interaction: undefined, ...attention("question", "r-kid", "Kid?") })]; });
   const child = row.locator(".head > .child-asks");
   await child.waitFor();
-  assert.equal(await child.textContent(), "?1 child");
+  assert.equal(await child.textContent(), "?1 helper");
   assert.equal(await child.evaluate((el) => getComputedStyle(el).color), await resolved(page, "--muted"));
 });
 
@@ -6318,7 +6403,7 @@ check("rows in words: a ready request's glyph is the flag in a micro row and the
     session("k", { kind: "subagent", parentId: "p", status: "idle", agentName: "kid", piSessionId: undefined, interaction: undefined, ...attention("ready", "r-k", "Kid ready") }),
     session("r", { title: "Ready", status: "waiting", ...attention("ready", "r-r", "Plan ready") })]);
   await open(page);
-  await press(page, rowOf(page, "Parent").getByRole("button", { name: "Parent: subagents" }));
+  await press(page, rowOf(page, "Parent").getByRole("button", { name: "Parent: helpers" }));
   assert.equal(await microsOf(page, "Parent").first().locator(".glyph.request").textContent(), nerd.requestReady);
   assert.equal(await rowOf(page, "Parent").locator(".head > .step").textContent(), `Execute ${nerd.ready}`);
   await open(page, "/#/s/r");
@@ -6338,14 +6423,14 @@ check("rows in words: Inbox, Board and Usage tabs mark the current view; Board s
   const tabs = (p) => p.locator(".band .tabs .tab:visible").evaluateAll((all) => all.map((el) => `${el.textContent}${el.getAttribute("aria-current") ? "*" : ""}`));
   await open(page);
   await page.locator(".band .tabs").waitFor();
-  assert.deepEqual(await tabs(page), ["Inbox*", "Usage"], "a phone has no board");
+  assert.deepEqual(await tabs(page), ["Inbox*", "Board", "Usage"], "a phone shows Board too");
   assert.deepEqual(await page.locator(".tab[aria-current]").evaluate((el) => {
     const style = getComputedStyle(el);
     return [style.color, style.fontWeight, style.backgroundColor, style.boxShadow, style.textDecorationLine];
   }), [await resolved(page, "--accent"), "700", "rgba(0, 0, 0, 0)", "none", "none"], "the label alone marks the current view");
   await page.locator(".band .tab", { hasText: "Usage" }).click();
   await page.waitForURL(/#\/usage$/u);
-  assert.deepEqual(await tabs(page), ["Inbox", "Usage*"]);
+  assert.deepEqual(await tabs(page), ["Inbox", "Board", "Usage*"]);
   // The current tab is inert; Back returns to the list in one step.
   await page.locator(".band .tab", { hasText: "Usage" }).click();
   await page.goBack();
@@ -6655,7 +6740,7 @@ check("F1: the summary's LOG, SUB and Details keys show their whole label at 390
       const lefts = [...root.querySelectorAll(".card-field")].filter((field) => !field.querySelector(".sub-key")).map((field) => Math.round(field.querySelector(".card-value").getBoundingClientRect().left));
       return { keys, lefts: [...new Set(lefts)] };
     });
-    assert.deepEqual(fit.keys, [[`Log ${nerd.collapsed}`, true], ["Sub ›", true], [`Details ${nerd.collapsed}`, true]], `whole keys at ${width}`);
+    assert.deepEqual(fit.keys, [[`Log ${nerd.collapsed}`, true], ["Helpers ›", true], [`Details ${nerd.collapsed}`, true]], `whole keys at ${width}`);
     assert.equal(fit.lefts.length, 1, `plain values align at ${width}: ${fit.lefts}`);
     if (process.env.SHOTS && width === 390) await page.waitForTimeout(500);
     if (process.env.SHOTS && width === 390) await page.screenshot({ path: join(process.env.SHOTS, "f1-summary-390.png") });
@@ -6739,7 +6824,7 @@ check("F3: z and the palette's Undo outlive the receipt's key until the server's
   });
 });
 
-check("F4: Help lists Stop, Compact, opening a subagent and the readout's model on desktop and touch, and touch lists the palette's session actions", async (page) => {
+check("F4: Help lists Stop, Compact, opening a helper and the readout's model on desktop and touch, and touch lists the palette's session actions", async (page) => {
   await desktop(page, async (wide) => {
     reset([session("a")]);
     await open(wide);
@@ -6748,7 +6833,7 @@ check("F4: Help lists Stop, Compact, opening a subagent and the readout's model 
     const help = wide.locator("dialog");
     await help.getByRole("heading", { name: "Help" }).waitFor();
     const text = await help.textContent();
-    for (const words of ["Stop turn", "Compact", "Open a subagent", "model below the title"]) assert.ok(text.includes(words), words);
+    for (const words of ["Stop turn", "Compact", "Open a helper", "model below the title"]) assert.ok(text.includes(words), words);
   });
   reset([session("a")]);
   await open(page);
@@ -6757,7 +6842,7 @@ check("F4: Help lists Stop, Compact, opening a subagent and the readout's model 
   const help = page.locator("dialog");
   await help.getByRole("heading", { name: "Help" }).waitFor();
   const text = await help.textContent();
-  for (const words of ["Stop", "Compact", "Rename", "Move group", "Restart", "Fork", "Delete", "Undo", "Send answer", "subagent"]) assert.ok(text.includes(words), words);
+  for (const words of ["Stop", "Compact", "Rename", "Move group", "Restart", "Fork", "Delete", "Undo", "Send answer", "helper"]) assert.ok(text.includes(words), words);
   assert.equal(text.includes("then Return"), false, "the touch answer line names Send answer");
   // The option line holds for one question (a tap chooses, Send answer sends) and for several (the next one opens).
   const option = await help.locator(".keys li", { has: page.locator(".key-control", { hasText: /^An option$/u }) }).locator(".muted").textContent();
@@ -6775,10 +6860,10 @@ check("F5: the board's cards follow the list's filters, its chips remove them, a
   await palItem(page, /^Board/u).click();
   await lanes(page).first().waitFor();
   assert.deepEqual(await page.locator(".board .row .title").allTextContents(), ["Pick Format"]);
-  assert.deepEqual(await laneHeads(page), ["PL 0/1", "EX 1/2", "RV 0", "Other active 0/1"]);
+  assert.deepEqual(await laneHeads(page), ["Plan 0/1", "Execute 1/2", "Review 0", "Other active 0/1"]);
   if (process.env.SHOTS) await page.screenshot({ path: join(process.env.SHOTS, "f5-board-900.png") });
   await page.locator(".view-band").getByRole("button", { name: "Remove Group: alpha" }).click();
-  await assertSoon(async () => assert.deepEqual(await laneHeads(page), ["PL 1", "EX 2", "RV 0", "Other active 1"]));
+  await assertSoon(async () => assert.deepEqual(await laneHeads(page), ["Plan 1", "Execute 2", "Review 0", "Other active 1"]));
   assert.equal(await page.locator(".board .row").count(), 4);
   assert.equal(await page.locator(".view-band .filter-chip").count(), 0);
   // At 760 with three filters and repo grouping: the chips wrap under the keys, Close stays, and By repo is the list's only.
@@ -8220,9 +8305,9 @@ check("a board card shows its ticket line, the full stepper with the meter, coun
   const task = card("Task card");
   assert.equal(await task.locator(".ticket-line").textContent(), "web-013 · Only the task");
   assert.equal(await task.locator(".status-line").count(), 0);
-  // Stacked lanes keep the short, with the step's name for assistive tech and the pointer.
+  // Stacked lanes name the step in full when it fits; the short keeps the name for assistive tech and the pointer.
   await page.setViewportSize({ width: 900, height: 900 });
-  await assertSoon(async () => assert.deepEqual(await laneHeads(page), ["PL 2", "EX 2", "RV 0"]));
+  await assertSoon(async () => assert.deepEqual(await laneHeads(page), ["Plan 2", "Execute 2", "Review 0"]));
   assert.equal(await page.locator(".board .lane-name").nth(1).getAttribute("title"), "Execute");
   assert.equal(await page.locator(".board .lane-name").nth(1).getAttribute("aria-label"), "Execute");
   // Many columns: the meter wraps under the nodes with its unit rather than squeezing them or dropping.
@@ -8295,35 +8380,35 @@ check("tier and repo headings show hidden child requests; SUB hides over open mi
   await open(page);
   const active = page.locator('.tier-head[data-tier="active"]');
   await active.waitFor();
-  assert.equal(await active.locator(".request").textContent(), "?2 child");
+  assert.equal(await active.locator(".request").textContent(), "?2 helper");
   // The parent's line names its running subagent while folded, and leaves it to the micro rows once open.
   const p1 = rowOf(page, "Parent one");
-  assert.deepEqual(await stateOf(p1), { word: "Subagent", value: "kid-k1 map checks" });
-  await page.getByRole("button", { name: "Parent one: subagents" }).click();
+  assert.deepEqual(await stateOf(p1), { word: "Helper", value: "kid-k1 map checks" });
+  await page.getByRole("button", { name: "Parent one: helpers" }).click();
   await microsOf(page, "Parent one").first().waitFor();
   // The line falls to what the row shows without a SUB: a working parent is thinking.
   assert.deepEqual(await stateOf(p1), { word: undefined, value: "Thinking" });
   // The open child's request shows on its micro row, so the heading counts only the hidden one.
-  assert.equal(await active.locator(".request").textContent(), "?1 child");
+  assert.equal(await active.locator(".request").textContent(), "?1 helper");
   // Folded, the tier shows no micro rows: every child request is hidden again.
   await active.click();
-  await assertSoon(async () => assert.equal(await active.locator(".request").textContent(), "?2 child"));
+  await assertSoon(async () => assert.equal(await active.locator(".request").textContent(), "?2 helper"));
   await active.click();
   // A parent whose children ask nothing still drops SUB when unfolded, and gets it back when folded.
   const p3 = rowOf(page, "Parent three");
-  assert.equal((await stateOf(p3)).word, "Subagent");
-  await page.getByRole("button", { name: "Parent three: subagents" }).click();
+  assert.equal((await stateOf(p3)).word, "Helper");
+  await page.getByRole("button", { name: "Parent three: helpers" }).click();
   await microsOf(page, "Parent three").first().waitFor();
   await assertSoon(async () => assert.deepEqual(await stateOf(p3), { word: undefined, value: "Thinking" }));
-  await page.getByRole("button", { name: "Parent three: subagents" }).click();
-  await assertSoon(async () => assert.equal((await stateOf(p3)).word, "Subagent"));
+  await page.getByRole("button", { name: "Parent three: helpers" }).click();
+  await assertSoon(async () => assert.equal((await stateOf(p3)).word, "Helper"));
   const bad = rowOf(page, "Broken");
   assert.deepEqual(await stateOf(bad), { word: "Error", value: "boom" });
   assert.equal(await bad.locator(".row-tasks").count(), 0);
   // Repo headings use the dashboard's words.
   await page.keyboard.press("v");
   await page.locator(".repo-head").first().waitFor();
-  assert.deepEqual(await page.locator(".repo-head").evaluateAll((all) => all.map((head) => head.textContent.replace(/\s+/gu, " ").trim())), ["hub 2", "web 2 · ?1 child"]);
+  assert.deepEqual(await page.locator(".repo-head").evaluateAll((all) => all.map((head) => head.textContent.replace(/\s+/gu, " ").trim())), ["hub 2", "web 2 · ?1 helper"]);
   // A long repo name gives way before the counts; nothing scrolls sideways at 340.
   change(() => { world.sessions = world.sessions.map((row) => row.cwd === "/src/web" ? { ...row, cwd: "/src/a-very-long-repository-name-for-phones", ...(row.id === "p2" ? attention("question", "rp2", "Ship?") : {}), status: row.id === "p2" ? "waiting" : row.status } : row); });
   await page.setViewportSize({ width: 340, height: 800 });
@@ -8363,7 +8448,7 @@ check("a folded ACTIVE or QUIET heading counts its unread sessions after its hid
   await active.click();
   await assertSoon(async () => assert.match(await text(active), new RegExp(`^Working ?2 · ${nerd.waiting} 1 unread`, "u")));
   change(() => { world.sessions = world.sessions.map((row) => row.id === "ak" ? { ...row, status: "waiting", ...attention("blocked", "rak", "Which CDN?") } : row); });
-  await assertSoon(async () => assert.match(await text(active), new RegExp(`^Working ?2 · \\?1 child · ${nerd.waiting} 1 unread`, "u")));
+  await assertSoon(async () => assert.match(await text(active), new RegExp(`^Working ?2 · \\?1 helper · ${nerd.waiting} 1 unread`, "u")));
   // Unfolded, the rows show their state and the cue goes.
   await active.click();
   await assertSoon(async () => assert.doesNotMatch(await text(active), /unread/u));
@@ -9170,7 +9255,7 @@ check("icons: request, state, worktree, repo and subagent marks and the band ico
   // One of the hub's two children runs; the other waits.
   await drawsCells(page, hubHead(page).locator(".live.mono"), `${nerd.subagents}1`, "running subagents");
   // Micro rows: a blocked child's request, and a running child's state.
-  await page.getByRole("button", { name: "Hub Quality Audit: subagents" }).click();
+  await page.getByRole("button", { name: "Hub Quality Audit: helpers" }).click();
   const micro = page.locator(".micro-list .micro");
   await drawsCells(page, micro.nth(1).locator(".glyph.request"), nerd.requestBlocked, "a blocked child");
   await drawsCells(page, micro.nth(0).locator(".glyph"), nerd.running, "a running child");
@@ -9447,7 +9532,7 @@ check("widths: Hub and the tabs stay put across Inbox, Board and Usage", async (
       assert.deepEqual(await positions(), inbox, "standalone Inbox");
       assert.deepEqual(await spanOf(page, "#app > .list"), [360, 720, 360], "the list keeps its reading width");
     }
-    for (const view of width < TABLET ? ["Usage"] : ["Board", "Usage"]) {
+    for (const view of ["Board", "Usage"]) {
       await page.locator(".tabs").getByRole("button", { name: view }).click();
       await page.locator(".view-band .tab[aria-current]", { hasText: view }).waitFor();
       assert.deepEqual(await positions(), inbox, `${view} at ${width}`);
@@ -9771,6 +9856,389 @@ check("turns: J and K step through prompts on a fine pointer, never while typing
     await wide.keyboard.press("?");
     await wide.locator("dialog").getByText("Next or previous prompt in the conversation").waitFor();
   });
+});
+
+// ---- web-polish-013: find your way ----
+
+const promptsHead = (page) => palette(page).locator(".pal-head", { hasText: /^Your prompts in / });
+const selectedLabel = (page) => palette(page).locator('.pal-item[aria-selected="true"] .pal-label').textContent();
+/** Earlier pages read: the palette must never load history by itself. */
+const promptReads = () => world.reads.filter((read) => read.options.before).length;
+
+check("find: typing in an open conversation lists its loaded prompts above the filter, and a tap lands on that exchange", async (page) => {
+  reset([session("a", { title: "Docs refresh" })]);
+  turnsFixture("a", 12);
+  say("a", "user", "Can we restore from backups?");
+  say("a", "assistant", "Yes: the nightly backup restores in about ten minutes.");
+  say("a", "user", "Same words");
+  for (let index = 0; index < 8; index += 1) say("a", "assistant", `Later note ${index}\nsecond line\nthird line\nfourth line\nfifth line`);
+  await openChat(page);
+  const writes = world.calls.length;
+  const opens = world.opens.length;
+  const reads = promptReads();
+  await page.locator(".chat-band").getByRole("button", { name: "Search" }).click();
+  await palField(page).fill("backup");
+  await promptsHead(page).waitFor();
+  assert.equal(await promptsHead(page).textContent(), "Your prompts in Docs refresh");
+  // The prompts sit directly above the filters; the filter names what it does.
+  const order = await palette(page).locator(".pal-head, .pal-item .pal-label").allTextContents();
+  assert.deepEqual(order, ["Your prompts in Docs refresh", "Can we restore from backups?", "Filter", "Filter sessions by “backup”"]);
+  // Only the prompt matches, so it takes Enter; Enter shows that exchange.
+  assert.equal(await selectedLabel(page), "Can we restore from backups?");
+  assert.match(await palette(page).locator(".pal-item .pal-lead").first().textContent(), /\d/u, "its time leads it");
+  await palette(page).locator(".pal-item", { hasText: "Can we restore from backups?" }).click();
+  await palette(page).waitFor({ state: "detached" });
+  await page.waitForTimeout(200);
+  const at = await underBand(page, "Can we restore from backups?");
+  assert.ok(at >= 0 && at <= 16, `the prompt sits under the band: ${at}`);
+  await page.locator(".pill", { hasText: "Latest" }).waitFor();
+  // Nothing written, stamped or read for the search: the palette loads no history by itself.
+  assert.equal(world.calls.length, writes);
+  assert.equal(world.opens.length, opens);
+  assert.equal(promptReads(), reads, "no earlier page read");
+  // A prompt outside the loaded page is not found: Jump to turn keeps Earlier.
+  await page.locator(".chat-band").getByRole("button", { name: "Search" }).click();
+  await palField(page).fill("Prompt 2:");
+  await palette(page).locator(".pal-item", { hasText: "Filter sessions by" }).waitFor();
+  assert.equal(await promptsHead(page).count(), 0);
+  // Repeated words list each loaded prompt once, oldest first.
+  await palField(page).fill("same words");
+  await promptsHead(page).waitFor();
+  const loaded = await page.locator(".turn.is-user", { hasText: "Same words" }).count();
+  assert.ok(loaded >= 2, `two loaded repeats: ${loaded}`);
+  assert.deepEqual(await palette(page).locator(".pal-item .pal-prompt").allTextContents(), Array(loaded).fill("Same words"));
+  await palette(page).locator(".pal-item", { hasText: "Same words" }).first().click();
+  await palette(page).waitFor({ state: "detached" });
+  await page.waitForTimeout(200);
+  const same = await page.evaluate(() => {
+    const band = document.querySelector(".chat-band").getBoundingClientRect().bottom;
+    return [...document.querySelectorAll(".turn.is-user")].filter((el) => el.textContent.includes("Same words")).map((el) => Math.round(el.getBoundingClientRect().top - band));
+  });
+  // Near the end the page cannot scroll further, so the first one is on screen above the second.
+  assert.ok(same[0] >= 0 && same[0] < same[1], `the first of the two: ${same}`);
+});
+
+check("find: Enter keeps a matching session or action, an empty page and a preview list no prompts, and a new conversation drops them", async (page) => {
+  reset([session("a", { title: "Docs refresh" }), session("b", { title: "Backup audit" })]);
+  say("a", "user", "Please rename the backup job");
+  say("a", "user", "Check the leak");
+  say("a", "assistant", "Done");
+  await openChat(page);
+  await page.locator(".chat-band").getByRole("button", { name: "Search" }).click();
+  // A session matches: it keeps Enter, the prompt is listed below it.
+  await palField(page).fill("backup");
+  await promptsHead(page).waitFor();
+  assert.equal(await selectedLabel(page), "Backup audit");
+  // An action matches: it keeps Enter over the prompt that holds the same word.
+  await palField(page).fill("rename");
+  await promptsHead(page).waitFor();
+  await palette(page).locator(".pal-item .pal-label", { hasText: "Rename…" }).waitFor();
+  assert.equal(await selectedLabel(page), "Rename…");
+  // While the actions load, no prompt is listed, so Enter cannot pick one that a loaded action would have beaten.
+  await page.keyboard.press("Escape");
+  await palette(page).waitFor({ state: "detached" });
+  let release;
+  await page.route("**/api/commands*", async (route) => { await new Promise((done) => { release = done; }); await route.continue(); });
+  await page.locator(".chat-band").getByRole("button", { name: "Search" }).click();
+  await palField(page).fill("rename");
+  await palette(page).locator(".pal-item", { hasText: "Filter sessions by" }).waitFor();
+  assert.equal(await promptsHead(page).count(), 0, "no prompts before the actions arrive");
+  await assertSoon(() => assert.ok(release));
+  release();
+  await palette(page).locator(".pal-item .pal-label", { hasText: "Rename…" }).waitFor();
+  await promptsHead(page).waitFor();
+  assert.equal(await selectedLabel(page), "Rename…");
+  await page.unroute("**/api/commands*");
+  // A Go entry matches: it keeps Enter too.
+  say("a", "user", "Show the usage numbers");
+  await turnWith(page, "Show the usage numbers").waitFor();
+  await palField(page).fill("usage");
+  await promptsHead(page).waitFor();
+  assert.equal(await selectedLabel(page), "Usage");
+  // No text, no prompts.
+  await palField(page).fill("");
+  assert.equal(await promptsHead(page).count(), 0);
+  // A new conversation under the open palette drops the old one's prompts.
+  await palField(page).fill("leak");
+  await promptsHead(page).waitFor();
+  change(() => { world.sessions = [session("a", { title: "Docs refresh", piSessionId: "pi-a-new", interaction: { version: 1, instanceId: "inst-a-new" } }), world.sessions[1]]; });
+  await assertSoon(async () => assert.equal(await promptsHead(page).count(), 0));
+  await page.keyboard.press("Escape");
+  await palette(page).waitFor({ state: "detached" });
+  // A preview is not an open conversation, nor is the list.
+  for (const path of ["/#/preview/a", "/"]) {
+    await open(page, path);
+    await page.getByRole("button", { name: "Search" }).first().click();
+    await palField(page).fill("leak");
+    await palette(page).locator(".pal-item", { hasText: "Filter sessions by" }).waitFor();
+    assert.equal(await promptsHead(page).count(), 0, path);
+    await page.keyboard.press("Escape");
+  }
+  // An empty conversation lists none.
+  reset([session("e", { title: "Empty" })]);
+  await openSession(page, "e");
+  await page.locator(".chat-band").getByRole("button", { name: "Search" }).click();
+  await palField(page).fill("leak");
+  await palette(page).locator(".pal-item", { hasText: "Filter sessions by" }).waitFor();
+  assert.equal(await promptsHead(page).count(), 0);
+});
+
+check("find: a helper's read-only conversation lists its prompts and writes nothing", async (page) => {
+  reset([session("p", { title: "Parent", status: "running" }), session("k", { kind: "subagent", parentId: "p", status: "running", agentName: "kid" })]);
+  world.bridges.set("k", "ik");
+  say("k", "user", "Map the backup scripts");
+  for (let index = 0; index < 8; index += 1) say("k", "assistant", `Child note ${index}\nsecond\nthird`);
+  await open(page, "/#/s/p/a/k");
+  await turnWith(page, "Child note 7").waitFor();
+  const writes = world.calls.filter((call) => !call.startsWith("identify:")).length;
+  await page.locator(".chat-band").getByRole("button", { name: "Search" }).click();
+  await palField(page).fill("backup");
+  await promptsHead(page).waitFor();
+  assert.equal(await promptsHead(page).textContent(), "Your prompts in kid");
+  await palette(page).locator(".pal-item", { hasText: "Map the backup scripts" }).click();
+  await palette(page).waitFor({ state: "detached" });
+  await page.waitForTimeout(200);
+  const at = await underBand(page, "Map the backup scripts");
+  assert.ok(at >= 0 && at <= 16, `the child's prompt sits under the band: ${at}`);
+  assert.equal(world.calls.filter((call) => !call.startsWith("identify:")).length, writes, "no writes");
+});
+
+/** A long reply with headed sections, as frame C32: the reader stops at Verification. */
+function placeFixture(id) {
+  say(id, "user", "Summarize the import");
+  const section = (name) => `## ${name}\n\n${"Load merchants first. Next, load purchases, then linked refunds. Pause the exporter while the checkpoint changes hands. ".repeat(3)}`;
+  const table = "## Verification\n\n| Region | Receipts | Duplicates |\n| --- | ---: | ---: |\n| North | 16,920 | 0 |\n| Central | 25,311 | 0 |\n| South | 8,404 | 0 |";
+  say(id, "assistant", [section("Scope"), section("Import order"), table, section("Rollback"), section("Follow-up")].join("\n\n"));
+  say(id, "user", "Thanks");
+  say(id, "assistant", "You're welcome.");
+}
+/** A block's top under the band and its first text line's bottom against the dock, as the reader sees them. */
+const placeOf = (page, text) => page.evaluate((words) => {
+  const el = [...document.querySelectorAll(".transcript .md > *")].find((node) => node.textContent.trim() === words);
+  const band = (document.querySelector(".card-host") ?? document.querySelector(".chat-band")).getBoundingClientRect().bottom;
+  const dock = document.querySelector(".dock").getBoundingClientRect().top;
+  const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT, { acceptNode: (node) => node.data.trim() ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP });
+  const range = document.createRange();
+  range.selectNodeContents(walker.nextNode());
+  const line = range.getClientRects()[0];
+  return { top: Math.round(el.getBoundingClientRect().top - band), line: Math.round(line.bottom), dock: Math.round(dock) };
+}, text);
+const placeAt = async (page, text, gap) => {
+  await page.evaluate(([words, offset]) => {
+    const el = [...document.querySelectorAll(".transcript .md > *")].find((node) => node.textContent.trim() === words);
+    const band = (document.querySelector(".card-host") ?? document.querySelector(".chat-band")).getBoundingClientRect().bottom;
+    window.scrollBy(0, el.getBoundingClientRect().top - band - offset);
+  }, [text, gap]);
+  await page.waitForTimeout(200);
+};
+const settle = (page) => page.waitForFunction(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done(true))))).then(() => page.waitForTimeout(150));
+const readable = (place) => place.top >= -1 && place.line <= place.dock;
+/** The first block at or under the reading top: the one whose place a reflow keeps. */
+const firstBlock = (page) => page.evaluate(() => {
+  const band = (document.querySelector(".card-host") ?? document.querySelector(".chat-band")).getBoundingClientRect().bottom;
+  return [...document.querySelectorAll(".transcript .md > *")].find((node) => node.getBoundingClientRect().top >= band)?.textContent.trim();
+});
+/** Change the layout with `act`; the block the reader was at keeps its first line between the band and the dock. */
+async function keepsFirst(page, act, what) {
+  const text = await firstBlock(page);
+  await act();
+  await settle(page);
+  const place = await placeOf(page, text);
+  assert.ok(readable(place), `${what}: ${text.slice(0, 20)} ${JSON.stringify(place)}`);
+  return place;
+}
+
+check("place: a phone rotated with the reader at a heading far down keeps that heading between the header and the reply box, and back", async (page) => {
+  reset([session("a", { title: "Docs refresh" })]);
+  placeFixture("a");
+  await openChat(page);
+  await placeAt(page, "Verification", 139);
+  assert.ok(readable(await placeOf(page, "Verification")));
+  await page.setViewportSize({ width: 844, height: 390 });
+  await settle(page);
+  const wide = await placeOf(page, "Verification");
+  assert.ok(readable(wide), `Verification is readable after rotation: ${JSON.stringify(wide)}`);
+  assert.ok(wide.top <= 16, `it sits just under the header: ${JSON.stringify(wide)}`);
+  // Back to portrait: the heading still fits where it is, so its offset stays.
+  await page.setViewportSize(VIEWPORT);
+  await settle(page);
+  const back = await placeOf(page, "Verification");
+  assert.ok(readable(back), `Verification is readable again: ${JSON.stringify(back)}`);
+  // A short offset that still fits is kept as it was.
+  await placeAt(page, "Verification", 40);
+  await page.setViewportSize({ width: 844, height: 390 });
+  await settle(page);
+  const kept = await placeOf(page, "Verification");
+  assert.ok(Math.abs(kept.top - 40) <= 2, `an offset that fits stays: ${JSON.stringify(kept)}`);
+});
+
+check("place: a reader inside a tall note, with the next block far below, stays on the same part of that note after rotation, both ways", async (page) => {
+  reset([session("a", { title: "Docs refresh" })]);
+  say("a", "user", "Summarize the import");
+  const tall = Array.from({ length: 24 }, (_, index) => `Sentence ${index + 1} of the long note about the import order and its checks.`).join(" ");
+  say("a", "assistant", `## Notes\n\n${tall}\n\n## After\n\nShort closing line.`);
+  say("a", "user", "Thanks");
+  say("a", "assistant", "You're welcome.");
+  await openChat(page);
+  /** The tall paragraph against the band, and which sentence sits at the band. */
+  const at = () => page.evaluate(() => {
+    const note = [...document.querySelectorAll(".transcript .md > p")].find((el) => el.textContent.startsWith("Sentence 1 "));
+    const band = document.querySelector(".chat-band").getBoundingClientRect().bottom;
+    const box = note.getBoundingClientRect();
+    const hit = document.caretRangeFromPoint(innerWidth / 2, band + 4);
+    const words = hit?.startContainer.textContent ?? "";
+    const before = words.slice(0, hit?.startOffset ?? 0).match(/Sentence (\d+)/gu)?.at(-1);
+    return { top: Math.round(box.top - band), bottom: Math.round(box.bottom - band), sentence: Number(before?.split(" ")[1] ?? 0) };
+  });
+  // The band cuts the note well inside it; the next heading is far below the band.
+  await page.evaluate(() => {
+    const note = [...document.querySelectorAll(".transcript .md > p")].find((el) => el.textContent.startsWith("Sentence 1 "));
+    const band = document.querySelector(".chat-band").getBoundingClientRect().bottom;
+    window.scrollBy(0, note.getBoundingClientRect().top - band + note.getBoundingClientRect().height * 0.4);
+  });
+  await page.waitForTimeout(200);
+  const before = await at();
+  assert.ok(before.top < -100 && before.bottom > 300, `inside a tall note: ${JSON.stringify(before)}`);
+  for (const size of [{ width: 844, height: 390 }, VIEWPORT]) {
+    await page.setViewportSize(size);
+    await settle(page);
+    const after = await at();
+    assert.ok(after.top < 0 && after.bottom > 0, `the note still covers the band at ${size.width}: ${JSON.stringify(after)}`);
+    assert.ok(Math.abs(after.sentence - before.sentence) <= 2, `the same part of the note at ${size.width}: ${before.sentence} then ${after.sentence}`);
+  }
+});
+
+check("place: a sidebar change, an open summary and a tall note keep the first line readable; a follower keeps following", async (page) => {
+  await desktop(page, async (wide) => {
+    reset([session("a", { title: "Docs refresh", status: "running" }), session("b")]);
+    placeFixture("a");
+    await openChat(wide);
+    await wide.setViewportSize({ width: 1180, height: 420 });
+    await settle(wide);
+    await placeAt(wide, "Verification", 60);
+    await keepsFirst(wide, () => wide.getByRole("button", { name: "Hide session list" }).click(), "hidden list");
+    await placeAt(wide, "Verification", 60);
+    await keepsFirst(wide, () => wide.getByRole("button", { name: "Show session list" }).click(), "shown list");
+    // With the summary open in place, the reading top is under it.
+    await wide.setViewportSize({ width: 1180, height: 760 });
+    await wide.locator(".ro-summary").click();
+    await wide.locator(".card-host").waitFor();
+    await placeAt(wide, "Verification", 120);
+    await keepsFirst(wide, () => wide.setViewportSize({ width: 1000, height: 760 }), "under the open summary");
+    await wide.locator(".ro-summary").click();
+    await wide.locator(".card-host").waitFor({ state: "detached" });
+    // A tall block placed under the band keeps its first line there, not its last.
+    await wide.setViewportSize({ width: 1180, height: 420 });
+    await settle(wide);
+    await placeAt(wide, "Rollback", 0);
+    const next = await wide.evaluate(() => [...document.querySelectorAll(".transcript .md > *")].find((node) => node.textContent.trim() === "Rollback").nextElementSibling.textContent.trim());
+    await placeAt(wide, next, 0);
+    const tall = await keepsFirst(wide, () => wide.setViewportSize({ width: 900, height: 420 }), "a tall paragraph");
+    assert.ok(tall.top <= 2, `its first line stays under the band: ${JSON.stringify(tall)}`);
+    // A reader at the end keeps following.
+    await wide.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+    await wide.waitForTimeout(200);
+    await wide.setViewportSize({ width: 1180, height: 600 });
+    await settle(wide);
+    assert.ok(await fromEnd(wide) <= 2, "the follower stays at the end");
+    say("a", "assistant", "Arrived after resize");
+    await turnWith(wide, "Arrived after resize").waitFor();
+    await wide.waitForTimeout(200);
+    assert.ok(await fromEnd(wide) <= 2, "and follows the next message");
+  });
+});
+
+check("names: a phone's header shows Actions and Helpers 2 with full touch targets; narrow or enlarged views keep the compact form", async (page) => {
+  reset([{ ...READOUT(), workflow: undefined, title: "Fork · Terminal Parity" }, ...READOUT_KIDS, session("other", { status: "waiting", ...attention("question", "q-o", "Which?") })]);
+  await page.setViewportSize(VIEWPORT);
+  await open(page, "/#/s/a");
+  await page.locator(".readout .ro-model").waitFor();
+  const actions = page.locator(".chat-band .all-actions");
+  assert.equal(await actions.isVisible(), true, "Actions at 390");
+  assert.equal(await actions.textContent(), "Actions");
+  const sub = page.locator(".readout .ro-sub");
+  assert.equal(await sub.innerText(), "Helpers 2");
+  assert.equal(await sub.getAttribute("aria-label"), "2 running helpers");
+  const header = await page.evaluate(() => {
+    const box = (selector) => document.querySelector(selector)?.getBoundingClientRect();
+    return { actions: box(".chat-band .all-actions").height, sub: box(".readout .ro-sub").height, title: box(".chat-band .band-name").width, next: Boolean(box(".readout .next-key")?.width) };
+  });
+  assert.ok(header.actions >= 44 && header.sub >= 44, `touch targets: ${JSON.stringify(header)}`);
+  assert.ok(header.title >= 100, `the title keeps a readable width: ${JSON.stringify(header)}`);
+  const { seen } = await readoutShows(page);
+  for (const name of ["state", "ctx", "sub", "model"]) assert.ok(seen.includes(name), `${name}: ${seen}`);
+  assert.ok(await page.locator(".readout .next-key").isVisible(), "Next request keeps its place");
+  // A long title and model: the title shortens, the controls keep their size.
+  change(() => { world.sessions = world.sessions.map((row) => row.id === "a" ? { ...row, title: "A very long session title about the terminal parity of everything", model: { provider: "anthropic", id: "claude-opus-4-5-with-a-very-long-model-name", thinking: "high" } } : row); });
+  await page.locator(".chat-band .band-name", { hasText: "A very long" }).waitFor();
+  assert.equal(await actions.isVisible(), true);
+  assert.ok((await page.locator(".readout .ro-state").boundingBox()).width > 0, "state stays");
+  for (const width of [360, 320]) {
+    await page.setViewportSize({ width, height: 700 });
+    await settle(page);
+    const narrow = await page.evaluate(() => ({ over: document.documentElement.scrollWidth - innerWidth, title: document.querySelector(".chat-band .band-name").getBoundingClientRect().width }));
+    assert.ok(narrow.over <= 0, `no sideways scroll at ${width}`);
+    assert.ok(narrow.title >= 60, `title at ${width}: ${narrow.title}`);
+    const shown = await readoutShows(page);
+    for (const name of ["state", "ctx", "model"]) assert.ok(shown.seen.includes(name), `${name} at ${width}: ${shown.seen}`);
+    // Narrower than 390 Helpers gives way last: at 360 still whole, at 320 its compact count.
+    // Narrower than 390 Helpers gives way last: the compact count at 360, gone at 320, after the step's place.
+    if (width === 360) assert.equal(await sub.innerText(), `${nerd.subagents}2`, "compact count at 360");
+    else assert.equal(await sub.isVisible(), false, "the count drops at 320");
+    assert.ok(await page.locator(".readout").evaluate((el) => el.classList.contains("drop-pos")), `the step's place goes first at ${width}`);
+    assert.equal(await page.locator(".readout .next-key").innerText(), "Next · 1", `Next keeps its text at ${width}`);
+    assert.ok((await page.locator(".readout .ro-tag").innerText()).length > 0, `the model keeps its text at ${width}`);
+  }
+  assert.equal(await actions.isVisible(), false, "a narrow phone keeps Actions in Search and the summary");
+  // Enlarged text keeps the compact form.
+  await page.setViewportSize(VIEWPORT);
+  await page.evaluate(() => { document.documentElement.style.fontSize = "200%"; });
+  await settle(page);
+  assert.equal(await actions.isVisible(), false, "enlarged text keeps the compact header");
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "no sideways scroll at 200%");
+});
+
+check("names: finished helpers open from the summary, a preview's count is text, and the web says Helpers wherever a reader sees subagents", async (page) => {
+  reset([session("a", { status: "waiting", title: "Parent" }), session("k3", { kind: "subagent", parentId: "a", status: "stopped", agentName: "old-scout", taskPreview: "done long ago", piSessionId: undefined, interaction: undefined })]);
+  await page.setViewportSize(VIEWPORT);
+  await open(page, "/#/s/a");
+  await page.locator(".readout .ro-summary").waitFor();
+  assert.equal(await page.locator(".readout .ro-sub").count(), 0, "no running count");
+  await page.locator(".ro-summary").click();
+  await card(page).getByRole("button", { name: "Helpers, 1" }).click();
+  await subs(page).getByText("old-scout").waitFor();
+  assert.match(await subs(page).locator("h2").textContent(), /^Helpers · Parent$/u);
+  await page.keyboard.press("Escape");
+  // A preview's running count reads as text, not a key.
+  reset([session("a", { status: "running", title: "Parent" }), ...KIDS()]);
+  await page.setViewportSize(WIDE_1200);
+  await open(page, "/#/preview/a");
+  const count = page.locator(".preview-readout .ro-sub");
+  await count.waitFor();
+  assert.equal(await count.textContent(), "2 helpers active");
+  assert.equal(await count.evaluate((el) => el.tagName), "SPAN");
+  // Every word a reader can see or hear on the parent's screens, the list and Help.
+  await page.setViewportSize(VIEWPORT);
+  const seen = [];
+  const collect = async () => seen.push(await page.evaluate(() => [document.body.innerText, ...[...document.querySelectorAll("[aria-label], [title]")].flatMap((el) => [el.getAttribute("aria-label"), el.getAttribute("title")])].join("\n")));
+  await open(page);
+  await page.getByRole("button", { name: "Parent: helpers" }).click();
+  await collect();
+  await open(page, "/#/s/a");
+  await page.locator(".readout .ro-sub").click();
+  await subs(page).getByText("critic").waitFor();
+  await collect();
+  await page.keyboard.press("Escape");
+  await page.locator(".ro-summary").click();
+  await card(page).getByRole("button", { name: /^Helpers, 3$/u }).waitFor();
+  await collect();
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("?");
+  await page.locator("dialog .help").waitFor();
+  await collect();
+  await page.keyboard.press("Escape");
+  for (const text of seen) assert.equal(/subagent|\bSub\b|worker/iu.test(text), false, `no other word: ${text.match(/.{0,40}(subagent|\bSub\b|worker).{0,40}/iu)?.[0]}`);
+  assert.ok(seen.some((text) => /Helpers/u.test(text)));
 });
 
 // ---- mobile-supervision-001: selective notifications ----
