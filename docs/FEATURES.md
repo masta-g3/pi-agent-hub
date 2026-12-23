@@ -205,6 +205,22 @@ Use matching updated Hub and Rules extensions. If Rules is missing, disabled, or
 
 Normal `f` forks retain ticket ownership and do not request this reset.
 
+## Fork from message
+
+Change an earlier prompt and send it in a new session. Select a live, saved parent session, press `:` and choose **Fork from message…**. This needs Pi 1.11.0 or later and has no direct key. Hub-owned worktree sessions cannot be forked. For the web app, see [Fork from message](WEB.md#fork-from-message).
+
+1. Pick a prompt. Type to search, use `↑` / `↓` to move and `Enter` to edit. **Earlier prompts** loads older ones. Commands, skills, images and prompts over 64 KiB are not listed.
+2. Edit the text. `Enter` sends it in a new session, `Ctrl+J` adds a line, `Ctrl+X` discards the edit and `Esc` closes the editor. Hub sends the text literally.
+
+The new session keeps only the history before that prompt; later messages are left out. It starts without the original's task tracking. **Both sessions can change the same files**, and no files are rewound. The original can keep working.
+
+A changed edit lasts until the dashboard exits. Choose the action again to resume it. If the original stopped or changed, the edit is read-only: copy it with `Ctrl+Y` (macOS) or discard it.
+
+- **Not sent**: the new session was saved, but the edit did not reach it.
+- **Not confirmed**: Hub cannot tell whether the edit arrived. Check the new session before you send the text again.
+
+In both cases Hub keeps the edit and never sends it again. When it can identify the new session, `Enter` selects it.
+
 ## Intent palette
 
 Press `:` to search built-in actions, configured shortcuts, current sessions, and named filters. Session search includes names, repos, groups, tasks, tickets, requests, and workflow context. It never searches raw pane output or Pi conversation content. Names that start with your search come first. Next come names with a word that starts with it. Other matches come last. So `stop` puts **Stop turn** first and `comp` puts **Compact** first.

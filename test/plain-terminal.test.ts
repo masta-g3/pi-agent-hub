@@ -260,3 +260,34 @@ test("ASCII glyphs keep the web app dialog free of QR half blocks", () => {
   const unicode = JSON.parse(run(source, {})) as string[];
   assert.ok(unicode.some((line) => /[\u2580\u2584\u2588]/u.test(line)));
 });
+
+for (const env of [{ NO_COLOR: "1" }, { PI_AGENT_HUB_GLYPHS: "ascii" }, { NO_COLOR: "1", PI_AGENT_HUB_GLYPHS: "ascii" }]) test(`Fork from message keeps its warning and send key without color or Unicode (${JSON.stringify(env)})`, () => {
+  run(`
+    const { interactionTarget } = await import('./dist/src/app/session-interaction.js');
+    const source = {id:'src',title:'Storage',cwd:'/tmp',group:'work',tmuxSession:'t',createdAt:1,updatedAt:1,piSessionId:'pi',sessionFile:'/tmp/s',interaction:{version:1,instanceId:'bridge'}};
+    const items = ['Compare the storage options before choosing one', 'Use SQLite'].map((text, index) => ({id:'u' + index,role:'user',text,at:index,forkToken:'a'.repeat(64)}));
+    for (const width of [30,60,80,140]) for (const height of [10,24]) for (const status of ['idle','running']) {
+      const view = new SessionsView(new SessionsController({version:1,sessions:[{...source,status}]}), () => {}, {
+        interactionTarget, now: () => 0, terminalRows: () => height, forkFromMessage: async () => ({status:'refused',reason:'no'}),
+        loadConversation: async () => ({branchId:'b',revision:'r',items}),
+      }, darkTheme);
+      const show = (...expected) => {
+        const lines = view.render(width);
+        const label = width + 'x' + height + ' ' + status + '\\n' + lines.join('\\n');
+        assert.ok(lines.length <= height && lines.every(line => visibleWidth(line) <= width), label);
+        const plain = lines.map(stripAnsi);
+        if (process.env.PI_AGENT_HUB_GLYPHS === 'ascii') assert.ok(plain.every(line => /^[ -~]*$/.test(line)), label);
+        if (process.env.NO_COLOR) assert.ok(lines.every(line => !/\\x1b\\[(?:[349][0-7]|[34]8[;:])/.test(line)), label);
+        const words = plain.map(line => line.slice(1, -1).trim()).join(' ');
+        for (const pattern of expected) assert.match(words, pattern, label);
+      };
+      for (const key of [':', ...'fork from', '\\r']) view.handleInput(key);
+      await new Promise(setImmediate);
+      show(/Find:/, /Use SQLite/, /Enter Edit/);
+      view.handleInput('\\r');
+      view.handleInput('\\n');
+      for (const char of 'and more') view.handleInput(char);
+      show(/Replacing "/, /Use SQLite/, /and more/, /Later (messages left out|omitted)/, /files/, /Enter Send/);
+    }
+  `, env);
+});

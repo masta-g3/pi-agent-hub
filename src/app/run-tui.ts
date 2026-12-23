@@ -34,7 +34,7 @@ import { CLI_FILE, phoneInboxAddress, startWebInbox, stopWebInbox } from "./web-
 import { readWebStatuses } from "../core/web-status.js";
 import { consumeDashboardAction, type DashboardAction } from "./dashboard-action.js";
 import { closeSubagentRows, deleteManagedSession, deleteManagedSubagentSessions } from "./delete-session.js";
-import { addManagedSession, configureSessionChrome, forkManagedSession, restartManagedSession, restartManagedSessionFresh } from "./session-lifecycle.js";
+import { addManagedSession, configureSessionChrome, createHistoricalFork, type HistoricalForkInput, forkManagedSession, restartManagedSession, restartManagedSessionFresh } from "./session-lifecycle.js";
 import { renameManagedSession, syncManagedSessionStatusBars } from "./session-commands.js";
 import { discardWorktreeSession, finishWorktreeSession } from "./worktree-session.js";
 import { cleanupRetiredSessionMetadata } from "./state-migration.js";
@@ -43,6 +43,7 @@ import { primaryWorktree, sessionWorktrees } from "../core/worktree.js";
 import type { ManagedSession, RuntimeSession, SessionClosure } from "../core/types.js";
 import { otherRequestCounts } from "../tui/render-model.js";
 import { unicode } from "../tui/glyphs.js";
+import type { MessageForkResult } from "../tui/message-fork-dialog.js";
 import type { CollapsibleSection, ProjectPickerTarget, SessionsViewState } from "../tui/dialog.js";
 import { normalizeCockpitOnboarding } from "../tui/cockpit-onboarding.js";
 import { activeAttentionRequest, createAttentionDeliveryState, observeAttentionDelivery, routeAttentionDeliveries, type AttentionDeliveryEntry } from "./attention-delivery.js";
@@ -322,6 +323,22 @@ export async function persistDashboardThemeSelection(setting: string, syncPi: bo
     throw error;
   }
   if (syncPi) await deps.publish(setting);
+}
+
+/**
+ * Sends once outside the registry queue, which would hold keys and refreshes for the whole send; the engine locks the
+ * registry itself. The refresh then only loads the new row, so its failure keeps the result: calling the send failed
+ * would invite a duplicate. After dispatch a throw proves nothing, so it is unconfirmed.
+ */
+export async function forkFromMessage(
+  input: HistoricalForkInput,
+  refresh: () => Promise<unknown>,
+  create: (input: HistoricalForkInput) => Promise<MessageForkResult> = createHistoricalFork,
+): Promise<MessageForkResult> {
+  const result = await create(input).catch((error: unknown): MessageForkResult => ({ status: "unconfirmed", reason: errorMessage(error) }));
+  // The restarted refresh loop reports a failing refresh itself.
+  await refresh().catch(() => {});
+  return result;
 }
 
 /** Every Archive choice shares one guarded pin cleanup; it never stops Pi or running children, and the controller ends failed and stopped ones. */
@@ -672,6 +689,7 @@ export async function runTui(): Promise<void> {
     },
     finishWorktree: (sessionId) => mutateRegistry(async () => { await finishWorktreeSession(sessionId); }),
     forkSession: (sourceSessionId, input) => mutateRegistry(async () => (await forkManagedSession(sourceSessionId, input)).id),
+    forkFromMessage: (input) => forkFromMessage(input, () => mutateRegistry(async () => {})),
     changeGroup: (sessionId, group) => mutateRegistry(() => controller.moveSessionToGroup(sessionId, group)),
     archiveSession: (sessionId, closure, expected) => mutateRegistry(() => archiveDashboardSession(controller, (tmuxSession) => sidePanes!.detach(tmuxSession), sessionId, closure, expected)),
     backlogSession: (sessionId) => mutateRegistry(() => controller.moveSessionToBucket(sessionId, "backlog")),
