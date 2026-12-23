@@ -50,6 +50,7 @@
 - `web-polish-012` Stay after answering: works when a session the reader picked stays open after an answer and shows what was accepted, while Next request still moves through the queue. Flow groups A and C. Blocked by 002.
 - `web-polish-013` Find your way: works when Search finds loaded prompts, rotation keeps the reader's place, and Actions, Helpers and Board are visible by name. Flow groups B, D, E and F. Blocked by 002.
 - `web-polish-014` Overview context: works when the web overview shows the last prompt and both surfaces name the three latest finished calls. Flow groups G and H. Blocked by 002.
+- `web-polish-015` Merge prompt editing: works when the prompt editing and fork links from `main` (PR #49) work in the redesigned app and follow its look and navigation. Blocked by 012 to 014.
 - `web-polish-006` Quiet navigation: works when text tones differ in every theme and the navigation matches the mockup. Group A and the shared tokens.
 - `web-polish-007` Session sheet: works when preview and conversation share one centred column and the fixed summary column is gone. Group C. Blocked by 006.
 - `web-polish-008` Inbox rows: works when rows match the mockup and keep order, folding and title fitting. Group B. Blocked by 006.
@@ -89,9 +90,10 @@ Reported by the maintainer on 2026-12-22. Examples of what the study looks for, 
 - Refinement ideas handled in other sessions, such as conversation branching. Check for overlap in the web files before each build ticket.
 - Visual changes to the terminal dashboard. Note any finding that also applies there.
 
-## Run state (parent orchestrator, 2026-12-23 01:25)
+## Run state (parent orchestrator, 2026-12-23 10:20)
 
-- Merged into web-polish-integration: 001, 004 to 011, `main` with PR #48 (historical forks), and two commits from the maintainer's preview session (`c002b5b` model picker, `273609c` stalled steps). Draft PR #47 is open and mergeable. Last full checks: 2,314 unit tests; 343 browser checks before 011 (no product code since).
-- 002: Phases 1 to 4 are built in its worktree, not committed. 12 GPT Terra testers, 72 goals. The page `agent-work/decks/web-polish-flows.html` offers groups A to H; the worker recommends all but F (hold). Decided on 2026-12-23: all eight. Next: review, reflect, commit, merge.
-- After that: build 012, 013 and 014 at the same time (Claude Opus), re-run the affected flows with the simulator, then 003 (proposals only), a final code-critic on the whole diff, CHANGELOG, README images, and mark the PR ready.
-- Codex week: 13% left. At 10% builders switch to Claude Opus.
+- Merged and pushed on web-polish-integration (`6b75901`): 001, 002, 004 to 014. 2,319 unit tests and 363 browser checks pass. Draft PR #47 is open.
+- `main` moved to `e6fc5c0` (PR #49, prompt editing and fork links on both surfaces). 015 merges it: 22 conflicts in 9 files, and new controls in the old look.
+- Running next to it: GPT Terra testers repeat the affected flows on the current build. Then the blind before/after comparison: "before" is `0838826` in /tmp/ab-before, pictures from `agent-work/tickets/web-polish-001/study.mjs`.
+- After that: 003 (proposals only), a final code-critic on the whole diff, CHANGELOG, README images, PR text, mark the PR ready.
+- Codex week: 10% left, kept for testers. Claude Opus builds.

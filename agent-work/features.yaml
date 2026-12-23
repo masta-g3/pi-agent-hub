@@ -3153,6 +3153,7 @@
   - web-polish-012
   - web-polish-013
   - web-polish-014
+  - web-polish-015
   references:
   - agent-work/plans/web-polish-000.md
 - id: web-038
@@ -3328,3 +3329,18 @@
   - agent-work/plans/web-polish-000.md
   plan_file: agent-work/history/20261223_web-polish-014_overview_context.md
   completed_at: '2026-12-23'
+- id: web-polish-015
+  status: pending
+  title: Merge prompt editing
+  subtitle: Bring fork controls into the redesign
+  description: Prompt editing and fork links from main work in the redesigned web
+    app and follow its approved look and navigation rules.
+  priority: 2
+  created_at: '2026-12-23'
+  depends_on:
+  - web-polish-012
+  - web-polish-013
+  - web-polish-014
+  references:
+  - agent-work/plans/web-polish-000.md
+  plan_file: agent-work/plans/web-polish-015.md
