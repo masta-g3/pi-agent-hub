@@ -1,0 +1,267 @@
+{
+ "goals": [
+  {
+   "flow": 3,
+   "result": "Sent answers to stop at the measurement, keep the PR as a draft, and write a release-notes line.",
+   "replays": [
+    "/Users/manager/.local/share/agent-worktrees/web-polish-002-4c7fca1ec186/hub/agent-work/tickets/web-polish-002/runs/K-mxzw2m64/003-replay.jpg",
+    "/Users/manager/.local/share/agent-worktrees/web-polish-002-4c7fca1ec186/hub/agent-work/tickets/web-polish-002/runs/K-mxzw2m64/007-replay.jpg"
+   ],
+   "quick": [
+    4,
+    "The three questions were quick to answer."
+   ],
+   "movement": [
+    3,
+    "After submission, the first question briefly reappeared before the screen moved to another request."
+   ],
+   "clarity": [
+    3,
+    "Accepted appeared, but the brief return to an unanswered question was confusing."
+   ],
+   "place": [
+    3,
+    "The screen moved to another request after submission."
+   ],
+   "economy": [
+    4,
+    "Two next-question taps felt unnecessary."
+   ],
+   "unnecessary": 2,
+   "weakest": {
+    "moment": "The first question briefly returned with zero answers after submission.",
+    "picture": "/Users/manager/.local/share/agent-worktrees/web-polish-002-4c7fca1ec186/hub/agent-work/tickets/web-polish-002/runs/K-mxzw2m64/007-replay.jpg"
+   }
+  },
+  {
+   "flow": 5,
+   "result": "Saw that all eight study fixes were built and tested in one PR, then marked the request read.",
+   "replays": [
+    "/Users/manager/.local/share/agent-worktrees/web-polish-002-4c7fca1ec186/hub/agent-work/tickets/web-polish-002/runs/K-mxzw2m64/011-replay.jpg",
+    "/Users/manager/.local/share/agent-worktrees/web-polish-002-4c7fca1ec186/hub/agent-work/tickets/web-polish-002/runs/K-mxzw2m64/012-replay.jpg"
+   ],
+   "quick": [
+    4,
+    "The summary and mark-read action were easy to reach."
+   ],
+   "movement": [
+    4,
+    "Marking read moved to the next request."
+   ],
+   "clarity": [
+    3,
+    "The summary reported eight fixes but did not describe the individual fixes."
+   ],
+   "place": [
+    4,
+    "The selected request stayed visible until it was cleared."
+   ],
+   "economy": [
+    3,
+    "Opening Details and Conversation added two steps without showing more about the fixes."
+   ],
+   "unnecessary": 2,
+   "weakest": {
+    "moment": "Details showed only 'Where' and no further shipping detail.",
+    "picture": "/Users/manager/.local/share/agent-worktrees/web-polish-002-4c7fca1ec186/hub/agent-work/tickets/web-polish-002/runs/K-mxzw2m64/010.jpg"
+   }
+  },
+  {
+   "flow": 10,
+   "result": "Stopped the parity check; the session became idle and said it stopped at my request.",
+   "replays": [
+    "/Users/manager/.local/share/agent-worktrees/web-polish-002-4c7fca1ec186/hub/agent-work/tickets/web-polish-002/runs/K-mxzw2m64/013-replay.jpg",
+    "/Users/manager/.local/share/agent-worktrees/web-polish-002-4c7fca1ec186/hub/agent-work/tickets/web-polish-002/runs/K-mxzw2m64/014-replay.jpg"
+   ],
+   "quick": [
+    5,
+    "One tap stopped the work."
+   ],
+   "movement": [
+    5,
+    "The working session changed to idle as expected."
+   ],
+   "clarity": [
+    5,
+    "The screen showed both the accepted stop request and the stopped message."
+   ],
+   "place": [
+    5,
+    "The same conversation remained open."
+   ],
+   "economy": [
+    5,
+    "No steps felt unnecessary."
+   ],
+   "unnecessary": 0,
+   "weakest": {
+    "moment": "Minor: the stop control was small and at the bottom of the composer.",
+    "picture": "/Users/manager/.local/share/agent-worktrees/web-polish-002-4c7fca1ec186/hub/agent-work/tickets/web-polish-002/runs/K-mxzw2m64/013.jpg"
+   }
+  },
+  {
+   "flow": 16,
+   "result": "Started a beta session in the prefilled beta group and sent 'Check the build.'",
+   "replays": [
+    "/Users/manager/.local/share/agent-worktrees/web-polish-002-4c7fca1ec186/hub/agent-work/tickets/web-polish-002/runs/K-mxzw2m64/018-replay.jpg",
+    "/Users/manager/.local/share/agent-worktrees/web-polish-002-4c7fca1ec186/hub/agent-work/tickets/web-polish-002/runs/K-mxzw2m64/022-replay.jpg"
+   ],
+   "quick": [
+    4,
+    "The session started after a short wait."
+   ],
+   "movement": [
+    5,
+    "Starting opened the new session and sending showed the request in its conversation."
+   ],
+   "clarity": [
+    5,
+    "Starting, idle, accepted, and working states were visible."
+   ],
+   "place": [
+    5,
+    "The new beta session remained selected."
+   ],
+   "economy": [
+    5,
+    "No steps felt unnecessary, and the group was prefilled."
+   ],
+   "unnecessary": 0,
+   "weakest": {
+    "moment": "Minor: the reply field was unavailable while the session started.",
+    "picture": "/Users/manager/.local/share/agent-worktrees/web-polish-002-4c7fca1ec186/hub/agent-work/tickets/web-polish-002/runs/K-mxzw2m64/018.jpg"
+   }
+  },
+  {
+   "flow": 18,
+   "result": "Archived Docs refresh as done and then undid the archive.",
+   "replays": [
+    "/Users/manager/.local/share/agent-worktrees/web-polish-002-4c7fca1ec186/hub/agent-work/tickets/web-polish-002/runs/K-mxzw2m64/026-replay.jpg",
+    "/Users/manager/.local/share/agent-worktrees/web-polish-002-4c7fca1ec186/hub/agent-work/tickets/web-polish-002/runs/K-mxzw2m64/027-replay.jpg"
+   ],
+   "quick": [
+    5,
+    "Archive and undo both completed quickly."
+   ],
+   "movement": [
+    5,
+    "The conversation stayed in place through both actions."
+   ],
+   "clarity": [
+    4,
+    "Archived and Undone messages identified the actions."
+   ],
+   "place": [
+    5,
+    "The same part of Docs refresh remained visible."
+   ],
+   "economy": [
+    5,
+    "No steps felt unnecessary."
+   ],
+   "unnecessary": 0,
+   "weakest": {
+    "moment": "Minor: the undo link and status were small beneath the conversation.",
+    "picture": "/Users/manager/.local/share/agent-worktrees/web-polish-002-4c7fca1ec186/hub/agent-work/tickets/web-polish-002/runs/K-mxzw2m64/026.jpg"
+   }
+  },
+  {
+   "flow": 24,
+   "result": "The reviewer was asked to check workspace tests and the scout to compare branch paths; the parent ended with terminal and web agreeing and ready for review.",
+   "replays": [
+    "/Users/manager/.local/share/agent-worktrees/web-polish-002-4c7fca1ec186/hub/agent-work/tickets/web-polish-002/runs/K-mxzw2m64/038-replay.jpg",
+    "/Users/manager/.local/share/agent-worktrees/web-polish-002-4c7fca1ec186/hub/agent-work/tickets/web-polish-002/runs/K-mxzw2m64/039-replay.jpg"
+   ],
+   "quick": [
+    2,
+    "Finding the helper list took several actions and waits."
+   ],
+   "movement": [
+    3,
+    "Opening a helper moved to its page, but the conversation was unavailable."
+   ],
+   "clarity": [
+    3,
+    "The expanded list named both helpers and their tasks, while their pages lacked conversations."
+   ],
+   "place": [
+    3,
+    "I left the parity session accidentally and used search to return."
+   ],
+   "economy": [
+    2,
+    "Four detour actions felt unnecessary while finding and returning to the team list."
+   ],
+   "unnecessary": 4,
+   "weakest": {
+    "moment": "The reviewer page said 'Conversation not available.'",
+    "picture": "/Users/manager/.local/share/agent-worktrees/web-polish-002-4c7fca1ec186/hub/agent-work/tickets/web-polish-002/runs/K-mxzw2m64/039.jpg"
+   }
+  }
+ ],
+ "problems": [
+  {
+   "flow": 3,
+   "step": "Send answers",
+   "wanted": "A clear transition after submitting all three answers.",
+   "saw": "The first question briefly appeared again with zero answered before the next request opened.",
+   "felt": "Unsure whether the answers had been retained.",
+   "evidence": [
+    "/Users/manager/.local/share/agent-worktrees/web-polish-002-4c7fca1ec186/hub/agent-work/tickets/web-polish-002/runs/K-mxzw2m64/007-replay.jpg"
+   ],
+   "severity": "rough",
+   "again": "Seen once."
+  },
+  {
+   "flow": 5,
+   "step": "Inspect shipped work",
+   "wanted": "Details of the eight fixes.",
+   "saw": "Details showed 'Where' and Conversation repeated the summary.",
+   "felt": "Unable to assess the individual fixes from those views.",
+   "evidence": [
+    "/Users/manager/.local/share/agent-worktrees/web-polish-002-4c7fca1ec186/hub/agent-work/tickets/web-polish-002/runs/K-mxzw2m64/010.jpg",
+    "/Users/manager/.local/share/agent-worktrees/web-polish-002-4c7fca1ec186/hub/agent-work/tickets/web-polish-002/runs/K-mxzw2m64/011.jpg"
+   ],
+   "severity": "rough",
+   "again": "Seen once in each view."
+  },
+  {
+   "flow": 24,
+   "step": "Open helper conversations",
+   "wanted": "To inspect the helpers' work.",
+   "saw": "Both helper pages said 'Conversation not available.'",
+   "felt": "Limited to the short task labels and parent summary.",
+   "evidence": [
+    "/Users/manager/.local/share/agent-worktrees/web-polish-002-4c7fca1ec186/hub/agent-work/tickets/web-polish-002/runs/K-mxzw2m64/039.jpg",
+    "/Users/manager/.local/share/agent-worktrees/web-polish-002-4c7fca1ec186/hub/agent-work/tickets/web-polish-002/runs/K-mxzw2m64/040.jpg"
+   ],
+   "severity": "rough",
+   "again": "Both helpers."
+  }
+ ],
+ "good": [
+  {
+   "flow": 10,
+   "what": "The stop action gave a clear stopped-at-your-request confirmation.",
+   "evidence": [
+    "/Users/manager/.local/share/agent-worktrees/web-polish-002-4c7fca1ec186/hub/agent-work/tickets/web-polish-002/runs/K-mxzw2m64/014-replay.jpg"
+   ]
+  },
+  {
+   "flow": 16,
+   "what": "Selecting beta prefilled its group, and the sent build request appeared in the new session.",
+   "evidence": [
+    "/Users/manager/.local/share/agent-worktrees/web-polish-002-4c7fca1ec186/hub/agent-work/tickets/web-polish-002/runs/K-mxzw2m64/017.jpg",
+    "/Users/manager/.local/share/agent-worktrees/web-polish-002-4c7fca1ec186/hub/agent-work/tickets/web-polish-002/runs/K-mxzw2m64/022-replay.jpg"
+   ]
+  },
+  {
+   "flow": 18,
+   "what": "Undo was immediately available after archiving and confirmed the reversal.",
+   "evidence": [
+    "/Users/manager/.local/share/agent-worktrees/web-polish-002-4c7fca1ec186/hub/agent-work/tickets/web-polish-002/runs/K-mxzw2m64/027-replay.jpg"
+   ]
+  }
+ ],
+ "renewal": "I would not keep paying yet. Three things decide it: reliable feedback after submitting answers, enough detail to judge completed work, and access to helper conversations. Fast stopping and undo are useful, but they do not make up for uncertainty when supervising the work."
+}

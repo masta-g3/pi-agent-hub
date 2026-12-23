@@ -3123,7 +3123,7 @@
   plan_file: agent-work/history/20261222_web-polish-001_static_ui_study.md
   completed_at: '2026-12-22'
 - id: web-polish-002
-  status: pending
+  status: done
   title: Flow study
   subtitle: Simulated users expose unpolished web flows
   description: GPT Terra testers run varied micro flows and capture friction, jumps
@@ -3137,7 +3137,8 @@
   - web-polish-010
   references:
   - agent-work/plans/web-polish-000.md
-  plan_file: agent-work/plans/web-polish-002.md
+  plan_file: agent-work/history/20261223_web-polish-002_web_flow_study.md
+  completed_at: '2026-12-23'
 - id: web-polish-003
   status: pending
   title: Commercial gap review
