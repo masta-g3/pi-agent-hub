@@ -732,3 +732,21 @@ test("an archived row's age is the time since it was archived", () => {
   assert.equal(snapshot.archived[0]!.age, "2h");
   assert.equal(inboxDetail([session("gone", { bucket: "archived", bucketChangedAt: NOW - 2 * 3_600_000, lastActivityAt: NOW - 5 * 86_400_000 })], "gone", NOW)!.session.age, "2h");
 });
+
+test("a parent's card names its exact original and every exact fork, and nothing else carries them", () => {
+  const fork = (id: string, overrides: Partial<RuntimeSession> = {}) => session(id, { piSessionId: `pi-${id}`, createdAt: 20,
+    forkOrigin: { sourceId: "src", sourcePiSessionId: "pi-src", entryId: "e1", piSessionId: `pi-${id}`, submissionId: `s-${id}` }, ...overrides });
+  const source = session("src", { piSessionId: "pi-src", title: "T".repeat(300) });
+  const many = Array.from({ length: 30 }, (_, index) => fork(`n${index}`, { createdAt: 100 + index, bucket: "archived", bucketChangedAt: index }));
+  const rows = [source, fork("b", { status: "running", title: "Fork\u001b[31m b" }), fork("a", { createdAt: 10 }), ...many,
+    fork("replaced", { piSessionId: "pi-new" }), fork("reserved", { pendingFork: { file: "/f", piSessionId: "pi-reserved", device: "1", inode: "1" } }), fork("child", { kind: "subagent", parentId: "src" })];
+  const card = (id: string, sessions = rows) => inboxDetail(sessions, id, NOW)!.card;
+  assert.deepEqual(card("src").forks?.map((item) => item.id), ["a", "b", ...many.map((row) => row.id)], "every exact fork, past the list's archive cap");
+  assert.deepEqual(card("src").forks?.[1], { id: "b", title: "Fork b", status: "running", at: 20, entryId: "e1", piSessionId: "pi-b" });
+  assert.equal(card("src").forkOf, undefined);
+  assert.deepEqual([card("b").forkOf?.id, card("b").forkOf?.piSessionId, [...card("b").forkOf!.title].length, card("b").forks], ["src", "pi-src", 120, undefined]);
+  assert.equal(card("replaced").forkOf, undefined);
+  assert.equal(card("b", rows.map((row) => row.id === "src" ? { ...row, piSessionId: "pi-new" } : row)).forkOf, undefined);
+  assert.deepEqual([inboxChild(rows, "src", "child", NOW)!.card.forkOf, inboxChild(rows, "src", "child", NOW)!.card.forks], [undefined, undefined]);
+  assert.doesNotMatch(JSON.stringify(buildInboxSnapshot(rows, NOW)), /forkOf|"forks"|forkOrigin|entryId/);
+});

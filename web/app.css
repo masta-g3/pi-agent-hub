@@ -547,6 +547,18 @@ details > summary { min-height: var(--tap); display: flex; align-items: center; 
   border-radius: var(--r-bubble) var(--r-bubble) var(--r-tail) var(--r-bubble);
   display: flex; flex-direction: column; gap: var(--s2);
 }
+/* A recorded prompt's bubble, with room at its left tail for the one pencil. */
+.bubble { position: relative; max-width: 85%; min-width: 0; }
+.turn.is-user .bubble > .turn-body { max-width: 100%; }
+.pencil {
+  position: absolute; right: 100%; bottom: 0; display: inline-flex; align-items: center; justify-content: center;
+  width: var(--tap); height: var(--tap); padding: 0; border: 0; background: none; color: var(--muted);
+}
+.pencil:active { color: var(--accent); }
+/* Where the copy ends: the compaction rule's shape, dashed, only while editing. */
+.cut { display: flex; align-items: center; gap: var(--s3); margin: 0; color: var(--text); font-size: var(--t-xs); }
+.cut::before, .cut::after { content: ""; flex: 1; border-top: var(--hairline) dashed var(--edge); }
+.turn.is-user.replaced .turn-body { background: none; box-shadow: inset 0 0 0 var(--hairline) var(--edge); }
 .turn.is-user .turn-body.bare { padding: 0; background: none; }
 .turn.is-user .turn-body:not(.bare) .attach summary { background: var(--page); }
 .turn.is-answer .turn-role { padding-right: var(--s2); }
@@ -555,6 +567,8 @@ details > summary { min-height: var(--tap); display: flex; align-items: center; 
 .turn.is-question { padding-left: var(--s3); border-left: var(--stripe) solid var(--warning); }
 .turn.is-question .turn-role { color: var(--warning); }
 .turn-state { color: var(--muted); font-size: var(--t-xs); padding-right: var(--s2); }
+/* The full tap height, from the bubble's edge into the gap before the next turn. */
+.fork-mark { margin: calc(-1 * var(--s1)) 0 calc(-1 * var(--s2)); font-size: var(--t-xs); }
 .turn.local.sending .turn-body { opacity: 0.6; }
 .turn.local.unknown .turn-state { color: var(--error); }
 .turn.interim .turn-body { color: var(--muted); font-size: var(--t-sm); }
@@ -670,6 +684,20 @@ details > summary { min-height: var(--tap); display: flex; align-items: center; 
   background: var(--plate); border: var(--hairline) solid var(--edge); border-radius: var(--r-key); color: var(--accent); font-weight: 600;
   box-shadow: 0 2px 8px var(--shadow);
 }
+/* An edit for a new session takes the reply box's place; only its text shrinks when the screen does. */
+.edit-head, .edit-acts { display: flex; align-items: center; gap: var(--s2); min-width: 0; }
+.edit-acts { flex-wrap: wrap; justify-content: flex-end; }
+.edit-source { flex: 1; min-width: 0; text-align: left; }
+.edit-source > span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.edit-notes { display: flex; flex-direction: column; gap: var(--s1); }
+.edit-note { margin: 0; padding: 0 var(--s2); color: var(--muted); font-size: var(--t-sm); overflow-wrap: anywhere; }
+.edit-note.fault { color: var(--error); }
+.dock .edit-compose textarea { min-height: var(--tap); max-height: min(var(--composer-max), calc(100dvh - var(--kb, 0px) - 320px)); }
+.edit-rows { display: flex; flex-direction: column; gap: var(--s1); }
+.edit-row { display: flex; flex-wrap: wrap; align-items: center; column-gap: var(--s2); padding: 0 var(--s2); font-size: var(--t-sm); }
+.edit-row-text { flex: 1 1 24ch; min-width: 0; margin: 0; color: var(--muted); overflow-wrap: anywhere; }
+.edit-row-acts { display: flex; flex-wrap: wrap; margin-left: auto; }
+.copy-text { width: 100%; }
 .closed { display: flex; align-items: center; gap: var(--s2); }
 .closed .grow { flex: 1; }
 
@@ -774,6 +802,10 @@ dialog[open]:has(> .palette) { display: flex; flex-direction: column; padding: 0
 .pal-item .glyph { width: auto; font-size: var(--t-sm); }
 .pal-label { flex: none; max-width: 60%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--t-md); }
 .pal-detail { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
+/* A fork keeps its status and time whole; its title gives way. */
+.pal-item.fork { flex-wrap: nowrap; }
+.pal-item.fork .pal-label { flex: 0 1 auto; min-width: 0; max-width: none; }
+.pal-item.fork .pal-detail { flex: none; }
 .pal-detail.request { color: var(--warning); }
 /* Jump to turn: the prompt's time in a muted fixed column, then as much of the prompt as fits. */
 .pal-lead { flex: none; min-width: 5ch; color: var(--muted); font-size: var(--t-xs); font-variant-numeric: tabular-nums; }
@@ -796,6 +828,7 @@ dialog[open]:has(> .palette) { display: flex; flex-direction: column; padding: 0
 
 /* Session card: one renderer in three hosts. The sheet is below 760; from 760 the same card sits under the readout
    when opened, or in the margin when the chat has room for its measure beside it (a container query on the page). */
+.from-link { max-width: 100%; padding: 0; overflow: hidden; text-align: left; text-overflow: ellipsis; white-space: nowrap; }
 .card-more { align-self: flex-start; padding: 0; font-size: var(--t-sm); }
 .card-host { --card-place: drop; display: none; }
 /* In place under the readout: stuck under the band, so it opens where the reader is; it pushes the transcript down.
@@ -1246,6 +1279,8 @@ dialog.dragging { transition: none; }
 @media (max-width: 759px) {
   body:has(.dock textarea:focus) :is(.chat-band .readout, .preview-band .readout, .dock-bar) { display: none; }
   .dock { bottom: var(--kb, 0px); }
+  /* The raised dock must not cover the end of the page while an edit points at a prompt there. */
+  #app:has(> .dock .edit-compose) > .transcript { padding-bottom: calc(var(--kb, 0px) + var(--s4)); }
 }
 
 /* The live line sits fixed, so it adds no height at the page's end. */

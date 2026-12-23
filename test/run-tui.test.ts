@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { DASHBOARD_TUI_COMMAND, applyDashboardAction, attentionExternalMessage, buildNewFormContext, archiveDashboardSession, archivedSessionIds, newlyArchivedPins, createViewStateWriter, dashboardOwnsTmuxSession, deliverAttentionBatch, normalizeSessionsViewState, persistDashboardThemeSelection, processDashboardAction, liveChromeTargets, restartAllTargets, startDashboardActionLoop, syncAttentionCounts, clearAttentionCounts, terminalNotification } from "../src/app/run-tui.js";
+import { DASHBOARD_TUI_COMMAND, forkFromMessage, applyDashboardAction, attentionExternalMessage, buildNewFormContext, archiveDashboardSession, archivedSessionIds, newlyArchivedPins, createViewStateWriter, dashboardOwnsTmuxSession, deliverAttentionBatch, normalizeSessionsViewState, persistDashboardThemeSelection, processDashboardAction, liveChromeTargets, restartAllTargets, startDashboardActionLoop, syncAttentionCounts, clearAttentionCounts, terminalNotification } from "../src/app/run-tui.js";
 import { completeReturnTrip, COCKPIT_RELEASE_CUE, dismissCoaching, normalizeCockpitOnboarding, releaseCueVisible, startReturnTrip } from "../src/tui/cockpit-onboarding.js";
 import { createRegistryMutator } from "../src/app/refresh-loop.js";
 import type { AttentionDeliveryEntry } from "../src/app/attention-delivery.js";
@@ -669,4 +669,25 @@ test("the return keys recreate the dashboard with this CLI file, not a bare pi-a
   const cli = join(process.cwd(), "dist", "src", "cli.js");
   assert.equal(DASHBOARD_TUI_COMMAND, `'${process.execPath}' '${cli}' tui`);
   await access(cli);
+});
+
+test("a message fork calls the engine once outside the registry queue and keeps its result", async () => {
+  const input = { source: { managedId: "src", piSessionId: "pi", instanceId: "bridge" }, selection: { branchId: "b", entryId: "e", forkToken: "t" }, submissionId: "s", text: "Edit" };
+  const events: string[] = [];
+  let failRefresh = false;
+  const mutate = createRegistryMutator({
+    pause: async () => {}, resume: () => {}, render: () => {},
+    refresh: async () => { if (failRefresh) throw new Error("registry busy"); events.push("refresh"); },
+  });
+  const engine = deferred<{ status: "accepted"; forkId: string }>();
+  const sent = forkFromMessage(input, () => mutate(async () => {}), (value) => { assert.equal(value, input); events.push("send"); return engine.promise; });
+  await mutate(async () => { events.push("other action"); });
+  assert.deepEqual(events, ["send", "other action", "refresh"]);
+  failRefresh = true;
+  engine.resolve({ status: "accepted", forkId: "fork" });
+  assert.deepEqual(await sent, { status: "accepted", forkId: "fork" });
+  assert.equal(events.filter((event) => event === "send").length, 1);
+  failRefresh = false;
+  assert.deepEqual(await forkFromMessage(input, () => mutate(async () => {}), async () => { throw new Error("socket closed"); }), { status: "unconfirmed", reason: "socket closed" });
+  assert.equal(events.at(-1), "refresh");
 });
