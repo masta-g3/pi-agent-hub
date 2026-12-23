@@ -10,19 +10,25 @@
   --text: #1c1c1a; --muted: #5a5a55; --rule: #d3d3cd; --edge: #878780; --accent: #225e66; --on-accent: #ffffff;
   --success: #2f6a1e; --warning: #7d4f00; --error: #a2372e;
   --you-wash: #d6dfdf;
+  /* Derived from the active Pi or grey palette. */
+  --ink: color-mix(in srgb, var(--text) 42%, light-dark(black, white));
+  --paper: light-dark(color-mix(in srgb, var(--page) 25%, white), var(--page));
+  --rail: light-dark(var(--page), var(--band));
+  --soft: color-mix(in srgb, var(--paper) 40%, var(--band));
+  --chosen: color-mix(in srgb, var(--paper) 25%, var(--plate));
   /* A ready request's stripe: the request tone at 40%. */
   --warning-faint: color-mix(in srgb, var(--warning) 40%, transparent);
   /* Inline code and paths: a soft tint, never the readout's surface. */
   --code: var(--plate);
-  --key-skirt: #b9b9b3; --shadow: rgb(0 0 0 / 0.18);
+  --shadow: rgb(0 0 0 / 0.18);
   /* Hover and press tint a control on any surface it sits on, so they read on a plate as on the page. */
   --hover: color-mix(in srgb, var(--text) 7%, transparent); --press: color-mix(in srgb, var(--text) 14%, transparent);
   /* One family: the terminal dashboard's font, bundled (see web/fonts/NOTICE.md). A character it lacks falls to the system's mono. */
   --mono: "Hub Mono", ui-monospace, "SF Mono", Menlo, monospace;
   /* Type follows the reader's text size: rem over a 16px root. Spacing, hit boxes and meter cells stay px. */
-  --t-xs: 0.72rem; --t-sm: 0.78rem; --t-md: 0.875rem; --t-input: 1rem; --t-prose: 0.9375rem; --t-lg: 1rem; --t-title: 1.125rem; --t-outcome: 1.625rem;
+  --t-xs: 0.72rem; --t-sm: 0.78rem; --small: 0.8125rem; --t-md: 0.875rem; --t-input: 1rem; --t-prose: 0.9375rem; --t-lg: 1rem; --t-title: 1.125rem; --headline: 1.25rem; --t-outcome: 1.625rem;
   --lh: 1.35; --lh-prose: 1.6; --lh-code: 1.45; --measure: 70ch;
-  --s1: 4px; --s2: 8px; --s3: 12px; --s4: 16px; --s5: 24px;
+  --s1: 4px; --s2: 8px; --s3: 12px; --s4: 16px; --s5: 24px; --inset: var(--s4);
   --r-cap: 4px; --r-key: 6px; --r-plate: 8px; --r-input: 10px; --r-sheet: 14px; --r-bubble: 14px; --r-tail: 4px;
   --tap: 44px; --glyph: 20px; --stripe: 3px; --hairline: 1px; --skirt: 2px; --column: 720px; --column-usage: 1100px;
   --side: clamp(340px, 35vw, 448px); --column-wide: 860px; --card-w: 336px;
@@ -40,11 +46,11 @@
     --text: #e4e4df; --muted: #a2a29b; --rule: #34353b; --edge: #76777f; --accent: #74b6bc; --on-accent: #0f2225;
     --success: #8fc86c; --warning: #e6b45c; --error: #f08274;
     --you-wash: #2f3d40;
-    --key-skirt: #5b5c64; --shadow: rgb(0 0 0 / 0.45);
+    --shadow: rgb(0 0 0 / 0.45);
   }
 }
 /* The tablet step, `TABLET` in web/app.js: every `(min-width: 760px)` below is the same value. */
-@media (min-width: 760px) { :root { --t-prose: 1rem; } }
+@media (min-width: 760px) { :root { --t-prose: 1rem; --inset: var(--s5); } }
 @media (prefers-reduced-motion: reduce) {
   :root { --d-press: 0ms; --d-hover: 0ms; --d-pop: 0ms; --d-sheet: 0ms; --d-readout: 0ms; --d-meter: 0ms; }
 }
@@ -53,7 +59,7 @@
 /* The page keeps a reader's place itself, the same way in every browser. */
 html { font-size: 100%; -webkit-text-size-adjust: 100%; overflow-anchor: none; }
 body {
-  margin: 0; background: var(--page); color: var(--text);
+  margin: 0; background: var(--rail); color: var(--text);
   font: var(--t-md)/var(--lh) var(--mono); overflow-wrap: anywhere;
 }
 #app { max-width: var(--column); margin: 0 auto; min-height: 100dvh; display: flex; flex-direction: column; }
@@ -102,10 +108,9 @@ body:has(.model-pop:popover-open) :is(#side, #stage) :is(.btn, .send).primary {
 .btn.quiet:disabled { border-color: transparent; }
 .send[hidden] { display: none; }
 .chip { flex: none; min-height: var(--tap); padding: 0 var(--s3); font-size: var(--t-sm); font-weight: 500; white-space: nowrap; }
-/* Keyboard hints are the one raised shape left. */
 kbd {
-  font: var(--t-xs)/var(--lh) var(--mono); padding: 2px var(--s2); white-space: nowrap; color: var(--text);
-  border: var(--hairline) solid var(--edge); border-radius: var(--r-cap); background: transparent; box-shadow: inset 0 calc(var(--skirt) * -1) 0 var(--key-skirt);
+  font: var(--t-xs)/var(--lh) var(--mono); padding: 2px var(--s1); white-space: nowrap;
+  border-radius: var(--r-cap); background: var(--chosen); color: var(--text);
 }
 .link-btn {
   background: none; border: 0; padding: 0 var(--s2); min-height: var(--tap); min-width: var(--tap);
@@ -129,13 +134,12 @@ kbd {
   padding: calc(var(--safe-t) + var(--s2)) calc(var(--safe-r) + var(--s4)) var(--s2) calc(var(--safe-l) + var(--s4));
 }
 .band-row { display: flex; align-items: center; gap: var(--s1); min-height: var(--tap); }
-.band-title { font-size: var(--t-lg); font-weight: 700; margin-right: var(--s2); }
-.brand { display: inline-flex; align-items: center; gap: var(--s1); }
-.brand .icon { font-size: 1.65em; }
-.list-band, .view-band { border-bottom: var(--hairline) solid var(--rule); }
+.brand { display: inline-flex; align-items: center; gap: var(--s2); margin-right: var(--s3); color: var(--ink); font-size: var(--t-lg); }
+.list-band { background: var(--rail); padding-bottom: 0; }
+.view-band { border-bottom: var(--hairline) solid var(--rule); }
 .band-fill { flex: 1; }
 .band-name { flex: 1; min-width: 0; font-size: var(--t-lg); font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-@media (min-width: 760px) { .band-title, .band-name { font-size: var(--t-title); } }
+@media (min-width: 760px) { .band-name { font-size: var(--t-title); } }
 .conn { flex: none; display: inline-flex; align-items: center; gap: var(--s1); color: var(--muted); font-size: var(--t-sm); }
 .conn-dot { font-size: 10px; }
 .conn.on .conn-dot { color: var(--success); }
@@ -153,40 +157,46 @@ kbd {
 }
 .icon-btn[aria-pressed="true"] { color: var(--text); }
 .icon-btn:disabled { color: var(--rule); }
-/* An icon is one cell of the bundled font, and its drawing fills about 60% of the font size. In a band or dock key
-   the font size is set so the drawing is the glyph size; inside a line of text (a chevron, a chip's remove mark) it
-   stays within the line's height. */
+/* Brand and navigation share one icon size. Inline marks follow the text instead. */
 .icon { flex: none; display: inline-block; font: 400 calc(var(--glyph) * 1.5)/1 var(--mono); }
+:is(.brand, .icon-btn, .back) .icon { font-size: var(--headline); }
 .icon::before { content: attr(data-icon); }
 :is(.ro-chev, .tier-toggle, .disclose, .chip-x, .turn-chev) .icon { font-size: 1.3em; vertical-align: -0.12em; }
-/* The band's tabs: flat text keys after the title, the current view in text on a plate. Each face sits in a 44px hit box. */
+/* The label alone marks the current view. */
 .tabs { display: flex; align-items: center; min-width: 0; }
 .tab {
-  flex: none; display: inline-flex; align-items: center; min-height: var(--tap); padding: 0 var(--s2); border: 0; border-radius: var(--r-cap); background: none;
-  color: var(--muted); font-size: var(--t-md); font-weight: 500; white-space: nowrap; transition: color var(--d-hover) var(--ease);
+  flex: none; min-height: var(--tap); padding: 0 var(--s3); border: 0; border-radius: var(--r-cap); background: none;
+  color: var(--muted); font-size: var(--t-md); transition: color var(--d-hover) var(--ease);
 }
-.tab[aria-current="page"], .chip.period[aria-pressed="true"] {
-  background: var(--plate); color: var(--text); font-weight: 700; box-shadow: inset 0 calc(-1 * var(--stripe)) var(--accent);
-}
-.tab[aria-current="page"] { cursor: default; }
+.tab[aria-current="page"] { color: var(--accent); font-weight: 700; cursor: default; }
+@media (min-width: 760px) { .tab { font-size: var(--small); padding-inline: var(--s2); } }
 /* The quota: a muted reading at the end of the fleet line, still a key to Usage; low, its number in warning. */
 .quota {
   /* Sized for the percent reading alone, so the account's name shortens before the reading wraps under the counts. */
-  flex: 1 1 0; min-width: calc(10ch + var(--s1) * 2); max-width: 100%; justify-content: flex-end; display: inline-flex; align-items: center; min-height: var(--tap); padding: 0 var(--s1); border: 0;
-  color: var(--muted); font-size: var(--t-sm); white-space: nowrap; font-variant-numeric: tabular-nums;
+  flex: 1 1 0; min-width: 11ch; max-width: 100%; justify-content: flex-end;
 }
 .quota-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.quota-left { flex: none; white-space: pre; }
-.quota.low { color: var(--warning); }
+.quota-left { flex: none; white-space: pre; font-weight: 500; }
+.quota.low .quota-left { color: var(--warning); }
 
-/* Fleet counts: `6 for you · 1 working · 2 resting` in tier order, each count a key to its tier. */
-/* Their own row under the title, so every count keeps its hit box beside the band's other keys. */
-.fleet-row { display: flex; flex-wrap: wrap; align-items: center; row-gap: var(--s1); margin-left: calc(var(--s1) * -1); }
-.fleet { display: flex; flex-wrap: wrap; align-items: center; min-width: 0; }
-.fleet-count { flex: none; color: var(--muted); font-size: var(--t-xs); font-variant-numeric: tabular-nums; }
-/* Applied filters: small removable keys right after the count, on its line. Each face sits in a 44px hit box made of
-   padding; on a phone they wrap under the meter, still inside the meter row. */
-.fleet-count { margin-right: var(--s1); }
+/* Fleet counts: each number and label is one key to its tier. Only the number carries the tone. */
+.fleet-row, .fleet { display: flex; flex-wrap: wrap; align-items: center; column-gap: var(--s2); }
+.fleet-row { border-top: var(--hairline) solid var(--rule); row-gap: var(--s1); font-size: var(--t-xs); font-variant-numeric: tabular-nums; }
+@media (min-width: 760px) {
+  .fleet-row { font-size: var(--t-sm); }
+  .fleet { column-gap: var(--s3); }
+}
+.fleet-group, .quota {
+  display: inline-flex; align-items: center; min-height: var(--tap); padding: 0; border: 0; background: none;
+  color: var(--muted); white-space: nowrap;
+}
+.fleet-group { flex: none; min-width: var(--tap); }
+.fleet-group b { font-weight: 500; color: var(--text); margin-right: 1ch; }
+.fleet-group b.request { color: var(--warning); }
+.fleet-group b.fault { color: var(--error); }
+.fleet-group b.live { color: var(--success); }
+.fleet-count { flex: none; color: var(--muted); font-size: var(--t-xs); }
+/* Applied filters wrap under the counts, still inside the fleet row. */
 .filter-chips { display: flex; flex-wrap: wrap; align-items: center; }
 .filter-chip {
   display: inline-flex; align-items: center; justify-content: center; min-height: var(--tap); min-width: var(--tap); padding: 0 var(--s1);
@@ -210,18 +220,6 @@ kbd {
   padding: var(--s2) var(--s3); border-radius: var(--r-plate); background: var(--plate); color: var(--text); box-shadow: 0 4px 12px var(--shadow); font-size: var(--t-sm);
 }
 .page-status[hidden] { display: none; }
-.fleet-group {
-  flex: none; display: inline-flex; align-items: center; min-height: var(--tap); min-width: var(--tap); padding: 0 calc(var(--s1) * .75); border: 0; background: none;
-  font-size: var(--t-sm); font-variant-numeric: tabular-nums; color: var(--muted); white-space: nowrap;
-}
-/* The number carries the tier's tone; the word stays muted. */
-.fleet-group b { position: relative; font-weight: 700; color: var(--text); margin-right: 0.25em; }
-.fleet-cells { position: absolute; top: calc(100% + var(--s1)); left: 0; display: flex; gap: 2px; }
-.fleet-cells i { width: var(--stripe); height: var(--s1); background: currentColor; }
-.quiet .fleet-cells { color: var(--muted); }
-.fleet-group b.request { color: var(--warning); }
-.fleet-group b.fault { color: var(--error); }
-.fleet-group b.live { color: var(--success); }
 
 /* The band's key row is one row at every phone width: items never wrap; the title gives way first. */
 .band-row > * { flex-shrink: 0; white-space: nowrap; }
@@ -293,7 +291,7 @@ kbd {
 .readout.drop-sub .ro-sub, .readout.drop-pos .ro-pos { display: none; }
 
 /* List */
-.list { flex: 1; padding: 0 var(--safe-r) calc(var(--safe-b) + var(--s5)) var(--safe-l); }
+.list { flex: 1; background: var(--rail); padding: 0 var(--safe-r) calc(var(--safe-b) + var(--s5)) var(--safe-l); }
 .empty { color: var(--muted); padding: var(--s5) var(--s4); }
 /* A tier heading: the word in text weight 600, its count muted (or in its tone), then a rule. */
 .tier-head {
@@ -457,8 +455,6 @@ kbd {
   [data-answer]:hover .hint, [data-answer]:focus-within .hint { visibility: visible; }
   .q-keys { display: inline-flex; align-items: center; gap: 2px; }
   .q-keys .hint { visibility: visible; }
-  :is(.btn, .send).primary:not(:disabled) .hint { color: inherit; border-color: currentColor; }
-  .send:disabled .hint { color: var(--muted); }
   .typed .field { padding-right: calc(var(--s3) + 3ch); }
   .typed .hint { position: absolute; top: 50%; right: var(--s3); transform: translateY(-50%); }
 }
@@ -741,15 +737,16 @@ dialog:focus-visible { outline: none; }
 .key-foot { display: none; }
 @media (hover: hover) and (pointer: fine) and (min-width: 1200px) {
   .key-foot {
-    position: sticky; bottom: 0; z-index: 2; margin-top: auto; display: flex; align-items: center; gap: var(--s1); height: calc(var(--tap) + var(--safe-b)); flex: none;
-    padding: 0 var(--s3) var(--safe-b); background: var(--band); box-shadow: 0 calc(var(--hairline) * -1) 0 var(--rule);
+    position: sticky; bottom: 0; z-index: 2; margin-top: auto; display: flex; flex: none; flex-wrap: wrap; align-items: center; justify-content: space-between;
+    min-height: calc(var(--tap) + var(--s3) + var(--safe-b)); padding: 0 var(--s4) calc(var(--s2) + var(--safe-b));
+    background: var(--rail); border-top: var(--hairline) solid var(--rule);
   }
 }
 .foot-key {
-  display: inline-flex; align-items: center; gap: var(--s1); height: var(--tap); min-height: 0; padding: 0 var(--s2);
-  border: 0; background: none; color: var(--muted); font-size: var(--t-xs); white-space: nowrap;
+  display: inline-flex; align-items: center; gap: var(--s2); min-height: var(--tap); min-width: var(--tap); padding: 0;
+  border: 0; background: none; color: var(--muted); font-size: var(--t-sm); white-space: nowrap;
 }
-.foot-key kbd { color: var(--text); }
+.foot-key kbd { color: var(--ink); font-size: inherit; font-weight: 500; }
 
 /* Palette: the dashboard's `:` list. A full-height sheet on a phone, a centred 560px panel from 760. */
 dialog[open]:has(> .palette) { display: flex; flex-direction: column; padding: 0; overflow: hidden; }
@@ -813,7 +810,7 @@ dialog[open]:has(> .palette) { display: flex; flex-direction: column; padding: 0
 dialog[open]:has(> .card-sheet) { display: flex; flex-direction: column; overflow: hidden; }
 dialog .card-sheet { flex: 0 1 auto; min-height: 0; }
 /* The space the chat has: the window, minus the list when it shows. #app is capped, so the wrapper is measured. */
-#stage { container: stage / inline-size; }
+#stage { container: stage / inline-size; background: var(--page); }
 /* Without :has() the page cannot become the grid, so the summary stays the drop-down. Below a 1440 window it opens
    from the readout even when hiding the list leaves room, so prose keeps its measure. */
 @supports selector(:has(*)) {
@@ -956,7 +953,7 @@ body.split .back.up, body.split .back.to-board { display: inline-flex; }
 body.split { padding-left: var(--side); }
 body.split #side {
   position: fixed; inset: 0 auto 0 0; width: var(--side); display: flex; flex-direction: column; container: sidebar / inline-size;
-  overflow-y: auto; overscroll-behavior: contain; border-right: var(--hairline) solid var(--rule); background: var(--page);
+  overflow-y: auto; overscroll-behavior: contain; background: var(--rail);
 }
 body.split #app { max-width: var(--column-wide); }
 body.split .list .row-main { --t-sm: var(--t-md); font-size: var(--t-lg); padding-block: var(--s3); }
@@ -965,15 +962,9 @@ body.split .list .outcome { font-size: var(--t-lg); line-height: var(--lh); }
 body.split .list .outcome .one-line { white-space: normal; }
 body.split .back { display: none; }
 body.split .chat-band .band-row { padding-left: var(--s1); }
-/* The fleet counts line up with the readout. A narrow sidebar puts the tabs below its keys. */
-#side .band { padding: calc(var(--safe-t) + var(--s2)) var(--s3) 0 calc(var(--safe-l) + var(--s3)); }
-#side .band-title { font-size: var(--t-lg); }
+/* Below the combined width of brand, tabs and four action keys, tabs take their own row. */
 #side .band-row { flex-wrap: wrap; gap: 0; }
-#side .fleet-row { margin-top: var(--s1); }
-@container sidebar (max-width: 439px) {
-  #side .tab { padding-inline: var(--s1); font-size: var(--t-sm); }
-}
-@container sidebar (max-width: 394px) {
+@container sidebar (width < 27.25rem) {
   #side .tabs { order: 9; flex: 1 0 100%; }
 }
 #side .conn { display: none; }
@@ -1132,6 +1123,7 @@ body.view-board #app { max-width: none; }
 .chip.period { min-height: var(--tap); min-width: var(--tap); padding: 0 var(--s2); font-size: var(--t-sm); }
 /* Period keys read as tabs: muted words, the chosen one on a plate. */
 .chip.period { border-color: transparent; color: var(--muted); font-weight: 500; }
+.chip.period[aria-pressed="true"] { background: var(--plate); color: var(--text); font-weight: 700; box-shadow: inset 0 calc(-1 * var(--stripe)) var(--accent); }
 .usage { flex: 1; display: flex; flex-direction: column; gap: var(--s2); padding: var(--s3) calc(var(--safe-r) + var(--s4)) calc(var(--safe-b) + var(--s5)) calc(var(--safe-l) + var(--s4)); font-variant-numeric: tabular-nums; min-width: 0; }
 .usage-head {
   display: flex; align-items: baseline; gap: var(--s2); margin-top: var(--s4); padding-bottom: var(--s2); border-bottom: var(--hairline) solid var(--rule);
@@ -1212,11 +1204,10 @@ body.view-board #app { max-width: none; }
 .list-dock {
   position: sticky; bottom: 0; z-index: 2; display: flex; align-items: center; gap: var(--s2);
   padding: var(--s2) calc(var(--safe-r) + var(--s3)) max(var(--safe-b), var(--s2)) calc(var(--safe-l) + var(--s3));
-  background: var(--band); border-top: var(--hairline) solid var(--rule);
+  background: var(--band);
 }
-.list-dock > .band-fill { flex: 1; }
 .next-key { flex: 0 1 auto; min-width: 0; border-color: var(--warning); color: var(--warning); font-weight: 600; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.list-dock .next-key { flex: 1; }
+.list-dock .next-key { flex: 1; border: 0; font-size: var(--t-md); font-weight: 500; white-space: normal; }
 .dock-bar { display: flex; align-items: center; gap: var(--s2); min-height: var(--tap); }
 .dock-bar[hidden], .dock-form:empty, .compose[hidden] { display: none; }
 .dock-bar .next-key { padding: 0 var(--s3); }

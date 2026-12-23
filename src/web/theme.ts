@@ -117,7 +117,7 @@ export function webTheme(file: PiThemeFile): WebPalette | undefined {
       "--page": hex(page), "--band": hex(band), "--plate": hex(plate), "--lcd": hex(lcd), "--lcd-text": hex(text),
       "--text": hex(text), "--muted": hex(muted), "--rule": hex(mixRgb(border, page, 0.5)), "--edge": hex(edge),
       "--accent": hex(accent), "--on-accent": hex(onAccent), "--success": hex(success), "--warning": hex(warning), "--error": hex(error),
-      "--you-wash": hex(youWash), "--key-skirt": hex(edge), "--shadow": scheme === "dark" ? "rgb(0 0 0 / 0.45)" : "rgb(0 0 0 / 0.18)",
+      "--you-wash": hex(youWash), "--shadow": scheme === "dark" ? "rgb(0 0 0 / 0.45)" : "rgb(0 0 0 / 0.18)",
     },
   };
 }

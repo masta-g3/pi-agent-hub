@@ -1453,7 +1453,10 @@ check("the band shows the tightest quota and it opens Usage, whose Limits list e
     { producer: "p", id: "o", provider: "y", label: "Codex", fetchedAt: Date.now(), windows: [{ id: "5h", label: "5h", remainingPercent: 90 }] },
   ], histories: [], producers: ["p"], hiddenTimeZones: 0 };
   change(() => { world.sessions = [session("a", { title: "Tick" })]; });
-  await page.locator(".quota", { hasText: "18%" }).click();
+  const quota = page.locator(".quota", { hasText: "18%" });
+  assert.equal(await quota.locator(".quota-name").evaluate((el) => getComputedStyle(el).color), await resolved(page, "--muted"));
+  assert.equal(await quota.locator(".quota-left").evaluate((el) => getComputedStyle(el).color), await resolved(page, "--warning"));
+  await quota.click();
   const limits = page.locator(".usage-limits");
   for (const text of ["Claude", "Codex", "64% left", "18% left", "90% left"]) await limits.getByText(text).waitFor();
   assert.match(await limits.textContent(), /resets in 1h/u);
@@ -2458,7 +2461,8 @@ check("a running turn shows its line in running form with the newest note under 
 
 /** Where a running turn sits: whether `tag` is on screen between the band and the dock, and the turn line's place. */
 const liveView = (page, tag) => page.evaluate((text) => {
-  const band = document.querySelector(".band").getBoundingClientRect().bottom;
+  // The list's tabs can wrap independently of the session header.
+  const band = document.querySelector(".chat-band").getBoundingClientRect().bottom;
   const dock = document.querySelector(".dock").getBoundingClientRect().top;
   const seen = (el) => { const box = el?.getBoundingClientRect(); return Boolean(box) && box.top >= band - 1 && box.top < dock && box.bottom > band; };
   const hit = [...document.querySelectorAll(".transcript > .turn, .tool-run li")].filter((el) => el.textContent.includes(text)).at(-1);
@@ -3418,11 +3422,12 @@ check("Help lists every key in groups on desktop, the controls on touch, and ope
 const inScheme = (page, colorScheme, fn, viewport = VIEWPORT) => withPage(page, { viewport, hasTouch: true, colorScheme }, fn);
 const token = (page, name) => page.evaluate((n) => getComputedStyle(document.documentElement).getPropertyValue(n).trim(), name);
 
-/** WCAG contrast of two resolved colours, read back from the browser as `rgb(r, g, b)`. */
+/** WCAG contrast: `rgb()` channels are bytes, `color(srgb …)` mixes already use 0–1. */
 function contrast(a, b) {
   const lum = (rgb) => {
-    const [r, g, bl] = rgb.match(/\d+(\.\d+)?/gu).slice(0, 3).map((value) => Number(value) / 255)
-      .map((value) => value <= 0.03928 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4);
+    const scale = rgb.startsWith("color(srgb ") ? 1 : 255;
+    const [r, g, bl] = rgb.match(/\d+(\.\d+)?/gu).slice(0, 3).map((value) => Number(value) / scale)
+      .map((value) => value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4);
     return 0.2126 * r + 0.7152 * g + 0.0722 * bl;
   };
   const [hi, lo] = [lum(a), lum(b)].sort((x, y) => y - x);
@@ -3461,7 +3466,7 @@ const filled = (page) => page.evaluate(async () => {
 });
 const resolved = (page, name) => page.evaluate((n) => { const probe = document.createElement("i"); probe.style.color = `var(${n})`; document.body.append(probe); const value = getComputedStyle(probe).color; probe.remove(); return value; }, name);
 
-check("no control draws the keycap skirt on the list, a session, the palette or New session; keyboard hints keep it", async (page) => {
+check("controls and keyboard hints stay flat on the list, a session, the palette and New session", async (page) => {
   reset([session("ask", { status: "waiting", ...attention("question", "r1", "Which layout?") }), session("a", { status: "running" })]);
   world.pending.set("ask", [QUESTION]);
   world.usage = { accounts: [{ producer: "p", id: "c", provider: "x", label: "Claude", fetchedAt: Date.now(), windows: [{ id: "5h", label: "5h", remainingPercent: 12 }] }], histories: [], producers: ["p"], hiddenTimeZones: 0 };
@@ -3477,7 +3482,10 @@ check("no control draws the keycap skirt on the list, a session, the palette or 
     // The hints show while the pointer is in the form.
     await wide.locator(".qform .option").first().hover();
     const hint = wide.locator(".qform .option .hint").first();
-    assert.match(await hint.evaluate((el) => getComputedStyle(el).boxShadow), SKIRT, "a key hint keeps its skirt");
+    assert.deepEqual(await hint.evaluate((el) => {
+      const style = getComputedStyle(el);
+      return [style.boxShadow, style.borderWidth, style.backgroundColor];
+    }), ["none", "0px", await resolved(wide, "--chosen")], "a flat, tinted hint");
     await open(wide, "/#/s/a");
     await wide.getByRole("button", { name: "Stop" }).waitFor();
     assert.deepEqual(await skirted(wide), [], "session");
@@ -3600,6 +3608,8 @@ check("band buttons are icons from the bundled font's one set", async (page) => 
   reset([session("a")]);
   await open(page);
   await page.locator(".band-title").waitFor();
+  const sizes = () => page.locator(".brand .icon, .band .icon-btn .icon, .back .icon, .list-dock .icon").evaluateAll((icons) => [...new Set(icons.map((el) => getComputedStyle(el).fontSize))]);
+  assert.deepEqual(await sizes(), ["20px"], "brand, band and dock actions");
   // Below 760 Search and New sit in the list's dock: the same icon set.
   for (const [name, glyph] of [["Search", webIcons.search], ["New session", webIcons.plus], ["Notifications", webIcons.bell]]) {
     const button = page.locator(".band, .list-dock").getByRole("button", { name, exact: true });
@@ -3609,6 +3619,7 @@ check("band buttons are icons from the bundled font's one set", async (page) => 
   await open(page, "/#/s/a");
   assert.equal(await page.locator(".chat-band").getByRole("button", { name: "Search" }).locator(".icon").getAttribute("data-icon"), webIcons.search);
   assert.equal(await page.locator(".chat-band .back .icon").getAttribute("data-icon"), webIcons.back, "Back is an icon");
+  assert.deepEqual(await sizes(), ["20px"], "the session's actions match");
 });
 
 check("Hub's labels and headings are sentence case, never CSS capitals", async (page) => {
@@ -3682,18 +3693,18 @@ check("the fleet line counts each tier in words in tier order, and a tap brings 
   await assertSoon(async () => assert.deepEqual(await page.locator(".fleet-group").allTextContents(), ["30 resting"]));
 });
 
-check("workspace: the fleet meter follows the filtered counts and the dashboard's tier marks", async (page) => {
+check("workspace: the fleet counts follow filters without meter ticks; headings keep the dashboard's tier marks", async (page) => {
   reset([ASK("q", "Asker"), session("a", { status: "running", title: "Client" }), session("b", { status: "running", title: "Server" })]);
   await open(page);
   await page.locator(".tier-head").first().waitFor();
-  const cells = () => page.locator(".fleet-group").evaluateAll((groups) => groups.map((group) => group.querySelectorAll(".fleet-cells i").length));
-  assert.deepEqual(await cells(), [1, 2]);
+  const groups = page.locator(".fleet-group");
+  assert.deepEqual(await groups.allTextContents(), ["1 for you", "2 working"]);
+  assert.equal(await groups.locator(".fleet-cells").count(), 0);
   for (const tier of ["needs-you", "active"]) {
     assert.equal(await page.locator(`.tier-head[data-tier="${tier}"] .icon`).first().getAttribute("data-icon"), nerdIcons.tiers[tier]);
   }
   await searchFor(page, "Server");
-  await assertSoon(async () => assert.deepEqual(await cells(), [1]));
-  assert.equal(await page.locator(".fleet-group").textContent(), "1 working");
+  await assertSoon(async () => assert.deepEqual(await groups.allTextContents(), ["1 working"]));
 });
 
 check("the open session row has the accent stripe beside its chat", async (page) => {
@@ -5521,9 +5532,11 @@ check("the key footer shows at 1440 with a mouse, not at 1180 or on touch, and i
     await wide.setViewportSize({ width: 1440, height: 900 });
     const foot = wide.locator("#side .key-foot");
     await foot.waitFor();
-    assert.deepEqual(await foot.locator(".foot-key").evaluateAll((keys) => keys.map((key) => key.textContent)), ["]Next request", "nNew", `${process.platform === "darwin" ? "⌘" : "Ctrl+"}KAll actions`, "?Help"]);
+    assert.deepEqual(await foot.locator(".foot-key").evaluateAll((keys) => keys.map((key) => [key.firstChild.textContent, key.querySelector("kbd").textContent])), [
+      ["Next request", "]"], ["New", "n"], ["All actions", `${process.platform === "darwin" ? "⌘" : "Ctrl+"}K`], ["Help", "?"],
+    ]);
     const box = await foot.boundingBox();
-    assert.equal(Math.round(box.height), 44);
+    assert.equal(Math.round(box.height), 56);
     assert.ok(box.y + box.height <= 900 + 0.5, "at the foot of the list pane");
     await press(wide, foot.getByRole("button", { name: /Next request/u }));
     await wide.locator(".band-name", { hasText: "First ask" }).waitFor();
@@ -5556,7 +5569,7 @@ check("the margin summary's WHERE starts its rail on the label's line, with ever
   for (const mark of geo.marks) assert.ok(mark.left >= geo.value.left - 0.5 && mark.right <= geo.value.right + 0.5, `${mark.text} inside the value: ${JSON.stringify(mark)}`);
 });
 
-check("a filter chip is a small key after the count, on its line, with a 44px hit box inside the meter row", async (page) => {
+check("a filter chip is a small key after the count, on its line, with a 44px hit box inside the fleet row", async (page) => {
   for (const viewport of [{ width: 1440, height: 800 }, VIEWPORT]) {
     reset(FILTER_FLEET());
     await page.setViewportSize(viewport);
@@ -5587,7 +5600,7 @@ check("a filter chip is a small key after the count, on its line, with a 44px hi
   }
 });
 
-check("a long typed search chip stays inside the meter row", async (page) => {
+check("a long typed search chip stays inside the fleet row", async (page) => {
   reset(FILTER_FLEET());
   await open(page);
   await page.locator(".fleet-group").first().waitFor();
@@ -5984,6 +5997,10 @@ check("rows in words: Inbox, Board and Usage tabs mark the current view; Board s
   await open(page);
   await page.locator(".band .tabs").waitFor();
   assert.deepEqual(await tabs(page), ["Inbox*", "Usage"], "a phone has no board");
+  assert.deepEqual(await page.locator(".tab[aria-current]").evaluate((el) => {
+    const style = getComputedStyle(el);
+    return [style.color, style.fontWeight, style.backgroundColor, style.boxShadow, style.textDecorationLine];
+  }), [await resolved(page, "--accent"), "700", "rgba(0, 0, 0, 0)", "none", "none"], "the label alone marks the current view");
   await page.locator(".band .tab", { hasText: "Usage" }).click();
   await page.waitForURL(/#\/usage$/u);
   assert.deepEqual(await tabs(page), ["Inbox", "Usage*"]);
@@ -8842,7 +8859,23 @@ const rgbText = (hex) => `rgb(${[1, 3, 5].map((at) => Number.parseInt(hex.slice(
 const themeColor = (page) => page.locator('meta[name="theme-color"]').evaluateAll((metas) => metas.map((meta) => meta.content));
 const pageColors = async (page) => [await resolved(page, "--page"), await resolved(page, "--accent"), await page.locator(".band").first().evaluate((el) => getComputedStyle(el).backgroundColor)];
 
-check("theme: with a Pi theme the page, band and accent are the theme's in light and dark device settings; without one the grey palette shows", async (page) => {
+check("theme: ink reads on all surfaces in both grey and Pi palettes", async (page) => {
+  reset([session("a")]);
+  for (const [scheme, source] of [["light"], ["dark"], ["light", PI_DARK], ["dark", PI_LIGHT]]) {
+    world.theme = source && webThemeSheet({ fixed: webTheme(source) });
+    await inScheme(page, scheme, async (themed) => {
+      await open(themed);
+      await themed.locator(".brand").waitFor();
+      const ink = await resolved(themed, "--ink");
+      for (const surface of ["--page", "--band", "--plate", "--soft", "--chosen", "--rail", "--paper"]) {
+        const background = await resolved(themed, surface);
+        assert.ok(contrast(ink, background) >= 4.5, `ink on ${surface}: ${ink}, ${background}`);
+      }
+    });
+  }
+});
+
+check("theme: with a Pi theme the page, rail and accent are the theme's in light and dark device settings; without one the grey palette shows", async (page) => {
   reset([session("a", { status: "waiting", ...attention("ready", "r1", "Plan is ready") })]);
   const palette = webTheme(PI_DARK);
   for (const scheme of ["light", "dark"]) {
@@ -8850,7 +8883,7 @@ check("theme: with a Pi theme the page, band and accent are the theme's in light
       world.theme = undefined;
       await open(themed);
       await themed.getByText("Plan is ready").waitFor();
-      assert.deepEqual(await pageColors(themed), scheme === "dark" ? [rgbText("#1b1c1f"), rgbText("#74b6bc"), rgbText("#232428")] : [rgbText("#ececea"), rgbText("#225e66"), rgbText("#f7f7f5")], `the grey palette in ${scheme}`);
+      assert.deepEqual(await pageColors(themed), scheme === "dark" ? [rgbText("#1b1c1f"), rgbText("#74b6bc"), rgbText("#232428")] : [rgbText("#ececea"), rgbText("#225e66"), rgbText("#ececea")], `the grey palette in ${scheme}`);
       world.theme = webThemeSheet({ fixed: palette });
       await open(themed);
       await themed.getByText("Plan is ready").waitFor();
@@ -9094,7 +9127,7 @@ async function openTurnsStep(page) {
 /** The prompt's place under the band and the summary drop: just under, never behind them. */
 const underBand = (page, text) => page.evaluate((words) => {
   const turn = [...document.querySelectorAll(".turn.is-user")].find((el) => el.textContent.includes(words));
-  const band = document.querySelector(".band").getBoundingClientRect().bottom;
+  const band = document.querySelector(".chat-band").getBoundingClientRect().bottom;
   return Math.round(turn.getBoundingClientRect().top - band);
 }, text);
 
@@ -9125,7 +9158,7 @@ for (const [width, name] of [[VIEWPORT.width, "phone"], [WIDE.width, "desktop"]]
       await view.waitForTimeout(200);
       const target = await view.evaluate(() => {
         const prompts = [...document.querySelectorAll(".turn.is-user")];
-        const band = document.querySelector(".band").getBoundingClientRect().bottom;
+        const band = document.querySelector(".chat-band").getBoundingClientRect().bottom;
         const same = prompts.filter((el) => el.textContent.includes("Same words"));
         return { first: Math.round(same[0].getBoundingClientRect().top - band), second: Math.round(same[1].getBoundingClientRect().top - band), focused: document.activeElement === same[0] };
       });
@@ -9152,7 +9185,7 @@ for (const [width, name] of [[VIEWPORT.width, "phone"], [WIDE.width, "desktop"]]
       await view.waitForTimeout(200);
       const skill = await view.evaluate(() => {
         const turn = [...document.querySelectorAll(".turn.is-user")].find((el) => el.querySelector(".attach summary")?.textContent === "/review");
-        return Math.round(turn.getBoundingClientRect().top - document.querySelector(".band").getBoundingClientRect().bottom);
+        return Math.round(turn.getBoundingClientRect().top - document.querySelector(".chat-band").getBoundingClientRect().bottom);
       });
       assert.ok(skill >= 0 && skill <= 16, `the skill-only prompt sits under the band: ${skill}`);
       // Latest returns to the live end; the draft stays, nothing was written or stamped.
@@ -9268,7 +9301,7 @@ check("turns: J and K step through prompts on a fine pointer, never while typing
     }
     assert.deepEqual(steps, ["Prompt 6: check the leak", "Prompt 5: check the leak", "Same words", "/review"], "K from the end goes back one prompt at a time");
     // A prompt with history above it sits just under the band.
-    const at = await underBand(wide, "Prompt 2: check the leak").then(() => wide.evaluate(() => Math.round(document.activeElement.getBoundingClientRect().top - document.querySelector(".band").getBoundingClientRect().bottom)));
+    const at = await wide.evaluate(() => Math.round(document.activeElement.getBoundingClientRect().top - document.querySelector(".chat-band").getBoundingClientRect().bottom));
     assert.ok(at >= 0 && at <= 16, `the prompt sits under the band: ${at}`);
     await wide.keyboard.press("Shift+K");
     await wide.keyboard.press("Shift+K");
