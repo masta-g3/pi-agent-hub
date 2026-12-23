@@ -15,7 +15,7 @@ const run = `runs/${id}-${Date.now().toString(36)}`;
 const fail = msg => { console.error(msg); process.exitCode=1; };
 if (command === 'brief') {
   console.log(`${id} · ${persona} · ${width} · ${theme}\n`+goals.map(n => `${n}. ${flows[n][1]}`).join('\n'));
-} else if (['start','prove','study'].includes(command)) {
+} else if (['start','prove'].includes(command)) {
   if (existsSync(scratch)) fail(`${id} already has a workspace. Stop it before starting again.`);
   else {
     mkdirSync(scratch,{mode:0o700});
@@ -47,8 +47,8 @@ if (command === 'brief') {
     const fixed = fixture.webTheme(JSON.parse(readFileSync(palette)));
     if (!fixed) throw Error('Invalid theme');
     const seed = n => fixture.sim = story(fixture,n,fixture.webThemeSheet({fixed}));
-    if (mode === 'prove' || mode === 'study') {
-      const text = mode === 'study' ? await (await import('./study.mjs')).study(fixture,seed) : await (await import('./prove.mjs')).prove(fixture.browser,seed,fixture.world);
+    if (mode === 'prove') {
+      const text = await (await import('./prove.mjs')).prove(fixture.browser,seed,fixture.world);
       await cleanup(); process.send({text}); return;
     }
     mkdirSync(out,{recursive:true});
@@ -74,7 +74,7 @@ if (command === 'brief') {
     });
     driver.listen(socket,() => {expire();process.send({text:`${id} ready. Use ./go ${id} open ${goals[0]}.`});});
   }
-  // web-check is a script, not a library. Inject only in a disposable copy, as in the static study.
+  // web-check is a script, not a library. Inject only in a disposable copy.
   let code=readFileSync(join(root,'scripts/web-check.mjs'),'utf8').split('// ---- run ----')[0];
   const replace = (from,to) => {
     if (!code.match(from)) throw Error(`web-check changed: ${from}`);

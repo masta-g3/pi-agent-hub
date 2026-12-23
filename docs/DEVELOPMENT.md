@@ -140,7 +140,7 @@ For timing, navigation and lost reading position, use the [flow simulator](../ag
 1. With a current build, `cd agent-work/tickets/web-polish-002`. Check `magick` is on `PATH` and the Playwright, Chromium headless shell and Catppuccin theme paths in `go` match the machine. Run `./go A prove` before assigning A.
 2. Give each fresh GPT Terra tester a different letter (A–L), this directory and [BRIEF.md](../agent-work/tickets/web-polish-002/BRIEF.md), not the suspected faults or earlier reports. `./go A brief` lists A’s goals. For a focused rerun, use `flows.mjs` to pick the three letters assigned to each affected goal (390, 820 and 1440 pixels). Pilot two testers before scaling up to check replay quality and quota cost.
 3. Using their own letter in place of A, each tester runs `./go A start`, then `./go A open <goal>` with the first selected number from `./go A brief`. Follow the brief and replay before opening the next goal. Finish with `./go A stop`.
-4. Save new JSON reports separately from the originals. Check each claim against its own `runs/<letter>-<id>/` replay, `actions.jsonl` and `samples.jsonl`. `audit.mjs` needs the original recordings, which Git ignores. `./go A study` asserts pre-fix behavior. Neither grades a new run.
+4. Save new JSON reports separately from the originals. Check each claim against its own `runs/<letter>-<id>/` replay, `actions.jsonl` and `samples.jsonl`. `audit.mjs` needs the original recordings, which Git ignores, and does not grade a new run.
 
 ### User-story testing against a disposable Hub
 

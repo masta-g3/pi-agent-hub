@@ -73,8 +73,15 @@ From the repeated user test; approved by the parent after the execute gate.
 - Phase 3: the palette field reads "Prompt, session or action" in an open conversation. The server now sends each undo's plain receipt (`undone`: Archive/Backlog/Restore/Move/Mark read undone) with its token; the page shows it. A preview whose request left keeps the same conversation's read until the fresh one, with no form and blocked controls; the first section under the band has no rule. Markdown list markers sit at the column edge with a hanging indent (`counter(list-item)` keeps `start`). The simulator records Pi's `ask_user_question` tool result, so "Your answer" shows; `prove.mjs` asserts it.
 - Validation after Phase 3: `npm test` 2383/2384 (one skipped), web checks 424/424, simulator `./go A prove` passed.
 
+- Review: code-critic (claude-opus-5-5) found no clear bug in Phase 3 or the merged edit paths. Its "right pane flashes Loading" note did not reproduce: a handled request leaves the pane to the next request or the idle digest, so no change. Manual probes (temporary, removed) covered an open edit through Answer instead, the advance, `]`, Mark read and Undo, reload, and reply drafts; edit and draft stayed apart. Main's real-Pi proofs passed on the merged build: `branching-002/web-fork.mjs` 6/6, `branching-003/terminal-fork.mjs` 4/4, `branching-004/fork-links.mjs` 5/5.
+- Final validation: `npm test` 2383 pass (one skipped), web checks 424/424.
+
 ## Discovered Work
 
 - `web-nav-001` (Back loading race) may be fully or partly fixed by the `renderDetail` guard; its owner should confirm before closing it.
 
 ## Reflection Candidates
+
+- Simulator `./go A study` asserted the pre-redesign page and no longer ran (fails in `study.mjs`). Resolved: removed `study.mjs` and its `go` command; corrected the pointers in `docs/DEVELOPMENT.md` and the ticket's `findings.md`. `./go A prove` still passes.
+- PR #49 checks assumed the 1440 margin card and the `subagents` name. No action: fixed in the checks; the web check run is the gate that caught them.
+- `renderDetail` crash shaped like `web-nav-001`. No guidance change; noted under Discovered Work for that ticket's owner.
