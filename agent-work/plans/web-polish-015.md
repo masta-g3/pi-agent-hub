@@ -30,24 +30,39 @@ The checks of both sides in `scripts/web-check.mjs` define what must still work.
 ## Implementation Phases
 
 ### Phase 1: Merge
-- [ ] Merge origin/main and resolve each conflict by keeping both behaviours.
-- [ ] Check files that merged without a conflict but use changed functions.
+- [x] Merge origin/main and resolve each conflict by keeping both behaviours.
+- [x] Check files that merged without a conflict but use changed functions.
   `openPreview`, `openSession`, `write`, `renderDetail`, `cardBody`, `promptLabel`, the palette and `history.state` changed on this side.
-- [ ] Run `npm test`, then the full web checks, and fix real failures in the code, not in the check.
+- [x] Run `npm test`, then the full web checks, and fix real failures in the code, not in the check.
 
 ### Phase 2: Fit
-- [ ] Look at every new control at 390, 820 and 1440 in catppuccin-latte and mocha.
-- [ ] Bring them to the approved look and check touch size, contrast and enlarged text.
-- [ ] Check that editing a prompt and following a fork link set the queue flag and Back correctly.
-- [ ] Correct the docs where the two sides describe the same screen.
+- [x] Look at every new control at 390, 820 and 1440 in catppuccin-latte and mocha.
+- [x] Bring them to the approved look and check touch size, contrast and enlarged text.
+- [x] Check that editing a prompt and following a fork link set the queue flag and Back correctly.
+- [x] Correct the docs where the two sides describe the same screen.
 
 ## Acceptance Criteria
 
-- [ ] Editing an earlier prompt and moving between an original and its forks work on the web and in the terminal as on `main`. (checks from PR #49)
-- [ ] All behaviour of 005 to 014 still works. (existing checks)
-- [ ] The new controls follow the approved look at phone, tablet and desktop size, in a light and a dark theme. (screenshots, contrast and touch checks)
-- [ ] The branch contains `origin/main` and merges without conflicts.
+- [x] Editing an earlier prompt and moving between an original and its forks work on the web and in the terminal as on `main`. (checks from PR #49)
+- [x] All behaviour of 005 to 014 still works. (existing checks)
+- [x] The new controls follow the approved look at phone, tablet and desktop size, in a light and a dark theme. (screenshots, contrast and touch checks)
+- [x] The branch contains `origin/main` and merges without conflicts.
+
+## Execution Notes
+
+- `origin/main` was still `e6fc5c0`. Merge commit `f236b1e`; 9 files conflicted, all resolved keeping both sides.
+- `editablePrompt` moved from `web/chat.js` to `src/core/prompt.ts`: it calls the parser, and `web/chat.js` cannot import `/prompt.js` under Node tests. `editRefusal` and `storedEdit` stay in `web/chat.js`.
+- `openSession(id, read, queue)`: main's fork `read` plus 012's `queue`; a fork link and a new fork open with `queue` false, so they are picks.
+- `cardBody`: kept a small `hubOwned` set (redesign had replaced it with one `placeOnly` node) so From and a place-only Where are both not reports.
+- `layout.ts`: RECENT fitting kept; FROM and the forkedFrom-stripped Details blocks applied inside `cardContent()`.
+- Two PR #49 checks assumed the old look: the 1440 margin card (gone since 007) and the `subagents` disclosure name (Helpers since 013). Fixed the checks, not the code.
+- Look: the replaced prompt had an outline; the approved look says data never has a border, so it is now muted text without a fill. The prompt bubble keeps `--measure` as its cap.
+- Fixed a crash (`web-nav-001` shape) in `renderDetail`: a snapshot before the route's first read read `state.readFail.text` with no detail. It made `Fork links: leaving an open edit…` fail about 1 run in 3.
+- Added a check: a fork link, a link back and a new fork from an edit each clear the queue flag, and Back leads to the list.
+- Validation: `npm test` 2383/2384 pass (one lock-timing test failed once under load, passed 3/3 alone); full web checks 422/422.
 
 ## Discovered Work
+
+- `web-nav-001` (Back loading race) may be fully or partly fixed by the `renderDetail` guard; its owner should confirm before closing it.
 
 ## Reflection Candidates
