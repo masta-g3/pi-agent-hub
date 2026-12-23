@@ -391,7 +391,7 @@ check("a question row is a compact ask: no form in the list, an Answer key and t
   await row.getByText("3 questions").waitFor();
   assert.equal(await page.locator("#app .list").locator("input, textarea, .option, .qform").count(), 0, "the list holds no form controls");
   assert.deepEqual(await stateOf(row), { word: "Asks", value: "Three questions" });
-  assert.ok(await row.locator(".outcome .one-line").count(), "the question leads the row");
+  assert.ok(await row.locator(".row-main > .outcome:first-child").count(), "the question leads the row");
   assert.equal(await row.getByRole("button", { name: "Answer Session ask" }).count(), 1);
   // One question: the key, and no count.
   await rowOf(page, "Session one").getByRole("button", { name: "Answer Session one" }).waitFor();
@@ -581,17 +581,36 @@ check("Mark read on the card sends the same write as before and shows Undo; an u
   assert.deepEqual(world.calls, ["ack:b:undefined"]);
 });
 
-check("a ready row's stripe is fainter than a question's or a blocker's", async (page) => {
-  reset([session("r", { status: "waiting", ...attention("ready", "r1", "Plan is ready") }), session("q", { status: "waiting", ...attention("question", "r2", "Which?") }),
-    session("b", { status: "waiting", ...attention("blocked", "r3", "Need access") })]);
-  await open(page);
-  await rowOf(page, "Session r").waitFor();
-  const stripe = (title) => rowOf(page, title).evaluate((el) => getComputedStyle(el).borderLeftColor);
-  const [ready, question, blocked, warning] = [await stripe("Session r"), await stripe("Session q"), await stripe("Session b"), await resolved(page, "--warning")];
-  assert.equal(question, warning, "a question keeps the full stripe");
-  assert.equal(blocked, warning, "a blocker keeps the full stripe");
-  assert.notEqual(ready, warning);
-  assert.match(ready, /\/ 0\.4\)$|, 0\.4\)$/u, `ready stripe at 40%: ${ready}`);
+check("Inbox rows: long outcomes stop at two lines; on desktop the status column aligns the text and Answer", async (page) => {
+  const long = "Which of these session groups should the dashboard show when the user returns to the list after opening a conversation?";
+  reset([session("q", { status: "waiting", ...attention("question", "rq", long) }), ...WORDS_FLEET().filter((s) => s.id !== "q")]);
+  for (const width of [390, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    await open(page);
+    const row = rowOf(page, "Session q");
+    await row.locator(".answer-key").waitFor();
+    await hubFonts(page);
+    const outcome = row.locator(".outcome");
+    assert.equal(await outcome.locator(".line-text").textContent(), long);
+    const clamp = await outcome.evaluate((el) => {
+      const box = [el, el.querySelector(".line-text")].find((node) => getComputedStyle(node).webkitLineClamp === "2");
+      return box && box.scrollHeight > box.clientHeight && Math.abs(box.clientHeight - 2 * parseFloat(getComputedStyle(box).lineHeight)) < 1;
+    });
+    assert.ok(clamp, `two visible lines with a clamped ellipsis at ${width}`);
+    const x = async (item) => (await item.boundingBox()).x;
+    const left = await x(outcome.locator(".state-word"));
+    const edge = await x(outcome.locator(".line-text"));
+    if (width === 390) {
+      const first = await outcome.locator(".line-text").evaluate((el) => el.getClientRects()[0].left);
+      assert.ok(first > left && first < left + 50, "inline Asks");
+    } else {
+      assert.ok(Math.abs(edge - left - 67.2) < 1, "eight characters at 14px");
+      const aligned = page.locator(".list .outcome .line-text, .list .outcome + .head .title, .list .row-main > .rec, .list .answer-key .key-face");
+      for (const item of await aligned.all()) assert.ok(Math.abs(await x(item) - edge) < 1, await item.textContent());
+    }
+    const ready = rowOf(page, "Ready row").locator(".line-text");
+    assert.equal(await ready.evaluate((el) => getComputedStyle(el).color), await resolved(page, width === 390 ? "--ink" : "--text"));
+  }
 });
 
 /** The page's URL hash. */
@@ -646,7 +665,7 @@ check("workspace: only the displayed request is plated; opening its conversation
   await open(page);
   const pane = page.locator("#app");
   await pane.getByRole("radio", { name: /Bubbles/u }).check();
-  const plated = async () => page.locator("#side .row").evaluateAll((rows, plate) => rows.filter((row) => getComputedStyle(row).backgroundColor === plate).map((row) => row.querySelector(".title").textContent), await resolved(page, "--plate"));
+  const plated = async () => page.locator("#side .row").evaluateAll((rows, chosen) => rows.filter((row) => getComputedStyle(row).backgroundColor === chosen).map((row) => row.querySelector(".title").textContent), await resolved(page, "--chosen"));
   assert.deepEqual(await plated(), ["Asker"]);
   assert.equal(await page.locator('#side [aria-current="page"].row-main').count(), 0, "preview is not a navigation");
   change(() => { world.sessions = [ASK("n", "Newer", { lastActivityAt: Date.now() }), ...world.sessions]; });
@@ -3574,13 +3593,21 @@ check("success and warning read on the band and readout, and control edges at 3:
   }
 });
 
-check("a request row's text is neutral: only its state word carries the request tone", async (page) => {
-  reset([session("ask", { status: "waiting", ...attention("ready", "r1", "Hub and Rules are installed.") })]);
+check("Inbox rows: bold request and fault words work without colour, even when a fault has no text", async (page) => {
+  reset([...WORDS_FLEET(), session("bare", { status: "error" }), session("other", { status: "error", lens: { doing: "Checking the files" } })]);
   await open(page);
-  const row = page.locator(".row", { hasText: "Hub and Rules" });
-  await row.waitFor();
-  assert.equal(await row.locator(".line-text").evaluate((el) => getComputedStyle(el).color), await resolved(page, "--text"));
-  assert.equal(await row.locator(".state-word").evaluate((el) => getComputedStyle(el).color), await resolved(page, "--warning"));
+  await rowOf(page, "Session bare").waitFor();
+  for (const title of ["Asks row", "Blocked row", "Ready row", "Error row", "Session bare", "Session other"]) {
+    const row = rowOf(page, title);
+    assert.equal(await row.evaluate((el) => getComputedStyle(el).borderLeftWidth), "0px", title);
+    const word = row.locator(".state-word").first();
+    assert.equal(await word.evaluate((el) => getComputedStyle(el).fontWeight), title === "Ready row" ? "400" : "700", title);
+    if (title.startsWith("Session")) {
+      assert.equal(await word.innerText(), "Error");
+      assert.equal(await word.evaluate((el) => getComputedStyle(el).color), await resolved(page, "--error"));
+    }
+  }
+  assert.equal(await rowOf(page, "Session other").locator(".line-text").textContent(), "Checking the files");
 });
 
 check("inline code and paths sit on a tint, not the readout's surface", async (page) => {
@@ -3637,15 +3664,14 @@ check("Hub's labels and headings are sentence case, never CSS capitals", async (
   assert.deepEqual(await capitals(), [], "session");
 });
 
-check("tier counts carry the request and fault tones", async (page) => {
+check("Inbox rows: bold tier headings have plain muted counts and no rule", async (page) => {
   reset([session("ask", { status: "waiting", ...attention("ready", "r1", "Done.") }), session("bad", { status: "error" }), session("run", { status: "running" })]);
   await open(page);
   await page.locator('.tier-head[data-tier="health"]').waitFor();
-  const tone = (tier) => page.locator(`.tier-head[data-tier="${tier}"] .tier-count`).evaluate((el) => getComputedStyle(el).color);
-  const colour = (name) => page.evaluate((n) => { const probe = document.createElement("i"); probe.style.color = `var(${n})`; document.body.append(probe); const value = getComputedStyle(probe).color; probe.remove(); return value; }, name);
-  assert.equal(await tone("needs-you"), await colour("--warning"));
-  assert.equal(await tone("health"), await colour("--error"));
-  assert.equal(await tone("active"), await colour("--muted"));
+  for (const head of await page.locator(".tier-head").all()) {
+    assert.deepEqual(await head.evaluate((el) => [getComputedStyle(el).fontWeight, getComputedStyle(el, "::after").content]), ["700", "none"]);
+    assert.deepEqual(await head.locator(".tier-count").evaluate((el) => [getComputedStyle(el).fontWeight, getComputedStyle(el).color]), ["400", await resolved(page, "--muted")]);
+  }
 });
 
 check("the fleet line counts each tier in words in tier order, and a tap brings its tier into view", async (page) => {
@@ -3707,19 +3733,25 @@ check("workspace: the fleet counts follow filters without meter ticks; headings 
   await assertSoon(async () => assert.deepEqual(await groups.allTextContents(), ["1 working"]));
 });
 
-check("the open session row has the accent stripe beside its chat", async (page) => {
-  reset([session("a", { status: "running" }), session("b", { status: "running" })]);
+check("Inbox rows: a short left edge marks explicit preview and chat, never the default request", async (page) => {
+  reset(WORDS_FLEET());
   await page.setViewportSize(WIDE);
-  await open(page, "/#/s/a");
-  const open_ = page.locator('#side .row:has(> .row-main[aria-current="page"])');
-  await open_.waitFor();
-  const [stripe, accent] = await open_.evaluate((el) => {
-    const probe = document.createElement("i"); probe.style.color = "var(--accent)"; document.body.append(probe);
-    const value = getComputedStyle(probe).color; probe.remove();
-    return [getComputedStyle(el).borderLeftColor, value];
-  });
-  assert.equal(stripe, accent);
-  assert.equal(await open_.evaluate((el) => getComputedStyle(el).borderLeftWidth), "3px");
+  await open(page);
+  await page.locator("#side .row-main[aria-details]").waitFor();
+  const edges = () => page.locator("#side .row").evaluateAll((rows) => rows.flatMap((row) => {
+    const edge = getComputedStyle(row, "::after");
+    return edge.content === "none" ? [] : [[row.querySelector(".title").textContent, edge.left, edge.top, edge.bottom, edge.width, edge.backgroundColor]];
+  }));
+  assert.deepEqual(await edges(), []);
+  const ask = rowOf(page, "Asks row");
+  await ask.locator(".row-main").click();
+  for (const path of ["#/preview/q", "#/s/q"]) {
+    await page.waitForURL((url) => url.hash === path);
+    await ask.locator('[aria-current="page"]').waitFor();
+    assert.deepEqual(await edges(), [["Asks row", "0px", "12px", "12px", "3px", await resolved(page, "--ink")]]);
+    assert.equal(await ask.locator(".line-text").evaluate((el) => getComputedStyle(el).textDecorationLine), "none");
+    if (path === "#/preview/q") await page.getByRole("button", { name: "Conversation" }).click();
+  }
 });
 
 const READOUT = () => session("a", { status: "running", workflow: { ...WORKFLOW, lens: { ...LENS, progress: { completed: 5, total: 8 } } },
@@ -3852,6 +3884,9 @@ check("the phone layout has no sideways scroll and every tappable keeps a 44px b
     await page.getByText("2 questions").waitFor();
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `list scrolls sideways at ${width}`);
     assert.deepEqual(await small(), [], `list hit boxes at ${width}: ${JSON.stringify(await small())}`);
+    const ask = rowOf(page, "Session ask");
+    const [link, answer] = await Promise.all([ask.locator(".row-main").boundingBox(), ask.locator(".answer-key").boundingBox()]);
+    assert.ok(answer.y >= link.y + link.height, `Answer must not cover the session identity at ${width}`);
     await open(page, "/#/s/a");
     await page.getByRole("button", { name: "Stop" }).waitFor();
     await page.locator(".attach summary").waitFor();
@@ -4541,7 +4576,7 @@ check("a child without a bridge shows its card and the not-available line", asyn
   await page.waitForURL(/#\/s\/a$/u);
 });
 
-check("SUB in the summary opens the list, with OTHER open when nothing runs; in split the parent row keeps its stripe", async (page) => {
+check("SUB in the summary opens the list, with OTHER open when nothing runs; in split the parent row stays selected", async (page) => {
   reset([session("a", { status: "running" }), session("b", { status: "running" }), KIDS()[2]]);
   world.bridges.set("k3", "inst-k3");
   await page.setViewportSize({ width: 1180, height: 820 });
@@ -4607,7 +4642,7 @@ check("a row's state word leads its value on one line from the title's edge, at 
     const row = page.locator(scope).locator(".row", { hasText: "Session a" });
     await row.locator(".state-word", { hasText: "Working" }).waitFor();
     const [title, word, value] = await Promise.all([row.locator(".title").boundingBox(), row.locator(".state-word").boundingBox(), row.locator(".line-text").boundingBox()]);
-    assert.ok(Math.abs(word.x - title.x) < 1, "no label column: the word starts at the title's edge");
+    assert.ok(Math.abs(word.x - title.x) < 1, "the word starts at the title's edge");
     assert.ok(value.x > word.x + word.width && Math.abs(value.y + value.height - word.y - word.height) < 4, "the value follows on the word's line");
     assert.equal(await row.locator(".line-text").textContent(), "bash npm test");
     assert.equal(await row.locator(".state-word").evaluate((el) => getComputedStyle(el).color), await resolved(page, "--success"), "Working reads in the live tone");
@@ -4648,6 +4683,44 @@ check("a long title drops the step before the group and the age, and the task me
   assert.ok(tasks.y >= line.y - 1 && tasks.y + tasks.height <= line.y + line.height + 1, "the meter is inside the status line");
   assert.ok(tasks.x > (await short.locator(".row-value").boundingBox()).x, "after the value");
   assert.equal(await page.locator(".row-meter").count(), 0);
+});
+
+check("Inbox rows: the first and last disclosure refit unchanged titles without replacing them", async (page) => {
+  const [parent, kid] = LIST_KIDS();
+  const long = session("long", { title: "Long title beside the gutter", group: "platform-design", status: "running", lastActivityAt: Date.now() - 60_000 });
+  reset([parent, long]);
+  await page.setViewportSize({ width: 340, height: 800 });
+  await open(page);
+  const main = rowOf(page, long.title).locator(".row-main");
+  await main.waitFor();
+  await hubFonts(page);
+  const original = await main.elementHandle();
+  for (const children of [[], [kid], []]) {
+    change(() => { world.sessions = [parent, long, ...children]; });
+    await page.locator(".disclose").waitFor({ state: children.length ? "visible" : "hidden" });
+    assert.ok(await original.evaluate((el) => el.isConnected));
+    assert.equal(await main.locator(".group").isVisible(), !children.length);
+    assert.equal((await main.locator(".title").boundingBox()).x, children.length ? 52 : 24);
+  }
+});
+
+check("Inbox rows: at 200% a request title keeps twelve characters alongside child counts", async (page) => {
+  const [parent, live, asking] = LIST_KIDS();
+  const titleText = "Project Plan";
+  reset([{ ...parent, title: titleText, status: "waiting", ...attention("question", "rq", "Ship?") }, live, asking]);
+  await page.addInitScript(() => document.addEventListener("DOMContentLoaded", () => { document.documentElement.style.fontSize = "200%"; }));
+  for (const width of [340, 900]) {
+    await page.setViewportSize({ width, height: 800 });
+    await open(page);
+    const row = rowOf(page, titleText);
+    await row.locator(".child-asks").waitFor();
+    await hubFonts(page);
+    const title = row.locator(".title");
+    assert.ok(await title.evaluate((el) => el.clientWidth >= el.scrollWidth), `all of ${titleText} fits at ${width}`);
+    assert.equal(await row.locator(".child-asks").innerText(), "?1 child");
+    assert.equal(await row.locator(".head .live").innerText(), `${nerd.subagents}1`);
+    assert.ok(await row.evaluate((el) => el.scrollWidth <= el.clientWidth), `no spill at ${width}`);
+  }
 });
 
 check("a parent's gutter key unfolds its subagents; a micro row opens the child read only", async (page) => {
@@ -4709,12 +4782,12 @@ check("a waiting subagent shows its request in its micro row and Waiting in the 
   const [stripe, plate] = await waiting.evaluate((el) => [getComputedStyle(el).borderLeftWidth, getComputedStyle(el).backgroundColor]);
   assert.equal(stripe, "0px");
   assert.equal(plate, "rgba(0, 0, 0, 0)");
-  // A parent with a request keeps its plate and stripe to its own row; its children sit outside them.
+  // The children sit outside the parent's selection.
   change(() => { world.sessions = world.sessions.map((row) => row.id === "p" ? { ...row, status: "waiting", ...attention("ready", "rp", "Parent ready") } : row); });
   await rowOf(page, "Project Notes").locator(".state-word", { hasText: "Ready" }).waitFor();
   assert.equal(await rowOf(page, "Project Notes").evaluate((el) => el.classList.contains("plate")), true);
-  const host = await waiting.evaluate((el) => { const li = el.closest(".micro-host"); const cs = getComputedStyle(li); return [li.closest(".row") === null, cs.borderLeftColor, cs.backgroundColor]; });
-  assert.deepEqual(host, [true, "rgba(0, 0, 0, 0)", "rgba(0, 0, 0, 0)"], "no stripe or plate on the children");
+  const host = await waiting.evaluate((el) => { const li = el.closest(".micro-host"); const cs = getComputedStyle(li); return [li.closest(".row") === null, cs.borderLeftWidth, cs.backgroundColor]; });
+  assert.deepEqual(host, [true, "0px", "rgba(0, 0, 0, 0)"], "no stripe or plate on the children");
   change(() => { world.sessions = LIST_KIDS(); });
   await open(page, "/#/s/p");
   await page.getByRole("button", { name: "1 running subagents" }).click();
@@ -4776,7 +4849,7 @@ check("every question row shows the ask and Answer, which selects its preview; a
     const row = rowOf(page, title);
     await row.getByRole("button", { name: `Answer ${title}` }).waitFor();
     assert.deepEqual(await stateOf(row), { word: "Asks", value: `${title}?` });
-    assert.ok(await row.locator(".outcome .one-line").count(), "the question leads the row");
+    assert.ok(await row.locator(".row-main > .outcome:first-child").count(), "the question leads the row");
   }
   assert.equal(await rowOf(page, "Session r").locator(".answer-key").count(), 0, "a ready request has no Answer key");
   // A compact ask: a question row is no taller than a ready row plus its key.
@@ -5890,7 +5963,7 @@ const WORDS_FLEET = () => {
   ];
 };
 
-check("rows in words: each row leads with its state word in its tone; amber only on the stripe and a request's word", async (page) => {
+check("rows in words: each row leads with its state word in its tone; Ready stays muted", async (page) => {
   reset(WORDS_FLEET());
   await open(page);
   await page.getByRole("button", { name: /^Resting/u }).click();
@@ -5898,7 +5971,7 @@ check("rows in words: each row leads with its state word in its tone; amber only
   for (const name of ["Done row", "Unread quiet"]) assert.equal(await rowOf(page, name).locator(".status-line").count(), 0);
   const expect = {
     "Asks row": ["Asks", "Should the policy ticket be built?", "--warning"], "Blocked row": ["Blocked", "No access to the CDN", "--warning"],
-    "Ready row": ["Ready", "All 8 tickets are in PR 30.", "--warning"], "Error row": ["Error", "tmux session is missing", "--error"],
+    "Ready row": ["Ready", "All 8 tickets are in PR 30.", "--muted"], "Error row": ["Error", "tmux session is missing", "--error"],
     "Working row": ["Working", "bash mkdir -p /tmp/x", "--success"],
   };
   for (const [title, [word, value, tone]] of Object.entries(expect)) {
@@ -5908,14 +5981,14 @@ check("rows in words: each row leads with its state word in its tone; amber only
   }
   // A compact question row (with its Answer key, not the inline card) says Asks.
   assert.equal(await rowOf(page, "Asks row").getByRole("button", { name: "Answer Asks row" }).count(), 1);
-  // A request's value is text, never amber; its word is the only amber in the line.
+  // Only the state word of a decision is amber.
+  assert.equal(await rowOf(page, "Asks row").locator(".line-text").evaluate((el) => getComputedStyle(el).color), await resolved(page, "--ink"));
   const ready = rowOf(page, "Ready row");
-  assert.equal(await ready.locator(".line-text").evaluate((el) => getComputedStyle(el).color), await resolved(page, "--text"));
   assert.equal(await ready.locator(".rec").textContent(), "Read the Rollout section");
   assert.equal(await ready.locator(".rec").evaluate((el) => getComputedStyle(el).color), await resolved(page, "--muted"));
   const amber = await resolved(page, "--warning");
   const amberText = await ready.locator(".row-main").evaluate((main, tone) => [...main.querySelectorAll("*")].filter((el) => el.childNodes.length && [...el.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim()) && getComputedStyle(el).color === tone).map((el) => el.textContent), amber);
-  assert.deepEqual(amberText, ["Ready"]);
+  assert.deepEqual(amberText, []);
   // A stepper line keeps the step's name and its nodes; without a mode the title names no step, with one it keeps the mode.
   const stepper = rowOf(page, "Stepper row");
   assert.equal(await stepper.locator(".status-line .step-name").textContent(), "Execute", "the producer's spelling");
@@ -5941,7 +6014,7 @@ check("rows in words: parent rows carry no glyph, model tag, repo count or workt
   assert.equal(await row.locator(".head").evaluate((head, marks) => marks.some((mark) => head.textContent.includes(mark)) || /haiku/u.test(head.textContent), [nerd.repos, nerd.orchestration, nerd.worktree, nerd.worktreeMerge, nerd.worktreeCheck]), false, `no markers: ${await row.locator(".head").textContent()}`);
   // Before this change the same title was 152.66px wide at 390 (the Where line keeps the markers: see the title-markers check).
   await assertSoon(async () => { const width = await row.locator(".title").evaluate((el) => el.getBoundingClientRect().width); assert.ok(width > 160, `the title is ${width}px`); });
-  // A request row's hidden child requests read muted: amber stays on the stripe and the word.
+  // A request row's hidden child requests read muted.
   change(() => { world.sessions = [{ ...world.sessions[0], status: "waiting", ...attention("ready", "r-hub", "Done") }, world.sessions[1],
     session("kid", { kind: "subagent", parentId: "hub", status: "waiting", agentName: "kid", piSessionId: undefined, interaction: undefined, ...attention("question", "r-kid", "Kid?") })]; });
   const child = row.locator(".head > .child-asks");
@@ -5963,7 +6036,7 @@ check("rows in words: the state dot is live while the agent works, text while a 
   assert.equal(await dot("Unread").getAttribute("aria-label"), "Unread");
   assert.equal(await dot("Unread").evaluate((el) => getComputedStyle(el).backgroundColor), await resolved(page, "--text"));
   assert.equal(await dot("Idle").count(), 0);
-  // A request is always unread; its stripe and word say it, so its row draws no dot.
+  // A request is always unread; its word says it, so its row draws no dot.
   change(() => { world.sessions = world.sessions.map((row) => row.id === "u" ? { ...row, ...attention("ready", "r-u", "Done") } : row); });
   await rowOf(page, "Unread").locator(".state-word", { hasText: "Ready" }).waitFor();
   assert.equal(await dot("Unread").count(), 0);

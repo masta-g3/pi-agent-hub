@@ -3165,7 +3165,7 @@
   - agent-work/decks/web-polish-mockups.html
   plan_file: agent-work/plans/web-polish-007.md
 - id: web-polish-008
-  status: pending
+  status: done
   title: Inbox rows
   subtitle: Status column and two-line outcomes
   description: Inbox rows show the status in its own column, outcomes on up to two
@@ -3178,7 +3178,8 @@
   - agent-work/plans/web-polish-000.md
   - agent-work/tickets/web-polish-001/findings.md
   - agent-work/decks/web-polish-mockups.html
-  plan_file: agent-work/plans/web-polish-008.md
+  plan_file: agent-work/history/20261222_web-polish-008_inbox_rows.md
+  completed_at: '2026-12-22'
 - id: web-polish-009
   status: pending
   title: Decisions and replies
