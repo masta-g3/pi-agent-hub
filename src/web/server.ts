@@ -1,3 +1,4 @@
+import type { StallMinutes } from "../core/run-view.js";
 import { createHash, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
@@ -58,6 +59,8 @@ export interface WebServerDeps {
   theme?: () => { css: string; key: string };
   sessions(): RuntimeSession[];
   now?: () => number;
+  /** `dashboard.stallMinutes` over the defaults, for a run's tickets. */
+  stallMinutes?: StallMinutes;
   loadState(target: InteractionTarget): Promise<SessionInteractionState>;
   /**
    * The newest page of the live branch, or the page before a cursor on the branch the page displays. With `since`, the
@@ -734,7 +737,7 @@ export function createWebServer(deps: WebServerDeps): WebServer {
 
   const detail = async (session: RuntimeSession, withConversation: boolean, since?: string) => {
     // The row and card come from the registry, so a stopped session or a failed bridge still shows them.
-    const shown = inboxDetail(deps.sessions(), session.id, now());
+    const shown = inboxDetail(deps.sessions(), session.id, now(), deps.stallMinutes);
     if (!shown) throw new HttpError(404, "Session not found");
     const { session: row, card } = shown;
     // The dashboard's `i` facts; the heartbeat's age moves with the clock, so they live here and never in the snapshot.

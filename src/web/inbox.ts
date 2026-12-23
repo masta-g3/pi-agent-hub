@@ -10,6 +10,7 @@ import { activityLabel, fitRun, fitStepper, runParts, workflowStepper, type Step
 import { searchableValues } from "../core/dashboard-filter.js";
 // The page draws the Nerd Font set from its bundled font, whatever glyph mode the dashboard runs in.
 import { nerd } from "../core/glyph-sets.js";
+import { inStepLabel, type StallMinutes } from "../core/run-view.js";
 import { contextPercent } from "../core/heartbeat.js";
 import { primaryWorktree } from "../core/worktree.js";
 import { ticketDisplay } from "../core/ticket-display.js";
@@ -291,7 +292,7 @@ function inboxDetails(row: RuntimeSession, projection: DashboardProjection, now:
 const sectionOf = (row: RuntimeSession, projection: DashboardProjection) => effectiveSessionLifecycle(row, projection.allRows, projection.allTree).section;
 
 /** One parent's row and card, without the list's caps, so any parent the page shows can be opened. */
-export function inboxDetail(sessions: RuntimeSession[], id: string, now: number): { session: InboxSession; card: InboxCard; details?: InboxDetails } | undefined {
+export function inboxDetail(sessions: RuntimeSession[], id: string, now: number, stallMinutes?: StallMinutes): { session: InboxSession; card: InboxCard; details?: InboxDetails } | undefined {
   const projection = buildDashboardProjection({ sessions, archiveExpanded: true });
   const row = projection.allTree.get(id);
   if (!row || row.kind === "subagent" || projection.cockpitOwnerById.get(row.id) !== row.id) return undefined;
@@ -299,13 +300,13 @@ export function inboxDetail(sessions: RuntimeSession[], id: string, now: number)
   const section = sectionOf(row, projection);
   const details = inboxDetails(row, projection, now);
   const card = inboxCard(row, descendants, section, now);
-  if (row.lens?.run?.tickets?.length) card.run = previewRun(row, projection, now);
+  if (row.lens?.run?.tickets?.length) card.run = previewRun(row, projection, now, stallMinutes);
   return { session: inboxSession(row, descendants, now, projection, section !== "archived", repoOf(projection, row)), card, ...(details ? { details } : {}) };
 }
 
-/** Keep the dashboard's runner overrides, without sending its clocks or runner internals. */
-function previewRun(row: RuntimeSession, projection: DashboardProjection, now: number) {
-  const run = orchestratorRun(row, projection.allTree, now);
+/** The dashboard's ticket facts. Time goes as its minute label, so the card changes at most once a minute. */
+function previewRun(row: RuntimeSession, projection: DashboardProjection, now: number, stallMinutes?: StallMinutes) {
+  const run = orchestratorRun(row, projection.allTree, now, stallMinutes);
   if (!run) return undefined;
   const labels = new Map<string, string>();
   for (const child of projection.allTree.descendants(row.id)) {
@@ -317,8 +318,11 @@ function previewRun(row: RuntimeSession, projection: DashboardProjection, now: n
   }
   return {
     done: run.done, pr: run.pr,
-    tickets: run.tickets.map(({ short, title, kind, step, blocker, commit }) => ({
-      short, title, kind, step: step && (labels.get(step) ?? step), blocker, commit,
+    tickets: run.tickets.map(({ short, title, kind, step, blocker, commit, inStepMs, stalled, runner }) => ({
+      short, title, kind, step: step && (labels.get(step) ?? step), blocker, commit, stalled,
+      time: inStepMs === undefined ? undefined : inStepLabel(inStepMs),
+      // A working runner is the normal case, and a failed one already names the ticket's state.
+      runner: runner && runner.status !== "running" && runner.status !== "error" ? runner.status : undefined,
     })),
   };
 }

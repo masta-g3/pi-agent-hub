@@ -389,6 +389,20 @@ test("the card carries the dashboard card's fields, bounded, windowed and withou
   assert.equal(inboxDetail([parent, ...kids], "kid1", NOW), undefined);
 });
 
+test("a preview run keeps the dashboard's time in step, stall limits and quiet runners", () => {
+  const minutes = (count: number) => NOW - count * 60_000;
+  const tickets = [{ id: "w-008", state: "committed" as const, since: minutes(90) }, { id: "w-009", state: "running" as const, step: "CM", since: minutes(47) },
+    { id: "w-010", state: "running" as const, step: "CM", since: minutes(5) }, { id: "w-002", state: "queued" as const, since: minutes(90) }];
+  const parent = session("s", { orchestration: { ticketIds: tickets.map((ticket) => ticket.id) }, lens: { run: { label: "RUN", nodes: [], tickets, stepOrder: ["CM"] } } });
+  const runner = (ticketId: string, status: RuntimeSession["status"]) => session(`run-${ticketId}`, { kind: "subagent", parentId: "s", status,
+    workflow: { steps: [{ id: "commit", short: "CM", label: "Commit" }], activeIndex: 0, updatedAt: minutes(60), ticketId } });
+  const sessions = [parent, runner("w-009", "running"), runner("w-010", "waiting")];
+  const rows = (limits?: Record<string, number>) => inboxDetail(sessions, "s", NOW, limits)!.card.run!.tickets.map(({ short, step, time, stalled, runner }) => [short, step, time, stalled, runner]);
+  assert.deepEqual(rows(), [["008", undefined, undefined, false, undefined], ["009", "Commit", "47m", true, undefined],
+    ["010", "Commit", "5m", false, "waiting"], ["002", undefined, undefined, false, undefined]]);
+  assert.equal(rows({ CM: 60 })[1]![3], false, "the configured limit applies");
+});
+
 test("an orchestrator without a published goal never borrows its last planning ticket or earlier progress", () => {
   const parent = session("s", { orchestration: { ticketIds: ["art-039", "art-040"] },
     context: { version: 1, updatedAt: 1, ticket: { id: "art-039", subtitle: "Make a gallery" },

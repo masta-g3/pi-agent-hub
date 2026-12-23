@@ -980,7 +980,9 @@ body.split .back { display: none; }
 .preview-body > details[open] { padding-bottom: var(--s4); }
 .preview-run ul { margin-top: var(--s2); display: grid; gap: var(--s2); }
 .preview-run li { display: grid; grid-template-columns: fit-content(25%) 1fr fit-content(34%); align-items: baseline; gap: var(--s2); font-size: var(--t-sm); }
-.preview-run li .request { grid-column: 2 / -1; color: var(--warning); }
+.preview-run li > strong.request { color: var(--warning); }
+.preview-run li .glyph { display: inline-block; font-size: inherit; }
+.preview-run li > span.request { grid-column: 2 / -1; color: var(--warning); }
 .artifact, .preview-artifact { display: flex; flex-direction: column; gap: var(--s2); min-width: 0; }
 .preview-copy + .preview-copy { color: var(--ink); font-size: var(--t-lg); font-weight: 500; padding-block: var(--s2); }
 .preview-artifact, .handoff:not(:empty) { background: var(--soft); border-radius: var(--r-input); padding: var(--s3) var(--s4); }
