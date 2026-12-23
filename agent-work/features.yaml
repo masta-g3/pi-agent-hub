@@ -3337,7 +3337,7 @@
   plan_file: agent-work/history/20261223_web-polish-014_overview_context.md
   completed_at: '2026-12-23'
 - id: web-polish-015
-  status: pending
+  status: done
   title: Merge prompt editing
   subtitle: Bring fork controls into the redesign
   description: Prompt editing and fork links from main work in the redesigned web
@@ -3350,7 +3350,8 @@
   - web-polish-014
   references:
   - agent-work/plans/web-polish-000.md
-  plan_file: agent-work/plans/web-polish-015.md
+  plan_file: agent-work/history/20261223_web-polish-015_merge_prompt_editing.md
+  completed_at: '2026-12-23'
 - id: web-nav-001
   status: pending
   title: Back loading race
