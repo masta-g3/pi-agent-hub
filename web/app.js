@@ -2682,24 +2682,15 @@ function syncReadout(root, session, card, key, writable) {
   const step = stepPosition(session);
   const use = session.contextUse;
   const high = use && use.percent >= CONTEXT_HIGH;
-  const tag = card?.modelTag;
   const subs = session.runningSubagents;
   // An archived parent's children do not open, so its count is text.
   const subsOpen = writable && !archivedNow(key);
-  // A session you can reply to changes its model here; a subagent's, or one without a bridge, is text.
-  const modelKey = writable && session.canInteract;
   sync(root, [
     ["summary", "summary", () => h("button", { class: "ro-summary", type: "button", onclick: () => toggleSummary(key) })],
     ["sub", JSON.stringify([subs, subsOpen]), subs && (() => subsOpen
       ? h("button", { class: "ro-sub mono", type: "button", "aria-label": `${subs} running subagents`, onclick: () => openSubs(session.id) }, `${nerd.subagents}${subs}`)
       : h("span", { class: "ro-sub mono" }, `${nerd.subagents}${subs}`))],
-    ["model", JSON.stringify([tag, card?.thinking, modelKey, session.piSessionId, session.instanceId]), tag && (() => {
-      // Only the tag is cut when room runs short: the effort word always shows.
-      const text = [h("span", { class: "ro-tag" }, tag), card.thinking && h("span", { class: "ro-effort" }, ` ${card.thinking}`)];
-      return modelKey
-        ? h("button", { class: "ro-model mono", type: "button", "data-fact": "model", "aria-haspopup": "dialog", "aria-label": `Model ${tag}${card.thinking ? `, thinking ${card.thinking}` : ""}`, onclick: () => openModels(session) }, text)
-        : h("span", { class: "ro-model mono", "data-fact": "model" }, text);
-    })],
+    modelPart(session, card, writable),
   ]);
   const summary = root.hubParts.get("summary").el;
   // Set in place: the key keeps its node, so a press survives a change of state.
@@ -2925,7 +2916,6 @@ function renderDetail() {
     return;
   }
   syncSessionDock(dock, body, session, { chat, interaction, unavailable, open, blocked });
-  renderModels();
   if (state.subsAfter === detail.id && detail.data && !childRoute()) { state.subsAfter = undefined; openSubs(detail.id); }
   renderSubs();
   followTranscript(body);
@@ -3009,8 +2999,20 @@ const modelPop = popPanel("model-panel", MODEL_SHEET, () => { if (state.models?.
 
 modelPop.addEventListener("keydown", (event) => modelKeys(event));
 
+function modelPart(session, card, writable) {
+  const tag = card?.modelTag;
+  const enabled = writable && session.canInteract;
+  return ["model", JSON.stringify([session.id, session.piSessionId, session.instanceId, tag, card?.thinking, enabled]), tag && (() => {
+    const text = [h("span", { class: "ro-tag" }, tag), card.thinking && h("span", { class: "ro-effort" }, ` ${card.thinking}`)];
+    return enabled
+      ? h("button", { class: "ro-model mono", type: "button", "data-fact": "model", "aria-haspopup": "dialog", "aria-label": `Model ${tag}${card.thinking ? `, thinking ${card.thinking}` : ""}`, onclick: () => openModels(session) }, text)
+      : h("span", { class: "ro-model mono", "data-fact": "model" }, text);
+  })];
+}
+
 /** Open the panel for the displayed conversation and read its model list; nothing is cached. */
 async function openModels(session) {
+  if (!route()) holdPane(session);
   const shown = { id: session.id, piSessionId: session.piSessionId, instanceId: session.instanceId };
   const entry = { ...shown, host: panelHost(), filter: "", all: false };
   state.models = entry;
@@ -3131,14 +3133,16 @@ function renderModels() {
   const entry = state.models;
   if (!entry) return;
   // The panel belongs to the conversation it was opened for.
-  const live = state.detail?.id === entry.id ? state.detail.data?.session : undefined;
-  if (route() !== entry.id || (live && (live.piSessionId !== entry.piSessionId || live.instanceId !== entry.instanceId))) { closeModels(); return; }
+  const pane = paneRequest();
+  const detail = pane ? state.paneDetail : state.detail;
+  const live = pane ?? (previewRoute() ? openRow() : detail?.data?.session);
+  if ((route() ?? pane?.id) !== entry.id || !live?.canInteract || live.piSessionId !== entry.piSessionId || live.instanceId !== entry.instanceId) { closeModels(); return; }
   if (entry.host === "sheet" && !entry.open?.()) { state.models = undefined; return; }
   // Across the tablet step the panel's host changes: close rather than leave a popover on a phone or a sheet on a tablet.
   if (entry.host !== panelHost()) { closeModels(); return; }
   if (entry.host === "pop") placeModelPop();
   const root = entry.host === "pop" ? modelPop : settings.lastChild;
-  const busy = state.detail?.data?.interaction?.messageDelivery === "busy";
+  const busy = detail?.data?.interaction?.messageDelivery === "busy";
   const data = entry.data;
   const { chosen, level, changed } = modelChoice(entry);
   const grouped = shownModels(entry);
@@ -3416,7 +3420,6 @@ function cardBody(live, card, memo, showSubs, details, { request, thinking, quie
   const extra = preview ? preview.extra : fields;
   const run = preview && card.run;
   if (preview) {
-    if (live.modelTag) extra.push(field("Model", live.modelTag));
     if (live.contextUse) extra.push(field("Context", `${live.contextUse.percent}%`));
   } else if (card.goal) fields.push(field("Goal", card.goal));
   if (run) fields.push(previewTickets(run));
@@ -4346,11 +4349,16 @@ function syncPreview(root, session, data, { passive = false, error } = {}) {
         otherRequests.length > 0 && nextRequestKey(otherRequests.length, " wide-only", () => { const next = requestsAfter(session.id)[0]; if (next) openPreview(next.id); }),
         searchKey(),
         connection(true)), staleBanner(),
-      h("div", { class: "readout preview-readout" },
-        stateSegment(session),
-        session.runningSubagents > 0 && h("span", { class: "ro-seg" }, `${session.runningSubagents} ${session.runningSubagents === 1 ? "worker" : "workers"} active`)))],
+      h("div", { class: "readout preview-readout" }))],
     ["body", paneBinding(session), () => h("main", { class: "detail preview-body", id: "request-pane", onfocusin: hold, oninput: hold, onchange: hold })],
     ["dock", paneBinding(session), () => { const dock = h("footer", { class: "dock preview-dock", onpointerdown: keepDockFocus, onfocusin: hold, oninput: hold, onchange: hold }); dock.hubStrip = chipStrip(); return dock; }],
+  ]);
+  const readout = root.hubParts.get("head").el.querySelector(".preview-readout");
+  const workers = session.runningSubagents;
+  sync(readout, [
+    ["state", session.status, () => stateSegment(session)],
+    ["workers", workers, workers > 0 && (() => h("span", { class: "ro-seg" }, `${workers} ${workers === 1 ? "worker" : "workers"} active`))],
+    modelPart(session, card, true),
   ]);
   const body = root.hubParts.get("body").el;
   // This body is keyed by paneBinding. On external deferral keep only what the reader saw,
@@ -4368,7 +4376,7 @@ function syncPreview(root, session, data, { passive = false, error } = {}) {
   const showMessage = message && ![headline, copy?.text, copy?.recommendation].includes(message);
   const foldMessage = Boolean(isLive(session) || copy || asking);
   const memo = cardMemo(session.id);
-  const summaryKey = JSON.stringify([handoff, card, session.status, session.closure, session.steps, session.stepDone, session.modelTag, session.contextUse, outcome, session.orchestrator, memo.list, data?.details, headline, attention?.kind, asking, Boolean(showMessage)]);
+  const summaryKey = JSON.stringify([handoff, card, session.status, session.closure, session.steps, session.stepDone, session.contextUse, outcome, session.orchestrator, memo.list, data?.details, headline, attention?.kind, asking, Boolean(showMessage)]);
   if (body.hubPreview?.key !== summaryKey) {
     const preview = { extra: [], handoff };
     if (handoff && outcome) preview.extra.push(h("p", { class: "card-context" }, outcome));
@@ -4506,6 +4514,7 @@ function render(listToo = true) {
     renderList(app);
     if (restore !== undefined) window.scrollTo(0, restore);
   }
+  renderModels();
   renderPalette();
 }
 

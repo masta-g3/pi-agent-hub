@@ -981,6 +981,7 @@ body.split .back { display: none; }
 .preview-body > details > summary { display: list-item; font-size: var(--t-sm); line-height: var(--tap); }
 .preview-body > details + details { margin-top: calc(-1 * var(--s4)); border-top: 0; }
 .preview-body > details[open] { padding-bottom: var(--s4); }
+.preview-readout { flex-wrap: wrap; row-gap: 0; }
 .preview-run ul { margin-top: var(--s2); display: grid; gap: var(--s2); }
 .preview-run li { display: grid; grid-template-columns: fit-content(25%) 1fr fit-content(34%); align-items: baseline; gap: var(--s2); font-size: var(--t-sm); }
 .preview-run li .request { grid-column: 2 / -1; color: var(--warning); }

@@ -1086,11 +1086,23 @@ check("preview uses one outcome for a run, a ticket and a regular session", asyn
   assert.deepEqual(world.opens, []);
 });
 
+check("preview model picker stays bound to the passive request and closes when it leaves", async (page) => {
+  reset([session("a", { model: MODEL().model, status: "waiting", ...attention("ready", "ra", "First handoff") })]);
+  await page.setViewportSize(WIDE_1200);
+  await open(page);
+  await page.locator(".preview-readout button.ro-model").click();
+  await page.locator(".model-apply").waitFor();
+  change(() => { world.sessions = [session("b", { model: MODEL().model, status: "waiting", ...attention("ready", "rb", "Second handoff") })]; });
+  await page.locator(".preview-headline", { hasText: "Second handoff" }).waitFor();
+  await page.locator(".model-apply").waitFor({ state: "hidden" });
+  assert.deepEqual(world.opens, []);
+});
+
 check("preview consolidates run tickets and keeps message, log and details independent", async (page) => {
   const tickets = [{ id: "art-039", title: "Baseline gallery", state: "running", step: "EX", since: 1 },
     { id: "art-040", title: "District portraits", state: "queued", since: 1 }];
-  const run = { label: "RUN", tickets, stepOrder: ["EX", "RV"], nodes: [{ label: "039 EX", state: "active" }, { label: "040", state: "pending" }] };
-  reset([session("a", { status: "running", orchestration: { ticketIds: tickets.map(t => t.id), goal: "Choose the art" },
+  const run = { label: "RUN", tickets, pr: { label: "#36", state: "open" }, stepOrder: ["EX", "RV"], nodes: [{ label: "039 EX", state: "active" }, { label: "040", state: "pending" }] };
+  reset([session("a", { status: "running", model: MODEL().model, orchestration: { ticketIds: tickets.map(t => t.id), goal: "Choose the art" },
     lens: { run, doing: "Waiting on the gallery", list: { label: "TIX", items: [{ state: "active", text: "Baseline gallery" }], before: 0, after: 0 } },
     contextUsage: { tokens: 30, window: 100 }, activity: { current: { tool: "agent", detail: "wait", at: Date.now() }, recent: [{ tool: "read", detail: "result.md", at: Date.now() }] } }),
     session("child", { parentId: "a", kind: "subagent", agentName: "gallery worker", status: "running", workflow: { ...FLOW(2), updatedAt: 2, ticketId: "art-039" } })]);
@@ -1099,6 +1111,12 @@ check("preview consolidates run tickets and keeps message, log and details indep
   const body = page.locator(".preview-body");
   await body.locator(".preview-message summary").waitFor();
   assert.match(await page.locator(".preview-readout").innerText(), /1 worker active/);
+  assert.equal(await page.locator(".preview-readout .ro-model").textContent(), "opus4.5 high");
+  await page.locator(".preview-readout button.ro-model").click();
+  await panel(page).getByRole("button", { name: "medium" }).click();
+  await page.locator(".model-apply").click();
+  await assertSoon(() => assert.deepEqual(models(), ["model:a:anthropic/claude-opus-4-5:medium"]));
+  assert.match(await body.innerText(), /PR #36 open/);
   const text = await body.innerText();
   assert.match(text, /0\/2 committed/);
   assert.match(text, /Baseline gallery\s*Review/);
