@@ -3210,3 +3210,12 @@
   priority: 3
   created_at: '2026-12-23'
   discovered_from: branching-003
+- id: web-nav-002
+  status: pending
+  title: Linked child guard
+  subtitle: Keep fork guard across subagent views
+  description: Opening a subagent from a linked session drops its conversation guard,
+    so Back could show a conversation that replaced the linked one elsewhere.
+  priority: 3
+  created_at: '2026-12-23'
+  discovered_from: branching-004
