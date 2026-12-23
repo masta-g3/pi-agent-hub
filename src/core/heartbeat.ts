@@ -196,7 +196,7 @@ function workflowSnapshot(data: Record<string, unknown>, steps: WorkflowStep[], 
   };
 }
 
-function parseWorkflowSteps(value: unknown): WorkflowStep[] | undefined {
+export function parseWorkflowSteps(value: unknown): WorkflowStep[] | undefined {
   if (!Array.isArray(value) || !value.length) return undefined;
   const steps: WorkflowStep[] = [];
   const ids = new Set<string>();

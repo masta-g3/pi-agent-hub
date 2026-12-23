@@ -114,6 +114,14 @@ export function renameGroup(registry: SessionsRegistry, from: string, to: string
   };
 }
 
+/** Resolve the edge only while both managed rows still name their original Pi conversations. */
+export function historicalForkSource(registry: SessionsRegistry, id: string): ManagedSession | undefined {
+  const child = registry.sessions.find(row => row.id === id);
+  const origin = child?.forkOrigin;
+  if (!origin || child?.pendingFork || child?.piSessionId !== origin.piSessionId) return;
+  return registry.sessions.find(row => row.id === origin.sourceId && row.piSessionId === origin.sourcePiSessionId);
+}
+
 export function upsertSession(registry: SessionsRegistry, session: ManagedSession): SessionsRegistry {
   const index = registry.sessions.findIndex((item) => item.id === session.id);
   if (index === -1) return { ...registry, sessions: [...registry.sessions, session] };

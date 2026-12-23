@@ -194,6 +194,12 @@ export interface ManagedSession {
   tmuxSession: string;
   status: SessionStatus;
   sessionFile?: string;
+  /** Independent parent; the link is valid only while both Pi identities still match. */
+  forkOrigin?: { sourceId: string; sourcePiSessionId: string; entryId: string; piSessionId: string; submissionId: string };
+  /** The published file must still be the one Pi will resume, not a replacement at the same path. */
+  forkFile?: { device: string; inode: string };
+  /** Not resumable until the published file has been verified under the registry lock. */
+  pendingFork?: { file: string; piSessionId: string; device: string; inode: string; ownerPid?: number; published?: true };
   piSessionId?: string;
   acknowledgedAt?: number;
   /** Producer request the user explicitly marked read; open questions and blockers stay visible until then. */

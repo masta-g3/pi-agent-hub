@@ -46,6 +46,13 @@ test("client rejects malformed state, history and acceptance payloads before the
     await assert.rejects(request("submit-answer"), /Invalid interaction response/);
     result = { accepted: true };
     assert.deepEqual(await request("submit-answer"), result);
+    await assert.rejects(request("deliver-fork"), /Invalid interaction response/);
+    result = { delivery: "retry" };
+    await assert.rejects(request("deliver-fork"), /Invalid interaction response/);
+    result = { branchId: "b", revision: "r", items: [{ id: "i", role: "assistant", text: "not a prompt", forkToken: "a".repeat(64) }] };
+    await assert.rejects(request("read"), /Invalid interaction response/);
+    result = { file: "relative.jsonl", piSessionId: "other", handle: crypto.randomUUID(), device: "1", inode: "2", boundary: "0:" + "b".repeat(64) };
+    await assert.rejects(request("prepare-fork"), /Invalid interaction response/);
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
     await rm(dir, { recursive: true, force: true });

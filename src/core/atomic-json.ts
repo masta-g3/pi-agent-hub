@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { closeSync, fsyncSync, openSync } from "node:fs";
 import { mkdir, open, readdir, readFile, rename, rmdir, unlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
@@ -45,6 +46,12 @@ export async function readJsonOr<T>(path: string, fallback: T, signal?: AbortSig
     if (isErrno(error, "ENOENT")) return fallback;
     throw error;
   }
+}
+
+/** Registry mutations cannot yield between verifying a hard link and committing its identity. */
+export function syncDirSync(directory: string): void {
+  const fd = openSync(directory, "r");
+  try { fsyncSync(fd); } finally { closeSync(fd); }
 }
 
 export async function writeJsonAtomic(path: string, value: unknown, options: { durable?: boolean } = {}): Promise<void> {

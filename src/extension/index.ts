@@ -1,9 +1,10 @@
 import type { ExtensionAPI, Theme } from "@earendil-works/pi-coding-agent";
 import { startSessionInteraction } from "./session-interaction.js";
 import type { PiModelInfo, ThinkingLevelName } from "../core/session-interaction.js";
+import { initialForkDelivery, runningForkSdk } from "./historical-fork.js";
 import { forkResetReady } from "./fork-compact.js";
 import { join } from "node:path";
-import { FORK_COMPACT_ENV, KIND_ENV, PARENT_ID_ENV, SESSION_ID_ENV, STATE_ENV, WORKTREE_GUIDANCE_ENV } from "../core/names.js";
+import { FORK_COMPACT_ENV, FORK_DELIVERY_ENV, KIND_ENV, PARENT_ID_ENV, SESSION_ID_ENV, STATE_ENV, WORKTREE_GUIDANCE_ENV } from "../core/names.js";
 import { WORKTREE_GUIDANCE_MAX_LENGTH } from "../core/worktree-context.js";
 import { sessionsStateDir } from "../core/paths.js";
 import { actionDetail, actionTool, CONVERSATION_TOOLS } from "../core/tool-action.js";
@@ -91,6 +92,8 @@ export default function piAgentHubExtension(pi: ExtensionAPI, dependencies: {
   if (globalState[EXTENSION_KEY]) return;
   globalState[EXTENSION_KEY] = true;
 
+  const delivery = initialForkDelivery(pi, process.env[FORK_DELIVERY_ENV]);
+  delete process.env[FORK_DELIVERY_ENV];
   const extensionStartedAt = Date.now();
   let currentState: Heartbeat["state"] = "starting";
   let stateSince = extensionStartedAt;
@@ -270,8 +273,13 @@ export default function piAgentHubExtension(pi: ExtensionAPI, dependencies: {
       if (child && !(process.env[KIND_ENV] === "subagent" && process.env[STATE_ENV])) return;
       if (managedId && piSessionId
         && piCtx.sessionManager?.getBranch && piCtx.isIdle && piCtx.hasPendingMessages && piCtx.ui?.getEditorText && pi.events) {
+        const forkSdk = !child && piCtx.sessionManager.getSessionFile?.()
+          ? await runningForkSdk(ctx.sessionManager).catch(() => undefined) : undefined;
+        if (!active()) return;
         const start = (dependencies.startInteraction ?? startSessionInteraction)({
           managedId, piSessionId, events: pi.events, readOnly: child, cwd: piCtx.cwd,
+          forkVersion: forkSdk?.VERSION, forkManager: ctx.sessionManager, forkSdk,
+          deliverFork: delivery?.bind(_event.reason, () => ctx.sessionManager.getBranch()),
           getPiSessionId: () => piCtx.sessionManager?.getSessionId?.(),
           getBranch: () => piCtx.sessionManager!.getBranch!() ?? [],
           isIdle: () => piCtx.isIdle!(), hasPendingMessages: () => piCtx.hasPendingMessages!(),
@@ -446,8 +454,9 @@ export default function piAgentHubExtension(pi: ExtensionAPI, dependencies: {
     for (const timer of settledHeartbeatTimers) clearTimeout(timer);
     settledHeartbeatTimers = SETTLED_HEARTBEAT_DELAYS_MS.map((delay) => setTimeout(() => background(heartbeat(currentState, ctx as PiContext)), delay));
   });
-  pi.on("session_before_compact", async (_event, ctx) => {
+  pi.on("session_before_compact", async (event, ctx) => {
     if (process.env.PI_TMUX_SUBAGENTS_JOB_ID) return;
+    if (delivery?.cancelCompaction(event.reason)) return { cancel: true };
     clearCompaction();
     const snapshot = { state: currentState, stateSince };
     compactionSnapshot = snapshot;
