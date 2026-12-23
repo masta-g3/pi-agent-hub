@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { isObject } from "./atomic-json.js";
 import { actionDetail, actionTool, CONVERSATION_TOOLS } from "./tool-action.js";
+import { promptHeadline } from "./prompt.js";
 
 /**
  * Every role the reader produces. The bridge's response check accepts exactly these, so a new role is added here once.
@@ -174,6 +175,20 @@ export function lastAssistantText(branch: readonly unknown[], maxChars: number):
     if (!body) continue;
     const chars = [...body];
     return chars.length <= maxChars ? body : `${chars.slice(0, maxChars).join("")}…`;
+  }
+}
+
+/**
+ * Your latest message on the supplied branch as the overview's one prompt line (`promptHeadline()`), read from its end
+ * like `lastAssistantText()`. Only a user message counts: shell output, tool results and extension messages are not
+ * prompts. A message whose expansion markup cannot be read safely gives no line, never an older prompt.
+ */
+export function lastPrompt(branch: readonly unknown[]): string | undefined {
+  for (let index = branch.length - 1; index >= 0; index -= 1) {
+    const entry = branch[index];
+    if (!isObject(entry) || entry.type !== "message" || !isObject(entry.message) || entry.message.role !== "user" || entry.message.stopReason === "pending") continue;
+    const content = entry.message.content;
+    return promptHeadline(conversationText(typeof content === "string" ? content : Array.isArray(content) ? textOf(content) : ""));
   }
 }
 

@@ -190,6 +190,8 @@ const STATIC_FILES: Record<string, { file: string; type: string; cache?: string 
   "/glyph-sets.js": { file: fileURLToPath(new URL("../core/glyph-sets.js", import.meta.url)), type: "text/javascript; charset=utf-8" },
   // Shared with the dashboard: the compiled module next to this compiled server, not a file in `web/`.
   "/transcript.js": { file: fileURLToPath(new URL("../core/transcript.js", import.meta.url)), type: "text/javascript; charset=utf-8" },
+  // The prompt parser, shared with the bridge that sends the overview's prompt line.
+  "/prompt.js": { file: fileURLToPath(new URL("../core/prompt.js", import.meta.url)), type: "text/javascript; charset=utf-8" },
   // The image reply's limits and header reader, shared with the server and the bridge.
   "/image-header.js": { file: fileURLToPath(new URL("../core/image-header.js", import.meta.url)), type: "text/javascript; charset=utf-8" },
   "/screenshots.js": { file: "screenshots.js", type: "text/javascript; charset=utf-8" },
@@ -757,6 +759,7 @@ export function createWebServer(deps: WebServerDeps): WebServer {
         ...details,
         interaction: {
           ...(!withConversation && state.lastMessage ? { lastMessage: state.lastMessage } : {}),
+          ...(!withConversation && state.lastPrompt ? { lastPrompt: state.lastPrompt } : {}),
           canAnswer: state.answerChannel === "rpiv-events" && state.questionProtocol && !state.questionUnavailableReason,
           ...(state.answerChannel ? {} : { answerUnavailable: "Reload Pi in this session to answer from Hub" }),
           ...(state.questionUnavailableReason ? { answerUnavailable: state.questionUnavailableReason } : {}),

@@ -86,8 +86,11 @@ export interface InboxSession {
   children?: InboxListChild[];
   /** Direct children beyond `children`. */
   moreChildren?: number;
-  /** Only while the agent works: the live tool call (none means it is thinking), the run's call count, and when the run began. */
-  work?: { tool?: string; calls?: number; since?: number };
+  /**
+   * Only while the agent works: the live tool call, else the last finished one (`last`; neither means it is thinking),
+   * the run's call count, and when the run began.
+   */
+  work?: { tool?: string; last?: string; calls?: number; since?: number };
   /** A live session's context window: tokens used, window size, and the percent used. */
   contextUse?: { tokens: number; window: number; percent: number };
   /** The repository the dashboard groups this owner under: a short hash of its path as `key`, never the path. */
@@ -151,6 +154,7 @@ export interface InboxCard {
   /** `progress` counts the whole list, for the head's meter. */
   list?: { label: string; head?: string; items: { state: WorkflowLensState; text: string }[]; before: number; after: number; progress?: { completed: number; total: number } };
   now?: string;
+  /** Every finished call the heartbeat publishes, newest first: the page shows three as Recent and folds the rest. */
   log: { text: string; at: number }[];
   /** The session's direct children, running first. The row's `runningSubagents` still counts every running descendant. */
   subagents: InboxChild[];
@@ -171,7 +175,6 @@ const ITEM_CHARS = 160;
 const CARD_LIST_ITEMS = 12;
 /** Items shown before the open one, as in the dashboard card. */
 const CARD_LIST_BEFORE = 2;
-const CARD_LOG = 3;
 const CARD_SUBAGENTS = 24;
 const LIST_CHILDREN = 8;
 const LINE_CHARS = 240;
@@ -495,7 +498,7 @@ function inboxCard(row: RuntimeSession, descendants: readonly RuntimeSession[], 
     ...optional("mode", row.workflow?.activeMode?.label ?? row.workflow?.activeMode?.short, CARD_CHARS),
     ...(lens?.list ? { list: cardList(lens.list) } : {}),
     ...(running(row) && row.activity?.current ? { now: action(row.activity.current.tool, row.activity.current.detail) } : {}),
-    log: (row.activity?.recent ?? []).slice(0, CARD_LOG).map((item) => ({ text: action(item.tool, item.detail), at: item.at })),
+    log: (row.activity?.recent ?? []).map((item) => ({ text: action(item.tool, item.detail), at: item.at })),
     // Direct children only: each listed row opens under this parent, and a nested one shows in its own parent's card.
     subagents: directChildren(row, descendants).slice(0, CARD_SUBAGENTS).map((child) => inboxChildRow(child, now)),
     ...(row.model ? { modelTag: text(modelTag(row.model), 40) } : {}),
@@ -535,6 +538,7 @@ function inboxSession(row: RuntimeSession, descendants: readonly RuntimeSession[
   const text = attention && boundedText(attention.text, TEXT_CHARS);
   const step = row.workflow?.steps[row.workflow.activeIndex];
   const action = row.activity?.current;
+  const lastCall = row.activity?.recent?.[0];
   const copy = sessionCopy(row);
   const { ticketId, subtitle, ticketCount } = copy;
   const lensProgress = (row.workflow?.lens ?? row.lens)?.progress;
@@ -590,6 +594,7 @@ function inboxSession(row: RuntimeSession, descendants: readonly RuntimeSession[
     ...(children.length > LIST_CHILDREN ? { moreChildren: children.length - LIST_CHILDREN } : {}),
     ...(running(row) ? { work: {
       ...optional("tool", action && `${action.tool}${action.detail ? ` ${action.detail}` : ""}`, 240),
+      ...(action ? {} : optional("last", lastCall && `${lastCall.tool}${lastCall.detail ? ` ${lastCall.detail}` : ""}`, 240)),
       ...(row.activity?.calls ? { calls: row.activity.calls } : {}),
       ...(row.statusEvidence?.heartbeat.state === "running" && row.statusEvidence.heartbeat.stateSince !== undefined ? { since: row.statusEvidence.heartbeat.stateSince } : {}),
     } } : {}),

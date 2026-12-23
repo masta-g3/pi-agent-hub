@@ -39,7 +39,7 @@ function fleet(): RuntimeSession[] {
   ];
 }
 
-test("a working session carries its live tool, its run's call count and when the run started", () => {
+test("a working session carries its live tool or its last finished one, its run's call count and when the run started", () => {
   const evidence = (state: "running" | "waiting") => ({ observedAt: NOW, reason: "heartbeat-active" as const, tmux: { state: "present" as const }, heartbeat: { freshness: "fresh" as const, state, stateSince: NOW - 120_000 },
     acknowledgement: { state: "not-applicable" as const }, workflow: { source: "absent" as const } });
   const rows = buildInboxSnapshot([
@@ -49,7 +49,9 @@ test("a working session carries its live tool, its run's call count and when the
   ], NOW).tiers.flatMap((tier) => tier.sessions);
   const byId = new Map(rows.map((row) => [row.id, row.work]));
   assert.deepEqual(byId.get("tool"), { tool: "bash npm test", calls: 14, since: NOW - 120_000 });
-  assert.deepEqual(byId.get("think"), {});
+  // Between calls: the last finished call, never as the live one.
+  assert.deepEqual(byId.get("think"), { last: "read" });
+  assert.deepEqual(buildInboxSnapshot([session("fresh", { status: "running" })], NOW).tiers.flatMap((tier) => tier.sessions)[0]!.work, {});
   assert.equal(byId.get("idle"), undefined);
 });
 
@@ -374,7 +376,8 @@ test("the card carries the dashboard card's fields, bounded, windowed and withou
   assert.equal("progress" in card, false);
   assert.equal(stepperText(card.stepper), `${ACTIVE} build pass 2`);
   assert.equal(card.now, "edit web/app.js");
-  assert.deepEqual(card.log.map((entry) => entry.text), ["read f1", "read f2", "read f3"]);
+  // The whole published list: the page shows three under Recent and folds the rest.
+  assert.deepEqual(card.log.map((entry) => entry.text), ["read f1", "read f2", "read f3", "read f4"]);
   assert.deepEqual(card.subagents.map((child) => child.name), ["scout1", "scout2", "scout3", "scout4"]);
   // The readout's model key: the short tag and the level; the summary has no model line.
   assert.equal(card.modelTag, "opus4.5");

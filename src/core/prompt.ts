@@ -1,0 +1,79 @@
+// What a person typed, apart from what Pi expanded into the message. Shared by the bridge, which sends the overview's
+// prompt line, and the phone, which loads the compiled file at /prompt.js: so this module imports nothing and uses no Node API.
+
+export interface PromptPart { kind: "skill" | "file"; name: string; body: string }
+
+const SKILL_HEAD = /^<skill name="([^"]+)" location="[^"]+">\n/u;
+const FILE_HEAD = /^<file name="([^"]+)">/u;
+/** Text that starts as Pi's expansion markup; left over after parsing, it is a block Pi's shapes did not match. */
+const EXPANSION_HEAD = /^<(?:skill|file) name="/u;
+/** Characters of the overview's prompt line, before its ellipsis. */
+export const PROMPT_LABEL_CHARS = 160;
+const baseName = (path: string) => path.split("/").filter(Boolean).at(-1) ?? path;
+const oneLine = (text: string) => text.trim().replace(/\s+/gu, " ");
+
+/** Pi's skill block, matched as Pi's own parser does: the first `\n</skill>` followed by the end or a blank line. */
+function skillPart(text: string): { part: PromptPart; rest: string } | undefined {
+  const head = SKILL_HEAD.exec(text);
+  if (!head) return undefined;
+  for (let end = text.indexOf("\n</skill>", head[0].length - 1); end !== -1; end = text.indexOf("\n</skill>", end + 1)) {
+    const rest = text.slice(end + 9);
+    if (rest === "" || (rest.startsWith("\n\n") && rest.length > 2)) {
+      return { part: { kind: "skill", name: head[1]!, body: text.slice(head[0].length, end) }, rest: rest.slice(2) };
+    }
+  }
+  return undefined;
+}
+
+/**
+ * One leading `@file` block. Pi closes each with `</file>` on its own line, then a newline. A body or typed text can
+ * mention that tag too, so a close must be followed by another block or by text with no further close; otherwise
+ * the message is ambiguous and stays as typed.
+ */
+function filePart(text: string): { part: PromptPart; rest: string } | undefined {
+  const head = FILE_HEAD.exec(text);
+  if (!head) return undefined;
+  const ends: number[] = [];
+  for (let end = text.indexOf("</file>\n", head[0].length); end !== -1; end = text.indexOf("</file>\n", end + 1)) ends.push(end);
+  // A close followed by the next block is certain; otherwise the only close must be the last mention of the tag.
+  const end = ends.find((at) => text.startsWith("<file name=\"", at + 8))
+    ?? (ends.length === 1 && !text.slice(ends[0]! + 8).includes("</file>") ? ends[0] : undefined);
+  if (end === undefined) return undefined;
+  return { part: { kind: "file", name: baseName(head[1]!), body: text.slice(head[0].length, end).replace(/^\n|\n$/gu, "") }, rest: text.slice(end + 8) };
+}
+
+/**
+ * What a person typed, apart from what Pi expanded into the message: a `/skill` invocation and `@file` attachments.
+ * Text that does not match Pi's exact block shapes stays as typed, so the transcript never hides what was sent.
+ */
+export function splitPrompt(text: string): { attachments: PromptPart[]; text: string } {
+  const attachments: PromptPart[] = [];
+  let rest = text;
+  for (let found = filePart(rest); found; found = filePart(rest)) { attachments.push(found.part); rest = found.rest; }
+  const skill = skillPart(rest);
+  if (skill) { attachments.push(skill.part); rest = skill.rest; }
+  return { attachments, text: attachments.length ? rest.trim() : text };
+}
+
+/** A prompt's one-line label for Jump to turn: the words typed, else the names of what Pi expanded, such as `/review`. */
+export function promptLabel(text: string): string {
+  const { attachments, text: typed } = splitPrompt(text);
+  return oneLine(typed) || attachments.map((part) => `${part.kind === "skill" ? "/" : "@"}${part.name}`).join(" ");
+}
+
+/**
+ * The overview's line for your latest prompt: a skill as you typed it (`/review focus on tests`), else the words typed,
+ * else the files' names, cut to `PROMPT_LABEL_CHARS`. Unlike the transcript, expansion markup that Pi's shapes do not
+ * match gives no line at all, so no part of a skill or file body can show.
+ */
+export function promptHeadline(text: string): string | undefined {
+  const { attachments, text: typed } = splitPrompt(text);
+  if (EXPANSION_HEAD.test(typed.trimStart())) return undefined;
+  const skill = attachments.find((part) => part.kind === "skill");
+  // A skill body that itself holds `</skill>` and a blank line could end the block early; the line is then unsafe.
+  if (skill && typed.includes("</skill>")) return undefined;
+  const label = skill ? oneLine(`/${skill.name} ${typed}`) : promptLabel(text);
+  const chars = [...label];
+  if (!label) return undefined;
+  return chars.length > PROMPT_LABEL_CHARS ? `${chars.slice(0, PROMPT_LABEL_CHARS).join("")}…` : label;
+}

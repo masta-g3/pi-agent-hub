@@ -1,6 +1,7 @@
 // Web app for pi-agent-hub. Producer text only ever reaches the page through text nodes.
 import { acceptPage, clearTranscript, newTranscript } from "/transcript.js";
-import { promptLabel, settleSent, splitPrompt } from "/chat.js";
+import { settleSent } from "/chat.js";
+import { promptLabel, splitPrompt } from "/prompt.js";
 import { renderMarkdown } from "/markdown.js";
 import { skillMatches, toSkillCommand } from "/skill-reply.js";
 // The dashboard's glyph tables: the page always draws the Nerd Font set, from its bundled font.
@@ -1049,7 +1050,8 @@ function statusRow(session, board, childrenShown = false) {
   const thinking = !line && Boolean(session.work);
   if (!line && !thinking && !progress) return undefined;
   const recommendation = session.attention?.recommendation;
-  const [word, tone] = line ? LINE_WORDS[line.kind] : [];
+  // Between calls the server leads with the last finished one: it is named Last, never as live work.
+  const [word, tone] = line?.kind === "now" && !session.work?.tool ? ["Last"] : line ? LINE_WORDS[line.kind] : [];
   return h("div", { class: "status-line" },
     // Thinking is a state of its own, worded alone, as the chat's activity line says it.
     thinking ? h("span", { class: "row-value thinking" }, h("span", { class: "one-line" }, "Thinking"))
@@ -2425,7 +2427,10 @@ function turnSummary(run, before, after, partial) {
   ].filter(Boolean);
 }
 
-/** While the agent works: the dots, `Working 2m · 14 tools`, then the tool in flight, rebuilt per call so it flashes once. */
+/**
+ * While the agent works: the dots, `Working 2m · 14 tools`, then the tool in flight, rebuilt per call so it flashes once.
+ * Between calls it names the last finished one after `Last`, so a finished call never reads as live.
+ */
 function activityLine(work, fallbackTools = 0) {
   const calls = work.calls ?? fallbackTools;
   return h("span", { class: "activity", role: "status" },
@@ -2433,7 +2438,9 @@ function activityLine(work, fallbackTools = 0) {
     h("span", { class: "activity-count" }, h("b", {}, "Working"),
       work.since ? [" ", h("span", { class: "activity-time", "data-since": String(work.since) }, runTime(work.since))] : undefined,
       calls ? ` · ${plural(calls, "tool")}` : undefined),
-    h("span", { class: `activity-text${work.tool ? "" : " thinking"}` }, work.tool ?? "Thinking"));
+    work.tool ? h("span", { class: "activity-text" }, work.tool)
+      : work.last ? h("span", { class: "activity-text" }, h("span", { class: "last-word" }, "Last "), work.last)
+      : h("span", { class: "activity-text thinking" }, "Thinking"));
 }
 
 /** The line that starts a turn; opening it shows the notes and tool lines under it. */
@@ -2833,7 +2840,7 @@ function renderDetail() {
     const partial = !before && Boolean(chat.before);
     const summary = live ? undefined : turnSummary(run, before, shown[end + 1], partial);
     const liveTools = toolCount(run);
-    const key = live ? JSON.stringify([run[0].id, time, opened, work.tool, work.calls, work.since, liveTools]) : JSON.stringify([summary, time, opened]);
+    const key = live ? JSON.stringify([run[0].id, time, opened, work.tool, work.last, work.calls, work.since, liveTools]) : JSON.stringify([summary, time, opened]);
     turns.push([`f:${run[0].id}`, key, () => turnLine({ chat, body, run, time, opened, summary, live: live && work, liveTools })]);
     liveLine ||= live;
     if (opened) {
@@ -2886,7 +2893,7 @@ function renderDetail() {
     ...turns,
     ...(chat ? state.sent : []).map((reply) => [`l:${reply.localId}`, reply.status, () => localTurn(reply)]),
     // A run with no note yet: the running line ends the transcript on its own.
-    ["activity", working && !liveLine && JSON.stringify([work.tool, work.calls, work.since]), working && !liveLine && (() => h("div", { class: "turn-line running" }, activityLine(work)))],
+    ["activity", working && !liveLine && JSON.stringify([work.tool, work.last, work.calls, work.since]), working && !liveLine && (() => h("div", { class: "turn-line running" }, activityLine(work)))],
     ["request", request ? request.tone : "", request && (() => h("section", { class: `block ${request.tone}` }))],
     ["unavailable", String(Boolean(parent && unavailable)), parent && unavailable && (() => h("p", { class: "notice" }, unavailable))],
     readState(detail.id),
@@ -3360,7 +3367,7 @@ function syncCard(root, host) {
   // A new tool, a heartbeat's age or a fold must not replace the focused Details key.
   const body = root.hubParts.get("body").el;
   sync(body, [
-    ["report", JSON.stringify([card, liveSection, live.steps, live.ticketId, live.subtitle, live.closure, live.orchestrator, memo.list, Boolean(parent), memo.log, request, thinking]),
+    ["report", JSON.stringify([card, liveSection, live.steps, live.ticketId, live.subtitle, live.closure, live.orchestrator, memo.list, Boolean(parent), memo.older, request, thinking]),
       () => h("div", { class: "card-report" }, cardBody(live, card, memo, !parent && liveSection !== "archived" && (() => openSubs(detail.id)), detail.data.details, { request, thinking, quiet: !parent }))],
     ["details", memo, detail.data.details && (() => h("div", { class: "card-field" },
       h("button", { class: "card-label sub-key details-key", type: "button", onclick: () => toggleDetails(memo) }),
@@ -3427,6 +3434,12 @@ function cardBody(live, card, memo, showSubs, details, { request, thinking, quie
   const tools = live.orchestrator || request ? extra : fields;
   if (card.now) tools.push(field("Now", h("span", { class: "live" }, card.now)));
   else if (thinking) tools.push(field("Now", "Thinking…"));
+  // The three newest finished calls with their age, under Now and wherever it goes; the rest of the published list folds.
+  const older = card.log.slice(RECENT_CALLS);
+  if (card.log.length) tools.push(field("Recent", cardLog(card.log.slice(0, RECENT_CALLS)),
+    older.length ? h("button", { class: "link-btn card-more older-key", type: "button", "aria-expanded": String(Boolean(memo.older)), onclick: () => { memo.older = !memo.older; render(false); } },
+      `Older calls ${memo.older ? nerd.expanded : nerd.collapsed}`) : undefined,
+    older.length && memo.older ? cardLog(older) : undefined));
   // WHERE: one printed line, no boxes. The rail and stages, the lens's own words, then repo and branch.
   const marks = (items, name) => items.map((item, index) => [index ? " " : "", h("span", { class: `rail-mark is-${item.state}` }, `${STEP_MARKS[item.state]}${item[name]}`)]);
   const rail = [
@@ -3467,10 +3480,6 @@ function cardBody(live, card, memo, showSubs, details, { request, thinking, quie
     if (complete) preview.completed = { checklist, count: list.progress?.total ?? list.items.length };
     else fields.push(checklist);
   }
-  // Finished tool calls, folded at rest as on the dashboard card: NOW shows the live one.
-  if (!preview && card.log.length) fields.push(h("div", { class: "card-field" },
-    h("button", { class: "card-label sub-key log-key", type: "button", "aria-expanded": String(Boolean(memo.log)), onclick: () => { memo.log = !memo.log; render(false); } }, `Log ${memo.log ? nerd.expanded : nerd.collapsed}`),
-    h("div", { class: "card-value" }, memo.log ? cardLog(card.log) : undefined)));
   if (card.subagents.length) {
     const running = card.subagents.filter(isLive);
     // Running ones by name; when all are done, how many. The label is the key to the list.
@@ -4312,9 +4321,12 @@ function paneRequest() {
 const holdPane = (row) => { state.paneHeld = { id: row.id, piSessionId: row.piSessionId, requestId: shownRequestId(row) }; };
 
 /** One selected Inbox workspace. It uses the bounded detail read and never reads conversation history. */
+/** Finished calls shown under Now, as on the dashboard card; older ones fold under their own key. */
+const RECENT_CALLS = 3;
+/** Finished tool calls with their age, which the page's clock keeps current. */
 function cardLog(entries) {
   return h("ul", { class: "card-log" }, entries.map((entry) => h("li", {},
-    h("span", { class: "log-age" }, ageShort(entry.at)), h("span", { class: "log-text" }, entry.text))));
+    h("span", { class: "log-age", "data-at": String(entry.at) }, ageShort(entry.at)), h("span", { class: "log-text" }, entry.text))));
 }
 
 function previewTickets(run) {
@@ -4341,6 +4353,10 @@ function ticketMark(ticket) {
   if (ticket.kind === "queued") return [nerd.progressEmpty, "muted"];
   return ticket.stalled ? [nerd.stalled, "request", "Stalled"] : [nerd.running, "live"];
 }
+
+/** Two texts say the same thing: equal apart from spacing, letter case and closing punctuation. */
+const wordsOf = (text) => text.toLowerCase().replace(/\s+/gu, " ").trim().replace(/[\s.!?…:;,]+$/u, "");
+const sameWords = (a, b) => Boolean(a && b) && wordsOf(a) === wordsOf(b);
 
 function syncPreview(root, session, data, { passive = false, error } = {}) {
   if (data && paneBinding(data.session) !== paneBinding(session)) data = undefined;
@@ -4394,15 +4410,19 @@ function syncPreview(root, session, data, { passive = false, error } = {}) {
   const message = data?.unavailable && session.canInteract ? body.hubMessage : interaction?.lastMessage;
   body.hubMessage = message;
   const showMessage = message && ![headline, copy?.text, copy?.recommendation].includes(message);
+  // Your latest prompt, unless it only repeats text this page already shows. Kept like the message through a failed poll.
+  const prompt = data?.unavailable && session.canInteract ? body.hubPrompt : interaction?.lastPrompt;
+  body.hubPrompt = prompt;
+  const showPrompt = prompt && ![outcome, card?.goal, card?.doing, headline, copy?.text, copy?.recommendation].some((text) => sameWords(text, prompt));
   const foldMessage = Boolean(isLive(session) || copy || asking);
   const memo = cardMemo(session.id);
-  const summaryKey = JSON.stringify([handoff, card, session.status, session.closure, session.steps, session.stepDone, session.contextUse, outcome, session.orchestrator, memo.list, data?.details, headline, attention?.kind, asking, Boolean(showMessage)]);
+  const summaryKey = JSON.stringify([handoff, card, session.status, session.closure, session.steps, session.stepDone, session.contextUse, outcome, session.orchestrator, memo.list, memo.older, data?.details, headline, attention?.kind, asking, Boolean(showMessage), Boolean(showPrompt)]);
   if (body.hubPreview?.key !== summaryKey) {
     const preview = { extra: [], handoff };
     if (handoff && outcome) preview.extra.push(h("p", { class: "card-context" }, outcome));
     const summary = card && cardBody(session, card, memo, undefined, data.details, {
       request: interaction?.pending?.length ? "question" : attention?.kind,
-      preview, thinking: !card.now && isLive(session), quiet: !outcome && !headline && !message && !session.closure,
+      preview, thinking: !card.now && isLive(session), quiet: !outcome && !headline && !message && !showPrompt && !session.closure,
     });
     body.hubPreview = { key: summaryKey, summary, extra: preview.extra, completed: preview.completed };
   }
@@ -4418,12 +4438,12 @@ function syncPreview(root, session, data, { passive = false, error } = {}) {
     artifactPart(session, true, handoff),
     ["held-patch", true, patch?.hubComplete && (() => patch)],
     ["request", request?.tone, !handoff && request?.parts.length && (() => h("section", { class: `block ${request.tone}` }))],
+    ["prompt", showPrompt ? prompt : "", showPrompt && (() => h("p", { class: "preview-prompt" }, h("span", { class: "prompt-who" }, "You"), h("span", { class: "prompt-text", title: prompt }, prompt)))],
     ...(foldMessage ? [progress] : []),
     ["completed", completed?.count, completed && (() => disclosure("completed", `${completed.count} of ${completed.count} complete`))],
     ["message", foldMessage, showMessage && (() => foldMessage ? disclosure("message", "Latest message")
       : h("section", { class: "preview-message" }, h("p", { class: "label" }, "Latest message"), h("div", {})))],
     ...(!foldMessage ? [progress] : []),
-    ["log", true, card?.log.length && (() => disclosure("log", "Log"))],
     ["error", error ?? "", error && (() => h("p", { class: "notice" }, error))],
     ["loading", String(Boolean(!data && !error)), !data && !error && (() => h("p", { class: "notice" }, "Loading…"))],
     ["actions", session.id, () => h("div", { class: "preview-actions" })],
@@ -4449,7 +4469,6 @@ function syncPreview(root, session, data, { passive = false, error } = {}) {
   if (showMessage) sync(body.hubParts.get("message").el.lastElementChild, [
     ["copy", message, () => h("div", { class: "preview-copy md" }, renderMarkdown(message, h))],
   ]);
-  if (card?.log.length) sync(body.hubParts.get("log").el.lastElementChild, [["calls", JSON.stringify(card.log), () => cardLog(card.log)]]);
   if (extra.length) sync(links.hubParts.get("details").el.lastElementChild, [["fields", summaryKey, () => h("div", { class: "card-fields" }, extra)]]);
   const dock = root.hubParts.get("dock").el;
   syncSessionDock(dock, body, session, { interaction, unavailable: data?.unavailable, open, blocked, passive, loading: !data, handoff });
@@ -5230,6 +5249,7 @@ document.addEventListener("visibilitychange", () => {
 setInterval(() => {
   watchConnection();
   for (const el of document.querySelectorAll(".activity-time")) el.textContent = runTime(Number(el.dataset.since));
+  for (const el of document.querySelectorAll(".log-age")) el.textContent = ageShort(Number(el.dataset.at));
   for (const el of document.querySelectorAll(".usage-age")) el.textContent = ageSince(Number(el.dataset.at));
 }, 1_000);
 window.addEventListener("scroll", () => {

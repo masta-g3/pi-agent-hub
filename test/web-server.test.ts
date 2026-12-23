@@ -22,7 +22,7 @@ function asking(overrides: Partial<RuntimeSession> = {}): RuntimeSession {
 }
 
 const STATE: SessionInteractionState = {
-  answerChannel: "rpiv-events", questionProtocol: true, messageDelivery: "idle", lastMessage: "Tests pass.",
+  answerChannel: "rpiv-events", questionProtocol: true, messageDelivery: "idle", lastMessage: "Tests pass.", lastPrompt: "Post the writers",
   pending: [{ toolCallId: "call-1", params: { questions: [{ question: "Context first. Which one?", header: "Pick", options: [{ label: "A", description: "a" }, { label: "B", description: "b" }] }] } }],
 };
 
@@ -155,6 +155,10 @@ test("serves the page with a strict content security policy and rejects foreign 
     assert.equal(shared.status, 200);
     assert.match(shared.headers.get("content-type") ?? "", /^text\/javascript/u);
     assert.match(await shared.text(), /export function acceptPage/u);
+    // So is the prompt parser, which the bridge also uses for the overview's prompt line.
+    const parser = await fetch(`${h.base}/prompt.js`);
+    assert.equal(parser.status, 200);
+    assert.match(await parser.text(), /export function splitPrompt/u);
     await writeFile(join(h.staticDir, "other.js"), "export {};");
     assert.equal((await fetch(`${h.base}/other.js`)).status, 404);
     // fetch() cannot forge Host; a rebinding browser sends the attacker's name here.
@@ -228,7 +232,13 @@ test("workspace detail reads the live last message without opening, touching or 
   await withServer(async (h) => {
     const preview = await (await fetch(`${h.base}/api/sessions/ask?conversation=0`)).json() as any;
     assert.equal(preview.interaction.lastMessage, "Tests pass.");
+    assert.equal(preview.interaction.lastPrompt, "Post the writers");
     assert.equal(preview.conversation, undefined);
+    // A bridge that predates the prompt line sends none, and the detail has none.
+    const { lastPrompt: _, ...older } = STATE;
+    h.state = older;
+    assert.equal("lastPrompt" in (await (await fetch(`${h.base}/api/sessions/ask?conversation=0`)).json() as any).interaction, false);
+    h.state = undefined;
     assert.equal(preview.session.attention.title, "Post writers updated to GPT-6.3 Astra");
     assert.equal(preview.session.evidence.kind, "file");
     assert.deepEqual(h.calls, []);
@@ -244,6 +254,7 @@ test("session detail returns formatted questions and the newest page of the conv
     assert.equal(body.interaction.canAnswer, true);
     // Chat already has the message; only the workspace needs it separately.
     assert.equal("lastMessage" in body.interaction, false);
+    assert.equal("lastPrompt" in body.interaction, false);
     assert.equal(body.interaction.pending[0].toolCallId, "call-1");
     assert.equal(body.interaction.pending[0].questions[0].ask, "Which one?");
     assert.equal(body.interaction.pending[0].questions[0].context, "Context first.");

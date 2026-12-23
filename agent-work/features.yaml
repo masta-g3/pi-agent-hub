@@ -3314,7 +3314,7 @@
   plan_file: agent-work/history/20261223_web-polish-013_find_your_way.md
   completed_at: '2026-12-23'
 - id: web-polish-014
-  status: pending
+  status: done
   title: Overview context
   subtitle: Last prompt and recent tool calls
   description: The web overview shows your last prompt when it adds something, and
@@ -3325,4 +3325,5 @@
   - web-polish-002
   references:
   - agent-work/plans/web-polish-000.md
-  plan_file: agent-work/plans/web-polish-014.md
+  plan_file: agent-work/history/20261223_web-polish-014_overview_context.md
+  completed_at: '2026-12-23'
