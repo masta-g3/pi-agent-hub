@@ -3091,7 +3091,7 @@
   plan_file: agent-work/history/20261223_branching-003_terminal_prompt_editing.md
   completed_at: '2026-12-23'
 - id: branching-004
-  status: pending
+  status: done
   title: Fork Navigation
   subtitle: Navigate between originals and forks
   description: Find the original or a related fork from either surface without reorganizing
@@ -3101,6 +3101,8 @@
   depends_on:
   - branching-002
   - branching-003
+  plan_file: agent-work/history/20261223_branching-004_fork_navigation.md
+  completed_at: '2026-12-23'
 - id: test-isolation-003
   status: pending
   title: Attach Test Isolation

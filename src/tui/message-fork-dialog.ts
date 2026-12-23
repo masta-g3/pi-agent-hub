@@ -391,22 +391,22 @@ function renderEditor(dialog: MessageForkDialog, draft: MessageForkDraft, width:
   ], footer, width, ctx, hits);
 }
 
-// Shared frame
+// Frame shared with the fork list
 
-function dialogInner(width: number): number {
+export function dialogInner(width: number): number {
   return Math.max(20, Math.min(width - 2, 86));
 }
 
-function blank(count: number): string[] {
+export function blank(count: number): string[] {
   return Array.from({ length: Math.max(0, count) }, () => "");
 }
 
-function tone(ctx: Context, token: "accent" | "error" | "muted", text: string): string {
+export function tone(ctx: Pick<Context, "theme">, token: "accent" | "error" | "muted", text: string): string {
   return ctx.theme ? styleToken(ctx.theme, token, text) : text;
 }
 
 /** Whole key hints, wrapped between hints. */
-function footerRows(items: string[], width: number): string[] {
+export function footerRows(items: string[], width: number): string[] {
   const rows: string[] = [];
   for (const item of items) {
     const joined = rows.length ? `${rows.at(-1)} ${glyphs.pendingStep} ${item}` : item;
@@ -416,7 +416,7 @@ function footerRows(items: string[], width: number): string[] {
   return rows;
 }
 
-function frame(title: string, body: string[], footer: string[], width: number, ctx: Context, hits?: DialogHit[]): string[] {
+export function frame(title: string, body: string[], footer: string[], width: number, ctx: Pick<Context, "theme">, hits?: DialogHit[]): string[] {
   const inner = dialogInner(width);
   // The top border, title and rule come before the body.
   footer.forEach((line, index) => hits?.push(...footerHits(3 + body.length + index, line, DIALOG_CONTENT_X, inner)));

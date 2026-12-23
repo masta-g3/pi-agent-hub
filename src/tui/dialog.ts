@@ -18,6 +18,7 @@ import type { NewSessionDialog, RepoPickerDialog } from "./new-session-dialog.js
 import type { ThemeDialog, ThemeDialogInput } from "./theme-dialog.js";
 import type { PhoneInboxDialog } from "./phone-inbox-dialog.js";
 import type { MessageForkDialog, MessageForkResult } from "./message-fork-dialog.js";
+import type { ForkLinksDialog } from "./fork-links-dialog.js";
 import type { HistoricalForkInput } from "../app/session-lifecycle.js";
 import type { CommandPaletteDialog } from "./command-palette-dialog.js";
 import type { CockpitOnboardingState } from "./cockpit-onboarding.js";
@@ -181,7 +182,7 @@ export interface SessionsViewActions {
   terminalRows?: () => number;
 }
 
-export type SessionDialog = { kind: "usage" } | { kind: "help" } | CommandPaletteDialog | PromptDialog | FormDialog | ConfirmDialog | ArchiveDialog | LaterDialog | PickerDialog | NewSessionDialog | RepoPickerDialog | FavoritesDialog | ThemeDialog | PhoneInboxDialog | MessageForkDialog;
+export type SessionDialog = { kind: "usage" } | { kind: "help" } | CommandPaletteDialog | PromptDialog | FormDialog | ConfirmDialog | ArchiveDialog | LaterDialog | PickerDialog | NewSessionDialog | RepoPickerDialog | FavoritesDialog | ThemeDialog | PhoneInboxDialog | MessageForkDialog | ForkLinksDialog;
 
 export interface DialogContext {
   viewport: { width: number; height?: number };

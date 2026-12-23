@@ -1556,3 +1556,21 @@ test("a detail read that names a Pi conversation is refused for any other", asyn
     assert.deepEqual(h.calls, []);
   });
 });
+
+test("a bound detail read is checked again after the bridge answers, with current fork links", async () => {
+  const forkOrigin = { sourceId: "src", sourcePiSessionId: "pi-src", entryId: "e", piSessionId: "pi-1", submissionId: "s" };
+  const fork = saved({ forkOrigin });
+  const source = managedSession("src", { title: "Storage", piSessionId: "pi-src" });
+  await withServer(async (h) => {
+    const read = async (after: RuntimeSession[]) => {
+      h.sessions = [fork, source];
+      Object.defineProperty(h, "state", { configurable: true, get: () => { h.sessions = after; return undefined; } });
+      return fetch(`${h.base}/api/sessions/ask?expectedPi=pi-1`);
+    };
+    const original = async (after: RuntimeSession[]) => ((await (await read(after)).json()) as { card: { forkOf?: { id: string } } }).card.forkOf?.id;
+    assert.equal(await original([fork, source]), "src");
+    assert.equal((await read([source])).status, 404);
+    assert.equal((await read([{ ...fork, piSessionId: "pi-2" }, source])).status, 409);
+    for (const after of [[fork], [fork, { ...source, piSessionId: "pi-new" }]]) assert.equal(await original(after), undefined);
+  }, [fork, source]);
+});

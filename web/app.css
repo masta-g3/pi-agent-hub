@@ -567,6 +567,8 @@ details > summary { min-height: var(--tap); display: flex; align-items: center; 
 .turn.is-question { padding-left: var(--s3); border-left: var(--stripe) solid var(--warning); }
 .turn.is-question .turn-role { color: var(--warning); }
 .turn-state { color: var(--muted); font-size: var(--t-xs); padding-right: var(--s2); }
+/* The full tap height, from the bubble's edge into the gap before the next turn. */
+.fork-mark { margin: calc(-1 * var(--s1)) 0 calc(-1 * var(--s2)); font-size: var(--t-xs); }
 .turn.local.sending .turn-body { opacity: 0.6; }
 .turn.local.unknown .turn-state { color: var(--error); }
 .turn.interim .turn-body { color: var(--muted); font-size: var(--t-sm); }
@@ -800,6 +802,10 @@ dialog[open]:has(> .palette) { display: flex; flex-direction: column; padding: 0
 .pal-item .glyph { width: auto; font-size: var(--t-sm); }
 .pal-label { flex: none; max-width: 60%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--t-md); }
 .pal-detail { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
+/* A fork keeps its status and time whole; its title gives way. */
+.pal-item.fork { flex-wrap: nowrap; }
+.pal-item.fork .pal-label { flex: 0 1 auto; min-width: 0; max-width: none; }
+.pal-item.fork .pal-detail { flex: none; }
 .pal-detail.request { color: var(--warning); }
 /* Jump to turn: the prompt's time in a muted fixed column, then as much of the prompt as fits. */
 .pal-lead { flex: none; min-width: 5ch; color: var(--muted); font-size: var(--t-xs); font-variant-numeric: tabular-nums; }
@@ -822,6 +828,7 @@ dialog[open]:has(> .palette) { display: flex; flex-direction: column; padding: 0
 
 /* Session card: one renderer in three hosts. The sheet is below 760; from 760 the same card sits under the readout
    when opened, or in the margin when the chat has room for its measure beside it (a container query on the page). */
+.from-link { max-width: 100%; padding: 0; overflow: hidden; text-align: left; text-overflow: ellipsis; white-space: nowrap; }
 .card-more { align-self: flex-start; padding: 0; font-size: var(--t-sm); }
 .card-host { --card-place: drop; display: none; }
 /* In place under the readout: stuck under the band, so it opens where the reader is; it pushes the transcript down.

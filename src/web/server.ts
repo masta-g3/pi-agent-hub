@@ -22,7 +22,7 @@ import { effectiveSnooze, outstandingAttention, visibleAttention } from "../core
 import { isSnoozePreset, snoozeUntil } from "../core/snooze.js";
 import { sessionUndo, type RegistryChange, type SessionUndo, type UndoKind } from "../core/session-undo.js";
 import { archiveRefusal, messageForkRefusal, nextSkillRefusal, registryActionRefusal, webActions } from "./commands.js";
-import { boundedText, buildInboxSnapshot, displayTitle, inboxChild, inboxDetail } from "./inbox.js";
+import { boundedText, buildInboxSnapshot, displayTitle, forkLinks, inboxChild, inboxDetail } from "./inbox.js";
 import { ALERT_MODES, type AlertMode } from "./push.js";
 
 const WEB_BODY_CAP = 64 * 1024;
@@ -455,7 +455,15 @@ export function createWebServer(deps: WebServerDeps): WebServer {
         const session = findSession(sessionId!);
         const piSessionId = url.searchParams.get("expectedPi");
         if (piSessionId !== null) expectedPi(session, { piSessionId });
-        if (!action) return json(res, 200, await detail(session, url.searchParams.get("conversation") !== "0", sinceParam(url)));
+        if (!action) {
+          const read = await detail(session, url.searchParams.get("conversation") !== "0", sinceParam(url));
+          if (piSessionId === null) return json(res, 200, read);
+          // The bridge can take a while: the page may open this conversation only while it and its fork links still stand.
+          // Only those are read again, so the row stays the one its conversation was read for.
+          expectedPi(findSession(session.id), { piSessionId });
+          const { forkOf: _, forks: __, ...card } = read.card;
+          return json(res, 200, { ...read, card: { ...card, ...forkLinks(deps.sessions(), session.id) } });
+        }
         const cursor = cursorParams(url);
         const target = interactionTarget(session);
         if (!target) throw new HttpError(503, unavailableReason(session));
