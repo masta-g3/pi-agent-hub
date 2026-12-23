@@ -12,7 +12,7 @@ import { alwaysExpanded, COCKPIT_ROW_LABELS, type CockpitTier, type RenderModel,
 import { ageLabel } from "./age.js";
 import { renderMarkdown } from "./conversation.js";
 import { formatKey } from "./dashboard-shortcuts.js";
-import { createTextInput, renderTextInput } from "./text-input.js";
+import { createTextInput, cursorRow, renderTextInput, rowTextBefore, textRows, type TextInputState } from "./text-input.js";
 import { hasUsefulStatusResult, statusEvidenceFields, type StatusEvidenceField } from "./status-evidence.js";
 import { darkTheme, noColor, panelTheme, selectionMarker, stripAnsi, styleBg, styleBgToken, styleFg, styleToken, surfaceTokens, type SessionsTheme } from "./theme.js";
 import { DIALOG_CONTENT_X, footerHits, type DialogHitSink } from "./dialog-mouse.js";
@@ -2962,6 +2962,18 @@ export function renderCursorValue(value: string, cursor: number | undefined, wid
     return result;
   }
   return truncate(rendered, width);
+}
+
+/** The drawn rows of a multiline input around its cursor; each row keeps a cell free for the marker, so moving never rewraps. */
+export function renderCursorRows(input: TextInputState, width: number, limit: number): string[] {
+  const rows = textRows(input.value, width - 1);
+  const at = cursorRow(rows, input.cursor);
+  const start = windowStart(rows.length, at, limit);
+  return rows.slice(start, start + limit).map((row, index) => {
+    if (start + index !== at) return row.text;
+    const before = rowTextBefore(row, input.value, input.cursor);
+    return `${before}${glyphs.cursor}${row.text.slice(before.length)}`;
+  });
 }
 
 function truncateValue(value: string, width: number, mode: "end" | "start" | undefined): string {

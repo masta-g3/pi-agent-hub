@@ -41,6 +41,8 @@ For an isolated full-suite run, use a temporary copy of the approved source, inc
 
 The SDK in `node_modules` can differ from the Pi running the extension. With the locked SDK, the historical fork tests check refusal and skip the publication proof. To exercise export and publication too, run `PI_HUB_TEST_SDK=/absolute/path/to/pi-coding-agent/dist/index.js npm test` with the public entry point of a supported Pi installation. This selects the test SDK, not the `pi` executable.
 
+To check terminal fork delivery through real Pi, build, then run `node agent-work/tickets/branching-003/terminal-fork.mjs <pi package root> <rules checkout>`. It sends keys to a disposable dashboard with a local provider.
+
 Before writing test setup, check `test/helpers.ts`. It holds the session factory (`managedSession`; a file with other defaults wraps it in one line), env and temp-dir helpers (`overrideEnv`, `withEnv`, `withTempHubDir`), the stub-binary and Git repo helpers and `deferred`/`tick`; the render harness lives in `test/tui-helpers.ts`. Use these helpers instead of adding a per-file copy.
 
 Test a new conversation item role, result field or request kind of the interaction bridge through `requestSessionInteraction` (the fixture in `test/session-interaction.test.ts`), and assert that the role or field survives the round trip, not only through the function that produces it: the client checks each response's shape and rejects a role it does not know or a checked field with an unexpected value, which a direct unit test never reaches. The conversation roles are one list, `CONVERSATION_ROLES` in `src/core/conversation.ts`.

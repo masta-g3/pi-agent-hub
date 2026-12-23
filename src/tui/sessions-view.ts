@@ -83,6 +83,7 @@ import { createRestartDialog, handleArchiveInput, handleLaterInput, openLaterDia
 import { createPickerDialog, handlePickerDialogInput, renderPickerDialog } from "./picker-dialog.js";
 import { handleNewSessionInput, openNewSessionDialog, renderNewSessionDialog } from "./new-session-dialog.js";
 import { handleFavoritesInput, renderFavoritesDialog } from "./session-favorites-dialog.js";
+import { handleMessageForkInput, heldForkEdit, openMessageForkDialog, renderMessageForkDialog, type MessageForkDraft } from "./message-fork-dialog.js";
 import { createThemeDialog, handleThemeDialogInput, renderThemeDialog } from "./theme-dialog.js";
 import { handlePhoneInboxInput, renderPhoneInboxDialog, type PhoneInboxDialog } from "./phone-inbox-dialog.js";
 import { coachingActive, completeReturnTrip, dismissCoaching, guidanceCue, startReturnTrip, type CockpitOnboardingState } from "./cockpit-onboarding.js";
@@ -117,6 +118,8 @@ interface ReplyDraft {
 export class SessionsView implements Component {
   private replyDrafts = new Map<string, ReplyDraft>();
   private replyEditor: ReplyDraft | undefined;
+  /** Unsent message edits by original session, apart from replies: they outlive a restart of the original. */
+  private messageForks = new Map<string, MessageForkDraft>();
   private deliveryResults = new Map<string, { target: InteractionTarget; state: "submitting" | "accepted" | "rejected" | "unknown"; text: string; status: RuntimeSession["status"]; emphasis?: boolean; settle?: ReturnType<typeof setTimeout> }>();
   private shownEvidence?: { token: string; destinationVisible: boolean };
   private cardPanel: { target: InteractionTarget | EvidenceTarget; panel: RenderCardPanel; handleInput: (data: string) => void } | undefined;
@@ -364,6 +367,7 @@ export class SessionsView implements Component {
       else if (this.dialog.kind === "theme") this.dialog = handleThemeDialogInput(this.dialog, data, this.dialogContext());
       else if (this.dialog.kind === "new" || this.dialog.kind === "repoPicker") this.dialog = handleNewSessionInput(this.dialog, data, this.dialogContext());
       else if (this.dialog.kind === "sessionFavorites") this.dialog = handleFavoritesInput(this.dialog, data, this.dialogContext());
+      else if (this.dialog.kind === "messageFork") this.dialog = handleMessageForkInput(this.dialog, data, this.dialogContext());
       return;
     }
 
@@ -578,6 +582,7 @@ export class SessionsView implements Component {
     if (this.dialog?.kind === "theme") return this.dialogRows(renderThemeDialog(this.dialog, width, height, this.theme, hits), height, width);
     if (this.dialog?.kind === "new" || this.dialog?.kind === "repoPicker") return this.dialogRows(renderNewSessionDialog(this.dialog, width, this.dialogContext(), hits), height, width);
     if (this.dialog?.kind === "sessionFavorites") return this.dialogRows(renderFavoritesDialog(this.dialog, width, this.dialogContext(), hits), height, width);
+    if (this.dialog?.kind === "messageFork") return this.dialogRows(renderMessageForkDialog(this.dialog, width, this.dialogContext(), hits), height, width);
     if (this.dialog?.kind === "form") return this.dialogRows(renderFormDialog(this.dialog, width, this.dialogContext(), height, hits), height, width);
     if (this.dialog?.kind === "archive") return this.dialogRows(renderArchiveDialog(this.dialog, width, this.dialogContext(), hits), height, width);
     if (this.dialog?.kind === "later") return this.dialogRows(renderLaterDialog(this.dialog, width, this.dialogContext(), hits), height, width);
@@ -1166,6 +1171,7 @@ export class SessionsView implements Component {
       closeIdleSubagents: Boolean(this.actions.closeIdleSubagents),
       finishWorktree: Boolean(this.actions.finishWorktree),
       forkSession: Boolean(this.actions.forkSession),
+      forkFromMessage: Boolean(this.actions.forkFromMessage && this.actions.loadConversation),
       renameSession: Boolean(this.actions.renameSession),
       syncPiName: true,
       sendMessage: Boolean(this.actions.sendMessage),
@@ -1200,6 +1206,7 @@ export class SessionsView implements Component {
       fleetGrouping: this.fleetGrouping,
       configuredShortcuts: this.actions.dashboardShortcuts,
       conversation: this.conversationOpen,
+      heldForkEdit: selectedVisible !== undefined && heldForkEdit(this.messageForks.get(selectedVisible.id)),
       interactionState: sameInteractionTarget(this.interaction.target, selectedVisible && this.actions.interactionTarget?.(selectedVisible)) ? this.interaction.state : undefined,
       capabilities,
       attentionRequests: this.activeAttentionAnnouncements().map(({ sessionId, requestId }) => ({ sessionId, requestId })),
@@ -1254,6 +1261,7 @@ export class SessionsView implements Component {
   private dialogNeedsRoom(): boolean {
     if (this.lastWidth < MIN_RENDER_WIDTH) return true;
     const height = this.actions.terminalRows?.() ?? process.stdout.rows;
+    if (this.dialog?.kind === "messageFork") return Boolean(height && height < 10);
     return this.lastWidth <= NARROW_LAYOUT_MAX_WIDTH && Boolean(height && height < 10 && this.dialog
       && ["form", "new", "repoPicker", "sessionFavorites", "theme"].includes(this.dialog.kind));
   }
@@ -1323,7 +1331,7 @@ export class SessionsView implements Component {
 
   private dialogWheelKeys(): [string, string] | undefined {
     if (this.pendingRestart || this.dialog?.kind === "confirm" || this.dialog?.kind === "usage") return [PAGE_UP, PAGE_DOWN];
-    if (this.dialog?.kind === "theme" || this.dialog?.kind === "picker" || this.dialog?.kind === "repoPicker"
+    if (this.dialog?.kind === "theme" || this.dialog?.kind === "messageFork" || this.dialog?.kind === "picker" || this.dialog?.kind === "repoPicker"
       || (this.dialog?.kind === "sessionFavorites" && this.dialog.mode === "picker")) return [UP, DOWN];
     return undefined;
   }
@@ -1407,6 +1415,7 @@ export class SessionsView implements Component {
         case "sync-name": this.syncPiNameSelected(); return;
         case "fork": this.openDialog((ctx) => openFormDialog(ctx, "fork")); return;
         case "fork-compact": this.openDialog((ctx) => openFormDialog(ctx, "forkCompact")); return;
+        case "fork-message": this.openDialog((ctx) => openMessageForkDialog(ctx, command.targetSessionId!, this.messageForks)); return;
         case "move-group": this.openDialog((ctx) => openFormDialog(ctx, "moveGroup")); return;
         case "rename-group": this.openDialog((ctx) => openFormDialog(ctx, "renameGroup")); return;
         case "archive": this.openDialog((ctx) => openArchiveDialog(ctx, command.targetSessionId!)); return;

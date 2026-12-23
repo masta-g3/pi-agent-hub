@@ -9,6 +9,7 @@ import { handoffEvidence } from "../core/row-lead.js";
 import { parseDashboardFilter } from "../core/dashboard-filter.js";
 import { nextSkill } from "../core/skill-reply.js";
 import type { RuntimeSession, SessionStatus } from "../core/types.js";
+import { isWorktreeSession } from "../core/worktree.js";
 import { formatKey, matchesDashboardShortcut } from "./dashboard-shortcuts.js";
 import { NARROW_LAYOUT_MAX_WIDTH } from "./layout.js";
 
@@ -50,6 +51,7 @@ export interface DashboardCommandCapabilities {
   closeIdleSubagents?: boolean;
   finishWorktree?: boolean;
   forkSession?: boolean;
+  forkFromMessage?: boolean;
   renameSession?: boolean;
   syncPiName?: boolean;
   sendMessage?: boolean;
@@ -91,6 +93,8 @@ export interface DashboardCommandInput {
   selectedId?: string;
   interactionState?: SessionInteractionState;
   conversation?: boolean;
+  /** The selected session has an unsent message edit, which stays reachable whatever its state. */
+  heldForkEdit?: boolean;
   filter?: string;
   grouping?: "project" | "stage";
   fleetGrouping?: "status" | "repo";
@@ -176,6 +180,13 @@ const renameAvailability = guards(notSubagent, live("restart the Pi session befo
 const forkAvailability = guards(notSubagent,
   (session) => session.worktreeOwnedByHub === true || session.worktreePath ? "Hub-owned worktree sessions cannot be forked" : undefined,
   capable("forkSession", "fork unavailable"));
+/** The engine copies only a live, saved conversation. A held edit resumes even when its original cannot be forked again. */
+const messageForkChecks = guards(notSubagent,
+  (session) => isWorktreeSession(session) ? "Hub-owned worktree sessions cannot be forked" : undefined,
+  live("session is not live"), capable("forkFromMessage", "fork from message unavailable"),
+  (session) => session.piSessionId && session.interaction ? undefined : "Reload Pi in this session to edit earlier messages",
+  (session) => session.sessionFile ? undefined : "Pi has not saved this conversation yet");
+const messageForkAvailability: ActionSpec["available"] = (session, input) => input.heldForkEdit ? enabled() : messageForkChecks(session, input);
 /** Open archived parents stay eligible so the chooser can still record Done or Abandoned. */
 const archiveAvailability = guards(notSubagent, notClosed);
 const backlogAvailability = guards(notSubagent, (session) => session.bucket === "backlog" ? "session is already in Backlog" : undefined, notClosed);
@@ -223,6 +234,8 @@ const actionSpecs: ActionSpec[] = [
   { name: "sync-name", label: "Sync Pi name", hint: "read the latest native Pi name", keys: ["N", "M-n"], available: guards(notSubagent, capable("syncPiName", "Pi name sync unavailable")) },
   { name: "fork", label: `Fork${glyphs.ellipsis}`, hint: "fork the saved conversation", keys: ["f"], available: forkAvailability },
   { name: "fork-compact", label: `Fork and compact${glyphs.ellipsis}`, hint: "fork, reset the name and inherited ticket/workflow metadata, then compact", keys: ["F"], available: forkAvailability },
+  // Keyless: it is a deliberate palette choice, and a new letter would break configured shortcuts.
+  { name: "fork-message", label: `Fork from message${glyphs.ellipsis}`, hint: "edit an earlier message and send it in a new session", keys: [], bridgeBound: true, available: messageForkAvailability },
   { name: "move-group", label: `Move group${glyphs.ellipsis}`, hint: "change this session's group", keys: ["g"], available: mainAvailability },
   { name: "rename-group", label: `Rename group${glyphs.ellipsis}`, hint: "rename this group for every session", keys: ["G"], available: mainAvailability },
   { name: "archive", label: `Archive${glyphs.ellipsis}`, hint: "record done or abandoned, or archive only, without stopping Pi", keys: ["A"], available: archiveAvailability },
