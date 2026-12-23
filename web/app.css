@@ -547,6 +547,18 @@ details > summary { min-height: var(--tap); display: flex; align-items: center; 
   border-radius: var(--r-bubble) var(--r-bubble) var(--r-tail) var(--r-bubble);
   display: flex; flex-direction: column; gap: var(--s2);
 }
+/* A recorded prompt's bubble, with room at its left tail for the one pencil. */
+.bubble { position: relative; max-width: 85%; min-width: 0; }
+.turn.is-user .bubble > .turn-body { max-width: 100%; }
+.pencil {
+  position: absolute; right: 100%; bottom: 0; display: inline-flex; align-items: center; justify-content: center;
+  width: var(--tap); height: var(--tap); padding: 0; border: 0; background: none; color: var(--muted);
+}
+.pencil:active { color: var(--accent); }
+/* Where the copy ends: the compaction rule's shape, dashed, only while editing. */
+.cut { display: flex; align-items: center; gap: var(--s3); margin: 0; color: var(--text); font-size: var(--t-xs); }
+.cut::before, .cut::after { content: ""; flex: 1; border-top: var(--hairline) dashed var(--edge); }
+.turn.is-user.replaced .turn-body { background: none; box-shadow: inset 0 0 0 var(--hairline) var(--edge); }
 .turn.is-user .turn-body.bare { padding: 0; background: none; }
 .turn.is-user .turn-body:not(.bare) .attach summary { background: var(--page); }
 .turn.is-answer .turn-role { padding-right: var(--s2); }
@@ -670,6 +682,20 @@ details > summary { min-height: var(--tap); display: flex; align-items: center; 
   background: var(--plate); border: var(--hairline) solid var(--edge); border-radius: var(--r-key); color: var(--accent); font-weight: 600;
   box-shadow: 0 2px 8px var(--shadow);
 }
+/* An edit for a new session takes the reply box's place; only its text shrinks when the screen does. */
+.edit-head, .edit-acts { display: flex; align-items: center; gap: var(--s2); min-width: 0; }
+.edit-acts { flex-wrap: wrap; justify-content: flex-end; }
+.edit-source { flex: 1; min-width: 0; text-align: left; }
+.edit-source > span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.edit-notes { display: flex; flex-direction: column; gap: var(--s1); }
+.edit-note { margin: 0; padding: 0 var(--s2); color: var(--muted); font-size: var(--t-sm); overflow-wrap: anywhere; }
+.edit-note.fault { color: var(--error); }
+.dock .edit-compose textarea { min-height: var(--tap); max-height: min(var(--composer-max), calc(100dvh - var(--kb, 0px) - 320px)); }
+.edit-rows { display: flex; flex-direction: column; gap: var(--s1); }
+.edit-row { display: flex; flex-wrap: wrap; align-items: center; column-gap: var(--s2); padding: 0 var(--s2); font-size: var(--t-sm); }
+.edit-row-text { flex: 1 1 24ch; min-width: 0; margin: 0; color: var(--muted); overflow-wrap: anywhere; }
+.edit-row-acts { display: flex; flex-wrap: wrap; margin-left: auto; }
+.copy-text { width: 100%; }
 .closed { display: flex; align-items: center; gap: var(--s2); }
 .closed .grow { flex: 1; }
 
@@ -1246,6 +1272,8 @@ dialog.dragging { transition: none; }
 @media (max-width: 759px) {
   body:has(.dock textarea:focus) :is(.chat-band .readout, .preview-band .readout, .dock-bar) { display: none; }
   .dock { bottom: var(--kb, 0px); }
+  /* The raised dock must not cover the end of the page while an edit points at a prompt there. */
+  #app:has(> .dock .edit-compose) > .transcript { padding-bottom: calc(var(--kb, 0px) + var(--s4)); }
 }
 
 /* The live line sits fixed, so it adds no height at the page's end. */

@@ -3,10 +3,11 @@ import assert from "node:assert/strict";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { SessionsController } from "../src/app/controller.js";
+import { createRegistryMutator } from "../src/app/refresh-loop.js";
 import { deleteManagedSession } from "../src/app/delete-session.js";
-import { forkManagedSession, restartManagedSession, restartManagedSessionFresh } from "../src/app/session-lifecycle.js";
+import { forkManagedSession, restartManagedSession, restartManagedSessionFresh, type HistoricalForkInput, type HistoricalForkResult } from "../src/app/session-lifecycle.js";
 import { heartbeatPath } from "../src/core/paths.js";
 import { loadRegistry, updateRegistry } from "../src/core/registry.js";
 import type { ManagedSession } from "../src/core/types.js";
@@ -26,6 +27,12 @@ interface World {
   /** Runs once inside the next app call, before it: the gap between the web's own check and the app's last check. */
   beforeApp?: () => Promise<unknown>;
   log(): Promise<string>;
+  /** What reached the message fork engine, and what it does with it. */
+  edits: HistoricalForkInput[];
+  refresh(): Promise<unknown>;
+  outcome?: (input: HistoricalForkInput) => Promise<HistoricalForkResult>;
+  /** Fails the refresh that follows the next queued write. */
+  refreshFails?: boolean;
   clock: number;
   /** What a refresh sees in tmux; "missing" keeps a stopped row stopped. */
   presence: "present" | "missing";
@@ -44,7 +51,7 @@ async function withWeb(sessions: ManagedSession[], fn: (world: World) => Promise
   await writeFile(history, "{}\n", "utf8");
   const bin = await fakeBin(root, { tmux: loggingTmux(log) });
   const restore = overrideEnv({ PI_AGENT_HUB_DIR: join(root, "hub"), PATH: pathWith(bin) });
-  const world = { log: () => readFile(log, "utf8").catch(() => ""), clock: 1_000_000, presence } as World;
+  const world = { log: () => readFile(log, "utf8").catch(() => ""), clock: 1_000_000, presence, edits: [] as HistoricalForkInput[] } as World;
   const once = async (key: "beforeQueued" | "beforeApp") => { const hook = world[key]; world[key] = undefined; await hook?.(); };
   const gated = <A extends unknown[], R>(app: (...args: A) => Promise<R>) => async (...args: A) => { await once("beforeApp"); return app(...args); };
   const apps: WebApps = {
@@ -53,25 +60,24 @@ async function withWeb(sessions: ManagedSession[], fn: (world: World) => Promise
     fork: gated(forkManagedSession),
     delete: gated((id: string, expected: { piSessionId?: string }) => deleteManagedSession(id, { expected })),
     rename: async () => { throw new Error("rename is not under test"); },
+    forkFromMessage: gated(async (input: HistoricalForkInput) => { world.edits.push(input); return world.outcome ? world.outcome(input) : { status: "refused" as const, reason: "no outcome" }; }),
   };
   try {
     await updateRegistry(() => ({ version: 1, sessions: sessions.map((item) => ({ ...item, sessionFile: history })) }));
     const controller = new SessionsController(undefined, async () => world.presence);
     await controller.refresh();
-    let queue: Promise<unknown> = Promise.resolve();
-    const mutate = <T>(action: () => Promise<T>) => {
-      const run = async () => { await once("beforeQueued"); const result = await action(); await controller.refresh(); return result; };
-      const result = queue.then(run, run);
-      queue = result.catch(() => {});
-      return result;
-    };
-    const writes = webWrites({ controller, mutate, lifecycle: mutate, apps, now: () => world.clock });
+    const mutate = createRegistryMutator({
+      pause: () => once("beforeQueued"), resume() {}, render() {},
+      async refresh() { if (world.refreshFails) throw new Error("refresh failed"); await controller.refresh(); },
+    });
+    const writes = webWrites({ controller, mutate, apps, now: () => world.clock });
     const web = createWebServer({
       staticDir, sessions: () => controller.snapshot().sessions,
       loadState: async () => { throw new Error("no bridge"); }, loadConversation: async () => { throw new Error("no bridge"); },
       submitAnswer: async () => {}, sendMessage: async () => {}, touch: async () => {}, ...writes,
     });
     await new Promise<void>((done) => web.server.listen(0, "127.0.0.1", done));
+    world.refresh = () => controller.refresh();
     const base = `http://127.0.0.1:${(web.server.address() as AddressInfo).port}`;
     world.post = async (path, body) => {
       const response = await fetch(`${base}${path}`, { method: "POST", headers: { "Content-Type": "application/json", Origin: base }, body: JSON.stringify(body) });
@@ -273,5 +279,86 @@ test("the web's Archive ends failed and stopped subagents only, and its Undo sti
     assert.deepEqual(kills, ["kill-session -t =pi-agent-hub-err", "kill-session -t =pi-agent-hub-stop"]);
     assert.equal((await world.post("/api/undo", { token: archived.body.undo.token })).body.status, "accepted");
     assert.equal((await loadRegistry()).sessions.find((item) => item.id === "s1")!.bucket, undefined);
+  });
+});
+
+const SUBMISSION = "11111111-1111-4111-8111-111111111111";
+const EDIT = { piSessionId: "pi-1", instanceId: "inst-1", branchId: "b", entryId: "m1", forkToken: "a".repeat(64), submissionId: SUBMISSION, text: "Use DuckDB" };
+const ATTEMPT = { piSessionId: "pi-1", entryId: "m1", submissionId: SUBMISSION };
+const ORIGIN = { sourceId: "s1", sourcePiSessionId: "pi-1", entryId: "m1", piSessionId: "pi-fork", submissionId: SUBMISSION };
+const forkRow = (overrides: Partial<ManagedSession> = {}) => managedSession("fork-1", { title: "Fork · Notes", cwd: "/tmp/project", status: "running", piSessionId: "pi-fork", forkOrigin: ORIGIN, ...overrides });
+const addRow = (item: ManagedSession) => updateRegistry((registry) => ({ ...registry, sessions: [...registry.sessions, item] }));
+/** The live bridge a heartbeat names; the row itself stores none. */
+const beat = (instanceId: string) => writeFile(heartbeatPath("s1"), JSON.stringify({ managedSessionId: "s1", cwd: "/tmp/project", state: "waiting", updatedAt: Date.now(), stateSince: 1, piSessionId: "pi-1", interaction: { version: 1, instanceId } }), "utf8");
+
+test("an edit reaches the engine once and answers with the verified fork, though the refresh after it fails", async () => {
+  await withWeb([row()], async (world) => {
+    await mkdir(dirname(heartbeatPath("s1")), { recursive: true });
+    await beat("inst-1");
+    await world.refresh();
+    world.outcome = async () => { await addRow(forkRow()); return { status: "accepted", forkId: "fork-1" }; };
+    world.refreshFails = true;
+    const answer = await world.post("/api/sessions/s1/fork-from-message", EDIT);
+    assert.deepEqual(answer, { status: 200, body: { status: "accepted", forkId: "fork-1", forkPiSessionId: "pi-fork" } });
+    assert.deepEqual(world.edits, [{ source: { managedId: "s1", piSessionId: "pi-1", instanceId: "inst-1" }, selection: { branchId: "b", entryId: "m1", forkToken: EDIT.forkToken }, submissionId: SUBMISSION, text: "Use DuckDB" }]);
+    assert.equal(await world.log(), "");
+  });
+});
+
+test("an edit whose conversation or bridge is replaced before its turn in the queue never reaches the engine", async () => {
+  for (const change of [replace, () => beat("inst-2")]) {
+    await withWeb([row()], async (world) => {
+      await mkdir(dirname(heartbeatPath("s1")), { recursive: true });
+      await beat("inst-1");
+      await world.refresh();
+      world.beforeQueued = change;
+      const answer = await world.post("/api/sessions/s1/fork-from-message", EDIT);
+      assert.deepEqual(answer, { status: 409, body: { status: "refused", error: "Conversation changed; choose the message again", stale: true } });
+      assert.deepEqual(world.edits, []);
+    });
+  }
+});
+
+test("a lost answer finds only its own fork, still linked to its source, and the lookup changes nothing", async () => {
+  const pending = { file: "/tmp/fork.jsonl", piSessionId: "pi-fork", device: "1", inode: "2" };
+  for (const [name, rows, status] of [
+    ["saved", [forkRow()], "found"],
+    ["stopped", [forkRow({ status: "stopped" })], "found"],
+    ["reserved", [forkRow({ piSessionId: undefined, pendingFork: pending })], "pending"],
+    ["none", [], "not-confirmed"],
+    ["deleted source link", [forkRow({ forkOrigin: { ...ORIGIN, sourceId: "other" } })], "not-confirmed"],
+    ["another prompt", [forkRow({ forkOrigin: { ...ORIGIN, entryId: "m2" } })], "not-confirmed"],
+    ["another attempt", [forkRow({ forkOrigin: { ...ORIGIN, submissionId: SUBMISSION.replace("1", "2") } })], "not-confirmed"],
+    ["replaced fork", [forkRow({ piSessionId: "pi-new" })], "not-confirmed"],
+    ["ambiguous", [forkRow(), { ...forkRow(), id: "fork-2" }], "not-confirmed"],
+  ] as const) {
+    await withWeb([row({ status: "stopped" }), ...rows], async (world) => {
+      const before = JSON.stringify(await loadRegistry());
+      for (let turn = 0; turn < 2; turn += 1) {
+        const answer = await world.post("/api/sessions/s1/fork-check", ATTEMPT);
+        assert.deepEqual(answer, { status: 200, body: { status, ...(status === "found" ? { forkId: "fork-1", forkPiSessionId: "pi-fork" } : {}) } }, name);
+      }
+      assert.equal(JSON.stringify(await loadRegistry()), before);
+      assert.equal(await world.log(), "");
+    }, "missing");
+  }
+});
+
+test("a reservation is not pending for a source replaced after the last snapshot", async () => {
+  const reserved = forkRow({ piSessionId: undefined, pendingFork: { file: "/tmp/fork.jsonl", piSessionId: "pi-fork", device: "1", inode: "2" } });
+  await withWeb([row(), reserved], async (world) => {
+    await replace();
+    assert.deepEqual(await world.post("/api/sessions/s1/fork-check", ATTEMPT), { status: 200, body: { status: "not-confirmed" } });
+    assert.equal(await world.log(), "");
+  });
+});
+
+test("a fork replaced between its lookup and its opening is neither shown nor stamped", async () => {
+  await withWeb([row(), forkRow({ unopened: true })], async (world) => {
+    assert.equal((await world.post("/api/sessions/s1/fork-check", ATTEMPT)).body.status, "found");
+    world.beforeQueued = () => updateRegistry((registry) => ({ ...registry, sessions: registry.sessions.map((item) => item.id === "fork-1" ? { ...item, piSessionId: "pi-new" } : item) }));
+    assert.equal((await world.post("/api/sessions/fork-1/open", { piSessionId: "pi-fork" })).body.status, "rejected");
+    assert.equal((await loadRegistry()).sessions[1]!.unopened, true);
+    assert.equal((await world.post("/api/sessions/s1/fork-check", ATTEMPT)).body.status, "not-confirmed");
   });
 });
