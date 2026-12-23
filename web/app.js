@@ -103,6 +103,8 @@ const roomy = matchMedia("(min-width: 900px)");
 // it as `(min-width: 760px)`, since a media query cannot read a variable.
 const TABLET = 760;
 const pad = matchMedia(`(min-width: ${TABLET}px)`);
+/** The board's lanes as columns (`app.css`). */
+const columns = matchMedia("(min-width: 1200px)");
 // A hardware keyboard: Enter sends. A touch keyboard keeps Enter for a new line.
 const desk = matchMedia("(hover: hover) and (pointer: fine)");
 // Ctrl+K and Ctrl+B move the caret in a macOS text box, so Apple devices use Command.
@@ -172,11 +174,8 @@ const previewRoute = () => PREVIEW_ROUTE.exec(location.hash)?.[1];
 const childRoute = () => CHAT_ROUTE.exec(location.hash)?.[2];
 /** What the detail shows: the parent, or `parent/child`. */
 const viewKey = () => route() && (childRoute() ? `${route()}/${childRoute()}` : route());
-/** The dashboard's views as page routes: `#/board` (from the tablet step; on a phone it shows the list) and `#/usage`. */
-const pageView = () => {
-  const view = /^#\/(board|usage)$/u.exec(location.hash)?.[1];
-  return view === "board" && !pad.matches ? undefined : view;
-};
+/** The dashboard's views as page routes: `#/board` (below the tablet step it says it needs more width) and `#/usage`. */
+const pageView = () => /^#\/(board|usage)$/u.exec(location.hash)?.[1];
 const clock = () => new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 const draftKey = (session) => `${session.id}:${session.piSessionId ?? ""}`;
 const formKey = (session, request) => `${draftKey(session)}:${request.toolCallId}`;
@@ -960,7 +959,7 @@ function titleFacts(session, withStep = true, hidden = session.hiddenChildReques
   return [
     session.runningSubagents ? h("span", { class: "live mono" }, `${nerd.subagents}${session.runningSubagents}`) : undefined,
     // A request's own word takes priority over the hidden child count.
-    hidden > 0 ? h("span", { class: session.attention ? "child-asks" : "request" }, `?${hidden} child`) : undefined,
+    hidden > 0 ? h("span", { class: session.attention ? "child-asks" : "request" }, `?${hidden} helper`) : undefined,
     closure ? h("span", { class: "step" }, closure) : step && h("span", { class: `step${session.mode ? " mode" : ""}` }, step),
     dot && h("span", { class: `state-dot ${dot[0]}`, role: "img", "aria-label": dot[1], title: dot[1] }),
     // A deferred request's wake time takes the age's place, as on the dashboard.
@@ -1018,7 +1017,7 @@ function stepperNodes(stepper, form) {
  */
 const LINE_WORDS = {
   "request-ready": ["Ready", "request"], "request-question": ["Asks", "request"], "request-blocked": ["Blocked", "request"],
-  error: ["Error", "fault"], now: ["Working", "live"], stale: ["Stale"], doing: ["Doing"], sub: ["Subagent"], said: ["Said"], task: ["Task"],
+  error: ["Error", "fault"], now: ["Working", "live"], stale: ["Stale"], doing: ["Doing"], sub: ["Helper"], said: ["Said"], task: ["Task"],
 };
 /** Parents whose subagents are unfolded in the list: page memory, never stored. */
 const unfolded = new Set();
@@ -1166,7 +1165,7 @@ function rowParts(session, board, tier, preview = false) {
   // The key shows what is visible: a search can reveal children without unfolding the saved fold, and then the key
   // reads as open; a tap saves the fold the other way from what it shows.
   const expanded = shown.length > 0;
-  const disclose = () => h("button", { class: "disclose", type: "button", "aria-expanded": String(expanded), "aria-label": `${session.title}: subagents`,
+  const disclose = () => h("button", { class: "disclose", type: "button", "aria-expanded": String(expanded), "aria-label": `${session.title}: helpers`,
     "data-focus": `fold:${session.id}`, onclick: () => {
       // During a search the tap changes only this search's fold; otherwise the saved one.
       if (query) searchFolds.set(session.id, !expanded);
@@ -1400,14 +1399,14 @@ function quotaChip(limits) {
     h("span", { class: "quota-name" }, tight.account), h("span", { class: "quota-left" }, ` ${tight.stale ? "~" : ""}${tight.left}% left`));
 }
 
-/** The views the band's tabs lead to; Board needs the tablet width. */
+/** The views the band's tabs lead to; below the tablet step Board explains the width it needs. */
 const TABS = [["inbox", "Inbox"], ["board", "Board"], ["usage", "Usage"]];
 /**
  * Inbox, Board and Usage as flat text keys, the current one marked and inert. A tab goes to its own view: it never
  * toggles like `S` or `u` (`showView()`).
  */
 function viewTabs(current) {
-  return h("nav", { class: "tabs", "aria-label": "Views" }, TABS.filter(([view]) => view !== "board" || pad.matches).map(([view, label]) => view === current
+  return h("nav", { class: "tabs", "aria-label": "Views" }, TABS.map(([view, label]) => view === current
     ? h("button", { class: "tab", type: "button", "aria-current": "page", "data-view": view }, label)
     : h("button", { class: "tab", type: "button", "data-view": view, onclick: () => showView(view) }, label)));
 }
@@ -1600,7 +1599,7 @@ function syncListView(root) {
     // As the dashboard's headings: the requests of the section's subagents the reader cannot see.
     // A folded tier shows no micro rows, so every child request is hidden.
     const hidden = tier.sessions.reduce((sum, session) => sum + (folded(tier.tier) ? session.hiddenChildRequests : hiddenRequests(session)), 0);
-    const childCue = () => hidden > 0 ? h("span", { class: "tier-count request" }, `?${hidden} child`) : undefined;
+    const childCue = () => hidden > 0 ? h("span", { class: "tier-count request" }, `?${hidden} helper`) : undefined;
     if (tier.repo !== undefined) {
       // A repository's heading in the dashboard's words: its name and listed parents, how many ask, and hidden child requests.
       const asks = tier.sessions.filter((session) => session.attention).length;
@@ -2663,6 +2662,9 @@ function stepPosition(session) {
   return name ? { name, mode: Boolean(session.mode), at: session.stepAt, of: session.steps?.length } : undefined;
 }
 
+/** The readout's helper count: `Helpers 2`, or the compact `↳2` when the line is short (`drop-sub-word`). */
+const subsFace = (count) => h("span", {}, h("span", { class: "ro-sub-word" }, "Helpers "), h("span", { class: "ro-sub-glyph mono", "aria-hidden": "true" }, nerd.subagents), count);
+
 /**
  * The readout under the title: summary readings, subagents, model and a phone's Next request are sibling keys.
  * Each is its own keyed part, so a heartbeat that changes a reading never replaces the model key under a press.
@@ -2678,8 +2680,8 @@ function syncReadout(root, session, card, key, writable, asking, others) {
   sync(root, [
     ["summary", "summary", () => h("button", { class: "ro-summary", type: "button", onclick: () => toggleSummary(key) })],
     ["sub", JSON.stringify([subs, subsOpen]), subs && (() => subsOpen
-      ? h("button", { class: "ro-sub mono", type: "button", "aria-label": `${subs} running subagents`, onclick: () => openSubs(session.id) }, `${nerd.subagents}${subs}`)
-      : h("span", { class: "ro-sub mono" }, `${nerd.subagents}${subs}`))],
+      ? h("button", { class: "ro-sub", type: "button", "aria-label": `${subs} running helpers`, onclick: () => openSubs(session.id) }, subsFace(subs))
+      : h("span", { class: "ro-sub" }, subsFace(subs)))],
     modelPart(session, card, writable),
     nextRequestPart(!pad.matches && writable && others),
   ]);
@@ -2705,12 +2707,12 @@ function syncReadout(root, session, card, key, writable, asking, others) {
 }
 
 /**
- * The narrow drop order, by measure: shorten Next request, then drop the whole task reading (a
- * bare count beside the step would read as its position), the context cells, the CTX word, `↳N`, then the step
- * position, each only while the line does not fit. State, context percent and model stay; past that the step name
- * ends in an ellipsis.
+ * The narrow drop order, by measure: shorten Next request, then drop the whole task reading (a bare count beside the
+ * step would read as its position), the context cells, the CTX word and the step position; these are readings, not
+ * controls. The Helpers control gives way last: first to its compact `↳N`, then the count goes. State,
+ * context percent and model stay; past that the step name ends in an ellipsis.
  */
-const READOUT_DROPS = ["drop-next", "drop-tasks", "drop-ctx-cells", "drop-ctx-word", "drop-sub", "drop-pos"];
+const READOUT_DROPS = ["drop-next", "drop-tasks", "drop-ctx-cells", "drop-ctx-word", "drop-pos", "drop-sub-word", "drop-sub"];
 function fitReadout(root) {
   if (!root.isConnected) return;
   if (!root.hubFit) { root.hubFit = true; new ResizeObserver(() => fitReadout(root)).observe(root); }
@@ -2757,7 +2759,7 @@ function renderDetail() {
           h("span", { class: "band-name", title: session.title }, session.title), pad.matches && summaryChevron()),
         h("span", { class: "intro" }))
         : h("span", { class: "band-fill" }),
-      session && !parent && pad.matches && h("button", { class: "btn all-actions", type: "button", "data-focus": "chat-actions", onclick: () => openPalette() }, "Actions"),
+      session && !parent && h("button", { class: "btn all-actions", type: "button", "data-focus": "chat-actions", onclick: () => openPalette() }, "Actions"),
       // Synced in place: a request elsewhere never rebuilds the band under a press.
       h("span", { class: "next-slot" }),
       searchKey(),
@@ -3184,7 +3186,7 @@ function renderModels() {
 
 // ---- subagents ----
 
-const SUBS_SHEET = "Subagents";
+const SUBS_SHEET = "Helpers";
 // The list beside the readout from 760, as the model panel is; a bottom sheet on a phone.
 const subsPop = popPanel("subs-panel", SUBS_SHEET, () => { if (state.subs?.host === "pop") state.subs = undefined; });
 
@@ -3230,13 +3232,13 @@ function renderSubs() {
   };
   const title = rows().find((item) => item.id === entry.id)?.title ?? detail.data.session.title;
   sync(root, [
-    ["head", title, () => h("h2", {}, `Subagents · ${title}`)],
+    ["head", title, () => h("h2", {}, `Helpers · ${title}`)],
     ["running", JSON.stringify(running), running.length && (() => h("div", {}, h("h3", { class: "tier-head" }, "Running", h("span", { class: "tier-count" }, String(running.length))), h("ul", {}, running.map(row))))],
     ["done", JSON.stringify([done, doneOpen]), done.length && (() => h("div", {},
       h("button", { class: "tier-head", type: "button", "aria-expanded": String(doneOpen), onclick: () => { entry.done = !doneOpen; renderSubs(); } },
         "Other", h("span", { class: "tier-count" }, String(done.length)), h("span", { class: "tier-toggle" }, icon(doneOpen ? "down" : "right"))),
       doneOpen && h("ul", {}, done.map(row))))],
-    ["empty", String(children.length), !children.length && detail.data && (() => h("p", { class: "notice" }, "No subagents."))],
+    ["empty", String(children.length), !children.length && detail.data && (() => h("p", { class: "notice" }, "No helpers."))],
     ["foot", entry.host, entry.host === "sheet" && (() => closeButton())],
   ]);
 }
@@ -3476,9 +3478,9 @@ function cardBody(live, card, memo, showSubs, details, { request, thinking, quie
       // Not running: counted by their own state word, as the list and the panel say it.
       : [...new Set(card.subagents.map((child) => child.status))].map((status) => `${card.subagents.filter((child) => child.status === status).length} ${(STATUS_WORDS[status] ?? status).toLowerCase()}`).join(" · ");
     extra.push(showSubs
-      ? h("div", { class: "card-field" }, h("button", { class: "card-label sub-key", type: "button", "aria-label": `Sub, ${card.subagents.length} subagents`, onclick: showSubs }, "Sub ›"),
+      ? h("div", { class: "card-field" }, h("button", { class: "card-label sub-key", type: "button", "aria-label": `Helpers, ${card.subagents.length}`, onclick: showSubs }, "Helpers ›"),
           h("div", { class: "card-value" }, h("span", {}, value)))
-      : field("Sub", h("span", {}, value)));
+      : field("Helpers", h("span", {}, value)));
   }
   // Last, folded at rest: the dashboard's `i` facts as one muted line.
   if (details && preview) extra.push(field("Status", detailsLine(details)));
@@ -3647,7 +3649,10 @@ function openPalette({ step, actions, shown } = {}) {
   const passive = paneRequest();
   const row = openRow() ?? (passive?.evidence ? passive : undefined);
   // A step keeps the target its caller captured, never one read again from the route.
-  const entry = { shown: shown ?? (row && shownTarget(row)), passive: Boolean(passive), actions, error: undefined, text: "", at: 0, step: undefined, reason: undefined, opener: focusKeyOf(document.activeElement) };
+  // Typed text also finds the open conversation's loaded prompts, bound to the transcript shown at opening.
+  const prompts = turnsBinding();
+  const entry = { shown: shown ?? (row && shownTarget(row)), passive: Boolean(passive), actions, error: undefined, text: "", at: 0, step: undefined, reason: undefined, opener: focusKeyOf(document.activeElement),
+    prompts, promptsTitle: prompts && state.detail.data.session.title };
   state.palette = entry;
   openSheet(PALETTE, () => paletteShell(entry));
   if (step && entry.shown) enterStep(entry, step);
@@ -3790,7 +3795,7 @@ function deleteStep(entry) {
   entry.stepFocus = keep;
   return h("div", { class: "pal-step", onkeydown: stepKeys(entry) },
     h("p", { class: "pal-step-title" }, shown.title),
-    h("p", { class: "pal-step-text" }, "Delete stops this session and its subagents and forgets them in Hub. Pi conversations stay on disk."),
+    h("p", { class: "pal-step-text" }, "Delete stops this session and its helpers and forgets them in Hub. Pi conversations stay on disk."),
     h("div", { class: "sheet-foot" }, keep, remove));
 }
 
@@ -3902,7 +3907,7 @@ function paletteItems(entry) {
   const next = nextRequest();
   const go = [
     { group: "go", id: "go:next", label: "Next request", detail: next?.title, key: "]", reason: next ? undefined : route() ? "No other requests" : "No requests", run: () => { closePalette(); openNextRequest(); } },
-    { group: "go", id: "go:board", label: "Board", key: "S", reason: pad.matches ? undefined : "Needs a wider screen", run: () => openView("board") },
+    { group: "go", id: "go:board", label: "Board", key: "S", run: () => openView("board") },
     { group: "go", id: "go:usage", label: "Usage", key: "u", run: () => openView("usage") },
     { group: "go", id: "go:help", label: "Help", key: "?", run: openHelp },
   ].filter((item) => hit(item.label, item.detail));
@@ -3921,7 +3926,7 @@ function paletteItems(entry) {
   if ((later || laterOn) && hit("Later")) filters.push({ group: "filter", id: "f:later", label: `Later · ${later}`, on: laterOn, run: () => { toggleFilter({ kind: "later", value: "" }); renderPalette(); } });
   if (hit(REPO_GROUPING)) filters.push({ group: "filter", id: "f:repo", label: REPO_GROUPING, key: "v", on: state.byRepo, run: toggleRepo });
   const typed = entry.text.trim();
-  if (typed) filters.unshift({ group: "filter", id: "f:text", label: `Search for “${typed}”`, run: () => {
+  if (typed) filters.unshift({ group: "filter", id: "f:text", label: `Filter sessions by “${typed}”`, run: () => {
     if (!state.filters.some((applied) => sameFilter(applied, { kind: "text", value: typed }))) toggleFilter({ kind: "text", value: typed });
     entry.text = "";
     entry.input.value = "";
@@ -3931,7 +3936,10 @@ function paletteItems(entry) {
   const sessions = query ? rows().filter((row) => matches(row, query)).map((row) => ({
     group: "sessions", id: `s:${row.id}`, label: row.title, detail: row.group, session: row, run: () => { closePalette(); openPreview(row.id); },
   })) : [];
-  return query ? [...sessions, ...actions, ...go, ...filters] : [...actions, ...go, ...filters];
+  // Listed just above the filters, so they take Enter only when no session, action or Go entry matches; not before the
+  // open session's actions are known, so a matching action never loses Enter to a prompt while they load.
+  const prompts = query && (!entry.shown || entry.actions || entry.error) ? turnItems({ turns: entry.prompts }, hit).filter((item) => item.turn).map((item) => ({ ...item, group: "prompts" })) : [];
+  return query ? [...sessions, ...actions, ...go, ...prompts, ...filters] : [...actions, ...go, ...filters];
 }
 
 /** Re-rendered on every page render while open: the open session's lifecycle or a new request can change an entry. */
@@ -3976,7 +3984,7 @@ function renderPalette() {
     entry.chips.replaceChildren(...entry.step ? [] : filterChips(() => entry.input.focus()));
     const heading = (text) => h("p", { class: "label pal-head", role: "presentation" }, text);
     const nodes = [];
-    const headings = { step: STEP_HEADINGS[entry.step], actions: entry.shown?.title, go: "Go", filter: "Filter", sessions: "Sessions" };
+    const headings = { step: STEP_HEADINGS[entry.step], actions: entry.shown?.title, go: "Go", prompts: `Your prompts in ${entry.promptsTitle}`, filter: "Filter", sessions: "Sessions" };
     let group;
     if (entry.shown && !entry.step && !entry.text.trim() && !entry.actions) {
       nodes.push(heading(entry.shown.title), h("p", { class: entry.error ? "pal-note receipt rejected" : "pal-note notice" }, entry.error ? `Actions unavailable · ${entry.error}` : "Loading actions…"));
@@ -3998,7 +4006,7 @@ function renderPalette() {
         item.on && h("span", { class: "pal-on" }, nerd.ready, h("span", { class: "sr" }, " applied")),
         item.reason ? h("span", { class: "pal-why" }, item.reason) : item.key && h("kbd", { class: "pal-key" }, item.key)));
     });
-    if (entry.step === "archive") nodes.push(h("p", { class: "pal-note" }, "Ends failed and stopped subagents; Pi and running ones keep going."));
+    if (entry.step === "archive") nodes.push(h("p", { class: "pal-note" }, "Ends failed and stopped helpers; Pi and running ones keep going."));
     if (entry.step === "later") nodes.push(h("p", { class: "pal-note" }, "Hides this request until then; it stays unread. A new request shows at once."));
     if (entry.step === "turns" && !turnsCurrent(entry.turns)) nodes.push(h("p", { class: "pal-note notice" }, "Conversation changed · Open Jump to turn again"));
     else if (entry.step === "turns" && !items.some((item) => item.turn)) nodes.splice(1, 0, h("p", { class: "pal-note notice" }, entry.text.trim() ? "No matching prompts loaded" : "No prompts loaded"));
@@ -4028,7 +4036,6 @@ function openView(view) {
   // A write in flight holds its conversation, as the direct keys do: its answer may open another screen.
   if (route() && (keyBusy || state.pending.has(route()))) return;
   if (pageView() === view) { closeView(); return; }
-  if (view === "board" && !pad.matches) { showStatus("Board · Needs a wider screen"); return; }
   if (!pageView()) {
     // Tied to the history entry the view was opened from, so only a return to that entry restores it.
     const token = `${Date.now()}:${Math.random()}`;
@@ -4037,7 +4044,6 @@ function openView(view) {
   }
   if (state.palette) closePalette();
   // The entry records whether the list sits right behind it, so the Inbox tab can step back to it.
-  // Only the list's own URL counts: a narrow `#/board` link also shows the list, but Back would return to the board.
   const fromInbox = location.hash === "" || location.hash === "#/" || location.hash === "#";
   history.pushState({ view: true, ...(fromInbox ? { fromInbox: true } : {}) }, "", `#/${view}`);
   onRoute();
@@ -4060,7 +4066,6 @@ function showView(view) {
     onRoute();
     return;
   }
-  if (view === "board" && !pad.matches) return;
   // The replaced entry keeps its origin, so Back and the Inbox tab still lead where the first view came from.
   history.replaceState(history.state, "", `#/${view}`);
   onRoute();
@@ -4085,8 +4090,15 @@ function renderView(view) {
   if (view === "board") {
     const filters = state.filters.map(filterLabel);
     sync(app, [["band", JSON.stringify([state.stale, view, filters]), () => viewBand("board", filtering() && h("span", { class: "filter-chips board-chips", role: "group", "aria-label": "Filters" }, filterChips(undefined, { grouping: false })))],
-      ["board", JSON.stringify([state.snapshot?.board ?? null, rows(), filters]), () => boardView()]]);
-    fitRows(app.hubParts.get("board").el);
+      // Below the tablet step only the width message: no cards are built or fitted, and rotation swaps them.
+      ["board", pad.matches ? JSON.stringify([state.snapshot?.board ?? null, rows(), filters]) : "narrow", () => pad.matches ? boardView()
+        : h("main", { class: "board narrow" }, h("p", { class: "empty" }, "The board needs more width. Rotate or use a wider screen."))]]);
+    if (pad.matches) {
+      const board = app.hubParts.get("board").el;
+      fitRows(board);
+      fitLanes(board);
+      if (!board.hubLanes) { board.hubLanes = true; new ResizeObserver(() => fitLanes(board)).observe(board); }
+    }
   } else {
     const entry = state.usage;
     const chart = app.querySelector(".usage-bars input");
@@ -4115,14 +4127,23 @@ function boardView() {
     // A heading in sentence case: the producer's step name with its first letter raised; the synthetic lane by its key.
     const title = lane.key === "other-active" ? "Other active" : titleCase(lane.title);
     return h("section", { class: `lane${cards.length ? "" : " empty-lane"}`, "aria-label": title },
-      // Columns name the step; stacked lanes keep its short, with the name for the pointer and assistive tech.
+      // The step's name; a stacked lane too narrow for it keeps its short, with the name for the pointer and assistive tech.
       h("h2", { class: "lane-head" }, lane.short && h("span", { class: "lane-name mono", title, "aria-label": title }, lane.short),
-        h("span", { class: `lane-title${lane.short ? " has-short" : ""}` }, title), " ", h("span", { class: "tier-count" }, count)),
+        h("span", { class: "lane-title" }, title), " ", h("span", { class: "tier-count" }, count)),
       [...groups].map(([group, items]) => [
         group ? h("p", { class: "gsub" }, glyphIcon(nerdIcons.group), group) : undefined,
         h("ul", {}, items.map((card) => listRow(card, lane.key === "other-active" ? "unnamed" : true))),
       ]));
   }));
+}
+
+/** Stacked lanes (760 to 1199) show the step's full name when it fits on the heading, else its short code. */
+function fitLanes(board) {
+  const heads = [...board.querySelectorAll(".lane-head:has(> .lane-name)")];
+  for (const head of heads) head.classList.remove("use-short");
+  if (columns.matches) return;
+  const long = heads.filter((head) => { const title = head.querySelector(".lane-title"); return title.scrollWidth > title.clientWidth; });
+  for (const head of long) head.classList.add("use-short");
 }
 
 /** The period keys in the band: they change Spend, Models and Projects, never Limits. */
@@ -4354,7 +4375,7 @@ function syncPreview(root, session, data, { passive = false, error } = {}) {
   sync(header.querySelector(".next-slot"), pad.matches ? [nextRequest] : []);
   sync(readout, [
     ["state", [stateTone(session), stateWord(session)], !asking && (() => stateSegment(session))],
-    ["sub", subs, subs && (() => h("span", { class: "ro-sub" }, `${subs} ${subs === 1 ? "worker" : "workers"} active`))],
+    ["sub", subs, subs && (() => h("span", { class: "ro-sub" }, `${subs} ${subs === 1 ? "helper" : "helpers"} active`))],
     modelPart(session, card, true),
     ...(!pad.matches ? [nextRequest] : []),
   ]);
@@ -4778,7 +4799,7 @@ const HELP = "Help";
 function helpSheet() {
   const groups = desk.matches ? [
     ["Find", [
-      [[`${MOD}K`, ":", "/"], "All actions: sessions, actions and filters"],
+      [[`${MOD}K`, ":", "/"], "All actions: sessions, actions, filters and, in a conversation, your prompts"],
       [["j", "k"], "Next or previous session"],
       [["]"], "Next request"],
       [["J", "K"], "Next or previous prompt in the conversation"],
@@ -4793,7 +4814,7 @@ function helpSheet() {
       [["i"], "Session summary"],
       [[], "Stop turn: Stop in the reply box, with the agent working and the box empty"],
       [[], "Compact: in the summary, or All actions"],
-      [[], `Open a subagent: ${nerd.subagents}N below the title, Sub in the summary, or its row in the list`],
+      [[], "Open a helper: Helpers below the title or in the summary, or its row in the list"],
       [[], "Model and effort: the model below the title"],
       [["a"], "Mark the request read"],
       [["A"], "Archive…"],
@@ -4819,7 +4840,7 @@ function helpSheet() {
       [["Esc"], "Leave the field, then the question"],
     ]],
     ["Views", [
-      pad.matches && [["S"], "Workflow board"],
+      [["S"], "Workflow board"],
       [["u"], "Usage"],
       [["v"], "Group the list by repo"],
       [["Esc"], "Close the board or usage"],
@@ -4840,6 +4861,7 @@ function helpSheet() {
   ] : [
     ["Find", [
       ["Search", "All actions: sessions, actions and filters"],
+      ["Search, then a word from your prompt", "Go to that prompt in the open conversation"],
       ["Search, then Jump to turn", "Go to one of your prompts, or back to the latest message"],
       [pad.matches ? "?N › beside the title" : "Next request below the list", "Next request"],
       ["A count at the top, such as 4 for you", "Jump to that section"],
@@ -4847,7 +4869,7 @@ function helpSheet() {
     ]],
     ["Session", [
       ["The title or the status below it", "Session summary"],
-      [`${nerd.subagents}N below the title, or Sub in the summary`, "Open a subagent"],
+      ["Helpers below the title or in the summary", "Open a helper"],
       ["The model below the title", "Model and effort"],
       ["Review diff or Open site", "Inspect handoff evidence without marking it read"],
       ["Mark read", "Clear the request shown"],
@@ -4864,7 +4886,7 @@ function helpSheet() {
     ["Views", [
       ["The percentage left above the list", "Usage"],
       ["Usage above the list", "Check limits and spending"],
-      pad.matches && ["Board above the list", "See sessions by workflow step"],
+      ["Board above the list", "See sessions by workflow step; it needs a tablet width or wider"],
     ]],
     ["Reply", [
       ["A workflow step", "Fill the box with that step"],
@@ -5087,15 +5109,34 @@ window.addEventListener("hashchange", onRoute);
 roomy.addEventListener("change", () => render());
 pad.addEventListener("change", () => render());
 
-/** The first message on screen and its offset under the band, so a reflow keeps the reader's place. */
+/**
+ * The reader's place, so a reflow keeps it: the first block below the band and its offset under it. When that block
+ * starts in the lower half of the reading space, the reader is inside the block the band cuts through (a tall note):
+ * then that block and how far into it the band sits (`ratio`).
+ */
 function readingAnchor() {
   // Recorded whether or not the reader follows: the page's scroll handler updates `following` after this one runs.
   if (!state.chat) return undefined;
   const band = readingTop();
-  // The first block below sticky controls, at paragraph level inside a long message.
-  const blocks = app.querySelectorAll(".transcript > .turn .turn-body > *, .transcript > .turn .md > *, .transcript > .turn");
-  const el = [...blocks].find((block) => block.getBoundingClientRect().top >= band);
-  return el && { el, offset: el.getBoundingClientRect().top - band };
+  // Paragraph level inside a long message: a turn counts only when it holds no such block.
+  const blocks = [...app.querySelectorAll(".transcript > .turn .turn-body > *, .transcript > .turn .md > *, .transcript > .turn:not(:has(.turn-body > *, .md > *))")];
+  const el = blocks.find((block) => block.getBoundingClientRect().top >= band);
+  const room = (app.hubParts?.get("dock")?.el.getBoundingClientRect().top ?? innerHeight) - band;
+  const offset = el ? el.getBoundingClientRect().top - band : Infinity;
+  const inside = offset > room / 2 && blocks.find((block) => { const box = block.getBoundingClientRect(); return box.top < band && box.bottom > band; });
+  if (inside) { const box = inside.getBoundingClientRect(); return { el: inside, ratio: (band - box.top) / box.height }; }
+  return el && { el, offset };
+}
+/** Where a block's first line of text ends on screen; the block's own bottom when it holds no text. */
+function firstLineBottom(el) {
+  const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT, { acceptNode: (node) => node.data.trim() ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP });
+  const text = walker.nextNode();
+  if (!text) return el.getBoundingClientRect().bottom;
+  const range = document.createRange();
+  const at = text.data.search(/\S/u);
+  range.setStart(text, at);
+  range.setEnd(text, at + 1);
+  return range.getClientRects()[0]?.bottom ?? el.getBoundingClientRect().bottom;
 }
 let anchor;
 const stage = document.getElementById("stage");
@@ -5111,7 +5152,15 @@ new ResizeObserver(() => {
   if (!kept?.el.isConnected) return;
   // The band can change height too, so place the message under it.
   restoring = true;
-  window.scrollBy(0, kept.el.getBoundingClientRect().top - readingTop() - kept.offset);
+  const box = kept.el.getBoundingClientRect();
+  // Inside a tall note the band keeps the same part of the note.
+  if (kept.ratio !== undefined) window.scrollBy(0, box.top + kept.ratio * box.height - readingTop());
+  else {
+    window.scrollBy(0, box.top - readingTop() - kept.offset);
+    // A shorter reading space (a rotated phone) can leave that first line behind the reply box: it goes under the band.
+    const dock = app.hubParts?.get("dock")?.el;
+    if (dock && firstLineBottom(kept.el) > dock.getBoundingClientRect().top) window.scrollBy(0, kept.el.getBoundingClientRect().top - readingLine());
+  }
   requestAnimationFrame(() => { restoring = false; anchor = readingAnchor(); });
 }).observe(stage);
 window.addEventListener("scroll", () => { if (!restoring) anchor = readingAnchor(); }, { passive: true });

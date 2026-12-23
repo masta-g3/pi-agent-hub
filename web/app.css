@@ -168,7 +168,9 @@ kbd {
   color: var(--muted); font-size: var(--t-md); transition: color var(--d-hover) var(--ease);
 }
 .tab[aria-current="page"], :is(.level, .period)[aria-pressed="true"] { color: var(--accent); font-weight: 700; cursor: default; }
-@media (min-width: 760px) { .tab { font-size: var(--small); padding-inline: var(--s2); } }
+/* Three tabs, Search, the connection and Close share a phone's band row, so tabs keep the tablet's inline padding. */
+.tab { padding-inline: var(--s2); }
+@media (min-width: 760px) { .tab { font-size: var(--small); } }
 /* The quota: a muted reading at the end of the fleet line, still a key to Usage; low, its number in warning. */
 .quota {
   /* Sized for the percent reading alone, so the account's name shortens before the reading wraps under the counts. */
@@ -228,6 +230,11 @@ kbd {
   .band-row:has(> .tabs) { flex-wrap: wrap; }
   .band-row > .tabs { order: 9; flex: 1 0 100%; margin: calc(var(--s2) * -1) 0 0 calc(var(--s2) * -1); }
 }
+/* Board and Usage also hold Close, so their tabs move under the keys a little earlier. */
+@container stage (width < 24rem) {
+  .view-band .band-row:has(> .tabs) { flex-wrap: wrap; }
+  .view-band .band-row > .tabs { order: 9; flex: 1 0 100%; margin: calc(var(--s2) * -1) 0 0 calc(var(--s2) * -1); }
+}
 
 /* Only a conversation makes the title and readings summary keys. */
 .chat-band, .preview-band { background: var(--paper); padding-block: calc(var(--safe-t) + var(--s2)) 0; }
@@ -244,6 +251,8 @@ kbd {
 .intro, .preview-identity { color: var(--muted); font-size: var(--t-xs); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chat-band .all-actions { color: var(--muted); padding-inline: var(--s2); border: 0; font-weight: 400; }
 .band-id[aria-expanded=true] + .all-actions { display: none; }
+/* A narrow or enlarged phone keeps the title readable: Actions stays in the summary and Search. */
+@container stage (width < 22.5rem) { .chat-band .all-actions { display: none; } }
 .band-id[aria-expanded=true] .ro-chev { transform: rotate(180deg); }
 .band-name-row { display: flex; align-items: center; gap: var(--s1); min-width: 0; }
 .band-name-row .band-name { flex: 0 1 auto; }
@@ -295,6 +304,9 @@ kbd {
 .readout.measure .ro-summary, .readout.measure .ro-step { flex-shrink: 0; }
 .readout.drop-tasks .ro-tasks, .readout.drop-ctx-cells .ro-ctx-cells, .readout.drop-ctx-word .ro-ctx .ro-label,
 .readout.drop-sub .ro-sub, .readout.drop-pos .ro-pos { display: none; }
+/* The helper count names itself; a short line keeps the compact glyph form. */
+.ro-sub-glyph, .readout.drop-sub-word .ro-sub-word { display: none; }
+.readout.drop-sub-word .ro-sub-glyph { display: inline; }
 /* With enlarged text, let the model take another line after all optional readings have dropped. */
 @container stage (width < 16rem) {
   .readout:not(.measure) { flex-wrap: wrap; row-gap: 0; }
@@ -1062,7 +1074,12 @@ body.split .preview-body > details > summary { font-size: var(--t-md); }
 }
 .lane-head::after { content: ""; flex: 1; border-top: var(--hairline) solid var(--rule); }
 .empty-lane .lane-head { color: var(--muted); }
-.lane-title.has-short { display: none; }
+/* Stacked lanes name the step in full; the short code only when the name would not fit (`fitLanes()`). */
+.lane-name, .lane-head.use-short .lane-title { display: none; }
+.lane-head.use-short .lane-name { display: inline; }
+.lane-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Below the tablet step the board page holds only its width message. */
+.board.narrow .empty { text-align: center; }
 /* A board card's recap keeps a readable width: the meter moves under it in a narrow lane rather than squeezing it. */
 .status-line.board-line { flex-wrap: wrap; row-gap: 2px; }
 .status-line.board-line > .row-value { flex: 1 1 12ch; }
@@ -1083,13 +1100,10 @@ body.split .preview-body > details > summary { font-size: var(--t-md); }
   .lane:not(.empty-lane) { min-width: 180px; }
   /* An empty lane is a position in the pipeline: it keeps a readable heading at half the width and flex; a long step name ends in an ellipsis. */
   .lane.empty-lane { min-width: 90px; flex-grow: 0.5; }
-  .lane-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .lane-head { padding: 0 var(--s3); border-bottom: var(--hairline) solid var(--rule); }
   .lane-head::after { display: none; }
   .lane-head .tier-count { margin-left: auto; }
   .board .board-rail { display: none; }
-  .board .lane-name { display: none; }
-  .board .lane-title.has-short { display: inline; }
 }
 
 /* Usage: one scrolling column. Numbers are tabular; data has no borders. */
