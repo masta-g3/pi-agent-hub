@@ -3057,7 +3057,7 @@
   plan_file: agent-work/history/20261221_mobile-supervision-006_snooze_controls.md
   completed_at: '2026-12-21'
 - id: web-polish-001
-  status: pending
+  status: done
   title: Static UI study
   subtitle: Ranked visual gaps with approved mockups
   description: Compare every web screen with top commercial apps, name the causes
@@ -3069,7 +3069,8 @@
   - web-polish-005
   references:
   - agent-work/plans/web-polish-000.md
-  plan_file: agent-work/plans/web-polish-001.md
+  plan_file: agent-work/history/20261222_web-polish-001_static_ui_study.md
+  completed_at: '2026-12-22'
 - id: web-polish-002
   status: pending
   title: Flow study

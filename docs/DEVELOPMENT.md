@@ -139,6 +139,10 @@ The checks above use a scripted fleet. To test the page on real Pi sessions, as 
 6. To confirm fixes, give testers one check per fix with the exact text to quote, not the whole story list.
 7. Teardown: `tmux kill-server` with `TMUX_TMPDIR=$T/sock`, stop the web server by its pid, remove the credential links, then `$T`. Check that no process names `$T`, no row in your own registry names `$T`, your `settings.json` hash is unchanged, and your tmux server lists the same sessions as before.
 
+### Comparing design options
+
+When a study offers independent choices, preview the recommended combination on the existing page before implementation. Compare it with the original scene on phone and desktop. Isolated crops can hide a crowded header or a reply box that covers an action. For the build, read sizes, spacing and colours from the browser’s computed styles in that preview, not just the mock stylesheet.
+
 ### Blind A/B screenshot judging
 
 To learn whether a change to the page reads better, show fresh judges matched screenshots from before and after, without telling them which is which. `agent-work/tickets/web-parity-007/` holds a worked example: `ab-driver.mjs` (fixture and states), `ab-key.json`, the answers and `ansi2png.mjs`.
