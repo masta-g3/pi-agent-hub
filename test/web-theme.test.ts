@@ -14,18 +14,17 @@ const contrast = (a: string, b: string) => { const [hi, lo] = [lum(a), lum(b)].s
 /** Every pair the page draws, at the ratio it needs. */
 function assertReadable(palette: WebPalette, name: string): void {
   const t = palette.tokens;
-  for (const surface of ["--page", "--band", "--plate", "--lcd"]) {
+  for (const surface of ["--page", "--band", "--plate"]) {
     for (const ink of ["--text", "--muted", "--accent", "--success", "--warning", "--error"]) {
       assert.ok(contrast(t[ink]!, t[surface]!) >= 4.5, `${name}: ${ink} on ${surface} is ${contrast(t[ink]!, t[surface]!).toFixed(2)}`);
     }
   }
   for (const surface of ["--page", "--band", "--plate"]) assert.ok(contrast(t["--edge"]!, t[surface]!) >= 3, `${name}: --edge on ${surface} is ${contrast(t["--edge"]!, t[surface]!).toFixed(2)}`);
-  assert.ok(contrast(t["--text"]!, t["--you-wash"]!) >= 4.5, `${name}: text on the user bubble`);
+  assert.equal(t["--you-wash"], undefined);
   assert.ok(contrast(t["--on-accent"]!, t["--accent"]!) >= 4.5, `${name}: on-accent on accent`);
   assert.ok(contrast(t["--band"]!, t["--page"]!) >= 1.05 && contrast(t["--plate"]!, t["--band"]!) >= 1.05, `${name}: three surface steps`);
-  assert.equal(t["--lcd-text"], t["--text"]);
-  // The readout is the one recessed surface: darker than the page, the band and the plate, whichever way a theme steps them.
-  for (const surface of ["--page", "--band", "--plate"]) assert.ok(lum(t["--lcd"]!) < lum(t[surface]!), `${name}: the readout is darker than ${surface}`);
+  assert.equal(t["--lcd"], undefined);
+  assert.equal(t["--lcd-text"], undefined);
 }
 
 const CITRUS_DARK = {
@@ -78,6 +77,8 @@ for (const theme of [
   test(`${theme.name}: weak inks keep their hue and most of their chroma when made readable`, () => {
     const palette = webTheme(theme)!;
     assertReadable(palette, theme.name);
+    // Keep the same contrast reference even though the recessed surface is no longer drawn.
+    if (theme.name === "catppuccin-latte") assert.equal(palette.tokens["--accent"], "#014ddb");
     for (const ink of ["accent", "success", "warning", "error"] as const) {
       const source = colorToOklch(parseColor(theme.colors[ink]));
       const adjusted = colorToOklch(parseColor(palette.tokens[`--${ink}`]!));
@@ -131,7 +132,7 @@ test("a value the parser rejects, a missing required colour, or no surface at al
 });
 
 test("a theme no adjustment can make readable gives no palette at all, and the adjustment ends", () => {
-  // This grey sits between the two: white text is 4.48:1 on the page, and black text falls under 4.5:1 on the recessed readout.
+  // This grey sits between the two: white text is 4.48:1 on the page, and black text falls under 4.5:1 on the recessed contrast reference.
   const grey = { colors: { accent: "#777777", border: "#777777", success: "#777777", error: "#777777", warning: "#777777", muted: "#777777", selectedBg: "#7c7c7c", userMessageBg: "#777777", toolPendingBg: "#7c7c7c" }, export: { pageBg: "#777777", cardBg: "#777777" } };
   assert.equal(webTheme(grey), undefined);
 });

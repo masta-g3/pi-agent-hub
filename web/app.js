@@ -1178,13 +1178,12 @@ function rowParts(session, board, tier, preview = false) {
   const more = treeOpen && session.moreChildren ? session.moreChildren : 0;
   const micro = !board && (shown.length || more) ? () => h("li", { class: "micro-host" }, h("ul", { class: "micro-list" }, shown.map((child) => microRow(session, child)),
     more ? h("li", {}, h("button", { class: "micro more", type: "button", onclick: () => openAllSubs(session.id) }, `+ ${more} more`)) : undefined)) : undefined;
-  const plate = attention || fault;
   // The micro rows have their own part, so a child's update leaves the parent's row as it is.
   const { children: _children, ...own } = session;
   // A receipt carried onto the next request's screen shows there, not twice.
-  const receipt = plate && state.carried?.from !== session.id ? state.receipts.get(session.id) : undefined;
+  const receipt = (attention || fault) && state.carried?.from !== session.id ? state.receipts.get(session.id) : undefined;
   return {
-    className: `row${plate ? " plate" : ""}${fault && !attention ? " fault" : ""}${attention?.kind === "ready" ? " ready" : ""}`,
+    className: attention?.kind === "ready" ? "row ready" : "row",
     parts: [
       ["disclose", JSON.stringify([session.title, expanded, query]), children.length > 0 && disclose],
       ["main", JSON.stringify([own, open, preview, board, showGroup, underNew, compact, hidden, expanded]), main],
@@ -1420,7 +1419,8 @@ function viewTabs(current) {
  */
 const glyphIcon = (glyph) => h("span", { class: "icon", "aria-hidden": "true", "data-icon": glyph });
 const icon = (name) => glyphIcon(webIcons[name]);
-const brand = () => [glyphIcon(nerdIcons.brand), "Hub"];
+const brand = (view) => h("h1", { class: "band-title brand" }, glyphIcon(nerdIcons.brand), "Hub",
+  view && h("span", { class: "sr" }, ` · ${VIEW_TITLES[view]}`));
 
 /** Only where the list can sit beside the session. */
 function sideToggle() {
@@ -1569,7 +1569,7 @@ function syncListView(root) {
   const snapshot = state.snapshot;
   const band = h("header", { class: "band list-band" },
     h("div", { class: "band-row" },
-      h("h1", { class: "band-title brand" }, brand()),
+      brand(),
       viewTabs("inbox"),
       h("span", { class: "band-fill" }),
       sideToggle(),
@@ -3153,7 +3153,7 @@ function renderModels() {
     ["all", String(Boolean(data && !entry.all && data.models.length > MODEL_SHORT)), data && !entry.all && data.models.length > MODEL_SHORT && (() => h("button", { class: "model-option model-all", type: "button",
       onclick: () => { entry.all = true; renderModels(); root.querySelector(".model-filter")?.focus(); } }, h("span", { class: "model-dot", "aria-hidden": "true" }), "All models…"))],
     ["effort", JSON.stringify(chosen?.levels ?? null), chosen && (() => h("div", { class: "levels", role: "group", "aria-label": "Thinking" }, chosen.levels.map((name) =>
-      h("button", { class: "btn level", type: "button", "data-level": name, "aria-label": name, title: name, onclick: () => { entry.thinking = name; renderModels(); } }, LEVEL_FACES[name] ?? name))))],
+      h("button", { class: "level", type: "button", "data-level": name, "aria-label": name, title: name, onclick: () => { entry.thinking = name; renderModels(); } }, LEVEL_FACES[name] ?? name))))],
     ["receipt", JSON.stringify(entry.sent ? state.receipts.get(entry.id) ?? null : null), entry.sent && state.receipts.has(entry.id) && (() => receiptLine(entry.id))],
     ["foot", String(busy), data && (() => h("div", { class: "model-foot" },
       h("span", { class: "model-note" }, busy ? "For the rest of this run" : "From the next turn"),
@@ -3791,7 +3791,7 @@ function deleteStep(entry) {
   return h("div", { class: "pal-step", onkeydown: stepKeys(entry) },
     h("p", { class: "pal-step-title" }, shown.title),
     h("p", { class: "pal-step-text" }, "Delete stops this session and its subagents and forgets them in Hub. Pi conversations stay on disk."),
-    h("div", { class: "pal-step-keys" }, keep, remove));
+    h("div", { class: "sheet-foot" }, keep, remove));
 }
 
 /** One text field in the palette's body: Enter submits it, Esc returns to the list. Move group lists the fleet's groups under it. */
@@ -3825,10 +3825,10 @@ function textStep(entry, step) {
     // The step's heading names it; the field carries its own name for assistive technology.
     input,
     step === "group" && h("p", { class: "pal-step-now muted" }, `Now in ${shown.group || "default"}`),
-    choices.length ? h("div", { class: "pal-choices", role: "group", "aria-label": "Groups" }, choices.map((name) => h("button", { class: "chip", type: "button",
+    choices.length ? h("div", { class: "pal-choices", role: "group", "aria-label": "Groups" }, choices.map((name) => h("button", { class: "link-btn", type: "button",
       onpointerdown: (event) => event.preventDefault(),
       onclick: () => { input.value = name; submit.disabled = !ready(); input.focus(); } }, name))) : undefined,
-    h("div", { class: "pal-step-keys" }, h("button", { class: "btn quiet", type: "button", onclick: () => leaveStep(entry) }, "Cancel"), submit));
+    h("div", { class: "sheet-foot" }, h("button", { class: "btn quiet", type: "button", onclick: () => leaveStep(entry) }, "Cancel"), submit));
 }
 
 /**
@@ -4074,18 +4074,11 @@ function closeView() {
   onRoute();
 }
 
-/** A view's band, as the mockups draw it: Usage steps back and keeps its period keys; the board closes. */
 function viewBand(view, extra) {
-  const close = (face) => h("button", { class: `view-close${face === "back" ? " back" : " icon-btn"}`, type: "button", "aria-label": `Close ${view}`, title: "Close (Esc)", onclick: closeView }, icon(face));
   return h("header", { class: "band view-band" }, h("div", { class: "band-row" },
-    view === "usage" && close("back"),
-    // The tabs name the view; the heading names the app, as the list's band does.
-    h("h1", { class: "band-name brand" }, brand(), h("span", { class: "sr" }, ` · ${VIEW_TITLES[view]}`)),
-    viewTabs(view),
-    extra,
-    searchKey(),
-    connection(true),
-    view === "board" && close("close")), staleBanner());
+    brand(view), viewTabs(view), extra, searchKey(), connection(true),
+    h("button", { class: "view-close icon-btn", type: "button", "aria-label": `Close ${view}`, title: "Close (Esc)", onclick: closeView },
+      icon(view === "usage" ? "back" : "close"))), staleBanner());
 }
 
 function renderView(view) {
@@ -4134,7 +4127,7 @@ function boardView() {
 
 /** The period keys in the band: they change Spend, Models and Projects, never Limits. */
 function periodKeys(entry) {
-  return h("span", { class: "periods", role: "group", "aria-label": "Period" }, USAGE_PERIODS.map(([period, label]) => h("button", { class: "chip period", type: "button",
+  return h("span", { class: "periods", role: "group", "aria-label": "Period" }, USAGE_PERIODS.map(([period, label]) => h("button", { class: "period", type: "button",
     "aria-pressed": String(entry.period === period), onclick: () => { if (entry.period !== period) { entry.period = period; if (state.readFail?.id === "usage") state.readFail = undefined; render(false); void loadUsage(); } } }, label)));
 }
 
@@ -4761,7 +4754,7 @@ function openSheet(name, build) {
   return () => token === sheetToken && settings.open;
 }
 
-const closeButton = () => h("button", { class: "btn quiet", type: "button", onclick: () => leaveSheet() }, "Close");
+const closeButton = (label = "Close") => h("button", { class: "btn quiet", type: "button", onclick: () => leaveSheet() }, label);
 
 const HELP = "Help";
 /**
@@ -4786,8 +4779,8 @@ function helpSheet() {
       [["i"], "Session summary"],
       [[], "Stop turn: Stop in the reply box, with the agent working and the box empty"],
       [[], "Compact: in the summary, or All actions"],
-      [[], `Open a subagent: ${nerd.subagents}N on the readout, Sub in the summary, or its row in the list`],
-      [[], "Model and effort: the model on the readout"],
+      [[], `Open a subagent: ${nerd.subagents}N below the title, Sub in the summary, or its row in the list`],
+      [[], "Model and effort: the model below the title"],
       [["a"], "Mark the request read"],
       [["A"], "Archive…"],
       [["B"], "Backlog"],
@@ -4834,14 +4827,14 @@ function helpSheet() {
     ["Find", [
       ["Search", "All actions: sessions, actions and filters"],
       ["Search, then Jump to turn", "Go to one of your prompts, or back to the latest message"],
-      [pad.matches ? "?N › in the title bar" : "Next request at the bottom", "Next request"],
-      ["A count in the band, such as 4 need you", "Jump to that tier"],
+      [pad.matches ? "?N › beside the title" : "Next request below the list", "Next request"],
+      ["A count at the top, such as 4 for you", "Jump to that section"],
       ["New session", "Start a session in a known repository"],
     ]],
     ["Session", [
-      ["The title or the readout", "Session summary"],
-      [`${nerd.subagents}N on the readout, or Sub in the summary`, "Open a subagent"],
-      ["The model on the readout", "Model and effort"],
+      ["The title or the status below it", "Session summary"],
+      [`${nerd.subagents}N below the title, or Sub in the summary`, "Open a subagent"],
+      ["The model below the title", "Model and effort"],
       ["Review diff or Open site", "Inspect handoff evidence without marking it read"],
       ["Mark read", "Clear the request shown"],
       ["Stop in the reply box", "Stop turn, while the agent works and the box is empty"],
@@ -4855,11 +4848,12 @@ function helpSheet() {
       ["Add a note", "A note for the agent; never an answer"],
     ]],
     ["Views", [
-      ["The quota in the title bar", "Usage"],
-      ["Search, then Board or Usage", "The workflow board (from 760 wide) or usage"],
+      ["The percentage left above the list", "Usage"],
+      ["Usage above the list", "Check limits and spending"],
+      pad.matches && ["Board above the list", "See sessions by workflow step"],
     ]],
     ["Reply", [
-      ["A step chip", "Fill the box with that step"],
+      ["A workflow step", "Fill the box with that step"],
       ["/ and a skill", "Fill the box with that skill"],
       ["Clear text in the box", "Clear the reply"],
       ["Steer or Queue", "Deliver now, or after the agent finishes"],
@@ -4922,12 +4916,12 @@ async function openNewSession() {
               if (!form.touched) form.group = baseName(cwd);
               draw();
             } }),
-            h("span", {}, h("span", { class: "option-label" }, baseName(cwd)), h("div", { class: "option-desc path" }, cwd)))))
+            h("span", {}, h("span", { class: "option-label" }, baseName(cwd)), h("span", { class: "path muted" }, cwd)))))
         : h("p", { class: "notice" }, "No known repositories. Start one session from the terminal dashboard first."),
       h("label", { class: "label" }, "Group", group),
       h("datalist", { id: "groups" }, options.groups.map((name) => h("option", { value: name }))),
       form.receipt && h("p", { class: `receipt ${form.receipt.kind}`, role: "status" }, form.receipt.text),
-      h("div", { class: "sheet-foot" }, closeButton(), submit));
+      h("div", { class: "sheet-foot" }, closeButton("Cancel"), submit));
   });
   draw();
 }
