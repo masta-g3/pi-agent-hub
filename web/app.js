@@ -39,8 +39,6 @@ const FLEET_WORDS = { "needs-you": "for you", health: "fault", new: "new", activ
 const fleetWord = (tier, count) => `${FLEET_WORDS[tier]}${tier === "health" && count > 1 ? "s" : ""}`;
 const FLEET_TONES = { "needs-you": "request", health: "fault", active: "live" };
 const METER_CELLS = 8;
-// The tier counts that carry a tone: your move and fault.
-const TIER_TONES = { "needs-you": "request", health: "fault" };
 const CLOSURE_LABELS = { done: "Done", abandoned: "Abandoned" };
 const CARD_SHEET = "Session card";
 const QUOTA_LOW = 25;              // percent left at or under which a quota reads as a warning
@@ -956,11 +954,11 @@ function titleFacts(session, withStep = true, hidden = session.hiddenChildReques
   const closure = withStep && session.closure && CLOSURE_LABELS[session.closure];
   const step = withStep && !closure && (compact || !session.stepper || session.mode) && stepWord(session);
   // The state word says what the row is about; the dot says only that the agent works, or that a turn waits unread. A
-  // request is always unread, and its stripe and word already say so. A board card's glyph says it instead.
+  // request is always unread, and its word already says so. A board card's glyph says it instead.
   const dot = !withStep ? undefined : isLive(session) ? ["live", "Working"] : session.unread && !session.attention ? ["unread", "Unread"] : undefined;
   return [
     session.runningSubagents ? h("span", { class: "live mono" }, `${nerd.subagents}${session.runningSubagents}`) : undefined,
-    // Amber marks a request row only on its stripe and word, so there the hidden child count reads muted.
+    // A request's own word takes priority over the hidden child count.
     hidden > 0 ? h("span", { class: session.attention ? "child-asks" : "request" }, `?${hidden} child`) : undefined,
     closure ? h("span", { class: "step" }, closure) : step && h("span", { class: `step${session.mode ? " mode" : ""}` }, step),
     dot && h("span", { class: `state-dot ${dot[0]}`, role: "img", "aria-label": dot[1], title: dot[1] }),
@@ -1068,7 +1066,7 @@ const lineWord = (word, tone) => h("span", { class: `state-word${tone ? ` ${tone
 /** One subagent under its parent: branch mark, state, name, its step, then its DOING or task. Opens read only. */
 function microRow(parent, child) {
   const word = STATUS_WORDS[child.status] ?? child.status;
-  return h("li", {}, h("a", { class: "micro", href: `#/s/${parent.id}/a/${child.id}`, "data-focus": `child:${parent.id}:${child.id}`, onclick: (event) => openChildFromList(event, parent.id, child.id) },
+  return h("li", {}, h("a", { class: child.attention === "ready" ? "micro ready" : "micro", href: `#/s/${parent.id}/a/${child.id}`, "data-focus": `child:${parent.id}:${child.id}`, onclick: (event) => openChildFromList(event, parent.id, child.id) },
     h("span", { class: "branch", "aria-hidden": "true" }, "└"),
     // The child's own request replaces its state glyph, as on the dashboard's micro row.
     stateGlyph(child, child.attention, { title: child.attention ? KIND_LABELS[child.attention] : word, "aria-hidden": "true" }),
@@ -1148,11 +1146,13 @@ function rowParts(session, board, tier, preview = false) {
   const cue = proof ? `${proof.kind === "file" ? "Review diff" : "Open site"} · ${proof.label}` : attention?.recommendation;
   const main = () => h("a", { class: "row-main", href: board ? `#/s/${session.id}` : previewHref(session.id), "data-focus": `row:${session.id}`,
     "aria-current": open ? "page" : undefined, "aria-details": preview ? "request-pane" : undefined, onclick: openFromList },
-    outcome && h("div", { class: "status-line outcome" }, h("span", { class: "row-value text" },
-      h("span", { class: "one-line" }, lineWord(LINE_WORDS[`request-${attention.kind}`][0], "request"), " ",
-        h("span", { class: "line-text" }, attention.title || attention.text)))),
+    outcome && h("div", { class: "status-line outcome" }, lineWord(...LINE_WORDS[`request-${attention.kind}`]), " ",
+      h("span", { class: "line-text" }, attention.title || attention.text)),
     // `new` follows the title unless the row sits under the NEW heading, which already says it.
-    h("div", { class: "head" }, board && glyph(), h("span", { class: "title" }, session.title), session.unopened && !underNew && h("span", { class: "new", title: "not opened yet" }, "new"),
+    h("div", { class: "head" }, board && glyph(),
+      // Without fault text the lead can be absent or belong to another fact. Keep it intact.
+      !board && fault && session.line?.kind !== "error" && lineWord(...LINE_WORDS.error),
+      h("span", { class: "title" }, session.title), session.unopened && !underNew && h("span", { class: "new", title: "not opened yet" }, "new"),
       showGroup && h("span", { class: "group" }, session.group), h("span", { class: "fill" }),
       titleFacts(session, !board, hidden, compact),
       // Stacked lanes keep each card's place in the workflow as printed text; columns are the place.
@@ -1173,7 +1173,7 @@ function rowParts(session, board, tier, preview = false) {
       render();
     } },
     icon(expanded ? "down" : "right"));
-  // Micro rows sit outside the parent's row, so its plate and stripe never cover a child.
+  // Micro rows sit outside the parent's selection.
   const more = treeOpen && session.moreChildren ? session.moreChildren : 0;
   const micro = !board && (shown.length || more) ? () => h("li", { class: "micro-host" }, h("ul", { class: "micro-list" }, shown.map((child) => microRow(session, child)),
     more ? h("li", {}, h("button", { class: "micro more", type: "button", onclick: () => openAllSubs(session.id) }, `+ ${more} more`)) : undefined)) : undefined;
@@ -1204,19 +1204,26 @@ function fitRows(root, only) {
   const within = (selector) => only ? only.flatMap((row) => [...row.querySelectorAll(selector)]) : [...root.querySelectorAll(selector)];
   const heads = only ? within(".head") : within(".row .head");
   if (!heads.length) return;
-  // Twelve characters of a title at its own width; the probe never shrinks with the line.
-  const measure = h("span", { class: "title fit-probe", "aria-hidden": "true" }, "0".repeat(12));
-  heads[0].append(measure);
-  const twelve = measure.getBoundingClientRect().width;
-  measure.remove();
-  const roomy = (el) => el.clientWidth + 0.5 >= Math.min(el.scrollWidth, twelve);
+  // Request identities use smaller type. Measure once per size, not just the first row's.
+  const identity = (head) => head.previousElementSibling?.classList.contains("outcome");
+  const twelve = (head) => {
+    if (!head) return;
+    const probe = h("span", { class: "title fit-probe", "aria-hidden": "true" }, "0".repeat(12));
+    head.append(probe);
+    const width = probe.getBoundingClientRect().width;
+    probe.remove();
+    return width;
+  };
+  const titleWidth = twelve(heads.find((head) => !identity(head)));
+  const identityWidth = twelve(heads.find(identity));
+  const roomy = (el, width = titleWidth) => el.clientWidth + 0.5 >= Math.min(el.scrollWidth, width);
   // Reads and writes are batched across rows for each step: one layout per step, not one per row.
   // `new` goes last, as the dashboard keeps it past the title's truncation.
   const drops = ["drop-step", "drop-group", "drop-age", "drop-new"];
   for (const head of heads) head.classList.remove(...drops);
   let crowded = heads;
   for (const drop of drops) {
-    crowded = crowded.filter((head) => !roomy(head.querySelector(".title")));
+    crowded = crowded.filter((head) => !roomy(head.querySelector(".title"), identity(head) ? identityWidth : titleWidth));
     if (!crowded.length) break;
     for (const head of crowded) head.classList.add(drop);
   }
@@ -1606,13 +1613,12 @@ function syncListView(root) {
     // A filter shows every match; folding returns when it is cleared.
     const collapsible = !filtering() && tier.tier !== "needs-you" && tier.tier !== "new";
     const collapsed = folded(tier.tier);
-    const tone = TIER_TONES[tier.tier];
     // As the dashboard's folded ACTIVE and QUIET headings: the unread sessions the fold hides.
     const unread = collapsed && (tier.tier === "active" || tier.tier === "quiet") ? tier.sessions.filter((session) => session.unread).length : 0;
     const total = tier.tier === "archived" && !filtering() && state.snapshot.archivedTotal || tier.sessions.length;
     const mark = nerdIcons.tiers[tier.tier];
     const label = () => [h("span", { class: "tier-name" }, mark && glyphIcon(mark), TIER_HEADINGS[tier.tier]),
-      h("span", { class: `tier-count${tone ? ` ${tone}` : ""}` }, String(total)),
+      h("span", { class: "tier-count" }, String(total)),
       total > tier.sessions.length && !collapsed && h("span", { class: "muted" }, `Latest ${tier.sessions.length}`),
       hidden > 0 ? [sep(), childCue()] : undefined, unread > 0 ? [sep(), h("span", { class: "tier-count request" }, `${nerd.waiting} ${unread} unread`)] : undefined];
     parts.push([`head:${tier.tier}`, JSON.stringify([collapsible, collapsed, total, tier.sessions.length, hidden, unread]), collapsible
@@ -4287,13 +4293,15 @@ function renderList(root) {
     const field = (focused && root.querySelector(`[data-focus="${CSS.escape(focused)}"]`)) || (owner && root.querySelector(`[data-focus="${CSS.escape(owner)}"]`));
     if (field) { field.focus({ preventScroll: true }); if (field.setSelectionRange && focused && field.dataset.focus === focused) field.setSelectionRange(...caret); }
   }
-  // Only a change of width refits every row; otherwise only the rows the patch rebuilt.
-  if (!root.hubFitRows) {
-    root.hubFitRows = true;
+  // The first and last disclosure change the space for every title, even without a resize.
+  const gutter = Boolean(root.querySelector(".disclose"));
+  if (root.hubGutter === undefined) {
     let width = root.clientWidth;
-    fitRows(root);
     new ResizeObserver(() => { if (root.clientWidth !== width) { width = root.clientWidth; fitRows(root); } }).observe(root);
-  } else if (rebuilt.length) fitRows(root, rebuilt);
+  }
+  if (gutter !== root.hubGutter) fitRows(root);
+  else if (rebuilt.length) fitRows(root, rebuilt);
+  root.hubGutter = gutter;
 }
 
 /**

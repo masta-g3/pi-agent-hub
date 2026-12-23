@@ -16,7 +16,7 @@
   --rail: light-dark(var(--page), var(--band));
   --soft: color-mix(in srgb, var(--paper) 40%, var(--band));
   --chosen: color-mix(in srgb, var(--paper) 25%, var(--plate));
-  /* A ready request's stripe: the request tone at 40%. */
+  /* A ready board card's stripe: the request tone at 40%. */
   --warning-faint: color-mix(in srgb, var(--warning) 40%, transparent);
   /* Inline code and paths: a soft tint, never the readout's surface. */
   --code: var(--plate);
@@ -291,42 +291,36 @@ kbd {
 .readout.drop-sub .ro-sub, .readout.drop-pos .ro-pos { display: none; }
 
 /* List */
-.list { flex: 1; background: var(--rail); padding: 0 var(--safe-r) calc(var(--safe-b) + var(--s5)) var(--safe-l); }
+.list { --pad: var(--s4); flex: 1; background: var(--rail); padding: 0 var(--safe-r) calc(var(--safe-b) + var(--s5)) var(--safe-l); }
+.list > ul { margin-inline: var(--s2); }
+.list:has(.disclose) { --pad: var(--tap); }
 .empty { color: var(--muted); padding: var(--s5) var(--s4); }
-/* A tier heading: the word in text weight 600, its count muted (or in its tone), then a rule. */
 .tier-head {
   display: flex; align-items: center; gap: var(--s2); width: 100%; min-height: var(--tap);
-  margin-top: var(--s2); padding: 0 var(--s4); background: none; border: 0; text-align: left;
-  font: 600 var(--t-md)/var(--lh) var(--mono); color: var(--text);
+  margin-top: var(--s1); padding: 0 var(--s5); background: none; border: 0; text-align: left;
+  font: 700 var(--t-md)/var(--lh) var(--mono); color: var(--ink);
 }
-.tier-head::after { content: ""; flex: 1; border-top: var(--hairline) solid var(--rule); }
-.tier-name { display: inline-flex; align-items: center; gap: var(--s3); }
-.tier-name .icon, .repo-head > .icon { width: var(--glyph); font-size: 1.6em; text-align: center; color: var(--muted); }
-.tier-head[data-tier="needs-you"] .tier-name .icon { color: var(--warning); }
-.tier-head[data-tier="health"] .tier-name .icon { color: var(--error); }
-.tier-count { color: var(--muted); font-weight: 400; font-variant-numeric: tabular-nums; }
+.tier-name { display: inline-flex; align-items: center; gap: var(--s2); }
+.tier-name .icon, .repo-head > .icon { width: var(--t-md); font-size: var(--t-title); text-align: center; }
+.tier-count, .tier-head .sep { color: var(--muted); font-weight: 400; font-variant-numeric: tabular-nums; }
 .tier-count.request { color: var(--warning); font-weight: 600; }
-.tier-count.fault { color: var(--error); font-weight: 600; }
-.tier-head .sep { color: var(--muted); font-weight: 400; }
-.tier-toggle { order: 3; color: var(--muted); font-size: var(--t-xs); }
+.tier-toggle { margin-left: auto; color: var(--muted); font-size: var(--t-xs); }
 
-/* A row is the dashboard's module: a title line, then one status line that starts with its state word. The gutter holds
-   a parent's subagent disclosure; rows without children keep it blank, so titles align. */
-/* The gutter is as wide as the disclosure key's 44px hit box, so a tap on the title's start never folds subagents. */
-.row, .micro-host { --gutter: calc(var(--tap) - var(--s4) + var(--stripe)); --indent: var(--gutter); }
-/* A board card has no disclosure key: its glyph starts at the card's edge. */
-.board .row { --gutter: 0px; }
-.row { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) auto; border-left: var(--stripe) solid transparent; }
-.row > * { grid-column: 1 / -1; }
-.row + .row, .micro-host + .row { margin-top: var(--s1); }
-.row-main { display: block; padding: var(--s2) var(--s4) var(--s2) calc(var(--s4) - var(--stripe) + var(--gutter)); min-height: var(--tap); min-width: 0; }
+.row { position: relative; display: grid; grid-template-columns: minmax(0, 1fr); }
+.row-main { display: block; padding: var(--s2) var(--s4) var(--s2) var(--pad, 0); min-height: var(--tap); }
 .row-main:focus-visible, .tier-head:focus-visible, .micro:focus-visible { outline-offset: -2px; }
-/* Stripes identify attention. Reserve the list's only plate for what is actually beside it. */
-.plate { border-left-color: var(--warning); }
+.list .row { border-radius: var(--r-input); }
+.list .row-main { line-height: var(--lh-code); }
+#side .row:has(> [aria-current], > [aria-details]) { background: var(--chosen); }
+#side .row:has(> [aria-current])::after {
+  content: ""; position: absolute; inset: var(--s3) auto var(--s3) 0; width: var(--stripe); border-radius: var(--r-cap); background: var(--ink); pointer-events: none;
+}
+.board .row { --pad: calc(var(--s4) - var(--stripe)); border-left: var(--stripe) solid transparent; }
+.board .plate { border-left-color: var(--warning); }
 .board .plate:not(.fault) { background: var(--plate); }
-/* A finished handoff waits quietly: its stripe is faint; questions and blockers keep the full one. */
-.plate.ready { border-left-color: var(--warning-faint); }
-.plate.fault { border-left-color: var(--error); }
+.board .row.ready { border-left-color: var(--warning-faint); }
+.board .row.fault { border-left-color: var(--error); }
+.board .row + .row, .sub-row + .sub-row { margin-top: var(--s1); }
 .head { display: flex; align-items: baseline; gap: var(--s2); min-width: 0; white-space: nowrap; }
 /* Micro rows, the readout's state, the request card and the palette keep a state glyph; parent rows say it in a word. */
 /* State and request marks are icons too: a step larger than the text beside them, so their drawing reads. */
@@ -353,30 +347,33 @@ kbd {
 .head > .fit-probe { flex: none; position: absolute; visibility: hidden; }
 /* Set by `fitRows()` in web/app.js as the title measures, in order: the step, the group, the age, then `new`. */
 .head.drop-step > .step, .head.drop-group > .group, .head.drop-age > .age, .head.drop-new > .new { display: none; }
+/* Once the last optional fact has gone, wrap child counts before eating into the title at large text sizes. */
+.list .head.drop-new { flex-wrap: wrap; }
+.list .head.drop-new > .title { flex: 1 1 12ch; }
 .disclose {
   position: absolute; z-index: 1; top: 0; left: 0; display: flex; align-items: flex-start; width: var(--tap); height: var(--tap);
-  padding: var(--s2) 0 0 calc(var(--s4) - var(--stripe) - var(--s1)); border: 0; background: none;
+  padding: var(--s2) 0 0 var(--s3); border: 0; background: none;
   /* A control, so accent. The system sans draws ▸ ▾ at half size; the mono face draws them at the glyph's height. */
   color: var(--accent); font: var(--t-md)/calc(var(--t-md) * var(--lh)) var(--mono);
 }
 .status-line { display: flex; align-items: baseline; gap: var(--s2); margin-top: var(--s1); font-size: var(--t-sm); line-height: var(--lh-code); min-width: 0; }
-.list .plate .clamp2 { font-size: var(--t-md); }
 .row-value .rec { margin-top: var(--s1); color: var(--muted); }
 .row-value { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; color: var(--muted); }
 .row-value.text { color: var(--text); }
 /* A tool call: its words in the code face, muted; the word before it carries the live tone. */
 .row-value.tool .line-text { font-family: var(--mono); font-size: var(--t-xs); }
-.outcome { margin-top: 0; }
-.outcome .line-text { font-weight: 700; }
-.outcome + .head .title, .row-main > .rec { font-size: var(--t-sm); font-weight: 400; color: var(--muted); }
+.list .title, .outcome { font-weight: 400; color: var(--ink); }
+.outcome { margin: 0 0 var(--s1); font-size: var(--t-md); }
+.outcome + .head .title, .row-main > .rec { font-size: var(--t-sm); color: var(--muted); }
 .row-main > .rec { margin-top: var(--s1); }
-.row-main[aria-current="page"] .outcome .line-text { text-decoration: underline; text-underline-offset: 0.18em; }
-/* The state word leads the line. Amber marks a request only on the stripe and this word; the request's words stay text. */
-.state-word { font-weight: 500; color: var(--muted); }
-.state-word.request, .state-word.fault, .state-word.live { font-weight: 600; }
-.state-word.request { color: var(--warning); }
-.state-word.fault { color: var(--error); }
-.state-word.live { color: var(--success); }
+@media (min-width: 760px) { .ready .outcome { color: var(--text); } }
+.list .row-main:is([aria-current], [aria-details]) :is(.outcome, .head:first-child .title) { color: var(--ink); font-weight: 700; }
+.state-word { font-size: var(--t-sm); font-weight: 500; color: var(--muted); }
+.state-word.request { color: var(--warning); font-weight: 700; }
+.state-word.fault { color: var(--error); font-weight: 700; }
+.state-word.live { color: var(--success); font-weight: 600; }
+.board .state-word:is(.request, .fault) { font-weight: 600; }
+.list .ready .state-word, .micro.ready .glyph { font-weight: 400; color: var(--muted); }
 .row-tasks { flex: none; display: inline-flex; align-items: center; gap: var(--s1); color: var(--text); }
 .status-line.drop-tasks .row-tasks, .status-line.drop-unit .row-tasks .unit { display: none; }
 .one-line { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -400,9 +397,24 @@ kbd {
 .sp-muted, .sp-dim { color: var(--muted); }
 .sp-accent { color: var(--accent); font-weight: 700; }
 .clamp { display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
-.clamp2, body.split .list .outcome .one-line { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-/* A question row's keys under its ask: Answer, which opens the session's form, and how many questions it asks. */
-.ask-keys { display: flex; align-items: center; gap: var(--s2); margin-top: calc(var(--s2) * -1); padding: 0 var(--s4) var(--s1) calc(var(--s4) - var(--stripe) + var(--gutter) - var(--s2)); }
+.clamp2, #app .outcome, #side .outcome .line-text { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+/* Eight characters in the line's own face. At large text sizes, return the full width to the identity. */
+#side .outcome { display: grid; grid-template-columns: var(--label-col) minmax(0, 1fr); gap: 0; }
+@container sidebar (width >= 18rem) {
+  .outcome + .head, .ask-keys { margin-left: var(--label-col); }
+  .row-main > .rec { margin-left: calc(4.8 * var(--t-md)); }
+}
+#side .one-line > .state-word { display: inline-block; min-width: calc(var(--label-col) - 1ch); }
+#side .step-line { gap: 1ch; }
+#side .step-line > .step-name { flex-basis: calc(var(--label-col) - 1ch); }
+@media (max-width: 759px) {
+  .list :is(.row, .micro-host) + .row { margin-top: var(--s1); }
+  .outcome { margin-bottom: 2px; font-weight: 500; }
+  .row-main > .rec { margin-top: 0; }
+}
+/* The 44px Answer key starts below the identity, outside the preview link. */
+.list .row-main:has(+ .ask-keys) { padding-bottom: 0; }
+.ask-keys { display: flex; align-items: center; gap: var(--s1); padding-left: calc(var(--pad) - var(--s2)); }
 .ask-count { color: var(--muted); font-size: var(--t-sm); }
 .answer-key { display: inline-flex; align-items: center; min-height: var(--tap); padding: 0 var(--s2); border: 0; background: none; }
 .key-face {
@@ -410,12 +422,12 @@ kbd {
   color: var(--text); font-size: var(--t-xs); font-weight: 600; transition: background-color var(--d-hover) var(--ease);
 }
 .answer-key .key-face { color: var(--accent); border-color: var(--accent); font-size: var(--t-sm); }
+.list .answer-key .key-face { padding: 0; border: 0; font-size: var(--small); font-weight: 500; }
 .answer-key:active .key-face, .next-request:active .key-face { background: var(--press); }
 /* Subagent micro rows: one line each, no plate, a full-height hit box. */
-.micro-host { border-left: var(--stripe) solid transparent; }
 .micro-list { margin-top: calc(var(--s1) * -1); padding-bottom: var(--s1); }
 .micro {
-  display: flex; align-items: center; gap: var(--s2); width: 100%; min-height: var(--tap); padding: 0 var(--s4) 0 calc(var(--s4) - var(--stripe) + var(--indent));
+  display: flex; align-items: center; gap: var(--s2); width: 100%; min-height: var(--tap); padding: 0 var(--s4) 0 var(--pad);
   border: 0; background: none; color: var(--muted); font-size: var(--t-sm); text-align: left; white-space: nowrap; overflow: hidden;
 }
 .micro .branch { flex: none; color: var(--rule); font-family: var(--mono); }
@@ -466,7 +478,8 @@ kbd {
 .catch-row { display: flex; gap: var(--s2); align-items: stretch; min-width: 0; }
 .catch-row > .option { flex: none; max-width: 50%; }
 .catch-row > .typed { flex: 1; min-width: 0; align-self: center; }
-.receipt { color: var(--muted); font-size: var(--t-sm); padding: var(--s1) var(--s4) var(--s2) calc(var(--s4) - var(--stripe) + var(--indent, calc(var(--glyph) + var(--s2)))); }
+.receipt { color: var(--muted); font-size: var(--t-sm); padding: var(--s1) var(--s4) var(--s2) calc(var(--s4) - var(--stripe) + var(--glyph) + var(--s2)); }
+.list .receipt { padding-left: var(--pad); }
 .receipt.rejected, .receipt.unknown { color: var(--error); }
 
 /* Detail */
@@ -956,10 +969,6 @@ body.split #side {
   overflow-y: auto; overscroll-behavior: contain; background: var(--rail);
 }
 body.split #app { max-width: var(--column-wide); }
-body.split .list .row-main { --t-sm: var(--t-md); font-size: var(--t-lg); padding-block: var(--s3); }
-body.split .list .disclose { padding-top: var(--s3); font-size: var(--t-lg); line-height: var(--lh); }
-body.split .list .outcome { font-size: var(--t-lg); line-height: var(--lh); }
-body.split .list .outcome .one-line { white-space: normal; }
 body.split .back { display: none; }
 body.split .chat-band .band-row { padding-left: var(--s1); }
 /* Below the combined width of brand, tabs and four action keys, tabs take their own row. */
@@ -968,8 +977,6 @@ body.split .chat-band .band-row { padding-left: var(--s1); }
   #side .tabs { order: 9; flex: 1 0 100%; }
 }
 #side .conn { display: none; }
-#side .row:has(> [aria-current="page"], > [aria-details]) { background: var(--plate); }
-#side .row:not(.plate):has(> [aria-current="page"]) { border-left-color: var(--accent); }
 .idle { align-items: center; justify-content: center; text-align: center; gap: var(--s1); }
 .idle .empty { padding: 0; }
 .pane-idle .notice { display: inline-flex; align-items: center; gap: var(--s1); font-size: var(--t-sm); }
@@ -1024,8 +1031,8 @@ body.split .preview-body .ask { font-size: var(--t-title); font-weight: 600; lin
 
 /* High-contrast modes draw no backgrounds: stripes and selection become borders, meters keep their number. */
 @media (forced-colors: active) {
-  .row { border-left-color: Canvas; }
-  .plate, #side .row:has(> [aria-current="page"]) { border-left-color: CanvasText; }
+  .board .row { border-left-color: Canvas; }
+  .board .row.plate, #side .row:has(> [aria-current])::after { border-left: var(--stripe) solid CanvasText; }
   #side .row:has(> [aria-current="page"], > [aria-details]) { outline: 2px solid Highlight; outline-offset: -2px; }
   .meter i, .readout .meter i { forced-color-adjust: none; border: 1px solid CanvasText; background: Canvas; }
   .meter i.on, .readout .meter i.on, .meter.warn i.on { background: CanvasText; }
@@ -1066,8 +1073,6 @@ body.view-board #app { max-width: none; }
 #app:has(> .usage) { max-width: var(--column-usage); }
 /* Below the split layout the Inbox is the whole screen and fills it; a session keeps its reading column. */
 @media (max-width: 899px) { #app:has(> .list) { max-width: none; } }
-/* Repo headings replace the tier headings: the name in muted bold, its request and fault counts beside it. */
-.repo-head { color: var(--muted); }
 
 /* Board: lanes stacked from the tablet step, as columns across the full width from 1200. */
 .board { flex: 1; display: flex; flex-direction: column; gap: var(--s2); padding: var(--s2) var(--safe-r) calc(var(--safe-b) + var(--s5)) var(--safe-l); }
@@ -1092,7 +1097,7 @@ body.view-board #app { max-width: none; }
 .board .ticket-line, .board .status-line { padding-left: calc(var(--glyph) + var(--s2)); }
 .gsub { display: flex; align-items: center; gap: var(--s2); padding: var(--s3) var(--s4) var(--s1); color: var(--muted); font-size: var(--t-sm); }
 .gsub .icon { width: var(--glyph); font-size: 1.5em; text-align: center; }
-.board .ask-keys { padding-left: calc(var(--s4) - var(--stripe) + var(--glyph)); }
+.board .ask-keys { gap: var(--s2); margin-top: calc(var(--s2) * -1); padding: 0 var(--s4) var(--s1) calc(var(--pad) + var(--glyph)); }
 /* Low priority: it gives way before the title, cut at its end. */
 .board-rail { flex: 0 4 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--muted); font-size: var(--t-xs); white-space: pre; }
 @media (min-width: 1200px) {
