@@ -5,11 +5,10 @@
 @font-face { font-family: "Hub Mono"; src: url("/fonts/hub-mono-400i.v1.woff2") format("woff2"); font-weight: 400; font-style: italic; font-display: swap; }
 :root {
   color-scheme: light dark;
-  /* Light: three surface steps (page, band, plate), one recessed display (--lcd), petrol for controls. */
-  --page: #ececea; --band: #f7f7f5; --plate: #ffffff; --lcd: #dde3da; --lcd-text: #1f2a1f;
+  /* Light: three surface steps (page, band, plate), petrol for controls. */
+  --page: #ececea; --band: #f7f7f5; --plate: #ffffff;
   --text: #1c1c1a; --muted: #5a5a55; --rule: #d3d3cd; --edge: #878780; --accent: #225e66; --on-accent: #ffffff;
   --success: #2f6a1e; --warning: #7d4f00; --error: #a2372e;
-  --you-wash: #d6dfdf;
   /* Derived from the active Pi or grey palette. */
   --ink: color-mix(in srgb, var(--text) 42%, light-dark(black, white));
   --paper: light-dark(color-mix(in srgb, var(--page) 25%, white), var(--page));
@@ -29,12 +28,12 @@
   --t-xs: 0.72rem; --t-sm: 0.78rem; --small: 0.8125rem; --t-md: 0.875rem; --t-input: 1rem; --t-prose: 0.9375rem; --t-lg: 1rem; --t-title: 1.125rem; --headline: 1.25rem; --t-outcome: 1.625rem;
   --lh: 1.35; --lh-prose: 1.6; --lh-code: 1.45; --measure: 70ch;
   --s1: 4px; --s2: 8px; --s3: 12px; --s4: 16px; --s5: 24px; --inset: var(--s4);
-  --r-cap: 4px; --r-key: 6px; --r-plate: 8px; --r-input: 10px; --r-sheet: 14px; --r-bubble: 14px; --r-tail: 4px;
+  --r-cap: 4px; --r-key: 6px; --r-plate: 8px; --r-input: 10px; --r-sheet: 14px;
   --tap: 44px; --glyph: 20px; --stripe: 3px; --hairline: 1px; --skirt: 2px; --column: 720px; --column-usage: 1100px;
-  --side: clamp(340px, 35vw, 448px); --column-wide: 860px; --card-w: 336px;
-  --cell-w: 7px; --cell-h: 10px; --readout-h: var(--tap); --label-col: 8ch; --dot: 7px;
+  --side: clamp(340px, 35vw, 448px);
+  --cell-w: 7px; --cell-h: 10px; --label-col: 8ch; --dot: 7px;
   --ease: cubic-bezier(0.2, 0, 0, 1);
-  --d-press: 90ms; --d-hover: 120ms; --d-pop: 160ms; --d-sheet: 240ms; --d-readout: 200ms; --d-meter: 300ms;
+  --d-press: 90ms; --d-hover: 120ms; --d-pop: 160ms; --d-sheet: 240ms; --d-meter: 300ms;
   --composer-max: min(calc(var(--t-input) * var(--lh) * 6 + var(--s2) * 2), 30dvh);
   --safe-t: env(safe-area-inset-top, 0px); --safe-b: env(safe-area-inset-bottom, 0px);
   --safe-l: env(safe-area-inset-left, 0px); --safe-r: env(safe-area-inset-right, 0px);
@@ -42,17 +41,16 @@
 @media (prefers-color-scheme: dark) {
   /* Dark: anthracite. */
   :root {
-    --page: #1b1c1f; --band: #232428; --plate: #2d2e34; --lcd: #0f1213; --lcd-text: #cfe0d2;
+    --page: #1b1c1f; --band: #232428; --plate: #2d2e34;
     --text: #e4e4df; --muted: #a2a29b; --rule: #34353b; --edge: #76777f; --accent: #74b6bc; --on-accent: #0f2225;
     --success: #8fc86c; --warning: #e6b45c; --error: #f08274;
-    --you-wash: #2f3d40;
     --shadow: rgb(0 0 0 / 0.45);
   }
 }
 /* The tablet step, `TABLET` in web/app.js: every `(min-width: 760px)` below is the same value. */
 @media (min-width: 760px) { :root { --t-prose: 1rem; --inset: var(--s5); } }
 @media (prefers-reduced-motion: reduce) {
-  :root { --d-press: 0ms; --d-hover: 0ms; --d-pop: 0ms; --d-sheet: 0ms; --d-readout: 0ms; --d-meter: 0ms; }
+  :root { --d-press: 0ms; --d-hover: 0ms; --d-pop: 0ms; --d-sheet: 0ms; --d-meter: 0ms; }
 }
 
 * { box-sizing: border-box; }
@@ -62,7 +60,18 @@ body {
   margin: 0; background: var(--rail); color: var(--text);
   font: var(--t-md)/var(--lh) var(--mono); overflow-wrap: anywhere;
 }
+#stage { container: stage / inline-size; background: var(--page); }
 #app { max-width: var(--column); margin: 0 auto; min-height: 100dvh; display: flex; flex-direction: column; }
+/* Keep body anchoring off through summary removal, or Chromium shifts the pinned note when the card closes.
+   Phone replies still rely on anchoring when the readout hides during typing. */
+@media (min-width: 760px) { body:has(.transcript) { overflow-anchor: none; } }
+/* Sessions and previews share the same sheet and reading column. The window still scrolls the conversation. */
+#stage:has(.detail) { background: var(--paper); }
+#app:has(> .detail) > * { padding-inline: calc(var(--safe-l) + var(--inset)) calc(var(--safe-r) + var(--inset)); }
+@media (min-width: 900px) {
+  #stage:has(.detail) { margin: var(--s2) var(--s2) var(--s2) 0; border-radius: var(--r-sheet); box-shadow: 0 1px 8px var(--shadow); }
+  #app:has(> .detail) { min-height: calc(100dvh - 2 * var(--s2)); }
+}
 h1, h2, h3, h4, h5, h6, p, ul, ol, pre, blockquote, hr { margin: 0; }
 ul { padding: 0; list-style: none; }
 a { color: inherit; text-decoration: none; }
@@ -75,7 +84,7 @@ button { cursor: pointer; }
 .live { color: var(--success); }
 .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 /* A field label: a sentence-case word in the muted tone. */
-.label, .card-label, .ro-label { color: var(--muted); font: 500 var(--t-xs)/var(--lh) var(--mono); }
+.label { color: var(--muted); font: 500 var(--t-xs)/var(--lh) var(--mono); }
 
 /* Controls are flat: a thin edge, no fill, no skirt. A press darkens. Data never has a border. */
 .btn, .send, .chip, .option, .quota {
@@ -121,7 +130,7 @@ kbd {
 .meter { display: inline-flex; gap: 2px; vertical-align: middle; flex: none; }
 .meter i { width: var(--cell-w); height: var(--cell-h); border-radius: 1px; background: var(--rule); transition: background-color var(--d-meter) var(--ease); }
 .meter i.on { background: var(--text); }
-.readout .meter i.on { background: var(--lcd-text); }
+.readout .meter i.on { background: var(--muted); }
 .meter.warn i.on { background: var(--warning); }
 .meter i.now { background: var(--accent); }
 .meter i.ask { background: var(--warning); }
@@ -149,7 +158,6 @@ kbd {
   flex: none; display: inline-flex; align-items: center; justify-content: center; min-height: var(--tap); min-width: var(--tap);
   margin-left: calc(var(--s3) * -1); color: var(--accent); line-height: 1;
 }
-.chat-band { padding-bottom: 0; border-bottom: var(--hairline) solid var(--rule); }
 /* Band and dialog icons: the bundled font's icons from `icon()` in web/app.js, muted at rest, in a 44px box. */
 .icon-btn {
   flex: none; display: inline-flex; align-items: center; justify-content: center; min-height: var(--tap); min-width: var(--tap); padding: 0; border: 0; background: none;
@@ -214,7 +222,7 @@ kbd {
 .next-slot { display: contents; }
 /* The hit box is the band's 44px; the visible key is the smaller face inside it, as in the mockup. */
 .next-request { flex: none; min-height: var(--tap); min-width: var(--tap); padding: 0; border: 0; background: none; }
-.next-request .key-face { border-color: var(--warning); color: var(--warning); font: 600 var(--t-xs)/1 var(--mono); font-variant-numeric: tabular-nums; box-shadow: none; }
+.next-request .key-face { border: 0; padding-inline: var(--s2); color: var(--warning); font: 400 var(--t-sm)/1 var(--mono); font-variant-numeric: tabular-nums; }
 .page-status {
   position: fixed; left: 50%; bottom: calc(var(--safe-b) + 88px); transform: translateX(-50%); z-index: 5; max-width: calc(100vw - var(--s4) * 2);
   padding: var(--s2) var(--s3); border-radius: var(--r-plate); background: var(--plate); color: var(--text); box-shadow: 0 4px 12px var(--shadow); font-size: var(--t-sm);
@@ -223,44 +231,52 @@ kbd {
 
 /* The band's key row is one row at every phone width: items never wrap; the title gives way first. */
 .band-row > * { flex-shrink: 0; white-space: nowrap; }
-.band-row > .band-fill, .band-row > .band-id { flex-shrink: 1; min-width: 0; }
+.band-row > .band-fill { flex-shrink: 1; min-width: 0; }
 /* The room needed by tab labels grows with the reader's text size (360px at the default size). */
 @container stage (width < 22.5rem) {
   .band-row:has(> .tabs) { flex-wrap: wrap; }
   .band-row > .tabs { order: 9; flex: 1 0 100%; margin: calc(var(--s2) * -1) 0 0 calc(var(--s2) * -1); }
 }
 
-/* Chat header: the title opens the session card; under it, the readout. */
-.band-id {
-  flex: 1; min-width: 0; display: flex; flex-direction: column; justify-content: center; min-height: var(--tap);
-  padding: 0; border: 0; background: none; text-align: left; color: inherit; cursor: pointer;
+/* Only a conversation makes the title and readings summary keys. */
+.chat-band, .preview-band { background: var(--paper); padding-block: calc(var(--safe-t) + var(--s2)) 0; }
+:is(.chat-band, .preview-band) .band-row { gap: 0; }
+:is(.chat-band, .preview-band) .band-name { color: var(--ink); font-weight: 500; font-size: var(--t-md); }
+@media (min-width: 760px) {
+  .chat-band, .preview-band { padding-top: calc(var(--safe-t) + var(--s5)); }
+  :is(.chat-band, .preview-band) .band-name { font-size: var(--t-title); }
 }
+@media (min-width: 900px) { :is(.chat-band, .preview-band) .band-name { font-size: var(--t-lg); } }
+.band-row > :is(.band-id, .preview-id) { flex: 1; min-width: 0; display: flex; flex-direction: column; justify-content: center; min-height: var(--tap); }
+.band-id { padding: 0; border: 0; background: none; text-align: left; }
+.intro, .preview-identity { color: var(--muted); font-size: var(--t-xs); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-band .all-actions { color: var(--muted); padding-inline: var(--s2); border: 0; font-weight: 400; }
+.band-id[aria-expanded=true] + .all-actions { display: none; }
+.band-id[aria-expanded=true] .ro-chev { transform: rotate(180deg); }
 .band-name-row { display: flex; align-items: center; gap: var(--s1); min-width: 0; }
 .band-name-row .band-name { flex: 0 1 auto; }
 /* A subagent's name gives way last: its parent's crumb shrinks first, the name keeps at most the whole row. */
-.band-name-row:has(> .crumb) .band-name { flex: none; max-width: 100%; }
+.band-name-row:has(> .crumb) .band-name { flex: none; max-width: calc(100% - 2em); }
 /* Below 760 a subagent's band gives the next-request key's room to the two names; the palette keeps Next request. */
 .band-name-row > .crumb { flex: 0 1 auto; min-width: 0; display: flex; }
 .crumb-sep { flex: none; white-space: pre; }
 .crumb-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
-/* Readout: the one recessed display, at every width. Three sibling keys on one line, never nested: the readings with
-   their chevron (the summary), `↳N` (the subagents) and the model at the right edge. Segments drop by width; the
-   state, the context percent and the model never do. */
+/* Readings, subagents and model are sibling keys. The rule belongs to the header, not a separate strip. */
 .readout {
-  display: flex; align-items: center; gap: var(--s4); min-height: var(--readout-h); overflow: hidden; white-space: nowrap;
-  width: calc(100% + var(--safe-l) + var(--safe-r) + var(--s4) * 2);
-  margin: var(--s1) calc((var(--safe-r) + var(--s4)) * -1) 0 calc((var(--safe-l) + var(--s4)) * -1);
-  padding: 0 calc(var(--safe-r) + var(--s4)) 0 calc(var(--safe-l) + var(--s4));
-  background: var(--lcd); color: var(--lcd-text); font-size: var(--t-sm); font-variant-numeric: tabular-nums;
-  transition: background-color var(--d-readout) var(--ease);
+  display: flex; align-items: center; gap: var(--s2); min-height: var(--tap); overflow: hidden; white-space: nowrap;
+  color: var(--muted); font-size: var(--t-sm); font-variant-numeric: tabular-nums;
+  box-shadow: inset 0 calc(-1 * var(--hairline)) var(--rule);
 }
+@media (max-width: 759px) { .readout { margin-top: calc(-1 * var(--s1)); } }
+.ro-state { color: var(--text); }
+.ro-label { font-size: var(--t-xs); }
 .readout > button {
-  min-height: var(--readout-h); border: 0; background: none; font-size: inherit; cursor: pointer;
+  min-height: var(--tap); min-width: var(--tap); border: 0; background: none; font-size: inherit;
   transition: background-color var(--d-hover) var(--ease);
 }
-.ro-summary { padding: 0; display: inline-flex; align-items: center; gap: var(--s3); min-width: 0; flex: 0 1 auto; overflow: hidden; text-align: left; }
-.ro-summary:focus-visible, .readout > button:focus-visible { outline-offset: -2px; }
+.ro-summary { padding: 0; display: inline-flex; align-items: center; gap: var(--s2); overflow: hidden; text-align: left; }
+.readout > button:focus-visible { outline-offset: -2px; }
 .ro-seg { display: inline-flex; align-items: center; gap: 6px; flex: none; }
 .ro-step { min-width: 0; flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; }
 .ro-glyph.is-running, .ro-glyph.is-starting, .ro-sub { color: var(--success); }
@@ -269,15 +285,12 @@ kbd {
 .ro-glyph { color: var(--muted); font-size: 1.25em; line-height: 1; vertical-align: -0.1em; }
 .ro-ctx.warn .count { color: var(--warning); }
 .ro-ctx-cells { display: none; }
-.ro-chev { color: var(--accent); flex: none; }
-.readout > .ro-sub { flex: none; padding: 0; display: inline-flex; align-items: center; justify-content: center; min-width: var(--tap); min-height: var(--readout-h); font-family: var(--mono); }
-/* Accent text marks the control; a subagent's model is a reading. */
+.ro-chev { color: var(--muted); flex: none; }
+.ro-sub { flex: none; padding: 0; display: inline-flex; align-items: center; justify-content: center; }
 /* Bounded so an unusual tag never crowds out the summary key; its full name stays in the accessible label. */
-.ro-model { flex: none; max-width: 45%; margin: 0 calc(var(--s1) * -1) 0 auto; padding: 0 var(--s1); display: inline-flex; align-items: center; min-height: var(--readout-h);
-  white-space: nowrap; color: var(--accent); text-underline-offset: 4px; }
+.ro-model { flex: none; max-width: 45%; margin-left: auto; padding: 0 0 0 var(--s1); display: inline-flex; align-items: center; text-underline-offset: 4px; }
 .ro-tag { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .ro-effort { flex: none; white-space: pre; }
-.ro-model.quiet { color: var(--muted); }
 /* Meter cells from the tablet step; the percent shows at every width. */
 @media (min-width: 760px) { .ro-ctx-cells { display: inline-flex; } }
 @media (hover: hover) {
@@ -289,6 +302,11 @@ kbd {
 .readout.measure .ro-summary, .readout.measure .ro-step { flex-shrink: 0; }
 .readout.drop-tasks .ro-tasks, .readout.drop-ctx-cells .ro-ctx-cells, .readout.drop-ctx-word .ro-ctx .ro-label,
 .readout.drop-sub .ro-sub, .readout.drop-pos .ro-pos { display: none; }
+/* With enlarged text, let the model take another line after all optional readings have dropped. */
+@container stage (width < 16rem) {
+  .readout:not(.measure) { flex-wrap: wrap; row-gap: 0; }
+  .ro-model { max-width: 100%; }
+}
 
 /* List */
 .list { --pad: var(--s4); flex: 1; background: var(--rail); padding: 0 var(--safe-r) calc(var(--safe-b) + var(--s5)) var(--safe-l); }
@@ -483,7 +501,7 @@ kbd {
 .receipt.rejected, .receipt.unknown { color: var(--error); }
 
 /* Detail */
-.detail { flex: 1; padding: var(--s3) calc(var(--safe-r) + var(--s4)) var(--s4) calc(var(--safe-l) + var(--s4)); display: flex; flex-direction: column; gap: var(--s4); }
+.detail { flex: 1; padding-block: var(--inset); display: flex; flex-direction: column; gap: var(--s4); }
 .block { background: var(--plate); border-radius: var(--r-plate); border-left: var(--stripe) solid var(--warning); padding: var(--s3); display: flex; flex-direction: column; gap: var(--s3); }
 .block.fault { border-left-color: var(--error); }
 /* Only the head and the stripe carry the request tone. */
@@ -504,7 +522,7 @@ kbd {
 .block .pre { font-size: var(--t-prose); line-height: var(--lh-prose); }
 .path { font: var(--t-sm)/var(--lh) var(--mono); user-select: all; }
 /* On a plate the code tint steps down to the page, so it still reads as a tint. */
-.block, .card-host.open, dialog { --code: var(--page); }
+.block, dialog { --code: var(--page); }
 .block .path { width: fit-content; max-width: 100%; padding: 1px var(--s1); border-radius: var(--r-cap); background: var(--code); }
 .notice { color: var(--muted); }
 .question { display: flex; flex-direction: column; gap: var(--s2); padding-top: var(--s3); border-top: var(--hairline) solid var(--rule); }
@@ -537,8 +555,6 @@ details > summary { min-height: var(--tap); display: flex; align-items: center; 
 
 /* Transcript: a chat. Your messages are bubbles on the right; the agent writes on the page, full width,
    so its Markdown, code and tables keep their room. Plates and stripes stay on the request block. */
-.transcript { gap: var(--s4); padding-top: var(--s3); }
-.intro { color: var(--muted); font-size: var(--t-xs); text-align: center; }
 .earlier { align-self: center; min-height: var(--tap); background: none; border: 0; padding: 0 var(--s3); color: var(--accent); font-size: var(--t-sm); font-weight: 600; }
 .earlier:disabled { color: var(--muted); }
 .start { color: var(--muted); font-size: var(--t-xs); text-align: center; }
@@ -546,14 +562,13 @@ details > summary { min-height: var(--tap); display: flex; align-items: center; 
 .turn:focus { outline: none; }
 .stamp { align-self: center; color: var(--muted); font-size: var(--t-xs); font-variant-numeric: tabular-nums; padding-bottom: var(--s2); }
 .turn-role { color: var(--muted); font-size: var(--t-xs); font-weight: 600; }
-.turn-body { max-width: var(--measure); font-size: var(--t-prose); line-height: var(--lh-prose); min-width: 0; }
+.turn-body, .preview-copy { max-width: var(--measure); font-size: var(--t-prose); line-height: var(--lh-prose); min-width: 0; color: var(--ink); }
 /* Agent prose keeps its measure; code blocks and tables may use the whole column. */
 .turn.is-assistant .turn-body.md { max-width: none; }
 .turn.is-assistant .md > :not(.md-code, .md-table) { max-width: var(--measure); }
 .turn.is-user, .turn.is-answer { align-items: flex-end; }
 .turn.is-user .turn-body, .turn.is-answer .turn-body {
-  max-width: 85%; padding: var(--s2) var(--s3); background: var(--you-wash);
-  border-radius: var(--r-bubble) var(--r-bubble) var(--r-tail) var(--r-bubble);
+  max-width: min(100%, var(--measure)); padding: var(--s3) var(--s4); background: var(--soft); border-radius: var(--r-sheet);
   display: flex; flex-direction: column; gap: var(--s2);
 }
 .turn.is-user .turn-body.bare { padding: 0; background: none; }
@@ -566,7 +581,7 @@ details > summary { min-height: var(--tap); display: flex; align-items: center; 
 .turn-state { color: var(--muted); font-size: var(--t-xs); padding-right: var(--s2); }
 .turn.local.sending .turn-body { opacity: 0.6; }
 .turn.local.unknown .turn-state { color: var(--error); }
-.turn.interim .turn-body { color: var(--muted); font-size: var(--t-sm); }
+.turn.interim .turn-body { color: var(--muted); font-size: var(--t-sm); padding-left: var(--s3); }
 .attach { min-width: 0; }
 .attach summary {
   display: inline-flex; align-items: center; gap: var(--s1); max-width: 100%; min-height: var(--tap); padding: 0 var(--s3);
@@ -579,37 +594,41 @@ details > summary { min-height: var(--tap); display: flex; align-items: center; 
   margin-top: var(--s2); max-height: 40dvh; overflow: auto; padding: var(--s2); border-radius: var(--r-cap);
   background: var(--code); color: var(--text); font: var(--t-xs)/var(--lh-code) var(--mono); white-space: pre-wrap;
 }
-/* The line that starts a turn: `Worked 6m · 41 tools · 8 notes`, a rule to the edge; open, it lists notes and tool lines. */
+/* A turn opens to show notes and tool lines. Only a running turn has a plate. */
 .turn-line { display: flex; flex-direction: column; min-width: 0; }
 .turn-head {
   display: flex; align-items: center; gap: var(--s2); width: 100%; min-height: var(--tap); padding: 0; border: 0; background: none;
   color: var(--muted); font-size: var(--t-sm); text-align: left; min-width: 0;
 }
-.turn-head::after { content: ""; flex: 1 1 var(--s5); min-width: var(--s5); border-top: var(--hairline) solid var(--rule); }
+.turn-line.running { background: var(--soft); border-radius: var(--r-input); padding-inline: var(--s3); }
 .turn-head:focus { outline: none; }
 .turn-head:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .turn-sum { flex: 0 1 auto; min-width: 0; }
 .turn-sum b, .activity-count b { color: var(--text); font-weight: 600; }
-.turn-chev { flex: none; display: inline-flex; order: 1; }
+.turn-chev { flex: none; display: inline-flex; }
 .tool-run {
-  display: flex; flex-direction: column; gap: 2px; padding-left: var(--s3); border-left: var(--hairline) solid var(--rule);
-  font: var(--t-xs)/var(--lh-code) var(--mono); min-width: 0;
+  display: flex; flex-direction: column; gap: var(--s1); padding-left: var(--s3); margin-top: calc(-1 * var(--s2));
+  font: var(--t-xs)/var(--lh-code) var(--mono); color: var(--muted); min-width: 0;
 }
 .tool-run li { display: flex; gap: var(--s2); min-width: 0; }
-.tool-name { flex: none; color: var(--muted); }
-.tool-detail { color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
-.tool-more { color: var(--muted); font-family: var(--mono); }
+.tool-name { flex: none; }
+.tool-detail { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .more-lines {
   align-self: flex-start; min-height: var(--tap); padding: 0 var(--s3); border: 0; background: none;
   color: var(--accent); font-size: var(--t-xs); font-weight: 500;
 }
 .activity { display: flex; align-items: center; gap: var(--s2); color: var(--muted); font-size: var(--t-sm); min-width: 0; animation: flash 0.6s var(--ease); }
 .turn-line.running > .activity { min-height: var(--tap); }
-.activity-text { flex: 1; padding-left: var(--s2); border-left: var(--hairline) solid var(--rule); font-family: var(--mono); font-size: var(--t-xs); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.turn-head .activity { flex: 1; }
+.activity-text { flex: 1; padding-left: var(--s2); color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+@media (max-width: 759px) {
+  .activity { flex-wrap: wrap; row-gap: var(--s1); padding-block: var(--s2); }
+  .activity-text { flex-basis: 100%; padding-left: 0; }
+}
 .activity-text.thinking, .row-value.thinking { font-style: italic; font-family: var(--mono); }
 .activity-count { flex: none; font-variant-numeric: tabular-nums; }
 @keyframes flash { from { color: var(--success); } }
-.dots { flex: none; display: inline-flex; gap: 3px; padding: var(--s2) var(--s3); border-radius: var(--r-bubble); background: var(--plate); }
+.dots { flex: none; display: inline-flex; gap: 3px; padding-right: var(--s1); }
 .dots i { width: 6px; height: 6px; border-radius: 50%; background: var(--success); animation: pulse 1.2s ease-in-out infinite; }
 .dots i:nth-child(2) { animation-delay: 0.2s; }
 .dots i:nth-child(3) { animation-delay: 0.4s; }
@@ -627,7 +646,7 @@ details > summary { min-height: var(--tap); display: flex; align-items: center; 
 .md li > :is(ul, ol, .md-code, .md-table, p, blockquote) { margin-top: var(--s1); }
 .md a { color: var(--accent); text-decoration: underline; text-underline-offset: 2px; }
 .md code { font-family: var(--mono); font-size: 0.87em; background: var(--code); padding: 1px var(--s1); border-radius: var(--r-cap); }
-.md-code { background: var(--code); border-radius: var(--r-plate); min-width: 0; }
+.md-code { background: var(--soft); border-radius: var(--r-plate); min-width: 0; }
 .md-lang { padding: var(--s2) var(--s3) 0; color: var(--muted); font-size: var(--t-xs); }
 /* Code and tables sit a step under the prose they are in, whatever its size. */
 .md-code pre { padding: var(--s3); overflow-x: auto; white-space: pre; overflow-wrap: normal; font: 0.9em/var(--lh-code) var(--mono); }
@@ -635,16 +654,16 @@ details > summary { min-height: var(--tap); display: flex; align-items: center; 
 .md blockquote { border-left: 2px solid var(--rule); padding-left: var(--s3); color: var(--muted); display: flex; flex-direction: column; gap: var(--s2); }
 .md hr { border: 0; border-top: var(--hairline) solid var(--rule); margin: var(--s2) 0; }
 .md-table { overflow-x: auto; min-width: 0; }
-.md table { border-collapse: collapse; font-size: 0.9em; overflow-wrap: normal; }
-.md th, .md td { padding: var(--s2); text-align: left; vertical-align: top; border-bottom: var(--hairline) solid var(--rule); }
-.md th { font-weight: 700; white-space: nowrap; }
+.md table { min-width: min(100%, 36ch); border-collapse: collapse; font-size: 0.9em; overflow-wrap: normal; }
+.md th, .md td { padding: var(--s2) var(--s4) var(--s2) 0; text-align: left; vertical-align: top; border-bottom: var(--hairline) solid var(--rule); }
+.md th { font-size: var(--small); font-weight: 500; color: var(--muted); white-space: nowrap; }
 .md .md-right { text-align: right; font-variant-numeric: tabular-nums; }
 .md .md-center { text-align: center; }
 
 /* Thumb zone */
 .dock {
-  position: sticky; bottom: 0; background: var(--band); border-top: var(--hairline) solid var(--rule);
-  padding: var(--s2) calc(var(--safe-r) + var(--s3)) max(var(--safe-b), var(--s3)) calc(var(--safe-l) + var(--s3));
+  position: sticky; bottom: 0; background: var(--paper);
+  padding-block: var(--s2) max(var(--safe-b), var(--s4));
   display: flex; flex-direction: column; gap: var(--s2);
 }
 .dock .receipt { padding: 0 var(--s2); }
@@ -804,48 +823,19 @@ dialog[open]:has(> .palette) { display: flex; flex-direction: column; padding: 0
   dialog[open]:has(> .palette) { width: 560px; max-height: 76dvh; margin: 12vh auto auto; padding: 0; }
 }
 
-/* Session card: one renderer in three hosts. The sheet is below 760; from 760 the same card sits under the readout
-   when opened, or in the margin when the chat has room for its measure beside it (a container query on the page). */
+/* Session card: a sheet below 760, a disclosure under the readout otherwise. */
 .card-more { align-self: flex-start; padding: 0; font-size: var(--t-sm); }
-.card-host { --card-place: drop; display: none; }
 /* In place under the readout: stuck under the band, so it opens where the reader is; it pushes the transcript down.
    Capped at half the screen: the fields scroll and the action row stays in view. */
-.card-host.open {
-  position: sticky; top: var(--band-h, 0px); z-index: 1;
-  display: flex; flex-direction: column; gap: var(--s3); max-height: 50dvh; overflow: hidden;
-  padding: var(--s3) calc(var(--safe-r) + var(--s4)) var(--s3) calc(var(--safe-l) + var(--s4));
-  background: var(--plate); border-bottom: var(--hairline) solid var(--rule); box-shadow: 0 4px 12px var(--shadow);
+.card-host {
+  position: sticky; top: var(--band-h); z-index: 1; background: var(--paper); padding-block: var(--s5);
+  display: flex; flex-direction: column; gap: var(--s4); max-height: 50dvh; overflow: hidden;
 }
-.card-host:focus-visible { outline-offset: -2px; }
 /* Every host: the fields scroll, the action row is pinned at the bottom. */
 .card-host .card-body, dialog .card-sheet .card-body { flex: 0 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
 .card-host .card-actions, .card-host .receipt, dialog .card-sheet .card-actions { flex: none; }
 dialog[open]:has(> .card-sheet) { display: flex; flex-direction: column; overflow: hidden; }
 dialog .card-sheet { flex: 0 1 auto; min-height: 0; }
-/* The space the chat has: the window, minus the list when it shows. #app is capped, so the wrapper is measured. */
-#stage { container: stage / inline-size; background: var(--page); }
-/* Without :has() the page cannot become the grid, so the summary stays the drop-down. Below a 1440 window it opens
-   from the readout even when hiding the list leaves room, so prose keeps its measure. */
-@supports selector(:has(*)) {
-@media (min-width: 1440px) {
-@container stage (min-width: calc(70ch + 24px + 336px + 32px)) {
-  /* The margin: the chat widens to hold its measure and the card; the readout stays above both. */
-  #app:has(> .card-host), body.split #app:has(> .card-host) {
-    max-width: calc(var(--column-wide) + var(--s5) + var(--card-w)); display: grid;
-    grid-template-columns: minmax(0, 1fr) var(--card-w); grid-template-rows: auto 1fr auto; column-gap: var(--s5);
-  }
-  #app:has(> .card-host) > .band { grid-column: 1 / -1; }
-  #app:has(> .card-host) > .transcript { grid-column: 1; grid-row: 2; }
-  #app:has(> .card-host) > .dock { grid-column: 1; grid-row: 3; }
-  .card-host, .card-host.open {
-    --card-place: margin; position: sticky; top: calc(var(--band-h, 0px) + var(--s3)); z-index: auto; align-self: start;
-    grid-column: 2; grid-row: 2 / 4; display: flex; flex-direction: column; gap: var(--s3);
-    max-height: calc(100dvh - var(--band-h, 0px) - var(--s3) * 2); overflow: hidden;
-    padding: var(--s3) calc(var(--safe-r) + var(--s4)) var(--s3) var(--s4); background: var(--band); border: 0; box-shadow: none;
-  }
-}
-}
-}
 
 /* Model and effort: a short panel from the readout's model key; a 320px popover from 760, a bottom sheet below. */
 .model-pop {
@@ -894,7 +884,10 @@ dialog:has(> .model-panel) { max-height: 60dvh; }
 body.split .back.up, body.split .back.to-board { display: inline-flex; }
 
 /* Session card sheet */
-.card-sheet, .card-body { display: flex; flex-direction: column; gap: var(--s3); }
+.card-sheet, .card-host .card-report { gap: var(--s5); }
+.card-report { display: flex; flex-direction: column; gap: var(--s3); }
+.card-report:empty { display: none; }
+.card-quiet { color: var(--ink); font-size: var(--headline); font-weight: 500; text-wrap: balance; }
 .card-lifecycle, .card-context { font-size: var(--t-sm); }
 /* WHERE is printed text, not keys: data has no borders. Repo and branch wrap under the rail in a narrow card. */
 .card-where { container: where / inline-size; display: flex; flex-wrap: wrap; column-gap: var(--s3); row-gap: 2px; overflow: hidden; }
@@ -906,15 +899,16 @@ body.split .back.up, body.split .back.to-board { display: inline-flex; }
    the clipped share, never a line of its own. */
 .where-part { min-width: 0; max-width: 100%; }
 .where-part::before { content: "│" / ""; display: inline-block; width: var(--sep-w); text-align: center; color: var(--muted); }
-.where-place { margin-left: auto; }
-@container where (max-width: 399px) { .where-place { flex-basis: 100%; margin-left: 0; } }
+.where-place { color: var(--ink); font-weight: 500; }
+@container where (max-width: 399px) { .where-place { flex-basis: 100%; } }
 .rail { white-space: nowrap; }
 .rail-mark { color: var(--muted); }
 .rail-mark.is-done { color: var(--text); }
 .rail-mark.is-active { color: var(--accent); font-weight: 700; }
-.card-fields { display: flex; flex-direction: column; gap: var(--s2); }
+.card-body, .card-fields { display: flex; flex-direction: column; gap: var(--s2); }
 .card-field { display: grid; grid-template-columns: var(--label-col) 1fr; column-gap: var(--s2); align-items: baseline; font-size: var(--t-sm); }
-.card-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.card-label, .card-value { font-size: var(--small); }
+.card-label { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* A key's label is a control's name: its field widens the label column instead of clipping it. */
 .card-field:has(> .sub-key) { grid-template-columns: minmax(var(--label-col), max-content) 1fr; align-items: center; }
 .card-field > .sub-key { overflow: visible; }
@@ -933,11 +927,12 @@ body.split .back.up, body.split .back.to-board { display: inline-flex; }
 .card-log li:has(.live) { display: block; }
 .log-age { color: var(--muted); font-variant-numeric: tabular-nums; }
 .log-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.card-actions { display: flex; flex-direction: column; gap: var(--s2); padding-top: var(--s3); border-top: var(--hairline) solid var(--rule); }
-.card-buttons { display: flex; flex-wrap: wrap; gap: var(--s2); padding-bottom: var(--skirt); }
-.card-buttons .btn { flex: 0 0 auto; padding: var(--s2) var(--s2); text-align: center; white-space: nowrap; }
-/* All actions sits at the right, as the mockup's third key. */
-.card-buttons .all-actions { margin-left: auto; display: inline-flex; align-items: center; gap: var(--s1); }
+.card-actions { display: flex; flex-direction: column; gap: var(--s2); }
+.card-buttons { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s4); padding-bottom: var(--skirt); }
+.card-host .card-buttons { gap: var(--s5); }
+.card-buttons .btn { border: 0; padding: 0; font-size: var(--small); font-weight: 400; text-align: center; white-space: nowrap; }
+.card-buttons .all-actions { margin-left: auto; display: inline-flex; align-items: center; gap: var(--s1); color: var(--accent); }
+.card-sheet .card-actions > .btn { text-align: center; background: var(--page); color: var(--text); }
 .all-actions .hint { position: static; }
 @media (hover: hover) and (pointer: fine) { .all-actions .hint { visibility: visible; } }
 .card-sheet .receipt { padding-left: 0; }
@@ -968,9 +963,7 @@ body.split #side {
   position: fixed; inset: 0 auto 0 0; width: var(--side); display: flex; flex-direction: column; container: sidebar / inline-size;
   overflow-y: auto; overscroll-behavior: contain; background: var(--rail);
 }
-body.split #app { max-width: var(--column-wide); }
 body.split .back { display: none; }
-body.split .chat-band .band-row { padding-left: var(--s1); }
 /* Below the combined width of brand, tabs and four action keys, tabs take their own row. */
 #side .band-row { flex-wrap: wrap; gap: 0; }
 @container sidebar (width < 27.25rem) {
@@ -981,18 +974,13 @@ body.split .chat-band .band-row { padding-left: var(--s1); }
 .idle .empty { padding: 0; }
 .pane-idle .notice { display: inline-flex; align-items: center; gap: var(--s1); font-size: var(--t-sm); }
 /* Inbox preview: one outcome, quiet identity and evidence, then explicit actions. */
-.preview-band { border-bottom: var(--hairline) solid var(--rule); }
-.preview-id { flex: 1; min-width: 0; display: flex; flex-direction: column; justify-content: center; }
 .preview-id .band-name { flex: none; }
-.preview-identity { color: var(--muted); font-size: var(--t-xs); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.preview-body { max-width: var(--measure); gap: var(--s3); }
-.preview-headline { font-size: var(--t-title); line-height: var(--lh); }
-.preview-copy { font-size: var(--t-prose); line-height: var(--lh-prose); }
+.preview-headline { font-size: var(--t-outcome); line-height: 1.25; text-wrap: balance; color: var(--ink); }
 .preview-body > section.preview-message, .preview-summary { display: flex; flex-direction: column; gap: var(--s2); padding-top: var(--s3); border-top: var(--hairline) solid var(--rule); }
 .preview-body > details { border-top: var(--hairline) solid var(--rule); min-width: 0; }
 .preview-body > details > summary { display: list-item; font-size: var(--t-sm); line-height: var(--tap); }
-.preview-body > details + details { margin-top: calc(-1 * var(--s3)); }
-.preview-body > details[open] { padding-bottom: var(--s3); }
+.preview-body > details + details { margin-top: calc(-1 * var(--s4)); border-top: 0; }
+.preview-body > details[open] { padding-bottom: var(--s4); }
 .preview-run ul { margin-top: var(--s2); display: grid; gap: var(--s2); }
 .preview-run li { display: grid; grid-template-columns: fit-content(25%) 1fr fit-content(34%); align-items: baseline; gap: var(--s2); font-size: var(--t-sm); }
 .preview-run li .request { grid-column: 2 / -1; color: var(--warning); }
@@ -1003,11 +991,12 @@ body.split .chat-band .band-row { padding-left: var(--s1); }
 .patch pre, .patch summary { font: var(--t-sm)/var(--lh) var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
 .patch pre { background: var(--code); padding: var(--s2); user-select: text; }
 .patch summary { display: list-item; padding-block: var(--s3); }
-.preview-actions { display: flex; flex-wrap: wrap; gap: var(--s2); padding-top: var(--s2); }
+.preview-actions { display: flex; flex-wrap: wrap; align-items: start; gap: var(--s5); padding-top: var(--s2); }
+.preview-actions .details-key { font-size: var(--small); font-weight: 500; }
+.preview-actions .details-key::before { content: ""; border: var(--s1) solid transparent; border-left-color: currentColor; margin-right: var(--s1); }
+.preview-details[open] .details-key::before { transform: rotate(90deg); }
+.preview-actions .conversation-key { border: 0; color: var(--accent); font-size: var(--small); padding-inline: 0; }
 .preview-body .ask { font-size: var(--t-lg); }
-body.split .preview-body { width: 100%; max-width: var(--column); margin-inline: auto; padding: var(--s5); gap: var(--s5); }
-body.split .preview-band .band-name { font-size: var(--t-lg); }
-body.split .preview-band .band-row > .ro-state { margin-inline: var(--s3); }
 .handoff { display: flex; align-items: center; flex-wrap: wrap; gap: var(--s2); }
 .handoff:empty { display: none; }
 .handoff .block-acts { display: contents; }
@@ -1015,12 +1004,9 @@ body.split .preview-band .band-row > .ro-state { margin-inline: var(--s3); }
 .handoff .block-acts .btn { border-color: transparent; padding-inline: var(--s2); color: var(--muted); }
 .handoff .ev, .handoff .patch { flex-basis: 100%; min-width: 0; }
 .handoff .ev { color: var(--muted); margin-top: var(--s1); }
-body.split .preview-body > details + details { margin-top: calc(-1 * var(--s5)); border-top: 0; }
-body.split .preview-body > details[open] { padding-bottom: var(--s4); }
 body.split .preview-body > .preview-completed > summary { color: var(--text); }
 body.split .preview-body .card-context:has(+ .preview-headline) { font-size: var(--t-md); color: var(--muted); }
-body.split .preview-headline { font-size: var(--t-outcome); line-height: 1.25; text-wrap: balance; }
-body.split .preview-body :is(.evidence-key, .block-acts .btn, .preview-actions .btn, .path, .ev .label),
+body.split .preview-body :is(.evidence-key, .block-acts .btn, .path, .ev .label),
 body.split .preview-body > details > summary { font-size: var(--t-md); }
 body.split .preview-body .ask { font-size: var(--t-title); font-weight: 600; line-height: var(--lh-code); }
 

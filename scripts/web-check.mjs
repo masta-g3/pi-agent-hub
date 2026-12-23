@@ -1565,7 +1565,7 @@ check("the chat header opens the session card with its live fields", async (page
   change(() => { world.sessions = world.sessions.map((row) => row.id === "a" ? { ...row, workflow: { ...WORKFLOW, lens: { ...LENS, doing: "Writing checks" } } } : row); });
   await sheet.getByText("Writing checks").waitFor();
   await page.getByRole("button", { name: "Session a, session card" }).click();
-  assert.equal(await sheet.textContent(), "");
+  assert.equal(await sheet.count(), 0);
 });
 
 check("Archive asks for an outcome in the palette, posts once and offers Restore", async (page) => {
@@ -2021,11 +2021,12 @@ check("Earlier messages loads history and keeps the reading position", async (pa
   await openChat(page);
   await scrollTo(page, 0);
   // Follow a message by its text: its element is rebuilt when its time label changes.
-  const top = (label) => page.evaluate((text) => Math.round([...document.querySelectorAll(".turn-body")].find((body) => new RegExp(`^${text}(?!\\d)`, "u").test(body.textContent)).getBoundingClientRect().top), label);
+  const top = (label) => page.evaluate((text) => [...document.querySelectorAll(".turn-body")].find((body) => new RegExp(`^${text}(?!\\d)`, "u").test(body.textContent)).getBoundingClientRect().top, label);
   const before = await top("Message 26");
   await page.getByRole("button", { name: "Earlier messages" }).click();
   await page.waitForFunction(() => document.querySelectorAll(".turn").length === 40);
-  assert.equal(await top("Message 26"), before, "the first visible message stays where it was");
+  // Scroll offsets snap to whole pixels; compare the actual displacement, not two independently rounded positions.
+  assert.ok(Math.abs(await top("Message 26") - before) <= 0.5, "the first visible message stays where it was");
   assert.ok(await page.evaluate(() => window.scrollY) > 500, "history was added above the reader");
 
   // A message that arrives while history loads must not move the reader either.
@@ -2037,7 +2038,7 @@ check("Earlier messages loads history and keeps the reading position", async (pa
   say("a", "assistant", "Arrived during the load");
   await page.waitForFunction(() => document.querySelectorAll(".turn").length === 46);
   world.readDelayMs = 0;
-  assert.equal(await top("Message 6"), second);
+  assert.ok(Math.abs(await top("Message 6") - second) <= 0.5, "the arriving message does not move the reader");
   assert.equal(await page.getByRole("button", { name: "Earlier messages" }).count(), 0);
   assert.equal(await page.getByText("Start of conversation").count(), 1);
   assert.deepEqual(await turns(page).first().locator(".turn-body").textContent(), "Message 1\nsecond line\nthird line");
@@ -2480,8 +2481,8 @@ check("a running turn shows its line in running form with the newest note under 
 
 /** Where a running turn sits: whether `tag` is on screen between the band and the dock, and the turn line's place. */
 const liveView = (page, tag) => page.evaluate((text) => {
-  // The list's tabs can wrap independently of the session header.
-  const band = document.querySelector(".chat-band").getBoundingClientRect().bottom;
+  // The summary sticks directly under the session header, independent of the list's tabs.
+  const band = (document.querySelector(".card-host") ?? document.querySelector(".chat-band")).getBoundingClientRect().bottom;
   const dock = document.querySelector(".dock").getBoundingClientRect().top;
   const seen = (el) => { const box = el?.getBoundingClientRect(); return Boolean(box) && box.top >= band - 1 && box.top < dock && box.bottom > band; };
   const hit = [...document.querySelectorAll(".transcript > .turn, .tool-run li")].filter((el) => el.textContent.includes(text)).at(-1);
@@ -2579,6 +2580,29 @@ for (const where of ["a phone", "a desktop"]) {
     assert.equal(await p.evaluate(() => [...document.querySelectorAll(".transcript > *")].some((el) => el.style.minHeight)), false);
   }));
 }
+
+check("live activity: tall and short notes follow under the open summary, including after Back", async (page) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await openRunning(page);
+  await page.locator(".ro-summary").click();
+  await host(page).waitFor();
+  await arrive(page, "Long", 40);
+  const first = await liveView(page, "Long line 1");
+  assert.deepEqual([first.headSeen, first.seen], [true, true]);
+  await page.keyboard.press("u");
+  await usage(page).waitFor();
+  await page.goBack();
+  await host(page).waitFor();
+  await arrive(page, "Short", 2);
+  const next = await liveView(page, "Short line 1");
+  assert.deepEqual([next.headSeen, next.whole, next.pill], [true, true, undefined]);
+  assert.ok(Math.abs(next.head - first.head) <= 1, "the running line keeps its place");
+  await arrive(page, "Tall", 40);
+  await page.locator(".ro-summary").click();
+  await arrive(page, "Next", 40);
+  const last = await liveView(page, "Next line 1");
+  assert.deepEqual([last.headSeen, last.seen, last.pill], [true, true, undefined]);
+});
 
 check("live activity: a reader inside a long note lands on the note that replaces it", async (page) => {
   await openRunning(page);
@@ -3584,7 +3608,7 @@ check("success and warning read on the band and readout, and control edges at 3:
     await inScheme(page, scheme, async (themed) => {
       await open(themed, "/#/s/a");
       await themed.locator(".readout").waitFor();
-      for (const [fg, bg, min] of [["--success", "--band", 4.5], ["--success", "--lcd", 4.5], ["--warning", "--band", 4.5], ["--warning", "--lcd", 4.5],
+      for (const [fg, bg, min] of [["--success", "--band", 4.5], ["--success", "--paper", 4.5], ["--warning", "--band", 4.5], ["--warning", "--paper", 4.5],
         ["--edge", "--page", 3], ["--edge", "--band", 3], ["--edge", "--plate", 3]]) {
         const ratio = contrast(await resolved(themed, fg), await resolved(themed, bg));
         assert.ok(ratio >= min, `${scheme} ${fg} on ${bg}: ${ratio.toFixed(2)}`);
@@ -3621,14 +3645,13 @@ check("inline code and paths sit on a tint, not the readout's surface", async (p
     const value = getComputedStyle(probe).backgroundColor; probe.remove(); return value;
   }, name);
   const bg = (selector) => page.locator(selector).first().evaluate((el) => getComputedStyle(el).backgroundColor);
-  const lcd = await surface(".readout", "--lcd");
-  for (const [selector, what] of [[".md p code", "inline code"], [".md-code", "code block"], [".block .path", "evidence path"]]) {
+  for (const [selector, tint] of [[".md p code", "--code"], [".md-code", "--soft"], [".block .path", "--code"]]) {
     const value = await bg(selector);
-    assert.equal(value, await surface(selector, "--code"), `${what} sits on the code tint`);
-    assert.notEqual(value, "rgba(0, 0, 0, 0)", `${what} has a tint`);
-    assert.notEqual(value, lcd, `${what} is not the readout`);
+    assert.equal(value, await surface(selector, tint), `${selector} sits on ${tint}`);
+    assert.notEqual(value, "rgba(0, 0, 0, 0)", `${selector} has a tint`);
   }
-  assert.equal(await bg(".readout"), lcd, "the readout keeps it");
+  assert.equal(await bg(".readout"), "rgba(0, 0, 0, 0)");
+  assert.equal(await bg(".chat-band"), await surface(".readout", "--paper"));
 });
 
 check("band buttons are icons from the bundled font's one set", async (page) => {
@@ -3784,19 +3807,18 @@ check("the readout has three sibling keys at 390, 760 and 1440: the summary, sub
     assert.match(await page.locator(".ro-summary").textContent(), /Working.*CTX.*43%$/u);
     assert.equal(await page.locator(".ro-model").textContent(), "opus4.5 high");
     assert.equal(await page.locator(".ro-model").getAttribute("aria-label"), "Model opus4.5, thinking high");
-    // The chevron sits right after the readings, not at the far edge.
-    const gap = await page.evaluate(() => document.querySelector(".ro-model").getBoundingClientRect().left - document.querySelector(".ro-chev").getBoundingClientRect().right);
-    assert.ok(gap > 40, `chevron beside the readings at ${width}`);
-    // The model key opens the model panel and not the summary (the margin one is open beside a wide chat anyway).
+    const disclosure = width < TABLET ? ".ro-summary" : ".band-name-row";
+    assert.equal(await page.locator(`${disclosure} .ro-chev`).isVisible(), true, `summary chevron at ${width}`);
+    // The model key opens the model panel and not the summary.
     const summaries = () => page.locator(".card-host:visible .card-body, dialog .card-sheet").count();
     const before = await summaries();
     await page.locator(".ro-model").click();
     await page.locator(".model-panel:visible").getByRole("radio", { name: /claude-opus-4-5/u }).waitFor();
     assert.equal(await summaries(), before, `model opens no summary at ${width}`);
-    assert.equal(before, width === 1440 ? 1 : 0);
+    assert.equal(before, 0);
     await page.keyboard.press("Escape");
     await page.locator(".model-panel:visible").waitFor({ state: "detached" });
-    // The summary key opens the summary and not the model panel; in the margin it is already open.
+    // The summary key opens the summary and not the model panel.
     await page.locator(".ro-summary").click();
     await page.locator(".card-host:visible .card-body, dialog .card-sheet").first().waitFor();
     assert.equal(await page.locator(".model-panel:visible").count(), 0, `summary opens no model panel at ${width}`);
@@ -3918,68 +3940,81 @@ const SUMMARY = () => session("a", {
   activity: { recent: [{ tool: "edit", detail: "newest.js", at: Date.now() - 5_000 }, { tool: "read", detail: "middle.js", at: Date.now() - 60_000 }, { tool: "grep", detail: "oldest", at: Date.now() - 120_000 }] },
 });
 const SAID = "First line of the reply.\nSecond line of the reply.\nThird line that only shows when opened.";
-/** The summary in place: the drop-down from the tablet step, or the margin card on a wide chat. One node, placed by width. */
 const host = (page) => page.locator(".card-host:visible");
-const inMargin = (page) => page.evaluate(() => getComputedStyle(document.querySelector(".card-host")).getPropertyValue("--card-place").trim() === "margin");
 
-check("the readout opens the summary as a sheet on a phone, in place from the tablet step, and in the margin on a wide chat", async (page) => {
-  reset([SUMMARY()]);
+check("the readout opens the summary as a sheet on a phone and i toggles only its Details", async (page) => {
+  reset([{ ...SUMMARY(), statusEvidence: EVIDENCE() }]);
   fill("a", 6);
   await open(page, "/#/s/a");
-  await page.locator(".ro-summary").click();
+  await page.locator(".ro-summary").waitFor();
+  await page.keyboard.press("i");
   await card(page).getByText("Item four").waitFor();
-  await page.keyboard.press("Escape");
+  await card(page).locator(".details-key").focus();
+  await page.keyboard.press("i");
+  assert.equal(await card(page).locator(".details-key").getAttribute("aria-expanded"), "true");
+  assert.ok(await card(page).locator(".details-key:focus").count(), "Details keeps keyboard focus");
+  change(() => { world.sessions = [{ ...world.sessions[0], status: "running", activity: { current: { tool: "read", detail: "main.ts", at: Date.now() } } }]; });
+  await card(page).getByText("read main.ts").waitFor();
+  assert.ok(await card(page).locator(".details-key:focus").count(), "Details keeps focus through a live tool update");
+  await page.keyboard.press("i");
+  assert.equal(await card(page).locator(".details-key").getAttribute("aria-expanded"), "false");
+  await card(page).getByRole("button", { name: "Close" }).click();
   // One point below the step is still a phone: a sheet.
   await page.setViewportSize({ width: TABLET - 1, height: 1000 });
   await page.locator(".ro-summary").click();
   await card(page).getByText("Item four").waitFor();
   await page.keyboard.press("Escape");
-  await page.setViewportSize({ width: TABLET, height: 1000 });
-  await page.locator(".readout").waitFor();
-  const top = () => page.locator(".transcript").evaluate((el) => el.getBoundingClientRect().top + window.scrollY);
-  const before = await top();
-  await page.locator(".ro-summary").click();
-  await host(page).getByText("Item four").waitFor();
-  assert.equal(await card(page).count(), 0, "no sheet from the tablet step");
-  assert.equal(await inMargin(page), false);
-  assert.equal(await page.locator(".ro-summary").getAttribute("aria-expanded"), "true");
-  assert.ok(await top() > before + 40, "the transcript moves down");
-  const box = await host(page).evaluate((el) => ({ bottom: el.getBoundingClientRect().bottom, readout: document.querySelector(".readout").getBoundingClientRect().bottom, top: el.getBoundingClientRect().top, max: getComputedStyle(el).maxHeight }));
-  assert.ok(Math.abs(box.top - box.readout) < 2, "under the readout");
-  assert.equal(box.max, "500px", "at most 50dvh");
-  await page.locator(".ro-summary").click();
-  await host(page).waitFor({ state: "detached" });
-  assert.equal(await page.locator(".ro-summary").getAttribute("aria-expanded"), "false");
-  // `i` toggles the drop-down too, and its state stays with the session.
-  await page.keyboard.press("i");
-  await host(page).waitFor();
-  await page.keyboard.press("i");
-  await host(page).waitFor({ state: "detached" });
-  // The margin: a wide chat column holds the card; the readout stays, since it is the instruments' only home.
-  await page.setViewportSize({ width: 1440, height: 900 });
-  await host(page).getByText("Item four").waitFor();
-  assert.equal(await inMargin(page), true);
-  assert.equal(await page.locator(".readout").isVisible(), true, "the readout shows beside the margin");
-  await page.locator("#side .tier-head").first().waitFor();
-  const place = await page.evaluate(() => ({ card: document.querySelector(".card-host").getBoundingClientRect(), chat: document.querySelector(".transcript").getBoundingClientRect() }));
-  assert.ok(place.card.left >= place.chat.right, "to the right of the transcript");
-  await page.keyboard.press("i");
-  assert.equal(await page.evaluate(() => document.activeElement?.classList.contains("card-host")), true, "i moves focus to the card");
-  // Below a 1440 window the summary opens from the readout, also with the list hidden: prose keeps its measure.
-  for (const width of [1180, 1200]) {
-    await page.setViewportSize({ width, height: 820 });
-    await page.locator(".readout").waitFor();
-    assert.equal(await host(page).count(), 0, `the drop-down was closed, so nothing shows at ${width}`);
+});
+
+check("session sheet: the title, readings and i open one summary under the header from 760, i folds Details", async (page) => {
+  reset([{ ...SUMMARY(), statusEvidence: EVIDENCE() }]);
+  fill("a", 6);
+  for (const width of [TABLET, 1180, 1440]) {
+    await page.setViewportSize({ width, height: 1000 });
+    await open(page, "/#/s/a");
+    const readings = page.locator(".ro-summary");
+    const title = page.locator(".chat-band .band-id");
+    await readings.waitFor();
+    assert.equal(await host(page).count(), 0, `closed at ${width}`);
+    const top = () => page.locator(".transcript").evaluate((el) => el.getBoundingClientRect().top + window.scrollY);
+    const before = await top();
+    await readings.click();
+    await host(page).getByText("Item four").waitFor();
+    assert.equal(await card(page).count(), 0, "no modal");
+    assert.equal(await title.getAttribute("aria-expanded"), "true");
+    assert.ok(await top() > before + 40, "the transcript moves down");
+    const box = await host(page).evaluate((el) => ({ readout: document.querySelector(".readout").getBoundingClientRect().bottom, top: el.getBoundingClientRect().top, max: getComputedStyle(el).maxHeight }));
+    assert.ok(Math.abs(box.top - box.readout) < 2, `under the readout at ${width}`);
+    assert.equal(box.max, "500px", "at most 50dvh");
+    await title.click();
+    await host(page).waitFor({ state: "detached" });
+    await title.click();
+    assert.equal(await readings.getAttribute("aria-expanded"), "true");
+    await readings.click();
+    assert.equal(await readings.getAttribute("aria-expanded"), "false");
+    await page.keyboard.press("i");
+    await host(page).locator(".details-key").waitFor();
+    await page.keyboard.press("i");
+    await host(page).getByText("tmux session present").waitFor();
+    await page.keyboard.press("i");
+    assert.equal(await host(page).locator(".details-key").getAttribute("aria-expanded"), "false");
+    await title.click();
+    const actions = page.locator(".chat-band").getByRole("button", { name: "Actions", exact: true });
+    await actions.click();
+    await palItem(page, /^Archive/u).waitFor();
+    change(() => { world.sessions[0].title = `Renamed at ${width}`; });
+    await title.getByText(`Renamed at ${width}`).waitFor();
+    await page.keyboard.press("Escape");
+    await assertSoon(async () => assert.ok(await actions.evaluate((el) => el === document.activeElement), "focus returns to Actions"));
   }
   await reply(page).fill("keep this draft");
   const transcript = await page.locator(".transcript").elementHandle();
   await page.keyboard.press("Escape");
   await page.keyboard.press(`${MOD_KEY}+b`);
   await page.waitForFunction(() => !document.querySelector("#side .tier-head"));
-  assert.equal(await host(page).count(), 0, "hiding the list brings no margin below 1440");
+  assert.equal(await host(page).count(), 0, "hiding the list keeps the summary closed");
   await page.locator(".ro-summary").click();
   await host(page).getByText("Item four").waitFor();
-  assert.equal(await inMargin(page), false, "it opens under the readout");
   assert.equal(await page.locator(".readout").isVisible(), true);
   assert.equal(await transcript.evaluate((el) => el.isConnected), true, "the transcript is kept");
   assert.equal(await reply(page).inputValue(), "keep this draft");
@@ -4000,17 +4035,21 @@ check("a summary sheet left open moves into the page when the window widens, and
   await host(page).getByText("Item four").waitFor();
   await card(page).waitFor({ state: "detached" });
   assert.equal(await page.locator(".card-host .card-body").count(), 1, "one summary");
-  // The chat column keeps its measure beside the margin.
   assert.ok(await page.locator(".transcript").evaluate((el) => el.getBoundingClientRect().width) > 600, "the chat is not squeezed");
-  // Measure under the chat band: the sidebar's tabs can wrap independently.
-  await page.locator(".turn", { hasText: "Message 7" }).first().evaluate((el) => window.scrollTo(0, el.getBoundingClientRect().top + window.scrollY - document.querySelector(".chat-band").getBoundingClientRect().bottom - 4));
+  // The open summary covers part of the transcript. Track the first message the reader can actually see.
+  await page.locator(".turn", { hasText: "Message 7" }).first().evaluate((el) => window.scrollTo(0, el.getBoundingClientRect().top + window.scrollY - document.querySelector(".card-host").getBoundingClientRect().bottom - 4));
   await page.waitForTimeout(200);
-  const first = () => page.evaluate(() => { const band = document.querySelector(".chat-band").getBoundingClientRect().bottom; return [...document.querySelectorAll(".transcript > .turn")].find((turn) => turn.getBoundingClientRect().top >= band)?.textContent; });
+  const first = () => page.evaluate(() => {
+    const top = (document.querySelector(".card-host") ?? document.querySelector(".chat-band")).getBoundingClientRect().bottom;
+    return [...document.querySelectorAll(".transcript > .turn")].find((turn) => turn.getBoundingClientRect().top >= top)?.textContent;
+  });
   const before = await first();
   assert.match(before, /Message 7/u);
-  await page.setViewportSize({ width: 1000, height: 900 });
-  await page.waitForTimeout(300);
-  assert.equal(await first(), before);
+  for (const width of [1000, 390]) {
+    await page.setViewportSize({ width, height: 900 });
+    await page.waitForTimeout(300);
+    assert.equal(await first(), before, `visible message at ${width}`);
+  }
 });
 
 check("the summary shows GOAL, the stepper, DOING, WHERE and the list window at rest, LOG folded, and no SAID", async (page) => {
@@ -4096,7 +4135,7 @@ check("with the summary open at 390, 760 and 1440, state, step, tasks, context a
     await page.setViewportSize({ width, height: 900 });
     await open(page, "/#/s/a");
     await page.locator(".readout .ro-model").waitFor();
-    if (width < 1440) await page.locator(".ro-summary").click();
+    await page.locator(".ro-summary").click();
     const summary = width < TABLET ? card(page) : host(page);
     await summary.getByText("Item four").waitFor();
     assert.deepEqual(await factOwners(page), { state: ["readout"], step: ["readout"], tasks: ["readout"], context: ["readout"], model: ["readout"] }, `at ${width}`);
@@ -4138,8 +4177,7 @@ check("WHERE shows a separator only between parts on one line, never at a line's
   for (const width of [390, TABLET, 1440]) {
     await page.setViewportSize({ width, height: 900 });
     await open(page, "/#/s/a");
-    await page.locator(".ro-summary").waitFor();
-    if (width < 1440) await page.locator(".ro-summary").click();
+    await page.locator(".ro-summary").click();
     const summary = width < TABLET ? card(page) : host(page);
     const where = summary.locator(".card-field", { hasText: "Where" });
     await where.waitFor();
@@ -4191,12 +4229,13 @@ check("Compact shows in the summary while Pi is idle, Reload is in the palette, 
   await page.locator(".ro-summary").click();
   await card(page).getByRole("button", { name: "Archive…" }).waitFor();
   assert.equal(await card(page).getByRole("button", { name: "Compact" }).count(), 0, "absent while busy");
-  // The margin host has them too.
+  // The in-place summary has them too.
   await page.keyboard.press("Escape");
   change(() => { world.busy.delete("a"); world.sessions = [session("a")]; });
   await page.setViewportSize({ width: 1440, height: 900 });
+  await page.locator(".ro-summary").click();
   await host(page).getByRole("button", { name: "Compact" }).waitFor();
-  assert.equal(await host(page).getByRole("button", { name: "Close" }).count(), 0, "no close control in the margin");
+  assert.equal(await host(page).getByRole("button", { name: "Close" }).count(), 0, "close by the same disclosure");
 });
 
 // ---- model and thinking ----
@@ -4392,7 +4431,7 @@ check("on a phone the model panel is a bottom sheet capped at 60dvh, and the rep
 });
 
 check("a context update while the readout's model key is held keeps the key, so the press opens the panel", async (page) => {
-  const withContext = (tokens) => () => change(() => { world.sessions = [{ ...MODEL(), contextUsage: { tokens, window: 200_000 } }]; });
+  const withContext = (tokens) => () => change(() => { world.sessions = [{ ...MODEL(), group: `Group ${tokens}`, contextUsage: { tokens, window: 200_000 } }]; });
   reset([MODEL()]);
   for (const [width, tokens, percent] of [[VIEWPORT.width, 120_000, "60%"], [TABLET, 150_000, "75%"]]) {
     await page.setViewportSize({ width, height: 1000 });
@@ -4403,6 +4442,7 @@ check("a context update while the readout's model key is held keeps the key, so 
     await press(page, key, async () => {
       withContext(tokens)();
       await page.locator(".ro-ctx .count").getByText(percent).waitFor();
+      await page.locator(".chat-band .intro").getByText(`Group ${tokens}`).waitFor();
     });
     assert.equal(await key.evaluate((el) => el.hubMark), true, `the same key at ${width}`);
     await panel(page).getByRole("radio", { name: /claude-opus-4-5/u }).waitFor();
@@ -4612,7 +4652,7 @@ check("muted on the readout and on-accent on accent read at 4.5:1 in both scheme
       await themed.locator(".readout").waitFor();
       const pairs = await themed.evaluate(() => {
         const resolve = (name) => { const probe = document.createElement("i"); probe.style.color = `var(${name})`; document.body.append(probe); const value = getComputedStyle(probe).color; probe.remove(); return value; };
-        return [["--muted", "--lcd"], ["--on-accent", "--accent"]].map(([fg, bg]) => [`${fg} on ${bg}`, resolve(fg), resolve(bg)]);
+        return [["--muted", "--paper"], ["--on-accent", "--accent"]].map(([fg, bg]) => [`${fg} on ${bg}`, resolve(fg), resolve(bg)]);
       });
       for (const [name, fg, bg] of pairs) assert.ok(contrast(fg, bg) >= 4.5, `${scheme} ${name}: ${contrast(fg, bg).toFixed(2)}`);
     });
@@ -5625,10 +5665,11 @@ check("the key footer shows at 1440 with a mouse, not at 1180 or on touch, and i
   });
 });
 
-check("the margin summary's WHERE starts its rail on the label's line, with every step", async (page) => {
+check("the wide summary's WHERE starts its rail on the label's line, with every step", async (page) => {
   reset(MOCK_LIST());
   await page.setViewportSize({ width: 1440, height: 800 });
   await open(page, "/#/s/notes");
+  await page.locator(".ro-summary").click();
   const where = host(page).locator(".card-field", { hasText: "Where" });
   await where.waitFor();
   const geo = await where.evaluate((field) => {
@@ -6355,7 +6396,7 @@ check("Details is folded at rest in the summary and unfolds on tap and with i wh
   await details.click();
   await host(page).getByText(/heartbeat fresh · \d+s old.*latest agent result was read.*tmux session present.*placed: quiet/u).waitFor();
   // The fields end in Details, above the actions.
-  assert.equal(await host(page).locator(".card-fields > :last-child .card-label").textContent(), `Details ${nerd.expanded}`);
+  assert.equal(await host(page).locator(".card-body > :last-child .card-label").textContent(), `Details ${nerd.expanded}`);
   await details.click();
   await host(page).getByText("tmux session present").waitFor({ state: "detached" });
   // With the summary open, i folds Details; with it closed, i opens the summary.
@@ -6376,7 +6417,7 @@ check("F1: the summary's LOG, SUB and Details keys show their whole label at 390
     await page.setViewportSize({ width, height: 900 });
     await open(page, "/#/s/a");
     await page.locator(".readout").waitFor();
-    if (!(await page.locator(".card-body:visible").count())) await page.locator(".ro-summary").click();
+    await page.locator(".ro-summary").click();
     const body = page.locator(".card-body:visible");
     await body.locator(".details-key").waitFor();
     const fit = await body.evaluate((root) => {
@@ -7065,6 +7106,18 @@ check("text size: at a 200% root font size on a 390 phone nothing scrolls sidewa
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "the session does not scroll sideways");
   const title = await page.locator(".chat-band .band-name").evaluate((el) => el.getBoundingClientRect().width);
   assert.ok(title >= 60, `the title keeps room: ${title}`);
+});
+
+check("session sheet: at 200% the context percent and model remain readable on a narrow phone", async (page) => {
+  reset([READOUT(), ...READOUT_KIDS]);
+  await page.addInitScript(() => document.addEventListener("DOMContentLoaded", () => { document.documentElement.style.fontSize = "200%"; }));
+  await page.setViewportSize({ width: 340, height: 740 });
+  await open(page, "/#/s/a");
+  await page.locator(".ro-model").waitFor();
+  await hubFonts(page);
+  for (const selector of [".ro-summary", ".ro-tag", ".readout"]) {
+    assert.ok(await page.locator(selector).evaluate((el) => el.scrollWidth <= el.clientWidth), `${selector} fits`);
+  }
 });
 
 check("workspace: enlarged text keeps header keys and Usage columns reachable", async (page) => {
@@ -9049,7 +9102,7 @@ check("theme: under a dark and a light Pi theme, text, muted, accent and state c
     await open(page, "/#/s/a");
     await page.locator(".readout").waitFor();
     const color = (name) => resolved(page, name);
-    for (const surface of ["--page", "--band", "--plate", "--lcd"]) {
+    for (const surface of ["--page", "--band", "--plate", "--paper", "--soft"]) {
       for (const ink of ["--text", "--muted", "--accent", "--success", "--warning", "--error"]) assert.ok(contrast(await color(ink), await color(surface)) >= 4.5, `${ink} on ${surface}`);
     }
     for (const surface of ["--page", "--band", "--plate"]) assert.ok(contrast(await color("--edge"), await color(surface)) >= 3, `--edge on ${surface}`);
@@ -9146,6 +9199,36 @@ check("widths: the Inbox fills the window from the tablet step up to the split l
   await page.setViewportSize({ width: 880, height: 900 });
   await openSession(page, "a");
   assert.deepEqual(await spanOf(page, "#app"), [80, 720, 80], "a session at 880");
+});
+
+check("session sheet: preview and conversation share one centred column without shifting the title, prose, request or reply", async (page) => {
+  reset([{ ...MODEL(), status: "waiting", ...attention("ready", "r1", "Ready for review.") }]);
+  say("a", "assistant", "The checks passed.");
+  for (const width of [390, TABLET, 1180, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    await open(page, width >= 900 ? "/" : "/#/preview/a");
+    await page.locator(".preview-headline").waitFor();
+    await hubFonts(page);
+    assert.equal(await page.locator(".preview-band button:is(.ro-summary, .ro-model, .all-actions)").count(), 0);
+    await page.keyboard.press("i");
+    assert.equal(await page.locator(".card-body").count(), 0, "no interactive summary in a preview");
+    const [start, stage] = await spanOf(page, "#stage");
+    const inset = width < TABLET ? 16 : 24;
+    const left = start + Math.max(0, (stage - 720) / 2) + inset;
+    const right = start + stage - (left - start);
+    const edges = async (selectors) => {
+      for (const selector of selectors) {
+        const [x, w] = await spanOf(page, `#app ${selector}`);
+        assert.ok(Math.abs(x - left) <= 1 && Math.abs(x + w - right) <= 1, `${selector} at ${width}: ${x}–${x + w}, expected ${left}–${right}`);
+      }
+    };
+    await edges([".band-row", ".readout", ".preview-headline", ".compose"]);
+    const title = await spanOf(page, "#app .band-name");
+    await page.locator(".conversation-key").click();
+    await page.locator(".turn.is-assistant p").waitFor();
+    await edges([".band-row", ".readout", ".turn.is-assistant p", ".block", ".compose"]);
+    assert.equal((await spanOf(page, "#app .band-name"))[0], title[0], `title at ${width}`);
+  }
 });
 
 // ---- web-quiet-007: session text size ----
