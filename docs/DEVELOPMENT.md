@@ -113,6 +113,8 @@ node scripts/web-check.mjs "Earlier messages" # only checks whose name contains 
 
 `scripts/web-check.mjs` serves the real page from the built server over an in-memory fleet, with no registry, tmux, or Pi, and drives it in Chrome at 390 × 844 with touch. After it finds Playwright, it clears inherited Hub variables as `npm test` does, so it gives the same result inside a Hub session. Checks for the tablet layout resize to the tablet step, 760 wide; checks for the list beside the session resize to 1180 × 820, and those that need a mouse or `Enter` to send open their own context without touch through `desktop()`. It is not part of `npm test` and adds no dependency.
 
+Several processes share the checks, half the cores up to eight, each with its own server, fleet and browser, so results print in the order checks finish and a check must not depend on another one having run. `WEB_CHECK_WORKERS=<n>` sets the number; `WEB_CHECK_WORKERS=1` runs them in file order in one process. A process that dies fails the run and names the check it held.
+
 The checks' server has no Pi settings: a check that needs a theme sets `world.theme` to a sheet from `webThemeSheet()`, and never reads the machine's own theme.
 
 It uses the Playwright in `PLAYWRIGHT_PATH`, else in this repository's `node_modules`, else in Pi's package directory, and the installed Chrome or the executable in `PLAYWRIGHT_CHROME`. Without Playwright or a browser it prints `WARNING: web check skipped` and exits 0, so read its output before relying on a pass. Run it after any change under `web/` or `src/web/`, and add a check with each page behavior.

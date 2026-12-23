@@ -2,12 +2,13 @@
 // Browser checks for the web app page (`web/`), run by `npm run test:web`.
 // The page is served by the built web server over an in-memory fleet: no registry, tmux or Pi.
 // Usage: node scripts/web-check.mjs [name filter]
+// WEB_CHECK_WORKERS=<n> sets how many processes share the checks; 1 runs them in file order in this process.
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, fork } from "node:child_process";
 import { createECDH, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createConnection, createServer } from "node:net";
-import { homedir, tmpdir } from "node:os";
+import { availableParallelism, homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { runInNewContext } from "node:vm";
@@ -17,7 +18,14 @@ const VIEWPORT = { width: 390, height: 844 };
 /** The tablet step (`TABLET` in web/app.js): a portrait iPad mini is 768 wide, so checks for the tablet layout run at the step itself. */
 const TABLET = 760;
 
+/** Processes that share the checks, each with its own browser: half the cores, to leave room for other work and for checks that depend on timing. */
+const WORKERS = Math.max(1, Math.min(8, Math.floor(availableParallelism() / 2)));
+/** A helper process of a run: this same file, forked by the run at the end of it. */
+const HELPER = process.argv[2] === "--helper" && process.send !== undefined;
+
 function skip(reason) {
+  // Only the first process may skip a run: a helper that cannot start is a failure.
+  if (HELPER) throw new Error(reason);
   console.error(`WARNING: web check skipped: ${reason}`);
   process.exit(0);
 }
@@ -31,12 +39,16 @@ async function loadPlaywright() {
   ];
   const dir = candidates.find((candidate) => existsSync(join(candidate, "index.mjs")));
   if (!dir) skip(`no Playwright found in ${candidates.join(", ")}. Set PLAYWRIGHT_PATH to a playwright package directory.`);
+  // Helpers inherit it: the isolation below hides the directory it was found through.
+  process.env.PLAYWRIGHT_PATH = dir;
   return (await import(pathToFileURL(join(dir, "index.mjs")).href)).chromium;
 }
 
 const chromium = await loadPlaywright();
 const browser = await chromium.launch(process.env.PLAYWRIGHT_CHROME ? { executablePath: process.env.PLAYWRIGHT_CHROME } : { channel: "chrome" })
   .catch((error) => skip(`no browser: ${String(error.message).split("\n")[0]}. Set PLAYWRIGHT_CHROME to a Chrome executable.`));
+// Chrome can outlive a killed helper, so the run learns which one to end.
+if (HELPER) process.send({ chrome: Number(execFileSync("pgrep", ["-P", String(process.pid)], { encoding: "utf8" }).split("\n")[0]) });
 
 // Same isolation as npm test, after Playwright resolves through PI_CODING_AGENT_DIR: inherited Hub
 // variables would change glyphs or reach live state. Every dist import must come after this line.
@@ -120,6 +132,7 @@ const held = () => new Promise((resolve) => { world.hold = resolve; });
 
 // Push: the real sender and its store in a throwaway directory; its transport records recipients and sends nothing.
 const pushDir = mkdtempSync(join(tmpdir(), "pi-agent-hub-web-push-"));
+process.on("exit", () => rmSync(pushDir, { recursive: true, force: true }));
 const pushPath = join(pushDir, "web-push.json");
 const pushed = [];
 const pushSender = createPushSender({ path: pushPath, fetch: async (url) => { pushed.push(String(url)); return new Response(null, { status: 201 }); } });
@@ -1369,7 +1382,8 @@ check("after Mark read the next request opens, with the receipt and Undo bound t
   // The last request: Mark read stays on the page.
   change(() => { world.sessions = world.sessions.filter((row) => row.id === "b"); });
   await page.locator(".block").getByRole("button", { name: "Mark read" }).click();
-  await page.locator(".dock .receipt", { hasText: "Marked read" }).waitFor();
+  // The new receipt, not the "Undone · Marked read" one that can still be on screen.
+  await page.locator(".dock .receipt", { hasText: /^Marked read/u }).waitFor();
   await page.waitForTimeout(300);
   assert.equal(await hashOf(page), "#/preview/b");
 });
@@ -6430,8 +6444,9 @@ const USAGE_DATA = () => {
   return {
     accounts: [{ producer: "pi-accounts", id: "c", provider: "x", label: "Codex 1", fetchedAt: now, windows: [
       { id: "5h", label: "5h", remainingPercent: 72, resetAt: now + 5_400_000, durationMs: 18_000_000 },
-      // Half the week gone and 90% used: ahead of pace.
-      { id: "wk", label: "wk", remainingPercent: 10, resetAt: now + 302_400_000, durationMs: 604_800_000 },
+      // Half the week gone and 90% used: ahead of pace. The odd milliseconds put the run-out time at the start of a
+      // minute, so two reads a moment apart show the same clock time.
+      { id: "wk", label: "wk", remainingPercent: 10, resetAt: now + 302_400_000 + 9 * (now % 60_000), durationMs: 604_800_000 },
     ] }],
     histories: [{ generatedAt: now, source: "s", timeZone: "UTC", providers: [{ id: "anthropic", label: "Anthropic" }], daily,
       hourly: [{ hour: Math.floor(now / 3_600_000) * 3_600_000, provider: "anthropic", model: "opus-5.5", messages: 1, input: 1, output: 1, cacheRead: 0, cacheWrite: 0, cost: 0, estimatedCost: 1 }],
@@ -10361,31 +10376,71 @@ check("observations: deferring closes the request's notification; the other requ
 
 // ---- run ----
 
-const filter = process.argv[2];
-let failed = 0;
-for (const { name, fn } of checks) {
-  if (filter && !name.includes(filter)) continue;
+/** Run one check in its own context; the lines to print, and whether it passed. */
+async function runCheck({ name, fn }) {
   const context = await browser.newContext({ viewport: VIEWPORT, hasTouch: true });
   const page = await context.newPage();
   page.setDefaultTimeout(8_000);
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
+  let result = { ok: true, text: `ok - ${name}` };
   try {
     await fn(page);
     assert.deepEqual(errors, [], "page errors");
-    console.log(`ok - ${name}`);
   } catch (error) {
-    failed += 1;
     // A script error in the page explains a timeout better than the timeout does.
     const cause = errors.length ? `page error: ${errors.join("; ")}` : String(error.message).split("\n").slice(0, 30).join("\n  ");
-    console.log(`FAIL - ${name}\n  ${cause}`);
+    result = { ok: false, text: `FAIL - ${name}\n  ${cause}` };
   }
   await context.close();
+  return result;
 }
-await browser.close();
-await web.close();
-rmSync(pushDir, { recursive: true, force: true });
-proxy.close();
-for (const pair of pairs) pair.client.destroy();
-console.log(failed ? `${failed} failed` : "all web checks passed");
-process.exit(failed ? 1 : 0);
+
+async function finish(code) {
+  await browser.close();
+  await web.close();
+  proxy.close();
+  for (const pair of pairs) pair.client.destroy();
+  process.exit(code);
+}
+
+// Checks share this module's fleet, server and proxy, so one process runs one check at a time. A helper has its own
+// of each, and its own browser: it asks for a check, answers with the result, and ends when the run lets go of it.
+if (HELPER) {
+  process.on("message", async (index) => process.send(await runCheck(checks[index])));
+  process.on("disconnect", () => finish(0));
+  // The run can end while this helper is still starting.
+  if (process.connected) process.send("ready");
+  else await finish(0);
+} else {
+  const filter = process.argv[2];
+  const queue = [...checks.keys()].filter((index) => !filter || checks[index].name.includes(filter));
+  const workers = Math.min(Number(process.env.WEB_CHECK_WORKERS) || WORKERS, queue.length);
+  let failed = 0;
+  const report = ({ ok, text }) => { if (!ok) failed += 1; console.log(text); };
+  /** Resolves when the helper has ended; one that ends early or badly fails the run, with the check it held. */
+  const help = () => new Promise((resolve) => {
+    const helper = fork(fileURLToPath(import.meta.url), ["--helper"]);
+    let held;
+    let chrome;
+    helper.on("message", (message) => {
+      if (message.chrome) { chrome = message.chrome; return; }
+      if (message !== "ready") report(message);
+      held = queue.shift();
+      if (held === undefined) helper.disconnect();
+      // A send to a helper that just died fails here; its exit reports the check.
+      else helper.send(held, () => {});
+    });
+    helper.on("exit", (code, signal) => {
+      // Playwright starts Chrome as the leader of its own process group; it is usually gone already.
+      if (signal && chrome) try { process.kill(-chrome, "SIGKILL"); } catch (error) { if (error.code !== "ESRCH") throw error; }
+      if (held !== undefined || code !== 0) report({ ok: false, text: `FAIL - ${held === undefined ? "a helper process" : checks[held].name}\n  the helper process ended early: ${signal ?? `exit code ${code}`}` });
+      resolve();
+    });
+  });
+  const helpers = Array.from({ length: Math.max(0, workers - 1) }, help);
+  while (queue.length) report(await runCheck(checks[queue.shift()]));
+  await Promise.all(helpers);
+  console.log(failed ? `${failed} failed` : "all web checks passed");
+  await finish(failed ? 1 : 0);
+}
