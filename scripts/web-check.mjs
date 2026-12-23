@@ -10910,6 +10910,105 @@ check("Fork links: a replacement before or during opening is refused, never show
   assert.deepEqual(world.opens, []);
 });
 
+check("Fork links: Restart as new on a session opened by a link shows its new conversation, also after Back from a view", async () => {
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  const p = await context.newPage();
+  p.setDefaultTimeout(8_000);
+  const restartAs = async (choice) => { await goTo(p, /^Restart…/u); await palItem(p, choice).click(); };
+  linked({ id: "a" });
+  await open(p, "/#/s/a");
+  await goTo(p, /^Go to original/u);
+  await p.waitForURL(/#\/s\/src$/u);
+  await bubble(p, "Use SQLite").waitFor();
+  // Resume keeps the conversation, and the view stays tied to it.
+  const resumed = p.waitForResponse(/\/api\/sessions\/src\?expectedPi=pi-src/u);
+  await restartAs("Resume conversation");
+  assert.equal((await resumed).status(), 200);
+  await bubble(p, "Use SQLite").waitFor();
+  const read = p.waitForResponse(/\/api\/sessions\/src(?:\?|$)/u);
+  await restartAs("New conversation");
+  assert.equal((await read).status(), 200);
+  await p.locator(".dock").getByText(/^Accepted · New conversation/u).waitFor();
+  world.branches.delete("src");
+  say("src", "user", "First words after the restart");
+  await bubble(p, "First words after the restart").waitFor();
+  assert.equal(await bubble(p, "Use SQLite").count(), 0);
+  assert.equal(await p.getByText("This session is no longer in the inbox.").count(), 0);
+  await goTo(p, /^Rename…/u);
+  await palette(p).waitFor();
+  await p.keyboard.press("Escape");
+  await p.keyboard.press("Escape");
+  // The view kept behind the board is let go of too: its session is restarted from its board card.
+  linked({ id: "a", workflow: { ...FLOW(2), updatedAt: 2 } });
+  await open(p, "/#/s/src");
+  await forkMark(p).click();
+  await p.waitForURL(/#\/s\/a$/u);
+  await bubble(p, "Prompt of a").waitFor();
+  await p.keyboard.press("S");
+  await p.locator(".board .row-main", { hasText: "Fork a" }).click();
+  await p.waitForURL(/#\/s\/a$/u);
+  await bubble(p, "Prompt of a").waitFor();
+  await restartAs("New conversation");
+  await p.locator(".dock").getByText(/^Accepted · New conversation/u).waitFor();
+  world.branches.delete("a");
+  say("a", "user", "First words of the new a");
+  await p.goBack();
+  await p.waitForURL(/#\/board$/u);
+  await p.goBack();
+  await p.waitForURL(/#\/s\/a$/u);
+  await bubble(p, "First words of the new a").waitFor();
+  assert.equal(await p.getByText("This session is no longer in the inbox.").count(), 0);
+  await context.close();
+});
+
+check("Fork links: a conversation replaced elsewhere is refused by the page itself and opens on a deliberate click", async () => {
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  const p = await context.newPage();
+  p.setDefaultTimeout(8_000);
+  for (const by of ["row", "more", "before the poll"]) {
+    linked({ id: "a" });
+    change(() => { world.sessions = [...world.sessions, ...Array.from({ length: 12 }, (_, index) => ({ ...session(`kid${index}`, { title: `Kid ${index}`, status: "running" }), kind: "subagent", parentId: "a" }))]; });
+    await open(p, "/#/s/src");
+    await forkMark(p).click();
+    await bubble(p, "Prompt of a").waitFor();
+    world.opens = [];
+    if (by === "before the poll") {
+      // The list already names the new conversation, while the open view's own read is still out.
+      await p.getByRole("button", { name: "Fork a: subagents" }).click();
+      const gate = Promise.withResolvers();
+      await p.route(/\/api\/sessions\/a\?.*expectedPi/u, async (route) => { await gate.promise; await route.continue(); });
+      change(() => { replaceSession("a"); world.sessions = world.sessions.map((row) => row.id === "a" ? { ...row, title: "Fork a again" } : row); });
+      say("a", "user", "Said after the restart");
+      await p.locator(".row-main", { hasText: "Fork a again" }).waitFor();
+      await p.locator(".micro.more").click();
+      gate.resolve();
+      await bubble(p, "Said after the restart").waitFor();
+      await assertSoon(async () => assert.deepEqual(world.opens, ["a:pi-a-new"], by));
+      await p.unroute(/\/api\/sessions\/a\?.*expectedPi/u);
+      continue;
+    }
+    change(() => replaceSession("a"));
+    say("a", "user", "Said after the restart");
+    await p.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+    await p.getByText("This session is no longer in the inbox.").waitFor();
+    const again = p.waitForResponse(/\/api\/sessions\/a\?/u);
+    await p.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+    assert.equal((await again).status(), 409);
+    assert.deepEqual([await bubble(p, "Said after").count(), world.opens], [0, []]);
+    if (by === "row") {
+      await p.locator(".row-main", { hasText: "Fork a" }).click();
+      await p.locator(".conversation-key").click();
+    } else {
+      await p.getByRole("button", { name: "Fork a: subagents" }).click();
+      await p.locator(".micro.more").click();
+    }
+    await bubble(p, "Said after the restart").waitFor();
+    assert.match(p.url(), /#\/s\/a$/u);
+    await assertSoon(async () => assert.deepEqual(world.opens, ["a:pi-a-new"], by));
+  }
+  await context.close();
+});
+
 check("Fork links: a picked fork that goes away leaves nothing picked, so Enter never takes the next one", async (page) => {
   linked({ id: "a" }, { id: "b" });
   await open(page, "/#/s/src");

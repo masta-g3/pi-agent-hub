@@ -3,7 +3,7 @@ import { Key, matchesKey, visibleWidth } from "@earendil-works/pi-tui";
 import { SESSION_CHANGED, type HistoricalForkInput, type HistoricalForkResult } from "../app/session-lifecycle.js";
 import { errorMessage } from "../core/atomic-json.js";
 import { validForkText, type ConversationItem } from "../core/conversation.js";
-import { sameInteractionTarget, type ForkSelection, type InteractionTarget } from "../core/session-interaction.js";
+import { forkPromptChanged, sameInteractionTarget, type ForkSelection, type InteractionTarget } from "../core/session-interaction.js";
 import { wakeTime } from "../core/snooze.js";
 import { plainTerminalText } from "../core/terminal-text.js";
 import { acceptPage, clearTranscript, newTranscript, type Transcript } from "../core/transcript.js";
@@ -54,7 +54,6 @@ const EARLIER = ":earlier";
 const PICKER_ROWS = 10;
 const TEXT_ROWS = 14;
 const BRANCH_CHANGED = /^(?:Conversation branch changed|Conversation cursor is no longer on the current branch)$/u;
-const PROMPT_CHANGED = /^(?:Conversation branch changed|The selected prompt changed|Fork (?:source|history) changed)$/u;
 
 /** An untouched prompt that was never sent is not a draft; one that was refused keeps its reason. */
 export function heldForkEdit(draft: MessageForkDraft | undefined): boolean {
@@ -320,7 +319,7 @@ function settle(draft: MessageForkDraft, drafts: Map<string, MessageForkDraft>, 
   }
   if (result.status === "refused") {
     draft.attempt = undefined;
-    draft.changed = result.reason === SESSION_CHANGED || PROMPT_CHANGED.test(result.reason);
+    draft.changed = result.reason === SESSION_CHANGED || forkPromptChanged(result.reason);
     draft.error = `Could not send: ${plainTerminalText(result.reason)}`;
   } else draft.attempt = { submissionId, status: result.status, forkId: result.forkId, reason: result.reason };
   if (!shown) {

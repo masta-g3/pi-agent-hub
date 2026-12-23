@@ -11,7 +11,7 @@ import { interactionTarget } from "../app/session-interaction.js";
 import { SESSION_CHANGED, type HistoricalForkInput, type HistoricalForkResult } from "../app/session-lifecycle.js";
 import { isObject } from "../core/atomic-json.js";
 import { validForkText, type ConversationRead } from "../core/conversation.js";
-import { DELIVERY_UNCONFIRMED, FORK_VERSION_ERROR, INTERACTION_BYTE_CAP, isForkUuid, validForkSelection, type ForkSelection, IMAGE_FRAME_CAP, IMAGE_REPLY_TYPE, IMAGES_UNAVAILABLE, imageReplyError, parseInteractionRequest, sameInteractionTarget, type AnswerInput, type InteractionIdentity, type InteractionTarget, type MessageDelivery, type ReplyImage, type SessionInteractionState, type SessionModels, type ThinkingLevelName } from "../core/session-interaction.js";
+import { DELIVERY_UNCONFIRMED, FORK_VERSION_ERROR, forkPromptChanged, INTERACTION_BYTE_CAP, isForkUuid, validForkSelection, type ForkSelection, IMAGE_FRAME_CAP, IMAGE_REPLY_TYPE, IMAGES_UNAVAILABLE, imageReplyError, parseInteractionRequest, sameInteractionTarget, type AnswerInput, type InteractionIdentity, type InteractionTarget, type MessageDelivery, type ReplyImage, type SessionInteractionState, type SessionModels, type ThinkingLevelName } from "../core/session-interaction.js";
 import { nextSkill, workflowSkillSteps } from "../core/skill-reply.js";
 import type { SessionSection } from "../core/session-bucket.js";
 import type { RuntimeSession, SessionBucket, SessionClosure } from "../core/types.js";
@@ -188,11 +188,9 @@ function expectedPi(session: RuntimeSession, body: Record<string, unknown>): str
 
 const onlyKeys = (body: Record<string, unknown>, keys: readonly string[]) => Object.keys(body).length === keys.length && keys.every((key) => key in body);
 
-/** The bridge's and the engine's words for a prompt that is no longer the one the page showed. */
-const PROMPT_CHANGED = /^(?:Conversation branch changed|The selected prompt changed|Fork (?:source|history) changed)$/u;
 /** The engine's reason in fixed words: its own can name files. `stale`: this selection can never be sent. */
 function forkRefusal(reason: string): { error: string; stale?: true } {
-  if (reason === SESSION_CHANGED || PROMPT_CHANGED.test(reason)) return { error: "Conversation changed; choose the message again", stale: true };
+  if (reason === SESSION_CHANGED || forkPromptChanged(reason)) return { error: "Conversation changed; choose the message again", stale: true };
   // Both tell the reader what to update; the second is the Rules reset (src/extension/fork-compact.ts).
   if (reason === FORK_VERSION_ERROR || reason.startsWith("Cannot confirm an unlinked copy.")) return { error: boundedText(reason, 240)! };
   if (/history is not saved yet$/u.test(reason)) return { error: "Pi has not saved this conversation yet" };
@@ -738,7 +736,7 @@ export function createWebServer(deps: WebServerDeps): WebServer {
       catch (error) {
         const message = error instanceof Error ? error.message : "Session interaction unavailable";
         // A read that failed is not a changed prompt: the page keeps the edit bound and may ask again.
-        if (PROMPT_CHANGED.test(message)) return json(res, 200, { status: "changed" });
+        if (forkPromptChanged(message)) return json(res, 200, { status: "changed" });
         throw new HttpError(503, forkRefusal(message).error);
       }
       return json(res, 200, { status: "current" });

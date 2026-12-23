@@ -1531,12 +1531,20 @@ function openSession(id, read) {
   if (read) void post(`/api/sessions/${id}/open`, { piSessionId: read.session.piSessionId });
   else stampOpen(id);
   // The open session keeps its transcript and place; from one of its subagents the row returns to it.
-  if (id === route() && !childRoute() && !previewRoute()) return;
+  // One whose tied conversation was replaced is opened anew, as the reader asked for what the session holds now.
+  const row = rows().find((session) => session.id === id);
+  const replaced = state.detail?.missing || Boolean(state.expect && row && row.piSessionId !== state.expect.piSessionId);
+  if (id === route() && !childRoute() && !previewRoute() && !replaced) return;
   if (route()) history.replaceState(history.state, "", `#/s/${id}`);
   // From the board, Back names the board it returns to.
   else history.pushState(entryFrom(), "", `#/s/${id}`);
   state.expect = read && { id, piSessionId: read.session.piSessionId };
   onRoute(read && { id, data: read });
+}
+
+/** The reader replaced this exact conversation: the open view, or the one kept behind a page view, is no longer tied to it. */
+function releaseExpected({ id, piSessionId }) {
+  for (const view of [state, state.kept]) if (view?.expect?.id === id && view.expect.piSessionId === piSessionId) view.expect = undefined;
 }
 
 /**
@@ -4424,7 +4432,7 @@ function paletteItems(entry) {
     // Restarting a working session ends its turn: these two rows are the confirmation.
     return RESTARTS.filter(([, label]) => hit(label)).map(([mode, label, hint]) => ({ group: "step", id: `r:${mode}`, label, hint, run: () => {
       closePalette();
-      write({ id: shown.id }, "restart", { piSessionId: shown.piSessionId, mode }, mode === "new" ? "New conversation" : "Resumed");
+      write({ id: shown.id }, "restart", { piSessionId: shown.piSessionId, mode }, mode === "new" ? "New conversation" : "Resumed", { onAccepted: () => { if (mode === "new") releaseExpected(shown); } });
     } }));
   }
   // A passive preview offers only its displayed evidence, never the session's writes.
