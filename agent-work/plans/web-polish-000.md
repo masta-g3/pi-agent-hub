@@ -24,6 +24,7 @@
 - The run stops for the maintainer twice: at the mockup groups, and at the flow fix plan. Only the maintainer merges the PR.
 - Approved on 2026-12-22 from the mockups: A Rework, B to E Bolder, F Rework ("Recommended" in the deck), with a main sheet whiter than the theme's page in light themes. This reverses three web-quiet decisions: the recessed readout strip, the request stripes and the summary rail from 1440.
 - When a build ticket and the deck differ on a visual value, the deck wins; on behaviour, the plan wins. Where the real page needs something the still pictures do not show, follow the same rules of type, space and tone.
+- No `--secondary` token. Use `--muted` wherever findings.md or mock.css says secondary: it is 4 to 6% stronger, looks the same and is contrast-checked for every theme, also custom ones.
 - Ticket workers run on gpt-6.3-astra; an independent astra challenges the main design decisions.
 - Findings must name the underlying cause and the screens it affects. A problem seen in one scenario only is not a design rule.
 - The December web research and the web-quiet decisions are input, not limits. Say so when a proposal reverses one.
