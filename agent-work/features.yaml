@@ -3140,7 +3140,7 @@
   plan_file: agent-work/history/20261223_web-polish-002_web_flow_study.md
   completed_at: '2026-12-23'
 - id: web-polish-003
-  status: pending
+  status: done
   title: Commercial gap review
   subtitle: Rank what a paid app adds
   description: After the visual and flow fixes land, propose the largest remaining
@@ -3156,7 +3156,8 @@
   - web-polish-015
   references:
   - agent-work/plans/web-polish-000.md
-  plan_file: agent-work/plans/web-polish-003.md
+  plan_file: agent-work/history/20261223_web-polish-003_commercial_gap_review.md
+  completed_at: '2026-12-23'
 - id: web-038
   status: pending
   title: Web theme picker
