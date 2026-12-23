@@ -32,6 +32,8 @@ Use this section while developing. Move entries into a versioned section before 
 
 ### Changed
 
+- Redesign the web app on phone and desktop: one raised reading sheet for previews and conversations, a calmer Inbox, questions without boxes, and matching dialogs, Board and Usage. State colours keep the Pi theme's hue. After an answer you stay in a session you picked, while **Next request** still moves through the queue. Search finds your prompts in the open conversation, rotation keeps your place, **Actions** and **Helpers** are named, and the phone has a **Board** tab that asks for a wider screen. Previews show your last prompt and have the model picker.
+- Name the last three finished tool calls under **Now** in the web overview, and as `RECENT` on the agent card where it has spare rows; Details lists the rest.
 - Start fleet and board subagent trees collapsed; use arrow keys for one tree and Shift with arrows for all trees.
 - Replace the framed dashboard and tier navigator with painted header and footer bands, ruled tier headings, a clickable fleet meter, and keycap footer controls.
 - Size session rows to the available space and show each parent's group after its title, alongside worktree and multi-repo indicators.
@@ -63,6 +65,7 @@ Use this section while developing. Move entries into a versioned section before 
 
 ### Fixed
 
+- Web app: keep live text in place while the agent works, never redraw an answered question as unanswered, keep notes typed during a send, and keep a second open question visible after you answer the first.
 - Stop intercepting `Alt+↑`/`Alt+↓` while pins are open, so Pi's `Alt+↑` edits the last queued message again. Spatial focus keeps `Alt+←`/`Alt+→`.
 - Resolve pin focus through live pane identity instead of stale slot targets.
 - Keep pin and return keys working after a full-screen open and across several tmux clients.

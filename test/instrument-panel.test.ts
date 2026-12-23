@@ -777,6 +777,16 @@ test("a resting card puts RECENT after SAID, and RECENT never takes a row from S
     const saidLines = (card: string[]) => card.filter((line) => /Line \d+ of the agent message/.test(line)).length;
     assert.equal(saidLines(withCalls), saidLines(withoutCalls), `${width}x${height} details=${details}\n${withCalls.join("\n")}`);
   }
+  // A blank row sets RECENT apart from a short message: the card counts it, so RECENT never makes the card scroll,
+  // and with Details open every call is in RECENT or LOG.
+  const lean = session("lean", { status: "idle", activity: resting.activity });
+  const calls = ["layout.ts", "render-model.ts", "x.test.js", "heartbeat.ts"];
+  for (const height of [8, 9, 10, 11, 12]) {
+    const at = (offset: number, details = false) => cardText(render([lean, ...panelFleet], { width: 130, height, selectedId: "lean", selectedMessage: said, workspaceEvidenceVisible: details, cardScrollOffset: offset }));
+    assert.deepEqual(at(99), at(0), `${height}\n${at(0).join("\n")}`);
+    const seen = Array.from({ length: 20 }, (_, offset) => at(offset, true)).flat();
+    for (const call of calls) assert.ok(seen.some((line) => line.includes(call)), `${height}: ${call}\n${seen.join("\n")}`);
+  }
 });
 
 test("SAID renders the selected session's latest message as markdown and caps it", () => {

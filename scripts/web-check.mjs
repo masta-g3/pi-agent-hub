@@ -449,7 +449,7 @@ check("the session's form shows one question at a time and sends the same answer
   const form = page.locator("#app :is(.qform, .dock-form)");
   await form.getByText("Question 1 of 3 Layout").waitFor();
   assert.equal(await form.locator(".question").count(), 1, "one question at a time");
-  assert.equal(await page.locator(".block-head, .ro-state, .q-marks").count(), 0);
+  assert.equal(await page.locator(".block-head, .ro-state").count(), 0);
   assert.deepEqual(await page.getByText(/\d+ answered$/u).allTextContents(), ["0 answered"]);
   // Full option labels and descriptions; choosing does not move on.
   await form.getByText("Messenger style").waitFor();
@@ -1528,6 +1528,24 @@ check("a refused or unknown answer keeps the choices; a second questionnaire and
   world.pending.set("q", [ONE_Q("q2"), ONE_Q("q3", "Again")]);
   await page.locator("#app").getByRole("button", { name: /Another questionnaire/u }).click();
   await form.getByText("Question for q3").waitFor();
+  assert.equal(answers().length, 1);
+});
+
+check("an answer to an earlier question does not keep a later question's form open after Mark read", async (page) => {
+  reset([ASK("q", "Asker")]);
+  world.pending.set("q", [ONE_Q("q1")]);
+  world.onAnswer = (id) => world.pending.set(id, []);
+  await open(page, "/#/s/q");
+  const form = page.locator("#app .qform");
+  await form.getByRole("radio", { name: /Alpha/u }).check();
+  await page.locator("#app").getByRole("button", { name: "Send answer" }).click();
+  await page.locator(".dock .receipt", { hasText: /^Accepted · Alpha/u }).waitFor();
+  // The agent asks again under a new request.
+  world.pending.set("q", [ONE_Q("q2")]);
+  change(() => { world.sessions = world.sessions.map((row) => row.id === "q" ? ASK("q", "Asker", attention("question", "r-q2", "Again?")) : row); });
+  await form.getByText("Question for q2").waitFor();
+  await markReadKey(page).click();
+  await form.waitFor({ state: "detached" });
   assert.equal(answers().length, 1);
 });
 
@@ -3246,8 +3264,7 @@ check("overview: Recent names three finished calls under Now, folds older calls,
   assert.deepEqual(labels.slice(labels.indexOf("Now"), labels.indexOf("Now") + 2), ["Now", "Recent"]);
   assert.deepEqual(await recentField.locator(".log-text").allTextContents(), ["read test/web.ts", "read test/fork.ts", "bash npm run typecheck"]);
   assert.deepEqual(await recentField.locator(".log-age").allTextContents(), ["4s", "9s", "12s"]);
-  // No Log fold any more, and no finished call drawn in the live tone.
-  assert.equal(await page.locator(".preview-log").count(), 0);
+  // No finished call drawn in the live tone.
   assert.equal(await recentField.locator(".live").count(), 0);
   // Older calls fold under their own key and stay open through a live update.
   const older = recentField.locator(".older-key");
@@ -4526,7 +4543,6 @@ check("workspace: the fleet counts follow filters without meter ticks; headings 
   await page.locator(".tier-head").first().waitFor();
   const groups = page.locator(".fleet-group");
   assert.deepEqual(await groups.allTextContents(), ["1 for you", "2 working"]);
-  assert.equal(await groups.locator(".fleet-cells").count(), 0);
   for (const tier of ["needs-you", "active"]) {
     assert.equal(await page.locator(`.tier-head[data-tier="${tier}"] .icon`).first().getAttribute("data-icon"), nerdIcons.tiers[tier]);
   }

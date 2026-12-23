@@ -78,7 +78,7 @@ const state = {
   reveal: undefined,           // id of the new message to read from its start
   asks: new Map(),             // session id -> a question row's questionnaire read: { requestId, piSessionId, instanceId, interaction?, request? }
   spent: new Set(),            // "id:requestId" answered or marked read here, until the snapshot drops it; page memory
-  retired: new Map(),          // "id:piSessionId:instanceId:toolCallId" answered here -> the detail read count then, until a later read of that bridge drops the call; page memory
+  retired: new Map(),          // [id, piSessionId, instanceId, toolCallId] answered here -> { ..., requestId, at: detail read count then, settled? }, until the bridge changes; page memory
   activeForms: new Map(),      // "id:piSessionId" -> the toolCallId of the questionnaire shown open; page memory
   replyInstead: new Set(),     // "id:toolCallId" forms a phone reader set aside with Reply instead; page memory
   paneHeld: undefined,         // the right pane's request the reader is working on: { id, piSessionId, requestId }; page memory
@@ -493,8 +493,8 @@ const spentRequest = (row) => Boolean(row.attention?.requestId && state.spent.ha
 /** Detail reads started, so a retired questionnaire waits for a read that began after its answer was accepted. */
 let readCount = 0;
 const retiredKey = (session, request) => JSON.stringify([session.id, session.piSessionId, session.instanceId, request.toolCallId]);
-/** An accepted answer retires its exact questionnaire: this session, conversation, bridge and tool call. */
-const retire = (session, request) => state.retired.set(retiredKey(session, request), { id: session.id, piSessionId: session.piSessionId, instanceId: session.instanceId, toolCallId: request.toolCallId, at: readCount });
+/** An accepted answer retires its exact questionnaire: this session, conversation, bridge and tool call, under the request it answered. */
+const retire = (session, request, requestId) => state.retired.set(retiredKey(session, request), { id: session.id, piSessionId: session.piSessionId, instanceId: session.instanceId, toolCallId: request.toolCallId, requestId, at: readCount });
 /**
  * A read begun after the answer that no longer lists the call, or is of another bridge, settles its retirement at that
  * read's number. The entry stays until the bridge changes (`dropSpent()`), so an older read that lands later never shows it.
@@ -1392,7 +1392,7 @@ async function sendAnswers(session, request, requestId) {
   const current = answersFor(request, formFor(session, request));
   if (!current) return undefined;
   const sent = await write(session, "answer", { ...target(session), toolCallId: request.toolCallId, requestId, answers: current }, answerLabel(request, current),
-    { advance: true, spend: requestId, onAccepted: () => { retire(session, request); } });
+    { advance: true, spend: requestId, onAccepted: () => { retire(session, request, requestId); } });
   if (sent !== "accepted") return sent;
   dropForm(formKey(session, request));
   if (state.asks.get(session.id)?.request?.toolCallId === request.toolCallId) state.asks.delete(session.id);
@@ -1970,8 +1970,9 @@ function formStateKey(session, request) {
   return JSON.stringify([request, at, Boolean(form[at].notes) || Boolean(form[at].noteOpen), state.pending.has(session.id), state.stale]);
 }
 
-/** This page answered a questionnaire of this conversation and bridge: its other questionnaires are still open. */
-const answeredHere = (session) => [...state.retired.values()].some((entry) => entry.id === session.id && entry.piSessionId === session.piSessionId && entry.instanceId === session.instanceId);
+/** This page answered a questionnaire of the request shown, in this conversation and bridge: its other questionnaires are still open. */
+const answeredHere = (session) => [...state.retired.values()].some((entry) => entry.id === session.id && entry.piSessionId === session.piSessionId && entry.instanceId === session.instanceId
+  && entry.requestId !== undefined && entry.requestId === shownRequestId(session));
 /**
  * A spent request hides its form (Mark read). An answer spends it too, but `answerable()` already holds back the exact
  * call answered, so another questionnaire in the same session shows at once.

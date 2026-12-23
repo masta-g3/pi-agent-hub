@@ -408,8 +408,7 @@ function selectedCard(model: RenderModel, width: number, styles: LayoutStyles, r
     // A request or fault earns its own column when there are three; otherwise it shares the first with the
     // work. A column taller than the card scrolls by itself; the others stay put.
     const lead = Boolean(session.attention || session.pendingQuestion || (session.displayStatus === "error" && session.error));
-    const columnsFor = (recent: number) => {
-      const sections = fields(columnWidth, recent);
+    const columnsFor = (recent: number, sections = fields(columnWidth, recent)) => {
       const part = (from: number, to: number) => trim(sections.lines.slice(from, to).map((field) => field.line));
       const request = [
         ...workspaceClosureLine(session, styles).map((line) => truncate(line, columnWidth)),
@@ -425,7 +424,7 @@ function selectedCard(model: RenderModel, width: number, styles: LayoutStyles, r
     };
     // RECENT takes only rows its column has spare, so what the card shows today, SAID included, keeps its place: with it
     // no column may grow past the card.
-    const without = columnsFor(0);
+    const without = columnsFor(0, single ? undefined : plain);
     let fitted = without;
     if (bodyRows === undefined) fitted = columnsFor(RECENT_CALLS);
     else for (let recent = RECENT_CALLS; recent > 0 && without.tallest <= bodyRows; recent -= 1) {
@@ -451,7 +450,7 @@ function selectedCard(model: RenderModel, width: number, styles: LayoutStyles, r
     // A child that runs a workflow shows its own field card, which already holds its request and receipt.
     : childCard ? detailFieldSections(session, inner, plated, { ...fieldOptions, recent }) : undefined;
   // The card without RECENT, then with the calls that fit: RECENT takes only rows the card has spare after what it shows
-  // today, so nothing else scrolls away for it. Each call is one row, and Details lists exactly the calls RECENT leaves out.
+  // today, so nothing else scrolls away for it. Details lists exactly the calls RECENT leaves out.
   const cardContent = (recent: number, fieldRows = sections(recent)) => {
     // The card's own FROM names the original, so Details does not repeat it.
     const blocks = workspace ? actionWorkspaceBlocks({ ...workspace, session: { ...workspace.session, forkedFrom: undefined } }, inner, model.now, plated, false, fieldRows?.recent ?? 0) : [];
@@ -471,8 +470,16 @@ function selectedCard(model: RenderModel, width: number, styles: LayoutStyles, r
   const without = cardContent(0);
   const shown = rows === undefined ? undefined : rows - 1 - (head?.metadata ? 1 : 0) - (head ? Math.max(1, keyRows.length) : keyRows.length);
   // Fitted to the card body, so the fields above Details, SAID included, stay whole; the calls RECENT shows leave LOG.
-  const spare = shown === undefined ? RECENT_CALLS : shown - without.body.length;
-  const { body, details } = spare > 0 && session.activity?.recent?.length ? cardContent(Math.min(RECENT_CALLS, spare)) : without;
+  // Measured, not counted: a resting card with a message sets RECENT apart with a blank row.
+  let fitted = without;
+  if (session.activity?.recent?.length) {
+    if (shown === undefined) fitted = cardContent(RECENT_CALLS);
+    else for (let recent = RECENT_CALLS; recent > 0 && without.body.length < shown; recent -= 1) {
+      const candidate = cardContent(recent);
+      if (candidate.body.length <= shown) { fitted = candidate; break; }
+    }
+  }
+  const { body, details } = fitted;
 
   if (!head) {
     // A subagent's card is its micro row with its fields under it, without a plate; its keys stay in view as it scrolls.

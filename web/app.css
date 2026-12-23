@@ -164,7 +164,7 @@ kbd {
 /* The label alone marks the current view. */
 .tabs { display: flex; align-items: center; min-width: 0; }
 .tab, .level, .period {
-  flex: none; min-height: var(--tap); min-width: var(--tap); padding: 0 var(--s3); border: 0; border-radius: var(--r-cap); background: none;
+  flex: none; min-height: var(--tap); min-width: var(--tap); padding-block: 0; border: 0; border-radius: var(--r-cap); background: none;
   color: var(--muted); font-size: var(--t-md); transition: color var(--d-hover) var(--ease);
 }
 .tab[aria-current="page"], :is(.level, .period)[aria-pressed="true"] { color: var(--accent); font-weight: 700; cursor: default; }
@@ -1108,7 +1108,6 @@ body.split .preview-body > details > summary { font-size: var(--t-md); }
 .view-band .board-chips { order: 9; flex: 1 0 100%; }
 /* Standalone headers span the window even when their content has a reading width. */
 #app:has(> .view-band, > .list-band) { max-width: none; }
-.usage { width: 100%; max-width: var(--column-usage); margin-inline: auto; }
 
 /* Board: lanes stacked from the tablet step, as columns across the full width from 1200. */
 .board { flex: 1; display: flex; flex-direction: column; gap: var(--s2); background: var(--rail); padding: var(--s2) calc(var(--safe-r) + var(--s3)) calc(var(--safe-b) + var(--s5)) calc(var(--safe-l) + var(--s3)); }
@@ -1161,7 +1160,7 @@ body.split .preview-body > details > summary { font-size: var(--t-md); }
   .view-band .band-row { flex-wrap: wrap; }
   .view-band .periods { order: 9; flex: 1 0 100%; }
 }
-.usage { flex: 1; display: flex; flex-direction: column; background: var(--paper); gap: var(--s2); padding: var(--s3) calc(var(--safe-r) + var(--s4)) calc(var(--safe-b) + var(--s5)) calc(var(--safe-l) + var(--s4)); font-variant-numeric: tabular-nums; min-width: 0; }
+.usage { flex: 1; width: 100%; max-width: var(--column-usage); margin-inline: auto; display: flex; flex-direction: column; background: var(--paper); gap: var(--s2); padding: var(--s3) calc(var(--safe-r) + var(--s4)) calc(var(--safe-b) + var(--s5)) calc(var(--safe-l) + var(--s4)); font-variant-numeric: tabular-nums; min-width: 0; }
 .usage-head {
   display: flex; align-items: baseline; gap: var(--s2); margin-top: var(--s4); padding-bottom: var(--s2); border-bottom: var(--hairline) solid var(--rule);
   font: 700 var(--t-md)/var(--lh) var(--mono); color: var(--ink);
