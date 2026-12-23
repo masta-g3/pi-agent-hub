@@ -13,7 +13,8 @@ const { chromium } = await import(pathToFileURL(join(playwright, 'index.mjs')).h
 const hub = process.cwd();
 const T = mkdtempSync('/tmp/hubt.');
 for (const dir of ['sock', 'hub', 'agent/extensions', 'repo', 'bin', 'home']) mkdirSync(join(T, dir), { recursive: true });
-symlinkSync(join(pi, 'dist/cli.js'), join(T, 'bin/pi'));
+// The command Pi installs, not another build in the same package.
+symlinkSync(join(pi, JSON.parse(readFileSync(join(pi, 'package.json'), 'utf8')).bin.pi), join(T, 'bin/pi'));
 execFileSync('git', ['init', '-q', join(T, 'repo')]);
 const env = { HOME: join(T, 'home'), USER: 'proof', LOGNAME: 'proof', SHELL: '/bin/bash', TERM: 'xterm-256color', LANG: 'en_US.UTF-8',
   PATH: `${T}/bin:${process.env.PATH}`, TMUX_TMPDIR: join(T, 'sock'), PI_CODING_AGENT_DIR: join(T, 'agent'), PI_AGENT_HUB_DIR: join(T, 'hub') };

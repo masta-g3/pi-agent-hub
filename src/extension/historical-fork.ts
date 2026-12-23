@@ -26,18 +26,17 @@ export function supportsHistoricalFork(version: string): boolean {
   return Boolean(match && (Number(match[1]) > 1 || Number(match[1]) === 1 && Number(match[2]) >= 11));
 }
 
-/** Compiled extensions can resolve Hub's peer instead of the CLI's Pi. Trust only
- * the public SDK whose SessionManager owns this live conversation. */
+/** Compiled extensions can resolve Hub's peer instead of the CLI's Pi, and Pi ships a bundled
+ * and a modular build with separate classes. Each CLI file sits beside its own build's index.js.
+ * Trust only the build whose SessionManager owns this live conversation. */
 export async function runningForkSdk(manager: unknown, entry = process.argv[1]): Promise<ForkSdk | undefined> {
   const sdk = await import("@earendil-works/pi-coding-agent");
   if (manager instanceof sdk.SessionManager) return sdk;
   if (!entry || !("findPackageJSON" in Module) || typeof Module.findPackageJSON !== "function") return;
-  const path = Module.findPackageJSON("./", await realpath(entry));
-  if (!path) return;
-  const manifest = JSON.parse(await readFile(path, "utf8"));
-  const main = manifest.exports?.["."]?.import;
-  if (manifest.name !== "@earendil-works/pi-coding-agent" || typeof main !== "string") return;
-  const host: ForkSdk = await import(pathToFileURL(join(dirname(path), main)).href);
+  const cli = await realpath(entry);
+  const path = Module.findPackageJSON("./", cli);
+  if (!path || JSON.parse(await readFile(path, "utf8")).name !== "@earendil-works/pi-coding-agent") return;
+  const host: ForkSdk = await import(pathToFileURL(join(dirname(cli), "index.js")).href);
   if (manager instanceof host.SessionManager) return host;
 }
 
