@@ -67,7 +67,7 @@ async function study() {
         if(scene==='ready') await p.locator('.preview-body').waitFor();
         if(scene==='question') await p.locator('#app').getByLabel('Type an answer').fill('Retest with the June sample.');
         if(scene==='run') { await p.locator('.turn-head').last().click(); await p.locator('.tool-run').first().waitFor(); }
-        if(scene==='summary') { await p.locator('.ro-summary').waitFor(); if(width<1440) await p.locator('.ro-summary').click(); }
+        if(scene==='summary') { await p.locator('.ro-summary').waitFor(); if(!await p.locator('.card-body').isVisible()) await p.locator('.ro-summary').click(); }
         if(scene==='inbox') await p.locator('[data-tier="quiet"][aria-expanded="false"]').first().click();
         if(scene==='new') { await click('New session'); await p.getByRole('radio',{name:/beta/u}).check(); }
         if(scene==='palette') { await click('Search'); await palette(p).waitFor(); }

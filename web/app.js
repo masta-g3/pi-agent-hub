@@ -2497,6 +2497,9 @@ function follow(chat) { chat.following = true; chat.pin = undefined; }
 /** Following, and not reading a tall note of a running turn from its first line. */
 const atEnd = () => Boolean(state.chat?.following) && state.chat.pin === undefined;
 
+/** The sticky header and open summary cover the transcript, including when the sheet's top inset scrolls away. */
+const readingTop = () => (placedCard() ?? app.querySelector(".band"))?.getBoundingClientRect().bottom ?? 0;
+
 /**
  * The newest note of a closed running turn replaces the one before it in place: its slot keeps the tallest height the
  * turn has needed, up to what fits on screen under the turn's line, so a shorter note never pulls the page up.
@@ -2509,10 +2512,9 @@ function holdRoom(body, chat) {
   const natural = note.lastElementChild.getBoundingClientRect().bottom - box.top;
   const wanted = Math.max(natural, chat.room?.run === live.run ? chat.room.height : 0);
   if (Math.abs(box.height - wanted) > 0.5) note.style.minHeight = `${wanted}px`;
-  // From the turn's line to the end of the page, less the screen under the band.
+  // From the turn's line to the end of the page, less the visible reading area.
   const head = body.hubParts.get(`f:${live.run}`).el.getBoundingClientRect().top + window.scrollY;
-  const band = app.querySelector(".band").getBoundingClientRect().bottom;
-  const over = document.documentElement.scrollHeight - head - (window.innerHeight - band);
+  const over = document.documentElement.scrollHeight - head - (window.innerHeight - readingTop());
   const height = over > 0 ? Math.max(0, wanted - over) : wanted;
   if (height !== wanted) note.style.minHeight = `${height}px`;
   chat.room = { run: live.run, height };
@@ -2543,9 +2545,8 @@ function followTranscript(body) {
   // A pending question replaces its conversation item, so the form is its reveal target.
   const first = prompt || (reveal && body.hubParts.get(body.hubFolds?.get(reveal) ?? `t:${reveal}`)?.el);
   if (!first) { if (atEnd()) scrollToEnd(); return; }
-  // A message taller than the screen starts under the band; a short one ends the page.
-  const band = app.querySelector(".band").getBoundingClientRect().bottom;
-  window.scrollTo(0, Math.min(first.getBoundingClientRect().top + window.scrollY - band, height - window.innerHeight));
+  // A tall message starts below the sticky controls; a short one ends the page.
+  window.scrollTo(0, Math.min(first.getBoundingClientRect().top + window.scrollY - readingTop(), height - window.innerHeight));
   // On a direct link the font or viewport can settle before the browser delivers the scroll event.
   if (first === prompt && fromEnd() > 0) chat.following = false;
   // A tall note of a running turn is read from its first line, and the next one still shows; an answer ends following.
@@ -2584,19 +2585,14 @@ const TURN_GAP = 8;
 const promptItems = (chat) => chat.items.filter((item) => item.role === "user" && promptLabel(item.text));
 
 /** The transcript a jump step was opened on: the open view, its conversation and branch. */
-const turnsShown = () => state.detail?.id === viewKey() && Boolean(state.detail.data) && !previewRoute() && !pageView();
+const turnsShown = () => Boolean(state.detail?.data) && state.detail.id === viewKey() && !previewRoute() && !pageView();
 const turnsBinding = () => state.chat && state.chat.id === viewKey() && turnsShown()
   ? { chat: state.chat, key: viewKey(), piSessionId: state.chat.piSessionId, branchId: state.chat.branchId } : undefined;
 const turnsCurrent = (bound) => Boolean(bound) && state.chat === bound.chat && viewKey() === bound.key && turnsShown()
   && bound.chat.piSessionId === bound.piSessionId && (bound.branchId === undefined || bound.chat.branchId === bound.branchId);
 
 /** Where a prompt is placed: just under the band, and under the summary when it is open in place. */
-function readingLine() {
-  const band = app.querySelector(".band")?.getBoundingClientRect().bottom ?? 0;
-  const card = placedCard();
-  const drop = card?.classList.contains("open") && !card.hubMargin ? card.getBoundingClientRect().bottom : 0;
-  return Math.max(band, drop) + TURN_GAP;
-}
+const readingLine = () => readingTop() + TURN_GAP;
 const turnEl = (id) => app.hubParts?.get("body")?.el.hubParts?.get(`t:${id}`)?.el;
 
 /** The prompt being read: the one jumped to, else the newest at or above the reading line; the newest while following. */
@@ -2678,7 +2674,7 @@ function stepPosition(session) {
 
 /**
  * The readout under the title: three sibling keys on one line, never nested. The summary key holds the readings (state,
- * step and place, tasks, context) and its chevron; `↳N` opens the subagents; the model key at the right opens the model
+ * step and place, tasks, context); `↳N` opens the subagents; the model key at the right opens the model
  * panel. Each is its own keyed part, so a heartbeat that changes a reading never replaces the model key under a press.
  * The readout owns these facts on the session screen (`data-fact`); the summary repeats none of them.
  */
@@ -2686,7 +2682,6 @@ function syncReadout(root, session, card, key, writable) {
   const step = stepPosition(session);
   const use = session.contextUse;
   const high = use && use.percent >= CONTEXT_HIGH;
-  const dropped = pad.matches && Boolean(state.cards.get(key)?.drop);
   const tag = card?.modelTag;
   const subs = session.runningSubagents;
   // An archived parent's children do not open, so its count is text.
@@ -2703,14 +2698,16 @@ function syncReadout(root, session, card, key, writable) {
       const text = [h("span", { class: "ro-tag" }, tag), card.thinking && h("span", { class: "ro-effort" }, ` ${card.thinking}`)];
       return modelKey
         ? h("button", { class: "ro-model mono", type: "button", "data-fact": "model", "aria-haspopup": "dialog", "aria-label": `Model ${tag}${card.thinking ? `, thinking ${card.thinking}` : ""}`, onclick: () => openModels(session) }, text)
-        : h("span", { class: "ro-model mono quiet", "data-fact": "model" }, text);
+        : h("span", { class: "ro-model mono", "data-fact": "model" }, text);
     })],
   ]);
   const summary = root.hubParts.get("summary").el;
   // Set in place: the key keeps its node, so a press survives a change of state.
   summary.setAttribute("aria-label", `${stateWord(session)}, session card`);
-  if (pad.matches) { summary.setAttribute("aria-expanded", String(dropped)); summary.removeAttribute("aria-haspopup"); }
-  else { summary.setAttribute("aria-haspopup", "dialog"); summary.removeAttribute("aria-expanded"); }
+  for (const button of [summary, root.parentElement.querySelector(".band-id")]) {
+    if (pad.matches) button.setAttribute("aria-expanded", String(Boolean(placedCard())));
+    else button.setAttribute("aria-haspopup", "dialog");
+  }
   sync(summary, [
     ["state", JSON.stringify([stateTone(session), stateWord(session), session.status, session.attention?.kind]), () => stateSegment(session, { "data-fact": "state" })],
     // The readout owns the mode: its short here, its full name as the title.
@@ -2720,7 +2717,7 @@ function syncReadout(root, session, card, key, writable) {
       h("span", { class: "ro-cells" }, meter(session.progress.completed, session.progress.total)), h("span", { class: "count" }, taskCount(session.progress, session))))],
     ["ctx", JSON.stringify(use ?? null), use && (() => h("span", { class: `ro-seg ro-ctx${high ? " warn" : ""}`, "data-fact": "context", title: `Context window: ${tokenCount(use.tokens)} of ${tokenCount(use.window)} tokens` },
       h("span", { class: "ro-label" }, "CTX"), h("span", { class: "ro-ctx-cells" }, meter(use.percent, 100, high)), h("span", { class: "count" }, `${use.percent}%`)))],
-    ["chev", String(dropped), () => h("span", { class: "ro-chev", "aria-hidden": "true" }, icon(dropped ? "up" : "down"))],
+    ["chev", true, !pad.matches && summaryChevron],
   ]);
   fitReadout(root);
   if (!root.hubFit) { root.hubFit = true; new ResizeObserver(() => fitReadout(root)).observe(root); }
@@ -2756,6 +2753,8 @@ function backLink(parent) {
   } }, icon("back"));
 }
 
+const summaryChevron = () => h("span", { class: "ro-chev", "aria-hidden": "true" }, icon("down"));
+
 function renderDetail() {
   const detail = state.detail;
   // A subagent's view: read only, under its parent, which the band names.
@@ -2763,14 +2762,18 @@ function renderDetail() {
   // The list snapshot is fresher than the last detail fetch for everything it carries.
   const session = detail?.data && (parent ? detail.data.session : rows().find((row) => row.id === detail.id) ?? detail.data.session);
   // The readout is synced inside the band after it: a reading never rebuilds the band, the transcript or the composer.
+  const context = session && [session.ticketId, session.subtitle, session.group].filter(Boolean).join(" · ");
   const head = session && [session.title, parent?.title];
   const band = ["band", JSON.stringify([state.stale, state.stale ? ageSince(state.snapshotAt) : "", head, roomy.matches, sideOff, pad.matches]), () => h("header", { class: "band chat-band" },
     // The list's own band hides it; this one brings it back.
     h("div", { class: "band-row" }, backLink(parent), sideOff && sideToggle(),
       // The whole identity opens the card, as a chat's header opens its info.
       session ? h("button", { class: "band-id", type: "button", "aria-label": `${session.title}, session card`, onclick: () => toggleSummary(detail.id) },
-        h("span", { class: "band-name-row" }, parent && h("span", { class: "crumb" }, h("span", { class: "crumb-name" }, parent.title), h("span", { class: "crumb-sep" }, " /")), h("span", { class: "band-name", title: session.title }, session.title)))
+        h("span", { class: "band-name-row" }, parent && h("span", { class: "crumb" }, h("span", { class: "crumb-name" }, parent.title), h("span", { class: "crumb-sep" }, " /")),
+          h("span", { class: "band-name", title: session.title }, session.title), pad.matches && summaryChevron()),
+        h("span", { class: "intro" }))
         : h("span", { class: "band-fill" }),
+      session && !parent && pad.matches && h("button", { class: "btn all-actions", type: "button", "data-focus": "chat-actions", onclick: () => openPalette() }, "Actions"),
       // Synced in place: a request elsewhere never rebuilds the band under a press.
       h("span", { class: `next-slot${parent ? " in-child" : ""}` }),
       searchKey(),
@@ -2785,31 +2788,25 @@ function renderDetail() {
     renderCardSheet();
     return;
   }
+  // A summary left open on a phone moves into the page when the window widens.
+  if (pad.matches && state.sheet?.id === detail.id && settings.open && settings.getAttribute("aria-label") === CARD_SHEET) {
+    cardMemo(detail.id).drop = true;
+    leaveSheet();
+    state.sheet = undefined;
+  }
   sync(app, [band,
-    // From 760 the summary has a place in the page: under the readout when opened, or in the margin when the chat has room.
-    ["card", "card", pad.matches && detail.data.card && (() => h("aside", { class: "card-host", tabIndex: -1, "aria-label": "Session summary" }))],
+    ["card", "card", pad.matches && state.cards.get(detail.id)?.drop && detail.data.card && (() => h("aside", { class: "card-host", "aria-label": "Session summary" }))],
     ["body", "body", () => h("main", { class: "detail transcript" })], ["dock", "dock", () => { const dock = h("footer", { class: "dock", onpointerdown: keepDockFocus }); dock.hubStrip = chipStrip(); return dock; }]]);
-  syncReadout(app.hubParts.get("band").el.querySelector(".readout"), session, detail.data.card, detail.id, !parent);
+  const header = app.hubParts.get("band").el;
+  const intro = header.querySelector(".intro");
+  if (intro.textContent !== context) intro.textContent = intro.title = context;
+  syncReadout(header.querySelector(".readout"), session, detail.data.card, detail.id, !parent);
   // The other sessions' requests: `?N ›` opens the next one, as `]` does. Below 760 the dock's `Next · N` replaces it.
   const others = requestRows().filter((row) => row.id !== route()).length;
-  sync(app.hubParts.get("band").el.querySelector(".next-slot"), [["next", String(others), others > 0 && (() => nextRequestKey(others, "", openNextRequest))]]);
-  // The drop-down and the margin card stick under the band, whose height changes with the readout and banners.
-  document.documentElement.style.setProperty("--band-h", `${app.hubParts.get("band").el.offsetHeight}px`);
-  const placed = app.hubParts.get("card")?.el;
-  if (placed) {
-    placed.classList.toggle("open", Boolean(state.cards.get(detail.id)?.drop));
-    // Hidden, it holds nothing, so its keys and text never double the page's.
-    placed.hubMargin = inMargin(placed);
-    // The summary has one host: a sheet left open from a narrower width moves into the page.
-    if (state.sheet?.id === detail.id && settings.open && settings.getAttribute("aria-label") === CARD_SHEET) {
-      if (!placed.hubMargin) cardMemo(detail.id).drop = true;
-      placed.classList.toggle("open", Boolean(state.cards.get(detail.id)?.drop));
-      leaveSheet();
-      state.sheet = undefined;
-    }
-    if (placed.hubMargin || placed.classList.contains("open")) syncCard(placed, "place");
-    else sync(placed, []);
-  }
+  sync(header.querySelector(".next-slot"), [["next", String(others), others > 0 && (() => nextRequestKey(others, "", openNextRequest))]]);
+  document.documentElement.style.setProperty("--band-h", `${header.offsetHeight}px`);
+  const placed = placedCard();
+  if (placed) syncCard(placed, "place");
   const body = app.hubParts.get("body").el;
   const dock = app.hubParts.get("dock").el;
   const { interaction, unavailable } = detail.data;
@@ -2896,12 +2893,9 @@ function renderDetail() {
   const last = shown.at(-1);
   const request = parent ? undefined : requestBlock(session, interaction, detail.data.card,
     { reply: last?.role === "assistant" && !last.interim ? last : undefined, canRead: session.unread, blocked });
-  const context = [session.ticketId, session.subtitle, session.group].filter(Boolean).join(" · ");
   body.hubFolds = folds;
   body.hubLive = { note: liveNote, running: liveLine };
   sync(body, [
-    // The band names the session; this line adds the ticket, like a chat's info line.
-    ["intro", context, context && (() => h("p", { class: "intro" }, context))],
     chat?.before && !unavailable
       ? ["earlier", String(state.earlier), () => h("button", { class: "earlier", type: "button", disabled: state.earlier, onclick: () => loadEarlier() }, "Earlier messages")]
       : ["start", `${Boolean(chat?.before)}:${turns.length}`, !chat?.before && turns.length && (() => h("p", { class: "start" }, "Start of conversation"))],
@@ -3298,21 +3292,17 @@ function cardMemo(id) {
   return state.cards.get(id);
 }
 
-/** Where the summary sits from 760: the drop-down under the readout, or the margin beside a wide chat. Set by CSS. */
 const placedCard = () => app.hubParts?.get("card")?.el;
-const inMargin = (el) => Boolean(el?.isConnected) && getComputedStyle(el).getPropertyValue("--card-place").trim() === "margin";
 
-/** The readout, the title and `i`: a sheet on a phone, the drop-down from 760; the margin card only takes focus. */
+/** The readout, the title and `i`: a sheet on a phone, a disclosure under the readout from 760. */
 function toggleSummary(id) {
-  const placed = placedCard();
-  if (inMargin(placed)) { placed.focus(); return; }
-  if (pad.matches && placed) {
-    const memo = cardMemo(id);
-    memo.drop = !memo.drop;
+  if (pad.matches) {
+    cardMemo(id).drop = !placedCard();
     render(false);
-    return;
+  } else {
+    state.sheet = { id };
+    renderCardSheet();
   }
-  openCard(id);
 }
 
 const detailsLine = (details) => [details.heartbeat, details.read, details.tmux, details.placement && `placed: ${details.placement}`].filter(Boolean).join(" · ");
@@ -3321,19 +3311,6 @@ const detailsLine = (details) => [details.heartbeat, details.read, details.tmux,
 function toggleDetails(memo) {
   memo.details = !memo.details;
   render(false);
-}
-
-/** The summary shows: its sheet, the drop-down, or the margin card holding focus (before that, `i` moves focus to it). */
-function summaryOpen() {
-  if (state.sheet && settings.open && settings.getAttribute("aria-label") === CARD_SHEET) return true;
-  const placed = placedCard();
-  if (!placed?.isConnected) return false;
-  return inMargin(placed) ? placed.contains(document.activeElement) : placed.classList.contains("open");
-}
-
-function openCard(id) {
-  state.sheet = { id };
-  renderCardSheet();
 }
 
 /**
@@ -3359,10 +3336,7 @@ function renderCardSheet() {
   syncCard(settings.lastChild, "sheet");
 }
 
-/**
- * The one card renderer. `host` is "sheet" (the bottom sheet) or "place" (the node CSS puts under the readout or in the
- * margin), so a resize moves the card without rebuilding it.
- */
+/** One card renderer for the bottom sheet and the disclosure under the readout. */
 function syncCard(root, host) {
   const detail = state.detail;
   const { card, session: shown, interaction, unavailable, parent } = detail.data;
@@ -3380,8 +3354,7 @@ function syncCard(root, host) {
   const thinking = !parent && !card.now && isLive(live);
   // Separate parts: a live update to the body never rebuilds the buttons under a tap.
   sync(root, [
-    ["body", JSON.stringify([card, liveSection, live.steps, live.ticketId, live.subtitle, live.closure, live.orchestrator, memo.list, Boolean(parent), Boolean(detail.data.details), memo.details, memo.log, request, thinking]),
-      () => h("div", { class: "card-body" }, cardBody(live, card, memo, !parent && liveSection !== "archived" && (() => openSubs(detail.id)), detail.data.details, { request, thinking, quiet: !parent }))],
+    ["body", detail.id, () => h("div", { class: "card-body" })],
     // In the page the dock beside it shows the receipt.
     ["receipt", JSON.stringify(state.receipts.get(detail.id) ?? null), host === "sheet" && state.receipts.has(detail.id) && (() => receiptLine(live.id))],
     // A subagent's card changes nothing: only the sheet's Close.
@@ -3389,9 +3362,25 @@ function syncCard(root, host) {
       ? (host === "sheet" ? h("div", { class: "card-actions" }, h("div", { class: "card-buttons" }, h("button", { class: "btn quiet", type: "button", onclick: () => leaveSheet() }, "Close"))) : h("div"))
       : cardActions(live, shown, card, { blocked, idle, host })],
   ]);
-  // The heartbeat's age changes on every read: only the line's text follows it, so the Details key keeps focus.
-  const line = root.querySelector(".details-line");
-  if (line && detail.data.details) { const text = detailsLine(detail.data.details); if (line.textContent !== text) line.textContent = text; }
+  // A new tool, a heartbeat's age or a fold must not replace the focused Details key.
+  const body = root.hubParts.get("body").el;
+  sync(body, [
+    ["report", JSON.stringify([card, liveSection, live.steps, live.ticketId, live.subtitle, live.closure, live.orchestrator, memo.list, Boolean(parent), memo.log, request, thinking]),
+      () => h("div", { class: "card-report" }, cardBody(live, card, memo, !parent && liveSection !== "archived" && (() => openSubs(detail.id)), detail.data.details, { request, thinking, quiet: !parent }))],
+    ["details", memo, detail.data.details && (() => h("div", { class: "card-field" },
+      h("button", { class: "card-label sub-key details-key", type: "button", onclick: () => toggleDetails(memo) }),
+      h("div", { class: "card-value muted" })))],
+  ]);
+  const key = body.querySelector(".details-key");
+  if (key) {
+    const expanded = String(Boolean(memo.details));
+    if (key.getAttribute("aria-expanded") !== expanded) {
+      key.setAttribute("aria-expanded", expanded);
+      key.textContent = `Details ${memo.details ? nerd.expanded : nerd.collapsed}`;
+    }
+    const text = memo.details ? detailsLine(detail.data.details) : "";
+    if (key.nextElementSibling.textContent !== text) key.nextElementSibling.textContent = text;
+  }
   // The quiet line's age moves with the clock the same way.
   const quiet = root.querySelector(".card-quiet");
   if (quiet) { const text = quietLine(live); if (quiet.textContent !== text) quiet.textContent = text; }
@@ -3444,8 +3433,6 @@ function cardBody(live, card, memo, showSubs, details, { request, thinking, quie
   const tools = live.orchestrator || request ? extra : fields;
   if (card.now) tools.push(field("Now", h("span", { class: "live" }, card.now)));
   else if (thinking) tools.push(field("Now", "Thinking…"));
-  // Hub's own fields (a WHERE with only the place, and Details) are not reports; `reported` skips them below.
-  const hubOwned = new Set();
   // WHERE: one printed line, no boxes. The rail and stages, the lens's own words, then repo and branch.
   const marks = (items, name) => items.map((item, index) => [index ? " " : "", h("span", { class: `rail-mark is-${item.state}` }, `${STEP_MARKS[item.state]}${item[name]}`)]);
   const rail = [
@@ -3467,7 +3454,8 @@ function cardBody(live, card, memo, showSubs, details, { request, thinking, quie
     // Each part draws its own separator before it; the one that starts a line is clipped, so none ends or starts one.
     rail.length ? h("span", { class: "where-rail" }, rail.map((part) => h("span", { class: "where-part" }, part))) : undefined,
     place && h("span", { class: "where-place muted" }, place))));
-  if (!rail.length && place) hubOwned.add(extra.at(-1));
+  // A WHERE with only the place is not a report.
+  const placeOnly = !rail.length && place && extra.at(-1);
   if (card.list && !run) {
     const list = card.list;
     // Without a producer count, only a complete, nonempty window can speak for the list.
@@ -3502,13 +3490,7 @@ function cardBody(live, card, memo, showSubs, details, { request, thinking, quie
   }
   // Last, folded at rest: the dashboard's `i` facts as one muted line.
   if (details && preview) extra.push(field("Status", detailsLine(details)));
-  else if (details) {
-    fields.push(h("div", { class: "card-field" },
-      h("button", { class: "card-label sub-key details-key", type: "button", "aria-expanded": String(Boolean(memo.details)), onclick: () => toggleDetails(memo) }, `Details ${memo.details ? nerd.expanded : nerd.collapsed}`),
-      h("div", { class: "card-value" }, memo.details ? h("span", { class: "muted details-line" }, detailsLine(details)) : undefined)));
-    hubOwned.add(fields.at(-1));
-  }
-  const reported = fields.some((node) => !hubOwned.has(node));
+  const reported = fields.some((node) => node !== placeOnly);
   const lifecycle = card.section === "archived" ? `Archived${live.closure ? ` · ${CLOSURE_LABELS[live.closure]}` : ""}` : card.section === "backlog" ? "Backlog" : undefined;
   const context = preview ? "" : [live.ticketId, live.subtitle].filter(Boolean).join(" · ");
   return [
@@ -4353,9 +4335,7 @@ function syncPreview(root, session, data, { passive = false, error } = {}) {
   const identity = [...new Set([session.group, session.repo?.label, scope].filter(Boolean))].join(" · ");
   const outcome = session.subtitle ?? card?.goal;
   const request = data && requestBlock(session, interaction, card, { canRead: session.unread, blocked, preview: true });
-  const desktop = split();
-  const inlineState = desktop && !session.runningSubagents;
-  const handoff = desktop && attention?.kind === "ready" && !interaction?.pending.length && session.status !== "error";
+  const handoff = split() && attention?.kind === "ready" && !interaction?.pending.length && session.status !== "error";
   const next = handoff && open && interaction.nextSkill;
   const hold = () => { if (passive) holdPane(session); };
   const otherRequests = requestsAfter(session.id);
@@ -4363,11 +4343,10 @@ function syncPreview(root, session, data, { passive = false, error } = {}) {
     ["head", JSON.stringify([passive, session.id, session.title, identity, state.stale, roomy.matches, sideOff, otherRequests.length, attention?.kind, session.status, session.runningSubagents]), () => h("header", { class: "band preview-band" },
       h("div", { class: "band-row" }, !passive && backLink(), sideOff && sideToggle(), h("div", { class: "preview-id" },
         h("h1", { class: "band-name", title: session.title }, session.title), identity && h("p", { class: "preview-identity" }, identity)),
-        inlineState && stateSegment(session),
         otherRequests.length > 0 && nextRequestKey(otherRequests.length, " wide-only", () => { const next = requestsAfter(session.id)[0]; if (next) openPreview(next.id); }),
         searchKey(),
         connection(true)), staleBanner(),
-      !inlineState && h("div", { class: "readout preview-readout" },
+      h("div", { class: "readout preview-readout" },
         stateSegment(session),
         session.runningSubagents > 0 && h("span", { class: "ro-seg" }, `${session.runningSubagents} ${session.runningSubagents === 1 ? "worker" : "workers"} active`)))],
     ["body", paneBinding(session), () => h("main", { class: "detail preview-body", id: "request-pane", onfocusin: hold, oninput: hold, onchange: hold })],
@@ -4417,11 +4396,14 @@ function syncPreview(root, session, data, { passive = false, error } = {}) {
       : h("section", { class: "preview-message" }, h("p", { class: "label" }, "Latest message"), h("div", {})))],
     ...(!foldMessage ? [progress] : []),
     ["log", true, card?.log.length && (() => disclosure("log", "Log"))],
-    ["details", true, extra.length && (() => disclosure("details", "Details"))],
     ["error", error ?? "", error && (() => h("p", { class: "notice" }, error))],
     ["loading", String(Boolean(!data && !error)), !data && !error && (() => h("p", { class: "notice" }, "Loading…"))],
-    ["actions", session.id, () => h("div", { class: "preview-actions" },
-      h("button", { class: "btn conversation-key", type: "button", onclick: () => openSession(session.id) }, "Conversation"))],
+    ["actions", session.id, () => h("div", { class: "preview-actions" })],
+  ]);
+  const links = body.hubParts.get("actions").el;
+  sync(links, [
+    ["details", true, extra.length && (() => disclosure("details", "Details"))],
+    ["conversation", session.id, () => h("button", { class: "btn conversation-key", type: "button", onclick: () => openSession(session.id) }, "Conversation")],
   ]);
   if (handoff) {
     const actions = body.hubParts.get("artifact").el;
@@ -4440,7 +4422,7 @@ function syncPreview(root, session, data, { passive = false, error } = {}) {
     ["copy", message, () => h("div", { class: "preview-copy md" }, renderMarkdown(message, h))],
   ]);
   if (card?.log.length) sync(body.hubParts.get("log").el.lastElementChild, [["calls", JSON.stringify(card.log), () => cardLog(card.log)]]);
-  if (extra.length) sync(body.hubParts.get("details").el.lastElementChild, [["fields", summaryKey, () => h("div", { class: "card-fields" }, extra)]]);
+  if (extra.length) sync(links.hubParts.get("details").el.lastElementChild, [["fields", summaryKey, () => h("div", { class: "card-fields" }, extra)]]);
   const dock = root.hubParts.get("dock").el;
   document.documentElement.style.setProperty("--band-h", `${root.hubParts.get("head").el.offsetHeight}px`);
   syncSessionDock(dock, body, session, { interaction, unavailable: data?.unavailable, open, blocked, passive, loading: !data, handoff });
@@ -4449,7 +4431,6 @@ function syncPreview(root, session, data, { passive = false, error } = {}) {
     const form = body.querySelector(".block .qform");
     if (form) focusChoiceOf(`${session.id}:${form.dataset.tool}`, form.hubPage, true);
   }
-  if (!passive) renderCardSheet();
 }
 
 /** The passive desktop default: first request, held after engagement, with no route or open stamp. */
@@ -5102,8 +5083,8 @@ pad.addEventListener("change", () => render());
 function readingAnchor() {
   // Recorded whether or not the reader follows: the page's scroll handler updates `following` after this one runs.
   if (!state.chat) return undefined;
-  const band = app.querySelector(".band")?.getBoundingClientRect().bottom ?? 0;
-  // The first block under the band, at paragraph level inside a long message, so a reflow keeps the line being read.
+  const band = readingTop();
+  // The first block below sticky controls, at paragraph level inside a long message.
   const blocks = app.querySelectorAll(".transcript > .turn .turn-body > *, .transcript > .turn .md > *, .transcript > .turn");
   const el = [...blocks].find((block) => block.getBoundingClientRect().top >= band);
   return el && { el, offset: el.getBoundingClientRect().top - band };
@@ -5112,20 +5093,17 @@ let anchor;
 const stage = document.getElementById("stage");
 let stageWidth = stage.clientWidth;
 let restoring = false;
-// The chat's width changes with the window, the list and the margin; the reader keeps the message they were reading.
+// The chat's width changes with the window and the list; the reader keeps the message they were reading.
 new ResizeObserver(() => {
   const kept = anchor;
-  const placed = placedCard();
-  if (placed && placed.hubMargin !== inMargin(placed)) render(false);
   if (state.models?.host === "pop") renderModels();
   if (stage.clientWidth === stageWidth) return;
   stageWidth = stage.clientWidth;
   if (atEnd()) { scrollToEnd(); return; }
   if (!kept?.el.isConnected) return;
-  // The band can change height too (the readout comes and goes with the margin), so place the message under it.
+  // The band can change height too, so place the message under it.
   restoring = true;
-  const band = app.querySelector(".band")?.getBoundingClientRect().bottom ?? 0;
-  window.scrollBy(0, kept.el.getBoundingClientRect().top - band - kept.offset);
+  window.scrollBy(0, kept.el.getBoundingClientRect().top - readingTop() - kept.offset);
   requestAnimationFrame(() => { restoring = false; anchor = readingAnchor(); });
 }).observe(stage);
 window.addEventListener("scroll", () => { if (!restoring) anchor = readingAnchor(); }, { passive: true });
@@ -5141,8 +5119,9 @@ document.addEventListener("keydown", (event) => {
   const key = event.key.toLowerCase();
   // The palette replaces any open sheet or popover; inside the palette the key does nothing more.
   if (mod && !event.shiftKey && key === "k") { event.preventDefault(); if (!state.palette) openPalette(); return; }
-  // The model popover is a panel too: page keys wait while it is open.
-  if (settings.open || state.models) return;
+  // Only the summary's own Details key acts inside its sheet.
+  const inSummary = settings.open && settings.getAttribute("aria-label") === CARD_SHEET;
+  if (state.models || (settings.open && (!inSummary || event.key !== "i"))) return;
   if (mod && !event.shiftKey && key === "b" && roomy.matches) { event.preventDefault(); toggleSide(); return; }
   if (event.metaKey || event.ctrlKey || event.repeat) return;
   const el = event.target;
@@ -5164,9 +5143,9 @@ document.addEventListener("keydown", (event) => {
     z: () => { if (state.undo && !childRoute()) void undoLast(); },
     // With the summary open, `i` folds its Details, as the dashboard's `i`; otherwise it opens the summary.
     i: () => {
-      if (!route() || !state.detail?.data || pageView()) return;
-      if (state.detail.data.details && summaryOpen()) toggleDetails(cardMemo(state.detail.id));
-      else toggleSummary(viewKey());
+      if (!turnsShown()) return;
+      if (state.detail.data.details && (placedCard() || inSummary)) toggleDetails(cardMemo(state.detail.id));
+      else if (!inSummary) toggleSummary(viewKey());
     },
     S: () => openView("board"),
     u: () => openView("usage"),
