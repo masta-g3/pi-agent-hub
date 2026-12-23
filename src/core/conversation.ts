@@ -13,6 +13,8 @@ export interface ConversationItem {
   role: typeof CONVERSATION_ROLES[number];
   text: string;
   truncated?: boolean;
+  /** Digest of the exact native user entry, only for a complete, editable prompt. */
+  forkToken?: string;
   toolCallId?: string;
   /** An agent message written on the way to a tool call, not the turn's final reply. */
   interim?: true;
@@ -70,6 +72,28 @@ export function conversationText(value: string): string {
     .replace(/\x1b[@-_]/gu, "")
     .replace(/\r\n?/gu, "\n")
     .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/gu, "");
+}
+
+/** Originals and edits must survive the conversation projection without any changes. */
+export function validForkText(text: unknown): text is string {
+  return typeof text === "string" && Buffer.byteLength(text) <= ITEM_BYTES && !!text.trim()
+    && !/^\s*\//u.test(text) && !/<skill(?:\s|>)/iu.test(text)
+    && !/\p{Cs}/u.test(text) && conversationText(text) === text;
+}
+
+export function forkPromptText(entry: unknown): string | undefined {
+  if (!isObject(entry) || entry.type !== "message" || typeof entry.id !== "string" || !/^[a-zA-Z0-9_-]{1,128}$/.test(entry.id)
+    || !isObject(entry.message) || entry.message.role !== "user" || entry.message.stopReason === "pending") return;
+  let content = entry.message.content;
+  if (Array.isArray(content)) {
+    if (content.length !== 1 || !isObject(content[0]) || content[0].type !== "text") return;
+    content = content[0].text;
+  }
+  if (validForkText(content)) return content;
+}
+
+export function forkPromptToken(entry: unknown): string | undefined {
+  if (forkPromptText(entry) !== undefined) return createHash("sha256").update(JSON.stringify(entry)).digest("hex");
 }
 
 function item(id: string, role: ConversationItem["role"], source: string, at?: number): ConversationItem | undefined {
@@ -197,7 +221,7 @@ function addTools(target: ConversationItem, calls: readonly RecordValue[], cwd: 
  */
 export function readConversation(
   branch: readonly unknown[],
-  options: { branchId: string; before?: string; limit?: number; tools?: boolean; cwd?: string },
+  options: { branchId: string; before?: string; limit?: number; tools?: boolean; forks?: boolean; cwd?: string },
 ): ConversationPage {
   const items: ConversationItem[] = [];
   const pending = new Map<string, Question[]>();
@@ -244,6 +268,10 @@ export function readConversation(
       } else {
         const body = typeof content === "string" ? content : Array.isArray(content) ? textOf(content) : "";
         const said = item(entry.id, message.role, body, at);
+        if (options.forks && said?.role === "user" && !said.truncated) {
+          const token = forkPromptToken(entry);
+          if (token) said.forkToken = token;
+        }
         push(said && working ? { ...said, interim: true } : said);
       }
       if (message.role !== "assistant" || !Array.isArray(content)) continue;

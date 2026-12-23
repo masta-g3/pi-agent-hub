@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
-import type { RuntimeSession } from "../core/types.js";
+import type { ManagedSession, RuntimeSession } from "../core/types.js";
 import type { ConversationPage, ConversationRead } from "../core/conversation.js";
-import { requestSessionInteraction, type AnswerInput, type InteractionIdentity, type InteractionRequest, type InteractionTarget, type MessageDelivery, type ReplyImage, type SessionInteractionState, type SessionModels, type ThinkingLevelName } from "../core/session-interaction.js";
+import { requestSessionInteraction, type ForkDelivery, type ForkPreparation, type ForkSelection, type AnswerInput, type InteractionIdentity, type InteractionRequest, type InteractionTarget, type MessageDelivery, type ReplyImage, type SessionInteractionState, type SessionModels, type ThinkingLevelName } from "../core/session-interaction.js";
 export type { AnswerInput, InteractionTarget, PendingQuestion, SessionInteractionState } from "../core/session-interaction.js";
 
 export function interactionTarget(session: RuntimeSession): InteractionTarget | undefined {
@@ -17,6 +17,30 @@ export async function loadSessionConversation(target: InteractionTarget, options
 export async function loadSessionConversation(target: InteractionTarget, options?: { before?: string; branchId?: string; limit?: number; since?: string; tools?: true }): Promise<ConversationRead>;
 export async function loadSessionConversation(target: InteractionTarget, options: { before?: string; branchId?: string; limit?: number; since?: string; tools?: true } = {}): Promise<ConversationRead> {
   return await requestSessionInteraction({ ...envelope(target), kind: "read", ...options }) as ConversationRead;
+}
+export async function checkForkSelection(target: InteractionTarget, { branchId, entryId, forkToken }: ForkSelection): Promise<void> {
+  await requestSessionInteraction({ ...envelope(target), kind: "check-fork", branchId, entryId, forkToken });
+}
+export async function prepareHistoricalFork(target: InteractionTarget, { branchId, entryId, forkToken }: ForkSelection, submissionId: string, childId: string): Promise<ForkPreparation> {
+  return await requestSessionInteraction({ ...envelope(target), kind: "prepare-fork", branchId, entryId, forkToken, submissionId, childId }) as ForkPreparation;
+}
+export async function publishHistoricalFork(target: InteractionTarget, handle: string): Promise<void> {
+  await requestSessionInteraction({ ...envelope(target), kind: "publish-fork", handle });
+}
+/** Retry only discovery. Once we hand off the edit, a lost acknowledgement is not a reason to resend. */
+export async function deliverHistoricalFork(child: ManagedSession, token: string, text: string, recheck: () => Promise<void>): Promise<ForkDelivery> {
+  if (!child.forkOrigin || child.forkOrigin.piSessionId !== child.piSessionId) return "saved-not-sent";
+  const deadline = Date.now() + 15_000;
+  while (Date.now() < deadline) {
+    const bridge = await identifySession(child.id, 500).catch(() => undefined);
+    if (!bridge) { await new Promise(resolve => setTimeout(resolve, 100)); continue; }
+    if (bridge.piSessionId !== child.piSessionId) return "saved-not-sent";
+    try { await recheck(); } catch { return "saved-not-sent"; }
+    const request = { managedId: child.id, ...bridge, version: 1 as const, id: child.forkOrigin.submissionId, kind: "deliver-fork" as const, token, text };
+    const result = await requestSessionInteraction(request).catch(() => undefined);
+    return result && "delivery" in result ? result.delivery : "unconfirmed";
+  }
+  return "saved-not-sent";
 }
 export async function submitSessionAnswer(target: InteractionTarget, toolCallId: string, answers: AnswerInput[]): Promise<void> {
   await requestSessionInteraction({ ...envelope(target), kind: "submit-answer", toolCallId, answers });

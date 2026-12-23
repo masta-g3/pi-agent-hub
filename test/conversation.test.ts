@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import test from "node:test";
-import { readConversation, conversationText, lastAssistantText } from "../src/core/conversation.js";
+import { readConversation, conversationText, forkPromptToken, lastAssistantText, validForkText } from "../src/core/conversation.js";
 
 const entry = (id: string, message: unknown) => ({ type: "message", id, message });
 const text = (text: string) => ({ type: "text", text });
@@ -164,4 +165,60 @@ test("a compaction is a short marker in the transcript and never carries its sum
   ], { branchId: "branch" });
   assert.deepEqual(result.items.map((x) => [x.role, x.text]), [["user", "Start"], ["compaction", "Context compacted from 152k tokens"], ["compaction", "Context compacted"], ["assistant", "After"]]);
   assert.equal(result.items[1]!.at, Date.parse("2026-01-01T00:00:00.000Z"));
+});
+
+test("fork selection binds the native prompt, not its wording, page or later appends", () => {
+  const content = "  @file\n\tUse SQLite.  \n";
+  const first = entry("first", { role: "user", content });
+  const second = entry("second", { role: "user", content: [text(content)] });
+  const branch = [first, second];
+  const token = createHash("sha256").update(JSON.stringify(first)).digest("hex");
+  assert.equal(forkPromptToken(first), token);
+  assert.equal(validForkText(content), true);
+  assert.ok(readConversation(branch, { branchId: "b" }).items.every((item) => !("forkToken" in item)));
+  for (const tools of [true, false]) {
+    const options = { branchId: "b", forks: true, tools, limit: 1 };
+    const latest = readConversation(branch, options);
+    assert.equal(latest.before, "second");
+    assert.match(latest.items[0]!.forkToken!, /^[a-f0-9]{64}$/);
+    assert.notEqual(latest.items[0]!.forkToken, token);
+    const older = readConversation([...branch, entry("next", { role: "assistant", content: "OK" })], { ...options, before: latest.before });
+    assert.deepEqual(older.items, [{ id: "first", role: "user", text: content, forkToken: token }]);
+    const changed = readConversation([first, { ...second, parentId: "first" }], options);
+    assert.notEqual(changed.items[0]!.forkToken, latest.items[0]!.forkToken);
+    assert.notEqual(changed.revision, latest.revision);
+  }
+});
+
+test("fork originals and edits must be complete literal UTF-8 text within the item budget", () => {
+  const full = "🦊".repeat(16_384);
+  assert.equal(validForkText(full), true);
+  const branch = Array.from({ length: 4 }, (_, i) => entry(`p${i}`, { role: "user", content: full }));
+  const page = readConversation(branch, { branchId: "b", forks: true });
+  assert.equal(page.before, "p1");
+  assert.ok(page.items.every((item) => item.forkToken && item.text === full));
+  assert.ok(Buffer.byteLength(JSON.stringify(page)) < 256 * 1024);
+  for (const content of [undefined, 4, "", " \n\t", full + "x", "\ud800", "x\udc00", "a\r\nb", "\x1b[31mRed", "x\0", "/fork", "  /skill:plan", '<skill name="plan" location="dir">\nPlan\n</skill>\n\nGo']) {
+    assert.equal(validForkText(content), false);
+    const prompt = entry("p", { role: "user", content });
+    assert.equal(forkPromptToken(prompt), undefined);
+    assert.equal(readConversation([prompt], { branchId: "b", forks: true }).items[0]?.forkToken, undefined);
+  }
+});
+
+test("fork selection excludes mixed blocks, pending messages, invalid identities and projected exchanges", () => {
+  const user = { role: "user", content: "Hi" };
+  const branch = [
+    { ...entry("custom", user), type: "custom_message" }, entry(" ", user), entry("bad:id", user),
+    entry("pending", { ...user, stopReason: "pending" }),
+    entry("mixed", { ...user, content: [text("Hi"), { type: "image", data: "img" }] }),
+    entry("multi", { ...user, content: [text("Hi"), text("there")] }),
+    entry("ask", { role: "assistant", content: [text("Choose"), call] }),
+    entry("result", { role: "toolResult", toolName: "ask_user_question", toolCallId: "call-1", details: { cancelled: true, answers: [] } }),
+  ];
+  for (const value of branch) assert.equal(forkPromptToken(value), undefined);
+  for (const tools of [true, false]) {
+    const page = readConversation(branch, { branchId: "b", tools, forks: true });
+    assert.ok(page.items.every((item) => !("forkToken" in item)));
+  }
 });

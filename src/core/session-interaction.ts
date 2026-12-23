@@ -1,8 +1,8 @@
 import { createConnection } from "node:net";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { isObject } from "./atomic-json.js";
 import { sessionsStateDir } from "./paths.js";
-import { CONVERSATION_ROLES, conversationToken, TOOL_LINES_MAX, type ConversationRead } from "./conversation.js";
+import { CONVERSATION_ROLES, conversationToken, validForkText, TOOL_LINES_MAX, type ConversationRead } from "./conversation.js";
 import { ACTION_DETAIL_MAX, ACTION_TOOL_MAX } from "./tool-action.js";
 import { CAPTION_BYTES_MAX, IMAGE_BYTES_MAX, IMAGE_COUNT_MAX, IMAGE_MIME_TYPES, IMAGE_PIXELS_MAX, IMAGE_TOTAL_BYTES_MAX, IMAGE_REPLY_TYPE, imageDimensions, type ImageMimeType } from "./image-header.js";
 
@@ -113,12 +113,22 @@ export function answerUnavailableReason(state?: SessionInteractionState): string
   if (!state.answerChannel) return "Reload Pi in this session to answer from Hub";
   return state.questionUnavailableReason ?? (!state.questionProtocol || !state.pending.length ? "Direct answering unavailable" : undefined);
 }
+export interface ForkSelection { branchId: string; entryId: string; forkToken: string }
+export const FORK_PREPARATION_MS = 15_000;
+export const FORK_VERSION_ERROR = "Editing earlier prompts requires Pi 1.11.0 or newer";
+export type ForkDelivery = "accepted" | "saved-not-sent" | "unconfirmed" | "unsupported";
+export interface ForkPreparation { handle: string; file: string; piSessionId: string; device: string; inode: string; boundary: string }
+export const isForkUuid = (value: unknown): value is string => typeof value === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(value);
 export type InteractionRequest = InteractionTarget & { version: 1; id: string } & (
   /**
    * `since` is the token of the newest page the reader holds; it is never sent with an older-page cursor. `tools` asks
    * for tool lines (name and one short argument); an extension that predates it ignores it and answers notes only.
    */
   { kind: "state" } | { kind: "read"; before?: string; branchId?: string; limit?: number; since?: string; tools?: true }
+  | ({ kind: "check-fork" } & ForkSelection)
+  | ({ kind: "prepare-fork"; submissionId: string; childId: string } & ForkSelection)
+  | { kind: "publish-fork"; handle: string }
+  | { kind: "deliver-fork"; token: string; text: string }
   | { kind: "submit-answer"; toolCallId: string; answers: AnswerInput[] }
   | { kind: "run-shortcut"; key: string; expectedSend: string }
   | { kind: "send-message"; text: string; delivery: MessageDelivery }
@@ -134,7 +144,7 @@ export type InteractionRequest = InteractionTarget & { version: 1; id: string } 
    */
   | { version: 1; id: string; managedId: string; kind: "identify" };
 export interface InteractionIdentity { piSessionId: string; instanceId: string }
-export type InteractionResult = SessionInteractionState | ConversationRead | SessionModels | InteractionIdentity | { accepted: true };
+export type InteractionResult = { delivery: ForkDelivery } | ForkPreparation | SessionInteractionState | ConversationRead | SessionModels | InteractionIdentity | { accepted: true };
 export type InteractionResponse = Partial<InteractionTarget> & { managedId: string; version: 1; id: string } & ({ ok: true; result: InteractionResult } | { ok: false; error: string });
 const identifier = (value: unknown): value is string => typeof value === "string" && /^[a-zA-Z0-9_-]{1,128}$/.test(value);
 /**
@@ -157,7 +167,9 @@ export function interactionSocketPath(managedId: string, env: NodeJS.ProcessEnv 
 }
 /** Requests that change the session: sent once, and a lost response is reported as unconfirmed. */
 export const isWriteRequest = (request: InteractionRequest): boolean => !READ_KINDS.has(request.kind);
-const READ_KINDS = new Set<InteractionRequest["kind"]>(["state", "read", "models", "identify"]);
+const READ_KINDS = new Set<InteractionRequest["kind"]>(["state", "read", "models", "identify", "check-fork"]);
+const digest = (value: unknown) => typeof value === "string" && /^[0-9a-f]{64}$/.test(value);
+export const validForkSelection = (value: Partial<ForkSelection>) => identifier(value.branchId) && identifier(value.entryId) && digest(value.forkToken);
 export function sameInteractionTarget(a?: Partial<InteractionTarget>, b?: Partial<InteractionTarget>): boolean {
   return a?.managedId === b?.managedId && a?.piSessionId === b?.piSessionId && a?.instanceId === b?.instanceId;
 }
@@ -167,6 +179,10 @@ export function parseInteractionRequest(value: unknown): InteractionRequest | un
   if (!identifier(value.piSessionId) || !identifier(value.instanceId)) return;
   const text = (v: unknown) => typeof v === "string";
   if (value.kind === "state" || value.kind === "stop" || value.kind === "models"
+    || value.kind === "check-fork" && validForkSelection(value)
+    || value.kind === "prepare-fork" && validForkSelection(value) && isForkUuid(value.submissionId) && isForkUuid(value.childId)
+    || value.kind === "publish-fork" && isForkUuid(value.handle)
+    || value.kind === "deliver-fork" && isForkUuid(value.token) && validForkText(value.text) && value.images === undefined
     || value.kind === "set-model" && modelId(value.provider) && modelId(value.model) && (value.thinking === undefined || (THINKING_LEVELS as readonly unknown[]).includes(value.thinking))
     || value.kind === "read" && (value.before === undefined || text(value.before)) && (value.branchId === undefined || text(value.branchId)) && (value.limit === undefined || Number.isInteger(value.limit) && Number(value.limit) > 0 && Number(value.limit) <= 20)
       && (value.since === undefined || text(value.since) && value.before === undefined) && (value.tools === undefined || value.tools === true)
@@ -204,13 +220,15 @@ export function requestSessionInteraction(request: InteractionRequest, env: Node
     let buffer = Buffer.alloc(0);
     let settled = false;
     const write = isWriteRequest(request);
+    let dispatched = false;
     const finish = (error?: Error, result?: InteractionResult) => {
       if (settled) return;
       settled = true; clearTimeout(timer); socket.destroy();
+      if (kind === "deliver-fork" && !dispatched) return resolve({ delivery: "saved-not-sent" });
       if (error) reject(error); else resolve(result!);
     };
     const timer = setTimeout(() => finish(new Error(write ? DELIVERY_UNCONFIRMED : "Session interaction timed out")), timeoutMs);
-    socket.on("connect", () => socket.write(frame));
+    socket.on("connect", () => { dispatched = true; socket.write(frame); });
     socket.on("error", () => finish(new Error(write ? DELIVERY_UNCONFIRMED : "Session interaction unavailable")));
     socket.on("close", () => finish(new Error(write ? DELIVERY_UNCONFIRMED : "Session interaction closed")));
     socket.on("data", (chunk: Buffer) => {
@@ -259,6 +277,7 @@ function validResult(request: InteractionRequest, value: unknown): value is Inte
       && (CONVERSATION_ROLES as readonly unknown[]).includes(item.role) && (item.truncated === undefined || typeof item.truncated === "boolean")
       && (item.toolCallId === undefined || typeof item.toolCallId === "string") && (item.interim === undefined || item.interim === true)
       && (item.at === undefined || Number.isFinite(item.at))
+      && (item.forkToken === undefined || item.role === "user" && !item.truncated && identifier(item.id) && validForkText(item.text) && digest(item.forkToken))
       // Tool lines only answer a read that asked for them.
       && (request.tools === true || item.tools === undefined && item.moreTools === undefined)
       && (item.tools === undefined || Array.isArray(item.tools) && item.tools.length <= TOOL_LINES_MAX && item.tools.every(isToolLine))
@@ -267,6 +286,11 @@ function validResult(request: InteractionRequest, value: unknown): value is Inte
     && (value.thinking === undefined || typeof value.thinking === "string") && Array.isArray(value.models) && value.models.length <= MODEL_LIST_MAX
     && value.models.every((entry) => isObject(entry) && modelId(entry.provider) && modelId(entry.id) && (entry.name === undefined || typeof entry.name === "string" && [...entry.name].length <= MODEL_NAME_CHARS)
       && Array.isArray(entry.levels) && entry.levels.every((level) => (THINKING_LEVELS as readonly unknown[]).includes(level)));
+  if (kind === "deliver-fork") return value.delivery === "accepted" || value.delivery === "unconfirmed" || value.delivery === "saved-not-sent" || value.delivery === "unsupported";
+  if (kind === "prepare-fork") return isForkUuid(value.handle) && identifier(value.piSessionId) && value.piSessionId !== request.piSessionId
+    && typeof value.file === "string" && value.file.length < 4096 && !value.file.includes("\0") && isAbsolute(value.file) && value.file.endsWith(`_${value.piSessionId}.jsonl`)
+    && typeof value.device === "string" && /^\d{1,20}$/.test(value.device) && typeof value.inode === "string" && /^\d{1,20}$/.test(value.inode)
+    && typeof value.boundary === "string" && /^\d{1,10}:[a-f0-9]{64}$/.test(value.boundary);
   if (kind === "identify") return identifier(value.piSessionId) && identifier(value.instanceId);
   return value.accepted === true;
 }

@@ -1,12 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { deliverHistoricalFork } from "../src/app/session-interaction.js";
 import { SessionsController } from "../src/app/controller.js";
 import { updateRegistry } from "../src/core/registry.js";
 import { EventEmitter, once } from "node:events";
 import { startSessionInteraction, type InteractionAdapter } from "../src/extension/session-interaction.js";
 import { requestSessionInteraction, interactionSocketPath, LAST_MESSAGE_CHARS, parseInteractionRequest, parsePendingQuestions, thinkingLevels, INTERACTION_BYTE_CAP, MODEL_ID_CHARS, MODEL_LIST_MAX, SKILL_LIST_MAX, SKILL_DESCRIPTION_CHARS, type InteractionRequest, type PiModelInfo, type SessionInteractionState, type SessionModels } from "../src/core/session-interaction.js";
-import { overrideEnv } from "./helpers.js";
+import { managedSession, overrideEnv } from "./helpers.js";
 
 test("bridge binds identities, pages branches, and guards/replays configured dispatch", async () => {
   const dir = await mkdtemp("/tmp/hc13.");
@@ -64,6 +65,142 @@ async function fixture(overrides: { [K in keyof InteractionAdapter]?: Interactio
 }
 const pending = [{ toolCallId: "call", params: { questions: [{ question: "Which?", header: "Choice", options: [{ label: "A", description: "first", hasPreview: true }, { label: "B", description: "second", hasPreview: false }] }] } }];
 const prompt = (f: Awaited<ReturnType<typeof fixture>>, toolCallId = "call") => f.bus.emit("rpiv:ask-user:prompt", { toolCallId, ...pending[0]!.params });
+
+const savedFork = (piSessionId = "pi") => managedSession("managed", { piSessionId,
+  forkOrigin: { sourceId: "original", sourcePiSessionId: "source-pi", entryId: "abcd", piSessionId, submissionId: crypto.randomUUID() } });
+
+test("startup handoff never sends if the fork or the original changed while waiting for Pi", async () => {
+  const f = await fixture();
+  const restore = overrideEnv(f.env);
+  let checks = 0;
+  const recheck = async () => { checks++; throw new Error("source changed"); };
+  try {
+    for (const piSessionId of ["different", "pi"]) {
+      const child = savedFork(piSessionId);
+      assert.equal(await deliverHistoricalFork(child, crypto.randomUUID(), "edit", recheck), "saved-not-sent");
+    }
+    assert.equal(checks, 1);
+    assert.equal(await deliverHistoricalFork(savedFork(), crypto.randomUUID(), "edit", () => f.server.close()), "saved-not-sent");
+  } finally { restore(); await f.close(); }
+});
+
+test("child startup timeout leaves the fork unsent", async t => {
+  const f = await fixture();
+  await f.server.close();
+  const restore = overrideEnv(f.env);
+  try {
+    let now = Date.now();
+    t.mock.method(Date, "now", () => now += 8000);
+    assert.equal(await deliverHistoricalFork(savedFork(), crypto.randomUUID(), "edit", async () => assert.fail()), "saved-not-sent");
+  } finally { restore(); await f.close(); }
+});
+
+test("one delivery receipt covers concurrent writes; a lost reply never triggers a second send", async () => {
+  let calls = 0;
+  const f = await fixture({ forkVersion: "1.11.0", async deliverFork() { calls++; return "accepted"; } });
+  const restore = overrideEnv(f.env);
+  try {
+    const body = { kind: "deliver-fork", token: crypto.randomUUID(), text: "literal edit" };
+    const child = savedFork();
+    const id = child.forkOrigin!.submissionId;
+    const both = Promise.all([f.request(body, id), f.request(body, id)]);
+    assert.deepEqual(await both, [{ delivery: "accepted" }, { delivery: "accepted" }]);
+    assert.equal(await deliverHistoricalFork(child, body.token, body.text, async () => {}), "accepted");
+    await assert.rejects(f.request({ ...body, text: "different" }, id), /already used/);
+    assert.equal(calls, 1);
+    for (const patch of [{ isIdle: () => false }, { hasPendingMessages: () => true }, { getEditorText: () => "draft" }, { uiPromptOpen: () => true }]) {
+      const previous = { ...f.adapter };
+      Object.assign(f.adapter, patch);
+      assert.deepEqual(await f.request(body), { delivery: "saved-not-sent" });
+      Object.assign(f.adapter, previous);
+    }
+    f.adapter.forkVersion = "0.99.2";
+    assert.equal(await deliverHistoricalFork(savedFork(), body.token, body.text, async () => {}), "unsupported");
+    f.adapter.forkVersion = "1.11.0";
+    prompt(f);
+    assert.deepEqual(await f.request(body), { delivery: "saved-not-sent" });
+    f.server.branchChanged();
+    f.adapter.deliverFork = async () => { calls++; await f.server.close(); return "accepted"; };
+    assert.equal(await deliverHistoricalFork(savedFork(), body.token, body.text, async () => {}), "unconfirmed");
+    assert.equal(calls, 2);
+  } finally { restore(); await f.close(); }
+});
+
+test("the source bridge requires a live reservation and unchanged prefix right up to publication", async t => {
+  const sdk: typeof import("@earendil-works/pi-coding-agent") = await import(process.env.PI_HUB_TEST_SDK ?? "@earendil-works/pi-coding-agent");
+  if (sdk.VERSION === "0.99.2") return t.skip("Run the publication proof with PI_HUB_TEST_SDK pointing at Pi 1.11+");
+  const dir = await mkdtemp("/tmp/hist.");
+  const source = sdk.SessionManager.create(dir, dir);
+  const append = (content: string) => source.appendMessage({ role: "user", content, timestamp: Date.now() });
+  append("Important prefix");
+  const entryId = append("Edit this");
+  const piSessionId = source.getSessionId();
+  const f = await fixture({ piSessionId, forkVersion: sdk.VERSION, forkManager: source, forkSdk: sdk, getPiSessionId: () => piSessionId, getBranch: () => source.getBranch() });
+  const restore = overrideEnv(f.env);
+  t.after(async () => { restore(); await f.close(); await rm(dir, { recursive: true, force: true }); });
+  const parent = { id: "managed", title: "Source", group: "Work", cwd: dir, tmuxSession: "source", status: "running" as const, piSessionId, sessionFile: source.getSessionFile(), createdAt: 1, updatedAt: 1 };
+  await updateRegistry(() => ({ version: 1, sessions: [parent] }));
+  const page = await f.request({ kind: "read" }) as import("../src/core/conversation.js").ConversationPage;
+  const childId = crypto.randomUUID(), submissionId = crypto.randomUUID();
+  const prepare = () => f.request({ kind: "prepare-fork", childId, submissionId, entryId, branchId: page.branchId, forkToken: page.items[1]!.forkToken }) as Promise<import("../src/core/session-interaction.js").ForkPreparation>;
+  const publish = (handle: string) => f.request({ kind: "publish-fork", handle });
+  const reserve = async (copy: Awaited<ReturnType<typeof prepare>>) => {
+    const forkOrigin = { sourceId: parent.id, sourcePiSessionId: piSessionId, piSessionId: copy.piSessionId, submissionId, entryId };
+    await updateRegistry(() => ({ version: 1, sessions: [parent, { ...parent, id: childId, piSessionId: undefined, sessionFile: undefined, forkOrigin, pendingFork: copy }] }));
+  };
+  await updateRegistry(latest => { latest.sessions[0]!.cwd = f.dir; });
+  await assert.rejects(prepare(), /source changed/i);
+  await updateRegistry(latest => { latest.sessions[0]!.cwd = dir; });
+  const abandoned = await prepare();
+  await assert.rejects(publish(abandoned.handle), /reservation/i);
+  assert.equal((await readdir(dir)).length, 1);
+  const moved = await prepare();
+  await reserve(moved);
+  await updateRegistry(latest => { latest.sessions[1]!.additionalCwds = ["/different"]; });
+  await assert.rejects(publish(moved.handle), /reservation/i);
+  assert.equal((await readdir(dir)).length, 1);
+  const changed = await prepare();
+  await reserve(changed);
+  const input = source.getBranch()[0]!;
+  input.timestamp = new Date(1).toISOString();
+  await assert.rejects(publish(changed.handle), /changed/i);
+  assert.equal((await readdir(dir)).length, 1);
+  const prepared = await prepare();
+  await reserve(prepared);
+  append("later");
+  await publish(prepared.handle);
+  await assert.rejects(publish(prepared.handle), /expired/i);
+  assert.equal((await readdir(dir)).length, 2);
+  assert.deepEqual(sdk.SessionManager.open(prepared.file).getBranch().map(e => e.id), [input.id]);
+});
+
+test("historical picks survive appends, not mutations, tree moves, reload or read-only bridges", async () => {
+  const entry = { type: "message", id: "12345678", message: { role: "user", content: "Use SQLite" } };
+  const branch = [entry];
+  const f = await fixture({ forkVersion: "1.11.0", isIdle: () => false, getBranch: () => branch });
+  try {
+    const page = await f.request({ kind: "read", tools: true }) as import("../src/core/conversation.js").ConversationPage;
+    const pick = { kind: "check-fork", branchId: page.branchId, entryId: entry.id, forkToken: page.items[0]!.forkToken };
+    assert.match(pick.forkToken!, /^[a-f0-9]{64}$/);
+    branch.push({ ...entry, id: "87654321" });
+    await f.request(pick);
+    await assert.rejects(f.request({ ...pick, instanceId: "newer" }), /unavailable/i);
+    await assert.rejects(f.request({ ...pick, entryId: "87654321" }), /prompt/i);
+    entry.message.content = "Use something else";
+    await assert.rejects(f.request(pick), /prompt/i);
+    entry.message.content = "Use SQLite";
+    f.server.branchChanged();
+    await assert.rejects(f.request(pick), /branch/i);
+    for (const readOnly of [true, false]) {
+      const old = await fixture({ readOnly, forkVersion: readOnly ? "1.11.0" : "0.99.2", getBranch: () => branch });
+      try {
+        const page = await old.request({ kind: "read" }) as import("../src/core/conversation.js").ConversationPage;
+        assert.equal(page.items[0]!.forkToken, undefined);
+        await assert.rejects(old.request({ ...pick, branchId: page.branchId }), readOnly ? /read only/ : /1\.11/);
+      } finally { await old.close(); }
+    }
+  } finally { await f.close(); }
+});
 
 test("dashboard follows a Pi conversation switch only when the live bridge confirms both identities", async () => {
   const f = await fixture();

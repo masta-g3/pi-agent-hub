@@ -1,12 +1,12 @@
 import { randomUUID } from "node:crypto";
-import { constants, statSync } from "node:fs";
+import { constants, lstatSync, statSync } from "node:fs";
 import { access, rm, unlink } from "node:fs/promises";
-import { FORK_COMPACT_ENV, PRIMARY_CWD_ENV, SESSION_ID_ENV, STATE_ENV, SUBAGENT_PROMPT_APPEND_ENV, WORKTREE_GUIDANCE_ENV } from "../core/names.js";
-import { resolve } from "node:path";
+import { FORK_COMPACT_ENV, FORK_DELIVERY_ENV, PRIMARY_CWD_ENV, SESSION_ID_ENV, STATE_ENV, SUBAGENT_PROMPT_APPEND_ENV, WORKTREE_GUIDANCE_ENV } from "../core/names.js";
+import { dirname, resolve } from "node:path";
 import { effectiveSessionPrelude } from "../core/config.js";
 import { buildPiArgs } from "../core/pi-process.js";
 import { extensionPath } from "../core/extension-path.js";
-import { errorMessage, isErrno } from "../core/atomic-json.js";
+import { errorMessage, isErrno, processIsAlive, syncDirSync } from "../core/atomic-json.js";
 import { effectiveSessionCwd, ensureMultiRepoWorkspace, removeMultiRepoWorkspace } from "../core/multi-repo.js";
 import { heartbeatPath, registryPath, sessionsStateDir } from "../core/paths.js";
 import { readHeartbeat } from "../core/heartbeat.js";
@@ -21,6 +21,9 @@ import { isSubagentSession, sessionCascadeIds } from "../core/session-tree.js";
 import { configureManagedSessionStatusBar, EXIT_STATUS_OPTION, killSession, newSession, sessionExists, shellQuote, type TmuxExec } from "../core/tmux.js";
 import { loadManagedSessionTheme } from "../tui/theme.js";
 import type { ManagedSession, ManagedWorktree, SessionsRegistry, WorktreeLifecycleOutcome, WorktreeLifecycleRepository, WorktreeLifecycleSnapshot } from "../core/types.js";
+import { validForkText } from "../core/conversation.js";
+import { FORK_PREPARATION_MS, FORK_VERSION_ERROR, INTERACTION_TIMEOUT_MS, isForkUuid, validForkSelection, type ForkSelection, type InteractionTarget } from "../core/session-interaction.js";
+import { checkForkSelection, deliverHistoricalFork, prepareHistoricalFork, publishHistoricalFork } from "./session-interaction.js";
 
 export interface SessionInput {
   cwd: string;
@@ -127,16 +130,24 @@ async function startManagedSessionImpl(
   const registry = await loadRegistry();
   assertExpectedSession(registry, id, expected, false);
   let session = targetSession(registry, id, expected);
+  if (session.pendingFork) {
+    const saved = await reconcileFork(session);
+    if (!saved) throw new Error("Fork was not published");
+    if (expected) throw new SessionTargetChanged(SESSION_CHANGED);
+    session = saved;
+  }
   if (isSubagentSession(session)) throw new Error(`Cannot start subagent row: ${session.title}`);
   if (await sessionExists(tmuxTarget(session.tmuxSession, expected))) {
     await configureSessionChrome(session);
     return;
   }
+  assertSavedFork(session);
   const prepared = await materializeWorkspace(session);
   const committed = await updateRegistry((latest) => {
     assertExpectedSession(latest, session.id, expected, false);
     const current = latest.sessions.find((item) => item.id === session.id);
-    if (!current || isSubagentSession(current) || !sameWorkspaceIdentity(current, session)) {
+    if (!current || current.pendingFork || isSubagentSession(current) || !sameWorkspaceIdentity(current, session)
+      || (session.forkOrigin && (session.piSessionId !== current.piSessionId || session.sessionFile !== current.sessionFile))) {
       throw new Error("Session changed while starting; retry");
     }
     if (sameWorkspaceIdentity(current, prepared) && current.workspaceCwd === prepared.workspaceCwd) return latest;
@@ -155,7 +166,15 @@ async function startManagedSessionImpl(
   const worktreeGuidance = renderWorktreeGuidance(session);
   const prelude = await effectiveSessionPrelude();
   // Last check before the launch: a row deleted or replaced since the stop gets no Pi.
-  if (expected) assertExpectedSession(await loadRegistry(), session.id, expected, false);
+  if (expected || session.forkOrigin) {
+    const latest = await loadRegistry();
+    assertExpectedSession(latest, session.id, expected ?? session, false);
+    if (session.forkOrigin) {
+      const current = targetSession(latest, session.id, session);
+      if (current.pendingFork || current.sessionFile !== session.sessionFile || !sameWorkspaceIdentity(current, session)) throw new SessionTargetChanged(SESSION_CHANGED);
+      assertSavedFork(session);
+    }
+  }
   await newSession({
     name: session.tmuxSession,
     cwd: effectiveSessionCwd(session),
@@ -177,6 +196,7 @@ async function stopManagedSessionImpl(id: string, expected?: ExpectedSession): P
   const registry = await loadRegistry();
   assertExpectedSession(registry, id, expected, true);
   const session = targetSession(registry, id, expected);
+  assertNotPending(session);
   if (isSubagentSession(session)) throw new Error(`Cannot stop subagent row: ${session.title}`);
   const tmux = tmuxTarget(session.tmuxSession, expected);
   if (await sessionExists(tmux)) await killSession(tmux);
@@ -190,6 +210,11 @@ async function stopManagedSessionImpl(id: string, expected?: ExpectedSession): P
 }
 
 async function restartManagedSessionImpl(id: string, expected?: ExpectedSession): Promise<void> {
+  const latest = await loadRegistry();
+  assertExpectedSession(latest, id, expected, false);
+  const row = targetSession(latest, id, expected);
+  if (row.pendingFork) return startManagedSessionImpl(id, ensureMultiRepoWorkspace, expected);
+  assertSavedFork(row);
   await stopManagedSessionImpl(id, expected);
   await updateRegistry((registry) => {
     assertExpectedSession(registry, id, expected, true);
@@ -217,6 +242,7 @@ async function restartManagedSessionFreshImpl(id: string, expected?: ExpectedSes
         ),
         status: "starting",
         sessionFile: undefined,
+        forkFile: undefined,
         piSessionId: undefined,
         ...(session.piSessionId ? { rejectedWorktreePiSessionId: session.piSessionId } : {}),
         worktreeLifecycle: session.worktreeOwnedByHub === true ? session.worktreeLifecycle : undefined,
@@ -234,19 +260,203 @@ async function restartManagedSessionFreshImpl(id: string, expected?: ExpectedSes
   await startManagedSessionImpl(id, ensureMultiRepoWorkspace, expected && { piSessionId: undefined }, Boolean(expected));
 }
 
+function assertNotPending(session: ManagedSession): void {
+  if (session.pendingFork) throw new Error("Fork publication pending");
+}
+
+function assertSavedFork(session: ManagedSession): void {
+  if (!session.forkOrigin || session.forkOrigin.piSessionId !== session.piSessionId) return;
+  if (!session.sessionFile || !session.forkFile || !matchesPublication({ ...session.forkFile, file: session.sessionFile })) {
+    throw new Error("Saved fork file is missing or changed");
+  }
+}
+
+function assertForkSource(source: ManagedSession): void {
+  assertNotPending(source);
+  if (isSubagentSession(source)) throw new Error(`Cannot fork subagent row: ${source.title}`);
+  if (isWorktreeSession(source)) throw new Error("Cannot fork worktree sessions in v1");
+}
+
+function forkRecord(source: ManagedSession, group = source.group): ManagedSession {
+  return createSessionRecord({ cwd: source.cwd, group, additionalCwds: source.additionalCwds, workspaceInstructions: source.workspaceInstructions });
+}
+
+function registerFork(registry: SessionsRegistry, source: ManagedSession, record: ManagedSession): SessionsRegistry {
+  assertForkSource(source);
+  record.title = availableSessionTitle(`Fork · ${source.title}`, registry.sessions);
+  record.order = nextOrderInGroup(registry.sessions, record.group);
+  return { ...registry, sessions: [...registry.sessions, record] };
+}
+
+function launchFork(record: ManagedSession, history: { sessionFile: string } | { forkFrom: string }, prelude: string | undefined, env: Record<string, string>): Promise<void> {
+  const piArgs = buildPiArgs({ extensionPath: extensionPath(), ...history, name: record.title });
+  return newSession({
+    name: record.tmuxSession,
+    cwd: effectiveSessionCwd(record),
+    command: managedPiCommand({ piArgs, prelude }),
+    env: { [SESSION_ID_ENV]: record.id, [STATE_ENV]: sessionsStateDir(), [PRIMARY_CWD_ENV]: record.cwd, ...env },
+  });
+}
+
+export type HistoricalForkInput = { source: InteractionTarget; selection: ForkSelection; submissionId: string; text: string };
+export type HistoricalForkResult = { status: "refused"; reason: string }
+  | { status: "accepted" | "saved-not-sent" | "unconfirmed"; forkId: string; reason?: string };
+
+function historicalSource(registry: SessionsRegistry, target: InteractionTarget, original?: ManagedSession): ManagedSession {
+  assertExpectedSession(registry, target.managedId, target, false);
+  const source = targetSession(registry, target.managedId, target);
+  assertForkSource(source);
+  if (!source.piSessionId || !source.sessionFile || source.status === "stopped" || source.status === "error"
+    || (original && (!sameWorkspaceIdentity(original, source) || original.workspaceCwd !== source.workspaceCwd || original.sessionFile !== source.sessionFile))) {
+    throw new SessionTargetChanged(SESSION_CHANGED);
+  }
+  return source;
+}
+
+function sameForkOrigin(a: ManagedSession, b: ManagedSession): boolean {
+  const origin = a.forkOrigin, other = b.forkOrigin;
+  return Boolean(origin && other && origin.sourceId === other.sourceId && origin.sourcePiSessionId === other.sourcePiSessionId
+    && origin.entryId === other.entryId && origin.piSessionId === other.piSessionId && origin.submissionId === other.submissionId);
+}
+
+function matchesPublication(pending: { file: string; device: string; inode: string }): boolean {
+  const file = lstatSync(pending.file, { bigint: true, throwIfNoEntry: false });
+  if (!file?.isFile() || String(file.dev) !== pending.device || String(file.ino) !== pending.inode) return false;
+  // Pi initializes an empty --session path with a fresh conversation.
+  if (!file.size) throw new Error("Published fork file is empty");
+  return true;
+}
+
+// The publisher checks the same reservation under this lock. Removing it here also fences a late link.
+async function reconcileFork(record: ManagedSession, publication?: "acknowledged" | "failed"): Promise<ManagedSession | undefined> {
+  const expected = record.pendingFork!;
+  let storageError: unknown;
+  const registry = await updateRegistry(latest => {
+    const current = latest.sessions.find(row => row.id === record.id);
+    const pending = current?.pendingFork;
+    if (!current || !pending || !current.forkOrigin || isSubagentSession(current) || !sameForkOrigin(current, record)
+      || current.forkOrigin.piSessionId !== pending.piSessionId || pending.piSessionId !== expected.piSessionId
+      || pending.file !== expected.file || pending.device !== expected.device || pending.inode !== expected.inode
+      || !sameWorkspaceIdentity(current, record) || current.workspaceCwd !== record.workspaceCwd || current.piSessionId || current.sessionFile) {
+      throw new SessionTargetChanged(SESSION_CHANGED);
+    }
+    // A failed registry write may outlive the preparation, even in a long-running dashboard.
+    // Once its handle has expired, this lock fences any late publisher.
+    const expires = record.createdAt + INTERACTION_TIMEOUT_MS + FORK_PREPARATION_MS;
+    if (!publication && pending.ownerPid && Date.now() < expires && processIsAlive(pending.ownerPid)) throw new Error("Fork publication in progress");
+    let published = pending.published || publication === "acknowledged";
+    try {
+      if (!matchesPublication(pending)) {
+        if (published) throw new Error("Published fork file is missing or changed");
+        return { ...latest, sessions: latest.sessions.filter(row => row.id !== record.id) };
+      }
+      published = true;
+      syncDirSync(dirname(pending.file));
+    } catch (error) {
+      // This attempt has ended. A later Resume must be able to retry the directory sync.
+      storageError = error;
+      return upsertSession(latest, { ...current, pendingFork: { ...pending, ownerPid: undefined, published: published || undefined } });
+    }
+    return upsertSession(latest, {
+      ...current, sessionFile: pending.file, piSessionId: pending.piSessionId, pendingFork: undefined,
+      forkFile: { device: pending.device, inode: pending.inode },
+      status: "stopped", updatedAt: nextUpdatedAt(current.updatedAt),
+    });
+  });
+  if (storageError) throw storageError;
+  const saved = registry.sessions.find(row => row.id === record.id);
+  if (!saved) await removeMultiRepoWorkspace(record);
+  return saved;
+}
+
+async function duplicateFork(record: ManagedSession, input: HistoricalForkInput): Promise<HistoricalForkResult> {
+  const origin = record.forkOrigin!;
+  if (origin.sourceId !== input.source.managedId || origin.sourcePiSessionId !== input.source.piSessionId || origin.entryId !== input.selection.entryId) {
+    return { status: "refused", reason: "Conflicting fork submission" };
+  }
+  if (record.pendingFork) {
+    if (!await reconcileFork(record)) return { status: "refused", reason: "Fork was not published" };
+    return { status: "saved-not-sent", forkId: record.id };
+  }
+  if (record.piSessionId !== origin.piSessionId) return { status: "refused", reason: SESSION_CHANGED };
+  return { status: "unconfirmed", forkId: record.id, reason: "Already submitted. Check this fork before resending." };
+}
+
+export async function createHistoricalFork(input: HistoricalForkInput): Promise<HistoricalForkResult> {
+  const { source, selection, submissionId, text } = input;
+  if (!selection || !validForkSelection(selection) || !isForkUuid(submissionId) || !validForkText(text)) {
+    return { status: "refused", reason: "Invalid fork submission" };
+  }
+  const duplicate = (row: ManagedSession) => row.forkOrigin?.submissionId === submissionId;
+  let reserved: ManagedSession | undefined;
+  try {
+    const registry = await loadRegistry();
+    const existing = registry.sessions.find(duplicate);
+    if (existing) return await duplicateFork(existing, input);
+    const original = historicalSource(registry, source);
+    await savedSessionFile(original);
+    const child = forkRecord(original);
+    const prepared = await prepareHistoricalFork(source, selection, submissionId, child.id);
+    const { file, device, inode, piSessionId } = prepared;
+    historicalSource(await loadRegistry(), source, original);
+    try {
+      const record = await ensureMultiRepoWorkspace(child);
+      record.forkOrigin = { sourceId: original.id, sourcePiSessionId: source.piSessionId, entryId: selection.entryId, piSessionId, submissionId };
+      record.pendingFork = { file, device, inode, piSessionId, ownerPid: process.pid };
+      await updateRegistry(latest => {
+        const current = historicalSource(latest, source, original);
+        if (latest.sessions.some(duplicate)) throw new Error("Fork submission already in progress");
+        record.group = current.group;
+        return registerFork(latest, current, record);
+      });
+      reserved = record;
+    } catch (error) {
+      await rollbackStartedRecord(child, false);
+      throw error;
+    }
+    let failure: string | undefined;
+    try { await publishHistoricalFork(source, prepared.handle); }
+    catch (error) { failure = errorMessage(error); }
+    const saved = await reconcileFork(reserved, failure === undefined ? "acknowledged" : "failed");
+    if (!saved) return { status: "refused", reason: failure ?? "Fork was not published" };
+    if (failure !== undefined) return { status: "saved-not-sent", forkId: saved.id, reason: failure };
+
+    const token = randomUUID();
+    const prelude = await effectiveSessionPrelude();
+    const recheck = async () => {
+      await checkForkSelection(source, selection);
+      const latest = await loadRegistry();
+      historicalSource(latest, source, original);
+      assertExpectedSession(latest, saved.id, saved, false);
+      const current = targetSession(latest, saved.id, saved);
+      if (current.pendingFork || current.sessionFile !== file || !sameForkOrigin(current, saved)
+        || !sameWorkspaceIdentity(current, saved) || current.workspaceCwd !== saved.workspaceCwd || !matchesPublication(prepared)) {
+        throw new SessionTargetChanged(SESSION_CHANGED);
+      }
+    };
+    await recheck();
+    await launchFork(saved, { sessionFile: file }, prelude, { [FORK_DELIVERY_ENV]: `${token}:${prepared.boundary}` });
+    await configureSessionChrome(saved);
+    try {
+      const status = await deliverHistoricalFork(saved, token, text, recheck);
+      if (status === "unsupported") return { status: "saved-not-sent", forkId: saved.id, reason: FORK_VERSION_ERROR };
+      return { status, forkId: saved.id };
+    } catch {
+      return { status: "unconfirmed", forkId: saved.id, reason: "Check this fork before resending." };
+    }
+  } catch (error) {
+    const reason = errorMessage(error);
+    return reserved ? { status: "saved-not-sent", forkId: reserved.id, reason } : { status: "refused", reason };
+  }
+}
+
 async function forkManagedSessionImpl(sourceId: string, input: ForkInput = {}): Promise<ManagedSession> {
   const registry = await loadRegistry();
   assertExpectedSession(registry, sourceId, input.expected, false);
   const source = targetSession(registry, sourceId, input.expected);
-  if (isSubagentSession(source)) throw new Error(`Cannot fork subagent row: ${source.title}`);
-  if (isWorktreeSession(source)) throw new Error("Cannot fork worktree sessions in v1");
+  assertForkSource(source);
   const sourceFile = await savedSessionFile(source);
-  let record = createSessionRecord({
-    cwd: source.cwd,
-    group: input.group ?? source.group,
-    additionalCwds: source.additionalCwds,
-    workspaceInstructions: source.workspaceInstructions,
-  });
+  let record = forkRecord(source, input.group);
   // Checked again after the read-only preparation, right before the workspace is written.
   if (input.expected) assertExpectedSession(await loadRegistry(), sourceId, input.expected, false);
   const compactAttemptId = input.compact ? randomUUID() : undefined;
@@ -259,23 +469,9 @@ async function forkManagedSessionImpl(sourceId: string, input: ForkInput = {}): 
       // Checked again with the record's registration: nothing is launched for a source another process replaced.
       assertExpectedSession(latest, sourceId, input.expected, false);
       const latestSource = targetSession(latest, sourceId, input.expected);
-      if (isSubagentSession(latestSource)) throw new Error(`Cannot fork subagent row: ${latestSource.title}`);
-      record.title = availableSessionTitle(`Fork · ${latestSource.title}`, latest.sessions);
-      record.order = nextOrderInGroup(latest.sessions, record.group);
-      return { ...latest, sessions: [...latest.sessions, record] };
+      return registerFork(latest, latestSource, record);
     });
-    const piArgs = buildPiArgs({ extensionPath: extensionPath(), forkFrom: sourceFile, name: record.title });
-    await newSession({
-      name: record.tmuxSession,
-      cwd: effectiveSessionCwd(record),
-      command: managedPiCommand({ piArgs, prelude }),
-      env: {
-        [SESSION_ID_ENV]: record.id,
-        [STATE_ENV]: sessionsStateDir(),
-        [PRIMARY_CWD_ENV]: record.cwd,
-        ...(compactAttemptId ? { [FORK_COMPACT_ENV]: compactAttemptId } : {}),
-      },
-    });
+    await launchFork(record, { forkFrom: sourceFile }, prelude, compactAttemptId ? { [FORK_COMPACT_ENV]: compactAttemptId } : {});
   } catch (error) {
     // The launch is the last step here: a failed new-session owns no tmux session, and one by that name is someone else's.
     const rollbackError = await rollbackStartedRecord(record, false).catch((cleanupError: unknown) => cleanupError);

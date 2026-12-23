@@ -2609,9 +2609,9 @@
   status: pending
   title: Lock recovery race
   subtitle: Dead lock recovery owner file race
-  description: The json-store test contenders recovering one dead lock never share
-    the critical section failed once in a full run with ENOENT writing the owner file
-    inside state.lock; it passed 15 times alone.
+  description: The json-store dead lock recovery test passed 15 times alone but failed
+    in full runs for web-parity-013 and branching-001 with ENOENT writing state.lock
+    owner files; in branching-001 two of four writers failed and both reruns passed.
   priority: 3
   created_at: '2026-12-07'
   discovered_from: web-parity-013
@@ -3056,6 +3056,57 @@
   - mobile-supervision-005
   plan_file: agent-work/history/20261221_mobile-supervision-006_snooze_controls.md
   completed_at: '2026-12-21'
+- id: branching-001
+  status: done
+  title: Historical Forks
+  subtitle: Fork before a selected prompt
+  description: Start an independent Hub session from the history before a chosen prompt,
+    link it to its source and send the replacement without changing the original.
+  priority: 1
+  created_at: '2026-12-22'
+  plan_file: agent-work/history/20261222_branching-001_historical_forks.md
+  completed_at: '2026-12-22'
+- id: branching-002
+  status: pending
+  title: Web Prompt Editing
+  subtitle: Edit earlier prompts on the web
+  description: Choose a prompt from its bubble or the web palette, see the history
+    boundary and send an edited version in a new session.
+  priority: 2
+  created_at: '2026-12-22'
+  depends_on:
+  - branching-001
+- id: branching-003
+  status: pending
+  title: Terminal Prompt Editing
+  subtitle: Fork prompts from the dashboard
+  description: Find an earlier prompt through the dashboard palette, edit it and send
+    it in a new session while preserving normal replies.
+  priority: 2
+  created_at: '2026-12-22'
+  depends_on:
+  - branching-001
+- id: branching-004
+  status: pending
+  title: Fork Navigation
+  subtitle: Navigate between originals and forks
+  description: Find the original or a related fork from either surface without reorganizing
+    the session list or switching to an unrelated conversation.
+  priority: 2
+  created_at: '2026-12-22'
+  depends_on:
+  - branching-002
+  - branching-003
+- id: test-isolation-003
+  status: pending
+  title: Attach Test Isolation
+  subtitle: Set tmux context in attach tests
+  description: Four sessions-view tests expect an attach but get none when TMUX is
+    unset, so use the existing insideTmux fixture to make npm test pass both inside
+    and outside tmux.
+  priority: 3
+  created_at: '2026-12-22'
+  discovered_from: branching-001
 - id: web-polish-001
   status: pending
   title: Static UI study
