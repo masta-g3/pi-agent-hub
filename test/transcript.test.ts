@@ -184,3 +184,16 @@ test("the compiled module imports nothing, so the phone can load it as is", asyn
   assert.doesNotMatch(compiled, /^\s*import\s|\bimport\(|\brequire\(|\bBuffer\b|\bprocess\./mu);
   assert.match(compiled, /export function acceptPage/u);
 });
+
+test("a prompt whose fork token changed is replaced in place, though its text did not", () => {
+  const page = (forkToken?: string) => ({ branchId: "b1", revision: forkToken ?? "none", items: [{ id: "m1", role: "user" as const, text: "Use SQLite", ...(forkToken ? { forkToken } : {}) }] });
+  const chat = newTranscript();
+  acceptPage(chat, page());
+  for (const token of ["a".repeat(64), "b".repeat(64), undefined]) {
+    assert.deepEqual(acceptPage(chat, page(token)), []);
+    assert.equal(chat.items[0]!.forkToken, token);
+  }
+  const items = chat.items;
+  acceptPage(chat, page());
+  assert.equal(chat.items, items, "an unchanged token keeps the list");
+});

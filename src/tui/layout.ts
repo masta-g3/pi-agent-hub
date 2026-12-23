@@ -12,7 +12,7 @@ import { alwaysExpanded, COCKPIT_ROW_LABELS, type CockpitTier, type RenderModel,
 import { ageLabel } from "./age.js";
 import { renderMarkdown } from "./conversation.js";
 import { formatKey } from "./dashboard-shortcuts.js";
-import { createTextInput, renderTextInput } from "./text-input.js";
+import { createTextInput, cursorRow, renderTextInput, rowTextBefore, textRows, type TextInputState } from "./text-input.js";
 import { hasUsefulStatusResult, statusEvidenceFields, type StatusEvidenceField } from "./status-evidence.js";
 import { darkTheme, noColor, panelTheme, selectionMarker, stripAnsi, styleBg, styleBgToken, styleFg, styleToken, surfaceTokens, type SessionsTheme } from "./theme.js";
 import { DIALOG_CONTENT_X, footerHits, type DialogHitSink } from "./dialog-mouse.js";
@@ -453,10 +453,11 @@ function selectedCard(model: RenderModel, width: number, styles: LayoutStyles, r
   // The card without RECENT, then with the calls that fit: RECENT takes only rows the card has spare after what it shows
   // today, so nothing else scrolls away for it. Each call is one row, and Details lists exactly the calls RECENT leaves out.
   const cardContent = (recent: number, fieldRows = sections(recent)) => {
-    const blocks = workspace ? actionWorkspaceBlocks(workspace, inner, model.now, plated, false, fieldRows?.recent ?? 0) : [];
+    // The card's own FROM names the original, so Details does not repeat it.
+    const blocks = workspace ? actionWorkspaceBlocks({ ...workspace, session: { ...workspace.session, forkedFrom: undefined } }, inner, model.now, plated, false, fieldRows?.recent ?? 0) : [];
     const block = (...blockKeys: WorkspaceBlock["key"][]) => blocks.flatMap((candidate) => blockKeys.includes(candidate.key) ? candidate.rows.map(({ line }) => line) : []);
     const body = [...workspaceClosureLine(session, styles), ...(fieldRows?.lines.map((field) => field.line) ?? []), ...[
-      ...(full || childCard || archived ? [] : block("request", "receipt", "task")),
+      ...(full || childCard || archived ? [] : [...block("request", "receipt", "task"), ...(panel ? [] : forkedFromLine(session, inner, plated).map((field) => field.line))]),
       // A parent's ERR field already states the error; guidance adds only what to do about it.
       ...(full || archived ? (workspace?.guidance ? wrapWords(workspace.guidance, inner, inner) : []) : block("guidance")),
     ].map((line) => truncate(line, inner))];
@@ -1486,17 +1487,19 @@ function actionWorkspaceBlocks(workspace: RenderWorkspace, width: number, now: n
     key,
     rows: lines.map((line, index) => ({ line: truncate(line, width), target: targets[index] })),
   });
+  const forkedFrom = session.forkedFrom ? `fork of ${plainAttentionText(session.forkedFrom)}` : undefined;
   const meta = [
     session.ticketId ? ticketText(session.ticketId) : undefined,
     session.repoLabel,
     session.repoCount > 1 ? `${glyphs.repos}${session.repoCount}` : undefined,
     session.worktreeBranch ? stripAnsi(worktreeBranchLabel(session, session.worktreeBranch, styles)) : session.worktreeMarker ? `${session.worktreeMarker} worktree` : undefined,
     session.kind === "subagent" && workspace.owner ? `subagent of ${workspace.owner.title}` : undefined,
+    forkedFrom,
   ].filter(Boolean).join(` ${glyphs.pendingStep} `);
   const titleLines = pinned ? wrapWords(session.title, width, width) : [];
   const identity = block("identity", [
     ...(pinned ? [titleLines[0] ?? "", ...(titleLines.length > 1 ? [truncate(titleLines.slice(1).join(" "), width)] : [])] : [titleStatusRow(session, width, styles)]),
-    ...(pinned ? [styles.muted(`Repo: ${session.repoLabel}`)] : meta ? [styles.muted(meta)] : []),
+    ...(pinned ? [styles.muted([`Repo: ${session.repoLabel}`, forkedFrom].filter(Boolean).join(` ${glyphs.pendingStep} `))] : meta ? [styles.muted(meta)] : []),
     ...(session.worktreeLifecycle ? [styles.muted(`Worktree owner: ${session.worktreeLifecycle.producer}`)] : []),
     styles.border(glyphs.horizontal.repeat(width)),
   ]);
@@ -2554,11 +2557,15 @@ const RECENT_CALLS = 3;
 
 const SAID_LINES = 14;
 
+function forkedFromLine(session: RenderSession, width: number, styles: LayoutStyles): FieldLine[] {
+  return session.forkedFrom ? fieldLines("FROM", styles.muted, [styles.muted(truncate(plainAttentionText(session.forkedFrom), Math.max(1, width - FIELD_INDENT.length)))], [3]) : [];
+}
+
 /**
  * The selected session's fields in fixed order: the request (ASK/RDY/BLK) or ERR, GOAL without ticket copy,
- * WHERE, the stepper named after the workflow step, the lens DOING,
+ * WHERE, FROM on a fork, the stepper named after the workflow step, the lens DOING,
  * the lens list, the live NOW tool call, SUB, then SAID, the agent's latest message. Below the roster a
- * card with a stepper shows WHERE after NOW. A label appears only with a value. Returns the fields with where the
+ * card with a stepper shows WHERE after NOW, and a run's card FROM after its tickets. A label appears only with a value. Returns the fields with where the
  * work (from WHERE) and the message (SAID) start, so a wide card can set each in its own column.
  */
 function detailFieldSections(session: RenderSession, width: number, styles: LayoutStyles, options: DetailFieldOptions): { lines: FieldLine[]; workStart: number; saidStart: number; recent: number } {
@@ -2606,6 +2613,9 @@ function detailFieldSections(session: RenderSession, width: number, styles: Layo
   // A run has no rail to move: its card keeps WHERE first.
   const railLast = compact && positioned;
   if (where && !railLast) lines.push({ line: where, priority: 3 });
+  const from = options.replying ? [] : forkedFromLine(session, width, styles);
+  const fromLast = railLast || Boolean(runCard);
+  if (!fromLast) lines.push(...from);
   lines.push(...stepper);
   const doing = lensOf(session)?.doing;
   if (doing) lines.push(...fieldLines("DOING", styles.muted, wrapWords(plainAttentionText(doing), proseWidth, proseWidth).map(styles.strong), [1]));
@@ -2630,6 +2640,7 @@ function detailFieldSections(session: RenderSession, width: number, styles: Layo
   const recentAfterSaid = !live && Boolean(message);
   if (!recentAfterSaid) lines.push(...recentLines);
   if (where && railLast) lines.push({ line: where, priority: 3 });
+  if (fromLast) lines.push(...from);
   // A collapsed tree is doing whatever its running subagents are doing; an expanded tree lists them.
   const child = session.boardExpanded || options.replying || runCard ? undefined : session.runningSubagent;
   if (child) {
@@ -2664,10 +2675,10 @@ function detailFieldSections(session: RenderSession, width: number, styles: Layo
   }
   if (recentAfterSaid && recentLines.length) lines.push(...(compact ? [] : [{ line: "", priority: 4 }]), ...recentLines);
   while (lines.at(-1)?.line === "") lines.pop();
-  // A card with nothing to report says so, with how long the session has been quiet.
-  if (!session.closure && !lines.length && !options.replying && session.kind !== "subagent") {
+  // A card with nothing to report says so, with how long the session has been quiet; where it came from is no report.
+  if (!session.closure && lines.length === from.length && !options.replying && session.kind !== "subagent") {
     const quiet = `${session.displayStatus === "stopped" ? "Stopped" : "Idle"}${session.activityAge && session.activityAge !== "now" ? ` ${session.activityAge}` : ""}`;
-    lines.push({ line: styles.muted(`${quiet} ${glyphs.pendingStep} nothing reported yet`), priority: 3 });
+    lines.unshift({ line: styles.muted(`${quiet} ${glyphs.pendingStep} nothing reported yet`), priority: 3 });
     return { lines, workStart: lines.length, saidStart: lines.length, recent: 0 };
   }
   return { lines, workStart: Math.min(workStart, lines.length), saidStart: Math.min(saidStart, lines.length), recent: recent.length };
@@ -2998,6 +3009,18 @@ export function renderCursorValue(value: string, cursor: number | undefined, wid
     return result;
   }
   return truncate(rendered, width);
+}
+
+/** The drawn rows of a multiline input around its cursor; each row keeps a cell free for the marker, so moving never rewraps. */
+export function renderCursorRows(input: TextInputState, width: number, limit: number): string[] {
+  const rows = textRows(input.value, width - 1);
+  const at = cursorRow(rows, input.cursor);
+  const start = windowStart(rows.length, at, limit);
+  return rows.slice(start, start + limit).map((row, index) => {
+    if (start + index !== at) return row.text;
+    const before = rowTextBefore(row, input.value, input.cursor);
+    return `${before}${glyphs.cursor}${row.text.slice(before.length)}`;
+  });
 }
 
 function truncateValue(value: string, width: number, mode: "end" | "start" | undefined): string {

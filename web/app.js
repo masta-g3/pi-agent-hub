@@ -1,7 +1,7 @@
 // Web app for pi-agent-hub. Producer text only ever reaches the page through text nodes.
 import { acceptPage, clearTranscript, newTranscript } from "/transcript.js";
-import { settleSent } from "/chat.js";
-import { promptLabel, splitPrompt } from "/prompt.js";
+import { editRefusal, settleSent, storedEdit } from "/chat.js";
+import { editablePrompt, promptLabel, splitPrompt } from "/prompt.js";
 import { renderMarkdown } from "/markdown.js";
 import { skillMatches, toSkillCommand } from "/skill-reply.js";
 // The dashboard's glyph tables: the page always draws the Nerd Font set, from its bundled font.
@@ -17,6 +17,8 @@ const TIME_GAP_MS = 5 * 60_000;    // a turn shows its time only after a pause t
 const WRITE_TIMEOUT_MS = 15_000;
 // Fork and compact can outlast the usual deadline; the server answers once the fork exists or the compaction ends.
 const FORK_TIMEOUT_MS = 30_000;
+// An edit in a new session: the copy, the new Pi's 15 s start and its confirmation.
+const EDIT_TIMEOUT_MS = 45_000;
 // The receipt's Undo key fades after this; `z` and the palette's entry keep the token while the server can still use it.
 const UNDO_RECEIPT_MS = 8_000;
 // The server's `UNDO_TTL_MS` (src/web/server.ts): an undo token is spent or forgotten there after ten minutes.
@@ -85,6 +87,9 @@ const state = {
   forms: new Map(),            // "id:piSessionId:toolCallId" -> per-question { option, selected:Set, text, notes }; mirrored to sessionStorage
   drafts: new Map(),           // "id:piSessionId" -> reply text; mirrored to sessionStorage
   shots: new Map(),            // "id:piSessionId" -> { items: [{ id, status, mimeType?, bytes?, width?, height?, thumb?, error?, size }], note? }; page memory only
+  edits: new Map(),            // "id:piSessionId" -> the earlier message edited for a new session (see "edit an earlier message"); changed ones mirrored to sessionStorage
+  edit: undefined,             // the edit in the reply box's place: { key, id, place } where place is the reading position to return to; page memory
+  expect: undefined,           // { id, piSessionId } of an opened fork: every read in this view is tied to that conversation
   receipts: new Map(),         // session id -> { kind, text }
   pending: new Set(),          // session ids with a write in flight
   listY: 0,                    // list scroll position, restored on return
@@ -92,7 +97,7 @@ const state = {
   cards: new Map(),            // session id -> summary page memory: { drop?, list?, confirm? } where confirm freezes the target it acts on
   undo: undefined,             // the last undoable change this page made: { token, label, sessionId, until }; page memory, never stored
   byRepo: false,               // the list grouped by repository; page memory
-  kept: undefined,             // the conversation a page view was opened from: { id, detail, chat, sent, y }, restored on return
+  kept: undefined,             // the conversation a page view was opened from: { id, detail, chat, sent, expect, y }, restored on return
   usage: { period: "30d", data: undefined }, // the usage screen's period and its last read; page memory
 };
 
@@ -186,6 +191,7 @@ const formKey = (session, request) => `${draftKey(session)}:${request.toolCallId
 
 const DRAFT_STORE = "hub.draft:";
 const FORM_STORE = "hub.form:";
+const EDIT_STORE = "hub.edit:";
 const SAVE_MS = 400;
 // Storage that is blocked or full is ignored: the drafts then last for the visit.
 const tabStore = (use) => { try { return use(sessionStorage); } catch { return undefined; } };
@@ -206,6 +212,10 @@ function flushDrafts() {
       const touched = form.some((entry) => entry.text || entry.notes || entry.option !== undefined || entry.selected.size);
       const value = JSON.stringify(form.map(({ option, selected, text, notes }) => ({ option, selected: [...selected], text, notes })));
       try { if (touched) store.setItem(FORM_STORE + key, value); else store.removeItem(FORM_STORE + key); } catch { /* full */ }
+    }
+    for (const [key, { binding, text, stale, attempt }] of state.edits) {
+      // The prompt itself is never stored: only a change to it, or an attempt that may need a check.
+      try { if (text !== undefined || attempt) store.setItem(EDIT_STORE + key, JSON.stringify({ binding, text, stale, attempt })); else store.removeItem(EDIT_STORE + key); } catch { /* full */ }
     }
   });
 }
@@ -237,6 +247,7 @@ function dropForm(key) {
 function dropReplaced() {
   const current = new Map(rows().filter((row) => row.piSessionId).map((row) => [row.id, draftKey(row)]));
   const spent = (key) => { const id = key.slice(0, key.indexOf(":")); return current.has(id) && key !== current.get(id) && !key.startsWith(`${current.get(id)}:`); };
+  if (state.edit && spent(state.edit.key)) leaveEdit();
   const stored = tabStore((store) => Object.keys(store)) ?? [];
   for (const key of new Set([...state.drafts.keys(), ...stored.filter((item) => item.startsWith(DRAFT_STORE)).map((item) => item.slice(DRAFT_STORE.length))])) if (spent(key)) dropDraft(key);
   for (const key of new Set([...state.forms.keys(), ...stored.filter((item) => item.startsWith(FORM_STORE)).map((item) => item.slice(FORM_STORE.length))])) if (spent(key)) dropForm(key);
@@ -604,7 +615,12 @@ async function loadDetail() {
       const preview = Boolean(previewRoute());
       // The newest page this transcript holds, for this bridge: an unchanged conversation then comes back without items.
       const held = !preview && state.chat?.id === id && state.chat.revision !== undefined ? state.chat : undefined;
-      const since = preview ? "?conversation=0" : held ? `?since=${encodeURIComponent(`${held.branchId}:${held.revision}`)}` : "";
+      const expect = state.expect?.id === id ? state.expect : undefined;
+      const query = new URLSearchParams();
+      if (expect) query.set("expectedPi", expect.piSessionId);
+      if (preview) query.set("conversation", "0");
+      else if (held) query.set("since", `${held.branchId}:${held.revision}`);
+      const since = query.size ? `?${query}` : "";
       const controller = new AbortController();
       detailAbort = controller;
       const current = () => token === detailToken && viewKey() === id;
@@ -615,13 +631,14 @@ async function loadDetail() {
       catch (error) {
         // Let go of by Retry, which reads again; else the failure and its reason show.
         if (controller.signal.aborted) continue;
-        if (error.status !== 404) { if (current()) readFailed(id, `Could not load · ${error.message}`); continue; }
+        // The new session was replaced as it opened: another conversation is never shown in its place.
+        if (error.status !== 404 && !(expect && error.status === 409)) { if (current()) readFailed(id, `Could not load · ${error.message}`); continue; }
         missing = true;
       } finally { clearTimeout(slow); if (detailAbort === controller) detailAbort = undefined; }
       if (!child && !missing) settleRetired(data, seq);
       if (!current()) continue;
       if (state.readFail?.id === id && !state.readFail.retry) state.readFail = undefined;
-      if (missing || !data.session) state.detail = { id, missing: true };
+      if (missing || !data?.session || (expect && data.session.piSessionId !== expect.piSessionId)) state.detail = { id, missing: true };
       else applyDetail(id, data, preview);
       render(false);
     } while (detailAgain);
@@ -681,6 +698,7 @@ function applyDetail(id, data, preview = false) {
   const piSessionId = data.identity ? `${data.identity.piSessionId}:${data.identity.instanceId}` : data.session.piSessionId;
   // Leaving the screen drops the transcript, so only a restarted session can differ here.
   if (!state.chat || state.chat.piSessionId !== piSessionId) {
+    if (state.edit && state.edit.key !== draftKey(data.session)) leaveEdit();
     state.chat = { id, piSessionId, openNotes: new Set(), moreLines: new Map(), openFrom: new Map(), ...newTranscript() };
     state.sent = [];
   }
@@ -735,7 +753,7 @@ async function loadEarlier(again = false) {
   const path = identity
     // A child's page goes back to the bridge the view was read from; a replaced one is refused, never substituted.
     ? `/api/sessions/${route()}/agents/${childRoute()}/conversation?before=${encodeURIComponent(before)}&branch=${encodeURIComponent(branchId)}&piSessionId=${encodeURIComponent(identity.piSessionId)}&instanceId=${encodeURIComponent(identity.instanceId)}`
-    : `/api/sessions/${chat.id}/conversation?before=${encodeURIComponent(before)}&branch=${encodeURIComponent(branchId)}`;
+    : `/api/sessions/${chat.id}/conversation?before=${encodeURIComponent(before)}&branch=${encodeURIComponent(branchId)}${state.expect ? `&expectedPi=${encodeURIComponent(state.expect.piSessionId)}` : ""}`;
   let failure;
   // Past the wait it says so, with Retry, as the session read does.
   // Only for the transcript and cursor the page is requested for.
@@ -908,7 +926,7 @@ function undoable(sessionId) {
   return (data) => {
     if (!data.undo) return undefined;
     dropUndo();
-    const undo = { token: data.undo.token, label: data.undo.label, sessionId, title: rows().find((row) => row.id === sessionId)?.title, until: Date.now() + UNDO_TOKEN_MS };
+    const undo = { token: data.undo.token, label: data.undo.label, undone: data.undo.undone, sessionId, title: rows().find((row) => row.id === sessionId)?.title, until: Date.now() + UNDO_TOKEN_MS };
     state.undo = undo;
     undoTimer = setTimeout(() => { fadeUndoKey(undo); render(); }, UNDO_RECEIPT_MS);
     return { kind: "accepted", text: undo.label, undo: undo.token };
@@ -929,7 +947,7 @@ async function undoLast() {
   // Not a session path: the token names the change.
   const answer = await post("/api/undo", { token: undo.token });
   state.pending.delete(undo.sessionId);
-  const receipt = answer.kind === "accepted" ? { kind: "accepted", text: `Undone · ${undo.label}` } : receiptOf(answer);
+  const receipt = answer.kind === "accepted" ? { kind: "accepted", text: undo.undone } : receiptOf(answer);
   // An undone Mark read brings the request back.
   if (answer.kind === "accepted") for (const key of state.spent) if (key.startsWith(`${undo.sessionId}:`)) state.spent.delete(key);
   state.receipts.set(undo.sessionId, receipt);
@@ -1596,17 +1614,31 @@ function openPreview(id, read, replace = false, queue = false) {
   onRoute(seed);
 }
 
-/** From a session, the new one takes its history entry, so Back still leads to the list. */
-function openSession(id, queue = false) {
-  if (afterSheet(() => openSession(id, queue))) return;
+/**
+ * From a session, the new one takes its history entry, so Back still leads to the list. `read` is a fork's own detail,
+ * already checked: only that exact Pi conversation is shown or stamped. `queue` marks an open from the request queue;
+ * any other open, a fork link included, is the reader's pick.
+ */
+function openSession(id, read, queue = false) {
+  if (afterSheet(() => openSession(id, read, queue))) return;
   leaveQueue = undefined;
-  stampOpen(id);
+  if (read) void post(`/api/sessions/${id}/open`, { piSessionId: read.session.piSessionId });
+  else stampOpen(id);
   // The open session keeps its transcript and place; from one of its subagents the row returns to it.
-  if (id === route() && !childRoute() && !previewRoute()) { keepIntent(queue); return; }
+  // One whose tied conversation was replaced is opened anew, as the reader asked for what the session holds now.
+  const row = rows().find((session) => session.id === id);
+  const replaced = state.detail?.missing || Boolean(state.expect && row && row.piSessionId !== state.expect.piSessionId);
+  if (id === route() && !childRoute() && !previewRoute() && !replaced) { keepIntent(queue); return; }
   if (route()) history.replaceState(withQueue(history.state, queue), "", `#/s/${id}`);
   // From the board, Back names the board it returns to.
   else history.pushState(withQueue(entryFrom(), queue), "", `#/s/${id}`);
-  onRoute();
+  state.expect = read && { id, piSessionId: read.session.piSessionId };
+  onRoute(read && { id, data: read });
+}
+
+/** The reader replaced this exact conversation: the open view, or the one kept behind a page view, is no longer tied to it. */
+function releaseExpected({ id, piSessionId }) {
+  for (const view of [state, state.kept]) if (view?.expect?.id === id && view.expect.piSessionId === piSessionId) view.expect = undefined;
 }
 
 /**
@@ -2387,6 +2419,8 @@ function composer(session, interaction, blocked, keys) {
  * page, answers and notes for `Answer instead`.
  */
 function showComposer(id) {
+  // Reply never writes into an edit: it steps aside with its text.
+  if (state.edit) pauseEdit(false);
   const form = app.hubParts?.get("body")?.el.querySelector(".block .qform");
   if (form && !pad.matches && !state.replyInstead.has(`${id}:${form.dataset.tool}`)) { state.replyInstead.add(`${id}:${form.dataset.tool}`); render(false); }
   return document.querySelector(".dock textarea");
@@ -2399,12 +2433,14 @@ function syncDockBar(dock, body, session, open) {
   const form = body.querySelector(".block .qform");
   const phone = !pad.matches;
   const formId = form && `${session.id}:${form.dataset.tool}`;
-  const docked = phone && Boolean(form) && !(open && state.replyInstead.has(formId));
+  const replying = Boolean(form) && (state.replyInstead.has(formId) || Boolean(editing(session)));
+  const docked = phone && Boolean(form) && !(open && replying);
   const compose = dock.hubParts.get("composer")?.el;
   if (compose) compose.hidden = docked;
   const mode = phone && form && open ? (docked ? "Reply instead" : "Answer instead") : undefined;
   const toggle = () => {
     if (docked) { showComposer(session.id)?.focus(); return; }
+    if (state.edit) pauseEdit(false);
     state.replyInstead.delete(formId);
     render(false);
     focusChoiceOf(formId, form.hubPage);
@@ -2449,8 +2485,8 @@ function attachment(part) {
     part.body && h("pre", { class: "attach-body" }, part.body));
 }
 
-/** One message. Only the agent writes Markdown; what a person typed is shown as typed, minus Pi's expansions. */
-function turn(item, time) {
+/** One message. Only the agent writes Markdown; what a person typed is shown as typed, minus Pi's expansions. `replaced`: the prompt an edit takes the place of. `forks`: the sessions made from this prompt. */
+function turn(item, time, replaced = false, forks = []) {
   // A kind this page does not know yet is still shown, as plain text under its own name.
   const role = String(item.role);
   // Not a message: a rule across the transcript where Pi summarized what came before.
@@ -2465,10 +2501,15 @@ function turn(item, time) {
     body = h("div", { class: text ? "turn-body" : "turn-body bare" }, attachments.map(attachment), text && h("div", { class: "pre" }, text));
   } else body = h("div", { class: "turn-body pre" }, item.text);
   // Said on the way to a tool call: quieter than the reply that ends the turn.
-  return h("article", { class: `turn is-${role.replace(/[^a-z0-9]/giu, "")}${item.interim ? " interim" : ""}` },
+  return h("article", { class: `turn is-${role.replace(/[^a-z0-9]/giu, "")}${item.interim ? " interim" : ""}${replaced ? " replaced" : ""}`, "data-turn": role === "user" ? item.id : undefined },
     time && h("time", { class: "stamp" }, time),
     h("div", { class: QUIET_ROLES.has(role) ? "turn-role sr" : "turn-role" }, label),
-    body);
+    // The pencil hangs at the bubble's left tail, so choosing a prompt moves nothing.
+    role === "user" ? h("div", { class: "bubble" }, body) : body,
+    replaced && h("div", { class: "turn-state" }, "Replaced in the new session"),
+    // Below the bubble and outside it: it moves neither the pencil nor the chosen prompt.
+    // A press keeps focus: an open box that lost it would shift the page and move the mark away before release.
+    forks.length > 0 && h("button", { class: "link-btn fork-mark", type: "button", onpointerdown: (event) => event.preventDefault(), onclick: () => goToFork(turnsBinding(), item.id) }, `${plural(forks.length, "fork")} ›`));
 }
 
 /** Lines a turn line shows when opened before `N more ›`. */
@@ -2657,7 +2698,7 @@ function followTranscript(body) {
 
 /** The pill over the dock: New messages after an arrival, else Latest while a jump left the reader upthread. */
 function pillPart(chat) {
-  const label = chat?.newMessages ? "New messages ↓" : chat?.hold && !chat.following ? "Latest ↓" : "";
+  const label = chat?.newMessages ? "New messages ↓" : chat?.hold && !chat.following && !state.edit ? "Latest ↓" : "";
   return ["pill", label, label && (() => h("button", { class: "pill", type: "button", onclick: goToEnd }, label))];
 }
 
@@ -2670,7 +2711,8 @@ function goToEnd() {
   render(false);
   scrollToEnd();
   // More than a page may have arrived while the reader was away from the end.
-  void loadDetail();
+  // An edit keeps the reader off live follow: they saw the end, and later turns are announced again.
+  void loadDetail().then(() => { if (state.edit && state.chat === chat) chat.following = false; });
 }
 
 // ---- turns: jump to a prompt in the open conversation ----
@@ -2689,7 +2731,7 @@ const promptItems = (chat) => chat.items.filter((item) => item.role === "user" &
 /** The transcript a jump step was opened on: the open view, its conversation and branch. */
 const turnsShown = () => Boolean(state.detail?.data) && state.detail.id === viewKey() && !previewRoute() && !pageView();
 const turnsBinding = () => state.chat && state.chat.id === viewKey() && turnsShown()
-  ? { chat: state.chat, key: viewKey(), piSessionId: state.chat.piSessionId, branchId: state.chat.branchId } : undefined;
+  ? { chat: state.chat, key: viewKey(), piSessionId: state.chat.piSessionId, branchId: state.chat.branchId, instanceId: state.detail.data.session.instanceId } : undefined;
 const turnsCurrent = (bound) => Boolean(bound) && state.chat === bound.chat && viewKey() === bound.key && turnsShown()
   && bound.chat.piSessionId === bound.piSessionId && (bound.branchId === undefined || bound.chat.branchId === bound.branchId);
 
@@ -2711,6 +2753,7 @@ function revealTurn(bound, id) {
   if (!turnsCurrent(bound) || !bound.chat.items.some((item) => item.id === id && item.role === "user")) { showStatus("Conversation changed · Prompt not shown"); return false; }
   const chat = bound.chat;
   chat.following = false;
+  chat.pick = id;
   chat.hold = { y: window.scrollY, id };
   render(false);
   const el = turnEl(id);
@@ -2742,8 +2785,10 @@ function stepTurn(delta) {
   showStatus(bound.chat.before ? "First loaded prompt · Earlier messages loads more" : "First prompt");
 }
 
+/** The palette's two prompt steps: Jump to turn, and Fork from message, which lists only the prompts that can be edited. */
+const PROMPT_STEPS = new Set(["turns", "fork-message"]);
 /**
- * The palette's Jump to turn step: Earlier (one page per press, with its pending, failure and Retry), the prompts
+ * The palette's prompt steps: Earlier (one page per press, with its pending, failure and Retry), the prompts
  * oldest first with their time, then Latest. Bound to the transcript it was opened on; a changed one lists nothing.
  */
 function turnItems(entry, hit) {
@@ -2754,9 +2799,10 @@ function turnItems(entry, hit) {
   const earlier = chat.before ? [failed
     ? { group: "step", id: "turn:earlier", label: "Retry earlier prompts", detail: failed, run: () => { void loadEarlier(true); } }
     : { group: "step", id: "turn:earlier", label: "Earlier prompts", reason: state.earlier ? "Loading…" : undefined, run: () => { void loadEarlier(); } }] : [];
-  const prompts = promptItems(chat).map((item) => ({ group: "step", id: `turn:${item.id}`, turn: true, lead: item.at !== undefined ? timeLabel(item.at) : undefined,
-    label: promptLabel(item.text), hint: promptLabel(item.text), run: () => { closePalette(); revealTurn(bound, item.id); } })).filter((item) => hit(item.label, item.lead));
-  return [...earlier, ...prompts, { group: "step", id: "turn:latest", label: "Latest", run: () => { closePalette(); goToEnd(); } }];
+  const forking = entry.step === "fork-message";
+  const prompts = promptItems(chat).filter((item) => !forking || editablePrompt(item)).map((item) => ({ group: "step", id: `turn:${item.id}`, turn: true, lead: item.at !== undefined ? timeLabel(item.at) : undefined,
+    label: promptLabel(item.text), hint: promptLabel(item.text), run: () => { closePalette(); if (forking) startEdit(bound, item.id); else revealTurn(bound, item.id); } })).filter((item) => hit(item.label, item.lead));
+  return forking ? [...earlier, ...prompts] : [...earlier, ...prompts, { group: "step", id: "turn:latest", label: "Latest", run: () => { closePalette(); goToEnd(); } }];
 }
 
 /** Token counts as the dashboard's Usage view writes them: 840, 84k, 1.2M. */
@@ -2858,7 +2904,7 @@ function renderDetail() {
   // A subagent's view: read only, under its parent, which the band names.
   const parent = childRoute() ? detail?.data?.parent : undefined;
   // The list snapshot is fresher than the last detail fetch for everything it carries.
-  const session = detail?.data && (parent ? detail.data.session : rows().find((row) => row.id === detail.id) ?? detail.data.session);
+  const session = detail?.data && (parent ? detail.data.session : openRow() ?? detail.data.session);
   // The readout is synced inside the band after it: a reading never rebuilds the band, the transcript or the composer.
   const context = session && [session.ticketId, session.subtitle, session.group].filter(Boolean).join(" · ");
   const head = session && [session.title, parent?.title];
@@ -2880,7 +2926,8 @@ function renderDetail() {
     session && h("div", { class: "readout" }))];
   if (!session) {
     // Before any data: the failed or slow read's reason and Retry take the loading line's place.
-    const fail = state.readFail?.id === detail?.id ? state.readFail.text : "";
+    // A snapshot can render before the route's first read starts, with no detail and no failure yet.
+    const fail = detail && state.readFail?.id === detail.id ? state.readFail.text : "";
     sync(app, [band, ["empty", JSON.stringify([detail?.missing, fail]), () => h("main", { class: "detail" },
       fail ? readState(detail.id)[2]() : h("p", { class: "empty" }, detail?.missing ? "This session is no longer in the inbox." : "Loading…"))]]);
     renderCardSheet();
@@ -2894,7 +2941,7 @@ function renderDetail() {
   }
   sync(app, [band,
     ["card", "card", pad.matches && state.cards.get(detail.id)?.drop && detail.data.card && (() => h("aside", { class: "card-host", "aria-label": "Session summary" }))],
-    ["body", "body", () => h("main", { class: "detail transcript" })], ["dock", "dock", () => { const dock = h("footer", { class: "dock", onpointerdown: keepDockFocus }); dock.hubStrip = chipStrip(); return dock; }]]);
+    ["body", "body", () => h("main", { class: "detail transcript", onpointerdown: ({ target, clientX, clientY }) => { promptPress = { target, clientX, clientY }; }, onclick: pickPrompt })], ["dock", "dock", () => { const dock = h("footer", { class: "dock", onpointerdown: keepDockFocus }); dock.hubStrip = chipStrip(); return dock; }]]);
   const header = app.hubParts.get("band").el;
   const intro = header.querySelector(".intro");
   if (intro.textContent !== context) intro.textContent = intro.title = context;
@@ -2919,8 +2966,11 @@ function renderDetail() {
   const answering = new Set(interaction?.canAnswer ? interaction.pending.map((pending) => pending.toolCallId) : []);
   let lastAt;
   const working = isLive(session);
+  // The prompt an open edit replaces: the cut is drawn before it.
+  const target = parent ? undefined : editing(session)?.binding;
   const shown = (chat?.items ?? []).filter((item) => item.role !== "question" || !answering.has(item.toolCallId));
   const turns = [];
+  const marks = [];            // the prompts with forks, as their marks are drawn
   const folds = new Map();     // folded item id -> the turn line's part key, so a new note can be revealed through it
   const work = session.work ?? {};
   let liveLine = false;
@@ -2929,7 +2979,18 @@ function renderDetail() {
     const item = shown[index];
     const time = item.at !== undefined && (lastAt === undefined || item.at - lastAt >= TIME_GAP_MS) ? timeLabel(item.at) : "";
     if (item.at !== undefined) lastAt = item.at;
-    if (!item.interim) { turns.push([`t:${item.id}`, [item, time], () => turn(item, time)]); continue; }
+    if (!item.interim) {
+      const replaced = item.id === target?.entryId;
+      if (replaced) {
+        const first = !chat.before && !chat.items.slice(0, chat.items.indexOf(item)).some((earlier) => earlier.role !== "compaction");
+        turns.push(["cut", String(first), () => h("p", { class: "cut" }, first ? "No earlier messages" : "Copied up to here")]);
+      }
+      const made = item.role === "user" ? forksOf(item.id) : [];
+      const mark = made.map((fork) => `${fork.id}:${fork.piSessionId}`).join(" ");
+      if (mark) marks.push(`${item.id} ${mark}`);
+      turns.push([`t:${item.id}`, [item, time, replaced, mark], () => turn(item, time, replaced, made)]);
+      continue;
+    }
     // One turn line per run of work between your message and the agent's reply: notes and tool lines fold under it.
     let end = index;
     while (shown[end + 1]?.interim) end += 1;
@@ -2993,6 +3054,10 @@ function renderDetail() {
     { reply: last?.role === "assistant" && !last.interim ? last : undefined, canRead: session.unread, blocked });
   body.hubFolds = folds;
   body.hubLive = { note: liveNote, running: liveLine };
+  // A mark that comes or goes above the reader must not move the words being read.
+  const marked = marks.join("\n");
+  const place = body.hubMarks !== undefined && body.hubMarks !== marked && !chat?.following ? readingPlace() : undefined;
+  body.hubMarks = marked;
   sync(body, [
     chat?.before && !unavailable
       ? ["earlier", String(state.earlier), () => h("button", { class: "earlier", type: "button", disabled: state.earlier, onclick: () => loadEarlier() }, "Earlier messages")]
@@ -3005,7 +3070,9 @@ function renderDetail() {
     ["unavailable", String(Boolean(parent && unavailable)), parent && unavailable && (() => h("p", { class: "notice" }, unavailable))],
     readState(detail.id),
   ]);
+  returnTo(place);
   if (request) sync(body.hubParts.get("request").el, request.parts);
+  placePencil(parent ? undefined : session, chat);
   // Answer from the palette: the form's first choice takes focus once the form is there.
   if (state.answerFocus === detail.id && interaction) {
     state.answerFocus = undefined;
@@ -3040,7 +3107,8 @@ function syncSessionDock(dock, body, session, { chat, interaction, unavailable, 
   const shortcuts = open ? interaction?.shortcuts ?? [] : [];
   const receipt = state.receipts.get(session.id);
   // The composer is rebuilt only for another conversation or bridge; the draft is in state, so only focus needs restoring.
-  const typing = document.activeElement?.matches?.(".dock textarea");
+  const typing = document.activeElement?.matches?.(".dock textarea") ? document.activeElement : undefined;
+  const edit = chat && editing(session);
   const strip = dock.hubStrip;
   sync(dock, [
     pillPart(chat),
@@ -3054,8 +3122,10 @@ function syncSessionDock(dock, body, session, { chat, interaction, unavailable, 
       // A starting session gets its bridge in a moment; nothing to do but wait.
       : h("p", { class: "notice" }, session.status === "starting" ? "Session is starting…" : `${unavailable ?? "Session is not running"}. Open it in the terminal dashboard.`))],
     ["form", "form", () => h("div", { class: "dock-form" })],
-    ["composer", `${draftKey(session)}:${session.instanceId}`, open && (() => composer(session, interaction, blocked, strip))],
+    chat ? editRows(session) : ["edits", "", undefined],
+    edit ? ["composer", edit, () => editComposer(session.id, edit)] : ["composer", `${draftKey(session)}:${session.instanceId}`, open && (() => composer(session, interaction, blocked, strip))],
   ]);
+  if (edit) dock.hubParts.get("composer").el.hubEdit();
   syncDockBar(dock, body, session, open);
   const chipsKey = JSON.stringify([blocked, next, shortcuts]);
   if (strip.hubKey !== chipsKey) {
@@ -3076,7 +3146,446 @@ function syncSessionDock(dock, body, session, { chat, interaction, unavailable, 
   dock.hubParts.get("composer")?.el.hubShots?.();
   const box = dock.querySelector("textarea");
   if (box && !box.style.height) fitComposer(box);
-  if (typing) box?.focus();
+  // Text meant for an edit never continues in the reply box.
+  if (typing && box && Boolean(typing.dataset.edit) === Boolean(box.dataset.edit)) box.focus();
+}
+
+// ---- edit an earlier message in a new session ----
+
+/*
+ * One edit per conversation (`state.edits`): { binding, original, text, stale, error, attempt, sending, checking }.
+ * `binding` is the exact prompt: session, Pi conversation, bridge, branch, entry and its token. `text` is set only once
+ * it differs from the prompt. `attempt` names a send, stored before it leaves, so a lost answer is looked up and never
+ * sent again. `original`, `sending` and `checking` are page memory. The reply draft is never read or written here.
+ */
+const EDIT_LOST = "The answer was lost. Your edit may have been sent.";
+const EDIT_CHANGED = "Conversation changed. This edit can only be copied.";
+const ATTEMPT_WORDS = { "saved-not-sent": "Not sent.", unconfirmed: "Check this fork before resending.",
+  found: "Found your new session. Check it for your edit.", "not-confirmed": "No new session found. That does not prove it failed.",
+  pending: "Your new session is still being saved. If this stays, choose Resume on it in the terminal dashboard." };
+
+/** The edit of this exact conversation, read from storage on first use. */
+function editOf(key) {
+  if (!state.edits.has(key)) {
+    const json = tabStore((store) => store.getItem(EDIT_STORE + key));
+    const edit = json && storedEdit(json, key);
+    if (edit) state.edits.set(key, edit);
+  }
+  return state.edits.get(key);
+}
+/** The edit shown in the reply box's place for this conversation. */
+const editing = (session) => state.edit?.key === draftKey(session) && route() === session.id && !previewRoute() ? state.edits.get(state.edit.key) : undefined;
+/** Edits of conversations this session had before: only for copying. */
+function oldEdits(session) {
+  const stored = tabStore((store) => Object.keys(store).filter((key) => key.startsWith(EDIT_STORE)).map((key) => key.slice(EDIT_STORE.length))) ?? [];
+  return [...new Set([...state.edits.keys(), ...stored])].filter((key) => key.startsWith(`${session.id}:`) && key !== draftKey(session)).map((key) => [key, editOf(key)]).filter(([, edit]) => edit);
+}
+function dropEdit(key) {
+  state.edits.delete(key);
+  if (state.edit?.key === key) state.edit = undefined;
+  tabStore((store) => store.removeItem(EDIT_STORE + key));
+}
+/** The reader left: the edit steps aside, and one without a change is forgotten. */
+function leaveEdit() {
+  const key = state.edit?.key;
+  if (!key) return;
+  state.edit = undefined;
+  const edit = state.edits.get(key);
+  if (edit && edit.text === undefined && !edit.attempt) dropEdit(key);
+  flushDrafts();
+}
+
+const openInteraction = () => state.detail?.id === viewKey() ? state.detail.data?.interaction : undefined;
+/** Why no message of the open conversation can be edited now: undefined when this view has no such action, "" when one can. */
+function forkUnavailable() {
+  if (childRoute() || previewRoute()) return undefined;
+  const interaction = openInteraction();
+  if (!interaction) return state.detail?.data?.unavailable;
+  const session = openRow();
+  const read = state.detail.data.session;
+  if (!session || session.piSessionId !== read.piSessionId || session.instanceId !== read.instanceId) return "Conversation changed · Wait for it to load";
+  return interaction.messageFork ? "" : interaction.messageForkUnavailable;
+}
+/** The prompt the pencil is on: the one tapped or jumped to, none when that one cannot be edited, else the newest that can. */
+function pickedPrompt(chat) {
+  const chosen = chat.pick && chat.items.find((item) => item.id === chat.pick);
+  if (chosen) return editablePrompt(chosen) ? chosen : undefined;
+  return chat.items.findLast(editablePrompt);
+}
+/** Movement past this many pixels makes a press a drag. */
+const TAP_SLOP = 10;
+let promptPress;
+/**
+ * A tap on a prompt chooses it. Selecting its words, a drag, or using what is inside it, does not. The prompt is the one
+ * pressed: taking focus off the reply box can shrink the dock and move another place under the finger before release.
+ */
+function pickPrompt(event) {
+  // A click without a pointer, as assistive technology sends, has no press.
+  const press = event.detail ? promptPress : event;
+  if (!press || Math.hypot(event.clientX - press.clientX, event.clientY - press.clientY) > TAP_SLOP) return;
+  const id = press.target.closest(".bubble") && !press.target.closest("a, button, summary, details") && press.target.closest(".turn").dataset.turn;
+  if (!id || !state.chat || state.edit || !getSelection().isCollapsed) return;
+  state.chat.pick = id;
+  render(false);
+}
+/** One pencil for the page, moved to the chosen prompt, so a poll never rebuilds it under a press. */
+const pencil = h("button", { class: "pencil", type: "button", "aria-label": "Edit in new session", title: "Edit in new session",
+  onpointerdown: (event) => event.preventDefault(),
+  onclick: () => { const item = state.chat && pickedPrompt(state.chat); if (item) startEdit(turnsBinding(), item.id); } }, glyphIcon(nerdIcons.tools.edit));
+function placePencil(session, chat) {
+  const item = session && chat && !state.edit && forkUnavailable() === "" ? pickedPrompt(chat) : undefined;
+  const bubble = item && turnEl(item.id)?.querySelector(".bubble");
+  if (!bubble) pencil.remove();
+  else if (pencil.parentElement !== bubble) bubble.append(pencil);
+}
+
+const excerpt = (text) => { const chars = [...promptLabel(text)]; return chars.length > 80 ? `${chars.slice(0, 80).join("")}…` : chars.join(""); };
+const editItem = (edit) => state.chat?.items.find((item) => item.id === edit.binding.entryId);
+const editText = (edit) => edit.text ?? edit.original ?? (editItem(edit)?.forkToken === edit.binding.forkToken ? editItem(edit).text : "");
+/** Whether the edit's prompt is known to be another one now; such an edit can only be copied. */
+function editStale(session, edit) {
+  const { binding } = edit;
+  const chat = state.chat;
+  const item = editItem(edit);
+  return edit.stale || binding.piSessionId !== session.piSessionId || Boolean(session.instanceId && session.instanceId !== binding.instanceId)
+    || Boolean(chat?.branchId !== undefined && chat.branchId !== binding.branchId)
+    || Boolean(item && item.forkToken !== binding.forkToken) || Boolean(!item && chat?.revision !== undefined && !chat.before);
+}
+
+/** The first message whose words show under the band and its offset, so the same words can be put back there. */
+function readingPlace() {
+  const line = readingLine();
+  const [key, part] = [...app.hubParts.get("body").el.hubParts].find(([name, { el }]) => name.startsWith("t:") && (el.querySelector(".turn-body") ?? el).getBoundingClientRect().bottom > line) ?? [];
+  return { key, top: part?.el.getBoundingClientRect().top, following: Boolean(state.chat?.following), hold: state.chat?.hold };
+}
+function returnTo(place) {
+  const chat = state.chat;
+  if (!chat || !place) return;
+  const el = app.hubParts.get("body")?.el.hubParts.get(place.key)?.el;
+  if (el) window.scrollBy(0, el.getBoundingClientRect().top - place.top);
+  chat.hold = place.hold;
+  if (chat.hold?.id) chat.hold.y = window.scrollY;
+  chat.following = place.following && !chat.newMessages;
+}
+/** Show the cut and the prompt between the band and the dock; `always` also when they are in view. */
+function revealEdit(always) {
+  const body = app.hubParts.get("body")?.el;
+  const cut = body?.hubParts.get("cut")?.el;
+  if (!cut) { showStatus("The message is on an earlier page"); return; }
+  const top = cut.getBoundingClientRect().top;
+  const bottom = turnEl(state.edits.get(state.edit.key).binding.entryId).getBoundingClientRect().bottom;
+  if (always || top < readingLine() || bottom > app.hubParts.get("dock").el.getBoundingClientRect().top) window.scrollBy(0, top - readingLine());
+}
+
+/** Whether the cut shows between the band and the dock. */
+function cutShows() {
+  const box = app.hubParts.get("body")?.el.hubParts.get("cut")?.el.getBoundingClientRect();
+  return Boolean(box) && box.top >= readingLine() - TURN_GAP && box.bottom <= app.hubParts.get("dock").el.getBoundingClientRect().top;
+}
+
+/** Edit this prompt: the pencil and the picker both end here, with the transcript they were shown on. */
+function startEdit(bound, id) {
+  const session = openRow();
+  const item = turnsCurrent(bound) && bound.chat.items.find((entry) => entry.id === id);
+  const current = () => item && editablePrompt(item) && sourceCurrent(bound) && forkUnavailable() === ""
+    && bound.chat.items.some((entry) => entry.id === id && entry.forkToken === item.forkToken);
+  if (!session?.instanceId || !current()) { showStatus("Conversation changed · Choose the message again"); return; }
+  const key = draftKey(session);
+  const begin = () => {
+    if (!current()) { showStatus("Conversation changed · Choose the message again"); return; }
+    dropEdit(key);
+    state.edits.set(key, { binding: { managedId: session.id, piSessionId: session.piSessionId, instanceId: session.instanceId, branchId: bound.chat.branchId, entryId: item.id, forkToken: item.forkToken }, original: item.text });
+    showEdit(session, key);
+  };
+  const held = editOf(key);
+  if (held?.sending) { showStatus("Your last edit is still being sent"); return; }
+  if (held && !held.attempt && !editStale(session, held) && held.binding.entryId === id) { showEdit(session, key); return; }
+  if (!held || (held.text === undefined && !held.attempt)) { begin(); return; }
+  openSheet("Replace edit", () => h("div", { class: "sheet" }, h("h2", {}, "Replace your edit?"),
+    h("p", { class: "notice" }, "This conversation already has a changed edit. Starting another discards it."),
+    h("div", { class: "sheet-foot" }, h("button", { class: "btn", type: "button", onclick: () => leaveSheet() }, "Keep edit"),
+      h("button", { class: "btn danger", type: "button", onclick: () => leaveSheet(begin) }, "Replace edit"))));
+}
+
+/** Put the edit in the reply box's place, and ask the bridge whether its prompt is still the live one. */
+function showEdit(session, key) {
+  const edit = state.edits.get(key);
+  const chat = state.chat;
+  edit.original ??= editItem(edit).text;
+  const place = readingPlace();
+  const shown = { key, id: session.id, place };
+  state.edit = shown;
+  Object.assign(chat, { following: false, pin: undefined, pick: edit.binding.entryId });
+  edit.checking = true;
+  edit.checkFailed = false;
+  render(false);
+  // The cut takes a line above the prompt: the words stay where they were, then come into view if they were not.
+  const el = place.key && app.hubParts.get("body").el.hubParts.get(place.key)?.el;
+  if (el) window.scrollBy(0, el.getBoundingClientRect().top - place.top);
+  revealEdit(false);
+  chat.hold = { y: window.scrollY, id: edit.binding.entryId };
+  const box = document.querySelector(".dock textarea");
+  box.focus({ preventScroll: true });
+  box.setSelectionRange(box.value.length, box.value.length);
+  const { managedId, ...selection } = edit.binding;
+  void post(`/api/sessions/${managedId}/fork-selection`, selection).then(({ kind, data }) => {
+    if (state.edit !== shown || state.edits.get(key) !== edit) return;
+    edit.checking = false;
+    if (kind === "accepted" && data?.status === "changed") edit.stale = true;
+    else edit.checkFailed = kind !== "accepted" || data?.status !== "current";
+    render(false);
+  });
+}
+
+/** Back to the reply, the form or both, at the place the reader was; `focus` goes to what brings the edit back. */
+function pauseEdit(focus = true) {
+  const place = state.edit?.place;
+  const box = document.activeElement?.matches?.(".dock textarea") ? document.activeElement : undefined;
+  leaveEdit();
+  box?.blur();
+  render(false);
+  returnTo(place);
+  if (focus && !settings.open) (document.querySelector(".edit-row .resume-edit") ?? (pencil.isConnected ? pencil : undefined))?.focus({ preventScroll: true });
+}
+
+function discardEdit(key) {
+  const open = state.edit?.key === key;
+  if (state.edits.get(key)?.sending) return;
+  if (open) { state.edits.get(key).text = undefined; pauseEdit(false); }
+  dropEdit(key);
+  render(false);
+  announce("Edit discarded");
+}
+
+/** Copy by hand when the browser refuses the clipboard. */
+async function copyEdit(edit) {
+  const text = editText(edit);
+  try { await navigator.clipboard.writeText(text); showStatus("Edit copied"); }
+  catch {
+    openSheet("Copy edit", () => h("div", { class: "sheet" }, h("h2", {}, "Copy edit"), h("textarea", { class: "field copy-text", readOnly: true, rows: 8, "aria-label": "Your edit", value: text }), closeButton()));
+    settings.querySelector("textarea").select();
+  }
+}
+
+/** Both the live row and the transcript still name the conversation and bridge that were on screen. */
+function sourceCurrent(bound) {
+  const row = openRow();
+  return turnsCurrent(bound) && row && row.piSessionId === bound.piSessionId && row.instanceId === bound.instanceId
+    && state.detail.data.session.instanceId === bound.instanceId && state.chat.branchId === bound.branchId;
+}
+/**
+ * A late answer can move the reader only from this exact conversation, with nothing opened over it since. The list caps
+ * Archived and Backlog, so a missing row is allowed; a listed one must still name the conversation shown.
+ */
+function viewStays(bound) {
+  const view = viewGeneration;
+  const hash = location.hash;
+  const answer = () => document.activeElement?.closest?.("[data-answer]");
+  const from = answer();
+  return () => {
+    const row = rows().find((session) => session.id === route());
+    return viewGeneration === view && location.hash === hash && turnsCurrent(bound) && (!row || row.piSessionId === bound.piSessionId)
+      && !settings.open && !inSheetEntry() && !state.models && !state.subs && (!answer() || answer() === from);
+  };
+}
+/** The same, and still on this exact edit and attempt. */
+function readerStays(edit) {
+  const bound = turnsBinding();
+  const stays = viewStays(bound);
+  const shown = state.edit;
+  const { binding, attempt } = edit;
+  const key = `${binding.managedId}:${binding.piSessionId}`;
+  return () => stays() && state.edit === shown && state.edits.get(key) === edit && edit.attempt === attempt && sourceCurrent(bound);
+}
+/** Open a fork only as the exact conversation it was made with; a replacement, or one not listed yet, is not opened. `from`: the transcript its card must still link back to. */
+async function openFork(forkId, forkPiSessionId, stays, from) {
+  let data;
+  try { data = await getJson(`/api/sessions/${forkId}?expectedPi=${encodeURIComponent(forkPiSessionId)}`); } catch { return false; }
+  const row = rows().find((session) => session.id === forkId);
+  if (data?.session?.id !== forkId || data.session.piSessionId !== forkPiSessionId || (row && row.piSessionId !== forkPiSessionId) || !stays()) return false;
+  if (from && ![data.card.forkOf, ...data.card.forks ?? []].some((end) => end?.id === from.chat.id && end.piSessionId === from.piSessionId)) return false;
+  openSession(forkId, data);
+  return true;
+}
+
+const FORK_CHANGED = "Fork changed or is no longer available";
+/** The open session's forks, oldest first; `entryId` keeps those made from one prompt. */
+const forksOf = (entryId) => (state.detail?.data?.card?.forks ?? []).filter((fork) => entryId === undefined || fork.entryId === entryId);
+let linkToken = 0;
+/** Open one end of a fork link as its exact conversation, from the conversation `bound` it was shown on. */
+async function followLink(link, bound) {
+  // A closing sheet's step back would otherwise cancel the read's guard.
+  if (afterSheet(() => void followLink(link, bound))) return;
+  const token = linkToken += 1;
+  const here = viewStays(bound);
+  // A newer choice wins over one still being read.
+  const stays = () => token === linkToken && here();
+  // Said only to a reader still on this session.
+  if (!stays()) { if (bound && viewKey() === bound.key) showStatus(FORK_CHANGED); return; }
+  if (!await openFork(link.id, link.piSessionId, stays, bound) && stays()) showStatus(FORK_CHANGED);
+}
+/** One fork opens at once; several are chosen in the palette. */
+function goToFork(bound, entryId) {
+  const forks = forksOf(entryId);
+  if (forks.length === 1) void followLink(forks[0], bound);
+  else if (bound) openPalette({ step: "forks", turns: bound, prompt: entryId });
+}
+
+/** Send the edit once, as a new session. Only the engine's own "accepted" counts; anything unclear is kept to check. */
+async function sendEdit(id, edit) {
+  const session = openRow();
+  const shown = state.edit;
+  if (session?.id !== id || editing(session) !== edit || edit.sending || edit.checking || edit.checkFailed || edit.attempt || state.pending.has(id) || state.stale
+    || editStale(session, edit) || forkUnavailable() !== "" || editRefusal(editText(edit)) !== undefined) return;
+  const { managedId, ...selection } = edit.binding;
+  const { key } = shown;
+  edit.attempt = { submissionId: crypto.randomUUID() };
+  const stays = readerStays(edit);
+  edit.sending = true;
+  edit.error = undefined;
+  flushDrafts();
+  state.pending.add(id);
+  detailToken += 1;
+  announce("Creating a new session");
+  render();
+  const { kind, status, data } = await post(`/api/sessions/${managedId}/fork-from-message`, { ...selection, submissionId: edit.attempt.submissionId, text: editText(edit) }, { timeout: EDIT_TIMEOUT_MS });
+  const named = typeof data?.forkId === "string" && data.forkId;
+  const verified = named && typeof data.forkPiSessionId === "string" ? { forkId: data.forkId, forkPiSessionId: data.forkPiSessionId } : {};
+  if (kind === "accepted" && named && data.status === "accepted") {
+    const receipt = { kind: "accepted", text: ["Accepted", "New session", clock()].join(" · ") };
+    state.receipts.set(id, receipt);
+    state.receipts.set(data.forkId, receipt);
+    announce(`Receipt: ${receipt.text}`);
+    // Keep both locks through the read: a poll must not make the submitted text writable again.
+    const opened = verified.forkId && stays() && await openFork(verified.forkId, verified.forkPiSessionId, stays);
+    if (!opened && state.edit === shown) pauseEdit(false);
+    if (state.edits.get(key) === edit) dropEdit(key);
+  } else if (kind === "rejected" && status < 500 && data?.status === "refused" && typeof data.error === "string") {
+    // Refused before anything was made: the same edit can be corrected and sent again.
+    edit.attempt = undefined;
+    edit.error = data.error;
+    if (data.stale) edit.stale = true;
+    announce(`Not sent. ${edit.error}`);
+  } else {
+    if (kind === "accepted" && named && ["saved-not-sent", "unconfirmed"].includes(data.status)) Object.assign(edit.attempt, { outcome: data.status, ...verified });
+    announce(attemptWords(edit));
+    if (state.edit === shown) pauseEdit(false);
+  }
+  state.pending.delete(id);
+  edit.sending = false;
+  flushDrafts();
+  render();
+  if (viewKey() === id) void loadDetail();
+}
+
+/** Look up this exact attempt; it never sends or creates. Returns whether its session was found. */
+async function checkAttempt(edit) {
+  if (edit.checking) return false;
+  const { attempt, binding } = edit;
+  edit.checking = true;
+  edit.error = undefined;
+  render(false);
+  const { kind, data } = await post(`/api/sessions/${binding.managedId}/fork-check`, { piSessionId: binding.piSessionId, entryId: binding.entryId, submissionId: attempt.submissionId });
+  edit.checking = false;
+  if (state.edits.get(`${binding.managedId}:${binding.piSessionId}`) !== edit || edit.attempt !== attempt) return false;
+  const found = kind === "accepted" && data?.status === "found" && typeof data.forkId === "string" && typeof data.forkPiSessionId === "string";
+  if (found) Object.assign(attempt, { lookup: "found", forkId: data.forkId, forkPiSessionId: data.forkPiSessionId });
+  else if (kind === "accepted" && ["pending", "not-confirmed"].includes(data?.status)) Object.assign(attempt, { lookup: data.status, forkId: undefined, forkPiSessionId: undefined });
+  else edit.error = `Could not check${data?.error ? ` · ${data.error}` : ""}`;
+  announce(edit.error ?? attemptWords(edit));
+  flushDrafts();
+  render(false);
+  return found;
+}
+const attemptWords = ({ attempt: { outcome, lookup } }) => [ATTEMPT_WORDS[outcome], !(outcome && lookup === "found") && ATTEMPT_WORDS[lookup]].filter(Boolean).join(" ") || EDIT_LOST;
+/** Checked again first: the session may have been replaced or deleted since it was found. */
+async function openAttempt(edit) {
+  const stays = readerStays(edit);
+  if (!await checkAttempt(edit) || !stays()) return;
+  if (!await openFork(edit.attempt.forkId, edit.attempt.forkPiSessionId, stays) && stays()) { edit.error = "Could not open the new session"; render(false); }
+}
+
+/** The set-aside edits above the reply box: what each one is, and what can still be done with it. */
+function editRows(session) {
+  const key = draftKey(session);
+  const own = editing(session) ? undefined : editOf(key);
+  const unavailable = forkUnavailable();
+  const list = [...own ? [[key, own]] : [], ...oldEdits(session)].map(([at, edit]) => {
+    const old = at !== key;
+    const item = old ? undefined : editItem(edit);
+    const name = item ? `Edit of “${excerpt(item.text)}” paused` : "Edit of an earlier message paused";
+    const act = (label, run, disabled = false, cls = "") => ({ label, run, disabled, cls });
+    const copy = editText(edit) ? [act("Copy edit", () => copyEdit(edit))] : [];
+    const discard = act("Discard", () => discardEdit(at));
+    if (old) return { at, text: "Edit from an earlier conversation", acts: [...copy, discard] };
+    if (edit.sending) return { at, text: "Creating a new session…", acts: [] };
+    if (edit.attempt) return { at, text: [edit.error, attemptWords(edit)].filter(Boolean).join(". "), acts: [edit.attempt.forkPiSessionId ? act("Open fork", () => openAttempt(edit), edit.checking) : act("Check for my fork", () => checkAttempt(edit), edit.checking), ...copy, discard] };
+    if (editStale(session, edit)) return { at, text: `${name} · ${EDIT_CHANGED}`, acts: [...copy, discard] };
+    if (unavailable !== "") return { at, text: [name, unavailable].filter(Boolean).join(" · "), acts: [...copy, discard] };
+    if (!item) return { at, text: name, acts: [state.chat.before ? act("Load earlier to resume", () => loadEarlier(), state.earlier) : act("Resume edit", () => {}, true), ...copy, discard] };
+    return { at, text: name, acts: [act("Resume edit", () => { if (editItem(edit)) showEdit(session, at); }, false, "resume-edit"), discard] };
+  });
+  return ["edits", JSON.stringify(list.map(({ at, text, acts }) => [at, text, acts.map(({ label, disabled }) => [label, disabled])])), list.length > 0 && (() => h("div", { class: "edit-rows" },
+    list.map(({ text, acts }) => h("div", { class: "edit-row" }, h("p", { class: "edit-row-text", title: text }, text),
+      acts.length > 0 && h("div", { class: "edit-row-acts" }, acts.map(({ label, run, disabled, cls }) => h("button", { class: `link-btn ${cls}`, type: "button", disabled, onclick: run }, label)))))))];
+}
+
+/** The edit in the reply box's place: its source, the text, what the new session leaves out, and one key. Enter only writes a line. */
+function editComposer(id, edit) {
+  const { key } = state.edit;
+  const send = () => void sendEdit(id, edit);
+  const box = h("textarea", { class: "field grow", rows: 1, autocomplete: "off", "data-edit": "1", "aria-label": "Edited message", value: editText(edit),
+    oninput: () => { edit.text = box.value === edit.original ? undefined : box.value; edit.error = undefined; saveDrafts();
+      // A box that grows with its text keeps the cut in view, but never pulls back a reader who scrolled away from it.
+      const kept = cutShows();
+      fitComposer(box);
+      update();
+      if (kept) revealEdit(false);
+    },
+    onkeydown: (event) => {
+      if (event.isComposing || event.keyCode === 229) return;
+      if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); pauseEdit(); return; }
+      if (event.key !== "Enter" || !(event.metaKey || event.ctrlKey) || event.altKey) return;
+      event.preventDefault();
+      if (event.repeat) return;
+      if (edit.checking) showStatus("Checking the message · Try again in a moment");
+      else send();
+    } });
+  const notes = h("div", { class: "edit-notes", role: "status" });
+  const copy = h("button", { class: "btn", type: "button", onclick: () => copyEdit(edit) }, "Copy edit");
+  const discard = h("button", { class: "btn quiet", type: "button", onclick: () => discardEdit(key) }, "Discard");
+  const go = h("button", { class: "send primary", type: "button", title: `Send in new session (${MOD}Enter)`, onclick: send }, "Send in new session");
+  /** Live facts only: the box keeps its node, text, caret and focus. */
+  function update() {
+    const session = openRow();
+    if (!session) return;
+    const stale = editStale(session, edit);
+    const unavailable = forkUnavailable();
+    const refusal = editRefusal(editText(edit));
+    const later = state.chat?.items.at(-1)?.id !== edit.binding.entryId;
+    const busy = openInteraction()?.messageDelivery === "busy";
+    const fault = stale ? EDIT_CHANGED : edit.checkFailed ? "Could not verify this message. Pause and resume to check again." : unavailable || refusal || edit.error;
+    const note = edit.sending ? "Creating a new session…" : stale ? undefined
+      : [later && "Later messages left out.", busy ? "Original still working. Both can change the same files." : "Both sessions can change the same files."].filter(Boolean).join(" ");
+    const drawn = JSON.stringify([fault, note]);
+    if (notes.hubKey !== drawn) {
+      notes.hubKey = drawn;
+      notes.replaceChildren(...[fault && h("p", { class: "edit-note fault" }, fault), note && h("p", { class: "edit-note" }, note)].filter(Boolean));
+    }
+    box.readOnly = Boolean(edit.sending);
+    copy.hidden = discard.hidden = !stale && !unavailable && !edit.checkFailed;
+    go.disabled = Boolean(edit.sending || edit.checking || edit.checkFailed || stale || unavailable !== "" || refusal !== undefined || state.stale || state.pending.has(id));
+  }
+  const el = h("div", { class: "compose edit-compose",
+    // A dropped file must not replace the page, and an edit takes text only.
+    ondragover: (event) => { if (event.dataTransfer?.types.includes("Files")) event.preventDefault(); },
+    ondrop: (event) => { if (event.dataTransfer?.types.includes("Files")) { event.preventDefault(); showStatus("An edit takes text only"); } } },
+  h("div", { class: "edit-head" },
+    h("button", { class: "link-btn edit-source", type: "button", title: "Show the message", onclick: () => revealEdit(true) }, h("span", {}, `Replacing “${excerpt(edit.original)}”`)),
+    h("button", { class: "link-btn", type: "button", onclick: () => pauseEdit() }, "Pause")),
+  h("span", { class: "reply-field" }, box), notes, h("div", { class: "edit-acts" }, discard, copy, go));
+  el.hubEdit = update;
+  return el;
 }
 
 // ---- model and thinking effort ----
@@ -3459,7 +3968,7 @@ function syncCard(root, host) {
   const liveSection = rows().some((row) => row.id === detail.id) ? sectionNow(detail.id) : card.section;
   const blocked = state.pending.has(detail.id) || state.stale || !current || liveSection !== card.section;
   // Pi's own commands, only while it is idle; the bridge refuses them otherwise.
-  const idle = shown.canInteract && !unavailable && interaction?.messageDelivery === "idle";
+  const idle = !state.edit && shown.canInteract && !unavailable && interaction?.messageDelivery === "idle";
   // The request the summary sits beside, as the dashboard card resolves it: a questionnaire the bridge holds, else the row's.
   const request = parent ? undefined : interaction?.pending?.length ? "question" : live.attention?.kind;
   // A running parent between tool calls is thinking, as the dashboard card says.
@@ -3571,8 +4080,15 @@ function cardBody(live, card, memo, showSubs, details, { request, thinking, quie
     // Each part draws its own separator before it; the one that starts a line is clipped, so none ends or starts one.
     rail.length ? h("span", { class: "where-rail" }, rail.map((part) => h("span", { class: "where-part" }, part))) : undefined,
     place && h("span", { class: "where-place muted" }, place))));
-  // A WHERE with only the place is not a report.
-  const placeOnly = !rail.length && place && extra.at(-1);
+  // Hub's own fields (a WHERE with only the place, and From) are not reports; `reported` skips them below.
+  const hubOwned = new Set();
+  if (!rail.length && place) hubOwned.add(extra.at(-1));
+  // The exact original of a fork. A preview has no bound conversation to leave from, so there it is only named.
+  if (card.forkOf) {
+    extra.push(field("From", preview ? card.forkOf.title
+      : h("button", { class: "link-btn from-link", type: "button", title: `Go to ${card.forkOf.title}`, onclick: () => void followLink(card.forkOf, turnsBinding()) }, card.forkOf.title)));
+    hubOwned.add(extra.at(-1));
+  }
   if (card.list && !run) {
     const list = card.list;
     // Without a producer count, only a complete, nonempty window can speak for the list.
@@ -3603,7 +4119,7 @@ function cardBody(live, card, memo, showSubs, details, { request, thinking, quie
   }
   // Last, folded at rest: the dashboard's `i` facts as one muted line.
   if (details && preview) extra.push(field("Status", detailsLine(details)));
-  const reported = fields.some((node) => node !== placeOnly);
+  const reported = fields.some((node) => !hubOwned.has(node));
   const lifecycle = card.section === "archived" ? `Archived${live.closure ? ` · ${CLOSURE_LABELS[live.closure]}` : ""}` : card.section === "backlog" ? "Backlog" : undefined;
   const context = preview ? "" : [live.ticketId, live.subtitle].filter(Boolean).join(" · ");
   return [
@@ -3652,7 +4168,7 @@ const TEXT_STEPS = {
   fork: { label: "Fork into group", value: (shown) => shown.group, submit: "Fork" },
   "fork-compact": { label: "Fork and compact into group", value: (shown) => shown.group, submit: "Fork and compact" },
 };
-const STEP_HEADINGS = { turns: "Jump to turn", later: "Later", archive: "Archive as", restart: "Restart", delete: "Delete", rename: "Rename", group: "Move group", fork: "Fork", "fork-compact": "Fork and compact" };
+const STEP_HEADINGS = { forks: "Forks", turns: "Jump to turn", "fork-message": "Fork from message", later: "Later", archive: "Archive as", restart: "Restart", delete: "Delete", rename: "Rename", group: "Move group", fork: "Fork", "fork-compact": "Fork and compact" };
 /** Steps whose list owns single keys: each choice's key picks it. */
 const KEYED_STEPS = new Set(["archive", "later"]);
 const OUTCOMES = [["done", "Done", "d"], ["abandoned", "Abandoned", "x"], [undefined, "Archive only", "a"]];
@@ -3663,7 +4179,7 @@ const RESTARTS = [["resume", "Resume conversation", "restart Pi with this conver
 /** The lifecycle section a parent sits in, from the live snapshot. */
 const sectionNow = (id) => state.snapshot?.archived?.some((row) => row.id === id) ? "archived" : state.snapshot?.backlog?.some((row) => row.id === id) ? "backlog" : "active";
 /** The open parent's row, never a subagent's view. */
-const openRow = () => route() && !childRoute() ? rows().find((row) => row.id === route()) : undefined;
+const openRow = () => route() && !childRoute() ? rows().find((row) => row.id === route() && (!state.expect || row.piSessionId === state.expect.piSessionId)) : undefined;
 /** What an action binds: the conversation, request and lifecycle shown when it was listed. */
 const shownTarget = (row) => ({ id: row.id, title: row.title, group: row.group, piSessionId: row.piSessionId, instanceId: row.instanceId, requestId: shownRequestId(row), section: sectionNow(row.id), closure: row.closure, revision: row.snooze?.revision });
 const sameShown = (a, b) => a.piSessionId === b.piSessionId && a.instanceId === b.instanceId && a.section === b.section && a.closure === b.closure;
@@ -3698,8 +4214,12 @@ function showStatus(text) {
   statusTimer = setTimeout(() => { statusLine.hidden = true; }, 4_000);
 }
 
+/** Reply pauses the edit first. These actions would send text straight to the original. */
+const blockedByEdit = (action) => state.edit && ["next-skill", "shortcut", "web:compact", "web:reload"].includes(action.name);
+
 /** Run one listed action on the target it was listed for. Writes show their receipt in the dock. */
 function runAction(action, shown) {
+  if (blockedByEdit(action)) { showStatus("Pause the edit first"); return; }
   if (ACTION_STEPS[action.name]) { openPalette({ step: ACTION_STEPS[action.name], actions: state.palette?.actions, shown }); return; }
   closePalette();
   const run = {
@@ -3763,7 +4283,7 @@ const pageKeysAct = (el) => !(el instanceof HTMLElement) || !(el.closest("[data-
  * The dashboard's `:` palette: the open session's actions, then Go, Filter and, once text is typed, Sessions. It lives
  * in the one sheet, so it replaces any open sheet or popover. `step` opens at one of `ACTION_STEPS`' steps.
  */
-function openPalette({ step, actions, shown } = {}) {
+function openPalette({ step, actions, shown, turns, prompt } = {}) {
   if (state.models) closeModels();
   if (state.subs) closeSubs();
   const passive = paneRequest();
@@ -3771,11 +4291,12 @@ function openPalette({ step, actions, shown } = {}) {
   // A step keeps the target its caller captured, never one read again from the route.
   // Typed text also finds the open conversation's loaded prompts, bound to the transcript shown at opening.
   const prompts = turnsBinding();
-  const entry = { shown: shown ?? (row && shownTarget(row)), passive: Boolean(passive), actions, error: undefined, text: "", at: 0, step: undefined, reason: undefined, opener: focusKeyOf(document.activeElement),
+  const entry = { shown: shown ?? (row && shownTarget(row)), passive: Boolean(passive), actions, error: undefined, text: "", at: 0, step: undefined, reason: undefined, turns, prompt, opener: focusKeyOf(document.activeElement),
     prompts, promptsTitle: prompts && state.detail.data.session.title };
   state.palette = entry;
   openSheet(PALETTE, () => paletteShell(entry));
-  if (step && entry.shown) enterStep(entry, step);
+  // The forks belong to the transcript, which may be of a session past the list's cap.
+  if (step && (entry.shown || turns)) enterStep(entry, step);
   else { renderPalette(); entry.input.focus(); }
   if (entry.shown && !actions) fetchActions(entry);
 }
@@ -3803,9 +4324,11 @@ function paletteShell(entry) {
     onkeydown: (event) => { if (KEYED_STEPS.has(entry.step) && event.target === list) paletteKeys(event, entry); } });
   const foot = h("p", { class: "pal-foot", role: "status" });
   const input = h("input", { class: "pal-input", type: "text", autocomplete: "off", spellcheck: false, enterKeyHint: "go", role: "combobox", "aria-expanded": "true",
-    "aria-controls": "pal-list", "aria-label": "Find a session, action or filter", placeholder: "Session, action or filter",
+    // In a conversation typed text also finds its prompts, so the field says so.
+    "aria-controls": "pal-list", "aria-label": entry.prompts ? "Find a prompt, session or action" : "Find a session, action or filter",
+    placeholder: entry.prompts ? "Prompt, session or action" : "Session, action or filter",
     // In Jump to turn, typed text picks the first matching prompt; Earlier and Latest stay in the list.
-    oninput: (event) => { entry.text = event.target.value; entry.at = entry.step === "turns" && entry.text.trim() ? -1 : 0; entry.reason = undefined; renderPalette(); },
+    oninput: (event) => { if (!PROMPT_STEPS.has(entry.step)) entry.items = undefined; entry.text = event.target.value; entry.at = PROMPT_STEPS.has(entry.step) && entry.text.trim() ? -1 : 0; entry.reason = undefined; renderPalette(); },
     onkeydown: (event) => paletteKeys(event, entry) });
   Object.assign(entry, { input, chips, list, foot });
   // Touch has no Esc: a Close key at the field's end.
@@ -3854,6 +4377,7 @@ function paletteKeys(event, entry) {
 function enterStep(entry, step) {
   entry.step = step;
   entry.at = 0;
+  entry.items = undefined;
   entry.text = "";
   entry.input.value = "";
   entry.reason = undefined;
@@ -3864,20 +4388,20 @@ function enterStep(entry, step) {
   if (TEXT_STEPS[step]?.select) entry.stepFocus.select();
 }
 
-/** Jump to turn: bound to the open transcript, with the prompt being read selected. */
-function openTurns(entry) {
+/** A prompt step: bound to the open transcript, with the prompt being read, or the one the pencil is on, selected. */
+function openTurns(entry, step = "turns") {
   const bound = turnsBinding();
   if (!bound) return;
   entry.turns = bound;
-  enterStep(entry, "turns");
-  const reading = readingPrompt(bound.chat);
+  enterStep(entry, step);
+  const reading = step === "turns" ? readingPrompt(bound.chat) : pickedPrompt(bound.chat)?.id;
   const at = entry.items.findIndex((item) => item.id === `turn:${reading}`);
   entry.at = at < 0 ? Math.max(0, entry.items.length - 1) : at;
   renderPalette();
 }
 
 function leaveStep(entry) {
-  Object.assign(entry, { step: undefined, stepBody: undefined, stepFocus: undefined, turns: undefined, at: 0, reason: undefined });
+  Object.assign(entry, { step: undefined, stepBody: undefined, stepFocus: undefined, turns: undefined, prompt: undefined, items: undefined, at: 0, reason: undefined });
   entry.field.hidden = false;
   renderPalette();
   entry.input.focus();
@@ -4003,18 +4527,23 @@ function paletteItems(entry) {
         } });
     } }));
   }
-  if (entry.step === "turns") return turnItems(entry, hit);
+  if (PROMPT_STEPS.has(entry.step)) return turnItems(entry, hit);
+  if (entry.step === "forks") {
+    const bound = entry.turns;
+    return !turnsCurrent(bound) ? [] : forksOf(entry.prompt).map((fork) => ({ group: "step", id: `fork:${fork.id}:${fork.piSessionId}`, label: fork.title, hint: fork.title, session: fork,
+      detail: `${STATUS_WORDS[fork.status] ?? fork.status} · ${timeLabel(fork.at)}`, run: () => { closePalette(); void followLink(fork, bound); } })).filter((item) => hit(item.label, item.detail));
+  }
   if (entry.step === "restart") {
     const shown = entry.shown;
     // Restarting a working session ends its turn: these two rows are the confirmation.
     return RESTARTS.filter(([, label]) => hit(label)).map(([mode, label, hint]) => ({ group: "step", id: `r:${mode}`, label, hint, run: () => {
       closePalette();
-      write({ id: shown.id }, "restart", { piSessionId: shown.piSessionId, mode }, mode === "new" ? "New conversation" : "Resumed");
+      write({ id: shown.id }, "restart", { piSessionId: shown.piSessionId, mode }, mode === "new" ? "New conversation" : "Resumed", { onAccepted: () => { if (mode === "new") releaseExpected(shown); } });
     } }));
   }
   // A passive preview offers only its displayed evidence, never the session's writes.
   const commands = (entry.actions ?? []).filter((action) => action.name === "evidence"
-    ? action.token === app.querySelector(".evidence-key")?.dataset.token : !entry.passive);
+    ? action.token === app.querySelector(".evidence-key")?.dataset.token : !entry.passive && !blockedByEdit(action));
   const listed = commands.filter((action) => action.name !== "delete");
   // Undo is the page's own entry, listed only while this page holds a live token; Delete stays last.
   const undo = !entry.passive && entry.shown && entry.actions && liveUndo() ? [{ name: "web:undo", label: `Undo: ${state.undo.label}`, hint: "undo the last lifecycle, group or read change", key: "z", enabled: true }] : [];
@@ -4032,7 +4561,19 @@ function paletteItems(entry) {
     { group: "go", id: "go:help", label: "Help", key: "?", run: openHelp },
   ].filter((item) => hit(item.label, item.detail));
   // The open conversation's prompts, as a local step: nothing is written or stamped.
-  if (turnsBinding()) go.unshift(...[{ group: "go", id: "go:turns", label: "Jump to turn…", run: () => openTurns(entry) }].filter((item) => hit(item.label)));
+  if (turnsBinding()) {
+    const unavailable = forkUnavailable();
+    go.unshift(...[{ group: "go", id: "go:turns", label: "Jump to turn…", run: () => openTurns(entry) },
+      ...unavailable === undefined ? [] : [{ group: "go", id: "go:fork-message", label: "Fork from message…", reason: unavailable || undefined, run: () => openTurns(entry, "fork-message") }]].filter((item) => hit(item.label)));
+  }
+  const bound = turnsBinding();
+  const original = bound && state.detail.data.card?.forkOf;
+  const forks = bound ? forksOf() : [];
+  go.unshift(...[
+    original && { group: "go", id: `go:original:${original.id}:${original.piSessionId}`, label: "Go to original", detail: original.title, run: () => { closePalette(); void followLink(original, bound); } },
+    forks.length > 0 && { group: "go", id: `go:fork:${forks.map((fork) => `${fork.id}:${fork.piSessionId}`)}`, label: forks.length === 1 ? "Go to fork" : "Go to fork…", detail: forks.length === 1 ? forks[0].title : `${forks.length} forks`,
+      run: () => { if (forks.length > 1) { entry.turns = bound; enterStep(entry, "forks"); } else { closePalette(); void followLink(forks[0], bound); } } },
+  ].filter((item) => item && hit(item.label, item.detail)));
   const filters = [
     ...FILTER_STATUSES.map((value) => ({ kind: "status", value })), ...FILTER_LIFECYCLES.map((value) => ({ kind: "lifecycle", value })),
     ...groupNames().map((value) => ({ kind: "group", value })),
@@ -4051,6 +4592,7 @@ function paletteItems(entry) {
     entry.text = "";
     entry.input.value = "";
     entry.at = 0;
+    entry.items = undefined;
     renderPalette();
   } });
   const sessions = query ? rows().filter((row) => matches(row, query)).map((row) => ({
@@ -4071,7 +4613,7 @@ function renderPalette() {
   const row = entry.shown && rows().find((item) => item.id === entry.shown.id);
   if (entry.shown && (!row || !sameShown(shownTarget(row), entry.shown))) {
     const inStep = Boolean(entry.stepFocus);
-    Object.assign(entry, { step: undefined, stepBody: undefined, stepFocus: undefined, actions: undefined, shown: row && shownTarget(row) });
+    Object.assign(entry, { step: undefined, stepBody: undefined, stepFocus: undefined, turns: undefined, prompt: undefined, items: undefined, actions: undefined, shown: row && shownTarget(row) });
     entry.field.hidden = false;
     if (inStep) entry.input.focus();
     if (row) fetchActions(entry);
@@ -4092,12 +4634,20 @@ function renderPalette() {
     return;
   }
   // Jump to turn keeps its pick by prompt, as earlier prompts arrive above it.
-  const picked = entry.step === "turns" && entry.at >= 0 ? entry.items?.[entry.at]?.id : undefined;
+  const picked = PROMPT_STEPS.has(entry.step) && entry.at >= 0 ? entry.items?.[entry.at]?.id : undefined;
+  // A fork link stays picked by its exact ends.
+  const selected = entry.items?.[entry.at]?.id;
+  const chosen = /^(?:fork|go:fork|go:original):/u.test(selected) ? selected : undefined;
+  const lost = Boolean(entry.items) && entry.at < 0 && !PROMPT_STEPS.has(entry.step);
   const items = paletteItems(entry);
   entry.items = items;
   const kept = picked ? items.findIndex((item) => item.id === picked) : entry.at < 0 ? Math.max(0, items.findIndex((item) => item.turn)) : -1;
   if (kept >= 0) entry.at = kept;
   entry.at = Math.max(0, Math.min(entry.at, items.length - 1));
+  // One that is gone leaves nothing picked: Enter never takes its neighbour or its replacement.
+  if (chosen) entry.at = items.findIndex((item) => item.id === chosen);
+  else if (lost) entry.at = -1;
+  if (chosen && entry.at < 0 && !entry.step) entry.reason = FORK_CHANGED;
   const key = JSON.stringify([items.map((item) => [item.id, item.label, item.detail, item.key, item.reason, item.on, item.hint, item.lead]), turnsCurrent(entry.turns), entry.at, entry.shown?.title, Boolean(entry.actions), entry.error, entry.step, state.filters.map(filterLabel)]);
   if (entry.key !== key) {
     entry.key = key;
@@ -4112,7 +4662,7 @@ function renderPalette() {
     items.forEach((item, index) => {
       if (item.group !== group) { group = item.group; nodes.push(heading(headings[group])); }
       const row = item.session;
-      nodes.push(h("button", { class: `pal-item${item.reason ? " off" : ""}${item.danger ? " danger" : ""}`, type: "button", role: "option", id: `pal-${index}`, tabIndex: -1, title: item.hint,
+      nodes.push(h("button", { class: `pal-item${entry.step === "forks" ? " fork" : ""}${item.reason ? " off" : ""}${item.danger ? " danger" : ""}`, type: "button", role: "option", id: `pal-${index}`, tabIndex: -1, title: item.hint,
         "aria-selected": String(index === entry.at), "aria-disabled": item.reason ? "true" : undefined,
         "aria-label": KEYED_STEPS.has(entry.step) ? item.label : undefined, "aria-keyshortcuts": KEYED_STEPS.has(entry.step) ? item.key : undefined,
         // A press keeps the caret in the field, so the phone's keyboard stays up.
@@ -4122,19 +4672,21 @@ function renderPalette() {
           row.attention ? KIND_GLYPHS[row.attention.kind] : STATUS_GLYPHS[row.status]),
         item.turn && h("span", { class: "pal-lead" }, item.lead ?? ""),
         h("span", { class: item.turn ? "pal-label pal-prompt" : "pal-label" }, item.label),
-        item.detail && h("span", { class: item.group === "go" ? "pal-detail request" : "pal-detail" }, item.detail),
+        item.detail && h("span", { class: item.id === "go:next" ? "pal-detail request" : "pal-detail" }, item.detail),
         item.on && h("span", { class: "pal-on" }, nerd.ready, h("span", { class: "sr" }, " applied")),
         item.reason ? h("span", { class: "pal-why" }, item.reason) : item.key && h("kbd", { class: "pal-key" }, item.key)));
     });
     if (entry.step === "archive") nodes.push(h("p", { class: "pal-note" }, "Ends failed and stopped helpers; Pi and running ones keep going."));
     if (entry.step === "later") nodes.push(h("p", { class: "pal-note" }, "Hides this request until then; it stays unread. A new request shows at once."));
-    if (entry.step === "turns" && !turnsCurrent(entry.turns)) nodes.push(h("p", { class: "pal-note notice" }, "Conversation changed · Open Jump to turn again"));
-    else if (entry.step === "turns" && !items.some((item) => item.turn)) nodes.splice(1, 0, h("p", { class: "pal-note notice" }, entry.text.trim() ? "No matching prompts loaded" : "No prompts loaded"));
+    const prompts = PROMPT_STEPS.has(entry.step);
+    if (prompts && !turnsCurrent(entry.turns)) nodes.push(h("p", { class: "pal-note notice" }, `Conversation changed · Open ${STEP_HEADINGS[entry.step]} again`));
+    else if (prompts && !items.some((item) => item.turn)) nodes.splice(items.length ? 1 : 0, 0, h("p", { class: "pal-note notice" }, entry.text.trim() ? "No matching prompts loaded" : entry.step === "turns" ? "No prompts loaded" : "No editable messages loaded"));
+    else if (entry.step === "forks" && (entry.at < 0 || !items.length)) nodes.push(h("p", { class: "pal-note notice" }, !items.length && entry.text.trim() ? "No matches" : FORK_CHANGED));
     else if (!items.length && (entry.actions || !entry.shown || entry.text.trim())) nodes.push(h("p", { class: "pal-note notice" }, "No matches"));
     entry.list.replaceChildren(...nodes);
     entry.list.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: "nearest" });
   }
-  entry.input.setAttribute("aria-activedescendant", items.length ? `pal-${entry.at}` : "");
+  entry.input.setAttribute("aria-activedescendant", items[entry.at] ? `pal-${entry.at}` : "");
   entry.list.setAttribute("aria-activedescendant", KEYED_STEPS.has(entry.step) && items.length ? `pal-${entry.at}` : "");
   const foot = entry.reason ?? (desk.matches ? "↑↓ Move · Enter Run · Esc Close" : "");
   if (entry.foot.textContent !== foot) entry.foot.textContent = foot;
@@ -4159,7 +4711,7 @@ function openView(view) {
   if (!pageView()) {
     // Tied to the history entry the view was opened from, so only a return to that entry restores it.
     const token = `${Date.now()}:${Math.random()}`;
-    state.kept = route() && state.detail ? { token, id: viewKey(), detail: state.detail, chat: state.chat, sent: state.sent, y: window.scrollY } : undefined;
+    state.kept = route() && state.detail ? { token, id: viewKey(), detail: state.detail, chat: state.chat, sent: state.sent, expect: state.expect, y: window.scrollY } : undefined;
     if (state.kept) history.replaceState({ ...history.state, kept: token }, "", location.hash);
   }
   if (state.palette) closePalette();
@@ -4470,11 +5022,17 @@ const wordsOf = (text) => text.toLowerCase().replace(/\s+/gu, " ").trim().replac
 const sameWords = (a, b) => Boolean(a && b) && wordsOf(a) === wordsOf(b);
 
 function syncPreview(root, session, data, { passive = false, error } = {}) {
-  if (data && paneBinding(data.session) !== paneBinding(session)) data = undefined;
+  // The same conversation and bridge whose request just left (an answer, Mark read): its text stays until the fresh read,
+  // without the request's form, and every control waits for that read. Any other change shows nothing of the old read.
+  const read = data?.session;
+  const settling = Boolean(read) && paneBinding(read) !== paneBinding(session)
+    && read.id === session.id && read.piSessionId === session.piSessionId && read.instanceId === session.instanceId;
+  if (settling) data = { ...data, interaction: data.interaction && { ...data.interaction, pending: [], settling: true } };
+  else if (data && paneBinding(read) !== paneBinding(session)) data = undefined;
   const attention = session.attention;
   const interaction = answerable(session, data);
   const card = data?.card;
-  const blocked = state.pending.has(session.id) || state.stale || !data;
+  const blocked = state.pending.has(session.id) || state.stale || !data || settling;
   const open = session.canInteract && Boolean(interaction);
   const asking = showsForm(session, interaction);
   const resting = session.status === "idle" || session.status === "waiting";
@@ -4563,7 +5121,7 @@ function syncPreview(root, session, data, { passive = false, error } = {}) {
   sync(links, [
     ["details", true, extra.length && (() => disclosure("details", "Details"))],
     // The conversation keeps the way its preview was reached: the queue's preview or the right pane, or a pick.
-    ["conversation", session.id, () => h("button", { class: "btn conversation-key", type: "button", onclick: () => openSession(session.id, queued()) }, "Conversation")],
+    ["conversation", session.id, () => h("button", { class: "btn conversation-key", type: "button", onclick: () => openSession(session.id, undefined, queued()) }, "Conversation")],
   ]);
   if (handoff) {
     const actions = body.hubParts.get("artifact").el;
@@ -4692,6 +5250,7 @@ function onRoute(seed) {
   if (!alerted) alertIntent = undefined;
   state.alertNote = undefined;
   viewGeneration += 1;
+  leaveEdit();
   paneDetailToken += 1;
   state.paneDetail = undefined;
   const id = viewKey();
@@ -4699,6 +5258,7 @@ function onRoute(seed) {
   const kept = !previewRoute() && id && state.kept?.id === id && history.state?.kept === state.kept.token ? state.kept : undefined;
   // Kept until the reader is back on that conversation or on the list, so a card opened from the board and Back keep it.
   if (kept || (!id && !pageView())) state.kept = undefined;
+  if (kept || previewRoute() || state.expect?.id !== id) state.expect = kept?.expect;
   state.detail = kept ? kept.detail : id && seed?.id === id ? seed : id ? { id } : undefined;
   // The transcript and unrecorded replies belong to the screen that was left.
   state.chat = kept?.chat;
@@ -4959,6 +5519,7 @@ function helpSheet() {
       [["r"], "Restart…"],
       [["f"], "Fork…"],
       [["F"], "Fork and compact…"],
+      [[], "Fork from message…: choose a prompt in All actions or use its pencil"],
       [["d"], "Delete…"],
       [["z"], "Undo the last archive, backlog, restore, group move or mark read"],
       [["Esc"], "Leave a text box or close a sheet"],
@@ -4985,8 +5546,9 @@ function helpSheet() {
       [["Enter"], "Apply"],
     ]],
     ["Reply", [
-      [["Enter"], "Send, or Steer while the agent works"],
+      [["Enter"], "Send a reply, or Steer while the agent works"],
       [["Shift+Enter"], "New line"],
+      [[`${MOD}Enter`], "Send an edit in a new session; Enter adds a line"],
       [["↑", "↓"], "Choose a skill after /"],
       [["Tab"], "Complete the skill; Enter too"],
       [["←", "→"], "Pick a workflow step in an empty box; Enter sends it"],
@@ -4997,6 +5559,7 @@ function helpSheet() {
       ["Search", "All actions: sessions, actions and filters"],
       ["Search, then a word from your prompt", "Go to that prompt in the open conversation"],
       ["Search, then Jump to turn", "Go to one of your prompts, or back to the latest message"],
+      ["A message’s pencil or Search, then Fork from message", "Edit one of your prompts and send it in a new session"],
       [pad.matches ? "?N › beside the title" : "Next request below the list", "Next request"],
       ["A count at the top, such as 4 for you", "Jump to that section"],
       ["New session", "Start a session in a known repository"],
@@ -5231,7 +5794,11 @@ if (viewport) {
   // Under 100px is a toolbar or rounding, not a keyboard: the dock stays at the bottom edge.
   const keyboard = () => {
     const covered = innerHeight - viewport.height - viewport.offsetTop;
-    document.documentElement.style.setProperty("--kb", `${covered >= 100 ? Math.round(covered) : 0}px`);
+    const kb = `${covered >= 100 ? Math.round(covered) : 0}px`;
+    if (document.documentElement.style.getPropertyValue("--kb") === kb) return;
+    document.documentElement.style.setProperty("--kb", kb);
+    // The raised dock would cover the cut and the prompt being replaced.
+    if (state.edit) { fitComposer(document.querySelector(".dock textarea")); if (app.hubParts?.get("body")?.el.hubParts?.has("cut")) revealEdit(false); }
   };
   viewport.addEventListener("resize", keyboard);
   viewport.addEventListener("scroll", keyboard);
@@ -5385,6 +5952,8 @@ window.addEventListener("scroll", () => {
     chat.hold = { released: true };
   }
   const following = fromEnd() <= (app.hubParts?.get("body")?.el.hubQuestion ? 1 : FOLLOW_PX);
+  // While editing, the end is read, not followed.
+  if (state.edit) { if (following && chat.newMessages) goToEnd(); return; }
   if (following === chat.following) return;
   chat.following = following;
   // The reader came back to the end by hand.

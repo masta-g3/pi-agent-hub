@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { basename } from "node:path";
 import { interactionTarget } from "../app/session-interaction.js";
+import { historicalForks, historicalForkSource } from "../core/registry.js";
 import type { SessionSection } from "../core/session-bucket.js";
 import { artifactText } from "../core/session-context.js";
 import { plainTerminalText } from "../core/terminal-text.js";
@@ -166,7 +167,13 @@ export interface InboxCard {
   /** WHERE names the state the row marker hints at: `⇡ merge <branch>`, `⚠ check <branch>`. */
   worktree?: WorktreeKind;
   repoCount?: number;
+  /** The exact session this one was forked from by editing a message, and the sessions made from its own messages, oldest first. */
+  forkOf?: { id: string; title: string; piSessionId: string };
+  forks?: InboxFork[];
 }
+
+/** `entryId` is the edited prompt; `piSessionId` the conversation a link may open, never a later one. */
+interface InboxFork { id: string; title: string; status: SessionStatus; at: number; entryId: string; piSessionId: string }
 
 const TITLE_CHARS = 120;
 const TEXT_CHARS = 2_000;
@@ -303,8 +310,21 @@ export function inboxDetail(sessions: RuntimeSession[], id: string, now: number,
   const section = sectionOf(row, projection);
   const details = inboxDetails(row, projection, now);
   const card = inboxCard(row, descendants, section, now);
+  Object.assign(card, forkLinks(sessions, row.id));
   if (row.lens?.run?.tickets?.length) card.run = previewRun(row, projection, now, stallMinutes);
   return { session: inboxSession(row, descendants, now, projection, section !== "archived", repoOf(projection, row)), card, ...(details ? { details } : {}) };
+}
+
+/** Both ends of the session's exact fork edges, as its card carries them. */
+export function forkLinks(sessions: RuntimeSession[], id: string): Pick<InboxCard, "forkOf" | "forks"> {
+  const source = historicalForkSource({ sessions }, id);
+  const forks = historicalForks({ sessions }, id);
+  return {
+    ...(source ? { forkOf: { id: source.id, title: displayTitle(source), piSessionId: source.piSessionId! } } : {}),
+    ...(forks.length ? { forks: forks.map((fork) => ({
+      id: fork.id, title: displayTitle(fork), status: fork.status, at: fork.createdAt, entryId: fork.forkOrigin!.entryId, piSessionId: fork.piSessionId!,
+    })) } : {}),
+  };
 }
 
 /** The dashboard's ticket facts. Time goes as its minute label, so the card changes at most once a minute. */

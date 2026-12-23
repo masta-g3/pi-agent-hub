@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { people, flows } from './flows.mjs';
 import { sample, summary } from './measure.mjs';
 import { aim, replay } from './drive.mjs';
+import { readConversation } from '../../../dist/src/core/conversation.js';
 
 export async function prove(browser, seed, world) {
   for (let id = 1; id < flows.length; id++) {
@@ -74,7 +75,10 @@ export async function prove(browser, seed, world) {
   assert.equal(row('q1').model.id, 'claude-sonnet-5');
   sim.touch('q1');
   assert.ok(Date.now() - row('q1').lastActivityAt < 1000);
-  sim.answer('lps');
+  sim.answer('lps','call-policy',[{questionIndex:0,kind:'option',optionIndex:1}]);
+  // Pi's tool result, as the page reads it: the reader's choice under its question.
+  const answered = readConversation(world().branches.get('lps'),{branchId:'branch'}).items.find(item => item.role === 'answer');
+  assert.match(answered?.text ?? '', /Build for Shopify, VTEX and Magento only/);
   sim.tick(6000);
   assert.ok(!world().pending.has('lps') && world().said.has('lps'));
   const id = sim.create({cwd:'/src/beta', group:'beta'});

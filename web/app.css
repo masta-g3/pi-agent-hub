@@ -566,6 +566,19 @@ details > summary { min-height: var(--tap); display: flex; align-items: center; 
   max-width: min(100%, var(--measure)); padding: var(--s3) var(--s4); background: var(--soft); border-radius: var(--r-sheet);
   display: flex; flex-direction: column; gap: var(--s2);
 }
+/* A recorded prompt's bubble, with room at its left tail for the one pencil. */
+.bubble { position: relative; max-width: min(85%, var(--measure)); min-width: 0; }
+.turn.is-user .bubble > .turn-body { max-width: 100%; }
+.pencil {
+  position: absolute; right: 100%; bottom: 0; display: inline-flex; align-items: center; justify-content: center;
+  width: var(--tap); height: var(--tap); padding: 0; border: 0; background: none; color: var(--muted);
+}
+.pencil:active { color: var(--accent); }
+/* Where the copy ends: the compaction rule's shape, dashed, only while editing. */
+.cut { display: flex; align-items: center; gap: var(--s3); margin: 0; color: var(--text); font-size: var(--t-xs); }
+.cut::before, .cut::after { content: ""; flex: 1; border-top: var(--hairline) dashed var(--edge); }
+/* The prompt an edit replaces steps back to muted text: data never has a border. */
+.turn.is-user.replaced .turn-body { background: none; color: var(--muted); }
 .turn.is-user .turn-body.bare { padding: 0; background: none; }
 .turn.is-user .turn-body:not(.bare) .attach summary { background: var(--page); }
 .turn.is-answer .turn-role { padding-right: var(--s2); }
@@ -573,6 +586,8 @@ details > summary { min-height: var(--tap); display: flex; align-items: center; 
 .turn.is-compaction .turn-body::before, .turn.is-compaction .turn-body::after { content: ""; flex: 1; border-top: var(--hairline) solid var(--rule); }
 .turn.is-question .turn-role { color: var(--warning); }
 .turn-state { color: var(--muted); font-size: var(--t-xs); padding-right: var(--s2); }
+/* The full tap height, from the bubble's edge into the gap before the next turn. */
+.fork-mark { margin: calc(-1 * var(--s1)) 0 calc(-1 * var(--s2)); font-size: var(--t-xs); }
 .turn.local.sending .turn-body { opacity: 0.6; }
 .turn.local.unknown .turn-state { color: var(--error); }
 .turn.interim .turn-body { color: var(--muted); font-size: var(--t-sm); padding-left: var(--s3); }
@@ -635,9 +650,15 @@ details > summary { min-height: var(--tap); display: flex; align-items: center; 
 .md h2 { font-size: var(--t-prose); font-weight: 700; }
 .md h3, .md h4, .md h5, .md h6 { font-size: var(--t-prose); font-weight: 600; color: var(--muted); }
 .md :is(h1, h2, h3, h4, h5, h6):not(:first-child) { margin-top: var(--s2); }
-.md ul, .md ol { padding-left: 1.25em; display: flex; flex-direction: column; gap: var(--s1); }
-.md ul { list-style: disc; }
-.md ol { list-style: decimal; }
+/* Markers start at the text column's left edge, as the paragraphs do; wrapped lines hang under the item's text. */
+.md ul, .md ol { padding-left: 0; display: flex; flex-direction: column; gap: var(--s1); list-style: none; }
+.md li { position: relative; padding-left: 1.25em; }
+/* Room for two digits, the dot and a space; a list past 99 shows its number over the gap. */
+.md ol > li { padding-left: 4ch; }
+.md li::before { position: absolute; left: 0; }
+.md ul > li::before { content: "•"; }
+/* `list-item` is the built-in counter, so an `<ol start>` keeps its first number. */
+.md ol > li::before { content: counter(list-item) "."; font-variant-numeric: tabular-nums; }
 .md li > :is(ul, ol, .md-code, .md-table, p, blockquote) { margin-top: var(--s1); }
 .md a { color: var(--accent); text-decoration: underline; text-underline-offset: 2px; }
 .md code { font-family: var(--mono); font-size: 0.87em; background: var(--code); padding: 1px var(--s1); border-radius: var(--r-cap); }
@@ -692,6 +713,20 @@ details > summary { min-height: var(--tap); display: flex; align-items: center; 
   background: var(--plate); border: var(--hairline) solid var(--edge); border-radius: var(--r-key); color: var(--accent); font-weight: 600;
   box-shadow: 0 2px 8px var(--shadow);
 }
+/* An edit for a new session takes the reply box's place; only its text shrinks when the screen does. */
+.edit-head, .edit-acts { display: flex; align-items: center; gap: var(--s2); min-width: 0; }
+.edit-acts { flex-wrap: wrap; justify-content: flex-end; }
+.edit-source { flex: 1; min-width: 0; text-align: left; }
+.edit-source > span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.edit-notes { display: flex; flex-direction: column; gap: var(--s1); }
+.edit-note { margin: 0; padding: 0 var(--s2); color: var(--muted); font-size: var(--t-sm); overflow-wrap: anywhere; }
+.edit-note.fault { color: var(--error); }
+.dock .edit-compose textarea { min-height: var(--tap); max-height: min(var(--composer-max), calc(100dvh - var(--kb, 0px) - 320px)); }
+.edit-rows { display: flex; flex-direction: column; gap: var(--s1); }
+.edit-row { display: flex; flex-wrap: wrap; align-items: center; column-gap: var(--s2); padding: 0 var(--s2); font-size: var(--t-sm); }
+.edit-row-text { flex: 1 1 24ch; min-width: 0; margin: 0; color: var(--muted); overflow-wrap: anywhere; }
+.edit-row-acts { display: flex; flex-wrap: wrap; margin-left: auto; }
+.copy-text { width: 100%; }
 .closed { display: flex; align-items: center; gap: var(--s2); }
 .closed .grow { flex: 1; }
 
@@ -815,6 +850,10 @@ dialog[open]:has(> .palette) { display: flex; flex-direction: column; padding: 0
 .pal-label { flex: none; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--t-md); }
 .pal-label:has(+ .pal-detail) { max-width: 60%; }
 .pal-detail { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
+/* A fork keeps its status and time whole; its title gives way. */
+.pal-item.fork { flex-wrap: nowrap; }
+.pal-item.fork .pal-label { flex: 0 1 auto; min-width: 0; max-width: none; }
+.pal-item.fork .pal-detail { flex: none; }
 .pal-detail.request { color: var(--warning); }
 /* Jump to turn: the prompt's time in a muted fixed column, then as much of the prompt as fits. */
 .pal-lead { flex: none; min-width: 5ch; color: var(--muted); font-size: var(--t-xs); font-variant-numeric: tabular-nums; }
@@ -836,6 +875,7 @@ dialog[open]:has(> .palette) { display: flex; flex-direction: column; padding: 0
 }
 
 /* Session card: a sheet below 760, a disclosure under the readout otherwise. */
+.from-link { max-width: 100%; padding: 0; overflow: hidden; text-align: left; text-overflow: ellipsis; white-space: nowrap; }
 .card-more { align-self: flex-start; padding: 0; font-size: var(--t-sm); }
 /* In place under the readout: stuck under the band, so it opens where the reader is; it pushes the transcript down.
    Capped at half the screen: the fields scroll and the action row stays in view. */
@@ -988,6 +1028,8 @@ body.split .back { display: none; }
 .preview-headline { font-size: var(--t-outcome); line-height: 1.25; text-wrap: balance; color: var(--ink); }
 .preview-body > section.preview-message, .preview-summary { display: flex; flex-direction: column; gap: var(--s2); padding-top: var(--s3); border-top: var(--hairline) solid var(--rule); }
 .preview-body > details { border-top: var(--hairline) solid var(--rule); min-width: 0; }
+/* A rule only parts a section from what is above it: the band already rules off the top. */
+.preview-body > :is(section.preview-message, .preview-summary, details):first-child { padding-top: 0; border-top: 0; }
 .preview-body > details > summary { display: list-item; font-size: var(--t-sm); line-height: var(--tap); }
 .preview-body > details + details { margin-top: calc(-1 * var(--s4)); border-top: 0; }
 .preview-body > details[open] { padding-bottom: var(--s4); }
@@ -1217,6 +1259,8 @@ body.split .preview-body > details > summary { font-size: var(--t-md); }
 @media (max-width: 759px) {
   body:has(.dock textarea:focus) :is(.readout, .dock-form) { display: none; }
   .dock { bottom: var(--kb, 0px); }
+  /* The raised dock must not cover the end of the page while an edit points at a prompt there. */
+  #app:has(> .dock .edit-compose) > .transcript { padding-bottom: calc(var(--kb, 0px) + var(--s4)); }
 }
 
 /* The live line sits fixed, so it adds no height at the page's end. */

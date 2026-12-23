@@ -1,15 +1,17 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readConversation, type ConversationItem } from "../src/core/conversation.js";
+import { readConversation, validForkText, type ConversationItem } from "../src/core/conversation.js";
 import { readFile } from "node:fs/promises";
 import { acceptPage, newTranscript } from "../src/core/transcript.js";
-import { PROMPT_LABEL_CHARS, promptHeadline, promptLabel, splitPrompt } from "../src/core/prompt.js";
+import { editablePrompt, PROMPT_LABEL_CHARS, promptHeadline, promptLabel, splitPrompt } from "../src/core/prompt.js";
 
 interface Sent { localId: number; text: string; delivery: "send" | "steer" | "followUp"; status: string }
 
 // The page ships as plain browser modules, so the test loads the same file the phone does.
-const { settleSent } = await import(new URL("../../web/chat.js", import.meta.url).href) as {
+const { editRefusal, settleSent, storedEdit } = await import(new URL("../../web/chat.js", import.meta.url).href) as {
   settleSent(sent: Sent[], appended: ConversationItem[]): Sent[];
+  editRefusal(text: string): string | undefined;
+  storedEdit(json: string, key: string): object | undefined;
 };
 
 type Entry = { type: "message"; id: string; message: { role: string; content: string } };
@@ -211,4 +213,26 @@ test("the compiled prompt module imports nothing, so the phone can load it as is
   const compiled = await readFile(new URL("../src/core/prompt.js", import.meta.url), "utf8");
   assert.doesNotMatch(compiled, /^\s*import\s|\bimport\(|\brequire\(|\bBuffer\b|\bprocess\./mu);
   assert.match(compiled, /export function promptLabel/u);
+});
+
+test("the page refuses exactly the edited messages the server would", () => {
+  for (const text of ["Use DuckDB", "  spaced\n\n\ttext @file  ", "a / b", "<skills>", "\u{1F600}", "é".repeat(32_768), "", " \n", "/compact", "\n /skill:x", '<skill name="x">', "<SKILL>", "é".repeat(32_769),
+    "\ud800", "bell\u0007", "\u001b[31mred", "carriage\rreturn", "\u0085", "\u000b"]) {
+    assert.equal(editRefusal(text) === undefined, validForkText(text), JSON.stringify(text.slice(0, 20)));
+  }
+});
+
+test("only a whole typed prompt with a token can be edited", () => {
+  const item = { id: "m1", role: "user", text: "Use @notes.md", forkToken: "t" };
+  assert.equal(editablePrompt(item), true);
+  for (const change of [{ role: "assistant" }, { forkToken: undefined }, { truncated: true }, { text: '<file name="/a.md">\nbody\n</file>\nRead it' }]) assert.equal(editablePrompt({ ...item, ...change }), false);
+});
+
+test("a stored edit is read back only for its own conversation, with nothing it does not know", () => {
+  const binding = { managedId: "s", piSessionId: "pi", instanceId: "i", branchId: "b", entryId: "m1", forkToken: "t" };
+  const read = (value: unknown, key = "s:pi") => storedEdit(typeof value === "string" ? value : JSON.stringify(value), key);
+  assert.deepEqual(read({ binding, text: "" }), { binding, text: "", stale: false });
+  assert.deepEqual(read({ binding, attempt: { submissionId: "u", outcome: "accepted", lookup: "odd", forkId: "f" } }), { binding, text: undefined, stale: false, attempt: { submissionId: "u" } });
+  for (const value of ["{", "null", { binding }, { binding, text: 4 }, { binding: { ...binding, entryId: "" }, text: "x" }, { binding, text: "x", attempt: {} }]) assert.equal(read(value), undefined, JSON.stringify(value));
+  assert.equal(read({ binding, text: "x" }, "s:other"), undefined);
 });

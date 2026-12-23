@@ -9,9 +9,10 @@ import { brotliCompress, constants as zlib, createGzip, gzip, type Gzip } from "
 import { readHandoffDiff } from "../app/handoff-diff.js";
 import { isErrno } from "../core/atomic-json.js";
 import { interactionTarget } from "../app/session-interaction.js";
+import { SESSION_CHANGED, type HistoricalForkInput, type HistoricalForkResult } from "../app/session-lifecycle.js";
 import { isObject } from "../core/atomic-json.js";
-import type { ConversationRead } from "../core/conversation.js";
-import { DELIVERY_UNCONFIRMED, IMAGE_FRAME_CAP, IMAGE_REPLY_TYPE, IMAGES_UNAVAILABLE, imageReplyError, parseInteractionRequest, sameInteractionTarget, type AnswerInput, type InteractionIdentity, type InteractionTarget, type MessageDelivery, type ReplyImage, type SessionInteractionState, type SessionModels, type ThinkingLevelName } from "../core/session-interaction.js";
+import { validForkText, type ConversationRead } from "../core/conversation.js";
+import { DELIVERY_UNCONFIRMED, FORK_VERSION_ERROR, forkPromptChanged, INTERACTION_BYTE_CAP, isForkUuid, validForkSelection, type ForkSelection, IMAGE_FRAME_CAP, IMAGE_REPLY_TYPE, IMAGES_UNAVAILABLE, imageReplyError, parseInteractionRequest, sameInteractionTarget, type AnswerInput, type InteractionIdentity, type InteractionTarget, type MessageDelivery, type ReplyImage, type SessionInteractionState, type SessionModels, type ThinkingLevelName } from "../core/session-interaction.js";
 import { nextSkill, workflowSkillSteps } from "../core/skill-reply.js";
 import type { SessionSection } from "../core/session-bucket.js";
 import type { RuntimeSession, SessionBucket, SessionClosure } from "../core/types.js";
@@ -21,8 +22,8 @@ import { handoffEvidence, type HandoffEvidence } from "../core/row-lead.js";
 import { effectiveSnooze, outstandingAttention, visibleAttention } from "../core/unread.js";
 import { isSnoozePreset, snoozeUntil } from "../core/snooze.js";
 import { sessionUndo, type RegistryChange, type SessionUndo, type UndoKind } from "../core/session-undo.js";
-import { archiveRefusal, nextSkillRefusal, registryActionRefusal, webActions } from "./commands.js";
-import { boundedText, buildInboxSnapshot, displayTitle, inboxChild, inboxDetail } from "./inbox.js";
+import { archiveRefusal, messageForkRefusal, nextSkillRefusal, registryActionRefusal, webActions } from "./commands.js";
+import { boundedText, buildInboxSnapshot, displayTitle, forkLinks, inboxChild, inboxDetail } from "./inbox.js";
 import { ALERT_MODES, type AlertMode } from "./push.js";
 
 const WEB_BODY_CAP = 64 * 1024;
@@ -52,6 +53,10 @@ export interface WebShortcut { key: string; send: string; label?: string }
 export interface NewSessionOptions { repos: string[]; groups: string[] }
 /** The parent the page displayed; lifecycle writes refuse when the latest row differs, including an absent Pi id. */
 export interface LifecycleTarget { piSessionId: string | undefined; section?: SessionSection; bucket?: SessionBucket; closure?: SessionClosure }
+
+/** One deliberate send of an edited message, named by the id the page made for it. */
+export interface ForkAttempt { piSessionId: string; entryId: string; submissionId: string }
+export type ForkLookup = { status: "found"; forkId: string; forkPiSessionId: string } | { status: "pending" | "not-confirmed" };
 
 export interface WebServerDeps {
   staticDir: string;
@@ -96,6 +101,15 @@ export interface WebServerDeps {
   restart?(sessionId: string, mode: "resume" | "new", expected: { piSessionId?: string }): Promise<void>;
   /** The new session's id once its tmux session exists; `note` names a later step that failed. */
   fork?(sessionId: string, input: { group?: string; compact?: boolean }, expected: { piSessionId?: string }): Promise<{ id: string; note?: string }>;
+  /** Edit an earlier message in a new session. `create` sends once; `check` and `find` only read. */
+  messageFork?: {
+    /** Rejects unless the live branch still holds this exact prompt. */
+    check(target: InteractionTarget, selection: ForkSelection): Promise<void>;
+    /** Resolves with the engine's outcome. A rejection says nothing about what happened. */
+    create(input: HistoricalForkInput): Promise<HistoricalForkResult>;
+    /** What the registry records of an attempt whose answer was lost. */
+    find(sessionId: string, attempt: ForkAttempt): Promise<ForkLookup>;
+  };
   rename?(sessionId: string, title: string, expected: { piSessionId?: string }): Promise<void>;
   moveGroup?(sessionId: string, group: string, expected: { piSessionId?: string }): Promise<RegistryChange | void>;
   /** Stops the session and its subagents and forgets them; must refuse unless the latest row still shows `title`. */
@@ -133,15 +147,15 @@ export interface WebServer {
 const unavailableReason = (session: RuntimeSession) => session.status === "stopped" || session.status === "error" ? "Session is not running"
   : session.status === "starting" ? "Session is starting" : "Restart this session to reply from Hub";
 
-/** Only the fields the page renders; an item an older extension sent has no time. */
-function conversationPage(page: ConversationRead) {
+/** Only the fields the page renders; an item an older extension sent has no time. `forks`: a parent's own page, whose prompts can be edited. */
+function conversationPage(page: ConversationRead, forks = false) {
   if ("unchanged" in page) return { branchId: page.branchId, revision: page.revision, unchanged: true as const };
   return {
     branchId: page.branchId,
     revision: page.revision,
     ...(page.before === undefined ? {} : { before: page.before }),
-    items: page.items.map(({ id, role, text, truncated, toolCallId, at, interim, tools, moreTools }) => ({
-      id, role, text, ...(truncated ? { truncated } : {}), ...(interim ? { interim } : {}), ...(toolCallId === undefined ? {} : { toolCallId }), ...(at === undefined ? {} : { at }),
+    items: page.items.map(({ id, role, text, truncated, toolCallId, at, interim, tools, moreTools, forkToken }) => ({
+      id, role, text, ...(truncated ? { truncated } : {}), ...(interim ? { interim } : {}), ...(toolCallId === undefined ? {} : { toolCallId }), ...(at === undefined ? {} : { at }), ...(forks && forkToken ? { forkToken } : {}),
       // A tool line's name and short argument only, copied field by field.
       ...(tools ? { tools: tools.map(({ tool, detail }) => ({ tool, ...(detail === undefined ? {} : { detail }) })) } : {}), ...(moreTools ? { moreTools } : {}),
     })),
@@ -173,6 +187,19 @@ function expectedPi(session: RuntimeSession, body: Record<string, unknown>): str
   if (body.piSessionId !== undefined && typeof body.piSessionId !== "string") throw new HttpError(400, "Invalid target");
   if (session.piSessionId !== body.piSessionId) throw new HttpError(409, "Session changed; reload the page");
   return body.piSessionId;
+}
+
+const onlyKeys = (body: Record<string, unknown>, keys: readonly string[]) => Object.keys(body).length === keys.length && keys.every((key) => key in body);
+
+/** The engine's reason in fixed words: its own can name files. `stale`: this selection can never be sent. */
+function forkRefusal(reason: string): { error: string; stale?: true } {
+  if (reason === SESSION_CHANGED || forkPromptChanged(reason)) return { error: "Conversation changed; choose the message again", stale: true };
+  // Both tell the reader what to update; the second is the Rules reset (src/extension/fork-compact.ts).
+  if (reason === FORK_VERSION_ERROR || reason.startsWith("Cannot confirm an unlinked copy.")) return { error: boundedText(reason, 240)! };
+  if (/history is not saved yet$/u.test(reason)) return { error: "Pi has not saved this conversation yet" };
+  if (reason === "Another fork is being prepared") return { error: "Another edit is being prepared; try again" };
+  if (reason === DELIVERY_UNCONFIRMED || /^Session interaction /u.test(reason)) return { error: "Pi did not answer; reload Pi in this session and try again" };
+  return { error: "Could not create the session" };
 }
 
 /** The bundled font subsets. A rebuilt subset gets a new version in its name, so a browser may keep each file for good. */
@@ -314,7 +341,7 @@ export function createWebServer(deps: WebServerDeps): WebServer {
   const boundTarget = (session: RuntimeSession, body: Record<string, unknown>): InteractionTarget => {
     const target = interactionTarget(session);
     const shown = { managedId: session.id, piSessionId: String(body.piSessionId ?? ""), instanceId: String(body.instanceId ?? "") };
-    if (!target || !sameInteractionTarget(target, shown)) throw new HttpError(409, "Session changed; reload the page");
+    if (!target || !sameInteractionTarget(target, shown)) throw new HttpError(409, SESSION_CHANGED);
     return target;
   };
 
@@ -339,14 +366,17 @@ export function createWebServer(deps: WebServerDeps): WebServer {
 
   /** Undo entries live in this process only, the newest few, each for a short time. */
   const undos = new Map<string, { undo: SessionUndo; expiresAt: number }>();
-  /** The accepted answer's undo token for an explicit action, when it changed a recorded field. */
-  const undoable = (kind: UndoKind, session: RuntimeSession, label: string) => (change: RegistryChange | undefined | void) => {
+  /**
+   * The accepted answer's undo token for an explicit action, when it changed a recorded field. `label` names the change;
+   * `undone` is the plain receipt once it is reversed, such as `Archive undone`, so no old state word stands alone.
+   */
+  const undoable = (kind: UndoKind, session: RuntimeSession, label: string, undone: string) => (change: RegistryChange | undefined | void) => {
     const undo = sessionUndo(kind, change || undefined, session.id, displayTitle(session), label);
     if (!undo) return {};
     const token = randomUUID();
     undos.set(token, { undo, expiresAt: now() + UNDO_TTL_MS });
     while (undos.size > UNDO_ENTRIES) undos.delete(undos.keys().next().value!);
-    return { undo: { token, label } };
+    return { undo: { token, label, undone } };
   };
   const takeUndo = (token: string) => () => {
     const entry = undos.get(token);
@@ -360,7 +390,7 @@ export function createWebServer(deps: WebServerDeps): WebServer {
     if (!origin) throw new HttpError(403, "Host not allowed");
     const url = new URL(req.url ?? "/", origin);
     const path = url.pathname;
-    const sessionRoute = /^\/api\/sessions\/([a-zA-Z0-9_-]{1,128})(?:\/(answer|reply|read|open|conversation|site|diff|next|shortcut|stop|resume|restart|fork|rename|group|delete|archive|backlog|restore|later|wake|model|models))?$/u.exec(path);
+    const sessionRoute = /^\/api\/sessions\/([a-zA-Z0-9_-]{1,128})(?:\/(answer|reply|read|open|conversation|site|diff|next|shortcut|stop|resume|restart|fork|fork-from-message|fork-selection|fork-check|rename|group|delete|archive|backlog|restore|later|wake|model|models))?$/u.exec(path);
     const [, sessionId, action] = sessionRoute ?? [];
 
     // A subagent's read-only view: a GET under its parent, and never a target of any write route.
@@ -427,9 +457,23 @@ export function createWebServer(deps: WebServerDeps): WebServer {
         const session = findSession(url.searchParams.get("session") ?? "");
         return json(res, 200, { actions: await commandsFor(session) });
       }
-      if (sessionRoute && !action) {
+      if (sessionRoute && (!action || action === "conversation")) {
         const session = findSession(sessionId!);
-        return json(res, 200, await detail(session, url.searchParams.get("conversation") !== "0", sinceParam(url)));
+        const piSessionId = url.searchParams.get("expectedPi");
+        if (piSessionId !== null) expectedPi(session, { piSessionId });
+        if (!action) {
+          const read = await detail(session, url.searchParams.get("conversation") !== "0", sinceParam(url));
+          if (piSessionId === null) return json(res, 200, read);
+          // The bridge can take a while: the page may open this conversation only while it and its fork links still stand.
+          // Only those are read again, so the row stays the one its conversation was read for.
+          expectedPi(findSession(session.id), { piSessionId });
+          const { forkOf: _, forks: __, ...card } = read.card;
+          return json(res, 200, { ...read, card: { ...card, ...forkLinks(deps.sessions(), session.id) } });
+        }
+        const cursor = cursorParams(url);
+        const target = interactionTarget(session);
+        if (!target) throw new HttpError(503, unavailableReason(session));
+        return json(res, 200, await olderPage(target, cursor, true));
       }
       if (action === "site") {
         if (url.searchParams.size !== 1 || !url.searchParams.has("token")) throw new HttpError(400, "Expected a handoff token only");
@@ -446,24 +490,31 @@ export function createWebServer(deps: WebServerDeps): WebServer {
         try { return json(res, 200, await deps.loadModels(target)); }
         catch (error) { throw new HttpError(503, error instanceof Error ? error.message : "Session interaction unavailable"); }
       }
-      if (action === "conversation") {
-        const cursor = cursorParams(url);
-        const session = findSession(sessionId!);
-        const target = interactionTarget(session);
-        if (!target) throw new HttpError(503, unavailableReason(session));
-        return json(res, 200, await olderPage(target, cursor));
-      }
       throw new HttpError(404, "Not found");
     }
 
     if (req.method !== "POST") throw new HttpError(405, "Method not allowed");
-    if (req.headers.origin !== origin) throw new HttpError(403, "Origin not allowed");
-    // Image replies have their own type, on the reply route only: a server from before images refuses it whole.
-    if (action === "reply" && contentType(req) === IMAGE_REPLY_TYPE) return imageReply(req, res, sessionId!);
-    if (!/^application\/json\b/iu.test(req.headers["content-type"] ?? "")) throw new HttpError(403, "JSON body required");
-    const body = await readBody(req);
-    // Images travel only as an image reply; anywhere else they are refused, never dropped.
-    if (body.images !== undefined) throw new HttpError(400, `Images need ${IMAGE_REPLY_TYPE} on the reply route`);
+    let body: Record<string, unknown>;
+    try {
+      if (req.headers.origin !== origin) throw new HttpError(403, "Origin not allowed");
+      // Image replies have their own type, on the reply route only: a server from before images refuses it whole.
+      if (action === "reply" && contentType(req) === IMAGE_REPLY_TYPE) return imageReply(req, res, sessionId!);
+      if (!/^application\/json\b/iu.test(req.headers["content-type"] ?? "")) throw new HttpError(403, "JSON body required");
+      // JSON escaping can double an edit's text; its own limit is checked below.
+      body = await readBody(req, action === "fork-from-message" ? INTERACTION_BYTE_CAP : WEB_BODY_CAP);
+      // Images travel only as an image reply; anywhere else they are refused, never dropped.
+      if (body.images !== undefined) throw new HttpError(400, `Images need ${IMAGE_REPLY_TYPE} on the reply route`);
+      if (action === "fork-from-message" || action === "fork-selection" || action === "fork-check") {
+        if (!deps.messageFork) throw new HttpError(404, "Not found");
+        return await messageFork(res, deps.messageFork, findSession(sessionId!), action, body);
+      }
+    } catch (error) {
+      // Only definite pre-engine refusals permit another create. messageFork handles failures after handoff.
+      if (action !== "fork-from-message" || !(error instanceof HttpError) || error.status >= 500) throw error;
+      const reason = error.message === SESSION_CHANGED ? forkRefusal(SESSION_CHANGED)
+        : { error: error.message, ...(error.message === "Session not found" ? { stale: true } : {}) };
+      return json(res, error.status, { status: "refused", ...reason });
+    }
 
     if (path === "/api/push/subscribe" && deps.push) {
       const keys = isObject(body.keys) ? body.keys : {};
@@ -538,15 +589,15 @@ export function createWebServer(deps: WebServerDeps): WebServer {
         if (!section) throw new HttpError(400, "Invalid target");
         const closure = body.closure as SessionClosure | undefined;
         const label = closure ? `Archived · ${CLOSURE_WORDS[closure]}` : "Archived";
-        return write(res, () => lifecycle.archive(session.id, closure, { piSessionId: expected.piSessionId, section }), { accepted: undoable("lifecycle", session, label) });
+        return write(res, () => lifecycle.archive(session.id, closure, { piSessionId: expected.piSessionId, section }), { accepted: undoable("lifecycle", session, label, "Archive undone") });
       }
       if (action === "backlog") {
         if (section !== "active") throw new HttpError(400, "Invalid target");
-        return write(res, () => lifecycle.backlog(session.id, { piSessionId: expected.piSessionId, section }), { accepted: undoable("lifecycle", session, "Backlog") });
+        return write(res, () => lifecycle.backlog(session.id, { piSessionId: expected.piSessionId, section }), { accepted: undoable("lifecycle", session, "Backlog", "Backlog undone") });
       }
       // Restore needs the bucket it undoes, so it cannot erase a newer decision.
       if (!expected.bucket) throw new HttpError(400, "Invalid target");
-      return write(res, () => lifecycle.restore(session.id, expected), { accepted: undoable("lifecycle", session, expected.closure ? "Reopened" : "Active") });
+      return write(res, () => lifecycle.restore(session.id, expected), { accepted: undoable("lifecycle", session, expected.closure ? "Reopened" : "Active", "Restore undone") });
     }
 
     if (action === "restart" || action === "fork" || action === "rename" || action === "group" || action === "delete") {
@@ -578,7 +629,7 @@ export function createWebServer(deps: WebServerDeps): WebServer {
         const moveGroup = deps.moveGroup;
         const group = oneLine(body.group, GROUP_CHARS, "Group must be one nonblank line of at most 120 characters");
         refuse(session, "move-group");
-        return write(res, () => moveGroup(session.id, group, expected), { accepted: undoable("group", session, `Group ${group}`), definite: true });
+        return write(res, () => moveGroup(session.id, group, expected), { accepted: undoable("group", session, `Group ${group}`, "Move undone"), definite: true });
       }
       if (action === "delete" && deps.deleteSession) {
         const remove = deps.deleteSession;
@@ -605,7 +656,7 @@ export function createWebServer(deps: WebServerDeps): WebServer {
       if (session.piSessionId !== shownPi || outstandingAttention(session)?.requestId !== shownRequest) throw new HttpError(409, "Request changed; reload the page");
       refuse(session, "mark-read");
       // An explicit Mark read: it records the request shown, or none, never one inferred later.
-      return write(res, () => deps.acknowledge(session.id, shownRequest, true, { piSessionId: shownPi }), { accepted: undoable("read", session, "Marked read") });
+      return write(res, () => deps.acknowledge(session.id, shownRequest, true, { piSessionId: shownPi }), { accepted: undoable("read", session, "Marked read", "Mark read undone") });
     }
 
     if ((action === "later" || action === "wake") && deps.snooze) {
@@ -669,6 +720,44 @@ export function createWebServer(deps: WebServerDeps): WebServer {
     return write(res, () => deps.sendMessage(target, request.text, request.delivery), { after: touch });
   };
 
+  /**
+   * Edit an earlier message in a new session. The original is only read: nothing here touches it, marks it read or
+   * spends its request. The outcome is answered as the engine gave it, never as a plain acceptance.
+   */
+  const messageFork = async (res: ServerResponse, forks: NonNullable<WebServerDeps["messageFork"]>, session: RuntimeSession, action: "fork-from-message" | "fork-selection" | "fork-check", body: Record<string, unknown>) => {
+    const { piSessionId, instanceId, branchId, entryId, forkToken, submissionId, text } = body;
+    if (action === "fork-check") {
+      if (!onlyKeys(body, ["piSessionId", "entryId", "submissionId"]) || typeof piSessionId !== "string" || typeof entryId !== "string"
+        || !entryId || entryId.length > CURSOR_CHARS || !isForkUuid(submissionId)) throw new HttpError(400, "Invalid attempt");
+      expectedPi(session, body);
+      return json(res, 200, await forks.find(session.id, { piSessionId, entryId, submissionId }));
+    }
+    const selection = { branchId, entryId, forkToken } as ForkSelection;
+    const keys = ["piSessionId", "instanceId", "branchId", "entryId", "forkToken", ...(action === "fork-from-message" ? ["submissionId", "text"] : [])];
+    if (!onlyKeys(body, keys) || typeof piSessionId !== "string" || typeof instanceId !== "string" || !validForkSelection(selection)) throw new HttpError(400, "Invalid selection");
+    if (action === "fork-from-message" && (!isForkUuid(submissionId) || !validForkText(text))) throw new HttpError(400, "Invalid edit");
+    const refusal = messageForkRefusal(deps.sessions(), session);
+    if (refusal) throw new HttpError(409, refusal);
+    const source = boundTarget(session, body);
+    if (action === "fork-selection") {
+      try { await forks.check(source, selection); }
+      catch (error) {
+        const message = error instanceof Error ? error.message : "Session interaction unavailable";
+        // A read that failed is not a changed prompt: the page keeps the edit bound and may ask again.
+        if (forkPromptChanged(message)) return json(res, 200, { status: "changed" });
+        throw new HttpError(503, forkRefusal(message).error);
+      }
+      return json(res, 200, { status: "current" });
+    }
+    let result: HistoricalForkResult;
+    try { result = await forks.create({ source, selection, submissionId: submissionId as string, text: text as string }); }
+    catch { return json(res, 504, { status: "unknown" }); }
+    if (result.status === "refused") return json(res, 409, { status: "refused", ...forkRefusal(result.reason) });
+    // The page opens a fork only by its exact Pi conversation, so an unverified one is named without it.
+    const found = await forks.find(session.id, { piSessionId, entryId: selection.entryId, submissionId: submissionId as string }).catch(() => undefined);
+    json(res, 200, { status: result.status, forkId: result.forkId, ...(found?.status === "found" && found.forkId === result.forkId ? { forkPiSessionId: found.forkPiSessionId } : {}) });
+  };
+
   /** A caption and its images to the displayed parent, under the reply route's guards, in one bridge request. */
   const imageReply = async (req: IncomingMessage, res: ServerResponse, sessionId: string) => {
     if (imageUploads >= IMAGE_UPLOADS) throw new HttpError(429, "Another image reply is uploading; try again");
@@ -691,7 +780,7 @@ export function createWebServer(deps: WebServerDeps): WebServer {
   };
 
   /** An older page of the displayed branch. */
-  const olderPage = async (target: InteractionTarget, cursor: { before: string; branchId: string }) => {
+  const olderPage = async (target: InteractionTarget, cursor: { before: string; branchId: string }, forks = false) => {
     let page: ConversationRead;
     try { page = await deps.loadConversation(target, cursor); }
     catch (error) {
@@ -700,7 +789,7 @@ export function createWebServer(deps: WebServerDeps): WebServer {
       // A read that merely failed must leave the history the reader loaded.
       throw new HttpError(CURSOR_GONE.test(message) ? 409 : 503, message);
     }
-    return conversationPage(page);
+    return conversationPage(page, forks);
   };
 
   /** The palette entry's reason, as the route's refusal: one list decides both. */
@@ -753,6 +842,9 @@ export function createWebServer(deps: WebServerDeps): WebServer {
         ...(boundedText(skill.description, SKILL_DESCRIPTION_CHARS) ? { description: boundedText(skill.description, SKILL_DESCRIPTION_CHARS) } : {}),
       }));
       const steps = workflowSkillSteps(session.workflow, state.skills ?? []);
+      // Read apart from the conversation, which can come back unchanged when only this did.
+      const canCheckFork = withConversation && deps.messageFork;
+      const forkRefused = canCheckFork && messageForkRefusal(deps.sessions(), session);
       return {
         session: row,
         card,
@@ -765,6 +857,7 @@ export function createWebServer(deps: WebServerDeps): WebServer {
           ...(state.questionUnavailableReason ? { answerUnavailable: state.questionUnavailableReason } : {}),
           messageDelivery: state.messageDelivery ?? "idle",
           ...(state.imageInput ? { canSendImages: true } : {}),
+          ...(canCheckFork ? (forkRefused ? { messageForkUnavailable: forkRefused } : { messageFork: true }) : {}),
           ...(skills.length ? { skills } : {}),
           ...(steps ? { steps } : {}),
           ...(advanceSkill(session, state) ? { nextSkill: advanceSkill(session, state) } : {}),
@@ -785,7 +878,7 @@ export function createWebServer(deps: WebServerDeps): WebServer {
             }),
           })),
         },
-        ...(conversation ? { conversation: conversationPage(conversation) } : {}),
+        ...(conversation ? { conversation: conversationPage(conversation, true) } : {}),
       };
     } catch (error) {
       return { session: row, card, ...details, unavailable: error instanceof Error ? error.message : "Session interaction unavailable" };

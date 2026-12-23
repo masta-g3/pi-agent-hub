@@ -10,6 +10,7 @@ import { brotliDecompressSync, createGunzip, gunzipSync } from "node:zlib";
 import { join } from "node:path";
 import { createWebServer, expectedOrigin, type WebServerDeps } from "../src/web/server.js";
 import { buildDashboardCommands } from "../src/tui/dashboard-commands.js";
+import type { ConversationItem } from "../src/core/conversation.js";
 import { DELIVERY_UNCONFIRMED, type SessionInteractionState } from "../src/core/session-interaction.js";
 import type { ManagedSession, RuntimeSession } from "../src/core/types.js";
 import type { RegistryChange, SessionUndo } from "../src/core/session-undo.js";
@@ -42,6 +43,10 @@ interface Harness {
   /** What the lifecycle and group writes resolve with, for undo. */
   change?: RegistryChange;
   forkResult?: { id: string; note?: string };
+  /** The message fork engine's answers; absent, the server has no such dependency. */
+  messageFork?: WebServerDeps["messageFork"];
+  /** The items every conversation read returns, instead of the defaults. */
+  items?: ConversationItem[];
   undone: SessionUndo[];
   publish(): void;
   post(path: string, body: unknown, headers?: Record<string, string>): Promise<Response>;
@@ -59,6 +64,7 @@ async function withServer(fn: (h: Harness) => Promise<void>, sessions: RuntimeSe
     async loadConversation(target, options) {
       h.calls.push(`read:${target.instanceId}:${JSON.stringify(options ?? {})}`);
       if (h.fail) throw h.fail;
+      if (h.items) return { branchId: "b", revision: "r", items: h.items };
       if (options && "since" in options && (h as unknown as { unchanged?: boolean }).unchanged) return { branchId: "b", revision: "r", unchanged: true as const };
       return options && "before" in options
         ? { branchId: "b", revision: "r", items: [{ id: "0", role: "user", text: "Earlier" }] }
@@ -93,6 +99,7 @@ async function withServer(fn: (h: Harness) => Promise<void>, sessions: RuntimeSe
     async resume(id, expected) { h.calls.push(`resume:${id}:${expected.piSessionId}`); if (h.fail) throw h.fail; },
     async restart(id, mode, expected) { h.calls.push(`restart:${id}:${mode}:${expected.piSessionId}`); if (h.fail) throw h.fail; },
     async fork(id, input, expected) { h.calls.push(`fork:${id}:${JSON.stringify(input)}:${expected.piSessionId}`); if (h.fail) throw h.fail; return h.forkResult ?? { id: "forked" }; },
+    get messageFork() { return h.messageFork; },
     async rename(id, title, expected) { h.calls.push(`rename:${id}:${title}:${expected.piSessionId}`); if (h.fail) throw h.fail; },
     async moveGroup(id, group, expected) { h.calls.push(`group:${id}:${group}:${expected.piSessionId}`); if (h.fail) throw h.fail; return h.change; },
     async deleteSession(id, title, expected) { h.calls.push(`delete:${id}:${title}:${expected.piSessionId}`); if (h.fail) throw h.fail; },
@@ -629,7 +636,7 @@ test("a child without a bridge shows its card and says the conversation is not a
 
 test("no write route and no parent read accepts a child id", async () => {
   await withServer(async (h) => {
-    for (const action of ["answer", "reply", "read", "next", "shortcut", "stop", "resume", "restart", "fork", "rename", "group", "delete", "archive", "backlog", "restore", "model"]) {
+    for (const action of ["answer", "reply", "read", "next", "shortcut", "stop", "resume", "restart", "fork", "fork-from-message", "fork-selection", "fork-check", "rename", "group", "delete", "archive", "backlog", "restore", "model"]) {
       assert.equal((await h.post(`/api/sessions/kid/${action}`, { piSessionId: "pi-kid", instanceId: "inst-kid", text: "x", delivery: "send", mode: "resume", title: "Kid", group: "g" })).status, 404, action);
     }
     assert.equal((await fetch(`${h.base}/api/sessions/kid`)).status, 404);
@@ -1091,18 +1098,19 @@ test("delete refuses a wrong title, a stale conversation, a worktree session, a 
 test("archive, backlog, restore, group and mark read answer with an undo token; a no-op change mints none", async () => {
   await withServer(async (h) => {
     const changed = (field: keyof ManagedSession, before: unknown, after: unknown): RegistryChange => ({ before: [managed({ [field]: before })], after: [managed({ [field]: after })] });
-    const cases: [string, unknown, RegistryChange, string][] = [
-      ["archive", { piSessionId: "pi-1", section: "active", closure: "done" }, changed("bucket", undefined, "archived"), "Archived · Done"],
-      ["backlog", { piSessionId: "pi-1", section: "active" }, changed("bucket", undefined, "backlog"), "Backlog"],
-      ["restore", { piSessionId: "pi-1", bucket: "backlog" }, changed("bucket", "backlog", undefined), "Active"],
-      ["group", { piSessionId: "pi-1", group: "ui" }, changed("group", "default", "ui"), "Group ui"],
-      ["read", { piSessionId: "pi-1", requestId: "req-1" }, changed("acknowledgedAt", undefined, 5), "Marked read"],
+    const cases: [string, unknown, RegistryChange, string, string][] = [
+      ["archive", { piSessionId: "pi-1", section: "active", closure: "done" }, changed("bucket", undefined, "archived"), "Archived · Done", "Archive undone"],
+      ["backlog", { piSessionId: "pi-1", section: "active" }, changed("bucket", undefined, "backlog"), "Backlog", "Backlog undone"],
+      ["restore", { piSessionId: "pi-1", bucket: "backlog" }, changed("bucket", "backlog", undefined), "Active", "Restore undone"],
+      ["group", { piSessionId: "pi-1", group: "ui" }, changed("group", "default", "ui"), "Group ui", "Move undone"],
+      ["read", { piSessionId: "pi-1", requestId: "req-1" }, changed("acknowledgedAt", undefined, 5), "Marked read", "Mark read undone"],
     ];
-    for (const [action, body, change, label] of cases) {
+    for (const [action, body, change, label, undone] of cases) {
       h.change = change;
       const answer = await (await h.post(`/api/sessions/ask/${action}`, body)).json() as any;
       assert.equal(answer.status, "accepted", action);
       assert.equal(answer.undo.label, label, action);
+      assert.equal(answer.undo.undone, undone, action);
       assert.match(answer.undo.token, /^[0-9a-f-]{36}$/u);
       h.change = { before: change.before, after: change.before };
       assert.deepEqual(await (await h.post(`/api/sessions/ask/${action}`, body)).json(), { status: "accepted" }, `${action} no-op`);
@@ -1370,4 +1378,211 @@ test("a frame larger than the bound still reaches a reader with nothing queued",
       stream.res.destroy();
     }
   });
+});
+
+const PROMPT_TOKEN = "a".repeat(64);
+const PICK = { branchId: "b", entryId: "m1", forkToken: PROMPT_TOKEN };
+const SUBMISSION = "11111111-1111-4111-8111-111111111111";
+const EDIT = { ...TARGET, ...PICK, submissionId: SUBMISSION, text: "Use DuckDB" };
+const saved = (overrides: Partial<RuntimeSession> = {}) => asking({ sessionFile: "/tmp/ask.jsonl", ...overrides });
+const FORK_PATH = "/api/sessions/ask/fork-from-message";
+
+/** The engine as the routes see it: each call is logged with its exact input. */
+function forkEngine(h: Harness, overrides: Partial<NonNullable<WebServerDeps["messageFork"]>> = {}) {
+  h.messageFork = {
+    async check(target, selection) { h.calls.push(`check:${target.instanceId}:${JSON.stringify(selection)}`); },
+    async create(input) { h.calls.push(`message-fork:${JSON.stringify(input)}`); return { status: "accepted", forkId: "fork-1" }; },
+    async find(id, attempt) { h.calls.push(`find:${id}:${JSON.stringify(attempt)}`); return { status: "found", forkId: "fork-1", forkPiSessionId: "pi-fork" }; },
+    ...overrides,
+  };
+}
+
+test("both parent reads carry a prompt's fork token; children and previews never do", async () => {
+  await withServer(async (h) => {
+    forkEngine(h);
+    h.items = [{ id: "m1", role: "user", text: "Use SQLite", forkToken: PROMPT_TOKEN }];
+    const detail = await (await fetch(`${h.base}/api/sessions/ask`)).json() as any;
+    assert.equal(detail.conversation.items[0].forkToken, PROMPT_TOKEN);
+    assert.equal(detail.interaction.messageFork, true);
+    const older = await (await fetch(`${h.base}/api/sessions/ask/conversation?before=1&branch=b`)).json() as any;
+    assert.equal(older.items[0].forkToken, PROMPT_TOKEN);
+    const preview = await (await fetch(`${h.base}/api/sessions/ask?conversation=0`)).json() as any;
+    assert.equal("messageFork" in preview.interaction, false);
+    const child = await (await fetch(`${h.base}/api/sessions/ask/agents/kid`)).json() as any;
+    assert.equal("forkToken" in child.conversation.items[0], false);
+    const childOlder = await (await fetch(`${h.base}/api/sessions/ask/agents/kid/conversation?before=1&branch=b&piSessionId=pi-kid&instanceId=inst-kid`)).json() as any;
+    assert.equal("forkToken" in childOlder.items[0], false);
+  }, [saved(), CHILD]);
+});
+
+test("detail says whether earlier prompts can be edited now, also when the conversation did not change", async () => {
+  await withServer(async (h) => {
+    const read = async () => (await (await fetch(`${h.base}/api/sessions/ask?since=b%3Ar`)).json() as any).interaction;
+    (h as unknown as { unchanged: boolean }).unchanged = true;
+    assert.equal("messageFork" in await read(), false, "no engine");
+    forkEngine(h);
+    assert.equal((await read()).messageFork, true);
+    h.sessions = [asking()];
+    assert.deepEqual([(await read()).messageFork, (await read()).messageForkUnavailable], [undefined, "Pi has not saved this conversation yet"]);
+    h.sessions = [saved({ worktreeOwnedByHub: true, worktreePath: "/tmp/wt" })];
+    assert.equal((await read()).messageForkUnavailable, "Hub-owned worktree sessions cannot be forked");
+  }, [saved()]);
+});
+
+test("an edit reaches the engine once with its exact text, and its outcome is answered as it is", async () => {
+  await withServer(async (h) => {
+    const text = '  Use "DuckDB"\n\n@file and \u00e9  \n';
+    forkEngine(h);
+    let response = await h.post(FORK_PATH, { ...EDIT, text });
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("cache-control"), "no-store");
+    assert.deepEqual(await response.json(), { status: "accepted", forkId: "fork-1", forkPiSessionId: "pi-fork" });
+    assert.deepEqual(h.calls, [
+      `message-fork:${JSON.stringify({ source: { managedId: "ask", ...TARGET }, selection: PICK, submissionId: SUBMISSION, text })}`,
+      `find:ask:${JSON.stringify({ piSessionId: "pi-1", entryId: "m1", submissionId: SUBMISSION })}`,
+    ], "no touch, read or reply");
+    // The fork's identity is only named once its row is verified.
+    forkEngine(h, { create: async () => ({ status: "saved-not-sent", forkId: "fork-1", reason: "ENOENT: /Users/me/secret.jsonl" }), find: async () => ({ status: "pending" }) });
+    assert.deepEqual(await (await h.post(FORK_PATH, EDIT)).json(), { status: "saved-not-sent", forkId: "fork-1" });
+    // A lookup that fails cannot change what the engine reported.
+    forkEngine(h, { create: async () => ({ status: "unconfirmed", forkId: "fork-1" }), find: async () => { throw new Error("registry busy"); } });
+    assert.deepEqual(await (await h.post(FORK_PATH, EDIT)).json(), { status: "unconfirmed", forkId: "fork-1" });
+    for (const [reason, error, stale] of [
+      ["Editing earlier prompts requires Pi 1.11.0 or newer", "Editing earlier prompts requires Pi 1.11.0 or newer", undefined],
+      ["The selected prompt changed", "Conversation changed; choose the message again", true],
+      ["Conversation branch changed", "Conversation changed; choose the message again", true],
+      ["Cannot fork Ask: Pi session history is not saved yet", "Pi has not saved this conversation yet", undefined],
+      ["EACCES: permission denied, open '/Users/me/secret.jsonl'", "Could not create the session", undefined],
+    ] as const) {
+      forkEngine(h, { create: async () => ({ status: "refused", reason }) });
+      response = await h.post(FORK_PATH, EDIT);
+      assert.equal(response.status, 409);
+      assert.deepEqual(await response.json(), { status: "refused", error, ...(stale ? { stale } : {}) });
+    }
+    // Nothing is known after a failure the engine did not report.
+    forkEngine(h, { create: async () => { throw new Error("socket /tmp/x closed"); } });
+    response = await h.post(FORK_PATH, EDIT);
+    assert.deepEqual([response.status, await response.json()], [504, { status: "unknown" }]);
+  }, [saved()]);
+});
+
+test("pre-engine edit refusals identify changed targets and distinguish correctable input from lost answers", async () => {
+  await withServer(async (h) => {
+    forkEngine(h);
+    const refused = async (body: unknown, code: number, reason: string, stale = false) => {
+      const response = await h.post(FORK_PATH, body);
+      assert.equal(response.status, code);
+      assert.deepEqual(await response.json(), { status: "refused", error: reason, ...(stale ? { stale: true } : {}) });
+    };
+    await refused({ ...EDIT, text: "a".repeat(256 * 1024) }, 413, "Request too large");
+    await refused({ ...EDIT, text: " " }, 400, "Invalid edit");
+    await refused({ ...EDIT, group: "other" }, 400, "Invalid selection");
+    h.sessions = [asking()];
+    await refused(EDIT, 409, "Pi has not saved this conversation yet");
+    h.sessions = [];
+    await refused(EDIT, 404, "Session not found", true);
+    assert.deepEqual(h.calls, []);
+  }, [saved()]);
+});
+
+test("a malformed, stale or unsafe edit never reaches the engine or the original session", async () => {
+  await withServer(async (h) => {
+    forkEngine(h);
+    const status = async (body: unknown, headers?: Record<string, string>) => (await h.post(FORK_PATH, body, headers)).status;
+    assert.equal(await status(EDIT, { Origin: "http://evil.example" }), 403);
+    assert.equal(await status(EDIT, { "Content-Type": "text/plain" }), 403);
+    for (const change of [{ piSessionId: "pi-2" }, { instanceId: "inst-2" }]) {
+      const response = await h.post(FORK_PATH, { ...EDIT, ...change });
+      assert.equal(response.status, 409);
+      assert.deepEqual(await response.json(), { status: "refused", error: "Conversation changed; choose the message again", stale: true });
+    }
+    for (const change of [
+      { forkToken: "short" }, { entryId: "../x" }, { branchId: 4 }, { submissionId: "not-a-uuid" }, { submissionId: undefined }, { text: 4 }, { text: " \n " },
+      { text: "/compact" }, { text: " /skill:review" }, { text: '<skill name="x">' }, { images: [] }, { delivery: "send" }, { group: "other" }, { title: "Mine" },
+    ]) assert.equal(await status({ ...EDIT, ...change }), 400, JSON.stringify(change));
+    assert.deepEqual(h.calls, []);
+    // The limit is the text's own bytes, whatever its JSON escaping costs.
+    for (const text of ['"'.repeat(65_536), "\u00e9".repeat(32_768)]) {
+      h.calls.length = 0;
+      assert.equal(await status({ ...EDIT, text }), 200);
+      assert.equal(await status({ ...EDIT, text: `${text}a` }), 400);
+      assert.equal((h.calls as string[]).filter((call) => call.startsWith("message-fork:")).length, 1);
+    }
+    h.calls.length = 0;
+    // Every other route keeps its own limit.
+    assert.equal((await h.post("/api/sessions/ask/reply", { ...TARGET, text: "a".repeat(65_000), delivery: "send", pad: "b".repeat(1_000) })).status, 413);
+    for (const session of [asking(), saved({ worktreeOwnedByHub: true, worktreePath: "/tmp/wt" }), saved({ status: "stopped" })]) {
+      h.sessions = [session];
+      assert.equal(await status(EDIT), 409);
+    }
+    h.sessions = [saved(), CHILD];
+    assert.equal((await h.post("/api/sessions/kid/fork-from-message", { ...EDIT, piSessionId: "pi-kid", instanceId: "inst-kid" })).status, 404);
+    h.messageFork = undefined;
+    for (const [action, body] of [["fork-from-message", EDIT], ["fork-selection", { ...TARGET, ...PICK }], ["fork-check", { piSessionId: "pi-1", entryId: "m1", submissionId: SUBMISSION }]] as const) {
+      assert.equal((await h.post(`/api/sessions/ask/${action}`, body)).status, 404, "never the reply route");
+      assert.equal((await fetch(`${h.base}/api/sessions/ask/${action}`)).status, 404);
+    }
+    assert.deepEqual(h.calls, []);
+  }, [saved()]);
+});
+
+test("a kept selection is checked against the live bridge, without its text", async () => {
+  await withServer(async (h) => {
+    const check = async (body: unknown) => { const response = await h.post("/api/sessions/ask/fork-selection", body); return [response.status, await response.json()]; };
+    forkEngine(h);
+    assert.deepEqual(await check({ ...TARGET, ...PICK }), [200, { status: "current" }]);
+    assert.deepEqual(h.calls, [`check:inst-1:${JSON.stringify(PICK)}`]);
+    forkEngine(h, { check: async () => { throw new Error("The selected prompt changed"); } });
+    assert.deepEqual(await check({ ...TARGET, ...PICK }), [200, { status: "changed" }]);
+    // A failed read is not a change: the edit stays bound.
+    forkEngine(h, { check: async () => { throw new Error("Session interaction timed out"); } });
+    assert.equal((await check({ ...TARGET, ...PICK }))[0], 503);
+    assert.equal((await check({ ...TARGET, ...PICK, instanceId: "old" }))[0], 409);
+    assert.equal((await check({ ...TARGET, ...PICK, text: "x" }))[0], 400);
+    h.sessions = [asking()];
+    assert.equal((await check({ ...TARGET, ...PICK }))[0], 409);
+  }, [saved()]);
+});
+
+test("a lost answer is looked up by its exact attempt, also when the source's bridge is gone", async () => {
+  await withServer(async (h) => {
+    const attempt = { piSessionId: "pi-1", entryId: "m1", submissionId: SUBMISSION };
+    const check = (body: unknown) => h.post("/api/sessions/ask/fork-check", body);
+    forkEngine(h);
+    h.sessions = [saved({ status: "stopped", interaction: undefined })];
+    assert.deepEqual(await (await check(attempt)).json(), { status: "found", forkId: "fork-1", forkPiSessionId: "pi-fork" });
+    assert.deepEqual(h.calls, [`find:ask:${JSON.stringify(attempt)}`]);
+    h.calls.length = 0;
+    assert.equal((await check({ ...attempt, piSessionId: "pi-2" })).status, 409);
+    for (const change of [{ entryId: "" }, { submissionId: "x" }, { text: "Use DuckDB" }]) assert.equal((await check({ ...attempt, ...change })).status, 400);
+    assert.deepEqual(h.calls, []);
+  }, [saved()]);
+});
+
+test("a detail read that names a Pi conversation is refused for any other", async () => {
+  await withServer(async (h) => {
+    assert.equal((await fetch(`${h.base}/api/sessions/ask?expectedPi=pi-1`)).status, 200);
+    h.calls.length = 0;
+    assert.equal((await fetch(`${h.base}/api/sessions/ask?expectedPi=pi-2`)).status, 409);
+    assert.equal((await fetch(`${h.base}/api/sessions/ask/conversation?before=1&branch=b&expectedPi=pi-2`)).status, 409);
+    assert.deepEqual(h.calls, []);
+  });
+});
+
+test("a bound detail read is checked again after the bridge answers, with current fork links", async () => {
+  const forkOrigin = { sourceId: "src", sourcePiSessionId: "pi-src", entryId: "e", piSessionId: "pi-1", submissionId: "s" };
+  const fork = saved({ forkOrigin });
+  const source = managedSession("src", { title: "Storage", piSessionId: "pi-src" });
+  await withServer(async (h) => {
+    const read = async (after: RuntimeSession[]) => {
+      h.sessions = [fork, source];
+      Object.defineProperty(h, "state", { configurable: true, get: () => { h.sessions = after; return undefined; } });
+      return fetch(`${h.base}/api/sessions/ask?expectedPi=pi-1`);
+    };
+    const original = async (after: RuntimeSession[]) => ((await (await read(after)).json()) as { card: { forkOf?: { id: string } } }).card.forkOf?.id;
+    assert.equal(await original([fork, source]), "src");
+    assert.equal((await read([source])).status, 404);
+    assert.equal((await read([{ ...fork, piSessionId: "pi-2" }, source])).status, 409);
+    for (const after of [[fork], [fork, { ...source, piSessionId: "pi-new" }]]) assert.equal(await original(after), undefined);
+  }, [fork, source]);
 });

@@ -122,6 +122,8 @@ export function answerUnavailableReason(state?: SessionInteractionState): string
 export interface ForkSelection { branchId: string; entryId: string; forkToken: string }
 export const FORK_PREPARATION_MS = 15_000;
 export const FORK_VERSION_ERROR = "Editing earlier prompts requires Pi 1.11.0 or newer";
+/** The bridge's and the engine's words for a prompt that is no longer the one shown: this selection can never be sent. */
+export const forkPromptChanged = (reason: string) => /^(?:Conversation branch changed|The selected prompt changed|Fork (?:source|history) changed)$/u.test(reason);
 export type ForkDelivery = "accepted" | "saved-not-sent" | "unconfirmed" | "unsupported";
 export interface ForkPreparation { handle: string; file: string; piSessionId: string; device: string; inode: string; boundary: string }
 export const isForkUuid = (value: unknown): value is string => typeof value === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(value);
