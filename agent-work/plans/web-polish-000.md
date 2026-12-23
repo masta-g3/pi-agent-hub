@@ -90,10 +90,6 @@ Reported by the maintainer on 2026-12-22. Examples of what the study looks for, 
 - Refinement ideas handled in other sessions, such as conversation branching. Check for overlap in the web files before each build ticket.
 - Visual changes to the terminal dashboard. Note any finding that also applies there.
 
-## Run state (parent orchestrator, 2026-12-23 10:20)
+## Run state (parent orchestrator, 2026-12-23)
 
-- Merged and pushed on web-polish-integration (`6b75901`): 001, 002, 004 to 014. 2,319 unit tests and 363 browser checks pass. Draft PR #47 is open.
-- `main` moved to `e6fc5c0` (PR #49, prompt editing and fork links on both surfaces). 015 merges it: 22 conflicts in 9 files, and new controls in the old look.
-- Running next to it: GPT Terra testers repeat the affected flows on the current build. Then the blind before/after comparison: "before" is `0838826` in /tmp/ab-before, pictures from `agent-work/tickets/web-polish-001/study.mjs`.
-- After that: 003 (proposals only), a final code-critic on the whole diff, CHANGELOG, README images, PR text, mark the PR ready.
-- Codex week: 10% left, kept for testers. Claude Opus builds.
+All tickets, 001 to 015, are merged into web-polish-integration. PR #47 is ready; only the maintainer merges it. Results are in `agent-work/tickets/web-polish-000/validation.md`. After the merge: remove the Rules worktrees of 001 to 015 and the integration worktree. The next proposals wait for a decision in `agent-work/decks/web-polish-gaps.html`.
