@@ -1,3 +1,4 @@
+import { historicalForks, historicalForkSource } from "../core/registry.js";
 import { handoffEvidence } from "../core/row-lead.js";
 import { plainTerminalText } from "../core/terminal-text.js";
 import { glyphs } from "./glyphs.js";
@@ -17,7 +18,7 @@ import { projectStateCwd } from "../core/multi-repo.js";
 import { allDashboardLifecycles, dashboardFilterState, parseDashboardFilter, serializeDashboardFilter } from "../core/dashboard-filter.js";
 import { formatKey } from "./dashboard-shortcuts.js";
 import type { DashboardShortcut } from "../core/dashboard-shortcuts.js";
-import { buildDashboardCommands, commandForKey, dashboardHelpSections, idleSubagentIds, restartsOnOpen, selectWorkspaceCommands, type DashboardCommand, type DashboardCommandCapabilities } from "./dashboard-commands.js";
+import { FORK_CHANGED, isForkLink, buildDashboardCommands, commandForKey, dashboardHelpSections, idleSubagentIds, restartsOnOpen, selectWorkspaceCommands, type DashboardCommand, type DashboardCommandCapabilities } from "./dashboard-commands.js";
 import {
   createCommandPalette,
   handleCommandPaletteInput,
@@ -83,6 +84,7 @@ import { createRestartDialog, handleArchiveInput, handleLaterInput, openLaterDia
 import { createPickerDialog, handlePickerDialogInput, renderPickerDialog } from "./picker-dialog.js";
 import { handleNewSessionInput, openNewSessionDialog, renderNewSessionDialog } from "./new-session-dialog.js";
 import { handleFavoritesInput, renderFavoritesDialog } from "./session-favorites-dialog.js";
+import { handleForkLinksInput, openForkLinksDialog, renderForkLinksDialog } from "./fork-links-dialog.js";
 import { handleMessageForkInput, heldForkEdit, openMessageForkDialog, renderMessageForkDialog, type MessageForkDraft } from "./message-fork-dialog.js";
 import { createThemeDialog, handleThemeDialogInput, renderThemeDialog } from "./theme-dialog.js";
 import { handlePhoneInboxInput, renderPhoneInboxDialog, type PhoneInboxDialog } from "./phone-inbox-dialog.js";
@@ -102,7 +104,7 @@ const BURST_QUIET_MS = 600;
 /** Held navigation keys auto-repeat faster than BURST_GAP_MS. */
 const REPEATABLE_KEYS = new Set(["j", "k", "+", "-"]);
 /** Dialogs whose keys are choices, not text. */
-const COMMAND_DIALOGS = new Set<SessionDialog["kind"]>(["confirm", "archive", "later", "help", "usage", "phoneInbox"]);
+const COMMAND_DIALOGS = new Set<SessionDialog["kind"]>(["confirm", "archive", "later", "forkLinks", "help", "usage", "phoneInbox"]);
 
 interface ReplyDraft {
   target: InteractionTarget;
@@ -367,6 +369,7 @@ export class SessionsView implements Component {
       else if (this.dialog.kind === "theme") this.dialog = handleThemeDialogInput(this.dialog, data, this.dialogContext());
       else if (this.dialog.kind === "new" || this.dialog.kind === "repoPicker") this.dialog = handleNewSessionInput(this.dialog, data, this.dialogContext());
       else if (this.dialog.kind === "sessionFavorites") this.dialog = handleFavoritesInput(this.dialog, data, this.dialogContext());
+      else if (this.dialog.kind === "forkLinks") this.dialog = handleForkLinksInput(this.dialog, data, this.dialogContext());
       else if (this.dialog.kind === "messageFork") this.dialog = handleMessageForkInput(this.dialog, data, this.dialogContext());
       return;
     }
@@ -583,6 +586,7 @@ export class SessionsView implements Component {
     if (this.dialog?.kind === "new" || this.dialog?.kind === "repoPicker") return this.dialogRows(renderNewSessionDialog(this.dialog, width, this.dialogContext(), hits), height, width);
     if (this.dialog?.kind === "sessionFavorites") return this.dialogRows(renderFavoritesDialog(this.dialog, width, this.dialogContext(), hits), height, width);
     if (this.dialog?.kind === "messageFork") return this.dialogRows(renderMessageForkDialog(this.dialog, width, this.dialogContext(), hits), height, width);
+    if (this.dialog?.kind === "forkLinks") return this.dialogRows(renderForkLinksDialog(this.dialog, width, this.dialogContext(), hits), height, width);
     if (this.dialog?.kind === "form") return this.dialogRows(renderFormDialog(this.dialog, width, this.dialogContext(), height, hits), height, width);
     if (this.dialog?.kind === "archive") return this.dialogRows(renderArchiveDialog(this.dialog, width, this.dialogContext(), hits), height, width);
     if (this.dialog?.kind === "later") return this.dialogRows(renderLaterDialog(this.dialog, width, this.dialogContext(), hits), height, width);
@@ -1261,7 +1265,7 @@ export class SessionsView implements Component {
   private dialogNeedsRoom(): boolean {
     if (this.lastWidth < MIN_RENDER_WIDTH) return true;
     const height = this.actions.terminalRows?.() ?? process.stdout.rows;
-    if (this.dialog?.kind === "messageFork") return Boolean(height && height < 10);
+    if (this.dialog?.kind === "messageFork" || this.dialog?.kind === "forkLinks") return Boolean(height && height < 10);
     return this.lastWidth <= NARROW_LAYOUT_MAX_WIDTH && Boolean(height && height < 10 && this.dialog
       && ["form", "new", "repoPicker", "sessionFavorites", "theme"].includes(this.dialog.kind));
   }
@@ -1331,7 +1335,7 @@ export class SessionsView implements Component {
 
   private dialogWheelKeys(): [string, string] | undefined {
     if (this.pendingRestart || this.dialog?.kind === "confirm" || this.dialog?.kind === "usage") return [PAGE_UP, PAGE_DOWN];
-    if (this.dialog?.kind === "theme" || this.dialog?.kind === "messageFork" || this.dialog?.kind === "picker" || this.dialog?.kind === "repoPicker"
+    if (this.dialog?.kind === "theme" || this.dialog?.kind === "messageFork" || this.dialog?.kind === "forkLinks" || this.dialog?.kind === "picker" || this.dialog?.kind === "repoPicker"
       || (this.dialog?.kind === "sessionFavorites" && this.dialog.mode === "picker")) return [UP, DOWN];
     return undefined;
   }
@@ -1362,7 +1366,7 @@ export class SessionsView implements Component {
     if (this.dialog?.kind === "commandPalette") this.dialog = undefined;
     this.resetNotice();
     if (!command) {
-      this.message = "command target changed and is no longer available";
+      this.message = isForkLink(commandId) ? FORK_CHANGED : "command target changed and is no longer available";
       return;
     }
     if (!command.enabled) {
@@ -1416,6 +1420,14 @@ export class SessionsView implements Component {
         case "fork": this.openDialog((ctx) => openFormDialog(ctx, "fork")); return;
         case "fork-compact": this.openDialog((ctx) => openFormDialog(ctx, "forkCompact")); return;
         case "fork-message": this.openDialog((ctx) => openMessageForkDialog(ctx, command.targetSessionId!, this.messageForks)); return;
+        // The rebuilt command above still carries both ends' exact IDs, so this snapshot's edge is the one the user saw.
+        case "go-original": this.revealSession(historicalForkSource(this.controller.snapshot(), command.targetSessionId)?.id); return;
+        case "go-fork": {
+          const forks = historicalForks(this.controller.snapshot(), command.targetSessionId);
+          if (forks.length === 1) this.revealSession(forks[0]!.id);
+          else this.openDialog((ctx) => openForkLinksDialog(ctx, command.targetSessionId!));
+          return;
+        }
         case "move-group": this.openDialog((ctx) => openFormDialog(ctx, "moveGroup")); return;
         case "rename-group": this.openDialog((ctx) => openFormDialog(ctx, "renameGroup")); return;
         case "archive": this.openDialog((ctx) => openArchiveDialog(ctx, command.targetSessionId!)); return;

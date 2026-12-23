@@ -8,6 +8,7 @@ import { effectiveSnooze, isUnread, outstandingAttention, visibleAttention } fro
 import { handoffEvidence } from "../core/row-lead.js";
 import { parseDashboardFilter } from "../core/dashboard-filter.js";
 import { nextSkill } from "../core/skill-reply.js";
+import { historicalForks, historicalForkSource } from "../core/registry.js";
 import type { RuntimeSession, SessionStatus } from "../core/types.js";
 import { isWorktreeSession } from "../core/worktree.js";
 import { formatKey, matchesDashboardShortcut } from "./dashboard-shortcuts.js";
@@ -236,6 +237,9 @@ const actionSpecs: ActionSpec[] = [
   { name: "fork-compact", label: `Fork and compact${glyphs.ellipsis}`, hint: "fork, reset the name and inherited ticket/workflow metadata, then compact", keys: ["F"], available: forkAvailability },
   // Keyless: it is a deliberate palette choice, and a new letter would break configured shortcuts.
   { name: "fork-message", label: `Fork from message${glyphs.ellipsis}`, hint: "edit an earlier message and send it in a new session", keys: [], bridgeBound: true, available: messageForkAvailability },
+  // Listed only while the exact other end of the edge exists; both only select.
+  { name: "go-original", label: "Go to original", hint: "select the session this one was forked from", keys: [], available: () => enabled() },
+  { name: "go-fork", label: `Go to fork${glyphs.ellipsis}`, hint: "select a session forked from one of this session's messages", keys: [], available: () => enabled() },
   { name: "move-group", label: `Move group${glyphs.ellipsis}`, hint: "change this session's group", keys: ["g"], available: mainAvailability },
   { name: "rename-group", label: `Rename group${glyphs.ellipsis}`, hint: "rename this group for every session", keys: ["G"], available: mainAvailability },
   { name: "archive", label: `Archive${glyphs.ellipsis}`, hint: "record done or abandoned, or archive only, without stopping Pi", keys: ["A"], available: archiveAvailability },
@@ -263,6 +267,19 @@ const actionSpecs: ActionSpec[] = [
   { name: "stop-turn", label: "Stop turn", hint: "interrupt the agent's turn; Pi stays open", keys: [], bridgeBound: true, available: stopTurnAvailability },
   { name: "compact", label: "Compact", hint: "summarize the conversation to free context", keys: [], bridgeBound: true, available: compactAvailability },
 ];
+
+/** Where each fork link leads: the original, or the forks oldest first. */
+const FORK_LINKS: Record<string, (session: RuntimeSession, sessions: readonly RuntimeSession[]) => RuntimeSession[]> = {
+  "go-original": (session, sessions) => {
+    const original = session.kind === "subagent" ? undefined : historicalForkSource({ sessions }, session.id);
+    return original ? [original] : [];
+  },
+  "go-fork": (session, sessions) => historicalForks({ sessions }, session.id),
+};
+
+/** The command found a fork link's other end replaced, deleted or no longer the only one. */
+export const FORK_CHANGED = "Fork changed or is no longer available";
+export const isForkLink = (commandId: string) => /^action:[^:]+:go-(?:original|fork):/u.test(commandId);
 
 export interface DashboardHelpSection {
   label: string;
@@ -306,7 +323,9 @@ export function buildDashboardCommands(input: DashboardCommandInput): DashboardC
     }));
     for (const spec of actionSpecs) {
       if (spec.name === "focus-follow" && !(input.pinState?.following && isLive(selected))) continue;
-      commands.push(actionCommand(spec, selected, input));
+      const links = FORK_LINKS[spec.name]?.(selected, input.sessions);
+      if (links && !links.length) continue;
+      commands.push(actionCommand(spec, selected, input, links));
     }
     for (const [index, shortcut] of (input.configuredShortcuts ?? []).entries()) commands.push(configuredCommand(shortcut, index, selected, input));
   } else {
@@ -503,13 +522,15 @@ export function dashboardFooter(width: number, options: { coaching?: boolean; re
 /** Card writes that share one exact-target receipt; a second one waits for the first to settle. */
 const BRIDGE_WRITES = new Set(["send", "stop-turn", "compact"]);
 
-function actionCommand(spec: ActionSpec, session: RuntimeSession, input: DashboardCommandInput): DashboardCommand {
+function actionCommand(spec: ActionSpec, session: RuntimeSession, input: DashboardCommandInput, links?: readonly RuntimeSession[]): DashboardCommand {
   const availability = input.interactionBlockedReason ? disabled(input.interactionBlockedReason)
     : BRIDGE_WRITES.has(spec.name) && input.deliveryResult === "submitting" ? disabled("write is submitting") : spec.available(session, input);
   const closed = sessionClosure(session) !== undefined;
   const evidence = spec.name === "evidence" ? handoffEvidence(session) : undefined;
   const isPinned = input.pinState?.slots.includes(session.id) === true;
   const currentSlot = input.pinState?.slots?.findIndex((id) => id === session.id);
+  // One destination is named and bound; several open a list bound to this session.
+  const link = links?.length === 1 ? links[0] : undefined;
   const isQuestion = visibleAttention(session)?.kind === "question" || Boolean(input.interactionState?.pending.length || input.interactionState?.questionUnavailableReason);
   const label = spec.name === "open" && restartsOnOpen(session)
     ? "Restart"
@@ -528,18 +549,22 @@ function actionCommand(spec: ActionSpec, session: RuntimeSession, input: Dashboa
     : spec.name === "pin" && isPinned
       ? `Focus slot ${(currentSlot ?? 0) + 1}`
       : spec.name === "pin" ? spec.label
+      : spec.name === "go-fork" && link ? "Go to fork"
       : spec.name.startsWith("slot-") && currentSlot === Number(spec.name.slice(5)) - 1 ? `Focus slot ${currentSlot + 1}`
       : spec.label;
   const hint = spec.name === "open" && isQuestion
     ? "focus the real Pi questionnaire"
     : spec.name === "pin" && isPinned ? "focus this session's live pinned pane"
     : spec.name === "restore" && closed ? "clear the closure and return to Active without restarting Pi"
+    : link ? `select ${link.title}`
+    : links ? `choose from ${links.length} forks`
     : spec.hint;
   // Request-bound IDs keep a stale click from copying a newer handoff's evidence.
   const requestSuffix = spec.name === "evidence" ? `:${evidence?.token ?? ""}`
     : spec.name === "copy-path" ? `:${encodeURIComponent(visibleAttention(session)?.requestId ?? "")}`
     // The exact conversation, request and snooze revision listed: a stale entry never defers or wakes a later one.
     : spec.name === "later" || spec.name === "wake" ? `:${encodeURIComponent(session.piSessionId ?? "")}:${encodeURIComponent(outstandingAttention(session)?.requestId ?? "")}:${encodeURIComponent(effectiveSnooze(session)?.revision ?? "")}`
+    : links ? [session, ...(link ? [link] : [])].map((row) => `:${encodeURIComponent(row.id)}:${encodeURIComponent(row.piSessionId ?? "")}`).join("")
     // Bridge-bound IDs keep a stale palette or card submission from reaching a restarted Pi under the same row.
     : spec.bridgeBound ? `:${encodeURIComponent(session.piSessionId ?? "")}:${encodeURIComponent(session.interaction?.instanceId ?? "")}` : "";
   return makeCommand({

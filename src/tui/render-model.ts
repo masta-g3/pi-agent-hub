@@ -1,3 +1,4 @@
+import { historicalForkSource } from "../core/registry.js";
 import type { UsageData } from "../core/usage.js";
 import { glyphs, worktreeGlyph } from "./glyphs.js";
 import { basename, dirname, parse, resolve, sep } from "node:path";
@@ -103,6 +104,8 @@ export interface RenderSession {
   pinned?: boolean;
   pinSlot?: number;
   pinFocused?: boolean;
+  /** Title of the exact original this selected session was forked from by editing one of its messages. */
+  forkedFrom?: string;
   /** Unopened Active parent shown outside a NEW heading. */
   unopened?: true;
 }
@@ -677,6 +680,7 @@ export function buildRenderModel(input: BuildRenderModelInput): RenderModel {
     session.deliveryResult = input.deliveryResults?.get(session.id);
     session.deliveryEmphasis = input.deliveryEmphasis?.has(session.id);
     if (session.id === selectedId) {
+      session.forkedFrom = session.kind === "subagent" ? undefined : historicalForkSource({ sessions: input.sessions }, session.id)?.title;
       session.pendingQuestion = input.selectedQuestion;
       session.lastMessage = input.selectedMessage;
       session.messageExpanded = input.selectedMessageExpanded;

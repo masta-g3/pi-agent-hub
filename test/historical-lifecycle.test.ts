@@ -7,7 +7,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { createHistoricalFork, forkManagedSession, restartManagedSession, restartManagedSessionFresh, startManagedSession, type HistoricalForkInput } from "../src/app/session-lifecycle.js";
 import { FORK_DELIVERY_ENV, PRIMARY_CWD_ENV } from "../src/core/names.js";
-import { historicalForkSource, loadRegistry, updateRegistry } from "../src/core/registry.js";
+import { historicalForks, historicalForkSource, loadRegistry, updateRegistry } from "../src/core/registry.js";
 import { interactionSocketPath } from "../src/core/session-interaction.js";
 import { fakeBin, loggingTmux, managedSession, pathWith, withEnv, withTempHubDir } from "./helpers.js";
 
@@ -234,4 +234,25 @@ test("a confirmed publication with a missing destination stays unresolved on Res
     assert.ok((await loadRegistry()).sessions[2]?.pendingFork);
     await assert.rejects(readFile(log), /ENOENT/);
   }, async () => "ok");
+});
+
+test("an original lists only the exact sessions made from its messages, oldest first", () => {
+  const origin = (id: string, sourceId = "src") => ({ sourceId, sourcePiSessionId: `pi-${sourceId}`, entryId: "e", piSessionId: `pi-${id}`, submissionId: `s-${id}` });
+  const fork = (id: string, createdAt: number, values: Parameters<typeof managedSession>[1] = {}) => managedSession(id, { piSessionId: `pi-${id}`, createdAt, forkOrigin: origin(id), ...values });
+  const source = managedSession("src", { piSessionId: "pi-src" });
+  const rows = [
+    fork("late", 9, { status: "stopped" }), fork("b", 5), fork("a", 5, { bucket: "archived" }), source,
+    fork("reserved", 1, { piSessionId: undefined, pendingFork: { file: "/f", piSessionId: "pi-reserved", device: "1", inode: "1" } }),
+    fork("replaced", 2, { piSessionId: "pi-other" }),
+    fork("child", 3, { kind: "subagent" }),
+    fork("grandchild", 4, { forkOrigin: origin("grandchild", "b") }),
+    managedSession("whole", { piSessionId: "pi-whole", createdAt: 1 }),
+  ];
+  const ids = (sessions: typeof rows, id: string) => historicalForks({ sessions }, id).map((row) => row.id);
+  assert.deepEqual(ids(rows, "src"), ["a", "b", "late"]);
+  assert.deepEqual(ids(rows, "b"), ["grandchild"]);
+  for (const id of ["late", "whole", "gone"]) assert.deepEqual(ids(rows, id), []);
+  assert.deepEqual(ids(rows.map((row) => row.id === "src" ? { ...row, piSessionId: "pi-new" } : row), "src"), []);
+  assert.deepEqual(ids(rows.filter((row) => row.id !== "src"), "src"), []);
+  assert.deepEqual(ids(rows.filter((row) => row.id !== "a"), "src"), ["b", "late"]);
 });

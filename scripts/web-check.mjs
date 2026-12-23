@@ -42,6 +42,7 @@ const browser = await chromium.launch(process.env.PLAYWRIGHT_CHROME ? { executab
 // variables would change glyphs or reach live state. Every dist import must come after this line.
 await import(pathToFileURL(join(repo, "dist/test/setup-env.js")).href);
 const { createWebServer } = await import(pathToFileURL(join(repo, "dist/src/web/server.js")).href);
+const { buildInboxSnapshot } = await import(pathToFileURL(join(repo, "dist/src/web/inbox.js")).href);
 const { readConversation } = await import(pathToFileURL(join(repo, "dist/src/core/conversation.js")).href);
 const { DELIVERY_UNCONFIRMED } = await import(pathToFileURL(join(repo, "dist/src/core/session-interaction.js")).href);
 const { ORCHESTRATION_RUN_ENTRY } = await import(pathToFileURL(join(repo, "dist/test/fixtures/orchestration.js")).href);
@@ -9993,6 +9994,66 @@ check("Fork from message: the pencil sits on the newest editable prompt, moves w
   assert.deepEqual(world.calls, []);
 });
 
+check("Fork from message: with Reply focused in a short chat, the first press picks the prompt and the pencil", async (page) => {
+  const onPrompt = () => pencil(page).evaluate((el) => el.closest(".turn").querySelector(".turn-body").textContent);
+  for (const part of ["prompt", "pencil"]) {
+    editable();
+    storage();
+    await open(page, "/#/s/src");
+    await pencil(page).waitFor();
+    await reply(page).click();
+    await page.waitForTimeout(300);
+    await press(page, part === "prompt" ? bubble(page, "Use SQLite") : pencil(page));
+    if (part === "prompt") await assertSoon(async () => assert.equal(await onPrompt(), "Use SQLite"));
+    else await editBox(page).waitFor();
+  }
+});
+
+check("Fork from message: a text selection, a drag, a scroll or a folded file never picks a prompt; a finger tap does", async (page) => {
+  editable();
+  fill("src", 20);
+  const target = say("src", "user", "Choose me by hand");
+  say("src", "user", '<file name="/tmp/notes.md">\nfile body\n</file>\nRead this file');
+  say("src", "user", "The newest prompt");
+  await open(page, "/#/s/src");
+  await pencil(page).waitFor();
+  await page.waitForTimeout(300);
+  const onPrompt = () => pencil(page).evaluate((el) => el.closest(".turn").dataset.turn);
+  const newest = await onPrompt();
+  assert.notEqual(newest, target.id);
+  const box = await bubble(page, "Choose me by hand").boundingBox();
+  const y = box.y + box.height / 2;
+  // Across its words: they are selected, and nothing is chosen.
+  await page.mouse.move(box.x + 14, y);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width / 2, y, { steps: 5 });
+  await page.mouse.up();
+  assert.ok((await page.evaluate(() => String(getSelection()))).length > 3);
+  assert.equal(await onPrompt(), newest);
+  await page.evaluate(() => getSelection().removeAllRanges());
+  // Along its edge, where no words are selected.
+  await page.evaluate(() => { document.body.style.userSelect = "none"; });
+  await page.mouse.move(box.x + 14, y);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width / 2, y, { steps: 5 });
+  await page.mouse.up();
+  assert.equal(await onPrompt(), newest);
+  await page.evaluate(() => { document.body.style.userSelect = ""; });
+  await bubble(page, "Read this file").locator("summary").click();
+  await page.getByText("file body").waitFor();
+  assert.equal(await onPrompt(), newest);
+  const before = await page.evaluate(() => scrollY);
+  await touchDrag(page, await centerOf(bubble(page, "Choose me by hand")), 160);
+  await assertSoon(async () => assert.ok(await page.evaluate(() => scrollY) < before));
+  assert.equal(await onPrompt(), newest);
+  await page.waitForTimeout(300);
+  await reply(page).focus();
+  await bubble(page, "Choose me by hand").evaluate((el) => el.scrollIntoView({ block: "center" }));
+  const at = await centerOf(bubble(page, "Choose me by hand"));
+  await page.touchscreen.tap(at.x, at.y);
+  await assertSoon(async () => assert.equal(await onPrompt(), target.id));
+});
+
 check("Fork from message: only a whole, typed, recorded prompt can be edited", async (page) => {
   editable();
   const raw = (content) => { const entry = say("src", "user", "x"); entry.message.content = content; return entry; };
@@ -10299,6 +10360,8 @@ for (const [name, viewport, touch] of [["phone", VIEWPORT, true], ["desktop", { 
     }
     assert.deepEqual(sent, []);
     await editBox(p).fill("Use DuckDB\n\n  @file ");
+    // The page first asks the bridge whether the prompt is still current; until then Send is off and the key does nothing.
+    await assertSoon(async () => assert.equal(await sendEdit(p).isEnabled(), true));
     world.hold = null;
     await editBox(p).press("Control+Enter");
     await assertSoon(async () => assert.equal(typeof world.hold, "function"));
@@ -10319,6 +10382,31 @@ for (const [name, viewport, touch] of [["phone", VIEWPORT, true], ["desktop", { 
     await context?.close();
   });
 }
+
+check("Fork from message: Ctrl+Enter while the prompt is still being checked says so and sends nothing", async (page) => {
+  const forks = editable();
+  storage();
+  const sent = posts(page, "/fork-from-message");
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  await page.route("**/fork-selection", async (route) => { await gate; await route.continue(); });
+  await open(page, "/#/s/src");
+  await editPrompt(page, "Use SQLite");
+  await editBox(page).fill("Use DuckDB");
+  const words = page.getByText("Checking the message · Try again in a moment");
+  assert.equal(await words.isVisible(), false, "opening an edit says nothing");
+  await editBox(page).press("Control+Enter");
+  await words.waitFor();
+  release();
+  await assertSoon(async () => assert.equal(await sendEdit(page).isEnabled(), true));
+  await page.waitForTimeout(200);
+  assert.deepEqual(sent, [], "the early key is not queued");
+  assert.equal(await editBox(page).inputValue(), "Use DuckDB");
+  await editBox(page).press("Control+Enter");
+  await page.waitForURL(/#\/s\/edit/u);
+  assert.equal(sent.length, 1);
+  assert.equal(forks.edits[0].text, "Use DuckDB");
+});
 
 check("Fork from message: an unchanged prompt can be sent on purpose", async (page) => {
   const forks = editable();
@@ -10660,6 +10748,384 @@ check("Fork from message: at 200% text the edit stays reachable, and Tab reaches
     assert.ok(box.x >= 0 && box.x + box.width <= VIEWPORT.width && box.y >= 0 && box.y + box.height <= VIEWPORT.height, JSON.stringify(box));
   }
   if (process.env.SHOTS) { await page.waitForTimeout(300); await page.screenshot({ path: join(process.env.SHOTS, "edit-390-200pct.png") }); }
+});
+
+// ---- Fork links: between an original and the sessions made from its messages ----
+
+/** `Storage` with the prompts of `storage()` and one fork of `Use SQLite` per given row. */
+function linked(...forks) {
+  editable();
+  const pick = storage();
+  const rows = forks.map(({ id, entryId = pick.id, ...overrides }, index) => session(id, { title: `Fork ${id}`, createdAt: Date.UTC(2026, 0, 2 + index, 12), sessionFile: `/tmp/${id}.jsonl`,
+    forkOrigin: { sourceId: "src", sourcePiSessionId: "pi-src", entryId, piSessionId: `pi-${id}`, submissionId: `s-${id}` }, ...overrides }));
+  for (const row of rows) say(row.id, "user", `Prompt of ${row.id}`);
+  change(() => { world.sessions = [...world.sessions, ...rows]; });
+  return pick;
+}
+const forkMark = (page) => page.locator(".fork-mark");
+const fromLink = (page) => page.locator(".from-link");
+const replaceSession = (id) => { world.sessions = world.sessions.map((row) => row.id === id ? { ...row, piSessionId: `pi-${id}-new` } : row); };
+const openCardOf = async (page, title) => { await page.getByRole("button", { name: `${title}, session card` }).click(); };
+async function goTo(page, name) {
+  await page.locator(".chat-band").getByRole("button", { name: "Search" }).click();
+  await palItem(page, name).click();
+}
+
+for (const [name, viewport] of [["phone", VIEWPORT], ["desktop", { width: 1440, height: 900 }]]) {
+  check(`Fork links (${name}): the mark, FROM and the palette go both ways and stamp the exact conversation`, async () => {
+    const context = await browser.newContext({ viewport, hasTouch: name === "phone" });
+    const p = await context.newPage();
+    p.setDefaultTimeout(8_000);
+    linked({ id: "a" });
+    await open(p, "/#/s/src");
+    await forkMark(p).waitFor();
+    assert.equal(await forkMark(p).textContent(), "1 fork ›");
+    assert.equal(await forkMark(p).evaluate((el) => el.closest(".turn").querySelector(".turn-body").textContent), "Use SQLite");
+    assert.ok((await forkMark(p).boundingBox()).height >= 44);
+    await forkMark(p).click();
+    await p.waitForURL(/#\/s\/a$/u);
+    await bubble(p, "Prompt of a").waitFor();
+    if (name === "phone") await openCardOf(p, "Fork a");
+    await p.locator(".card-field", { hasText: "From" }).getByRole("button", { name: "Storage" }).click();
+    await p.waitForURL(/#\/s\/src$/u);
+    await forkMark(p).waitFor();
+    await goTo(p, /^Go to fork.*Fork a/u);
+    await p.waitForURL(/#\/s\/a$/u);
+    await bubble(p, "Prompt of a").waitFor();
+    await goTo(p, /^Go to original.*Storage/u);
+    await p.waitForURL(/#\/s\/src$/u);
+    await assertSoon(async () => assert.deepEqual(world.opens, ["a:pi-a", "src:pi-src", "a:pi-a", "src:pi-src"]));
+    assert.deepEqual(world.calls, [], "links write nothing");
+    await context.close();
+  });
+}
+
+check("Fork links: several are listed oldest first with status and time, from the mark and the palette", async (page) => {
+  const pick = linked({ id: "a" }, { id: "b", status: "running" }, { id: "c", bucket: "archived", bucketChangedAt: 1 });
+  const first = world.branches.get("src")[0];
+  assert.notEqual(first.id, pick.id);
+  change(() => { world.sessions = [...world.sessions, session("d", { title: "Fork d", createdAt: Date.UTC(2026, 0, 1), forkOrigin: { sourceId: "src", sourcePiSessionId: "pi-src", entryId: first.id, piSessionId: "pi-d", submissionId: "s-d" } })]; });
+  await open(page, "/#/s/src");
+  await forkMark(page).nth(1).waitFor();
+  assert.deepEqual(await forkMark(page).allTextContents(), ["1 fork ›", "3 forks ›"]);
+  await forkMark(page).nth(1).click();
+  const labels = () => palette(page).locator(".pal-label").allTextContents();
+  await palItem(page, /Fork a/u).waitFor();
+  assert.deepEqual(await labels(), ["Fork a", "Fork b", "Fork c"], "this prompt's forks only");
+  assert.match(await palItem(page, /Fork b/u).textContent(), /Working · Jan 3/u);
+  await palField(page).fill("fork c");
+  assert.deepEqual(await labels(), ["Fork c"]);
+  await palField(page).press("Enter");
+  await page.waitForURL(/#\/s\/c$/u);
+  await open(page, "/#/s/src");
+  await goTo(page, /^Go to fork….*4 forks/u);
+  await palItem(page, /Fork d/u).waitFor();
+  assert.deepEqual(await labels(), ["Fork d", "Fork a", "Fork b", "Fork c"]);
+  await palField(page).press("Escape");
+  await palItem(page, "Jump to turn…").waitFor();
+  assert.equal(await palette(page).locator('[aria-selected="true"]').count(), 1);
+  assert.equal(await palette(page).getByText("Fork changed").count(), 0, "a list left by choice reports no change");
+});
+
+check("Fork links: an archived fork past the list's cap opens, and its FROM leads back", async (page) => {
+  linked({ id: "old", bucket: "archived", bucketChangedAt: 1 });
+  change(() => { world.sessions = [...world.sessions, ...Array.from({ length: 25 }, (_, index) => session(`z${index}`, { bucket: "archived", bucketChangedAt: 100 + index }))]; });
+  await open(page, "/#/s/src");
+  await forkMark(page).waitFor();
+  assert.equal(buildInboxSnapshot(world.sessions, Date.now()).archived.some((row) => row.id === "old"), false, "the list does not carry it");
+  await forkMark(page).click();
+  await page.waitForURL(/#\/s\/old$/u);
+  await bubble(page, "Prompt of old").waitFor();
+  await openCardOf(page, "Fork old");
+  await fromLink(page).click();
+  await page.waitForURL(/#\/s\/src$/u);
+  await assertSoon(async () => assert.deepEqual(world.opens, ["old:pi-old", "src:pi-src"]));
+  // The palette too, where the open session has no row of its own.
+  await forkMark(page).click();
+  await bubble(page, "Prompt of old").waitFor();
+  await goTo(page, /^Go to original/u);
+  await page.waitForURL(/#\/s\/src$/u);
+});
+
+check("Fork links: previews name the original without a link; whole forks and replaced ends show nothing", async (page) => {
+  linked({ id: "a" });
+  await open(page, "/#/preview/a");
+  await page.locator(".details-key").click();
+  await page.locator(".preview-details .card-field", { hasText: "From" }).getByText("Storage").waitFor();
+  assert.equal(await fromLink(page).count(), 0);
+  await open(page, "/#/preview/src");
+  await page.locator(".conversation-key").waitFor();
+  await page.getByRole("button", { name: "Search" }).first().click();
+  await palItem(page, /^Help/u).waitFor();
+  assert.equal(await palette(page).getByText(/Go to (?:fork|original)/u).count(), 0);
+  await open(page, "/#/s/src");
+  await forkMark(page).waitFor();
+  change(() => replaceSession("a"));
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await forkMark(page).waitFor({ state: "detached" });
+  await open(page, "/#/s/a");
+  await bubble(page, "Prompt of a").waitFor();
+  await openCardOf(page, "Fork a");
+  await page.locator(".card-where").waitFor();
+  assert.equal(await fromLink(page).count(), 0);
+});
+
+check("Fork links: a fork of a prompt on an earlier page is reached from the palette, and marked once loaded", async (page) => {
+  editable();
+  const early = say("src", "user", "Early prompt");
+  fill("src", 24);
+  change(() => { world.sessions = [...world.sessions, session("a", { title: "Fork a", forkOrigin: { sourceId: "src", sourcePiSessionId: "pi-src", entryId: early.id, piSessionId: "pi-a", submissionId: "s" } })]; });
+  say("a", "user", "Prompt of a");
+  await open(page, "/#/s/src");
+  await turns(page).first().waitFor();
+  assert.equal(await forkMark(page).count(), 0);
+  await page.getByRole("button", { name: "Earlier messages" }).click();
+  await forkMark(page).waitFor();
+  await page.reload();
+  await turns(page).first().waitFor();
+  await goTo(page, /^Go to fork/u);
+  await page.waitForURL(/#\/s\/a$/u);
+});
+
+check("Fork links: a replacement before or during opening is refused, never shown or stamped", async (page) => {
+  linked({ id: "a" }, { id: "b" });
+  await open(page, "/#/s/src");
+  // Before: the page still shows the link, the server already has another conversation.
+  await goTo(page, /^Go to fork…/u);
+  await palItem(page, /Fork a/u).waitFor();
+  replaceSession("a");
+  await palItem(page, /Fork a/u).click();
+  await page.getByText("Fork changed or is no longer available").waitFor();
+  assert.match(page.url(), /#\/s\/src$/u);
+  // During: the answer of the read names another conversation than the link.
+  await open(page, "/#/s/src");
+  await forkMark(page).waitFor();
+  await page.route(/\/api\/sessions\/b\?expectedPi/u, async (route) => { const response = await route.fetch(); const body = await response.json(); body.session.piSessionId = "pi-other"; await route.fulfill({ response, json: body }); });
+  await forkMark(page).click();
+  await page.getByText("Fork changed or is no longer available").waitFor();
+  assert.match(page.url(), /#\/s\/src$/u);
+  // A deleted one the same way.
+  world.sessions = world.sessions.filter((row) => row.id !== "b");
+  await page.unroute(/\/api\/sessions\/b\?expectedPi/u);
+  assert.deepEqual(world.opens, []);
+});
+
+check("Fork links: a picked fork that goes away leaves nothing picked, so Enter never takes the next one", async (page) => {
+  linked({ id: "a" }, { id: "b" });
+  await open(page, "/#/s/src");
+  await forkMark(page).click();
+  await palItem(page, /Fork a/u).waitFor();
+  change(() => replaceSession("a"));
+  await palette(page).getByText("Fork changed or is no longer available").waitFor();
+  assert.equal(await palette(page).locator('[aria-selected="true"]').count(), 0);
+  await palField(page).press("Enter");
+  await page.waitForTimeout(200);
+  assert.match(page.url(), /#\/s\/src$/u);
+  await palField(page).press("ArrowDown");
+  await palField(page).press("Enter");
+  await page.waitForURL(/#\/s\/b$/u);
+});
+
+check("Fork links: a list closed by a change of its session does not narrow the palette's own list", async (page) => {
+  linked({ id: "a" }, { id: "b" });
+  change(() => { world.sessions = [...world.sessions, session("d", { title: "Fork d", forkOrigin: { sourceId: "src", sourcePiSessionId: "pi-src", entryId: world.branches.get("src")[0].id, piSessionId: "pi-d", submissionId: "s-d" } })]; });
+  await open(page, "/#/s/src");
+  await forkMark(page).nth(1).click();
+  await palItem(page, /Fork a/u).waitFor();
+  assert.equal(await palette(page).getByRole("option").count(), 2);
+  change(() => { world.sessions = world.sessions.map((row) => row.id === "src" ? { ...row, bucket: "backlog", bucketChangedAt: 1 } : row); });
+  await palItem(page, /^Go to fork….*3 forks/u).click();
+  await palItem(page, /Fork d/u).waitFor();
+  assert.equal(await palette(page).getByRole("option").count(), 3);
+});
+
+check("Fork links: a link is refused once the session it leaves from was replaced or deleted, in both directions", async (page) => {
+  for (const from of ["src", "a"]) {
+    for (const how of ["replaced", "deleted"]) {
+      linked({ id: "a" });
+      await open(page, `/#/s/${from}`);
+      if (from === "src") await forkMark(page).waitFor();
+      else { await bubble(page, "Prompt of a").waitFor(); await openCardOf(page, "Fork a"); await fromLink(page).waitFor(); }
+      // The page has not heard of it yet.
+      if (how === "replaced") replaceSession(from);
+      else world.sessions = world.sessions.filter((row) => row.id !== from);
+      await (from === "src" ? forkMark(page) : fromLink(page)).click();
+      await page.getByText("Fork changed or is no longer available").waitFor();
+      assert.ok(page.url().endsWith(`#/s/${from}`), `${from} ${how}`);
+      assert.deepEqual(world.opens, []);
+    }
+  }
+});
+
+check("Fork links: the newest choice wins over an older one still being read", async (page) => {
+  linked({ id: "a" });
+  const first = world.branches.get("src")[0];
+  change(() => { world.sessions = [...world.sessions, session("d", { title: "Fork d", forkOrigin: { sourceId: "src", sourcePiSessionId: "pi-src", entryId: first.id, piSessionId: "pi-d", submissionId: "s-d" } })]; });
+  await open(page, "/#/s/src");
+  await forkMark(page).nth(1).waitFor();
+  const gates = {};
+  await page.route(/\/api\/sessions\/[ad]\?expectedPi/u, async (route) => { await new Promise((resolve) => { gates[new URL(route.request().url()).pathname.at(-1)] = resolve; }); await route.continue(); });
+  await forkMark(page).nth(0).click();
+  await forkMark(page).nth(1).click();
+  await assertSoon(async () => assert.ok(gates.a && gates.d));
+  gates.d();
+  await page.waitForTimeout(300);
+  assert.match(page.url(), /#\/s\/src$/u);
+  gates.a();
+  await page.waitForURL(/#\/s\/a$/u);
+  assert.equal(world.opens.some((call) => call.startsWith("d:")), false);
+});
+
+check("Fork links: another fork of the same name replaces the palette's entry, not only its Enter", async (page) => {
+  linked({ id: "a", title: "Same" }, { id: "b", title: "Same", piSessionId: "pi-later" });
+  await open(page, "/#/s/src");
+  await forkMark(page).waitFor();
+  await page.locator(".chat-band").getByRole("button", { name: "Search" }).click();
+  await palItem(page, /^Go to fork/u).waitFor();
+  change(() => { world.sessions = world.sessions.map((row) => row.id === "a" ? { ...row, piSessionId: "pi-gone" } : row.id === "b" ? { ...row, piSessionId: "pi-b" } : row); });
+  const read = page.waitForResponse(async (response) => /\/api\/sessions\/src(?:\?|$)/u.test(response.url()) && (await response.json()).card.forks[0].id === "b");
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await read;
+  await page.waitForTimeout(200);
+  await palItem(page, /^Go to fork/u).click();
+  await page.waitForURL(/#\/s\/b$/u);
+});
+
+check("Fork links: Enter in the palette never takes a fork that replaced the selected one", async (page) => {
+  linked({ id: "a", title: "Same" }, { id: "b", title: "Same", piSessionId: "pi-later" });
+  await open(page, "/#/s/src");
+  await forkMark(page).waitFor();
+  await page.locator(".chat-band").getByRole("button", { name: "Search" }).click();
+  await palItem(page, /^Archive/u).waitFor();
+  const picked = () => palette(page).locator('[aria-selected="true"]').allTextContents();
+  for (let press = 0; press < 40 && !/^Go to fork/u.test((await picked())[0]); press += 1) await palField(page).press("ArrowDown");
+  assert.match((await picked())[0], /^Go to fork/u);
+  change(() => { world.sessions = world.sessions.map((row) => row.id === "a" ? { ...row, piSessionId: "pi-gone" } : row.id === "b" ? { ...row, piSessionId: "pi-b" } : row); });
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await assertSoon(async () => assert.deepEqual(await picked(), []));
+  await palette(page).getByText("Fork changed or is no longer available").waitFor();
+  await palField(page).press("Enter");
+  await page.waitForTimeout(200);
+  assert.match(page.url(), /#\/s\/src$/u);
+  await palField(page).fill("go to fork");
+  await palField(page).press("Enter");
+  await page.waitForURL(/#\/s\/b$/u);
+});
+
+check("Fork links: a mark that goes away at the band's edge does not pull the text up", async (page) => {
+  editable();
+  const pick = say("src", "user", "First choice");
+  fill("src", 16);
+  change(() => { world.sessions = [...world.sessions, session("a", { title: "Fork a", forkOrigin: { sourceId: "src", sourcePiSessionId: "pi-src", entryId: pick.id, piSessionId: "pi-a", submissionId: "s" } })]; });
+  await open(page, "/#/s/src");
+  await forkMark(page).waitFor({ state: "attached" });
+  // The prompt's words are behind the band; its mark still shows.
+  await page.evaluate(() => { const band = document.querySelector(".chat-band").getBoundingClientRect().bottom; scrollBy(0, document.querySelector(".fork-mark").getBoundingClientRect().top + 10 - band); });
+  await page.waitForTimeout(200);
+  const read = page.locator(".turn", { hasText: "Message 1" }).first();
+  const top = (await read.boundingBox()).y;
+  change(() => replaceSession("a"));
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await forkMark(page).waitFor({ state: "detached" });
+  assert.ok(Math.abs((await read.boundingBox()).y - top) <= 1, `${top} -> ${(await read.boundingBox()).y}`);
+});
+
+check("Fork links: a late answer never moves a reader who left or opened a sheet", async (page) => {
+  for (const how of ["left", "returned", "sheet"]) {
+    linked({ id: "a" });
+    change(() => { world.sessions = [...world.sessions, session("other")]; });
+    await open(page, "/#/s/src");
+    await forkMark(page).waitFor();
+    let release;
+    const gate = new Promise((resolve) => { release = resolve; });
+    let asked;
+    const reading = new Promise((resolve) => { asked = resolve; });
+    await page.route(/\/api\/sessions\/a\?expectedPi/u, async (route) => { asked(); await gate; await route.continue(); });
+    await forkMark(page).click();
+    await reading;
+    if (how === "sheet") { await page.getByRole("button", { name: "Search" }).first().click(); await palField(page).waitFor(); }
+    else { await page.evaluate(() => { location.hash = "#/s/other"; }); await page.locator(".band-name", { hasText: "Session other" }).waitFor(); }
+    if (how === "returned") { await page.evaluate(() => { location.hash = "#/s/src"; }); await forkMark(page).waitFor(); }
+    const url = page.url();
+    const answered = page.waitForResponse(/\/api\/sessions\/a\?expectedPi/u);
+    release();
+    await answered;
+    await page.waitForTimeout(250);
+    assert.equal(page.url(), url, how);
+    assert.equal(world.opens.some((call) => call.startsWith("a:")), false);
+    assert.equal(await page.getByText("Fork changed").count(), 0, how);
+    await page.unroute(/\/api\/sessions\/a\?expectedPi/u);
+  }
+});
+
+check("Fork links: leaving an open edit pauses it, and Back leads to the list", async (page) => {
+  linked({ id: "a" });
+  await open(page, "/");
+  await page.evaluate(() => { location.hash = "#/s/src"; });
+  await editPrompt(page, "Add tests");
+  await editBox(page).fill("Add more tests");
+  await forkMark(page).click();
+  await page.waitForURL(/#\/s\/a$/u);
+  await bubble(page, "Prompt of a").waitFor();
+  assert.equal(await editBox(page).count(), 0);
+  await goTo(page, /^Go to original/u);
+  await page.waitForURL(/#\/s\/src$/u);
+  await editRow(page).getByRole("button", { name: "Resume edit" }).click();
+  assert.equal(await editBox(page).inputValue(), "Add more tests");
+  await page.goBack();
+  await page.waitForURL(/\/(?:#\/)?$/u);
+});
+
+check("Fork links: a mark that appears moves neither the words being read, the pencil nor the chosen prompt", async (page) => {
+  editable();
+  const pick = say("src", "user", "First choice");
+  fill("src", 16);
+  await open(page, "/#/s/src");
+  await bubble(page, "First choice").click();
+  await page.evaluate(() => window.scrollTo(0, 300));
+  await page.waitForTimeout(100);
+  const read = page.locator(".turn", { hasText: "Message 5" });
+  const top = (await read.boundingBox()).y;
+  assert.ok(top > 0);
+  const owner = () => pencil(page).evaluate((el) => el.closest(".turn").querySelector(".turn-body").textContent);
+  const before = await owner();
+  change(() => { world.sessions = [...world.sessions, session("a", { title: "Fork a", forkOrigin: { sourceId: "src", sourcePiSessionId: "pi-src", entryId: pick.id, piSessionId: "pi-a", submissionId: "s" } })]; });
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await forkMark(page).waitFor({ state: "attached" });
+  assert.ok(Math.abs((await read.boundingBox()).y - top) <= 1);
+  assert.equal(await owner(), before);
+  // Beside the bubble's tail as before, clear of the mark.
+  const [pen, mark] = [await pencil(page).boundingBox(), await forkMark(page).boundingBox()];
+  assert.ok(pen.y + pen.height <= mark.y + 0.5 || pen.x + pen.width <= mark.x, JSON.stringify([pen, mark]));
+});
+
+check("Fork links: FROM, the list and the mark fit phone to desktop in light and dark", async () => {
+  for (const width of [340, 390, 760, 1440]) {
+    for (const colorScheme of ["light", "dark"]) {
+      const context = await browser.newContext({ viewport: { width, height: width < 700 ? 844 : 900 }, hasTouch: width < 1000, colorScheme });
+      const p = await context.newPage();
+      p.setDefaultTimeout(8_000);
+      linked({ id: "a" }, { id: "b", status: "running", title: "Fork · Compare every storage option we could reasonably choose from" }, { id: "c", status: "stopped" });
+      const shot = async (part) => { if (process.env.SHOTS) { mkdirSync(process.env.SHOTS, { recursive: true }); await p.waitForTimeout(350); await p.screenshot({ path: join(process.env.SHOTS, `links-${part}-${width}-${colorScheme}.png`) }); } };
+      const fits = async (part) => assert.equal(await p.evaluate(() => document.documentElement.scrollWidth - innerWidth), 0, `${part} ${width}`);
+      await open(p, "/#/s/src");
+      await forkMark(p).waitFor();
+      await fits("mark");
+      await shot("mark");
+      await forkMark(p).click();
+      await palItem(p, /Fork a/u).waitFor();
+      assert.ok(await palette(p).getByRole("option").evaluateAll((items) => items.length === 3 && items.every((el) => { const box = el.getBoundingClientRect(); const detail = el.querySelector(".pal-detail"); return box.left >= 0 && box.right <= innerWidth && detail.scrollWidth <= detail.clientWidth && el.offsetHeight < 60; })), `list ${width}`);
+      await shot("list");
+      await open(p, "/#/s/a");
+      await bubble(p, "Prompt of a").waitFor();
+      if (!await fromLink(p).isVisible().catch(() => false)) await openCardOf(p, "Fork a");
+      const box = await fromLink(p).boundingBox();
+      assert.ok(box.height >= 44 && box.x + box.width <= width, `from ${width}`);
+      await fits("from");
+      await shot("from");
+      await context.close();
+    }
+  }
 });
 
 // ---- run ----

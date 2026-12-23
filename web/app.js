@@ -2376,8 +2376,8 @@ function attachment(part) {
     part.body && h("pre", { class: "attach-body" }, part.body));
 }
 
-/** One message. Only the agent writes Markdown; what a person typed is shown as typed, minus Pi's expansions. `replaced`: the prompt an edit takes the place of. */
-function turn(item, time, replaced = false) {
+/** One message. Only the agent writes Markdown; what a person typed is shown as typed, minus Pi's expansions. `replaced`: the prompt an edit takes the place of. `forks`: the sessions made from this prompt. */
+function turn(item, time, replaced = false, forks = []) {
   // A kind this page does not know yet is still shown, as plain text under its own name.
   const role = String(item.role);
   // Not a message: a rule across the transcript where Pi summarized what came before.
@@ -2397,7 +2397,10 @@ function turn(item, time, replaced = false) {
     h("div", { class: QUIET_ROLES.has(role) ? "turn-role sr" : "turn-role" }, label),
     // The pencil hangs at the bubble's left tail, so choosing a prompt moves nothing.
     role === "user" ? h("div", { class: "bubble" }, body) : body,
-    replaced && h("div", { class: "turn-state" }, "Replaced in the new session"));
+    replaced && h("div", { class: "turn-state" }, "Replaced in the new session"),
+    // Below the bubble and outside it: it moves neither the pencil nor the chosen prompt.
+    // A press keeps focus: an open box that lost it would shift the page and move the mark away before release.
+    forks.length > 0 && h("button", { class: "link-btn fork-mark", type: "button", onpointerdown: (event) => event.preventDefault(), onclick: () => goToFork(turnsBinding(), item.id) }, `${plural(forks.length, "fork")} ›`));
 }
 
 /** Lines a turn line shows when opened before `N more ›`. */
@@ -2820,7 +2823,7 @@ function renderDetail() {
   sync(app, [band,
     // From 760 the summary has a place in the page: under the readout when opened, or in the margin when the chat has room.
     ["card", "card", pad.matches && detail.data.card && (() => h("aside", { class: "card-host", tabIndex: -1, "aria-label": "Session summary" }))],
-    ["body", "body", () => h("main", { class: "detail transcript", onclick: pickPrompt })], ["dock", "dock", () => { const dock = h("footer", { class: "dock", onpointerdown: keepDockFocus }); dock.hubStrip = chipStrip(); return dock; }]]);
+    ["body", "body", () => h("main", { class: "detail transcript", onpointerdown: ({ target, clientX, clientY }) => { promptPress = { target, clientX, clientY }; }, onclick: pickPrompt })], ["dock", "dock", () => { const dock = h("footer", { class: "dock", onpointerdown: keepDockFocus }); dock.hubStrip = chipStrip(); return dock; }]]);
   syncReadout(app.hubParts.get("band").el.querySelector(".readout"), session, detail.data.card, detail.id, !parent);
   // The other sessions' requests: `?N ›` opens the next one, as `]` does. Below 760 the dock's `Next · N` replaces it.
   const others = requestRows().filter((row) => row.id !== route()).length;
@@ -2860,6 +2863,7 @@ function renderDetail() {
   const target = parent ? undefined : editing(session)?.binding;
   const shown = (chat?.items ?? []).filter((item) => item.role !== "question" || !answering.has(item.toolCallId));
   const turns = [];
+  const marks = [];            // the prompts with forks, as their marks are drawn
   const folds = new Map();     // folded item id -> the turn line's part key, so a new note can be revealed through it
   const work = session.work ?? {};
   let liveLine = false;
@@ -2874,7 +2878,10 @@ function renderDetail() {
         const first = !chat.before && !chat.items.slice(0, chat.items.indexOf(item)).some((earlier) => earlier.role !== "compaction");
         turns.push(["cut", String(first), () => h("p", { class: "cut" }, first ? "No earlier messages" : "Copied up to here")]);
       }
-      turns.push([`t:${item.id}`, [item, time, replaced], () => turn(item, time, replaced)]);
+      const made = item.role === "user" ? forksOf(item.id) : [];
+      const mark = made.map((fork) => `${fork.id}:${fork.piSessionId}`).join(" ");
+      if (mark) marks.push(`${item.id} ${mark}`);
+      turns.push([`t:${item.id}`, [item, time, replaced, mark], () => turn(item, time, replaced, made)]);
       continue;
     }
     // One turn line per run of work between your message and the agent's reply: notes and tool lines fold under it.
@@ -2941,6 +2948,10 @@ function renderDetail() {
   const context = [session.ticketId, session.subtitle, session.group].filter(Boolean).join(" · ");
   body.hubFolds = folds;
   body.hubLive = { note: liveNote, running: liveLine };
+  // A mark that comes or goes above the reader must not move the words being read.
+  const marked = marks.join("\n");
+  const place = body.hubMarks !== undefined && body.hubMarks !== marked && !chat?.following ? readingPlace() : undefined;
+  body.hubMarks = marked;
   sync(body, [
     // The band names the session; this line adds the ticket, like a chat's info line.
     ["intro", context, context && (() => h("p", { class: "intro" }, context))],
@@ -2955,6 +2966,7 @@ function renderDetail() {
     ["unavailable", String(Boolean(parent && unavailable)), parent && unavailable && (() => h("p", { class: "notice" }, unavailable))],
     readState(detail.id),
   ]);
+  returnTo(place);
   if (request) sync(body.hubParts.get("request").el, request.parts);
   placePencil(parent ? undefined : session, chat);
   // Answer from the palette: the form's first choice takes focus once the form is there.
@@ -3099,15 +3111,25 @@ function pickedPrompt(chat) {
   if (chosen) return editablePrompt(chosen) ? chosen : undefined;
   return chat.items.findLast(editablePrompt);
 }
-/** A tap on a prompt chooses it. Selecting its words, or using what is inside it, does not. */
+/** Movement past this many pixels makes a press a drag. */
+const TAP_SLOP = 10;
+let promptPress;
+/**
+ * A tap on a prompt chooses it. Selecting its words, a drag, or using what is inside it, does not. The prompt is the one
+ * pressed: taking focus off the reply box can shrink the dock and move another place under the finger before release.
+ */
 function pickPrompt(event) {
-  const id = event.target.closest?.(".bubble") && !event.target.closest("a, button, summary, details") && event.target.closest(".turn").dataset.turn;
+  // A click without a pointer, as assistive technology sends, has no press.
+  const press = event.detail ? promptPress : event;
+  if (!press || Math.hypot(event.clientX - press.clientX, event.clientY - press.clientY) > TAP_SLOP) return;
+  const id = press.target.closest(".bubble") && !press.target.closest("a, button, summary, details") && press.target.closest(".turn").dataset.turn;
   if (!id || !state.chat || state.edit || !getSelection().isCollapsed) return;
   state.chat.pick = id;
   render(false);
 }
 /** One pencil for the page, moved to the chosen prompt, so a poll never rebuilds it under a press. */
 const pencil = h("button", { class: "pencil", type: "button", "aria-label": "Edit in new session", title: "Edit in new session",
+  onpointerdown: (event) => event.preventDefault(),
   onclick: () => { const item = state.chat && pickedPrompt(state.chat); if (item) startEdit(turnsBinding(), item.id); } }, glyphIcon(nerdIcons.tools.edit));
 function placePencil(session, chat) {
   const item = session && chat && !state.edit && forkUnavailable() === "" ? pickedPrompt(chat) : undefined;
@@ -3129,10 +3151,10 @@ function editStale(session, edit) {
     || Boolean(item && item.forkToken !== binding.forkToken) || Boolean(!item && chat?.revision !== undefined && !chat.before);
 }
 
-/** The first message under the band and its offset, so the same words can be put back there. */
+/** The first message whose words show under the band and its offset, so the same words can be put back there. */
 function readingPlace() {
   const line = readingLine();
-  const [key, part] = [...app.hubParts.get("body").el.hubParts].find(([name, { el }]) => name.startsWith("t:") && el.getBoundingClientRect().bottom > line) ?? [];
+  const [key, part] = [...app.hubParts.get("body").el.hubParts].find(([name, { el }]) => name.startsWith("t:") && (el.querySelector(".turn-body") ?? el).getBoundingClientRect().bottom > line) ?? [];
   return { key, top: part?.el.getBoundingClientRect().top, following: Boolean(state.chat?.following), hold: state.chat?.hold };
 }
 function returnTo(place) {
@@ -3250,25 +3272,62 @@ function sourceCurrent(bound) {
   return turnsCurrent(bound) && row && row.piSessionId === bound.piSessionId && row.instanceId === bound.instanceId
     && state.detail.data.session.instanceId === bound.instanceId && state.chat.branchId === bound.branchId;
 }
-/** A late answer can move the reader only from this view and this exact edit and attempt. */
-function readerStays(edit) {
+/**
+ * A late answer can move the reader only from this exact conversation, with nothing opened over it since. The list caps
+ * Archived and Backlog, so a missing row is allowed; a listed one must still name the conversation shown.
+ */
+function viewStays(bound) {
   const view = viewGeneration;
   const hash = location.hash;
+  const answer = () => document.activeElement?.closest?.("[data-answer]");
+  const from = answer();
+  return () => {
+    const row = rows().find((session) => session.id === route());
+    return viewGeneration === view && location.hash === hash && turnsCurrent(bound) && (!row || row.piSessionId === bound.piSessionId)
+      && !settings.open && !inSheetEntry() && !state.models && !state.subs && (!answer() || answer() === from);
+  };
+}
+/** The same, and still on this exact edit and attempt. */
+function readerStays(edit) {
   const bound = turnsBinding();
+  const stays = viewStays(bound);
   const shown = state.edit;
   const { binding, attempt } = edit;
   const key = `${binding.managedId}:${binding.piSessionId}`;
-  return () => viewGeneration === view && location.hash === hash && state.edit === shown && state.edits.get(key) === edit && edit.attempt === attempt
-    && sourceCurrent(bound) && !settings.open && !inSheetEntry() && !state.models && !state.subs && !document.activeElement?.closest?.("[data-answer]");
+  return () => stays() && state.edit === shown && state.edits.get(key) === edit && edit.attempt === attempt && sourceCurrent(bound);
 }
-/** Open a fork only as the exact conversation it was made with; a replacement, or one not listed yet, is not opened. */
-async function openFork(forkId, forkPiSessionId, stays) {
+/** Open a fork only as the exact conversation it was made with; a replacement, or one not listed yet, is not opened. `from`: the transcript its card must still link back to. */
+async function openFork(forkId, forkPiSessionId, stays, from) {
   let data;
   try { data = await getJson(`/api/sessions/${forkId}?expectedPi=${encodeURIComponent(forkPiSessionId)}`); } catch { return false; }
   const row = rows().find((session) => session.id === forkId);
   if (data?.session?.id !== forkId || data.session.piSessionId !== forkPiSessionId || (row && row.piSessionId !== forkPiSessionId) || !stays()) return false;
+  if (from && ![data.card.forkOf, ...data.card.forks ?? []].some((end) => end?.id === from.chat.id && end.piSessionId === from.piSessionId)) return false;
   openSession(forkId, data);
   return true;
+}
+
+const FORK_CHANGED = "Fork changed or is no longer available";
+/** The open session's forks, oldest first; `entryId` keeps those made from one prompt. */
+const forksOf = (entryId) => (state.detail?.data?.card?.forks ?? []).filter((fork) => entryId === undefined || fork.entryId === entryId);
+let linkToken = 0;
+/** Open one end of a fork link as its exact conversation, from the conversation `bound` it was shown on. */
+async function followLink(link, bound) {
+  // A closing sheet's step back would otherwise cancel the read's guard.
+  if (afterSheet(() => void followLink(link, bound))) return;
+  const token = linkToken += 1;
+  const here = viewStays(bound);
+  // A newer choice wins over one still being read.
+  const stays = () => token === linkToken && here();
+  // Said only to a reader still on this session.
+  if (!stays()) { if (bound && viewKey() === bound.key) showStatus(FORK_CHANGED); return; }
+  if (!await openFork(link.id, link.piSessionId, stays, bound) && stays()) showStatus(FORK_CHANGED);
+}
+/** One fork opens at once; several are chosen in the palette. */
+function goToFork(bound, entryId) {
+  const forks = forksOf(entryId);
+  if (forks.length === 1) void followLink(forks[0], bound);
+  else if (bound) openPalette({ step: "forks", turns: bound, prompt: entryId });
 }
 
 /** Send the edit once, as a new session. Only the engine's own "accepted" counts; anything unclear is kept to check. */
@@ -3387,7 +3446,9 @@ function editComposer(id, edit) {
       if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); pauseEdit(); return; }
       if (event.key !== "Enter" || !(event.metaKey || event.ctrlKey) || event.altKey) return;
       event.preventDefault();
-      if (!event.repeat) send();
+      if (event.repeat) return;
+      if (edit.checking) showStatus("Checking the message · Try again in a moment");
+      else send();
     } });
   const notes = h("div", { class: "edit-notes", role: "status" });
   const copy = h("button", { class: "btn", type: "button", onclick: () => copyEdit(edit) }, "Copy edit");
@@ -3904,6 +3965,12 @@ function cardBody(live, card, memo, showSubs, details, { request, thinking, quie
     rail.length ? h("span", { class: "where-rail" }, rail.map((part) => h("span", { class: "where-part" }, part))) : undefined,
     place && h("span", { class: "where-place muted" }, place))));
   if (!rail.length && place) hubOwned.add(extra.at(-1));
+  // The exact original of a fork. A preview has no bound conversation to leave from, so there it is only named.
+  if (card.forkOf) {
+    extra.push(field("From", preview ? card.forkOf.title
+      : h("button", { class: "link-btn from-link", type: "button", title: `Go to ${card.forkOf.title}`, onclick: () => void followLink(card.forkOf, turnsBinding()) }, card.forkOf.title)));
+    hubOwned.add(extra.at(-1));
+  }
   if (card.list && !run) {
     const list = card.list;
     // Without a producer count, only a complete, nonempty window can speak for the list.
@@ -3993,7 +4060,7 @@ const TEXT_STEPS = {
   fork: { label: "Fork into group", value: (shown) => shown.group, submit: "Fork" },
   "fork-compact": { label: "Fork and compact into group", value: (shown) => shown.group, submit: "Fork and compact" },
 };
-const STEP_HEADINGS = { turns: "Jump to turn", "fork-message": "Fork from message", later: "Later", archive: "Archive as", restart: "Restart", delete: "Delete", rename: "Rename", group: "Move group", fork: "Fork", "fork-compact": "Fork and compact" };
+const STEP_HEADINGS = { forks: "Forks", turns: "Jump to turn", "fork-message": "Fork from message", later: "Later", archive: "Archive as", restart: "Restart", delete: "Delete", rename: "Rename", group: "Move group", fork: "Fork", "fork-compact": "Fork and compact" };
 /** Steps whose list owns single keys: each choice's key picks it. */
 const KEYED_STEPS = new Set(["archive", "later"]);
 const OUTCOMES = [["done", "Done", "d"], ["abandoned", "Abandoned", "x"], [undefined, "Archive only", "a"]];
@@ -4107,16 +4174,17 @@ const pageKeysAct = (el) => !(el instanceof HTMLElement) || !(el.closest("[data-
  * The dashboard's `:` palette: the open session's actions, then Go, Filter and, once text is typed, Sessions. It lives
  * in the one sheet, so it replaces any open sheet or popover. `step` opens at one of `ACTION_STEPS`' steps.
  */
-function openPalette({ step, actions, shown } = {}) {
+function openPalette({ step, actions, shown, turns, prompt } = {}) {
   if (state.models) closeModels();
   if (state.subs) closeSubs();
   const passive = paneRequest();
   const row = openRow() ?? (passive?.evidence ? passive : undefined);
   // A step keeps the target its caller captured, never one read again from the route.
-  const entry = { shown: shown ?? (row && shownTarget(row)), passive: Boolean(passive), actions, error: undefined, text: "", at: 0, step: undefined, reason: undefined, opener: focusKeyOf(document.activeElement) };
+  const entry = { shown: shown ?? (row && shownTarget(row)), passive: Boolean(passive), actions, error: undefined, text: "", at: 0, step: undefined, reason: undefined, turns, prompt, opener: focusKeyOf(document.activeElement) };
   state.palette = entry;
   openSheet(PALETTE, () => paletteShell(entry));
-  if (step && entry.shown) enterStep(entry, step);
+  // The forks belong to the transcript, which may be of a session past the list's cap.
+  if (step && (entry.shown || turns)) enterStep(entry, step);
   else { renderPalette(); entry.input.focus(); }
   if (entry.shown && !actions) fetchActions(entry);
 }
@@ -4146,7 +4214,7 @@ function paletteShell(entry) {
   const input = h("input", { class: "pal-input", type: "text", autocomplete: "off", spellcheck: false, enterKeyHint: "go", role: "combobox", "aria-expanded": "true",
     "aria-controls": "pal-list", "aria-label": "Find a session, action or filter", placeholder: "Session, action or filter",
     // In Jump to turn, typed text picks the first matching prompt; Earlier and Latest stay in the list.
-    oninput: (event) => { entry.text = event.target.value; entry.at = PROMPT_STEPS.has(entry.step) && entry.text.trim() ? -1 : 0; entry.reason = undefined; renderPalette(); },
+    oninput: (event) => { if (!PROMPT_STEPS.has(entry.step)) entry.items = undefined; entry.text = event.target.value; entry.at = PROMPT_STEPS.has(entry.step) && entry.text.trim() ? -1 : 0; entry.reason = undefined; renderPalette(); },
     onkeydown: (event) => paletteKeys(event, entry) });
   Object.assign(entry, { input, chips, list, foot });
   // Touch has no Esc: a Close key at the field's end.
@@ -4195,6 +4263,7 @@ function paletteKeys(event, entry) {
 function enterStep(entry, step) {
   entry.step = step;
   entry.at = 0;
+  entry.items = undefined;
   entry.text = "";
   entry.input.value = "";
   entry.reason = undefined;
@@ -4218,7 +4287,7 @@ function openTurns(entry, step = "turns") {
 }
 
 function leaveStep(entry) {
-  Object.assign(entry, { step: undefined, stepBody: undefined, stepFocus: undefined, turns: undefined, at: 0, reason: undefined });
+  Object.assign(entry, { step: undefined, stepBody: undefined, stepFocus: undefined, turns: undefined, prompt: undefined, items: undefined, at: 0, reason: undefined });
   entry.field.hidden = false;
   renderPalette();
   entry.input.focus();
@@ -4345,6 +4414,11 @@ function paletteItems(entry) {
     } }));
   }
   if (PROMPT_STEPS.has(entry.step)) return turnItems(entry, hit);
+  if (entry.step === "forks") {
+    const bound = entry.turns;
+    return !turnsCurrent(bound) ? [] : forksOf(entry.prompt).map((fork) => ({ group: "step", id: `fork:${fork.id}:${fork.piSessionId}`, label: fork.title, hint: fork.title, session: fork,
+      detail: `${STATUS_WORDS[fork.status] ?? fork.status} · ${timeLabel(fork.at)}`, run: () => { closePalette(); void followLink(fork, bound); } })).filter((item) => hit(item.label, item.detail));
+  }
   if (entry.step === "restart") {
     const shown = entry.shown;
     // Restarting a working session ends its turn: these two rows are the confirmation.
@@ -4378,6 +4452,14 @@ function paletteItems(entry) {
     go.unshift(...[{ group: "go", id: "go:turns", label: "Jump to turn…", run: () => openTurns(entry) },
       ...unavailable === undefined ? [] : [{ group: "go", id: "go:fork-message", label: "Fork from message…", reason: unavailable || undefined, run: () => openTurns(entry, "fork-message") }]].filter((item) => hit(item.label)));
   }
+  const bound = turnsBinding();
+  const original = bound && state.detail.data.card?.forkOf;
+  const forks = bound ? forksOf() : [];
+  go.unshift(...[
+    original && { group: "go", id: `go:original:${original.id}:${original.piSessionId}`, label: "Go to original", detail: original.title, run: () => { closePalette(); void followLink(original, bound); } },
+    forks.length > 0 && { group: "go", id: `go:fork:${forks.map((fork) => `${fork.id}:${fork.piSessionId}`)}`, label: forks.length === 1 ? "Go to fork" : "Go to fork…", detail: forks.length === 1 ? forks[0].title : `${forks.length} forks`,
+      run: () => { if (forks.length > 1) { entry.turns = bound; enterStep(entry, "forks"); } else { closePalette(); void followLink(forks[0], bound); } } },
+  ].filter((item) => item && hit(item.label, item.detail)));
   const filters = [
     ...FILTER_STATUSES.map((value) => ({ kind: "status", value })), ...FILTER_LIFECYCLES.map((value) => ({ kind: "lifecycle", value })),
     ...groupNames().map((value) => ({ kind: "group", value })),
@@ -4396,6 +4478,7 @@ function paletteItems(entry) {
     entry.text = "";
     entry.input.value = "";
     entry.at = 0;
+    entry.items = undefined;
     renderPalette();
   } });
   const sessions = query ? rows().filter((row) => matches(row, query)).map((row) => ({
@@ -4413,7 +4496,7 @@ function renderPalette() {
   const row = entry.shown && rows().find((item) => item.id === entry.shown.id);
   if (entry.shown && (!row || !sameShown(shownTarget(row), entry.shown))) {
     const inStep = Boolean(entry.stepFocus);
-    Object.assign(entry, { step: undefined, stepBody: undefined, stepFocus: undefined, actions: undefined, shown: row && shownTarget(row) });
+    Object.assign(entry, { step: undefined, stepBody: undefined, stepFocus: undefined, turns: undefined, prompt: undefined, items: undefined, actions: undefined, shown: row && shownTarget(row) });
     entry.field.hidden = false;
     if (inStep) entry.input.focus();
     if (row) fetchActions(entry);
@@ -4435,11 +4518,19 @@ function renderPalette() {
   }
   // Jump to turn keeps its pick by prompt, as earlier prompts arrive above it.
   const picked = PROMPT_STEPS.has(entry.step) && entry.at >= 0 ? entry.items?.[entry.at]?.id : undefined;
+  // A fork link stays picked by its exact ends.
+  const selected = entry.items?.[entry.at]?.id;
+  const chosen = /^(?:fork|go:fork|go:original):/u.test(selected) ? selected : undefined;
+  const lost = Boolean(entry.items) && entry.at < 0 && !PROMPT_STEPS.has(entry.step);
   const items = paletteItems(entry);
   entry.items = items;
   const kept = picked ? items.findIndex((item) => item.id === picked) : entry.at < 0 ? Math.max(0, items.findIndex((item) => item.turn)) : -1;
   if (kept >= 0) entry.at = kept;
   entry.at = Math.max(0, Math.min(entry.at, items.length - 1));
+  // One that is gone leaves nothing picked: Enter never takes its neighbour or its replacement.
+  if (chosen) entry.at = items.findIndex((item) => item.id === chosen);
+  else if (lost) entry.at = -1;
+  if (chosen && entry.at < 0 && !entry.step) entry.reason = FORK_CHANGED;
   const key = JSON.stringify([items.map((item) => [item.id, item.label, item.detail, item.key, item.reason, item.on, item.hint, item.lead]), turnsCurrent(entry.turns), entry.at, entry.shown?.title, Boolean(entry.actions), entry.error, entry.step, state.filters.map(filterLabel)]);
   if (entry.key !== key) {
     entry.key = key;
@@ -4454,7 +4545,7 @@ function renderPalette() {
     items.forEach((item, index) => {
       if (item.group !== group) { group = item.group; nodes.push(heading(headings[group])); }
       const row = item.session;
-      nodes.push(h("button", { class: `pal-item${item.reason ? " off" : ""}${item.danger ? " danger" : ""}`, type: "button", role: "option", id: `pal-${index}`, tabIndex: -1, title: item.hint,
+      nodes.push(h("button", { class: `pal-item${entry.step === "forks" ? " fork" : ""}${item.reason ? " off" : ""}${item.danger ? " danger" : ""}`, type: "button", role: "option", id: `pal-${index}`, tabIndex: -1, title: item.hint,
         "aria-selected": String(index === entry.at), "aria-disabled": item.reason ? "true" : undefined,
         "aria-label": KEYED_STEPS.has(entry.step) ? item.label : undefined, "aria-keyshortcuts": KEYED_STEPS.has(entry.step) ? item.key : undefined,
         // A press keeps the caret in the field, so the phone's keyboard stays up.
@@ -4464,7 +4555,7 @@ function renderPalette() {
           row.attention ? KIND_GLYPHS[row.attention.kind] : STATUS_GLYPHS[row.status]),
         item.turn && h("span", { class: "pal-lead" }, item.lead ?? ""),
         h("span", { class: item.turn ? "pal-label pal-prompt" : "pal-label" }, item.label),
-        item.detail && h("span", { class: item.group === "go" ? "pal-detail request" : "pal-detail" }, item.detail),
+        item.detail && h("span", { class: item.id === "go:next" ? "pal-detail request" : "pal-detail" }, item.detail),
         item.on && h("span", { class: "pal-on" }, nerd.ready, h("span", { class: "sr" }, " applied")),
         item.reason ? h("span", { class: "pal-why" }, item.reason) : item.key && h("kbd", { class: "pal-key" }, item.key)));
     });
@@ -4473,11 +4564,12 @@ function renderPalette() {
     const prompts = PROMPT_STEPS.has(entry.step);
     if (prompts && !turnsCurrent(entry.turns)) nodes.push(h("p", { class: "pal-note notice" }, `Conversation changed · Open ${STEP_HEADINGS[entry.step]} again`));
     else if (prompts && !items.some((item) => item.turn)) nodes.splice(items.length ? 1 : 0, 0, h("p", { class: "pal-note notice" }, entry.text.trim() ? "No matching prompts loaded" : entry.step === "turns" ? "No prompts loaded" : "No editable messages loaded"));
+    else if (entry.step === "forks" && (entry.at < 0 || !items.length)) nodes.push(h("p", { class: "pal-note notice" }, !items.length && entry.text.trim() ? "No matches" : FORK_CHANGED));
     else if (!items.length && (entry.actions || !entry.shown || entry.text.trim())) nodes.push(h("p", { class: "pal-note notice" }, "No matches"));
     entry.list.replaceChildren(...nodes);
     entry.list.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: "nearest" });
   }
-  entry.input.setAttribute("aria-activedescendant", items.length ? `pal-${entry.at}` : "");
+  entry.input.setAttribute("aria-activedescendant", items[entry.at] ? `pal-${entry.at}` : "");
   entry.list.setAttribute("aria-activedescendant", KEYED_STEPS.has(entry.step) && items.length ? `pal-${entry.at}` : "");
   const foot = entry.reason ?? (desk.matches ? "↑↓ Move · Enter Run · Esc Close" : "");
   if (entry.foot.textContent !== foot) entry.foot.textContent = foot;
