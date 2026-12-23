@@ -47,6 +47,16 @@ docs/history/             archived feature notes; useful context, not current pr
 - Pooled MCP uses a Unix socket at `<global-state>/pool/pool.sock`; run `pi-hub mcp-pool` explicitly when pooled servers are enabled.
 - Inside-tmux switch return state lives under `return-key/` while the temporary `Ctrl+Q` binding is active; `Alt+Q` remains available to Pi for message editing. `pi-hub doctor` reports active/stale return state.
 
+## Historical forks
+
+`createHistoricalFork()` in `src/app/session-lifecycle.ts` starts an independent session from the active history **before** a selected prompt. Both sessions use the same project files, even with separate multi-repo workspace directories. This is not a Git checkout, a subagent or a whole-conversation `--fork`.
+
+Only the source Pi extension (`src/extension/historical-fork.ts`) exports history. It uses the live branch, not the displayed transcript, and writes a new file without rewriting the source. Tracking in the copied history matters even if the current card shows no ticket. Unlike Fork and compact, the copy must be safe to resume **before its first launch**. If the copied history contains tracking entries, Hub verifies the detached Rules reset before saving. It does not compact the copy.
+
+Publishing the verified file is the save boundary. A pending registry row is a reservation, not permission to start Pi. Resume reconciles it under the same lock as publication and checks the saved file's identity, not just its path. Pi can start a fresh conversation at an empty path. A launch failure after publication leaves the fork for recovery. The origin contains IDs only; `historicalForkSource()` resolves it only while both Pi conversations still match.
+
+Use one submission ID per deliberate edit, not per network request. Keep the draft unless `accepted` confirms Pi recorded the exact text in the fork. That does not confirm model delivery. On `saved-not-sent`, open the running fork or use Resume to reconcile a pending reservation. If Resume cannot verify publication, keep the draft and stop. On `unconfirmed`, inspect the fork before resending. Never retry automatically or fall back to Reply on the source.
+
 ## Build and test
 
 ```bash

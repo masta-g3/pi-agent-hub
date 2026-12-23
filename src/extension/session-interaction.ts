@@ -4,8 +4,9 @@ import { createServer, type Socket } from "node:net";
 import { dirname } from "node:path";
 import { isErrno, isObject } from "../core/atomic-json.js";
 import { effectiveDashboardShortcuts } from "../core/config.js";
+import { supportsHistoricalFork, forkPublisher, type ForkSdk, type Source } from "./historical-fork.js";
 import { conversationText, conversationToken, lastAssistantText, questionCallArguments, readConversation } from "../core/conversation.js";
-import { LAST_MESSAGE_CHARS, SKILL_DESCRIPTION_CHARS, SKILL_LIST_MAX, SKILL_NAME, OPTION_PREVIEW_BYTE_CAP, INTERACTION_BYTE_CAP, INTERACTION_TIMEOUT_MS, DELIVERY_UNCONFIRMED, IMAGE_FRAME_CAP, IMAGE_FRAME_PREFIX, IMAGES_UNAVAILABLE, interactionSocketPath, probeSocket, isWriteRequest, parseInteractionRequest, parsePendingQuestions, sameInteractionTarget, sessionModels, thinkingLevels, type InteractionRequest, type InteractionResponse, type InteractionResult, type InteractionTarget, type PendingQuestion, type PiModelInfo, type SessionInteractionState, type SessionSkill, type ThinkingLevelName } from "../core/session-interaction.js";
+import { LAST_MESSAGE_CHARS, SKILL_DESCRIPTION_CHARS, SKILL_LIST_MAX, SKILL_NAME, OPTION_PREVIEW_BYTE_CAP, INTERACTION_BYTE_CAP, INTERACTION_TIMEOUT_MS, DELIVERY_UNCONFIRMED, IMAGE_FRAME_CAP, IMAGE_FRAME_PREFIX, IMAGES_UNAVAILABLE, interactionSocketPath, probeSocket, isWriteRequest, parseInteractionRequest, parsePendingQuestions, sameInteractionTarget, sessionModels, thinkingLevels, type ForkDelivery, type InteractionRequest, type InteractionResponse, type InteractionResult, type InteractionTarget, type PendingQuestion, type PiModelInfo, type SessionInteractionState, type SessionSkill, type ThinkingLevelName } from "../core/session-interaction.js";
 
 function boundedPreview(source: string, bytes: number): string | undefined {
   if (bytes < 2) return;
@@ -26,6 +27,10 @@ export interface InteractionAdapter {
   managedId: string; piSessionId: string; env?: NodeJS.ProcessEnv;
   /** The session's working directory, so a tool line names a path inside it relative to it. */
   cwd?: string;
+  forkVersion?: string;
+  forkManager?: Source;
+  forkSdk?: ForkSdk;
+  deliverFork?(token: string, text: string): Promise<ForkDelivery>;
   events: { on(name: string, fn: (data: unknown) => void): () => void; emit(name: string, data: unknown): void };
   getPiSessionId(): string | undefined;
   getBranch(): readonly unknown[];
@@ -119,6 +124,7 @@ export async function startSessionInteraction(adapter: InteractionAdapter) {
   const cancellations = new Set<() => void>();
   const receipts = new Map<string, { fingerprint: string; promise: Promise<InteractionResponse>; complete: boolean }>();
   const check = () => { if (!active || adapter.getPiSessionId() !== target.piSessionId) throw new Error("Session interaction unavailable"); };
+  const publisher = forkPublisher(adapter, () => { check(); return branchId; });
   function submitAnswer(toolCallId: string, answers: Extract<InteractionRequest, { kind: "submit-answer" }>["answers"]): Promise<Record<string, unknown> | undefined> {
     check();
     return new Promise((resolve, reject) => {
@@ -185,11 +191,22 @@ export async function startSessionInteraction(adapter: InteractionAdapter) {
       if (request.thinking) adapter.setThinkingLevel(request.thinking);
       return { accepted: true };
     }
+    const forks = !adapter.readOnly && supportsHistoricalFork(adapter.forkVersion ?? "");
+    if (request.kind === "check-fork") { publisher.select(request); return { accepted: true }; }
+    if (request.kind === "deliver-fork") {
+      if (!forks) return { delivery: "unsupported" };
+      if (!adapter.deliverFork || disabled(pendingQuestions()) || adapter.getEditorText()) return { delivery: "saved-not-sent" };
+      const delivery = await adapter.deliverFork(request.token, request.text);
+      checkRequest();
+      return { delivery };
+    }
+    if (request.kind === "prepare-fork") return publisher.prepare(request);
+    if (request.kind === "publish-fork") { await publisher.publish(request.handle); return { accepted: true }; }
     if (request.kind === "read") {
       if (request.branchId !== undefined && request.branchId !== branchId) throw new Error("Conversation branch changed");
       const branch = [...adapter.getBranch()];
       checkRequest();
-      const page = readConversation(branch, { branchId: generation, before: request.before, limit: request.limit, ...(request.tools ? { tools: true, cwd: adapter.cwd } : {}) });
+      const page = readConversation(branch, { forks, branchId: generation, before: request.before, limit: request.limit, ...(request.tools ? { tools: true, cwd: adapter.cwd } : {}) });
       // The reader already holds this newest page: answer without the items, so nothing large is serialised.
       if (request.since === conversationToken(page)) return { branchId: page.branchId, revision: page.revision, unchanged: true };
       return page;
@@ -358,7 +375,9 @@ export async function startSessionInteraction(adapter: InteractionAdapter) {
         return;
       }
       if (!sameInteractionTarget(request, target)) {
-        send({ version: 1, id: request.id, managedId: request.managedId, piSessionId: request.piSessionId, instanceId: request.instanceId, ok: false, error: "Session interaction unavailable" });
+        const original = { version: 1 as const, id: request.id, managedId: request.managedId, piSessionId: request.piSessionId, instanceId: request.instanceId };
+        if (request.kind === "deliver-fork") send({ ...original, ok: true, result: { delivery: "saved-not-sent" } });
+        else send({ ...original, ok: false, error: "Session interaction unavailable" });
         return;
       }
       const write = isWriteRequest(request);
@@ -401,11 +420,12 @@ export async function startSessionInteraction(adapter: InteractionAdapter) {
   }
   return {
     target,
-    branchChanged() { branchId = randomUUID(); questionnaires.clear(); unsupported.clear(); for (const cancel of cancellations) cancel(); },
+    branchChanged() { branchId = randomUUID(); publisher.clear(); questionnaires.clear(); unsupported.clear(); for (const cancel of cancellations) cancel(); },
     lifecycleChanged() { dispatching = false; },
     async close() {
       if (!active) return;
       active = false;
+      publisher.clear();
       for (const off of unsubscribe) off();
       for (const cancel of cancellations) cancel();
       for (const client of clients) client.destroy();
