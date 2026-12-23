@@ -12195,7 +12195,8 @@ for (const [name, viewport] of [["phone", VIEWPORT], ["desktop", { width: 1440, 
     await forkMark(p).click();
     await p.waitForURL(/#\/s\/a$/u);
     await bubble(p, "Prompt of a").waitFor();
-    if (name === "phone") await openCardOf(p, "Fork a");
+    // The summary opens on demand at every width (007), so the desktop opens it too.
+    await openCardOf(p, "Fork a");
     await p.locator(".card-field", { hasText: "From" }).getByRole("button", { name: "Storage" }).click();
     await p.waitForURL(/#\/s\/src$/u);
     await forkMark(p).waitFor();
@@ -12384,7 +12385,7 @@ check("Fork links: a conversation replaced elsewhere is refused by the page itse
     world.opens = [];
     if (by === "before the poll") {
       // The list already names the new conversation, while the open view's own read is still out.
-      await p.getByRole("button", { name: "Fork a: subagents" }).click();
+      await p.getByRole("button", { name: "Fork a: helpers" }).click();
       const gate = Promise.withResolvers();
       await p.route(/\/api\/sessions\/a\?.*expectedPi/u, async (route) => { await gate.promise; await route.continue(); });
       change(() => { replaceSession("a"); world.sessions = world.sessions.map((row) => row.id === "a" ? { ...row, title: "Fork a again" } : row); });
@@ -12409,7 +12410,7 @@ check("Fork links: a conversation replaced elsewhere is refused by the page itse
       await p.locator(".row-main", { hasText: "Fork a" }).click();
       await p.locator(".conversation-key").click();
     } else {
-      await p.getByRole("button", { name: "Fork a: subagents" }).click();
+      await p.getByRole("button", { name: "Fork a: helpers" }).click();
       await p.locator(".micro.more").click();
     }
     await bubble(p, "Said after the restart").waitFor();
