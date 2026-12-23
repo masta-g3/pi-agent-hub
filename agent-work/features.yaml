@@ -3069,6 +3069,7 @@
   - web-polish-005
   references:
   - agent-work/plans/web-polish-000.md
+  plan_file: agent-work/plans/web-polish-001.md
 - id: web-polish-002
   status: pending
   title: Flow study
