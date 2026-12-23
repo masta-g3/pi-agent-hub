@@ -1,5 +1,7 @@
 // From a built checkout: node agent-work/tickets/web-polish-011/measure.mjs > /tmp/calls.csv
-// stdout: per-call evidence. stderr: totals and CPU samples (one warm-up, five timed passes, rotating order).
+// stdout: per-call evidence. stderr: totals and CPU samples (one warm-up, five timed passes).
+// Measures the shipped build as is (web-polish-014): only the two cost probes are patched in, and the web overview is
+// drawn through the page's own preview path. Compare with the recorded `today` and `recent` rows in samples.csv.
 import assert from 'node:assert/strict';
 import { mock } from 'node:test';
 import { EventEmitter } from 'node:events';
@@ -19,7 +21,7 @@ const scripts = {
     [4100, 1300], [4100, 200], [6500, 80], [6700, 120], [7100, 2600, 'Finishing'], [9900, 90]],
 };
 const median = values => values.length ? values.toSorted((a,b) => a-b)[Math.floor((values.length-1)/2)] : null;
-const designs = ['today', 'recent', 'tail'];
+const designs = ['shipped'];
 
 async function patch(dir, file, from, to) {
   const path = join(dir, file);
@@ -28,41 +30,17 @@ async function patch(dir, file, from, to) {
   await writeFile(path, text.replace(from, () => to));
 }
 
-async function prepare(dir, design) {
+async function prepare(dir) {
   await cp(join(root, 'dist/src'), dir, { recursive: true });
   await cp(join(root, 'web/app.js'), join(dir, 'app.js'));
   // Observe completion of real atomic writes before advancing the clock. Same probe on all builds.
   await patch(dir, 'extension/index.js', 'let heartbeatWrite = Promise.resolve();',
     'let heartbeatWrite = Promise.resolve(); dependencies.drain = () => heartbeatWrite;');
   await patch(dir, 'extension/index.js', 'await write;', 'await write; await dependencies.written(file);');
-  const socket = 'socket.on("connect", () => socket.write(frame));';
+  const socket = 'socket.on("connect", () => { dispatched = true; socket.write(frame); });';
   await patch(dir, 'core/session-interaction.js', socket, `${socket}
     requestSessionInteraction.cost.bridgeBytes += Buffer.byteLength(frame);
     socket.on('data', data => { requestSessionInteraction.cost.bridgeBytes += data.length; });`);
-  if (design === 'recent') {
-    // Reuse the three Log entries from detail; move the same three up on the terminal card.
-    const page = await readFile(join(dir, 'app.js'), 'utf8');
-    const fold = page.match(/if \(!preview && card\.log\.length\) fields\.push[\s\S]*?\);\n/)[0];
-    await patch(dir, 'app.js', fold, 'if (!preview && card.log.length) fields.push(field("Recent", cardLog(card.log)));\n');
-    await patch(dir, 'tui/layout.js', 'const recent = (session.activity?.recent ?? []).map',
-      'const recent = (session.activity?.recent ?? []).slice(3).map');
-    const now = 'lines.push(...fieldLines("NOW", styles.live, now, [2]));';
-    await patch(dir, 'tui/layout.js', now, `${now}
-      const finished = (session.activity?.recent ?? []).slice(0,3).map(a => actionRow(a, options.now, valueWidth, styles, styles.muted));
-      lines.push(...fieldLines("RECENT", styles.muted, finished, [3]));`);
-    // A row already falls back to the last finished call. Name it honestly, and try the same in a closed turn.
-    await patch(dir, 'app.js', 'const [word, tone] = line ? LINE_WORDS[line.kind] : [];',
-      'const [word, tone] = line?.kind === "now" && !session.work?.tool ? ["Last"] : line ? LINE_WORDS[line.kind] : [];');
-    await patch(dir, 'web/inbox.js', 'const action = row.activity?.current;',
-      'const action = row.activity?.current; const last = !action && row.activity?.recent?.[0];');
-    const calls = '...(row.activity?.calls ? { calls: row.activity.calls } : {}),';
-    await patch(dir, 'web/inbox.js', calls, `${calls} ...(last ? { last: [last.tool,last.detail].filter(Boolean).join(' ') } : {}),`);
-    await patch(dir, 'app.js', 'work.tool ?? "Thinking"', 'work.tool ?? (work.last ? "Last: " + work.last : "Thinking")');
-  }
-  if (design === 'tail') {
-    await patch(dir, 'core/conversation.js', '            continue;\n        }\n        const tool = actionTool(call.name);',
-      '            target.tools.shift();\n        }\n        const tool = actionTool(call.name);');
-  }
   const load = path => import(join(dir, path + '.js'));
   return { extension: (await load('extension/index')).default, ...await load('app/controller'), ...await load('core/registry'),
     ...await load('app/session-interaction'), ...await load('core/session-interaction'), ...await load('core/transcript'), ...await load('web/server'),
@@ -79,6 +57,7 @@ function pageText(app) {
     ${between('const LINE_WORDS =', '\n};') + '\n};'}
     ${between('const lineWord =', '\n')}
     ${between('const plural =', '\n')}
+    ${between('const RECENT_CALLS =', '\n')}
     ${functions}
     ${between('const TURN_LINES =', '\n')}
     return {cardBody, statusRow, turnLines, activityLine, toolRun, TURN_LINES};`)((tag, attrs, ...children) => children.flat(Infinity).filter(Boolean).join(' '));
@@ -128,13 +107,14 @@ function webReader(hub, controller, cost) {
     },
     read() {
       const page = hub.page;
-      const overview = log => page.cardBody(row, card, { log }, null, null, { thinking: row.work && !card.now });
+      // The overview as the page's preview draws it at rest: its fields, not Details. `older` opens Older calls.
+      const overview = older => page.cardBody(row, card, { older }, undefined, null, { preview: { extra: [], handoff: false }, thinking: Boolean(row.work && !card.now), quiet: false });
       const header = row.work ? page.activityLine(row.work) : '';
       // Open from the first poll, when the complete run fits, and follow all later lines.
       const lines = page.turnLines(chat.items.filter(item => item.interim));
       if (lines.length && !opened) { assert(lines.length <= page.TURN_LINES && row.work); opened = true; }
       const list = page.toolRun(lines.filter(line => !line.note));
-      return { overview: overview(false), logOpen: overview(true), row: page.statusRow(row, false),
+      return { overview: overview(false), olderOpen: overview(true), row: page.statusRow(row, false),
         conversation: header, expanded: [header, list], list };
     }, close: web.close,
   };
@@ -238,7 +218,7 @@ try {
   process.env.PI_AGENT_HUB_DIR = join(tmp, 'hub');
   await mkdir(process.env.PI_CODING_AGENT_DIR);
   const builds = {};
-  for (const design of designs) builds[design] = await prepare(join(copies, design), design);
+  for (const design of designs) builds[design] = await prepare(join(copies, design));
   const results = {}, times = {};
   for (let i = 0; i < 6; i++) for (let j = 0; j < designs.length; j++) {
     const design = designs[(i+j) % designs.length];
@@ -255,17 +235,6 @@ try {
       (times[design] ??= []).push(total);
     }
   }
-  for (const [name, baseline] of Object.entries(results.today)) {
-    const recent = results.recent[name], tail = results.tail[name];
-    assert.deepEqual(recent.seen.overview, baseline.seen.logOpen);
-    assert.deepEqual(recent.seen.card.first, baseline.seen.card.first);
-    assert.deepEqual(tail.seen.card, baseline.seen.card);
-    assert.deepEqual(tail.seen.row, baseline.seen.row);
-    if (name !== 'burst') assert.deepEqual(tail.seen.list, baseline.seen.list);
-    for (const run of [recent, tail]) for (const key of ['writes','heartbeatBytes','gets','bridge']) assert.equal(run.cost[key], baseline.cost[key]);
-  }
-  assert.deepEqual(results.today.burst.seen.list.final, Array.from({length: 30}, (_, i) => i+1));
-  assert.deepEqual(results.tail.burst.seen.list.final, Array.from({length: 30}, (_, i) => i+11));
   console.log('design,run,surface,made,named,beforeEnd,p50ms,afterTurn,missedIDs,retainedIDs,firstMsByCallID');
   for (const [design, runs] of Object.entries(results)) {
     const totals = {};

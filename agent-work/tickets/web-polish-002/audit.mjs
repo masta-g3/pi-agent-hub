@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import {existsSync,readFileSync} from 'node:fs';
 import {people} from './flows.mjs';
-import {promptLabel} from '../../../web/chat.js';
+import {promptLabel} from '../../../dist/src/core/prompt.js';
 process.chdir(import.meta.dirname);
 const ids=Object.keys(people);
 const data=file=>readFileSync(file,'utf8');

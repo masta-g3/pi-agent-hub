@@ -1,7 +1,7 @@
 // ./go A study. Exercise only the disposable web-check page. Visual treatments below are stills, not implementations.
 import assert from 'node:assert/strict';
 import {mkdirSync,writeFileSync} from 'node:fs';
-import {promptLabel} from '../../../web/chat.js';
+import {promptLabel} from '../../../dist/src/core/prompt.js';
 
 export async function study(f,seed) {
   const out='runs/study'; mkdirSync(out,{recursive:true});

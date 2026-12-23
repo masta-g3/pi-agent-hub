@@ -887,3 +887,46 @@ test("an earlier entry changed in place while the leaf stays is read, not answer
     assert.equal(after.items![0]!.text, "edited note");
   } finally { await f.close(); }
 });
+
+test("state carries your latest prompt on the live branch as one bounded line, before any reply and never a draft", async () => {
+  const at = "2026-12-23T10:00:00.000Z";
+  const message = (id: string, role: string, content: unknown) => ({ type: "message", id, timestamp: at, message: { role, content } });
+  const skill = '<skill name="review" location="/s/review/SKILL.md">\nSECRET skill body\n</skill>';
+  let branch: unknown[] = [message("u1", "user", "Older prompt"), message("a1", "assistant", [{ type: "text", text: "Older answer" }]),
+    message("u2", "user", [{ type: "text", text: `${skill}\n\nfocus on   tests` }])];
+  let draft = "a draft in the Pi editor";
+  const f = await fixture({ getBranch: () => branch, getEditorText: () => draft });
+  try {
+    const state = () => f.request({ kind: "state" }) as Promise<SessionInteractionState>;
+    // A fresh prompt before the agent's first reply: the prompt shows, the old answer does not.
+    let read = await state();
+    assert.equal(read.lastPrompt, "/review focus on tests");
+    assert.equal(read.lastMessage, undefined);
+    assert.equal(JSON.stringify(read).includes("SECRET"), false);
+    assert.equal(JSON.stringify(read).includes(draft), false);
+    // Tool results, shell output and extension messages are not prompts.
+    branch = [...branch, message("a2", "assistant", [{ type: "toolCall", id: "t1", name: "bash", arguments: { command: "ls" } }]),
+      message("r1", "toolResult", [{ type: "text", text: "output" }]), message("x1", "bashExecution", "npm test"), { type: "custom_message", id: "c1", content: "extension note" }];
+    assert.equal((await state()).lastPrompt, "/review focus on tests");
+    // Another branch is read whole: its own latest prompt, never the one it left.
+    f.server.branchChanged();
+    branch = [message("u1", "user", "Older prompt")];
+    assert.equal((await state()).lastPrompt, "Older prompt");
+    // Markup that cannot be read safely gives no line rather than an older prompt.
+    branch = [...branch, message("u3", "user", '<skill name="x" location="/s">\nSECRET never closed')];
+    read = await state();
+    assert.equal(read.lastPrompt, undefined);
+    assert.equal(JSON.stringify(read).includes("SECRET"), false);
+    branch = [];
+    draft = "";
+    assert.equal("lastPrompt" in await state(), false);
+    // Another session's state is refused, prompt and all.
+    await assert.rejects(requestSessionInteraction({ ...f.server.target, piSessionId: "other", version: 1, id: "wrong", kind: "state" }, f.env), /unavailable/i);
+  } finally { await f.close(); }
+});
+
+test("a subagent's read-only bridge sends no prompt line", async () => {
+  const branch = [{ type: "message", id: "u1", timestamp: "2026-12-23T10:00:00.000Z", message: { role: "user", content: "Parent task text" } }];
+  const f = await fixture({ getBranch: () => branch, readOnly: true });
+  try { assert.equal("lastPrompt" in (await f.request({ kind: "state" }) as SessionInteractionState), false); } finally { await f.close(); }
+});

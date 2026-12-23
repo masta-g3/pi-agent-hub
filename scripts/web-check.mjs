@@ -79,7 +79,7 @@ const QUESTION = { toolCallId: "call-1", params: { questions: [{ question: "Whic
 function reset(sessions) {
   world = {
     sessions, branches: new Map(), pending: new Map(), busy: new Set(), calls: [], opens: [], hold: undefined, fail: undefined, extraItems: [],
-    skills: [], noShortcuts: false, reads: [], usage: undefined, record: false, said: new Map(), modelError: undefined, bridges: new Map(),
+    skills: [], noShortcuts: false, reads: [], usage: undefined, record: false, said: new Map(), prompts: new Map(), modelError: undefined, bridges: new Map(),
     models: [
       { provider: "anthropic", id: "claude-opus-4-5", name: "Claude Opus 4.5", levels: ["off", "minimal", "low", "medium", "high", "xhigh"] },
       { provider: "anthropic", id: "claude-sonnet-5", levels: ["off", "low", "medium", "high"] },
@@ -143,7 +143,8 @@ web = createWebServer({
   async loadState(target) {
     if (world.stateError) throw new Error(world.stateError);
     return { answerChannel: "rpiv-events", questionProtocol: true, pending: world.pending.get(target.managedId) ?? [], messageDelivery: world.busy.has(target.managedId) ? "busy" : "idle", skills: world.skills, ...(world.imageInput ? { imageInput: true } : {}),
-      ...(world.said.has(target.managedId) ? { lastMessage: world.said.get(target.managedId) } : {}) };
+      ...(world.said.has(target.managedId) ? { lastMessage: world.said.get(target.managedId) } : {}),
+      ...(world.prompts.has(target.managedId) ? { lastPrompt: world.prompts.get(target.managedId) } : {}) };
   },
   async loadConversation(target, options = {}) {
     world.openReads += 1;
@@ -820,7 +821,7 @@ check("workspace preview keeps selection across 899/900 but leaves a replaced co
   const body = page.locator(".preview-body");
   await body.getByText(/edit.*config\/models\.py/iu).waitFor();
   assert.doesNotMatch(await body.innerText(), /Earlier handoff/u);
-  await body.locator(".log-key").click();
+  // The finished call shows under Recent, with no key to open first.
   await body.getByText(/notes\.md/u).waitFor();
   await reply(page).fill("check this");
   for (const width of [900, 899, 900]) {
@@ -1171,16 +1172,13 @@ check("preview consolidates run tickets and keeps message, log and details indep
   assert.equal(text.split("Baseline gallery").length, 2);
   assert.match(text, /District portraits\s*Queued/);
   assert.doesNotMatch(text, /Planning complete|agent wait|TIX|result.md|Waiting on the gallery/);
-  await body.locator(".log-key").click();
-  await body.getByText(/result.md/).waitFor();
+  // An orchestrator's Now and Recent stay in Details, as Now does.
   await body.locator(".preview-message summary").click();
   await body.locator(".details-key").click();
   assert.match(await body.innerText(), /agent wait/);
+  assert.match(await body.innerText(), /result.md/);
   assert.match(await body.innerText(), /30%/);
   assert.match(await body.innerText(), /Planning complete/);
-  await body.locator(".log-key").click();
-  assert.doesNotMatch(await body.innerText(), /result.md/);
-  assert.match(await body.innerText(), /agent wait/);
   assert.deepEqual(world.opens, []);
 });
 
@@ -1644,10 +1642,8 @@ check("the chat header opens the session card with its live fields", async (page
   const sheet = page.locator(".card-host");
   await sheet.getByText("Wiring the skill composer").waitFor();
   for (const text of [`${nerd.running}exe`, `${nerd.ready}plan`, "Completion list", "edit web/app.js", "scout"]) await sheet.getByText(text, { exact: false }).first().waitFor();
-  // The step's nodes sit under the step's name; finished tool calls are folded until asked for.
+  // The step's nodes sit under the step's name; the finished call shows under Recent, after Now.
   assert.equal(await sheet.locator(".card-field", { has: page.locator(".step-name") }).textContent(), `exe${nerd.activeStep} build· verify`);
-  assert.equal(await sheet.getByText("read web/app.css").count(), 0);
-  await sheet.getByRole("button", { name: "Log" }).click();
   await sheet.getByText("read web/app.css").waitFor();
   assert.equal(await sheet.getByText("Goal").count(), 0, "an empty field is not shown");
   // The card follows the live session while open.
@@ -2274,7 +2270,16 @@ check("an activity line shows only while the agent works", async (page) => {
   await page.waitForFunction(() => !document.querySelector(".activity-time"));
   change(() => { world.sessions = [running({ current: { tool: "read", detail: "a.ts", at: 2 }, calls: 15 })]; });
   await page.locator(".activity-time").waitFor();
-  // No tool in flight: the agent is thinking.
+  // Between calls the line names the last finished one after Last, never as live; with none, the agent is thinking.
+  change(() => { world.sessions = [running({ recent: [{ tool: "read", detail: "a.ts", at: 2 }], calls: 15 })]; });
+  await page.locator(".activity-text", { hasText: /^Last read a\.ts$/u }).waitFor();
+  assert.equal(await page.locator(".activity-text .last-word").textContent(), "Last ");
+  await page.goto(`${base}/`);
+  assert.deepEqual(await stateOf(rowOf(page, "Session a")), { word: "Last", value: "read a.ts" });
+  change(() => { world.sessions = [running({ current: { tool: "edit", detail: "b.ts", at: 3 }, recent: [{ tool: "read", detail: "a.ts", at: 2 }], calls: 16 })]; });
+  await assertSoon(async () => assert.deepEqual(await stateOf(rowOf(page, "Session a")), { word: "Working", value: "edit b.ts" }));
+  await page.goBack();
+  await page.locator(".activity-text", { hasText: /^edit b\.ts$/u }).waitFor();
   change(() => { world.sessions = [running({ calls: 15 })]; });
   await page.locator(".activity-text.thinking", { hasText: "Thinking" }).waitFor();
   // The list shows the same, never an older progress note.
@@ -2764,6 +2769,101 @@ check("live activity: the overview shows the live call beside Doing", async (pag
   await page.locator(".preview-body .qform").waitFor();
   assert.equal(await summary.locator(".card-field", { hasText: "Now" }).count(), 0);
   assert.equal(await page.locator(".preview-details .card-field", { hasText: "Now" }).locator(".card-value").textContent(), "bash npm test");
+});
+
+check("overview: Recent names three finished calls under Now, folds older calls, and stays after the turn", async (page) => {
+  const ago = (s) => Date.now() - s * 1000;
+  const recent = [["read", "test/web.ts", 4], ["read", "test/fork.ts", 9], ["bash", "npm run typecheck", 12], ["edit", "src/a.ts", 20], ["grep", "rowLead", 31], ["read", "old.ts", 40]]
+    .map(([tool, detail, s]) => ({ tool, detail, at: ago(s) }));
+  const lens = { ...WORKFLOW, lens: { doing: "Writing checks" } };
+  reset([session("a", { status: "running", workflow: lens, activity: { current: { tool: "bash", detail: "npm run test:fork", at: Date.now() }, recent, calls: 7 } })]);
+  await open(page, "/#/preview/a");
+  const summary = page.locator(".preview-summary");
+  const recentField = summary.locator(".card-field", { has: page.locator(".card-label", { hasText: /^Recent$/u }) });
+  await recentField.waitFor();
+  const labels = await summary.locator(".card-field > .card-label").allTextContents();
+  assert.deepEqual(labels.slice(labels.indexOf("Now"), labels.indexOf("Now") + 2), ["Now", "Recent"]);
+  assert.deepEqual(await recentField.locator(".log-text").allTextContents(), ["read test/web.ts", "read test/fork.ts", "bash npm run typecheck"]);
+  assert.deepEqual(await recentField.locator(".log-age").allTextContents(), ["4s", "9s", "12s"]);
+  // No Log fold any more, and no finished call drawn in the live tone.
+  assert.equal(await page.locator(".preview-log").count(), 0);
+  assert.equal(await recentField.locator(".live").count(), 0);
+  // Older calls fold under their own key and stay open through a live update.
+  const older = recentField.locator(".older-key");
+  assert.equal(await older.getAttribute("aria-expanded"), "false");
+  await older.click();
+  assert.deepEqual(await recentField.locator(".log-text").allTextContents(), recent.map((call) => `${call.tool} ${call.detail}`));
+  change(() => { world.sessions = [session("a", { status: "running", workflow: lens, activity: { current: { tool: "read", detail: "c.ts", at: Date.now() }, recent, calls: 8 } })]; });
+  await summary.locator(".card-value", { hasText: "read c.ts" }).waitFor({ timeout: 4_000 });
+  assert.equal(await recentField.locator(".older-key").getAttribute("aria-expanded"), "true");
+  // After the turn the calls stay, with their ages.
+  change(() => { world.sessions = [session("a", { status: "waiting", workflow: lens, activity: { recent: recent.slice(0, 2) } })]; });
+  await assertSoon(async () => assert.equal(await summary.locator(".card-field", { hasText: "Now" }).count(), 0));
+  assert.deepEqual(await recentField.locator(".log-text").allTextContents(), ["read test/web.ts", "read test/fork.ts"]);
+  assert.equal(await recentField.locator(".older-key").count(), 0, "no Older calls key without older calls");
+  // A request leads: Recent waits in Details, as Now does.
+  world.pending.set("a", [QUESTION]);
+  change(() => { world.sessions = [session("a", { status: "waiting", workflow: lens, activity: { recent }, ...attention("question", "r1", "Which format?") })]; });
+  await page.locator(".preview-body .qform").waitFor();
+  assert.equal(await summary.locator(".card-label", { hasText: /^Recent$/u }).count(), 0);
+  assert.equal(await page.locator(".preview-details .card-label", { hasText: /^Recent$/u }).count(), 1);
+});
+
+check("overview: your last prompt shows under the goal in two lines at most, after a request, and not when it repeats the page", async (page) => {
+  const goal = { context: { version: 1, updatedAt: 10, ticket: { id: "shop-042", subtitle: "Guest checkout for mobile shoppers" } } };
+  const long = "Add guest checkout. Validate the address before payment, and keep the cart if payment fails. ".repeat(3).trim().slice(0, 160) + "…";
+  reset([session("a", { status: "running", ...goal, activity: { current: { tool: "bash", detail: "npm test", at: Date.now() } } })]);
+  world.prompts.set("a", long);
+  for (const width of [390, 820, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    await open(page, "/#/preview/a");
+    const prompt = page.locator(".preview-body .preview-prompt");
+    await prompt.waitFor();
+    assert.equal(await prompt.locator(".prompt-who").textContent(), "You");
+    assert.equal(await prompt.locator(".prompt-text").textContent(), long);
+    // Under the goal, before the activity; two lines at most.
+    const box = await prompt.evaluate((el) => {
+      const goalEl = document.querySelector(".preview-body .preview-copy");
+      const lines = Math.round(el.getBoundingClientRect().height / parseFloat(getComputedStyle(el).lineHeight));
+      return { lines, afterGoal: goalEl.getBoundingClientRect().bottom <= el.getBoundingClientRect().top, beforeSummary: el.getBoundingClientRect().bottom <= document.querySelector(".preview-summary").getBoundingClientRect().top };
+    });
+    assert.ok(box.lines <= 2, `two lines at ${width}: ${JSON.stringify(box)}`);
+    assert.ok(box.afterGoal && box.beforeSummary, `order at ${width}: ${JSON.stringify(box)}`);
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `no sideways scroll at ${width}`);
+  }
+  // A repeat of the goal, ignoring case, spacing and closing punctuation, is hidden; added words are not a repeat.
+  world.prompts.set("a", "guest  checkout for mobile shoppers.");
+  change(() => { world.sessions = [...world.sessions]; });
+  await assertSoon(async () => assert.equal(await page.locator(".preview-prompt").count(), 0));
+  world.prompts.set("a", "Guest checkout for mobile shoppers, and keep the cart");
+  change(() => { world.sessions = [...world.sessions]; });
+  await page.locator(".preview-prompt", { hasText: "keep the cart" }).waitFor({ timeout: 4_000 });
+  // A request stays first: the prompt follows the question at every width.
+  world.pending.set("a", [QUESTION]);
+  change(() => { world.sessions = [session("a", { status: "waiting", ...goal, ...attention("question", "r1", "Which format?") })]; });
+  for (const width of [390, 820, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    await page.locator(".preview-body .qform").waitFor();
+    await page.locator(".preview-prompt").waitFor();
+    const order = await page.evaluate(() => {
+      const request = document.querySelector(".preview-body .block").getBoundingClientRect();
+      const prompt = document.querySelector(".preview-prompt").getBoundingClientRect();
+      return { request: request.top, prompt: prompt.top, visible: request.top < innerHeight };
+    });
+    assert.ok(order.request < order.prompt && order.visible, `request first at ${width}: ${JSON.stringify(order)}`);
+  }
+  // A prompt that repeats the request is hidden; an older bridge sends none and nothing says so.
+  world.prompts.set("a", "Which format?");
+  change(() => { world.sessions = [...world.sessions]; });
+  await assertSoon(async () => assert.equal(await page.locator(".preview-prompt").count(), 0));
+  world.prompts.delete("a");
+  world.pending.delete("a");
+  change(() => { world.sessions = [session("a", { status: "idle", ...goal })]; });
+  await assertSoon(async () => assert.equal(await page.locator(".preview-body .qform").count(), 0));
+  assert.equal(await page.locator(".preview-prompt").count(), 0);
+  assert.doesNotMatch(await page.locator(".preview-body").innerText(), /prompt/iu);
+  // Never stored in the browser.
+  assert.equal(await page.evaluate(() => JSON.stringify({ ...localStorage, ...sessionStorage }).includes("keep the cart")), false);
 });
 
 check("opening a fold keeps it in place and focused; earlier pages keep the reading position with folds", async (page) => {
@@ -4282,7 +4382,7 @@ check("a summary sheet left open moves into the page when the window widens, and
   }
 });
 
-check("the summary shows GOAL, the stepper, DOING, WHERE and the list window at rest, LOG folded, and no SAID", async (page) => {
+check("the summary shows GOAL, the stepper, DOING, WHERE, the list window and Recent at rest, and no SAID", async (page) => {
   reset([SUMMARY()]);
   world.said.set("a", SAID);
   await open(page, "/#/s/a");
@@ -4301,13 +4401,9 @@ check("the summary shows GOAL, the stepper, DOING, WHERE and the list window at 
   const labels = await sheet.locator(".card-field > .card-label").allTextContents();
   assert.deepEqual(labels.slice(0, 3), ["Goal", "exe", "Doing"]);
   assert.deepEqual(await sheet.locator(".step-nodes .sp-node").allTextContents(), [`${nerd.activeStep} build`, "· verify"]);
-  // LOG: folded at rest, as on the dashboard card; its key shows the three calls the server sends.
-  const log = sheet.getByRole("button", { name: "Log" });
-  assert.equal(await log.getAttribute("aria-expanded"), "false");
-  assert.equal(await sheet.locator(".card-log").count(), 0);
-  await log.click();
+  // Recent: the three finished calls at rest, newest first; with no more, no Older calls key.
   assert.deepEqual(await sheet.locator(".card-log .log-text").allTextContents(), ["edit newest.js", "read middle.js", "grep oldest"]);
-  assert.equal(await log.getAttribute("aria-expanded"), "true");
+  assert.equal(await sheet.locator(".older-key").count(), 0);
   // The latest message is the conversation's: no SAID in any host.
   assert.equal(await sheet.getByText("SAID", { exact: true }).count(), 0);
   assert.equal(await sheet.getByText("First line of the reply.").count(), 0);
@@ -4315,11 +4411,18 @@ check("the summary shows GOAL, the stepper, DOING, WHERE and the list window at 
   change(() => { world.sessions = [{ ...world.sessions[0], workflow: { ...world.sessions[0].workflow, lens: { ...world.sessions[0].workflow.lens, doing: "Renamed work" } } }]; });
   await sheet.getByText("Renamed work").waitFor();
   assert.equal((await items()).length, 6);
-  // A new tool call rebuilds the card body; the LOG fold stays open and shows it.
+  // A new tool call rebuilds the card body: Recent keeps three, the fourth folds under Older calls, which stays open.
   change(() => { world.sessions = [{ ...world.sessions[0], activity: { recent: [{ tool: "bash", detail: "npm test", at: Date.now() }, ...world.sessions[0].activity.recent] } }]; });
   await sheet.getByText("bash npm test").waitFor();
-  assert.equal(await sheet.getByRole("button", { name: "Log" }).getAttribute("aria-expanded"), "true");
   assert.equal(await sheet.locator(".card-log li").count(), 3);
+  const older = sheet.locator(".older-key");
+  assert.equal(await older.getAttribute("aria-expanded"), "false");
+  await older.click();
+  assert.deepEqual(await sheet.locator(".card-log .log-text").allTextContents(), ["bash npm test", "edit newest.js", "read middle.js", "grep oldest"]);
+  change(() => { world.sessions = [{ ...world.sessions[0], workflow: { ...world.sessions[0].workflow, lens: { ...world.sessions[0].workflow.lens, doing: "Renamed again" } } }]; });
+  await sheet.getByText("Renamed again").waitFor();
+  assert.equal(await sheet.locator(".older-key").getAttribute("aria-expanded"), "true");
+  assert.equal(await sheet.locator(".card-log li").count(), 4);
 });
 
 check("a list's head is a meter with one cell per item and its count, and plain text without a count", async (page) => {
@@ -6725,7 +6828,7 @@ check("Details is folded at rest in the summary and unfolds on tap and with i wh
 const EVIDENCE = () => ({ observedAt: Date.now(), reason: "heartbeat-read", tmux: { state: "present" }, heartbeat: { freshness: "fresh", state: "waiting", updatedAt: Date.now() - 9_000 },
   acknowledgement: { state: "read" }, workflow: { source: "absent" } });
 
-check("F1: the summary's LOG, SUB and Details keys show their whole label at 390, 810 and 1440, and plain labels keep one column", async (page) => {
+check("F1: the summary's SUB and Details keys show their whole label at 390, 810 and 1440, and plain labels, Recent included, keep one column", async (page) => {
   for (const width of [390, 810, 1440]) {
     reset([{ ...SUMMARY(), statusEvidence: EVIDENCE() }, KIDS()[2]]);
     await page.setViewportSize({ width, height: 900 });
@@ -6740,7 +6843,8 @@ check("F1: the summary's LOG, SUB and Details keys show their whole label at 390
       const lefts = [...root.querySelectorAll(".card-field")].filter((field) => !field.querySelector(".sub-key")).map((field) => Math.round(field.querySelector(".card-value").getBoundingClientRect().left));
       return { keys, lefts: [...new Set(lefts)] };
     });
-    assert.deepEqual(fit.keys, [[`Log ${nerd.collapsed}`, true], ["Helpers ›", true], [`Details ${nerd.collapsed}`, true]], `whole keys at ${width}`);
+    assert.deepEqual(fit.keys, [["Helpers ›", true], [`Details ${nerd.collapsed}`, true]], `whole keys at ${width}`);
+    assert.equal(await body.locator(".card-label", { hasText: /^Recent$/u }).count(), 1, `Recent at ${width}`);
     assert.equal(fit.lefts.length, 1, `plain values align at ${width}: ${fit.lefts}`);
     if (process.env.SHOTS && width === 390) await page.waitForTimeout(500);
     if (process.env.SHOTS && width === 390) await page.screenshot({ path: join(process.env.SHOTS, "f1-summary-390.png") });

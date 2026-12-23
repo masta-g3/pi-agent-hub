@@ -82,8 +82,10 @@ if (command === 'brief') {
   };
   replace(/dirname\(dirname\(fileURLToPath\(import.meta.url\)\)\)/,JSON.stringify(root));
   replace(/process.exit\(0\);/,'process.exit(1);');
-  replace(/let world;/,`const {markInteracted,markAcknowledged}=await import(${JSON.stringify(join(root,'dist/src/core/status.js'))});\nconst fixture={};let world;`);
+  replace(/let world;/,`const {markInteracted,markAcknowledged}=await import(${JSON.stringify(join(root,'dist/src/core/status.js'))});\nconst {lastPrompt}=await import(${JSON.stringify(join(root,'dist/src/core/conversation.js'))});\nconst fixture={};let world;`);
   replace(/world.pending.delete\(target.managedId\);/,'fixture.sim.answer(target.managedId);');
+  // The bridge's prompt line, from the live branch as the extension reads it (web-polish-014).
+  replace(/\.\.\.\(world\.prompts\.has\(target\.managedId\)[^\n]*/,'...(lastPrompt(world.branches.get(target.managedId) ?? []) ? { lastPrompt: lastPrompt(world.branches.get(target.managedId) ?? []) } : {}) };');
   replace(/if \(world.record && delivery === "send"\).*?;/,'fixture.sim.send(target.managedId,text,delivery,images);');
   replace(/async stop\(target\) \{/, 'async stop(target) { fixture.sim.stop(target.managedId);');
   replace(/if \(world.modelError\) throw new Error\(world.modelError\);/,'fixture.sim.model(target.managedId,choice);');
