@@ -12,7 +12,7 @@ Original:  Compare storage options → Use SQLite → Add migrations
 | Ticket | Outcome | Depends on |
 | --- | --- | --- |
 | [branching-001](../history/20261222_branching-001_historical_forks.md) | Historical fork engine, replacement delivery and source reference | — |
-| branching-002 | Web prompt picker, pencil and reply-box editing | 001 |
+| [branching-002](../history/20261223_branching-002_web_prompt_editing.md) | Web prompt picker, pencil and reply-box editing | 001 |
 | branching-003 | Terminal prompt picker and editing | 001 |
 | branching-004 | Navigate between the original and forks on both surfaces | 002, 003 |
 
@@ -42,3 +42,9 @@ Later messages left out. Files shared.
 ## Boundaries
 
 Pi owns conversation history. Hub manages independent rows and exact references. No edits to stored messages, invented history, source-session replacement, implicit Git isolation, automatic archive, merge or second transcript store. The fork starts unlinked. If the original owns Ticket 42, earlier discussion of Ticket 42 stays in the copy but its active ticket, workflow and requests do not carry over. Do not compact as part of this action. Offer complete text prompts up to 64 KiB, including the first prompt and unchanged retries. Exclude images, shortened prompts, forms, slash commands and recognizable skill blocks. Send text literally.
+
+## Decisions
+
+- Web: Enter adds a line and Ctrl/⌘+Enter sends. Terminal: Enter sends and Ctrl+J adds a line, as its Reply does.
+- A failed or uncertain edit is never sent again from the same attempt. Both surfaces find the existing fork by its submission ID.
+- Links use the exact recorded edge only. Whole-session forks record no source, so they get none.

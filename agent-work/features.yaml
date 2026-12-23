@@ -3179,3 +3179,21 @@
   created_at: '2026-12-22'
   references:
   - agent-work/plans/web-polish-000.md
+- id: web-nav-001
+  status: pending
+  title: Back loading race
+  subtitle: Survive snapshots while Back loads chat
+  description: A fleet snapshot that lands just as Back leaves Usage for a conversation
+    can make the page read a missing load error and throw.
+  priority: 3
+  created_at: '2026-12-23'
+  discovered_from: branching-002
+- id: test-isolation-004
+  status: pending
+  title: Theme check timing
+  subtitle: Wait for the Send colour transition
+  description: The dark and light Pi theme browser check reads the Send key colour
+    before its transition ends, so it can fail by timing.
+  priority: 3
+  created_at: '2026-12-23'
+  discovered_from: branching-002
