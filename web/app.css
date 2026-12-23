@@ -984,7 +984,9 @@ body.split .back { display: none; }
 .preview-readout { flex-wrap: wrap; row-gap: 0; }
 .preview-run ul { margin-top: var(--s2); display: grid; gap: var(--s2); }
 .preview-run li { display: grid; grid-template-columns: fit-content(25%) 1fr fit-content(34%); align-items: baseline; gap: var(--s2); font-size: var(--t-sm); }
-.preview-run li .request { grid-column: 2 / -1; color: var(--warning); }
+.preview-run li > strong.request { color: var(--warning); }
+.preview-run li .glyph { display: inline-block; font-size: inherit; }
+.preview-run li > span.request { grid-column: 2 / -1; color: var(--warning); }
 .artifact, .preview-artifact { display: flex; flex-direction: column; gap: var(--s2); min-width: 0; }
 .evidence-key { align-self: flex-start; }
 .patch:empty { display: none; }

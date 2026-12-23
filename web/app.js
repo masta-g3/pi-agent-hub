@@ -4319,10 +4319,24 @@ function previewTickets(run) {
   return h("div", { class: "preview-run" },
     h("strong", {}, `${run.done}/${run.tickets.length} committed`),
     run.pr && h("span", { class: "muted" }, `  PR ${run.pr.label} ${run.pr.state ?? ""}`),
-    h("ul", {}, run.tickets.map(ticket => h("li", {},
-      h("span", { class: "muted" }, ticket.short), h("span", {}, ticket.title, ticket.commit && ` ${ticket.commit}`),
-      h("strong", { class: ticket.kind === "active" ? "live" : ticket.kind === "failed" ? "fault" : "" }, labels[ticket.kind] ?? ticket.step ?? "Running"),
-      ticket.blocker && h("span", { class: "request" }, ticket.blocker)))));
+    h("ul", {}, run.tickets.map((ticket) => {
+      const [glyph, tone, word] = ticketMark(ticket);
+      return h("li", {},
+        h("span", { class: "muted" }, h("span", { class: `glyph ${tone}`, ...(word ? { role: "img", "aria-label": word, title: word } : { "aria-hidden": "true" }) }, glyph), ` ${ticket.short}`),
+        h("span", {}, ticket.title, ticket.commit && ` ${ticket.commit}`),
+        h("strong", { class: tone }, labels[ticket.kind] ?? ticket.step ?? "Running", ticket.time && ` ${ticket.time}`),
+        ticket.blocker && h("span", { class: "request" }, ticket.blocker),
+        ticket.runner && h("span", { class: "request" }, `Runner ${ticket.runner}`));
+    })));
+}
+
+/** A ticket's mark, tone and spoken name, in the dashboard card's order; the name only where no word on the row says it. */
+function ticketMark(ticket) {
+  if (ticket.kind === "failed") return [nerd.failed, "fault"];
+  if (ticket.kind === "parked" || ticket.blocker) return [nerd.blocked, "request"];
+  if (ticket.kind === "done") return [nerd.ready, ""];
+  if (ticket.kind === "queued") return [nerd.progressEmpty, "muted"];
+  return ticket.stalled ? [nerd.stalled, "request", "Stalled"] : [nerd.running, "live"];
 }
 
 function syncPreview(root, session, data, { passive = false, error } = {}) {

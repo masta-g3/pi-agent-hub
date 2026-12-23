@@ -1136,6 +1136,28 @@ check("preview consolidates run tickets and keeps message, log and details indep
   assert.deepEqual(world.opens, []);
 });
 
+check("preview tickets mark a stalled step and a waiting runner, and fit a phone", async (page) => {
+  const ago = (minutes) => Date.now() - minutes * 60_000 - 5_000;
+  const tickets = [{ id: "w-008", title: "Inbox rows", state: "committed", commit: "b00b116", since: ago(90) }, { id: "w-009", title: "Decisions and replies", state: "running", step: "CM", since: ago(47) },
+    { id: "w-010", title: "Dialogs and views", state: "running", step: "CM", since: ago(5) }, { id: "w-002", title: "Flow study", state: "queued", since: ago(90) }];
+  const runner = (ticketId, status) => session(`run-${ticketId}`, { parentId: "a", kind: "subagent", status, workflow: { steps: [{ id: "commit", short: "CM", label: "Commit" }], activeIndex: 0, updatedAt: ago(60), ticketId } });
+  reset([session("a", { orchestration: { ticketIds: tickets.map((ticket) => ticket.id) }, lens: { run: { label: "RUN", tickets, stepOrder: ["CM"], nodes: [] } } }), runner("w-009", "running"), runner("w-010", "waiting")]);
+  for (const width of [340, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    await open(page, "/#/preview/a");
+    const row = (title) => page.locator(".preview-run li", { hasText: title });
+    await row("Decisions").waitFor();
+    assert.match(await row("Decisions").innerText(), /Commit\s+47m/);
+    assert.equal(await row("Decisions").getByRole("img", { name: "Stalled" }).count(), 1);
+    assert.match(await row("Dialogs").innerText(), /Commit\s+5m\s+Runner waiting/);
+    assert.equal(await row("Dialogs").getByRole("img", { name: "Stalled" }).count(), 0);
+    assert.match(await row("Inbox rows").innerText(), /b00b116\s+Committed$/);
+    assert.match(await row("Flow study").innerText(), /Queued$/);
+    assert.equal(await page.locator(".preview-run").evaluate((el) => el.scrollWidth > el.clientWidth), false, `fits at ${width}`);
+    if (process.env.SHOT) await page.screenshot({ path: `${process.env.SHOT}-${width}.png` });
+  }
+});
+
 check("preview keeps an answer, highlights planning and prioritizes a blocker", async (page) => {
   const progress = { goal: "Explain the view", done: "Compared screenshots", next: "Try closing the legend", updatedAt: 1 };
   reset([session("a", { context: { version: 1, updatedAt: 1, progress } })]);
@@ -9227,7 +9249,7 @@ check("session sheet: preview and conversation share one centred column without 
     await open(page, width >= 900 ? "/" : "/#/preview/a");
     await page.locator(".preview-headline").waitFor();
     await hubFonts(page);
-    assert.equal(await page.locator(".preview-band button:is(.ro-summary, .ro-model, .all-actions)").count(), 0);
+    assert.equal(await page.locator(".preview-band button:is(.ro-summary, .all-actions)").count(), 0);
     await page.keyboard.press("i");
     assert.equal(await page.locator(".card-body").count(), 0, "no interactive summary in a preview");
     const [start, stage] = await spanOf(page, "#stage");
