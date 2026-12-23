@@ -71,7 +71,7 @@ export interface AttentionDeliveryActions {
   setAttentionBell: (enabled: boolean) => void | Promise<void>;
 }
 
-/** The `pi-hub web` phone inbox, run as its own tmux session; the dashboard only starts, stops and reads it. */
+/** The web app (`pi-hub web`), run as its own tmux session; the dashboard only starts, stops and reads it. */
 export interface WebInboxActions {
   /** Ports of verified servers from the last refresh; empty when none runs. */
   ports: () => readonly number[];

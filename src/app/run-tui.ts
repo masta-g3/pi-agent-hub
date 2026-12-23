@@ -376,7 +376,7 @@ export async function runTui(): Promise<void> {
       webStatusError = undefined;
     } catch (error) {
       webPorts = [];
-      const message = `phone inbox status: ${errorMessage(error)}`;
+      const message = `web app status: ${errorMessage(error)}`;
       // Before the view exists the message waits for the next refresh.
       if (view && message !== webStatusError) {
         view.setMessage(message);
@@ -867,7 +867,7 @@ export async function runTui(): Promise<void> {
   // Once per dashboard start; a server that exits later is not restarted. A failure only shows a message.
   if (webAutostartEnabled && !webPorts.length && await hasTmux(realTmuxExec)) {
     void startWebInbox().then(readWebPorts).catch((error: unknown) => {
-      view.setMessage(`phone inbox: ${errorMessage(error)}`);
+      view.setMessage(`web app: ${errorMessage(error)}`);
     }).finally(() => tui.requestRender());
   }
 }

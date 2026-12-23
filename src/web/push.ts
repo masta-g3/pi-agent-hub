@@ -157,7 +157,7 @@ export function createPushSender(options: { path?: string; fetch?: typeof fetch;
   };
 }
 
-/** Announces each producer request once, and only when the phone inbox shows it. */
+/** Announces each producer request once, and only when the web app shows it. */
 export function createRequestNotifier(initial: RuntimeSession[], announce: (message: PushMessage, kind: SessionAttentionKind) => void, now = Date.now(), failures = 0): { observe(sessions: RuntimeSession[], now?: number, failures?: number): void } {
   // Requests that already exist when the server starts are not news.
   let state: AttentionDeliveryState = createAttentionDeliveryState(initial, now, failures);

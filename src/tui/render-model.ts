@@ -208,7 +208,7 @@ export interface AttentionAnnouncement {
 
 export interface RenderModel {
   usage?: UsageData;
-  /** Ports of running phone inbox servers; the header shows `web` while any runs. */
+  /** Ports of running web app servers; the header shows `web` while any runs. */
   webPorts?: readonly number[];
   width: number;
   now: number;

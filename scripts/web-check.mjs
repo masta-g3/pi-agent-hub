@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Browser checks for the phone inbox page (`web/`), run by `npm run test:web`.
+// Browser checks for the web app page (`web/`), run by `npm run test:web`.
 // The page is served by the built web server over an in-memory fleet: no registry, tmux or Pi.
 // Usage: node scripts/web-check.mjs [name filter]
 import assert from "node:assert/strict";
@@ -138,8 +138,8 @@ web = createWebServer({
     try {
       if (world.readDelayMs) await new Promise((resolve) => setTimeout(resolve, world.readDelayMs));
       if (options.before && world.failEarlier) throw world.failEarlier;
-      if (options.branchId !== undefined && options.branchId !== "branch") throw new Error("Conversation branch changed");
-      const read = readConversation(world.branches.get(target.managedId) ?? [], { branchId: "branch", before: options.before, limit: 20, ...(world.oldBridge ? {} : { tools: true, cwd: "/repo" }) });
+      if (options.branchId !== undefined && options.branchId !== (world.branchId ?? "branch")) throw new Error("Conversation branch changed");
+      const read = readConversation(world.branches.get(target.managedId) ?? [], { branchId: world.branchId ?? "branch", before: options.before, limit: 20, ...(world.oldBridge ? {} : { tools: true, cwd: "/repo" }) });
       const page = options.before ? read : { ...read, items: [...read.items, ...world.extraItems] };
       // As the bridge does: the newest page the reader already holds comes back without items.
       const result = options.since !== undefined && options.since === `${page.branchId}:${page.revision}` ? { branchId: page.branchId, revision: page.revision, unchanged: true } : page;
@@ -2433,14 +2433,200 @@ check("a running turn shows its line in running form with the newest note under 
   assert.equal(await turnWith(page, "Now testing.").isVisible(), true);
   assert.equal(await turnWith(page, "First look.").isVisible(), false);
   assert.equal(await page.locator(".turn-line").count(), 1, "one line, not a line and a separate activity row");
-  // Opened past its 12-line cap, the newest note still shows once, below the list.
+  // Opened while it runs, a long list starts at its newest lines, and the older ones are one key away.
   for (let index = 0; index < 14; index += 1) work("a", "", [["read", { path: `/repo/f${index}.ts` }]]);
   work("a", "Newest thought.", [["bash", { command: "npm test" }]]);
   await turnWith(page, "Newest thought.").waitFor();
   await running.locator(".turn-head").click();
-  await page.getByRole("button", { name: /more ›$/u }).waitFor();
+  const earlier = page.getByRole("button", { name: "8 earlier ›", exact: true });
+  await earlier.waitFor();
   assert.equal(await turnWith(page, "Newest thought.").count(), 1);
   assert.equal(await turnWith(page, "Newest thought.").isVisible(), true);
+  assert.equal(await turnWith(page, "First look.").count(), 0);
+  // A later call joins the end; none is hidden behind a cap, and the lines on screen stay.
+  for (let index = 0; index < 14; index += 1) work("a", "", [["read", { path: `/repo/late${index}.ts` }]]);
+  await page.locator(".tool-detail", { hasText: "late13.ts" }).waitFor();
+  assert.equal(await page.locator(".tool-detail", { hasText: "late0.ts" }).count(), 1);
+  await earlier.click();
+  await turnWith(page, "First look.").waitFor();
+  assert.equal(await page.getByRole("button", { name: /(earlier|more) ›$/u }).count(), 0);
+  // The list stays as it was opened when the turn ends.
+  change(() => { world.sessions = [session("a", { status: "waiting" })]; });
+  await page.locator(".turn-sum").waitFor();
+  assert.equal(await page.locator(".tool-detail", { hasText: "late13.ts" }).count(), 1);
+});
+
+/** Where a running turn sits: whether `tag` is on screen between the band and the dock, and the turn line's place. */
+const liveView = (page, tag) => page.evaluate((text) => {
+  const band = document.querySelector(".band").getBoundingClientRect().bottom;
+  const dock = document.querySelector(".dock").getBoundingClientRect().top;
+  const seen = (el) => { const box = el?.getBoundingClientRect(); return Boolean(box) && box.top >= band - 1 && box.top < dock && box.bottom > band; };
+  const hit = [...document.querySelectorAll(".transcript > .turn, .tool-run li")].filter((el) => el.textContent.includes(text)).at(-1);
+  const head = document.querySelector(".turn-line.running .turn-head");
+  return { seen: seen(hit), whole: seen(hit) && hit.getBoundingClientRect().bottom <= dock + 1, headSeen: seen(head),
+    head: Math.round(head.getBoundingClientRect().top), pill: document.querySelector(".pill")?.textContent, y: Math.round(window.scrollY) };
+}, tag);
+const paragraphs = (tag, count) => Array.from({ length: count }, (_, index) => `${tag} line ${index + 1}`).join("\n\n");
+/** A running turn under a page of history, open at its end. */
+async function openRunning(page, count = 1) {
+  reset([session("a", { status: "running" })]);
+  fill("a", 30);
+  say("a", "user", "Do the work");
+  for (let index = 0; index < count; index += 1) work("a", `Start ${index}`);
+  await openChat(page);
+  await page.waitForTimeout(300);
+}
+/** A note arrives with its calls; wait until the page holds it and its scroll has settled. */
+async function arrive(page, tag, count, calls) {
+  work("a", count ? paragraphs(tag, count) : "", calls);
+  await page.locator(count ? ".transcript > .turn" : ".tool-run li", { hasText: count ? `${tag} line 1` : tag }).first().waitFor({ state: "attached", timeout: 4_000 });
+  await page.waitForTimeout(200);
+}
+
+for (const where of ["a phone", "a desktop"]) {
+  const sized = (page, fn) => withPage(page, { viewport: where === "a phone" ? VIEWPORT : WIDE }, fn);
+  check(`live activity on ${where}: an open tool list keeps the newest note and call on screen`, async (page) => sized(page, async (p) => {
+    await openRunning(p);
+    await p.locator(".turn-head").last().click();
+    for (let index = 0; index < 5; index += 1) {
+      await arrive(p, `Open${index}`, 3, [["bash", { command: `call-a${index}` }], ["read", { path: `call-b${index}` }]]);
+      assert.equal((await liveView(p, `Open${index} line 1`)).seen, true, `note ${index}`);
+      assert.equal((await liveView(p, `call-b${index}`)).whole, true, `call ${index}`);
+      assert.equal((await liveView(p, "x")).pill, undefined);
+    }
+    // Calls without a note arrive the same way.
+    for (let index = 0; index < 6; index += 1) {
+      await arrive(p, `silent${index}`, 0, [["bash", { command: `silent${index}` }]]);
+      assert.equal((await liveView(p, `silent${index}`)).whole, true, `silent call ${index}`);
+    }
+    // Several notes in one read, together taller than the screen: the newest shows, not the oldest.
+    for (const tag of ["BatchA", "BatchB"]) work("a", paragraphs(tag, 20));
+    await arrive(p, "BatchC", 3, [["bash", { command: "batch-call" }]]);
+    assert.equal((await liveView(p, "BatchC line 1")).seen, true);
+    assert.equal((await liveView(p, "batch-call")).whole, true);
+    // The reader scrolls up: nothing moves them, and the pill says there is more.
+    await p.evaluate(() => window.scrollBy(0, -400));
+    await p.waitForTimeout(150);
+    const y = (await liveView(p, "x")).y;
+    await arrive(p, "Later", 3);
+    const later = await liveView(p, "Later line 1");
+    assert.equal(later.y, y);
+    assert.equal(later.pill, "New messages ↓");
+  }));
+
+  check(`live activity on ${where}: a note replaced by a shorter or longer one does not move the running line`, async (page) => sized(page, async (p) => {
+    await openRunning(p);
+    await arrive(p, "Medium", 6);
+    const { head } = await liveView(p, "Medium");
+    await arrive(p, "Tiny", 1);
+    let view = await liveView(p, "Tiny line 1");
+    assert.deepEqual([view.head, view.whole], [head, true]);
+    await arrive(p, "Again", 4);
+    view = await liveView(p, "Again line 1");
+    assert.deepEqual([view.head, view.whole], [head, true]);
+    // Opened, the list has no empty room left in it; closed again, the note sits under the line as before.
+    await p.locator(".turn-head").last().click();
+    await p.locator(".tool-run").first().waitFor();
+    assert.equal(await p.evaluate(() => [...document.querySelectorAll(".transcript > *")].some((el) => el.style.minHeight)), false);
+    await p.locator(".turn-head").last().click();
+    await p.waitForFunction(() => !document.querySelector(".tool-run"));
+    // Taller than the screen: it starts under the running line, and every later note starts there too.
+    await arrive(p, "Tall", 40);
+    view = await liveView(p, "Tall line 1");
+    assert.deepEqual([view.seen, view.headSeen, view.pill], [true, true, undefined]);
+    const top = view.head;
+    for (const [tag, count] of [["Taller", 45], ["Short", 2], ["TallAgain", 40]]) {
+      await arrive(p, tag, count);
+      view = await liveView(p, `${tag} line 1`);
+      assert.ok(Math.abs(view.head - top) <= 1, `${tag}: the running line moved from ${top} to ${view.head}`);
+      assert.deepEqual([view.seen, view.pill], [true, undefined], tag);
+    }
+    // A reply box that grows leaves the tall note where it is.
+    await reply(p).fill("one\ntwo\nthree\nfour");
+    await p.waitForTimeout(150);
+    view = await liveView(p, "TallAgain line 1");
+    assert.ok(Math.abs(view.head - top) <= 1, "the reply box moved the note");
+    // The answer ends the turn and is read from its first line; the room held for the notes goes with them.
+    change(() => { world.sessions = [session("a", { status: "waiting" })]; });
+    say("a", "assistant", paragraphs("Answer", 3));
+    await turnWith(p, "Answer line 1").waitFor();
+    await p.waitForTimeout(300);
+    assert.ok(await fromEnd(p) <= 2);
+    assert.equal(await turnWith(p, "Answer line 3").isVisible(), true);
+    assert.equal(await p.evaluate(() => [...document.querySelectorAll(".transcript > *")].some((el) => el.style.minHeight)), false);
+  }));
+}
+
+check("live activity: a reader inside a long note lands on the note that replaces it", async (page) => {
+  await openRunning(page);
+  await arrive(page, "Long", 40);
+  await page.evaluate(() => window.scrollBy(0, 250));
+  await page.waitForTimeout(150);
+  await arrive(page, "Next", 2);
+  const view = await liveView(page, "Next line 1");
+  assert.deepEqual([view.whole, view.headSeen, view.pill], [true, true, undefined]);
+});
+
+check("live activity: calls that extend a note reach a reader at a tall note, and one who scrolled up", async (page) => {
+  await openRunning(page);
+  await page.locator(".turn-head").last().click();
+  await arrive(page, "Tall", 40, [["bash", { command: "first-call" }]]);
+  assert.equal((await liveView(page, "Tall line 1")).seen, true);
+  await arrive(page, "second-call", 0, [["bash", { command: "second-call" }]]);
+  assert.equal((await liveView(page, "second-call")).whole, true, "the call is on screen");
+  await page.evaluate(() => window.scrollBy(0, -400));
+  await page.waitForTimeout(150);
+  const { y } = await liveView(page, "x");
+  await arrive(page, "third-call", 0, [["bash", { command: "third-call" }]]);
+  const view = await liveView(page, "x");
+  assert.deepEqual([view.y, view.pill], [y, "New messages ↓"]);
+});
+
+check("live activity: a note just taller than the screen stays at its first line when the reply box grows", async (page) => {
+  await openRunning(page);
+  let over = 0;
+  for (let count = 14; count < 30 && over < 20; count += 1) {
+    await arrive(page, `Edge${count}-`, count);
+    over = await fromEnd(page);
+  }
+  assert.ok(over >= 20 && over <= 120, `the note ends ${over} below the screen`);
+  const { head } = await liveView(page, "Edge");
+  await reply(page).fill("one\ntwo\nthree\nfour");
+  await page.waitForTimeout(150);
+  assert.ok(Math.abs((await liveView(page, "Edge")).head - head) <= 1);
+});
+
+check("live activity: another branch opens at its end, not at the old tall note", async (page) => {
+  await openRunning(page);
+  await arrive(page, "Tall", 40);
+  assert.ok(await fromEnd(page) > 120);
+  world.branches.set("a", []);
+  world.branchId = "other";
+  // Longer than the page it replaces, so the browser has no reason to move the view itself.
+  for (let index = 0; index < 20; index += 1) say("a", "assistant", paragraphs(`Branch${index}`, 8));
+  await page.waitForFunction(() => !document.body.textContent.includes("Tall line 1"));
+  await page.waitForTimeout(300);
+  assert.ok(await fromEnd(page) <= 2);
+});
+
+check("live activity: the overview shows the live call beside Doing", async (page) => {
+  const lens = { ...WORKFLOW, lens: { doing: "Writing checks" } };
+  const activity = { current: { tool: "bash", detail: "npm test", at: 1 }, calls: 3 };
+  reset([session("a", { status: "running", workflow: lens, activity })]);
+  await open(page, "/#/preview/a");
+  const summary = page.locator(".preview-summary");
+  await summary.locator(".card-field", { hasText: "Doing" }).waitFor();
+  assert.equal(await summary.locator(".card-field", { hasText: "Now" }).locator(".card-value").textContent(), "bash npm test");
+  change(() => { world.sessions = [session("a", { status: "running", workflow: lens, activity: { ...activity, current: { tool: "read", detail: "a.ts", at: 2 } } })]; });
+  await summary.locator(".card-value", { hasText: "read a.ts" }).waitFor({ timeout: 4_000 });
+  change(() => { world.sessions = [session("a", { status: "running", workflow: lens, activity: { calls: 4 } })]; });
+  await summary.locator(".card-value", { hasText: "Thinking…" }).waitFor({ timeout: 4_000 });
+  // While it asks you something, the request leads and the live call waits in Details.
+  world.pending.set("a", [QUESTION]);
+  change(() => { world.sessions = [session("a", { status: "running", workflow: lens, activity, ...attention("question", "r1", "Which format?") })]; });
+  await page.locator(".preview-body .qform").waitFor();
+  assert.equal(await summary.locator(".card-field", { hasText: "Now" }).count(), 0);
+  assert.equal(await page.locator(".preview-details .card-field", { hasText: "Now" }).locator(".card-value").textContent(), "bash npm test");
 });
 
 check("opening a fold keeps it in place and focused; earlier pages keep the reading position with folds", async (page) => {

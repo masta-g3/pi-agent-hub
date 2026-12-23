@@ -102,7 +102,7 @@ git push --follow-tags
 
 Create the matching GitHub Release from the generated `vX.Y.Z` tag and copy the changelog entry into the release notes.
 
-## Phone inbox checks
+## Web app checks
 
 The `web/` page has no build step: edit it and reload. `npm test` covers the server, projection, push code, Markdown parser, and transcript merge, but not the page in a browser.
 

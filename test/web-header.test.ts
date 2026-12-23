@@ -68,7 +68,7 @@ test("an empty dashboard shows web and its click target", () => {
   assert.equal(without.webHit, undefined);
 });
 
-test("no phone inbox leaves the header unchanged", () => {
+test("no web app leaves the header unchanged", () => {
   const input = { sessions, width: 140, height: 24, now: USAGE_NOW };
   const before = renderSessions(buildRenderModel(input), darkTheme);
   const after = renderSessions(buildRenderModel({ ...input, webPorts: [] }), darkTheme);
@@ -94,7 +94,7 @@ test("clicking web opens the address dialog and never stops the server", async (
   view.handleInput(`\x1b[<0;${x};1M`);
   await new Promise((done) => setImmediate(done));
   const frame = stripAnsi(view.render(120).join("\n"));
-  assert.match(frame, /Phone inbox/u);
+  assert.match(frame, /Web app/u);
   assert.match(frame, /http:\/\/127\.0\.0\.1:4747/u);
   assert.deepEqual(calls, ["address"]);
 });

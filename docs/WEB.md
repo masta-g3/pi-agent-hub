@@ -1,6 +1,6 @@
 # Web app
 
-`pi-hub web` serves a web app for a phone, a tablet and a desktop browser. The dashboard calls it **Phone inbox**. It lists requests first, then every other active parent session, in the Status view's tiers and order, each as the dashboard's row (see **List rows**). It answers, replies and reads sessions away from the terminal; it is not a second dashboard.
+`pi-hub web` serves a web app for a phone, a tablet and a desktop browser. It lists requests first, then every other active parent session, in the Status view's tiers and order, each as the dashboard's row (see **List rows**). It is a sibling of the terminal dashboard: it shares the dashboard's features, philosophy and look, and differs where a browser or a touch screen calls for it.
 
 For setup, publishing with Tailscale, and push notifications, see [Web app setup](CONFIG.md#web-app).
 
@@ -41,10 +41,10 @@ Below 760 points, as on a phone, the list and a session each take the screen, an
 - A `/skill` command or an `@file` attachment shows as a folded chip with its name, followed by the words you typed. Tap the chip to read the full text.
 - Finished messages appear on the open screen within a few seconds. Message text is not streamed word by word.
 - Each finished turn starts with one line, such as **Worked 6m** · 41 tools · 8 notes, closed. Tap it to list the agent's notes and its tool calls in order: each call is the tool's name and one short argument, such as `bash npm test`, never its output. Twelve lines show first; **N more ›** shows the rest the page holds. The reply that ends the turn stays open at full size. When the page starts in the middle of a turn, the line counts what it holds, such as **41+ tools**, and says **earlier steps above** until **Earlier messages** loads them.
-- While the agent works, the same line shows its running form: **Working 2m** · 14 tools, then the live tool call, or **Thinking** between calls. It flashes once at each new call. The agent's newest note stays visible below it.
+- While the agent works, the same line shows its running form: **Working 2m** · 14 tools, then the live tool call, or **Thinking** between calls. It flashes once at each new call. The agent's newest note stays visible below it and is replaced in place: its room keeps the size of the longest note so far, up to the screen, so the page does not jump. Opened during the turn, the line lists the newest twelve lines and every later one, with **N earlier ›** above for the rest.
 - Tool names in the turn line need a session started or reloaded with this version of Hub; an older session shows the line with time and notes only.
 - Agent messages render Markdown: headings, emphasis, lists, code blocks, tables, links, and quotes. Wide code and tables scroll inside their own block. Only `http`, `https`, and `mailto` links can be tapped, and images show as links.
-- The view follows new messages while you are at the end. When you have scrolled up it stays put and shows **New messages ↓**. **Earlier messages** loads history a page at a time.
+- The view follows new messages, notes and tool calls while you are at the end, also with a running turn's list open. A note taller than the screen starts under its line, and the next one still shows. When you have scrolled up it stays put and shows **New messages ↓**. **Earlier messages** loads history a page at a time.
 - **Jump to turn…** (**Go** in **All actions**, in a conversation or a subagent's view) lists your prompts the page holds, oldest first, with their time; a `/skill` or `@file` prompt shows its name. The one you are reading is chosen, and typing narrows the list. **Earlier prompts** loads one more page (**Retry earlier prompts** with the reason after a failure); **Latest** returns to the end. The chosen prompt sits just under the title bar and the page stays there: it shows **Latest ↓** until you return to the end, or **New messages ↓** once a message arrives. Jumping writes nothing, keeps your draft and does not count as opening the session.
 - A reply shows at once, marked **Sending…**, then **Sent** or **Queued**, until Pi records it. A slash command such as `/compact` shows only its receipt.
 - Message times need a session started or reloaded with this version of Hub.
@@ -133,9 +133,9 @@ Session actions in the palette stay bound to the session they were opened for.
 
 ## Start from the dashboard
 
-From the dashboard, **Phone inbox: Off** in the `:` palette starts `pi-hub web` in its own tmux session, `pi-hub-web`, so it keeps running after the dashboard quits. **Phone inbox: On** stops it, including a server you started by hand. While it runs, the header ends with a muted `web`; it is the first header signal to drop when the header is narrow. **Start phone inbox with dashboard** saves `dashboard.webAutostart`. Publishing the page with Tailscale Serve stays a manual step.
+From the dashboard, **Web app: Off** in the `:` palette starts `pi-hub web` in its own tmux session, `pi-hub-web`, so it keeps running after the dashboard quits. **Web app: On** stops it, including a server you started by hand. While it runs, the header ends with a muted `web`; it is the first header signal to drop when the header is narrow. **Start web app with dashboard** saves `dashboard.webAutostart`. Publishing the page with Tailscale Serve stays a manual step.
 
-Click `web`, or choose **Phone inbox address** in the `:` palette, to open the address dialog. It copies the address the phone can use (on macOS), draws a black-on-white QR code to scan with the phone camera, and `o` opens the address in the desktop browser. The QR code appears only for a Tailscale address; for `127.0.0.1` the dialog shows the command that publishes the page instead. It also stays hidden with `NO_COLOR`, or when the window is too small, which the dialog says. Neither the dialog nor its click ever stops the server.
+Click `web`, or choose **Web app address** in the `:` palette, to open the address dialog. It copies the address the phone can use (on macOS), draws a black-on-white QR code to scan with the phone camera, and `o` opens the address in the desktop browser. The QR code appears only for a Tailscale address; for `127.0.0.1` the dialog shows the command that publishes the page instead. It also stays hidden with `NO_COLOR`, or when the window is too small, which the dialog says. Neither the dialog nor its click ever stops the server.
 
 ## Not in the web app
 

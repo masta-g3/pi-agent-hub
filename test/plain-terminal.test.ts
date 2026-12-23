@@ -248,7 +248,7 @@ test("dashboard glyph literals stay in the glyph module", async () => {
   }
 });
 
-test("ASCII glyphs keep the phone inbox dialog free of QR half blocks", () => {
+test("ASCII glyphs keep the web app dialog free of QR half blocks", () => {
   const source = `
     const { renderPhoneInboxDialog } = await import('./dist/src/tui/phone-inbox-dialog.js');
     const lines = renderPhoneInboxDialog({ kind: 'phoneInbox', address: 'https://mac.tail1.ts.net', published: true, port: 4747 }, 100, 40,

@@ -62,7 +62,7 @@ test("stall limits default per step, and overrides must be whole positive minute
   }
 });
 
-test("phone inbox autostart is opt-in, saved, and validated", async () => {
+test("web app autostart is opt-in, saved, and validated", async () => {
   const root = await mkdtemp(join(tmpdir(), "pi-agent-hub-web-config-"));
   const env = { PI_AGENT_HUB_DIR: root };
   assert.equal(await dashboardFlag("webAutostart", env), false);

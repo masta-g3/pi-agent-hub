@@ -91,7 +91,7 @@ Usage:
   ${CLI_COMMAND} delete <session-id>
   ${CLI_COMMAND} fork <session-id> [-g group]
   ${CLI_COMMAND} mcp-pool
-  ${CLI_COMMAND} web [--port N]   serve the phone inbox on 127.0.0.1 (default ${DEFAULT_WEB_PORT})
+  ${CLI_COMMAND} web [--port N]   serve the web app on 127.0.0.1 (default ${DEFAULT_WEB_PORT})
   ${CLI_COMMAND} doctor
   ${CLI_COMMAND} config get
   ${CLI_COMMAND} config set session-prelude <shell snippet>

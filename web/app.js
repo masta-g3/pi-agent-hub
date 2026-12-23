@@ -1,4 +1,4 @@
-// Phone inbox for pi-agent-hub. Producer text only ever reaches the page through text nodes.
+// Web app for pi-agent-hub. Producer text only ever reaches the page through text nodes.
 import { acceptPage, clearTranscript, newTranscript } from "/transcript.js";
 import { promptLabel, settleSent, splitPrompt } from "/chat.js";
 import { renderMarkdown } from "/markdown.js";
@@ -74,7 +74,7 @@ const state = {
   sent: [],                    // replies shown before Pi records them: { localId, text, delivery, status }
   earlier: false,              // an earlier page is loading
   readFail: undefined,         // the open view's failed or slow read: { id, text, retry? }; page memory
-  reveal: undefined,           // id of the first message the last poll added
+  reveal: undefined,           // id of the new message to read from its start
   asks: new Map(),             // session id -> a question row's questionnaire read: { requestId, piSessionId, instanceId, interaction?, request? }
   spent: new Set(),            // "id:requestId" answered or marked read here, until the snapshot drops it; page memory
   activeForms: new Map(),      // "id:piSessionId" -> the toolCallId of the questionnaire shown open; page memory
@@ -633,7 +633,7 @@ function applyDetail(id, data, preview = false) {
   const piSessionId = data.identity ? `${data.identity.piSessionId}:${data.identity.instanceId}` : data.session.piSessionId;
   // Leaving the screen drops the transcript, so only a restarted session can differ here.
   if (!state.chat || state.chat.piSessionId !== piSessionId) {
-    state.chat = { id, piSessionId, openNotes: new Set(), moreLines: new Map(), ...newTranscript() };
+    state.chat = { id, piSessionId, openNotes: new Set(), moreLines: new Map(), openFrom: new Map(), ...newTranscript() };
     state.sent = [];
   }
   if (!data.conversation) return;
@@ -645,7 +645,16 @@ function applyDetail(id, data, preview = false) {
     return;
   }
   const branchId = chat.branchId;
+  const tail = chat.items.at(-1);
   const appended = acceptPage(chat, data.conversation);
+  // A first or replaced page opens at its end, whatever the reader was at the top of.
+  if (appended.length === chat.items.length) chat.pin = undefined;
+  // Calls without a note extend the last item: new lines at the end of an open list, though no item was added.
+  const grown = tail && chat.items.find((item) => item.id === tail.id);
+  if (grown && toolCount([grown]) > toolCount([tail]) && openTail(chat)) {
+    if (chat.following) chat.pin = undefined;
+    else chat.newMessages = true;
+  }
   // A jump and an Earlier read belong to the branch they were made on; a late answer is ignored by its token.
   if (branchId !== chat.branchId) {
     chat.hold = undefined;
@@ -656,7 +665,8 @@ function applyDetail(id, data, preview = false) {
   // A reply sent on a branch the session has left will not be recorded on this one.
   state.sent = branchId !== undefined && branchId !== chat.branchId ? [] : settleSent(state.sent, appended);
   // Not for a first or replaced page: those open at the end.
-  if (appended.length && appended.length < chat.items.length) state.reveal = appended[0].id;
+  // Notes of a running turn: the newest leads; otherwise the first new message, read from its start.
+  if (appended.length && appended.length < chat.items.length) state.reveal = (appended.at(-1).interim ? appended.at(-1) : appended[0]).id;
   const said = branchId !== undefined && appended.findLast((item) => item.role === "assistant" && !item.interim && item.text?.trim());
   if (said) announce(`${ROLE_LABELS.assistant}: ${said.text}`);
 }
@@ -1719,7 +1729,7 @@ function questionForm(session, request, requestId) {
     if (page === (form.page ?? 0)) { focusChoice(); return; }
     form.page = page;
     // Next and Back explicitly ask for a new prompt, even after scrolling through a long answer.
-    if (state.chat) state.chat.following = true;
+    if (state.chat) follow(state.chat);
     render(false);
     focusChoiceOf(base, page, true);
   };
@@ -1992,7 +2002,7 @@ function fitComposer(box) {
   box.style.height = "auto";
   box.style.height = `${box.scrollHeight + box.offsetHeight - box.clientHeight}px`;
   // The dock grew or shrank under a reader who is at the end.
-  if (state.chat?.following) scrollToEnd();
+  if (atEnd()) scrollToEnd();
 }
 
 /**
@@ -2140,7 +2150,7 @@ function composer(session, interaction, blocked, keys) {
     const reply = (delivery === "send" && text.startsWith("/")) || wire !== text || text.startsWith("/skill:") ? undefined : { localId: localId += 1, text, delivery, status: "sending" };
     if (reply && state.chat?.id === session.id) {
       state.sent = [...state.sent, reply];
-      state.chat.following = true;
+      follow(state.chat);
     }
     const result = await write(session, "reply", { ...target(session), text: wire, delivery }, DELIVERY_RECEIPTS[delivery], { advance: true });
     if (reply) {
@@ -2174,7 +2184,7 @@ function composer(session, interaction, blocked, keys) {
     noteShots(key);
     const what = [DELIVERY_RECEIPTS[delivery], `${count} ${count === 1 ? "image" : "images"} handed to Pi`].filter(Boolean).join(" · ");
     const reply = { localId: localId += 1, text, delivery, status: "sending", images: count };
-    if (state.chat?.id === session.id) { state.sent = [...state.sent, reply]; state.chat.following = true; }
+    if (state.chat?.id === session.id) { state.sent = [...state.sent, reply]; follow(state.chat); }
     const result = await write(session, "reply", { ...target(session), text, delivery, images }, what, { advance: true, type: IMAGE_REPLY_TYPE, timeout: IMAGE_WRITE_TIMEOUT_MS });
     state.sent = result === "accepted" || result === "unknown"
       ? state.sent.map((entry) => entry.localId === reply.localId ? { ...entry, status: result } : entry)
@@ -2248,7 +2258,7 @@ function composer(session, interaction, blocked, keys) {
     shotStrip.hidden = !items.length;
     // A removed tile's focus moves to the next tile's remove key, else the reply box.
     if (refocus && !shotStrip.contains(document.activeElement)) (shotStrip.querySelector(".shot-x") ?? box).focus();
-    if (state.chat?.following) scrollToEnd();
+    if (atEnd()) scrollToEnd();
   }
   const takeFiles = (event, transfer) => {
     const files = canImage() ? imageFiles(transfer) : [];
@@ -2379,6 +2389,16 @@ function turnLines(run) {
   return lines;
 }
 
+const lineKey = (line) => line.key ?? line.note.id;
+/** Where a list opened during its run starts, by the line it was opened at; undefined for one opened after the run. */
+function openStart(chat, run, lines) {
+  const key = run.map((item) => chat.openFrom.get(item.id)).find((from) => from !== undefined);
+  return key === undefined ? undefined : Math.max(0, lines.findIndex((line) => lineKey(line) === key));
+}
+
+/** Whether the list of the run that ends the transcript is open. */
+const openTail = (chat) => chat.items.slice(chat.items.findLastIndex((item) => !item.interim) + 1).some((item) => chat.openNotes.has(item.id));
+
 /** Consecutive tool lines share one block; each note stays a turn of its own. */
 function groupLines(lines) {
   const groups = [];
@@ -2424,18 +2444,24 @@ function activityLine(work, fallbackTools = 0) {
     h("span", { class: `activity-text${work.tool ? "" : " thinking"}` }, work.tool ?? "Thinking"));
 }
 
-/** The line that starts a turn; opening it shows the notes and tool lines under it, the line itself staying in place. */
+/** The line that starts a turn; opening it shows the notes and tool lines under it. */
 function turnLine({ chat, body, run, time, opened, summary, live, liveTools }) {
   const id = run[0].id;
   const toggle = (event) => {
     const was = event.currentTarget.getBoundingClientRect().top;
-    if (opened) for (const note of run) chat.openNotes.delete(note.id);
-    else chat.openNotes.add(run.at(-1).id);
-    chat.following = false;
+    // At the end of a running turn the newest line stays in view; elsewhere the line stays under the finger.
+    const stay = live && chat.following;
+    if (opened) for (const note of run) { chat.openNotes.delete(note.id); chat.openFrom.delete(note.id); }
+    else {
+      chat.openNotes.add(run.at(-1).id);
+      if (live) chat.openFrom.set(run.at(-1).id, lineKey(turnLines(run).slice(-TURN_LINES)[0]));
+    }
+    if (stay) follow(chat);
+    else chat.following = false;
     render(false);
     const line = body.hubParts.get(`f:${id}`)?.el.querySelector(".turn-head");
     if (!line) return;
-    window.scrollBy(0, line.getBoundingClientRect().top - was);
+    if (!stay) window.scrollBy(0, line.getBoundingClientRect().top - was);
     line.focus({ preventScroll: true });
   };
   const face = live ? activityLine(live, liveTools)
@@ -2465,12 +2491,41 @@ function localTurn(reply) {
 const fromEnd = () => document.documentElement.scrollHeight - window.scrollY - window.innerHeight;
 const scrollToEnd = () => window.scrollTo(0, document.documentElement.scrollHeight);
 
+/** Follow new content again from the end of the page. */
+function follow(chat) { chat.following = true; chat.pin = undefined; }
+/** Following, and not reading a tall note of a running turn from its first line. */
+const atEnd = () => Boolean(state.chat?.following) && state.chat.pin === undefined;
+
+/**
+ * The newest note of a closed running turn replaces the one before it in place: its slot keeps the tallest height the
+ * turn has needed, up to what fits on screen under the turn's line, so a shorter note never pulls the page up.
+ */
+function holdRoom(body, chat) {
+  const live = body.hubLive.note;
+  const note = live && body.hubParts.get(live.note)?.el;
+  if (!note) return;
+  const box = note.getBoundingClientRect();
+  const natural = note.lastElementChild.getBoundingClientRect().bottom - box.top;
+  const wanted = Math.max(natural, chat.room?.run === live.run ? chat.room.height : 0);
+  if (Math.abs(box.height - wanted) > 0.5) note.style.minHeight = `${wanted}px`;
+  // From the turn's line to the end of the page, less the screen under the band.
+  const head = body.hubParts.get(`f:${live.run}`).el.getBoundingClientRect().top + window.scrollY;
+  const band = app.querySelector(".band").getBoundingClientRect().bottom;
+  const over = document.documentElement.scrollHeight - head - (window.innerHeight - band);
+  const height = over > 0 ? Math.max(0, wanted - over) : wanted;
+  if (height !== wanted) note.style.minHeight = `${height}px`;
+  chat.room = { run: live.run, height };
+}
+
 let shownHeight = 0;
 /** After a render: a reader at the end sees new content from its first line. */
 function followTranscript(body) {
   const chat = state.chat;
   // Following again, by a reply, a question's step or Latest: a jump made before no longer holds.
   if (chat?.following) chat.hold = undefined;
+  if (chat) holdRoom(body, chat);
+  // The turn ended: its tall note is folded away, so there is nothing left to stay at.
+  if (chat && !body.hubLive.running) chat.pin = undefined;
   const reveal = state.reveal;
   state.reveal = undefined;
   const height = document.documentElement.scrollHeight;
@@ -2479,19 +2534,21 @@ function followTranscript(body) {
   const question = form && `${form.dataset.tool}:${form.hubPage}`;
   const entering = question !== body.hubQuestion;
   body.hubQuestion = question;
-  if (height === shownHeight && !entering) return;
+  if (height === shownHeight && !entering && !reveal) return;
   shownHeight = height;
   if (!chat?.following) return;
   // Keep a neighbouring request heading intact. Long recommendations above a form must not push it off screen.
   const prompt = entering && form && (form.matches(".block-head + .qform") ? form.parentElement : form);
   // A pending question replaces its conversation item, so the form is its reveal target.
   const first = prompt || (reveal && body.hubParts.get(body.hubFolds?.get(reveal) ?? `t:${reveal}`)?.el);
-  if (!first) { scrollToEnd(); return; }
+  if (!first) { if (atEnd()) scrollToEnd(); return; }
   // A message taller than the screen starts under the band; a short one ends the page.
   const band = app.querySelector(".band").getBoundingClientRect().bottom;
   window.scrollTo(0, Math.min(first.getBoundingClientRect().top + window.scrollY - band, height - window.innerHeight));
   // On a direct link the font or viewport can settle before the browser delivers the scroll event.
   if (first === prompt && fromEnd() > 0) chat.following = false;
+  // A tall note of a running turn is read from its first line, and the next one still shows; an answer ends following.
+  chat.pin = !prompt && body.hubLive.running && fromEnd() > 1 ? window.scrollY : undefined;
 }
 
 /** The pill over the dock: New messages after an arrival, else Latest while a jump left the reader upthread. */
@@ -2504,7 +2561,7 @@ function goToEnd() {
   const chat = state.chat;
   if (!chat) return;
   chat.hold = undefined;
-  chat.following = true;
+  follow(chat);
   chat.newMessages = false;
   render(false);
   scrollToEnd();
@@ -2771,6 +2828,7 @@ function renderDetail() {
   const folds = new Map();     // folded item id -> the turn line's part key, so a new note can be revealed through it
   const work = session.work ?? {};
   let liveLine = false;
+  let liveNote;                // the parts of a closed running turn: its line and the newest note under it
   for (let index = 0; index < shown.length; index += 1) {
     const item = shown[index];
     const time = item.at !== undefined && (lastAt === undefined || item.at - lastAt >= TIME_GAP_MS) ? timeLabel(item.at) : "";
@@ -2798,8 +2856,15 @@ function renderDetail() {
     liveLine ||= live;
     if (opened) {
       const lines = turnLines(run);
-      const limit = TURN_LINES + Math.max(0, ...run.map((note) => chat.moreLines.get(note.id) ?? 0));
-      for (const group of groupLines(lines.slice(0, limit))) {
+      // Opened during the run, it shows its newest lines and every later one; else its first lines, with the rest a key away.
+      const from = openStart(chat, run, lines);
+      const limit = from !== undefined ? lines.length : TURN_LINES + Math.max(0, ...run.map((note) => chat.moreLines.get(note.id) ?? 0));
+      if (from) turns.push([`m:${run[0].id}`, String(from), () => h("button", { class: "more-lines", type: "button", onclick: () => {
+        for (const note of run) if (chat.openFrom.has(note.id)) chat.openFrom.set(note.id, lineKey(lines[0]));
+        chat.following = false;
+        render(false);
+      } }, `${from} earlier ›`)]);
+      for (const group of groupLines(lines.slice(from ?? 0, limit))) {
         if (group.note) visible.add(group.note.id);
         turns.push(group.note ? [`t:${group.note.id}`, [group.note, ""], () => turn(group.note, "")]
           : [`k:${group.key}`, JSON.stringify(group.lines), () => toolRun(group.lines)]);
@@ -2812,9 +2877,19 @@ function renderDetail() {
         render(false);
       } }, `${hidden} more ›`)]);
     }
-    if (newest) { visible.add(newest.id); turns.push([`t:${newest.id}`, [newest, ""], () => turn(newest, "")]); }
-    // A new note the reader cannot see is revealed through the newest note shown below the line, else the line itself.
-    for (const note of run) if (!visible.has(note.id)) folds.set(note.id, newest ? `t:${newest.id}` : `f:${run[0].id}`);
+    if (newest) {
+      if (opened) visible.add(newest.id);
+      else liveNote = { run: run[0].id, note: `t:${newest.id}` };
+      // Its own key: the same note in the open list is another element, without the room this slot holds.
+      turns.push([`t:${newest.id}`, opened ? [newest, ""] : [newest, "", "live"], () => {
+        const el = turn(newest, "");
+        // Its room is set before it is on the page, so replacing a longer note never shrinks the page under the reader.
+        if (!opened && chat.room?.run === run[0].id) el.style.minHeight = `${chat.room.height}px`;
+        return el;
+      }]);
+    }
+    // A note of a closed run is revealed from the run's line, so the live call above it stays in view.
+    for (const note of run) if (!visible.has(note.id)) folds.set(note.id, `f:${run[0].id}`);
   }
   // A subagent's view has nothing to answer: its request shows on the parent. The footer reads the reply that ends the transcript.
   const last = shown.at(-1);
@@ -2822,6 +2897,7 @@ function renderDetail() {
     { reply: last?.role === "assistant" && !last.interim ? last : undefined, canRead: session.unread, blocked });
   const context = [session.ticketId, session.subtitle, session.group].filter(Boolean).join(" · ");
   body.hubFolds = folds;
+  body.hubLive = { note: liveNote, running: liveLine };
   sync(body, [
     // The band names the session; this line adds the ticket, like a chat's info line.
     ["intro", context, context && (() => h("p", { class: "intro" }, context))],
@@ -3363,8 +3439,8 @@ function cardBody(live, card, memo, showSubs, details, { request, thinking, quie
     (run || live.stepDone ? extra : fields).push(field(live.stepDone && preview ? "Step" : "Doing", h("strong", {}, card.doing),
       stage && h("span", { class: "muted" }, ` · Stage ${stage.index} of ${stage.total}`)));
   }
-  // A tool is the lead only when no higher-level activity explains the live work.
-  const tools = live.orchestrator || card.doing || request ? extra : fields;
+  // The live call shows beside DOING, as on the dashboard card: the label can stay the same for a whole step.
+  const tools = live.orchestrator || request ? extra : fields;
   if (card.now) tools.push(field("Now", h("span", { class: "live" }, card.now)));
   else if (thinking) tools.push(field("Now", "Thinking…"));
   // Hub's own fields (a WHERE with only the place, and Details) are not reports; `reported` skips them below.
@@ -4496,7 +4572,7 @@ function onRoute(seed) {
   if (state.subs) closeSubs();
   state.subsAfter = undefined;
   render();
-  if (kept && !kept.chat?.following) window.scrollTo(0, kept.y);
+  if (kept && !atEnd()) window.scrollTo(0, kept.y);
   if (id) void loadDetail();
   if (pageView() === "usage") void loadUsage();
   if (alerted) void resolveAlert();
@@ -5041,7 +5117,7 @@ new ResizeObserver(() => {
   if (state.models?.host === "pop") renderModels();
   if (stage.clientWidth === stageWidth) return;
   stageWidth = stage.clientWidth;
-  if (state.chat?.following) { scrollToEnd(); return; }
+  if (atEnd()) { scrollToEnd(); return; }
   if (!kept?.el.isConnected) return;
   // The band can change height too (the readout comes and goes with the margin), so place the message under it.
   restoring = true;
@@ -5120,6 +5196,11 @@ setInterval(() => {
 window.addEventListener("scroll", () => {
   const chat = state.chat;
   if (!chat || !route()) return;
+  if (chat.pin !== undefined) {
+    if (restoring) chat.pin = window.scrollY;
+    if (Math.abs(window.scrollY - chat.pin) <= 1) return;
+    chat.pin = undefined;
+  }
   // A prompt can sit just inside the normal follow margin. A font reflow must not pull it under the band.
   // A jump near the end stays put until the reader scrolls: a resize's restore moves it with them.
   const hold = chat.following ? undefined : chat.hold;
