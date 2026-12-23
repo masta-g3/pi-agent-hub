@@ -31,7 +31,7 @@ A tap goes to that prompt, as Jump to turn does. The existing filter entry reads
 ## Decisions
 
 - Prompt results reuse `turnItems()`'s prompt entries and `revealTurn()`. No second search, no history loading in the background, no search in assistant replies. Earlier prompts and Latest stay in Jump to turn.
-- Order while typing in a conversation: sessions, your prompts, actions, Go, filters. The first item that can run stays the selection, so Enter on a session name or an action behaves as today. When only prompts and the filter match, the prompt is first, as in the mock.
+- The default selection keeps today's rule: the first matching session, else the first matching action or Go entry. A prompt is selected by default only when none of those match. So a prompt with the word "rename" never takes Enter from the Rename action. The prompts are listed directly above the filters, so the first row and the selection stay the same.
 - Read-only helper conversations count as open conversations. Previews, Inbox, Board and Usage do not.
 - A changed conversation or branch drops the prompt results, as `turnsCurrent()` does for Jump to turn.
 - The rotation rule lives in the stage ResizeObserver, the one place that restores the reader's place. Live following and a deliberate prompt jump keep their own rules.
@@ -39,7 +39,12 @@ A tap goes to that prompt, as Jump to turn does. The existing filter entry reads
 - In a preview the helper count is text, not a key, so it must not look like one: `2 helpers active`.
 - When the phone's readout is too narrow for `Helpers 2`, fall back to today's glyph and count before the model or Next request loses its text. Extend `fitReadout()`'s existing ladder.
 - The Board page on a phone is the existing Board route with one centred sentence, not a toast and not a redirect to Inbox. It holds no board data. The palette's Board entry and `S` open it too; the disabled reason goes away.
+- The Board's render key includes the width class. Today it holds only the snapshot and filters, so the message would stay after rotation on a quiet fleet. Below 760 no cards are built or fitted.
 - Lane names use the lane title the server already sends. No second list of steps.
+
+## Shared functions
+
+Three tickets run at the same time and all touch `syncPreview()` and `cardBody()` in `web/app.js`. 012 owns the interaction and navigation bindings. 013 owns the readout and the helper labels. 014 owns the prompt, the activity fields and the log folds. Stay inside your part.
 
 ## Context files
 
@@ -75,6 +80,7 @@ A tap goes to that prompt, as Jump to turn does. The existing filter entry reads
 ### Phase 4: Board
 - [ ] Show the Board tab on the phone and its width message below 760.
 - [ ] Use full lane names on stacked lanes when they fit.
+- [ ] Check that rotation swaps the message and the board with no new snapshot.
 - [ ] Check 390, 759, 760, 820 and 1200 with long step names; open a card and come back.
 
 ### Phase 5: Finish

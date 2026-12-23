@@ -31,8 +31,16 @@ Group C is a real bug: for one frame the form is drawn again with "0 answered" a
 - The Conversation button keeps the flag of the preview it sits in.
 - Staying is not a new screen: it is what the page already does when no other request is left.
 - Answer receipts name the choice: the option's label for one question, `3 answers` for more. A typed answer says `Your answer`. Long labels are cut with an ellipsis by the existing receipt style.
-- An accepted question is retired by its exact identity (session, conversation, bridge instance, tool call), before its draft is dropped. Never by session alone: a new question in the same session must appear.
+- An accepted question is retired by its exact identity (session, conversation, bridge instance, tool call). Never by session alone: a new question in the same session must appear.
+- Retire it in `write()`'s `onAccepted` callback, because `write()` renders the acceptance before `sendAnswers()` resumes. Filter retired calls before the active form is chosen. Keep the retirement until fresh detail of the same bridge no longer lists the call; `dropSpent()` clears too early for this.
+- A form shows only when the detail's conversation and bridge match the session on screen. The send and the retirement use that confirmed identity. Today `questionForm()` ignores a mismatch, so an old question could be sent under a new bridge.
+- The note field and its key are disabled while an answer is being sent, as the choices are. Today a note typed during a slow send is lost.
+- Picking the session that is already open still clears the flag, although the page does not navigate. A change of intent also cancels an advance that is still waiting. Open parent uses `history.back()`: it clears the flag, browser Back does not.
 - Advancing still never records an open.
+
+## Shared functions
+
+Three tickets run at the same time and all touch `syncPreview()` and `cardBody()` in `web/app.js`. 012 owns the interaction and navigation bindings. 013 owns the readout and the helper labels. 014 owns the prompt, the activity fields and the log folds. Stay inside your part.
 
 ## Context files
 
@@ -54,12 +62,14 @@ Group C is a real bug: for one frame the form is drawn again with "0 answered" a
 - [ ] Retire the exact answered tool call before the draft is dropped.
 - [ ] Cover refusal, unknown delivery, a second pending question and a new question in the session.
   A refused or unknown send keeps the choices. A late read of the old detail never brings the old form back.
+- [ ] Block a form whose bridge no longer matches, and notes during a send.
 - [ ] Name the accepted answer in its receipt.
 
 ### Phase 2: Intent
 - [ ] Add failing checks for each row of the behaviour table, on phone and desktop.
 - [ ] Write the queue flag on every navigation and read it in `advanceFrom()`.
 - [ ] Keep five requests in a row at the same number of actions as today.
+- [ ] Check picking the open session again, Open parent, and a pick during a slow send.
 - [ ] Check reload, Back, Conversation, an image reply, Later, the last request and leaving early.
 - [ ] Check that a stay keeps focus and the reply box usable and shows Next request.
 
@@ -74,6 +84,7 @@ Group C is a real bug: for one frame the form is drawn again with "0 answered" a
 - [ ] From Next request and the Inbox's automatic pane, the next request appears with no extra step, five times in a row. (Phase 2 checks)
 - [ ] The receipt and Undo belong to the session that was written to, whether the page stays or advances. (existing and Phase 2 checks)
 - [ ] No frame after acceptance shows the answered form again; a refused or unknown send keeps the choices; a new question in the same session appears. (Phase 1 checks)
+- [ ] Nothing the reader types during a send is lost, and an old question is never sent to a replaced bridge. (Phase 1 checks)
 - [ ] The existing browser checks pass.
 
 ## Out of scope

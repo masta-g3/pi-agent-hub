@@ -35,18 +35,24 @@ Recent  4s  read test/web.ts
 
 - The prompt comes from the bounded live state the overview already reads (`session-interaction` bridge), next to `lastMessage`. No conversation read, no heartbeat field, no registry or browser storage.
 - The extension sends a label, not the raw message: the typed words first, else `/review` or `@file`. The rules are those of `splitPrompt`/`promptLabel` in `web/chat.js`. One implementation serves both: move the parser to a shared module that the server also serves to the page, as `src/core/transcript.ts` is today. Then cut to 160 characters.
-- `/skill:review focus on tests` is shown as `/review focus on tests` only when the skill block is recognised. When expansion markup is malformed, send no label. Never show part of a skill or file body.
+- `/skill:review focus on tests` is shown as `/review focus on tests` only when the skill block is recognised. When expansion markup is malformed or incomplete, send no label. Never show part of a skill or file body. `splitPrompt()` returns malformed markup as typed text on purpose, for the transcript: keep that there, and add the stricter reading for the label before the cut to 160.
 - The prompt is the latest user message on the exact active branch, also before the agent's first reply. Shell output, tool results and extension messages are not prompts.
 - A repeat is an exact match after whitespace, letter case and closing punctuation are ignored. A prompt that adds words is not a repeat.
 - An older bridge without the field shows no prompt and no message about it.
+- `card.log` in `src/web/inbox.ts` is capped at three today, while the heartbeat publishes six. Pass the whole published list and split it in the page: three under Recent, the rest under Older calls. No Older calls key when there are none.
+- Leave `rowLead()` as it is: it already picks the current or the last call. `work.tool` tells a live call from a finished one, so the label follows it. The conversation header gets the last call from the server.
 - Recent uses the published `activity.recent` list. No faster polling, no new field, no tool output.
 - When the session has a request, or is an orchestrator, Now and Recent stay in Details, as Now does today.
 - Recent stays after a turn ends, with its ages, as measured in 011.
-- The terminal card gives up Recent before SAID, the request or the reply area when rows are short. Details then lists all calls, so no call is ever in neither place. Pins and the board keep their current content.
+- In the terminal, `selectedCard()` first reserves everything it shows today, then decides how many Recent rows fit, 0 to 3. Its own Details leaves out exactly those rows, so each call is in one place. Pins and the board keep their full LOG and their current content.
+
+## Shared functions
+
+Three tickets run at the same time and all touch `syncPreview()` and `cardBody()` in `web/app.js`. 012 owns the interaction and navigation bindings. 013 owns the readout and the helper labels. 014 owns the prompt, the activity fields and the log folds. Stay inside your part.
 
 ## Context files
 
-**Core:** `src/core/conversation.ts`, `src/core/session-interaction.ts`, `src/extension/session-interaction.ts`, `src/web/server.ts` (preview detail, served modules), `src/web/inbox.ts` (last call), `web/chat.js`, `web/app.js` (`syncPreview`, `cardBody`, `cardLog`, `activityLine`, row line labels), `src/tui/layout.ts` (selected card, `workspaceEvidenceLines`), `src/core/row-lead.ts` only if the row needs to know a call has finished.
+**Core:** `src/core/conversation.ts`, `src/core/session-interaction.ts`, `src/extension/session-interaction.ts`, `src/web/server.ts` (preview detail, served modules), `src/web/inbox.ts` (last call), `web/chat.js`, `web/app.js` (`syncPreview`, `cardBody`, `cardLog`, `activityLine`, row line labels), `src/tui/layout.ts` (selected card, `workspaceEvidenceLines`), the three-entry assertion in `test/web-inbox.test.ts`.
 **Reference:** `src/core/transcript.ts` and how it is served at `/transcript.js`; `docs/STRUCTURE.md` bridge protocol and card anatomy; `agent-work/tickets/web-polish-011/measure.mjs`.
 
 ## Reuse
@@ -76,7 +82,8 @@ Recent  4s  read test/web.ts
 - [ ] Check the terminal card's space rules, short windows and the open or closed Details.
 
 ### Phase 4: Finish
-- [ ] Repeat the five runs of 011 and compare names, requests and heartbeat writes.
+- [ ] Repeat the five runs of 011 on the shipped preview and compare with its recorded numbers.
+  `measure.mjs` patches the old code and renders the summary without preview mode. Change it to run the unpatched page through the preview path. Compare names, requests and heartbeat writes.
 - [ ] Update `docs/WEB.md`, the bridge entry in `docs/STRUCTURE.md` and dashboard Help if needed.
 - [ ] Replay goals 7 to 9, 11, 12 and 24 in the simulator and note the result here.
 - [ ] Run `npm test`, then the web checks.
