@@ -3086,6 +3086,7 @@
   - web-polish-010
   references:
   - agent-work/plans/web-polish-000.md
+  plan_file: agent-work/plans/web-polish-002.md
 - id: web-polish-003
   status: pending
   title: Commercial gap review
