@@ -3267,7 +3267,7 @@
   plan_file: agent-work/history/20261223_web-polish-010_dialogs_and_views.md
   completed_at: '2026-12-23'
 - id: web-polish-011
-  status: pending
+  status: done
   title: Live call gaps
   subtitle: Measure tool calls Hub never shows
   description: Measure how many tool calls the web, the terminal card and Pi show
@@ -3280,4 +3280,5 @@
   references:
   - agent-work/plans/web-polish-000.md
   - agent-work/plans/web-polish-002.md
-  plan_file: agent-work/plans/web-polish-011.md
+  plan_file: agent-work/history/20261223_web-polish-011_live_call_gaps.md
+  completed_at: '2026-12-23'
