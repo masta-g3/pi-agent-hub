@@ -1332,7 +1332,7 @@ const FILTER_LIFECYCLES = ["active", "backlog", "archived"];
 const titleCase = (value) => `${value[0]?.toUpperCase() ?? ""}${value.slice(1)}`;
 /** The dashboard's filter labels: "Status: Waiting", "Lifecycle: Backlog", "Group: beta". */
 const filterLabel = (filter) => filter.kind === "later" ? "Later" : filter.kind === "text" ? `Search: ${filter.value}` : `${titleCase(filter.kind)}: ${filter.kind === "group" ? filter.value : titleCase(filter.value)}`;
-/** A chip names the value only, as the mockup's meter row does. */
+/** A chip names the value only. */
 const chipLabel = (filter) => filter.kind === "later" ? "Later" : filter.kind === "text" ? `"${filter.value}"` : filter.kind === "group" ? filter.value : titleCase(filter.value);
 const filtering = () => state.filters.length > 0;
 /** The typed text chips, lowercased: the search that also reveals matching subagents. */
@@ -1365,7 +1365,7 @@ function removeFilter(filter) {
   renderPalette();
 }
 
-/** The applied filters as removable chips, in the order applied: in the meter row and in the palette's field. */
+/** The applied filters as removable chips, in the order applied: in the fleet row and in the palette's field. */
 function filterChips(after, { grouping = true } = {}) {
   // The hit box is 44px of padding around a small face, so the chip sits on the count's line at the count's size.
   const chip = (name, label, remove) => h("button", { class: "filter-chip", type: "button", "aria-label": `Remove ${name}`, onclick: () => { remove(); after?.(); } },
@@ -1517,26 +1517,21 @@ function openSession(id) {
 }
 
 /**
- * The band's fleet counts in tier order, as words: `6 need you · 1 working · 2 quiet`. Each count is a key to its tier: a
+ * The band's fleet counts in tier order, as words: `6 for you  1 working  2 resting`. Each count is a key to its tier: a
  * tap unfolds the tier and brings it under the band. While filters hide rows, the counts cover only what is listed, the
  * line says how many are hidden, and the applied filters follow as removable chips. The quota reading ends the line.
  */
-function fleetMeter(root, limits) {
+function fleetCounts(root, limits) {
   const tiers = state.snapshot?.tiers ?? [];
   const quota = quotaChip(limits);
   if (!tiers.length && !filtering() && !quota) return undefined;
   const listed = new Map(tierSections().map((section) => [section.tier, section.sessions.length]));
-  // One tick per listed parent, scaled together when the busiest tier exceeds the meter.
-  const scale = Math.max(METER_CELLS, ...tiers.map(({ tier }) => listed.get(tier) ?? 0));
   const total = tiers.reduce((sum, tier) => sum + tier.sessions.length, 0);
   const shown = tiers.reduce((sum, tier) => sum + (listed.get(tier.tier) ?? 0), 0);
   return h("div", { class: "fleet-row" }, h("span", { class: "fleet", role: "group", "aria-label": "Fleet" }, tiers.map(({ tier }) => {
     const count = listed.get(tier) ?? 0;
     if (!count) return undefined;
-    const cells = Math.max(1, Math.round(count * METER_CELLS / scale));
-    const face = [h("b", { class: FLEET_TONES[tier] }, String(count),
-      h("span", { class: "fleet-cells", "aria-hidden": "true" }, Array.from({ length: cells }, () => h("i")))),
-      ` ${fleetWord(tier, count)}`];
+    const face = [h("b", { class: FLEET_TONES[tier] }, String(count)), ` ${fleetWord(tier, count)}`];
     // Grouped by repo there are no tier headings to jump to: the counts are a reading.
     return state.byRepo ? h("span", { class: `fleet-group ${tier}` }, face)
       : h("button", { class: `fleet-group ${tier}`, type: "button", "data-tier": tier, onclick: () => showTier(root, tier) }, face);
@@ -1575,7 +1570,7 @@ function syncListView(root) {
       h("button", { class: "icon-btn wide-only", type: "button", "aria-label": "New session", disabled: state.stale, onclick: openNewSession }, icon("plus")),
       connection(true),
       h("button", { class: "icon-btn", type: "button", "aria-label": "Notifications", onclick: () => renderSettings() }, icon("bell"))),
-    fleetMeter(root, snapshot?.limits),
+    fleetCounts(root, snapshot?.limits),
     staleBanner());
   // The band is cheap to draw and reads many states; what it shows is its key. Its chips also hold the filters they remove.
   sync(root, [
@@ -1663,7 +1658,7 @@ function listDock() {
 
 /** The dashboard's keycap footer at the foot of the list, with a fine pointer from 1200 wide (CSS). A click is the key. */
 function keyFooter() {
-  const item = (cap, label, run, disabled, focus) => h("button", { class: "foot-key", type: "button", disabled, "data-focus": focus, onclick: run }, h("kbd", {}, cap), label);
+  const item = (cap, label, run, disabled, focus) => h("button", { class: "foot-key", type: "button", disabled, "data-focus": focus, onclick: run }, label, h("kbd", {}, cap));
   return h("footer", { class: "key-foot", "aria-label": "Keys" },
     item("]", "Next request", openNextRequest),
     item("n", "New", () => { if (!state.stale) void openNewSession(); }, state.stale),
