@@ -2926,7 +2926,8 @@ function renderDetail() {
     session && h("div", { class: "readout" }))];
   if (!session) {
     // Before any data: the failed or slow read's reason and Retry take the loading line's place.
-    const fail = state.readFail?.id === detail?.id ? state.readFail.text : "";
+    // A snapshot can render before the route's first read starts, with no detail and no failure yet.
+    const fail = detail && state.readFail?.id === detail.id ? state.readFail.text : "";
     sync(app, [band, ["empty", JSON.stringify([detail?.missing, fail]), () => h("main", { class: "detail" },
       fail ? readState(detail.id)[2]() : h("p", { class: "empty" }, detail?.missing ? "This session is no longer in the inbox." : "Loading…"))]]);
     renderCardSheet();

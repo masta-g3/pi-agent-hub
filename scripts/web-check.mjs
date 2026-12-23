@@ -12586,6 +12586,31 @@ check("Fork links: leaving an open edit pauses it, and Back leads to the list", 
   await page.waitForURL(/\/(?:#\/)?$/u);
 });
 
+check("Fork links: following a link or sending an edit is a pick: it leaves the request queue, and Back leads to the list", async (page) => {
+  linked({ id: "a" });
+  await open(page, "/");
+  await page.evaluate(() => { location.hash = "#/s/src"; });
+  await forkMark(page).waitFor();
+  await markQueued(page);
+  await forkMark(page).click();
+  await page.waitForURL(/#\/s\/a$/u);
+  await bubble(page, "Prompt of a").waitFor();
+  assert.equal(await queuedNow(page), false, "a fork link");
+  await markQueued(page);
+  await goTo(page, /^Go to original/u);
+  await page.waitForURL(/#\/s\/src$/u);
+  await forkMark(page).waitFor();
+  assert.equal(await queuedNow(page), false, "a link back");
+  await markQueued(page);
+  await editPrompt(page, "Add tests");
+  await assertSoon(async () => assert.equal(await sendEdit(page).isEnabled(), true));
+  await sendEdit(page).click();
+  await page.waitForURL(/#\/s\/edit/u);
+  assert.equal(await queuedNow(page), false, "a new fork");
+  await page.goBack();
+  await page.waitForURL(/\/(?:#\/)?$/u);
+});
+
 check("Fork links: a mark that appears moves neither the words being read, the pencil nor the chosen prompt", async (page) => {
   editable();
   const pick = say("src", "user", "First choice");
