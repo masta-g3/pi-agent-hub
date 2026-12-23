@@ -54,6 +54,7 @@ if (HELPER) process.send({ chrome: Number(execFileSync("pgrep", ["-P", String(pr
 // variables would change glyphs or reach live state. Every dist import must come after this line.
 await import(pathToFileURL(join(repo, "dist/test/setup-env.js")).href);
 const { createWebServer } = await import(pathToFileURL(join(repo, "dist/src/web/server.js")).href);
+const { buildInboxSnapshot } = await import(pathToFileURL(join(repo, "dist/src/web/inbox.js")).href);
 const { readConversation } = await import(pathToFileURL(join(repo, "dist/src/core/conversation.js")).href);
 const { DELIVERY_UNCONFIRMED } = await import(pathToFileURL(join(repo, "dist/src/core/session-interaction.js")).href);
 const { ORCHESTRATION_RUN_ENTRY } = await import(pathToFileURL(join(repo, "dist/test/fixtures/orchestration.js")).href);
@@ -153,7 +154,7 @@ web = createWebServer({
       if (world.readDelayMs) await new Promise((resolve) => setTimeout(resolve, world.readDelayMs));
       if (options.before && world.failEarlier) throw world.failEarlier;
       if (options.branchId !== undefined && options.branchId !== (world.branchId ?? "branch")) throw new Error("Conversation branch changed");
-      const read = readConversation(world.branches.get(target.managedId) ?? [], { branchId: world.branchId ?? "branch", before: options.before, limit: 20, ...(world.oldBridge ? {} : { tools: true, cwd: "/repo" }) });
+      const read = readConversation(world.branches.get(target.managedId) ?? [], { branchId: world.branchId ?? "branch", before: options.before, limit: 20, forks: Boolean(world.forks), ...(world.oldBridge ? {} : { tools: true, cwd: "/repo" }) });
       const page = options.before ? read : { ...read, items: [...read.items, ...world.extraItems] };
       // As the bridge does: the newest page the reader already holds comes back without items.
       const result = options.since !== undefined && options.since === `${page.branchId}:${page.revision}` ? { branchId: page.branchId, revision: page.revision, unchanged: true } : page;
@@ -220,6 +221,27 @@ web = createWebServer({
     const forkId = `fork${world.next += 1}`;
     change(() => { world.sessions = [...world.sessions, session(forkId, { title: `Fork · ${source.title}`, group: input.group ?? source.group })]; });
     return { id: forkId, ...(world.forkNote ? { note: world.forkNote } : {}) };
+  },
+  // Edit an earlier message in a new session, only for a check that sets `world.forks` (see `editable()`).
+  get messageFork() {
+    const forks = world.forks;
+    return forks && {
+      async check(target, selection) {
+        world.calls.push(`fork-selection:${target.managedId}:${selection.entryId}`);
+        if (forks.changed) throw new Error("The selected prompt changed");
+      },
+      async create(input) {
+        world.calls.push(`fork-from:${input.source.managedId}`);
+        forks.edits.push(input);
+        if (world.hold === null) await held();
+        return forks.outcome(input);
+      },
+      async find(id, attempt) {
+        const { submissionId } = attempt;
+        world.calls.push(`fork-check:${id}`);
+        return forks.found ?? (forks.made.has(submissionId) ? { status: "found", ...forks.made.get(submissionId) } : { status: "not-confirmed" });
+      },
+    };
   },
   async rename(id, title, expected) {
     world.calls.push(`rename:${id}:${title}:${expected.piSessionId}`);
@@ -11309,6 +11331,1310 @@ check("observations: deferring closes the request's notification; the other requ
   await rowOf(page, "B renamed").waitFor();
   await page.waitForTimeout(200);
   assert.deepEqual((await page.evaluate(() => window.shown.map((n) => n.tag))).sort(), ["a:r1", "b:r2"]);
+});
+
+// ---- Fork from message: edit an earlier prompt in a new session ----
+
+/** A saved session whose prompts can be edited. `outcome` stands in for the engine; by default the fork is accepted. */
+function editable(overrides = {}, id = "src") {
+  reset([session(id, { title: "Storage", sessionFile: `/tmp/${id}.jsonl`, ...overrides })]);
+  const forks = { edits: [], made: new Map(), changed: false, found: undefined };
+  forks.make = (input, status = "accepted") => {
+    const forkId = `edit${world.next += 1}`;
+    const forkPiSessionId = `pi-${forkId}`;
+    forks.made.set(input.submissionId, { forkId, forkPiSessionId });
+    world.branches.set(forkId, [...world.branches.get(input.source.managedId).slice(0, world.branches.get(input.source.managedId).findIndex((entry) => entry.id === input.selection.entryId))]);
+    if (status === "accepted") say(forkId, "user", input.text);
+    change(() => { world.sessions = [...world.sessions, session(forkId, { title: "Fork · Storage", sessionFile: `/tmp/${forkId}.jsonl` })]; });
+    return { status, forkId };
+  };
+  forks.outcome = (input) => forks.make(input);
+  world.forks = forks;
+  return forks;
+}
+/** Compare options, Use SQLite, then later work: the newest editable prompt is the last one. */
+function storage() {
+  say("src", "user", "Compare storage options");
+  say("src", "assistant", "SQLite or DuckDB.");
+  const pick = say("src", "user", "Use SQLite");
+  say("src", "assistant", "Done with SQLite.");
+  say("src", "user", "Add tests");
+  say("src", "assistant", "Tests added.");
+  return pick;
+}
+const pencil = (page) => page.getByRole("button", { name: "Edit in new session" });
+const editBox = (page) => page.getByLabel("Edited message");
+const sendEdit = (page) => page.getByRole("button", { name: "Send in new session" });
+const bubble = (page, text) => page.locator(".turn.is-user .turn-body", { hasText: text });
+const editRow = (page) => page.locator(".dock .edit-row");
+const storedEdits = (page) => page.evaluate(() => Object.keys(sessionStorage).filter((key) => key.startsWith("hub.edit:")).map((key) => sessionStorage.getItem(key)));
+async function editPrompt(page, text) {
+  await bubble(page, text).click();
+  await pencil(page).click();
+  await editBox(page).waitFor();
+}
+const posts = (page, path) => { const seen = []; page.on("request", (request) => { if (request.method() === "POST" && request.url().includes(path)) seen.push(request.postDataJSON()); }); return seen; };
+
+check("Fork from message: the pencil sits on the newest editable prompt, moves with a tap, and shifts nothing", async (page) => {
+  editable();
+  storage();
+  await open(page, "/#/s/src");
+  await pencil(page).waitFor();
+  const onPrompt = () => pencil(page).evaluate((el) => el.closest(".turn").querySelector(".turn-body").textContent);
+  assert.equal(await onPrompt(), "Add tests");
+  const box = await pencil(page).boundingBox();
+  assert.ok(box.width >= 44 && box.height >= 44, JSON.stringify(box));
+  const tops = () => page.locator(".turn").evaluateAll((turns) => turns.map((el) => el.getBoundingClientRect().top + scrollY));
+  const before = await tops();
+  await bubble(page, "Use SQLite").click();
+  assert.equal(await onPrompt(), "Use SQLite");
+  assert.deepEqual(await tops(), before);
+  const at = await pencil(page).boundingBox();
+  const text = await bubble(page, "Use SQLite").boundingBox();
+  assert.ok(at.x + at.width <= text.x + 0.5 && at.x >= 0, "beside the bubble, never over it");
+  // Selecting the bubble's words is not a choice.
+  await page.evaluate(() => { const el = [...document.querySelectorAll(".turn.is-user .turn-body")].find((item) => item.textContent === "Compare storage options"); getSelection().selectAllChildren(el); el.click(); });
+  assert.equal(await onPrompt(), "Use SQLite");
+  await page.evaluate(() => getSelection().removeAllRanges());
+  // A new turn moves neither a chosen pencil nor the page.
+  say("src", "user", "One more");
+  await bubble(page, "One more").waitFor();
+  assert.equal(await onPrompt(), "Use SQLite");
+  assert.equal(await editBox(page).count(), 0);
+  assert.deepEqual(world.calls, []);
+});
+
+check("Fork from message: with Reply focused in a short chat, the first press picks the prompt and the pencil", async (page) => {
+  const onPrompt = () => pencil(page).evaluate((el) => el.closest(".turn").querySelector(".turn-body").textContent);
+  for (const part of ["prompt", "pencil"]) {
+    editable();
+    storage();
+    await open(page, "/#/s/src");
+    await pencil(page).waitFor();
+    await reply(page).click();
+    await page.waitForTimeout(300);
+    await press(page, part === "prompt" ? bubble(page, "Use SQLite") : pencil(page));
+    if (part === "prompt") await assertSoon(async () => assert.equal(await onPrompt(), "Use SQLite"));
+    else await editBox(page).waitFor();
+  }
+});
+
+check("Fork from message: a text selection, a drag, a scroll or a folded file never picks a prompt; a finger tap does", async (page) => {
+  editable();
+  fill("src", 20);
+  const target = say("src", "user", "Choose me by hand");
+  say("src", "user", '<file name="/tmp/notes.md">\nfile body\n</file>\nRead this file');
+  say("src", "user", "The newest prompt");
+  await open(page, "/#/s/src");
+  await pencil(page).waitFor();
+  await page.waitForTimeout(300);
+  const onPrompt = () => pencil(page).evaluate((el) => el.closest(".turn").dataset.turn);
+  const newest = await onPrompt();
+  assert.notEqual(newest, target.id);
+  const box = await bubble(page, "Choose me by hand").boundingBox();
+  const y = box.y + box.height / 2;
+  // Across its words: they are selected, and nothing is chosen.
+  await page.mouse.move(box.x + 14, y);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width / 2, y, { steps: 5 });
+  await page.mouse.up();
+  assert.ok((await page.evaluate(() => String(getSelection()))).length > 3);
+  assert.equal(await onPrompt(), newest);
+  await page.evaluate(() => getSelection().removeAllRanges());
+  // Along its edge, where no words are selected.
+  await page.evaluate(() => { document.body.style.userSelect = "none"; });
+  await page.mouse.move(box.x + 14, y);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width / 2, y, { steps: 5 });
+  await page.mouse.up();
+  assert.equal(await onPrompt(), newest);
+  await page.evaluate(() => { document.body.style.userSelect = ""; });
+  await bubble(page, "Read this file").locator("summary").click();
+  await page.getByText("file body").waitFor();
+  assert.equal(await onPrompt(), newest);
+  const before = await page.evaluate(() => scrollY);
+  await touchDrag(page, await centerOf(bubble(page, "Choose me by hand")), 160);
+  await assertSoon(async () => assert.ok(await page.evaluate(() => scrollY) < before));
+  assert.equal(await onPrompt(), newest);
+  await page.waitForTimeout(300);
+  await reply(page).focus();
+  await bubble(page, "Choose me by hand").evaluate((el) => el.scrollIntoView({ block: "center" }));
+  const at = await centerOf(bubble(page, "Choose me by hand"));
+  await page.touchscreen.tap(at.x, at.y);
+  await assertSoon(async () => assert.equal(await onPrompt(), target.id));
+});
+
+check("Fork from message: only a whole, typed, recorded prompt can be edited", async (page) => {
+  editable();
+  const raw = (content) => { const entry = say("src", "user", "x"); entry.message.content = content; return entry; };
+  say("src", "user", "Keep @notes.md literal");
+  say("src", "assistant", "ok");
+  for (const text of ['<file name="/repo/a.md">\nhidden file body\n</file>\nSummarize it', '<skill name="review" location="/s/SKILL.md">\nhidden\n</skill>\n\nplease', `long ${"x".repeat(70_000)}`]) say("src", "user", text);
+  raw([{ type: "text", text: "with image" }, { type: "image", data: "", mimeType: "image/png" }]);
+  await open(page, "/#/s/src");
+  await pencil(page).waitFor();
+  assert.equal(await pencil(page).evaluate((el) => el.closest(".turn").querySelector(".turn-body").textContent), "Keep @notes.md literal");
+  for (const text of ["Summarize it", "please", "with image"]) {
+    await bubble(page, text).click({ position: { x: 6, y: 6 } });
+    assert.equal(await pencil(page).count(), 0, `${text}: no pencil, and none that acts on another prompt`);
+  }
+  await bubble(page, "Keep @notes.md").click();
+  await pencil(page).click();
+  assert.equal(await editBox(page).inputValue(), "Keep @notes.md literal");
+});
+
+check("Fork from message: the picker searches prompts, tells equal ones apart, loads earlier ones and offers no Latest", async (page) => {
+  const forks = editable();
+  say("src", "user", "Use SQLite", Date.now() - 9e6);
+  const first = world.branches.get("src")[0];
+  fill("src", 24);
+  say("src", "user", '<file name="/repo/a.md">\nbody\n</file>\nAbout the file');
+  const second = say("src", "user", "Use SQLite");
+  await open(page, "/#/s/src");
+  await pencil(page).waitFor();
+  await page.getByRole("button", { name: "Search" }).first().click();
+  await palItem(page, "Fork from message…").click();
+  const options = palette(page).getByRole("option");
+  assert.equal(await options.filter({ hasText: "Latest" }).count(), 0);
+  assert.equal(await options.filter({ hasText: "About the file" }).count(), 0);
+  await palField(page).fill("sqlite");
+  assert.equal(await options.filter({ hasText: "Use SQLite" }).count(), 1);
+  world.failEarlier = new Error("bridge closed");
+  await palItem(page, "Earlier prompts").click();
+  await palette(page).getByText("Retry earlier prompts").waitFor();
+  world.failEarlier = undefined;
+  await palette(page).getByText("Retry earlier prompts").click();
+  await assertSoon(async () => assert.equal(await options.filter({ hasText: "Use SQLite" }).count(), 2));
+  await options.filter({ hasText: "Use SQLite" }).first().click();
+  await editBox(page).waitFor();
+  assert.equal(await page.evaluate(() => document.activeElement?.getAttribute("aria-label")), "Edited message");
+  await page.locator(".cut", { hasText: "No earlier messages" }).waitFor();
+  await assertSoon(async () => assert.equal(await sendEdit(page).isEnabled(), true));
+  await sendEdit(page).click();
+  await page.waitForURL(/#\/s\/edit/u);
+  assert.equal(forks.edits[0].selection.entryId, first.id);
+  assert.notEqual(first.id, second.id);
+});
+
+check("Fork from message: unavailable sources, previews and subagents offer no edit and say why", async (page) => {
+  editable({ sessionFile: undefined, status: "waiting", ...attention("ready", "r1", "Done") });
+  storage();
+  await open(page, "/#/s/src");
+  await bubble(page, "Add tests").waitFor();
+  assert.equal(await pencil(page).count(), 0);
+  await page.getByRole("button", { name: "Search" }).first().click();
+  await palItem(page, /^Fork from message….*not saved this conversation/u).waitFor();
+  await page.keyboard.press("Escape");
+  world.sessions = world.sessions.map((row) => ({ ...row, sessionFile: "/tmp/src.jsonl" }));
+  await pencil(page).waitFor();
+  change(() => { world.sessions = [...world.sessions, session("kid", { kind: "subagent", parentId: "src", agentName: "helper", status: "running" })]; });
+  world.bridges.set("kid", "inst-kid");
+  world.branches.set("kid", []);
+  say("kid", "user", "Child task");
+  await open(page, "/#/s/src/a/kid");
+  await bubble(page, "Child task").waitFor();
+  await bubble(page, "Child task").click();
+  assert.equal(await pencil(page).count(), 0);
+  await open(page, "/#/preview/src");
+  await page.getByRole("button", { name: "Search" }).first().click();
+  await palItem(page, /^Next request/u).waitFor();
+  assert.equal(await palette(page).getByText("Fork from message").count(), 0);
+});
+
+check("Fork from message: the cut, the source and the shared-file warning show, and live turns never move the edit", async (page) => {
+  editable();
+  fill("src", 8);
+  storage();
+  await open(page, "/#/s/src");
+  await editPrompt(page, "Use SQLite");
+  const order = await page.locator(".transcript > *").evaluateAll((els) => els.map((el) => el.textContent));
+  const cut = order.indexOf("Copied up to here");
+  assert.ok(order[cut - 1].includes("SQLite or DuckDB.") && order[cut + 1].includes("Use SQLite"), order.join("|"));
+  await page.locator(".dock").getByRole("button", { name: /Replacing “Use SQLite”/u }).waitFor();
+  await page.locator(".dock .edit-note", { hasText: "Later messages left out. Both sessions can change the same files." }).waitFor();
+  assert.equal(await page.locator(".dock :is(.send, .btn).primary").count(), 1);
+  for (const name of ["Send", "Steer", "Queue", "Stop", "Commit", "Image"]) assert.equal(await page.locator(".dock").getByRole("button", { name, exact: true }).count(), 0, name);
+  await editBox(page).fill("Use DuckDB");
+  await editBox(page).evaluate((el) => { el.setSelectionRange(2, 5); el.hubMark = true; });
+  const y = await page.evaluate(() => scrollY);
+  change(() => { world.busy.add("src"); world.sessions = world.sessions.map((row) => ({ ...row, status: "running" })); });
+  say("src", "assistant", "A long live reply\n\nwith more\n\nlines");
+  await page.locator(".dock .edit-note", { hasText: "Later messages left out. Original still working. Both can change the same files." }).waitFor();
+  await page.getByText("A long live reply", { exact: true }).waitFor();
+  await page.getByRole("button", { name: "New messages ↓" }).waitFor();
+  assert.equal(await page.evaluate(() => scrollY), y);
+  assert.deepEqual(await editBox(page).evaluate((el) => [el.hubMark, document.activeElement === el, el.selectionStart, el.selectionEnd, el.value]), [true, true, 2, 5, "Use DuckDB"]);
+  // The excerpt brings the prompt back from anywhere.
+  await page.evaluate(() => scrollTo(0, 0));
+  await page.locator(".dock").getByRole("button", { name: /Replacing/u }).click();
+  assert.equal(await page.locator(".cut").evaluate((el) => { const box = el.getBoundingClientRect(); return box.top >= document.querySelector(".band").getBoundingClientRect().bottom && box.bottom < innerHeight; }), true);
+  assert.deepEqual(world.calls.filter((call) => !call.startsWith("fork-selection:")), []);
+});
+
+check("Fork from message: palette and direct skills cannot send to the original while editing", async (page) => {
+  editable({ workflow: PAL_WORKFLOW });
+  world.skills = [{ name: "review", description: "" }];
+  storage();
+  await open(page, "/#/s/src");
+  await page.getByRole("button", { name: "Next: /review" }).waitFor();
+  await editPrompt(page, "Use SQLite");
+  await editBox(page).evaluate((el) => el.blur());
+  await page.keyboard.press(">");
+  await page.getByRole("button", { name: "Search" }).first().click();
+  await palItem(page, /^Reply/u).waitFor();
+  const labels = await palette(page).locator(".pal-item .pal-label").allTextContents();
+  for (const name of ["Next: /review", "Commit", "Compact", "Reload Pi"]) assert.equal(labels.includes(name), false, name);
+  assert.deepEqual(world.calls.filter((call) => !call.startsWith("fork-selection:")), []);
+});
+
+check("Fork from message: Pause and Esc return the reply, its images and place; an untouched prompt is never kept", async (page) => {
+  editable();
+  world.imageInput = true;
+  fill("src", 12);
+  storage();
+  await open(page, "/#/s/src");
+  await reply(page).fill("ordinary draft");
+  await pickImages(page, [await synthImage(page)]);
+  await page.getByRole("button", { name: "Preview Image 1" }).waitFor();
+  // Typing hides the readout, which moves the page: measure without it, as the palette finds it.
+  await page.evaluate(() => { document.activeElement.blur(); scrollTo(0, 200); });
+  await page.waitForTimeout(100);
+  const y = await page.evaluate(() => scrollY);
+  await page.getByRole("button", { name: "Search" }).first().click();
+  await palItem(page, "Fork from message…").click();
+  await palette(page).getByRole("option", { name: /Use SQLite/u }).click();
+  await editBox(page).waitFor();
+  assert.deepEqual(await storedEdits(page), []);
+  await page.evaluate(() => dispatchEvent(new Event("pagehide")));
+  assert.deepEqual(await storedEdits(page), [], "the prompt itself is never stored");
+  await page.locator(".dock").getByRole("button", { name: "Pause" }).click();
+  await reply(page).waitFor();
+  assert.equal(await reply(page).inputValue(), "ordinary draft");
+  await page.getByRole("button", { name: "Preview Image 1" }).waitFor();
+  assert.equal(Math.round(await page.evaluate(() => scrollY)), Math.round(y));
+  assert.equal(await editRow(page).count(), 0);
+  await editPrompt(page, "Use SQLite");
+  await editBox(page).fill("Use DuckDB");
+  await editBox(page).press("Escape");
+  assert.equal(await reply(page).inputValue(), "ordinary draft");
+  await editRow(page).getByRole("button", { name: "Resume edit" }).click();
+  assert.equal(await editBox(page).inputValue(), "Use DuckDB");
+  // Reply from the palette or `p` goes to the reply box, never into the edit.
+  await page.evaluate(() => document.activeElement.blur());
+  await page.keyboard.press("p");
+  await page.waitForFunction(() => document.activeElement?.getAttribute("aria-label") === "Reply");
+  await page.evaluate(() => document.activeElement.blur());
+  await editRow(page).getByRole("button", { name: "Discard" }).click();
+  assert.equal(await editRow(page).count(), 0);
+  assert.deepEqual(await storedEdits(page), []);
+  assert.equal(await reply(page).inputValue(), "ordinary draft");
+  assert.deepEqual(sends(), []);
+});
+
+check("Fork from message: a changed edit survives a reload, another session and Back, and a different one asks first", async (page) => {
+  editable({ status: "waiting", ...attention("ready", "r1", "Done") });
+  storage();
+  change(() => { world.sessions = [...world.sessions, session("other")]; });
+  await open(page, "/");
+  await rowOf(page, "Storage").waitFor();
+  await page.evaluate(() => { location.hash = "#/s/src"; });
+  await editPrompt(page, "Use SQLite");
+  await editBox(page).fill("Use DuckDB\n  @file  ");
+  await page.goBack();
+  await rowOf(page, "Storage").waitFor();
+  await page.goForward();
+  await editRow(page).getByText("Edit of “Use SQLite” paused").waitFor();
+  await page.reload();
+  await editRow(page).getByRole("button", { name: "Resume edit" }).click();
+  assert.equal(await editBox(page).inputValue(), "Use DuckDB\n  @file  ");
+  await page.locator(".dock").getByRole("button", { name: "Pause" }).click();
+  await bubble(page, "Add tests").click();
+  await pencil(page).click();
+  await page.getByRole("button", { name: "Keep edit" }).click();
+  await editRow(page).getByText("Edit of “Use SQLite” paused").waitFor();
+  await bubble(page, "Add tests").click();
+  await pencil(page).click();
+  await page.getByRole("button", { name: "Replace edit" }).click();
+  await editBox(page).waitFor();
+  assert.equal(await editBox(page).inputValue(), "Add tests");
+  // Emptied on purpose is a change too.
+  await editBox(page).fill("");
+  await page.reload();
+  await editRow(page).getByRole("button", { name: "Resume edit" }).click();
+  assert.equal(await editBox(page).inputValue(), "");
+  assert.equal(await sendEdit(page).isDisabled(), true);
+});
+
+check("Fork from message: an edit of an earlier page resumes once that page is loaded", async (page) => {
+  editable();
+  storage();
+  fill("src", 30);
+  await open(page, "/#/s/src");
+  await page.getByRole("button", { name: "Earlier messages" }).click();
+  await editPrompt(page, "Use SQLite");
+  await editBox(page).fill("Use DuckDB");
+  await page.reload();
+  await editRow(page).getByRole("button", { name: "Load earlier to resume" }).click();
+  await page.route("**/fork-selection", (route) => route.fulfill({ status: 503, json: { error: "Bridge unavailable" } }), { times: 1 });
+  await editRow(page).getByRole("button", { name: "Resume edit" }).click();
+  assert.equal(await editBox(page).inputValue(), "Use DuckDB");
+  await page.locator(".edit-note.fault").waitFor();
+  assert.equal(await sendEdit(page).isDisabled(), true);
+  await page.getByRole("button", { name: "Pause" }).click();
+  await editRow(page).getByRole("button", { name: "Resume edit" }).click();
+  await assertSoon(async () => assert.equal(await sendEdit(page).isEnabled(), true));
+});
+
+check("Fork from message: a changed prompt, branch, bridge or conversation keeps the edit for copying only", async (page) => {
+  const forks = editable();
+  storage();
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+  const start = async () => { await open(page, "/#/s/src"); await editPrompt(page, "Use SQLite"); await editBox(page).fill("Use DuckDB"); };
+  await start();
+  world.branchId = "branch2";
+  await page.locator(".dock .edit-note", { hasText: "Conversation changed" }).waitFor();
+  assert.equal(await sendEdit(page).isDisabled(), true);
+  assert.equal(await editBox(page).inputValue(), "Use DuckDB", "the text is not taken away");
+  await page.locator(".dock").getByRole("button", { name: "Copy edit" }).click();
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), "Use DuckDB");
+  await page.locator(".dock").getByRole("button", { name: "Discard" }).click();
+  // The bridge says the prompt changed when the edit is resumed.
+  await start();
+  await page.locator(".dock").getByRole("button", { name: "Pause" }).click();
+  forks.changed = true;
+  await editRow(page).getByRole("button", { name: "Resume edit" }).click();
+  await page.locator(".dock .edit-note", { hasText: "Conversation changed" }).waitFor();
+  await page.locator(".dock").getByRole("button", { name: "Pause" }).click();
+  forks.changed = false;
+  assert.equal(await editRow(page).getByRole("button", { name: "Resume edit" }).count(), 0);
+  // A new conversation under the same session, after a reload too: never its draft.
+  change(() => { world.sessions = world.sessions.map((row) => ({ ...row, piSessionId: "pi-new", interaction: { version: 1, instanceId: "inst-new" } })); world.branches.set("src", []); });
+  say("src", "user", "Fresh start");
+  await page.reload();
+  await editRow(page).getByText("Edit from an earlier conversation").waitFor();
+  assert.equal(await reply(page).inputValue(), "");
+  assert.equal(await editRow(page).getByRole("button", { name: "Resume edit" }).count(), 0);
+  // Without the clipboard the text is offered for selection.
+  await page.evaluate(() => { Object.defineProperty(navigator, "clipboard", { value: { writeText: () => Promise.reject(new Error("denied")) } }); });
+  await editRow(page).getByRole("button", { name: "Copy edit" }).click();
+  assert.deepEqual(await page.locator("dialog[open] textarea").evaluate((el) => [el.value, el.selectionStart, el.selectionEnd]), ["Use DuckDB", 0, 10]);
+  await page.getByRole("button", { name: "Close" }).click();
+  await editRow(page).getByRole("button", { name: "Discard" }).click();
+  assert.deepEqual(await storedEdits(page), []);
+  assert.deepEqual(forks.edits, []);
+});
+
+check("Fork from message: a question that arrives while editing waits; Answer instead keeps the edit and the answers", async (page) => {
+  editable({ status: "waiting" });
+  storage();
+  await open(page, "/#/s/src");
+  await editPrompt(page, "Use SQLite");
+  await editBox(page).fill("Use DuckDB");
+  change(() => { world.pending.set("src", [{ toolCallId: "call-3", params: { questions: THREE } }]); world.sessions = world.sessions.map((row) => ({ ...row, ...attention("question", "r1", "Which?") })); });
+  await page.locator(".qform").waitFor();
+  assert.deepEqual(await editBox(page).evaluate((el) => [document.activeElement === el, el.value]), [true, "Use DuckDB"]);
+  await page.evaluate(() => document.activeElement.blur());
+  await page.getByRole("button", { name: "Answer instead" }).click();
+  await page.locator(".dock-form .form-key").waitFor();
+  await page.locator(".qform").getByRole("radio", { name: /Bubbles/u }).check();
+  assert.equal(await editBox(page).count(), 0);
+  await editRow(page).getByRole("button", { name: "Resume edit" }).click();
+  assert.equal(await editBox(page).inputValue(), "Use DuckDB");
+  await page.locator(".dock").getByRole("button", { name: "Pause" }).click();
+  await page.locator(".dock-form .form-key").waitFor();
+  assert.equal(await page.locator(".qform").getByRole("radio", { name: /Bubbles/u }).isChecked(), true);
+  assert.deepEqual(world.calls.filter((call) => !call.startsWith("fork-selection:")), []);
+});
+
+for (const [name, viewport, touch] of [["phone", VIEWPORT, true], ["desktop", { width: 1440, height: 900 }, false]]) {
+  check(`Fork from message (${name}): Enter writes a line; only Send or Ctrl+Enter sends, once, and opens the new session`, async (page) => {
+    const context = touch ? undefined : await browser.newContext({ viewport });
+    const p = context ? await context.newPage() : page;
+    const forks = editable();
+    const pick = storage();
+    const sent = posts(p, "/fork-from-message");
+    await open(p, "/#/s/src");
+    await editPrompt(p, "Use SQLite");
+    await editBox(p).fill("Use DuckDB");
+    await editBox(p).press("Enter");
+    await editBox(p).press("Shift+Enter");
+    await editBox(p).pressSequentially("  @file ");
+    assert.equal(await editBox(p).inputValue(), "Use DuckDB\n\n  @file ");
+    await editBox(p).dispatchEvent("keydown", { key: "Enter", ctrlKey: true, isComposing: true });
+    await editBox(p).dispatchEvent("keydown", { key: "Enter", ctrlKey: true, repeat: true });
+    for (const [text, why] of [["/compact", "Commands cannot be sent in a new session"], ['<skill name="x">', "Skills cannot be sent in a new session"], ["é".repeat(32_769), "Longer than 64 KiB"], ["  \n", ""]]) {
+      await editBox(p).fill(text);
+      assert.equal(await sendEdit(p).isDisabled(), true, text.slice(0, 20));
+      if (why) await p.locator(".dock .edit-note", { hasText: why }).waitFor();
+      await editBox(p).press("Control+Enter");
+    }
+    assert.deepEqual(sent, []);
+    await editBox(p).fill("Use DuckDB\n\n  @file ");
+    // The page first asks the bridge whether the prompt is still current; until then Send is off and the key does nothing.
+    await assertSoon(async () => assert.equal(await sendEdit(p).isEnabled(), true));
+    world.hold = null;
+    await editBox(p).press("Control+Enter");
+    await assertSoon(async () => assert.equal(typeof world.hold, "function"));
+    // While it is out nothing sends again or changes the text.
+    await editBox(p).press("Control+Enter");
+    await sendEdit(p).click({ force: true, timeout: 500 }).catch(() => {});
+    assert.equal(await editBox(p).evaluate((el) => el.readOnly), true);
+    world.hold();
+    await p.waitForURL(/#\/s\/edit/u);
+    await p.getByText("Compare storage options").waitFor();
+    assert.equal(sent.length, 1);
+    assert.deepEqual(forks.edits, [{ source: { managedId: "src", piSessionId: "pi-src", instanceId: "inst-src" }, selection: { branchId: "branch", entryId: pick.id, forkToken: sent[0].forkToken }, submissionId: sent[0].submissionId, text: "Use DuckDB\n\n  @file " }]);
+    const forkId = forks.made.get(sent[0].submissionId).forkId;
+    await assertSoon(async () => assert.deepEqual(world.opens.filter((call) => call.startsWith(forkId)), [`${forkId}:pi-${forkId}`]));
+    await p.locator(".dock .receipt", { hasText: "Accepted · New session" }).waitFor();
+    assert.deepEqual(await storedEdits(p), []);
+    assert.deepEqual(world.calls.filter((call) => /^(send|fork|ack|stop):/u.test(call)), [], "the original got nothing");
+    await context?.close();
+  });
+}
+
+check("Fork from message: Ctrl+Enter while the prompt is still being checked says so and sends nothing", async (page) => {
+  const forks = editable();
+  storage();
+  const sent = posts(page, "/fork-from-message");
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  await page.route("**/fork-selection", async (route) => { await gate; await route.continue(); });
+  await open(page, "/#/s/src");
+  await editPrompt(page, "Use SQLite");
+  await editBox(page).fill("Use DuckDB");
+  const words = page.getByText("Checking the message · Try again in a moment");
+  assert.equal(await words.isVisible(), false, "opening an edit says nothing");
+  await editBox(page).press("Control+Enter");
+  await words.waitFor();
+  release();
+  await assertSoon(async () => assert.equal(await sendEdit(page).isEnabled(), true));
+  await page.waitForTimeout(200);
+  assert.deepEqual(sent, [], "the early key is not queued");
+  assert.equal(await editBox(page).inputValue(), "Use DuckDB");
+  await editBox(page).press("Control+Enter");
+  await page.waitForURL(/#\/s\/edit/u);
+  assert.equal(sent.length, 1);
+  assert.equal(forks.edits[0].text, "Use DuckDB");
+});
+
+check("Fork from message: an unchanged prompt can be sent on purpose", async (page) => {
+  const forks = editable();
+  storage();
+  await open(page, "/#/s/src");
+  await editPrompt(page, "Use SQLite");
+  await assertSoon(async () => assert.equal(await sendEdit(page).isEnabled(), true));
+  await sendEdit(page).click();
+  await page.waitForURL(/#\/s\/edit/u);
+  assert.equal(forks.edits[0].text, "Use SQLite");
+});
+
+check("Fork from message: a bridge replaced just before Send refuses the edit without a lost answer", async (page) => {
+  const forks = editable();
+  storage();
+  await open(page, "/#/s/src");
+  await editPrompt(page, "Use SQLite");
+  await editBox(page).fill("Use DuckDB");
+  // Restart after the last poll. The real route sees the new bridge before the page does.
+  await page.route("**/fork-from-message", (route) => {
+    world.sessions[0].interaction = { version: 1, instanceId: "reloaded" };
+    return route.continue();
+  });
+  const answer = page.waitForResponse("**/fork-from-message");
+  await sendEdit(page).click();
+  assert.equal((await answer).status(), 409);
+  await page.locator(".edit-note.fault", { hasText: "This edit can only be copied" }).waitFor();
+  assert.equal(await editBox(page).inputValue(), "Use DuckDB");
+  assert.equal(await sendEdit(page).isDisabled(), true);
+  await page.getByRole("button", { name: "Copy edit" }).waitFor();
+  assert.equal(await page.getByText("The answer was lost").count(), 0);
+  assert.equal(await page.getByRole("button", { name: "Check for my fork" }).count(), 0);
+  assert.equal(JSON.parse((await storedEdits(page))[0]).attempt, undefined);
+  assert.deepEqual(forks.edits, []);
+});
+
+check("Fork from message: a refusal keeps the edit for a correction; a stale one can only be copied", async (page) => {
+  const forks = editable();
+  storage();
+  await open(page, "/#/s/src");
+  await editPrompt(page, "Use SQLite");
+  await editBox(page).fill("Use DuckDB");
+  forks.outcome = () => ({ status: "refused", reason: "Another fork is being prepared" });
+  await sendEdit(page).click();
+  await page.locator(".dock .edit-note", { hasText: "Another edit is being prepared; try again" }).waitFor();
+  assert.equal(await editBox(page).inputValue(), "Use DuckDB");
+  assert.match(page.url(), /#\/s\/src$/u);
+  forks.outcome = () => ({ status: "refused", reason: "The selected prompt changed" });
+  await sendEdit(page).click();
+  await page.locator(".dock .edit-note", { hasText: "Conversation changed" }).waitFor();
+  assert.equal(await sendEdit(page).isDisabled(), true);
+  assert.equal(new Set(forks.edits.map((edit) => edit.submissionId)).size, 2, "each deliberate send is its own attempt");
+});
+
+for (const [status, words] of [["saved-not-sent", "Not sent"], ["unconfirmed", "Check this fork before resending"]]) {
+  check(`Fork from message: ${status} keeps the text and opens the exact fork without a resend`, async (page) => {
+    const forks = editable();
+    storage();
+    forks.outcome = (input) => forks.make(input, status);
+    await open(page, "/#/s/src");
+    await editPrompt(page, "Use SQLite");
+    await editBox(page).fill("Use DuckDB");
+    await sendEdit(page).click();
+    await editRow(page).getByText(words).waitFor();
+    assert.match(page.url(), /#\/s\/src$/u, "no navigation without a confirmed send");
+    assert.equal(await sendEdit(page).count(), 0);
+    await page.reload();
+    await editRow(page).getByText(words).waitFor();
+    await editRow(page).getByRole("button", { name: "Copy edit" }).waitFor();
+    // Replaced since: never shown, never stamped.
+    forks.found = { status: "not-confirmed" };
+    await editRow(page).getByRole("button", { name: "Open fork" }).click();
+    await editRow(page).getByRole("button", { name: "Check for my fork" }).waitFor();
+    assert.match(page.url(), /#\/s\/src$/u);
+    forks.found = undefined;
+    await editRow(page).getByRole("button", { name: "Check for my fork" }).click();
+    await editRow(page).getByRole("button", { name: "Open fork" }).click();
+    await page.waitForURL(/#\/s\/edit/u);
+    assert.equal(await reply(page).inputValue(), "", "the fork's reply is not prefilled");
+    assert.equal(forks.edits.length, 1);
+  });
+}
+
+check("Fork from message: a reservation is not described as a saved copy", async (page) => {
+  const forks = editable();
+  storage();
+  forks.outcome = (input) => forks.make(input, "saved-not-sent");
+  forks.found = { status: "pending" };
+  await open(page, "/#/s/src");
+  await editPrompt(page, "Use SQLite");
+  await sendEdit(page).click();
+  await editRow(page).getByRole("button", { name: "Check for my fork" }).click();
+  await editRow(page).getByText(/still being saved/u).waitFor();
+  assert.match(await editRow(page).textContent(), /Not sent/u);
+  assert.doesNotMatch(await editRow(page).textContent(), /was saved/u);
+});
+
+for (const how of ["dropped", "malformed", "null", "4xx", "5xx", "reload"]) {
+  check(`Fork from message: a lost answer (${how}) is checked on request and never sent again`, async (page) => {
+    const forks = editable();
+    storage();
+    await open(page, "/#/s/src");
+    await page.route("**/fork-from-message", async (route) => {
+      if (how === "reload") { await route.fetch().catch(() => {}); return; }
+      await route.fetch();
+      if (how === "dropped") await route.abort();
+      else if (how === "4xx") await route.fulfill({ status: 409, json: { error: "Unknown response" } });
+      else if (how === "5xx") await route.fulfill({ status: 503, json: { status: "refused", error: "Unknown response" } });
+      else await route.fulfill({ status: 200, contentType: "application/json", body: how === "null" ? "null" : '{"status":"accepted"}' });
+    });
+    await editPrompt(page, "Use SQLite");
+    await editBox(page).fill("Use DuckDB");
+    forks.found = { status: "pending" };
+    await sendEdit(page).click();
+    if (how === "reload") { await assertSoon(async () => assert.equal(forks.edits.length, 1)); await page.reload(); }
+    await editRow(page).getByText("The answer was lost").waitFor();
+    const calls = world.calls.filter((call) => call === "fork-check:src").length;
+    await page.waitForTimeout(400);
+    assert.equal(world.calls.filter((call) => call === "fork-check:src").length, calls, "no check by itself");
+    await editRow(page).getByRole("button", { name: "Check for my fork" }).click();
+    await editRow(page).getByText(/still being saved/u).waitFor();
+    assert.equal(await editRow(page).getByRole("button", { name: "Open fork" }).count(), 0);
+    forks.found = { status: "not-confirmed" };
+    await editRow(page).getByRole("button", { name: "Check for my fork" }).click();
+    await editRow(page).getByText(/does not prove it failed/u).waitFor();
+    forks.found = undefined;
+    await editRow(page).getByRole("button", { name: "Check for my fork" }).click();
+    await editRow(page).getByText("Found your new session").waitFor();
+    assert.match(page.url(), /#\/s\/src$/u);
+    await editRow(page).getByRole("button", { name: "Open fork" }).click();
+    await page.waitForURL(/#\/s\/edit/u);
+    assert.equal(forks.edits.length, 1, how);
+    assert.deepEqual(sends(), []);
+    await page.unroute("**/fork-from-message");
+  });
+}
+
+check("Fork from message: an answer never moves a reader who left, paused or opened a sheet", async (page) => {
+  for (const how of ["left", "returned", "paused", "sheet"]) {
+    const forks = editable();
+    storage();
+    change(() => { world.sessions = [...world.sessions, session("other")]; });
+    await open(page, "/#/s/src");
+    await editPrompt(page, "Use SQLite");
+    await editBox(page).fill("Use DuckDB");
+    world.hold = null;
+    await sendEdit(page).click();
+    await assertSoon(async () => assert.equal(typeof world.hold, "function"));
+    if (how === "paused") await page.locator(".dock").getByRole("button", { name: "Pause" }).click();
+    if (how === "sheet") { await page.getByRole("button", { name: "Search" }).first().click(); await palField(page).waitFor(); }
+    if (how === "left" || how === "returned") { await page.evaluate(() => { location.hash = "#/s/other"; }); await page.locator(".band-name", { hasText: "Session other" }).waitFor(); }
+    if (how === "returned") { await page.evaluate(() => { location.hash = "#/s/src"; }); await editRow(page).getByText("Creating a new session").waitFor(); }
+    const url = page.url();
+    world.hold();
+    await assertSoon(async () => assert.deepEqual(await storedEdits(page), []));
+    await page.waitForTimeout(250);
+    assert.equal(page.url(), url, how);
+    if (how === "sheet") assert.equal(await page.evaluate(() => document.querySelector("dialog").contains(document.activeElement)), true);
+    assert.equal(forks.edits.length, 1);
+    assert.equal(world.opens.some((call) => call.startsWith("edit")), false);
+  }
+});
+
+check("Fork from message: a fork replaced as it opens is neither shown nor stamped", async (page) => {
+  const forks = editable();
+  storage();
+  await open(page, "/#/s/src");
+  await editPrompt(page, "Use SQLite");
+  await editBox(page).fill("Use DuckDB");
+  forks.outcome = (input) => { const made = forks.make(input); world.sessions = world.sessions.map((row) => row.id === made.forkId ? { ...row, piSessionId: "pi-other" } : row); return made; };
+  await sendEdit(page).click();
+  await page.locator(".dock .receipt", { hasText: "New session" }).waitFor();
+  await page.waitForTimeout(250);
+  assert.match(page.url(), /#\/s\/src$/u);
+  assert.deepEqual(world.opens.filter((call) => call.startsWith("edit")), []);
+});
+
+check("Fork from message: guarded polls never show a replacement after a refused read", async (page) => {
+  editable();
+  storage();
+  await open(page, "/#/s/src");
+  await editPrompt(page, "Use SQLite");
+  let reads = 0;
+  await page.route(/\/api\/sessions\/edit\d+(?:\?|$)/u, (route) => {
+    const url = new URL(route.request().url());
+    if (++reads === 2) {
+      const id = url.pathname.split("/").at(-1);
+      world.sessions = world.sessions.map((row) => row.id === id ? { ...row, piSessionId: "another" } : row);
+      say(id, "user", "Private replacement");
+    }
+    return route.continue();
+  });
+  await sendEdit(page).click();
+  await page.getByText("This session is no longer in the inbox.").waitFor();
+  const next = page.waitForResponse(/\/api\/sessions\/edit\d+(?:\?|$)/u);
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  assert.equal((await next).status(), 409);
+  assert.equal(await bubble(page, "Private replacement").count(), 0);
+});
+
+check("Fork from message: Back from Usage restores the fork's guarded transcript", async (page) => {
+  editable();
+  storage();
+  await open(page, "/#/s/src");
+  await editPrompt(page, "Use SQLite");
+  await sendEdit(page).click();
+  await page.waitForURL(/#\/s\/edit/u);
+  await bubble(page, "Use SQLite").waitFor();
+  const id = page.url().split("/").at(-1);
+  await page.keyboard.press("u");
+  await page.waitForURL(/#\/usage/u);
+  world.sessions = world.sessions.map((row) => row.id === id ? { ...row, piSessionId: "another" } : row);
+  const next = page.waitForResponse(/\/api\/sessions\/edit\d+(?:\?|$)/u);
+  await page.goBack();
+  assert.equal((await next).status(), 409);
+  await page.getByText("This session is no longer in the inbox.").waitFor();
+});
+
+check("Fork from message: the edit stays locked while reading the destination; a branch change cancels navigation", async (page) => {
+  editable();
+  storage();
+  await open(page, "/#/s/src");
+  await editPrompt(page, "Use SQLite");
+  const release = Promise.withResolvers();
+  const reading = page.waitForRequest(/\/api\/sessions\/edit\d+\?/u);
+  await page.route(/\/api\/sessions\/edit\d+\?/u, async (route) => { await release.promise; await route.continue(); }, { times: 1 });
+  await sendEdit(page).click();
+  await reading;
+  world.branchId = "other";
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await page.locator(".edit-note.fault", { hasText: "Conversation changed" }).waitFor();
+  const locked = await editBox(page).evaluate((el) => el.readOnly);
+  release.resolve();
+  await assertSoon(async () => assert.deepEqual(await storedEdits(page), []));
+  assert.equal(locked, true);
+  assert.match(page.url(), /#\/s\/src$/u);
+  assert.deepEqual(world.opens, []);
+});
+
+check("Fork from message: a replaced conversation sets the open edit aside and has its own pencil", async (page) => {
+  editable();
+  storage();
+  await open(page, "/#/s/src");
+  await editPrompt(page, "Use SQLite");
+  await editBox(page).fill("Keep me");
+  change(() => { world.sessions = [session("src", { sessionFile: "/tmp/new.jsonl", piSessionId: "pi-new" })]; world.branches.set("src", []); });
+  say("src", "user", "Fresh start");
+  await editRow(page).getByRole("button", { name: "Copy edit" }).waitFor();
+  await bubble(page, "Fresh start").waitFor();
+  assert.equal(await pencil(page).count(), 1);
+  await pencil(page).click();
+  assert.equal(await editBox(page).inputValue(), "Fresh start");
+  assert.match((await storedEdits(page))[0], /Keep me/u);
+});
+
+check("Fork from message: discarding a delayed inspection or changing the bridge never opens the fork", async (page) => {
+  for (const how of ["discard", "bridge"]) {
+    const forks = editable();
+    storage();
+    forks.outcome = (input) => forks.make(input, "unconfirmed");
+    await open(page, "/#/s/src");
+    await editPrompt(page, "Use SQLite");
+    await sendEdit(page).click();
+    const held = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    await page.route("**/fork-check", async (route) => { const response = await route.fetch(); held.resolve(); await release.promise; await route.fulfill({ response }); }, { times: 1 });
+    await editRow(page).getByRole("button", { name: "Open fork" }).click();
+    await held.promise;
+    if (how === "discard") await editRow(page).getByRole("button", { name: "Discard" }).click();
+    else {
+      change(() => { world.sessions = world.sessions.map((row) => row.id === "src" ? { ...row, title: "Restarted", interaction: { version: 1, instanceId: "other" } } : row); });
+      await page.locator(".band-name", { hasText: "Restarted" }).waitFor();
+    }
+    const checked = page.waitForResponse("**/fork-check");
+    release.resolve();
+    await checked;
+    await page.waitForTimeout(200);
+    assert.match(page.url(), /#\/s\/src$/u, how);
+    assert.deepEqual(world.opens, []);
+  }
+});
+
+check("Fork from message: without tab storage an edit lasts for the visit", async (page) => {
+  editable();
+  storage();
+  await page.addInitScript(() => { Object.defineProperty(window, "sessionStorage", { get() { throw new Error("denied"); } }); });
+  await open(page, "/#/s/src");
+  await editPrompt(page, "Use SQLite");
+  await editBox(page).fill("Use DuckDB");
+  await page.locator(".dock").getByRole("button", { name: "Pause" }).click();
+  await editRow(page).getByRole("button", { name: "Resume edit" }).click();
+  assert.equal(await editBox(page).inputValue(), "Use DuckDB");
+});
+
+check("Fork from message: the edit fits narrow, short, keyboard, tablet and desktop screens without sideways scroll", async () => {
+  for (const [name, viewport, kb] of [["340", { width: 340, height: 640 }, 0], ["390-keyboard", VIEWPORT, 336], ["375-keyboard", { width: 375, height: 667 }, 260], ["760", { width: 760, height: 900 }, 0], ["1440", { width: 1440, height: 900 }, 0]]) {
+    for (const colorScheme of ["light", "dark"]) {
+      const context = await browser.newContext({ viewport, hasTouch: viewport.width < 1000, colorScheme });
+      const p = await context.newPage();
+      p.setDefaultTimeout(8_000);
+      editable();
+      fill("src", 6);
+      storage();
+      await open(p, "/#/s/src");
+      await editPrompt(p, "Use SQLite");
+      await editBox(p).fill(Array.from({ length: 14 }, (_, index) => `line ${index}`).join("\n"));
+      if (kb) await p.evaluate((height) => { const vv = window.visualViewport; Object.defineProperty(vv, "height", { configurable: true, get: () => innerHeight - height }); vv.dispatchEvent(new Event("resize")); }, kb);
+      assert.equal(await p.evaluate(() => document.documentElement.scrollWidth - innerWidth), 0, name);
+      const band = await p.locator(".chat-band").boundingBox();
+      for (const part of [p.locator(".dock").getByRole("button", { name: /Replacing/u }), p.locator(".edit-note"), sendEdit(p)]) {
+        const box = await part.boundingBox();
+        assert.ok(box.y >= band.y + band.height && box.y + box.height <= viewport.height - kb, `${name}: ${JSON.stringify(box)}`);
+      }
+      const dock = await p.locator(".dock").boundingBox();
+      for (const part of [p.locator(".cut"), bubble(p, "Use SQLite")]) {
+        const box = await part.boundingBox();
+        assert.ok(box.y >= band.y + band.height && box.y + box.height <= dock.y, `${name}: the dock covers it: ${JSON.stringify([box, dock])}`);
+      }
+      for (const button of await p.locator(".dock .edit-compose button:visible").all()) assert.ok((await button.boundingBox()).height >= 44, name);
+      if (process.env.SHOTS) { mkdirSync(process.env.SHOTS, { recursive: true }); await editBox(p).fill("Use DuckDB"); await p.waitForTimeout(300); await p.screenshot({ path: join(process.env.SHOTS, `edit-${name}-${colorScheme}.png`) }); await p.locator(".dock").getByRole("button", { name: "Pause" }).click(); await p.screenshot({ path: join(process.env.SHOTS, `paused-${name}-${colorScheme}.png`) }); }
+      await context.close();
+    }
+  }
+});
+
+check("Fork from message: at 200% text the edit stays reachable, and Tab reaches the pencil with a visible ring", async (page) => {
+  editable();
+  storage();
+  await open(page, "/#/s/src");
+  await pencil(page).waitFor();
+  await page.evaluate(() => { document.documentElement.style.fontSize = "200%"; });
+  for (let press = 0; press < 40 && !await pencil(page).evaluate((el) => el === document.activeElement); press += 1) await page.keyboard.press("Tab");
+  assert.equal(await pencil(page).evaluate((el) => el === document.activeElement && getComputedStyle(el).outlineStyle !== "none"), true);
+  await page.keyboard.press("Enter");
+  await editBox(page).fill("Use DuckDB");
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth), 0);
+  for (const part of [page.locator(".edit-note"), page.locator(".dock").getByRole("button", { name: "Pause" }), sendEdit(page)]) {
+    const box = await part.boundingBox();
+    assert.ok(box.x >= 0 && box.x + box.width <= VIEWPORT.width && box.y >= 0 && box.y + box.height <= VIEWPORT.height, JSON.stringify(box));
+  }
+  if (process.env.SHOTS) { await page.waitForTimeout(300); await page.screenshot({ path: join(process.env.SHOTS, "edit-390-200pct.png") }); }
+});
+
+// ---- Fork links: between an original and the sessions made from its messages ----
+
+/** `Storage` with the prompts of `storage()` and one fork of `Use SQLite` per given row. */
+function linked(...forks) {
+  editable();
+  const pick = storage();
+  const rows = forks.map(({ id, entryId = pick.id, ...overrides }, index) => session(id, { title: `Fork ${id}`, createdAt: Date.UTC(2026, 0, 2 + index, 12), sessionFile: `/tmp/${id}.jsonl`,
+    forkOrigin: { sourceId: "src", sourcePiSessionId: "pi-src", entryId, piSessionId: `pi-${id}`, submissionId: `s-${id}` }, ...overrides }));
+  for (const row of rows) say(row.id, "user", `Prompt of ${row.id}`);
+  change(() => { world.sessions = [...world.sessions, ...rows]; });
+  return pick;
+}
+const forkMark = (page) => page.locator(".fork-mark");
+const fromLink = (page) => page.locator(".from-link");
+const replaceSession = (id) => { world.sessions = world.sessions.map((row) => row.id === id ? { ...row, piSessionId: `pi-${id}-new` } : row); };
+const openCardOf = async (page, title) => { await page.getByRole("button", { name: `${title}, session card` }).click(); };
+async function goTo(page, name) {
+  await page.locator(".chat-band").getByRole("button", { name: "Search" }).click();
+  await palItem(page, name).click();
+}
+
+for (const [name, viewport] of [["phone", VIEWPORT], ["desktop", { width: 1440, height: 900 }]]) {
+  check(`Fork links (${name}): the mark, FROM and the palette go both ways and stamp the exact conversation`, async () => {
+    const context = await browser.newContext({ viewport, hasTouch: name === "phone" });
+    const p = await context.newPage();
+    p.setDefaultTimeout(8_000);
+    linked({ id: "a" });
+    await open(p, "/#/s/src");
+    await forkMark(p).waitFor();
+    assert.equal(await forkMark(p).textContent(), "1 fork ›");
+    assert.equal(await forkMark(p).evaluate((el) => el.closest(".turn").querySelector(".turn-body").textContent), "Use SQLite");
+    assert.ok((await forkMark(p).boundingBox()).height >= 44);
+    await forkMark(p).click();
+    await p.waitForURL(/#\/s\/a$/u);
+    await bubble(p, "Prompt of a").waitFor();
+    if (name === "phone") await openCardOf(p, "Fork a");
+    await p.locator(".card-field", { hasText: "From" }).getByRole("button", { name: "Storage" }).click();
+    await p.waitForURL(/#\/s\/src$/u);
+    await forkMark(p).waitFor();
+    await goTo(p, /^Go to fork.*Fork a/u);
+    await p.waitForURL(/#\/s\/a$/u);
+    await bubble(p, "Prompt of a").waitFor();
+    await goTo(p, /^Go to original.*Storage/u);
+    await p.waitForURL(/#\/s\/src$/u);
+    await assertSoon(async () => assert.deepEqual(world.opens, ["a:pi-a", "src:pi-src", "a:pi-a", "src:pi-src"]));
+    assert.deepEqual(world.calls, [], "links write nothing");
+    await context.close();
+  });
+}
+
+check("Fork links: several are listed oldest first with status and time, from the mark and the palette", async (page) => {
+  const pick = linked({ id: "a" }, { id: "b", status: "running" }, { id: "c", bucket: "archived", bucketChangedAt: 1 });
+  const first = world.branches.get("src")[0];
+  assert.notEqual(first.id, pick.id);
+  change(() => { world.sessions = [...world.sessions, session("d", { title: "Fork d", createdAt: Date.UTC(2026, 0, 1), forkOrigin: { sourceId: "src", sourcePiSessionId: "pi-src", entryId: first.id, piSessionId: "pi-d", submissionId: "s-d" } })]; });
+  await open(page, "/#/s/src");
+  await forkMark(page).nth(1).waitFor();
+  assert.deepEqual(await forkMark(page).allTextContents(), ["1 fork ›", "3 forks ›"]);
+  await forkMark(page).nth(1).click();
+  const labels = () => palette(page).locator(".pal-label").allTextContents();
+  await palItem(page, /Fork a/u).waitFor();
+  assert.deepEqual(await labels(), ["Fork a", "Fork b", "Fork c"], "this prompt's forks only");
+  assert.match(await palItem(page, /Fork b/u).textContent(), /Working · Jan 3/u);
+  await palField(page).fill("fork c");
+  assert.deepEqual(await labels(), ["Fork c"]);
+  await palField(page).press("Enter");
+  await page.waitForURL(/#\/s\/c$/u);
+  await open(page, "/#/s/src");
+  await goTo(page, /^Go to fork….*4 forks/u);
+  await palItem(page, /Fork d/u).waitFor();
+  assert.deepEqual(await labels(), ["Fork d", "Fork a", "Fork b", "Fork c"]);
+  await palField(page).press("Escape");
+  await palItem(page, "Jump to turn…").waitFor();
+  assert.equal(await palette(page).locator('[aria-selected="true"]').count(), 1);
+  assert.equal(await palette(page).getByText("Fork changed").count(), 0, "a list left by choice reports no change");
+});
+
+check("Fork links: an archived fork past the list's cap opens, and its FROM leads back", async (page) => {
+  linked({ id: "old", bucket: "archived", bucketChangedAt: 1 });
+  change(() => { world.sessions = [...world.sessions, ...Array.from({ length: 25 }, (_, index) => session(`z${index}`, { bucket: "archived", bucketChangedAt: 100 + index }))]; });
+  await open(page, "/#/s/src");
+  await forkMark(page).waitFor();
+  assert.equal(buildInboxSnapshot(world.sessions, Date.now()).archived.some((row) => row.id === "old"), false, "the list does not carry it");
+  await forkMark(page).click();
+  await page.waitForURL(/#\/s\/old$/u);
+  await bubble(page, "Prompt of old").waitFor();
+  await openCardOf(page, "Fork old");
+  await fromLink(page).click();
+  await page.waitForURL(/#\/s\/src$/u);
+  await assertSoon(async () => assert.deepEqual(world.opens, ["old:pi-old", "src:pi-src"]));
+  // The palette too, where the open session has no row of its own.
+  await forkMark(page).click();
+  await bubble(page, "Prompt of old").waitFor();
+  await goTo(page, /^Go to original/u);
+  await page.waitForURL(/#\/s\/src$/u);
+});
+
+check("Fork links: previews name the original without a link; whole forks and replaced ends show nothing", async (page) => {
+  linked({ id: "a" });
+  await open(page, "/#/preview/a");
+  await page.locator(".details-key").click();
+  await page.locator(".preview-details .card-field", { hasText: "From" }).getByText("Storage").waitFor();
+  assert.equal(await fromLink(page).count(), 0);
+  await open(page, "/#/preview/src");
+  await page.locator(".conversation-key").waitFor();
+  await page.getByRole("button", { name: "Search" }).first().click();
+  await palItem(page, /^Help/u).waitFor();
+  assert.equal(await palette(page).getByText(/Go to (?:fork|original)/u).count(), 0);
+  await open(page, "/#/s/src");
+  await forkMark(page).waitFor();
+  change(() => replaceSession("a"));
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await forkMark(page).waitFor({ state: "detached" });
+  await open(page, "/#/s/a");
+  await bubble(page, "Prompt of a").waitFor();
+  await openCardOf(page, "Fork a");
+  await page.locator(".card-where").waitFor();
+  assert.equal(await fromLink(page).count(), 0);
+});
+
+check("Fork links: a fork of a prompt on an earlier page is reached from the palette, and marked once loaded", async (page) => {
+  editable();
+  const early = say("src", "user", "Early prompt");
+  fill("src", 24);
+  change(() => { world.sessions = [...world.sessions, session("a", { title: "Fork a", forkOrigin: { sourceId: "src", sourcePiSessionId: "pi-src", entryId: early.id, piSessionId: "pi-a", submissionId: "s" } })]; });
+  say("a", "user", "Prompt of a");
+  await open(page, "/#/s/src");
+  await turns(page).first().waitFor();
+  assert.equal(await forkMark(page).count(), 0);
+  await page.getByRole("button", { name: "Earlier messages" }).click();
+  await forkMark(page).waitFor();
+  await page.reload();
+  await turns(page).first().waitFor();
+  await goTo(page, /^Go to fork/u);
+  await page.waitForURL(/#\/s\/a$/u);
+});
+
+check("Fork links: a replacement before or during opening is refused, never shown or stamped", async (page) => {
+  linked({ id: "a" }, { id: "b" });
+  await open(page, "/#/s/src");
+  // Before: the page still shows the link, the server already has another conversation.
+  await goTo(page, /^Go to fork…/u);
+  await palItem(page, /Fork a/u).waitFor();
+  replaceSession("a");
+  await palItem(page, /Fork a/u).click();
+  await page.getByText("Fork changed or is no longer available").waitFor();
+  assert.match(page.url(), /#\/s\/src$/u);
+  // During: the answer of the read names another conversation than the link.
+  await open(page, "/#/s/src");
+  await forkMark(page).waitFor();
+  await page.route(/\/api\/sessions\/b\?expectedPi/u, async (route) => { const response = await route.fetch(); const body = await response.json(); body.session.piSessionId = "pi-other"; await route.fulfill({ response, json: body }); });
+  await forkMark(page).click();
+  await page.getByText("Fork changed or is no longer available").waitFor();
+  assert.match(page.url(), /#\/s\/src$/u);
+  // A deleted one the same way.
+  world.sessions = world.sessions.filter((row) => row.id !== "b");
+  await page.unroute(/\/api\/sessions\/b\?expectedPi/u);
+  assert.deepEqual(world.opens, []);
+});
+
+check("Fork links: Restart as new on a session opened by a link shows its new conversation, also after Back from a view", async () => {
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  const p = await context.newPage();
+  p.setDefaultTimeout(8_000);
+  const restartAs = async (choice) => { await goTo(p, /^Restart…/u); await palItem(p, choice).click(); };
+  linked({ id: "a" });
+  await open(p, "/#/s/a");
+  await goTo(p, /^Go to original/u);
+  await p.waitForURL(/#\/s\/src$/u);
+  await bubble(p, "Use SQLite").waitFor();
+  // Resume keeps the conversation, and the view stays tied to it.
+  const resumed = p.waitForResponse(/\/api\/sessions\/src\?expectedPi=pi-src/u);
+  await restartAs("Resume conversation");
+  assert.equal((await resumed).status(), 200);
+  await bubble(p, "Use SQLite").waitFor();
+  const read = p.waitForResponse(/\/api\/sessions\/src(?:\?|$)/u);
+  await restartAs("New conversation");
+  assert.equal((await read).status(), 200);
+  await p.locator(".dock").getByText(/^Accepted · New conversation/u).waitFor();
+  world.branches.delete("src");
+  say("src", "user", "First words after the restart");
+  await bubble(p, "First words after the restart").waitFor();
+  assert.equal(await bubble(p, "Use SQLite").count(), 0);
+  assert.equal(await p.getByText("This session is no longer in the inbox.").count(), 0);
+  await goTo(p, /^Rename…/u);
+  await palette(p).waitFor();
+  await p.keyboard.press("Escape");
+  await p.keyboard.press("Escape");
+  // The view kept behind the board is let go of too: its session is restarted from its board card.
+  linked({ id: "a", workflow: { ...FLOW(2), updatedAt: 2 } });
+  await open(p, "/#/s/src");
+  await forkMark(p).click();
+  await p.waitForURL(/#\/s\/a$/u);
+  await bubble(p, "Prompt of a").waitFor();
+  await p.keyboard.press("S");
+  await p.locator(".board .row-main", { hasText: "Fork a" }).click();
+  await p.waitForURL(/#\/s\/a$/u);
+  await bubble(p, "Prompt of a").waitFor();
+  await restartAs("New conversation");
+  await p.locator(".dock").getByText(/^Accepted · New conversation/u).waitFor();
+  world.branches.delete("a");
+  say("a", "user", "First words of the new a");
+  await p.goBack();
+  await p.waitForURL(/#\/board$/u);
+  await p.goBack();
+  await p.waitForURL(/#\/s\/a$/u);
+  await bubble(p, "First words of the new a").waitFor();
+  assert.equal(await p.getByText("This session is no longer in the inbox.").count(), 0);
+  await context.close();
+});
+
+check("Fork links: a conversation replaced elsewhere is refused by the page itself and opens on a deliberate click", async () => {
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  const p = await context.newPage();
+  p.setDefaultTimeout(8_000);
+  for (const by of ["row", "more", "before the poll"]) {
+    linked({ id: "a" });
+    change(() => { world.sessions = [...world.sessions, ...Array.from({ length: 12 }, (_, index) => ({ ...session(`kid${index}`, { title: `Kid ${index}`, status: "running" }), kind: "subagent", parentId: "a" }))]; });
+    await open(p, "/#/s/src");
+    await forkMark(p).click();
+    await bubble(p, "Prompt of a").waitFor();
+    world.opens = [];
+    if (by === "before the poll") {
+      // The list already names the new conversation, while the open view's own read is still out.
+      await p.getByRole("button", { name: "Fork a: subagents" }).click();
+      const gate = Promise.withResolvers();
+      await p.route(/\/api\/sessions\/a\?.*expectedPi/u, async (route) => { await gate.promise; await route.continue(); });
+      change(() => { replaceSession("a"); world.sessions = world.sessions.map((row) => row.id === "a" ? { ...row, title: "Fork a again" } : row); });
+      say("a", "user", "Said after the restart");
+      await p.locator(".row-main", { hasText: "Fork a again" }).waitFor();
+      await p.locator(".micro.more").click();
+      gate.resolve();
+      await bubble(p, "Said after the restart").waitFor();
+      await assertSoon(async () => assert.deepEqual(world.opens, ["a:pi-a-new"], by));
+      await p.unroute(/\/api\/sessions\/a\?.*expectedPi/u);
+      continue;
+    }
+    change(() => replaceSession("a"));
+    say("a", "user", "Said after the restart");
+    await p.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+    await p.getByText("This session is no longer in the inbox.").waitFor();
+    const again = p.waitForResponse(/\/api\/sessions\/a\?/u);
+    await p.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+    assert.equal((await again).status(), 409);
+    assert.deepEqual([await bubble(p, "Said after").count(), world.opens], [0, []]);
+    if (by === "row") {
+      await p.locator(".row-main", { hasText: "Fork a" }).click();
+      await p.locator(".conversation-key").click();
+    } else {
+      await p.getByRole("button", { name: "Fork a: subagents" }).click();
+      await p.locator(".micro.more").click();
+    }
+    await bubble(p, "Said after the restart").waitFor();
+    assert.match(p.url(), /#\/s\/a$/u);
+    await assertSoon(async () => assert.deepEqual(world.opens, ["a:pi-a-new"], by));
+  }
+  await context.close();
+});
+
+check("Fork links: a picked fork that goes away leaves nothing picked, so Enter never takes the next one", async (page) => {
+  linked({ id: "a" }, { id: "b" });
+  await open(page, "/#/s/src");
+  await forkMark(page).click();
+  await palItem(page, /Fork a/u).waitFor();
+  change(() => replaceSession("a"));
+  await palette(page).getByText("Fork changed or is no longer available").waitFor();
+  assert.equal(await palette(page).locator('[aria-selected="true"]').count(), 0);
+  await palField(page).press("Enter");
+  await page.waitForTimeout(200);
+  assert.match(page.url(), /#\/s\/src$/u);
+  await palField(page).press("ArrowDown");
+  await palField(page).press("Enter");
+  await page.waitForURL(/#\/s\/b$/u);
+});
+
+check("Fork links: a list closed by a change of its session does not narrow the palette's own list", async (page) => {
+  linked({ id: "a" }, { id: "b" });
+  change(() => { world.sessions = [...world.sessions, session("d", { title: "Fork d", forkOrigin: { sourceId: "src", sourcePiSessionId: "pi-src", entryId: world.branches.get("src")[0].id, piSessionId: "pi-d", submissionId: "s-d" } })]; });
+  await open(page, "/#/s/src");
+  await forkMark(page).nth(1).click();
+  await palItem(page, /Fork a/u).waitFor();
+  assert.equal(await palette(page).getByRole("option").count(), 2);
+  change(() => { world.sessions = world.sessions.map((row) => row.id === "src" ? { ...row, bucket: "backlog", bucketChangedAt: 1 } : row); });
+  await palItem(page, /^Go to fork….*3 forks/u).click();
+  await palItem(page, /Fork d/u).waitFor();
+  assert.equal(await palette(page).getByRole("option").count(), 3);
+});
+
+check("Fork links: a link is refused once the session it leaves from was replaced or deleted, in both directions", async (page) => {
+  for (const from of ["src", "a"]) {
+    for (const how of ["replaced", "deleted"]) {
+      linked({ id: "a" });
+      await open(page, `/#/s/${from}`);
+      if (from === "src") await forkMark(page).waitFor();
+      else { await bubble(page, "Prompt of a").waitFor(); await openCardOf(page, "Fork a"); await fromLink(page).waitFor(); }
+      // The page has not heard of it yet.
+      if (how === "replaced") replaceSession(from);
+      else world.sessions = world.sessions.filter((row) => row.id !== from);
+      await (from === "src" ? forkMark(page) : fromLink(page)).click();
+      await page.getByText("Fork changed or is no longer available").waitFor();
+      assert.ok(page.url().endsWith(`#/s/${from}`), `${from} ${how}`);
+      assert.deepEqual(world.opens, []);
+    }
+  }
+});
+
+check("Fork links: the newest choice wins over an older one still being read", async (page) => {
+  linked({ id: "a" });
+  const first = world.branches.get("src")[0];
+  change(() => { world.sessions = [...world.sessions, session("d", { title: "Fork d", forkOrigin: { sourceId: "src", sourcePiSessionId: "pi-src", entryId: first.id, piSessionId: "pi-d", submissionId: "s-d" } })]; });
+  await open(page, "/#/s/src");
+  await forkMark(page).nth(1).waitFor();
+  const gates = {};
+  await page.route(/\/api\/sessions\/[ad]\?expectedPi/u, async (route) => { await new Promise((resolve) => { gates[new URL(route.request().url()).pathname.at(-1)] = resolve; }); await route.continue(); });
+  await forkMark(page).nth(0).click();
+  await forkMark(page).nth(1).click();
+  await assertSoon(async () => assert.ok(gates.a && gates.d));
+  gates.d();
+  await page.waitForTimeout(300);
+  assert.match(page.url(), /#\/s\/src$/u);
+  gates.a();
+  await page.waitForURL(/#\/s\/a$/u);
+  assert.equal(world.opens.some((call) => call.startsWith("d:")), false);
+});
+
+check("Fork links: another fork of the same name replaces the palette's entry, not only its Enter", async (page) => {
+  linked({ id: "a", title: "Same" }, { id: "b", title: "Same", piSessionId: "pi-later" });
+  await open(page, "/#/s/src");
+  await forkMark(page).waitFor();
+  await page.locator(".chat-band").getByRole("button", { name: "Search" }).click();
+  await palItem(page, /^Go to fork/u).waitFor();
+  change(() => { world.sessions = world.sessions.map((row) => row.id === "a" ? { ...row, piSessionId: "pi-gone" } : row.id === "b" ? { ...row, piSessionId: "pi-b" } : row); });
+  const read = page.waitForResponse(async (response) => /\/api\/sessions\/src(?:\?|$)/u.test(response.url()) && (await response.json()).card.forks[0].id === "b");
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await read;
+  await page.waitForTimeout(200);
+  await palItem(page, /^Go to fork/u).click();
+  await page.waitForURL(/#\/s\/b$/u);
+});
+
+check("Fork links: Enter in the palette never takes a fork that replaced the selected one", async (page) => {
+  linked({ id: "a", title: "Same" }, { id: "b", title: "Same", piSessionId: "pi-later" });
+  await open(page, "/#/s/src");
+  await forkMark(page).waitFor();
+  await page.locator(".chat-band").getByRole("button", { name: "Search" }).click();
+  await palItem(page, /^Archive/u).waitFor();
+  const picked = () => palette(page).locator('[aria-selected="true"]').allTextContents();
+  for (let press = 0; press < 40 && !/^Go to fork/u.test((await picked())[0]); press += 1) await palField(page).press("ArrowDown");
+  assert.match((await picked())[0], /^Go to fork/u);
+  change(() => { world.sessions = world.sessions.map((row) => row.id === "a" ? { ...row, piSessionId: "pi-gone" } : row.id === "b" ? { ...row, piSessionId: "pi-b" } : row); });
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await assertSoon(async () => assert.deepEqual(await picked(), []));
+  await palette(page).getByText("Fork changed or is no longer available").waitFor();
+  await palField(page).press("Enter");
+  await page.waitForTimeout(200);
+  assert.match(page.url(), /#\/s\/src$/u);
+  await palField(page).fill("go to fork");
+  await palField(page).press("Enter");
+  await page.waitForURL(/#\/s\/b$/u);
+});
+
+check("Fork links: a mark that goes away at the band's edge does not pull the text up", async (page) => {
+  editable();
+  const pick = say("src", "user", "First choice");
+  fill("src", 16);
+  change(() => { world.sessions = [...world.sessions, session("a", { title: "Fork a", forkOrigin: { sourceId: "src", sourcePiSessionId: "pi-src", entryId: pick.id, piSessionId: "pi-a", submissionId: "s" } })]; });
+  await open(page, "/#/s/src");
+  await forkMark(page).waitFor({ state: "attached" });
+  // The prompt's words are behind the band; its mark still shows.
+  await page.evaluate(() => { const band = document.querySelector(".chat-band").getBoundingClientRect().bottom; scrollBy(0, document.querySelector(".fork-mark").getBoundingClientRect().top + 10 - band); });
+  await page.waitForTimeout(200);
+  const read = page.locator(".turn", { hasText: "Message 1" }).first();
+  const top = (await read.boundingBox()).y;
+  change(() => replaceSession("a"));
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await forkMark(page).waitFor({ state: "detached" });
+  assert.ok(Math.abs((await read.boundingBox()).y - top) <= 1, `${top} -> ${(await read.boundingBox()).y}`);
+});
+
+check("Fork links: a late answer never moves a reader who left or opened a sheet", async (page) => {
+  for (const how of ["left", "returned", "sheet"]) {
+    linked({ id: "a" });
+    change(() => { world.sessions = [...world.sessions, session("other")]; });
+    await open(page, "/#/s/src");
+    await forkMark(page).waitFor();
+    let release;
+    const gate = new Promise((resolve) => { release = resolve; });
+    let asked;
+    const reading = new Promise((resolve) => { asked = resolve; });
+    await page.route(/\/api\/sessions\/a\?expectedPi/u, async (route) => { asked(); await gate; await route.continue(); });
+    await forkMark(page).click();
+    await reading;
+    if (how === "sheet") { await page.getByRole("button", { name: "Search" }).first().click(); await palField(page).waitFor(); }
+    else { await page.evaluate(() => { location.hash = "#/s/other"; }); await page.locator(".band-name", { hasText: "Session other" }).waitFor(); }
+    if (how === "returned") { await page.evaluate(() => { location.hash = "#/s/src"; }); await forkMark(page).waitFor(); }
+    const url = page.url();
+    const answered = page.waitForResponse(/\/api\/sessions\/a\?expectedPi/u);
+    release();
+    await answered;
+    await page.waitForTimeout(250);
+    assert.equal(page.url(), url, how);
+    assert.equal(world.opens.some((call) => call.startsWith("a:")), false);
+    assert.equal(await page.getByText("Fork changed").count(), 0, how);
+    await page.unroute(/\/api\/sessions\/a\?expectedPi/u);
+  }
+});
+
+check("Fork links: leaving an open edit pauses it, and Back leads to the list", async (page) => {
+  linked({ id: "a" });
+  await open(page, "/");
+  await page.evaluate(() => { location.hash = "#/s/src"; });
+  await editPrompt(page, "Add tests");
+  await editBox(page).fill("Add more tests");
+  await forkMark(page).click();
+  await page.waitForURL(/#\/s\/a$/u);
+  await bubble(page, "Prompt of a").waitFor();
+  assert.equal(await editBox(page).count(), 0);
+  await goTo(page, /^Go to original/u);
+  await page.waitForURL(/#\/s\/src$/u);
+  await editRow(page).getByRole("button", { name: "Resume edit" }).click();
+  assert.equal(await editBox(page).inputValue(), "Add more tests");
+  await page.goBack();
+  await page.waitForURL(/\/(?:#\/)?$/u);
+});
+
+check("Fork links: a mark that appears moves neither the words being read, the pencil nor the chosen prompt", async (page) => {
+  editable();
+  const pick = say("src", "user", "First choice");
+  fill("src", 16);
+  await open(page, "/#/s/src");
+  await bubble(page, "First choice").click();
+  await page.evaluate(() => window.scrollTo(0, 300));
+  await page.waitForTimeout(100);
+  const read = page.locator(".turn", { hasText: "Message 5" });
+  const top = (await read.boundingBox()).y;
+  assert.ok(top > 0);
+  const owner = () => pencil(page).evaluate((el) => el.closest(".turn").querySelector(".turn-body").textContent);
+  const before = await owner();
+  change(() => { world.sessions = [...world.sessions, session("a", { title: "Fork a", forkOrigin: { sourceId: "src", sourcePiSessionId: "pi-src", entryId: pick.id, piSessionId: "pi-a", submissionId: "s" } })]; });
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await forkMark(page).waitFor({ state: "attached" });
+  assert.ok(Math.abs((await read.boundingBox()).y - top) <= 1);
+  assert.equal(await owner(), before);
+  // Beside the bubble's tail as before, clear of the mark.
+  const [pen, mark] = [await pencil(page).boundingBox(), await forkMark(page).boundingBox()];
+  assert.ok(pen.y + pen.height <= mark.y + 0.5 || pen.x + pen.width <= mark.x, JSON.stringify([pen, mark]));
+});
+
+check("Fork links: FROM, the list and the mark fit phone to desktop in light and dark", async () => {
+  for (const width of [340, 390, 760, 1440]) {
+    for (const colorScheme of ["light", "dark"]) {
+      const context = await browser.newContext({ viewport: { width, height: width < 700 ? 844 : 900 }, hasTouch: width < 1000, colorScheme });
+      const p = await context.newPage();
+      p.setDefaultTimeout(8_000);
+      linked({ id: "a" }, { id: "b", status: "running", title: "Fork · Compare every storage option we could reasonably choose from" }, { id: "c", status: "stopped" });
+      const shot = async (part) => { if (process.env.SHOTS) { mkdirSync(process.env.SHOTS, { recursive: true }); await p.waitForTimeout(350); await p.screenshot({ path: join(process.env.SHOTS, `links-${part}-${width}-${colorScheme}.png`) }); } };
+      const fits = async (part) => assert.equal(await p.evaluate(() => document.documentElement.scrollWidth - innerWidth), 0, `${part} ${width}`);
+      await open(p, "/#/s/src");
+      await forkMark(p).waitFor();
+      await fits("mark");
+      await shot("mark");
+      await forkMark(p).click();
+      await palItem(p, /Fork a/u).waitFor();
+      assert.ok(await palette(p).getByRole("option").evaluateAll((items) => items.length === 3 && items.every((el) => { const box = el.getBoundingClientRect(); const detail = el.querySelector(".pal-detail"); return box.left >= 0 && box.right <= innerWidth && detail.scrollWidth <= detail.clientWidth && el.offsetHeight < 60; })), `list ${width}`);
+      await shot("list");
+      await open(p, "/#/s/a");
+      await bubble(p, "Prompt of a").waitFor();
+      if (!await fromLink(p).isVisible().catch(() => false)) await openCardOf(p, "Fork a");
+      const box = await fromLink(p).boundingBox();
+      assert.ok(box.height >= 44 && box.x + box.width <= width, `from ${width}`);
+      await fits("from");
+      await shot("from");
+      await context.close();
+    }
+  }
 });
 
 // ---- run ----

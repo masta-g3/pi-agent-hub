@@ -89,6 +89,14 @@ export function registryActionRefusal(sessions: readonly RuntimeSession[], sessi
   return action.enabled ? undefined : action.reason;
 }
 
+/** Why an earlier message cannot be edited in a new session: Fork's own limits, and the engine copies only a saved, live conversation. */
+export function messageForkRefusal(sessions: readonly RuntimeSession[], session: RuntimeSession): string | undefined {
+  const refusal = registryActionRefusal(sessions, session, "fork");
+  if (refusal) return refusal;
+  if (session.status === "stopped" || session.status === "error") return "Session is not running";
+  return session.sessionFile ? undefined : "Pi has not saved this conversation yet";
+}
+
 const plain = (value: string, limit: number) => boundedText(value.replaceAll(glyphs.ellipsis, "…"), limit) ?? "";
 
 /**

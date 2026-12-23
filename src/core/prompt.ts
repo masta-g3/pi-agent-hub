@@ -61,6 +61,10 @@ export function promptLabel(text: string): string {
   return oneLine(typed) || attachments.map((part) => `${part.kind === "skill" ? "/" : "@"}${part.name}`).join(" ");
 }
 
+/** A prompt that can be edited in a new session: whole, recorded and typed, with nothing Pi expanded folded away. */
+export const editablePrompt = (item: { role: string; text: string; forkToken?: string; truncated?: boolean }): boolean =>
+  item.role === "user" && Boolean(item.forkToken) && !item.truncated && !splitPrompt(item.text).attachments.length;
+
 /**
  * The overview's line for your latest prompt: a skill as you typed it (`/review focus on tests`), else the words typed,
  * else the files' names, cut to `PROMPT_LABEL_CHARS`. Unlike the transcript, expansion markup that Pi's shapes do not

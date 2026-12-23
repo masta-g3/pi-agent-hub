@@ -3,14 +3,15 @@ import { realpathSync } from "node:fs";
 import { SessionsController } from "../app/controller.js";
 import { createRegistryMutator, startRefreshLoop, type RefreshLoopHandle } from "../app/refresh-loop.js";
 import { buildNewFormContext } from "../app/run-tui.js";
-import { identifySession, loadSessionConversation, loadSessionInteractionState, loadSessionModels, runSessionShortcut, sendSessionMessage, setSessionModel, stopSessionRun, submitSessionAnswer } from "../app/session-interaction.js";
+import { checkForkSelection, identifySession, interactionTarget, loadSessionConversation, loadSessionInteractionState, loadSessionModels, runSessionShortcut, sendSessionMessage, setSessionModel, stopSessionRun, submitSessionAnswer } from "../app/session-interaction.js";
 import { deleteManagedSession } from "../app/delete-session.js";
 import { renameManagedSession } from "../app/session-commands.js";
-import { addManagedSession, forkManagedSession, restartManagedSession, restartManagedSessionFresh, SESSION_CHANGED, SESSION_STARTING, SessionTargetChanged, type ExpectedSession } from "../app/session-lifecycle.js";
+import { addManagedSession, createHistoricalFork, forkManagedSession, restartManagedSession, restartManagedSessionFresh, SESSION_CHANGED, SESSION_STARTING, SessionTargetChanged, type ExpectedSession } from "../app/session-lifecycle.js";
 import { isErrno } from "../core/atomic-json.js";
 import { effectiveDashboardShortcuts, effectiveStallMinutes } from "../core/config.js";
 import { CLI_COMMAND } from "../core/names.js";
-import { loadRegistry } from "../core/registry.js";
+import { historicalForkSource, loadRegistry } from "../core/registry.js";
+import { sameInteractionTarget } from "../core/session-interaction.js";
 import { loadRepoHistory, mergeRepoCwds, rankedRepoCwds } from "../core/repo-history.js";
 import { isWorktreeSession, sessionWorktrees } from "../core/worktree.js";
 import type { SessionClosure } from "../core/types.js";
@@ -66,7 +67,7 @@ export async function runWeb(options: { port?: number } = {}): Promise<void> {
   const theme = await startWebTheme({ report: (message) => console.error(`${CLI_COMMAND} web: theme not loaded: ${message}`) });
   let stopped = false;
   let stopLoop: RefreshLoopHandle | undefined;
-  const writes = webWrites({ controller, mutate: (action) => mutate(action), lifecycle: (action) => lifecycle(action) });
+  const writes = webWrites({ controller, mutate: (action) => mutate(action) });
   const web = createWebServer({
     staticDir: webAssetsDir(),
     sessions: () => controller.snapshot().sessions,
@@ -85,7 +86,7 @@ export async function runWeb(options: { port?: number } = {}): Promise<void> {
     ...writes,
     newSession: {
       options: newSessionOptions,
-      create: (input) => lifecycle(async () => {
+      create: (input) => lifecycleWrite(mutate, async () => {
         const created = await addManagedSession(input);
         historyCwds = mergeRepoCwds([created.cwd], historyCwds);
         return created.id;
@@ -121,14 +122,6 @@ export async function runWeb(options: { port?: number } = {}): Promise<void> {
     render() {},
   });
 
-  /** A lifecycle result stands even when the refresh after it fails: that refresh is bookkeeping, and a false rejection invites a duplicate. */
-  function lifecycle<T>(action: () => Promise<T>): Promise<T> {
-    let done = false;
-    let result: T;
-    return mutate(async () => { result = await action(); done = true; return result; })
-      .catch((error: unknown) => { if (done) return result; throw error; });
-  }
-
   await serveUntilShutdown({
     signal: shutdown.signal,
     listen: () => new Promise<void>((resolve, reject) => {
@@ -155,11 +148,20 @@ Stop sharing:                 tailscale serve reset`);
   });
 }
 
+/** A lifecycle result stands even when the refresh after it fails: that refresh is bookkeeping, and a false rejection invites a duplicate. */
+function lifecycleWrite<T>(mutate: ReturnType<typeof createRegistryMutator>, action: () => Promise<T>): Promise<T> {
+  let done = false;
+  let result: T;
+  return mutate(async () => { result = await action(); done = true; return result; })
+    .catch((error: unknown) => { if (done) return result; throw error; });
+}
+
 /** The app functions the web's writes call; a test replaces one to act as a second Hub process would. */
 export interface WebApps {
   restart(id: string, expected: ExpectedSession): Promise<void>;
   restartFresh(id: string, expected: ExpectedSession): Promise<void>;
   fork: typeof forkManagedSession;
+  forkFromMessage: typeof createHistoricalFork;
   delete(id: string, expected: ExpectedSession): Promise<{ id: string }>;
   rename(id: string, title: string, expected: ExpectedSession): Promise<void>;
 }
@@ -168,11 +170,12 @@ const APPS: WebApps = {
   restart: restartManagedSession,
   restartFresh: restartManagedSessionFresh,
   fork: forkManagedSession,
+  forkFromMessage: createHistoricalFork,
   delete: (id, expected) => deleteManagedSession(id, { expected }),
   rename: renameManagedSession,
 };
 
-type WebWrites = Pick<WebServerDeps, "acknowledge" | "snooze" | "open" | "resume" | "restart" | "fork" | "rename" | "moveGroup" | "deleteSession" | "undo" | "lifecycle">;
+type WebWrites = Pick<WebServerDeps, "acknowledge" | "snooze" | "open" | "resume" | "restart" | "fork" | "messageFork" | "rename" | "moveGroup" | "deleteSession" | "undo" | "lifecycle">;
 
 /**
  * The web's registry and lifecycle writes. `mutate` is the web's serialized registry mutator; `lifecycle` the same,
@@ -182,12 +185,12 @@ type WebWrites = Pick<WebServerDeps, "acknowledge" | "snooze" | "open" | "resume
  */
 export function webWrites(deps: {
   controller: SessionsController;
-  mutate<T>(action: () => Promise<T>): Promise<T>;
-  lifecycle<T>(action: () => Promise<T>): Promise<T>;
+  mutate: ReturnType<typeof createRegistryMutator>;
   apps?: WebApps;
   now?: () => number;
 }): WebWrites {
-  const { controller, mutate, lifecycle } = deps;
+  const { controller, mutate } = deps;
+  const lifecycle = <T>(action: () => Promise<T>) => lifecycleWrite(mutate, action);
   const apps = deps.apps ?? APPS;
   const now = deps.now ?? Date.now;
   /** When each session was last restarted from the web. */
@@ -248,6 +251,29 @@ export function webWrites(deps: {
         return { id: created, note: `Forked; ${step} did not finish: ${reason}` };
       }
     }),
+    messageFork: {
+      check: checkForkSelection,
+      create: (input) => lifecycle(async () => {
+        // A replaced conversation or bridge is refused before the engine; it checks both again with the branch.
+        const { source } = input;
+        let row: Awaited<ReturnType<typeof latest>>;
+        try { row = await latest(source.managedId, source); }
+        catch (error) { return { status: "refused" as const, reason: error instanceof Error ? error.message : String(error) }; }
+        const current = interactionTarget(row);
+        if (!current || !sameInteractionTarget(current, source)) return { status: "refused" as const, reason: SESSION_CHANGED };
+        return apps.forkFromMessage(input);
+      }),
+      find: async (id, attempt) => {
+        const registry = await loadRegistry();
+        if (!registry.sessions.some((row) => row.id === id && row.kind !== "subagent" && row.piSessionId === attempt.piSessionId)) return { status: "not-confirmed" };
+        const forks = registry.sessions.filter((row) => row.kind !== "subagent" && row.forkOrigin?.submissionId === attempt.submissionId);
+        const origin = forks[0]?.forkOrigin;
+        if (forks.length !== 1 || !origin || origin.sourceId !== id || origin.sourcePiSessionId !== attempt.piSessionId || origin.entryId !== attempt.entryId) return { status: "not-confirmed" };
+        // A reservation is not proof that the fork was saved.
+        if (forks[0]!.pendingFork) return { status: "pending" };
+        return historicalForkSource(registry, forks[0]!.id) ? { status: "found", forkId: forks[0]!.id, forkPiSessionId: origin.piSessionId } : { status: "not-confirmed" };
+      },
+    },
     // Not queued: it writes no registry row and waits up to 5 s for Pi; the heartbeat it acts on carries the check.
     rename: (id, title, expected) => apps.rename(id, title, expected),
     moveGroup: (id, group, expected) => lifecycle(() => controller.moveSessionToGroup(id, group, undefined, { piSessionId: expected.piSessionId, strict: true })),

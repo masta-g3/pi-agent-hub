@@ -28,7 +28,7 @@ export function clearTranscript(transcript: Transcript): void {
 }
 
 const sameItem = (a: ConversationItem, b: ConversationItem) =>
-  a.text === b.text && a.role === b.role && a.truncated === b.truncated && a.at === b.at && a.toolCallId === b.toolCallId && a.interim === b.interim
+  a.text === b.text && a.role === b.role && a.truncated === b.truncated && a.at === b.at && a.toolCallId === b.toolCallId && a.interim === b.interim && a.forkToken === b.forkToken
   && a.moreTools === b.moreTools && JSON.stringify(a.tools) === JSON.stringify(b.tools);
 
 /**

@@ -205,6 +205,24 @@ Use matching updated Hub and Rules extensions. If Rules is missing, disabled, or
 
 Normal `f` forks retain ticket ownership and do not request this reset.
 
+## Fork from message
+
+Change an earlier prompt and send it in a new session. Select a live, saved parent session, press `:` and choose **Fork from message…**. This needs Pi 1.11.0 or later and has no direct key. Hub-owned worktree sessions cannot be forked. For the web app, see [Fork from message](WEB.md#fork-from-message).
+
+1. Pick a prompt. Type to search, use `↑` / `↓` to move and `Enter` to edit. **Earlier prompts** loads older ones. Commands, skills, images and prompts over 64 KiB are not listed.
+2. Edit the text. `Enter` sends it in a new session, `Ctrl+J` adds a line, `Ctrl+X` discards the edit and `Esc` closes the editor. Hub sends the text literally.
+
+The new session keeps only the history before that prompt; later messages are left out. It starts without the original's task tracking. **Both sessions can change the same files**, and no files are rewound. The original can keep working.
+
+A changed edit lasts until the dashboard exits. Choose the action again to resume it. If the original stopped or changed, the edit is read-only: copy it with `Ctrl+Y` (macOS) or discard it.
+
+- **Not sent**: the new session was saved, but the edit did not reach it.
+- **Not confirmed**: Hub cannot tell whether the edit arrived. Check the new session before you send the text again.
+
+In both cases Hub keeps the edit and never sends it again. When it can identify the new session, `Enter` selects it.
+
+The fork's card names its original on `FROM`. Press `:` and choose **Go to original**, or **Go to fork** on the original; with several forks, **Go to fork…** opens a list, oldest first. Both only select the session. The link goes away when either session is deleted or starts a new conversation. Forks made with `f` or `F` have none.
+
 ## Intent palette
 
 Press `:` to search built-in actions, configured shortcuts, current sessions, and named filters. Session search includes names, repos, groups, tasks, tickets, requests, and workflow context. It never searches raw pane output or Pi conversation content. Names that start with your search come first. Next come names with a word that starts with it. Other matches come last. So `stop` puts **Stop turn** first and `comp` puts **Compact** first.
@@ -279,6 +297,7 @@ The selected agent's card sits beside the list at 100+ columns and in a fixed st
 | `ERR` | The runtime error |
 | `GOAL` | The intended outcome when there is no ticket subtitle or description. Hidden while answering or replying |
 | `WHERE` | Workflow position (`PL✓ EX◉ RV·`), the task meter and count, and any mode. An orchestrator has no position of its own: its count names committed tickets, and its tickets show under `RUN`. Narrow windows drop the mode, meter and count in that order |
+| `FROM` | The session this one was forked from with [Fork from message](#fork-from-message) |
 | `EXECUTE`, `REVIEW`, … | The steps inside the current workflow step, under that step's name: `✓` done, `◉` underway with its count, `·` to come, and a diamond (`◇` waiting, `◈` underway, `◆` passed) for the check that ends the step. Execute shows the plan's phases. Review shows `audit`, `fix` with the settled findings, and `accept` when the plan has acceptance criteria. `pass N` follows the step underway. Narrow cards drop names before counts |
 | `DOING` | What the workflow step is doing: during Execute the first open task, during Review and Reflect the finding or candidate being worked on, otherwise the current activity such as `Fixing findings`; for an orchestrator, the parent's own work, not its workers' tasks |
 | `TASKS` / `ACCEPT` / `DRAFT` / `FOUND` / `CANDS` / `CLOSE` | The step's list, named by the workflow. A list that can be counted starts with a meter, one cell per line, and its count. During Execute, `TASKS` with the current phase's tasks; during Plan, `DRAFT` with the plan's phase, task and criteria counts and answered and waiting questions (the critic pass shows once, on the stepper); during Review, `FOUND` with one line per finding, then `ACCEPT` while it checks the acceptance criteria; during Reflect, `CANDS` with one line per candidate; Review and Reflect keep their final list after the step completes; during Commit, `CLOSE` with the archived plan, the finished ticket and one line per commit (repo, short hash, subject), kept after the workflow completes; for an epic orchestrator, `TIX` with one line per ticket (id, title, step or state, commit). Marks: `✓` done, `◉` underway, `·` to do, `!` needs attention, `–` skipped |

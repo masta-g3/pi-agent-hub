@@ -3067,7 +3067,7 @@
   plan_file: agent-work/history/20261222_branching-001_historical_forks.md
   completed_at: '2026-12-22'
 - id: branching-002
-  status: pending
+  status: done
   title: Web Prompt Editing
   subtitle: Edit earlier prompts on the web
   description: Choose a prompt from its bubble or the web palette, see the history
@@ -3076,8 +3076,10 @@
   created_at: '2026-12-22'
   depends_on:
   - branching-001
+  plan_file: agent-work/history/20261223_branching-002_web_prompt_editing.md
+  completed_at: '2026-12-23'
 - id: branching-003
-  status: pending
+  status: done
   title: Terminal Prompt Editing
   subtitle: Fork prompts from the dashboard
   description: Find an earlier prompt through the dashboard palette, edit it and send
@@ -3086,8 +3088,10 @@
   created_at: '2026-12-22'
   depends_on:
   - branching-001
+  plan_file: agent-work/history/20261223_branching-003_terminal_prompt_editing.md
+  completed_at: '2026-12-23'
 - id: branching-004
-  status: pending
+  status: done
   title: Fork Navigation
   subtitle: Navigate between originals and forks
   description: Find the original or a related fork from either surface without reorganizing
@@ -3097,6 +3101,8 @@
   depends_on:
   - branching-002
   - branching-003
+  plan_file: agent-work/history/20261223_branching-004_fork_navigation.md
+  completed_at: '2026-12-23'
 - id: test-isolation-003
   status: pending
   title: Attach Test Isolation
@@ -3344,3 +3350,39 @@
   references:
   - agent-work/plans/web-polish-000.md
   plan_file: agent-work/plans/web-polish-015.md
+- id: web-nav-001
+  status: pending
+  title: Back loading race
+  subtitle: Survive snapshots while Back loads chat
+  description: A fleet snapshot that lands just as Back leaves Usage for a conversation
+    can make the page read a missing load error and throw.
+  priority: 3
+  created_at: '2026-12-23'
+  discovered_from: branching-002
+- id: test-isolation-004
+  status: pending
+  title: Theme check timing
+  subtitle: Wait for the Send colour transition
+  description: The dark and light Pi theme browser check reads the Send key colour
+    before its transition ends, so it can fail by timing.
+  priority: 3
+  created_at: '2026-12-23'
+  discovered_from: branching-002
+- id: tui-copy-001
+  status: pending
+  title: Terminal refusal wording
+  subtitle: Drop reload the page in terminal
+  description: Several session errors tell the user to reload the page, which is wrong
+    when the terminal dashboard shows them.
+  priority: 3
+  created_at: '2026-12-23'
+  discovered_from: branching-003
+- id: web-nav-002
+  status: pending
+  title: Linked child guard
+  subtitle: Keep fork guard across subagent views
+  description: Opening a subagent from a linked session drops its conversation guard,
+    so Back could show a conversation that replaced the linked one elsewhere.
+  priority: 3
+  created_at: '2026-12-23'
+  discovered_from: branching-004

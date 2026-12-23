@@ -690,3 +690,30 @@ test("palette search ranks label prefix, then label word, then hint or key, in c
   assert.ok(bound.some((command) => command.id === "action:order:stop-turn:pi:instance"));
   assert.ok(bound.some((command) => command.id === "action:order:compact:pi:instance"));
 });
+
+test("Fork from message is a keyless action on a live saved parent, or wherever an edit is held", () => {
+  const live = session("src", { piSessionId: "pi-src", sessionFile: "/tmp/src.jsonl", interaction: { version: 1, instanceId: "bridge" } });
+  const command = (target: RuntimeSession, heldForkEdit = false) =>
+    buildDashboardCommands({ sessions: [target], selectedId: target.id, heldForkEdit, capabilities: { ...allCapabilities, forkFromMessage: true }, pinState: emptyPinState })
+      .find((item) => item.action === "fork-message")!;
+  for (const status of ["running", "waiting", "idle"] as const) assert.equal(command({ ...live, status }).enabled, true, status);
+  assert.equal(command({ ...live, closure: "done", bucket: "archived" }).enabled, true);
+  assert.deepEqual([command(live).id, command(live).displayKey, command(live).bindings], ["action:src:fork-message:pi-src:bridge", undefined, []]);
+  for (const [values, reason] of [
+    [{ kind: "subagent" }, /subagents/], [{ status: "stopped" }, /not live/], [{ status: "error" }, /not live/],
+    [{ interaction: undefined }, /Reload Pi/], [{ sessionFile: undefined }, /not saved/],
+    [{ worktreeOwnedByHub: true, worktreePath: "/w", worktreeRepoRoot: "/r", worktreeBranch: "b", worktreeBaseBranch: "main" }, /worktree/],
+  ] as [Partial<RuntimeSession>, RegExp][]) {
+    const refused = command({ ...live, ...values });
+    assert.equal(refused.enabled, false);
+    assert.match(refused.disabledReason!, reason);
+    assert.equal(command({ ...live, ...values }, true).enabled, true, `held: ${reason}`);
+  }
+  const commands = buildDashboardCommands({ sessions: [live], selectedId: "src", capabilities: { ...allCapabilities, forkFromMessage: true } });
+  assert.equal(searchDashboardCommands(commands, "fork from")[0]?.action, "fork-message");
+  assert.equal(commandForKey(commands, "f")?.action, "fork");
+  assert.equal(commandForKey(commands, "F")?.action, "fork-compact");
+  const help = dashboardHelpSections().flatMap((section) => section.commands).find((item) => item.label === "Fork from message…");
+  assert.ok(help && help.displayKey === undefined);
+  assert.equal(webActions({ sessions: [live], session: live, shortcuts: [] }).some((item) => item.name === "fork-message"), false);
+});

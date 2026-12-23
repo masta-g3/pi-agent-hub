@@ -115,11 +115,18 @@ export function renameGroup(registry: SessionsRegistry, from: string, to: string
 }
 
 /** Resolve the edge only while both managed rows still name their original Pi conversations. */
-export function historicalForkSource(registry: SessionsRegistry, id: string): ManagedSession | undefined {
+export function historicalForkSource<T extends ManagedSession>(registry: { sessions: readonly T[] }, id: string): T | undefined {
   const child = registry.sessions.find(row => row.id === id);
   const origin = child?.forkOrigin;
   if (!origin || child?.pendingFork || child?.piSessionId !== origin.piSessionId) return;
   return registry.sessions.find(row => row.id === origin.sourceId && row.piSessionId === origin.sourcePiSessionId);
+}
+
+/** The sessions made by editing a message of this exact original, oldest first; the same edge read from its other end. */
+export function historicalForks<T extends ManagedSession>(registry: { sessions: readonly T[] }, sourceId: string): T[] {
+  return registry.sessions
+    .filter(row => row.kind !== "subagent" && row.forkOrigin?.sourceId === sourceId && historicalForkSource(registry, row.id))
+    .sort((a, b) => a.createdAt - b.createdAt || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
 }
 
 export function upsertSession(registry: SessionsRegistry, session: ManagedSession): SessionsRegistry {
