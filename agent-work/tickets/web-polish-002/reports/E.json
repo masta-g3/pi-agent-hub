@@ -1,0 +1,259 @@
+{
+ "goals": [
+  {
+   "flow": 1,
+   "result": "The inbox showed three decision requests: Chat layout asks which layout, Calc report asks which output format, and Logistics Prospect Search asks whether to build the shipping-policy ticket.",
+   "replays": [
+    "/Users/manager/.local/share/agent-worktrees/web-polish-002-4c7fca1ec186/hub/agent-work/tickets/web-polish-002/runs/E-mxzw2ntq/001-replay.jpg",
+    "/Users/manager/.local/share/agent-worktrees/web-polish-002-4c7fca1ec186/hub/agent-work/tickets/web-polish-002/runs/E-mxzw2ntq/002-replay.jpg"
+   ],
+   "quick": [
+    5,
+    "The decision requests were visible immediately."
+   ],
+   "movement": [
+    5,
+    "Opening the layout question showed its choices."
+   ],
+   "clarity": [
+    4,
+    "Asks and Ready labels separated questions from review items."
+   ],
+   "place": [
+    4,
+    "The session title stayed visible in the question."
+   ],
+   "economy": [
+    5,
+    "No extra steps were needed to identify the requests."
+   ],
+   "unnecessary": 0,
+   "weakest": {
+    "moment": "Minor: opening a question briefly showed a loading state.",
+    "picture": "/Users/manager/.local/share/agent-worktrees/web-polish-002-4c7fca1ec186/hub/agent-work/tickets/web-polish-002/runs/E-mxzw2ntq/002-replay.jpg"
+   }
+  },
+  {
+   "flow": 5,
+   "result": "Map Trail Mode reported eight study fixes built and tested in one PR; I marked the request read.",
+   "replays": [
+    "/Users/manager/.local/share/agent-worktrees/web-polish-002-4c7fca1ec186/hub/agent-work/tickets/web-polish-002/runs/E-mxzw2ntq/005-replay.jpg",
+    "/Users/manager/.local/share/agent-worktrees/web-polish-002-4c7fca1ec186/hub/agent-work/tickets/web-polish-002/runs/E-mxzw2ntq/007-replay.jpg"
+   ],
+   "quick": [
+    4,
+    "The summary and mark-read action were easy to reach."
+   ],
+   "movement": [
+    3,
+    "Marking read moved me directly to another session."
+   ],
+   "clarity": [
+    4,
+    "A message confirmed Map Trail Mode was marked read."
+   ],
+   "place": [
+    3,
+    "The automatic move to Chat layout changed my context."
+   ],
+   "economy": [
+    4,
+    "Opening Details added one step without showing the individual fixes."
+   ],
+   "unnecessary": 1,
+   "weakest": {
+    "moment": "The screen jumped to another session after marking the request read.",
+    "picture": "/Users/manager/.local/share/agent-worktrees/web-polish-002-4c7fca1ec186/hub/agent-work/tickets/web-polish-002/runs/E-mxzw2ntq/007-replay.jpg"
+   }
+  },
+  {
+   "flow": 10,
+   "result": "I stopped Terminal Parity; the session became idle and said it was stopped at my request.",
+   "replays": [
+    "/Users/manager/.local/share/agent-worktrees/web-polish-002-4c7fca1ec186/hub/agent-work/tickets/web-polish-002/runs/E-mxzw2ntq/009-replay.jpg",
+    "/Users/manager/.local/share/agent-worktrees/web-polish-002-4c7fca1ec186/hub/agent-work/tickets/web-polish-002/runs/E-mxzw2ntq/010-replay.jpg"
+   ],
+   "quick": [
+    5,
+    "Stop was immediately available in the session."
+   ],
+   "movement": [
+    5,
+    "The working session changed to idle after Stop."
+   ],
+   "clarity": [
+    5,
+    "The screen stated both that the stop was accepted and that work stopped."
+   ],
+   "place": [
+    5,
+    "The same session and its conversation remained visible."
+   ],
+   "economy": [
+    5,
+    "Stopping required no unnecessary steps."
+   ],
+   "unnecessary": 0,
+   "weakest": {
+    "moment": "Minor: the button briefly showed a submitting state.",
+    "picture": "/Users/manager/.local/share/agent-worktrees/web-polish-002-4c7fca1ec186/hub/agent-work/tickets/web-polish-002/runs/E-mxzw2ntq/010-replay.jpg"
+   }
+  },
+  {
+   "flow": 15,
+   "result": "February was excluded because the bank file was incomplete.",
+   "replays": [
+    "/Users/manager/.local/share/agent-worktrees/web-polish-002-4c7fca1ec186/hub/agent-work/tickets/web-polish-002/runs/E-mxzw2ntq/012-replay.jpg",
+    "/Users/manager/.local/share/agent-worktrees/web-polish-002-4c7fca1ec186/hub/agent-work/tickets/web-polish-002/runs/E-mxzw2ntq/013-replay.jpg"
+   ],
+   "quick": [
+    5,
+    "The archived session and answer took two taps to reach."
+   ],
+   "movement": [
+    5,
+    "The archived section expanded and the session opened as expected."
+   ],
+   "clarity": [
+    5,
+    "The latest message named February and explained the omission."
+   ],
+   "place": [
+    5,
+    "The Winter import title and Archived label stayed visible."
+   ],
+   "economy": [
+    5,
+    "There were no unnecessary steps."
+   ],
+   "unnecessary": 0,
+   "weakest": {
+    "moment": "Minor: the session briefly showed Loading before the answer.",
+    "picture": "/Users/manager/.local/share/agent-worktrees/web-polish-002-4c7fca1ec186/hub/agent-work/tickets/web-polish-002/runs/E-mxzw2ntq/013-replay.jpg"
+   }
+  },
+  {
+   "flow": 18,
+   "result": "I archived Docs refresh as Done and used Undo; the screen reported the archive action undone.",
+   "replays": [
+    "/Users/manager/.local/share/agent-worktrees/web-polish-002-4c7fca1ec186/hub/agent-work/tickets/web-polish-002/runs/E-mxzw2ntq/017-replay.jpg",
+    "/Users/manager/.local/share/agent-worktrees/web-polish-002-4c7fca1ec186/hub/agent-work/tickets/web-polish-002/runs/E-mxzw2ntq/018-replay.jpg"
+   ],
+   "quick": [
+    4,
+    "Archive and Undo were reachable promptly."
+   ],
+   "movement": [
+    5,
+    "The archive menu closed and Undo kept me in the session."
+   ],
+   "clarity": [
+    4,
+    "The status said Undone, although it retained the words Archived and Done."
+   ],
+   "place": [
+    5,
+    "The conversation remained at the same point."
+   ],
+   "economy": [
+    5,
+    "The archive choices and Undo needed no unnecessary steps."
+   ],
+   "unnecessary": 0,
+   "weakest": {
+    "moment": "Minor: the undo confirmation still included Archived and Done.",
+    "picture": "/Users/manager/.local/share/agent-worktrees/web-polish-002-4c7fca1ec186/hub/agent-work/tickets/web-polish-002/runs/E-mxzw2ntq/018-replay.jpg"
+   }
+  },
+  {
+   "flow": 21,
+   "result": "I sent the supplied image with a request for alt text; the screen said one image was handed to Pi.",
+   "replays": [
+    "/Users/manager/.local/share/agent-worktrees/web-polish-002-4c7fca1ec186/hub/agent-work/tickets/web-polish-002/runs/E-mxzw2ntq/020-replay.jpg",
+    "/Users/manager/.local/share/agent-worktrees/web-polish-002-4c7fca1ec186/hub/agent-work/tickets/web-polish-002/runs/E-mxzw2ntq/022-replay.jpg"
+   ],
+   "quick": [
+    5,
+    "Attaching, typing and sending were quick."
+   ],
+   "movement": [
+    5,
+    "The composer changed to working after the message was sent."
+   ],
+   "clarity": [
+    5,
+    "A visible receipt said one image was handed to Pi."
+   ],
+   "place": [
+    5,
+    "The Docs refresh session and sent request remained visible."
+   ],
+   "economy": [
+    5,
+    "No unnecessary steps were needed."
+   ],
+   "unnecessary": 0,
+   "weakest": {
+    "moment": "Minor: the attachment preview briefly displayed a placeholder.",
+    "picture": "/Users/manager/.local/share/agent-worktrees/web-polish-002-4c7fca1ec186/hub/agent-work/tickets/web-polish-002/runs/E-mxzw2ntq/020-replay.jpg"
+   }
+  }
+ ],
+ "problems": [
+  {
+   "flow": 5,
+   "step": "Mark read",
+   "wanted": "Clear the request while retaining context.",
+   "saw": "The screen moved to Chat layout with a mark-read message.",
+   "felt": "The sudden context change was disorienting.",
+   "evidence": [
+    "/Users/manager/.local/share/agent-worktrees/web-polish-002-4c7fca1ec186/hub/agent-work/tickets/web-polish-002/runs/E-mxzw2ntq/007-replay.jpg"
+   ],
+   "severity": "rough",
+   "again": "Observed once."
+  },
+  {
+   "flow": 18,
+   "step": "Undo archive",
+   "wanted": "A clear confirmation that the archive was reversed.",
+   "saw": "The message read Undone \u00b7 Archived \u00b7 Done.",
+   "felt": "The retained archive words made the result less clear.",
+   "evidence": [
+    "/Users/manager/.local/share/agent-worktrees/web-polish-002-4c7fca1ec186/hub/agent-work/tickets/web-polish-002/runs/E-mxzw2ntq/018-replay.jpg"
+   ],
+   "severity": "rough",
+   "again": "Observed once."
+  }
+ ],
+ "good": [
+  {
+   "flow": 1,
+   "what": "The inbox distinguished questions from ready-for-review work.",
+   "evidence": [
+    "/Users/manager/.local/share/agent-worktrees/web-polish-002-4c7fca1ec186/hub/agent-work/tickets/web-polish-002/runs/E-mxzw2ntq/001-replay.jpg"
+   ]
+  },
+  {
+   "flow": 10,
+   "what": "Stop produced an explicit stopped confirmation.",
+   "evidence": [
+    "/Users/manager/.local/share/agent-worktrees/web-polish-002-4c7fca1ec186/hub/agent-work/tickets/web-polish-002/runs/E-mxzw2ntq/010-replay.jpg"
+   ]
+  },
+  {
+   "flow": 15,
+   "what": "The archived session exposed the answer in its latest message.",
+   "evidence": [
+    "/Users/manager/.local/share/agent-worktrees/web-polish-002-4c7fca1ec186/hub/agent-work/tickets/web-polish-002/runs/E-mxzw2ntq/013-replay.jpg"
+   ]
+  },
+  {
+   "flow": 21,
+   "what": "The send receipt explicitly counted the image handed to Pi.",
+   "evidence": [
+    "/Users/manager/.local/share/agent-worktrees/web-polish-002-4c7fca1ec186/hub/agent-work/tickets/web-polish-002/runs/E-mxzw2ntq/022-replay.jpg"
+   ]
+  }
+ ],
+ "renewal": "I would keep paying. The three deciding factors are the fast decision inbox, the clear control and confirmation when stopping work, and the reliable image handoff receipt. The automatic session jump and ambiguous undo wording weaken an otherwise efficient experience."
+}

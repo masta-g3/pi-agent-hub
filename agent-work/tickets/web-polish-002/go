@@ -1,0 +1,109 @@
+#!/usr/bin/env node
+import {spawn} from 'node:child_process';
+import {existsSync, mkdirSync, readFileSync, rmSync, writeFileSync, openSync} from 'node:fs';
+import {createServer,createConnection} from 'node:net';
+import {resolve,join} from 'node:path';
+import {homedir} from 'node:os';
+import {people,flows} from './flows.mjs';
+
+process.chdir(import.meta.dirname);
+const [,file,id,command,...args] = process.argv;
+if (!Object.hasOwn(people,id) || !command) throw Error('Usage: ./go A start | brief | open <goal> | ... | stop');
+const [width,theme,persona,...goals] = people[id];
+const scratch = `.${id}`, socket = `${scratch}/driver.sock`;
+const run = `runs/${id}-${Date.now().toString(36)}`;
+const fail = msg => { console.error(msg); process.exitCode=1; };
+if (command === 'brief') {
+  console.log(`${id} · ${persona} · ${width} · ${theme}\n`+goals.map(n => `${n}. ${flows[n][1]}`).join('\n'));
+} else if (['start','prove','study'].includes(command)) {
+  if (existsSync(scratch)) fail(`${id} already has a workspace. Stop it before starting again.`);
+  else {
+    mkdirSync(scratch,{mode:0o700});
+    const child = spawn(process.execPath,[file,id,'serve',command,run],{detached:true,stdio:['ignore','ignore',openSync(`${scratch}/errors`,'a'),'ipc']});
+    child.once('message',reply => {
+      if (reply.error) fail(reply.error); else console.log(reply.text);
+      child.disconnect(); child.unref();
+    });
+    child.once('exit',() => {
+      if (existsSync(`${scratch}/errors`)) { fail(readFileSync(`${scratch}/errors`,'utf8')); rmSync(scratch,{recursive:true}); }
+    });
+  }
+} else if (command === 'serve' && process.send) {
+  const [mode,out] = args;
+  const root=resolve('../../..');
+  process.env.PLAYWRIGHT_PATH='/Users/manager/.pi/agent/npm/node_modules/playwright';
+  // Use the installed standalone headless binary only. Never select a desktop browser or an inherited profile.
+  process.env.PLAYWRIGHT_CHROME=join(homedir(),'Library/Caches/ms-playwright/chromium_headless_shell-1255/chrome-headless-shell-mac-arm64/chrome-headless-shell');
+  const temp = `${scratch}/check.mjs`;
+  let close, idle, driver, busy=false;
+  async function cleanup() {
+    clearTimeout(idle); driver?.close(); await close?.();
+    rmSync(scratch,{recursive:true,force:true});
+  }
+  async function listen(fixture) {
+    close = fixture.close;
+    const {story} = await import('./story.mjs');
+    const palette = join(homedir(),'.pi/agent/git/github.com/hasit/pi-community-themes/themes',`catppuccin-${theme}.json`);
+    const fixed = fixture.webTheme(JSON.parse(readFileSync(palette)));
+    if (!fixed) throw Error('Invalid theme');
+    const seed = n => fixture.sim = story(fixture,n,fixture.webThemeSheet({fixed}));
+    if (mode === 'prove' || mode === 'study') {
+      const text = mode === 'study' ? await (await import('./study.mjs')).study(fixture,seed) : await (await import('./prove.mjs')).prove(fixture.browser,seed,fixture.world);
+      await cleanup(); process.send({text}); return;
+    }
+    mkdirSync(out,{recursive:true});
+    writeFileSync(`${out}/instance.json`,JSON.stringify({id,width,theme,ports:fixture.ports}));
+    const {drive} = await import('./drive.mjs');
+    const act = await drive({fixture,seed,out,width,theme});
+    const expire = () => { idle = setTimeout(cleanup,30*60_000); };
+    for (const signal of ['SIGTERM','SIGINT','SIGHUP']) process.once(signal,cleanup);
+    driver = createServer(client => {
+      client.on('error',()=>client.destroy());
+      client.once('data',async data => {
+        const [action,...values] = JSON.parse(data);
+        if (busy) return client.end('Wait for the last action.');
+        busy=true; clearTimeout(idle);
+        try {
+          if (action === 'stop') { await cleanup(); client.end('Stopped.'); }
+          else client.end(await act(action,values));
+        } catch (err) {
+          console.error(action,values,err);
+          client.end(err.publicMessage ?? (action==='tap' ? 'Tap failed. Try look.' : 'That action could not be completed. Try look.'));
+        } finally { busy=false; if (action!=='stop') expire(); }
+      });
+    });
+    driver.listen(socket,() => {expire();process.send({text:`${id} ready. Use ./go ${id} open ${goals[0]}.`});});
+  }
+  // web-check is a script, not a library. Inject only in a disposable copy, as in the static study.
+  let code=readFileSync(join(root,'scripts/web-check.mjs'),'utf8').split('// ---- run ----')[0];
+  const replace = (from,to) => {
+    if (!code.match(from)) throw Error(`web-check changed: ${from}`);
+    code=code.replace(from,()=>to);
+  };
+  replace(/dirname\(dirname\(fileURLToPath\(import.meta.url\)\)\)/,JSON.stringify(root));
+  replace(/process.exit\(0\);/,'process.exit(1);');
+  replace(/let world;/,`const {markInteracted,markAcknowledged}=await import(${JSON.stringify(join(root,'dist/src/core/status.js'))});\nconst fixture={};let world;`);
+  replace(/world.pending.delete\(target.managedId\);/,'fixture.sim.answer(target.managedId);');
+  replace(/if \(world.record && delivery === "send"\).*?;/,'fixture.sim.send(target.managedId,text,delivery,images);');
+  replace(/async stop\(target\) \{/, 'async stop(target) { fixture.sim.stop(target.managedId);');
+  replace(/if \(world.modelError\) throw new Error\(world.modelError\);/,'fixture.sim.model(target.managedId,choice);');
+  replace(/\{ \.\.\.row, acknowledgedAt: Date.now\(\), .*? \} : row/,'markAcknowledged(row,Date.now(),true,requestId) : row');
+  replace(/async touch\(\) \{\}/,'async touch(id) {fixture.sim.touch(id);}');
+  replace(/async open\(id, expected\) \{/, 'async open(id, expected) { fixture.sim.touch(id);');
+  replace(/change\(\(\) => \{ world.sessions = \[\.\.\.world.sessions, session\("fresh".*?return "fresh";/s,'return fixture.sim.create(input);');
+  // Both server and proxy use OS-assigned ports only. Refuse any unexpected binding before opening a page.
+  code += `\nassert(![port,serverPort].includes(4747));
+    await globalThis.launchFlow(Object.assign(fixture,{browser,base,ports:[port,serverPort],world:()=>world,publish:()=>web.publish(),
+      webTheme,webThemeSheet,REQUEST_FLEET,BOARD_FLEET,README_FLEET,FLOW,QUESTION,FORMAT,POLICY,USAGE_DATA,session,attention,say,work,change,reset,markInteracted,stall,resume,hubFonts,
+      async close(){await browser.close();proxy.close();for(const pair of pairs) pair.client.destroy();await web.close();rmSync(pushDir,{recursive:true,force:true});}
+    }));`;
+  globalThis.launchFlow=listen;
+  try {
+    writeFileSync(temp,code);
+    await import(resolve(temp));
+  } catch (error) { await cleanup(); process.send({error:String(error.stack)}); }
+} else {
+  const client=createConnection(socket,()=>client.write(JSON.stringify([command,...args])));
+  client.on('error',()=>fail(`Start ${id} first.`));
+  client.pipe(process.stdout,{end:false}); client.on('end',()=>console.log());
+}

@@ -1,0 +1,263 @@
+{
+ "goals": [
+  {
+   "flow": 1,
+   "result": "Chat layout needs a layout choice; Calc report needs an output-format choice; Logistics Prospect Search needs a decision on whether to build the shipping-policy ticket after its measurement fell below the go line.",
+   "replays": [
+    "/Users/manager/.local/share/agent-worktrees/web-polish-002-4c7fca1ec186/hub/agent-work/tickets/web-polish-002/runs/J-mxzwbg60/002-replay.jpg",
+    "/Users/manager/.local/share/agent-worktrees/web-polish-002-4c7fca1ec186/hub/agent-work/tickets/web-polish-002/runs/J-mxzwbg60/003-replay.jpg"
+   ],
+   "quick": [
+    4,
+    "The inbox put decision requests together and opened each quickly."
+   ],
+   "movement": [
+    4,
+    "Each selection opened the expected request after a brief loading screen."
+   ],
+   "clarity": [
+    4,
+    "Asks and Ready distinguished decisions from reviews, though some request text was truncated."
+   ],
+   "place": [
+    5,
+    "The selected inbox row stayed highlighted."
+   ],
+   "economy": [
+    5,
+    "I needed no unnecessary steps to inspect the requests."
+   ],
+   "unnecessary": 0,
+   "weakest": {
+    "moment": "Minor: the shipping-policy question was truncated in the inbox.",
+    "picture": "/Users/manager/.local/share/agent-worktrees/web-polish-002-4c7fca1ec186/hub/agent-work/tickets/web-polish-002/runs/J-mxzwbg60/001.jpg"
+   }
+  },
+  {
+   "flow": 7,
+   "result": "Docs refresh answered with a checklist to build the release, check the migration, and confirm the rollback plan with Priya.",
+   "replays": [
+    "/Users/manager/.local/share/agent-worktrees/web-polish-002-4c7fca1ec186/hub/agent-work/tickets/web-polish-002/runs/J-mxzwbg60/007-replay.jpg",
+    "/Users/manager/.local/share/agent-worktrees/web-polish-002-4c7fca1ec186/hub/agent-work/tickets/web-polish-002/runs/J-mxzwbg60/008-replay.jpg"
+   ],
+   "quick": [
+    5,
+    "The answer appeared within a short wait."
+   ],
+   "movement": [
+    5,
+    "The conversation followed the sent message and answer."
+   ],
+   "clarity": [
+    5,
+    "Sending, accepted, working, and the final answer were visible."
+   ],
+   "place": [
+    5,
+    "The request and answer remained together in the conversation."
+   ],
+   "economy": [
+    5,
+    "The reply took no unnecessary steps."
+   ],
+   "unnecessary": 0,
+   "weakest": {
+    "moment": "Minor: the checklist itself contained only three broad items.",
+    "picture": "/Users/manager/.local/share/agent-worktrees/web-polish-002-4c7fca1ec186/hub/agent-work/tickets/web-polish-002/runs/J-mxzwbg60/009.jpg"
+   }
+  },
+  {
+   "flow": 12,
+   "result": "Parity was working with two workers; I visited Orchestrator Count Badge and returned to parity.",
+   "replays": [
+    "/Users/manager/.local/share/agent-worktrees/web-polish-002-4c7fca1ec186/hub/agent-work/tickets/web-polish-002/runs/J-mxzwbg60/018-replay.jpg",
+    "/Users/manager/.local/share/agent-worktrees/web-polish-002-4c7fca1ec186/hub/agent-work/tickets/web-polish-002/runs/J-mxzwbg60/020-replay.jpg",
+    "/Users/manager/.local/share/agent-worktrees/web-polish-002-4c7fca1ec186/hub/agent-work/tickets/web-polish-002/runs/J-mxzwbg60/022-replay.jpg"
+   ],
+   "quick": [
+    3,
+    "Search found the badge quickly, but returning required another selection."
+   ],
+   "movement": [
+    2,
+    "Back went to Chat layout rather than the parity session I had just left."
+   ],
+   "clarity": [
+    3,
+    "The active worker count and current command were visible, but the back destination was unexpected."
+   ],
+   "place": [
+    2,
+    "Returning to parity collapsed the latest message I had opened."
+   ],
+   "economy": [
+    3,
+    "The unexpected back destination and reopening parity added two steps."
+   ],
+   "unnecessary": 2,
+   "weakest": {
+    "moment": "Back returned to Chat layout instead of parity.",
+    "picture": "/Users/manager/.local/share/agent-worktrees/web-polish-002-4c7fca1ec186/hub/agent-work/tickets/web-polish-002/runs/J-mxzwbg60/020-replay.jpg"
+   }
+  },
+  {
+   "flow": 14,
+   "result": "Before asking whether backups could be restored, I asked, 'How are refunds matched?' I returned to the latest migration report.",
+   "replays": [
+    "/Users/manager/.local/share/agent-worktrees/web-polish-002-4c7fca1ec186/hub/agent-work/tickets/web-polish-002/runs/J-mxzwbg60/031-replay.jpg",
+    "/Users/manager/.local/share/agent-worktrees/web-polish-002-4c7fca1ec186/hub/agent-work/tickets/web-polish-002/runs/J-mxzwbg60/037-replay.jpg"
+   ],
+   "quick": [
+    3,
+    "I found the question by scrolling after search did not find it."
+   ],
+   "movement": [
+    4,
+    "Scrolling moved through the conversation and back to the latest answer."
+   ],
+   "clarity": [
+    2,
+    "Searching for backup filtered the session list to no matches instead of finding the visible conversation text."
+   ],
+   "place": [
+    4,
+    "The conversation stayed open while the sidebar showed no matches."
+   ],
+   "economy": [
+    2,
+    "Opening search, entering backup, and applying the filter were three unnecessary steps for finding the message."
+   ],
+   "unnecessary": 3,
+   "weakest": {
+    "moment": "Search for backup showed no matches while the conversation contained the word.",
+    "picture": "/Users/manager/.local/share/agent-worktrees/web-polish-002-4c7fca1ec186/hub/agent-work/tickets/web-polish-002/runs/J-mxzwbg60/029.jpg"
+   }
+  },
+  {
+   "flow": 20,
+   "result": "Applied Claude Sonnet 5 with low thinking; the header showed son5 low and the acceptance line named the choice.",
+   "replays": [
+    "/Users/manager/.local/share/agent-worktrees/web-polish-002-4c7fca1ec186/hub/agent-work/tickets/web-polish-002/runs/J-mxzwbg60/041-replay.jpg",
+    "/Users/manager/.local/share/agent-worktrees/web-polish-002-4c7fca1ec186/hub/agent-work/tickets/web-polish-002/runs/J-mxzwbg60/043-replay.jpg"
+   ],
+   "quick": [
+    5,
+    "The selection and confirmation were quick."
+   ],
+   "movement": [
+    5,
+    "The menu closed after Apply and the header updated."
+   ],
+   "clarity": [
+    5,
+    "The acceptance line confirmed the full model and low setting."
+   ],
+   "place": [
+    5,
+    "The conversation remained in place."
+   ],
+   "economy": [
+    5,
+    "The choice took no unnecessary steps."
+   ],
+   "unnecessary": 0,
+   "weakest": {
+    "moment": "Minor: the header abbreviates the model name to son5.",
+    "picture": "/Users/manager/.local/share/agent-worktrees/web-polish-002-4c7fca1ec186/hub/agent-work/tickets/web-polish-002/runs/J-mxzwbg60/043-replay.jpg"
+   }
+  },
+  {
+   "flow": 22,
+   "result": "I finished the draft offline, reconnected, and sent it once; one message appeared with an accepted state.",
+   "replays": [
+    "/Users/manager/.local/share/agent-worktrees/web-polish-002-4c7fca1ec186/hub/agent-work/tickets/web-polish-002/runs/J-mxzwbg60/048-replay.jpg",
+    "/Users/manager/.local/share/agent-worktrees/web-polish-002-4c7fca1ec186/hub/agent-work/tickets/web-polish-002/runs/J-mxzwbg60/053-replay.jpg"
+   ],
+   "quick": [
+    4,
+    "The draft survived the outage and sent after a short reconnection wait."
+   ],
+   "movement": [
+    5,
+    "The draft remained in the composer until it moved into the conversation."
+   ],
+   "clarity": [
+    5,
+    "Reconnecting, disabled Send, and accepted feedback showed the connection and submission states."
+   ],
+   "place": [
+    5,
+    "The text and conversation position remained intact through the disconnect."
+   ],
+   "economy": [
+    5,
+    "The recovery and single send needed no unnecessary steps."
+   ],
+   "unnecessary": 0,
+   "weakest": {
+    "moment": "Minor: the offline state used the word Reconnecting rather than Offline.",
+    "picture": "/Users/manager/.local/share/agent-worktrees/web-polish-002-4c7fca1ec186/hub/agent-work/tickets/web-polish-002/runs/J-mxzwbg60/050.jpg"
+   }
+  }
+ ],
+ "problems": [
+  {
+   "flow": 12,
+   "step": "Return from the badge request",
+   "wanted": "Return to the parity work and its open latest message.",
+   "saw": "Back opened Chat layout, and parity's latest message was collapsed when I reopened parity.",
+   "felt": "Disorienting.",
+   "evidence": [
+    "/Users/manager/.local/share/agent-worktrees/web-polish-002-4c7fca1ec186/hub/agent-work/tickets/web-polish-002/runs/J-mxzwbg60/020-replay.jpg",
+    "/Users/manager/.local/share/agent-worktrees/web-polish-002-4c7fca1ec186/hub/agent-work/tickets/web-polish-002/runs/J-mxzwbg60/022-replay.jpg"
+   ],
+   "severity": "slowed",
+   "again": "Back went to Chat layout on this attempt."
+  },
+  {
+   "flow": 14,
+   "step": "Search for the earlier backup question",
+   "wanted": "Find the backup question in the conversation.",
+   "saw": "The search filtered the session list to no matches, although the conversation contained the question.",
+   "felt": "Confusing.",
+   "evidence": [
+    "/Users/manager/.local/share/agent-worktrees/web-polish-002-4c7fca1ec186/hub/agent-work/tickets/web-polish-002/runs/J-mxzwbg60/029.jpg",
+    "/Users/manager/.local/share/agent-worktrees/web-polish-002-4c7fca1ec186/hub/agent-work/tickets/web-polish-002/runs/J-mxzwbg60/034.jpg"
+   ],
+   "severity": "slowed",
+   "again": "One search attempt showed no matches."
+  }
+ ],
+ "good": [
+  {
+   "flow": 1,
+   "what": "Asks and Ready grouped decision requests separately from review-ready work.",
+   "evidence": [
+    "/Users/manager/.local/share/agent-worktrees/web-polish-002-4c7fca1ec186/hub/agent-work/tickets/web-polish-002/runs/J-mxzwbg60/001.jpg"
+   ]
+  },
+  {
+   "flow": 7,
+   "what": "The request showed accepted and working states before the checklist appeared.",
+   "evidence": [
+    "/Users/manager/.local/share/agent-worktrees/web-polish-002-4c7fca1ec186/hub/agent-work/tickets/web-polish-002/runs/J-mxzwbg60/008-replay.jpg"
+   ]
+  },
+  {
+   "flow": 20,
+   "what": "The applied model and thinking level received an explicit acceptance line.",
+   "evidence": [
+    "/Users/manager/.local/share/agent-worktrees/web-polish-002-4c7fca1ec186/hub/agent-work/tickets/web-polish-002/runs/J-mxzwbg60/043-replay.jpg"
+   ]
+  },
+  {
+   "flow": 22,
+   "what": "The offline draft stayed editable and was accepted once after reconnection.",
+   "evidence": [
+    "/Users/manager/.local/share/agent-worktrees/web-polish-002-4c7fca1ec186/hub/agent-work/tickets/web-polish-002/runs/J-mxzwbg60/050.jpg",
+    "/Users/manager/.local/share/agent-worktrees/web-polish-002-4c7fca1ec186/hub/agent-work/tickets/web-polish-002/runs/J-mxzwbg60/053-replay.jpg"
+   ]
+  }
+ ],
+ "renewal": "I would not renew yet. Three things decide it: the inbox makes decisions easy to spot, offline drafting and send confirmation are reassuring, but navigation and finding earlier conversation content cost time and make it harder to keep my place."
+}

@@ -1,0 +1,250 @@
+{
+ "goals": [
+  {
+   "flow": 4,
+   "result": "Sent JSON to a file; the next request appeared with an Accepted notice.",
+   "replays": [
+    "H-mxzwbq5d/004-replay.jpg",
+    "H-mxzwbq5d/008-replay.jpg"
+   ],
+   "quick": [
+    4,
+    "Changing the answer and submitting took only a few taps."
+   ],
+   "movement": [
+    4,
+    "Back returned to the format question with Plain text still selected."
+   ],
+   "clarity": [
+    4,
+    "The selected answers and Accepted notice made the result clear."
+   ],
+   "place": [
+    4,
+    "The question number and answer count kept my place clear."
+   ],
+   "economy": [
+    4,
+    "Returning to the first question added one step after changing my mind."
+   ],
+   "unnecessary": 1,
+   "weakest": {
+    "moment": "Minor: changing format required returning to the previous question.",
+    "picture": "H-mxzwbq5d/004-replay.jpg"
+   }
+  },
+  {
+   "flow": 8,
+   "result": "Sent a steer asking the active parity check to focus on Windows.",
+   "replays": [
+    "H-mxzwbq5d/011-replay.jpg",
+    "H-mxzwbq5d/013-replay.jpg"
+   ],
+   "quick": [
+    5,
+    "The steer was accepted while work was active."
+   ],
+   "movement": [
+    5,
+    "The message moved from the composer into the conversation."
+   ],
+   "clarity": [
+    5,
+    "Accepted and Steer requested appeared alongside the assistant's response."
+   ],
+   "place": [
+    5,
+    "The active parity session stayed visible throughout."
+   ],
+   "economy": [
+    5,
+    "The task needed no unnecessary steps."
+   ],
+   "unnecessary": 0,
+   "weakest": {
+    "moment": "Minor: Queue and Steer are adjacent text controls.",
+    "picture": "H-mxzwbq5d/011-replay.jpg"
+   }
+  },
+  {
+   "flow": 12,
+   "result": "Checked parity, visited the badge request, and returned to parity.",
+   "replays": [
+    "H-mxzwbq5d/017-replay.jpg",
+    "H-mxzwbq5d/019-replay.jpg"
+   ],
+   "quick": [
+    4,
+    "Both sessions opened quickly from the inbox."
+   ],
+   "movement": [
+    4,
+    "The inbox and session views changed as expected."
+   ],
+   "clarity": [
+    4,
+    "The badge result and current parity command were visible."
+   ],
+   "place": [
+    4,
+    "The session titles made it clear which work I was viewing."
+   ],
+   "economy": [
+    4,
+    "Returning through the inbox added a navigation step."
+   ],
+   "unnecessary": 1,
+   "weakest": {
+    "moment": "Minor: returning required going back through the inbox.",
+    "picture": "H-mxzwbq5d/019-replay.jpg"
+   }
+  },
+  {
+   "flow": 16,
+   "result": "Started a beta session in the beta group and sent a build-check request.",
+   "replays": [
+    "H-mxzwbq5d/024-replay.jpg",
+    "H-mxzwbq5d/029-replay.jpg"
+   ],
+   "quick": [
+    4,
+    "The session started after a short wait and accepted the request."
+   ],
+   "movement": [
+    5,
+    "Starting opened the new session and sending opened its conversation."
+   ],
+   "clarity": [
+    5,
+    "The beta group, startup state, accepted message, and working state were visible."
+   ],
+   "place": [
+    5,
+    "The new session retained the beta title and group."
+   ],
+   "economy": [
+    5,
+    "Selecting beta filled its usual group without extra entry."
+   ],
+   "unnecessary": 0,
+   "weakest": {
+    "moment": "Minor: the composer was unavailable while the session started.",
+    "picture": "H-mxzwbq5d/024-replay.jpg"
+   }
+  },
+  {
+   "flow": 17,
+   "result": "Renamed the session to Launch notes, but could not verify it in the list after back navigation produced a blank screen.",
+   "replays": [
+    "H-mxzwbq5d/033-replay.jpg",
+    "H-mxzwbq5d/036-replay.jpg"
+   ],
+   "quick": [
+    3,
+    "The rename itself was quick, but list verification did not finish."
+   ],
+   "movement": [
+    2,
+    "The title updated, but back navigation led to a blank screen."
+   ],
+   "clarity": [
+    3,
+    "The session showed Accepted and Renamed before the screen went blank."
+   ],
+   "place": [
+    2,
+    "The blank screen removed the session and list context."
+   ],
+   "economy": [
+    3,
+    "Opening the title and All actions preceded the rename dialog."
+   ],
+   "unnecessary": 2,
+   "weakest": {
+    "moment": "Back navigation left a blank screen and prevented list verification.",
+    "picture": "H-mxzwbq5d/038.jpg"
+   }
+  },
+  {
+   "flow": 23,
+   "result": "Read the migration report, rotated the screen, and continued reading.",
+   "replays": [
+    "H-mxzwbq5d/043-replay.jpg",
+    "H-mxzwbq5d/045-replay.jpg"
+   ],
+   "quick": [
+    5,
+    "Rotation and continued scrolling were immediate."
+   ],
+   "movement": [
+    5,
+    "The report reflowed and scrolling continued to later sections."
+   ],
+   "clarity": [
+    5,
+    "The same report and its section headings remained visible."
+   ],
+   "place": [
+    5,
+    "The migration rehearsal and baseline stayed in view after rotation."
+   ],
+   "economy": [
+    5,
+    "No unnecessary steps were needed."
+   ],
+   "unnecessary": 0,
+   "weakest": {
+    "moment": "Minor: the reply box covered part of the lower report until scrolling.",
+    "picture": "H-mxzwbq5d/043-replay.jpg"
+   }
+  }
+ ],
+ "problems": [
+  {
+   "flow": 17,
+   "step": "Return to the list after renaming",
+   "wanted": "Verify Launch notes in the list.",
+   "saw": "Back could not be completed and the screen was blank, including after a wait.",
+   "felt": "Blocked from verifying the rename in the list.",
+   "evidence": [
+    "H-mxzwbq5d/036-replay.jpg",
+    "H-mxzwbq5d/038.jpg"
+   ],
+   "severity": "blocked",
+   "again": "The blank screen remained after a five-second wait."
+  }
+ ],
+ "good": [
+  {
+   "flow": 4,
+   "what": "Going back retained the initial choice, and submission showed Accepted.",
+   "evidence": [
+    "H-mxzwbq5d/004-replay.jpg",
+    "H-mxzwbq5d/008-replay.jpg"
+   ]
+  },
+  {
+   "flow": 8,
+   "what": "Steering active work produced an explicit acceptance and assistant response.",
+   "evidence": [
+    "H-mxzwbq5d/013-replay.jpg"
+   ]
+  },
+  {
+   "flow": 16,
+   "what": "Selecting beta filled its group and the build request was accepted.",
+   "evidence": [
+    "H-mxzwbq5d/024-replay.jpg",
+    "H-mxzwbq5d/029-replay.jpg"
+   ]
+  },
+  {
+   "flow": 23,
+   "what": "The report kept its reading position through rotation.",
+   "evidence": [
+    "H-mxzwbq5d/043-replay.jpg"
+   ]
+  }
+ ],
+ "renewal": "I would not renew yet. Three things decide it: the blank screen prevented list verification, active-work steering was clear and responsive, and the report preserved my place through rotation."
+}
