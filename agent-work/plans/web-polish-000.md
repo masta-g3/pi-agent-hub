@@ -82,3 +82,10 @@ Reported by the maintainer on 2026-12-22. Examples of what the study looks for, 
 - The web theme picker: a feature, tracked on its own in the `web` epic.
 - Refinement ideas handled in other sessions, such as conversation branching. Check for overlap in the web files before each build ticket.
 - Visual changes to the terminal dashboard. Note any finding that also applies there.
+
+## Run state (parent orchestrator, 2026-12-23 01:25)
+
+- Merged into web-polish-integration: 001, 004 to 011, `main` with PR #48 (historical forks), and two commits from the maintainer's preview session (`c002b5b` model picker, `273609c` stalled steps). Draft PR #47 is open and mergeable. Last full checks: 2,314 unit tests; 343 browser checks before 011 (no product code since).
+- 002: Phases 1 to 4 are built in its worktree, not committed. 12 GPT Terra testers, 72 goals. The page `agent-work/decks/web-polish-flows.html` offers groups A to H; the worker recommends all but F (hold). Next: the maintainer decides, then review, reflect, commit, merge.
+- After that: register fix tickets for the approved groups as blockers of 003, build and re-run the affected flows with the simulator, then 003 (proposals only), a final code-critic on the whole diff, CHANGELOG, README images, and mark the PR ready.
+- Codex week: 13% left. At 10% builders switch to Claude Opus.
