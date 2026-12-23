@@ -3082,6 +3082,8 @@
   depends_on:
   - web-polish-001
   - web-polish-004
+  - web-polish-009
+  - web-polish-010
   references:
   - agent-work/plans/web-polish-000.md
 - id: web-polish-003
@@ -3130,3 +3132,79 @@
   - agent-work/plans/web-polish-000.md
   plan_file: agent-work/history/20261222_web-polish-005_theme_colours.md
   completed_at: '2026-12-22'
+- id: web-polish-006
+  status: pending
+  title: Quiet navigation
+  subtitle: New text tones and calm navigation
+  description: The web page gets clearly different main and secondary text in every
+    theme, and tabs, icons, counts and key hints read as one quiet system.
+  priority: 1
+  created_at: '2026-12-22'
+  depends_on:
+  - web-polish-001
+  references:
+  - agent-work/plans/web-polish-000.md
+  - agent-work/tickets/web-polish-001/findings.md
+  - agent-work/decks/web-polish-mockups.html
+  plan_file: agent-work/plans/web-polish-006.md
+- id: web-polish-007
+  status: pending
+  title: Session sheet
+  subtitle: Raised main area without empty column
+  description: Sessions and previews share one centred reading column on a raised
+    sheet, with a two-row header; the summary opens on demand at every width.
+  priority: 1
+  created_at: '2026-12-22'
+  depends_on:
+  - web-polish-006
+  references:
+  - agent-work/plans/web-polish-000.md
+  - agent-work/tickets/web-polish-001/findings.md
+  - agent-work/decks/web-polish-mockups.html
+  plan_file: agent-work/plans/web-polish-007.md
+- id: web-polish-008
+  status: pending
+  title: Inbox rows
+  subtitle: Status column and two-line outcomes
+  description: Inbox rows show the status in its own column, outcomes on up to two
+    lines and one selection mark, without stripes, rules or underlines.
+  priority: 1
+  created_at: '2026-12-22'
+  depends_on:
+  - web-polish-006
+  references:
+  - agent-work/plans/web-polish-000.md
+  - agent-work/tickets/web-polish-001/findings.md
+  - agent-work/decks/web-polish-mockups.html
+  plan_file: agent-work/plans/web-polish-008.md
+- id: web-polish-009
+  status: pending
+  title: Decisions and replies
+  subtitle: Unboxed questions and one reply box
+  description: Questions and handoffs show progress once and one clear action, and
+    the reply box is one solid object with its tools under the text.
+  priority: 1
+  created_at: '2026-12-22'
+  depends_on:
+  - web-polish-007
+  references:
+  - agent-work/plans/web-polish-000.md
+  - agent-work/tickets/web-polish-001/findings.md
+  - agent-work/decks/web-polish-mockups.html
+  plan_file: agent-work/plans/web-polish-009.md
+- id: web-polish-010
+  status: pending
+  title: Dialogs and views
+  subtitle: Dialogs, Board and Usage match
+  description: Dialogs, search, Help, Board and Usage use the new look, so no screen
+    is left in the old one.
+  priority: 2
+  created_at: '2026-12-22'
+  depends_on:
+  - web-polish-007
+  - web-polish-008
+  references:
+  - agent-work/plans/web-polish-000.md
+  - agent-work/tickets/web-polish-001/findings.md
+  - agent-work/decks/web-polish-mockups.html
+  plan_file: agent-work/plans/web-polish-010.md
