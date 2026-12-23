@@ -78,10 +78,10 @@ export function webTheme(file: PiThemeFile): WebPalette | undefined {
   const band = apart(color(file.export?.cardBg) ?? derived?.band ?? page, page, firstText, 0.06);
   const plate = apart(color(colors.toolPendingBg) ?? color(colors.selectedBg) ?? band, band, firstText, 0.08);
   if (rejected) return undefined;
-  // The one recessed surface, the readout: darker than every other surface, also in a theme whose panels step darker than its page.
+  // Keep the old recessed contrast reference so removing the readout surface doesn't change any theme's inks.
   const deepest = [page, band, plate].reduce((low, next) => luminance(next) < luminance(low) ? next : low);
-  const lcd = mixRgb(deepest, BLACK, scheme === "dark" ? 0.35 : 0.06);
-  const surfaces = [page, band, plate, lcd];
+  const recessed = mixRgb(deepest, BLACK, scheme === "dark" ? 0.35 : 0.06);
+  const surfaces = [page, band, plate, recessed];
   const text = lift(firstText, pole, surfaces, TEXT_RATIO);
   const muted = lift(mutedIn, text, surfaces, TEXT_RATIO);
   const readable = (ink: Rgb) => surfaces.every((surface) => contrast(ink, surface) >= TEXT_RATIO);
@@ -103,21 +103,19 @@ export function webTheme(file: PiThemeFile): WebPalette | undefined {
   const accent = ink(accentIn), success = ink(successIn), warning = ink(warningIn), error = ink(errorIn);
   const edge = lift(border, text, [page, band, plate], EDGE_RATIO);
   const onAccent = contrast(page, accent) >= contrast(text, accent) ? page : text;
-  // Your own messages: the theme's bubble, moved toward the page until the text reads on it.
-  const youWash = lift(base ?? mixRgb(accent, page, 0.85), page, [text], TEXT_RATIO);
 
   const reads = [text, muted, accent, success, warning, error].every(readable)
     && [page, band, plate].every((surface) => contrast(edge, surface) >= EDGE_RATIO)
-    && contrast(text, youWash) >= TEXT_RATIO && contrast(onAccent, accent) >= TEXT_RATIO;
+    && contrast(onAccent, accent) >= TEXT_RATIO;
   if (!reads) return undefined;
   const hex = rgbHex;
   return {
     scheme,
     tokens: {
-      "--page": hex(page), "--band": hex(band), "--plate": hex(plate), "--lcd": hex(lcd), "--lcd-text": hex(text),
+      "--page": hex(page), "--band": hex(band), "--plate": hex(plate),
       "--text": hex(text), "--muted": hex(muted), "--rule": hex(mixRgb(border, page, 0.5)), "--edge": hex(edge),
       "--accent": hex(accent), "--on-accent": hex(onAccent), "--success": hex(success), "--warning": hex(warning), "--error": hex(error),
-      "--you-wash": hex(youWash), "--shadow": scheme === "dark" ? "rgb(0 0 0 / 0.45)" : "rgb(0 0 0 / 0.18)",
+      "--shadow": scheme === "dark" ? "rgb(0 0 0 / 0.45)" : "rgb(0 0 0 / 0.18)",
     },
   };
 }

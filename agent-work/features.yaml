@@ -3198,7 +3198,7 @@
   plan_file: agent-work/history/20261222_web-polish-009_decisions_and_replies.md
   completed_at: '2026-12-22'
 - id: web-polish-010
-  status: pending
+  status: done
   title: Dialogs and views
   subtitle: Dialogs, Board and Usage match
   description: Dialogs, search, Help, Board and Usage use the new look, so no screen
@@ -3212,4 +3212,5 @@
   - agent-work/plans/web-polish-000.md
   - agent-work/tickets/web-polish-001/findings.md
   - agent-work/decks/web-polish-mockups.html
-  plan_file: agent-work/plans/web-polish-010.md
+  plan_file: agent-work/history/20261223_web-polish-010_dialogs_and_views.md
+  completed_at: '2026-12-23'

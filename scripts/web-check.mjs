@@ -2162,6 +2162,7 @@ check("a pending question shows once, as the answer form", async (page) => {
   assert.deepEqual(world.calls.filter((call) => call.startsWith("answer:")), ['answer:a:call-1:[{"questionIndex":0,"kind":"option","optionIndex":0}]']);
   // Once answered, the question is history.
   await page.locator(".turn.is-question").waitFor({ timeout: 3_000 });
+  assert.equal(await page.locator(".turn.is-question").evaluate((el) => getComputedStyle(el).borderLeftWidth), "0px");
 });
 
 /** A question with an explicit Recommended marker and a single trailing catch-all, as the dashboard folds it. */
@@ -3570,7 +3571,9 @@ check("Help lists every key in groups on desktop, the controls on touch, and ope
   const help = page.locator("dialog");
   await help.getByRole("heading", { name: "Help" }).waitFor();
   assert.equal(await help.locator("kbd").count(), 0, "touch lists controls, not keys");
-  for (const text of ["readout", "The model on the readout", "Mark read", "chip"]) await help.getByText(text, { exact: false }).first().waitFor();
+  const words = await help.innerText();
+  for (const text of ["4 for you", "The model below the title", "Mark read", "workflow step"]) assert.ok(words.includes(text), text);
+  assert.doesNotMatch(words, /\b(band|readout|tier|need you)\b/iu);
 });
 
 // ---- look ----
@@ -3655,6 +3658,64 @@ check("controls and keyboard hints stay flat on the list, a session, the palette
     await wide.getByRole("radio", { name: /beta/u }).check();
     assert.deepEqual(await skirted(wide), [], "New session");
   });
+});
+
+check("dialogs: New session keeps long paths and both actions in reach, with a handle only below 700", async (page) => {
+  reset([session("a")]);
+  const path = `/src/${"verylongdirectory".repeat(8)}/beta`;
+  await page.route("**/api/new", (route) => route.fulfill({ json: { repos: ["/src/alpha", path], groups: [] } }));
+  await open(page);
+  await page.getByRole("button", { name: "New session" }).click();
+  await page.getByRole("radio", { name: /beta/u }).check();
+  const dialog = sheet(page);
+  const chosen = dialog.locator(".option:has(:checked)");
+  assert.equal(await dialog.evaluate((el) => getComputedStyle(el).backgroundColor), await resolved(page, "--paper"));
+  assert.deepEqual(await filled(page), ["Start session"]);
+  assert.deepEqual(await chosen.evaluate((el) => [getComputedStyle(el).backgroundColor, getComputedStyle(el).borderWidth]), [await resolved(page, "--soft"), "0px"]);
+  assert.equal(await chosen.locator(".path").textContent(), path);
+  for (const width of [699, 700, 1440, 340]) {
+    await page.setViewportSize({ width, height: 667 });
+    assert.equal(await dialog.locator(".grabber").isVisible(), width < 700, `handle at ${width}`);
+  }
+  await page.evaluate(() => { document.documentElement.style.fontSize = "200%"; });
+  assert.ok(await dialog.evaluate((el) => [el, ...el.querySelectorAll(".repos, .option, .path, button")].every((item) => item.scrollWidth <= item.clientWidth + 1)), "no sideways scroll at double text size");
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await sheetGone(page);
+  assert.deepEqual(world.calls, []);
+});
+
+check("dialogs: keyboard selection moves one tint; hints stay flat", async (page) => {
+  reset([session("a")]);
+  await open(page);
+  await page.getByRole("button", { name: "Search" }).click();
+  const current = palette(page).locator('[aria-selected="true"]');
+  const first = await current.innerText();
+  await page.keyboard.press("ArrowDown");
+  assert.notEqual(await current.innerText(), first);
+  assert.equal(await current.evaluate((el) => getComputedStyle(el).backgroundColor), await resolved(page, "--chosen"));
+  assert.deepEqual(await palette(page).locator("kbd").first().evaluate((el) => [getComputedStyle(el).borderWidth, getComputedStyle(el).boxShadow]), ["0px", "none"]);
+  assert.deepEqual(await filled(page), []);
+  await palField(page).fill("long pasted query ".repeat(40));
+  const search = palItem(page, /^Search for/u);
+  assert.equal((await search.boundingBox()).height, 44, "a long paste leaves room for the other results");
+});
+
+check("dialogs: Board cards and Usage use paper in both schemes, with no request stripes or raised periods", async (page) => {
+  reset(BOARD_FLEET());
+  world.usage = USAGE_DATA();
+  for (const scheme of ["light", "dark"]) {
+    await inScheme(page, scheme, async (view) => {
+      await open(view, "/#/board");
+      await view.locator(".board .row").first().waitFor();
+      const paper = await resolved(view, "--paper");
+      assert.ok(await view.locator(".board .row").evaluateAll((rows, bg) => rows.every((row) => getComputedStyle(row).backgroundColor === bg && getComputedStyle(row).borderLeftWidth === "0px"), paper));
+      await open(view, "/#/usage");
+      await usage(view).locator(".usage-bars").waitFor();
+      assert.equal(await usage(view).evaluate((el) => getComputedStyle(el).backgroundColor), paper);
+      const current = view.locator('.periods [aria-pressed="true"]');
+      assert.deepEqual(await current.evaluate((el) => [getComputedStyle(el).color, getComputedStyle(el).boxShadow]), [await resolved(view, "--accent"), "none"]);
+    }, WIDE_1200);
+  }
 });
 
 check("each screen fills at most one control with the accent, by precedence", async (page) => {
@@ -4069,6 +4130,7 @@ check("the readout opens the summary as a sheet on a phone and i toggles only it
   await page.locator(".ro-summary").waitFor();
   await page.keyboard.press("i");
   await card(page).getByText("Item four").waitFor();
+  assert.equal(await sheet(page).evaluate((el) => getComputedStyle(el).backgroundColor), await resolved(page, "--plate"));
   await card(page).locator(".details-key").focus();
   await page.keyboard.press("i");
   assert.equal(await card(page).locator(".details-key").getAttribute("aria-expanded"), "true");
@@ -4388,7 +4450,7 @@ check("the model panel shows the current model and four more, one effort strip, 
     assert.equal(await panel(page).getByRole("radio", { name: /claude-opus-4-5/u }).getAttribute("aria-checked"), "true", "the current one is marked");
     await panel(page).getByRole("button", { name: "All models…" }).waitFor();
     assert.equal(await panel(page).getByLabel("Filter models").count(), 0, "no filter at rest");
-    // One effort strip with the chosen model's levels, the current one filled; no provider column.
+    // One effort strip with the chosen model's levels; only Apply takes the accent fill.
     assert.deepEqual(await panel(page).locator(".level").evaluateAll((keys) => keys.map((key) => key.getAttribute("aria-label"))), ["off", "minimal", "low", "medium", "high", "xhigh"]);
     assert.equal(await panel(page).locator('.level[aria-pressed="true"]').getAttribute("aria-label"), "high");
     assert.equal(await panel(page).getByRole("group", { name: "Thinking" }).count(), 1);
@@ -4398,6 +4460,7 @@ check("the model panel shows the current model and four more, one effort strip, 
     assert.equal(await apply.isDisabled(), true, "nothing changed yet");
     await panel(page).getByRole("button", { name: "medium" }).click();
     assert.equal(await apply.isDisabled(), false);
+    assert.deepEqual(await filled(page), ["Apply"]);
     await panel(page).getByRole("button", { name: "high", exact: true }).click();
     assert.equal(await apply.isDisabled(), true, "back to what it was");
     // It fits without scrolling the page.
@@ -4535,6 +4598,7 @@ check("in the model panel ↑ ↓ choose a model, ← → the effort, and Enter 
 
 check("on a phone the model panel is a bottom sheet capped at 60dvh, and the reply area has no model control", async (page) => {
   reset([MODEL()]);
+  world.models = SIX_MODELS();
   await open(page, "/#/s/a");
   await reply(page).click();
   assert.equal(await page.locator(".dock").getByRole("button", { name: /Model|Effort|opus/u }).count(), 0, "no model control in the dock");
@@ -4545,6 +4609,8 @@ check("on a phone the model panel is a bottom sheet capped at 60dvh, and the rep
   const sheet = await card(page).evaluate(async (el) => { await Promise.all(el.getAnimations().map((run) => run.finished)); return { max: getComputedStyle(el).maxHeight, bottom: el.getBoundingClientRect().bottom }; });
   assert.ok(Math.abs(parseFloat(sheet.max) - 844 * 0.6) < 1, sheet.max);
   assert.ok(Math.abs(sheet.bottom - 844) < 1, `at the bottom edge: ${sheet.bottom}`);
+  await page.setViewportSize({ width: 390, height: 667 });
+  assert.ok(await panel(page).locator(".model-apply").evaluate((el) => el.getBoundingClientRect().bottom <= innerHeight), "Apply stays visible on a short phone");
   await card(page).getByRole("button", { name: "medium" }).click();
   await card(page).getByRole("button", { name: "Apply" }).click();
   await assertSoon(() => assert.deepEqual(models(), ["model:a:anthropic/claude-opus-4-5:medium"]));
@@ -4915,8 +4981,7 @@ check("a parent's gutter key unfolds its subagents; a micro row opens the child 
   assert.ok(mark.width >= 8 && mark.height >= em - 0.5, `mark is ${mark.width}×${mark.height} at a ${em}px text size`);
   // 44px hit boxes for the key and the micro rows.
   for (const box of [await fold.boundingBox(), await first.boundingBox()]) assert.ok(box.height >= 43.5 && box.width >= 43.5, JSON.stringify(box));
-  // A child never changes its parent's state word, dot or plate.
-  assert.equal(await parent.evaluate((el) => el.classList.contains("plate")), false);
+  // A child never changes its parent's state word or dot.
   assert.equal(await parent.locator(".head .state-dot").getAttribute("aria-label"), "Working");
   await press(page, first);
   await page.waitForURL(/#\/s\/p\/a\/k1$/u);
@@ -4945,7 +5010,7 @@ check("a waiting subagent shows its request in its micro row and Waiting in the 
   // The children sit outside the parent's selection.
   change(() => { world.sessions = world.sessions.map((row) => row.id === "p" ? { ...row, status: "waiting", ...attention("ready", "rp", "Parent ready") } : row); });
   await rowOf(page, "Project Notes").locator(".state-word", { hasText: "Ready" }).waitFor();
-  assert.equal(await rowOf(page, "Project Notes").evaluate((el) => el.classList.contains("plate")), true);
+  assert.equal(await rowOf(page, "Project Notes").evaluate((el) => getComputedStyle(el).borderLeftWidth), "0px");
   const host = await waiting.evaluate((el) => { const li = el.closest(".micro-host"); const cs = getComputedStyle(li); return [li.closest(".row") === null, cs.borderLeftWidth, cs.backgroundColor]; });
   assert.deepEqual(host, [true, "0px", "rgba(0, 0, 0, 0)"], "no stripe or plate on the children");
   change(() => { world.sessions = LIST_KIDS(); });
@@ -5849,14 +5914,21 @@ check("an unavailable action's reason is never cut: on a phone it wraps under th
   world.skills = [{ name: "review", description: "" }];
   await openSession(page, "a");
   await page.locator(".chat-band").getByRole("button", { name: "Search" }).click();
-  for (const width of [390, 340]) {
+  await hubFonts(page);
+  for (const width of [390, 340, 820]) {
     await page.setViewportSize({ width, height: 844 });
     const why = palItem(page, /^Next skill/u).locator(".pal-why");
     await why.waitFor();
     assert.equal(await why.textContent(), "current workflow step is not complete");
-    const fit = await why.evaluate((el) => ({ scroll: el.scrollWidth, client: el.clientWidth, overflow: getComputedStyle(el).textOverflow,
-      item: el.closest(".pal-item").getBoundingClientRect().right, right: el.getBoundingClientRect().right }));
-    assert.ok(fit.scroll <= fit.client + 0.5 && fit.right <= fit.item + 0.5, `the whole reason shows at ${width}: ${JSON.stringify(fit)}`);
+    const fit = await why.evaluate((el) => {
+      const item = el.closest(".pal-item");
+      const row = item.getBoundingClientRect(), label = item.querySelector(".pal-label").getBoundingClientRect(), reason = el.getBoundingClientRect();
+      return { fits: el.scrollWidth <= el.clientWidth && reason.right <= row.right, wrapped: reason.top >= label.bottom,
+        above: label.top - row.top, below: row.bottom - reason.bottom };
+    });
+    assert.ok(fit.fits, `the whole reason shows at ${width}`);
+    assert.equal(fit.wrapped, width < 760, `one line when there is room at ${width}`);
+    if (fit.wrapped) assert.ok(fit.above >= 8 && Math.abs(fit.above - fit.below) < 1, `balanced at ${width}: ${JSON.stringify(fit)}`);
   }
 });
 
@@ -6639,7 +6711,7 @@ check("F4: Help lists Stop, Compact, opening a subagent and the readout's model 
     const help = wide.locator("dialog");
     await help.getByRole("heading", { name: "Help" }).waitFor();
     const text = await help.textContent();
-    for (const words of ["Stop turn", "Compact", "Open a subagent", "model on the readout"]) assert.ok(text.includes(words), words);
+    for (const words of ["Stop turn", "Compact", "Open a subagent", "model below the title"]) assert.ok(text.includes(words), words);
   });
   reset([session("a")]);
   await open(page);
@@ -9248,7 +9320,8 @@ check("theme: under a dark and a light Pi theme, text, muted, accent and state c
     await open(page, "/#/s/a");
     await page.locator(".readout").waitFor();
     const color = (name) => resolved(page, name);
-    for (const surface of ["--page", "--band", "--plate", "--paper", "--soft"]) {
+    for (const removed of ["--lcd", "--lcd-text", "--you-wash", "--skirt", "--d-press"]) assert.equal(await token(page, removed), "");
+    for (const surface of ["--page", "--band", "--plate", "--paper", "--soft", "--chosen"]) {
       for (const ink of ["--text", "--muted", "--accent", "--success", "--warning", "--error"]) assert.ok(contrast(await color(ink), await color(surface)) >= 4.5, `${ink} on ${surface}`);
     }
     for (const surface of ["--page", "--band", "--plate"]) assert.ok(contrast(await color("--edge"), await color(surface)) >= 3, `--edge on ${surface}`);
@@ -9318,6 +9391,33 @@ check("theme screenshots", async (page) => {
 /** An element's left edge, width and right margin in the window. */
 const spanOf = (page, selector) => page.locator(selector).first().evaluate((el) => { const box = el.getBoundingClientRect(); return [Math.round(box.left), Math.round(box.width), Math.round(innerWidth - box.right)]; });
 
+check("widths: Hub and the tabs stay put across Inbox, Board and Usage", async (page) => {
+  reset(BOARD_FLEET());
+  world.usage = USAGE_DATA();
+  const positions = () => page.locator(".brand:visible, .tabs .tab:visible").evaluateAll((items) => items.map((el) => {
+    const { x, y, width, height } = el.getBoundingClientRect();
+    return [x, y, width, height, getComputedStyle(el).fontSize];
+  }));
+  for (const width of [390, 820, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    await open(page);
+    await page.locator(".list-band").waitFor();
+    await hubFonts(page);
+    const inbox = await positions();
+    if (width === 1440) {
+      await page.getByRole("button", { name: "Hide session list" }).click();
+      await page.locator("#app > .list").waitFor();
+      assert.deepEqual(await positions(), inbox, "standalone Inbox");
+      assert.deepEqual(await spanOf(page, "#app > .list"), [360, 720, 360], "the list keeps its reading width");
+    }
+    for (const view of width < TABLET ? ["Usage"] : ["Board", "Usage"]) {
+      await page.locator(".tabs").getByRole("button", { name: view }).click();
+      await page.locator(".view-band .tab[aria-current]", { hasText: view }).waitFor();
+      assert.deepEqual(await positions(), inbox, `${view} at ${width}`);
+    }
+  }
+});
+
 check("widths: Usage is one column up to 1100 points, centred on a wide window and edge to edge below that", async (page) => {
   reset(BOARD_FLEET());
   world.usage = USAGE_DATA();
@@ -9326,7 +9426,7 @@ check("widths: Usage is one column up to 1100 points, centred on a wide window a
     await open(page, "/#/usage");
     await usage(page).locator(".usage-bars").waitFor();
     assert.deepEqual(await spanOf(page, ".usage"), expected, `Usage at ${width}`);
-    assert.deepEqual(await spanOf(page, "#app .view-band"), expected, `its band at ${width}`);
+    assert.deepEqual(await spanOf(page, "#app .view-band"), [0, width, 0], `full-width header at ${width}`);
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `no sideways scroll at ${width}`);
   }
 });
