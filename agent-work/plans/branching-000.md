@@ -14,7 +14,7 @@ Original:  Compare storage options → Use SQLite → Add migrations
 | [branching-001](../history/20261222_branching-001_historical_forks.md) | Historical fork engine, replacement delivery and source reference | — |
 | [branching-002](../history/20261223_branching-002_web_prompt_editing.md) | Web prompt picker, pencil and reply-box editing | 001 |
 | [branching-003](../history/20261223_branching-003_terminal_prompt_editing.md) | Terminal prompt picker and editing | 001 |
-| branching-004 | Navigate between the original and forks on both surfaces | 002, 003 |
+| [branching-004](../history/20261223_branching-004_fork_navigation.md) | Navigate between the original and forks on both surfaces | 002, 003 |
 
 Prove the engine first. Plan each later ticket against its verified behavior. Both surfaces offer the same outcome with controls native to each.
 
