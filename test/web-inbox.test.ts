@@ -39,7 +39,7 @@ function fleet(): RuntimeSession[] {
   ];
 }
 
-test("a working session carries its live tool, its run's call count and when the run started", () => {
+test("a working session carries its live tool or its last finished one, its run's call count and when the run started", () => {
   const evidence = (state: "running" | "waiting") => ({ observedAt: NOW, reason: "heartbeat-active" as const, tmux: { state: "present" as const }, heartbeat: { freshness: "fresh" as const, state, stateSince: NOW - 120_000 },
     acknowledgement: { state: "not-applicable" as const }, workflow: { source: "absent" as const } });
   const rows = buildInboxSnapshot([
@@ -49,7 +49,9 @@ test("a working session carries its live tool, its run's call count and when the
   ], NOW).tiers.flatMap((tier) => tier.sessions);
   const byId = new Map(rows.map((row) => [row.id, row.work]));
   assert.deepEqual(byId.get("tool"), { tool: "bash npm test", calls: 14, since: NOW - 120_000 });
-  assert.deepEqual(byId.get("think"), {});
+  // Between calls: the last finished call, never as the live one.
+  assert.deepEqual(byId.get("think"), { last: "read" });
+  assert.deepEqual(buildInboxSnapshot([session("fresh", { status: "running" })], NOW).tiers.flatMap((tier) => tier.sessions)[0]!.work, {});
   assert.equal(byId.get("idle"), undefined);
 });
 
@@ -374,7 +376,8 @@ test("the card carries the dashboard card's fields, bounded, windowed and withou
   assert.equal("progress" in card, false);
   assert.equal(stepperText(card.stepper), `${ACTIVE} build pass 2`);
   assert.equal(card.now, "edit web/app.js");
-  assert.deepEqual(card.log.map((entry) => entry.text), ["read f1", "read f2", "read f3"]);
+  // The whole published list: the page shows three under Recent and folds the rest.
+  assert.deepEqual(card.log.map((entry) => entry.text), ["read f1", "read f2", "read f3", "read f4"]);
   assert.deepEqual(card.subagents.map((child) => child.name), ["scout1", "scout2", "scout3", "scout4"]);
   // The readout's model key: the short tag and the level; the summary has no model line.
   assert.equal(card.modelTag, "opus4.5");
@@ -387,6 +390,20 @@ test("the card carries the dashboard card's fields, bounded, windowed and withou
   assert.equal(card.list!.before, 4 + 7);
   assert.equal(card.list!.after, 1 + 1);
   assert.equal(inboxDetail([parent, ...kids], "kid1", NOW), undefined);
+});
+
+test("a preview run keeps the dashboard's time in step, stall limits and quiet runners", () => {
+  const minutes = (count: number) => NOW - count * 60_000;
+  const tickets = [{ id: "w-008", state: "committed" as const, since: minutes(90) }, { id: "w-009", state: "running" as const, step: "CM", since: minutes(47) },
+    { id: "w-010", state: "running" as const, step: "CM", since: minutes(5) }, { id: "w-002", state: "queued" as const, since: minutes(90) }];
+  const parent = session("s", { orchestration: { ticketIds: tickets.map((ticket) => ticket.id) }, lens: { run: { label: "RUN", nodes: [], tickets, stepOrder: ["CM"] } } });
+  const runner = (ticketId: string, status: RuntimeSession["status"]) => session(`run-${ticketId}`, { kind: "subagent", parentId: "s", status,
+    workflow: { steps: [{ id: "commit", short: "CM", label: "Commit" }], activeIndex: 0, updatedAt: minutes(60), ticketId } });
+  const sessions = [parent, runner("w-009", "running"), runner("w-010", "waiting")];
+  const rows = (limits?: Record<string, number>) => inboxDetail(sessions, "s", NOW, limits)!.card.run!.tickets.map(({ short, step, time, stalled, runner }) => [short, step, time, stalled, runner]);
+  assert.deepEqual(rows(), [["008", undefined, undefined, false, undefined], ["009", "Commit", "47m", true, undefined],
+    ["010", "Commit", "5m", false, "waiting"], ["002", undefined, undefined, false, undefined]]);
+  assert.equal(rows({ CM: 60 })[1]![3], false, "the configured limit applies");
 });
 
 test("an orchestrator without a published goal never borrows its last planning ticket or earlier progress", () => {

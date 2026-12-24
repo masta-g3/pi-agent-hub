@@ -1,15 +1,15 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readConversation, validForkText, type ConversationItem } from "../src/core/conversation.js";
+import { readFile } from "node:fs/promises";
 import { acceptPage, newTranscript } from "../src/core/transcript.js";
+import { editablePrompt, PROMPT_LABEL_CHARS, promptHeadline, promptLabel, splitPrompt } from "../src/core/prompt.js";
 
 interface Sent { localId: number; text: string; delivery: "send" | "steer" | "followUp"; status: string }
 
 // The page ships as plain browser modules, so the test loads the same file the phone does.
-const { editablePrompt, editRefusal, promptLabel, settleSent, storedEdit } = await import(new URL("../../web/chat.js", import.meta.url).href) as {
+const { editRefusal, settleSent, storedEdit } = await import(new URL("../../web/chat.js", import.meta.url).href) as {
   settleSent(sent: Sent[], appended: ConversationItem[]): Sent[];
-  promptLabel(text: string): string;
-  editablePrompt(item: object): boolean;
   editRefusal(text: string): string | undefined;
   storedEdit(json: string, key: string): object | undefined;
 };
@@ -76,10 +76,6 @@ test("a reply to an idle agent is retired by the next recorded user message, wha
   assert.deepEqual(settleSent([sent(1, "a", "send"), sent(2, "a", "steer")], [user("m3", "a")]).map((item) => item.localId), [2]);
   assert.deepEqual(settleSent([sent(1, "a", "steer"), sent(2, "b", "steer")], [user("m4", "b"), user("m5", "a")]), []);
 });
-
-const { splitPrompt } = await import(new URL("../../web/chat.js", import.meta.url).href) as {
-  splitPrompt(text: string): { attachments: { kind: string; name: string; body: string }[]; text: string };
-};
 
 test("a skill invocation shows as its name and the words typed after it", () => {
   const skill = '<skill name="review" location="/home/u/.agents/skills/review/SKILL.md">\nReferences are relative to /x.\n\n# Review\nbody with </skill> inside\n</skill>';
@@ -188,6 +184,35 @@ test("a prompt's jump label is the words typed on one line, else the names of wh
   assert.equal(promptLabel(skill), "/review");
   assert.equal(promptLabel('<file name="/jobs/1/task.md">\nTask body\n</file>\n'), "@task.md");
   assert.equal(promptLabel("   "), "");
+});
+
+test("the overview's prompt line names a skill as typed and never shows a skill or file body", () => {
+  const skill = '<skill name="review" location="/s/review/SKILL.md">\nSECRET skill body\n</skill>';
+  const file = '<file name="/jobs/1/task.md">\nSECRET file body\n</file>\n';
+  assert.equal(promptHeadline("  Add guest\n\ncheckout.  "), "Add guest checkout.");
+  assert.equal(promptHeadline(`${skill}\n\nfocus on tests`), "/review focus on tests");
+  assert.equal(promptHeadline(skill), "/review");
+  assert.equal(promptHeadline(file), "@task.md");
+  assert.equal(promptHeadline(`${file}Please review`), "Please review");
+  assert.equal(promptHeadline(`${file}${skill}\n\nfocus on tests`), "/review focus on tests");
+  // Markup Pi's shapes do not match gives no line: the transcript keeps it as typed, the overview shows nothing of it.
+  for (const malformed of ['<skill name="review" location="/s">\nSECRET never closed', '<skill name="review" location="/s">\nSECRET\n</skill>\n\nSECRET the format\n</skill>\n\nfocus', '<file name="/a.md">\nSECRET\n</file>\nWhy </file>?', `${file}<skill name="x" location="/s">\nSECRET`]) {
+    assert.equal(promptHeadline(malformed), undefined, malformed);
+    assert.equal(splitPrompt(malformed).text.includes("SECRET"), true, "the transcript keeps malformed markup as typed");
+  }
+  assert.equal(promptHeadline("   "), undefined);
+  const long = "word ".repeat(55).trim();
+  assert.equal([...long].length, 274);
+  const cut = promptHeadline(long)!;
+  assert.equal([...cut].length, PROMPT_LABEL_CHARS + 1);
+  assert.equal(cut.endsWith("…"), true);
+  assert.equal(promptHeadline("😀".repeat(200))!, `${"😀".repeat(PROMPT_LABEL_CHARS)}…`, "cut by characters, not UTF-16 units");
+});
+
+test("the compiled prompt module imports nothing, so the phone can load it as is", async () => {
+  const compiled = await readFile(new URL("../src/core/prompt.js", import.meta.url), "utf8");
+  assert.doesNotMatch(compiled, /^\s*import\s|\bimport\(|\brequire\(|\bBuffer\b|\bprocess\./mu);
+  assert.match(compiled, /export function promptLabel/u);
 });
 
 test("the page refuses exactly the edited messages the server would", () => {

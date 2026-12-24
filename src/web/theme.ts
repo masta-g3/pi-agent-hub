@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { colorToHex, parseColor } from "@earendil-works/pi-tui";
+import { colorToHex, colorToOklch, colorToRgb, oklchColor, parseColor, rgbColor } from "@earendil-works/pi-tui";
 import { effectiveDashboardThemePreference } from "../core/config.js";
 import {
   dashboardThemeSetting, hexRgb, loadGlobalThemeCatalog, luminance, mixRgb, parseAutomaticTheme, readThemeJson, resolveThemeName, rgbHex,
@@ -46,8 +46,7 @@ const brightness = (color: Rgb, factor: number) => color.map((value) => Math.min
 
 /**
  * The web palette of a Pi theme, or nothing when the theme lacks a colour the page needs, holds a value Pi's colour
- * parser rejects, or cannot be made readable. A weak colour is moved toward the text until it reads; a palette is
- * never a mix of themed and built-in tokens.
+ * parser rejects, or cannot be made readable. A palette is never a mix of themed and built-in tokens.
  */
 export function webTheme(file: PiThemeFile): WebPalette | undefined {
   const vars = file.vars ?? {};
@@ -79,30 +78,44 @@ export function webTheme(file: PiThemeFile): WebPalette | undefined {
   const band = apart(color(file.export?.cardBg) ?? derived?.band ?? page, page, firstText, 0.06);
   const plate = apart(color(colors.toolPendingBg) ?? color(colors.selectedBg) ?? band, band, firstText, 0.08);
   if (rejected) return undefined;
-  // The one recessed surface, the readout: darker than every other surface, also in a theme whose panels step darker than its page.
+  // Keep the old recessed contrast reference so removing the readout surface doesn't change any theme's inks.
   const deepest = [page, band, plate].reduce((low, next) => luminance(next) < luminance(low) ? next : low);
-  const lcd = mixRgb(deepest, BLACK, scheme === "dark" ? 0.35 : 0.06);
-  const surfaces = [page, band, plate, lcd];
+  const recessed = mixRgb(deepest, BLACK, scheme === "dark" ? 0.35 : 0.06);
+  const surfaces = [page, band, plate, recessed];
   const text = lift(firstText, pole, surfaces, TEXT_RATIO);
-  const ink = (given: Rgb) => lift(given, text, surfaces, TEXT_RATIO);
-  const [accent, success, warning, error, muted] = [accentIn, successIn, warningIn, errorIn, mutedIn].map(ink) as [Rgb, Rgb, Rgb, Rgb, Rgb];
+  const muted = lift(mutedIn, text, surfaces, TEXT_RATIO);
+  const readable = (ink: Rgb) => surfaces.every((surface) => contrast(ink, surface) >= TEXT_RATIO);
+  // Find the nearest readable lightness. Pi's OKLCH conversion reduces chroma only as needed to fit sRGB.
+  const ink = (given: Rgb): Rgb => {
+    if (readable(given)) return given;
+    const { l, c, h } = colorToOklch(rgbColor(...given));
+    let faint = l, strong = scheme === "dark" ? 1 : 0;
+    let best = pole;
+    for (let step = 0; step < 12; step += 1) {
+      const mid = (faint + strong) / 2;
+      const { r, g, b } = colorToRgb(oklchColor(mid, c, h));
+      const candidate: Rgb = [r, g, b];
+      if (readable(candidate)) { strong = mid; best = candidate; }
+      else faint = mid;
+    }
+    return best;
+  };
+  const accent = ink(accentIn), success = ink(successIn), warning = ink(warningIn), error = ink(errorIn);
   const edge = lift(border, text, [page, band, plate], EDGE_RATIO);
   const onAccent = contrast(page, accent) >= contrast(text, accent) ? page : text;
-  // Your own messages: the theme's bubble, moved toward the page until the text reads on it.
-  const youWash = lift(base ?? mixRgb(accent, page, 0.85), page, [text], TEXT_RATIO);
 
-  const reads = [text, muted, accent, success, warning, error].every((given) => surfaces.every((surface) => contrast(given, surface) >= TEXT_RATIO))
+  const reads = [text, muted, accent, success, warning, error].every(readable)
     && [page, band, plate].every((surface) => contrast(edge, surface) >= EDGE_RATIO)
-    && contrast(text, youWash) >= TEXT_RATIO && contrast(onAccent, accent) >= TEXT_RATIO;
+    && contrast(onAccent, accent) >= TEXT_RATIO;
   if (!reads) return undefined;
   const hex = rgbHex;
   return {
     scheme,
     tokens: {
-      "--page": hex(page), "--band": hex(band), "--plate": hex(plate), "--lcd": hex(lcd), "--lcd-text": hex(text),
+      "--page": hex(page), "--band": hex(band), "--plate": hex(plate),
       "--text": hex(text), "--muted": hex(muted), "--rule": hex(mixRgb(border, page, 0.5)), "--edge": hex(edge),
       "--accent": hex(accent), "--on-accent": hex(onAccent), "--success": hex(success), "--warning": hex(warning), "--error": hex(error),
-      "--you-wash": hex(youWash), "--key-skirt": hex(edge), "--shadow": scheme === "dark" ? "rgb(0 0 0 / 0.45)" : "rgb(0 0 0 / 0.18)",
+      "--shadow": scheme === "dark" ? "rgb(0 0 0 / 0.45)" : "rgb(0 0 0 / 0.18)",
     },
   };
 }

@@ -22,7 +22,15 @@
 - "Rework" aligns everything to one reading column. "Bolder" changes the structure: one continuous header, an explicit decision area and an anchored side panel. Both show the same content and features.
 - Commercial references: public images, and empty new chats in the installed Claude and ChatGPT apps, cropped. Keep these images out of Git.
 - The run stops for the maintainer twice: at the mockup groups, and at the flow fix plan. Only the maintainer merges the PR.
+- Approved on 2026-12-22 from the mockups: A Rework, B to E Bolder, F Rework ("Recommended" in the deck), with a main sheet whiter than the theme's page in light themes. This reverses three web-quiet decisions: the recessed readout strip, the request stripes and the summary rail from 1440.
+- When a build ticket and the deck differ on a visual value, the deck wins; on behaviour, the plan wins. Where the real page needs something the still pictures do not show, follow the same rules of type, space and tone.
+- No `--secondary` token. Use `--muted` wherever findings.md or mock.css says secondary: it is 4 to 6% stronger, looks the same and is contrast-checked for every theme, also custom ones.
+- Codex quota (maintainer, 2026-12-22): Astra builds until 10% of the week is left; then Claude Opus finishes the build tickets and the rest is kept for the Terra testers.
+- Previews have the conversation's model picker (maintainer, 2026-12-22, `c002b5b`). This replaces the line in 007 that previews have no model key. Keep it when merging.
 - Ticket workers run on gpt-6.3-astra; an independent astra challenges the main design decisions.
+- Flow fixes (maintainer, 2026-12-23): build all eight groups of the flow study, A to H, including F, which the study recommended to hold.
+- Next request is a queue and keeps advancing; a session the reader picked stays open after an answer. On the web, subagents are called Helpers.
+- Claude Opus builds 012 to 014: Codex stood at 11% of the week when they were planned.
 - Findings must name the underlying cause and the screens it affects. A problem seen in one scenario only is not a design rule.
 - The December web research and the web-quiet decisions are input, not limits. Say so when a proposal reverses one.
 
@@ -38,6 +46,16 @@
 - `web-polish-002` Flow study: works when GPT Terra testers have run varied micro flows with visual capture, and their reports are merged into root causes and an improvement plan. Blocked by 001, its fix tickets and 004.
 - `web-polish-003` Commercial gap review: works when the largest remaining gaps to a paid app are ranked as proposals. Blocked by 002 and its fix tickets.
 - `web-polish-004` Live activity: works when live notes and tool calls stay in view without jumps, and the overview shows the live call. Takes known friction 3 and the first cause of 2. Done.
+- `web-polish-011` Live call gaps: works when the calls each surface misses are measured and a fix is recommended. Takes the rest of known friction 2. Its result joins the plan of 002.
+- `web-polish-012` Stay after answering: works when a session the reader picked stays open after an answer and shows what was accepted, while Next request still moves through the queue. Flow groups A and C. Blocked by 002.
+- `web-polish-013` Find your way: works when Search finds loaded prompts, rotation keeps the reader's place, and Actions, Helpers and Board are visible by name. Flow groups B, D, E and F. Blocked by 002.
+- `web-polish-014` Overview context: works when the web overview shows the last prompt and both surfaces name the three latest finished calls. Flow groups G and H. Blocked by 002.
+- `web-polish-015` Merge prompt editing: works when the prompt editing and fork links from `main` (PR #49) work in the redesigned app and follow its look and navigation. Blocked by 012 to 014.
+- `web-polish-006` Quiet navigation: works when text tones differ in every theme and the navigation matches the mockup. Group A and the shared tokens.
+- `web-polish-007` Session sheet: works when preview and conversation share one centred column and the fixed summary column is gone. Group C. Blocked by 006.
+- `web-polish-008` Inbox rows: works when rows match the mockup and keep order, folding and title fitting. Group B. Blocked by 006.
+- `web-polish-009` Decisions and replies: works when questions, handoffs and the reply box match the mockup in every state. Groups D and E. Blocked by 007.
+- `web-polish-010` Dialogs and views: works when dialogs match the mockup and no screen keeps the old look. Group F. Blocked by 007 and 008.
 - `web-polish-005` Theme colours: works when state colours keep the theme's hue and still pass contrast in every installed theme.
 
 ## Known friction (input to 002)
@@ -64,11 +82,14 @@ Reported by the maintainer on 2026-12-22. Examples of what the study looks for, 
 
 ## Not yet specified
 
-- Stage 1 fix tickets: registered from the groups approved in 001, then added as blockers of 002.
-- Stage 2 fix tickets: registered from the plan approved in 002, then added as blockers of 003.
+- Nothing open.
 
 ## Out of scope
 
 - The web theme picker: a feature, tracked on its own in the `web` epic.
 - Refinement ideas handled in other sessions, such as conversation branching. Check for overlap in the web files before each build ticket.
 - Visual changes to the terminal dashboard. Note any finding that also applies there.
+
+## Run state (parent orchestrator, 2026-12-23)
+
+All tickets, 001 to 015, are merged into web-polish-integration. PR #47 is ready; only the maintainer merges it. Results are in `agent-work/tickets/web-polish-000/validation.md`. After the merge: remove the Rules worktrees of 001 to 015 and the integration worktree. The next proposals wait for a decision in `agent-work/decks/web-polish-gaps.html`.

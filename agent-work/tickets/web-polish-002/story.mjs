@@ -1,0 +1,205 @@
+const report = `## Migration rehearsal
+
+We copied a snapshot into a fresh database without touching production. **Priya signs off** after the morning reconciliation. The old store stays available until Friday.
+
+### Baseline
+
+The dry run covered all regions, including stores that do not issue refunds. Every receipt retained its original timezone. We compared daily counts before comparing amounts because a duplicate and a missing receipt can cancel each other out.
+
+### Import order
+
+Load merchants first. Next, load purchases, then linked refunds. Pause the exporter while the checkpoint changes hands. The importer can retry any completed batch without changing the result.
+
+### Verification
+
+| Region | Receipts | Duplicates |
+|---|---:|---:|
+| North | 16,920 | 0 |
+| Central | 25,311 | 0 |
+| South | 8,404 | 0 |
+
+A second pass checked totals by currency. Three shops were using an older tax code. Their historical receipts must not be recalculated at today's rate.
+
+### Rollback
+
+**Roll back if the receipt counts differ by even one.** A slow dashboard alone is not a reason to roll back. Pause writes first. Restore the old checkpoint and reconcile the pending queue before reopening the storefront.
+
+### Cutover window
+
+Keep the store in read-only mode for two minutes, from 07:00 to 07:02 UTC. The copy itself takes forty seconds. That leaves enough time for a second comparison before writes resume.
+
+### After launch
+
+1. Send the daily reconciliation to Finance.
+2. Confirm the first refund reaches the warehouse.
+3. Check the retry queue after the morning rush.
+4. Keep the backup until the Friday review.
+
+All rehearsal checks passed. No production changes were made.`;
+
+const parity = [
+  [0, 'I’ll compare the terminal and web paths, then run the checks.', ['read','src/web/server.ts']],
+  [200, '', ['read','src/app/fork.ts'], ['read','src/core/session.ts']],
+  [400, '', ['bash','git diff --stat']],
+  [1200, 'Both paths choose the same branch. I’m checking whether they also keep the working directory.', ['bash','npm run typecheck']],
+  [4000, '', ['read','test/fork.ts'], ['read','test/web.ts']],
+  [5200, 'The single-repository case passes. A multi-repository session is different: the shell starts inside a workspace, while the agent needs the primary repository. I’ll run both variants with and without a worktree.\n\nI’ll also compare the child process environment and the directory recorded on resume.', ['bash','npm run test:fork']],
+  [8400, 'The paths match.', ['read','src/app/restart.ts']],
+  [8600, '', ['read','src/app/start.ts']],
+  [8800, '', ['bash','git status --short']],
+  [9600, 'Next I’ll check the browser entry point and compare the recorded branch against the terminal trace.', ['bash','npm run test:web']],
+  [13800, 'The browser check passed. I’ll cross-check the two traces before I report back.', ['bash','diff terminal.trace web.trace']],
+  [15600, '', ['read','reports/parity.md']],
+];
+const short = [[0,'I’ll check the current version first.', ['read','README.md']], [600,'', ['read','package.json'], ['read','CHANGELOG.md']], [1600,'I’ll verify the build and the release notes together.', ['bash','npm run build']]];
+
+// Time is a count of active 200 ms ticks. Host time only dates real messages and heartbeats.
+export function story(f, goal, theme) {
+  const {REQUEST_FLEET, BOARD_FLEET, FLOW, QUESTION, FORMAT, POLICY, session, attention, say, work, change, reset, markInteracted} = f;
+  const fleet = REQUEST_FLEET();
+  const [spec,,,,slow] = BOARD_FLEET();
+  const now = Date.now();
+  const model = {provider:'anthropic',id:'claude-opus-4-5',thinking:'high'};
+  const ask = (id,title,q,minutes) => session(id,{title,group:'ui',model,status:'waiting',lastActivityAt:now-minutes*60000,
+    ...attention('question','r-'+id,q.params.questions[0].question)});
+  fleet.push(ask('layout','Chat layout',QUESTION,1),ask('calc','Calc report',FORMAT,3),
+    session('winter',{title:'Winter import',group:'plaza',bucket:'archived',bucketChangedAt:now-86400000}),spec,slow);
+  for (const s of fleet) {
+    s.cwd = '/src/'+s.group;
+    s.model = model;
+    if (s.id === 'fork') s.workflow = FLOW(1);
+    if (s.id === 'badge') s.workflow = FLOW(2);
+  }
+  reset(fleet);
+  const w = f.world();
+  Object.assign(w,{theme,usage:f.USAGE_DATA(),undoable:true,imageInput:true});
+  const row = id => w.sessions.find(s => s.id === id);
+  const patch = (id, data) => { w.sessions = w.sessions.map(s => s.id === id ? {...s,...data} : s); };
+  const message = (id,text,at) => { say(id,'assistant',text,at); w.said.set(id,text); };
+  const question = (id,q) => {
+    w.pending.set(id,[q]);
+    const call = work(id,'',[['ask_user_question',q.params]]);
+    call.message.content[0].id = q.toolCallId;
+    patch(id,{status:'waiting',...attention('question','r-'+id,q.params.questions[0].question),activity:undefined});
+    w.busy.delete(id);
+  };
+  for (const [id,q] of [['lps',POLICY],['calc',FORMAT],['layout',QUESTION]]) question(id,q);
+  for (const id of ['badge','dqr','map']) message(id,row(id).context.attention.text, row(id).lastActivityAt);
+  message('winter','February was excluded because the bank file was incomplete.',now-86400000);
+  for (const [i,[prompt,reply]] of [
+    ['What changed in the store?','We now keep the receipt timezone.'],
+    ['How are refunds matched?','Each refund links back to its original purchase.'],
+    ['Can we restore from backups?','Yes. The last restore rehearsal took 40 seconds.'],
+    ['Who owns the cutover?','Operations owns it, with Finance on call.'],
+    ['Write the migration report.',report],
+  ].entries()) {
+    say('q1','user',prompt,now-(12-i*2)*60000);
+    message('q1',reply,now-(11-i*2)*60000);
+  }
+  const runs = new Map(), activeCalls = new Map();
+  const completed = id => [ ...(activeCalls.get(id) ?? []).toReversed(), ...(row(id).activity?.recent ?? []) ].slice(0,6);
+  let clock = 0, serial = 0;
+  const events = [];
+  const log = (...event) => events.push([clock,...event]);
+  const tools = (id, note, ...calls) => {
+    work(id,note,calls.map(([tool,detail]) => [tool, tool === 'bash' ? {command:detail} : {path:'/repo/'+detail}]));
+    const prior = row(id).activity;
+    const actions = calls.map(([tool,detail]) => ({tool,detail,at:Date.now()}));
+    patch(id,{activity:{calls:(prior?.calls ?? 0)+calls.length,current:actions.at(-1),recent:completed(id)}});
+    activeCalls.set(id,actions);
+    if (note) w.said.set(id,note);
+    log(id,'work',note,calls);
+  };
+  const start = (id, prompt, long=false, result) => {
+    if (prompt) say(id,'user',prompt);
+    w.said.delete(id);
+    w.busy.add(id);
+    patch(id,{status:'running',context:undefined,activity:undefined,lastActivityAt:Date.now()});
+    runs.set(id,{since:clock,long,result,queue:[],prompt});
+    tools(id,...(long ? parity : short)[0].slice(1));
+  };
+  const retire = (id,status) => {
+    runs.delete(id); w.busy.delete(id);
+    patch(id,{status,activity:{calls:row(id).activity?.calls,recent:completed(id)},lastActivityAt:Date.now()});
+    activeCalls.delete(id);
+    for (const kid of w.sessions.filter(s => s.parentId === id)) patch(kid.id,{status:'idle',activity:undefined,resultSummary:'Checks complete.'});
+  };
+  const finish = (id,run) => {
+    retire(id,'waiting');
+    const reply = run.result ?? (run.long ? `**Parity confirmed.** Both paths keep the branch and primary repository. Types and web checks passed.${run.steer ? ' I included your change: '+run.steer : ''}` :
+      /checklist/i.test(run.prompt) ? 'Release checklist:\n\n- Build the release.\n- Check the migration.\n- Confirm the rollback plan with Priya.' : `Build passed. No errors found while checking “${run.prompt}”.`);
+    message(id,reply);
+    if (run.long) patch(id,attention('ready','r-parity','Terminal and web agree. Ready for review.'));
+    log(id,'finished',reply);
+    if (run.queue.length) {
+      const next = run.queue.shift();
+      start(id,next); runs.get(id).queue = run.queue;
+    }
+  };
+  start('fork','Check terminal and web parity for forks.',true);
+  for (const id of ['slow','spec']) { w.busy.add(id); tools(id,'',['read','src/index.ts']); }
+  function tick(ms) {
+    assertTicks(ms);
+    for (let i=0;i<ms;i+=200) {
+      clock += 200;
+      const count = events.length;
+      if (clock === 2200) tools('spec','Preparing the spec.',['bash','npm run lint']);
+      if (clock === 6400) { retire('spec','error'); patch('spec',{error:'The build worker disconnected.'}); log('spec','failed'); }
+      if (clock === 10400) {
+        question('slow',{toolCallId:'call-slow',params:{questions:[{header:'Counter',question:'Count retries separately?',options:[{label:'Yes',description:''},{label:'No',description:''}]}]}});
+        log('slow','asked');
+      }
+      for (const s of w.sessions) if (s.status === 'starting' && clock >= s.readyAt) {
+        patch(s.id,{...session(s.id,{title:s.title,cwd:s.cwd,group:s.group}),lastActivityAt:Date.now()}); log(s.id,'started');
+      }
+      for (const [id,run] of [...runs]) {
+        const age = clock-run.since;
+        if (run.long && age === 1800) {
+          for (const [agentName,taskPreview] of [['scout','Compare the branch paths'],['reviewer','Check the workspace tests']]) {
+            w.sessions.push(session(agentName,{kind:'subagent',agentName,parentId:id,status:'running',taskPreview,piSessionId:undefined,interaction:undefined}));
+            log(id,'child',agentName);
+          }
+        }
+        const step = (run.long ? parity : short).find(([at]) => at === age);
+        if (step) tools(id,...step.slice(1));
+        if (age === (run.long ? 18000 : 4200)) finish(id,run);
+      }
+      if (events.length !== count) f.publish();
+    }
+  }
+  return {
+    events,tick,
+    state:() => ({goal,clock, rows:w.sessions.map(({id,status,title,bucket,model,activity,dismissedRequestId}) => [id,status,title,bucket,model?.id,activity?.calls,dismissedRequestId]), pending:[...w.pending.keys()], busy:[...w.busy], opens:w.opens, calls:w.calls}),
+    touch(id) { change(() => patch(id,markInteracted(row(id)))); },
+    send(id,text,delivery,images) {
+      const run = runs.get(id);
+      log(id,delivery,text,images?.length);
+      if (delivery === 'followUp' && run) run.queue.push(text);
+      else if (delivery === 'steer' && run) { say(id,'user',text); run.steer = text; tools(id,'I’ll adjust the check now.',['read','test/platforms.ts']); }
+      else start(id,text,false,images?.length ? 'Alt text: A blue circle above a green hillside.' : undefined);
+      f.publish();
+    },
+    stop(id) { retire(id,'idle'); message(id,'Stopped at your request.'); log(id,'stopped'); f.publish(); },
+    answer(id,toolCallId,answers) {
+      // Pi records the answer as the tool's result, which the page shows as the reader's choice (role "answer").
+      const q = w.pending.get(id)?.find(item => item.toolCallId === toolCallId)?.params.questions;
+      if (q && answers) {
+        const details = {cancelled:false,answers:answers.map(a => ({questionIndex:a.questionIndex,question:q[a.questionIndex].question,kind:a.kind,
+          answer:a.kind==='option' ? q[a.questionIndex].options[a.optionIndex].label : a.kind==='custom' ? a.text : null,
+          ...(a.kind==='multi' ? {selected:a.optionIndices.map(i => q[a.questionIndex].options[i].label)} : {}),...(a.notes ? {notes:a.notes} : {})}))};
+        const branch = w.branches.get(id) ?? [];
+        branch.push({type:'message',id:`m${w.next += 1}`,timestamp:new Date().toISOString(),
+          message:{role:'toolResult',toolCallId,toolName:'ask_user_question',content:[{type:'text',text:'answered'}],details,isError:false}});
+        w.branches.set(id,branch);
+      }
+      w.pending.delete(id); start(id,null,false,'I applied your choices and finished the update.'); log(id,'answered'); f.publish();
+    },
+    model(id,choice) { change(() => patch(id,{model:{provider:choice.provider,id:choice.model,thinking:choice.thinking}})); },
+    create({cwd,group}) {
+      const id = `fresh${++serial}`;
+      change(() => w.sessions = [...w.sessions,session(id,{cwd,group,title:'New · '+cwd.split('/').at(-1),status:'starting',readyAt:clock+800,piSessionId:undefined,interaction:undefined})]);
+      return id;
+    },
+  };
+}
+function assertTicks(ms) { if (ms % 200 !== 0) throw Error('Use whole story ticks'); }

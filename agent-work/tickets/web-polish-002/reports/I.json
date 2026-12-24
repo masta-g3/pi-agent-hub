@@ -1,0 +1,253 @@
+{
+ "goals": [
+  {
+   "flow": 4,
+   "result": "Changed the format from plain text to JSON, selected a file, and sent both answers.",
+   "replays": [
+    "/Users/manager/.local/share/agent-worktrees/web-polish-002-4c7fca1ec186/hub/agent-work/tickets/web-polish-002/runs/I-mxzw2mi3/005-replay.jpg",
+    "/Users/manager/.local/share/agent-worktrees/web-polish-002-4c7fca1ec186/hub/agent-work/tickets/web-polish-002/runs/I-mxzw2mi3/009-replay.jpg"
+   ],
+   "quick": [
+    4,
+    "The answer change and submission were quick."
+   ],
+   "movement": [
+    3,
+    "After submission the screen moved automatically to another question."
+   ],
+   "clarity": [
+    4,
+    "Accepted appeared briefly before the next question opened."
+   ],
+   "place": [
+    3,
+    "The automatic move took me away from the answered session."
+   ],
+   "economy": [
+    4,
+    "Going back and forward was needed to change the first answer."
+   ],
+   "unnecessary": 0,
+   "weakest": {
+    "moment": "The automatic move to an unrelated question was distracting.",
+    "picture": "/Users/manager/.local/share/agent-worktrees/web-polish-002-4c7fca1ec186/hub/agent-work/tickets/web-polish-002/runs/I-mxzw2mi3/009-replay.jpg"
+   }
+  },
+  {
+   "flow": 8,
+   "result": "Sent a steer to focus on Windows; the assistant acknowledged it while still working.",
+   "replays": [
+    "/Users/manager/.local/share/agent-worktrees/web-polish-002-4c7fca1ec186/hub/agent-work/tickets/web-polish-002/runs/I-mxzw2mi3/012-replay.jpg",
+    "/Users/manager/.local/share/agent-worktrees/web-polish-002-4c7fca1ec186/hub/agent-work/tickets/web-polish-002/runs/I-mxzw2mi3/013-replay.jpg"
+   ],
+   "quick": [
+    5,
+    "The steer was accepted immediately."
+   ],
+   "movement": [
+    5,
+    "The message appeared in the active conversation."
+   ],
+   "clarity": [
+    5,
+    "The screen showed Accepted and the assistant said it would adjust the check."
+   ],
+   "place": [
+    5,
+    "The active parity session stayed in view."
+   ],
+   "economy": [
+    5,
+    "The message took no unnecessary steps."
+   ],
+   "unnecessary": 0,
+   "weakest": {
+    "moment": "Minor: the Queue and Steer choices appeared only after entering text.",
+    "picture": "/Users/manager/.local/share/agent-worktrees/web-polish-002-4c7fca1ec186/hub/agent-work/tickets/web-polish-002/runs/I-mxzw2mi3/012-replay.jpg"
+   }
+  },
+  {
+   "flow": 13,
+   "result": "Rollback is triggered if receipt counts differ by even one; Priya signs off after morning reconciliation.",
+   "replays": [
+    "/Users/manager/.local/share/agent-worktrees/web-polish-002-4c7fca1ec186/hub/agent-work/tickets/web-polish-002/runs/I-mxzw2mi3/015-replay.jpg",
+    "/Users/manager/.local/share/agent-worktrees/web-polish-002-4c7fca1ec186/hub/agent-work/tickets/web-polish-002/runs/I-mxzw2mi3/017-replay.jpg"
+   ],
+   "quick": [
+    4,
+    "The rollback rule was visible immediately and the sign-off appeared after scrolling."
+   ],
+   "movement": [
+    4,
+    "Scrolling moved through the report as expected."
+   ],
+   "clarity": [
+    5,
+    "The report stated both the trigger and sign-off plainly."
+   ],
+   "place": [
+    4,
+    "The session stayed open while I moved through the report."
+   ],
+   "economy": [
+    4,
+    "I scrolled past the sign-off and had to scroll back."
+   ],
+   "unnecessary": 2,
+   "weakest": {
+    "moment": "The sign-off briefly sat behind the reply box after scrolling too far.",
+    "picture": "/Users/manager/.local/share/agent-worktrees/web-polish-002-4c7fca1ec186/hub/agent-work/tickets/web-polish-002/runs/I-mxzw2mi3/016.jpg"
+   }
+  },
+  {
+   "flow": 17,
+   "result": "Renamed Docs refresh to Launch notes and found the new name in the session search list.",
+   "replays": [
+    "/Users/manager/.local/share/agent-worktrees/web-polish-002-4c7fca1ec186/hub/agent-work/tickets/web-polish-002/runs/I-mxzw2mi3/020-replay.jpg",
+    "/Users/manager/.local/share/agent-worktrees/web-polish-002-4c7fca1ec186/hub/agent-work/tickets/web-polish-002/runs/I-mxzw2mi3/024-replay.jpg"
+   ],
+   "quick": [
+    3,
+    "Finding Rename required opening the actions menu."
+   ],
+   "movement": [
+    4,
+    "The dialog closed and the session title changed after submission."
+   ],
+   "clarity": [
+    4,
+    "Accepted and Renamed appeared, and search showed the new name."
+   ],
+   "place": [
+    5,
+    "The report remained visible beneath the rename controls."
+   ],
+   "economy": [
+    3,
+    "Opening the title panel before the actions menu added a step."
+   ],
+   "unnecessary": 1,
+   "weakest": {
+    "moment": "Rename was not visible in the title panel and was inside All actions.",
+    "picture": "/Users/manager/.local/share/agent-worktrees/web-polish-002-4c7fca1ec186/hub/agent-work/tickets/web-polish-002/runs/I-mxzw2mi3/019.jpg"
+   }
+  },
+  {
+   "flow": 19,
+   "result": "The board showed parity in Execute; I opened the session and returned to the board.",
+   "replays": [
+    "/Users/manager/.local/share/agent-worktrees/web-polish-002-4c7fca1ec186/hub/agent-work/tickets/web-polish-002/runs/I-mxzw2mi3/029-replay.jpg",
+    "/Users/manager/.local/share/agent-worktrees/web-polish-002-4c7fca1ec186/hub/agent-work/tickets/web-polish-002/runs/I-mxzw2mi3/030-replay.jpg"
+   ],
+   "quick": [
+    5,
+    "The stage was visible as soon as the board opened."
+   ],
+   "movement": [
+    5,
+    "The card opened the session and Board returned to the board."
+   ],
+   "clarity": [
+    5,
+    "The parity card was clearly under Execute."
+   ],
+   "place": [
+    5,
+    "Returning showed the board and the same parity card."
+   ],
+   "economy": [
+    5,
+    "Each navigation step served the task."
+   ],
+   "unnecessary": 0,
+   "weakest": {
+    "moment": "Minor: the session briefly showed Loading on entry.",
+    "picture": "/Users/manager/.local/share/agent-worktrees/web-polish-002-4c7fca1ec186/hub/agent-work/tickets/web-polish-002/runs/I-mxzw2mi3/029-replay.jpg"
+   }
+  },
+  {
+   "flow": 21,
+   "result": "Sent the supplied image with a request for alt text; the screen confirmed one image was handed to Pi.",
+   "replays": [
+    "/Users/manager/.local/share/agent-worktrees/web-polish-002-4c7fca1ec186/hub/agent-work/tickets/web-polish-002/runs/I-mxzw2mi3/032-replay.jpg",
+    "/Users/manager/.local/share/agent-worktrees/web-polish-002-4c7fca1ec186/hub/agent-work/tickets/web-polish-002/runs/I-mxzw2mi3/035-replay.jpg"
+   ],
+   "quick": [
+    5,
+    "The image attached and the message sent quickly."
+   ],
+   "movement": [
+    5,
+    "The composer changed to show the attachment and then the sent message."
+   ],
+   "clarity": [
+    5,
+    "The thumbnail and one-image acceptance confirmed what was sent."
+   ],
+   "place": [
+    5,
+    "The Docs refresh conversation remained in view."
+   ],
+   "economy": [
+    5,
+    "No steps felt unnecessary."
+   ],
+   "unnecessary": 0,
+   "weakest": {
+    "moment": "Minor: the draft warned that a reload would drop the attachment.",
+    "picture": "/Users/manager/.local/share/agent-worktrees/web-polish-002-4c7fca1ec186/hub/agent-work/tickets/web-polish-002/runs/I-mxzw2mi3/032.jpg"
+   }
+  }
+ ],
+ "problems": [
+  {
+   "flow": 4,
+   "step": "Send answers",
+   "wanted": "Confirm the JSON and file answers in the same session.",
+   "saw": "The app briefly showed Accepted and then opened a different question.",
+   "felt": "The abrupt change was distracting.",
+   "evidence": [
+    "/Users/manager/.local/share/agent-worktrees/web-polish-002-4c7fca1ec186/hub/agent-work/tickets/web-polish-002/runs/I-mxzw2mi3/009-replay.jpg"
+   ],
+   "severity": "rough",
+   "again": "The accepted status appeared before the screen moved."
+  },
+  {
+   "flow": 17,
+   "step": "Find Rename",
+   "wanted": "Rename the current session.",
+   "saw": "The title panel showed other actions but Rename was in All actions.",
+   "felt": "The extra search slowed a simple task.",
+   "evidence": [
+    "/Users/manager/.local/share/agent-worktrees/web-polish-002-4c7fca1ec186/hub/agent-work/tickets/web-polish-002/runs/I-mxzw2mi3/019.jpg",
+    "/Users/manager/.local/share/agent-worktrees/web-polish-002-4c7fca1ec186/hub/agent-work/tickets/web-polish-002/runs/I-mxzw2mi3/020.jpg"
+   ],
+   "severity": "slowed",
+   "again": "I found Rename in the action list and completed it."
+  }
+ ],
+ "good": [
+  {
+   "flow": 8,
+   "what": "The live steer received an explicit acceptance and assistant acknowledgment.",
+   "evidence": [
+    "/Users/manager/.local/share/agent-worktrees/web-polish-002-4c7fca1ec186/hub/agent-work/tickets/web-polish-002/runs/I-mxzw2mi3/013-replay.jpg"
+   ]
+  },
+  {
+   "flow": 19,
+   "what": "The board made the parity stage easy to find and supported a quick return.",
+   "evidence": [
+    "/Users/manager/.local/share/agent-worktrees/web-polish-002-4c7fca1ec186/hub/agent-work/tickets/web-polish-002/runs/I-mxzw2mi3/030-replay.jpg"
+   ]
+  },
+  {
+   "flow": 21,
+   "what": "The image preview and handoff confirmation made the attachment visible and verifiable.",
+   "evidence": [
+    "/Users/manager/.local/share/agent-worktrees/web-polish-002-4c7fca1ec186/hub/agent-work/tickets/web-polish-002/runs/I-mxzw2mi3/035-replay.jpg"
+   ]
+  }
+ ],
+ "renewal": "I would keep paying. Three things decide it: I can steer active work and see acceptance, find work stages quickly on the board, and verify image handoff. The abrupt jump after answering and the buried rename action make the experience less polished, but did not block these tasks."
+}

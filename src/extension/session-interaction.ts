@@ -5,7 +5,7 @@ import { dirname } from "node:path";
 import { isErrno, isObject } from "../core/atomic-json.js";
 import { effectiveDashboardShortcuts } from "../core/config.js";
 import { supportsHistoricalFork, forkPublisher, type ForkSdk, type Source } from "./historical-fork.js";
-import { conversationText, conversationToken, lastAssistantText, questionCallArguments, readConversation } from "../core/conversation.js";
+import { conversationText, conversationToken, lastAssistantText, lastPrompt, questionCallArguments, readConversation } from "../core/conversation.js";
 import { LAST_MESSAGE_CHARS, SKILL_DESCRIPTION_CHARS, SKILL_LIST_MAX, SKILL_NAME, OPTION_PREVIEW_BYTE_CAP, INTERACTION_BYTE_CAP, INTERACTION_TIMEOUT_MS, DELIVERY_UNCONFIRMED, IMAGE_FRAME_CAP, IMAGE_FRAME_PREFIX, IMAGES_UNAVAILABLE, interactionSocketPath, probeSocket, isWriteRequest, parseInteractionRequest, parsePendingQuestions, sameInteractionTarget, sessionModels, thinkingLevels, type ForkDelivery, type InteractionRequest, type InteractionResponse, type InteractionResult, type InteractionTarget, type PendingQuestion, type PiModelInfo, type SessionInteractionState, type SessionSkill, type ThinkingLevelName } from "../core/session-interaction.js";
 
 function boundedPreview(source: string, bytes: number): string | undefined {
@@ -246,7 +246,11 @@ export async function startSessionInteraction(adapter: InteractionAdapter) {
           });
         });
       }
-      // The questionnaire comes first; the latest message takes what the frame has left.
+      // The questionnaire comes first, then your prompt's short line, whole or not at all; the latest message takes what the frame has left.
+      // A subagent's read-only bridge never sends it: the web reads only a parent's preview, and the child's prompt is its parent's task.
+      const prompt = adapter.readOnly ? undefined : lastPrompt(branch);
+      const promptBytes = prompt === undefined ? 0 : Buffer.byteLength(JSON.stringify(prompt)) + 14;
+      if (prompt !== undefined && promptBytes <= budget) { state.lastPrompt = prompt; budget -= promptBytes; }
       const lastMessage = lastAssistantText(branch, LAST_MESSAGE_CHARS);
       const fitted = lastMessage && boundedPreview(lastMessage, budget - 16);
       if (fitted) state.lastMessage = fitted;

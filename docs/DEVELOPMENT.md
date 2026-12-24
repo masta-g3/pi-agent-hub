@@ -115,6 +115,8 @@ node scripts/web-check.mjs "Earlier messages" # only checks whose name contains 
 
 `scripts/web-check.mjs` serves the real page from the built server over an in-memory fleet, with no registry, tmux, or Pi, and drives it in Chrome at 390 × 844 with touch. After it finds Playwright, it clears inherited Hub variables as `npm test` does, so it gives the same result inside a Hub session. Checks for the tablet layout resize to the tablet step, 760 wide; checks for the list beside the session resize to 1180 × 820, and those that need a mouse or `Enter` to send open their own context without touch through `desktop()`. It is not part of `npm test` and adds no dependency.
 
+Several processes share the checks, half the cores up to eight, each with its own server, fleet and browser, so results print in the order checks finish and a check must not depend on another one having run. `WEB_CHECK_WORKERS=<n>` sets the number; `WEB_CHECK_WORKERS=1` runs them in file order in one process. A process that dies fails the run and names the check it held.
+
 The checks' server has no Pi settings: a check that needs a theme sets `world.theme` to a sheet from `webThemeSheet()`, and never reads the machine's own theme.
 
 It uses the Playwright in `PLAYWRIGHT_PATH`, else in this repository's `node_modules`, else in Pi's package directory, and the installed Chrome or the executable in `PLAYWRIGHT_CHROME`. Without Playwright or a browser it prints `WARNING: web check skipped` and exits 0, so read its output before relying on a pass. Run it after any change under `web/` or `src/web/`, and add a check with each page behavior.
@@ -131,6 +133,15 @@ For screenshots, `SHOTS=<dir> node scripts/web-check.mjs screenshots` runs the s
 
 To open the page by hand against temporary state, create a directory with `tmp=$(mktemp -d)`, run `PI_AGENT_HUB_DIR="$tmp" node dist/cli.js web --port 4791`, and open `http://127.0.0.1:4791` at a phone-size viewport. Remove `$tmp` after stopping the server. To seed temporary state from a copy of real state, rewrite each row's `workspaceCwd` under the temporary Hub directory: pruning refuses a workspace outside the active Hub directory, so an unrewritten copy fails the refresh that prunes it. iOS behavior, such as Home Screen push, suspended pages, and the keyboard over the dock, needs a real iPhone over `tailscale serve`.
 
+### Replaying web flows with GPT Terra testers
+
+For timing, navigation and lost reading position, use the [flow simulator](../agent-work/tickets/web-polish-002/). It serves the real page over scripted sessions on private loopback ports, not the live Hub or port 4747. The simulator needs no Pi sessions or credentials. Page timers run continuously; scripted work advances during inputs and `wait`.
+
+1. With a current build, `cd agent-work/tickets/web-polish-002`. Check `magick` is on `PATH` and the Playwright, Chromium headless shell and Catppuccin theme paths in `go` match the machine. Run `./go A prove` before assigning A.
+2. Give each fresh GPT Terra tester a different letter (A–L), this directory and [BRIEF.md](../agent-work/tickets/web-polish-002/BRIEF.md), not the suspected faults or earlier reports. `./go A brief` lists A’s goals. For a focused rerun, use `flows.mjs` to pick the three letters assigned to each affected goal (390, 820 and 1440 pixels). Pilot two testers before scaling up to check replay quality and quota cost.
+3. Using their own letter in place of A, each tester runs `./go A start`, then `./go A open <goal>` with the first selected number from `./go A brief`. Follow the brief and replay before opening the next goal. Finish with `./go A stop`.
+4. Save new JSON reports separately from the originals. Check each claim against its own `runs/<letter>-<id>/` replay, `actions.jsonl` and `samples.jsonl`. `audit.mjs` needs the original recordings, which Git ignores, and does not grade a new run.
+
 ### User-story testing against a disposable Hub
 
 The checks above use a scripted fleet. To test the page on real Pi sessions, as a user would, run a second Hub that shares nothing with yours.
@@ -142,6 +153,10 @@ The checks above use a scripted fleet. To test the page on real Pi sessions, as 
 5. Extension check: the page loads; a parent's bridge answers `models` (open the model panel); `GET /api/sessions/<parent>/agents/<child>` for a running subagent returns `identity` and `conversation` (without them the page shows "Conversation not available"). If a bridge check fails, stop and fix the test profile or environment; do not point testers at your own Hub.
 6. To confirm fixes, give testers one check per fix with the exact text to quote, not the whole story list.
 7. Teardown: `tmux kill-server` with `TMUX_TMPDIR=$T/sock`, stop the web server by its pid, remove the credential links, then `$T`. Check that no process names `$T`, no row in your own registry names `$T`, your `settings.json` hash is unchanged, and your tmux server lists the same sessions as before.
+
+### Comparing design options
+
+When a study offers independent choices, preview the recommended combination on the existing page before implementation. Compare it with the original scene on phone and desktop. Isolated crops can hide a crowded header or a reply box that covers an action. For the build, read sizes, spacing and colours from the browser’s computed styles in that preview, not just the mock stylesheet.
 
 ### Blind A/B screenshot judging
 

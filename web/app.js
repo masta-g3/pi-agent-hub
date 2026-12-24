@@ -1,6 +1,7 @@
 // Web app for pi-agent-hub. Producer text only ever reaches the page through text nodes.
 import { acceptPage, clearTranscript, newTranscript } from "/transcript.js";
-import { editablePrompt, editRefusal, promptLabel, settleSent, splitPrompt, storedEdit } from "/chat.js";
+import { editRefusal, settleSent, storedEdit } from "/chat.js";
+import { editablePrompt, promptLabel, splitPrompt } from "/prompt.js";
 import { renderMarkdown } from "/markdown.js";
 import { skillMatches, toSkillCommand } from "/skill-reply.js";
 // The dashboard's glyph tables: the page always draws the Nerd Font set, from its bundled font.
@@ -41,8 +42,6 @@ const FLEET_WORDS = { "needs-you": "for you", health: "fault", new: "new", activ
 const fleetWord = (tier, count) => `${FLEET_WORDS[tier]}${tier === "health" && count > 1 ? "s" : ""}`;
 const FLEET_TONES = { "needs-you": "request", health: "fault", active: "live" };
 const METER_CELLS = 8;
-// The tier counts that carry a tone: your move and fault.
-const TIER_TONES = { "needs-you": "request", health: "fault" };
 const CLOSURE_LABELS = { done: "Done", abandoned: "Abandoned" };
 const CARD_SHEET = "Session card";
 const QUOTA_LOW = 25;              // percent left at or under which a quota reads as a warning
@@ -79,6 +78,7 @@ const state = {
   reveal: undefined,           // id of the new message to read from its start
   asks: new Map(),             // session id -> a question row's questionnaire read: { requestId, piSessionId, instanceId, interaction?, request? }
   spent: new Set(),            // "id:requestId" answered or marked read here, until the snapshot drops it; page memory
+  retired: new Map(),          // [id, piSessionId, instanceId, toolCallId] answered here -> { ..., requestId, at: detail read count then, settled? }, until the bridge changes; page memory
   activeForms: new Map(),      // "id:piSessionId" -> the toolCallId of the questionnaire shown open; page memory
   replyInstead: new Set(),     // "id:toolCallId" forms a phone reader set aside with Reply instead; page memory
   paneHeld: undefined,         // the right pane's request the reader is working on: { id, piSessionId, requestId }; page memory
@@ -110,6 +110,8 @@ const roomy = matchMedia("(min-width: 900px)");
 // it as `(min-width: 760px)`, since a media query cannot read a variable.
 const TABLET = 760;
 const pad = matchMedia(`(min-width: ${TABLET}px)`);
+/** The board's lanes as columns (`app.css`). */
+const columns = matchMedia("(min-width: 1200px)");
 // A hardware keyboard: Enter sends. A touch keyboard keeps Enter for a new line.
 const desk = matchMedia("(hover: hover) and (pointer: fine)");
 // Ctrl+K and Ctrl+B move the caret in a macOS text box, so Apple devices use Command.
@@ -179,11 +181,8 @@ const previewRoute = () => PREVIEW_ROUTE.exec(location.hash)?.[1];
 const childRoute = () => CHAT_ROUTE.exec(location.hash)?.[2];
 /** What the detail shows: the parent, or `parent/child`. */
 const viewKey = () => route() && (childRoute() ? `${route()}/${childRoute()}` : route());
-/** The dashboard's views as page routes: `#/board` (from the tablet step; on a phone it shows the list) and `#/usage`. */
-const pageView = () => {
-  const view = /^#\/(board|usage)$/u.exec(location.hash)?.[1];
-  return view === "board" && !pad.matches ? undefined : view;
-};
+/** The dashboard's views as page routes: `#/board` (below the tablet step it says it needs more width) and `#/usage`. */
+const pageView = () => /^#\/(board|usage)$/u.exec(location.hash)?.[1];
 const clock = () => new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 const draftKey = (session) => `${session.id}:${session.piSessionId ?? ""}`;
 const formKey = (session, request) => `${draftKey(session)}:${request.toolCallId}`;
@@ -483,8 +482,51 @@ async function getJson(path, signal) {
 function dropSpent() {
   const open = new Set(rows().filter((row) => row.attention?.requestId).map((row) => `${row.id}:${row.attention.requestId}`));
   for (const key of state.spent) if (!open.has(key)) state.spent.delete(key);
+  // A replaced conversation or bridge cannot show the retired questionnaire again.
+  for (const [key, entry] of state.retired) {
+    const row = rows().find((session) => session.id === entry.id);
+    if (row?.piSessionId !== entry.piSessionId || row.instanceId !== entry.instanceId) state.retired.delete(key);
+  }
 }
 const spentRequest = (row) => Boolean(row.attention?.requestId && state.spent.has(`${row.id}:${row.attention.requestId}`));
+
+/** Detail reads started, so a retired questionnaire waits for a read that began after its answer was accepted. */
+let readCount = 0;
+const retiredKey = (session, request) => JSON.stringify([session.id, session.piSessionId, session.instanceId, request.toolCallId]);
+/** An accepted answer retires its exact questionnaire: this session, conversation, bridge and tool call, under the request it answered. */
+const retire = (session, request, requestId) => state.retired.set(retiredKey(session, request), { id: session.id, piSessionId: session.piSessionId, instanceId: session.instanceId, toolCallId: request.toolCallId, requestId, at: readCount });
+/**
+ * A read begun after the answer that no longer lists the call, or is of another bridge, settles its retirement at that
+ * read's number. The entry stays until the bridge changes (`dropSpent()`), so an older read that lands later never shows it.
+ */
+function settleRetired(data, seq) {
+  data.seq = seq;
+  const read = data.session;
+  if (!read || !data.interaction) return;
+  const listed = new Set((data.interaction.pending ?? []).map((request) => request.toolCallId));
+  for (const entry of state.retired.values()) {
+    if (entry.id !== read.id || seq <= entry.at || entry.settled !== undefined) continue;
+    if (entry.piSessionId !== read.piSessionId || entry.instanceId !== read.instanceId || !listed.has(entry.toolCallId)) entry.settled = seq;
+  }
+}
+/** A retired call stays hidden in every read that began before its retirement settled, or carries no read number. */
+const retiredIn = (session, request, data) => {
+  const entry = state.retired.get(retiredKey(session, request));
+  return Boolean(entry) && (entry.settled === undefined || !(data.seq > entry.settled));
+};
+/**
+ * The questionnaires a detail read offers the session on screen: none from a read of another conversation or bridge,
+ * never one answered here. A form, its send and its retirement then all use that confirmed identity.
+ */
+function answerable(session, data) {
+  const interaction = data?.interaction;
+  if (!interaction?.pending?.length) return interaction;
+  const read = data.session;
+  const same = read?.piSessionId === session.piSessionId && read?.instanceId === session.instanceId;
+  const pending = same ? interaction.pending.filter((request) => !retiredIn(session, request, data)) : [];
+  // `settling`: what was held back waits for a fresh read, so nothing says answering is unavailable meanwhile.
+  return pending.length === interaction.pending.length ? interaction : { ...interaction, pending, settling: true };
+}
 
 /**
  * A question row's questionnaire, read once per request with the bounded `?conversation=0` read: the row's question
@@ -502,7 +544,9 @@ function loadAsks() {
     if (state.asks.has(row.id)) continue;
     const entry = { requestId: row.attention.requestId, piSessionId: row.piSessionId, instanceId: row.instanceId };
     state.asks.set(row.id, entry);
+    const seq = readCount += 1;
     getJson(`/api/sessions/${row.id}?conversation=0`).then((data) => {
+      settleRetired(data, seq);
       const read = data.session;
       if (state.asks.get(row.id) !== entry || !data.interaction || read?.piSessionId !== entry.piSessionId || read.instanceId !== entry.instanceId
         || read.attention?.requestId !== entry.requestId) return;
@@ -582,6 +626,7 @@ async function loadDetail() {
       const current = () => token === detailToken && viewKey() === id;
       // Any read for this view still out past the wait says so, also one a newer call has marked stale.
       const slow = setTimeout(() => { if (viewKey() === id && !state.readFail) readFailed(id, "Still loading…"); }, READ_WAIT_MS);
+      const seq = readCount += 1;
       try { data = await getJson(child ? `/api/sessions/${route()}/agents/${child}${since}` : `/api/sessions/${id}${since}`, controller.signal); }
       catch (error) {
         // Let go of by Retry, which reads again; else the failure and its reason show.
@@ -590,6 +635,7 @@ async function loadDetail() {
         if (error.status !== 404 && !(expect && error.status === 409)) { if (current()) readFailed(id, `Could not load · ${error.message}`); continue; }
         missing = true;
       } finally { clearTimeout(slow); if (detailAbort === controller) detailAbort = undefined; }
+      if (!child && !missing) settleRetired(data, seq);
       if (!current()) continue;
       if (state.readFail?.id === id && !state.readFail.retry) state.readFail = undefined;
       if (missing || !data?.session || (expect && data.session.piSessionId !== expect.piSessionId)) state.detail = { id, missing: true };
@@ -611,7 +657,9 @@ function loadPaneDetail(row, refresh = false) {
   if ((cached && !refresh) || state.paneDetail?.loading === binding) return;
   const token = paneDetailToken += 1;
   state.paneDetail = { ...cached, loading: binding };
+  const seq = readCount += 1;
   getJson(`/api/sessions/${row.id}?conversation=0`).then((data) => {
+    settleRetired(data, seq);
     if (token !== paneDetailToken || paneRequest()?.id !== row.id) return;
     if (paneBinding(data.session) !== binding) { state.paneDetail = undefined; return; }
     state.paneDetail = { binding, data };
@@ -639,7 +687,7 @@ function applyDetail(id, data, preview = false) {
   // Only for the same bridge instance: a replaced bridge waits for a good read before anything can be sent to it.
   const bridgeFailed = !data.parent && data.unavailable && data.session.canInteract;
   if (bridgeFailed && last?.interaction && state.chat?.id === id && last.session.piSessionId === data.session.piSessionId && last.session.instanceId === data.session.instanceId) {
-    state.detail = { id, data: { ...data, interaction: last.interaction, unavailable: undefined } };
+    state.detail = { id, data: { ...data, interaction: last.interaction, seq: last.seq, unavailable: undefined } };
     state.readFail = { id, text: `Conversation unavailable · ${data.unavailable}` };
     return;
   }
@@ -792,16 +840,27 @@ async function write(session, action, body, what, { onAccepted, timeout, type, g
   return receipt.kind;
 }
 
-/** `?N ›` in the band: the other sessions' requests; a tap opens the next one. */
-const nextRequestKey = (count, extraClass, onclick) => h("button", { class: `next-request${extraClass}`, type: "button", "aria-label": `Next request, ${count} waiting`, title: "Next request (])", onclick },
-  h("span", { class: "key-face" }, `?${count} ›`));
+/** Other sessions' requests: beside the title from 760, in the measured readout on a phone. */
+const nextRequestPart = (count, onclick = openNextRequest) => ["next", count, count && (() => h("button", {
+  class: pad.matches ? "next-request" : "next-key", type: "button", "aria-label": `Next request, ${count} waiting`, title: "Next request (])", onclick,
+}, pad.matches ? h("span", { class: "key-face" }, `?${count} ›`) : ["Next", h("span", {}, " request"), ` · ${count}`]))];
 
 /** Counts route changes, so a write's advance knows the reader never left, even for the same address. */
 let viewGeneration = 0;
-/** A write to a session with a visible request may advance; the next requests are read in Next request order now. */
+/**
+ * The reader works through the queue: the open session was reached by Next request or an advance (`history.state.queue`,
+ * written by the code that navigates), or nothing is open and the right pane shows the next request by itself.
+ */
+const queued = () => !route() || Boolean(history.state?.queue);
+/** A history entry's state with the queue flag set or cleared, so an entry never inherits it by accident. */
+function withQueue(entry, queue) {
+  const { queue: _, ...rest } = entry ?? {};
+  return queue ? { ...rest, queue: true } : rest;
+}
+/** A write to a session with a visible request reached through the queue advances; the next requests are read in Next request order now. */
 function advanceFrom(id) {
   const row = rows().find((session) => session.id === id);
-  if (!row?.attention || spentRequest(row)) return undefined;
+  if (!row?.attention || spentRequest(row) || !queued()) return undefined;
   // Only the request in view: the open session, or the right pane's.
   if (route() ? route() !== id || childRoute() : paneRequest()?.id !== id) return undefined;
   return { id, view: viewGeneration, hash: location.hash, next: requestsAfter(id).map((session) => session.id) };
@@ -813,8 +872,8 @@ function advanceFrom(id) {
  * receipt and Undo show on the destination, still bound to the origin.
  */
 function advanceAfter(origin) {
-  // The hash too: a navigation whose hashchange has not run yet has already left.
-  if (viewGeneration !== origin.view || location.hash !== origin.hash) return;
+  // The hash too: a navigation whose hashchange has not run yet has already left. Picking this session again leaves the queue.
+  if (viewGeneration !== origin.view || location.hash !== origin.hash || !queued()) return;
   if (!route()) {
     if (split()) {
       const next = origin.next.find((id) => requestRows().some((row) => row.id === id));
@@ -829,8 +888,8 @@ function advanceAfter(origin) {
   if (!next) return;
   // The receipt lands with the route: a navigation queued behind a closing sheet's step back would otherwise clear it.
   const go = () => {
-    if (viewGeneration !== origin.view || location.hash !== origin.hash) return;
-    openPreview(next);
+    if (viewGeneration !== origin.view || location.hash !== origin.hash || !queued()) return;
+    openPreview(next, undefined, false, true);
     state.carried = { from: origin.id, to: next };
     render(false);
   };
@@ -867,7 +926,7 @@ function undoable(sessionId) {
   return (data) => {
     if (!data.undo) return undefined;
     dropUndo();
-    const undo = { token: data.undo.token, label: data.undo.label, sessionId, title: rows().find((row) => row.id === sessionId)?.title, until: Date.now() + UNDO_TOKEN_MS };
+    const undo = { token: data.undo.token, label: data.undo.label, undone: data.undo.undone, sessionId, title: rows().find((row) => row.id === sessionId)?.title, until: Date.now() + UNDO_TOKEN_MS };
     state.undo = undo;
     undoTimer = setTimeout(() => { fadeUndoKey(undo); render(); }, UNDO_RECEIPT_MS);
     return { kind: "accepted", text: undo.label, undo: undo.token };
@@ -888,7 +947,7 @@ async function undoLast() {
   // Not a session path: the token names the change.
   const answer = await post("/api/undo", { token: undo.token });
   state.pending.delete(undo.sessionId);
-  const receipt = answer.kind === "accepted" ? { kind: "accepted", text: `Undone · ${undo.label}` } : receiptOf(answer);
+  const receipt = answer.kind === "accepted" ? { kind: "accepted", text: undo.undone } : receiptOf(answer);
   // An undone Mark read brings the request back.
   if (answer.kind === "accepted") for (const key of state.spent) if (key.startsWith(`${undo.sessionId}:`)) state.spent.delete(key);
   state.receipts.set(undo.sessionId, receipt);
@@ -974,12 +1033,12 @@ function titleFacts(session, withStep = true, hidden = session.hiddenChildReques
   const closure = withStep && session.closure && CLOSURE_LABELS[session.closure];
   const step = withStep && !closure && (compact || !session.stepper || session.mode) && stepWord(session);
   // The state word says what the row is about; the dot says only that the agent works, or that a turn waits unread. A
-  // request is always unread, and its stripe and word already say so. A board card's glyph says it instead.
+  // request is always unread, and its word already says so. A board card's glyph says it instead.
   const dot = !withStep ? undefined : isLive(session) ? ["live", "Working"] : session.unread && !session.attention ? ["unread", "Unread"] : undefined;
   return [
     session.runningSubagents ? h("span", { class: "live mono" }, `${nerd.subagents}${session.runningSubagents}`) : undefined,
-    // Amber marks a request row only on its stripe and word, so there the hidden child count reads muted.
-    hidden > 0 ? h("span", { class: session.attention ? "child-asks" : "request" }, `?${hidden} child`) : undefined,
+    // A request's own word takes priority over the hidden child count.
+    hidden > 0 ? h("span", { class: session.attention ? "child-asks" : "request" }, `?${hidden} helper`) : undefined,
     closure ? h("span", { class: "step" }, closure) : step && h("span", { class: `step${session.mode ? " mode" : ""}` }, step),
     dot && h("span", { class: `state-dot ${dot[0]}`, role: "img", "aria-label": dot[1], title: dot[1] }),
     // A deferred request's wake time takes the age's place, as on the dashboard.
@@ -1037,7 +1096,7 @@ function stepperNodes(stepper, form) {
  */
 const LINE_WORDS = {
   "request-ready": ["Ready", "request"], "request-question": ["Asks", "request"], "request-blocked": ["Blocked", "request"],
-  error: ["Error", "fault"], now: ["Working", "live"], stale: ["Stale"], doing: ["Doing"], sub: ["Subagent"], said: ["Said"], task: ["Task"],
+  error: ["Error", "fault"], now: ["Working", "live"], stale: ["Stale"], doing: ["Doing"], sub: ["Helper"], said: ["Said"], task: ["Task"],
 };
 /** Parents whose subagents are unfolded in the list: page memory, never stored. */
 const unfolded = new Set();
@@ -1069,7 +1128,8 @@ function statusRow(session, board, childrenShown = false) {
   const thinking = !line && Boolean(session.work);
   if (!line && !thinking && !progress) return undefined;
   const recommendation = session.attention?.recommendation;
-  const [word, tone] = line ? LINE_WORDS[line.kind] : [];
+  // Between calls the server leads with the last finished one: it is named Last, never as live work.
+  const [word, tone] = line?.kind === "now" && !session.work?.tool ? ["Last"] : line ? LINE_WORDS[line.kind] : [];
   return h("div", { class: "status-line" },
     // Thinking is a state of its own, worded alone, as the chat's activity line says it.
     thinking ? h("span", { class: "row-value thinking" }, h("span", { class: "one-line" }, "Thinking"))
@@ -1086,7 +1146,7 @@ const lineWord = (word, tone) => h("span", { class: `state-word${tone ? ` ${tone
 /** One subagent under its parent: branch mark, state, name, its step, then its DOING or task. Opens read only. */
 function microRow(parent, child) {
   const word = STATUS_WORDS[child.status] ?? child.status;
-  return h("li", {}, h("a", { class: "micro", href: `#/s/${parent.id}/a/${child.id}`, "data-focus": `child:${parent.id}:${child.id}`, onclick: (event) => openChildFromList(event, parent.id, child.id) },
+  return h("li", {}, h("a", { class: child.attention === "ready" ? "micro ready" : "micro", href: `#/s/${parent.id}/a/${child.id}`, "data-focus": `child:${parent.id}:${child.id}`, onclick: (event) => openChildFromList(event, parent.id, child.id) },
     h("span", { class: "branch", "aria-hidden": "true" }, "└"),
     // The child's own request replaces its state glyph, as on the dashboard's micro row.
     stateGlyph(child, child.attention, { title: child.attention ? KIND_LABELS[child.attention] : word, "aria-hidden": "true" }),
@@ -1166,11 +1226,13 @@ function rowParts(session, board, tier, preview = false) {
   const cue = proof ? `${proof.kind === "file" ? "Review diff" : "Open site"} · ${proof.label}` : attention?.recommendation;
   const main = () => h("a", { class: "row-main", href: board ? `#/s/${session.id}` : previewHref(session.id), "data-focus": `row:${session.id}`,
     "aria-current": open ? "page" : undefined, "aria-details": preview ? "request-pane" : undefined, onclick: openFromList },
-    outcome && h("div", { class: "status-line outcome" }, h("span", { class: "row-value text" },
-      h("span", { class: "one-line" }, lineWord(LINE_WORDS[`request-${attention.kind}`][0], "request"), " ",
-        h("span", { class: "line-text" }, attention.title || attention.text)))),
+    outcome && h("div", { class: "status-line outcome" }, lineWord(...LINE_WORDS[`request-${attention.kind}`]), " ",
+      h("span", { class: "line-text" }, attention.title || attention.text)),
     // `new` follows the title unless the row sits under the NEW heading, which already says it.
-    h("div", { class: "head" }, board && glyph(), h("span", { class: "title" }, session.title), session.unopened && !underNew && h("span", { class: "new", title: "not opened yet" }, "new"),
+    h("div", { class: "head" }, board && glyph(),
+      // Without fault text the lead can be absent or belong to another fact. Keep it intact.
+      !board && fault && session.line?.kind !== "error" && lineWord(...LINE_WORDS.error),
+      h("span", { class: "title" }, session.title), session.unopened && !underNew && h("span", { class: "new", title: "not opened yet" }, "new"),
       showGroup && h("span", { class: "group" }, session.group), h("span", { class: "fill" }),
       titleFacts(session, !board, hidden, compact),
       // Stacked lanes keep each card's place in the workflow as printed text; columns are the place.
@@ -1183,7 +1245,7 @@ function rowParts(session, board, tier, preview = false) {
   // The key shows what is visible: a search can reveal children without unfolding the saved fold, and then the key
   // reads as open; a tap saves the fold the other way from what it shows.
   const expanded = shown.length > 0;
-  const disclose = () => h("button", { class: "disclose", type: "button", "aria-expanded": String(expanded), "aria-label": `${session.title}: subagents`,
+  const disclose = () => h("button", { class: "disclose", type: "button", "aria-expanded": String(expanded), "aria-label": `${session.title}: helpers`,
     "data-focus": `fold:${session.id}`, onclick: () => {
       // During a search the tap changes only this search's fold; otherwise the saved one.
       if (query) searchFolds.set(session.id, !expanded);
@@ -1191,17 +1253,16 @@ function rowParts(session, board, tier, preview = false) {
       render();
     } },
     icon(expanded ? "down" : "right"));
-  // Micro rows sit outside the parent's row, so its plate and stripe never cover a child.
+  // Micro rows sit outside the parent's selection.
   const more = treeOpen && session.moreChildren ? session.moreChildren : 0;
   const micro = !board && (shown.length || more) ? () => h("li", { class: "micro-host" }, h("ul", { class: "micro-list" }, shown.map((child) => microRow(session, child)),
     more ? h("li", {}, h("button", { class: "micro more", type: "button", onclick: () => openAllSubs(session.id) }, `+ ${more} more`)) : undefined)) : undefined;
-  const plate = attention || fault;
   // The micro rows have their own part, so a child's update leaves the parent's row as it is.
   const { children: _children, ...own } = session;
   // A receipt carried onto the next request's screen shows there, not twice.
-  const receipt = plate && state.carried?.from !== session.id ? state.receipts.get(session.id) : undefined;
+  const receipt = (attention || fault) && state.carried?.from !== session.id ? state.receipts.get(session.id) : undefined;
   return {
-    className: `row${plate ? " plate" : ""}${fault && !attention ? " fault" : ""}${attention?.kind === "ready" ? " ready" : ""}`,
+    className: attention?.kind === "ready" ? "row ready" : "row",
     parts: [
       ["disclose", JSON.stringify([session.title, expanded, query]), children.length > 0 && disclose],
       ["main", JSON.stringify([own, open, preview, board, showGroup, underNew, compact, hidden, expanded]), main],
@@ -1222,19 +1283,26 @@ function fitRows(root, only) {
   const within = (selector) => only ? only.flatMap((row) => [...row.querySelectorAll(selector)]) : [...root.querySelectorAll(selector)];
   const heads = only ? within(".head") : within(".row .head");
   if (!heads.length) return;
-  // Twelve characters of a title at its own width; the probe never shrinks with the line.
-  const measure = h("span", { class: "title fit-probe", "aria-hidden": "true" }, "0".repeat(12));
-  heads[0].append(measure);
-  const twelve = measure.getBoundingClientRect().width;
-  measure.remove();
-  const roomy = (el) => el.clientWidth + 0.5 >= Math.min(el.scrollWidth, twelve);
+  // Request identities use smaller type. Measure once per size, not just the first row's.
+  const identity = (head) => head.previousElementSibling?.classList.contains("outcome");
+  const twelve = (head) => {
+    if (!head) return;
+    const probe = h("span", { class: "title fit-probe", "aria-hidden": "true" }, "0".repeat(12));
+    head.append(probe);
+    const width = probe.getBoundingClientRect().width;
+    probe.remove();
+    return width;
+  };
+  const titleWidth = twelve(heads.find((head) => !identity(head)));
+  const identityWidth = twelve(heads.find(identity));
+  const roomy = (el, width = titleWidth) => el.clientWidth + 0.5 >= Math.min(el.scrollWidth, width);
   // Reads and writes are batched across rows for each step: one layout per step, not one per row.
   // `new` goes last, as the dashboard keeps it past the title's truncation.
   const drops = ["drop-step", "drop-group", "drop-age", "drop-new"];
   for (const head of heads) head.classList.remove(...drops);
   let crowded = heads;
   for (const drop of drops) {
-    crowded = crowded.filter((head) => !roomy(head.querySelector(".title")));
+    crowded = crowded.filter((head) => !roomy(head.querySelector(".title"), identity(head) ? identityWidth : titleWidth));
     if (!crowded.length) break;
     for (const head of crowded) head.classList.add(drop);
   }
@@ -1306,11 +1374,25 @@ function answerKeys(card) {
   };
 }
 
-/** The one answer send, from the session's form or the right pane's. Accepted, the form is spent. */
+/** What an accepted answer chose: the option's label for one question, else the count. Long labels are cut. */
+function answerLabel(request, answers) {
+  if (answers.length > 1) return `${answers.length} answers`;
+  const [answer] = answers;
+  const options = request.questions[answer.questionIndex].options;
+  const label = answer.kind === "custom" ? "Your answer" : (answer.optionIndices ?? [answer.optionIndex]).map((index) => options[index].label).join(", ");
+  return label.length > RECEIPT_LABEL_MAX ? `${label.slice(0, RECEIPT_LABEL_MAX - 1).trimEnd()}…` : label;
+}
+const RECEIPT_LABEL_MAX = 40;
+
+/**
+ * The one answer send, from the session's form or the right pane's. `session` carries the conversation and bridge the
+ * detail confirmed (`answerable()`). Accepted, the exact questionnaire is retired before anything renders, then the form is spent.
+ */
 async function sendAnswers(session, request, requestId) {
   const current = answersFor(request, formFor(session, request));
   if (!current) return undefined;
-  const sent = await write(session, "answer", { ...target(session), toolCallId: request.toolCallId, requestId, answers: current }, undefined, { advance: true, spend: requestId });
+  const sent = await write(session, "answer", { ...target(session), toolCallId: request.toolCallId, requestId, answers: current }, answerLabel(request, current),
+    { advance: true, spend: requestId, onAccepted: () => { retire(session, request, requestId); } });
   if (sent !== "accepted") return sent;
   dropForm(formKey(session, request));
   if (state.asks.get(session.id)?.request?.toolCallId === request.toolCallId) state.asks.delete(session.id);
@@ -1319,7 +1401,7 @@ async function sendAnswers(session, request, requestId) {
 }
 
 /** A per-question note (8,192 UTF-16 units, as in the dashboard). It never counts as an answer. */
-const noteField = (entry, focus) => h("input", { class: "field note-field", type: "text", autocomplete: "off", value: entry.notes, maxLength: 8192, placeholder: "Note for the agent", "aria-label": "Note",
+const noteField = (entry, focus, busy) => h("input", { class: "field note-field", type: "text", autocomplete: "off", value: entry.notes, maxLength: 8192, placeholder: "Note for the agent", "aria-label": "Note", disabled: busy,
   enterKeyHint: "done", "data-role": "note", "data-focus": focus, oninput: (event) => { entry.notes = event.target.value; saveDrafts(); } });
 
 /** The dashboard's `[Recommended]`: the server strips an explicit marker from the option and flags it. */
@@ -1327,10 +1409,10 @@ const recommendedBadge = (option) => option.recommended && h("span", { class: "b
 /** A lone trailing catch-all stays a choice, with the typed answer on its row, as the dashboard's question panel does. */
 const catchAllRow = (option, typed) => h("div", { class: "catch-row" }, option, typed);
 
-/** Answer selects the preview and focuses the form once it is there. */
-function answerSession(id) {
+/** Answer selects the preview and focuses the form once it is there. A row's Answer is a pick; `queue` keeps the queue's. */
+function answerSession(id, queue = false) {
   state.answerFocus = id;
-  openPreview(id);
+  openPreview(id, undefined, false, queue);
   render(false);
 }
 
@@ -1350,7 +1432,7 @@ const FILTER_LIFECYCLES = ["active", "backlog", "archived"];
 const titleCase = (value) => `${value[0]?.toUpperCase() ?? ""}${value.slice(1)}`;
 /** The dashboard's filter labels: "Status: Waiting", "Lifecycle: Backlog", "Group: beta". */
 const filterLabel = (filter) => filter.kind === "later" ? "Later" : filter.kind === "text" ? `Search: ${filter.value}` : `${titleCase(filter.kind)}: ${filter.kind === "group" ? filter.value : titleCase(filter.value)}`;
-/** A chip names the value only, as the mockup's meter row does. */
+/** A chip names the value only. */
 const chipLabel = (filter) => filter.kind === "later" ? "Later" : filter.kind === "text" ? `"${filter.value}"` : filter.kind === "group" ? filter.value : titleCase(filter.value);
 const filtering = () => state.filters.length > 0;
 /** The typed text chips, lowercased: the search that also reveals matching subagents. */
@@ -1383,7 +1465,7 @@ function removeFilter(filter) {
   renderPalette();
 }
 
-/** The applied filters as removable chips, in the order applied: in the meter row and in the palette's field. */
+/** The applied filters as removable chips, in the order applied: in the fleet row and in the palette's field. */
 function filterChips(after, { grouping = true } = {}) {
   // The hit box is 44px of padding around a small face, so the chip sits on the count's line at the count's size.
   const chip = (name, label, remove) => h("button", { class: "filter-chip", type: "button", "aria-label": `Remove ${name}`, onclick: () => { remove(); after?.(); } },
@@ -1411,14 +1493,14 @@ function quotaChip(limits) {
     h("span", { class: "quota-name" }, tight.account), h("span", { class: "quota-left" }, ` ${tight.stale ? "~" : ""}${tight.left}% left`));
 }
 
-/** The views the band's tabs lead to; Board needs the tablet width. */
+/** The views the band's tabs lead to; below the tablet step Board explains the width it needs. */
 const TABS = [["inbox", "Inbox"], ["board", "Board"], ["usage", "Usage"]];
 /**
  * Inbox, Board and Usage as flat text keys, the current one marked and inert. A tab goes to its own view: it never
  * toggles like `S` or `u` (`showView()`).
  */
 function viewTabs(current) {
-  return h("nav", { class: "tabs", "aria-label": "Views" }, TABS.filter(([view]) => view !== "board" || pad.matches).map(([view, label]) => view === current
+  return h("nav", { class: "tabs", "aria-label": "Views" }, TABS.map(([view, label]) => view === current
     ? h("button", { class: "tab", type: "button", "aria-current": "page", "data-view": view }, label)
     : h("button", { class: "tab", type: "button", "data-view": view, onclick: () => showView(view) }, label)));
 }
@@ -1430,7 +1512,8 @@ function viewTabs(current) {
  */
 const glyphIcon = (glyph) => h("span", { class: "icon", "aria-hidden": "true", "data-icon": glyph });
 const icon = (name) => glyphIcon(webIcons[name]);
-const brand = () => [glyphIcon(nerdIcons.brand), "Hub"];
+const brand = (view) => h("h1", { class: "band-title brand" }, glyphIcon(nerdIcons.brand), "Hub",
+  view && h("span", { class: "sr" }, ` · ${VIEW_TITLES[view]}`));
 
 /** Only where the list can sit beside the session. */
 function sideToggle() {
@@ -1510,34 +1593,45 @@ function stampOpen(id) {
   void post(`/api/sessions/${id}/open`, { piSessionId: row.piSessionId }).finally(() => stamping.delete(id));
 }
 
-/** Select an Inbox preview. This is a read only navigation until the reader acts. */
-function openPreview(id, read, replace = false) {
-  if (afterSheet(() => openPreview(id, read, replace))) return;
-  if (id === previewRoute()) return;
+/** The session already shown was picked again: its entry takes the new intent, without a navigation. */
+function keepIntent(queue) {
+  if (Boolean(history.state?.queue) !== queue) history.replaceState(withQueue(history.state, queue), "", location.href);
+}
+
+/**
+ * Select an Inbox preview. This is a read only navigation until the reader acts. `queue` marks Next request and an
+ * advance: an accepted answer there opens the next request; any other pick stays.
+ */
+function openPreview(id, read, replace = false, queue = false) {
+  if (afterSheet(() => openPreview(id, read, replace, queue))) return;
+  leaveQueue = undefined;
+  if (id === previewRoute()) { keepIntent(queue); return; }
   const href = previewHref(id);
   const row = rows().find((session) => session.id === id);
   const seed = read ? { id, data: read } : row && state.paneDetail?.binding === paneBinding(row) ? { id, data: state.paneDetail.data } : undefined;
-  if (route() || replace) history.replaceState(history.state, "", href);
-  else history.pushState(entryFrom(), "", href);
+  if (route() || replace) history.replaceState(withQueue(history.state, queue), "", href);
+  else history.pushState(withQueue(entryFrom(), queue), "", href);
   onRoute(seed);
 }
 
 /**
  * From a session, the new one takes its history entry, so Back still leads to the list. `read` is a fork's own detail,
- * already checked: only that exact Pi conversation is shown or stamped.
+ * already checked: only that exact Pi conversation is shown or stamped. `queue` marks an open from the request queue;
+ * any other open, a fork link included, is the reader's pick.
  */
-function openSession(id, read) {
-  if (afterSheet(() => openSession(id, read))) return;
+function openSession(id, read, queue = false) {
+  if (afterSheet(() => openSession(id, read, queue))) return;
+  leaveQueue = undefined;
   if (read) void post(`/api/sessions/${id}/open`, { piSessionId: read.session.piSessionId });
   else stampOpen(id);
   // The open session keeps its transcript and place; from one of its subagents the row returns to it.
   // One whose tied conversation was replaced is opened anew, as the reader asked for what the session holds now.
   const row = rows().find((session) => session.id === id);
   const replaced = state.detail?.missing || Boolean(state.expect && row && row.piSessionId !== state.expect.piSessionId);
-  if (id === route() && !childRoute() && !previewRoute() && !replaced) return;
-  if (route()) history.replaceState(history.state, "", `#/s/${id}`);
+  if (id === route() && !childRoute() && !previewRoute() && !replaced) { keepIntent(queue); return; }
+  if (route()) history.replaceState(withQueue(history.state, queue), "", `#/s/${id}`);
   // From the board, Back names the board it returns to.
-  else history.pushState(entryFrom(), "", `#/s/${id}`);
+  else history.pushState(withQueue(entryFrom(), queue), "", `#/s/${id}`);
   state.expect = read && { id, piSessionId: read.session.piSessionId };
   onRoute(read && { id, data: read });
 }
@@ -1548,26 +1642,21 @@ function releaseExpected({ id, piSessionId }) {
 }
 
 /**
- * The band's fleet counts in tier order, as words: `6 need you · 1 working · 2 quiet`. Each count is a key to its tier: a
+ * The band's fleet counts in tier order, as words: `6 for you  1 working  2 resting`. Each count is a key to its tier: a
  * tap unfolds the tier and brings it under the band. While filters hide rows, the counts cover only what is listed, the
  * line says how many are hidden, and the applied filters follow as removable chips. The quota reading ends the line.
  */
-function fleetMeter(root, limits) {
+function fleetCounts(root, limits) {
   const tiers = state.snapshot?.tiers ?? [];
   const quota = quotaChip(limits);
   if (!tiers.length && !filtering() && !quota) return undefined;
   const listed = new Map(tierSections().map((section) => [section.tier, section.sessions.length]));
-  // One tick per listed parent, scaled together when the busiest tier exceeds the meter.
-  const scale = Math.max(METER_CELLS, ...tiers.map(({ tier }) => listed.get(tier) ?? 0));
   const total = tiers.reduce((sum, tier) => sum + tier.sessions.length, 0);
   const shown = tiers.reduce((sum, tier) => sum + (listed.get(tier.tier) ?? 0), 0);
   return h("div", { class: "fleet-row" }, h("span", { class: "fleet", role: "group", "aria-label": "Fleet" }, tiers.map(({ tier }) => {
     const count = listed.get(tier) ?? 0;
     if (!count) return undefined;
-    const cells = Math.max(1, Math.round(count * METER_CELLS / scale));
-    const face = [h("b", { class: FLEET_TONES[tier] }, String(count),
-      h("span", { class: "fleet-cells", "aria-hidden": "true" }, Array.from({ length: cells }, () => h("i")))),
-      ` ${fleetWord(tier, count)}`];
+    const face = [h("b", { class: FLEET_TONES[tier] }, String(count)), ` ${fleetWord(tier, count)}`];
     // Grouped by repo there are no tier headings to jump to: the counts are a reading.
     return state.byRepo ? h("span", { class: `fleet-group ${tier}` }, face)
       : h("button", { class: `fleet-group ${tier}`, type: "button", "data-tier": tier, onclick: () => showTier(root, tier) }, face);
@@ -1597,7 +1686,7 @@ function syncListView(root) {
   const snapshot = state.snapshot;
   const band = h("header", { class: "band list-band" },
     h("div", { class: "band-row" },
-      h("h1", { class: "band-title brand" }, brand()),
+      brand(),
       viewTabs("inbox"),
       h("span", { class: "band-fill" }),
       sideToggle(),
@@ -1606,7 +1695,7 @@ function syncListView(root) {
       h("button", { class: "icon-btn wide-only", type: "button", "aria-label": "New session", disabled: state.stale, onclick: openNewSession }, icon("plus")),
       connection(true),
       h("button", { class: "icon-btn", type: "button", "aria-label": "Notifications", onclick: () => renderSettings() }, icon("bell"))),
-    fleetMeter(root, snapshot?.limits),
+    fleetCounts(root, snapshot?.limits),
     staleBanner());
   // The band is cheap to draw and reads many states; what it shows is its key. Its chips also hold the filters they remove.
   sync(root, [
@@ -1628,7 +1717,7 @@ function syncListView(root) {
     // As the dashboard's headings: the requests of the section's subagents the reader cannot see.
     // A folded tier shows no micro rows, so every child request is hidden.
     const hidden = tier.sessions.reduce((sum, session) => sum + (folded(tier.tier) ? session.hiddenChildRequests : hiddenRequests(session)), 0);
-    const childCue = () => hidden > 0 ? h("span", { class: "tier-count request" }, `?${hidden} child`) : undefined;
+    const childCue = () => hidden > 0 ? h("span", { class: "tier-count request" }, `?${hidden} helper`) : undefined;
     if (tier.repo !== undefined) {
       // A repository's heading in the dashboard's words: its name and listed parents, how many ask, and hidden child requests.
       const asks = tier.sessions.filter((session) => session.attention).length;
@@ -1642,13 +1731,12 @@ function syncListView(root) {
     // A filter shows every match; folding returns when it is cleared.
     const collapsible = !filtering() && tier.tier !== "needs-you" && tier.tier !== "new";
     const collapsed = folded(tier.tier);
-    const tone = TIER_TONES[tier.tier];
     // As the dashboard's folded ACTIVE and QUIET headings: the unread sessions the fold hides.
     const unread = collapsed && (tier.tier === "active" || tier.tier === "quiet") ? tier.sessions.filter((session) => session.unread).length : 0;
     const total = tier.tier === "archived" && !filtering() && state.snapshot.archivedTotal || tier.sessions.length;
     const mark = nerdIcons.tiers[tier.tier];
     const label = () => [h("span", { class: "tier-name" }, mark && glyphIcon(mark), TIER_HEADINGS[tier.tier]),
-      h("span", { class: `tier-count${tone ? ` ${tone}` : ""}` }, String(total)),
+      h("span", { class: "tier-count" }, String(total)),
       total > tier.sessions.length && !collapsed && h("span", { class: "muted" }, `Latest ${tier.sessions.length}`),
       hidden > 0 ? [sep(), childCue()] : undefined, unread > 0 ? [sep(), h("span", { class: "tier-count request" }, `${nerd.waiting} ${unread} unread`)] : undefined];
     parts.push([`head:${tier.tier}`, JSON.stringify([collapsible, collapsed, total, tier.sessions.length, hidden, unread]), collapsible
@@ -1694,7 +1782,7 @@ function listDock() {
 
 /** The dashboard's keycap footer at the foot of the list, with a fine pointer from 1200 wide (CSS). A click is the key. */
 function keyFooter() {
-  const item = (cap, label, run, disabled, focus) => h("button", { class: "foot-key", type: "button", disabled, "data-focus": focus, onclick: run }, h("kbd", {}, cap), label);
+  const item = (cap, label, run, disabled, focus) => h("button", { class: "foot-key", type: "button", disabled, "data-focus": focus, onclick: run }, label, h("kbd", {}, cap));
   return h("footer", { class: "key-foot", "aria-label": "Keys" },
     item("]", "Next request", openNextRequest),
     item("n", "New", () => { if (!state.stale) void openNewSession(); }, state.stale),
@@ -1739,7 +1827,7 @@ function answersFor(request, form) {
  * `Back`, then `Next question` until the last question, where `Send answers` (`Send answer` for one) sends them all.
  * Choosing never moves on by itself. The page shown, the answers and the notes live in the form state, so a rebuild
  * keeps them. Returns the form; its submit sits inside it. It is rebuilt only for another page (`formStateKey()`);
- * `hubPatch()` sets choices, marks and the submit's state in place, so the typed answer keeps focus and caret.
+ * `hubPatch()` sets choices, the tally and the submit's state in place, so the typed answer keeps focus and caret.
  */
 function questionForm(session, request, requestId) {
   const form = formFor(session, request);
@@ -1765,16 +1853,23 @@ function questionForm(session, request, requestId) {
     focusChoiceOf(base, page, true);
   };
   const send = async () => {
+    const view = viewGeneration;
     const sent = await sendAnswers(session, request, requestId);
-    // Send is disabled while it writes, which drops focus: refused, it goes back to Send, else to the reply box.
-    if (sent !== "accepted" && document.activeElement === document.body) focusKey(`send:${base}`);
+    // A late answer after the reader moved on leaves their focus where it is.
+    if (view !== viewGeneration) return;
+    // Send is disabled while it writes, which drops focus: refused, it goes back to Send. Accepted on a session the
+    // reader picked, the page stays and focus rests on its body, not a field, so `]`, `j`/`k` and `p` act at once and a
+    // repeated Enter does nothing. A reader who moved focus meanwhile (into the reply box, say) keeps it.
+    if (document.activeElement !== document.body) return;
+    if (sent !== "accepted") focusKey(`send:${base}`);
+    else if (!queued()) focusBody();
   };
   const forward = () => { if (!last) go(at + 1); else if (answersFor(request, form)) void send(); };
   const keys = answerKeys({
     option: (_, index) => radios()[index],
     go,
     typed: () => focusKey(`typed:${base}:${at}`),
-    note: () => { entry.noteOpen = true; render(false); focusKey(`note:${base}:${at}`); },
+    note: () => { if (busy) return; entry.noteOpen = true; render(false); focusKey(`note:${base}:${at}`); },
     // Enter sends only from the last page; before it, it moves on.
     commit: () => { if (!last) { if (answered(question, entry)) go(at + 1); } else if (answersFor(request, form)) void send(); else if (answered(question, entry)) go(nextUnanswered(request, form, at)); },
     enter: () => { if (answered(question, entry) || last) forward(); },
@@ -1806,9 +1901,7 @@ function questionForm(session, request, requestId) {
       option.preview && h("pre", { class: "preview" }, option.preview)), optionIndex < 9 && hint(String(optionIndex + 1)));
   });
   const typedRow = h("span", { class: "typed" }, typed, hint("t"));
-  const progress = h("span", { class: "q-count", "aria-hidden": "true" });
-  const marks = h("span", { class: "q-marks", "aria-hidden": "true" });
-  const tally = h("span", { class: "sr" });
+  const tally = count > 1 && h("span", { class: "q-count" });
   const noteOpen = Boolean(entry.notes) || Boolean(entry.noteOpen);
   const submit = last
     ? h("button", { class: "btn primary", type: "button", disabled: true, "data-send": request.toolCallId, "data-focus": `send:${base}`,
@@ -1818,31 +1911,23 @@ function questionForm(session, request, requestId) {
   submit.classList.add("form-key");
   const sendRow = h("span", { class: "q-send", "data-answer": "" },
     at > 0 && h("button", { class: "btn quiet q-back", type: "button", disabled: busy, "data-focus": `back:${base}`, onclick: () => go(at - 1) }, "Back"),
-    count > 1 && progress, submit);
+    submit);
   root = h("div", { class: "qform", "data-answer": "", onkeydown: keys },
     h("section", { class: "question", "data-question": String(at) },
       h("div", { class: "q-head", tabIndex: -1 },
-        count > 1 && marks,
-        h("span", { class: "label q-pos" }, count > 1 ? `Question ${at + 1} of ${count} · ${question.header}` : question.header),
-        count > 1 && tally),
+        h("span", { class: "q-pos" }, count > 1 ? `Question ${at + 1} of ${count}  ${question.header}` : question.header), tally),
       h("p", { class: "ask pre" }, question.ask),
       question.conditions.length ? h("ul", { class: "conditions" }, question.conditions.map((condition) => h("li", {}, condition))) : undefined,
       question.context && h("p", { class: "notice pre" }, question.context),
       question.multiSelect && h("div", { class: "label" }, "Choose any"),
       question.catchAll ? [...options.slice(0, -1), catchAllRow(options.at(-1), typedRow)] : [...options, typedRow],
-      noteOpen && noteField(entry, `note:${base}:${at}`)),
+      noteOpen && noteField(entry, `note:${base}:${at}`, busy)),
     h("div", { class: "q-foot" },
-      // Back, the count and the form's key: one group, which a phone docks at the screen's foot (`renderDetail()`).
-      sendRow,
-      !noteOpen && h("button", { class: "link-btn q-note", type: "button", "data-focus": `note:${base}:${at}:open`, onclick: () => { entry.noteOpen = true; render(false); focusKey(`note:${base}:${at}`); } }, "Add a note", hint("n")),
-      h("span", { class: "grow" }),
-      h("span", { class: "q-keys", "aria-hidden": "true" }, hint(`1–${Math.min(9, question.options.length)}`), " choose · ", hint("Enter"), last ? " send" : " next")));
+      !noteOpen && h("button", { class: "link-btn q-note", type: "button", disabled: busy, "data-focus": `note:${base}:${at}:open`, onclick: () => { entry.noteOpen = true; render(false); focusKey(`note:${base}:${at}`); } }, "Add a note", hint("n")),
+      h("span", { class: "q-keys", "aria-hidden": "true" }, hint(`1–${Math.min(9, question.options.length)}`), " choose · ", hint("Enter"), last ? " send" : " next"), sendRow));
   const inputs = options.map((option) => option.querySelector("input"));
   root.hubPatch = () => {
-    const done = request.questions.map((item, index) => answered(item, form[index]));
-    marks.replaceChildren(...done.map((isDone, index) => h("span", { class: `q-mark${index === at ? " now" : isDone ? " done" : ""}` }, index === at ? nerd.running : isDone ? nerd.ready : nerd.idle)));
-    tally.textContent = `${done.filter(Boolean).length} of ${count} answered`;
-    progress.textContent = tally.textContent;
+    if (tally) tally.textContent = `${request.questions.filter((item, index) => answered(item, form[index])).length} answered`;
     inputs.forEach((input, index) => { input.checked = question.multiSelect ? entry.selected.has(index) : entry.option === index; });
     if (typed.value !== entry.text) typed.value = entry.text;
     if (last) submit.disabled = busy || !answersFor(request, form);
@@ -1853,6 +1938,14 @@ function questionForm(session, request, requestId) {
   root.dataset.tool = request.toolCallId;
   root.hubFoot = root.querySelector(".q-foot");
   return root;
+}
+
+/** The open session's body takes focus without moving: a resting place outside every field and key. */
+function focusBody() {
+  const body = app.hubParts?.get("body")?.el;
+  if (!body) return;
+  body.tabIndex = -1;
+  body.focus({ preventScroll: true });
 }
 
 /** On Answer or a page change, don't scroll past a long prompt to focus an option below the dock. */
@@ -1876,6 +1969,15 @@ function formStateKey(session, request) {
   const at = Math.min(form.page ?? 0, request.questions.length - 1);
   return JSON.stringify([request, at, Boolean(form[at].notes) || Boolean(form[at].noteOpen), state.pending.has(session.id), state.stale]);
 }
+
+/** This page answered a questionnaire of the request shown, in this conversation and bridge: its other questionnaires are still open. */
+const answeredHere = (session) => [...state.retired.values()].some((entry) => entry.id === session.id && entry.piSessionId === session.piSessionId && entry.instanceId === session.instanceId
+  && entry.requestId !== undefined && entry.requestId === shownRequestId(session));
+/**
+ * A spent request hides its form (Mark read). An answer spends it too, but `answerable()` already holds back the exact
+ * call answered, so another questionnaire in the same session shows at once.
+ */
+const showsForm = (session, interaction) => interaction?.canAnswer && interaction.pending.length > 0 && (!spentRequest(session) || answeredHere(session));
 
 /** A request card's head: what the agent wants from you. */
 const REQUEST_HEADS = { ready: "Ready for you", question: "Asks you", blocked: "Blocked" };
@@ -1971,8 +2073,9 @@ function requestBlock(session, interaction, card, { reply, canRead, blocked, pre
   const pending = interaction?.pending ?? [];
   if (!attention && !pending.length && session.status !== "error" && !canRead) return undefined;
   const parts = [];
+  const asking = showsForm(session, interaction);
   if (attention && !preview) {
-    parts.push(["head", attention.kind, () => h("div", { class: "block-head" }, h("span", { class: "glyph request" }, KIND_GLYPHS[attention.kind]), REQUEST_HEADS[attention.kind] ?? KIND_LABELS[attention.kind])]);
+    if (!asking) parts.push(["head", attention.kind, () => h("div", { class: "block-head" }, h("span", { class: "glyph request" }, KIND_GLYPHS[attention.kind]), REQUEST_HEADS[attention.kind] ?? KIND_LABELS[attention.kind])]);
     // Left out only when the reply above says it as whole sentences; when unsure, it shows.
     const said = reply && saysWhole(flat(reply.text), flat(attention.text));
     if ((!pending.length || !interaction?.canAnswer) && !said) parts.push(["text", attention.text, () => h("p", { class: "pre" }, attention.text)]);
@@ -1984,8 +2087,7 @@ function requestBlock(session, interaction, card, { reply, canRead, blocked, pre
     parts.push(["fault", fault, () => h("div", {}, h("div", { class: "block-head" }, h("span", { class: "glyph fault" }, nerd.error), "Fault"), h("p", { class: "pre" }, fault ?? "Session reported an error"))]);
   }
   // An answered request's questionnaire stays in the detail until the next read: it is not offered again.
-  const answerable = !spentRequest(session);
-  if (answerable && pending.length && interaction.canAnswer) {
+  if (asking) {
     // One questionnaire is open at a time: the one chosen here, else the first. The others wait as one-line keys.
     const memo = draftKey(session);
     const active = pending.find((request) => request.toolCallId === state.activeForms.get(memo)) ?? pending[0];
@@ -2001,7 +2103,7 @@ function requestBlock(session, interaction, card, { reply, canRead, blocked, pre
       }
       parts.push([`form:${request.toolCallId}`, JSON.stringify([formStateKey(session, request), shownRequestId(session)]), () => questionForm(session, request, shownRequestId(session))]);
     }
-  } else if (answerable && (pending.length || (preview && attention?.kind === "question" && interaction))) {
+  } else if (!spentRequest(session) && !interaction?.settling && (pending.length || (preview && attention?.kind === "question" && interaction))) {
     parts.push(["unavailable", interaction.answerUnavailable, () => h("p", { class: "notice" }, `${interaction.answerUnavailable ?? "Direct answering unavailable"}. Open this session in Pi to answer.`)]);
   }
   const reuse = attention?.recommendation && session.canInteract ? attention.recommendation : undefined;
@@ -2045,7 +2147,7 @@ function chipStrip() {
   const fixed = h("span", { class: "strip-slot" });
   const steps = h("span", { class: "strip-slot steps-row", role: "group", "aria-label": "Workflow steps" });
   steps.addEventListener("focusout", (event) => steps.hubFocusOut?.(event));
-  return h("div", { class: "chips compose-keys" }, fixed, steps);
+  return h("div", { class: "compose-keys" }, fixed, steps);
 }
 
 function composer(session, interaction, blocked, keys) {
@@ -2229,7 +2331,8 @@ function composer(session, interaction, blocked, keys) {
     clearSent(() => revisionOf(key) === revision);
   };
   // The box grows upward; under it one quiet row: the keys, then the send buttons at the right.
-  const row = h("div", { class: "composer" }, keys);
+  const tools = h("div", { class: "compose-tools" }, keys);
+  const row = h("div", { class: "composer" }, tools);
   /** While the agent works, an empty box offers Stop; with text it offers Queue and Steer. */
   function offer() {
     if (!busy) return;
@@ -2243,7 +2346,7 @@ function composer(session, interaction, blocked, keys) {
     box.placeholder = busy ? "Steer now, or Queue for later" : "Reply";
     for (const button of row.querySelectorAll(".send")) button.remove();
     row.append(...busy
-      ? [h("button", { class: "send ghost", type: "button", disabled: blocked, title: "Deliver after the agent finishes", onclick: send("followUp") }, "Queue"),
+      ? [h("button", { class: "send", type: "button", disabled: blocked, title: "Deliver after the agent finishes", onclick: send("followUp") }, "Queue"),
          h("button", { class: "send", type: "button", disabled: blocked, title: "Deliver now, while it works", onclick: send("steer") }, "Steer"),
          h("button", { class: "send stop", type: "button", disabled: blocked, title: "Interrupt the agent", onclick: () => write(session, "stop", target(session), "Stop requested") }, "Stop")]
       : [h("button", { class: "send primary", type: "button", disabled: blocked, onclick: send("send") }, "Send")]);
@@ -2299,7 +2402,7 @@ function composer(session, interaction, blocked, keys) {
     return true;
   };
   box.addEventListener("paste", (event) => takeFiles(event, event.clipboardData));
-  row.prepend(imageKey);
+  tools.prepend(imageKey);
   const compose = h("div", { class: "compose", "data-draft": key,
     ondragover: (event) => { if (canImage() && event.dataTransfer?.types.includes("Files")) event.preventDefault(); },
     ondrop: (event) => { if (takeFiles(event, event.dataTransfer)) box.focus(); } },
@@ -2325,9 +2428,7 @@ function showComposer(id) {
 }
 
 /**
- * Below 760 a session's dock owns its thumb keys: the open form's Back, count and key docked at the foot with the
- * composer hidden, `Reply instead` / `Answer instead` to switch between them (the page, answers, notes and the reply
- * draft stay), and `Next · N` for the other requests. From 760 the form's row stays inline and the band holds `?N ›`.
+ * A phone moves the form's keys beside Reply instead. Keep the same form and reply box through a switch.
  */
 function syncDockBar(dock, body, session, open) {
   const form = body.querySelector(".block .qform");
@@ -2335,15 +2436,8 @@ function syncDockBar(dock, body, session, open) {
   const formId = form && `${session.id}:${form.dataset.tool}`;
   const replying = Boolean(form) && (state.replyInstead.has(formId) || Boolean(editing(session)));
   const docked = phone && Boolean(form) && !(open && replying);
-  const slot = dock.hubParts.get("form").el;
-  if (docked) { if (form.hubSend.parentElement !== slot) slot.replaceChildren(form.hubSend); }
-  else {
-    slot.replaceChildren();
-    if (form && form.hubSend.parentElement !== form.hubFoot) form.hubFoot.prepend(form.hubSend);
-  }
   const compose = dock.hubParts.get("composer")?.el;
   if (compose) compose.hidden = docked;
-  const others = requestRows().filter((row) => row.id !== session.id).length;
   const mode = phone && form && open ? (docked ? "Reply instead" : "Answer instead") : undefined;
   const toggle = () => {
     if (docked) { showComposer(session.id)?.focus(); return; }
@@ -2352,13 +2446,21 @@ function syncDockBar(dock, body, session, open) {
     render(false);
     focusChoiceOf(formId, form.hubPage);
   };
-  sync(dock.hubParts.get("bar").el, [
-    ["mode", JSON.stringify([mode, formId, form?.hubPage]), mode && (() => h("button", { class: "link-btn mode-key", type: "button", onclick: toggle }, mode))],
-    ["fill", "", () => h("span", { class: "band-fill" })],
-    ["next", String(others), phone && others > 0 && (() => h("button", { class: "btn next-key", type: "button", "aria-label": `Next request, ${others} waiting`, title: "Next request (])", onclick: openNextRequest }, `Next · ${others}`))],
+  sync(dock.hubParts.get("form").el, [
+    ["mode", [mode, formId, form?.hubPage], mode && (() => h("button", { class: "link-btn mode-key", type: "button", onclick: toggle }, mode))],
+    ["send", form?.hubSend, docked && (() => form.hubSend)],
   ]);
-  dock.hubParts.get("bar").el.hidden = !mode && !(phone && others > 0);
-  if (docked) document.documentElement.style.setProperty("--dock-h", `${dock.offsetHeight}px`);
+  if (!docked && form && !form.hubSend.parentElement) form.hubFoot.append(form.hubSend);
+  if (docked) {
+    // Measure before moving focus, then keep the clearance when the keys wrap.
+    if (!dock.hubFit) {
+      dock.hubFit = () => {
+        if (dock.isConnected && dock.querySelector(".q-send")) document.documentElement.style.setProperty("--dock-h", `${dock.offsetHeight}px`);
+      };
+      new ResizeObserver(dock.hubFit).observe(dock);
+    }
+    dock.hubFit();
+  }
 }
 
 /**
@@ -2472,7 +2574,10 @@ function turnSummary(run, before, after, partial) {
   ].filter(Boolean);
 }
 
-/** While the agent works: the dots, `Working 2m · 14 tools`, then the tool in flight, rebuilt per call so it flashes once. */
+/**
+ * While the agent works: the dots, `Working 2m · 14 tools`, then the tool in flight, rebuilt per call so it flashes once.
+ * Between calls it names the last finished one after `Last`, so a finished call never reads as live.
+ */
 function activityLine(work, fallbackTools = 0) {
   const calls = work.calls ?? fallbackTools;
   return h("span", { class: "activity", role: "status" },
@@ -2480,7 +2585,9 @@ function activityLine(work, fallbackTools = 0) {
     h("span", { class: "activity-count" }, h("b", {}, "Working"),
       work.since ? [" ", h("span", { class: "activity-time", "data-since": String(work.since) }, runTime(work.since))] : undefined,
       calls ? ` · ${plural(calls, "tool")}` : undefined),
-    h("span", { class: `activity-text${work.tool ? "" : " thinking"}` }, work.tool ?? "Thinking"));
+    work.tool ? h("span", { class: "activity-text" }, work.tool)
+      : work.last ? h("span", { class: "activity-text" }, h("span", { class: "last-word" }, "Last "), work.last)
+      : h("span", { class: "activity-text thinking" }, "Thinking"));
 }
 
 /** The line that starts a turn; opening it shows the notes and tool lines under it. */
@@ -2535,6 +2642,9 @@ function follow(chat) { chat.following = true; chat.pin = undefined; }
 /** Following, and not reading a tall note of a running turn from its first line. */
 const atEnd = () => Boolean(state.chat?.following) && state.chat.pin === undefined;
 
+/** The sticky header and open summary cover the transcript, including when the sheet's top inset scrolls away. */
+const readingTop = () => (placedCard() ?? app.querySelector(".band"))?.getBoundingClientRect().bottom ?? 0;
+
 /**
  * The newest note of a closed running turn replaces the one before it in place: its slot keeps the tallest height the
  * turn has needed, up to what fits on screen under the turn's line, so a shorter note never pulls the page up.
@@ -2547,10 +2657,9 @@ function holdRoom(body, chat) {
   const natural = note.lastElementChild.getBoundingClientRect().bottom - box.top;
   const wanted = Math.max(natural, chat.room?.run === live.run ? chat.room.height : 0);
   if (Math.abs(box.height - wanted) > 0.5) note.style.minHeight = `${wanted}px`;
-  // From the turn's line to the end of the page, less the screen under the band.
+  // From the turn's line to the end of the page, less the visible reading area.
   const head = body.hubParts.get(`f:${live.run}`).el.getBoundingClientRect().top + window.scrollY;
-  const band = app.querySelector(".band").getBoundingClientRect().bottom;
-  const over = document.documentElement.scrollHeight - head - (window.innerHeight - band);
+  const over = document.documentElement.scrollHeight - head - (window.innerHeight - readingTop());
   const height = over > 0 ? Math.max(0, wanted - over) : wanted;
   if (height !== wanted) note.style.minHeight = `${height}px`;
   chat.room = { run: live.run, height };
@@ -2576,14 +2685,12 @@ function followTranscript(body) {
   if (height === shownHeight && !entering && !reveal) return;
   shownHeight = height;
   if (!chat?.following) return;
-  // Keep a neighbouring request heading intact. Long recommendations above a form must not push it off screen.
-  const prompt = entering && form && (form.matches(".block-head + .qform") ? form.parentElement : form);
+  const prompt = entering && form?.querySelector(".question");
   // A pending question replaces its conversation item, so the form is its reveal target.
   const first = prompt || (reveal && body.hubParts.get(body.hubFolds?.get(reveal) ?? `t:${reveal}`)?.el);
   if (!first) { if (atEnd()) scrollToEnd(); return; }
-  // A message taller than the screen starts under the band; a short one ends the page.
-  const band = app.querySelector(".band").getBoundingClientRect().bottom;
-  window.scrollTo(0, Math.min(first.getBoundingClientRect().top + window.scrollY - band, height - window.innerHeight));
+  // A tall message starts below the sticky controls; a short one ends the page.
+  window.scrollTo(0, Math.min(first.getBoundingClientRect().top + window.scrollY - readingTop(), height - window.innerHeight));
   // On a direct link the font or viewport can settle before the browser delivers the scroll event.
   if (first === prompt && fromEnd() > 0) chat.following = false;
   // A tall note of a running turn is read from its first line, and the next one still shows; an answer ends following.
@@ -2623,19 +2730,14 @@ const TURN_GAP = 8;
 const promptItems = (chat) => chat.items.filter((item) => item.role === "user" && promptLabel(item.text));
 
 /** The transcript a jump step was opened on: the open view, its conversation and branch. */
-const turnsShown = () => state.detail?.id === viewKey() && Boolean(state.detail.data) && !previewRoute() && !pageView();
+const turnsShown = () => Boolean(state.detail?.data) && state.detail.id === viewKey() && !previewRoute() && !pageView();
 const turnsBinding = () => state.chat && state.chat.id === viewKey() && turnsShown()
   ? { chat: state.chat, key: viewKey(), piSessionId: state.chat.piSessionId, branchId: state.chat.branchId, instanceId: state.detail.data.session.instanceId } : undefined;
 const turnsCurrent = (bound) => Boolean(bound) && state.chat === bound.chat && viewKey() === bound.key && turnsShown()
   && bound.chat.piSessionId === bound.piSessionId && (bound.branchId === undefined || bound.chat.branchId === bound.branchId);
 
 /** Where a prompt is placed: just under the band, and under the summary when it is open in place. */
-function readingLine() {
-  const band = app.querySelector(".band")?.getBoundingClientRect().bottom ?? 0;
-  const card = placedCard();
-  const drop = card?.classList.contains("open") && !card.hubMargin ? card.getBoundingClientRect().bottom : 0;
-  return Math.max(band, drop) + TURN_GAP;
-}
+const readingLine = () => readingTop() + TURN_GAP;
 const turnEl = (id) => app.hubParts?.get("body")?.el.hubParts?.get(`t:${id}`)?.el;
 
 /** The prompt being read: the one jumped to, else the newest at or above the reading line; the newest while following. */
@@ -2719,43 +2821,38 @@ function stepPosition(session) {
   return name ? { name, mode: Boolean(session.mode), at: session.stepAt, of: session.steps?.length } : undefined;
 }
 
+/** The readout's helper count: `Helpers 2`, or the compact `↳2` when the line is short (`drop-sub-word`). */
+const subsFace = (count) => h("span", {}, h("span", { class: "ro-sub-word" }, "Helpers "), h("span", { class: "ro-sub-glyph mono", "aria-hidden": "true" }, nerd.subagents), count);
+
 /**
- * The readout under the title: three sibling keys on one line, never nested. The summary key holds the readings (state,
- * step and place, tasks, context) and its chevron; `↳N` opens the subagents; the model key at the right opens the model
- * panel. Each is its own keyed part, so a heartbeat that changes a reading never replaces the model key under a press.
+ * The readout under the title: summary readings, subagents, model and a phone's Next request are sibling keys.
+ * Each is its own keyed part, so a heartbeat that changes a reading never replaces the model key under a press.
  * The readout owns these facts on the session screen (`data-fact`); the summary repeats none of them.
  */
-function syncReadout(root, session, card, key, writable) {
+function syncReadout(root, session, card, key, writable, asking, others) {
   const step = stepPosition(session);
   const use = session.contextUse;
   const high = use && use.percent >= CONTEXT_HIGH;
-  const dropped = pad.matches && Boolean(state.cards.get(key)?.drop);
-  const tag = card?.modelTag;
   const subs = session.runningSubagents;
   // An archived parent's children do not open, so its count is text.
   const subsOpen = writable && !archivedNow(key);
-  // A session you can reply to changes its model here; a subagent's, or one without a bridge, is text.
-  const modelKey = writable && session.canInteract;
   sync(root, [
     ["summary", "summary", () => h("button", { class: "ro-summary", type: "button", onclick: () => toggleSummary(key) })],
     ["sub", JSON.stringify([subs, subsOpen]), subs && (() => subsOpen
-      ? h("button", { class: "ro-sub mono", type: "button", "aria-label": `${subs} running subagents`, onclick: () => openSubs(session.id) }, `${nerd.subagents}${subs}`)
-      : h("span", { class: "ro-sub mono" }, `${nerd.subagents}${subs}`))],
-    ["model", JSON.stringify([tag, card?.thinking, modelKey, session.piSessionId, session.instanceId]), tag && (() => {
-      // Only the tag is cut when room runs short: the effort word always shows.
-      const text = [h("span", { class: "ro-tag" }, tag), card.thinking && h("span", { class: "ro-effort" }, ` ${card.thinking}`)];
-      return modelKey
-        ? h("button", { class: "ro-model mono", type: "button", "data-fact": "model", "aria-haspopup": "dialog", "aria-label": `Model ${tag}${card.thinking ? `, thinking ${card.thinking}` : ""}`, onclick: () => openModels(session) }, text)
-        : h("span", { class: "ro-model mono quiet", "data-fact": "model" }, text);
-    })],
+      ? h("button", { class: "ro-sub", type: "button", "aria-label": `${subs} running helpers`, onclick: () => openSubs(session.id) }, subsFace(subs))
+      : h("span", { class: "ro-sub" }, subsFace(subs)))],
+    modelPart(session, card, writable),
+    nextRequestPart(!pad.matches && writable && others),
   ]);
   const summary = root.hubParts.get("summary").el;
   // Set in place: the key keeps its node, so a press survives a change of state.
-  summary.setAttribute("aria-label", `${stateWord(session)}, session card`);
-  if (pad.matches) { summary.setAttribute("aria-expanded", String(dropped)); summary.removeAttribute("aria-haspopup"); }
-  else { summary.setAttribute("aria-haspopup", "dialog"); summary.removeAttribute("aria-expanded"); }
+  summary.setAttribute("aria-label", asking ? "Session card" : `${stateWord(session)}, session card`);
+  for (const button of [summary, root.parentElement.querySelector(".band-id")]) {
+    if (pad.matches) button.setAttribute("aria-expanded", String(Boolean(placedCard())));
+    else button.setAttribute("aria-haspopup", "dialog");
+  }
   sync(summary, [
-    ["state", JSON.stringify([stateTone(session), stateWord(session), session.status, session.attention?.kind]), () => stateSegment(session, { "data-fact": "state" })],
+    ["state", [stateTone(session), stateWord(session)], !asking && (() => stateSegment(session, { "data-fact": "state" }))],
     // The readout owns the mode: its short here, its full name as the title.
     ["step", JSON.stringify([step ?? null, step?.mode && card?.mode]), step && (() => h("span", { class: "ro-seg ro-step mono", "data-fact": "step", title: step.mode ? card?.mode : undefined },
       step.mode ? h("span", { class: "mode" }, step.name) : step.name, step.at && step.of && h("span", { class: "ro-pos" }, ` ${step.at}/${step.of}`)))],
@@ -2763,26 +2860,28 @@ function syncReadout(root, session, card, key, writable) {
       h("span", { class: "ro-cells" }, meter(session.progress.completed, session.progress.total)), h("span", { class: "count" }, taskCount(session.progress, session))))],
     ["ctx", JSON.stringify(use ?? null), use && (() => h("span", { class: `ro-seg ro-ctx${high ? " warn" : ""}`, "data-fact": "context", title: `Context window: ${tokenCount(use.tokens)} of ${tokenCount(use.window)} tokens` },
       h("span", { class: "ro-label" }, "CTX"), h("span", { class: "ro-ctx-cells" }, meter(use.percent, 100, high)), h("span", { class: "count" }, `${use.percent}%`)))],
-    ["chev", String(dropped), () => h("span", { class: "ro-chev", "aria-hidden": "true" }, icon(dropped ? "up" : "down"))],
+    ["chev", true, !pad.matches && summaryChevron],
   ]);
   fitReadout(root);
-  if (!root.hubFit) { root.hubFit = true; new ResizeObserver(() => fitReadout(root)).observe(root); }
 }
 
 /**
- * The narrow drop order, by measure, because the model's width at the right edge varies: the whole task reading (a
- * bare count beside the step would read as its position), the context cells, the CTX word, `↳N`, then the step
- * position, each only while the line does not fit. State, context percent and model stay; past that the step name
- * ends in an ellipsis.
+ * The narrow drop order, by measure: shorten Next request, then drop the whole task reading (a bare count beside the
+ * step would read as its position), the context cells, the CTX word and the step position; these are readings, not
+ * controls. The Helpers control gives way last: first to its compact `↳N`, then the count goes. State,
+ * context percent and model stay; past that the step name ends in an ellipsis.
  */
-const READOUT_DROPS = ["drop-tasks", "drop-ctx-cells", "drop-ctx-word", "drop-sub", "drop-pos"];
+const READOUT_DROPS = ["drop-next", "drop-tasks", "drop-ctx-cells", "drop-ctx-word", "drop-pos", "drop-sub-word", "drop-sub"];
 function fitReadout(root) {
   if (!root.isConnected) return;
+  if (!root.hubFit) { root.hubFit = true; new ResizeObserver(() => fitReadout(root)).observe(root); }
   // Measured with nothing shrinking, so an ellipsis cannot hide an overflow.
   root.classList.add("measure");
   root.classList.remove(...READOUT_DROPS);
   for (const name of READOUT_DROPS) { if (root.scrollWidth <= root.clientWidth) break; root.classList.add(name); }
   root.classList.remove("measure");
+  // At enlarged text sizes a resize can move Next request onto a second line.
+  document.documentElement.style.setProperty("--band-h", `${root.parentElement.offsetHeight}px`);
 }
 
 function backLink(parent) {
@@ -2799,6 +2898,8 @@ function backLink(parent) {
   } }, icon("back"));
 }
 
+const summaryChevron = () => h("span", { class: "ro-chev", "aria-hidden": "true" }, icon("down"));
+
 function renderDetail() {
   const detail = state.detail;
   // A subagent's view: read only, under its parent, which the band names.
@@ -2806,56 +2907,55 @@ function renderDetail() {
   // The list snapshot is fresher than the last detail fetch for everything it carries.
   const session = detail?.data && (parent ? detail.data.session : openRow() ?? detail.data.session);
   // The readout is synced inside the band after it: a reading never rebuilds the band, the transcript or the composer.
+  const context = session && [session.ticketId, session.subtitle, session.group].filter(Boolean).join(" · ");
   const head = session && [session.title, parent?.title];
   const band = ["band", JSON.stringify([state.stale, state.stale ? ageSince(state.snapshotAt) : "", head, roomy.matches, sideOff, pad.matches]), () => h("header", { class: "band chat-band" },
     // The list's own band hides it; this one brings it back.
     h("div", { class: "band-row" }, backLink(parent), sideOff && sideToggle(),
       // The whole identity opens the card, as a chat's header opens its info.
       session ? h("button", { class: "band-id", type: "button", "aria-label": `${session.title}, session card`, onclick: () => toggleSummary(detail.id) },
-        h("span", { class: "band-name-row" }, parent && h("span", { class: "crumb" }, h("span", { class: "crumb-name" }, parent.title), h("span", { class: "crumb-sep" }, " /")), h("span", { class: "band-name", title: session.title }, session.title)))
+        h("span", { class: "band-name-row" }, parent && h("span", { class: "crumb" }, h("span", { class: "crumb-name" }, parent.title), h("span", { class: "crumb-sep" }, " /")),
+          h("span", { class: "band-name", title: session.title }, session.title), pad.matches && summaryChevron()),
+        h("span", { class: "intro" }))
         : h("span", { class: "band-fill" }),
+      session && !parent && h("button", { class: "btn all-actions", type: "button", "data-focus": "chat-actions", onclick: () => openPalette() }, "Actions"),
       // Synced in place: a request elsewhere never rebuilds the band under a press.
-      h("span", { class: `next-slot${parent ? " in-child" : ""}` }),
+      h("span", { class: "next-slot" }),
       searchKey(),
       connection(true)),
     staleBanner(),
     session && h("div", { class: "readout" }))];
   if (!session) {
     // Before any data: the failed or slow read's reason and Retry take the loading line's place.
-    const fail = state.readFail?.id === detail?.id ? state.readFail.text : "";
+    // A snapshot can render before the route's first read starts, with no detail and no failure yet.
+    const fail = detail && state.readFail?.id === detail.id ? state.readFail.text : "";
     sync(app, [band, ["empty", JSON.stringify([detail?.missing, fail]), () => h("main", { class: "detail" },
       fail ? readState(detail.id)[2]() : h("p", { class: "empty" }, detail?.missing ? "This session is no longer in the inbox." : "Loading…"))]]);
     renderCardSheet();
     return;
   }
-  sync(app, [band,
-    // From 760 the summary has a place in the page: under the readout when opened, or in the margin when the chat has room.
-    ["card", "card", pad.matches && detail.data.card && (() => h("aside", { class: "card-host", tabIndex: -1, "aria-label": "Session summary" }))],
-    ["body", "body", () => h("main", { class: "detail transcript", onpointerdown: ({ target, clientX, clientY }) => { promptPress = { target, clientX, clientY }; }, onclick: pickPrompt })], ["dock", "dock", () => { const dock = h("footer", { class: "dock", onpointerdown: keepDockFocus }); dock.hubStrip = chipStrip(); return dock; }]]);
-  syncReadout(app.hubParts.get("band").el.querySelector(".readout"), session, detail.data.card, detail.id, !parent);
-  // The other sessions' requests: `?N ›` opens the next one, as `]` does. Below 760 the dock's `Next · N` replaces it.
-  const others = requestRows().filter((row) => row.id !== route()).length;
-  sync(app.hubParts.get("band").el.querySelector(".next-slot"), [["next", String(others), others > 0 && (() => nextRequestKey(others, "", openNextRequest))]]);
-  // The drop-down and the margin card stick under the band, whose height changes with the readout and banners.
-  document.documentElement.style.setProperty("--band-h", `${app.hubParts.get("band").el.offsetHeight}px`);
-  const placed = app.hubParts.get("card")?.el;
-  if (placed) {
-    placed.classList.toggle("open", Boolean(state.cards.get(detail.id)?.drop));
-    // Hidden, it holds nothing, so its keys and text never double the page's.
-    placed.hubMargin = inMargin(placed);
-    // The summary has one host: a sheet left open from a narrower width moves into the page.
-    if (state.sheet?.id === detail.id && settings.open && settings.getAttribute("aria-label") === CARD_SHEET) {
-      if (!placed.hubMargin) cardMemo(detail.id).drop = true;
-      placed.classList.toggle("open", Boolean(state.cards.get(detail.id)?.drop));
-      leaveSheet();
-      state.sheet = undefined;
-    }
-    if (placed.hubMargin || placed.classList.contains("open")) syncCard(placed, "place");
-    else sync(placed, []);
+  // A summary left open on a phone moves into the page when the window widens.
+  if (pad.matches && state.sheet?.id === detail.id && settings.open && settings.getAttribute("aria-label") === CARD_SHEET) {
+    cardMemo(detail.id).drop = true;
+    leaveSheet();
+    state.sheet = undefined;
   }
+  sync(app, [band,
+    ["card", "card", pad.matches && state.cards.get(detail.id)?.drop && detail.data.card && (() => h("aside", { class: "card-host", "aria-label": "Session summary" }))],
+    ["body", "body", () => h("main", { class: "detail transcript", onpointerdown: ({ target, clientX, clientY }) => { promptPress = { target, clientX, clientY }; }, onclick: pickPrompt })], ["dock", "dock", () => { const dock = h("footer", { class: "dock", onpointerdown: keepDockFocus }); dock.hubStrip = chipStrip(); return dock; }]]);
+  const header = app.hubParts.get("band").el;
+  const intro = header.querySelector(".intro");
+  if (intro.textContent !== context) intro.textContent = intro.title = context;
+  const { unavailable } = detail.data;
+  // A subagent's view has no form; a parent's questionnaires only from a read of the conversation and bridge on screen.
+  const interaction = parent ? detail.data.interaction : answerable(session, detail.data);
+  const others = requestRows().filter((row) => row.id !== route()).length;
+  sync(header.querySelector(".next-slot"), [nextRequestPart(pad.matches && others)]);
+  syncReadout(header.querySelector(".readout"), session, detail.data.card, detail.id, !parent, !parent && showsForm(session, interaction), others);
+  const placed = placedCard();
+  if (placed) syncCard(placed, "place");
   const body = app.hubParts.get("body").el;
   const dock = app.hubParts.get("dock").el;
-  const { interaction, unavailable } = detail.data;
   const chat = state.chat?.id === detail.id ? state.chat : undefined;
   // A subagent's view has nothing to answer: its request shows on the parent.
   const open = session.canInteract && !unavailable;
@@ -2909,7 +3009,7 @@ function renderDetail() {
     const partial = !before && Boolean(chat.before);
     const summary = live ? undefined : turnSummary(run, before, shown[end + 1], partial);
     const liveTools = toolCount(run);
-    const key = live ? JSON.stringify([run[0].id, time, opened, work.tool, work.calls, work.since, liveTools]) : JSON.stringify([summary, time, opened]);
+    const key = live ? JSON.stringify([run[0].id, time, opened, work.tool, work.last, work.calls, work.since, liveTools]) : JSON.stringify([summary, time, opened]);
     turns.push([`f:${run[0].id}`, key, () => turnLine({ chat, body, run, time, opened, summary, live: live && work, liveTools })]);
     liveLine ||= live;
     if (opened) {
@@ -2953,7 +3053,6 @@ function renderDetail() {
   const last = shown.at(-1);
   const request = parent ? undefined : requestBlock(session, interaction, detail.data.card,
     { reply: last?.role === "assistant" && !last.interim ? last : undefined, canRead: session.unread, blocked });
-  const context = [session.ticketId, session.subtitle, session.group].filter(Boolean).join(" · ");
   body.hubFolds = folds;
   body.hubLive = { note: liveNote, running: liveLine };
   // A mark that comes or goes above the reader must not move the words being read.
@@ -2961,15 +3060,13 @@ function renderDetail() {
   const place = body.hubMarks !== undefined && body.hubMarks !== marked && !chat?.following ? readingPlace() : undefined;
   body.hubMarks = marked;
   sync(body, [
-    // The band names the session; this line adds the ticket, like a chat's info line.
-    ["intro", context, context && (() => h("p", { class: "intro" }, context))],
     chat?.before && !unavailable
       ? ["earlier", String(state.earlier), () => h("button", { class: "earlier", type: "button", disabled: state.earlier, onclick: () => loadEarlier() }, "Earlier messages")]
       : ["start", `${Boolean(chat?.before)}:${turns.length}`, !chat?.before && turns.length && (() => h("p", { class: "start" }, "Start of conversation"))],
     ...turns,
     ...(chat ? state.sent : []).map((reply) => [`l:${reply.localId}`, reply.status, () => localTurn(reply)]),
     // A run with no note yet: the running line ends the transcript on its own.
-    ["activity", working && !liveLine && JSON.stringify([work.tool, work.calls, work.since]), working && !liveLine && (() => h("div", { class: "turn-line running" }, activityLine(work)))],
+    ["activity", working && !liveLine && JSON.stringify([work.tool, work.last, work.calls, work.since]), working && !liveLine && (() => h("div", { class: "turn-line running" }, activityLine(work)))],
     ["request", request ? request.tone : "", request && (() => h("section", { class: `block ${request.tone}` }))],
     ["unavailable", String(Boolean(parent && unavailable)), parent && unavailable && (() => h("p", { class: "notice" }, unavailable))],
     readState(detail.id),
@@ -2994,7 +3091,6 @@ function renderDetail() {
     return;
   }
   syncSessionDock(dock, body, session, { chat, interaction, unavailable, open, blocked });
-  renderModels();
   if (state.subsAfter === detail.id && detail.data && !childRoute()) { state.subsAfter = undefined; openSubs(detail.id); }
   renderSubs();
   followTranscript(body);
@@ -3026,8 +3122,6 @@ function syncSessionDock(dock, body, session, { chat, interaction, unavailable, 
           h("button", { class: "send primary", type: "button", disabled: blocked, onclick: () => write(session, "resume", { piSessionId: session.piSessionId }) }, "Resume"))
       // A starting session gets its bridge in a moment; nothing to do but wait.
       : h("p", { class: "notice" }, session.status === "starting" ? "Session is starting…" : `${unavailable ?? "Session is not running"}. Open it in the terminal dashboard.`))],
-    // Below 760: the reply-or-answer switch at the left, the other requests' Next at the right; none when neither applies.
-    ["bar", "bar", () => h("div", { class: "dock-bar" })],
     ["form", "form", () => h("div", { class: "dock-form" })],
     chat ? editRows(session) : ["edits", "", undefined],
     edit ? ["composer", edit, () => editComposer(session.id, edit)] : ["composer", `${draftKey(session)}:${session.instanceId}`, open && (() => composer(session, interaction, blocked, strip))],
@@ -3520,8 +3614,20 @@ const modelPop = popPanel("model-panel", MODEL_SHEET, () => { if (state.models?.
 
 modelPop.addEventListener("keydown", (event) => modelKeys(event));
 
+function modelPart(session, card, writable) {
+  const tag = card?.modelTag;
+  const enabled = writable && session.canInteract;
+  return ["model", JSON.stringify([session.id, session.piSessionId, session.instanceId, tag, card?.thinking, enabled]), tag && (() => {
+    const text = [h("span", { class: "ro-tag" }, tag), card.thinking && h("span", { class: "ro-effort" }, ` ${card.thinking}`)];
+    return enabled
+      ? h("button", { class: "ro-model mono", type: "button", "data-fact": "model", "aria-haspopup": "dialog", "aria-label": `Model ${tag}${card.thinking ? `, thinking ${card.thinking}` : ""}`, onclick: () => openModels(session) }, text)
+      : h("span", { class: "ro-model mono", "data-fact": "model" }, text);
+  })];
+}
+
 /** Open the panel for the displayed conversation and read its model list; nothing is cached. */
 async function openModels(session) {
+  if (!route()) holdPane(session);
   const shown = { id: session.id, piSessionId: session.piSessionId, instanceId: session.instanceId };
   const entry = { ...shown, host: panelHost(), filter: "", all: false };
   state.models = entry;
@@ -3642,14 +3748,16 @@ function renderModels() {
   const entry = state.models;
   if (!entry) return;
   // The panel belongs to the conversation it was opened for.
-  const live = state.detail?.id === entry.id ? state.detail.data?.session : undefined;
-  if (route() !== entry.id || (live && (live.piSessionId !== entry.piSessionId || live.instanceId !== entry.instanceId))) { closeModels(); return; }
+  const pane = paneRequest();
+  const detail = pane ? state.paneDetail : state.detail;
+  const live = pane ?? (previewRoute() ? openRow() : detail?.data?.session);
+  if ((route() ?? pane?.id) !== entry.id || !live?.canInteract || live.piSessionId !== entry.piSessionId || live.instanceId !== entry.instanceId) { closeModels(); return; }
   if (entry.host === "sheet" && !entry.open?.()) { state.models = undefined; return; }
   // Across the tablet step the panel's host changes: close rather than leave a popover on a phone or a sheet on a tablet.
   if (entry.host !== panelHost()) { closeModels(); return; }
   if (entry.host === "pop") placeModelPop();
   const root = entry.host === "pop" ? modelPop : settings.lastChild;
-  const busy = state.detail?.data?.interaction?.messageDelivery === "busy";
+  const busy = detail?.data?.interaction?.messageDelivery === "busy";
   const data = entry.data;
   const { chosen, level, changed } = modelChoice(entry);
   const grouped = shownModels(entry);
@@ -3671,7 +3779,7 @@ function renderModels() {
     ["all", String(Boolean(data && !entry.all && data.models.length > MODEL_SHORT)), data && !entry.all && data.models.length > MODEL_SHORT && (() => h("button", { class: "model-option model-all", type: "button",
       onclick: () => { entry.all = true; renderModels(); root.querySelector(".model-filter")?.focus(); } }, h("span", { class: "model-dot", "aria-hidden": "true" }), "All models…"))],
     ["effort", JSON.stringify(chosen?.levels ?? null), chosen && (() => h("div", { class: "levels", role: "group", "aria-label": "Thinking" }, chosen.levels.map((name) =>
-      h("button", { class: "btn level", type: "button", "data-level": name, "aria-label": name, title: name, onclick: () => { entry.thinking = name; renderModels(); } }, LEVEL_FACES[name] ?? name))))],
+      h("button", { class: "level", type: "button", "data-level": name, "aria-label": name, title: name, onclick: () => { entry.thinking = name; renderModels(); } }, LEVEL_FACES[name] ?? name))))],
     ["receipt", JSON.stringify(entry.sent ? state.receipts.get(entry.id) ?? null : null), entry.sent && state.receipts.has(entry.id) && (() => receiptLine(entry.id))],
     ["foot", String(busy), data && (() => h("div", { class: "model-foot" },
       h("span", { class: "model-note" }, busy ? "For the rest of this run" : "From the next turn"),
@@ -3702,7 +3810,7 @@ function renderModels() {
 
 // ---- subagents ----
 
-const SUBS_SHEET = "Subagents";
+const SUBS_SHEET = "Helpers";
 // The list beside the readout from 760, as the model panel is; a bottom sheet on a phone.
 const subsPop = popPanel("subs-panel", SUBS_SHEET, () => { if (state.subs?.host === "pop") state.subs = undefined; });
 
@@ -3748,13 +3856,13 @@ function renderSubs() {
   };
   const title = rows().find((item) => item.id === entry.id)?.title ?? detail.data.session.title;
   sync(root, [
-    ["head", title, () => h("h2", {}, `Subagents · ${title}`)],
+    ["head", title, () => h("h2", {}, `Helpers · ${title}`)],
     ["running", JSON.stringify(running), running.length && (() => h("div", {}, h("h3", { class: "tier-head" }, "Running", h("span", { class: "tier-count" }, String(running.length))), h("ul", {}, running.map(row))))],
     ["done", JSON.stringify([done, doneOpen]), done.length && (() => h("div", {},
       h("button", { class: "tier-head", type: "button", "aria-expanded": String(doneOpen), onclick: () => { entry.done = !doneOpen; renderSubs(); } },
         "Other", h("span", { class: "tier-count" }, String(done.length)), h("span", { class: "tier-toggle" }, icon(doneOpen ? "down" : "right"))),
       doneOpen && h("ul", {}, done.map(row))))],
-    ["empty", String(children.length), !children.length && detail.data && (() => h("p", { class: "notice" }, "No subagents."))],
+    ["empty", String(children.length), !children.length && detail.data && (() => h("p", { class: "notice" }, "No helpers."))],
     ["foot", entry.host, entry.host === "sheet" && (() => closeButton())],
   ]);
 }
@@ -3790,7 +3898,8 @@ function openParent(event) {
   if (afterSheet(() => openParent())) return;
   const id = route();
   if (!id) return;
-  if (history.state?.fromParent) { history.back(); return; }
+  // Open parent is a pick: the parent's entry leaves the queue once Back lands on it.
+  if (history.state?.fromParent) { leaveQueue = `#/s/${id}`; history.back(); return; }
   history.replaceState(null, "", `#/s/${id}`);
   onRoute();
 }
@@ -3803,21 +3912,17 @@ function cardMemo(id) {
   return state.cards.get(id);
 }
 
-/** Where the summary sits from 760: the drop-down under the readout, or the margin beside a wide chat. Set by CSS. */
 const placedCard = () => app.hubParts?.get("card")?.el;
-const inMargin = (el) => Boolean(el?.isConnected) && getComputedStyle(el).getPropertyValue("--card-place").trim() === "margin";
 
-/** The readout, the title and `i`: a sheet on a phone, the drop-down from 760; the margin card only takes focus. */
+/** The readout, the title and `i`: a sheet on a phone, a disclosure under the readout from 760. */
 function toggleSummary(id) {
-  const placed = placedCard();
-  if (inMargin(placed)) { placed.focus(); return; }
-  if (pad.matches && placed) {
-    const memo = cardMemo(id);
-    memo.drop = !memo.drop;
+  if (pad.matches) {
+    cardMemo(id).drop = !placedCard();
     render(false);
-    return;
+  } else {
+    state.sheet = { id };
+    renderCardSheet();
   }
-  openCard(id);
 }
 
 const detailsLine = (details) => [details.heartbeat, details.read, details.tmux, details.placement && `placed: ${details.placement}`].filter(Boolean).join(" · ");
@@ -3826,19 +3931,6 @@ const detailsLine = (details) => [details.heartbeat, details.read, details.tmux,
 function toggleDetails(memo) {
   memo.details = !memo.details;
   render(false);
-}
-
-/** The summary shows: its sheet, the drop-down, or the margin card holding focus (before that, `i` moves focus to it). */
-function summaryOpen() {
-  if (state.sheet && settings.open && settings.getAttribute("aria-label") === CARD_SHEET) return true;
-  const placed = placedCard();
-  if (!placed?.isConnected) return false;
-  return inMargin(placed) ? placed.contains(document.activeElement) : placed.classList.contains("open");
-}
-
-function openCard(id) {
-  state.sheet = { id };
-  renderCardSheet();
 }
 
 /**
@@ -3864,14 +3956,13 @@ function renderCardSheet() {
   syncCard(settings.lastChild, "sheet");
 }
 
-/**
- * The one card renderer. `host` is "sheet" (the bottom sheet) or "place" (the node CSS puts under the readout or in the
- * margin), so a resize moves the card without rebuilding it.
- */
+/** One card renderer for the bottom sheet and the disclosure under the readout. */
 function syncCard(root, host) {
   const detail = state.detail;
-  const { card, session: shown, interaction, unavailable, parent } = detail.data;
+  const { card, session: shown, unavailable, parent } = detail.data;
   const live = parent ? shown : rows().find((row) => row.id === detail.id) ?? shown;
+  // As the session screen reads it: never a questionnaire answered here.
+  const interaction = parent ? detail.data.interaction : answerable(live, detail.data);
   const memo = cardMemo(detail.id);
   const current = live.piSessionId === shown.piSessionId && live.instanceId === shown.instanceId;
   // The live list knows the lifecycle before the next detail read does.
@@ -3885,8 +3976,7 @@ function syncCard(root, host) {
   const thinking = !parent && !card.now && isLive(live);
   // Separate parts: a live update to the body never rebuilds the buttons under a tap.
   sync(root, [
-    ["body", JSON.stringify([card, liveSection, live.steps, live.ticketId, live.subtitle, live.closure, live.orchestrator, memo.list, Boolean(parent), Boolean(detail.data.details), memo.details, memo.log, request, thinking]),
-      () => h("div", { class: "card-body" }, cardBody(live, card, memo, !parent && liveSection !== "archived" && (() => openSubs(detail.id)), detail.data.details, { request, thinking, quiet: !parent }))],
+    ["body", detail.id, () => h("div", { class: "card-body" })],
     // In the page the dock beside it shows the receipt.
     ["receipt", JSON.stringify(state.receipts.get(detail.id) ?? null), host === "sheet" && state.receipts.has(detail.id) && (() => receiptLine(live.id))],
     // A subagent's card changes nothing: only the sheet's Close.
@@ -3894,9 +3984,25 @@ function syncCard(root, host) {
       ? (host === "sheet" ? h("div", { class: "card-actions" }, h("div", { class: "card-buttons" }, h("button", { class: "btn quiet", type: "button", onclick: () => leaveSheet() }, "Close"))) : h("div"))
       : cardActions(live, shown, card, { blocked, idle, host })],
   ]);
-  // The heartbeat's age changes on every read: only the line's text follows it, so the Details key keeps focus.
-  const line = root.querySelector(".details-line");
-  if (line && detail.data.details) { const text = detailsLine(detail.data.details); if (line.textContent !== text) line.textContent = text; }
+  // A new tool, a heartbeat's age or a fold must not replace the focused Details key.
+  const body = root.hubParts.get("body").el;
+  sync(body, [
+    ["report", JSON.stringify([card, liveSection, live.steps, live.ticketId, live.subtitle, live.closure, live.orchestrator, memo.list, Boolean(parent), memo.older, request, thinking]),
+      () => h("div", { class: "card-report" }, cardBody(live, card, memo, !parent && liveSection !== "archived" && (() => openSubs(detail.id)), detail.data.details, { request, thinking, quiet: !parent }))],
+    ["details", memo, detail.data.details && (() => h("div", { class: "card-field" },
+      h("button", { class: "card-label sub-key details-key", type: "button", onclick: () => toggleDetails(memo) }),
+      h("div", { class: "card-value muted" })))],
+  ]);
+  const key = body.querySelector(".details-key");
+  if (key) {
+    const expanded = String(Boolean(memo.details));
+    if (key.getAttribute("aria-expanded") !== expanded) {
+      key.setAttribute("aria-expanded", expanded);
+      key.textContent = `Details ${memo.details ? nerd.expanded : nerd.collapsed}`;
+    }
+    const text = memo.details ? detailsLine(detail.data.details) : "";
+    if (key.nextElementSibling.textContent !== text) key.nextElementSibling.textContent = text;
+  }
   // The quiet line's age moves with the clock the same way.
   const quiet = root.querySelector(".card-quiet");
   if (quiet) { const text = quietLine(live); if (quiet.textContent !== text) quiet.textContent = text; }
@@ -3932,7 +4038,6 @@ function cardBody(live, card, memo, showSubs, details, { request, thinking, quie
   const extra = preview ? preview.extra : fields;
   const run = preview && card.run;
   if (preview) {
-    if (live.modelTag) extra.push(field("Model", live.modelTag));
     if (live.contextUse) extra.push(field("Context", `${live.contextUse.percent}%`));
   } else if (card.goal) fields.push(field("Goal", card.goal));
   if (run) fields.push(previewTickets(run));
@@ -3949,8 +4054,12 @@ function cardBody(live, card, memo, showSubs, details, { request, thinking, quie
   const tools = live.orchestrator || request ? extra : fields;
   if (card.now) tools.push(field("Now", h("span", { class: "live" }, card.now)));
   else if (thinking) tools.push(field("Now", "Thinking…"));
-  // Hub's own fields (a WHERE with only the place, and Details) are not reports; `reported` skips them below.
-  const hubOwned = new Set();
+  // The three newest finished calls with their age, under Now and wherever it goes; the rest of the published list folds.
+  const older = card.log.slice(RECENT_CALLS);
+  if (card.log.length) tools.push(field("Recent", cardLog(card.log.slice(0, RECENT_CALLS)),
+    older.length ? h("button", { class: "link-btn card-more older-key", type: "button", "aria-expanded": String(Boolean(memo.older)), onclick: () => { memo.older = !memo.older; render(false); } },
+      `Older calls ${memo.older ? nerd.expanded : nerd.collapsed}`) : undefined,
+    older.length && memo.older ? cardLog(older) : undefined));
   // WHERE: one printed line, no boxes. The rail and stages, the lens's own words, then repo and branch.
   const marks = (items, name) => items.map((item, index) => [index ? " " : "", h("span", { class: `rail-mark is-${item.state}` }, `${STEP_MARKS[item.state]}${item[name]}`)]);
   const rail = [
@@ -3972,6 +4081,8 @@ function cardBody(live, card, memo, showSubs, details, { request, thinking, quie
     // Each part draws its own separator before it; the one that starts a line is clipped, so none ends or starts one.
     rail.length ? h("span", { class: "where-rail" }, rail.map((part) => h("span", { class: "where-part" }, part))) : undefined,
     place && h("span", { class: "where-place muted" }, place))));
+  // Hub's own fields (a WHERE with only the place, and From) are not reports; `reported` skips them below.
+  const hubOwned = new Set();
   if (!rail.length && place) hubOwned.add(extra.at(-1));
   // The exact original of a fork. A preview has no bound conversation to leave from, so there it is only named.
   if (card.forkOf) {
@@ -3996,10 +4107,6 @@ function cardBody(live, card, memo, showSubs, details, { request, thinking, quie
     if (complete) preview.completed = { checklist, count: list.progress?.total ?? list.items.length };
     else fields.push(checklist);
   }
-  // Finished tool calls, folded at rest as on the dashboard card: NOW shows the live one.
-  if (!preview && card.log.length) fields.push(h("div", { class: "card-field" },
-    h("button", { class: "card-label sub-key log-key", type: "button", "aria-expanded": String(Boolean(memo.log)), onclick: () => { memo.log = !memo.log; render(false); } }, `Log ${memo.log ? nerd.expanded : nerd.collapsed}`),
-    h("div", { class: "card-value" }, memo.log ? cardLog(card.log) : undefined)));
   if (card.subagents.length) {
     const running = card.subagents.filter(isLive);
     // Running ones by name; when all are done, how many. The label is the key to the list.
@@ -4007,18 +4114,12 @@ function cardBody(live, card, memo, showSubs, details, { request, thinking, quie
       // Not running: counted by their own state word, as the list and the panel say it.
       : [...new Set(card.subagents.map((child) => child.status))].map((status) => `${card.subagents.filter((child) => child.status === status).length} ${(STATUS_WORDS[status] ?? status).toLowerCase()}`).join(" · ");
     extra.push(showSubs
-      ? h("div", { class: "card-field" }, h("button", { class: "card-label sub-key", type: "button", "aria-label": `Sub, ${card.subagents.length} subagents`, onclick: showSubs }, "Sub ›"),
+      ? h("div", { class: "card-field" }, h("button", { class: "card-label sub-key", type: "button", "aria-label": `Helpers, ${card.subagents.length}`, onclick: showSubs }, "Helpers ›"),
           h("div", { class: "card-value" }, h("span", {}, value)))
-      : field("Sub", h("span", {}, value)));
+      : field("Helpers", h("span", {}, value)));
   }
   // Last, folded at rest: the dashboard's `i` facts as one muted line.
   if (details && preview) extra.push(field("Status", detailsLine(details)));
-  else if (details) {
-    fields.push(h("div", { class: "card-field" },
-      h("button", { class: "card-label sub-key details-key", type: "button", "aria-expanded": String(Boolean(memo.details)), onclick: () => toggleDetails(memo) }, `Details ${memo.details ? nerd.expanded : nerd.collapsed}`),
-      h("div", { class: "card-value" }, memo.details ? h("span", { class: "muted details-line" }, detailsLine(details)) : undefined)));
-    hubOwned.add(fields.at(-1));
-  }
   const reported = fields.some((node) => !hubOwned.has(node));
   const lifecycle = card.section === "archived" ? `Archived${live.closure ? ` · ${CLOSURE_LABELS[live.closure]}` : ""}` : card.section === "backlog" ? "Backlog" : undefined;
   const context = preview ? "" : [live.ticketId, live.subtitle].filter(Boolean).join(" · ");
@@ -4100,7 +4201,7 @@ function requestsAfter(id) {
 const nextRequest = () => requestsAfter(route())[0];
 function openNextRequest() {
   const next = nextRequest();
-  if (next) openPreview(next.id); else showStatus(route() ? "No other requests" : "No requests");
+  if (next) openPreview(next.id, undefined, false, true); else showStatus(route() ? "No other requests" : "No requests");
 }
 
 /** One transient line for what a key could not do; it never replaces a receipt. */
@@ -4125,7 +4226,8 @@ function runAction(action, shown) {
   const run = {
     // The chat shows the form; the first option takes focus once it is there.
     evidence: () => activateEvidence(action.token),
-    answer: () => answerSession(shown.id),
+    // An action on the session shown, not a pick: it keeps the way that session was reached.
+    answer: () => answerSession(shown.id, queued()),
     send: () => showComposer(shown.id)?.focus(),
     "next-skill": () => write(shown, "next", { ...target(shown), skill: action.skill }),
     shortcut: () => write(shown, "shortcut", { ...target(shown), index: action.index, send: action.send }),
@@ -4188,7 +4290,10 @@ function openPalette({ step, actions, shown, turns, prompt } = {}) {
   const passive = paneRequest();
   const row = openRow() ?? (passive?.evidence ? passive : undefined);
   // A step keeps the target its caller captured, never one read again from the route.
-  const entry = { shown: shown ?? (row && shownTarget(row)), passive: Boolean(passive), actions, error: undefined, text: "", at: 0, step: undefined, reason: undefined, turns, prompt, opener: focusKeyOf(document.activeElement) };
+  // Typed text also finds the open conversation's loaded prompts, bound to the transcript shown at opening.
+  const prompts = turnsBinding();
+  const entry = { shown: shown ?? (row && shownTarget(row)), passive: Boolean(passive), actions, error: undefined, text: "", at: 0, step: undefined, reason: undefined, turns, prompt, opener: focusKeyOf(document.activeElement),
+    prompts, promptsTitle: prompts && state.detail.data.session.title };
   state.palette = entry;
   openSheet(PALETTE, () => paletteShell(entry));
   // The forks belong to the transcript, which may be of a session past the list's cap.
@@ -4220,7 +4325,9 @@ function paletteShell(entry) {
     onkeydown: (event) => { if (KEYED_STEPS.has(entry.step) && event.target === list) paletteKeys(event, entry); } });
   const foot = h("p", { class: "pal-foot", role: "status" });
   const input = h("input", { class: "pal-input", type: "text", autocomplete: "off", spellcheck: false, enterKeyHint: "go", role: "combobox", "aria-expanded": "true",
-    "aria-controls": "pal-list", "aria-label": "Find a session, action or filter", placeholder: "Session, action or filter",
+    // In a conversation typed text also finds its prompts, so the field says so.
+    "aria-controls": "pal-list", "aria-label": entry.prompts ? "Find a prompt, session or action" : "Find a session, action or filter",
+    placeholder: entry.prompts ? "Prompt, session or action" : "Session, action or filter",
     // In Jump to turn, typed text picks the first matching prompt; Earlier and Latest stay in the list.
     oninput: (event) => { if (!PROMPT_STEPS.has(entry.step)) entry.items = undefined; entry.text = event.target.value; entry.at = PROMPT_STEPS.has(entry.step) && entry.text.trim() ? -1 : 0; entry.reason = undefined; renderPalette(); },
     onkeydown: (event) => paletteKeys(event, entry) });
@@ -4333,8 +4440,8 @@ function deleteStep(entry) {
   entry.stepFocus = keep;
   return h("div", { class: "pal-step", onkeydown: stepKeys(entry) },
     h("p", { class: "pal-step-title" }, shown.title),
-    h("p", { class: "pal-step-text" }, "Delete stops this session and its subagents and forgets them in Hub. Pi conversations stay on disk."),
-    h("div", { class: "pal-step-keys" }, keep, remove));
+    h("p", { class: "pal-step-text" }, "Delete stops this session and its helpers and forgets them in Hub. Pi conversations stay on disk."),
+    h("div", { class: "sheet-foot" }, keep, remove));
 }
 
 /** One text field in the palette's body: Enter submits it, Esc returns to the list. Move group lists the fleet's groups under it. */
@@ -4368,10 +4475,10 @@ function textStep(entry, step) {
     // The step's heading names it; the field carries its own name for assistive technology.
     input,
     step === "group" && h("p", { class: "pal-step-now muted" }, `Now in ${shown.group || "default"}`),
-    choices.length ? h("div", { class: "pal-choices", role: "group", "aria-label": "Groups" }, choices.map((name) => h("button", { class: "chip", type: "button",
+    choices.length ? h("div", { class: "pal-choices", role: "group", "aria-label": "Groups" }, choices.map((name) => h("button", { class: "link-btn", type: "button",
       onpointerdown: (event) => event.preventDefault(),
       onclick: () => { input.value = name; submit.disabled = !ready(); input.focus(); } }, name))) : undefined,
-    h("div", { class: "pal-step-keys" }, h("button", { class: "btn quiet", type: "button", onclick: () => leaveStep(entry) }, "Cancel"), submit));
+    h("div", { class: "sheet-foot" }, h("button", { class: "btn quiet", type: "button", onclick: () => leaveStep(entry) }, "Cancel"), submit));
 }
 
 /**
@@ -4450,7 +4557,7 @@ function paletteItems(entry) {
   const next = nextRequest();
   const go = [
     { group: "go", id: "go:next", label: "Next request", detail: next?.title, key: "]", reason: next ? undefined : route() ? "No other requests" : "No requests", run: () => { closePalette(); openNextRequest(); } },
-    { group: "go", id: "go:board", label: "Board", key: "S", reason: pad.matches ? undefined : "Needs a wider screen", run: () => openView("board") },
+    { group: "go", id: "go:board", label: "Board", key: "S", run: () => openView("board") },
     { group: "go", id: "go:usage", label: "Usage", key: "u", run: () => openView("usage") },
     { group: "go", id: "go:help", label: "Help", key: "?", run: openHelp },
   ].filter((item) => hit(item.label, item.detail));
@@ -4481,7 +4588,7 @@ function paletteItems(entry) {
   if ((later || laterOn) && hit("Later")) filters.push({ group: "filter", id: "f:later", label: `Later · ${later}`, on: laterOn, run: () => { toggleFilter({ kind: "later", value: "" }); renderPalette(); } });
   if (hit(REPO_GROUPING)) filters.push({ group: "filter", id: "f:repo", label: REPO_GROUPING, key: "v", on: state.byRepo, run: toggleRepo });
   const typed = entry.text.trim();
-  if (typed) filters.unshift({ group: "filter", id: "f:text", label: `Search for “${typed}”`, run: () => {
+  if (typed) filters.unshift({ group: "filter", id: "f:text", label: `Filter sessions by “${typed}”`, run: () => {
     if (!state.filters.some((applied) => sameFilter(applied, { kind: "text", value: typed }))) toggleFilter({ kind: "text", value: typed });
     entry.text = "";
     entry.input.value = "";
@@ -4492,7 +4599,10 @@ function paletteItems(entry) {
   const sessions = query ? rows().filter((row) => matches(row, query)).map((row) => ({
     group: "sessions", id: `s:${row.id}`, label: row.title, detail: row.group, session: row, run: () => { closePalette(); openPreview(row.id); },
   })) : [];
-  return query ? [...sessions, ...actions, ...go, ...filters] : [...actions, ...go, ...filters];
+  // Listed just above the filters, so they take Enter only when no session, action or Go entry matches; not before the
+  // open session's actions are known, so a matching action never loses Enter to a prompt while they load.
+  const prompts = query && (!entry.shown || entry.actions || entry.error) ? turnItems({ turns: entry.prompts }, hit).filter((item) => item.turn).map((item) => ({ ...item, group: "prompts" })) : [];
+  return query ? [...sessions, ...actions, ...go, ...prompts, ...filters] : [...actions, ...go, ...filters];
 }
 
 /** Re-rendered on every page render while open: the open session's lifecycle or a new request can change an entry. */
@@ -4545,7 +4655,7 @@ function renderPalette() {
     entry.chips.replaceChildren(...entry.step ? [] : filterChips(() => entry.input.focus()));
     const heading = (text) => h("p", { class: "label pal-head", role: "presentation" }, text);
     const nodes = [];
-    const headings = { step: STEP_HEADINGS[entry.step], actions: entry.shown?.title, go: "Go", filter: "Filter", sessions: "Sessions" };
+    const headings = { step: STEP_HEADINGS[entry.step], actions: entry.shown?.title, go: "Go", prompts: `Your prompts in ${entry.promptsTitle}`, filter: "Filter", sessions: "Sessions" };
     let group;
     if (entry.shown && !entry.step && !entry.text.trim() && !entry.actions) {
       nodes.push(heading(entry.shown.title), h("p", { class: entry.error ? "pal-note receipt rejected" : "pal-note notice" }, entry.error ? `Actions unavailable · ${entry.error}` : "Loading actions…"));
@@ -4567,7 +4677,7 @@ function renderPalette() {
         item.on && h("span", { class: "pal-on" }, nerd.ready, h("span", { class: "sr" }, " applied")),
         item.reason ? h("span", { class: "pal-why" }, item.reason) : item.key && h("kbd", { class: "pal-key" }, item.key)));
     });
-    if (entry.step === "archive") nodes.push(h("p", { class: "pal-note" }, "Ends failed and stopped subagents; Pi and running ones keep going."));
+    if (entry.step === "archive") nodes.push(h("p", { class: "pal-note" }, "Ends failed and stopped helpers; Pi and running ones keep going."));
     if (entry.step === "later") nodes.push(h("p", { class: "pal-note" }, "Hides this request until then; it stays unread. A new request shows at once."));
     const prompts = PROMPT_STEPS.has(entry.step);
     if (prompts && !turnsCurrent(entry.turns)) nodes.push(h("p", { class: "pal-note notice" }, `Conversation changed · Open ${STEP_HEADINGS[entry.step]} again`));
@@ -4599,7 +4709,6 @@ function openView(view) {
   // A write in flight holds its conversation, as the direct keys do: its answer may open another screen.
   if (route() && (keyBusy || state.pending.has(route()))) return;
   if (pageView() === view) { closeView(); return; }
-  if (view === "board" && !pad.matches) { showStatus("Board · Needs a wider screen"); return; }
   if (!pageView()) {
     // Tied to the history entry the view was opened from, so only a return to that entry restores it.
     const token = `${Date.now()}:${Math.random()}`;
@@ -4608,7 +4717,6 @@ function openView(view) {
   }
   if (state.palette) closePalette();
   // The entry records whether the list sits right behind it, so the Inbox tab can step back to it.
-  // Only the list's own URL counts: a narrow `#/board` link also shows the list, but Back would return to the board.
   const fromInbox = location.hash === "" || location.hash === "#/" || location.hash === "#";
   history.pushState({ view: true, ...(fromInbox ? { fromInbox: true } : {}) }, "", `#/${view}`);
   onRoute();
@@ -4631,7 +4739,6 @@ function showView(view) {
     onRoute();
     return;
   }
-  if (view === "board" && !pad.matches) return;
   // The replaced entry keeps its origin, so Back and the Inbox tab still lead where the first view came from.
   history.replaceState(history.state, "", `#/${view}`);
   onRoute();
@@ -4645,26 +4752,26 @@ function closeView() {
   onRoute();
 }
 
-/** A view's band, as the mockups draw it: Usage steps back and keeps its period keys; the board closes. */
 function viewBand(view, extra) {
-  const close = (face) => h("button", { class: `view-close${face === "back" ? " back" : " icon-btn"}`, type: "button", "aria-label": `Close ${view}`, title: "Close (Esc)", onclick: closeView }, icon(face));
   return h("header", { class: "band view-band" }, h("div", { class: "band-row" },
-    view === "usage" && close("back"),
-    // The tabs name the view; the heading names the app, as the list's band does.
-    h("h1", { class: "band-name brand" }, brand(), h("span", { class: "sr" }, ` · ${VIEW_TITLES[view]}`)),
-    viewTabs(view),
-    extra,
-    searchKey(),
-    connection(true),
-    view === "board" && close("close")), staleBanner());
+    brand(view), viewTabs(view), extra, searchKey(), connection(true),
+    h("button", { class: "view-close icon-btn", type: "button", "aria-label": `Close ${view}`, title: "Close (Esc)", onclick: closeView },
+      icon(view === "usage" ? "back" : "close"))), staleBanner());
 }
 
 function renderView(view) {
   if (view === "board") {
     const filters = state.filters.map(filterLabel);
     sync(app, [["band", JSON.stringify([state.stale, view, filters]), () => viewBand("board", filtering() && h("span", { class: "filter-chips board-chips", role: "group", "aria-label": "Filters" }, filterChips(undefined, { grouping: false })))],
-      ["board", JSON.stringify([state.snapshot?.board ?? null, rows(), filters]), () => boardView()]]);
-    fitRows(app.hubParts.get("board").el);
+      // Below the tablet step only the width message: no cards are built or fitted, and rotation swaps them.
+      ["board", pad.matches ? JSON.stringify([state.snapshot?.board ?? null, rows(), filters]) : "narrow", () => pad.matches ? boardView()
+        : h("main", { class: "board narrow" }, h("p", { class: "empty" }, "The board needs more width. Rotate or use a wider screen."))]]);
+    if (pad.matches) {
+      const board = app.hubParts.get("board").el;
+      fitRows(board);
+      fitLanes(board);
+      if (!board.hubLanes) { board.hubLanes = true; new ResizeObserver(() => fitLanes(board)).observe(board); }
+    }
   } else {
     const entry = state.usage;
     const chart = app.querySelector(".usage-bars input");
@@ -4693,9 +4800,9 @@ function boardView() {
     // A heading in sentence case: the producer's step name with its first letter raised; the synthetic lane by its key.
     const title = lane.key === "other-active" ? "Other active" : titleCase(lane.title);
     return h("section", { class: `lane${cards.length ? "" : " empty-lane"}`, "aria-label": title },
-      // Columns name the step; stacked lanes keep its short, with the name for the pointer and assistive tech.
+      // The step's name; a stacked lane too narrow for it keeps its short, with the name for the pointer and assistive tech.
       h("h2", { class: "lane-head" }, lane.short && h("span", { class: "lane-name mono", title, "aria-label": title }, lane.short),
-        h("span", { class: `lane-title${lane.short ? " has-short" : ""}` }, title), " ", h("span", { class: "tier-count" }, count)),
+        h("span", { class: "lane-title" }, title), " ", h("span", { class: "tier-count" }, count)),
       [...groups].map(([group, items]) => [
         group ? h("p", { class: "gsub" }, glyphIcon(nerdIcons.group), group) : undefined,
         h("ul", {}, items.map((card) => listRow(card, lane.key === "other-active" ? "unnamed" : true))),
@@ -4703,9 +4810,18 @@ function boardView() {
   }));
 }
 
+/** Stacked lanes (760 to 1199) show the step's full name when it fits on the heading, else its short code. */
+function fitLanes(board) {
+  const heads = [...board.querySelectorAll(".lane-head:has(> .lane-name)")];
+  for (const head of heads) head.classList.remove("use-short");
+  if (columns.matches) return;
+  const long = heads.filter((head) => { const title = head.querySelector(".lane-title"); return title.scrollWidth > title.clientWidth; });
+  for (const head of long) head.classList.add("use-short");
+}
+
 /** The period keys in the band: they change Spend, Models and Projects, never Limits. */
 function periodKeys(entry) {
-  return h("span", { class: "periods", role: "group", "aria-label": "Period" }, USAGE_PERIODS.map(([period, label]) => h("button", { class: "chip period", type: "button",
+  return h("span", { class: "periods", role: "group", "aria-label": "Period" }, USAGE_PERIODS.map(([period, label]) => h("button", { class: "period", type: "button",
     "aria-pressed": String(entry.period === period), onclick: () => { if (entry.period !== period) { entry.period = period; if (state.readFail?.id === "usage") state.readFail = undefined; render(false); void loadUsage(); } } }, label)));
 }
 
@@ -4838,13 +4954,15 @@ function renderList(root) {
     const field = (focused && root.querySelector(`[data-focus="${CSS.escape(focused)}"]`)) || (owner && root.querySelector(`[data-focus="${CSS.escape(owner)}"]`));
     if (field) { field.focus({ preventScroll: true }); if (field.setSelectionRange && focused && field.dataset.focus === focused) field.setSelectionRange(...caret); }
   }
-  // Only a change of width refits every row; otherwise only the rows the patch rebuilt.
-  if (!root.hubFitRows) {
-    root.hubFitRows = true;
+  // The first and last disclosure change the space for every title, even without a resize.
+  const gutter = Boolean(root.querySelector(".disclose"));
+  if (root.hubGutter === undefined) {
     let width = root.clientWidth;
-    fitRows(root);
     new ResizeObserver(() => { if (root.clientWidth !== width) { width = root.clientWidth; fitRows(root); } }).observe(root);
-  } else if (rebuilt.length) fitRows(root, rebuilt);
+  }
+  if (gutter !== root.hubGutter) fitRows(root);
+  else if (rebuilt.length) fitRows(root, rebuilt);
+  root.hubGutter = gutter;
 }
 
 /**
@@ -4867,9 +4985,12 @@ function paneRequest() {
 const holdPane = (row) => { state.paneHeld = { id: row.id, piSessionId: row.piSessionId, requestId: shownRequestId(row) }; };
 
 /** One selected Inbox workspace. It uses the bounded detail read and never reads conversation history. */
+/** Finished calls shown under Now, as on the dashboard card; older ones fold under their own key. */
+const RECENT_CALLS = 3;
+/** Finished tool calls with their age, which the page's clock keeps current. */
 function cardLog(entries) {
   return h("ul", { class: "card-log" }, entries.map((entry) => h("li", {},
-    h("span", { class: "log-age" }, ageShort(entry.at)), h("span", { class: "log-text" }, entry.text))));
+    h("span", { class: "log-age", "data-at": String(entry.at) }, ageShort(entry.at)), h("span", { class: "log-text" }, entry.text))));
 }
 
 function previewTickets(run) {
@@ -4877,45 +4998,74 @@ function previewTickets(run) {
   return h("div", { class: "preview-run" },
     h("strong", {}, `${run.done}/${run.tickets.length} committed`),
     run.pr && h("span", { class: "muted" }, `  PR ${run.pr.label} ${run.pr.state ?? ""}`),
-    h("ul", {}, run.tickets.map(ticket => h("li", {},
-      h("span", { class: "muted" }, ticket.short), h("span", {}, ticket.title, ticket.commit && ` ${ticket.commit}`),
-      h("strong", { class: ticket.kind === "active" ? "live" : ticket.kind === "failed" ? "fault" : "" }, labels[ticket.kind] ?? ticket.step ?? "Running"),
-      ticket.blocker && h("span", { class: "request" }, ticket.blocker)))));
+    h("ul", {}, run.tickets.map((ticket) => {
+      const [glyph, tone, word] = ticketMark(ticket);
+      return h("li", {},
+        h("span", { class: "muted" }, h("span", { class: `glyph ${tone}`, ...(word ? { role: "img", "aria-label": word, title: word } : { "aria-hidden": "true" }) }, glyph), ` ${ticket.short}`),
+        h("span", {}, ticket.title, ticket.commit && ` ${ticket.commit}`),
+        h("strong", { class: tone }, labels[ticket.kind] ?? ticket.step ?? "Running", ticket.time && ` ${ticket.time}`),
+        ticket.blocker && h("span", { class: "request" }, ticket.blocker),
+        ticket.runner && h("span", { class: "request" }, `Runner ${ticket.runner}`));
+    })));
 }
 
+/** A ticket's mark, tone and spoken name, in the dashboard card's order; the name only where no word on the row says it. */
+function ticketMark(ticket) {
+  if (ticket.kind === "failed") return [nerd.failed, "fault"];
+  if (ticket.kind === "parked" || ticket.blocker) return [nerd.blocked, "request"];
+  if (ticket.kind === "done") return [nerd.ready, ""];
+  if (ticket.kind === "queued") return [nerd.progressEmpty, "muted"];
+  return ticket.stalled ? [nerd.stalled, "request", "Stalled"] : [nerd.running, "live"];
+}
+
+/** Two texts say the same thing: equal apart from spacing, letter case and closing punctuation. */
+const wordsOf = (text) => text.toLowerCase().replace(/\s+/gu, " ").trim().replace(/[\s.!?…:;,]+$/u, "");
+const sameWords = (a, b) => Boolean(a && b) && wordsOf(a) === wordsOf(b);
+
 function syncPreview(root, session, data, { passive = false, error } = {}) {
-  if (data && paneBinding(data.session) !== paneBinding(session)) data = undefined;
+  // The same conversation and bridge whose request just left (an answer, Mark read): its text stays until the fresh read,
+  // without the request's form, and every control waits for that read. Any other change shows nothing of the old read.
+  const read = data?.session;
+  const settling = Boolean(read) && paneBinding(read) !== paneBinding(session)
+    && read.id === session.id && read.piSessionId === session.piSessionId && read.instanceId === session.instanceId;
+  if (settling) data = { ...data, interaction: data.interaction && { ...data.interaction, pending: [], settling: true } };
+  else if (data && paneBinding(read) !== paneBinding(session)) data = undefined;
   const attention = session.attention;
-  const interaction = data?.interaction;
+  const interaction = answerable(session, data);
   const card = data?.card;
-  const blocked = state.pending.has(session.id) || state.stale || !data;
+  const blocked = state.pending.has(session.id) || state.stale || !data || settling;
   const open = session.canInteract && Boolean(interaction);
-  const asking = interaction?.canAnswer && interaction.pending.length && !spentRequest(session);
+  const asking = showsForm(session, interaction);
   const resting = session.status === "idle" || session.status === "waiting";
   const scope = session.ticketCount ? `${session.ticketCount} ${session.ticketCount === 1 ? "ticket" : "tickets"}` : session.ticketId;
   const identity = [...new Set([session.group, session.repo?.label, scope].filter(Boolean))].join(" · ");
   const outcome = session.subtitle ?? card?.goal;
   const request = data && requestBlock(session, interaction, card, { canRead: session.unread, blocked, preview: true });
-  const desktop = split();
-  const inlineState = desktop && !session.runningSubagents;
-  const handoff = desktop && attention?.kind === "ready" && !interaction?.pending.length && session.status !== "error";
+  const handoff = split() && attention?.kind === "ready" && !interaction?.pending.length && session.status !== "error";
   const next = handoff && open && interaction.nextSkill;
   const hold = () => { if (passive) holdPane(session); };
-  const otherRequests = requestsAfter(session.id);
+  const others = requestsAfter(session.id).length;
+  const nextRequest = nextRequestPart(others, () => { const next = requestsAfter(session.id)[0]; if (next) openPreview(next.id, undefined, false, true); });
   sync(root, [
-    ["head", JSON.stringify([passive, session.id, session.title, identity, state.stale, roomy.matches, sideOff, otherRequests.length, attention?.kind, session.status, session.runningSubagents]), () => h("header", { class: "band preview-band" },
+    ["head", JSON.stringify([passive, session.id, session.title, identity, state.stale, roomy.matches, sideOff, pad.matches]), () => h("header", { class: "band preview-band" },
       h("div", { class: "band-row" }, !passive && backLink(), sideOff && sideToggle(), h("div", { class: "preview-id" },
         h("h1", { class: "band-name", title: session.title }, session.title), identity && h("p", { class: "preview-identity" }, identity)),
-        inlineState && stateSegment(session),
-        otherRequests.length > 0 && nextRequestKey(otherRequests.length, " wide-only", () => { const next = requestsAfter(session.id)[0]; if (next) openPreview(next.id); }),
-        searchKey(),
-        connection(true)), staleBanner(),
-      !inlineState && h("div", { class: "readout preview-readout" },
-        stateSegment(session),
-        session.runningSubagents > 0 && h("span", { class: "ro-seg" }, `${session.runningSubagents} ${session.runningSubagents === 1 ? "worker" : "workers"} active`)))],
+        h("span", { class: "next-slot" }), searchKey(), connection(true)), staleBanner(),
+      h("div", { class: "readout preview-readout" }))],
     ["body", paneBinding(session), () => h("main", { class: "detail preview-body", id: "request-pane", onfocusin: hold, oninput: hold, onchange: hold })],
     ["dock", paneBinding(session), () => { const dock = h("footer", { class: "dock preview-dock", onpointerdown: keepDockFocus, onfocusin: hold, oninput: hold, onchange: hold }); dock.hubStrip = chipStrip(); return dock; }],
   ]);
+  const header = root.hubParts.get("head").el;
+  const readout = header.querySelector(".readout");
+  const subs = session.runningSubagents;
+  sync(header.querySelector(".next-slot"), pad.matches ? [nextRequest] : []);
+  sync(readout, [
+    ["state", [stateTone(session), stateWord(session)], !asking && (() => stateSegment(session))],
+    ["sub", subs, subs && (() => h("span", { class: "ro-sub" }, `${subs} ${subs === 1 ? "helper" : "helpers"} active`))],
+    modelPart(session, card, true),
+    ...(!pad.matches ? [nextRequest] : []),
+  ]);
+  fitReadout(readout);
   const body = root.hubParts.get("body").el;
   // This body is keyed by paneBinding. On external deferral keep only what the reader saw,
   // never a proof, a pending read or controls from the due handoff.
@@ -4930,15 +5080,19 @@ function syncPreview(root, session, data, { passive = false, error } = {}) {
   const message = data?.unavailable && session.canInteract ? body.hubMessage : interaction?.lastMessage;
   body.hubMessage = message;
   const showMessage = message && ![headline, copy?.text, copy?.recommendation].includes(message);
+  // Your latest prompt, unless it only repeats text this page already shows. Kept like the message through a failed poll.
+  const prompt = data?.unavailable && session.canInteract ? body.hubPrompt : interaction?.lastPrompt;
+  body.hubPrompt = prompt;
+  const showPrompt = prompt && ![outcome, card?.goal, card?.doing, headline, copy?.text, copy?.recommendation].some((text) => sameWords(text, prompt));
   const foldMessage = Boolean(isLive(session) || copy || asking);
   const memo = cardMemo(session.id);
-  const summaryKey = JSON.stringify([handoff, card, session.status, session.closure, session.steps, session.stepDone, session.modelTag, session.contextUse, outcome, session.orchestrator, memo.list, data?.details, headline, attention?.kind, asking, Boolean(showMessage)]);
+  const summaryKey = JSON.stringify([handoff, card, session.status, session.closure, session.steps, session.stepDone, session.contextUse, outcome, session.orchestrator, memo.list, memo.older, data?.details, headline, attention?.kind, asking, Boolean(showMessage), Boolean(showPrompt)]);
   if (body.hubPreview?.key !== summaryKey) {
     const preview = { extra: [], handoff };
     if (handoff && outcome) preview.extra.push(h("p", { class: "card-context" }, outcome));
     const summary = card && cardBody(session, card, memo, undefined, data.details, {
       request: interaction?.pending?.length ? "question" : attention?.kind,
-      preview, thinking: !card.now && isLive(session), quiet: !outcome && !headline && !message && !session.closure,
+      preview, thinking: !card.now && isLive(session), quiet: !outcome && !headline && !message && !showPrompt && !session.closure,
     });
     body.hubPreview = { key: summaryKey, summary, extra: preview.extra, completed: preview.completed };
   }
@@ -4954,27 +5108,31 @@ function syncPreview(root, session, data, { passive = false, error } = {}) {
     artifactPart(session, true, handoff),
     ["held-patch", true, patch?.hubComplete && (() => patch)],
     ["request", request?.tone, !handoff && request?.parts.length && (() => h("section", { class: `block ${request.tone}` }))],
+    ["prompt", showPrompt ? prompt : "", showPrompt && (() => h("p", { class: "preview-prompt" }, h("span", { class: "prompt-who" }, "You"), h("span", { class: "prompt-text", title: prompt }, prompt)))],
     ...(foldMessage ? [progress] : []),
     ["completed", completed?.count, completed && (() => disclosure("completed", `${completed.count} of ${completed.count} complete`))],
     ["message", foldMessage, showMessage && (() => foldMessage ? disclosure("message", "Latest message")
       : h("section", { class: "preview-message" }, h("p", { class: "label" }, "Latest message"), h("div", {})))],
     ...(!foldMessage ? [progress] : []),
-    ["log", true, card?.log.length && (() => disclosure("log", "Log"))],
-    ["details", true, extra.length && (() => disclosure("details", "Details"))],
     ["error", error ?? "", error && (() => h("p", { class: "notice" }, error))],
     ["loading", String(Boolean(!data && !error)), !data && !error && (() => h("p", { class: "notice" }, "Loading…"))],
-    ["actions", session.id, () => h("div", { class: "preview-actions" },
-      h("button", { class: "btn conversation-key", type: "button", onclick: () => openSession(session.id) }, "Conversation"))],
+    ["actions", session.id, () => h("div", { class: "preview-actions" })],
+  ]);
+  const links = body.hubParts.get("actions").el;
+  sync(links, [
+    ["details", true, extra.length && (() => disclosure("details", "Details"))],
+    // The conversation keeps the way its preview was reached: the queue's preview or the right pane, or a pick.
+    ["conversation", session.id, () => h("button", { class: "btn conversation-key", type: "button", onclick: () => openSession(session.id, undefined, queued()) }, "Conversation")],
   ]);
   if (handoff) {
     const actions = body.hubParts.get("artifact").el;
     const { row, button, output } = actions.hubEvidence;
     button?.classList.toggle("primary", !next);
     sync(actions, [
+      ["path", true, row && (() => row)],
       ["next", [next, blocked], next && (() => nextSkillButton(session, next, blocked, true))],
       ["proof", true, button && (() => button)],
       ...(request?.parts ?? []),
-      ["path", true, row && (() => row)],
       ["patch", true, output && (() => output)],
     ]);
   } else if (request?.parts.length) sync(body.hubParts.get("request").el, request.parts);
@@ -4982,17 +5140,14 @@ function syncPreview(root, session, data, { passive = false, error } = {}) {
   if (showMessage) sync(body.hubParts.get("message").el.lastElementChild, [
     ["copy", message, () => h("div", { class: "preview-copy md" }, renderMarkdown(message, h))],
   ]);
-  if (card?.log.length) sync(body.hubParts.get("log").el.lastElementChild, [["calls", JSON.stringify(card.log), () => cardLog(card.log)]]);
-  if (extra.length) sync(body.hubParts.get("details").el.lastElementChild, [["fields", summaryKey, () => h("div", { class: "card-fields" }, extra)]]);
+  if (extra.length) sync(links.hubParts.get("details").el.lastElementChild, [["fields", summaryKey, () => h("div", { class: "card-fields" }, extra)]]);
   const dock = root.hubParts.get("dock").el;
-  document.documentElement.style.setProperty("--band-h", `${root.hubParts.get("head").el.offsetHeight}px`);
   syncSessionDock(dock, body, session, { interaction, unavailable: data?.unavailable, open, blocked, passive, loading: !data, handoff });
   if (state.answerFocus === session.id && data) {
     state.answerFocus = undefined;
     const form = body.querySelector(".block .qform");
     if (form) focusChoiceOf(`${session.id}:${form.dataset.tool}`, form.hubPage, true);
   }
-  if (!passive) renderCardSheet();
 }
 
 /** The passive desktop default: first request, held after engagement, with no route or open stamp. */
@@ -5068,6 +5223,7 @@ function render(listToo = true) {
     renderList(app);
     if (restore !== undefined) window.scrollTo(0, restore);
   }
+  renderModels();
   renderPalette();
 }
 
@@ -5086,7 +5242,10 @@ function openListHref(href) {
   if (chat) openSession(chat);
 }
 
+/** Open parent's step back clears the queue flag of the parent's entry it lands on (that hash only); browser Back keeps it. */
+let leaveQueue;
 function onRoute(seed) {
+  if (leaveQueue) { if (location.hash === leaveQueue) keepIntent(false); leaveQueue = undefined; }
   // A notification tap becomes the list plus a one-time intent; any other route lets a waiting intent go.
   const alerted = takeAlert();
   if (!alerted) alertIntent = undefined;
@@ -5325,7 +5484,7 @@ function openSheet(name, build) {
   return () => token === sheetToken && settings.open;
 }
 
-const closeButton = () => h("button", { class: "btn quiet", type: "button", onclick: () => leaveSheet() }, "Close");
+const closeButton = (label = "Close") => h("button", { class: "btn quiet", type: "button", onclick: () => leaveSheet() }, label);
 
 const HELP = "Help";
 /**
@@ -5335,7 +5494,7 @@ const HELP = "Help";
 function helpSheet() {
   const groups = desk.matches ? [
     ["Find", [
-      [[`${MOD}K`, ":", "/"], "All actions: sessions, actions and filters"],
+      [[`${MOD}K`, ":", "/"], "All actions: sessions, actions, filters and, in a conversation, your prompts"],
       [["j", "k"], "Next or previous session"],
       [["]"], "Next request"],
       [["J", "K"], "Next or previous prompt in the conversation"],
@@ -5350,8 +5509,8 @@ function helpSheet() {
       [["i"], "Session summary"],
       [[], "Stop turn: Stop in the reply box, with the agent working and the box empty"],
       [[], "Compact: in the summary, or All actions"],
-      [[], `Open a subagent: ${nerd.subagents}N on the readout, Sub in the summary, or its row in the list`],
-      [[], "Model and effort: the model on the readout"],
+      [[], "Open a helper: Helpers below the title or in the summary, or its row in the list"],
+      [[], "Model and effort: the model below the title"],
       [["a"], "Mark the request read"],
       [["A"], "Archive…"],
       [["B"], "Backlog"],
@@ -5377,7 +5536,7 @@ function helpSheet() {
       [["Esc"], "Leave the field, then the question"],
     ]],
     ["Views", [
-      pad.matches && [["S"], "Workflow board"],
+      [["S"], "Workflow board"],
       [["u"], "Usage"],
       [["v"], "Group the list by repo"],
       [["Esc"], "Close the board or usage"],
@@ -5399,16 +5558,17 @@ function helpSheet() {
   ] : [
     ["Find", [
       ["Search", "All actions: sessions, actions and filters"],
+      ["Search, then a word from your prompt", "Go to that prompt in the open conversation"],
       ["Search, then Jump to turn", "Go to one of your prompts, or back to the latest message"],
       ["A message’s pencil or Search, then Fork from message", "Edit one of your prompts and send it in a new session"],
-      [pad.matches ? "?N › in the title bar" : "Next request at the bottom", "Next request"],
-      ["A count in the band, such as 4 need you", "Jump to that tier"],
+      [pad.matches ? "?N › beside the title" : "Next request below the list", "Next request"],
+      ["A count at the top, such as 4 for you", "Jump to that section"],
       ["New session", "Start a session in a known repository"],
     ]],
     ["Session", [
-      ["The title or the readout", "Session summary"],
-      [`${nerd.subagents}N on the readout, or Sub in the summary`, "Open a subagent"],
-      ["The model on the readout", "Model and effort"],
+      ["The title or the status below it", "Session summary"],
+      ["Helpers below the title or in the summary", "Open a helper"],
+      ["The model below the title", "Model and effort"],
       ["Review diff or Open site", "Inspect handoff evidence without marking it read"],
       ["Mark read", "Clear the request shown"],
       ["Stop in the reply box", "Stop turn, while the agent works and the box is empty"],
@@ -5422,11 +5582,12 @@ function helpSheet() {
       ["Add a note", "A note for the agent; never an answer"],
     ]],
     ["Views", [
-      ["The quota in the title bar", "Usage"],
-      ["Search, then Board or Usage", "The workflow board (from 760 wide) or usage"],
+      ["The percentage left above the list", "Usage"],
+      ["Usage above the list", "Check limits and spending"],
+      ["Board above the list", "See sessions by workflow step; it needs a tablet width or wider"],
     ]],
     ["Reply", [
-      ["A step chip", "Fill the box with that step"],
+      ["A workflow step", "Fill the box with that step"],
       ["/ and a skill", "Fill the box with that skill"],
       ["Clear text in the box", "Clear the reply"],
       ["Steer or Queue", "Deliver now, or after the agent finishes"],
@@ -5489,12 +5650,12 @@ async function openNewSession() {
               if (!form.touched) form.group = baseName(cwd);
               draw();
             } }),
-            h("span", {}, h("span", { class: "option-label" }, baseName(cwd)), h("div", { class: "option-desc path" }, cwd)))))
+            h("span", {}, h("span", { class: "option-label" }, baseName(cwd)), h("span", { class: "path muted" }, cwd)))))
         : h("p", { class: "notice" }, "No known repositories. Start one session from the terminal dashboard first."),
       h("label", { class: "label" }, "Group", group),
       h("datalist", { id: "groups" }, options.groups.map((name) => h("option", { value: name }))),
       form.receipt && h("p", { class: `receipt ${form.receipt.kind}`, role: "status" }, form.receipt.text),
-      h("div", { class: "sheet-foot" }, closeButton(), submit));
+      h("div", { class: "sheet-foot" }, closeButton("Cancel"), submit));
   });
   draw();
 }
@@ -5650,34 +5811,58 @@ window.addEventListener("hashchange", onRoute);
 roomy.addEventListener("change", () => render());
 pad.addEventListener("change", () => render());
 
-/** The first message on screen and its offset under the band, so a reflow keeps the reader's place. */
+/**
+ * The reader's place, so a reflow keeps it: the first block below the band and its offset under it. When that block
+ * starts in the lower half of the reading space, the reader is inside the block the band cuts through (a tall note):
+ * then that block and how far into it the band sits (`ratio`).
+ */
 function readingAnchor() {
   // Recorded whether or not the reader follows: the page's scroll handler updates `following` after this one runs.
   if (!state.chat) return undefined;
-  const band = app.querySelector(".band")?.getBoundingClientRect().bottom ?? 0;
-  // The first block under the band, at paragraph level inside a long message, so a reflow keeps the line being read.
-  const blocks = app.querySelectorAll(".transcript > .turn .turn-body > *, .transcript > .turn .md > *, .transcript > .turn");
-  const el = [...blocks].find((block) => block.getBoundingClientRect().top >= band);
-  return el && { el, offset: el.getBoundingClientRect().top - band };
+  const band = readingTop();
+  // Paragraph level inside a long message: a turn counts only when it holds no such block.
+  const blocks = [...app.querySelectorAll(".transcript > .turn .turn-body > *, .transcript > .turn .md > *, .transcript > .turn:not(:has(.turn-body > *, .md > *))")];
+  const el = blocks.find((block) => block.getBoundingClientRect().top >= band);
+  const room = (app.hubParts?.get("dock")?.el.getBoundingClientRect().top ?? innerHeight) - band;
+  const offset = el ? el.getBoundingClientRect().top - band : Infinity;
+  const inside = offset > room / 2 && blocks.find((block) => { const box = block.getBoundingClientRect(); return box.top < band && box.bottom > band; });
+  if (inside) { const box = inside.getBoundingClientRect(); return { el: inside, ratio: (band - box.top) / box.height }; }
+  return el && { el, offset };
+}
+/** Where a block's first line of text ends on screen; the block's own bottom when it holds no text. */
+function firstLineBottom(el) {
+  const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT, { acceptNode: (node) => node.data.trim() ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP });
+  const text = walker.nextNode();
+  if (!text) return el.getBoundingClientRect().bottom;
+  const range = document.createRange();
+  const at = text.data.search(/\S/u);
+  range.setStart(text, at);
+  range.setEnd(text, at + 1);
+  return range.getClientRects()[0]?.bottom ?? el.getBoundingClientRect().bottom;
 }
 let anchor;
 const stage = document.getElementById("stage");
 let stageWidth = stage.clientWidth;
 let restoring = false;
-// The chat's width changes with the window, the list and the margin; the reader keeps the message they were reading.
+// The chat's width changes with the window and the list; the reader keeps the message they were reading.
 new ResizeObserver(() => {
   const kept = anchor;
-  const placed = placedCard();
-  if (placed && placed.hubMargin !== inMargin(placed)) render(false);
   if (state.models?.host === "pop") renderModels();
   if (stage.clientWidth === stageWidth) return;
   stageWidth = stage.clientWidth;
   if (atEnd()) { scrollToEnd(); return; }
   if (!kept?.el.isConnected) return;
-  // The band can change height too (the readout comes and goes with the margin), so place the message under it.
+  // The band can change height too, so place the message under it.
   restoring = true;
-  const band = app.querySelector(".band")?.getBoundingClientRect().bottom ?? 0;
-  window.scrollBy(0, kept.el.getBoundingClientRect().top - band - kept.offset);
+  const box = kept.el.getBoundingClientRect();
+  // Inside a tall note the band keeps the same part of the note.
+  if (kept.ratio !== undefined) window.scrollBy(0, box.top + kept.ratio * box.height - readingTop());
+  else {
+    window.scrollBy(0, box.top - readingTop() - kept.offset);
+    // A shorter reading space (a rotated phone) can leave that first line behind the reply box: it goes under the band.
+    const dock = app.hubParts?.get("dock")?.el;
+    if (dock && firstLineBottom(kept.el) > dock.getBoundingClientRect().top) window.scrollBy(0, kept.el.getBoundingClientRect().top - readingLine());
+  }
   requestAnimationFrame(() => { restoring = false; anchor = readingAnchor(); });
 }).observe(stage);
 window.addEventListener("scroll", () => { if (!restoring) anchor = readingAnchor(); }, { passive: true });
@@ -5693,8 +5878,9 @@ document.addEventListener("keydown", (event) => {
   const key = event.key.toLowerCase();
   // The palette replaces any open sheet or popover; inside the palette the key does nothing more.
   if (mod && !event.shiftKey && key === "k") { event.preventDefault(); if (!state.palette) openPalette(); return; }
-  // The model popover is a panel too: page keys wait while it is open.
-  if (settings.open || state.models) return;
+  // Only the summary's own Details key acts inside its sheet.
+  const inSummary = settings.open && settings.getAttribute("aria-label") === CARD_SHEET;
+  if (state.models || (settings.open && (!inSummary || event.key !== "i"))) return;
   if (mod && !event.shiftKey && key === "b" && roomy.matches) { event.preventDefault(); toggleSide(); return; }
   if (event.metaKey || event.ctrlKey || event.repeat) return;
   const el = event.target;
@@ -5716,9 +5902,9 @@ document.addEventListener("keydown", (event) => {
     z: () => { if (state.undo && !childRoute()) void undoLast(); },
     // With the summary open, `i` folds its Details, as the dashboard's `i`; otherwise it opens the summary.
     i: () => {
-      if (!route() || !state.detail?.data || pageView()) return;
-      if (state.detail.data.details && summaryOpen()) toggleDetails(cardMemo(state.detail.id));
-      else toggleSummary(viewKey());
+      if (!turnsShown()) return;
+      if (state.detail.data.details && (placedCard() || inSummary)) toggleDetails(cardMemo(state.detail.id));
+      else if (!inSummary) toggleSummary(viewKey());
     },
     S: () => openView("board"),
     u: () => openView("usage"),
@@ -5746,6 +5932,7 @@ document.addEventListener("visibilitychange", () => {
 setInterval(() => {
   watchConnection();
   for (const el of document.querySelectorAll(".activity-time")) el.textContent = runTime(Number(el.dataset.since));
+  for (const el of document.querySelectorAll(".log-age")) el.textContent = ageShort(Number(el.dataset.at));
   for (const el of document.querySelectorAll(".usage-age")) el.textContent = ageSince(Number(el.dataset.at));
 }, 1_000);
 window.addEventListener("scroll", () => {

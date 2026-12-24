@@ -1,0 +1,286 @@
+{
+ "goals": [
+  {
+   "flow": 3,
+   "result": "Answered all three questions: stop at the measurement, keep the draft, and write a release-notes line.",
+   "replays": [
+    "003-replay.jpg",
+    "007-replay.jpg"
+   ],
+   "quick": [
+    4,
+    "The three questions were quick to answer."
+   ],
+   "movement": [
+    4,
+    "Each next-question action moved to the expected question."
+   ],
+   "clarity": [
+    4,
+    "The answer count and accepted status showed progress, though submission moved straight to another request."
+   ],
+   "place": [
+    3,
+    "After submission, the screen moved to the badge request rather than staying with Logistics."
+   ],
+   "economy": [
+    4,
+    "One extra transition felt unnecessary when the next request opened after submission."
+   ],
+   "unnecessary": 1,
+   "weakest": {
+    "moment": "Submission immediately replaced Logistics with the badge request.",
+    "picture": "007-replay.jpg"
+   }
+  },
+  {
+   "flow": 8,
+   "result": "Sent a steer to focus on Windows while the parity check was working; it was accepted.",
+   "replays": [
+    "010-replay.jpg",
+    "011-replay.jpg"
+   ],
+   "quick": [
+    5,
+    "The steer took only a few actions."
+   ],
+   "movement": [
+    5,
+    "The message appeared in the conversation after I tapped Steer."
+   ],
+   "clarity": [
+    5,
+    "Accepted and the assistant's response confirmed the instruction."
+   ],
+   "place": [
+    5,
+    "The parity conversation stayed visible throughout."
+   ],
+   "economy": [
+    5,
+    "No steps felt unnecessary."
+   ],
+   "unnecessary": 0,
+   "weakest": {
+    "moment": "Minor: the Queue and Steer choices appeared only after typing.",
+    "picture": "010-replay.jpg"
+   }
+  },
+  {
+   "flow": 12,
+   "result": "Checked the working parity session, visited the badge request, and returned to parity.",
+   "replays": [
+    "018-replay.jpg",
+    "020-replay.jpg"
+   ],
+   "quick": [
+    3,
+    "Finding parity required scrolling and opening the working section."
+   ],
+   "movement": [
+    4,
+    "Back navigation returned to the inbox and I could reopen parity."
+   ],
+   "clarity": [
+    3,
+    "The parity title was truncated in the inbox, and a text tap had multiple matches."
+   ],
+   "place": [
+    4,
+    "The inbox retained its position and expanded working section on return."
+   ],
+   "economy": [
+    3,
+    "Two extra actions felt unnecessary while locating and reopening parity."
+   ],
+   "unnecessary": 2,
+   "weakest": {
+    "moment": "The parity row was truncated and its text matched more than one target.",
+    "picture": "015.jpg"
+   }
+  },
+  {
+   "flow": 15,
+   "result": "Found Winter import; February was excluded because the bank file was incomplete.",
+   "replays": [
+    "023-replay.jpg",
+    "024-replay.jpg"
+   ],
+   "quick": [
+    4,
+    "The archived session was reachable after scrolling and expanding Archived."
+   ],
+   "movement": [
+    5,
+    "The archive expanded and the session opened as expected."
+   ],
+   "clarity": [
+    5,
+    "The latest message named February and explained why it was excluded."
+   ],
+   "place": [
+    5,
+    "The session title and archived label kept the context clear."
+   ],
+   "economy": [
+    5,
+    "No steps felt unnecessary."
+   ],
+   "unnecessary": 0,
+   "weakest": {
+    "moment": "Minor: the archive was below the initial viewport.",
+    "picture": "023-replay.jpg"
+   }
+  },
+  {
+   "flow": 20,
+   "result": "Selected claude-sonnet-5 with low thinking and saw the accepted confirmation.",
+   "replays": [
+    "026-replay.jpg",
+    "029-replay.jpg"
+   ],
+   "quick": [
+    5,
+    "The model and thinking level were changed in one sheet."
+   ],
+   "movement": [
+    5,
+    "Apply closed the sheet and returned to the report."
+   ],
+   "clarity": [
+    5,
+    "The header and accepted message both showed Sonnet and low."
+   ],
+   "place": [
+    4,
+    "The same report remained visible, though its text shifted slightly after applying."
+   ],
+   "economy": [
+    5,
+    "No steps felt unnecessary."
+   ],
+   "unnecessary": 0,
+   "weakest": {
+    "moment": "Minor: the report text shifted slightly after applying the setting.",
+    "picture": "029-replay.jpg"
+   }
+  },
+  {
+   "flow": 23,
+   "result": "Read the migration report, rotated the screen, and continued reading.",
+   "replays": [
+    "032-replay.jpg",
+    "033-replay.jpg"
+   ],
+   "quick": [
+    4,
+    "Rotation and continued scrolling were quick."
+   ],
+   "movement": [
+    3,
+    "The report reflowed on rotation but moved back to an earlier section."
+   ],
+   "clarity": [
+    4,
+    "The report remained legible in landscape."
+   ],
+   "place": [
+    2,
+    "Rotation changed the visible reading position from verification and rollback to import order."
+   ],
+   "economy": [
+    4,
+    "One extra scroll was needed to return toward the previous reading position."
+   ],
+   "unnecessary": 1,
+   "weakest": {
+    "moment": "Rotation lost the visible reading position.",
+    "picture": "032-replay.jpg"
+   }
+  }
+ ],
+ "problems": [
+  {
+   "flow": 3,
+   "step": "Send answers",
+   "wanted": "A clear finish in the Logistics request.",
+   "saw": "The badge request replaced Logistics after a brief submitting state.",
+   "felt": "The abrupt change made the result less clear.",
+   "evidence": [
+    "007-replay.jpg"
+   ],
+   "severity": "rough",
+   "again": "I saw this once."
+  },
+  {
+   "flow": 12,
+   "step": "Find parity in Working",
+   "wanted": "Identify and open the parity session directly.",
+   "saw": "The row title was truncated and tapping its text returned multiple matches.",
+   "felt": "I had to inspect the row and tap its position.",
+   "evidence": [
+    "015.jpg"
+   ],
+   "severity": "slowed",
+   "again": "I saw this once."
+  },
+  {
+   "flow": 23,
+   "step": "Rotate while reading",
+   "wanted": "Continue at the same part of the report.",
+   "saw": "The view moved from verification and rollback back to import order.",
+   "felt": "I lost my place and had to scroll again.",
+   "evidence": [
+    "032-replay.jpg",
+    "033-replay.jpg"
+   ],
+   "severity": "slowed",
+   "again": "I saw this once."
+  }
+ ],
+ "good": [
+  {
+   "flow": 3,
+   "what": "Question numbers and the answer count made the multi-question request easy to follow.",
+   "evidence": [
+    "003-replay.jpg"
+   ]
+  },
+  {
+   "flow": 8,
+   "what": "The steer showed an accepted state and an immediate assistant response.",
+   "evidence": [
+    "011-replay.jpg"
+   ]
+  },
+  {
+   "flow": 12,
+   "what": "The inbox kept its scroll position and expanded working section after visiting the badge.",
+   "evidence": [
+    "020-replay.jpg"
+   ]
+  },
+  {
+   "flow": 15,
+   "what": "The archived session's latest message gave the month and reason directly.",
+   "evidence": [
+    "024-replay.jpg"
+   ]
+  },
+  {
+   "flow": 20,
+   "what": "The accepted message and header confirmed both setting choices.",
+   "evidence": [
+    "029-replay.jpg"
+   ]
+  },
+  {
+   "flow": 23,
+   "what": "The report remained readable after rotation.",
+   "evidence": [
+    "033-replay.jpg"
+   ]
+  }
+ ],
+ "renewal": "I would keep paying for now. Three things decide it: steering a working assistant is fast and clearly acknowledged, settings changes are confirmed, and the reading-position loss on rotation is a meaningful annoyance that weakens confidence in longer reviews."
+}

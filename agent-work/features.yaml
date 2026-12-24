@@ -3114,7 +3114,7 @@
   created_at: '2026-12-22'
   discovered_from: branching-001
 - id: web-polish-001
-  status: pending
+  status: done
   title: Static UI study
   subtitle: Ranked visual gaps with approved mockups
   description: Compare every web screen with top commercial apps, name the causes
@@ -3126,8 +3126,10 @@
   - web-polish-005
   references:
   - agent-work/plans/web-polish-000.md
+  plan_file: agent-work/history/20261222_web-polish-001_static_ui_study.md
+  completed_at: '2026-12-22'
 - id: web-polish-002
-  status: pending
+  status: done
   title: Flow study
   subtitle: Simulated users expose unpolished web flows
   description: GPT Terra testers run varied micro flows and capture friction, jumps
@@ -3137,10 +3139,14 @@
   depends_on:
   - web-polish-001
   - web-polish-004
+  - web-polish-009
+  - web-polish-010
   references:
   - agent-work/plans/web-polish-000.md
+  plan_file: agent-work/history/20261223_web-polish-002_web_flow_study.md
+  completed_at: '2026-12-23'
 - id: web-polish-003
-  status: pending
+  status: done
   title: Commercial gap review
   subtitle: Rank what a paid app adds
   description: After the visual and flow fixes land, propose the largest remaining
@@ -3149,8 +3155,15 @@
   created_at: '2026-12-22'
   depends_on:
   - web-polish-002
+  - web-polish-011
+  - web-polish-012
+  - web-polish-013
+  - web-polish-014
+  - web-polish-015
   references:
   - agent-work/plans/web-polish-000.md
+  plan_file: agent-work/history/20261223_web-polish-003_commercial_gap_review.md
+  completed_at: '2026-12-23'
 - id: web-038
   status: pending
   title: Web theme picker
@@ -3173,7 +3186,7 @@
   plan_file: agent-work/history/20261222_web-polish-004_live_activity.md
   completed_at: '2026-12-22'
 - id: web-polish-005
-  status: pending
+  status: done
   title: Theme colours
   subtitle: State colours keep hue in themes
   description: On the web, green, amber, red and accent keep the hue of the Pi theme
@@ -3183,6 +3196,163 @@
   created_at: '2026-12-22'
   references:
   - agent-work/plans/web-polish-000.md
+  plan_file: agent-work/history/20261222_web-polish-005_theme_colours.md
+  completed_at: '2026-12-22'
+- id: web-polish-006
+  status: done
+  title: Quiet navigation
+  subtitle: New text tones and calm navigation
+  description: The web page gets clearly different main and secondary text in every
+    theme, and tabs, icons, counts and key hints read as one quiet system.
+  priority: 1
+  created_at: '2026-12-22'
+  depends_on:
+  - web-polish-001
+  references:
+  - agent-work/plans/web-polish-000.md
+  - agent-work/tickets/web-polish-001/findings.md
+  - agent-work/decks/web-polish-mockups.html
+  plan_file: agent-work/history/20261222_web-polish-006_quiet_navigation.md
+  completed_at: '2026-12-22'
+- id: web-polish-007
+  status: done
+  title: Session sheet
+  subtitle: Raised main area without empty column
+  description: Sessions and previews share one centred reading column on a raised
+    sheet, with a two-row header; the summary opens on demand at every width.
+  priority: 1
+  created_at: '2026-12-22'
+  depends_on:
+  - web-polish-006
+  references:
+  - agent-work/plans/web-polish-000.md
+  - agent-work/tickets/web-polish-001/findings.md
+  - agent-work/decks/web-polish-mockups.html
+  plan_file: agent-work/history/20261222_web-polish-007_session_sheet.md
+  completed_at: '2026-12-22'
+- id: web-polish-008
+  status: done
+  title: Inbox rows
+  subtitle: Status column and two-line outcomes
+  description: Inbox rows show the status in its own column, outcomes on up to two
+    lines and one selection mark, without stripes, rules or underlines.
+  priority: 1
+  created_at: '2026-12-22'
+  depends_on:
+  - web-polish-006
+  references:
+  - agent-work/plans/web-polish-000.md
+  - agent-work/tickets/web-polish-001/findings.md
+  - agent-work/decks/web-polish-mockups.html
+  plan_file: agent-work/history/20261222_web-polish-008_inbox_rows.md
+  completed_at: '2026-12-22'
+- id: web-polish-009
+  status: done
+  title: Decisions and replies
+  subtitle: Unboxed questions and one reply box
+  description: Questions and handoffs show progress once and one clear action, and
+    the reply box is one solid object with its tools under the text.
+  priority: 1
+  created_at: '2026-12-22'
+  depends_on:
+  - web-polish-007
+  references:
+  - agent-work/plans/web-polish-000.md
+  - agent-work/tickets/web-polish-001/findings.md
+  - agent-work/decks/web-polish-mockups.html
+  plan_file: agent-work/history/20261222_web-polish-009_decisions_and_replies.md
+  completed_at: '2026-12-22'
+- id: web-polish-010
+  status: done
+  title: Dialogs and views
+  subtitle: Dialogs, Board and Usage match
+  description: Dialogs, search, Help, Board and Usage use the new look, so no screen
+    is left in the old one.
+  priority: 2
+  created_at: '2026-12-22'
+  depends_on:
+  - web-polish-007
+  - web-polish-008
+  references:
+  - agent-work/plans/web-polish-000.md
+  - agent-work/tickets/web-polish-001/findings.md
+  - agent-work/decks/web-polish-mockups.html
+  plan_file: agent-work/history/20261223_web-polish-010_dialogs_and_views.md
+  completed_at: '2026-12-23'
+- id: web-polish-011
+  status: done
+  title: Live call gaps
+  subtitle: Measure tool calls Hub never shows
+  description: Measure how many tool calls the web, the terminal card and Pi show
+    for the same scripted run, and recommend a way to fill the gaps without faster
+    polling.
+  priority: 2
+  created_at: '2026-12-23'
+  depends_on:
+  - web-polish-007
+  references:
+  - agent-work/plans/web-polish-000.md
+  - agent-work/plans/web-polish-002.md
+  plan_file: agent-work/history/20261223_web-polish-011_live_call_gaps.md
+  completed_at: '2026-12-23'
+- id: web-polish-012
+  status: done
+  title: Stay after answering
+  subtitle: Keep people in the chosen session
+  description: After an answer, reply or Mark read you stay in a session you picked
+    and see what was accepted; Next request still moves you through the queue.
+  priority: 2
+  created_at: '2026-12-23'
+  depends_on:
+  - web-polish-002
+  references:
+  - agent-work/plans/web-polish-000.md
+  plan_file: agent-work/history/20261223_web-polish-012_stay_after_answering.md
+  completed_at: '2026-12-23'
+- id: web-polish-013
+  status: done
+  title: Find your way
+  subtitle: Search prompts and name the controls
+  description: Search finds your own prompts in the open conversation, rotation keeps
+    your place, and Actions, Helpers and Board are visible by name.
+  priority: 2
+  created_at: '2026-12-23'
+  depends_on:
+  - web-polish-002
+  references:
+  - agent-work/plans/web-polish-000.md
+  plan_file: agent-work/history/20261223_web-polish-013_find_your_way.md
+  completed_at: '2026-12-23'
+- id: web-polish-014
+  status: done
+  title: Overview context
+  subtitle: Last prompt and recent tool calls
+  description: The web overview shows your last prompt when it adds something, and
+    both surfaces list the three latest finished tool calls under Now.
+  priority: 2
+  created_at: '2026-12-23'
+  depends_on:
+  - web-polish-002
+  references:
+  - agent-work/plans/web-polish-000.md
+  plan_file: agent-work/history/20261223_web-polish-014_overview_context.md
+  completed_at: '2026-12-23'
+- id: web-polish-015
+  status: done
+  title: Merge prompt editing
+  subtitle: Bring fork controls into the redesign
+  description: Prompt editing and fork links from main work in the redesigned web
+    app and follow its approved look and navigation rules.
+  priority: 2
+  created_at: '2026-12-23'
+  depends_on:
+  - web-polish-012
+  - web-polish-013
+  - web-polish-014
+  references:
+  - agent-work/plans/web-polish-000.md
+  plan_file: agent-work/history/20261223_web-polish-015_merge_prompt_editing.md
+  completed_at: '2026-12-23'
 - id: web-nav-001
   status: pending
   title: Back loading race

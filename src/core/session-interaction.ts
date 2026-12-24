@@ -4,6 +4,7 @@ import { isObject } from "./atomic-json.js";
 import { sessionsStateDir } from "./paths.js";
 import { CONVERSATION_ROLES, conversationToken, validForkText, TOOL_LINES_MAX, type ConversationRead } from "./conversation.js";
 import { ACTION_DETAIL_MAX, ACTION_TOOL_MAX } from "./tool-action.js";
+import { PROMPT_LABEL_CHARS } from "./prompt.js";
 import { CAPTION_BYTES_MAX, IMAGE_BYTES_MAX, IMAGE_COUNT_MAX, IMAGE_MIME_TYPES, IMAGE_PIXELS_MAX, IMAGE_TOTAL_BYTES_MAX, IMAGE_REPLY_TYPE, imageDimensions, type ImageMimeType } from "./image-header.js";
 
 export { CAPTION_BYTES_MAX, IMAGE_BYTES_MAX, IMAGE_COUNT_MAX, IMAGE_MIME_TYPES, IMAGE_PIXELS_MAX, IMAGE_TOTAL_BYTES_MAX, IMAGE_REPLY_TYPE, imageDimensions, type ImageMimeType };
@@ -65,6 +66,11 @@ export interface SessionInteractionState { answerChannel?: "rpiv-events"; questi
   imageInput?: true;
   /** The agent's latest text to the user on the live branch, bounded; shown on the selected session only. */
   lastMessage?: string;
+  /**
+   * Your latest prompt on the live branch as one bounded line (`promptHeadline()`): typed words, `/skill` or `@file`
+   * names, never an expanded body. The web overview shows it; an older bridge never sets it.
+   */
+  lastPrompt?: string;
   /** Skills loaded in this Pi session that `/skill:<name>` runs; reply completion and workflow chips use them. */
   skills?: SessionSkill[] }
 /** Models the session can switch to; the list `models` returns, read when the page opens its panel. */
@@ -272,6 +278,7 @@ function validResult(request: InteractionRequest, value: unknown): value is Inte
     && (value.messageDelivery === undefined || value.messageDelivery === "idle" || value.messageDelivery === "busy")
     && (value.imageInput === undefined || value.imageInput === true)
     && (value.lastMessage === undefined || typeof value.lastMessage === "string" && [...value.lastMessage].length <= LAST_MESSAGE_CHARS + 1)
+    && (value.lastPrompt === undefined || typeof value.lastPrompt === "string" && [...value.lastPrompt].length <= PROMPT_LABEL_CHARS + 1)
     && (value.skills === undefined || Array.isArray(value.skills) && value.skills.length <= SKILL_LIST_MAX && value.skills.every(isSessionSkill));
   if (kind === "read") return typeof value.branchId === "string" && typeof value.revision === "string"
     && (value.before === undefined || typeof value.before === "string") && Array.isArray(value.items) && value.items.length <= 20

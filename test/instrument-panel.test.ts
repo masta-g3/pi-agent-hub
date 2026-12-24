@@ -709,7 +709,7 @@ test("the side pane orders the card's fields and windows the PLAN checklist arou
   assert.ok(!docked.some((line) => /earlier|more$/.test(line.trim())), docked.join("\n"));
 });
 
-test("the card's NOW shows only the live tool call; Details lists the finished calls, each with its age", () => {
+test("the card's NOW shows the live call and RECENT the three newest finished ones; Details lists only the rest", () => {
   const activityMission = { ...mission, workflow: { ...mission.workflow!, activity: { id: "build", label: "building the pane" } } };
   const fleetWith = [activityMission, critic, ...panelFleet];
   const card = cardText(render(fleetWith, { width: 130, height: 60, selectedId: "mission" }));
@@ -717,30 +717,76 @@ test("the card's NOW shows only the live tool call; Details lists the finished c
     "NOW  3s  bash  npm run typecheck",
   ]);
   assert.ok(!card.some((line) => line.includes("building the pane")), card.join("\n"));
-  // The default card keeps finished calls out, in the side pane and in the dock.
-  assert.ok(!card.some((line) => /LOG|layout\.ts|render-model\.ts/.test(line)), card.join("\n"));
-  const docked = dockLines(render(fleetWith, { width: 80, height: 40, selectedId: "mission" }));
-  assert.ok(!docked.some((line) => /LOG|layout\.ts/.test(line)), docked.join("\n"));
-  // `i` Details lists every finished call the heartbeat carries, under the live evidence.
+  // RECENT follows NOW, muted, with each call's age in the same column as NOW's.
+  const recent = field(card, "RECENT");
+  assert.equal(card.findIndex((line) => /^ *RECENT\b/.test(line)), card.findIndex((line) => /^ *NOW\b/.test(line)) + 1, card.join("\n"));
+  assert.deepEqual(recent.map((line) => line.trim().replace(/ {2,}/gu, "  ")), [
+    "RECENT  21s edit  src/tui/layout.ts",
+    "48s read  src/tui/render-model.ts",
+    "1m  bash  node --test dist/test/x.test.js",
+  ]);
+  assert.equal(new Set([...field(card, "NOW"), ...recent].map((line) => line.search(/bash|edit|read/))).size, 1, card.join("\n"));
+  const raw = render(fleetWith, { width: 130, height: 60, selectedId: "mission" }).lines.find((line) => stripAnsi(line).includes("src/tui/layout.ts"))!;
+  assert.ok(!raw.includes(tone("success")), "a finished call is never drawn in the live tone");
+  assert.ok(!card.some((line) => /heartbeat\.ts|^ *LOG\b/.test(line)), card.join("\n"));
+  // `i` Details lists only the finished calls the card leaves out, so each call is in one place.
   const details = cardText(render(fleetWith, { width: 130, height: 60, selectedId: "mission", workspaceEvidenceVisible: true }));
   // Details adds to the card: it does not repeat the stepper, the count or DOING the card already shows.
   for (const once of [/✓ 1 {2}◉ 2/, /8\/17/]) assert.equal(details.filter((line) => once.test(line)).length, 1, `${once}\n${details.join("\n")}`);
   // DOING and its own row in the list: the task text shows twice, not a third time.
   assert.equal(details.filter((line) => /Render the detail pane beside the roster$/.test(line)).length, 2, details.join("\n"));
   assert.ok(details.findIndex((line) => /^ *LOG\b/.test(line)) > details.findIndex((line) => line.includes("LIVE DETAILS")), details.join("\n"));
-  assert.deepEqual(field(details, "LOG").map((line) => line.trim().replace(/ {2,}/gu, "  ")), [
-    "LOG  21s edit  src/tui/layout.ts",
-    "48s read  src/tui/render-model.ts",
-    "1m  bash  node --test dist/test/x.test.js",
-    "2m  edit  src/core/heartbeat.ts",
-  ]);
-  // Ages share one column, so tool names line up under each other.
-  const tools = field(details, "LOG").map((line) => line.search(/bash|edit|read/));
-  assert.equal(new Set(tools).size, 1, details.join("\n"));
-  assert.ok(!cardText(render([{ ...mission, activity: undefined }, ...panelFleet], { width: 130, height: 60, selectedId: "mission", workspaceEvidenceVisible: true })).some((line) => /^ *LOG\b/.test(line)));
-  // A session that is not running shows no live call.
+  assert.deepEqual(field(details, "LOG").map((line) => line.trim().replace(/ {2,}/gu, "  ")), ["LOG  2m  edit  src/core/heartbeat.ts"]);
+  for (const call of ["layout.ts", "render-model.ts", "x.test.js", "heartbeat.ts"]) assert.equal(details.filter((line) => line.includes(call)).length, 1, `${call}\n${details.join("\n")}`);
+  assert.ok(!cardText(render([{ ...mission, activity: undefined }, ...panelFleet], { width: 130, height: 60, selectedId: "mission", workspaceEvidenceVisible: true })).some((line) => /^ *(LOG|RECENT)\b/.test(line)));
+  // Below 100 columns the docked strip is already full: RECENT takes no row from it, and closed Details shows no call.
+  const docked = dockLines(render(fleetWith, { width: 80, height: 60, selectedId: "mission" }));
+  assert.ok(!docked.some((line) => /RECENT|layout\.ts/.test(line)), docked.join("\n"));
+  // Open Details grows the dock: RECENT shows when it fits, and each call is in one place.
+  const dockDetails = dockLines(render(fleetWith, { width: 80, height: 60, selectedId: "mission", workspaceEvidenceVisible: true })).map((line) => line.replace(/^▌/u, " "));
+  assert.equal(field(dockDetails, "RECENT").length, 3, dockDetails.join("\n"));
+  for (const call of ["layout.ts", "render-model.ts", "x.test.js", "heartbeat.ts"]) assert.equal(dockDetails.filter((line) => line.includes(call)).length, 1, `${call}\n${dockDetails.join("\n")}`);
+  for (const height of [24, 30, 36, 44]) {
+    const pane = cardText(render(fleetWith, { width: 130, height, selectedId: "mission" }));
+    const without = cardText(render([{ ...activityMission, activity: { current: activityMission.activity!.current } }, critic, ...panelFleet], { width: 130, height, selectedId: "mission" }));
+    // Every row the card shows without finished calls is still there with them.
+    for (const line of without.filter((line) => !/Enter Open in Pi/.test(line))) assert.ok(pane.includes(line), `${height}: ${line}\n${pane.join("\n")}`);
+  }
+  // A request leads: RECENT waits in Details, as on the web.
+  const asking = { ...mission, status: "waiting" as const, context: { ...mission.context!, attention: { kind: "question" as const, requestId: "q", text: "Seven rows?" } } };
+  const asked = cardText(render([asking, critic, ...panelFleet], { width: 130, height: 60, selectedId: "mission" }));
+  assert.ok(!asked.some((line) => /^ *RECENT\b/.test(line)), asked.join("\n"));
+  // After the turn the finished calls stay, with their ages; a session that is not running shows no live call.
   const idle = cardText(render([{ ...mission, status: "idle" }, ...panelFleet], { width: 130, height: 60 }));
   assert.ok(!idle.some((line) => line.includes("npm run typecheck")), idle.join("\n"));
+  assert.equal(field(idle, "RECENT").length, 3, idle.join("\n"));
+});
+
+test("a resting card puts RECENT after SAID, and RECENT never takes a row from SAID, with Details open or closed", () => {
+  const resting = { ...mission, status: "idle" as const, activity: { recent: mission.activity!.recent } };
+  for (const details of [false, true]) {
+    const card = cardText(render([resting, ...panelFleet], { width: 130, height: 60, selectedId: "mission", selectedMessage: said, workspaceEvidenceVisible: details }));
+    const saidAt = card.findIndex((line) => /SAID/.test(line));
+    const recentAt = card.findIndex((line) => /^ *RECENT\b/.test(line));
+    assert.ok(saidAt > 0 && recentAt > saidAt, card.join("\n"));
+  }
+  for (const [width, height] of [[100, 16], [130, 16], [150, 16], [210, 16]]) for (const details of [false, true]) {
+    const sessions = [{ ...resting, status: "running" as const, activity: mission.activity }, critic, ...panelFleet];
+    const withCalls = cardText(render(sessions, { width, height, selectedId: "mission", selectedMessage: longSaid, workspaceEvidenceVisible: details }));
+    const withoutCalls = cardText(render([{ ...sessions[0]!, activity: { current: mission.activity!.current } }, ...sessions.slice(1)], { width, height, selectedId: "mission", selectedMessage: longSaid, workspaceEvidenceVisible: details }));
+    const saidLines = (card: string[]) => card.filter((line) => /Line \d+ of the agent message/.test(line)).length;
+    assert.equal(saidLines(withCalls), saidLines(withoutCalls), `${width}x${height} details=${details}\n${withCalls.join("\n")}`);
+  }
+  // A blank row sets RECENT apart from a short message: the card counts it, so RECENT never makes the card scroll,
+  // and with Details open every call is in RECENT or LOG.
+  const lean = session("lean", { status: "idle", activity: resting.activity });
+  const calls = ["layout.ts", "render-model.ts", "x.test.js", "heartbeat.ts"];
+  for (const height of [8, 9, 10, 11, 12]) {
+    const at = (offset: number, details = false) => cardText(render([lean, ...panelFleet], { width: 130, height, selectedId: "lean", selectedMessage: said, workspaceEvidenceVisible: details, cardScrollOffset: offset }));
+    assert.deepEqual(at(99), at(0), `${height}\n${at(0).join("\n")}`);
+    const seen = Array.from({ length: 20 }, (_, offset) => at(offset, true)).flat();
+    for (const call of calls) assert.ok(seen.some((line) => line.includes(call)), `${height}: ${call}\n${seen.join("\n")}`);
+  }
 });
 
 test("SAID renders the selected session's latest message as markdown and caps it", () => {

@@ -92,7 +92,7 @@ Pins and follow view are opt-in. `P` keeps a live session beside the list, and `
 
 ![The pi-hub web app on a desktop and a phone](assets/pi-agent-hub-web.png)
 
-*Desktop at 1280 points with the open session beside the list, and a phone at 390 points answering a question on the list.*
+*Desktop at 1280 points with the open session beside the list, and a phone at 390 points showing the Inbox with a question to answer.*
 
 The server listens on `127.0.0.1` only. Publish it to your devices with Tailscale Serve. See [Web app](docs/WEB.md) for the page and [Web app setup](docs/CONFIG.md#web-app) for publishing and notifications.
 

@@ -8,7 +8,7 @@ import { deleteManagedSession } from "../app/delete-session.js";
 import { renameManagedSession } from "../app/session-commands.js";
 import { addManagedSession, createHistoricalFork, forkManagedSession, restartManagedSession, restartManagedSessionFresh, SESSION_CHANGED, SESSION_STARTING, SessionTargetChanged, type ExpectedSession } from "../app/session-lifecycle.js";
 import { isErrno } from "../core/atomic-json.js";
-import { effectiveDashboardShortcuts } from "../core/config.js";
+import { effectiveDashboardShortcuts, effectiveStallMinutes } from "../core/config.js";
 import { CLI_COMMAND } from "../core/names.js";
 import { historicalForkSource, loadRegistry } from "../core/registry.js";
 import { sameInteractionTarget } from "../core/session-interaction.js";
@@ -40,6 +40,7 @@ export async function runWeb(options: { port?: number } = {}): Promise<void> {
   await controller.refresh();
 
   const shortcuts = await effectiveDashboardShortcuts();
+  const stallMinutes = await effectiveStallMinutes();
   let historyCwds = rankedRepoCwds((await loadRepoHistory()).repos);
   /**
    * The dashboard's known repositories, without any Hub-owned worktree, so the phone starts sessions only in source repos.
@@ -80,6 +81,7 @@ export async function runWeb(options: { port?: number } = {}): Promise<void> {
     setModel: setSessionModel,
     touch: (id) => mutate(() => controller.touchSession(id)),
     shortcuts,
+    stallMinutes,
     runShortcut: runSessionShortcut,
     ...writes,
     newSession: {
