@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import test from "node:test";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { runningForkSdk, stageHistoricalFork, supportsHistoricalFork } from "../src/extension/historical-fork.js";
 
 const sdk: typeof import("@earendil-works/pi-coding-agent") = await import(process.env.PI_HUB_TEST_SDK ?? "@earendil-works/pi-coding-agent");
@@ -13,6 +14,17 @@ test("the runtime check uses the SDK owning the live manager, not Hub's local pe
   assert.equal(runtime?.SessionManager, sdk.SessionManager);
   assert.equal(runtime?.VERSION, sdk.VERSION);
   assert.equal(await runningForkSdk({}, process.argv[1]), undefined);
+});
+
+test("the runtime check finds the build behind the installed pi command and Pi's modular CLI", async () => {
+  const root = join(dirname(fileURLToPath(process.env.PI_HUB_TEST_SDK ? pathToFileURL(process.env.PI_HUB_TEST_SDK).href : import.meta.resolve("@earendil-works/pi-coding-agent"))), "..");
+  const { bin } = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
+  // Each build has its own SessionManager class, so finding the other one is not enough.
+  for (const cli of [bin.pi, "dist/cli.js"]) {
+    const entry = join(root, cli);
+    const build: typeof sdk = await import(pathToFileURL(join(dirname(entry), "index.js")).href);
+    assert.equal((await runningForkSdk(build.SessionManager.inMemory(), entry))?.SessionManager, build.SessionManager, cli);
+  }
 });
 
 test("historical editing needs Pi's preflight navigation protection", () => {
