@@ -31,6 +31,7 @@ Use this section while developing. Move entries into a versioned section before 
 - Add `X` to close the selected session's idle subagents (waiting, idle, error or stopped); **Close idle subagents (all sessions)** in `:` does the same across the fleet. Running and starting subagents keep going.
 - `pi-hub doctor` reports registry health, the registry lock, rows with no tmux session, and leftover state files, as counts, and exits non-zero on an unreadable registry. It does not repair, unlock, or remove anything.
 - Add a README section and image for the web app, and re-render the dashboard image and daily-loop GIF from the current renderer.
+- Choose the theme in the web app with **Theme…** (`t`): it previews on that page only, then saves the dashboard's setting, also for Pi and its sessions.
 - Add **Changed files** to `:` and to the web app: the files changed in a session's repositories with line counts and diffs, for a Hub worktree since its base branch. Diffs now use the Pi theme's added and removed colors, also in diff blocks in web messages.
 
 ### Changed

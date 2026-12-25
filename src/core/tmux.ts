@@ -319,19 +319,19 @@ type TmuxStatusOption = readonly [key: string, value: string];
 function statusBarArgs(options: {
   name: string;
   chrome: TmuxChrome;
-  visible?: boolean;
+  visible?: boolean | "keep";
   sideOptions: readonly TmuxStatusOption[];
 }): string[] {
   const setOption = (key: string, value: string): string[] => [";", "set-option", "-t", options.name, key, value];
   return [
-    "set-option", "-t", options.name, "status", options.visible === false ? "off" : "on",
+    ...options.visible === "keep" ? [] : setOption("status", options.visible === false ? "off" : "on"),
     ...setOption("status-style", options.chrome.statusStyle),
     ...options.sideOptions.flatMap(([key, value]) => setOption(key, value)),
     ...setOption("window-status-style", options.chrome.windowStatusStyle),
     ...setOption("window-status-current-style", options.chrome.windowStatusCurrentStyle),
     ...setOption("window-status-format", " #I:#W#F "),
     ...setOption("window-status-current-format", " #I:#W#F "),
-  ];
+  ].slice(1);
 }
 
 export async function configureManagedSessionStatusBar(options: {
@@ -339,7 +339,8 @@ export async function configureManagedSessionStatusBar(options: {
   title: string;
   cwd: string;
   theme?: ChromeThemeTokens;
-  visible?: boolean;
+  /** `keep` leaves the bar shown or hidden as it is, for a caller that does not know the dashboard's pins. */
+  visible?: boolean | "keep";
 }, exec: TmuxExec = realTmuxExec): Promise<void> {
   const chrome = tmuxChromeFromTheme(options.theme);
   // tmux condition branches use commas, so the attention branch must not contain any.

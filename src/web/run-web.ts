@@ -82,6 +82,16 @@ export async function runWeb(options: { port?: number } = {}): Promise<void> {
     newSession: webNewSession({ controller, mutate: (action) => mutate(action), historyCwds }),
     usage: () => controller.snapshot().usage,
     theme: theme.current,
+    themes: {
+      choices: theme.choices,
+      preview: theme.preview,
+      async save(setting, syncPi) {
+        const note = await theme.save(setting, syncPi, controller.snapshot().registry.sessions);
+        // Every open page changes now, not at the next refresh.
+        web.publish();
+        return note;
+      },
+    },
     instanceId,
     push,
   });

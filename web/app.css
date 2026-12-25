@@ -890,6 +890,26 @@ dialog[open]:has(> .changes) { display: flex; flex-direction: column; overflow: 
 }
 @media (hover: hover) and (pointer: fine) { .change:hover { background: linear-gradient(var(--hover), var(--hover)), var(--paper); } }
 
+/* Theme: a preview shows on the page behind, so nothing dims it and the sheet leaves room to see it. */
+dialog[open]:has(> .theme-picker) { display: flex; flex-direction: column; height: 56dvh; overflow: hidden; }
+dialog:has(> .theme-picker)::backdrop { background: none; }
+.theme-picker { flex: 1; min-height: 0; gap: var(--s2); }
+.theme-picker > * { flex: none; }
+.theme-picker > .theme-body { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; margin-inline: -3px; padding: 3px; }
+.theme-picker .option { padding-block: var(--s2); }
+.theme-body .option > span { flex: 1; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0 var(--s3); }
+.theme-body .option-desc { margin: 0; }
+/* The theme's own surface under its own accent and states. */
+.theme-marks { display: inline-flex; gap: var(--s1); padding: var(--s1) var(--s2); border: var(--hairline) solid var(--edge); border-radius: var(--r-key); }
+.theme-marks i { width: var(--s2); height: var(--s2); border-radius: 2px; }
+.theme-sides { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: var(--s2) var(--s4); padding: 0 var(--s3) var(--s2) calc(var(--s3) * 2 + 18px); }
+.theme-side { display: flex; align-items: center; gap: var(--s2); }
+.theme-side select { font-family: inherit; }
+.theme-side span { flex: none; min-width: 5ch; color: var(--muted); font-size: var(--t-sm); }
+.theme-foot { display: flex; flex-direction: column; gap: var(--s2); }
+.theme-foot .receipt:empty { display: none; }
+@media (min-width: 700px) { dialog[open]:has(> .theme-picker) { width: 420px; height: min(640px, 70dvh); margin: auto var(--s5) var(--s5) auto; } }
+
 /* Help: grouped like the dashboard's, keys right-aligned. */
 .help section, .keys { display: flex; flex-direction: column; gap: var(--s2); }
 .help h3 { color: var(--ink); font-size: var(--t-md); }

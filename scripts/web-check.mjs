@@ -61,7 +61,7 @@ const { DELIVERY_UNCONFIRMED } = await import(pathToFileURL(join(repo, "dist/src
 const { ORCHESTRATION_RUN_ENTRY } = await import(pathToFileURL(join(repo, "dist/test/fixtures/orchestration.js")).href);
 const { applySessionUndo } = await import(pathToFileURL(join(repo, "dist/src/core/session-undo.js")).href);
 const { nerd, nerdIcons, webIcons } = await import(pathToFileURL(join(repo, "dist/src/core/glyph-sets.js")).href);
-const { webTheme, webThemeSheet } = await import(pathToFileURL(join(repo, "dist/src/web/theme.js")).href);
+const { themeMarks, webTheme, webThemeSheet } = await import(pathToFileURL(join(repo, "dist/src/web/theme.js")).href);
 const { createPushSender } = await import(pathToFileURL(join(repo, "dist/src/web/push.js")).href);
 
 // ---- in-memory fleet ----
@@ -341,6 +341,21 @@ web = createWebServer({
   },
   usage: () => world.usage,
   theme: () => world.theme ?? { css: "", key: "none" },
+  // The picker over the fixture themes; `world.saved` is the setting both surfaces share.
+  themes: {
+    async choices() {
+      return { themes: Object.entries(PI_THEMES()).map(([name, source]) => ({ name, ...(source ? { marks: themeMarks(webTheme(source)) } : {}) })), pair: { lightTheme: "pi-light", darkTheme: "pi-dark" }, ...(world.saved ?? { setting: "pi-dark", syncPi: true }) };
+    },
+    async preview(setting) { world.calls.push(`preview:${setting}`); return piSheet(setting); },
+    async save(setting, syncPi) {
+      world.calls.push(`theme:${setting}:${syncPi}`);
+      if (world.hold === null) await held();
+      failing();
+      world.saved = { setting, syncPi };
+      change(() => { world.theme = piSheet(setting); });
+      return world.themeNote;
+    },
+  },
   push: {
     publicKey: () => pushSender.publicKey(),
     async subscribe(subscription, mode) { if (world.pushFail) throw new Error(world.pushFail); await pushSender.subscribe(subscription, mode); },
@@ -10944,6 +10959,13 @@ const PI_LIGHT = {
   export: { pageBg: "#FAFBEF", cardBg: "#F1F4DE" },
 };
 const PI_INDIGO = { ...PI_DARK, vars: { ...PI_DARK.vars, panel: "#18243a", panelAlt: "#22304a", accent: "#79B9E6" }, export: { pageBg: "#121C2A", cardBg: "#18243A" } };
+/** The picker's themes: Pi's built-ins, which have no web palette, and the three above. */
+function PI_THEMES() { return { dark: undefined, light: undefined, "pi-dark": PI_DARK, "pi-light": PI_LIGHT, "pi-indigo": PI_INDIGO }; }
+function piSheet(setting) {
+  const palette = (name) => PI_THEMES()[name] && webTheme(PI_THEMES()[name]);
+  const [light, dark] = setting.split("/");
+  return dark ? webThemeSheet({ light: palette(light), dark: palette(dark) }) : webThemeSheet({ fixed: palette(light) });
+}
 const rgbText = (hex) => `rgb(${[1, 3, 5].map((at) => Number.parseInt(hex.slice(at, at + 2), 16)).join(", ")})`;
 const themeColor = (page) => page.locator('meta[name="theme-color"]').evaluateAll((metas) => metas.map((meta) => meta.content));
 const pageColors = async (page) => [await resolved(page, "--page"), await resolved(page, "--accent"), await page.locator(".band").first().evaluate((el) => getComputedStyle(el).backgroundColor)];
@@ -11092,6 +11114,287 @@ check("theme: /theme.css is a same-origin stylesheet that is never cached, and t
   assert.match(await html.text(), /<link rel="stylesheet" href="\/app\.css">\n<link rel="stylesheet" href="\/theme\.css" data-theme>/u);
 });
 
+/** What `pageColors()` reads under a theme: the list's band sits on the rail, page in a light theme and band in a dark one. */
+const piLook = (source) => { const { scheme, tokens } = webTheme(source); return [tokens["--page"], tokens["--accent"], tokens[scheme === "dark" ? "--band" : "--page"]].map(rgbText); };
+const DARK_LOOK = piLook(PI_DARK);
+const INDIGO_LOOK = piLook(PI_INDIGO);
+const themeSheet = (page) => page.getByRole("dialog", { name: "Theme" });
+const looks = (page, colors, why) => assertSoon(async () => assert.deepEqual(await pageColors(page), colors, why));
+const themeWrites = () => world.calls.filter((call) => call.startsWith("theme:"));
+/** The picker over a fleet, with `pi-dark` saved, opened from the bell. */
+async function openThemes(page) {
+  world.theme ??= piSheet("pi-dark");
+  await open(page);
+  await page.locator(".list .row").first().waitFor();
+  await page.getByRole("button", { name: "Notifications" }).click();
+  await page.locator("dialog").getByRole("button", { name: "Theme…" }).click();
+  await themeSheet(page).getByRole("radio", { name: "pi-dark" }).waitFor();
+}
+
+check("theme picker: a row previews on this page only, and Cancel, Esc, Back, a tap outside and another sheet restore the saved theme", async (page) => {
+  reset([session("a", { status: "running" })]);
+  world.theme = piSheet("pi-dark");
+  await withPage(page, { viewport: VIEWPORT, hasTouch: true }, async (other) => {
+    await open(other);
+    await other.locator(".list .row").first().waitFor();
+    const ways = [
+      () => themeSheet(page).getByRole("button", { name: "Cancel" }).click(),
+      () => page.keyboard.press("Escape"),
+      () => page.goBack(),
+      () => page.mouse.click(195, 100),
+      () => page.keyboard.press(`${process.platform === "darwin" ? "Meta" : "Control"}+k`),
+    ];
+    for (const [index, leave] of ways.entries()) {
+      await openThemes(page);
+      assert.equal(await themeSheet(page).getByRole("radio", { name: "pi-dark" }).isChecked(), true);
+      await themeSheet(page).getByRole("radio", { name: "pi-indigo" }).check();
+      await looks(page, INDIGO_LOOK, `previewed ${index}`);
+      assert.deepEqual(await themeColor(page), ["#18243a"]);
+      assert.equal(await resolved(page, "--diff-del"), rgbText(webTheme(PI_INDIGO).tokens["--diff-del"]), "diff lines preview too");
+      // A built-in has no web palette: the preview is the page's own.
+      await themeSheet(page).getByRole("radio", { name: /^light/u }).check();
+      await assertSoon(async () => assert.notEqual((await pageColors(page))[1], INDIGO_LOOK[1]));
+      assert.notEqual((await pageColors(page))[0], DARK_LOOK[0]);
+      await themeSheet(page).getByRole("radio", { name: "pi-indigo" }).check();
+      await looks(page, INDIGO_LOOK);
+      await leave();
+      await looks(page, DARK_LOOK, `restored ${index}`);
+      assert.deepEqual(await themeColor(page), ["#1e2a1a"]);
+      assert.equal(await page.locator('link[href*="theme-preview"]').count(), 0);
+    }
+    assert.deepEqual(await pageColors(other), DARK_LOOK, "another device never changes");
+  });
+  assert.deepEqual(themeWrites(), []);
+});
+
+check("theme picker: Use theme saves the choice with the sync choice, for every page, and the look never flashes back", async (page) => {
+  reset([session("a", { status: "running" })]);
+  await openThemes(page);
+  await withPage(page, { viewport: VIEWPORT, hasTouch: true }, async (other) => {
+    await open(other);
+    await looks(other, DARK_LOOK);
+    await themeSheet(page).getByRole("radio", { name: "pi-indigo" }).check();
+    await looks(page, INDIGO_LOOK);
+    await themeSheet(page).getByRole("checkbox", { name: "Same theme in Pi and all sessions" }).uncheck();
+    // The saved sheet arrives late: the preview stands in for it.
+    const late = [];
+    await page.route(/\/theme\.css\?v=/u, (route) => { late.push(route); });
+    await themeSheet(page).getByRole("button", { name: "Use theme" }).click();
+    await page.getByText("Theme saved").waitFor();
+    assert.equal(await themeSheet(page).count(), 0);
+    await assertSoon(() => assert.ok(late.length));
+    assert.deepEqual(await pageColors(page), INDIGO_LOOK, "while the saved sheet loads");
+    for (const route of late) await route.continue();
+    await page.unroute(/\/theme\.css\?v=/u);
+    await assertSoon(async () => assert.equal(await page.locator('link[href*="theme-preview"]').count(), 0));
+    assert.deepEqual(await pageColors(page), INDIGO_LOOK);
+    await looks(other, INDIGO_LOOK, "the other device follows");
+  });
+  assert.deepEqual(themeWrites(), ["theme:pi-indigo:false"]);
+  // Opened again it shows what is saved; a note on a saved theme is told.
+  world.themeNote = "running sessions keep their theme: disk full";
+  await page.getByRole("button", { name: "Notifications" }).click();
+  await page.locator("dialog").getByRole("button", { name: "Theme…" }).click();
+  assert.equal(await themeSheet(page).getByRole("radio", { name: "pi-indigo" }).isChecked(), true);
+  assert.equal(await themeSheet(page).getByRole("checkbox", { name: "Same theme in Pi and all sessions" }).isChecked(), false);
+  await themeSheet(page).getByRole("radio", { name: "pi-light" }).check();
+  await looks(page, piLook(PI_LIGHT));
+  // Another device saves a newer theme before this one's sheet lands: the preview gives way to it.
+  const overtaken = [];
+  await page.route(/\/theme\.css\?v=/u, (route) => { overtaken.push(route); });
+  await themeSheet(page).getByRole("button", { name: "Use theme" }).click();
+  await page.getByText("Theme saved · running sessions keep their theme: disk full").waitFor();
+  await assertSoon(() => assert.ok(overtaken.length));
+  change(() => { world.theme = piSheet("pi-dark"); });
+  await assertSoon(() => assert.ok(overtaken.length > 1));
+  for (const route of overtaken) await route.continue().catch(() => {});
+  await page.unroute(/\/theme\.css\?v=/u);
+  await looks(page, DARK_LOOK, "the newer theme shows");
+  assert.equal(await page.locator('link[href*="theme-preview"]').count(), 0);
+});
+
+check("theme picker: a saved sheet that is refused or fails never leaves the preview behind", async (page) => {
+  reset([session("a", { status: "running" })]);
+  await openThemes(page);
+  await themeSheet(page).getByRole("radio", { name: "pi-indigo" }).check();
+  await looks(page, INDIGO_LOOK);
+  // Another device's newer theme is on this page before the save's own answer arrives.
+  let answer;
+  await page.route("**/api/theme", async (route) => { const response = await route.fetch(); answer = () => route.fulfill({ response }); });
+  await themeSheet(page).getByRole("button", { name: "Use theme" }).click();
+  await assertSoon(() => assert.ok(answer));
+  change(() => { world.theme = piSheet("pi-light"); });
+  await assertSoon(async () => assert.equal(await page.locator("link[data-theme]").getAttribute("href"), `/theme.css?v=${world.theme.key}`));
+  await answer();
+  await page.getByText("Theme saved").waitFor();
+  await looks(page, piLook(PI_LIGHT), "the newer theme shows");
+  assert.equal(await page.locator('link[href*="theme-preview"]').count(), 0);
+});
+
+check("theme picker: a late second read of the choices never redraws a picker in use, and an offline preview says so", async (page) => {
+  reset([session("a", { status: "running" })]);
+  world.theme = piSheet("pi-dark");
+  await open(page);
+  await page.locator(".list .row").first().waitFor();
+  const reads = [];
+  await page.route("**/api/themes", (route) => { reads.push(route); });
+  const start = async () => { await page.getByRole("button", { name: "Notifications" }).click(); await page.locator("dialog").getByRole("button", { name: "Theme…" }).click(); };
+  await start();
+  await assertSoon(() => assert.equal(reads.length, 1));
+  await page.keyboard.press("Escape");
+  await start();
+  await assertSoon(() => assert.equal(reads.length, 2));
+  await reads[1].continue();
+  await themeSheet(page).getByRole("radio", { name: "pi-indigo" }).check();
+  await reads[0].continue();
+  await page.waitForTimeout(200);
+  assert.equal(await themeSheet(page).getByRole("radio", { name: "pi-indigo" }).isChecked(), true);
+  await looks(page, INDIGO_LOOK);
+  await page.context().setOffline(true);
+  await themeSheet(page).getByRole("radio", { name: "pi-light" }).check();
+  await themeSheet(page).getByText(/^This theme could not be shown/u).waitFor();
+  await themeSheet(page).getByRole("button", { name: "Use theme" }).click();
+  await themeSheet(page).getByText(/^Not confirmed/u).waitFor();
+  // Back to the saved theme with no connection: its sheet never left the page.
+  await themeSheet(page).getByRole("button", { name: "Cancel" }).click();
+  await looks(page, DARK_LOOK);
+  await page.context().setOffline(false);
+  assert.deepEqual(themeWrites(), []);
+});
+
+check("theme picker: t is text in a reply and starts a typed answer in the answer form", async (page) => {
+  reset([session("ask", { status: "waiting", ...attention("question", "r1", "Which layout?") })]);
+  world.pending.set("ask", [QUESTION]);
+  await desktop(page, async (wide) => {
+    await openSession(wide, "ask");
+    await wide.locator(".qform [type=radio]").first().focus();
+    await wide.keyboard.press("t");
+    await assertSoon(async () => assert.equal(await wide.evaluate(() => document.activeElement.matches("textarea, input[type=text]") && Boolean(document.activeElement.closest("[data-answer]"))), true));
+    await wide.keyboard.type("text");
+    assert.equal(await wide.evaluate(() => document.activeElement.value), "text");
+    change(() => { world.pending.clear(); world.sessions = [session("a")]; });
+    await openSession(wide, "a");
+    await reply(wide).focus();
+    await wide.keyboard.type("that");
+    assert.equal(await reply(wide).inputValue(), "that");
+    assert.equal(await themeSheet(wide).count(), 0);
+    await wide.keyboard.press("Escape");
+    await wide.keyboard.press("t");
+    await themeSheet(wide).getByRole("radio", { name: "pi-dark" }).waitFor();
+  });
+});
+
+check("theme picker: Automatic takes a light and a dark theme, and each device shows its own side", async (page) => {
+  reset([session("a", { status: "running" })]);
+  await page.emulateMedia({ colorScheme: "dark" });
+  await openThemes(page);
+  const picker = themeSheet(page);
+  await picker.getByLabel("Dark theme").selectOption("pi-indigo");
+  assert.equal(await picker.getByRole("radio", { name: /^Automatic/u }).isChecked(), true, "choosing a side chooses Automatic");
+  await looks(page, INDIGO_LOOK);
+  await picker.getByLabel("Light theme").selectOption("pi-dark");
+  await page.emulateMedia({ colorScheme: "light" });
+  await looks(page, DARK_LOOK);
+  // The pair stays while a fixed theme is looked at.
+  await picker.getByRole("radio", { name: "pi-light" }).check();
+  await picker.getByRole("radio", { name: /^Automatic/u }).check();
+  await picker.getByRole("button", { name: "Use theme" }).click();
+  await page.getByText("Theme saved").waitFor();
+  assert.deepEqual(themeWrites(), ["theme:pi-dark/pi-indigo:true"]);
+});
+
+check("theme picker: a failed save says why, keeps the choice, and changes no other page", async (page) => {
+  reset([session("a", { status: "running" })]);
+  await openThemes(page);
+  await themeSheet(page).getByRole("radio", { name: "pi-indigo" }).check();
+  world.actionError = "global settings: disk full";
+  await themeSheet(page).getByRole("button", { name: "Use theme" }).click();
+  await themeSheet(page).getByText("Not saved · global settings: disk full").waitFor();
+  assert.equal(await themeSheet(page).getByRole("radio", { name: "pi-indigo" }).isChecked(), true);
+  await themeSheet(page).getByRole("button", { name: "Cancel" }).click();
+  await looks(page, DARK_LOOK);
+  // The answer to a picker already closed still arrives.
+  await openThemes(page);
+  world.hold = null;
+  await themeSheet(page).getByRole("radio", { name: "pi-indigo" }).check();
+  await themeSheet(page).getByRole("button", { name: "Use theme" }).click();
+  await assertSoon(() => assert.ok(world.hold));
+  // While it saves the choice cannot change, by finger or key; Esc still leaves.
+  await themeSheet(page).getByText("Saving…").waitFor();
+  await themeSheet(page).getByRole("radio", { name: "pi-light", includeHidden: true }).click({ force: true });
+  await page.keyboard.press("ArrowUp");
+  await page.waitForTimeout(200);
+  assert.deepEqual(await pageColors(page), INDIGO_LOOK);
+  await page.keyboard.press("Escape");
+  await looks(page, DARK_LOOK);
+  world.hold();
+  await page.getByText("Theme: Not saved · global settings: disk full").waitFor();
+});
+
+check("theme picker: a theme saved elsewhere moves an untouched picker, never a preview, and Cancel then leads to it", async (page) => {
+  reset([session("a", { status: "running" })]);
+  await openThemes(page);
+  const elsewhere = (setting) => change(() => { world.saved = { setting, syncPi: true }; world.theme = piSheet(setting); });
+  elsewhere("pi-light");
+  await assertSoon(async () => assert.equal(await themeSheet(page).getByRole("radio", { name: "pi-light" }).isChecked(), true));
+  await themeSheet(page).getByRole("radio", { name: "pi-indigo" }).check();
+  await looks(page, INDIGO_LOOK);
+  elsewhere("pi-dark");
+  await assertSoon(async () => assert.equal(await page.locator('link[data-theme]').getAttribute("href"), `/theme.css?v=${world.theme.key}`));
+  await page.waitForTimeout(200);
+  assert.deepEqual(await pageColors(page), INDIGO_LOOK, "the preview stays");
+  assert.equal(await themeSheet(page).getByRole("radio", { name: "pi-indigo" }).isChecked(), true);
+  await themeSheet(page).getByRole("button", { name: "Cancel" }).click();
+  await looks(page, DARK_LOOK);
+});
+
+check("theme picker: on desktop it opens with t and from All actions, arrows preview and Enter saves; the page beside it is not dimmed", async (page) => {
+  reset([session("a", { status: "running" })]);
+  world.theme = piSheet("pi-dark");
+  await desktop(page, async (wide) => {
+    await open(wide);
+    await wide.locator(".list .row").first().waitFor();
+    await wide.keyboard.press("t");
+    const picker = themeSheet(wide);
+    await picker.getByRole("radio", { name: "pi-dark" }).waitFor();
+    await wide.keyboard.press("Escape");
+    await picker.waitFor({ state: "hidden" });
+    await wide.keyboard.press(":");
+    await palItem(wide, /^Theme…/u).click();
+    await assertSoon(async () => assert.equal(await picker.getByRole("radio", { name: "pi-dark" }).evaluate((el) => el === document.activeElement), true));
+    await wide.keyboard.press("ArrowDown");
+    await wide.keyboard.press("ArrowDown");
+    await looks(wide, INDIGO_LOOK);
+    assert.equal(await wide.locator("dialog").evaluate((el) => getComputedStyle(el, "::backdrop").backgroundColor), "rgba(0, 0, 0, 0)");
+    await wide.keyboard.press("Enter");
+    await wide.getByText("Theme saved").waitFor();
+    await picker.waitFor({ state: "hidden" });
+  });
+  assert.deepEqual(themeWrites(), ["theme:pi-indigo:true"]);
+});
+
+check("theme picker: a phone keeps a third of the page in view, every control is 44px, and a theme without web colours says so", async (page) => {
+  reset([session("a", { status: "running" })]);
+  await openThemes(page);
+  const picker = themeSheet(page);
+  await page.waitForTimeout(300);
+  assert.ok((await picker.boundingBox()).y > VIEWPORT.height / 3);
+  const small = await picker.locator("button, .option, select").evaluateAll((all) => all.map((el) => [el.textContent.slice(0, 20), Math.round(el.getBoundingClientRect().height)]).filter(([, height]) => height < 44));
+  assert.deepEqual(small, []);
+  assert.equal(await picker.getByText("The web keeps its own colours").count(), 2, "Pi's two built-ins");
+  assert.equal(await picker.locator(".theme-marks").count(), 3);
+  const wide = await picker.evaluate((el) => el.scrollWidth - el.clientWidth);
+  assert.ok(wide <= 0, `no sideways scroll: ${wide}`);
+  // A saved theme that is gone is named, and nothing can be saved before a choice.
+  await picker.getByRole("button", { name: "Cancel" }).click();
+  world.saved = { setting: "gone", syncPi: true };
+  await openThemes(page);
+  await picker.getByText("gone is not installed").waitFor();
+  assert.equal(await picker.getByRole("button", { name: "Use theme" }).isDisabled(), true);
+  await picker.getByRole("radio", { name: "pi-light" }).check();
+  assert.equal(await picker.getByRole("button", { name: "Use theme" }).isDisabled(), false);
+});
+
 // `SHOTS=<dir> node scripts/web-check.mjs "theme screenshots"`: every screen under a dark and a light Pi theme, and the
 // list under the page's own palette.
 check("theme screenshots", async (page) => {
@@ -11117,6 +11420,7 @@ check("theme screenshots", async (page) => {
     ["usage", desk, "/#/usage", BOARD_FLEET, async (p) => { await usage(p).locator(".usage-bars").waitFor(); }],
     ["new", VIEWPORT, "/", MOCK_LIST, async (p) => { await p.getByRole("button", { name: "New session" }).click(); await p.getByRole("radio", { name: /beta/u }).check(); }],
     ["help", VIEWPORT, "/", MOCK_LIST, async (p) => { await p.getByRole("button", { name: "Notifications" }).click(); await p.locator("dialog").getByRole("button", { name: "Help" }).click(); }],
+    ...[VIEWPORT, { width: 820, height: 1000 }, desk].map((viewport) => ["picker", viewport, "/", REQUEST_FLEET, async (p) => { await p.getByRole("button", { name: "Notifications" }).click(); await p.locator("dialog").getByRole("button", { name: "Theme…" }).click(); await themeSheet(p).getByRole("radio", { name: "pi-dark" }).waitFor(); }]),
   ];
   const themes = [["dark", PI_DARK, "dark"], ["light", PI_LIGHT, "light"], ["grey", undefined, "dark"]];
   for (const [theme, source, scheme] of themes) for (const [name, viewport, path, fleet, show] of shots) {

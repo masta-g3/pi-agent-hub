@@ -4908,6 +4908,7 @@ function paletteItems(entry) {
     { group: "go", id: "go:next", label: "Next request", detail: next?.title, key: "]", reason: next ? undefined : route() ? "No other requests" : "No requests", run: () => { closePalette(); openNextRequest(); } },
     { group: "go", id: "go:board", label: "Board", key: "S", run: () => openView("board") },
     { group: "go", id: "go:usage", label: "Usage", key: "u", run: () => openView("usage") },
+    { group: "go", id: "go:theme", label: "Theme…", key: "t", run: () => void openTheme() },
     { group: "go", id: "go:help", label: "Help", key: "?", run: openHelp },
   ].filter((item) => hit(item.label, item.detail));
   // The open conversation's prompts, as a local step: nothing is written or stamped.
@@ -5728,6 +5729,7 @@ settings.addEventListener("close", () => {
   // The event comes a task after the close: a sheet opened since then is not the one that closed.
   if (settings.open) return;
   sheetToken += 1; state.sheet = undefined;
+  endPreview();
   // However it closed (Close, Esc, a tap outside, a drag), its history entry goes with it.
   leaveSheet();
   const palette = state.palette;
@@ -5855,6 +5857,7 @@ function openSheet(name, build) {
   const token = sheetToken;
   // One layer: another sheet replaces the palette.
   if (name !== PALETTE) state.palette = undefined;
+  if (name !== THEME) endPreview();
   settings.setAttribute("aria-label", name);
   settings.replaceChildren(...name === PALETTE ? [] : [grabber()], build());
   if (!settings.open) settings.showModal();
@@ -5920,6 +5923,7 @@ function helpSheet() {
       [["S"], "Workflow board"],
       [["u"], "Usage"],
       [["v"], "Group the list by repo"],
+      [["t"], "Theme…"],
       [["Esc"], "Close the board or usage"],
     ]],
     ["Model", [
@@ -5970,6 +5974,7 @@ function helpSheet() {
       ["The percentage left above the list", "Usage"],
       ["Usage above the list", "Check limits and spending"],
       ["Board above the list", "See sessions by workflow step; it needs a tablet width or wider"],
+      ["Theme… behind the bell, or in All actions", "Choose the colours of Hub, Pi and its sessions"],
     ]],
     ["Reply", [
       ["A workflow step", "Fill the box with that step"],
@@ -6491,8 +6496,8 @@ async function renderSettings(message) {
         Notification.permission === "denied" && h("p", { class: "notice" }, "Notifications are blocked for Hub in this device's settings. Allow them there, then choose again.")].filter(Boolean));
   }
   if (message) sheet.append(h("p", { class: "receipt rejected", role: "status" }, message));
-  // The list band's menu: Help is reachable without a keyboard.
-  sheet.append(h("div", { class: "sheet-foot" }, h("button", { class: "btn", type: "button", onclick: openHelp }, HELP), close));
+  // The list band's menu: Theme and Help are reachable without a keyboard.
+  sheet.append(h("div", { class: "sheet-foot" }, h("button", { class: "btn", type: "button", onclick: () => void openTheme() }, "Theme…"), h("button", { class: "btn", type: "button", onclick: openHelp }, HELP), close));
   openSheet("Notifications", () => sheet);
 }
 
@@ -6685,7 +6690,7 @@ function commandEnter(event) {
   else if (!replying && form?.hubStarted()) answer();
 }
 
-// Single keys follow the terminal dashboard where it has the same action: j k / : ] n p > V a A B U R g r f F d z i ?
+// Single keys follow the terminal dashboard where it has the same action: j k / : ] n p > V a A B U R g r f F d z i S u v t ?
 // J and K step through the open conversation's prompts, which the dashboard does not have.
 document.addEventListener("keydown", (event) => {
   // 229: Safari's key for an input method's text. A held key acts once.
@@ -6728,6 +6733,7 @@ document.addEventListener("keydown", (event) => {
     S: () => openView("board"),
     u: () => openView("usage"),
     v: () => { if (!pageView()) toggleRepo(); },
+    t: () => void openTheme(),
     "?": openHelp }[event.key];
   if (!run) return;
   event.preventDefault();
@@ -6805,17 +6811,152 @@ function syncLook(look = "none") {
   link.rel = "stylesheet";
   link.href = `/theme.css?v=${encodeURIComponent(look)}`;
   link.dataset.theme = "";
+  // While a preview shows, the saved sheets are off, and this one changes behind it.
+  link.media = document.querySelector("link[data-theme]")?.media ?? "";
   link.onload = () => {
     // A newer theme overtook this one while it loaded.
     if (wantedLook !== look) { link.remove(); return; }
     for (const old of document.querySelectorAll("link[data-theme]")) if (old !== link) old.remove();
     shownLook = look;
+    // The saved theme's own sheet is here, or a newer one that overtook it.
+    if (preview?.saved) { preview.saved = look; endPreview(); }
     syncThemeColor();
+    themeMoved?.();
   };
   // The server refuses a sheet that is no longer current; the next snapshot or keep-alive asks again.
-  link.onerror = () => { link.remove(); if (wantedLook === look) wantedLook = shownLook; };
+  link.onerror = () => {
+    link.remove();
+    if (wantedLook !== look) return;
+    wantedLook = shownLook;
+    // A newer theme shows already, or the sheet is asked for again: a saved preview never outlives its answer.
+    if (preview?.saved) { preview.saved = shownLook; endPreview(); }
+  };
   document.head.append(link);
 }
+
+// ---- theme picker ----
+
+const THEME = "Theme";
+/** The theme this page tries on: its sheet, and `saved` once it is the saved theme and only waits for that sheet to load. */
+let preview;
+/** The open picker's answer to a theme saved elsewhere. */
+let themeMoved;
+/** Reads of the choices; only the last one draws the picker. */
+let themeReads = 0;
+
+/** Show a theme on this page only. The saved sheets stay loaded beside it, switched off, so going back needs no request. */
+function previewTheme(setting, failed) {
+  const link = document.createElement("link");
+  link.rel = "stylesheet";
+  link.href = `/theme-preview.css?theme=${encodeURIComponent(setting)}`;
+  link.media = "not all";
+  const last = preview?.link;
+  preview = { link, last: last?.media ? preview.last : last };
+  const mine = preview;
+  link.onload = () => {
+    if (preview !== mine) { link.remove(); return; }
+    link.media = "";
+    mine.last?.remove();
+    mine.last = undefined;
+    for (const saved of document.querySelectorAll("link[data-theme]")) saved.media = "not all";
+    syncThemeColor();
+  };
+  link.onerror = () => { link.remove(); if (preview === mine) failed(); };
+  document.head.append(link);
+}
+
+/** Back to the saved theme, however the picker closed. A theme just saved keeps its preview until its own sheet is there. */
+function endPreview() {
+  if (!preview || (preview.saved && preview.saved !== shownLook)) return;
+  for (const saved of document.querySelectorAll("link[data-theme]")) saved.media = "";
+  preview.last?.remove();
+  preview.link.remove();
+  preview = undefined;
+  syncThemeColor();
+}
+
+/** The terminal's theme picker: the same choices and the same saved setting. A choice shows at once; only Use theme saves it. */
+async function openTheme() {
+  const shell = (...body) => () => h("div", { class: "sheet theme-picker" }, h("h2", {}, THEME), body);
+  const read = themeReads += 1;
+  const current = openSheet(THEME, shell(h("p", { class: "notice theme-body" }, "Loading themes…")));
+  let data;
+  try { data = await getJson("/api/themes"); }
+  catch (error) { if (current() && read === themeReads) openSheet(THEME, shell(h("p", { class: "receipt rejected theme-body" }, `Unavailable · ${error.message}`), h("div", { class: "sheet-foot" }, closeButton()))); return; }
+  if (!current() || read !== themeReads) return;
+
+  const names = data.themes.map((theme) => theme.name);
+  let setting = data.setting;
+  let touched = false;
+  let saving = false;
+  const receipt = h("p", { class: "receipt", role: "status" });
+  const tell = (text = "", rejected = true) => { receipt.className = `receipt${text && rejected ? " rejected" : ""}`; receipt.textContent = text; };
+  const choose = (next) => {
+    setting = next;
+    touched = true;
+    use.disabled = false;
+    tell();
+    previewTheme(next, () => { if (current()) tell("This theme could not be shown · Check the connection, or choose another"); });
+  };
+  const row = (checked, label, extra, pick) => h("label", { class: "option" },
+    h("input", { type: "radio", name: "theme", checked, onchange: pick, onkeydown: enter }), h("span", {}, h("span", { class: "option-label" }, label), extra));
+  const enter = (event) => { if (event.key === "Enter" && !event.isComposing) { event.preventDefault(); if (!event.repeat) void save(); } };
+  const side = (label, value) => h("label", { class: "theme-side" }, h("span", {}, label),
+    h("select", { class: "field", "aria-label": `${label} theme`, onchange: () => { automatic.querySelector("input").checked = true; choose(pair()); } },
+      // A saved theme that is gone still shows its name.
+      [...names, ...names.includes(value) ? [] : [value]].map((name) => h("option", { value: name, selected: name === value }, name))));
+  const light = side("Light", data.pair.lightTheme), dark = side("Dark", data.pair.darkTheme);
+  const pair = () => [light, dark].map((label) => label.querySelector("select").value).join("/");
+  const automatic = row(data.setting === pair(), "Automatic", h("div", { class: "option-desc" }, "Follows the light or dark setting of each device"), () => choose(pair()));
+  const marks = ([page, ...colors]) => {
+    const strip = h("span", { class: "theme-marks", "aria-hidden": "true" }, colors.map((color) => { const mark = h("i", {}); mark.style.background = color; return mark; }));
+    strip.style.background = page;
+    return strip;
+  };
+  const rows = data.themes.map((theme) => row(data.setting === theme.name, theme.name,
+    theme.marks ? marks(theme.marks) : h("div", { class: "option-desc" }, "The web keeps its own colours"), () => choose(theme.name)));
+  const sync = h("input", { type: "checkbox", checked: data.syncPi, onkeydown: enter, onchange: () => { touched = true; } });
+  const use = h("button", { class: "btn primary", type: "button", onclick: () => void save() }, "Use theme");
+  const known = Boolean(automatic.querySelector("input").checked || names.includes(data.setting));
+  use.disabled = !known;
+
+  async function save() {
+    if (saving || use.disabled) return;
+    saving = true;
+    tell("Saving…", false);
+    // The choice sent is the one shown until the answer; Cancel still leaves.
+    const focus = document.activeElement;
+    for (const part of choices) part.inert = true;
+    const result = await post("/api/theme", { theme: setting, syncPi: sync.checked });
+    saving = false;
+    for (const part of choices) part.inert = false;
+    if (result.kind === "accepted") {
+      const { look, note } = result.data;
+      if (current()) {
+        if (preview) preview.saved = look;
+        leaveSheet();
+      }
+      syncLook(look);
+      showStatus(note ? `Theme saved · ${note}` : "Theme saved");
+      return;
+    }
+    const text = result.kind === "unknown" ? "Not confirmed · Check the connection, then try again" : `Not saved · ${result.data.error ?? `HTTP ${result.status}`}`;
+    if (current()) { tell(text); focus.focus({ preventScroll: true }); } else showStatus(`Theme: ${text}`);
+  }
+
+  const choices = [
+    h("label", { class: "option" }, sync, h("span", {}, h("span", { class: "option-label" }, "Same theme in Pi and all sessions"))),
+    h("div", { class: "theme-body", role: "radiogroup", "aria-label": THEME },
+      !known && h("p", { class: "notice" }, `${data.setting} is not installed`), automatic, h("div", { class: "theme-sides" }, light, dark), rows)];
+  openSheet(THEME, shell(choices,
+    h("div", { class: "theme-foot" }, receipt, h("div", { class: "sheet-foot" }, closeButton("Cancel", "link-btn"), use))));
+  const chosen = settings.querySelector(".theme-body input:checked") ?? automatic.querySelector("input");
+  chosen.closest(".option").scrollIntoView({ block: "center" });
+  chosen.focus({ preventScroll: true });
+  // Saved elsewhere: an untouched picker shows the new choice; one in use keeps its own, and Cancel leads to the new theme.
+  themeMoved = () => { if (current() && !touched && !saving) void openTheme(); };
+}
+
 syncThemeColor();
 matchMedia("(prefers-color-scheme: dark)").addEventListener("change", syncThemeColor);
 

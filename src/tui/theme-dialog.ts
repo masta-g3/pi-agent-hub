@@ -71,13 +71,13 @@ export function handleThemeDialogInput(dialog: ThemeDialog, data: string, ctx: T
       const result = apply(dialog.setting, dialog.syncPi);
       if (!isPromise(result)) {
         ctx.close();
-        ctx.flashMessage("theme saved");
+        ctx.flashMessage(savedMessage(result));
         return undefined;
       }
-      void result.then(() => {
+      void result.then((note) => {
         ctx.close();
         ctx.setMessage(undefined);
-        ctx.flashMessage("theme saved");
+        ctx.flashMessage(savedMessage(note));
       }).catch((error: unknown) => {
         ctx.setDialog({ ...pending, pending: false, error: errorMessage(error) });
       });
@@ -109,6 +109,8 @@ export function handleThemeDialogInput(dialog: ThemeDialog, data: string, ctx: T
   }
   return dialog;
 }
+
+const savedMessage = (note: string | void) => note ? `theme saved; ${note}` : "theme saved";
 
 export function selectThemeRow(dialog: ThemeDialog, selected: ThemeDialogSelection, ctx: Pick<ThemeDialogContext, "actions">): ThemeDialog {
   if (dialog.pending) return dialog;

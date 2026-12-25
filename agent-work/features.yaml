@@ -3492,7 +3492,7 @@
   plan_file: agent-work/history/20261224_web-next-007_session_feedback.md
   completed_at: '2026-12-24'
 - id: web-next-008
-  status: pending
+  status: done
   title: Web theme picker
   subtitle: Choose the Pi theme in browser
   description: Choose the Pi theme from the web app with a live preview; the choice
@@ -3501,7 +3501,8 @@
   created_at: '2026-12-24'
   references:
   - agent-work/plans/web-next-000.md
-  plan_file: agent-work/plans/web-next-008.md
+  plan_file: agent-work/history/20261225_web-next-008_theme_picker.md
+  completed_at: '2026-12-25'
 - id: web-next-009
   status: pending
   title: Work details
