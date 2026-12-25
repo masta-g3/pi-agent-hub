@@ -53,6 +53,7 @@
 - `web-next-007` Session feedback: works when the card shows the last prompt, and Compact and Stop say what happened. Closes web-016, web-018, web-026, web-nav-001.
 - `web-next-008` Web theme picker: works when a theme chosen on the web is the theme everywhere. Closes web-038.
 - `web-next-009` Work details: works when an opened turn reads as a timeline and each call opens to its command and output. Blocked by 003.
+- `web-next-010` Flow check: works when test users finish every new flow and their real problems are fixed. Its simulator part runs early; the rest after 004 and 005.
 
 ## Out of scope
 
