@@ -138,6 +138,16 @@ async function withServer(fn: (h: Harness) => Promise<void>, sessions: RuntimeSe
     },
     usage: () => h.usage,
     theme: () => h.theme ?? { css: "", key: "none" },
+    themes: {
+      choices: async () => ({ themes: [{ name: "dark" }, { name: "nord", marks: ["#111111"] }], setting: "nord", syncPi: true, pair: { lightTheme: "dark", darkTheme: "dark" } }),
+      async preview(setting) { h.calls.push(`preview:${setting}`); return setting === "nord" ? { css: ":root { --page: #111111; }" } : undefined; },
+      async save(setting, syncPi) {
+        h.calls.push(`theme:${setting}:${syncPi}`);
+        if (h.fail) throw h.fail;
+        h.theme = { css: "x", key: "t9" };
+        return syncPi ? undefined : "a note";
+      },
+    },
     instanceId: "instance-1",
     ...(push ? { push } : {}),
   };
@@ -228,6 +238,25 @@ test("event stream sends a snapshot on connect and again only after a change", a
     const second = await next();
     assert.equal(second.tiers[0].sessions[0].title, "Renamed");
     await reader.cancel();
+  });
+});
+
+test("the theme picker's routes list, preview without a write, and save only a well-formed choice", async () => {
+  await withServer(async (h) => {
+    assert.equal((await (await fetch(`${h.base}/api/themes`)).json() as { setting: string }).setting, "nord");
+    const preview = await fetch(`${h.base}/theme-preview.css?theme=nord`);
+    assert.deepEqual([preview.status, preview.headers.get("content-type"), preview.headers.get("cache-control")], [200, "text/css; charset=utf-8", "no-store"]);
+    assert.equal((await fetch(`${h.base}/theme-preview.css?theme=other`)).status, 404);
+    assert.equal((await fetch(`${h.base}/theme-preview.css`)).status, 404);
+    h.calls.length = 0;
+    for (const body of [{}, { theme: "nord" }, { theme: "", syncPi: true }, { theme: 4, syncPi: true }, { theme: "nord", syncPi: "yes" }, { theme: "nord", syncPi: true, path: "/x" }]) assert.equal((await h.post("/api/theme", body)).status, 400, JSON.stringify(body));
+    assert.equal((await h.post("/api/theme", { theme: "nord", syncPi: true }, { Origin: "https://evil.example" })).status, 403);
+    assert.deepEqual(h.calls, []);
+    assert.deepEqual(await (await h.post("/api/theme", { theme: "nord", syncPi: true })).json(), { status: "accepted", look: "t9" });
+    assert.deepEqual(await (await h.post("/api/theme", { theme: "nord/dark", syncPi: false })).json(), { status: "accepted", look: "t9", note: "a note" });
+    h.fail = new Error("global settings: disk full, write timed out");
+    const failed = await h.post("/api/theme", { theme: "nord", syncPi: true });
+    assert.deepEqual([failed.status, await failed.json()], [409, { status: "rejected", error: "global settings: disk full, write timed out" }], "a refusal is certain, whatever its words");
   });
 });
 

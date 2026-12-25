@@ -16,15 +16,16 @@ test("theme refresh loop applies changed themes and skips load errors", async ()
   const changed: SessionsTheme = { ...darkTheme, accent: "#010203" };
   const applied: SessionsTheme[] = [];
   let calls = 0;
+  let shown = darkTheme;
   const stop = startThemeRefreshLoop({
-    initialTheme: darkTheme,
+    current: () => shown,
     intervalMs: 5,
     load: async () => {
       calls += 1;
       if (calls === 1) throw new Error("mid-write");
       return changed;
     },
-    apply: (theme) => { applied.push(theme); },
+    apply: (theme) => { shown = theme; applied.push(theme); },
   });
 
   try {
@@ -39,11 +40,12 @@ test("theme refresh loop applies changed themes and skips load errors", async ()
 
 test("theme refresh loop ignores unchanged tokens", async () => {
   const applied: SessionsTheme[] = [];
+  let shown = darkTheme;
   const stop = startThemeRefreshLoop({
-    initialTheme: darkTheme,
+    current: () => shown,
     intervalMs: 5,
     load: async () => ({ ...darkTheme }),
-    apply: (theme) => { applied.push(theme); },
+    apply: (theme) => { shown = theme; applied.push(theme); },
   });
 
   try {
@@ -60,12 +62,13 @@ test("theme refresh loop does not load or advance its key while preview is suspe
   const applied: SessionsTheme[] = [];
   let suspended = true;
   let calls = 0;
+  let shown = darkTheme;
   const stop = startThemeRefreshLoop({
-    initialTheme: darkTheme,
+    current: () => shown,
     intervalMs: 5,
     suspended: () => suspended,
     load: async () => { calls += 1; return changed; },
-    apply: (theme) => { applied.push(theme); },
+    apply: (theme) => { shown = theme; applied.push(theme); },
   });
 
   try {
@@ -87,8 +90,9 @@ test("theme refresh loop discards an in-flight load when preview becomes suspend
   let calls = 0;
   let release: (() => void) | undefined;
   const firstLoad = new Promise<void>((resolve) => { release = resolve; });
+  let shown = darkTheme;
   const stop = startThemeRefreshLoop({
-    initialTheme: darkTheme,
+    current: () => shown,
     intervalMs: 5,
     suspended: () => suspended,
     load: async () => {
@@ -96,7 +100,7 @@ test("theme refresh loop discards an in-flight load when preview becomes suspend
       if (calls === 1) await firstLoad;
       return changed;
     },
-    apply: (theme) => { applied.push(theme); },
+    apply: (theme) => { shown = theme; applied.push(theme); },
   });
 
   try {
@@ -118,17 +122,18 @@ test("theme refresh loop discards an in-flight load when preview becomes suspend
 test("theme refresh loop does not apply in-flight themes after stop", async () => {
   const applied: SessionsTheme[] = [];
   let release: (() => void) | undefined;
+  let shown = darkTheme;
   let stop = () => {};
   const loadStarted = new Promise<void>((resolve) => {
     stop = startThemeRefreshLoop({
-      initialTheme: darkTheme,
+      current: () => shown,
       intervalMs: 1,
       load: async () => {
         resolve();
         await new Promise<void>((done) => { release = done; });
         return { ...darkTheme, accent: "#010203" };
       },
-      apply: (theme) => { applied.push(theme); },
+      apply: (theme) => { shown = theme; applied.push(theme); },
     });
   });
 
@@ -144,8 +149,9 @@ test("theme refresh loop polls at most once per 5 s and never while suspended (d
   t.mock.timers.enable({ apis: ["setInterval"] });
   let loads = 0;
   let unfocused = false;
+  let shown = darkTheme;
   const stop = startThemeRefreshLoop({
-    initialTheme: darkTheme,
+    current: () => shown,
     suspended: () => unfocused,
     load: async () => { loads += 1; return darkTheme; },
     apply: () => {},
@@ -161,4 +167,17 @@ test("theme refresh loop polls at most once per 5 s and never while suspended (d
   } finally {
     stop();
   }
+});
+
+test("theme refresh loop follows a saved theme again after something else painted the screen", async () => {
+  const saved: SessionsTheme = { ...darkTheme, accent: "#0a0b0c" };
+  let shown = darkTheme;
+  const stop = startThemeRefreshLoop({ current: () => shown, intervalMs: 5, load: async () => saved, apply: (theme) => { shown = theme; } });
+  try {
+    await waitFor(() => shown === saved);
+    // As Esc in an open picker does: back to the theme it opened with, which is no longer the saved one.
+    shown = darkTheme;
+    await waitFor(() => shown === saved);
+    assert.equal(shown, saved);
+  } finally { stop(); }
 });

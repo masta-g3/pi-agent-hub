@@ -21,12 +21,12 @@ function context() {
     actions: {
       previewDashboardTheme(setting: string) { previews.push(setting); },
       cancelDashboardTheme(setting: string) { cancelled.push(setting); },
-      async applyDashboardTheme(setting: string, syncPi: boolean) { applies.push({ setting, syncPi }); },
+      async applyDashboardTheme(setting: string, syncPi: boolean): Promise<string | void> { applies.push({ setting, syncPi }); },
     },
     close() { closed = true; },
     setDialog(dialog: ReturnType<typeof createThemeDialog>) { latestDialog = dialog; },
     setMessage(value: string | undefined) { message = value; },
-    flashMessage() {},
+    flashMessage(_text?: string) {},
   };
 }
 
@@ -88,6 +88,17 @@ test("theme dialog Enter submits the visible setting", async () => {
   await new Promise((resolve) => setImmediate(resolve));
   assert.deepEqual(ctx.applies, [{ setting: "light/dark", syncPi: false }]);
   assert.equal(ctx.closed, true);
+});
+
+test("theme dialog closes on a saved theme with a note and shows the note", async () => {
+  const ctx = context();
+  const flashes: string[] = [];
+  ctx.flashMessage = (text?: string) => { flashes.push(text!); };
+  ctx.actions.applyDashboardTheme = async () => "running sessions keep their theme: disk full";
+  handleThemeDialogInput(createThemeDialog({ names, setting: "dark", syncPi: true }), "\r", ctx);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(ctx.closed, true);
+  assert.deepEqual(flashes, ["theme saved; running sessions keep their theme: disk full"]);
 });
 
 test("theme dialog keeps persistence errors visible and retryable", async () => {

@@ -187,10 +187,19 @@ export async function saveGlobalPiTheme(
 ): Promise<void> {
   const trimmed = setting.trim();
   if (!trimmed || (trimmed.includes("/") && !parseAutomaticTheme(trimmed))) throw new Error("invalid Pi theme setting");
-  const settings = options.settingsManager ?? await globalPiSettings(env);
+  await writeGlobalPiTheme(trimmed, options.settingsManager ?? await globalPiSettings(env));
+}
+
+/** Put back a setting read before a save, as it was: any value, or none. */
+export async function restoreGlobalPiTheme(setting: string | undefined, env: NodeJS.ProcessEnv = process.env): Promise<void> {
+  await writeGlobalPiTheme(setting, await globalPiSettings(env));
+}
+
+async function writeGlobalPiTheme(setting: string | undefined, settings: SettingsManager): Promise<void> {
   const loadErrors = settings.drainErrors();
   if (loadErrors.length) throw settingsError(loadErrors);
-  settings.setTheme(trimmed);
+  // Pi's type wants a name; an undefined one leaves the key out of the file.
+  settings.setTheme(setting as string);
   await settings.flush();
   const writeErrors = settings.drainErrors();
   if (writeErrors.length) throw settingsError(writeErrors);

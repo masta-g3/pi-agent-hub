@@ -174,7 +174,8 @@ export interface SessionsViewActions {
   themeSettings?: () => ThemeDialogInput | Promise<ThemeDialogInput>;
   previewDashboardTheme?: (setting: string) => void;
   cancelDashboardTheme?: (setting: string) => void;
-  applyDashboardTheme?: (setting: string, syncPi: boolean) => void | Promise<void>;
+  /** A string is a note on a theme that was saved. */
+  applyDashboardTheme?: (setting: string, syncPi: boolean) => string | void | Promise<string | void>;
   sendMessage?: (target: InteractionTarget, message: string, delivery: MessageDelivery) => unknown;
   /** Interrupts the exact session's running turn; Pi and tmux stay up. */
   stopTurn?: (target: InteractionTarget) => unknown;

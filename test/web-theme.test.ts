@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { colorToOklch, parseColor } from "@earendil-works/pi-tui";
-import { startWebTheme, webTheme, webThemeSheet, type WebPalette } from "../src/web/theme.js";
+import { startWebTheme, themeMarks, webTheme, webThemeSheet, type WebPalette } from "../src/web/theme.js";
 import { validTheme } from "./fixtures/pi-theme.js";
+import { managedSession } from "./helpers.js";
 
 const rgb = (hex: string) => [1, 3, 5].map((at) => Number.parseInt(hex.slice(at, at + 2), 16) / 255).map((v) => v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
 const lum = (hex: string) => { const [r, g, b] = rgb(hex); return 0.2126 * r! + 0.7152 * g! + 0.0722 * b!; };
@@ -233,5 +235,99 @@ test("a theme source that fails on its first read starts with the empty sheet an
     await writeFile(join(agent, "settings.json"), JSON.stringify({ themes: [join(agent, "themes")], theme: "citrus-dark" }), "utf8");
     for (let tries = 0; tries < 150 && source.current().key === "none"; tries += 1) await new Promise((done) => setTimeout(done, 20));
     assert.match(source.current().css, /--page: #172016;/u);
+  } finally { source.stop(); }
+});
+
+test("the picker's choices are the terminal's: every installed theme with its marks, the saved setting and the sync choice", async () => {
+  const { env, themes } = await agentWith({ theme: "citrus-dark" });
+  const source = await startWebTheme({ env });
+  try {
+    const first = await source.choices();
+    assert.deepEqual(first, {
+      themes: [{ name: "dark" }, { name: "light" }, { name: "citrus-dark", marks: themeMarks(webTheme(CITRUS_DARK)!) }, { name: "citrus-light", marks: themeMarks(webTheme(CITRUS_LIGHT)!) }],
+      setting: "citrus-dark", syncPi: true, pair: { lightTheme: "light", darkTheme: "dark" },
+    });
+    // Installed later and unreadable on the web: listed at the next opening, without marks.
+    await writeFile(join(themes, "flat.json"), JSON.stringify({ ...validTheme("flat", "#778899"), export: { pageBg: "#777777", cardBg: "#777777" } }), "utf8");
+    await mkdir(env.PI_AGENT_HUB_DIR!, { recursive: true });
+    await writeFile(join(env.PI_AGENT_HUB_DIR!, "config.json"), JSON.stringify({ version: 1, dashboard: { themeSync: false, theme: "citrus-light / citrus-dark" } }), "utf8");
+    const next = await source.choices();
+    assert.ok(next.themes.some((theme) => theme.name === "flat"));
+    assert.deepEqual([next.setting, next.syncPi, next.pair], ["citrus-light/citrus-dark", false, { lightTheme: "citrus-light", darkTheme: "citrus-dark" }]);
+  } finally { source.stop(); }
+});
+
+/** A theme's palette as `agentWith()` installs it. */
+const installed = async (agent: string, name: string) => webTheme(JSON.parse(await readFile(join(agent, "themes", `${name}.json`), "utf8")))!;
+
+test("a preview is one theme's sheet or a pair's, writes nothing and refuses a theme that is not installed", async () => {
+  const { env, agent } = await agentWith({ theme: "dark" });
+  const source = await startWebTheme({ env });
+  try {
+    const settings = await readFile(join(agent, "settings.json"), "utf8");
+    const light = await installed(agent, "citrus-light"), dark = await installed(agent, "citrus-dark");
+    assert.deepEqual(await source.preview("citrus-dark"), webThemeSheet({ fixed: dark }));
+    assert.deepEqual(await source.preview("citrus-light/dark"), webThemeSheet({ light: light }));
+    assert.deepEqual(await source.preview("light"), { css: "", key: "none" });
+    for (const name of ["", "missing", "citrus-dark/missing", "../citrus-dark", "a/b/c"]) assert.equal(await source.preview(name), undefined, name);
+    assert.deepEqual(source.current(), { css: "", key: "none" }, "the saved theme still shows");
+    assert.equal(await readFile(join(agent, "settings.json"), "utf8"), settings);
+    await assert.rejects(readFile(join(env.PI_AGENT_HUB_DIR!, "config.json")), /ENOENT/u);
+  } finally { source.stop(); }
+});
+
+test("a web save is the terminal's save, shows at once, and a refused or failed one changes nothing", async () => {
+  const { env, agent } = await agentWith({ theme: "dark" });
+  const hub = env.PI_AGENT_HUB_DIR!;
+  const tmux: string[][] = [];
+  const exec = { async exec(_command: string, args: string[]) { tmux.push(args); return { stdout: "", stderr: "" }; } };
+  const sessions = [managedSession("a", { status: "idle" })];
+  const source = await startWebTheme({ env, intervalMs: 60_000, appearance: async () => "light" });
+  try {
+    const light = await installed(agent, "citrus-light"), dark = await installed(agent, "citrus-dark");
+    assert.equal(await source.save("citrus-light/citrus-dark", true, sessions, exec), undefined);
+    assert.deepEqual(source.current(), webThemeSheet({ light: light, dark: dark }), "without waiting for the next read");
+    assert.equal(JSON.parse(await readFile(join(agent, "settings.json"), "utf8")).theme, "citrus-light/citrus-dark");
+    const command = JSON.parse(await readFile(join(hub, "theme-command.json"), "utf8"));
+    assert.deepEqual([command.themeSetting, command.resolvedTheme], ["citrus-light/citrus-dark", "citrus-light"]);
+    // The web does not know the dashboard's pins, so a hidden status bar stays hidden.
+    assert.equal(tmux.length, 1);
+    assert.equal(tmux[0]!.includes("status"), false);
+    // Hub alone: Pi keeps its theme and no session is told.
+    await source.save("citrus-dark", false, sessions, exec);
+    assert.deepEqual(source.current(), webThemeSheet({ fixed: dark }));
+    assert.equal(JSON.parse(await readFile(join(agent, "settings.json"), "utf8")).theme, "citrus-light/citrus-dark");
+    assert.equal(tmux.length, 1);
+    const shown = source.current();
+    await assert.rejects(source.save("missing", true, sessions, exec), /not installed/u);
+    // Removed while a picker still lists it.
+    await writeFile(join(agent, "themes", "brief.json"), JSON.stringify(validTheme("brief", "#abcdef")), "utf8");
+    assert.ok((await source.choices()).themes.some((theme) => theme.name === "brief"));
+    await rm(join(agent, "themes", "brief.json"));
+    assert.equal(await source.preview("brief"), undefined);
+    await assert.rejects(source.save("brief", true, sessions, exec), /not installed/u);
+    await writeFile(join(hub, "config.json"), "{", "utf8");
+    await assert.rejects(source.save("citrus-light", true, sessions, exec), /JSON/u);
+    assert.equal(JSON.parse(await readFile(join(agent, "settings.json"), "utf8")).theme, "citrus-light/citrus-dark");
+    assert.deepEqual(source.current(), shown);
+  } finally { source.stop(); }
+});
+
+test("a save waits for a theme read already under way, then reads again", async () => {
+  const { env, agent, themes } = await agentWith({ theme: "citrus-dark" });
+  const source = await startWebTheme({ env, intervalMs: 5, appearance: async () => "dark" });
+  try {
+    // A pipe holds the next read of the old theme until something is written to it.
+    const file = join(themes, "citrus-dark.json"), old = await readFile(file, "utf8");
+    await rm(file);
+    execFileSync("mkfifo", [file]);
+    await new Promise((done) => setTimeout(done, 60));
+    const saving = source.save("citrus-light", true, []);
+    // The command to the sessions is the save's last write; the old read is released only after it.
+    while (!await readFile(join(env.PI_AGENT_HUB_DIR!, "theme-command.json")).catch(() => undefined)) await new Promise((done) => setTimeout(done, 5));
+    await new Promise((done) => setTimeout(done, 60));
+    await writeFile(file, old, "utf8");
+    await saving;
+    assert.deepEqual(source.current(), webThemeSheet({ fixed: await installed(agent, "citrus-light") }));
   } finally { source.stop(); }
 });

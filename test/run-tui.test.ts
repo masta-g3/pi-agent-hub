@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { DASHBOARD_TUI_COMMAND, forkFromMessage, applyDashboardAction, attentionExternalMessage, buildNewFormContext, archiveDashboardSession, archivedSessionIds, newlyArchivedPins, createViewStateWriter, dashboardOwnsTmuxSession, deliverAttentionBatch, normalizeSessionsViewState, persistDashboardThemeSelection, processDashboardAction, liveChromeTargets, restartAllTargets, startDashboardActionLoop, syncAttentionCounts, clearAttentionCounts, terminalNotification } from "../src/app/run-tui.js";
+import { DASHBOARD_TUI_COMMAND, forkFromMessage, applyDashboardAction, attentionExternalMessage, buildNewFormContext, archiveDashboardSession, archivedSessionIds, newlyArchivedPins, createViewStateWriter, dashboardOwnsTmuxSession, deliverAttentionBatch, normalizeSessionsViewState, processDashboardAction, restartAllTargets, startDashboardActionLoop, syncAttentionCounts, clearAttentionCounts, terminalNotification } from "../src/app/run-tui.js";
 import { completeReturnTrip, COCKPIT_RELEASE_CUE, dismissCoaching, normalizeCockpitOnboarding, releaseCueVisible, startReturnTrip } from "../src/tui/cockpit-onboarding.js";
 import { createRegistryMutator } from "../src/app/refresh-loop.js";
 import type { AttentionDeliveryEntry } from "../src/app/attention-delivery.js";
@@ -278,50 +278,6 @@ test("restartAllTargets includes only active parent sessions", () => {
   // A Pi the user quit, or every row after a reboot, reads stopped: Restart all still covers it.
   const stopped = { ...session("stopped", "/repo/stopped", "one"), status: "stopped" as const };
   assert.deepEqual(restartAllTargets([stopped]), [stopped]);
-});
-
-test("liveChromeTargets restyles live parents and subagents only", () => {
-  const parent = { ...session("parent", "/repo/active", "one"), status: "waiting" as const };
-  const child = { ...session("child", "/repo/active", "one"), status: "running" as const, kind: "subagent" as const, parentId: parent.id };
-  const stopped = { ...session("stopped", "/repo/active", "one"), status: "stopped" as const };
-  const failed = { ...session("failed", "/repo/active", "one"), status: "error" as const, kind: "subagent" as const, parentId: parent.id };
-
-  assert.deepEqual(liveChromeTargets([parent, child, stopped, failed]), [parent, child]);
-});
-
-test("persistDashboardThemeSelection saves Pi before Hub and publishes only while synced", async () => {
-  const events: string[] = [];
-  await persistDashboardThemeSelection("light/dark", true, {
-    savePi: async () => { events.push("pi"); },
-    savePreference: async (preference) => { events.push(`hub:${preference.syncPi}`); },
-    publish: async () => { events.push("publish"); },
-  });
-  assert.deepEqual(events, ["pi", "hub:true", "publish"]);
-
-  events.length = 0;
-  await persistDashboardThemeSelection("dark", false, {
-    savePi: async () => { events.push("pi"); },
-    savePreference: async (preference) => { events.push(`hub:${preference.syncPi}:${preference.theme}`); },
-    publish: async () => { events.push("publish"); },
-  });
-  assert.deepEqual(events, ["hub:false:dark"]);
-});
-
-test("persistDashboardThemeSelection does not publish after Pi or Hub write failures", async () => {
-  let published = false;
-  await assert.rejects(() => persistDashboardThemeSelection("light", true, {
-    savePi: async () => { throw new Error("pi failed"); },
-    savePreference: async () => {},
-    publish: async () => { published = true; },
-  }), /pi failed/);
-  assert.equal(published, false);
-
-  await assert.rejects(() => persistDashboardThemeSelection("light", true, {
-    savePi: async () => {},
-    savePreference: async () => { throw new Error("hub failed"); },
-    publish: async () => { published = true; },
-  }), /Pi default changed; Hub preference not saved: hub failed/);
-  assert.equal(published, false);
 });
 
 test("registry mutator pauses runs refreshes renders and resumes in order", async () => {

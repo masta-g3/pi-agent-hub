@@ -28,6 +28,7 @@ import { sessionUndo, type RegistryChange, type SessionUndo, type UndoKind } fro
 import { archiveRefusal, messageForkRefusal, nextSkillRefusal, registryActionRefusal, webActions } from "./commands.js";
 import { boundedText, buildInboxSnapshot, displayTitle, forkLinks, inboxChild, inboxDetail } from "./inbox.js";
 import { ALERT_MODES, type AlertMode } from "./push.js";
+import type { WebThemeChoices } from "./theme.js";
 
 const WEB_BODY_CAP = 64 * 1024;
 /** Image replies read at once; another is refused rather than queued, so memory stays bounded. */
@@ -80,6 +81,13 @@ export interface WebServerDeps {
   staticDir: string;
   /** The Pi theme as the page's stylesheet, and the key a snapshot carries so an open page loads a changed one. Absent: the page keeps its own palette. */
   theme?: () => { css: string; key: string };
+  /** The theme picker. `preview` only reads, and has nothing for a theme it does not list; a rejected `save` changed nothing. */
+  themes?: {
+    choices(): Promise<WebThemeChoices>;
+    preview(setting: string): Promise<{ css: string } | undefined>;
+    /** `theme()` is the saved one afterwards; a string is a note on a theme that was saved. */
+    save(setting: string, syncPi: boolean): Promise<string | undefined>;
+  };
   sessions(): RuntimeSession[];
   now?: () => number;
   /** `dashboard.stallMinutes` over the defaults, for a run's tickets. */
@@ -499,6 +507,14 @@ export function createWebServer(deps: WebServerDeps): WebServer {
         res.end(sheet?.css ?? "");
         return;
       }
+      if (path === "/theme-preview.css" && deps.themes) {
+        const sheet = await deps.themes.preview(url.searchParams.get("theme") ?? "");
+        if (!sheet) throw new HttpError(404, "Theme is not installed");
+        res.writeHead(200, { ...baseHeaders, "Content-Type": "text/css; charset=utf-8", "Cache-Control": "no-store" });
+        res.end(sheet.css);
+        return;
+      }
+      if (path === "/api/themes" && deps.themes) return json(res, 200, await deps.themes.choices());
       const asset = STATIC_FILES[path];
       if (asset) return serveStatic(req, res, asset, isAbsolute(asset.file) ? asset.file : join(deps.staticDir, asset.file));
       if (path === "/api/events") {
@@ -659,6 +675,14 @@ export function createWebServer(deps: WebServerDeps): WebServer {
       const cwds = chosenCwds(body.cwds);
       const instructions = body.favorite === undefined ? undefined : favoriteInstructions(await options(), body.favorite);
       return write(res, () => saveFavorite(name, cwds, instructions), { accepted: (favorite: SessionFavorite) => ({ favorite: pageFavorite(favorite) }), definite: true });
+    }
+    if (path === "/api/theme" && deps.themes) {
+      const { save } = deps.themes;
+      const { theme, syncPi } = body;
+      if (!onlyKeys(body, ["theme", "syncPi"]) || typeof theme !== "string" || !theme || typeof syncPi !== "boolean") throw new HttpError(400, "Invalid theme");
+      return write(res, () => save(theme, syncPi), {
+        accepted: (note?: string) => ({ look: deps.theme?.().key ?? "none", ...(note ? { note: boundedText(note, 240) } : {}) }), definite: true,
+      });
     }
     if (path === "/api/undo" && deps.undo) {
       const undo = deps.undo;
