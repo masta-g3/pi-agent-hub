@@ -114,8 +114,10 @@ export function story(f, goal, theme) {
     if (note) w.said.set(id,note);
     log(id,'work',note,calls);
   };
-  const start = (id, prompt, long=false, result) => {
-    if (prompt) say(id,'user',prompt);
+  // Pi records a message with the pictures sent in it.
+  const said = (id,text,images=[]) => say(id,'user',text).message.content.push(...images.map(image => ({type:'image',...image})));
+  const start = (id, prompt, long=false, result, images=[]) => {
+    if (prompt) said(id,prompt,images);
     w.said.delete(id);
     w.busy.add(id);
     patch(id,{status:'running',context:undefined,activity:undefined,lastActivityAt:Date.now()});
@@ -179,8 +181,8 @@ export function story(f, goal, theme) {
       const run = runs.get(id);
       log(id,delivery,text,images?.length);
       if (delivery === 'followUp' && run) run.queue.push(text);
-      else if (delivery === 'steer' && run) { say(id,'user',text); run.steer = text; tools(id,'I’ll adjust the check now.',['read','test/platforms.ts']); }
-      else start(id,text,false,images?.length ? 'Alt text: A blue circle above a green hillside.' : undefined);
+      else if (delivery === 'steer' && run) { said(id,text,images); run.steer = text; tools(id,'I’ll adjust the check now.',['read','test/platforms.ts']); }
+      else start(id,text,false,images?.length ? 'Alt text: A blue circle above a green hillside.' : undefined, images);
       f.publish();
     },
     stop(id) { retire(id,'idle'); message(id,'Stopped at your request.'); log(id,'stopped'); f.publish(); },

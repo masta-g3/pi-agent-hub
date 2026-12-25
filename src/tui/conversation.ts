@@ -1,8 +1,8 @@
 import { glyphs, unicode } from "./glyphs.js";
 import { conversationDashboardFooter } from "./dashboard-commands.js";
-import { Markdown, truncateToWidth, visibleWidth, type MarkdownTheme } from "@earendil-works/pi-tui";
-import { conversationText as cleanMarkdown, type ConversationItem, type ConversationPage } from "../core/conversation.js";
-import { acceptPage, clearTranscript, type Transcript } from "../core/transcript.js";
+import { Markdown, truncateToWidth, visibleWidth, wrapTextWithAnsi, type MarkdownTheme } from "@earendil-works/pi-tui";
+import { conversationText as cleanMarkdown, type ConversationItem, type ConversationPage, type Exchange } from "../core/conversation.js";
+import { acceptPage, clearTranscript, shownItems, type Transcript } from "../core/transcript.js";
 import { sameInteractionTarget, type InteractionTarget, type SessionInteractionState } from "../core/session-interaction.js";
 import { styleToken, type SessionsTheme, type ThemeToken } from "./theme.js";
 import { SPINNER_FRAMES, SPINNER_FRAME_MS } from "./render-model.js";
@@ -71,7 +71,30 @@ export class SelectedInteractionObserver {
   }
 }
 
+/** An answered questionnaire as one block: each question, what you chose or typed, your note, and the options you left. */
+function renderExchange(exchange: Exchange, width: number, theme?: SessionsTheme): string[] {
+  const line = (token: ThemeToken, lead: string, text: string) => wrapTextWithAnsi(cleanMarkdown(text), Math.max(1, width - visibleWidth(lead)))
+    .map((part, index) => { const value = (index ? " ".repeat(visibleWidth(lead)) : lead) + part; return theme ? styleToken(theme, token, value) : value; });
+  const chose = `${glyphs.ready} `;
+  const blocks = exchange.questions.map(({ question, options, typed, note, unanswered }) => {
+    const chosen = options.filter((option) => option.chosen);
+    const others = options.filter((option) => !option.chosen);
+    return [
+      ...renderMarkdown(question, width, theme),
+      ...chosen.flatMap(({ label, description }) => line("accent", chose, description ? `${label} ${glyphs.dash} ${description}` : label)),
+      ...(typed ? line("accent", chose, typed) : []),
+      ...(unanswered ? line("muted", "", "Not answered") : !exchange.cancelled && !chosen.length && !typed ? line("muted", "", "No options selected") : []),
+      ...(note ? line("text", "Note: ", note) : []),
+      ...(others.length ? line("muted", chosen.length || typed ? "Other options: " : "Options: ", others.map(({ label }) => label).join(", ")) : []),
+    ];
+  });
+  return [...blocks.flatMap((block, index) => index ? ["", ...block] : block),
+    ...(exchange.cancelled ? line("muted", "", "Cancelled without an answer") : []),
+    ...(exchange.note ? line("text", "Note: ", exchange.note) : [])];
+}
+
 interface TranscriptLine { id: string; offset: number; text: string }
+const pictureCount = (count: number) => `${count} ${count === 1 ? "picture" : "pictures"}`;
 export class ConversationReader implements Transcript {
   items: ConversationItem[] = [];
   branchId?: string;
@@ -94,13 +117,15 @@ export class ConversationReader implements Transcript {
     const hadItems = this.items.length > 0;
     const appended = acceptPage(this, page, older);
     // A new message is revealed from its start; a first page opens at the end.
-    if (hadItems && this.following && appended.length) this.revealId = appended[0]!.id;
-    let bytes = this.items.reduce((total, item) => total + Buffer.byteLength(item.text, "utf8"), 0);
+    // A question that arrived with its answer is not drawn: the answer's block is.
+    if (hadItems && this.following && appended.length) this.revealId = shownItems(appended)[0]!.id;
+    const size = (item: ConversationItem) => Buffer.byteLength(item.text) + (item.exchange ? Buffer.byteLength(JSON.stringify(item.exchange)) : 0);
+    let bytes = this.items.reduce((total, item) => total + size(item), 0);
     // Evict away from the visible anchor. The first retained stable item is a reloadable cursor.
     while (bytes > 1024 * 1024 && this.items.length > 1) {
       const evictNewest = this.anchor?.id === this.items[0]?.id || older && this.items.at(-1)?.id !== this.anchor?.id;
       const removed = evictNewest ? this.items.pop()! : this.items.shift()!;
-      bytes -= Buffer.byteLength(removed.text, "utf8");
+      bytes -= size(removed);
       // The reader no longer holds the newest page its token names, so the next poll must read one.
       if (evictNewest) this.revision = undefined;
       else this.before = this.items[0]?.id;
@@ -120,10 +145,13 @@ export class ConversationReader implements Transcript {
     this.height = Math.max(1, height);
     const labels = { user: "YOU", assistant: "PI", question: `PI ${glyphs.pendingStep} QUESTION`, answer: `YOU ${glyphs.pendingStep} ANSWER`, compaction: "PI" };
     const bodyWidth = Math.max(1, width - 2);
-    this.lines = this.items.filter(item => !inlineToolCallId || item.role !== "question" || item.toolCallId !== inlineToolCallId).flatMap(item => [labels[item.role], ...renderMarkdown(item.text, bodyWidth, theme), ...(item.truncated && !item.text.includes(`Content shortened ${unicode.dash} Open in Pi`) ? [`Content shortened ${glyphs.dash} Open in Pi`] : []), ""]
+    this.lines = shownItems(this.items).filter(item => !inlineToolCallId || item.role !== "question" || item.toolCallId !== inlineToolCallId).flatMap(item => [item.exchange ? labels.question : labels[item.role],
+      ...(item.exchange ? renderExchange(item.exchange, bodyWidth, theme) : item.text || !item.pictures ? renderMarkdown(item.text, bodyWidth, theme) : []),
+      ...(item.pictures ? [pictureCount(item.pictures.length + (item.morePictures ?? 0))] : []),
+      ...(item.truncated && (item.exchange || !item.text.includes(`Content shortened ${unicode.dash} Open in Pi`)) ? [`Content shortened ${glyphs.dash} Open in Pi`] : []), ""]
       .map((text, offset) => {
         let line = text ? truncateToWidth(`  ${text}`, width) : "";
-        if (offset === 0 && theme) line = styleToken(theme, item.role === "user" || item.role === "answer" ? "accent" : "success", line);
+        if (offset === 0 && theme) line = styleToken(theme, item.role === "user" || item.role === "answer" && !item.exchange ? "accent" : "success", line);
         return { id: item.id, offset, text: line };
       }));
     if (this.following) {

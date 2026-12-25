@@ -2,6 +2,8 @@ import { createHash } from "node:crypto";
 import { isObject } from "./atomic-json.js";
 import { actionDetail, actionTool, CONVERSATION_TOOLS } from "./tool-action.js";
 import { promptHeadline } from "./prompt.js";
+import { displayOption } from "./question-text.js";
+import { IMAGE_COUNT_MAX, IMAGE_MIME_TYPES, IMAGE_PIXELS_MAX, IMAGE_TOTAL_BYTES_MAX, imageDimensions, type ImageMimeType } from "./image-header.js";
 
 /**
  * Every role the reader produces. The bridge's response check accepts exactly these, so a new role is added here once.
@@ -28,7 +30,31 @@ export interface ConversationItem {
   tools?: ToolLine[];
   /** Tool calls in that run whose lines were not sent, past `TOOL_LINES_MAX`. */
   moreTools?: number;
+  /** Only on an answer: its whole questionnaire, so one block shows both. Absent from extensions that predate it. */
+  exchange?: Exchange;
+  /** Only on your message: the pictures sent with it, never their bytes. Absent from extensions that predate them. */
+  pictures?: PictureRef[];
+  /** Pictures of that message past `IMAGE_COUNT_MAX`, only counted. */
+  morePictures?: number;
 }
+
+/** An answered or cancelled questionnaire, with what was chosen, typed and noted per question. */
+export interface Exchange { questions: ExchangeQuestion[]; note?: string; cancelled?: true }
+export interface ExchangeQuestion {
+  question: string;
+  /** Labels without their Recommended marker, as the answer form shows them. */
+  options: { label: string; description?: string; chosen?: true; recommended?: true }[];
+  typed?: string;
+  note?: string;
+  /** Pi recorded no answer to this question, though it did to others. */
+  unanswered?: true;
+}
+
+/** `index` is the picture's place in the message. `type` and its size in pixels are set only when it can be shown. */
+export interface PictureRef { index: number; bytes: number; type?: ImageMimeType; width?: number; height?: number }
+export interface Picture { type: ImageMimeType; data: string }
+/** A larger picture is only named: with this, base64 and envelope still fit the bridge's image frame. */
+export const PICTURE_BYTES_MAX = IMAGE_TOTAL_BYTES_MAX;
 
 export interface ToolLine { tool: string; detail?: string }
 
@@ -127,13 +153,25 @@ function questions(value: unknown): Question[] | undefined {
   return result;
 }
 
-function answerText(details: unknown, params: Question[]): string | undefined {
+/** What Pi recorded for a questionnaire as text and as its exchange, or undefined when it is not a valid answer to it. */
+function answerOf(details: unknown, params: Question[]): { text: string; exchange: Exchange } | undefined {
   if (!isObject(details) || typeof details.cancelled !== "boolean" || !Array.isArray(details.answers)
     || details.answers.length > params.length || details.error !== undefined
     || (details.globalNote !== undefined && typeof details.globalNote !== "string")) return;
-  if (details.cancelled) return "Questionnaire cancelled.";
+  const globalNote = typeof details.globalNote === "string" && details.globalNote.trim() ? details.globalNote : undefined;
+  const exchange = (answer: (index: number) => Omit<ExchangeQuestion, "question" | "options"> & { chosen?: readonly unknown[] }): Exchange => ({
+    questions: params.map((q, index) => {
+      const { chosen, ...rest } = answer(index);
+      return { question: q.question, options: q.options.map((option) => {
+        const { label, description, recommended } = displayOption(option);
+        return { label, ...(description ? { description } : {}), ...(chosen?.includes(option.label) ? { chosen: true as const } : {}), ...(recommended ? { recommended: true as const } : {}) };
+      }), ...rest };
+    }),
+    ...(globalNote ? { note: globalNote } : {}),
+  });
+  if (details.cancelled) return { text: "Questionnaire cancelled.", exchange: { ...exchange(() => ({})), cancelled: true } };
   const seen = new Set<number>();
-  const answers: { index: number; text: string }[] = [];
+  const answers: { index: number; text: string; chosen: readonly unknown[]; typed?: string; note?: string }[] = [];
   for (const answer of details.answers) {
     if (!isObject(answer) || !Number.isInteger(answer.questionIndex)) return;
     const index = answer.questionIndex as number;
@@ -141,24 +179,81 @@ function answerText(details: unknown, params: Question[]): string | undefined {
     if (!q || seen.has(index) || answer.question !== q.question || (answer.notes !== undefined && typeof answer.notes !== "string")) return;
     seen.add(index);
     let response: string;
+    let chosen: readonly unknown[] = [];
+    let typed: string | undefined;
     if (answer.kind === "option") {
       if (q.multiSelect || typeof answer.answer !== "string" || !q.options.some((o) => o.label === answer.answer)) return;
       response = answer.answer;
+      chosen = [response];
     } else if (answer.kind === "custom") {
       if (typeof answer.answer !== "string" || !answer.answer.trim()) return;
-      response = answer.answer;
+      response = typed = answer.answer;
     } else if (answer.kind === "multi") {
-      if (!q.multiSelect || answer.answer !== null || !Array.isArray(answer.selected)
+      // A multi-select can carry typed words beside its choices.
+      if (!q.multiSelect || (answer.answer !== null && typeof answer.answer !== "string") || !Array.isArray(answer.selected)
         || answer.selected.some((label) => typeof label !== "string" || !q.options.some((o) => o.label === label))
         || new Set(answer.selected).size !== answer.selected.length) return;
-      response = answer.selected.length ? answer.selected.join(", ") : "No options selected.";
+      chosen = answer.selected;
+      typed = answer.answer?.trim() ? answer.answer : undefined;
+      response = [...chosen, ...(typed ? [typed] : [])].join(", ") || "No options selected.";
     } else return;
-    const note = typeof answer.notes === "string" && answer.notes.trim() ? `\nNotes: ${answer.notes}` : "";
-    answers.push({ index, text: `${q.question}\n${response}${note}` });
+    const note = answer.notes?.trim() ? answer.notes : undefined;
+    answers.push({ index, text: `${q.question}\n${response}${note ? `\nNotes: ${note}` : ""}`, chosen, ...(typed ? { typed } : {}), ...(note ? { note } : {}) });
   }
   const sections = answers.sort((a, b) => a.index - b.index).map((a) => a.text);
-  if (typeof details.globalNote === "string" && details.globalNote.trim()) sections.push(`Note: ${details.globalNote}`);
-  return sections.length ? sections.join("\n\n") : undefined;
+  if (globalNote) sections.push(`Note: ${globalNote}`);
+  if (!sections.length) return;
+  return { text: sections.join("\n\n"), exchange: exchange((index) => {
+    const { index: _, text: __, ...answer } = answers.find((a) => a.index === index) ?? { index, text: "", unanswered: true as const };
+    return answer;
+  }) };
+}
+
+/** The exchange as it is sent: no terminal commands, and every text cut to one length that lets it fit an item. */
+function boundedExchange(source: Exchange): { exchange: Exchange; cut: boolean } {
+  let cut = false;
+  for (let max = ITEM_BYTES; ; max = Math.floor(max / 2)) {
+    const json = JSON.stringify(source, (_key, value: unknown) => {
+      if (typeof value !== "string") return value;
+      const text = conversationText(value);
+      if (text.length <= max) return text;
+      cut = true;
+      // Never half of a surrogate pair.
+      return `${text.slice(0, max).replace(/[\uD800-\uDBFF]$/u, "")}…`;
+    });
+    if (Buffer.byteLength(json) <= ITEM_BYTES) return { exchange: JSON.parse(json) as Exchange, cut };
+  }
+}
+
+const isPicture = (block: unknown): block is RecordValue & { data: string } => isObject(block) && block.type === "image" && typeof block.data === "string";
+/** Pi keeps its entries, so each picture is decoded once to measure it, not on every read. */
+const measured = new WeakMap<object, Omit<PictureRef, "index">>();
+function measurePicture(block: RecordValue & { data: string }): Omit<PictureRef, "index"> {
+  const known = measured.get(block);
+  if (known) return known;
+  const bytes = Buffer.byteLength(block.data, "base64");
+  const type = IMAGE_MIME_TYPES.find((name) => name === block.mimeType);
+  const size = type && bytes <= PICTURE_BYTES_MAX ? imageDimensions(Buffer.from(block.data, "base64"), type) : undefined;
+  const picture = { bytes, ...(type && size && size.width * size.height <= IMAGE_PIXELS_MAX ? { type, ...size } : {}) };
+  measured.set(block, picture);
+  return picture;
+}
+
+function picturesOf(content: unknown): Pick<ConversationItem, "pictures" | "morePictures"> {
+  if (!Array.isArray(content)) return {};
+  const found = content.flatMap((block: unknown, index) => isPicture(block) ? [{ block, index }] : []);
+  if (!found.length) return {};
+  const more = found.length - IMAGE_COUNT_MAX;
+  return { pictures: found.slice(0, IMAGE_COUNT_MAX).map(({ block, index }) => ({ index, ...measurePicture(block) })), ...(more > 0 ? { morePictures: more } : {}) };
+}
+
+/** One picture you sent, named by a page of this branch. Never a tool's or the agent's, and never one that cannot be shown. */
+export function conversationPicture(branch: readonly unknown[], entryId: string, index: number): Picture | undefined {
+  const entry = branch.find((value) => isObject(value) && value.type === "message" && value.id === entryId);
+  if (!isObject(entry) || !isObject(entry.message) || entry.message.role !== "user" || !Array.isArray(entry.message.content)) return;
+  const block: unknown = entry.message.content[index];
+  const type = isPicture(block) ? measurePicture(block).type : undefined;
+  return type && { type, data: (block as { data: string }).data };
 }
 
 /**
@@ -282,7 +377,10 @@ export function readConversation(
         });
       } else {
         const body = typeof content === "string" ? content : Array.isArray(content) ? textOf(content) : "";
-        const said = item(entry.id, message.role, body, at);
+        const sent = message.role === "user" ? picturesOf(content) : {};
+        let said = item(entry.id, message.role, body, at);
+        // A message of pictures alone is still a message.
+        if (sent.pictures) said = { ...(said ?? { id: entry.id, role: "user", text: "", ...(at === undefined ? {} : { at }) }), ...sent };
         if (options.forks && said?.role === "user" && !said.truncated) {
           const token = forkPromptToken(entry);
           if (token) said.forkToken = token;
@@ -301,8 +399,12 @@ export function readConversation(
     } else if (message.role === "toolResult" && message.toolName === "ask_user_question" && typeof message.toolCallId === "string" && message.isError !== true) {
       const params = pending.get(message.toolCallId);
       if (!params) continue;
-      const text = answerText(message.details, params);
-      if (text !== undefined) push(item(entry.id, "answer", text, at));
+      const answer = answerOf(message.details, params);
+      const said = answer && item(entry.id, "answer", answer.text, at);
+      if (said) {
+        const { exchange, cut } = boundedExchange(answer.exchange);
+        push({ ...said, ...(cut ? { truncated: true } : {}), toolCallId: message.toolCallId, exchange });
+      }
       pending.delete(message.toolCallId);
     }
   }

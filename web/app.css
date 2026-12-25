@@ -597,6 +597,35 @@ details > summary { min-height: var(--tap); display: flex; align-items: center; 
 .turn.is-compaction .turn-body::before, .turn.is-compaction .turn-body::after { content: ""; flex: 1; border-top: var(--hairline) solid var(--rule); }
 .turn.is-question .turn-role { color: var(--warning); }
 .turn-state { color: var(--muted); font-size: var(--t-xs); padding-right: var(--s2); }
+/* An answered question: one tinted block, your choice marked under it. The marks share one column, open or closed. */
+.turn.is-exchange .turn-body, .ex, .ex-picked, .ex-options { display: flex; flex-direction: column; gap: var(--s2); min-width: 0; }
+.turn.is-exchange .turn-body { max-width: none; padding: var(--s3) var(--s4); background: var(--soft); border-radius: var(--r-input); overflow-wrap: anywhere; }
+/* Each question and its answer read as a pair. */
+.ex + .ex { margin-top: var(--s5); }
+.ex-picked li, .ex-options li { display: flex; gap: var(--s2); min-width: 0; }
+.ex-mark { flex: none; width: var(--glyph); color: var(--accent); }
+.ex-text { min-width: 0; white-space: pre-wrap; }
+.ex-picked .ex-label { font-weight: 600; }
+.ex-text .option-desc { margin-top: 0; }
+.ex-note { font-size: var(--t-md); white-space: pre-wrap; }
+.ex-picked + .ex-note { padding-left: calc(var(--glyph) + var(--s2)); }
+.ex-more { margin-block: calc(-1 * var(--s2)); }
+.ex-more summary { gap: var(--s1); color: var(--muted); font-size: var(--t-sm); font-weight: 400; list-style: none; }
+.ex-more summary .icon { font-size: 1em; }
+.ex-more summary:focus-visible { color: var(--accent); }
+@media (hover: hover) { .ex-more summary:hover { color: var(--accent); } }
+.ex-more summary::-webkit-details-marker { display: none; }
+.ex-more[open] summary .icon { transform: rotate(90deg); }
+.ex-options { font-size: var(--t-md); padding-bottom: var(--s2); }
+.ex-options .badge { display: block; margin: 0; }
+/* Your pictures, at their final size before they load. */
+.pictures { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); }
+.picture { height: 96px; max-width: 100%; padding: 0; overflow: hidden; border: 0; border-radius: var(--r-key); background: var(--code); color: var(--muted); font-size: var(--t-xs); }
+.picture canvas { display: block; width: 100%; height: 100%; object-fit: cover; }
+.picture:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.picture.lost { width: auto !important; min-width: 44px; padding: 0 var(--s3); }
+span.picture.lost { display: inline-flex; align-items: center; height: var(--tap); }
+.picture-count { color: var(--muted); font-size: var(--t-xs); }
 /* The full tap height, from the bubble's edge into the gap before the next turn. */
 .fork-mark { margin: calc(-1 * var(--s1)) 0 calc(-1 * var(--s2)); font-size: var(--t-xs); }
 .turn.local.sending .turn-body { opacity: 0.6; }
@@ -1338,3 +1367,6 @@ body.split .preview-body > details > summary { font-size: var(--t-md); }
 .shot-note.fault { color: var(--error); }
 .image-key[hidden] { display: none; }
 .shot-sheet canvas { display: block; max-width: 100%; max-height: 60dvh; width: auto; height: auto; margin: 0 auto; object-fit: contain; background: var(--code); border-radius: var(--r-key); }
+/* A sent picture opens large: a desktop gives it the window, not the dialog's reading width. */
+@media (min-width: 700px) { dialog[open]:has(> .picture-sheet) { width: min(100% - var(--s5) * 2, 1200px); } }
+.picture-sheet canvas { max-height: 72dvh; }

@@ -56,7 +56,7 @@ await import(pathToFileURL(join(repo, "dist/test/setup-env.js")).href);
 const { FolderError } = await import(pathToFileURL(join(repo, "dist/src/core/folders.js")).href);
 const { createWebServer } = await import(pathToFileURL(join(repo, "dist/src/web/server.js")).href);
 const { buildInboxSnapshot } = await import(pathToFileURL(join(repo, "dist/src/web/inbox.js")).href);
-const { readConversation } = await import(pathToFileURL(join(repo, "dist/src/core/conversation.js")).href);
+const { conversationPicture, readConversation } = await import(pathToFileURL(join(repo, "dist/src/core/conversation.js")).href);
 const { DELIVERY_UNCONFIRMED } = await import(pathToFileURL(join(repo, "dist/src/core/session-interaction.js")).href);
 const { ORCHESTRATION_RUN_ENTRY } = await import(pathToFileURL(join(repo, "dist/test/fixtures/orchestration.js")).href);
 const { applySessionUndo } = await import(pathToFileURL(join(repo, "dist/src/core/session-undo.js")).href);
@@ -87,7 +87,7 @@ function reset(sessions) {
       { provider: "anthropic", id: "claude-sonnet-5", levels: ["off", "low", "medium", "high"] },
       { provider: "openai", id: "gpt-plain", levels: ["off"] },
     ], failEarlier: undefined, oldBridge: false, readDelayMs: 0, openReads: 0, maxOpenReads: 0, next: 0, undoable: false, forkNote: undefined, actionError: undefined,
-    detailStatus: 0, detailHold: false, detailHeld: [], stateError: undefined, theme: undefined, imageInput: false, images: [], pushFail: undefined,
+    detailStatus: 0, detailHold: false, detailHeld: [], stateError: undefined, theme: undefined, imageInput: false, images: [], pushFail: undefined, pictures: [], pictureError: undefined, holdPicture: undefined,
   };
   rmSync(pushPath, { force: true });
   pushed.length = 0;
@@ -163,6 +163,13 @@ web = createWebServer({
       return result;
     } finally { world.openReads -= 1; }
   },
+  async loadPicture(target, entryId, index) {
+    world.pictures.push(`${target.managedId}:${entryId}:${index}`);
+    if (world.holdPicture) await world.holdPicture;
+    const picture = !world.pictureError && conversationPicture(world.branches.get(target.managedId) ?? [], entryId, index);
+    if (!picture) throw new Error("Picture unavailable");
+    return picture;
+  },
   async submitAnswer(target, toolCallId, answers) {
     world.calls.push(`answer:${target.managedId}:${toolCallId}:${JSON.stringify(answers)}`);
     world.pending.delete(target.managedId);
@@ -175,7 +182,7 @@ web = createWebServer({
     if (world.hold === null) await held();
     if (world.fail) throw world.fail;
     // Pi records a message to an idle agent at once; a steered or queued one later.
-    if (world.record && delivery === "send") say(target.managedId, "user", text);
+    if (world.record && delivery === "send") say(target.managedId, "user", text).message.content.push(...(images ?? []).map((image) => ({ type: "image", ...image })));
   },
   async stop(target) { world.calls.push(`stop:${target.managedId}`); if (world.hold === null) await held(); failing(); },
   async loadModels(target) {
@@ -3061,6 +3068,281 @@ check("a pending question shows once, as the answer form", async (page) => {
   // Once answered, the question is history.
   await page.locator(".turn.is-question").waitFor({ timeout: 3_000 });
   assert.equal(await page.locator(".turn.is-question").evaluate((el) => getComputedStyle(el).borderLeftWidth), "0px");
+});
+
+// ---- richer conversation: answered questions, sent pictures, opening at a long answer ----
+
+/** The agent's question and what Pi recorded for it, on the branch. */
+function asked(id, call, questions, details) {
+  const branch = world.branches.get(id) ?? [];
+  world.branches.set(id, branch);
+  branch.push({ type: "message", id: `ask-${call}`, timestamp: new Date().toISOString(), message: { role: "assistant", content: [{ type: "toolCall", id: call, name: "ask_user_question", arguments: { questions } }] } });
+  if (details) branch.push({ type: "message", id: `answer-${call}`, timestamp: new Date().toISOString(), message: { role: "toolResult", toolName: "ask_user_question", toolCallId: call, details } });
+}
+const LAYOUT_Q = QUESTION.params.questions[0];
+const chose = (over = {}) => ({ cancelled: false, answers: [{ questionIndex: 0, question: LAYOUT_Q.question, kind: "option", answer: "Bubbles", ...over }] });
+
+check("an answered question is one block: the question once, your choice and note, the other options a tap away", async (page) => {
+  reset([session("a")]);
+  say("a", "user", "Start");
+  asked("a", "call-1", [LAYOUT_Q, { ...LAYOUT_Q, question: "Which parts?", multiSelect: true }, { ...LAYOUT_Q, question: "Anything else?" }], { cancelled: false, answers: [
+    chose({ notes: "only on phones" }).answers[0], { questionIndex: 1, question: "Which parts?", kind: "multi", answer: null, selected: ["Transcript", "Bubbles"] },
+    { questionIndex: 2, question: "Anything else?", kind: "custom", answer: "Keep *my* words" }] });
+  await openChat(page);
+  const block = page.locator(".turn.is-exchange").first();
+  await block.waitFor();
+  assert.equal(await page.locator(".turn.is-question, .turn.is-answer").count(), 0);
+  assert.equal(await page.getByText("Which layout?").count(), 1);
+  const [first, parts, typed] = [0, 1, 2].map((at) => block.locator(".ex").nth(at));
+  assert.deepEqual(await first.locator(".ex-picked .ex-label").allTextContents(), ["Bubbles"]);
+  await first.getByText("Messenger style").waitFor();
+  await first.getByText("Note: only on phones").waitFor();
+  assert.equal(await first.getByText("Full width").isVisible(), false);
+  const more = first.locator("summary");
+  assert.equal(await more.innerText().then((text) => text.replace(/[^\w ]/gu, "").trim()), "1 other option");
+  assert.ok((await more.boundingBox()).height >= 44);
+  await more.click();
+  assert.deepEqual(await first.locator(".ex-options .ex-label").allTextContents(), ["Transcript", "Bubbles"]);
+  await first.getByText("Full width").waitFor();
+  assert.equal(await first.locator(".ex-options .ex-mark .sr").count(), 1, "the chosen one is marked");
+  // A poll keeps it open.
+  await page.waitForTimeout(1_800);
+  assert.equal(await first.getByText("Full width").isVisible(), true);
+  assert.deepEqual(await parts.locator(".ex-picked .ex-label").allTextContents(), ["Transcript", "Bubbles"]);
+  assert.equal(await parts.locator("summary").count(), 0);
+  assert.deepEqual(await typed.locator(".ex-picked .ex-label").allTextContents(), ["Keep *my* words"]);
+  // The marker is read as a small mark, only among the opened options.
+  asked("a", "call-2", [MARKED.params.questions[0]], { cancelled: false, answers: [{ questionIndex: 0, question: "Which approach?", kind: "option", answer: MARKED.params.questions[0].options[0].label }] });
+  const marked = page.locator(".turn.is-exchange", { hasText: "Which approach?" });
+  await marked.getByText("Integration branch, serial, one ticket at a time", { exact: true }).first().waitFor({ timeout: 3_000 });
+  assert.equal(await page.getByText(/\(Recommended\)/u).count(), 0);
+  assert.equal(await marked.getByText("Recommended").isVisible(), false);
+  await marked.locator("summary").click();
+  await marked.getByText("Recommended", { exact: true }).waitFor();
+  // Enlarged text on a narrow phone wraps inside the page.
+  await page.setViewportSize({ width: 340, height: 800 });
+  await page.evaluate(() => { document.documentElement.style.fontSize = "200%"; });
+  assert.ok(await block.evaluate((el) => el.scrollWidth <= el.clientWidth + 1 && document.documentElement.scrollWidth <= innerWidth));
+});
+
+check("a cancelled question says so, and an older bridge keeps the question and the answer", async (page) => {
+  reset([session("a")]);
+  say("a", "user", "Start");
+  asked("a", "call-1", [LAYOUT_Q], { cancelled: true, answers: [] });
+  await openChat(page);
+  await page.locator(".turn.is-exchange").getByText("Cancelled without an answer").waitFor();
+  assert.equal(await page.locator(".ex-picked").count(), 0);
+  reset([session("a")]);
+  world.extraItems = [{ id: "q", role: "question", text: "Which layout?\n1. Transcript — Full width", toolCallId: "call-1" }, { id: "r", role: "answer", text: "Which layout?\nBubbles" }];
+  await page.reload();
+  await page.locator(".turn.is-answer").waitFor();
+  assert.equal(await page.locator(".turn.is-question").count(), 1);
+});
+
+check("a question answered in the terminal never shows as a form and a block at once", async (page) => {
+  reset([session("a", { status: "waiting", ...attention("question", "r1", "Which layout?") })]);
+  say("a", "user", "Start");
+  asked("a", "call-1", [LAYOUT_Q]);
+  world.pending.set("a", [QUESTION]);
+  await openChat(page);
+  await page.getByRole("radio").first().waitFor();
+  // The conversation read already has the answer while the state read still lists the call.
+  world.branches.get("a").push({ type: "message", id: "r", message: { role: "toolResult", toolName: "ask_user_question", toolCallId: "call-1", details: chose() } });
+  await page.locator(".turn.is-exchange").waitFor({ timeout: 3_000 });
+  assert.equal(await page.locator(".qform").count(), 0);
+  assert.equal(await page.locator(".turn", { hasText: "Which layout?" }).count(), 1);
+});
+
+/** A user message with pictures, as Pi records one. */
+function sayPictures(id, text, files) {
+  const entry = say(id, "user", text);
+  entry.message.content.push(...files.map((file) => ({ type: "image", mimeType: file.mimeType, data: file.buffer.toString("base64") })));
+  if (!text) entry.message.content.shift();
+  return entry;
+}
+const thumbs = (page) => page.locator(".picture canvas");
+
+check("your pictures show as thumbnails without holding the text, and open large with Close and Esc", async (page) => {
+  reset([session("a")]);
+  await openSession(page, "a");
+  assert.equal(world.pictures.length, 0, "no pictures, no reads");
+  const [wide, tall] = [await synthImage(page, { width: 640, height: 320 }), await synthImage(page, { width: 100, height: 900, type: "image/jpeg" })];
+  const shots = sayPictures("a", "look at these", [wide, tall, { mimeType: "image/svg+xml", buffer: Buffer.from("<svg/>") }]);
+  let release;
+  world.holdPicture = new Promise((done) => { release = done; });
+  await turnWith(page, "look at these").waitFor({ timeout: 3_000 });
+  await page.locator(".picture").first().waitFor();
+  const before = await page.locator(".pictures").boundingBox();
+  assert.equal(await thumbs(page).count(), 0);
+  release();
+  await assertSoon(async () => assert.equal(await thumbs(page).count(), 2));
+  assert.deepEqual(await page.locator(".pictures").boundingBox(), before, "a loaded picture moves nothing");
+  assert.deepEqual(world.pictures, [`a:${shots.id}:1`, `a:${shots.id}:2`]);
+  await page.locator("span.picture.lost", { hasText: "Picture · 1 KB" }).waitFor();
+  for (const close of [() => page.getByRole("button", { name: "Close", exact: true }).click(), () => page.keyboard.press("Escape")]) {
+    await page.getByRole("button", { name: "Open Picture 1 of 3" }).click();
+    await page.locator("dialog[open] .notice", { hasText: "640 × 320" }).waitFor();
+    assert.equal(await page.locator("dialog[open] canvas").evaluate((canvas) => canvas.getContext("2d").getImageData(5, 5, 1, 1).data[3]), 255);
+    await close();
+    await page.locator("dialog[open]").waitFor({ state: "detached" }).catch(() => {});
+    assert.equal(await page.locator("dialog[open]").count(), 0);
+  }
+  // A poll or another message reads nothing again.
+  const reads = world.pictures.length;
+  say("a", "assistant", "Seen");
+  await turnWith(page, "Seen").waitFor({ timeout: 3_000 });
+  assert.equal(world.pictures.length, reads);
+  assert.equal(await page.evaluate(() => /iVBOR|\/9j\//u.test(JSON.stringify({ ...sessionStorage, ...localStorage }))), false);
+});
+
+check("a very wide or tall picture keeps a small thumbnail", async (page) => {
+  reset([session("a")]);
+  await openSession(page, "a");
+  sayPictures("a", "long ones", [await synthImage(page, { width: 6000, height: 200 }), await synthImage(page, { width: 200, height: 6000 })]);
+  await assertSoon(async () => assert.equal(await thumbs(page).count(), 2));
+  for (const [width, height] of await thumbs(page).evaluateAll((all) => all.map((canvas) => [canvas.width, canvas.height]))) assert.ok(width <= 440 && height <= 192, `${width} × ${height}`);
+});
+
+check("a picture that cannot load names itself with its size, and a tap tries again", async (page) => {
+  reset([session("a")]);
+  await openSession(page, "a");
+  world.pictureError = true;
+  sayPictures("a", "", [await synthImage(page)]);
+  const tile = page.locator("button.picture");
+  await page.locator("button.picture.lost", { hasText: /^Picture · \d+ KB$/u }).waitFor({ timeout: 4_000 });
+  assert.equal(await page.locator(".turn.is-user").count(), 1, "a message of a picture alone still shows");
+  world.pictureError = undefined;
+  // Pi was reloaded meanwhile: the retry names the bridge of now.
+  change(() => { world.sessions = [session("a", { interaction: { version: 1, instanceId: "inst-new" } })]; });
+  await page.locator('.dock textarea').waitFor();
+  await page.waitForTimeout(1_800);
+  await tile.click();
+  await thumbs(page).waitFor();
+});
+
+check("a sent picture shows at once, stays through the record and is never read back", async (page) => {
+  reset([session("a")]);
+  world.imageInput = true;
+  world.record = true;
+  await openSession(page, "a");
+  await pickImages(page, [await synthImage(page)]);
+  await shotsSettled(page);
+  await reply(page).fill("what is this?");
+  world.hold = null;
+  await page.getByRole("button", { name: "Send" }).click();
+  await page.locator(".turn.local .picture canvas").waitFor();
+  await page.evaluate(() => { document.querySelector(".picture").kept = true; });
+  await assertSoon(async () => assert.equal(typeof world.hold, "function"));
+  world.hold();
+  await page.locator(".turn.is-user:not(.local) .picture canvas").waitFor({ timeout: 4_000 });
+  assert.equal(await page.locator(".turn.local").count(), 0);
+  assert.equal(await page.evaluate(() => document.querySelector(".picture").kept), true);
+  assert.deepEqual(world.pictures, []);
+  // Its bytes are let go once Pi has them: the large view reads the picture back.
+  await page.locator(".picture").click();
+  await page.locator("dialog[open] .notice", { hasText: "320 × 200" }).waitFor();
+  assert.equal(world.pictures.length, 1);
+});
+
+const LONG_ANSWER = Array.from({ length: 60 }, (_, index) => `Paragraph ${index + 1} of the answer.`).join("\n\n");
+/** Where a turn's words start under the sticky header. */
+const wordsUnderBand = (page, text) => page.evaluate((text) => {
+  const body = [...document.querySelectorAll(".turn .turn-body")].findLast((el) => el.textContent.includes(text));
+  const top = (document.querySelector(".card-host") ?? document.querySelector("#app .band")).getBoundingClientRect().bottom;
+  return body.getBoundingClientRect().top - top;
+}, text);
+
+for (const [where, viewport] of [["phone", undefined], ["desktop", { width: 1440, height: 900 }]]) {
+  check(`a long last answer opens at its first line on a ${where}, and stays there`, async (page) => {
+    reset([session("a")]);
+    fill("a", 9);
+    const file = await (async () => { await open(page); return synthImage(page); })();
+    sayPictures("a", "with a picture", [file]);
+    say("a", "assistant", LONG_ANSWER);
+    if (viewport) await page.setViewportSize(viewport);
+    await openChat(page);
+    const placed = async () => { const at = await wordsUnderBand(page, "Paragraph 1 of"); assert.ok(at >= 0 && at <= 12, `first line ${at}px under the header`); };
+    await assertSoon(placed);
+    await page.locator(".pill", { hasText: "Latest" }).waitFor();
+    await page.waitForTimeout(1_800);
+    await placed();
+    // Later work never moves the reader; Latest goes to the end.
+    say("a", "assistant", "A later line");
+    await page.locator(".pill", { hasText: "New messages" }).waitFor({ timeout: 3_000 });
+    await placed();
+    await page.locator(".pill").click();
+    await assertSoon(async () => assert.ok(await fromEnd(page) <= 2));
+  });
+}
+
+check("an answer just taller than the screen also opens at its first line", async (page) => {
+  reset([session("a")]);
+  fill("a", 8);
+  await openChat(page);
+  const room = await page.evaluate(() => document.querySelector(".dock").getBoundingClientRect().top - document.querySelector("#app .band").getBoundingClientRect().bottom);
+  // Grow it line by line to just past the reading space, inside the follow margin.
+  const entry = say("a", "assistant", "Edge 1");
+  let height = 0;
+  for (let lines = 10; height <= room + 10; lines += 1) {
+    entry.message.content[0].text = Array.from({ length: lines }, (_, index) => `Edge ${index + 1}`).join("\n\n");
+    await page.reload();
+    await turnWith(page, "Edge 1").first().waitFor();
+    height = await page.locator(".turn.is-assistant .turn-body").last().evaluate((el) => el.getBoundingClientRect().height);
+  }
+  await assertSoon(async () => assert.ok(await wordsUnderBand(page, "Edge 1") <= 12));
+  await page.waitForTimeout(1_800);
+  assert.ok(await wordsUnderBand(page, "Edge 1") <= 12);
+});
+
+check("today's opening place stays for a working session, an open question, an unread request, a short answer, and a return", async (page) => {
+  const opensAtEnd = async (label) => {
+    await openChat(page);
+    await page.waitForTimeout(400);
+    assert.ok(await fromEnd(page) <= 2, `${label}: ${await fromEnd(page)}px from the end`);
+  };
+  const long = (overrides) => { reset([session("a", overrides)]); say("a", "user", "Go"); say("a", "assistant", LONG_ANSWER); };
+  long({ status: "running" });
+  world.busy.add("a");
+  await opensAtEnd("working");
+  long({ status: "waiting", ...attention("ready", "r1", "Look at the page") });
+  await opensAtEnd("request");
+  reset([session("a")]);
+  fill("a", 30);
+  await opensAtEnd("short");
+  long({ status: "waiting", ...attention("question", "r1", "Which layout?") });
+  world.pending.set("a", [QUESTION]);
+  await openChat(page);
+  await page.getByRole("radio").first().waitFor();
+  assert.ok(await wordsUnderBand(page, "Paragraph 1 of") < -200, "the question is in view, not the answer's start");
+  // The same without a request beside it: a session whose producer reports no attention.
+  long({ status: "waiting" });
+  world.pending.set("a", [QUESTION]);
+  await openChat(page);
+  await page.getByRole("radio").first().waitFor();
+  await page.waitForTimeout(400);
+  assert.ok(await wordsUnderBand(page, "Paragraph 1 of") < -200, "a question without a request is in view too");
+  // Work started from there is followed, as when a session opened at its end.
+  long({});
+  await openChat(page);
+  await page.locator(".pill", { hasText: "Latest" }).waitFor();
+  await page.getByRole("button", { name: "Commit" }).click();
+  await page.getByText(/^Accepted/u).waitFor();
+  say("a", "assistant", "Committed it.");
+  await turnWith(page, "Committed it.").waitFor({ timeout: 3_000 });
+  await assertSoon(async () => assert.ok(await fromEnd(page) <= 2, "the started work is in view"));
+  // A place the reader left for a view is kept.
+  long({});
+  await openChat(page);
+  await page.locator(".pill", { hasText: "Latest" }).waitFor();
+  await page.evaluate(() => window.scrollBy(0, 700));
+  await page.waitForTimeout(200);
+  const left = await page.evaluate(() => window.scrollY);
+  await page.evaluate(() => document.activeElement?.blur());
+  await page.keyboard.press("u");
+  await page.waitForURL(/#\/usage/u);
+  await page.goBack();
+  await turns(page).first().waitFor();
+  assert.ok(Math.abs(await page.evaluate(() => window.scrollY) - left) <= 2);
 });
 
 /** A question with an explicit Recommended marker and a single trailing catch-all, as the dashboard folds it. */

@@ -1,5 +1,5 @@
 // Web app for pi-agent-hub. Producer text only ever reaches the page through text nodes.
-import { acceptPage, clearTranscript, newTranscript } from "/transcript.js";
+import { acceptPage, clearTranscript, newTranscript, shownItems } from "/transcript.js";
 import { editRefusal, settleSent, storedEdit } from "/chat.js";
 import { editablePrompt, promptLabel, splitPrompt } from "/prompt.js";
 import { renderMarkdown } from "/markdown.js";
@@ -699,7 +699,7 @@ function applyDetail(id, data, preview = false) {
   // Leaving the screen drops the transcript, so only a restarted session can differ here.
   if (!state.chat || state.chat.piSessionId !== piSessionId) {
     if (state.edit && state.edit.key !== draftKey(data.session)) leaveEdit();
-    state.chat = { id, piSessionId, openNotes: new Set(), moreLines: new Map(), openFrom: new Map(), ...newTranscript() };
+    state.chat = { id, piSessionId, openNotes: new Set(), moreLines: new Map(), openFrom: new Map(), tiles: new Map(), opening: true, ...newTranscript() };
     state.sent = [];
   }
   if (!data.conversation) return;
@@ -729,10 +729,12 @@ function applyDetail(id, data, preview = false) {
     if (state.readFail?.retry === retryEarlier) state.readFail = undefined;
   }
   // A reply sent on a branch the session has left will not be recorded on this one.
-  state.sent = branchId !== undefined && branchId !== chat.branchId ? [] : settleSent(state.sent, appended);
+  const waiting = state.sent;
+  state.sent = branchId !== undefined && branchId !== chat.branchId ? [] : settleSent(waiting, appended);
+  keepTiles(chat, waiting.filter((reply) => reply.tiles && !state.sent.includes(reply)), appended);
   // Not for a first or replaced page: those open at the end.
   // Notes of a running turn: the newest leads; otherwise the first new message, read from its start.
-  if (appended.length && appended.length < chat.items.length) state.reveal = (appended.at(-1).interim ? appended.at(-1) : appended[0]).id;
+  if (appended.length && appended.length < chat.items.length) state.reveal = (appended.at(-1).interim ? appended.at(-1) : shownItems(appended)[0]).id;
   const said = branchId !== undefined && appended.findLast((item) => item.role === "assistant" && !item.interim && item.text?.trim());
   if (said) announce(`${ROLE_LABELS.assistant}: ${said.text}`);
 }
@@ -833,6 +835,8 @@ async function write(session, action, body, what, { onAccepted, timeout, type, g
   // An answered or marked-read request is spent here until the snapshot drops it, so nothing advances back to it.
   if (receipt.kind === "accepted" && spend) state.spent.add(`${session.id}:${spend}`);
   render();
+  // Work started from a long answer's first line, by a key or a command, is followed from the end.
+  if (receipt.kind === "accepted" && ["next", "shortcut", "reply"].includes(action) && state.chat?.id === session.id && atAnswer(state.chat)) goToEnd();
   // An accepted delete leaves nothing to read: the route is on its way back to the list.
   if (viewKey() === session.id && !(gone && receipt.kind === "accepted")) void loadDetail();
   // After the caller's own work on the accepted answer (a cleared draft or form), which runs before this timer.
@@ -2325,7 +2329,9 @@ function composer(session, interaction, blocked, keys) {
     const count = items.length;
     noteShots(key);
     const what = [DELIVERY_RECEIPTS[delivery], `${count} ${count === 1 ? "image" : "images"} handed to Pi`].filter(Boolean).join(" · ");
-    const reply = { localId: localId += 1, text, delivery, status: "sending", images: count };
+    const reply = { localId: localId += 1, text, delivery, status: "sending", images: count,
+      // The bytes the page already holds: the picture shows at once and through the send.
+      tiles: items.map(({ mimeType, bytes, width, height }, index) => pictureTile({ bytes: bytes.length, width, height }, `Picture ${index + 1} of ${count}`, async () => new Blob([bytes], { type: mimeType }))) };
     if (state.chat?.id === session.id) { state.sent = [...state.sent, reply]; follow(state.chat); }
     const result = await write(session, "reply", { ...target(session), text, delivery, images }, what, { advance: true, type: IMAGE_REPLY_TYPE, timeout: IMAGE_WRITE_TIMEOUT_MS });
     state.sent = result === "accepted" || result === "unknown"
@@ -2497,6 +2503,125 @@ function attachment(part) {
     part.body && h("pre", { class: "attach-body" }, part.body));
 }
 
+/** An answered questionnaire: each question, what you chose or typed, your note, and every option a tap away. */
+function exchangeBody({ questions, note, cancelled }) {
+  const mark = () => h("span", { class: "ex-mark" }, h("span", { "aria-hidden": "true" }, nerd.ready), h("span", { class: "sr" }, "Chosen: "));
+  const option = ({ label, description }, badge) => h("div", { class: "ex-text" }, h("div", { class: "ex-label" }, label), badge, description && h("div", { class: "option-desc" }, description));
+  const noteLine = (text) => h("p", { class: "ex-note" }, h("span", { class: "label" }, "Note"), ": ", text);
+  return h("div", { class: "turn-body" }, h("div", { class: "turn-role" }, ROLE_LABELS.question), questions.map((q) => {
+    const chosen = q.options.filter((each) => each.chosen);
+    const others = q.options.length - chosen.length;
+    const picked = [...chosen, ...(q.typed ? [{ label: q.typed }] : [])];
+    return h("section", { class: "ex" },
+      h("div", { class: "md" }, renderMarkdown(q.question, h)),
+      picked.length > 0 && h("ul", { class: "ex-picked" }, picked.map((each) => h("li", {}, mark(), option(each)))),
+      q.unanswered ? h("p", { class: "notice" }, "Not answered") : !cancelled && !picked.length && h("p", { class: "notice" }, "No options selected"),
+      q.note && noteLine(q.note),
+      others > 0 && h("details", { class: "ex-more" }, h("summary", {}, plural(others, picked.length ? "other option" : "option"), icon("right")),
+        // The chosen one keeps its place in the list; its description shows above.
+        h("ul", { class: "ex-options" }, q.options.map((each) => h("li", {}, each.chosen ? mark() : h("span", { class: "ex-mark" }), option(each.chosen ? { label: each.label } : each, recommendedBadge(each)))))));
+  }), cancelled && h("p", { class: "notice" }, "Cancelled without an answer"), note && noteLine(note));
+}
+
+// ---- pictures in your messages: read one at a time near the screen, drawn on canvases, page memory only ----
+
+const PICTURE_HEIGHT = 96;
+const PICTURE_READ_MS = 15_000;
+const sizeLabel = (bytes) => bytes < 1024 * 1024 ? `${Math.max(1, Math.round(bytes / 1024))} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+/** One at a time, so pictures never take the connections the conversation and a reply need. */
+let pictureQueue = Promise.resolve();
+const pictureWatch = new IntersectionObserver((entries) => {
+  for (const { isIntersecting, target: tile } of entries) if (isIntersecting) { pictureWatch.unobserve(tile); tile.hubLoad(); }
+}, { rootMargin: "600px 0px" });
+
+/**
+ * A picture's place in a message, at its final size before it loads, so the words never move. `load` gives its bytes as
+ * a Blob, again for the large view. One that cannot load names itself with its size; a tap tries again.
+ */
+function pictureTile(ref, name, load) {
+  const width = Math.round(Math.min(220, Math.max(44, PICTURE_HEIGHT * ref.width / ref.height)));
+  const tile = h("button", { class: "picture", type: "button", "aria-label": `Open ${name}`, onclick: () => {
+    if (!tile.classList.contains("lost")) { openPicture(name, ref, tile.hubSource); return; }
+    tile.classList.remove("lost");
+    tile.replaceChildren();
+    tile.hubLoad();
+  } });
+  tile.hubBytes = ref.bytes;
+  tile.hubSource = load;
+  tile.style.width = `${width}px`;
+  tile.hubLoad = () => {
+    pictureQueue = pictureQueue.then(async () => {
+      // Scrolled away with its conversation before its turn came; drawn again, it is watched again.
+      if (!tile.isConnected) { pictureWatch.observe(tile); return; }
+      try {
+        const bitmap = await createImageBitmap(await tile.hubSource());
+        // Only the part the tile shows, at twice its size, so a panorama costs no more than any other picture.
+        const canvas = h("canvas", { width: width * 2, height: PICTURE_HEIGHT * 2 });
+        const scale = Math.max(canvas.width / bitmap.width, canvas.height / bitmap.height);
+        const [w, tall] = [bitmap.width * scale, bitmap.height * scale];
+        canvas.getContext("2d").drawImage(bitmap, (canvas.width - w) / 2, (canvas.height - tall) / 2, w, tall);
+        bitmap.close();
+        tile.replaceChildren(canvas);
+        tile.setAttribute("aria-label", `Open ${name}`);
+      } catch {
+        tile.classList.add("lost");
+        tile.replaceChildren(`Picture · ${sizeLabel(ref.bytes)}`);
+        tile.setAttribute("aria-label", `${name}, ${sizeLabel(ref.bytes)}, could not load. Try again`);
+      }
+    });
+  };
+  pictureWatch.observe(tile);
+  return tile;
+}
+
+function openPicture(name, ref, load) {
+  const canvas = h("canvas", { class: "shot-full", width: ref.width, height: ref.height, role: "img", "aria-label": name });
+  const line = h("p", { class: "notice", role: "status" }, "Loading…");
+  const isOpen = openSheet("Picture", () => h("div", { class: "sheet shot-sheet picture-sheet" }, h("h2", {}, name), canvas, line, h("div", { class: "sheet-foot" }, closeButton())));
+  // The decoded pixels go with the sheet, however it closes.
+  settings.addEventListener("close", () => { canvas.width = canvas.height = 0; }, { once: true });
+  void load().then(createImageBitmap).then((bitmap) => {
+    if (isOpen()) {
+      canvas.width = bitmap.width; canvas.height = bitmap.height;
+      canvas.getContext("2d").drawImage(bitmap, 0, 0);
+      line.textContent = `${bitmap.width} × ${bitmap.height} · ${sizeLabel(ref.bytes)}`;
+    }
+    bitmap.close();
+  }).catch(() => { line.textContent = `Could not load this picture · ${sizeLabel(ref.bytes)}`; });
+}
+
+/** Reads one recorded picture from the bridge as it is now: a reload of Pi in this conversation replaces it. */
+const readPicture = (entry, index) => async () => {
+  const { session } = state.detail.data;
+  const response = await fetch(`/api/sessions/${session.id}/picture?${new URLSearchParams({ ...target(session), entry, index })}`, { signal: AbortSignal.timeout(PICTURE_READ_MS) });
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  return response.blob();
+};
+
+/** A message's pictures, and a count of those only counted. Each tile outlives a rebuilt message, so it loads once. */
+function picturesPart(item) {
+  const { pictures = [], morePictures } = item;
+  if (!pictures.length && !morePictures) return undefined;
+  const { tiles } = state.chat;
+  return h("div", { class: "pictures" }, pictures.map((ref, at) => {
+    if (!ref.type) return h("span", { class: "picture lost" }, `Picture · ${sizeLabel(ref.bytes)}`);
+    const key = `${item.id}:${ref.index}`;
+    if (!tiles.has(key)) tiles.set(key, pictureTile(ref, `Picture ${at + 1} of ${pictures.length + (morePictures ?? 0)}`, readPicture(item.id, ref.index)));
+    return tiles.get(key);
+  }), morePictures && h("span", { class: "picture-count" }, plural(morePictures, pictures.length ? "more picture" : "picture")));
+}
+
+/** A recorded message takes over the tiles its reply showed, when they are the same pictures, and lets go of their bytes. */
+function keepTiles(chat, retired, appended) {
+  for (const { text, tiles } of retired) {
+    const item = appended.find((each) => each.role === "user" && each.text.trim() === text && each.pictures?.length === tiles.length && each.pictures.every((ref, at) => ref.bytes === tiles[at].hubBytes));
+    item?.pictures.forEach((ref, at) => {
+      tiles[at].hubSource = readPicture(item.id, ref.index);
+      chat.tiles.set(`${item.id}:${ref.index}`, tiles[at]);
+    });
+  }
+}
+
 /** One message. Only the agent writes Markdown; what a person typed is shown as typed, minus Pi's expansions. `replaced`: the prompt an edit takes the place of. `forks`: the sessions made from this prompt. */
 function turn(item, time, replaced = false, forks = []) {
   // A kind this page does not know yet is still shown, as plain text under its own name.
@@ -2505,12 +2630,14 @@ function turn(item, time, replaced = false, forks = []) {
   if (role === "compaction") return h("article", { class: "turn is-compaction" }, h("div", { class: "turn-body" }, item.text));
   const label = ROLE_LABELS[role] ?? role.toUpperCase();
   let body;
+  if (item.exchange) return h("article", { class: "turn is-exchange" }, time && h("time", { class: "stamp" }, time),
+    exchangeBody(item.exchange), item.truncated && h("div", { class: "turn-state" }, "Content shortened — Open in Pi"));
   // A question in history is the agent's own words and option list, so it reads as Markdown too.
   if (role === "assistant" || role === "question") body = h("div", { class: "turn-body md" }, renderMarkdown(item.text, h));
   else if (role === "user") {
     const { attachments, text } = splitPrompt(item.text);
     // Only an invocation, no typed words: the chip stands alone, without a bubble around it.
-    body = h("div", { class: text ? "turn-body" : "turn-body bare" }, attachments.map(attachment), text && h("div", { class: "pre" }, text));
+    body = h("div", { class: text ? "turn-body" : "turn-body bare" }, picturesPart(item), attachments.map(attachment), text && h("div", { class: "pre" }, text));
   } else body = h("div", { class: "turn-body pre" }, item.text);
   // Said on the way to a tool call: quieter than the reply that ends the turn.
   return h("article", { class: `turn is-${role.replace(/[^a-z0-9]/giu, "")}${item.interim ? " interim" : ""}${replaced ? " replaced" : ""}`, "data-turn": role === "user" ? item.id : undefined },
@@ -2641,7 +2768,7 @@ function localTurn(reply) {
   const status = SENT_LABELS[reply.status] ?? (reply.delivery === "followUp" ? "Queued" : "Sent");
   return h("article", { class: `turn is-user local ${reply.status}` },
     h("div", { class: "turn-role sr" }, ROLE_LABELS.user),
-    h("div", { class: "turn-body pre" }, reply.text),
+    h("div", { class: "turn-body" }, reply.tiles && h("div", { class: "pictures" }, reply.tiles), h("div", { class: "pre" }, reply.text)),
     h("div", { class: "turn-state" }, reply.images ? `${status} · ${reply.images} ${reply.images === 1 ? "image" : "images"}` : status));
 }
 
@@ -2676,6 +2803,27 @@ function holdRoom(body, chat) {
   chat.room = { run: live.run, height };
 }
 
+/**
+ * Opening a conversation whose last answer is taller than the reading space: its first line goes under the header, once.
+ * The hold keeps it there until the reader scrolls, so a late font or a taller header never moves the words.
+ */
+function placeAnswer(chat, id) {
+  const answer = turnEl(id)?.querySelector(".turn-body");
+  if (!answer) return;
+  if (!chat.hold) {
+    const room = app.hubParts.get("dock").el.getBoundingClientRect().top - readingTop();
+    if (answer.getBoundingClientRect().height <= room) return;
+    chat.following = false;
+    chat.hold = { id, answer: true };
+    // The pill says Latest from the first frame.
+    render(false);
+  }
+  window.scrollBy(0, answer.getBoundingClientRect().top - readingLine());
+  Object.assign(chat.hold, { y: window.scrollY, top: answer.getBoundingClientRect().top });
+}
+/** Still at the answer the conversation opened at: the reader has not scrolled. */
+const atAnswer = (chat) => Boolean(chat?.hold?.answer) && !chat.following && Math.abs(window.scrollY - chat.hold.y) <= 1;
+
 let shownHeight = 0;
 /** After a render: a reader at the end sees new content from its first line. */
 function followTranscript(body) {
@@ -2693,6 +2841,11 @@ function followTranscript(body) {
   const question = form && `${form.dataset.tool}:${form.hubPage}`;
   const entering = question !== body.hubQuestion;
   body.hubQuestion = question;
+  if (chat?.opening && chat.branchId !== undefined) {
+    chat.opening = false;
+    if (body.hubAnswer && chat.following && !chat.hold) placeAnswer(chat, body.hubAnswer);
+    if (chat.hold) { shownHeight = document.documentElement.scrollHeight; return; }
+  } else if (atAnswer(chat)) placeAnswer(chat, chat.hold.id);
   if (height === shownHeight && !entering && !reveal) return;
   shownHeight = height;
   if (!chat?.following) return;
@@ -2963,7 +3116,10 @@ function renderDetail() {
   if (intro.textContent !== context) intro.textContent = intro.title = context;
   const { unavailable } = detail.data;
   // A subagent's view has no form; a parent's questionnaires only from a read of the conversation and bridge on screen.
-  const interaction = parent ? detail.data.interaction : answerable(session, detail.data);
+  let interaction = parent ? detail.data.interaction : answerable(session, detail.data);
+  // The state and the conversation are two reads: a question whose answer is already loaded is no longer open.
+  const answered = new Set((state.chat?.id === detail.id ? state.chat.items : []).flatMap((item) => item.exchange ? [item.toolCallId] : []));
+  if (interaction?.pending?.some((pending) => answered.has(pending.toolCallId))) interaction = { ...interaction, settling: true, pending: interaction.pending.filter((pending) => !answered.has(pending.toolCallId)) };
   const others = requestRows().filter((row) => row.id !== route()).length;
   sync(header.querySelector(".next-slot"), [nextRequestPart(pad.matches && others)]);
   syncReadout(header.querySelector(".readout"), session, detail.data.card, detail.id, !parent, !parent && showsForm(session, interaction), others);
@@ -2984,7 +3140,7 @@ function renderDetail() {
   const working = isLive(session);
   // The prompt an open edit replaces: the cut is drawn before it.
   const target = parent ? undefined : editing(session)?.binding;
-  const shown = (chat?.items ?? []).filter((item) => item.role !== "question" || !answering.has(item.toolCallId));
+  const shown = shownItems(chat?.items ?? []).filter((item) => item.role !== "question" || !answering.has(item.toolCallId));
   const turns = [];
   const marks = [];            // the prompts with forks, as their marks are drawn
   const folds = new Map();     // folded item id -> the turn line's part key, so a new note can be revealed through it
@@ -3069,6 +3225,8 @@ function renderDetail() {
   const request = parent ? undefined : requestBlock(session, interaction, detail.data.card,
     { reply: last?.role === "assistant" && !last.interim ? last : undefined, canRead: session.unread, blocked });
   body.hubFolds = folds;
+  // A finished answer with nothing to answer or decide below it: the one a conversation can open at.
+  body.hubAnswer = !working && interaction?.messageDelivery !== "busy" && !interaction?.pending?.length && (!request || request.tone === "read") && last?.role === "assistant" && !last.interim ? last.id : undefined;
   body.hubLive = { note: liveNote, running: liveLine };
   // A mark that comes or goes above the reader must not move the words being read.
   const marked = marks.join("\n");
@@ -6350,6 +6508,8 @@ window.addEventListener("scroll", () => {
   if (hold?.id) {
     if (restoring) hold.y = window.scrollY;
     if (Math.abs(window.scrollY - hold.y) <= 1) return;
+    // The header changed height and the browser scrolled to match: the words did not move, so it was not the reader.
+    if (hold.answer && Math.abs((turnEl(hold.id)?.querySelector(".turn-body")?.getBoundingClientRect().top ?? NaN) - hold.top) <= 1) { placeAnswer(chat, hold.id); return; }
     // The reader moved on: Latest stays, the place is theirs.
     chat.hold = { released: true };
   }
@@ -6400,7 +6560,7 @@ syncThemeColor();
 matchMedia("(prefers-color-scheme: dark)").addEventListener("change", syncThemeColor);
 
 // Rows and the readout fit by measured width, and the bundled font swaps in after the first paint.
-const refit = () => { fitRows(document.body); for (const readout of document.querySelectorAll(".readout")) fitReadout(readout); };
+const refit = () => { fitRows(document.body); for (const readout of document.querySelectorAll(".readout")) fitReadout(readout); if (atAnswer(state.chat)) placeAnswer(state.chat, state.chat.hold.id); };
 void document.fonts.ready.then(refit);
 document.fonts.addEventListener("loadingdone", refit);
 connect();
