@@ -1,8 +1,8 @@
 import { createConnection } from "node:net";
 import { isAbsolute, join } from "node:path";
-import { isObject } from "./atomic-json.js";
+import { isObject, nonnegativeFinite } from "./atomic-json.js";
 import { sessionsStateDir } from "./paths.js";
-import { CONVERSATION_ROLES, conversationToken, validForkText, PICTURE_BYTES_MAX, TOOL_LINES_MAX, type ConversationRead, type Picture } from "./conversation.js";
+import { CONVERSATION_ROLES, conversationToken, validForkText, validToolCall, PICTURE_BYTES_MAX, TOOL_LINES_MAX, TOOL_PATH_CHARS, TOOL_SECTIONS_MAX, TOOL_TEXT_BYTES, type ConversationRead, type Picture, type ToolDetail } from "./conversation.js";
 import { ACTION_DETAIL_MAX, ACTION_TOOL_MAX } from "./tool-action.js";
 import { PROMPT_LABEL_CHARS } from "./prompt.js";
 import { CAPTION_BYTES_MAX, IMAGE_BYTES_MAX, IMAGE_COUNT_MAX, IMAGE_MIME_TYPES, IMAGE_PIXELS_MAX, IMAGE_TOTAL_BYTES_MAX, IMAGE_REPLY_TYPE, imageDimensions, type ImageMimeType } from "./image-header.js";
@@ -134,11 +134,13 @@ export const isForkUuid = (value: unknown): value is string => typeof value === 
 export type InteractionRequest = InteractionTarget & { version: 1; id: string } & (
   /**
    * `since` is the token of the newest page the reader holds; it is never sent with an older-page cursor. `tools` asks
-   * for tool lines (name and one short argument); an extension that predates it ignores it and answers notes only.
+   * for tool lines (name, one short argument and small facts); an extension that predates it ignores it and answers notes only.
    */
   { kind: "state" } | { kind: "read"; before?: string; branchId?: string; limit?: number; since?: string; tools?: true }
   /** One picture of a user message on the live branch; only its answer may use the image frame. */
   | { kind: "picture"; entryId: string; index: number }
+  /** One tool call of the branch the reader shows, with its output, by the place its tool line names. */
+  | { kind: "tool"; branchId: string; call: string }
   | ({ kind: "check-fork" } & ForkSelection)
   | ({ kind: "prepare-fork"; submissionId: string; childId: string } & ForkSelection)
   | { kind: "publish-fork"; handle: string }
@@ -181,7 +183,7 @@ export interface TakenBack { accepted: true; text: string }
 export interface StopResult { accepted: true; returned?: ReturnedMessages }
 export const RETURNED_BYTES_MAX = 64 * 1024;
 export interface InteractionIdentity { piSessionId: string; instanceId: string }
-export type InteractionResult = { delivery: ForkDelivery } | ForkPreparation | SessionInteractionState | ConversationRead | Picture | SessionModels | InteractionIdentity | StopResult | TakenBack | { accepted: true };
+export type InteractionResult = { delivery: ForkDelivery } | ForkPreparation | SessionInteractionState | ConversationRead | Picture | ToolDetail | SessionModels | InteractionIdentity | StopResult | TakenBack | { accepted: true };
 export type InteractionResponse = Partial<InteractionTarget> & { managedId: string; version: 1; id: string } & ({ ok: true; result: InteractionResult } | { ok: false; error: string });
 const identifier = (value: unknown): value is string => typeof value === "string" && /^[a-zA-Z0-9_-]{1,128}$/.test(value);
 /**
@@ -204,9 +206,11 @@ export function interactionSocketPath(managedId: string, env: NodeJS.ProcessEnv 
 }
 /** Requests that change the session: sent once, and a lost response is reported as unconfirmed. */
 export const isWriteRequest = (request: InteractionRequest): boolean => !READ_KINDS.has(request.kind);
-const READ_KINDS = new Set<InteractionRequest["kind"]>(["state", "read", "picture", "models", "identify", "check-fork"]);
-/** The largest answer to a request: a picture's alone may pass the ordinary cap. */
-export const responseCap = (request: InteractionRequest): number => request.kind === "picture" ? IMAGE_FRAME_CAP : INTERACTION_BYTE_CAP;
+const READ_KINDS = new Set<InteractionRequest["kind"]>(["state", "read", "picture", "tool", "models", "identify", "check-fork"]);
+/** JSON can double a text of quotes or line breaks: an opened call's two texts and their envelope still fit. */
+const TOOL_FRAME_CAP = 2 * TOOL_SECTIONS_MAX * TOOL_TEXT_BYTES + 16 * 1024;
+/** The largest answer to a request: only a picture's and an opened tool call's may pass the ordinary cap. */
+export const responseCap = (request: InteractionRequest): number => request.kind === "picture" ? IMAGE_FRAME_CAP : request.kind === "tool" ? TOOL_FRAME_CAP : INTERACTION_BYTE_CAP;
 export const validPictureRef = (entryId: unknown, index: unknown): boolean => identifier(entryId) && Number.isInteger(index) && Number(index) >= 0;
 const digest = (value: unknown) => typeof value === "string" && /^[0-9a-f]{64}$/.test(value);
 export const validForkSelection = (value: Partial<ForkSelection>) => identifier(value.branchId) && identifier(value.entryId) && digest(value.forkToken);
@@ -220,6 +224,7 @@ export function parseInteractionRequest(value: unknown): InteractionRequest | un
   const text = (v: unknown) => typeof v === "string";
   if (value.kind === "state" || value.kind === "stop" || value.kind === "models"
     || value.kind === "picture" && validPictureRef(value.entryId, value.index)
+    || value.kind === "tool" && identifier(value.branchId) && validToolCall(value.call)
     || value.kind === "check-fork" && validForkSelection(value)
     || value.kind === "prepare-fork" && validForkSelection(value) && isForkUuid(value.submissionId) && isForkUuid(value.childId)
     || value.kind === "take-back" && isForkUuid(value.token) && isForkUuid(value.claim)
@@ -299,8 +304,18 @@ function isSessionSkill(value: unknown): value is SessionSkill {
 
 function isToolLine(value: unknown): boolean {
   return isObject(value) && typeof value.tool === "string" && Boolean(value.tool) && [...value.tool].length <= ACTION_TOOL_MAX
-    && (value.detail === undefined || typeof value.detail === "string" && [...value.detail].length <= ACTION_DETAIL_MAX);
+    && (value.detail === undefined || typeof value.detail === "string" && [...value.detail].length <= ACTION_DETAIL_MAX)
+    && (value.call === undefined || validToolCall(value.call)) && optionalTrue(value.pending) && optionalTrue(value.failed)
+    && [value.ms, value.added, value.removed].every((count) => count === undefined || nonnegativeFinite(count));
 }
+const toolText = (value: unknown) => typeof value === "string" && Buffer.byteLength(value) <= TOOL_TEXT_BYTES;
+const isToolSection = (value: unknown): boolean => isObject(value) && typeof value.label === "string" && value.label.length <= 80 && Number.isInteger(value.lines)
+  && toolText(value.text) && (value.tail === undefined || toolText(value.tail)) && (value.diff === undefined || value.diff === "numbered" || value.diff === "plain")
+  && (value.skipped === undefined || isObject(value.skipped) && Number.isInteger(value.skipped.lines) && Number.isInteger(value.skipped.bytes));
+const isToolDetail = (value: Record<string, unknown>): boolean => optionalTrue(value.pending)
+  && (value.path === undefined || typeof value.path === "string" && value.path.length <= TOOL_PATH_CHARS)
+  && Array.isArray(value.sections) && value.sections.length <= TOOL_SECTIONS_MAX && value.sections.every(isToolSection)
+  && (value.pictures === undefined || Array.isArray(value.pictures) && value.pictures.length <= TOOL_LINES_MAX && value.pictures.every((picture) => isObject(picture) && Number.isFinite(picture.bytes)));
 
 const optionalText = (value: unknown) => value === undefined || typeof value === "string";
 const optionalTrue = (value: unknown) => value === undefined || value === true;
@@ -342,6 +357,7 @@ function validResult(request: InteractionRequest, value: unknown): value is Inte
       && (item.pictures === undefined || item.role === "user" && Array.isArray(item.pictures) && item.pictures.length <= IMAGE_COUNT_MAX && item.pictures.every(isPictureRef))
       && (item.morePictures === undefined || Number.isInteger(item.morePictures) && Number(item.morePictures) > 0));
   if (kind === "picture") return (IMAGE_MIME_TYPES as readonly unknown[]).includes(value.type) && typeof value.data === "string" && Buffer.byteLength(value.data, "base64") <= PICTURE_BYTES_MAX;
+  if (kind === "tool") return isToolDetail(value);
   if (kind === "models") return (value.current === undefined || isObject(value.current) && modelId(value.current.provider) && modelId(value.current.id))
     && (value.thinking === undefined || typeof value.thinking === "string") && Array.isArray(value.models) && value.models.length <= MODEL_LIST_MAX
     && value.models.every((entry) => isObject(entry) && modelId(entry.provider) && modelId(entry.id) && (entry.name === undefined || typeof entry.name === "string" && [...entry.name].length <= MODEL_NAME_CHARS)

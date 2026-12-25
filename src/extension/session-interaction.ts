@@ -5,7 +5,7 @@ import { dirname } from "node:path";
 import { isErrno, isObject } from "../core/atomic-json.js";
 import { effectiveDashboardShortcuts } from "../core/config.js";
 import { supportsHistoricalFork, forkPublisher, type ForkSdk, type Source } from "./historical-fork.js";
-import { conversationPicture, conversationText, conversationToken, lastAssistantText, lastPrompt, questionCallArguments, readConversation } from "../core/conversation.js";
+import { conversationPicture, conversationText, conversationToken, lastAssistantText, lastPrompt, questionCallArguments, readConversation, toolDetail } from "../core/conversation.js";
 import { LAST_MESSAGE_CHARS, RETURNED_BYTES_MAX, RETURNED_CHANGED, RETURNED_MOVED, RETURNED_UNKNOWN, SKILL_DESCRIPTION_CHARS, SKILL_LIST_MAX, SKILL_NAME, OPTION_PREVIEW_BYTE_CAP, INTERACTION_BYTE_CAP, INTERACTION_TIMEOUT_MS, DELIVERY_UNCONFIRMED, IMAGE_FRAME_CAP, IMAGE_FRAME_PREFIX, IMAGES_UNAVAILABLE, interactionSocketPath, probeSocket, isWriteRequest, parseInteractionRequest, parsePendingQuestions, responseCap, sameInteractionTarget, sessionModels, thinkingLevels, type ForkDelivery, type InteractionRequest, type InteractionResponse, type InteractionResult, type InteractionTarget, type PendingQuestion, type PiModelInfo, type SessionInteractionState, type SessionSkill, type ReturnedOffer, type StopResult, type ThinkingLevelName } from "../core/session-interaction.js";
 
 function boundedPreview(source: string, bytes: number): string | undefined {
@@ -27,6 +27,8 @@ export interface InteractionAdapter {
   managedId: string; piSessionId: string; env?: NodeJS.ProcessEnv;
   /** The session's working directory, so a tool line names a path inside it relative to it. */
   cwd?: string;
+  /** How long a tool call ran, by Pi's call id, when this extension saw it run. */
+  toolMs?(toolCallId: string): number | undefined;
   forkVersion?: string;
   forkManager?: Source;
   forkSdk?: ForkSdk;
@@ -54,7 +56,7 @@ export interface InteractionAdapter {
   /** Pi's `setModel`: false when the provider has no credentials. */
   setModel(model: PiModelInfo): Promise<boolean>;
   setThinkingLevel(level: ThinkingLevelName): void;
-  /** A mirrored subagent: answer `state`, `read` and `identify`; refuse every write. */
+  /** A mirrored subagent: answer `state`, `read`, `tool` and `identify`; refuse every write. */
   readOnly?: boolean;
 }
 
@@ -84,7 +86,7 @@ const COMPACTING = "Pi is compacting; send this again when it finishes";
 const IMAGE_CAPTIONS_KEPT = 8;
 const TAKEN_KEPT = 8;
 /** What a read-only (subagent) bridge answers; every other kind, including the model list, is refused. */
-const READ_ONLY_KINDS = new Set<InteractionRequest["kind"]>(["state", "read", "identify"]);
+const READ_ONLY_KINDS = new Set<InteractionRequest["kind"]>(["state", "read", "tool", "identify"]);
 
 export async function startSessionInteraction(adapter: InteractionAdapter) {
   const target: InteractionTarget = { managedId: adapter.managedId, piSessionId: adapter.piSessionId, instanceId: randomUUID() };
@@ -235,7 +237,7 @@ export async function startSessionInteraction(adapter: InteractionAdapter) {
       if (request.branchId !== undefined && request.branchId !== branchId) throw new Error("Conversation branch changed");
       const branch = [...adapter.getBranch()];
       checkRequest();
-      const page = readConversation(branch, { forks, branchId: generation, before: request.before, limit: request.limit, ...(request.tools ? { tools: true, cwd: adapter.cwd } : {}) });
+      const page = readConversation(branch, { forks, branchId: generation, before: request.before, limit: request.limit, ...(request.tools ? { tools: true, cwd: adapter.cwd, toolMs: adapter.toolMs } : {}) });
       // The reader already holds this newest page: answer without the items, so nothing large is serialised.
       if (request.since === conversationToken(page)) return { branchId: page.branchId, revision: page.revision, unchanged: true };
       return page;
@@ -245,6 +247,13 @@ export async function startSessionInteraction(adapter: InteractionAdapter) {
       checkRequest();
       if (!picture) throw new Error("Picture unavailable");
       return picture;
+    }
+    if (request.kind === "tool") {
+      if (request.branchId !== branchId) throw new Error("Conversation branch changed");
+      const detail = toolDetail(adapter.getBranch(), request.call);
+      checkRequest();
+      if (!detail) throw new Error("Tool call unavailable");
+      return detail;
     }
     if (request.kind === "state") {
       const pending = structuredClone(pendingQuestions());

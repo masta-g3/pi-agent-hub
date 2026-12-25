@@ -1,7 +1,7 @@
 // The conversation transcript both screens show: the dashboard's Conversation view and the phone chat.
 // It merges pages from `readConversation()` and nothing else. The phone loads the compiled file as is,
 // so this module must import only types and use no Node API.
-import type { ConversationItem, ConversationPage } from "./conversation.js";
+import type { ConversationItem, ConversationPage, ToolDetail, ToolLine, ToolSection } from "./conversation.js";
 
 export interface Transcript {
   branchId?: string;
@@ -75,4 +75,66 @@ export function acceptPage(transcript: Transcript, page: ConversationPage, older
   transcript.revision = page.revision;
   if (added.length && !transcript.following) transcript.newMessages = true;
   return added;
+}
+
+// ---- a run of work between your message and the agent's reply ----
+
+/** Time worked as the dashboard writes run times, in whole minutes: <1m, 6m, 1h 5m. */
+function workedLabel(ms: number): string {
+  const minutes = Math.floor(ms / 60_000);
+  if (minutes < 1) return "<1m";
+  return minutes < 60 ? `${minutes}m` : `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
+}
+
+/** Tool calls in a run: the lines the page holds and the calls the bridge only counted. Zero from a bridge without tool lines. */
+export const toolCount = (run: readonly ConversationItem[]) => run.reduce((sum, item) => sum + (item.tools?.length ?? 0) + (item.moreTools ?? 0), 0);
+
+/** `Worked 6m · 41 tools · 8 notes`: each part only when known and not zero; a run the page starts inside says so. */
+export function runSummary(run: readonly ConversationItem[], before: ConversationItem | undefined, after: ConversationItem | undefined, partial: boolean): string[] {
+  const start = run[0]!.at ?? (before?.role === "user" ? before.at : undefined);
+  const end = after?.role === "assistant" ? after.at : run.at(-1)!.at;
+  const tools = toolCount(run);
+  const notes = run.filter((item) => item.text.trim()).length;
+  const more = partial ? "+" : "";
+  return [
+    partial ? "Worked …" : start !== undefined && end !== undefined ? `Worked ${workedLabel(end - start)}` : "Worked",
+    tools && `${tools}${more} ${tools === 1 && !more ? "tool" : "tools"}`,
+    notes && `${notes}${more} ${notes === 1 && !more ? "note" : "notes"}`,
+    partial && "earlier steps above",
+  ].filter((part): part is string => Boolean(part));
+}
+
+export type RunLine = { key: string } & ({ note: ConversationItem } | { tool: ToolLine } | { more: number });
+/** A run's notes and tool lines in time order, each under a key that later pages keep. */
+export function runLines(run: readonly ConversationItem[]): RunLine[] {
+  return run.flatMap((item) => [
+    ...(item.text.trim() ? [{ key: item.id, note: item }] : []),
+    ...(item.tools ?? []).map((tool, at) => ({ key: tool.call ?? `${item.id}:${at}`, tool })),
+    ...(item.moreTools ? [{ key: `${item.id}:more`, more: item.moreTools }] : []),
+  ]);
+}
+
+/** How a call ended, in words: `failed` takes the fault tone and `running` the live one; `done` only marks a command, from an extension that tells failures apart. */
+export function callResult({ tool, call, pending, failed, ms, added, removed }: ToolLine, live: boolean): { state?: "running" | "stopped" | "failed" | "done"; text: string } {
+  if (pending) return live ? { state: "running", text: "Running" } : { state: "stopped", text: "No result" };
+  const seconds = Math.round((ms ?? 0) / 1000);
+  const time = seconds < 1 ? "" : seconds < 60 ? `${seconds}s` : seconds < 3600 ? `${Math.floor(seconds / 60)}m ${seconds % 60}s` : `${Math.floor(seconds / 3600)}h ${Math.floor(seconds % 3600 / 60)}m`;
+  if (failed) return { state: "failed", text: ["Failed", time].filter(Boolean).join(" ") };
+  const change = added === undefined || removed === undefined ? "" : [added && `+${added}`, removed && `−${removed}`].filter(Boolean).join(" ");
+  return { ...(tool === "bash" && call ? { state: "done" as const } : {}), text: [change, time].filter(Boolean).join(" ") };
+}
+
+export const sizeLabel = (bytes: number) => bytes < 1024 * 1024 ? `${Math.max(1, Math.round(bytes / 1024))} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+const LEFT_OUT = ({ lines, bytes }: { lines: number; bytes: number }) => `${lines > 1 ? `${lines} lines, ` : ""}${sizeLabel(bytes)} left out`;
+/** The opened call as both screens show it: nothing its own line already says in full, and a word where there is no text. */
+export function callParts(line: ToolLine, detail: ToolDetail, live: boolean): { path?: string; sections: (ToolSection & { leftOut?: string })[]; notes: string[] } {
+  const said = (text: string) => text.trim() === line.detail;
+  const path = detail.path !== undefined && !said(detail.path) && !(line.detail && detail.path.endsWith(`/${line.detail}`)) ? detail.path : undefined;
+  const sections = detail.sections.filter((section) => section.label !== "Command" || !said(section.text))
+    .map((section) => section.skipped ? { ...section, leftOut: LEFT_OUT(section.skipped) } : section);
+  const notes = (detail.pictures ?? []).map(({ bytes }) => `Picture · ${sizeLabel(bytes)}`);
+  const answered = detail.sections.some((section) => section.label !== "Command" && section.label !== "Arguments");
+  if (detail.pending) notes.push(live ? "Still running. Its result shows here when it ends." : "No result was recorded.");
+  else if (!answered && !notes.length) notes.push("No output");
+  return { ...(path ? { path } : {}), sections, notes };
 }

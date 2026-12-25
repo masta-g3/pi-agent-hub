@@ -14,6 +14,7 @@ Use this section while developing. Move entries into a versioned section before 
 - Add an attention-first Status view, repository grouping with `v`, and a read-only workflow board with `S`.
 - Add selected-session task context and actions, live status evidence with `i`, and `pi-hub explain`.
 - Add read-only Conversation with completed messages, question/answer history, and a working indicator.
+- Open a turn's work as a timeline in the web app and in Conversation (`c`), and open any tool call to its command and output, diff, or arguments and result. Reload running sessions to use it.
 - Add `:` search for actions, sessions, and filters, plus notifications for fresh explicit requests.
 - Add up to four live session pins with stable slots, `Alt+1`–`Alt+4` focus, and `x` to close the selected session's pin.
 - Add opt-in follow view with `o`: one pane beside the list that shows the selected session; `Enter` types into it. **Follow view by default** in `:` enables startup and reopening after archive, stop, or delete via `dashboard.followDefault`.

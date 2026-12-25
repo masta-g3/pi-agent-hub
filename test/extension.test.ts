@@ -1219,6 +1219,38 @@ test("a mirrored subagent starts the bridge read only, survives a failing socket
   }
 });
 
+test("the bridge gets how long each tool call ran, also for calls that ran together", async () => {
+  const keys = [SESSION_ID_ENV, STATE_ENV, KIND_ENV, "PI_TMUX_SUBAGENTS_JOB_ID"] as const;
+  const previous = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
+  const root = await mkdtemp(join(tmpdir(), "pi-agent-hub-extension-times-"));
+  const now = Date.now;
+  delete (globalThis as Record<symbol, unknown>)[EXTENSION_KEY];
+  for (const key of keys) delete process.env[key];
+  Object.assign(process.env, { [SESSION_ID_ENV]: "timed", [STATE_ENV]: root });
+  const handlers = new Map<string, (event: unknown, ctx: unknown) => Promise<void>>();
+  const pi = { on(name: string, handler: (event: unknown, ctx: unknown) => Promise<void>) { handlers.set(name, handler); }, registerTool() {}, events: { on: () => () => {}, emit() {} }, getCommands: () => [] };
+  const ctx = { cwd: root, hasUI: false, isIdle: () => true, hasPendingMessages: () => false, ui: { getEditorText: () => "" }, sessionManager: { getSessionId: () => "pi-timed", getBranch: () => [] } };
+  let toolMs: ((id: string) => number | undefined) | undefined;
+  try {
+    piAgentHubExtension(pi as unknown as Parameters<typeof piAgentHubExtension>[0], { registerMcp: async () => async () => {},
+      startInteraction: (async (adapter: { toolMs?: typeof toolMs }) => { toolMs = adapter.toolMs; return { target: {}, branchChanged() {}, lifecycleChanged() {}, close: async () => {} }; }) as never });
+    await handlers.get("session_start")!({}, ctx);
+    let clock = now();
+    Date.now = () => clock;
+    const tool = (state: "start" | "end", toolCallId: string) => handlers.get(`tool_execution_${state}`)!({ toolCallId, toolName: "bash", args: { command: "x" } }, ctx);
+    await tool("start", "quick"); await tool("start", "slow");
+    clock += 40; await tool("end", "quick");
+    clock += 9_000; await tool("end", "slow");
+    assert.deepEqual(["quick", "slow", "other"].map((id) => toolMs!(id)), [40, 9_040, undefined]);
+  } finally {
+    Date.now = now;
+    await handlers.get("session_shutdown")?.({}, ctx);
+    for (const key of keys) { if (previous[key] === undefined) delete process.env[key]; else process.env[key] = previous[key]; }
+    delete (globalThis as Record<symbol, unknown>)[EXTENSION_KEY];
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 async function faultHarness(t: { mock: { timers: { enable(options: { apis: ("setInterval" | "setTimeout")[] }): void } } }, root: string, id: string, dependencies: Parameters<typeof piAgentHubExtension>[1] = {}) {
   const keys = [SESSION_ID_ENV, STATE_ENV, KIND_ENV, FORK_COMPACT_ENV, "PI_TMUX_SUBAGENTS_JOB_ID"] as const;
   const previous = Object.fromEntries(keys.map((key) => [key, process.env[key]]));

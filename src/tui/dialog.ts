@@ -1,5 +1,5 @@
 import type { InteractionTarget, SessionInteractionState, AnswerInput, MessageDelivery } from "../core/session-interaction.js";
-import type { ConversationRead } from "../core/conversation.js";
+import type { ConversationRead, ToolDetail } from "../core/conversation.js";
 import type { SessionsController, SyncPiNameResult } from "../app/controller.js";
 import type { CloseSidePaneResult, FocusSidePaneResult, FollowSidePaneResult, ResizeSidePaneResult, SidePaneResult, SidePaneSlot, SpatialDirection } from "../app/side-pane.js";
 import type { DashboardShortcut } from "../core/dashboard-shortcuts.js";
@@ -106,7 +106,9 @@ export interface SessionsViewActions {
   openHandoffSite?: "link" | ((address: string) => Promise<void>);
   loadInteractionState?: (target: InteractionTarget) => Promise<SessionInteractionState>;
   /** With `since`, the answer may be unchanged instead of a page. */
-  loadConversation?: (target: InteractionTarget, options?: { before?: string; branchId?: string } | { since: string }) => Promise<ConversationRead>;
+  loadConversation?: (target: InteractionTarget, options?: { before?: string; branchId?: string; tools?: true } | { since: string; tools?: true }) => Promise<ConversationRead>;
+  /** One tool call of the conversation shown, with its output, read only when the user opens it. */
+  loadTool?: (target: InteractionTarget, branchId: string, call: string) => Promise<ToolDetail>;
   submitAnswer?: (target: InteractionTarget, toolCallId: string, answers: AnswerInput[]) => Promise<void>;
   requestRender?: () => void;
   /** Bookkeeping runs only after delivery is confirmed; it cannot change the receipt. */

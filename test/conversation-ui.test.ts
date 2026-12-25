@@ -481,17 +481,17 @@ test("Conversation polls send the held newest page's token, keep the view on unc
     requestRender: () => { renders++; }, terminalRows: () => 24, now: () => now,
   });
   view.render(120); view.handleInput("c"); await tick();
-  assert.deepEqual(options, [undefined], "the first read has no token");
+  assert.deepEqual(options, [{ tools: true }], "the first read has no token");
   const before = stripAnsi(view.render(120).join("\n"));
   now += 1000; renders = 0;
   await view.refreshInteraction();
-  assert.deepEqual(options[1], { since: "b:1" });
+  assert.deepEqual(options[1], { since: "b:1", tools: true });
   assert.equal(renders, 0, "an unchanged answer changes nothing on screen");
   assert.equal(stripAnsi(view.render(120).join("\n")), before);
   items = [...items, { id: "m2", role: "assistant", text: "Second reply" }];
   now += 1000;
   await view.refreshInteraction();
-  assert.deepEqual(options[2], { since: "b:1" });
+  assert.deepEqual(options[2], { since: "b:1", tools: true });
   assert.match(stripAnsi(view.render(120).join("\n")), /Second reply/);
   assert.equal(renders, 1);
   view.disposeInteraction();
