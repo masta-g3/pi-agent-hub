@@ -3400,3 +3400,94 @@
   discovered_from: branching-001
   completed_at: '2026-12-23'
   plan_file: agent-work/history/20261223_branching-005_bundled_pi_forks.md
+- id: web-next-001
+  status: pending
+  title: Clear actions
+  subtitle: Button shapes and quicker session entry
+  description: Actions look like buttons, Conversation is the prominent way into a
+    session, a double-click opens it, and Command or Ctrl with Enter sends from anywhere
+    in a session.
+  priority: 1
+  created_at: '2026-12-24'
+  references:
+  - agent-work/plans/web-next-000.md
+  plan_file: agent-work/plans/web-next-001.md
+- id: web-next-002
+  status: pending
+  title: Web session form
+  subtitle: Favorites, several repos and worktrees
+  description: Start a web session from a saved favorite, with several repositories,
+    workspace instructions and a worktree branch, as in the terminal form.
+  priority: 1
+  created_at: '2026-12-24'
+  references:
+  - agent-work/plans/web-next-000.md
+  plan_file: agent-work/plans/web-next-002.md
+- id: web-next-003
+  status: pending
+  title: Richer conversation
+  subtitle: Questions, pictures and long answers
+  description: The chat shows each question with your answer in one block, shows the
+    pictures you sent, and opens a long answer at its first line.
+  priority: 1
+  created_at: '2026-12-24'
+  references:
+  - agent-work/plans/web-next-000.md
+  plan_file: agent-work/plans/web-next-003.md
+- id: web-next-004
+  status: pending
+  title: Finished helpers
+  subtitle: Read what a helper answered
+  description: The last answer of a finished helper stays readable on the web and
+    in the terminal, and the terminal can show a running helper conversation.
+  priority: 1
+  created_at: '2026-12-24'
+  references:
+  - agent-work/plans/web-next-000.md
+  plan_file: agent-work/plans/web-next-004.md
+- id: web-next-005
+  status: pending
+  title: Live answer
+  subtitle: Show text while the agent writes
+  description: The web conversation and the terminal card show the answer as the agent
+    writes it, without moving the reader.
+  priority: 1
+  created_at: '2026-12-24'
+  depends_on:
+  - web-next-003
+  references:
+  - agent-work/plans/web-next-000.md
+  plan_file: agent-work/plans/web-next-005.md
+- id: web-next-006
+  status: pending
+  title: Changed files
+  subtitle: File list and coloured diffs
+  description: See which files changed in a session repositories with a read-only
+    coloured diff, on the web and in the terminal.
+  priority: 1
+  created_at: '2026-12-24'
+  references:
+  - agent-work/plans/web-next-000.md
+  plan_file: agent-work/plans/web-next-006.md
+- id: web-next-007
+  status: pending
+  title: Session feedback
+  subtitle: Last prompt, compaction and stop
+  description: The terminal card shows your last prompt, Compact says when it finished
+    and keeps the context reading, and Stop says what happened to queued messages.
+  priority: 1
+  created_at: '2026-12-24'
+  references:
+  - agent-work/plans/web-next-000.md
+  plan_file: agent-work/plans/web-next-007.md
+- id: web-next-008
+  status: pending
+  title: Web theme picker
+  subtitle: Choose the Pi theme in browser
+  description: Choose the Pi theme from the web app with a live preview; the choice
+    is saved to the same setting as the terminal picker, so both stay in sync.
+  priority: 1
+  created_at: '2026-12-24'
+  references:
+  - agent-work/plans/web-next-000.md
+  plan_file: agent-work/plans/web-next-008.md

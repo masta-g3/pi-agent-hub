@@ -1,0 +1,51 @@
+# Web app, second round
+
+**Goal:** The web app is quicker to work in, shows what it hid before, and starts sessions as well as the terminal does. Input: the approved proposals A to G in `agent-work/decks/web-polish-gaps.html`, the maintainer's own list, and pending tickets on the same screens.
+
+## Acceptance criteria
+
+- Each approved proposal and each item of the maintainer's list works at phone, tablet and desktop size, in a light and a dark theme.
+- Where the terminal has the same need, it has the same feature in its own form, or the plan says why not.
+- Simulated users complete the changed flows, and no flow gets slower or less clear than before.
+- All unit tests and browser checks pass. The result is installed on the maintainer's Hub, and one PR is ready. Only the maintainer merges it.
+
+## Decisions (maintainer, 2026-12-24)
+
+- Build A to G of the gap review. Hold H (starting points for new sessions).
+- Also: a double-click on a session in the desktop list opens its conversation. New session offers the saved groups (favorites). Command+Enter sends from a preview. Better questions and answers in the chat. The last prompt where it is still missing. **Conversation** is more prominent on the overview, because people enter sessions often.
+- New session may start only in folders Hub knows: recent repositories, current sessions and favorites. No typed or browsed folder on the web.
+- Include the pending tickets that touch these screens, the changed files view and the web theme picker.
+- When all is tested: install it, keep the PR open.
+- OpenAI models are not available: every worker, reviewer and tester is Claude Opus 5.6, thinking high.
+- The maintainer is asleep. The parent decides open points that can be reversed and lists them in the PR.
+
+## Decisions (parent, for the maintainer)
+
+- Approval A reverses the flat look for secondary actions only: one quiet outline. Still one filled button per screen.
+- Approval B reverses the rule that Hub never sends picture data back to the page. The limits stay: read on demand from the live bridge, size-capped, page memory only, never in the heartbeat, registry or browser storage.
+- Approval C lets Hub read one new file: the result file a helper names in its own heartbeat. Nothing else of the conversation on disk.
+- Changed files: Hub reads Git itself, read only and only when asked, with the safe Git runner that Review diff already uses. A producer snapshot would need changes in other tools.
+
+## Rules for every ticket
+
+- The look is `docs/STRUCTURE.md` **Web page look**. Phone and desktop count equally. A phone header row has no room for another key.
+- An older bridge (a session not reloaded since the update) must work as today, without an error message.
+- 1.5 seconds stays the detail refresh. No new background reads.
+- Tickets run at the same time and all touch `web/app.js`: make small, local edits, and new code in one block near its feature.
+- `docs/WEB.md`, in-app Help and `docs/STRUCTURE.md` change in place, in the ticket that changes the behaviour.
+
+## Tickets
+
+- `web-next-001` Clear actions: works when actions look like buttons and the ways into a session are fast. A, F, double-click, Command+Enter, Conversation. Closes web-022.
+- `web-next-002` Web session form: works when favorites, several repositories and worktrees start from the web.
+- `web-next-003` Richer conversation: works when questions with answers read as one block, sent pictures show, and long answers open at their start. B, E.
+- `web-next-004` Finished helpers: works when a finished helper's answer is readable on both surfaces. C. Closes subagents-002.
+- `web-next-005` Live answer: works when text appears while the agent writes it. G. Blocked by 003.
+- `web-next-006` Changed files: works when changed files and coloured diffs show on both surfaces. D. Closes changes-001.
+- `web-next-007` Session feedback: works when the card shows the last prompt, and Compact and Stop say what happened. Closes web-016, web-018, web-026, web-nav-001.
+- `web-next-008` Web theme picker: works when a theme chosen on the web is the theme everywhere. Closes web-038.
+
+## Out of scope
+
+- H, a changed Back order between sessions, syntax colours, a typed folder on the web.
+- Push, merge or release of `main`.
