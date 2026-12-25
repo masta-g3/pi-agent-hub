@@ -376,7 +376,7 @@ export function questionCallArguments(branch: readonly unknown[], toolCallId: st
   }
 }
 
-function textOf(blocks: readonly unknown[]): string {
+export function textOf(blocks: readonly unknown[]): string {
   return blocks.filter((block) => isObject(block) && block.type === "text" && typeof block.text === "string").map((block) => (block as { text: string }).text).join("\n");
 }
 

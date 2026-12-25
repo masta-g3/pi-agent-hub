@@ -668,6 +668,7 @@ export class SessionsView implements Component {
       selectedQuestion: this.interaction.state?.questionProtocol && sameInteractionTarget(this.interaction.target, selected && this.actions.interactionTarget?.(selected)) ? questionSummary(this.interaction.state.pending[0]?.params.questions[0]) : undefined,
       selectedMessageExpanded: selected?.id === this.messageExpandedSessionId,
       selectedPrompt: sameInteractionTarget(this.interaction.target, selected && this.actions.interactionTarget?.(selected)) ? this.interaction.state?.lastPrompt : undefined,
+      selectedQueued: sameInteractionTarget(this.interaction.target, selected && this.actions.interactionTarget?.(selected)) ? this.interaction.state?.queued : undefined,
       selectedMessage: this.cardAnswer(selected) ?? (sameInteractionTarget(this.interaction.target, this.readTarget(selected)) ? this.interaction.state?.lastMessage : undefined),
       // A saved answer is finished text.
       selectedWriting: !this.cardAnswer(selected) && this.interaction.state?.writing,

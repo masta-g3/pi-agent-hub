@@ -5,8 +5,11 @@ export interface PromptPart { kind: "skill" | "file"; name: string; body: string
 
 const SKILL_HEAD = /^<skill name="([^"]+)" location="[^"]+">\n/u;
 const FILE_HEAD = /^<file name="([^"]+)">/u;
-/** Text that starts as Pi's expansion markup; left over after parsing, it is a block Pi's shapes did not match. */
-const EXPANSION_HEAD = /^<(?:skill|file) name="/u;
+/**
+ * A line that starts as Pi's expansion markup; left over after parsing, it is a block Pi's shapes did not match, also
+ * after other text: Alt+Up in Pi joins waiting messages, expanded ones included, into one.
+ */
+const EXPANSION_HEAD = /^\s*<(?:skill|file) name="/mu;
 /** Characters of the overview's prompt line, before its ellipsis. */
 export const PROMPT_LABEL_CHARS = 160;
 const baseName = (path: string) => path.split("/").filter(Boolean).at(-1) ?? path;
@@ -91,7 +94,7 @@ export const editablePrompt = (item: { role: string; text: string; forkToken?: s
  */
 export function promptHeadline(text: string): string | undefined {
   const { attachments, text: typed } = splitPrompt(text);
-  if (EXPANSION_HEAD.test(typed.trimStart())) return undefined;
+  if (EXPANSION_HEAD.test(typed)) return undefined;
   const skill = attachments.find((part) => part.kind === "skill");
   // A skill body that itself holds `</skill>` and a blank line could end the block early; the line is then unsafe.
   if (skill && typed.includes("</skill>")) return undefined;
@@ -100,3 +103,29 @@ export function promptHeadline(text: string): string | undefined {
   if (!label) return undefined;
   return chars.length > PROMPT_LABEL_CHARS ? `${chars.slice(0, PROMPT_LABEL_CHARS).join("")}…` : label;
 }
+
+/** Messages waiting in Pi's queue, in the order Pi takes them, as the bridge sends them: one line each, and how many more. */
+export interface QueuedMessage { text: string; delivery: "steer" | "followUp"; images?: number }
+export interface QueuedMessages { messages: QueuedMessage[]; more?: number }
+export const QUEUED_MAX = 8;
+/** What both overviews show of them, before their count. */
+const QUEUED_SHOWN = 2;
+/** When Pi takes a waiting message: after the agent's current step, or once it has finished. */
+export const QUEUED_WORDS = { steer: "Next", followUp: "Queued" } as const;
+
+/** A waiting message's one line. Pi records a `/skill:<name>` expanded; both forms give the same line. */
+export const queuedLabel = (text: string): string | undefined => promptHeadline(text.replace(/^\/skill:(?=\S)/u, "/"));
+
+/**
+ * The overview's lines for the messages waiting in Pi's queue, no text twice and none that `shown` already has. `rest`
+ * counts the others, so what waits is never understated.
+ */
+export function queuedLines(queued: QueuedMessages | undefined, shown: readonly (string | undefined)[]): { lines: QueuedMessage[]; rest: number } {
+  const lines: QueuedMessage[] = [];
+  for (const message of queued?.messages ?? []) {
+    if (lines.length < QUEUED_SHOWN && !repeatsText(message.text, [...shown, ...lines.map((line) => line.text)])) lines.push(message);
+  }
+  return { lines, rest: (queued?.messages.length ?? 0) + (queued?.more ?? 0) - lines.length };
+}
+/** The count under them; on its own when each text already shows. */
+export const queuedRest = (lines: number, rest: number): string | undefined => rest ? `${rest} ${lines ? "more" : "waiting"}` : undefined;

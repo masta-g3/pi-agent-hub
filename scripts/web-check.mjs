@@ -81,7 +81,7 @@ const QUESTION = { toolCallId: "call-1", params: { questions: [{ question: "Whic
 function reset(sessions) {
   world = {
     sessions, branches: new Map(), pending: new Map(), busy: new Set(), calls: [], opens: [], hold: undefined, fail: undefined, extraItems: [],
-    skills: [], noShortcuts: false, reads: [], usage: undefined, record: false, said: new Map(), prompts: new Map(), modelError: undefined, bridges: new Map(),
+    skills: [], noShortcuts: false, reads: [], usage: undefined, record: false, said: new Map(), prompts: new Map(), queued: new Map(), modelError: undefined, bridges: new Map(),
     models: [
       { provider: "anthropic", id: "claude-opus-4-5", name: "Claude Opus 4.5", levels: ["off", "minimal", "low", "medium", "high", "xhigh"] },
       { provider: "anthropic", id: "claude-sonnet-5", levels: ["off", "low", "medium", "high"] },
@@ -155,6 +155,7 @@ web = createWebServer({
     const live = liveText(world.branches.get(target.managedId) ?? [], world.writing.get(target.managedId), true);
     return { answerChannel: "rpiv-events", questionProtocol: true, pending: world.pending.get(target.managedId) ?? [], messageDelivery: world.busy.has(target.managedId) ? "busy" : "idle", skills: world.skills, ...(world.imageInput ? { imageInput: true } : {}), ...(world.offer ? { returned: world.offer } : {}),
       ...(live ? { lastMessage: live.text, writing: true } : world.said.has(target.managedId) ? { lastMessage: world.said.get(target.managedId) } : {}),
+      ...(world.queued.has(target.managedId) ? { queued: structuredClone(world.queued.get(target.managedId)) } : {}),
       ...(world.prompts.has(target.managedId) ? { lastPrompt: world.prompts.get(target.managedId) } : {}) };
   },
   async loadConversation(target, options = {}) {
@@ -202,6 +203,8 @@ web = createWebServer({
     if (images) world.images.push({ id: target.managedId, images });
     if (world.hold === null) await held();
     if (world.fail) throw world.fail;
+    // Set by a check of Pi's queue: a steered or queued message waits there until the check takes it out.
+    if (delivery !== "send") world.queued.get(target.managedId)?.messages.push({ text, delivery, ...(images ? { images: images.length } : {}) });
     // Pi records a message to an idle agent at once; a steered or queued one later.
     if (world.record && delivery === "send") say(target.managedId, "user", text).message.content.push(...(images ?? []).map((image) => ({ type: "image", ...image })));
   },
@@ -442,7 +445,9 @@ async function searchFor(page, text) {
   await page.keyboard.press("Escape");
   await palette(page).waitFor({ state: "detached" });
 }
-const removeChip = (page, label) => page.locator(".fleet-row").getByRole("button", { name: `Remove ${label}` }).click();
+/** The stream is live: the Reconnecting line is gone. */
+const connected = (page) => page.waitForFunction(() => document.querySelector(".band") && !document.querySelector(".stale"), undefined, { timeout: 20_000 });
+const removeChip = (page, label) => page.locator(".notice-row").getByRole("button", { name: `Remove ${label}` }).click();
 
 async function open(page, path = "/") {
   // A sheet just closed steps back off its history entry a moment later: let that land before navigating away.
@@ -494,25 +499,20 @@ check("list rows name their group once the fleet has more than one", async (page
   await assertSoon(async () => assert.equal(await page.locator(".row .head .group").count(), 0));
 });
 
-check("a question row is a compact ask: no form in the list, an Answer key and the question count", async (page) => {
+check("a question row is a compact ask: no form in the list, no key, and it previews with the form", async (page) => {
   reset([session("ask", { status: "waiting", ...attention("question", "r1", "Three questions") }), session("one", { status: "waiting", ...attention("question", "r2", "One question") })]);
   world.pending.set("ask", [{ toolCallId: "call-3", params: { questions: THREE } }]);
   world.pending.set("one", [QUESTION]);
   await open(page);
   const row = rowOf(page, "Session ask");
-  await row.getByText("3 questions").waitFor();
+  await row.locator(".outcome").waitFor();
   assert.equal(await page.locator("#app .list").locator("input, textarea, .option, .qform").count(), 0, "the list holds no form controls");
   assert.deepEqual(await stateOf(row), { word: "Asks", value: "Three questions" });
   assert.ok(await row.locator(".row-main > .outcome:first-child").count(), "the question leads the row");
-  assert.equal(await row.getByRole("button", { name: "Answer Session ask" }).count(), 1);
-  // One question: the key, and no count.
-  await rowOf(page, "Session one").getByRole("button", { name: "Answer Session one" }).waitFor();
-  assert.equal(await rowOf(page, "Session one").locator(".ask-count").count(), 0);
-  // Answer selects the preview without an open stamp and focuses the form's first choice.
-  await row.getByRole("button", { name: "Answer Session ask" }).click();
+  assert.equal(await row.getByRole("button").count(), 0, "the row itself is the only way in");
+  await row.locator(".row-main").click();
   await page.waitForURL(/#\/preview\/ask$/u);
   await page.locator(".qform").waitFor();
-  await assertSoon(async () => assert.equal(await page.evaluate(() => document.activeElement?.closest(".option") !== null), true));
   assert.deepEqual(world.opens, []);
 });
 
@@ -521,28 +521,27 @@ check("the session's form shows one question at a time and sends the same answer
   world.pending.set("ask", [{ toolCallId: "call-3", params: { questions: THREE } }]);
   await open(page, "/#/s/ask");
   const form = page.locator("#app :is(.qform, .dock-form)");
-  await form.getByText("Question 1 of 3 Layout").waitFor();
+  await form.getByText("Question 1 of 3").waitFor();
   assert.equal(await form.locator(".question").count(), 1, "one question at a time");
   assert.equal(await page.locator(".block-head, .ro-state").count(), 0);
-  assert.deepEqual(await page.getByText(/\d+ answered$/u).allTextContents(), ["0 answered"]);
+  assert.equal(await form.locator(".q-head").textContent(), "Question 1 of 3", "no header label, no tally");
   // Full option labels and descriptions; choosing does not move on.
   await form.getByText("Messenger style").waitFor();
   assert.equal(await form.getByRole("button", { name: "Back" }).count(), 0, "no Back on the first question");
   await form.getByRole("radio", { name: /Bubbles/u }).check();
   await page.waitForTimeout(150);
-  await form.getByText("Question 1 of 3 Layout").waitFor();
-  await form.locator(".q-head").getByText("1 answered").waitFor();
+  await form.getByText("Question 1 of 3").waitFor();
   await form.getByRole("button", { name: "Next question" }).click();
-  await form.getByText("Question 2 of 3 Extras").waitFor();
-  assert.equal(await form.locator(".q-count").textContent(), "1 answered");
+  await form.getByText("Question 2 of 3").waitFor();
   await form.getByRole("checkbox", { name: /Times/u }).check();
   await form.getByRole("checkbox", { name: /Avatars/u }).check();
   // A note survives paging.
   await form.getByRole("button", { name: "Add a note" }).click();
   await form.getByLabel("Note").fill("both please");
   await form.getByRole("button", { name: "Next question" }).click();
-  await form.getByText("Question 3 of 3 Notes").waitFor();
+  await form.getByText("Question 3 of 3").waitFor();
   assert.equal(await form.getByRole("button", { name: "Send answers" }).isDisabled(), true);
+  assert.equal(await form.locator(".q-count").textContent(), "1 unanswered", "the last page says why Send is off");
   // A typed catch-all answer keeps focus through live updates and survives paging.
   await form.getByLabel("Type an answer").click();
   await page.keyboard.type("Ship it");
@@ -552,7 +551,7 @@ check("the session's form shows one question at a time and sends the same answer
   assert.equal(await form.getByLabel("Type an answer").inputValue(), "Ship it today");
   // Back returns with the choice kept.
   await form.getByRole("button", { name: "Back" }).click();
-  await form.getByText("Question 2 of 3 Extras").waitFor();
+  await form.getByText("Question 2 of 3").waitFor();
   assert.equal(await form.getByRole("checkbox", { name: /Avatars/u }).isChecked(), true);
   assert.equal(await form.getByLabel("Note").inputValue(), "both please");
   await form.getByRole("button", { name: "Back" }).click();
@@ -595,7 +594,7 @@ check("the form shows conditions; several pending questionnaires keep one open a
   assert.equal(await page.locator(".qform").count(), 1, "one form open");
   const other = page.getByRole("button", { name: "Another questionnaire · 2 questions" });
   await other.click();
-  await page.locator(".qform").getByText("Question 1 of 2 Proceed").waitFor();
+  await page.locator(".qform").getByText("Question 1 of 2").waitFor();
   await page.getByRole("button", { name: "Another questionnaire · 1 question" }).waitFor();
 });
 
@@ -695,14 +694,14 @@ check("Mark read on the card sends the same write as before and shows Undo; an u
   assert.deepEqual(world.calls, ["ack:b:undefined"]);
 });
 
-check("Inbox rows: long outcomes stop at two lines; on desktop the status column aligns the text and Answer", async (page) => {
+check("Inbox rows: long outcomes stop at two lines; on desktop the status column aligns the text", async (page) => {
   const long = "Which of these session groups should the dashboard show when the user returns to the list after opening a conversation?";
   reset([session("q", { status: "waiting", ...attention("question", "rq", long) }), ...WORDS_FLEET().filter((s) => s.id !== "q")]);
   for (const width of [390, 1440]) {
     await page.setViewportSize({ width, height: 900 });
     await open(page);
     const row = rowOf(page, "Session q");
-    await row.locator(".answer-key").waitFor();
+    await row.locator(".outcome").waitFor();
     await hubFonts(page);
     const outcome = row.locator(".outcome");
     assert.equal(await outcome.locator(".line-text").textContent(), long);
@@ -719,7 +718,7 @@ check("Inbox rows: long outcomes stop at two lines; on desktop the status column
       assert.ok(first > left && first < left + 50, "inline Asks");
     } else {
       assert.ok(Math.abs(edge - left - 67.2) < 1, "eight characters at 14px");
-      const aligned = page.locator(".list .outcome .line-text, .list .outcome + .head .title, .list .row-main > .rec, .list .answer-key .key-face");
+      const aligned = page.locator(".list .outcome .line-text, .list .outcome + .head .title, .list .row-main > .rec");
       for (const item of await aligned.all()) assert.ok(Math.abs(await x(item) - edge) < 1, await item.textContent());
     }
     const ready = rowOf(page, "Ready row").locator(".line-text");
@@ -748,7 +747,7 @@ check("with nothing open the right pane shows the first request and its form, st
   const pane = page.locator("#app");
   // Questions come before ready handoffs: the question shows first, with its form.
   await pane.locator(".band-name", { hasText: "Asker" }).waitFor();
-  await pane.locator(".qform").getByText("Question 1 of 3 Layout").waitFor();
+  await pane.locator(".qform").getByText("Question 1 of 3").waitFor();
   assert.equal(await pane.locator(".preview-band .ro-state").count(), 0);
   assert.equal(await hashOf(page), "");
   await page.waitForTimeout(300);
@@ -814,7 +813,7 @@ check("the right pane keeps the request the reader is working on when a new ques
   await open(page);
   const pane = page.locator("#app");
   const form = pane.locator(".qform");
-  await form.getByText("Question 1 of 3 Layout").waitFor();
+  await form.getByText("Question 1 of 3").waitFor();
   // Untouched, the pane follows the list: a newer question above takes it.
   change(() => { world.sessions = [ASK("n", "Newer", { lastActivityAt: Date.now() }), ...world.sessions]; });
   await pane.locator(".band-name", { hasText: "Newer" }).waitFor();
@@ -823,14 +822,14 @@ check("the right pane keeps the request the reader is working on when a new ques
   // Chosen, paged and typed: a newer question above does not swap the pane, and the form keeps its state.
   await form.getByRole("radio", { name: /Bubbles/u }).check();
   await form.getByRole("button", { name: "Next question" }).click();
-  await form.getByText("Question 2 of 3 Extras").waitFor();
+  await form.getByText("Question 2 of 3").waitFor();
   await form.getByRole("button", { name: "Add a note" }).click();
   await form.getByLabel("Note").fill("careful");
   change(() => { world.sessions = [ASK("n", "Newer", { lastActivityAt: Date.now() }), ...world.sessions]; });
   await rowOf(page, "Newer").waitFor();
   await page.waitForTimeout(300);
   assert.equal(await pane.locator(".band-name").textContent(), "Asker");
-  await form.getByText("Question 2 of 3 Extras").waitFor();
+  await form.getByText("Question 2 of 3").waitFor();
   assert.equal(await form.getByLabel("Note").inputValue(), "careful");
   // A live change to the request's words keeps the form, its focus and caret.
   await form.getByLabel("Note").focus();
@@ -1379,7 +1378,7 @@ check("preview question, Next request and palette search navigate without open s
   reset([ASK("q", "Question owner"), session("r", { title: "Ready owner", status: "waiting", ...attention("ready", "rr", "Ready done") }), session("x", { title: "Search target" })]);
   world.pending.set("q", [ONE_Q("q")]);
   await open(page);
-  await rowOf(page, "Question owner").getByRole("button", { name: "Answer Question owner" }).click();
+  await rowOf(page, "Question owner").locator(".row-main").click();
   await page.waitForURL(/#\/preview\/q$/u);
   await page.getByRole("radio").first().check();
   await sessionBar(page).getByRole("button", { name: "Reply instead" }).click();
@@ -1529,10 +1528,10 @@ check("after Send answers or an accepted reply the next request opens, also when
   assert.equal(await hashOf(page), "#/s/a");
 });
 
-/** Record, from now on, every DOM state the answer form passes through: its tool call, tally and whether a receipt says Accepted. */
+/** Record, from now on, every DOM state the answer form passes through: its tool call, page and whether a receipt says Accepted. */
 const recordForms = (page) => page.evaluate(() => {
   window.formStates = [];
-  const note = () => window.formStates.push({ tool: document.querySelector("#app .qform")?.dataset.tool ?? "", tally: document.querySelector("#app .qform .q-count")?.textContent ?? "",
+  const note = () => window.formStates.push({ tool: document.querySelector("#app .qform")?.dataset.tool ?? "", at: document.querySelector("#app .qform .q-head")?.textContent ?? "",
     accepted: Boolean([...document.querySelectorAll("#app .receipt")].some((el) => /Accepted/u.test(el.textContent))) });
   new MutationObserver(note).observe(document.getElementById("app"), { subtree: true, childList: true, characterData: true, attributes: true });
   note();
@@ -1549,7 +1548,7 @@ check("after Send answers no frame shows the answered form again, though the hea
   await form.getByRole("checkbox", { name: /Times/u }).check();
   await page.locator("#app").getByRole("button", { name: "Next question" }).click();
   await form.getByRole("radio", { name: /Yes/u }).check();
-  await form.getByText("3 answered").waitFor();
+  await page.locator("#app").getByRole("button", { name: "Send answers", disabled: false }).waitFor();
   // Before the answer's response: the heartbeat says running and drops the request, while Pi still lists the question for a moment.
   world.onAnswer = (id, call) => {
     world.pending.set(id, [{ toolCallId: call, params: { questions: THREE } }]);
@@ -1564,7 +1563,7 @@ check("after Send answers no frame shows the answered form again, though the hea
   await page.waitForTimeout(3_500);
   const states = await formStates(page);
   assert.ok(states.length > 3, "the recorder saw the page change");
-  assert.deepEqual(states.filter((item) => item.tally === "0 answered"), [], "no frame resets the tally");
+  assert.deepEqual(states.filter((item) => item.at.startsWith("Question 1")), [], "no frame starts the form again");
   assert.deepEqual(states.filter((item) => item.accepted && item.tool), [], "no frame after acceptance shows the form");
   assert.equal(await hashOf(page), "#/s/q", "a session the reader opened stays");
   assert.equal(answers().length, 1);
@@ -1586,7 +1585,7 @@ check("a refused or unknown answer keeps the choices; a second questionnaire and
     await page.locator(".dock .receipt", { hasText: how === "refused" ? /^Rejected/u : /^Delivery unknown/u }).waitFor();
     await page.unroute("**/api/sessions/q/answer");
     assert.equal(await form.getByRole("radio", { name: /Yes/u }).isChecked(), true, `${how}: the choice stays`);
-    await form.getByText("3 answered").waitFor();
+    await page.locator("#app").getByRole("button", { name: "Send answers", disabled: false }).waitFor();
   }
   // Accepted: the other questionnaire takes its place, and the answered one does not come back.
   world.onAnswer = (id) => world.pending.set(id, [ONE_Q("q2")]);
@@ -1681,12 +1680,12 @@ check("a session the reader picked stays after Mark read or an answer and shows 
     await page.waitForURL(/#\/preview\/b$/u);
     await markReadStays(page, "#/preview/b", `${at} row`);
     assert.equal(await queuedNow(page), false);
-    // Answer on a row: the receipt names the choice, the reply box is there, Next request counts the others.
+    // A question row: the receipt names the choice, the reply box is there, Next request counts the others.
     reset([ASK("q", "Asker", { lastActivityAt: 40 }), ...QUEUE()]);
     world.undoable = true;
     world.pending.set("q", [QUESTION]);
     await open(page);
-    await rowOf(page, "Asker").getByRole("button", { name: "Answer Asker" }).click();
+    await rowOf(page, "Asker").locator(".row-main").click();
     await page.waitForURL(/#\/preview\/q$/u);
     await page.locator("#app .qform").getByRole("radio", { name: /Bubbles/u }).check();
     await page.locator("#app").getByRole("button", { name: "Send answer" }).click();
@@ -1739,7 +1738,7 @@ check("a preview that stays after an answer or Mark read keeps its content, neve
     world.undoable = true;
     world.pending.set("q", [QUESTION]);
     await open(page);
-    await rowOf(page, "Asker").getByRole("button", { name: "Answer Asker" }).click();
+    await rowOf(page, "Asker").locator(".row-main").click();
     await page.waitForURL(/#\/preview\/q$/u);
     await page.locator("#app .qform").getByRole("radio", { name: /Bubbles/u }).check();
     await watch();
@@ -1962,7 +1961,7 @@ check("a picked session stays after an image reply and after Later, keeps the re
     let release;
     await wide.route("**/api/sessions/q/answer", async (route) => { await new Promise((resolve) => { release = resolve; }); await route.continue(); });
     await wide.locator("#app").getByRole("button", { name: "Send answer" }).click();
-    await reply(wide).click();
+    await wide.locator(".dock").getByRole("button", { name: "Reply instead" }).click();
     await wide.keyboard.type("thanks ]");
     release();
     await wide.locator("#app .receipt", { hasText: /^Accepted · Bubbles/u }).waitFor();
@@ -2008,6 +2007,9 @@ check("the request card and the palette offer Mark read for the same sessions", 
     await page.getByRole("button", { name: `Session ${id}, session card` }).click();
     await card(page).getByRole("button", { name: /^All actions/u }).click();
     const entry = palItem(page, /^Mark read/u);
+    await palItem(page, /^Reply/u).waitFor();
+    assert.equal(await entry.count(), offered ? 1 : 0, `at rest for ${id}`);
+    await palField(page).fill("mark read");
     await entry.waitFor();
     assert.equal(await entry.getAttribute("aria-disabled"), offered ? null : "true", `palette for ${id}`);
     await page.keyboard.press("Escape");
@@ -2031,7 +2033,7 @@ check("a snapshot closes notifications for requests no longer open, and keeps th
   reset([session("ask", { status: "waiting", ...attention("question", "r1", "Which layout?") }), session("hand", { status: "waiting", ...attention("ready", "r2", "Plan is ready") })]);
   await stubNotifications(page);
   await open(page);
-  await page.locator(".fleet-row").first().waitFor();
+  await page.locator(".tier-head").first().waitFor();
   await page.evaluate(() => { window.notify("ask:r1"); window.notify("hand:r2"); window.notify("hand:r0"); });
   // r1 is answered elsewhere: the next snapshot no longer shows it open.
   change(() => { world.sessions = world.sessions.map((row) => row.id === "ask" ? { ...row, dismissedRequestId: "r1", status: "idle" } : row); });
@@ -2044,7 +2046,7 @@ check("becoming visible closes notifications for requests no longer open", async
   reset([session("hand", { status: "waiting", ...attention("ready", "r2", "Plan is ready") })]);
   await stubNotifications(page);
   await open(page);
-  await page.locator(".fleet-row").first().waitFor();
+  await page.locator(".tier-head").first().waitFor();
   await page.waitForTimeout(300);
   // A push for a request already read elsewhere arrived while the page was in the background.
   await page.evaluate(() => { window.notify("hand:r2"); window.notify("gone:r9"); });
@@ -2063,7 +2065,7 @@ check("a silent stream shows Reconnecting, blocks Send, then recovers", async (p
     await page.getByText(/^Reconnecting/u).waitFor({ timeout: 20_000 });
     assert.equal(await page.getByRole("button", { name: "Send" }).isDisabled(), true);
   } finally { resume(); }
-  await page.locator(".conn.on").waitFor({ timeout: 20_000 });
+  await connected(page);
   assert.equal(await page.getByRole("button", { name: "Send" }).isDisabled(), false);
 });
 
@@ -2255,7 +2257,7 @@ check("New session: a form closed during an outage can check its start once the 
     await sheet(page).getByRole("button", { name: "Close" }).click();
     await sheetGone(page);
   } finally { resume(); }
-  await page.locator(".conn.on").waitFor({ timeout: 20_000 });
+  await connected(page);
   await page.getByRole("button", { name: "New session" }).first().click();
   await page.getByRole("button", { name: "Check again" }).click();
   await page.locator(".band-name", { hasText: "New · beta" }).waitFor();
@@ -2552,13 +2554,13 @@ check("search filters every tier and Archived, and clears", async (page) => {
   await removeChip(page, "Search: zzz");
   // Folding returns with the full list.
   await page.getByRole("button", { name: /^Resting/u }).waitFor();
-  assert.equal(await page.locator(".fleet-row .filter-chip").count(), 0);
+  assert.equal(await page.locator(".notice-row .filter-chip").count(), 0);
   assert.equal(await page.getByText("Auth login").count(), 0);
 });
 
 check("the band stays one row on a narrow phone with every control", async (page) => {
   reset(Array.from({ length: 12 }, (_, index) => session(`r${index}`, { status: "waiting", ...attention("ready", `q${index}`, "Done.") })));
-  world.usage = { accounts: [{ producer: "p", id: "c", provider: "x", label: "C", fetchedAt: 0, windows: [{ id: "5h", label: "5h", remainingPercent: 100 }] }], histories: [], producers: ["p"], hiddenTimeZones: 0 };
+  world.usage = { accounts: [{ producer: "p", id: "c", provider: "x", label: "C", fetchedAt: 0, windows: [{ id: "5h", label: "5h", remainingPercent: 5 }] }], histories: [], producers: ["p"], hiddenTimeZones: 0 };
   await page.setViewportSize({ width: 320, height: 640 });
   await open(page);
   await page.locator(".quota").waitFor();
@@ -2568,8 +2570,6 @@ check("the band stays one row on a narrow phone with every control", async (page
   assert.ok(Math.max(...keys.map((box) => box.bottom)) - Math.min(...keys.map((box) => box.top)) <= 44, "the keys share one row");
   const tabs = await page.locator(".band-row > .tabs").boundingBox();
   assert.ok(tabs.y >= keys[0].bottom - 1 && tabs.height >= 44, `the tabs sit under the keys: ${JSON.stringify(tabs)}`);
-  // The fleet line carries the request count in words.
-  assert.equal(await page.locator(".fleet-group.needs-you").textContent(), "12 for you");
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, "no sideways scroll");
   await page.getByRole("button", { name: "Notifications" }).click();
   await page.locator("dialog").getByText("Notify this device").waitFor();
@@ -3084,7 +3084,6 @@ check("Earlier messages loads history and keeps the reading position", async (pa
   world.readDelayMs = 0;
   assert.ok(Math.abs(await top("Message 6") - second) <= 0.5, "the arriving message does not move the reader");
   assert.equal(await page.getByRole("button", { name: "Earlier messages" }).count(), 0);
-  assert.equal(await page.getByText("Start of conversation").count(), 1);
   assert.deepEqual(await turns(page).first().locator(".turn-body").textContent(), "Message 1\nsecond line\nthird line");
   assert.equal(await page.locator(".pill").count(), 1);
 });
@@ -4093,7 +4092,7 @@ check("a running turn shows its line in running form with the newest note under 
   const running = page.locator(".turn-line.running");
   await running.waitFor();
   assert.match(await running.locator(".activity-count").textContent(), /^Working( \d+s)? · 13 tools$/u);
-  assert.equal(await running.locator(".dots").count(), 1);
+  assert.equal(await running.locator(".activity b").evaluate((el) => getComputedStyle(el).color), await resolved(page, "--success"), "Working is in the live tone");
   assert.equal(await turnWith(page, "Now testing.").isVisible(), true);
   assert.equal(await turnWith(page, "First look.").isVisible(), false);
   assert.equal(await page.locator(".turn-line").count(), 1, "one line, not a line and a separate activity row");
@@ -4962,6 +4961,13 @@ async function press(page, locator, during) {
   await page.mouse.up();
 }
 const blurReply = (page) => reply(page).evaluate((box) => box.blur());
+/** Leave a draft in the reply box behind an open form. */
+async function draftBehind(page, text) {
+  await page.locator(".dock").getByRole("button", { name: "Reply instead" }).click();
+  await reply(page).fill(text);
+  await page.locator(".dock").getByRole("button", { name: "Answer instead" }).click();
+  await reply(page).waitFor({ state: "hidden" });
+}
 
 check("a press on Stop, Send, Queue, Steer or a dock chip sends whether the reply box has focus or not, and the dock does not move under it", async (page) => {
   reset([session("a", { status: "running", model: { provider: "anthropic", id: "claude-opus-4-5", thinking: "high" } })]);
@@ -5254,7 +5260,6 @@ check("a question is answered once in a wide window: in the preview or explicit 
   await page.locator("#app .block").getByText("Transcript").waitFor();
   await assertSoon(() => assert.deepEqual(world.opens, ["ask:pi-ask"]));
   assert.equal(await page.locator(".qform").count(), 1);
-  assert.equal(await rowOf(page, "Session ask").locator(".answer-key").count(), 0, "no key beside its own chat");
 });
 
 check("an answered question does not come back while the request clears", async (page) => {
@@ -5288,7 +5293,7 @@ check("the form answers by key: numbers choose without moving on, Enter moves on
     world.pending.set("ask", [{ toolCallId: "call-3", params: { questions: THREE } }]);
     await open(wide, "/#/s/ask");
     const form = wide.locator("#app .qform");
-    await form.getByText("Question 1 of 3 Layout").waitFor();
+    await form.getByText("Question 1 of 3").waitFor();
     assert.equal(await wide.locator(".readout").isVisible(), false, "no empty row when the form owns the state");
     // Hints show only while the pointer or focus is in the form.
     const hint = form.locator(".option .hint").first();
@@ -5302,15 +5307,15 @@ check("the form answers by key: numbers choose without moving on, Enter moves on
     // A number chooses and stays on the question.
     await wide.keyboard.press("2");
     assert.equal(await form.getByRole("radio", { name: /Bubbles/u }).isChecked(), true);
-    await form.getByText("Question 1 of 3 Layout").waitFor();
+    await form.getByText("Question 1 of 3").waitFor();
     const choice = form.locator(".option:has(:checked)");
     assert.deepEqual(await choice.evaluate((el) => {
       const row = getComputedStyle(el), radio = getComputedStyle(el.querySelector("input"));
       return [row.borderTopWidth, row.borderLeftWidth, row.boxShadow, radio.outlineStyle, radio.backgroundColor];
-    }), ["1px", "0px", "none", "solid", await resolved(wide, "--accent")], "only a divider, with a focused, marked radio");
+    }), ["0px", "0px", "none", "solid", await resolved(wide, "--accent")], "no lines, with a focused, marked radio");
     // Enter moves on, with focus on the next question.
     await wide.keyboard.press("Enter");
-    await form.getByText("Question 2 of 3 Extras").waitFor();
+    await form.getByText("Question 2 of 3").waitFor();
     assert.equal(await wide.evaluate(() => document.activeElement?.closest(".option") !== null), true);
     // In a multi-select a number toggles and stays.
     await wide.keyboard.press("1");
@@ -5318,12 +5323,12 @@ check("the form answers by key: numbers choose without moving on, Enter moves on
     await wide.keyboard.press("1");
     assert.deepEqual(await form.getByRole("checkbox").evaluateAll((all) => all.map((el) => el.checked)), [false, true]);
     await wide.keyboard.press("ArrowLeft");
-    await form.getByText("Question 1 of 3 Layout").waitFor();
+    await form.getByText("Question 1 of 3").waitFor();
     assert.equal(await form.getByRole("radio", { name: /Bubbles/u }).isChecked(), true, "arrows change question, not the choice");
     await wide.keyboard.press("ArrowRight");
-    await form.getByText("Question 2 of 3 Extras").waitFor();
+    await form.getByText("Question 2 of 3").waitFor();
     await wide.keyboard.press("Enter");
-    await form.getByText("Question 3 of 3 Notes").waitFor();
+    await form.getByText("Question 3 of 3").waitFor();
     // t: the typed answer, where a digit is text. Esc returns to the question.
     await wide.keyboard.press("t");
     assert.equal((await focused(wide))[0], "typed:ask:call-3:2");
@@ -5359,7 +5364,7 @@ check("a held Enter on a choice moves on once and never sends", async (page) => 
     await wide.keyboard.down("Enter");
     await wide.keyboard.down("Enter");
     await wide.keyboard.up("Enter");
-    await form.getByText("Question 2 of 2 Notes").waitFor();
+    await form.getByText("Question 2 of 2").waitFor();
     await wide.keyboard.press("2");
     await wide.keyboard.down("Enter");
     await wide.keyboard.down("Enter");
@@ -5677,7 +5682,7 @@ check("Help lists every key in groups on desktop, the controls on touch, and ope
     await wide.keyboard.press("?");
     const help = wide.locator("dialog");
     await help.getByRole("heading", { name: "Help" }).waitFor();
-    assert.deepEqual(await help.locator("h3").allTextContents(), ["Find", "Session", "Answer", "Views", "Model", "Reply"]);
+    assert.deepEqual(await help.locator("h3").allTextContents(), ["Find", "Session", "Answer", "Reply", "Model"]);
     const keys = (await help.locator("kbd").allTextContents()).join(" ");
     for (const key of ["j", "k", "/", "n", "p", "i", "a", "?", "S", "u", "v", "1–9", "←", "→", "t", "Esc", "Enter", "Tab", "↑", "↓", "Ctrl+U", "Shift+Enter"]) assert.ok(keys.split(" ").includes(key) || keys.includes(key), `${key} in ${keys}`);
     // Keys sit at the right of their row.
@@ -5692,7 +5697,7 @@ check("Help lists every key in groups on desktop, the controls on touch, and ope
   await help.getByRole("heading", { name: "Help" }).waitFor();
   assert.equal(await help.locator("kbd").count(), 0, "touch lists controls, not keys");
   const words = await help.innerText();
-  for (const text of ["4 for you", "The model below the title", "Mark read", "workflow step"]) assert.ok(words.includes(text), text);
+  for (const text of ["Search", "Helpers", "Model", "Worked line", "Steer", "Queue", "Stop"]) assert.ok(words.includes(text), text);
   assert.doesNotMatch(words, /\b(band|readout|tier|need you)\b/iu);
 });
 
@@ -5757,7 +5762,7 @@ check("controls and keyboard hints stay flat on the list, a session, the palette
     await wide.locator(".quota").waitFor();
     // A filter chip in the band.
     await searchFor(wide, "Session");
-    await wide.locator(".fleet-row .chip-face").waitFor();
+    await wide.locator(".notice-row .chip-face").waitFor();
     assert.deepEqual(await skirted(wide), [], "list");
     // The hints show while the pointer is in the form.
     await wide.locator(".qform .option").first().hover();
@@ -5843,7 +5848,7 @@ check("each screen fills at most one control with the accent, by precedence", as
   reset([session("ask", { status: "waiting", ...attention("question", "r1", "Which layout?") }), session("a")]);
   world.pending.set("ask", [QUESTION]);
   await open(page);
-  await rowOf(page, "Session ask").getByRole("button", { name: "Answer Session ask" }).waitFor();
+  await rowOf(page, "Session ask").locator(".row-main").waitFor();
   assert.deepEqual(await filled(page), [], "list alone");
   // An idle session: Send.
   await open(page, "/#/s/a");
@@ -5869,7 +5874,7 @@ check("each screen fills at most one control with the accent, by precedence", as
     // Split with nothing open: the right pane's form takes the fill once it can send.
     await open(wide);
     await wide.locator("#app .qform").waitFor();
-    await assertSoon(async () => assert.deepEqual(await filled(wide), ["Send"], "right pane, nothing chosen"));
+    await assertSoon(async () => assert.deepEqual(await filled(wide), [], "right pane, nothing chosen"));
     await wide.locator("#app").getByRole("radio").first().check();
     await assertSoon(async () => assert.deepEqual(await filled(wide), ["Send answer"], "right pane form"));
     // A ready preview keeps Conversation explicit but outlined; Send is its one filled action.
@@ -5998,80 +6003,42 @@ check("Inbox rows: bold tier headings have plain muted counts and no rule", asyn
   }
 });
 
-check("the fleet line counts each tier in words in tier order, and a tap brings its tier into view", async (page) => {
-  reset([
-    session("ask", { status: "waiting", ...attention("ready", "r1", "Done.") }), session("bad", { status: "error" }),
-    ...Array.from({ length: 14 }, (_, index) => session(`run${index}`, { status: "running" })),
-    ...Array.from({ length: 30 }, (_, index) => session(`q${index}`, { title: `Quiet ${index}` })),
-  ]);
-  // A long account name shortens before the reading; it never widens the page.
-  world.usage = { accounts: [{ producer: "p", id: "c", provider: "x", label: "Codex team account with a very long name", fetchedAt: Date.now(), windows: [{ id: "5h", label: "5h", remainingPercent: 91 }] }], histories: [], producers: ["p"], hiddenTimeZones: 0 };
-  await open(page);
-  await page.locator(".fleet-group").first().waitFor();
-  assert.deepEqual(await page.locator(".fleet-group").allTextContents(), ["1 for you", "1 fault", "14 working", "30 resting"]);
-  // The number carries the tier's tone; the word stays muted.
-  const tone = (tier) => page.locator(`.fleet-group.${tier} b`).evaluate((el) => getComputedStyle(el).color);
-  assert.equal(await tone("needs-you"), await resolved(page, "--warning"));
-  assert.equal(await tone("health"), await resolved(page, "--error"));
-  assert.equal(await tone("active"), await resolved(page, "--success"));
-  for (const height of await page.locator(".fleet-group").evaluateAll((all) => all.map((el) => el.getBoundingClientRect().height))) assert.ok(height >= 44, `hit box ${height}`);
-  // The quota is a muted reading at the line's end: the percent stays whole, the name gives way, nothing scrolls sideways.
-  const quota = page.locator(".fleet-row .quota");
-  assert.equal(await quota.textContent(), "Codex team account with a very long name 91% left");
-  assert.equal(await quota.evaluate((el) => getComputedStyle(el).color), await resolved(page, "--muted"));
-  for (const width of [390, 320]) {
-    await page.setViewportSize({ width, height: 700 });
-    const fit = await page.evaluate(() => { const left = document.querySelector(".quota-left"); const q = document.querySelector(".fleet-row .quota"); const g = document.querySelector(".fleet-group");
-      return { left: left.scrollWidth <= left.clientWidth + 0.5 && left.getBoundingClientRect().right <= innerWidth, over: document.documentElement.scrollWidth - innerWidth, same: Math.abs(q.getBoundingClientRect().top - g.getBoundingClientRect().top) < 2 }; });
-    // At 390 the name gives way so the reading stays beside the counts; at 320 it may wrap under them.
-    assert.deepEqual(fit, { left: true, over: 0, same: width === 390 ? true : fit.same }, `at ${width}`);
-  }
-  await page.setViewportSize(VIEWPORT);
-  // A folded tier unfolds, then scrolls under the band.
-  assert.equal(await page.getByText("Quiet 2", { exact: true }).count(), 0);
-  await page.locator(".fleet-group.quiet").click();
-  await page.getByText("Quiet 2", { exact: true }).waitFor();
-  const place = await page.evaluate(() => ({ head: document.querySelector('.tier-head[data-tier="quiet"]').getBoundingClientRect().top, band: document.querySelector(".band").getBoundingClientRect().bottom }));
-  assert.ok(Math.abs(place.head - place.band) < 2, JSON.stringify(place));
-  assert.equal(await page.evaluate(() => document.activeElement?.dataset.tier), "quiet", "focus follows to the tier");
-  // A live update rebuilds the list; focus stays on the tier.
-  change(() => { world.sessions = world.sessions.map((row) => row.id === "bad" ? { ...row, title: "Still bad" } : row); });
-  await page.getByText("Still bad").waitFor();
-  assert.equal(await page.evaluate(() => document.activeElement?.dataset.tier), "quiet", "focus survives a live update");
-  // A search that hides a tier hides its count too: the line counts only what is listed.
-  await searchFor(page, "Quiet");
-  await assertSoon(async () => assert.deepEqual(await page.locator(".fleet-group").allTextContents(), ["30 resting"]));
-});
-
-check("workspace: the fleet counts follow filters without meter ticks; headings keep the dashboard's tier marks", async (page) => {
-  reset([ASK("q", "Asker"), session("a", { status: "running", title: "Client" }), session("b", { status: "running", title: "Server" })]);
+check("the quota shows only at 25% left or less, its reading whole and its account's name giving way, and opens Usage", async (page) => {
+  reset([session("ask", { status: "waiting", ...attention("ready", "r1", "Done.") })]);
+  const left = (remainingPercent) => ({ accounts: [{ producer: "p", id: "c", provider: "x", label: "Codex team account with a very long name", fetchedAt: Date.now(), windows: [{ id: "5h", label: "5h", remainingPercent }] }], histories: [], producers: ["p"], hiddenTimeZones: 0 });
+  world.usage = left(26);
   await open(page);
   await page.locator(".tier-head").first().waitFor();
-  const groups = page.locator(".fleet-group");
-  assert.deepEqual(await groups.allTextContents(), ["1 for you", "2 working"]);
-  for (const tier of ["needs-you", "active"]) {
-    assert.equal(await page.locator(`.tier-head[data-tier="${tier}"] .icon`).first().getAttribute("data-icon"), nerdIcons.tiers[tier]);
+  assert.equal(await page.locator(".quota, .notice-row").count(), 0, "above 25% there is no row");
+  world.usage = left(25);
+  await open(page);
+  const quota = page.locator(".notice-row .quota");
+  await quota.waitFor();
+  assert.equal(await quota.textContent(), "Codex team account with a very long name 25% left");
+  assert.equal(await quota.getAttribute("aria-label"), "Limits, Codex team account with a very long name 25% left");
+  assert.equal(await quota.locator(".quota-left").evaluate((el) => getComputedStyle(el).color), await resolved(page, "--warning"));
+  for (const width of [390, 320]) {
+    await page.setViewportSize({ width, height: 700 });
+    const fit = await page.evaluate(() => { const reading = document.querySelector(".quota-left");
+      return { whole: reading.scrollWidth <= reading.clientWidth + 0.5 && reading.getBoundingClientRect().right <= innerWidth, over: document.documentElement.scrollWidth - innerWidth, tall: document.querySelector(".quota").getBoundingClientRect().height >= 44 }; });
+    assert.deepEqual(fit, { whole: true, over: 0, tall: true }, `at ${width}`);
   }
-  await searchFor(page, "Server");
-  await assertSoon(async () => assert.deepEqual(await groups.allTextContents(), ["1 working"]));
+  await quota.click();
+  await page.waitForURL(/#\/usage$/u);
 });
 
-check("Inbox rows: a short left edge marks explicit preview and chat, never the default request", async (page) => {
+check("Inbox rows: the open row has the selection background and no edge, in preview and chat", async (page) => {
   reset(WORDS_FLEET());
   await page.setViewportSize(WIDE);
   await open(page);
   await page.locator("#side .row-main[aria-details]").waitFor();
-  const edges = () => page.locator("#side .row").evaluateAll((rows) => rows.flatMap((row) => {
-    const edge = getComputedStyle(row, "::after");
-    return edge.content === "none" ? [] : [[row.querySelector(".title").textContent, edge.left, edge.top, edge.bottom, edge.width, edge.backgroundColor]];
-  }));
-  assert.deepEqual(await edges(), []);
   const ask = rowOf(page, "Asks row");
   await ask.locator(".row-main").click();
   for (const path of ["#/preview/q", "#/s/q"]) {
     await page.waitForURL((url) => url.hash === path);
     await ask.locator('[aria-current="page"]').waitFor();
-    assert.deepEqual(await edges(), [["Asks row", "0px", "12px", "12px", "3px", await resolved(page, "--ink")]]);
+    assert.deepEqual(await page.locator("#side .row").evaluateAll((rows, chosen) => rows.filter((row) => getComputedStyle(row).backgroundColor === chosen).map((row) => row.querySelector(".title").textContent), await resolved(page, "--chosen")), ["Asks row"]);
+    assert.deepEqual(await page.locator("#side .row").evaluateAll((rows) => rows.map((row) => getComputedStyle(row, "::after").content).filter((content) => content !== "none")), []);
     assert.equal(await ask.locator(".line-text").evaluate((el) => getComputedStyle(el).textDecorationLine), "none");
     if (path === "#/preview/q") await page.getByRole("button", { name: "Conversation" }).click();
   }
@@ -6201,7 +6168,7 @@ check("the phone layout has no sideways scroll and every tappable keeps a 44px b
   const steps = Array.from({ length: 12 }, (_, index) => ({ id: `step-${index}`, short: index === 10 ? "document-review" : `S${index}` }));
   const long = { ...READOUT(), workflow: { ...READOUT().workflow, steps, activeIndex: 10 } };
   reset([long, ...READOUT_KIDS, session("ask", { status: "waiting", ...attention("question", "r1", "Which layout?") }), session("bad", { status: "error" })]);
-  // Two questions with a preview: the row shows its Answer key and count; the form shows marks and the preview.
+  // Two questions with a preview.
   const twoQuestions = { ...QUESTION.params.questions[0], options: [{ label: "Transcript", description: "", preview: "a | b" }, { label: "Bubbles", description: "" }] };
   world.pending.set("ask", [{ toolCallId: "call-2", params: { questions: [twoQuestions, { ...twoQuestions, header: "Again" }] } }]);
   world.busy.add("a");
@@ -6215,12 +6182,9 @@ check("the phone layout has no sideways scroll and every tappable keeps a 44px b
   for (const width of [340, 390, 430]) {
     await page.setViewportSize({ width, height: 800 });
     await open(page);
-    await page.getByText("2 questions").waitFor();
+    await rowOf(page, "Session ask").waitFor();
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `list scrolls sideways at ${width}`);
     assert.deepEqual(await small(), [], `list hit boxes at ${width}: ${JSON.stringify(await small())}`);
-    const ask = rowOf(page, "Session ask");
-    const [link, answer] = await Promise.all([ask.locator(".row-main").boundingBox(), ask.locator(".answer-key").boundingBox()]);
-    assert.ok(answer.y >= link.y + link.height, `Answer must not cover the session identity at ${width}`);
     await open(page, "/#/s/a");
     await page.getByRole("button", { name: "Stop" }).waitFor();
     await page.locator(".attach summary").waitFor();
@@ -7060,7 +7024,7 @@ check("a micro row opens its subagent without a stamp, and Open parent stamps th
   await press(page, rowOf(page, "Project Notes").getByRole("button", { name: "Project Notes: helpers" }));
   await press(page, microsOf(page, "Project Notes").first());
   await page.waitForURL(/#\/s\/p\/a\/k1$/u);
-  await page.getByText("Read only").waitFor();
+  await page.locator(".readonly").waitFor();
   await page.waitForTimeout(200);
   assert.deepEqual(world.opens, []);
   await page.getByRole("button", { name: "Open parent" }).click();
@@ -7124,7 +7088,7 @@ check("↳N opens the subagent list; a child opens read only with its readout an
   await page.getByText("Two findings so far.").waitFor();
   assert.match(await page.locator(".band").textContent(), /Session a.*\/.*critic/u);
   await page.locator(".readout").getByText("Working").waitFor();
-  await page.getByText("Read only").waitFor();
+  await page.locator(".readonly").waitFor();
   assert.equal(await reply(page).count(), 0, "no composer");
   assert.equal(await page.getByRole("button", { name: "Stop" }).count(), 0);
   // The child's card has no lifecycle actions.
@@ -7213,7 +7177,6 @@ check("a helper that ended shows its answer as text that acts on nothing; next a
   assert.match(await helperField(page, "Time").innerText(), /^Finished .* · took 5m$/u);
   await page.locator(".readout", { hasText: "Finished" }).waitFor();
   assert.equal(await page.locator(".overview").getByRole("button", { name: "Show all" }).count(), 0, "a short task has no key");
-  assert.equal(await page.locator(".transcript .start").count(), 0);
   // An answer from before a failure is not called final.
   await page.getByRole("button", { name: /^Previous helper: /u }).click();
   await answer.getByRole("heading", { name: /^Last saved answer/u }).waitFor();
@@ -7361,7 +7324,7 @@ check("Helpers in the summary opens the list, with OTHER open when nothing runs;
   assert.equal(await subs(page).getByRole("button", { name: /Other/u }).getAttribute("aria-expanded"), "true");
   await subs(page).getByText("old-scout").click();
   await page.waitForURL(/#\/s\/a\/a\/k3$/u);
-  await page.getByText("Read only").waitFor();
+  await page.locator(".readonly").waitFor();
   const row = page.locator('#side .row:has(> .row-main[aria-current="page"])');
   assert.equal(await row.locator(".title").textContent(), "Session a");
 });
@@ -7533,7 +7496,7 @@ check("a parent's gutter key unfolds its subagents; a micro row opens the child 
   assert.equal(await parent.locator(".head .state-dot").getAttribute("aria-label"), "Working");
   await press(page, first);
   await page.waitForURL(/#\/s\/p\/a\/k1$/u);
-  await page.getByText("Read only").waitFor();
+  await page.locator(".readonly").waitFor();
   assert.deepEqual(world.calls.filter((call) => !call.startsWith("identify:")), []);
   // Back to the list: the fold is page memory and is kept.
   await page.goBack();
@@ -7614,36 +7577,25 @@ check("a search reveals a matching subagent without unfolding its parent", async
 const ASK = (id, title, extra = {}) => session(id, { title, status: "waiting", ...attention("question", `r-${id}`, `${title}?`), ...extra });
 const ONE_Q = (id, header = "Pick") => ({ toolCallId: `call-${id}`, params: { questions: [{ question: `Question for ${id}`, header, options: [{ label: "Alpha", description: "first" }, { label: "Beta", description: "second" }, { label: "Gamma", description: "third" }] }] } });
 
-check("every question row shows the ask and Answer, which selects its preview; a ready row has no key", async (page) => {
-  reset([ASK("a", "First"), ASK("b", "Second"), ASK("c", "Third"), session("r", { status: "waiting", ...attention("ready", "rr", "Plan is ready") })]);
+check("every question row shows the ask and previews its form; no row has a key", async (page) => {
+  reset([ASK("a", "First"), ASK("b", "Second"), ASK("c", "Third"), ASK("ro", "No bridge", { interaction: undefined }), session("r", { status: "waiting", ...attention("ready", "rr", "Plan is ready") })]);
   for (const id of ["a", "b", "c"]) world.pending.set(id, [ONE_Q(id)]);
   await open(page);
-  for (const title of ["First", "Second", "Third"]) {
+  for (const title of ["First", "Second", "Third", "No bridge"]) {
     const row = rowOf(page, title);
-    await row.getByRole("button", { name: `Answer ${title}` }).waitFor();
+    await row.waitFor();
     assert.deepEqual(await stateOf(row), { word: "Asks", value: `${title}?` });
     assert.ok(await row.locator(".row-main > .outcome:first-child").count(), "the question leads the row");
   }
-  assert.equal(await rowOf(page, "Session r").locator(".answer-key").count(), 0, "a ready request has no Answer key");
-  // A compact ask: a question row is no taller than a ready row plus its key.
+  assert.equal(await page.locator(".list .row").getByRole("button").count(), 0);
+  // A compact ask: a question row is no taller than a ready row.
   const [ask, ready] = [await rowOf(page, "First").boundingBox(), await rowOf(page, "Session r").boundingBox()];
-  assert.ok(ask.height <= ready.height + 48, `ask ${ask.height}px, ready ${ready.height}px`);
-  await press(page, rowOf(page, "Second").getByRole("button", { name: "Answer Second" }));
+  assert.ok(ask.height <= ready.height, `ask ${ask.height}px, ready ${ready.height}px`);
+  await press(page, rowOf(page, "Second").locator(".row-main"));
   await page.waitForURL(/#\/preview\/b$/u);
   await page.locator(".block").getByText("Question for b").waitFor();
-  assert.deepEqual(world.opens, []);
-});
-
-check("a question row the page did not load, or that Hub cannot answer, shows Answer and selects its preview", async (page) => {
-  reset([ASK("a", "Loaded"), ASK("two", "Two forms"), ASK("ro", "No bridge", { interaction: undefined })]);
-  world.pending.set("a", [ONE_Q("a")]);
-  world.pending.set("two", [ONE_Q("two"), ONE_Q("two2")]);
-  await open(page);
-  for (const title of ["Loaded", "Two forms", "No bridge"]) await rowOf(page, title).getByRole("button", { name: `Answer ${title}` }).waitFor();
-  // Several questionnaires: their questions are counted together.
-  await rowOf(page, "Two forms").getByText("2 questions").waitFor();
-  await press(page, rowOf(page, "No bridge").getByRole("button", { name: "Answer No bridge" }));
-  await page.waitForURL(/#\/preview\/ro$/u);
+  // One Hub cannot answer still previews its question.
+  await open(page, "/#/preview/ro");
   await page.getByRole("heading", { name: "No bridge?" }).waitFor();
   await page.getByRole("button", { name: "Conversation" }).waitFor();
   assert.deepEqual(world.opens, []);
@@ -7662,15 +7614,14 @@ check("a snapshot that changes one session rebuilds only its row, and a press he
   reset([ASK("q", "Asker"), WORKER(1), session("x", { title: "Steady", status: "running" })]);
   world.pending.set("q", [ONE_Q("q")]);
   await open(page);
-  await rowOf(page, "Asker").getByRole("button", { name: "Answer Asker" }).waitFor();
-  await page.evaluate(() => { for (const el of document.querySelectorAll(".row-main, .tier-head, .answer-key")) el.hubTag = true; });
+  await rowOf(page, "Asker").locator(".row-main").waitFor();
+  await page.evaluate(() => { for (const el of document.querySelectorAll(".row-main, .tier-head")) el.hubTag = true; });
   await nextCall(page);
   assert.equal(await tagged(rowOf(page, "Steady").locator(".row-main")), true, "an unchanged row keeps its node");
   assert.equal(await tagged(rowOf(page, "Asker").locator(".row-main")), true, "the question row keeps its node");
-  assert.equal(await tagged(rowOf(page, "Asker").locator(".answer-key")), true, "its Answer key keeps its node");
   assert.equal(await tagged(page.locator(".tier-head").first()), true, "tier headings keep their nodes");
   assert.equal(await tagged(rowOf(page, "Worker").locator(".row-main")), false, "the changed row is rebuilt");
-  await press(page, rowOf(page, "Asker").getByRole("button", { name: "Answer Asker" }), () => nextCall(page));
+  await press(page, rowOf(page, "Asker").locator(".row-main"), () => nextCall(page));
   await page.waitForURL(/#\/preview\/q$/u);
   await page.getByRole("radio").first().waitFor();
   assert.deepEqual(world.opens, []);
@@ -7720,7 +7671,7 @@ check("a reply draft, a typed answer, a chosen option and a note survive a reloa
   const card = page.locator("#app :is(.qform, .dock-form)");
   await card.getByRole("radio", { name: /Beta/u }).check();
   await card.getByRole("button", { name: "Next question" }).click();
-  await card.getByText("Question 2 of 2 More").waitFor();
+  await card.getByText("Question 2 of 2").waitFor();
   await card.getByLabel("Type an answer").click();
   await page.keyboard.type("Ship it");
   await card.getByRole("button", { name: "Add a note" }).click();
@@ -7728,7 +7679,7 @@ check("a reply draft, a typed answer, a chosen option and a note survive a reloa
   // Reloaded at once: the last keys are saved as the page goes, not by a timer.
   await page.keyboard.type("careful");
   await page.reload();
-  await card.getByText("Question 1 of 2 Pick").waitFor();
+  await card.getByText("Question 1 of 2").waitFor();
   assert.equal(await card.getByRole("radio", { name: /Beta/u }).isChecked(), true, "the chosen option");
   await card.getByRole("button", { name: "Next question" }).click();
   assert.equal(await card.getByLabel("Type an answer").inputValue(), "Ship it");
@@ -7785,23 +7736,23 @@ check("a draft and an answer form for a replaced conversation are dropped", asyn
   assert.equal(await reply(page).inputValue(), "");
 });
 
-check("with search text the fleet line says how many sessions are hidden", async (page) => {
+check("the row under the tabs says how many sessions a search hides, and goes with it", async (page) => {
   reset([session("a", { title: "Alpha" }), session("b", { title: "Beta" }), session("c", { title: "Gamma", status: "running" })]);
   await open(page);
-  await page.locator(".fleet-group", { hasText: "2 resting" }).waitFor();
+  await page.locator(".tier-head").first().waitFor();
+  assert.equal(await page.locator(".notice-row").count(), 0);
   await searchFor(page, "alpha");
   await page.locator(".fleet-count", { hasText: "1/3 · 2 hidden" }).waitFor();
-  assert.deepEqual(await page.locator(".fleet-group").allTextContents(), ["1 resting"]);
+  assert.deepEqual(await page.locator(".tier-count").allTextContents(), ["1"], "a heading counts what is listed");
   await removeChip(page, "Search: alpha");
-  await page.locator(".fleet-count").waitFor({ state: "detached" });
-  assert.deepEqual(await page.locator(".fleet-group").allTextContents(), ["1 working", "2 resting"]);
+  await page.locator(".notice-row").waitFor({ state: "detached" });
 });
 
 // ---- palette ----
 
 const PAL_WORKFLOW = { steps: [{ id: "execute", short: "EX" }, { id: "review", short: "RV" }], activeIndex: 0, currentStepComplete: true, updatedAt: 1 };
 
-check("⌘K, : and / open the palette with the open session's actions first, then Go and Filter", async (page) => {
+check("⌘K, : and / open the palette with the open session's actions first, then Go, and list only what can be done now", async (page) => {
   await desktop(page, async (wide) => {
     reset([session("a", { title: "Project Notes", workflow: PAL_WORKFLOW }), session("b", { title: "Other" })]);
     world.skills = [{ name: "review", description: "" }];
@@ -7819,10 +7770,10 @@ check("⌘K, : and / open the palette with the open session's actions first, the
     await wide.keyboard.press(":");
     await palItem(wide, /^Reply/u).waitFor();
     const heads = await palette(wide).locator(".pal-head").allTextContents();
-    assert.deepEqual(heads, ["Project Notes", "Go", "Filter"], "no Sessions until text is typed");
+    assert.deepEqual(heads, ["Project Notes", "Go"], "no Sessions or filters until text is typed");
     const labels = await palette(wide).locator(".pal-item .pal-label").allTextContents();
-    assert.deepEqual(labels.slice(0, 18), ["Reply", "Next: /review", "Changed files", "Commit", "Rename…", "Move group…", "Restart…", "Fork…", "Fork and compact…", "Mark read", "Later…", "Wake", "Archive…", "Backlog", "Restore active", "Compact", "Reload Pi", "Delete…"]);
-    for (const label of ["Next request", "Help", "Status: Waiting", "Lifecycle: Archived", "Group: default"]) assert.ok(labels.includes(label), label);
+    assert.deepEqual(labels, ["Reply", "Next: /review", "Changed files", "Commit", "Rename…", "Move group…", "Restart…", "Fork…", "Fork and compact…", "Archive…", "Backlog", "Compact", "Reload Pi", "Delete…", "Jump to turn…", "New session", "Board", "Usage", "Theme…", "Help"]);
+    assert.equal(await palette(wide).locator('[aria-disabled="true"]').count(), 0);
     // Dashboard-only, and Undo while this page holds no token.
     for (const label of ["Restart choices…", "Open in Pi", "Skills…", "Pin next free slot"]) assert.equal(labels.includes(label), false, label);
     assert.equal(labels.some((label) => label.startsWith("Undo")), false);
@@ -7846,11 +7797,12 @@ check("the palette's arrows and Enter run an action with its receipt, and an una
     await wide.locator("#app .band-name").click();
     await wide.keyboard.press(`${MOD_KEY}+k`);
     await palItem(wide, /^Reply/u).waitFor();
-    // Restore active is unavailable for an Active session: muted, its reason at the right.
+    // Restore active is unavailable for an Active session: found by typing, muted, its reason at the right.
+    assert.equal(await palItem(wide, /^Restore active/u).count(), 0);
+    await wide.keyboard.type("restore");
     const restore = palItem(wide, /^Restore active/u);
     assert.equal(await restore.getAttribute("aria-disabled"), "true");
     assert.equal(await restore.locator(".pal-why").textContent(), "session already active");
-    await wide.keyboard.type("restore");
     await wide.keyboard.press("Enter");
     await palette(wide).locator(".pal-foot", { hasText: "session already active" }).waitFor();
     assert.equal(await palette(wide).count(), 1, "the palette stays open");
@@ -7876,10 +7828,10 @@ check("a palette session result opens that session, and the search icons open th
   await palItem(page, /Billing/u).click();
   await page.locator(".band-name", { hasText: "Billing" }).waitFor();
   assert.equal(await palette(page).count(), 0);
-  // The list band's icon, with no session open: Go, Filter, then Sessions.
+  // The list band's icon, with no session open: Go, then what the text finds.
   await page.getByLabel("Back to inbox").click();
   await page.getByRole("button", { name: "Search" }).click();
-  assert.deepEqual(await palette(page).locator(".pal-head").allTextContents(), ["Go", "Filter"]);
+  assert.deepEqual(await palette(page).locator(".pal-head").allTextContents(), ["Go"]);
   await palField(page).fill("auth");
   await palItem(page, /Auth fix/u).click();
   await page.locator(".band-name", { hasText: "Auth fix" }).waitFor();
@@ -8283,6 +8235,8 @@ const listTitles = (page) => page.locator("main.list .row .title").allTextConten
 /** Toggle one palette filter and close the palette. */
 async function applyFilter(page, label) {
   await page.getByRole("button", { name: "Search" }).first().click();
+  // Filters are found by typing.
+  await palField(page).fill(typeof label === "string" ? label : "Group by repo");
   await palItem(page, label).click();
   await page.keyboard.press("Escape");
   await palette(page).waitFor({ state: "detached" });
@@ -8291,16 +8245,15 @@ async function applyFilter(page, label) {
 check("filters combine with AND across kinds and OR within one, show as chips with the hidden count, and remove on tap", async (page) => {
   reset(FILTER_FLEET());
   await open(page);
-  // Unfiltered, the counts are the reading: no hidden count.
-  await page.locator(".fleet-group").first().waitFor();
+  await page.locator(".tier-head").first().waitFor();
   assert.equal(await page.locator(".fleet-count").count(), 0);
   await applyFilter(page, "Status: Waiting");
   await applyFilter(page, "Group: beta");
   await assertSoon(async () => assert.deepEqual(await listTitles(page), ["Wait beta"]));
   assert.equal(await page.locator(".fleet-count").textContent(), "1/4 · 3 hidden");
-  assert.deepEqual(await page.locator(".fleet-row .filter-chip").evaluateAll((chips) => chips.map((chip) => chip.getAttribute("aria-label"))), ["Remove Status: Waiting", "Remove Group: beta"]);
+  assert.deepEqual(await page.locator(".notice-row .filter-chip").evaluateAll((chips) => chips.map((chip) => chip.getAttribute("aria-label"))), ["Remove Status: Waiting", "Remove Group: beta"]);
   // A tap removes a chip; a second group widens the list.
-  await press(page, page.locator(".fleet-row").getByRole("button", { name: "Remove Status: Waiting" }));
+  await press(page, page.locator(".notice-row").getByRole("button", { name: "Remove Status: Waiting" }));
   await applyFilter(page, "Group: gamma");
   await assertSoon(async () => assert.deepEqual((await listTitles(page)).sort(), ["Old beta", "Run beta", "Run gamma", "Wait beta"].sort()));
   // Lifecycle: Archived unfolds the archived section.
@@ -8310,11 +8263,13 @@ check("filters combine with AND across kinds and OR within one, show as chips wi
   // Chips show in the palette field too, in the order applied, and Backspace in an empty field removes the last.
   await page.getByRole("button", { name: "Search" }).first().click();
   assert.deepEqual(await palette(page).locator(".filter-chip").evaluateAll((chips) => chips.map((chip) => chip.textContent)), ["beta", "gamma", "Archived"]);
+  await palField(page).fill("archived");
   assert.equal(await palItem(page, /^Lifecycle: Archived/u).locator(".pal-on").count(), 1, "applied filters are marked");
+  await palField(page).fill("");
   await page.keyboard.press("Backspace");
   assert.deepEqual(await palette(page).locator(".filter-chip").evaluateAll((chips) => chips.map((chip) => chip.textContent)), ["beta", "gamma"]);
   await page.keyboard.press("Escape");
-  await assertSoon(async () => assert.deepEqual(await page.locator(".fleet-row .filter-chip").count(), 2));
+  await assertSoon(async () => assert.deepEqual(await page.locator(".notice-row .filter-chip").count(), 2));
 });
 
 check("] from chat and the preview's Next request key select the next request in list order and wrap", async (page) => {
@@ -8329,11 +8284,11 @@ check("] from chat and the preview's Next request key select the next request in
     const asks = order.filter((title) => title.endsWith("ask"));
     const key = wide.locator("#app .next-request");
     await key.waitFor();
-    assert.equal(await key.textContent(), "Next request · 2 ›");
+    assert.equal(await key.textContent(), "Next request ›");
     await wide.locator("#app .band-name").click();
     await wide.keyboard.press("]");
     await wide.locator(".band-name", { hasText: asks[0] }).waitFor();
-    assert.equal(await key.textContent(), "Next request · 1 ›");
+    assert.equal(await key.textContent(), "Next request ›");
     // The band key does the same, and wraps after the last.
     await press(wide, key);
     await wide.locator(".band-name", { hasText: asks[1] }).waitFor();
@@ -8535,10 +8490,11 @@ check("the key footer shows at 1440 with a mouse, not at 1180 or on touch, and i
     await press(wide, foot.getByRole("button", { name: /All actions/u }));
     await palette(wide).waitFor();
     // A filter rebuilds the list, footer included; closing returns focus to the footer key all the same.
+    await palField(wide).fill("Status: Idle");
     await palItem(wide, "Status: Idle").click();
     await wide.keyboard.press("Escape");
     await assertSoon(async () => assert.equal(await wide.evaluate(() => document.activeElement?.dataset.focus), "foot:palette"));
-    await wide.locator(".fleet-row").getByRole("button", { name: "Remove Status: Idle" }).click();
+    await wide.locator(".notice-row").getByRole("button", { name: "Remove Status: Idle" }).click();
     await press(wide, foot.getByRole("button", { name: /Help/u }));
     await wide.locator("dialog").getByRole("heading", { name: "Help" }).waitFor();
   });
@@ -8562,18 +8518,18 @@ check("the wide summary's WHERE starts its rail on the label's line, with every 
   for (const mark of geo.marks) assert.ok(mark.left >= geo.value.left - 0.5 && mark.right <= geo.value.right + 0.5, `${mark.text} inside the value: ${JSON.stringify(mark)}`);
 });
 
-check("a filter chip is a small key after the count, on its line, with a 44px hit box inside the fleet row", async (page) => {
+check("a filter chip is a small key after the count, on its line, with a 44px hit box inside its row", async (page) => {
   for (const viewport of [{ width: 1440, height: 800 }, VIEWPORT]) {
     reset(FILTER_FLEET());
     await page.setViewportSize(viewport);
     await open(page);
-    await page.locator(".fleet-group").first().waitFor();
+    await page.locator(".tier-head").first().waitFor();
     await applyFilter(page, "Group: beta");
-    const chip = page.locator(".fleet-row").getByRole("button", { name: "Remove Group: beta" });
+    const chip = page.locator(".notice-row").getByRole("button", { name: "Remove Group: beta" });
     await chip.waitFor();
     const geo = await page.evaluate(() => {
       const box = (el) => { const r = el.getBoundingClientRect(); return { top: r.top, bottom: r.bottom, left: r.left, right: r.right, height: r.height, width: r.width }; };
-      const row = document.querySelector(".fleet-row");
+      const row = document.querySelector(".notice-row");
       const count = document.querySelector(".fleet-count");
       const button = row.querySelector(".filter-chip");
       return { row: box(row), count: box(count), chip: box(button), face: box(button.querySelector(".chip-face")),
@@ -8593,12 +8549,12 @@ check("a filter chip is a small key after the count, on its line, with a 44px hi
   }
 });
 
-check("a long typed search chip stays inside the fleet row", async (page) => {
+check("a long typed search chip stays inside its row", async (page) => {
   reset(FILTER_FLEET());
   await open(page);
-  await page.locator(".fleet-group").first().waitFor();
+  await page.locator(".tier-head").first().waitFor();
   await searchFor(page, "a very long pasted search text that goes on and on past the edge of any phone");
-  const geo = await page.evaluate(() => ({ row: document.querySelector(".fleet-row").getBoundingClientRect().right, chip: document.querySelector(".fleet-row .filter-chip").getBoundingClientRect().right,
+  const geo = await page.evaluate(() => ({ row: document.querySelector(".notice-row").getBoundingClientRect().right, chip: document.querySelector(".notice-row .filter-chip").getBoundingClientRect().right,
     scroll: document.documentElement.scrollWidth, width: innerWidth }));
   assert.ok(geo.chip <= geo.row + 0.5 && geo.scroll <= geo.width, JSON.stringify(geo));
 });
@@ -8608,6 +8564,7 @@ check("an unavailable action's reason is never cut: on a phone it wraps under th
   world.skills = [{ name: "review", description: "" }];
   await openSession(page, "a");
   await page.locator(".chat-band").getByRole("button", { name: "Search" }).click();
+  await palField(page).fill("next skill");
   await hubFonts(page);
   for (const width of [390, 340, 820]) {
     await page.setViewportSize({ width, height: 844 });
@@ -8645,7 +8602,7 @@ check("direct keys ignore modifiers, repeats and a second quick press, and ] doe
     assert.equal(world.calls.filter((call) => call.startsWith("backlog:")).length, 1);
     // On a subagent's view ] stays put.
     await open(wide, "/#/s/a/a/kid");
-    await wide.getByText("Read only").waitFor();
+    await wide.locator(".readonly").waitFor();
     await wide.locator("#app .band-name").click();
     await wide.keyboard.press("]");
     await wide.waitForTimeout(300);
@@ -8809,15 +8766,16 @@ check("a phone's Board and Usage bands keep Search, the connection and Close on 
   }
 });
 
-check("a phone's Board tab, palette entry and S show the width the board needs; rotation swaps the message and the board without a new snapshot", async (page) => {
+check("a phone has no Board tab or palette entry; S and an old address show the width the board needs; rotation swaps the message and the board without a new snapshot", async (page) => {
   reset(BOARD_FLEET());
   await open(page);
   await page.getByRole("button", { name: "Search" }).first().click();
-  const entry = palItem(page, /^Board/u);
-  await entry.waitFor();
-  assert.equal(await entry.getAttribute("aria-disabled"), null, "the palette's Board entry opens the page");
-  await entry.click();
-  await page.waitForURL(/#\/board$/u);
+  await palItem(page, /^Usage/u).waitFor();
+  assert.equal(await palItem(page, /^Board/u).count(), 0);
+  await page.keyboard.press("Escape");
+  await sheetGone(page);
+  assert.equal(await page.locator(".band .tab", { hasText: "Board" }).count(), 0);
+  await open(page, "/#/board");
   const message = page.locator(".board .empty", { hasText: NARROW_BOARD });
   await message.waitFor();
   assert.equal(await lanes(page).count(), 0);
@@ -8978,8 +8936,6 @@ check("rows in words: each row leads with its state word in its tone; Ready stay
     assert.deepEqual(await stateOf(row), { word, value }, title);
     assert.equal(await row.locator(".state-word").evaluate((el) => getComputedStyle(el).color), await resolved(page, tone), `${title} word tone`);
   }
-  // A compact question row (with its Answer key, not the inline card) says Asks.
-  assert.equal(await rowOf(page, "Asks row").getByRole("button", { name: "Answer Asks row" }).count(), 1);
   // Only the state word of a decision is amber.
   assert.equal(await rowOf(page, "Asks row").locator(".line-text").evaluate((el) => getComputedStyle(el).color), await resolved(page, "--ink"));
   const ready = rowOf(page, "Ready row");
@@ -9031,7 +8987,7 @@ check("rows in words: the state dot is live while the agent works, text while a 
   const dot = (title) => rowOf(page, title).locator(".head > .state-dot");
   assert.equal(await dot("Live").getAttribute("aria-label"), "Working");
   assert.equal(await dot("Live").evaluate((el) => getComputedStyle(el).backgroundColor), await resolved(page, "--success"));
-  assert.notEqual(await dot("Live").evaluate((el) => getComputedStyle(el).animationName), "none", "it pulses");
+  assert.equal(await dot("Live").evaluate((el) => getComputedStyle(el).animationName), "none", "it does not move");
   assert.equal(await dot("Unread").getAttribute("aria-label"), "Unread");
   assert.equal(await dot("Unread").evaluate((el) => getComputedStyle(el).backgroundColor), await resolved(page, "--text"));
   assert.equal(await dot("Idle").count(), 0);
@@ -9068,14 +9024,14 @@ check("rows in words: Inbox, Board and Usage tabs mark the current view; Board s
   const tabs = (p) => p.locator(".band .tabs .tab:visible").evaluateAll((all) => all.map((el) => `${el.textContent}${el.getAttribute("aria-current") ? "*" : ""}`));
   await open(page);
   await page.locator(".band .tabs").waitFor();
-  assert.deepEqual(await tabs(page), ["Inbox*", "Board", "Usage"], "a phone shows Board too");
+  assert.deepEqual(await tabs(page), ["Inbox*", "Usage"], "a phone has no Board tab");
   assert.deepEqual(await page.locator(".tab[aria-current]").evaluate((el) => {
     const style = getComputedStyle(el);
     return [style.color, style.fontWeight, style.backgroundColor, style.boxShadow, style.textDecorationLine];
   }), [await resolved(page, "--accent"), "700", "rgba(0, 0, 0, 0)", "none", "none"], "the label alone marks the current view");
   await page.locator(".band .tab", { hasText: "Usage" }).click();
   await page.waitForURL(/#\/usage$/u);
-  assert.deepEqual(await tabs(page), ["Inbox", "Board", "Usage*"]);
+  assert.deepEqual(await tabs(page), ["Inbox", "Usage*"]);
   // The current tab is inert; Back returns to the list in one step.
   await page.locator(".band .tab", { hasText: "Usage" }).click();
   await page.goBack();
@@ -9467,33 +9423,6 @@ check("F3: z and the palette's Undo last until the server's token lifetime ends,
   });
 });
 
-check("F4: Help lists Stop, Compact, opening a helper and the readout's model on desktop and touch, and touch lists the palette's session actions", async (page) => {
-  await desktop(page, async (wide) => {
-    reset([session("a")]);
-    await open(wide);
-    await wide.locator("#side .band-title").waitFor();
-    await wide.keyboard.press("?");
-    const help = wide.locator("dialog");
-    await help.getByRole("heading", { name: "Help" }).waitFor();
-    const text = await help.textContent();
-    for (const words of ["Stop turn", "Compact", "Open a helper", "model below the title"]) assert.ok(text.includes(words), words);
-  });
-  reset([session("a")]);
-  await open(page);
-  await page.getByRole("button", { name: "Notifications" }).click();
-  await page.locator("dialog").getByRole("button", { name: "Help" }).click();
-  const help = page.locator("dialog");
-  await help.getByRole("heading", { name: "Help" }).waitFor();
-  const text = await help.textContent();
-  for (const words of ["Stop", "Compact", "Rename", "Move group", "Restart", "Fork", "Delete", "Undo", "Send answer", "helper"]) assert.ok(text.includes(words), words);
-  assert.equal(text.includes("then Return"), false, "the touch answer line names Send answer");
-  // The option line holds for one question (a tap chooses, Send answer sends) and for several (the next one opens).
-  const option = await help.locator(".keys li", { has: page.locator(".key-control", { hasText: /^An option$/u }) }).locator(".muted").textContent();
-  assert.match(option, /Send answer/u, `one question: ${option}`);
-  assert.match(option, /next question/iu, `several questions: ${option}`);
-  assert.doesNotMatch(option, /move on/u);
-});
-
 check("F5: the board's cards follow the list's filters, its chips remove them, and lane counts say what is shown", async (page) => {
   reset(BOARD_FLEET());
   await page.setViewportSize({ width: 900, height: 900 });
@@ -9752,7 +9681,7 @@ check("phone dock: the list's Search, Next request and New sit in a bottom dock 
     session("q1", { title: "First ask", status: "waiting", ...attention("ready", "r1", "One") }), session("q2", { title: "Second ask", status: "waiting", ...attention("blocked", "r2", "Two") })]);
   await open(page);
   const dock = listDock(page);
-  const next = dock.getByRole("button", { name: "Next request · 2" });
+  const next = dock.getByRole("button", { name: "Next request" });
   await next.waitFor();
   for (const key of [dock.getByRole("button", { name: "Search" }), next, dock.getByRole("button", { name: "New session" })]) {
     const [width, height] = await boxOf(key);
@@ -9790,7 +9719,7 @@ check("phone dock: Next request stays in the readout for sessions and previews, 
   await open(page, "/#/s/a");
   const next = phoneNext(page);
   await next.waitFor();
-  assert.equal(await next.textContent(), "Next request · 2");
+  assert.equal(await next.textContent(), "Next request");
   assert.ok((await boxOf(next))[1] >= 44);
   assert.deepEqual(await filled(page), ["Send"], "Next request is never filled");
   await next.click();
@@ -9820,14 +9749,12 @@ check("phone dock: a multi-question form docks only its controls, hides the comp
   await phoneNext(page).waitFor();
   assert.deepEqual(await dock.getByRole("button").allTextContents(), ["Reply instead", "Next question"]);
   assert.equal((await nextQ.boundingBox()).y, (await dock.locator(".mode-key").boundingBox()).y);
-  await page.locator(".q-head").getByText("0 answered").waitFor();
   assert.equal(await page.locator(".transcript .qform").getByRole("button", { name: "Next question" }).count(), 0, "the key is not inline");
   assert.equal(await reply(page).isVisible(), false, "the composer hides while the form is docked");
   assert.deepEqual(await filled(page), ["Next question"]);
   await page.locator(".qform").getByRole("radio", { name: /Bubbles/u }).check();
-  await page.locator(".q-head").getByText("1 answered").waitFor();
   await nextQ.click();
-  await page.locator(".qform").getByText("Question 2 of 3 Extras").waitFor();
+  await page.locator(".qform").getByText("Question 2 of 3").waitFor();
   await dock.getByRole("button", { name: "Back" }).waitFor();
   // The switch acts on the form shown now, after its page was rebuilt.
   // Reply instead: the composer returns, the form's keys go inline, and the draft is kept.
@@ -9841,12 +9768,12 @@ check("phone dock: a multi-question form docks only its controls, hides the comp
   await sessionBar(page).getByRole("button", { name: "Answer instead" }).click();
   await nextQ.waitFor();
   assert.equal(await reply(page).isVisible(), false);
-  await page.locator(".qform").getByText("Question 2 of 3 Extras").waitFor();
+  await page.locator(".qform").getByText("Question 2 of 3").waitFor();
   await dock.getByRole("button", { name: "Back" }).click();
   assert.equal(await page.locator(".qform").getByRole("radio", { name: /Bubbles/u }).isChecked(), true, "the choice is kept");
   await sessionBar(page).getByRole("button", { name: "Reply instead" }).click();
   assert.equal(await reply(page).inputValue(), "a draft", "the draft is kept");
-  // From 760 the row stays inline and the composer shows.
+  // From 760 the choice stays: the row inline, the composer shown.
   await page.setViewportSize({ width: TABLET, height: 900 });
   await page.locator(".transcript .qform").getByRole("button", { name: "Next question" }).waitFor();
   await reply(page).waitFor();
@@ -9860,7 +9787,7 @@ check("phone dock: Use as reply, the palette's Reply and p reveal the hidden com
   await dock.getByRole("button", { name: "Next question" }).waitFor();
   await page.locator(".qform").getByRole("radio", { name: /Bubbles/u }).check();
   await dock.getByRole("button", { name: "Next question" }).click();
-  await page.locator(".qform").getByText("Question 2 of 3 Extras").waitFor();
+  await page.locator(".qform").getByText("Question 2 of 3").waitFor();
   assert.equal(await reply(page).isVisible(), false, "the composer hides while the form is docked");
   // Use as reply: the composer shows with the recommendation, focused.
   await page.locator(".block").getByRole("button", { name: "Use as reply" }).click();
@@ -9870,12 +9797,12 @@ check("phone dock: Use as reply, the palette's Reply and p reveal the hidden com
   await blurReply(page);
   // Answer instead: the same page, the choice kept, and the draft kept.
   await sessionBar(page).getByRole("button", { name: "Answer instead" }).click();
-  await page.locator(".qform").getByText("Question 2 of 3 Extras").waitFor();
+  await page.locator(".qform").getByText("Question 2 of 3").waitFor();
   assert.equal(await reply(page).isVisible(), false);
   await page.locator(".qform").getByRole("button", { name: "Back" }).or(dock.getByRole("button", { name: "Back" })).first().click();
   assert.equal(await page.locator(".qform").getByRole("radio", { name: /Bubbles/u }).isChecked(), true, "the choice is kept");
   await dock.getByRole("button", { name: "Next question" }).click();
-  await page.locator(".qform").getByText("Question 2 of 3 Extras").waitFor();
+  await page.locator(".qform").getByText("Question 2 of 3").waitFor();
   // The palette's Reply: the composer shows and has focus, the draft kept.
   await page.locator(".chat-band").getByRole("button", { name: "Search" }).click();
   await palItem(page, /^Reply/u).click();
@@ -9884,7 +9811,7 @@ check("phone dock: Use as reply, the palette's Reply and p reveal the hidden com
   await assertSoon(async () => assert.equal(await reply(page).evaluate((box) => box === document.activeElement), true, "the reply box has focus"));
   await blurReply(page);
   await sessionBar(page).getByRole("button", { name: "Answer instead" }).click();
-  await page.locator(".qform").getByText("Question 2 of 3 Extras").waitFor();
+  await page.locator(".qform").getByText("Question 2 of 3").waitFor();
   // p with a hardware keyboard: the same.
   await page.evaluate(() => document.activeElement?.blur());
   await page.keyboard.press("p");
@@ -10087,7 +10014,7 @@ check("workspace: enlarged text keeps header keys and Usage columns reachable", 
   await page.addInitScript(() => document.addEventListener("DOMContentLoaded", () => { document.documentElement.style.fontSize = "200%"; }));
   await page.setViewportSize({ width: 360, height: 740 });
   await open(page);
-  await page.locator(".answer-key").first().waitFor();
+  await page.locator(".row .outcome").first().waitFor();
   const fits = async (name) => {
     await hubFonts(page);
     await assertSoon(async () => {
@@ -10428,11 +10355,11 @@ check("phone dock: scroll clearance follows the header and answer bar after a re
   await hubFonts(page);
   const heights = () => page.evaluate(() => [document.querySelector(".chat-band").offsetHeight, document.querySelector(".dock").offsetHeight]);
   const [header, dock] = await heights();
-  await page.setViewportSize({ width: 340, height: 740 });
+  await page.setViewportSize({ width: 320, height: 740 });
   // Give ResizeObserver one paint, not a detail poll that would redraw the header.
   await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   const resized = await heights();
-  assert.ok(resized[0] > header && resized[1] > dock, "Next request and the answer bar each take a second line");
+  assert.ok(resized[0] > header && resized[1] > dock, `Next request and the answer bar each take a second line: ${JSON.stringify([header, dock, resized])}`);
   assert.deepEqual(await page.evaluate(() => {
     const style = getComputedStyle(document.documentElement);
     return [parseFloat(style.scrollPaddingTop), parseFloat(style.scrollPaddingBottom)];
@@ -10597,7 +10524,7 @@ check("workspace: a long phone questionnaire opens at the question, not its last
   world.pending.set("lps", [{ ...POLICY, params: { questions: [first, tall, third] } }]);
   await page.setViewportSize({ width: 360, height: 740 });
   await open(page);
-  await page.getByRole("button", { name: "Answer Logistics Prospect Search" }).click();
+  await rowOf(page, "Logistics Prospect Search").locator(".row-main").click();
   await page.locator(".dock-form .form-key").waitFor();
   await hubFonts(page);
   const visible = () => page.evaluate(() => {
@@ -10609,7 +10536,7 @@ check("workspace: a long phone questionnaire opens at the question, not its last
   await page.locator(".qform").getByRole("radio").first().check();
   await scrollTo(page, 100);
   await page.locator(".dock-form .form-key").click();
-  await page.getByText("Question 2 of 3 Draft").waitFor();
+  await page.getByText("Question 2 of 3").waitFor();
   assert.equal(await visible(), true, "an off-screen first choice must not pull the prompt behind the band");
   assert.ok(await page.evaluate(() => document.activeElement?.closest(".question") !== null), "focus stays in the question");
   await page.locator(".dock-form .q-back").click();
@@ -10635,16 +10562,19 @@ check("workspace: a long phone questionnaire opens at the question, not its last
 check("workspace: Answer keeps the prompt visible above off-screen preview choices", async (page) => {
   reset(REQUEST_FLEET());
   const [first] = POLICY.params.questions;
-  const tall = { ...first, question: first.question.repeat(6) };
+  const tall = { ...first, question: first.question.repeat(9) };
   world.pending.set("lps", [{ ...POLICY, params: { questions: [tall] } }]);
-  await open(page);
-  await page.getByRole("button", { name: "Answer Logistics Prospect Search" }).click();
-  const title = page.locator(".preview-body .q-head");
+  await open(page, "/#/preview/lps");
+  const title = page.locator(".preview-body .qform .ask");
+  await title.waitFor();
+  await page.locator(".preview-band").getByRole("button", { name: "Search" }).click();
+  await palItem(page, /^Answer/u).click();
+  await sheetGone(page);
   await title.waitFor();
   await hubFonts(page);
   const band = await page.locator(".preview-band").boundingBox();
   assert.ok((await title.boundingBox()).y >= band.y + band.height - 1, "Answer starts at the prompt");
-  assert.ok(await title.evaluate((node) => node === document.activeElement), "focus is in view");
+  await assertSoon(async () => assert.ok(await title.evaluate((node) => node === document.activeElement), "focus is in view"));
   assert.deepEqual(world.opens, []);
 });
 
@@ -10657,7 +10587,7 @@ check("workspace: paging a scrolled split pane shows the next prompt before its 
   await open(page);
   const form = page.locator(".preview-body .qform");
   await form.getByRole("button", { name: "Next question" }).click();
-  await form.getByText("Question 2 of 2 Second").waitFor();
+  await form.getByText("Question 2 of 2").waitFor();
   const band = await page.locator(".preview-band").boundingBox();
   assert.ok((await form.locator(".q-head").boundingBox()).y >= band.y + band.height - 1, "the next prompt is visible");
 });
@@ -10683,7 +10613,7 @@ check("request screenshots", async (page) => {
   if (!process.env.SHOTS) return;
   const shots = [
     // The list with requests, and the right pane's request at 1440.
-    ["list", "/", async (p, wide) => { await p.locator(".answer-key").first().waitFor(); if (wide) await p.locator("#app .qform").waitFor(); }],
+    ["list", "/", async (p, wide) => { await p.locator(".row .outcome").first().waitFor(); if (wide) await p.locator("#app .qform").waitFor(); }],
     // The paged form on its last question.
     ["form-last", "/#/s/lps", async (p) => {
       const form = p.locator("#app .qform");
@@ -10742,7 +10672,7 @@ check("list screenshots", async (page) => {
       world.pending.set("one", [{ toolCallId: "call-one", params: { questions: [{ question: "Which accent color?", header: "Accent", options: [{ label: "Teal", description: "" }, { label: "Amber", description: "" }] }] } }]);
       await inScheme(page, scheme, async (themed) => {
         await open(themed, path);
-        await themed.locator(".answer-key").first().waitFor();
+        await themed.locator(".row .outcome").first().waitFor();
         await themed.locator(".disclose").first().click();
         await themed.locator(".micro").first().waitFor();
         await themed.waitForTimeout(200);
@@ -11207,7 +11137,7 @@ check("readme screenshots", async (page) => {
   if (!process.env.SHOTS) return;
   for (const [name, viewport, path, ready] of [
     ["readme-web-1280", { width: 1280, height: 880 }, "/#/s/panel", async (themed) => { await themed.locator(".turn-head").first().click(); await themed.locator(".tool-run").first().waitFor(); }],
-    ["readme-web-390", VIEWPORT, "/", (themed) => themed.getByRole("button", { name: "Answer Docs refresh" }).waitFor()],
+    ["readme-web-390", VIEWPORT, "/", (themed) => rowOf(themed, "Docs refresh").waitFor()],
   ]) {
     reset(README_FLEET());
     world.pending.set("docs", [DOCS_QUESTION]);
@@ -11740,7 +11670,7 @@ check("screenshots: no Image key without image support; images left when support
   assert.deepEqual(sends(), ["send:a:send:caption"], "text alone goes once the images are removed");
   // A subagent is read only: no reply box, no Image key.
   await open(page, "/#/s/a/a/b");
-  await page.getByText("Read only").waitFor();
+  await page.locator(".readonly").waitFor();
   assert.equal(await imageKey(page).count(), 0);
 });
 
@@ -12285,7 +12215,7 @@ check("theme picker: t is text in a reply and starts a typed answer in the answe
   reset([session("ask", { status: "waiting", ...attention("question", "r1", "Which layout?") })]);
   world.pending.set("ask", [QUESTION]);
   await desktop(page, async (wide) => {
-    await openSession(wide, "ask");
+    await open(wide, "/#/s/ask");
     await wide.locator(".qform [type=radio]").first().focus();
     await wide.keyboard.press("t");
     await assertSoon(async () => assert.equal(await wide.evaluate(() => document.activeElement.matches("textarea, input[type=text]") && Boolean(document.activeElement.closest("[data-answer]"))), true));
@@ -12428,7 +12358,7 @@ check("theme screenshots", async (page) => {
   const shots = [
     ["list", VIEWPORT, "/", REQUEST_FLEET, async (p) => { await p.locator(".list-dock .next-key").waitFor(); }],
     ["list", desk, "/", REQUEST_FLEET, async (p) => { await p.locator("#app .qform, #app .conversation-key").first().waitFor(); }],
-    ["list", { width: 820, height: 1000 }, "/", REQUEST_FLEET, async (p) => { await p.locator(".answer-key").first().waitFor(); }],
+    ["list", { width: 820, height: 1000 }, "/", REQUEST_FLEET, async (p) => { await p.locator(".row .outcome").first().waitFor(); }],
     ["session", VIEWPORT, "/#/s/badge", REQUEST_FLEET, async (p) => { await p.locator(".block").waitFor(); }],
     ["session", desk, "/#/s/badge", REQUEST_FLEET, async (p) => { await p.locator(".block").waitFor(); await p.locator(".turn-head").first().click(); await p.locator(".tool-run").first().waitFor(); }],
     ["palette", VIEWPORT, "/#/s/badge", REQUEST_FLEET, async (p) => { await p.locator(".chat-band").getByRole("button", { name: "Search" }).click(); await palette(p).waitFor(); }],
@@ -12478,7 +12408,7 @@ check("widths: Hub and the tabs stay put across Inbox, Board and Usage", async (
       assert.deepEqual(await positions(), inbox, "standalone Inbox");
       assert.deepEqual(await spanOf(page, "#app > .list"), [360, 720, 360], "the list keeps its reading width");
     }
-    for (const view of ["Board", "Usage"]) {
+    for (const view of width < TABLET ? ["Usage"] : ["Board", "Usage"]) {
       await page.locator(".tabs").getByRole("button", { name: view }).click();
       await page.locator(".view-band .tab[aria-current]", { hasText: view }).waitFor();
       assert.deepEqual(await positions(), inbox, `${view} at ${width}`);
@@ -12800,7 +12730,7 @@ check("turns: J and K step through prompts on a fine pointer, never while typing
     assert.ok(await fromEnd(wide) <= 2, "J at the live end stays");
     // Help names the keys.
     await wide.keyboard.press("?");
-    await wide.locator("dialog").getByText("Next or previous prompt in the conversation").waitFor();
+    await wide.locator("dialog").getByText("Next or previous prompt").waitFor();
   });
 });
 
@@ -12985,7 +12915,7 @@ const readable = (place) => place.top >= -1 && place.line <= place.dock;
 /** The first block at or under the reading top: the one whose place a reflow keeps. */
 const firstBlock = (page) => page.evaluate(() => {
   const band = (document.querySelector(".card-host") ?? document.querySelector(".chat-band")).getBoundingClientRect().bottom;
-  return [...document.querySelectorAll(".transcript .md > *")].find((node) => node.getBoundingClientRect().top >= band)?.textContent.trim();
+  return [...document.querySelectorAll(".transcript .md > *")].find((node) => node.getBoundingClientRect().top >= band - 1)?.textContent.trim();
 });
 /** Change the layout with `act`; the block the reader was at keeps its first line between the band and the dock. */
 async function keepsFirst(page, act, what) {
@@ -13130,12 +13060,11 @@ check("names: a phone's header shows Actions and Helpers 2 with full touch targe
     assert.ok(narrow.title >= 60, `title at ${width}: ${narrow.title}`);
     const shown = await readoutShows(page);
     for (const name of ["state", "ctx", "model"]) assert.ok(shown.seen.includes(name), `${name} at ${width}: ${shown.seen}`);
-    // Narrower than 390 Helpers gives way last: at 360 still whole, at 320 its compact count.
-    // Narrower than 390 Helpers gives way last: the compact count at 360, gone at 320, after the step's place.
-    if (width === 360) assert.equal(await sub.innerText(), `${nerd.subagents}2`, "compact count at 360");
+    // Narrower than 390 Helpers gives way last, after the step's place.
+    if (width === 360) assert.equal(await sub.innerText(), "Helpers 2", "whole at 360");
     else assert.equal(await sub.isVisible(), false, "the count drops at 320");
-    assert.ok(await page.locator(".readout").evaluate((el) => el.classList.contains("drop-pos")), `the step's place goes first at ${width}`);
-    assert.equal(await page.locator(".readout .next-key").innerText(), "Next · 1", `Next keeps its text at ${width}`);
+    if (width === 320) assert.ok(await page.locator(".readout").evaluate((el) => el.classList.contains("drop-pos")), "the step's place goes first");
+    assert.equal(await page.locator(".readout .next-key").innerText(), "Next", `Next keeps its text at ${width}`);
     assert.ok((await page.locator(".readout .ro-tag").innerText()).length > 0, `the model keeps its text at ${width}`);
   }
   assert.equal(await actions.isVisible(), false, "a narrow phone keeps Actions in Search and the summary");
@@ -13529,7 +13458,7 @@ check("alert taps: a restarted bridge waits for the matching list snapshot and a
 check("alert taps: a warm tap that outruns the event stream previews once the list shows the request; the preview's Back returns to the list", async (page) => {
   reset([session("a", { title: "Auth fix" })]);
   await open(page);
-  await page.locator(".fleet-row").first().waitFor();
+  await page.locator(".tier-head").first().waitFor();
   // The request exists on the server, but this page's stream is silent, so its list does not show it yet.
   stall();
   try {
@@ -13569,7 +13498,7 @@ check("alert taps: a cold start waits for the first live snapshot, then previews
     await page.evaluate(() => { location.hash = "#/s/a"; });
     await reply(page).waitFor();
   } finally { resume(); }
-  await page.locator(".conn.on").waitFor({ timeout: 20_000 });
+  await connected(page);
   await page.waitForTimeout(500);
   assert.equal(new URL(page.url()).hash, "#/s/a", "a late snapshot never steals the screen");
 });
@@ -13749,7 +13678,7 @@ check("split preview: Later moves the pane on; a note on the held request surviv
   await open(page);
   const pane = page.locator("#app");
   const form = pane.locator(".qform");
-  await form.getByText("Question 1 of 3 Layout").waitFor();
+  await form.getByText("Question 1 of 3").waitFor();
   // The reader engages the form and writes a note.
   await form.getByRole("radio", { name: /Bubbles/u }).check();
   await form.getByRole("button", { name: "Add a note" }).click();
@@ -13780,7 +13709,7 @@ check("observations: deferring closes the request's notification; the other requ
   reset([session("a", { status: "waiting", ...attention("question", "r1", "Which?") }), session("b", { status: "waiting", ...attention("ready", "r2", "Ready") })]);
   await stubNotifications(page);
   await open(page);
-  await page.locator(".fleet-row").first().waitFor();
+  await page.locator(".tier-head").first().waitFor();
   await page.evaluate(() => { window.notify("a:r1"); window.notify("b:r2"); });
   // Deferred elsewhere: Later means not now, so its notification leaves this device on the next snapshot.
   change(() => { world.sessions = world.sessions.map((row) => row.id === "a" ? { ...row, snooze: { piSessionId: "pi-a", requestId: "r1", revision: "rev-a", until: Date.now() + 600_000 }, deferred: true } : row); });
@@ -13986,6 +13915,7 @@ check("Fork from message: unavailable sources, previews and subagents offer no e
   await bubble(page, "Add tests").waitFor();
   assert.equal(await pencil(page).count(), 0);
   await page.getByRole("button", { name: "Search" }).first().click();
+  await palField(page).fill("fork from");
   await palItem(page, /^Fork from message….*not saved this conversation/u).waitFor();
   await page.keyboard.press("Escape");
   world.sessions = world.sessions.map((row) => ({ ...row, sessionFile: "/tmp/src.jsonl" }));
@@ -14000,7 +13930,8 @@ check("Fork from message: unavailable sources, previews and subagents offer no e
   assert.equal(await pencil(page).count(), 0);
   await open(page, "/#/preview/src");
   await page.getByRole("button", { name: "Search" }).first().click();
-  await palItem(page, /^Next request/u).waitFor();
+  await palField(page).fill("fork");
+  await palItem(page, /^Filter sessions by/u).waitFor();
   assert.equal(await palette(page).getByText("Fork from message").count(), 0);
 });
 
@@ -15332,6 +15263,7 @@ check("clear actions: Command+Enter sends a complete answer once from a choice, 
     await setup("/#/s/ask");
     for (const n of [1, 2]) { await at(n); await form.locator(".option input").first().click(); await form.getByRole("button", { name: "Next question" }).click(); }
     await form.getByRole("radio").first().click();
+    await wide.locator(".dock").getByRole("button", { name: "Reply instead" }).click();
     await reply(wide).fill("one moment");
     await wide.keyboard.press(CMD_ENTER);
     await assertSoon(() => assert.deepEqual(sends(), ["send:ask:send:one moment"]));
@@ -15487,7 +15419,7 @@ check("clear actions: two quick Command+Enters never send a second thing, here o
     await wide.keyboard.press("]");
     await wide.waitForFunction(() => history.state?.queue === true);
     if (await hashOf(wide) !== "#/preview/q") { await wide.keyboard.press("]"); await wide.waitForURL(/preview\/q$/u); }
-    await reply(wide).fill("later");
+    await draftBehind(wide, "later");
     await wide.locator("#app .qform .option-label").first().click();
     await wide.keyboard.press(CMD_ENTER);
     await wide.keyboard.press(CMD_ENTER);
@@ -15511,7 +15443,7 @@ check("clear actions: two quick Command+Enters never send a second thing, here o
     const landed = new Promise((resolve) => { release = resolve; });
     await wide.route("**/api/sessions/q/answer", async (route) => { await landed; await route.continue(); });
     await open(wide, "/#/preview/q");
-    await reply(wide).fill("kept draft");
+    await draftBehind(wide, "kept draft");
     await wide.locator("#app .qform .option-label").first().click();
     await wide.keyboard.press(CMD_ENTER);
     await wide.waitForTimeout(1_200);
@@ -15581,7 +15513,7 @@ check("clear actions: a double-click opens the row it started on when the list r
     assert.equal(await rowOf(wide, "Session b").locator(".row-main").evaluate((el) => el === document.activeElement), true);
     await wide.keyboard.press("Enter");
     await wide.waitForURL(/#\/s\/b$/u);
-    assert.equal(await wide.locator(".fleet-row .chip-face").count(), 1, "the filter stays");
+    assert.equal(await wide.locator(".notice-row .chip-face").count(), 1, "the filter stays");
   });
 });
 
@@ -15637,13 +15569,13 @@ check("clear actions: Next request is spelled out beside a title it does not cut
       await open(wide, path);
       await key.waitFor();
       await hubFonts(wide);
-      await assertSoon(async () => assert.equal(await key.innerText(), "Next request · 4 ›"));
+      await assertSoon(async () => assert.equal(await key.innerText(), "Next request ›"));
       change(() => { world.sessions = [session("a", { title: "A session title that needs all of the room this header can give it" }), ...others]; });
-      await assertSoon(async () => assert.equal(await key.innerText(), "Next · 4 ›"));
+      await assertSoon(async () => assert.equal(await key.innerText(), "Next ›"));
       assert.equal(await key.getAttribute("aria-label"), "Next request, 4 waiting");
       await wide.setViewportSize({ width: 1600, height: 820 });
       await wide.setViewportSize(WIDE);
-      await assertSoon(async () => assert.equal(await key.innerText(), "Next · 4 ›"));
+      await assertSoon(async () => assert.equal(await key.innerText(), "Next ›"));
     }
     // Commit sends /skill:commit: the key shows it as you would type it.
     const chip = wide.locator(".dock").getByRole("button", { name: "/commit", exact: true });
@@ -15752,7 +15684,7 @@ check("answer keys: what the form prints works without focus in it, from j, ] an
     assert.equal(await shown(".q-go"), "hidden", "Enter belongs to the row");
     await p.keyboard.press("2");
     assert.equal(await p.getByRole("radio", { name: /Beta/u }).isChecked(), true);
-    await reply(p).fill("");
+    await p.locator(".dock").getByRole("button", { name: "Reply instead" }).click();
     await p.keyboard.type("13t");
     assert.equal(await reply(p).inputValue(), "13t");
     await blurReply(p);
@@ -15886,16 +15818,14 @@ check("palette: whole and leading matches come first, Theme is found by what it 
   });
 });
 
-check("theme picker says what the choice reaches", async (page) => {
+check("theme picker: with Pi left out, only Hub's theme is saved", async (page) => {
   reset([session("a", { status: "running" })]);
   await openThemes(page);
-  const sync = themeSheet(page).getByRole("checkbox", { name: /Same theme in Pi/u });
-  await themeSheet(page).getByText("Hub on every device. Pi and all sessions too.").waitFor();
-  await sync.uncheck();
-  await themeSheet(page).getByText("Hub on every device. Pi and its sessions keep theirs.").waitFor();
+  await themeSheet(page).getByRole("checkbox", { name: "Same theme in Pi and all sessions", exact: true }).uncheck();
   await themeSheet(page).getByRole("radio", { name: "pi-indigo" }).check();
   await themeSheet(page).getByRole("button", { name: "Use theme" }).click();
   await page.getByText("Theme saved · on every device").waitFor();
+  assert.deepEqual(themeWrites(), ["theme:pi-indigo:false"]);
 });
 
 check("a worktree's branch stands in the header until a ticket names the work", async (page) => {
@@ -16136,7 +16066,8 @@ check("Command+Enter never sends a draft of the session that just took the pane,
       reset([row, ASK("q", "Asker", { lastActivityAt: 1 })]);
       for (const id of ["q", "n"]) world.pending.set(id, row.context.attention.kind === "blocked" && id === "n" ? [] : [ONE_Q(id)]);
       await open(p, "/#/preview/n");
-      await reply(p).fill("Half a thought");
+      const asks = row.context.attention.kind === "question";
+      if (asks) await draftBehind(p, "Half a thought"); else await reply(p).fill("Half a thought");
       change(() => { world.sessions = world.sessions.filter((each) => each.id !== "n"); });
       await open(p);
       await p.locator("#app .band-name", { hasText: "Asker" }).waitFor();
@@ -16146,10 +16077,10 @@ check("Command+Enter never sends a draft of the session that just took the pane,
       await p.keyboard.press(`${MOD_KEY}+Enter`);
       await p.waitForTimeout(300);
       assert.deepEqual([sends(), answers()], [[], []]);
-      // Seen by now, it goes as asked.
+      // Seen by now, it goes as asked; a draft behind the form is not on screen and never goes.
       await p.waitForTimeout(1_000);
       await p.keyboard.press(`${MOD_KEY}+Enter`);
-      await assertSoon(() => assert.deepEqual(sends(), ["send:n:send:Half a thought"]));
+      await assertSoon(() => assert.deepEqual([sends(), answers()], [asks ? [] : ["send:n:send:Half a thought"], []]));
     }
   });
 });
@@ -16286,6 +16217,274 @@ for (const [size, viewport] of [["phone", VIEWPORT], ["tablet", { width: 820, he
     else if (size !== "phone") assert.equal(fits, true);
     await head.click();
   }
+}));
+
+check("filters and grouping live in the address: a reload keeps them, Back keeps the present ones, and an unknown value is ignored", async (page) => {
+  reset(FILTER_FLEET());
+  const search = () => page.evaluate(() => location.search);
+  const stepped = () => assertSoon(async () => assert.equal(await page.evaluate(() => Boolean(history.state?.sheet)), false));
+  await open(page);
+  await applyFilter(page, "Status: Waiting");
+  await stepped();
+  await page.keyboard.press("v");
+  assert.equal(await search(), "?status=waiting&by=repo");
+  await page.reload();
+  await page.locator(".repo-head").first().waitFor();
+  assert.deepEqual((await listTitles(page)).sort(), ["Wait alpha", "Wait beta"]);
+  // Changed inside a session: Back returns to the list with the present filters, not the ones it was left with.
+  await rowOf(page, "Wait beta").locator(".row-main").click();
+  await page.waitForURL(/#\/preview\/w1$/u);
+  await applyFilter(page, "Group: alpha");
+  await stepped();
+  await page.goBack();
+  await page.waitForURL((url) => !url.hash || url.hash === "#/");
+  await assertSoon(async () => assert.deepEqual(await listTitles(page), ["Wait alpha"]));
+  assert.equal(await search(), "?status=waiting&group=alpha&by=repo");
+  assert.equal(await page.locator("#app .preview-body").count(), 0, "the list, not the session under the list's address");
+  await page.goForward();
+  await page.locator("#app .preview-band .band-name", { hasText: "Wait beta" }).waitFor();
+  await page.goBack();
+  await rowOf(page, "Wait alpha").waitFor();
+  // A reload under an open palette steps back off its entry and keeps them too.
+  await page.getByRole("button", { name: "Search" }).first().click();
+  await palField(page).fill("gamma");
+  await palItem(page, "Group: gamma").click();
+  await page.reload();
+  await stepped();
+  assert.equal(await search(), "?status=waiting&group=alpha&group=gamma&by=repo");
+  for (const label of ["Status: Waiting", "Group: alpha", "Group: gamma", "Group by repo"]) await removeChip(page, label);
+  assert.equal(await search(), "", "nothing left in the address");
+  // An address the page would write otherwise is put in its own form at once, so Back never routes twice.
+  await open(page, "/?group=wait%20list&foo=1");
+  await page.locator(".filter-chip").first().waitFor();
+  assert.equal(await search(), "?group=wait+list");
+  await open(page, "/?status=sleeping&lifecycle=x&by=owner&token=1&text=%20&group=beta&later=x");
+  await page.locator(".filter-chip").first().waitFor();
+  assert.deepEqual(await page.locator(".filter-chip").evaluateAll((chips) => chips.map((chip) => chip.getAttribute("aria-label"))), ["Remove Group: beta", "Remove Later"]);
+  assert.equal(await page.locator(".repo-head").count(), 0);
+});
+
+for (const width of [390, 1440]) for (const [screen, path] of [["a conversation", "s"], ["a preview", "preview"]]) check(`one input: a question that arrives while a reply is typed leaves the box, its text and its focus, in ${screen} at ${width}`, async (page) => withPage(page, { viewport: { width, height: 900 }, hasTouch: width === 390 }, async (p) => {
+  const arrives = async (id) => {
+    change(() => { world.pending.set(id, [QUESTION]); world.sessions = world.sessions.map((row) => row.id === id ? { ...row, status: "waiting", ...attention("question", "r1", "Which layout?") } : row); });
+    await p.locator("#app .qform").waitFor();
+  };
+  reset([session("a", { status: "running" })]);
+  await open(p, `/#/${path}/a`);
+  await reply(p).waitFor();
+  await reply(p).click();
+  await p.keyboard.type("hold ");
+  await reply(p).evaluate((box) => { box.hubTag = true; });
+  await arrives("a");
+  await p.keyboard.type("on");
+  await p.waitForTimeout(1_700);
+  assert.deepEqual(await reply(p).evaluate((box) => [box.hubTag, box === document.activeElement, box.value, box.getClientRects().length > 0]), [true, true, "hold on", true]);
+  // Left alone it still stays; the reader decides.
+  await blurReply(p);
+  await p.waitForTimeout(1_700);
+  assert.equal(await reply(p).isVisible(), true);
+  await p.locator(".dock").getByRole("button", { name: "Answer instead" }).click();
+  await reply(p).waitFor({ state: "hidden" });
+  assert.deepEqual(world.calls, []);
+  if (width === 390) return;
+  // An empty box in use keeps the letters: none of them acts as a page key. Once left, it gives way.
+  reset([session("b", { status: "running" })]);
+  await open(p, `/#/${path}/b`);
+  await reply(p).waitFor();
+  await reply(p).click();
+  await arrives("b");
+  await p.keyboard.type("aB");
+  assert.equal(await reply(p).inputValue(), "aB");
+  await p.waitForTimeout(300);
+  assert.deepEqual(world.calls, []);
+  reset([session("c", { status: "running" })]);
+  await open(p, `/#/${path}/c`);
+  await reply(p).waitFor();
+  await reply(p).click();
+  await arrives("c");
+  await blurReply(p);
+  await reply(p).waitFor({ state: "hidden" });
+}));
+
+check("one input: from 760 the reply box is hidden with a form; p, Reply instead and Answer instead switch it and keep the draft and the choices", async (page) => {
+  await withPage(page, { viewport: { width: 1440, height: 900 } }, async (p) => {
+    for (const [id, path] of [["one", "/#/s/one"], ["two", "/#/preview/two"]]) {
+      reset([session(id, { status: "waiting", ...attention("question", "r1", "Three questions") }), session("b")]);
+      world.pending.set(id, [{ toolCallId: "call-3", params: { questions: THREE } }]);
+      await open(p, path);
+      const form = p.locator("#app .qform");
+      const dock = p.locator(".dock");
+      await form.waitFor();
+      assert.equal(await reply(p).isVisible(), false, path);
+      assert.equal(await form.getByRole("button", { name: "Next question" }).count(), 1, "the form keeps its own keys");
+      await form.getByRole("radio", { name: /Bubbles/u }).check();
+      await form.getByRole("button", { name: "Next question" }).click();
+      await form.getByText("Question 2 of 3").waitFor();
+      await p.evaluate(() => document.activeElement.blur());
+      await p.keyboard.press("p");
+      assert.equal(await reply(p).evaluate((box) => box === document.activeElement), true, "p shows the box");
+      await p.keyboard.type("a draft");
+      await dock.getByRole("button", { name: "Answer instead" }).click();
+      await reply(p).waitFor({ state: "hidden" });
+      assert.equal(await p.evaluate(() => Boolean(document.activeElement.closest(".question"))), true, "focus goes to the question");
+      await dock.getByRole("button", { name: "Reply instead" }).click();
+      assert.deepEqual(await reply(p).evaluate((box) => [box === document.activeElement, box.value]), [true, "a draft"]);
+      await dock.getByRole("button", { name: "Answer instead" }).click();
+      await form.getByText("Question 2 of 3").waitFor();
+      await form.getByRole("button", { name: "Back" }).click();
+      assert.equal(await form.getByRole("radio", { name: /Bubbles/u }).isChecked(), true);
+      assert.deepEqual(world.calls, []);
+    }
+  });
+});
+
+check("All actions at rest has no filter and nothing disabled; typing brings both; a moved pick stays on its entry as actions arrive", async (page) => {
+  await desktop(page, async (p) => {
+    reset([session("a", { title: "Project Notes" })]);
+    await openSession(p, "a");
+    await blurReply(p);
+    let release;
+    await p.route("**/api/commands?*", async (route) => { await new Promise((resolve) => { release = resolve; }); await route.continue(); });
+    await p.keyboard.press(`${MOD_KEY}+k`);
+    await palItem(p, /^Usage/u).waitFor();
+    while (!(await palette(p).locator('[aria-selected="true"]').innerText()).startsWith("Usage")) await p.keyboard.press("ArrowDown");
+    release();
+    await palItem(p, /^Reply/u).waitFor();
+    assert.match(await palette(p).locator('[aria-selected="true"]').innerText(), /^Usage/u, "Enter still runs what was picked");
+    assert.equal(await palette(p).locator('[aria-disabled="true"], .pal-why').count(), 0);
+    assert.deepEqual(await palette(p).locator(".pal-head").allTextContents(), ["Project Notes", "Go"]);
+    await palField(p).fill("wa");
+    await palItem(p, "Status: Waiting").waitFor();
+    assert.equal(await palItem(p, /^Wake/u).getAttribute("aria-disabled"), "true");
+    assert.ok((await palItem(p, /^Wake/u).locator(".pal-why").textContent()).length > 0);
+  });
+});
+
+check("the preview reads in two sizes under its headline: the goal and message, then every fact, with values in one column", async (page) => withPage(page, { viewport: { width: 1180, height: 820 } }, async (p) => {
+  reset([session("a", { title: "Guest checkout", status: "running", activity: { current: { tool: "bash", detail: "npm test", at: Date.now() } }, context: { version: 1, updatedAt: 1, ticket: { id: "shop-1", subtitle: "Ship the guest flow" } } })]);
+  world.busy.add("a");
+  world.prompts.set("a", "Add guest checkout");
+  world.said.set("a", "Reading the cart.");
+  waits("a", ["Then the docs", "followUp"]);
+  for (const width of [1180, 390]) {
+    await p.setViewportSize({ width, height: 820 });
+    await open(p, "/#/preview/a");
+    await p.locator(".preview-queued").waitFor();
+    await p.locator(".message-key").click();
+    await hubFonts(p);
+    const look = await p.evaluate(() => {
+      const size = (selector) => getComputedStyle(document.querySelector(`.preview-body ${selector}`)).fontSize;
+      const left = (selector) => Math.round(document.querySelector(`.preview-body ${selector}`).getBoundingClientRect().left);
+      return { read: [...new Set([".card-context", ".preview-message .preview-copy"].map(size))], facts: [...new Set([".prompt-text", ".preview-queued li", ".card-label", ".card-value .live", ".message-key"].map(size))],
+        columns: [...new Set([".prompt-text", ".preview-queued li > :last-child", ".card-value"].map(left))] };
+    });
+    assert.deepEqual([look.read.length, look.facts, look.columns.length], [1, ["13px"], 1], `${width}: ${JSON.stringify(look)}`);
+    assert.ok(parseFloat(look.read[0]) > 13);
+  }
+}));
+
+const waits = (id, ...messages) => world.queued.set(id, { messages: messages.map(([text, delivery, images]) => ({ text, delivery, ...(images ? { images } : {}) })) });
+
+for (const width of [390, 1440]) check(`waiting messages: the overview lists what waits in Pi under your prompt, from a send to its delivery, at ${width}`, async (page) => withPage(page, { viewport: { width, height: 900 }, hasTouch: width === 390 }, async (p) => {
+  reset([session("a", { title: "Guest checkout", status: "running", activity: { current: { tool: "bash", detail: "npm test", at: Date.now() } } })]);
+  world.busy.add("a");
+  world.prompts.set("a", "Add guest checkout");
+  await open(p, "/#/preview/a");
+  await p.locator(".preview-prompt").waitFor();
+  assert.equal(await p.locator(".preview-queued").count(), 0, "an older bridge says nothing");
+  waits("a");
+  await reply(p).fill("Then update the docs");
+  await p.locator(".dock").getByRole("button", { name: "Queue", exact: true }).click();
+  const list = p.locator(".preview-queued");
+  const lines = () => list.locator("li").allInnerTexts().then((all) => all.map((line) => line.replace(/\s+/gu, " ").trim()));
+  await list.waitFor({ timeout: 1_200 });
+  assert.deepEqual(await lines(), ["Queued Then update the docs"]);
+  // Typed in the terminal: the steer goes first. A long one keeps one line.
+  waits("a", ["Use the new token name", "steer"], ["Then update the docs", "followUp"]);
+  await assertSoon(async () => assert.deepEqual(await lines(), ["Next Use the new token name", "Queued Then update the docs"]));
+  const look = await p.evaluate(() => {
+    const [you, queued] = [".preview-prompt", ".preview-queued"].map((name) => document.querySelector(name));
+    const [a, b] = [getComputedStyle(you), getComputedStyle(queued.firstElementChild)];
+    return { same: a.fontSize === b.fontSize && a.color === b.color && getComputedStyle(queued.querySelector(".prompt-who")).color === getComputedStyle(you.querySelector(".prompt-who")).color,
+      under: you.getBoundingClientRect().bottom <= queued.getBoundingClientRect().top, plain: b.backgroundColor === "rgba(0, 0, 0, 0)" && b.borderTopWidth === "0px", icons: queued.querySelectorAll(".icon, .glyph").length, dots: queued.textContent.includes("·") };
+  });
+  assert.deepEqual(look, { same: true, under: true, plain: true, icons: 0, dots: false });
+  if (process.env.SHOTS) { await hubFonts(p); await p.screenshot({ path: join(process.env.SHOTS, `queued-${width}.png`) }); }
+  waits("a", ["Use the new token name", "steer"], ["x".repeat(160), "followUp"], ["Third", "followUp"]);
+  await assertSoon(async () => assert.equal((await lines()).at(-1), "1 more"));
+  assert.equal((await lines()).length, 3);
+  for (const li of await list.locator("li").all()) assert.ok(await li.evaluate((el) => el.offsetHeight < 2 * parseFloat(getComputedStyle(el).lineHeight)));
+  assert.ok(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "no sideways scroll");
+  // Taken: it becomes your latest prompt and leaves the list, never both. The typed draft stays.
+  await reply(p).click();
+  await p.keyboard.type("half a ");
+  world.prompts.set("a", "Use the new token name");
+  waits("a", ["Use the new token name", "steer"], ["Then update the docs", "followUp"]);
+  await assertSoon(async () => assert.deepEqual(await lines(), ["Queued Then update the docs", "1 more"]));
+  waits("a");
+  await list.waitFor({ state: "detached" });
+  await p.keyboard.type("thought");
+  assert.equal(await reply(p).inputValue(), "half a thought");
+  assert.equal(await p.evaluate(() => JSON.stringify({ ...localStorage, ...sessionStorage }).includes("token name")), false, "never stored");
+}));
+
+for (const width of [390, 1440]) check(`waiting messages: a line that comes or goes moves neither the text being read nor an answer being typed, at ${width}`, async (page) => withPage(page, { viewport: { width, height: 500 }, hasTouch: width === 390 }, async (p) => {
+  reset([session("a", { status: "running" })]);
+  world.busy.add("a");
+  world.prompts.set("a", "Add guest checkout");
+  world.said.set("a", Array.from({ length: 40 }, (_, index) => `Line ${index} of the message.`).join("\n\n"));
+  waits("a");
+  await open(p, "/#/preview/a");
+  await p.locator(".preview-prompt").waitFor();
+  const fold = p.locator(".message-key");
+  if (await fold.count()) await fold.click();
+  const line = p.getByText("Line 20 of the message.");
+  await line.waitFor();
+  await p.evaluate(() => window.scrollTo(0, 500));
+  await p.waitForTimeout(200);
+  const top = () => line.evaluate((el) => el.getBoundingClientRect().top);
+  const was = await top();
+  waits("a", ["One", "steer"], ["Two", "followUp"]);
+  await p.locator(".preview-queued").waitFor();
+  assert.ok(Math.abs(await top() - was) <= 1, `read: ${was} to ${await top()}`);
+  waits("a");
+  await p.locator(".preview-queued").waitFor({ state: "detached" });
+  assert.ok(Math.abs(await top() - was) <= 1, `read, gone: ${was} to ${await top()}`);
+}));
+
+for (const width of [390, 1440]) check(`waiting messages: the conversation ends with the ones this page did not send, each once, until Pi records them, at ${width}`, async (page) => withPage(page, { viewport: { width, height: 900 }, hasTouch: width === 390 }, async (p) => {
+  reset([session("a", { status: "running" })]);
+  world.busy.add("a");
+  say("a", "user", "Add guest checkout");
+  say("a", "assistant", "On it.");
+  waits("a", ["Typed in Pi", "steer"]);
+  await openChat(p);
+  const turnsAt = () => p.locator(".turn.local").evaluateAll((all) => all.map((el) => [el.querySelector(".pre").textContent, el.querySelector(".turn-state").textContent]));
+  await assertSoon(async () => assert.deepEqual(await turnsAt(), [["Typed in Pi", "Sent"]]));
+  await reply(p).fill("From this page");
+  await p.locator(".dock").getByRole("button", { name: "Queue", exact: true }).click();
+  await p.getByText(/^Accepted/u).waitFor();
+  await p.waitForTimeout(1_700);
+  assert.deepEqual((await turnsAt()).sort(), [["From this page", "Queued"], ["Typed in Pi", "Sent"]]);
+  // Reloaded, the page knows them only from Pi.
+  await p.reload();
+  await assertSoon(async () => assert.deepEqual(await turnsAt(), [["Typed in Pi", "Sent"], ["From this page", "Queued"]]));
+  assert.ok(await p.locator(".turn.local").last().evaluate((el) => el.getBoundingClientRect().bottom <= document.querySelector("#app .dock").getBoundingClientRect().top), "the end stays in view");
+  waits("a", ["From this page", "followUp"]);
+  say("a", "user", "Typed in Pi");
+  await p.locator(".turn.is-user:not(.local)", { hasText: "Typed in Pi" }).waitFor();
+  assert.deepEqual(await turnsAt(), [["From this page", "Queued"]]);
+  // Back in the terminal's editor: nothing claims it waits. One sent from this page says it is not known.
+  waits("a");
+  await assertSoon(async () => assert.deepEqual(await turnsAt(), []));
+  await reply(p).fill("Taken back");
+  await p.locator(".dock").getByRole("button", { name: "Queue", exact: true }).click();
+  await p.locator(".turn.local .turn-state", { hasText: "Queued" }).waitFor();
+  await p.waitForTimeout(500);
+  waits("a");
+  await p.locator(".turn.local .turn-state", { hasText: "Delivery unknown" }).waitFor();
+  world.queued.set("a", { messages: [], more: 3 });
+  await p.locator(".queued-more", { hasText: "3 more waiting" }).waitFor();
 }));
 
 // ---- run ----

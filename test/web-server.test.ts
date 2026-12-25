@@ -300,6 +300,11 @@ test("workspace detail reads the live last message without opening, touching or 
     const { lastPrompt: _, ...older } = STATE;
     h.state = older;
     assert.equal("lastPrompt" in (await (await fetch(`${h.base}/api/sessions/ask?conversation=0`)).json() as any).interaction, false);
+    assert.equal("queued" in preview.interaction, false);
+    // What waits in Pi's queue goes to the page.
+    const queued = { messages: [{ text: "Then the docs", delivery: "followUp" as const }], more: 1 };
+    h.state = { ...STATE, queued };
+    assert.deepEqual((await (await fetch(`${h.base}/api/sessions/ask?conversation=0`)).json() as any).interaction.queued, queued);
     h.state = undefined;
     assert.equal(preview.session.attention.title, "Post writers updated to GPT-6.3 Astra");
     assert.equal(preview.session.evidence.kind, "file");

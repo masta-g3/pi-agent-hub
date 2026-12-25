@@ -65,14 +65,14 @@ test("piAgentHubExtension registers handlers once per active process", async () 
   piAgentHubExtension(pi as unknown as Parameters<typeof piAgentHubExtension>[0]);
   piAgentHubExtension(pi as unknown as Parameters<typeof piAgentHubExtension>[0]);
 
-  assert.deepEqual(events, ["before_agent_start", "session_start", "message_start", "message_update", "message_end", "session_tree", "model_select", "thinking_level_select", "session_info_changed", "agent_start", "tool_execution_start", "tool_execution_end", "agent_end", "agent_settled", "session_before_compact", "session_compact", "session_compact_failed", "ui_prompt_start", "ui_prompt_end", "session_shutdown"]);
+  assert.deepEqual(events, ["before_agent_start", "session_start", "input", "turn_end", "message_start", "message_update", "message_end", "session_tree", "model_select", "thinking_level_select", "session_info_changed", "agent_start", "tool_execution_start", "tool_execution_end", "agent_end", "agent_settled", "session_before_compact", "session_compact", "session_compact_failed", "ui_prompt_start", "ui_prompt_end", "session_shutdown"]);
 
   await handlers.get("session_shutdown")?.({}, { cwd: "/repo" });
   piAgentHubExtension(pi as unknown as Parameters<typeof piAgentHubExtension>[0]);
 
   assert.deepEqual(events, [
-    "before_agent_start", "session_start", "message_start", "message_update", "message_end", "session_tree", "model_select", "thinking_level_select", "session_info_changed", "agent_start", "tool_execution_start", "tool_execution_end", "agent_end", "agent_settled", "session_before_compact", "session_compact", "session_compact_failed", "ui_prompt_start", "ui_prompt_end", "session_shutdown",
-    "before_agent_start", "session_start", "message_start", "message_update", "message_end", "session_tree", "model_select", "thinking_level_select", "session_info_changed", "agent_start", "tool_execution_start", "tool_execution_end", "agent_end", "agent_settled", "session_before_compact", "session_compact", "session_compact_failed", "ui_prompt_start", "ui_prompt_end", "session_shutdown",
+    "before_agent_start", "session_start", "input", "turn_end", "message_start", "message_update", "message_end", "session_tree", "model_select", "thinking_level_select", "session_info_changed", "agent_start", "tool_execution_start", "tool_execution_end", "agent_end", "agent_settled", "session_before_compact", "session_compact", "session_compact_failed", "ui_prompt_start", "ui_prompt_end", "session_shutdown",
+    "before_agent_start", "session_start", "input", "turn_end", "message_start", "message_update", "message_end", "session_tree", "model_select", "thinking_level_select", "session_info_changed", "agent_start", "tool_execution_start", "tool_execution_end", "agent_end", "agent_settled", "session_before_compact", "session_compact", "session_compact_failed", "ui_prompt_start", "ui_prompt_end", "session_shutdown",
   ]);
   delete (globalThis as Record<symbol, unknown>)[EXTENSION_KEY];
 });
@@ -1435,6 +1435,55 @@ test("the message being written is kept only in memory, from its first piece to 
       await send("message_update", partial);
       await send(end);
       assert.equal(adapter!.writing!(), undefined, end);
+    }
+  } finally { await handlers.get("session_shutdown")?.({}, ctx); close(); }
+});
+
+test("messages waiting in Pi's queue are observed, kept only in memory, and gone with the queue, a tree change and a shutdown", async () => {
+  let adapter: InteractionAdapter | undefined;
+  let pending = 0;
+  const { root, handlers, close } = await extensionHarness("queue", "queue-");
+  const ctx = { cwd: root, hasUI: false, isIdle: () => false, hasPendingMessages: () => pending > 0, ui: { getEditorText: () => "" }, sessionManager: { getBranch: () => [], getSessionId: () => "pi" } };
+  const pi = { on(name: string, handler: (event: unknown, ctx: unknown) => Promise<void>) { handlers.set(name, handler); }, registerTool() {}, events: { on: () => () => {}, emit() {} } };
+  try {
+    piAgentHubExtension(pi as unknown as Parameters<typeof piAgentHubExtension>[0], { registerMcp: async () => async () => {},
+      startInteraction: async (given) => { adapter = given; return { target: { managedId: "queue", piSessionId: "pi", instanceId: "i" }, branchChanged() {}, lifecycleChanged() {}, async close() {} }; } });
+    await handlers.get("session_start")!({}, ctx);
+    const texts = () => adapter!.queued!().map((entry) => entry.text);
+    const input = async (text: string, streamingBehavior?: string) => {
+      const event = Object.freeze({ type: "input", text, streamingBehavior });
+      assert.equal(await handlers.get("input")!(event, ctx), undefined, "never handled or changed");
+      if (streamingBehavior) pending += 1;
+    };
+    const started = (role: string, content: unknown) => handlers.get("message_start")!({ message: { role, content } }, ctx);
+    await input("start");
+    await started("user", [{ type: "text", text: "start" }]);
+    assert.deepEqual(texts(), []);
+    await input("SECRET later", "followUp"); await input("now", "steer");
+    assert.deepEqual(texts(), ["now", "SECRET later"]);
+    await handlers.get("session_info_changed")!({}, ctx);
+    for (const file of await readdir(root, { recursive: true, withFileTypes: true })) if (file.isFile()) assert.equal((await readFile(join(file.parentPath, file.name), "utf8")).includes("SECRET"), false, file.name);
+    await handlers.get("turn_end")!({}, ctx);
+    pending -= 1;
+    await started("user", [{ type: "text", text: "now" }]);
+    await started("assistant", []);
+    assert.deepEqual(texts(), ["SECRET later"]);
+    // A handled one, dropped when the agent speaks again.
+    await input("handled", "steer"); pending -= 1;
+    await handlers.get("turn_end")!({}, ctx);
+    await started("assistant", []);
+    assert.deepEqual(texts(), ["SECRET later"]);
+    pending = 0;
+    assert.deepEqual(texts(), [], "Stop, or Alt+Up in the terminal");
+    await handlers.get("agent_end")!({}, ctx);
+    pending = 1;
+    assert.deepEqual(texts(), [], "never back");
+    for (const end of ["session_tree", "session_start", "session_shutdown"]) {
+      await input("again", "followUp");
+      assert.deepEqual(texts(), ["again"]);
+      const { queued } = adapter!;
+      await handlers.get(end)!({}, ctx);
+      assert.deepEqual(queued!(), [], end);
     }
   } finally { await handlers.get("session_shutdown")?.({}, ctx); close(); }
 });

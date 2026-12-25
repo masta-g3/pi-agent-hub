@@ -129,7 +129,7 @@ export async function drive({fixture:f,seed,out,width,theme}) {
     const path=flows[n][0];
     await page.goto(f.base+(path==='/'?'/':'/#'+path));
     await f.hubFonts(page);
-    await page.locator('.conn.on').first().waitFor({state:'attached'});
+    await page.waitForFunction(() => document.querySelector('.band') && !document.querySelector('.stale'));
   }
   return async (action,args) => {
     const text=args.join(' ');

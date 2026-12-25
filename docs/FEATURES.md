@@ -306,6 +306,8 @@ The selected agent's card sits beside the list at 100+ columns and in a fixed st
 | `ASK` / `RDY` / `BLK` | The request in full, with its `→` recommendation and `▤` evidence path |
 | `ERR` | The runtime error |
 | `GOAL` | The intended outcome when there is no ticket subtitle or description. Hidden while answering or replying |
+| `YOU` | Your latest prompt, two lines at most, when the card has rows to spare |
+| `NEXT` / `QUEUED` | Messages waiting in Pi, typed there or sent from Hub, until Pi takes them: `NEXT` goes in after the current step, `QUEUED` after the agent finishes. Two at most, then a count; the first to go when rows run short |
 | `WHERE` | Workflow position (`PL✓ EX◉ RV·`), the task meter and count, and any mode. An orchestrator has no position of its own: its count names committed tickets, and its tickets show under `RUN`. Narrow windows drop the mode, meter and count in that order |
 | `FROM` | The session this one was forked from with [Fork from message](#fork-from-message) |
 | `EXECUTE`, `REVIEW`, … | The steps inside the current workflow step, under that step's name: `✓` done, `◉` underway with its count, `·` to come, and a diamond (`◇` waiting, `◈` underway, `◆` passed) for the check that ends the step. Execute shows the plan's phases. Review shows `audit`, `fix` with the settled findings, and `accept` when the plan has acceptance criteria. `pass N` follows the step underway. Narrow cards drop names before counts |

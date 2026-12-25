@@ -27,6 +27,7 @@ Use this section while developing. Move entries into a versioned section before 
 - Add a live agent card beside the fleet roster: request, progress note, workflow step, plan checklist, live and recent tool calls, subagents, and the agent's latest message.
 - Say what happened after **Compact**, **Reload** and **Stop**, on the dashboard and the web: a live **Compacting…** with the size before and after, or why it failed; **Reloaded**; and that Stop left queued messages in Pi's editor, which the web can move into the reply box. Messages sent while Pi compacts are refused instead of lost, and the context reading stays after a compaction. Needs sessions started or reloaded with this version.
 - Show the agent's message while it writes it, in the web conversation and overview and on the dashboard's card. The text grows about once a second, and the finished message takes its place without moving the page. Reload running sessions to use it.
+- Show messages that wait while the agent works, on the web overview and conversation and on the dashboard's card: **Next** for a steer, **Queued** for a follow-up, also when typed in the terminal. Reload running sessions to use it.
 - Read finished subagents: one that ended stays under its parent with how it ended and its last saved answer, on the dashboard (`c` or `Enter`) and the web. A subagent's card and web page also show its whole task, agent, model, run time, cost and latest calls, and the web steps to the next or previous helper. The whole task needs children started since the update.
 - A finished turn's closed line names its failed tool calls, Review diff says how many other files changed, and an answer form's keys work without focus in it.
 - Show your latest prompt as `YOU` on the selected card when it has rows to spare.
@@ -71,6 +72,7 @@ Use this section while developing. Move entries into a versioned section before 
 - Archive ends the parent's failed and stopped subagents; running ones keep going. Dashboard processes remove orphan heartbeats, sockets, and interrupted writes older than a day.
 - Hub heartbeat, interaction-bridge, and MCP failures show a notice and never stop Pi. MCP servers start in the background.
 - The dashboard uses fewer resources while idle and opens sessions faster.
+- Web app: less on screen. A question's form and the reply box show one at a time (**Reply instead** / **Answer instead**), **All actions** lists only what can be done now until you type, the fleet counts and row **Answer** keys are gone, a quota shows only at 25% or less, Help is shorter, and filters and repo grouping stay in the address through a reload.
 - Removed unused public exports `McpTool`, `PiToolDefinition`, `buildPiCommand`, `sessionDir`, `tmuxMissing`, and `mcpCatalogPath`; removed the unused singular worktree-removal wrapper. The SemVer decision for the narrowed package surface remains deferred to publishing.
 
 ### Fixed

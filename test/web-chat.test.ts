@@ -236,3 +236,29 @@ test("a stored edit is read back only for its own conversation, with nothing it 
   for (const value of ["{", "null", { binding }, { binding, text: 4 }, { binding: { ...binding, entryId: "" }, text: "x" }, { binding, text: "x", attempt: {} }]) assert.equal(read(value), undefined, JSON.stringify(value));
   assert.equal(read({ binding, text: "x" }, "s:other"), undefined);
 });
+
+test("waiting messages: the page's own replies stand for theirs, and one that went back to Pi's editor no longer reads Queued", async () => {
+  const { waitingTurns, settleWaiting } = await import(new URL("../../web/chat.js", import.meta.url).href) as any;
+  const label = (value: string) => value.trim();
+  const m = (value: string, delivery = "followUp") => ({ text: value, delivery });
+  const reply = (value: string, delivery = "followUp", status = "accepted") => ({ localId: value, text: value, delivery, status });
+  // Two of the same text and one local reply: the other one shows.
+  assert.deepEqual(waitingTurns([m("a"), m("a"), m("b")], [reply("a", "followUp", "sending")], [], label), [m("a"), m("b")]);
+  assert.deepEqual(waitingTurns([m("a")], [], [{ role: "user", text: "a" }], label), [], "recorded in the same read");
+  assert.deepEqual(waitingTurns([m("a")], [reply("a", "send")], [], label), [m("a")]);
+  const none = { messages: [] };
+  const statuses = (sent: any[], ...reads: unknown[]) => reads.reduce((all: any[], queued) => settleWaiting(all, queued, label), sent).map((entry: any) => entry.status);
+  assert.deepEqual(statuses([reply("a")], { messages: [m("a")] }, none), ["accepted"], "its record can come with the next read");
+  assert.deepEqual(statuses([reply("a")], { messages: [m("a")] }, none, none), ["unknown"]);
+  assert.deepEqual(statuses([reply("a")], { messages: [m("a")] }, none, { messages: [m("a")] }, none), ["accepted"]);
+  assert.deepEqual(statuses([reply("a", "steer")], none, none, none), ["accepted"], "never waited: it may have started a run");
+  assert.deepEqual(statuses([reply("a")], { messages: [m("a")] }, { messages: [], more: 1 }, { messages: [], more: 1 }), ["accepted"]);
+  assert.deepEqual(statuses([reply("a")], undefined, undefined), ["accepted"], "an older bridge");
+});
+
+test("a picture's record keeps its reply when Pi noted a resize under the caption", () => {
+  const sent = [{ localId: 1, text: "look", delivery: "followUp", status: "accepted", images: 1 }] as unknown as Sent[];
+  const item = (value: string) => ({ id: "m", role: "user", text: value }) as ConversationItem;
+  assert.deepEqual(settleSent(sent, [item("look\n\n[Image: original 4000x3000, displayed at 2000x1500.]")]), []);
+  assert.deepEqual(settleSent(sent, [item("look\n\nat this")]), sent);
+});

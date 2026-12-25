@@ -4,7 +4,7 @@ import { quotaSegment, usageCost, usageTokens } from "./usage-view.js";
 import { hyperlink, sliceByColumn, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { plainTerminalText } from "../core/terminal-text.js";
 import { isCompacting, outcomeHeadline, rowLead } from "../core/row-lead.js";
-import { repeatsText } from "../core/prompt.js";
+import { QUEUED_WORDS, queuedLines, queuedRest, repeatsText } from "../core/prompt.js";
 import { activityLabel, fitRun, fitStepper, runParts, workflowStepper, type StepperPart } from "../core/stepper.js";
 import { gaugeOrder, inStepLabel, type RunTicketView, type RunView } from "../core/run-view.js";
 import { RUN_STEP_MAX } from "../core/heartbeat.js";
@@ -358,16 +358,22 @@ function dockRows(bodyRows: number | undefined, expanded: boolean): number {
   return bodyRows >= 3 ? bodyRows - 1 : 0;
 }
 
-/** The card with your prompt, then with as many finished calls, as `fits` allows on top of what it shows without them. */
-function fitSpareFields<Card>(session: RenderSession, without: Card, card: (recent: number, prompt: boolean) => Card, fits: (card: Card) => boolean): Card {
+/** What of yours the card has the rows for: your latest prompt, then also the messages waiting in Pi's queue. */
+type Yours = false | "prompt" | "queued";
+/** The card with your prompt, the waiting messages, then with as many finished calls, as `fits` allows on top of what it shows without them. */
+function fitSpareFields<Card>(session: RenderSession, without: Card, card: (recent: number, yours: Yours) => Card, fits: (card: Card) => boolean): Card {
   if (!fits(without)) return without;
-  const asked = session.lastPrompt ? card(0, true) : undefined;
-  const prompt = asked !== undefined && fits(asked);
+  let yours: Yours = false;
+  let fitted = without;
+  for (const more of [session.queued && "queued", session.lastPrompt && "prompt"] as const) {
+    const candidate = more && card(0, more);
+    if (candidate && fits(candidate)) { yours = more; fitted = candidate; break; }
+  }
   for (let recent = session.activity?.recent?.length ? RECENT_CALLS : 0; recent > 0; recent -= 1) {
-    const candidate = card(recent, prompt);
+    const candidate = card(recent, yours);
     if (fits(candidate)) return candidate;
   }
-  return prompt ? asked : without;
+  return fitted;
 }
 
 interface CardRow { line: string; commands?: KeyRow["hits"] }
@@ -405,7 +411,7 @@ function selectedCard(model: RenderModel, width: number, styles: LayoutStyles, r
     const bodyRows = rows === undefined ? undefined : Math.max(0, rows - top.length - keyRows.length);
     const gap = ` ${styles.dim(glyphs.vertical)} `;
     const columnCount = width >= THREE_COLUMN_MIN_WIDTH ? 3 : 2;
-    const fields = (fieldWidth: number, recent: number, prompt = false) => detailFieldSections(session, fieldWidth, styles, { terminalWidth: model.width, now: model.now, recent, prompt, ...(bodyRows === undefined ? {} : { saidRows: bodyRows }) });
+    const fields = (fieldWidth: number, recent: number, prompt: Yours = false) => detailFieldSections(session, fieldWidth, styles, { terminalWidth: model.width, now: model.now, recent, prompt, ...(bodyRows === undefined ? {} : { saidRows: bodyRows }) });
     let columnWidth = Math.min(CARD_COLUMN_MAX_WIDTH, Math.floor((inner - (columnCount - 1) * 3) / columnCount));
     const plain = fields(columnWidth, 0);
     // A card with nothing said reads as one column at a full reading width.
@@ -422,7 +428,7 @@ function selectedCard(model: RenderModel, width: number, styles: LayoutStyles, r
     // A request or fault earns its own column when there are three; otherwise it shares the first with the
     // work. A column taller than the card scrolls by itself; the others stay put.
     const lead = Boolean(session.attention || session.pendingQuestion || (session.displayStatus === "error" && session.error));
-    const columnsFor = (recent: number, prompt: boolean, sections = fields(columnWidth, recent, prompt)) => {
+    const columnsFor = (recent: number, prompt: Yours, sections = fields(columnWidth, recent, prompt)) => {
       const part = (from: number, to: number) => trim(sections.lines.slice(from, to).map((field) => field.line));
       const request = [
         ...workspaceClosureLine(session, styles).map((line) => truncate(line, columnWidth)),
@@ -453,13 +459,13 @@ function selectedCard(model: RenderModel, width: number, styles: LayoutStyles, r
   const archived = !child && session.section === "archived";
   const fieldOptions = { terminalWidth: model.width, now: model.now, replying: Boolean(panel) };
   const fieldCard = (full || archived) && !model.compactRows;
-  const sections = (recent: number, prompt: boolean) => fieldCard
+  const sections = (recent: number, prompt: Yours) => fieldCard
     ? detailFieldSections(session, inner, plated, { ...fieldOptions, recent, prompt, hideQuestion: panel?.kind === "answer" })
     // A child's field card already holds its request and receipt.
     : child ? detailFieldSections(session, inner, plated, { ...fieldOptions, recent }) : undefined;
   // The card without YOU and RECENT, then with what fits: they take only rows the card has spare after the rest, so
   // nothing else scrolls away for them. Details lists exactly the calls RECENT leaves out.
-  const cardContent = (recent: number, prompt: boolean, fieldRows = sections(recent, prompt)) => {
+  const cardContent = (recent: number, prompt: Yours, fieldRows = sections(recent, prompt)) => {
     // The card's own FROM names the original, so Details does not repeat it.
     const blocks = workspace ? actionWorkspaceBlocks({ ...workspace, session: { ...workspace.session, forkedFrom: undefined } }, inner, model.now, plated, false, fieldRows?.recent ?? 0) : [];
     const block = (...blockKeys: WorkspaceBlock["key"][]) => blocks.flatMap((candidate) => blockKeys.includes(candidate.key) ? candidate.rows.map(({ line }) => line) : []);
@@ -2572,8 +2578,8 @@ interface DetailFieldOptions {
   replying?: boolean;
   /** Rows the message may take, in place of its fixed fold: a column with rows to spare shows more of it. */
   saidRows?: number;
-  /** Show your latest prompt as YOU; the card asks for it only when it has the rows. */
-  prompt?: boolean;
+  /** Show your latest prompt as YOU, then the waiting messages; the card asks for them only when it has the rows. */
+  prompt?: Yours;
   /** Finished calls RECENT may show under NOW, 0 to `RECENT_CALLS`; the card picks how many fit. */
   recent?: number;
 }
@@ -2658,10 +2664,18 @@ function detailFieldSections(session: RenderSession, width: number, styles: Layo
   if (helper && !helperLast) lines.push(...helperLines(session, proseWidth, styles));
   const beforePrompt = lines.length;
   const prompt = options.prompt && !options.replying ? session.lastPrompt : undefined;
-  if (prompt && !repeatsText(prompt, [session.title, goal, session.ticketSubtitle, session.ticketDescription, request?.text, attention?.title, attention?.recommendation, question?.question, lastOutcome, lensOf(session)?.doing])) {
+  const beside = [session.title, goal, session.ticketSubtitle, session.ticketDescription, request?.text, attention?.title, attention?.recommendation, question?.question, lastOutcome, lensOf(session)?.doing];
+  if (prompt && !repeatsText(prompt, beside)) {
     const words = wrapWords(plainAttentionText(prompt), proseWidth, proseWidth);
     const shown = words.length > PROMPT_LINES ? [...words.slice(0, PROMPT_LINES - 1), truncate(words.slice(PROMPT_LINES - 1).join(" "), proseWidth)] : words;
     lines.push(...fieldLines("YOU", styles.muted, shown.map(styles.text), [3]));
+  }
+  if (options.prompt === "queued" && !options.replying) {
+    const { lines: waiting, rest } = queuedLines(session.queued, [...beside, prompt]);
+    const count = queuedRest(waiting.length, rest);
+    for (const [index, message] of waiting.entries()) lines.push(...fieldLines(QUEUED_WORDS[message.delivery].toUpperCase(), styles.muted,
+      [styles.text(truncate(plainAttentionText(message.text), proseWidth)), ...(count && index === waiting.length - 1 ? [styles.muted(count)] : [])], [3]));
+    if (count && !waiting.length) lines.push(...fieldLines("QUEUED", styles.muted, [styles.muted(count)], [3]));
   }
   const workStart = lines.length;
   const promptRows = workStart - beforePrompt;

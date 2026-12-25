@@ -2,6 +2,8 @@ import { createHash, randomUUID } from "node:crypto";
 import { chmod, lstat, mkdir, unlink } from "node:fs/promises";
 import { createServer, type Socket } from "node:net";
 import { dirname } from "node:path";
+import type { WaitingMessage } from "./message-queue.js";
+import { queuedLabel, QUEUED_MAX, type QueuedMessages } from "../core/prompt.js";
 import { isErrno, isObject } from "../core/atomic-json.js";
 import { effectiveDashboardShortcuts } from "../core/config.js";
 import { supportsHistoricalFork, forkPublisher, type ForkSdk, type Source } from "./historical-fork.js";
@@ -31,6 +33,8 @@ export interface InteractionAdapter {
   writing?(): unknown;
   /** How long a tool call ran, by Pi's call id, when this extension saw it run. */
   toolMs?(toolCallId: string): number | undefined;
+  /** Messages waiting in Pi's queue, in the order Pi takes them; a parent's bridge only. */
+  queued?(): readonly WaitingMessage[];
   forkVersion?: string;
   forkManager?: Source;
   forkSdk?: ForkSdk;
@@ -75,6 +79,21 @@ function loadedSkills(commands: ReturnType<InteractionAdapter["getCommands"]>): 
   }
   return skills;
 }
+/** Whole lines that fit in `bytes`, at most `QUEUED_MAX`, and how many more wait. */
+function queuedMessages(waiting: readonly WaitingMessage[], bytes: number): QueuedMessages | undefined {
+  if (bytes < 0) return undefined;
+  const messages: QueuedMessages["messages"] = [];
+  for (const { text, delivery, images } of waiting) {
+    const label = queuedLabel(conversationText(text));
+    if (!label) continue;
+    const message = { text: label, delivery, ...(images ? { images } : {}) };
+    bytes -= Buffer.byteLength(JSON.stringify(message)) + 1;
+    if (bytes < 0 || messages.length === QUEUED_MAX) break;
+    messages.push(message);
+  }
+  const more = waiting.length - messages.length;
+  return { messages, ...(more ? { more } : {}) };
+}
 /** Pi's user message blocks, as `sendUserMessage` takes them. */
 export type PiUserContent = { type: "text"; text: string } | { type: "image"; data: string; mimeType: string };
 /** Image frames held at once across connections; another one waits for none and is closed. */
@@ -82,6 +101,8 @@ const IMAGE_FRAMES_IN_FLIGHT = 2;
 const IMAGE_PREFIX = Buffer.from(IMAGE_FRAME_PREFIX);
 /** `live` around its text: the names, a time and the mark of a cut. */
 const LIVE_FIELD_BYTES = 80;
+/** `queued` around its messages: the names, and a count of the rest. */
+const QUEUED_FIELD_BYTES = 60;
 const RELOAD_DELAY_MS = 100;
 /** Pi refuses a compaction it cannot run at once; one still running after this is accepted. Under the client's timeout. */
 const COMPACT_REFUSAL_WAIT_MS = 2_000;
@@ -304,6 +325,8 @@ export async function startSessionInteraction(adapter: InteractionAdapter) {
       const prompt = adapter.readOnly ? undefined : lastPrompt(branch);
       const promptBytes = prompt === undefined ? 0 : Buffer.byteLength(JSON.stringify(prompt)) + 14;
       if (prompt !== undefined && promptBytes <= budget) { state.lastPrompt = prompt; budget -= promptBytes; }
+      const queued = adapter.readOnly || !adapter.queued ? undefined : queuedMessages(adapter.queued(), budget - QUEUED_FIELD_BYTES);
+      if (queued) { state.queued = queued; budget -= Buffer.byteLength(JSON.stringify(queued)) + 10; }
       const task = adapter.readOnly ? firstTask(branch) : undefined;
       const taskBytes = task === undefined ? 0 : Buffer.byteLength(JSON.stringify(task)) + 8;
       if (task !== undefined && taskBytes <= budget) { state.task = task; budget -= taskBytes; }

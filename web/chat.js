@@ -15,11 +15,40 @@ export function settleSent(sent, appended) {
     if (item.role !== "user") continue;
     const text = collapse(item.text);
     // The reply with this exact text first, so a retry's record does not retire an earlier, different reply.
-    let index = remaining.findIndex((reply) => collapse(reply.text) === text);
+    // Pi adds a note under a caption when it resizes the picture.
+    let index = remaining.findIndex((reply) => collapse(reply.text) === text || reply.images && item.text.trim().startsWith(`${reply.text.trim()}\n\n[Image`));
     if (index === -1) index = remaining.findIndex((reply) => reply.delivery === "send");
     if (index !== -1) remaining = remaining.filter((_, at) => at !== index);
   }
   return remaining;
+}
+
+/**
+ * Messages waiting in Pi's queue that this page does not show already: each of its own replies, and each message Pi
+ * recorded in this same read, stands for one with the same line (`label`).
+ */
+export function waitingTurns(messages, sent, appended, label) {
+  const shown = [...sent.filter((reply) => reply.delivery !== "send" && reply.status !== "returned"), ...appended.filter((item) => item.role === "user")].map((item) => label(item.text));
+  return messages.filter((message) => {
+    const at = shown.indexOf(message.text);
+    if (at >= 0) shown.splice(at, 1);
+    return at < 0;
+  });
+}
+
+/**
+ * This page's steered and queued replies against what waits in Pi (`queued`, absent from an older bridge). One that was
+ * seen waiting and is gone in two reads in a row, without a record, went back to Pi's editor or was changed there: the
+ * page no longer says Queued. One never seen waiting may have started a run at once, so nothing is claimed.
+ */
+export function settleWaiting(sent, queued, label) {
+  if (!queued) return sent;
+  return sent.map((reply) => {
+    if (reply.delivery === "send" || reply.status !== "accepted") return reply;
+    if (queued.messages.some((message) => message.text === label(reply.text))) return reply.waited === 1 ? reply : { ...reply, waited: 1 };
+    if (!reply.waited || queued.more) return reply;
+    return reply.waited === 2 ? { ...reply, status: "unknown" } : { ...reply, waited: 2 };
+  });
 }
 
 const EDIT_BYTES_MAX = 64 * 1024;

@@ -18,6 +18,7 @@ import { archiveSectionRows, effectiveSessionLifecycle } from "./archive-section
 import { ageLabel } from "./age.js";
 import type { CollapsibleSection } from "./dialog.js";
 import type { TextInputState } from "./text-input.js";
+import type { QueuedMessages } from "../core/prompt.js";
 import { dashboardFooter, followDashboardFooter, pinnedDashboardFooter, type WorkspaceCommandSelection } from "./dashboard-commands.js";
 import { coachingActive, guidanceCue, type CockpitOnboardingState } from "./cockpit-onboarding.js";
 
@@ -77,6 +78,8 @@ export interface RenderSession {
   writing?: boolean;
   /** Your latest prompt in that conversation as one bounded line; shown only on rows the card has spare. */
   lastPrompt?: string;
+  /** Messages waiting in that conversation's Pi queue; shown like `lastPrompt`. */
+  queued?: QueuedMessages;
   messageExpanded?: boolean;
   /** Live tool calls from a fresh heartbeat. */
   activity?: SessionActivity;
@@ -610,6 +613,8 @@ export interface BuildRenderModelInput {
   selectedMessage?: string;
   selectedWriting?: boolean;
   selectedPrompt?: string;
+  /** Messages waiting in the selected session's Pi queue. */
+  selectedQueued?: QueuedMessages;
   /** `C` shows the selected session's whole message in its card. */
   selectedMessageExpanded?: boolean;
   deliveryResults?: ReadonlyMap<string, string>;
@@ -696,6 +701,7 @@ export function buildRenderModel(input: BuildRenderModelInput): RenderModel {
       session.lastMessage = input.selectedMessage;
       session.writing = Boolean(input.selectedMessage && input.selectedWriting);
       session.lastPrompt = session.kind === "subagent" ? undefined : input.selectedPrompt;
+      session.queued = session.kind === "subagent" ? undefined : input.selectedQueued;
       session.messageExpanded = input.selectedMessageExpanded;
     }
   }

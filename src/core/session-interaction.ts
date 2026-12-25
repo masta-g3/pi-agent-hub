@@ -4,7 +4,7 @@ import { isObject, nonnegativeFinite } from "./atomic-json.js";
 import { sessionsStateDir } from "./paths.js";
 import { CONVERSATION_ROLES, ITEM_BYTES, conversationToken, validForkText, validToolCall, PICTURE_BYTES_MAX, TOOL_LINES_MAX, TOOL_PATH_CHARS, TOOL_SECTIONS_MAX, TOOL_TEXT_BYTES, type ConversationRead, type Picture, type ToolDetail } from "./conversation.js";
 import { ACTION_DETAIL_MAX, ACTION_TOOL_MAX } from "./tool-action.js";
-import { HELPER_TASK_CHARS, PROMPT_LABEL_CHARS } from "./prompt.js";
+import { HELPER_TASK_CHARS, PROMPT_LABEL_CHARS, QUEUED_MAX, type QueuedMessages } from "./prompt.js";
 import { CAPTION_BYTES_MAX, IMAGE_BYTES_MAX, IMAGE_COUNT_MAX, IMAGE_MIME_TYPES, IMAGE_PIXELS_MAX, IMAGE_TOTAL_BYTES_MAX, IMAGE_REPLY_TYPE, imageDimensions, type ImageMimeType } from "./image-header.js";
 
 export { CAPTION_BYTES_MAX, IMAGE_BYTES_MAX, IMAGE_COUNT_MAX, IMAGE_MIME_TYPES, IMAGE_PIXELS_MAX, IMAGE_TOTAL_BYTES_MAX, IMAGE_REPLY_TYPE, imageDimensions, type ImageMimeType };
@@ -75,6 +75,11 @@ export interface SessionInteractionState { answerChannel?: "rpiv-events"; questi
    * names, never an expanded body. The web overview shows it; an older bridge never sets it.
    */
   lastPrompt?: string;
+  /**
+   * Messages waiting in Pi's queue, typed in Pi or sent from Hub, bounded to one line each (`queuedLabel()`); empty when
+   * none wait. Live only: never in a heartbeat or file. A subagent's bridge and an older one never send it.
+   */
+  queued?: QueuedMessages;
   /** Only a helper's read-only bridge sends it: its whole task (`helperTask()`). Older bridges never do. */
   task?: string;
   /** What the last Stop left in Pi's editor, so a reloaded or second page offers it too. */
@@ -331,6 +336,11 @@ const isExchange = (value: unknown): boolean => isObject(value) && optionalText(
 const isPictureRef = (value: unknown): boolean => isObject(value) && validPictureRef("entry", value.index) && Number.isFinite(value.bytes)
   && (value.type === undefined || (IMAGE_MIME_TYPES as readonly unknown[]).includes(value.type) && Number(value.width) > 0 && Number(value.height) > 0);
 
+const optionalCount = (value: unknown) => value === undefined || Number.isInteger(value) && Number(value) > 0;
+const isQueuedMessages = (value: unknown): boolean => isObject(value) && optionalCount(value.more) && Array.isArray(value.messages) && value.messages.length <= QUEUED_MAX
+  && value.messages.every((message) => isObject(message) && typeof message.text === "string" && message.text !== "" && [...message.text].length <= PROMPT_LABEL_CHARS + 1
+    && (message.delivery === "steer" || message.delivery === "followUp") && optionalCount(message.images));
+
 /** Absent, or the answer to a newest-page read that asked for it. */
 const isLiveText = (request: Extract<InteractionRequest, { kind: "read" }>, value: unknown): boolean => value === undefined
   || request.live === true && request.before === undefined && isObject(value) && Number.isFinite(value.at) && typeof value.text === "string"
@@ -350,6 +360,7 @@ function validResult(request: InteractionRequest, value: unknown): value is Inte
     && (value.lastMessage === undefined || typeof value.lastMessage === "string" && [...value.lastMessage].length <= LAST_MESSAGE_CHARS + 1)
     && (value.writing === undefined || request.live === true && value.writing === true && value.lastMessage !== undefined)
     && (value.lastPrompt === undefined || typeof value.lastPrompt === "string" && [...value.lastPrompt].length <= PROMPT_LABEL_CHARS + 1)
+    && (value.queued === undefined || isQueuedMessages(value.queued))
     && (value.task === undefined || typeof value.task === "string" && [...value.task].length <= HELPER_TASK_CHARS + 1)
     && (value.returned === undefined || isObject(value.returned) && isForkUuid(value.returned.token) && (value.returned.movable === undefined || value.returned.movable === true)
       && (value.returned.images === undefined || Number.isInteger(value.returned.images) && Number(value.returned.images) > 0))

@@ -1090,3 +1090,30 @@ test("twenty-four tickets fit the 50-cell row, and the card wraps every id", () 
   assert.ok(cardText(layout).some((line) => line.includes("WHERE    ▰▱▱▱▱▱▱▱ 2/24 committed · 2 running · 1 parked · 19 queued")), cardText(layout).join("\n"));
   assert.ok(!cardText(layout).some((line) => /^ *RUN /.test(line)));
 });
+
+test("the card shows waiting messages after YOU in spare rows, two at most, plain words without color, and gives them up first", () => {
+  const goalMission = { ...mission, context: { version: 1 as const, updatedAt: NOW, progress: { goal: "Ship the pane", updatedAt: NOW } } };
+  const selectedQueued = { messages: [{ text: "Use the new token", delivery: "steer" as const }, { text: "Then update the docs", delivery: "followUp" as const }, { text: "Third", delivery: "followUp" as const }], more: 1 };
+  const card = (input: Partial<BuildRenderModelInput> = {}, row: RuntimeSession = goalMission) => cardText(render([row, critic, ...panelFleet], { width: 130, height: 60, selectedId: "mission", selectedPrompt: "Move the pane", selectedQueued, ...input }));
+  const at = (lines: string[], label: string) => lines.findIndex((line) => new RegExp(`^ *${label}\\b`).test(line));
+  const full = card();
+  const text = full.join("\n");
+  assert.ok(at(full, "YOU") >= 0 && at(full, "NEXT") === at(full, "YOU") + 1 && at(full, "QUEUED") === at(full, "NEXT") + 1 && at(full, "NOW") > at(full, "QUEUED"), text);
+  assert.match(text, /NEXT +Use the new token\n *QUEUED +Then update the docs\n +2 more/);
+  assert.ok(!text.includes("Third"));
+  assert.match(card({ selectedPrompt: undefined, selectedQueued: { messages: [{ text: "Ship the pane.", delivery: "steer" }] } }).join("\n"), /QUEUED +1 waiting/, "never the same words twice");
+  assert.equal(at(card({ selectedQueued: { messages: [] } }), "QUEUED"), -1);
+  assert.equal(at(card({ cardPanel: replyPanel }), "NEXT"), -1, "a reply is open");
+  // They never cost another row, and go before YOU does.
+  const quiet = { ...goalMission, activity: { current: goalMission.activity!.current } };
+  let alone = 0;
+  // Widths with one column of fields, where rows compare one to one.
+  for (const width of [80, 100, 130, 149]) for (let height = 8; height <= 40; height += 1) for (const selectedMessage of ["Each agent reports here. ".repeat(30), "Short."]) {
+    const input = { width, height, selectedMessage };
+    const without = card({ ...input, selectedQueued: undefined }, quiet);
+    const shown = card(input, quiet);
+    if (at(shown, "NEXT") < 0) { assert.deepEqual(shown, without, `${width}x${height}`); if (at(shown, "YOU") >= 0) alone += 1; }
+    else { assert.ok(at(shown, "YOU") >= 0, `${width}x${height}`); const start = at(shown, "NEXT"); assert.deepEqual([...shown.slice(0, start), ...shown.slice(start + 3)].map((line) => line.trimEnd()), without.map((line) => line.trimEnd()), `${width}x${height}`); }
+  }
+  assert.ok(alone > 0, "a window with room for YOU only");
+});

@@ -1,5 +1,7 @@
 import type { ExtensionAPI, Theme } from "@earendil-works/pi-coding-agent";
 import { startSessionInteraction } from "./session-interaction.js";
+import { messageQueue } from "./message-queue.js";
+import { textOf } from "../core/conversation.js";
 import type { PiModelInfo, ThinkingLevelName } from "../core/session-interaction.js";
 import { initialForkDelivery, runningForkSdk } from "./historical-fork.js";
 import { forkResetReady } from "./fork-compact.js";
@@ -127,6 +129,9 @@ export default function piAgentHubExtension(pi: ExtensionAPI, dependencies: {
   const toolMs = new Map<string, number>();
   /** The assistant message Pi writes, or wrote last: a reference only, for the bridge's live text. Never in the heartbeat or on disk. */
   let writing: unknown;
+  /** Messages waiting in Pi's queue, for the bridge. Never in the heartbeat or on disk. */
+  let queueCtx: PiContext | undefined;
+  const queue = messageQueue(() => Boolean(queueCtx?.hasPendingMessages?.()));
   let runCalls = 0;
   let activityTimer: ReturnType<typeof setTimeout> | undefined;
   let activityCtx: PiContext | undefined;
@@ -274,6 +279,8 @@ export default function piAgentHubExtension(pi: ExtensionAPI, dependencies: {
     const active = () => startupGeneration === generation && process.env[SESSION_ID_ENV] === managedId
       && piCtx.sessionManager?.getSessionId?.() === piSessionId;
     promptSnapshot = undefined;
+    queue.clear();
+    queueCtx = piCtx;
 
     const startInteraction = async () => {
       await interaction?.close();
@@ -288,7 +295,7 @@ export default function piAgentHubExtension(pi: ExtensionAPI, dependencies: {
           ? await runningForkSdk(ctx.sessionManager).catch(() => undefined) : undefined;
         if (!active()) return;
         const start = (dependencies.startInteraction ?? startSessionInteraction)({
-          managedId, piSessionId, events: pi.events, readOnly: child, cwd: piCtx.cwd, toolMs: (id) => toolMs.get(id), writing: () => writing,
+          managedId, piSessionId, events: pi.events, readOnly: child, cwd: piCtx.cwd, toolMs: (id) => toolMs.get(id), writing: () => writing, queued: () => queue.list(),
           forkVersion: forkSdk?.VERSION, forkManager: ctx.sessionManager, forkSdk,
           deliverFork: delivery?.bind(_event.reason, () => ctx.sessionManager.getBranch()),
           getPiSessionId: () => piCtx.sessionManager?.getSessionId?.(),
@@ -415,12 +422,21 @@ export default function piAgentHubExtension(pi: ExtensionAPI, dependencies: {
   // Runs for every piece of a message, so it only keeps the reference. After `message_end` it stays until Pi's branch holds
   // the message, so no read finds neither.
   const write = (event: { message: { role: string } }) => { if (event.message.role === "assistant") writing = event.message; };
-  pi.on("message_start", write);
+  // Only observed: returning nothing leaves the input to Pi and the other extensions as it is.
+  pi.on("input", (event) => { queue.input(event); });
+  pi.on("turn_end", () => queue.turnEnded());
+  pi.on("message_start", (event) => {
+    if (event.message.role === "user") queue.delivered(typeof event.message.content === "string" ? event.message.content : textOf(event.message.content));
+    else if (event.message.role === "custom") queue.otherDelivered();
+    else if (event.message.role === "assistant") queue.agentSpeaks();
+    write(event);
+  });
   pi.on("message_update", write);
   pi.on("message_end", write);
 
   pi.on("session_tree", () => {
     writing = undefined;
+    queue.clear();
     // Another branch has its own compactions.
     if (compaction?.phase !== "running") compaction = undefined;
     interaction?.branchChanged();
@@ -494,6 +510,7 @@ export default function piAgentHubExtension(pi: ExtensionAPI, dependencies: {
   });
   pi.on("agent_end", async (_event, ctx) => {
     running.clear();
+    queue.runEnded();
     writing = undefined;
     compactionSnapshot = undefined;
     await publishLifecycle("waiting", ctx as PiContext);
@@ -551,6 +568,7 @@ export default function piAgentHubExtension(pi: ExtensionAPI, dependencies: {
     startupGeneration += 1;
     acceptingNameCommands = false;
     writing = undefined;
+    queue.clear();
     mcpAbort?.abort();
     mcpAbort = undefined;
     try {

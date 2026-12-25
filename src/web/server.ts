@@ -1070,6 +1070,7 @@ export function createWebServer(deps: WebServerDeps): WebServer {
         interaction: {
           ...(!withConversation && state.lastMessage ? { lastMessage: state.lastMessage, ...(state.writing ? { writing: true } : {}) } : {}),
           ...(!withConversation && state.lastPrompt ? { lastPrompt: state.lastPrompt } : {}),
+          ...(state.queued ? { queued: state.queued } : {}),
           canAnswer: state.answerChannel === "rpiv-events" && state.questionProtocol && !state.questionUnavailableReason,
           ...(state.answerChannel ? {} : { answerUnavailable: "Reload Pi in this session to answer from Hub" }),
           ...(state.questionUnavailableReason ? { answerUnavailable: state.questionUnavailableReason } : {}),

@@ -6,6 +6,8 @@ import { deliverHistoricalFork } from "../src/app/session-interaction.js";
 import { SessionsController } from "../src/app/controller.js";
 import { updateRegistry } from "../src/core/registry.js";
 import { EventEmitter, once } from "node:events";
+import { createServer } from "node:net";
+import { dirname } from "node:path";
 import { startSessionInteraction, type InteractionAdapter } from "../src/extension/session-interaction.js";
 import { requestSessionInteraction, interactionSocketPath, LAST_MESSAGE_CHARS, parseInteractionRequest, parsePendingQuestions, thinkingLevels, INTERACTION_BYTE_CAP, MODEL_ID_CHARS, MODEL_LIST_MAX, SKILL_LIST_MAX, SKILL_DESCRIPTION_CHARS, type InteractionRequest, type PiModelInfo, type SessionInteractionState, type SessionModels } from "../src/core/session-interaction.js";
 import { managedSession, overrideEnv } from "./helpers.js";
@@ -1092,4 +1094,49 @@ test("only a helper's bridge tells its whole task, without the contract its prod
     const f = await fixture({ getBranch: () => branch, readOnly });
     try { assert.equal((await f.request({ kind: "state" }) as SessionInteractionState).task, readOnly ? task : undefined); } finally { await f.close(); }
   }
+});
+
+test("state carries the messages waiting in Pi's queue, bounded, one line each; not from a subagent or an older extension", async () => {
+  let waiting = [{ text: "Then update\n the  docs", delivery: "steer" as const, images: 0 }, { text: "/skill:review the card", delivery: "followUp" as const, images: 2 }];
+  const f = await fixture({ queued: () => waiting });
+  const state = async () => (await f.request({ kind: "state" }) as SessionInteractionState).queued;
+  try {
+    assert.deepEqual(await state(), { messages: [{ text: "Then update the docs", delivery: "steer" }, { text: "/review the card", delivery: "followUp", images: 2 }] });
+    waiting = Array.from({ length: 11 }, (_, index) => ({ text: `${index} ${"é".repeat(400)}`, delivery: "followUp" as const, images: 0 }));
+    const many = (await state())!;
+    assert.deepEqual([many.messages.length, many.more, [...many.messages[0]!.text].length], [8, 3, 161]);
+    // An expanded body never shows; it is only counted.
+    waiting = [{ text: '<skill name="x" location="/s">\nSECRET never closed', delivery: "steer", images: 0 }];
+    assert.deepEqual(await state(), { messages: [], more: 1 });
+    waiting = [];
+    assert.deepEqual(await state(), { messages: [] }, "known to be empty");
+  } finally { await f.close(); }
+  for (const overrides of [{ queued: () => [{ text: "x", delivery: "steer" as const, images: 0 }], readOnly: true }, {}]) {
+    const other = await fixture(overrides);
+    try { assert.equal("queued" in (await other.request({ kind: "state" }) as SessionInteractionState), false); } finally { await other.close(); }
+  }
+});
+
+test("a state whose waiting messages are malformed or past their bounds is refused", async () => {
+  const dir = await mkdtemp("/tmp/hcq.");
+  const env = { PI_AGENT_HUB_DIR: dir };
+  const target = { managedId: "managed", piSessionId: "pi", instanceId: "i" };
+  let queued: unknown;
+  const path = interactionSocketPath("managed", env);
+  await mkdir(dirname(path), { recursive: true });
+  const server = createServer((socket) => socket.once("data", (data) => {
+    const { id } = JSON.parse(String(data));
+    socket.end(`${JSON.stringify({ version: 1, id, ...target, ok: true, result: { questionProtocol: true, pending: [], queued } })}\n`);
+  }));
+  await new Promise<void>((resolve) => server.listen(path, resolve));
+  const read = () => requestSessionInteraction({ ...target, version: 1, id: crypto.randomUUID(), kind: "state" }, env);
+  const one = { text: "x", delivery: "steer" };
+  try {
+    for (const good of [undefined, { messages: [] }, { messages: [one, { ...one, images: 2 }], more: 1 }]) { queued = good; await read(); }
+    for (const bad of [null, [], {}, { messages: "x" }, { messages: Array(9).fill(one) }, { messages: [], more: 0 }, { messages: [], more: 1.5 }, { messages: [{ ...one, delivery: "send" }] },
+      { messages: [{ ...one, text: "" }] }, { messages: [{ ...one, text: "x".repeat(162) }] }, { messages: [{ ...one, images: 0 }] }, { messages: ["x"] }]) {
+      queued = bad;
+      await assert.rejects(read(), /Invalid interaction response/, JSON.stringify(bad).slice(0, 60));
+    }
+  } finally { await new Promise((resolve) => server.close(resolve)); await rm(dir, { recursive: true, force: true }); }
 });
