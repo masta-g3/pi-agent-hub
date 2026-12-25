@@ -22,6 +22,8 @@ export const ANSWER_NOTES_LIMIT = 8192;
 export type AnswerInput = ({ questionIndex: number; kind: "option"; optionIndex: number }
   | { questionIndex: number; kind: "custom"; text: string }
   | { questionIndex: number; kind: "multi"; optionIndices: number[] }) & { notes?: string };
+/** Pi's own command a reply runs, which the bridge performs while Pi is idle. */
+export const piCommand = (text: string) => /^\/(compact|reload)(?:\s|$)/u.exec(text.trim())?.[1] as "compact" | "reload" | undefined;
 export type MessageDelivery = "send" | "steer" | "followUp";
 const DELIVERIES: readonly unknown[] = ["send", "steer", "followUp"];
 export interface ReplyImage { mimeType: ImageMimeType; data: string }
@@ -71,6 +73,8 @@ export interface SessionInteractionState { answerChannel?: "rpiv-events"; questi
    * names, never an expanded body. The web overview shows it; an older bridge never sets it.
    */
   lastPrompt?: string;
+  /** What the last Stop left in Pi's editor, so a reloaded or second page offers it too. */
+  returned?: ReturnedOffer;
   /** Skills loaded in this Pi session that `/skill:<name>` runs; reply completion and workflow chips use them. */
   skills?: SessionSkill[] }
 /** Models the session can switch to; the list `models` returns, read when the page opens its panel. */
@@ -145,6 +149,11 @@ export type InteractionRequest = InteractionTarget & { version: 1; id: string } 
   /** A literal caption and its images, dispatched to Pi together; never expanded as a command or template. */
   | { kind: "send-images"; text: string; images: ReplyImage[]; delivery: MessageDelivery }
   | { kind: "stop" }
+  /**
+   * Move the messages a Stop put into Pi's editor to the caller, by that Stop's token. `claim` is the caller's own id:
+   * the first claim gets the text, and only that claim can ask again after a lost answer.
+   */
+  | { kind: "take-back"; token: string; claim: string }
   | { kind: "models" }
   /** Switch model, then thinking level. `model` is the model id: the envelope's `id` is the request id. */
   | { kind: "set-model"; provider: string; model: string; thinking?: ThinkingLevelName })
@@ -153,8 +162,26 @@ export type InteractionRequest = InteractionTarget & { version: 1; id: string } 
    * It returns the identity and nothing else, and performs no action.
    */
   | { version: 1; id: string; managedId: string; kind: "identify" };
+/**
+ * What a Stop left behind: Pi moved its queued messages into its own editor. `text` is those messages as Pi joined
+ * them, absent when they cannot be told apart from the draft there or are too long; `images` counts pictures sent
+ * through this bridge that Pi dropped.
+ */
+export interface ReturnedMessages { token: string; text?: string; images?: number }
+/** The receipt for a Stop that left messages behind, on the dashboard and the web. */
+export const returnedText = ({ images }: { images?: number }): string => `Stopped · Queued messages were not sent; they are in Pi's editor${images ? ` · ${images} ${images === 1 ? "picture was" : "pictures were"} dropped` : ""}`;
+/** The same as the bridge reports it to every reader, without the text, while Pi's editor still holds exactly that. */
+export interface ReturnedOffer { token: string; movable?: true; images?: number }
+export const RETURNED_UNKNOWN = "These messages are no longer known; check Pi's editor";
+export const RETURNED_CHANGED = "Pi's editor changed; the messages stay there";
+export const RETURNED_MOVED = "Already moved to another reply box";
+/** The bridge's own refusals of a `take-back`: this claim holds nothing. Any other failure leaves that open. */
+export const claimRefused = (reason: string): boolean => [RETURNED_UNKNOWN, RETURNED_CHANGED, RETURNED_MOVED].includes(reason);
+export interface TakenBack { accepted: true; text: string }
+export interface StopResult { accepted: true; returned?: ReturnedMessages }
+export const RETURNED_BYTES_MAX = 64 * 1024;
 export interface InteractionIdentity { piSessionId: string; instanceId: string }
-export type InteractionResult = { delivery: ForkDelivery } | ForkPreparation | SessionInteractionState | ConversationRead | Picture | SessionModels | InteractionIdentity | { accepted: true };
+export type InteractionResult = { delivery: ForkDelivery } | ForkPreparation | SessionInteractionState | ConversationRead | Picture | SessionModels | InteractionIdentity | StopResult | TakenBack | { accepted: true };
 export type InteractionResponse = Partial<InteractionTarget> & { managedId: string; version: 1; id: string } & ({ ok: true; result: InteractionResult } | { ok: false; error: string });
 const identifier = (value: unknown): value is string => typeof value === "string" && /^[a-zA-Z0-9_-]{1,128}$/.test(value);
 /**
@@ -195,6 +222,7 @@ export function parseInteractionRequest(value: unknown): InteractionRequest | un
     || value.kind === "picture" && validPictureRef(value.entryId, value.index)
     || value.kind === "check-fork" && validForkSelection(value)
     || value.kind === "prepare-fork" && validForkSelection(value) && isForkUuid(value.submissionId) && isForkUuid(value.childId)
+    || value.kind === "take-back" && isForkUuid(value.token) && isForkUuid(value.claim)
     || value.kind === "publish-fork" && isForkUuid(value.handle)
     || value.kind === "deliver-fork" && isForkUuid(value.token) && validForkText(value.text) && value.images === undefined
     || value.kind === "set-model" && modelId(value.provider) && modelId(value.model) && (value.thinking === undefined || (THINKING_LEVELS as readonly unknown[]).includes(value.thinking))
@@ -296,6 +324,8 @@ function validResult(request: InteractionRequest, value: unknown): value is Inte
     && (value.imageInput === undefined || value.imageInput === true)
     && (value.lastMessage === undefined || typeof value.lastMessage === "string" && [...value.lastMessage].length <= LAST_MESSAGE_CHARS + 1)
     && (value.lastPrompt === undefined || typeof value.lastPrompt === "string" && [...value.lastPrompt].length <= PROMPT_LABEL_CHARS + 1)
+    && (value.returned === undefined || isObject(value.returned) && isForkUuid(value.returned.token) && (value.returned.movable === undefined || value.returned.movable === true)
+      && (value.returned.images === undefined || Number.isInteger(value.returned.images) && Number(value.returned.images) > 0))
     && (value.skills === undefined || Array.isArray(value.skills) && value.skills.length <= SKILL_LIST_MAX && value.skills.every(isSessionSkill));
   if (kind === "read") return typeof value.branchId === "string" && typeof value.revision === "string"
     && (value.before === undefined || typeof value.before === "string") && Array.isArray(value.items) && value.items.length <= 20
@@ -321,6 +351,10 @@ function validResult(request: InteractionRequest, value: unknown): value is Inte
     && typeof value.file === "string" && value.file.length < 4096 && !value.file.includes("\0") && isAbsolute(value.file) && value.file.endsWith(`_${value.piSessionId}.jsonl`)
     && typeof value.device === "string" && /^\d{1,20}$/.test(value.device) && typeof value.inode === "string" && /^\d{1,20}$/.test(value.inode)
     && typeof value.boundary === "string" && /^\d{1,10}:[a-f0-9]{64}$/.test(value.boundary);
+  if (kind === "take-back") return value.accepted === true && typeof value.text === "string";
+  if (kind === "stop" && value.returned !== undefined) return value.accepted === true && isObject(value.returned) && isForkUuid(value.returned.token)
+    && (value.returned.text === undefined || typeof value.returned.text === "string" && Buffer.byteLength(value.returned.text) <= RETURNED_BYTES_MAX)
+    && (value.returned.images === undefined || Number.isInteger(value.returned.images) && Number(value.returned.images) > 0);
   if (kind === "identify") return identifier(value.piSessionId) && identifier(value.instanceId);
   return value.accepted === true;
 }

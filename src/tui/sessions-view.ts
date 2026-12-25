@@ -1,13 +1,13 @@
 import { historicalForks, historicalForkSource } from "../core/registry.js";
 import { handoffEvidence } from "../core/row-lead.js";
 import { plainTerminalText } from "../core/terminal-text.js";
-import { glyphs } from "./glyphs.js";
+import { glyphs, plainMarks } from "./glyphs.js";
 import { sessionUndo, type RegistryChange, type SessionUndo, type UndoKind } from "../core/session-undo.js";
 import { createUsageView, handleUsageInput, renderUsageView } from "./usage-view.js";
 import { mergeUsageSnapshots } from "../core/usage.js";
 import { ConversationReader, renderConversationPane, SelectedInteractionObserver } from "./conversation.js";
 import { conversationToken } from "../core/conversation.js";
-import { answerUnavailableReason, DELIVERY_UNCONFIRMED, INTERACTION_TIMEOUT_MS, sameInteractionTarget, type InteractionTarget, type MessageDelivery, type SessionSkill } from "../core/session-interaction.js";
+import { answerUnavailableReason, DELIVERY_UNCONFIRMED, INTERACTION_TIMEOUT_MS, piCommand, returnedText, sameInteractionTarget, type InteractionTarget, type MessageDelivery, type SessionSkill, type StopResult } from "../core/session-interaction.js";
 import { nextSkill, skillMatches, toSkillCommand, workflowSkillSteps } from "../core/skill-reply.js";
 import { collapsedQuestion, createQuestionDialog, handleQuestionInput, renderQuestionPanel, type QuestionDialog } from "./question-dialog.js";
 import { Key, matchesKey, truncateToWidth, visibleWidth, type Component } from "@earendil-works/pi-tui";
@@ -40,7 +40,8 @@ import { noColor, quietTheme, stripAnsi, styleToken, type SessionsTheme } from "
 import type { PickerItem } from "./two-column-picker.js";
 import type { FollowSidePaneResult } from "../app/side-pane.js";
 import type { CollapsibleSection, SessionsViewState } from "./dialog.js";
-import { errorMessage } from "../core/atomic-json.js";
+import { errorMessage, isObject } from "../core/atomic-json.js";
+import { compactionText } from "../core/heartbeat.js";
 import { isPromise, type CloseSidePaneResult, type DialogContext, type ResizeSidePaneResult, type SessionDialog, type SessionsViewActions, type SidePaneResult, type SidePaneViewState } from "./dialog.js";
 
 type EvidenceTarget = { managedId: string; evidenceToken: string };
@@ -127,7 +128,9 @@ export class SessionsView implements Component {
   private replyEditor: ReplyDraft | undefined;
   /** Unsent message edits by original session, apart from replies: they outlive a restart of the original. */
   private messageForks = new Map<string, MessageForkDraft>();
-  private deliveryResults = new Map<string, { target: InteractionTarget; state: "submitting" | "accepted" | "rejected" | "unknown"; text: string; status: RuntimeSession["status"]; emphasis?: boolean; settle?: ReturnType<typeof setTimeout> }>();
+  private deliveryResults = new Map<string, { target: InteractionTarget; state: "submitting" | "accepted" | "rejected" | "unknown"; text: string; status: RuntimeSession["status"]; emphasis?: boolean; settle?: ReturnType<typeof setTimeout>;
+    /** An accepted Compact or Reload whose end is still to come; `since` is the compaction the session reported before it. */
+    awaits?: { command: "compact" | "reload"; since?: number; seen?: true; told?: string } }>();
   private shownEvidence?: { token: string; destinationVisible: boolean };
   private cardPanel: { target: PanelTarget; panel: RenderCardPanel; handleInput: (data: string) => void } | undefined;
   private panelViewport: PanelViewport = { pageSize: 1, maxOffset: 0 };
@@ -653,6 +656,7 @@ export class SessionsView implements Component {
       deliveryEmphasis: new Set([...this.deliveryResults].flatMap(([id, result]) => result.emphasis ? [id] : [])),
       selectedQuestion: this.interaction.state?.questionProtocol && sameInteractionTarget(this.interaction.target, selected && this.actions.interactionTarget?.(selected)) ? questionSummary(this.interaction.state.pending[0]?.params.questions[0]) : undefined,
       selectedMessageExpanded: selected?.id === this.messageExpandedSessionId,
+      selectedPrompt: sameInteractionTarget(this.interaction.target, selected && this.actions.interactionTarget?.(selected)) ? this.interaction.state?.lastPrompt : undefined,
       selectedMessage: sameInteractionTarget(this.interaction.target, selected && this.actions.interactionTarget?.(selected)) ? this.interaction.state?.lastMessage : undefined,
       height: fleetHeight,
       listScrollTop: this.listScrollTop,
@@ -1418,7 +1422,7 @@ export class SessionsView implements Component {
         case "changes": void this.openChanges(command.targetSessionId); return;
         case "copy-path": this.copyHandoffPath(command.targetSessionId); return;
         case "stop-turn": this.writeBound(command, "Stop requested", target => this.actions.stopTurn!(target)); return;
-        case "compact": this.writeBound(command, "Compact", target => this.actions.sendMessage!(target, "/compact", "send")); return;
+        case "compact": this.writeBound(command, "Compact", target => this.actions.sendMessage!(target, "/compact", "send"), "compact"); return;
         case "focus-follow": this.focusFollow(command.targetSessionId!); return;
         case "open": this.attachSelected(); return;
         case "restart": this.restartSelected(); return;
@@ -1648,19 +1652,55 @@ export class SessionsView implements Component {
     for (const [id, result] of this.deliveryResults) {
       const session = sessions.find(row => row.id === id);
       const target = session && this.actions.interactionTarget?.(session);
+      if (session && result.state !== "submitting" && result.awaits && this.followCommand(result, session, target)) continue;
       if (!session || !sameInteractionTarget(result.target, target) || (result.state === "accepted" && session.status === "running" && result.status !== "running")) this.deliveryResults.delete(id);
       else result.status = session.status;
     }
   }
 
-  /** All card writers (including reply/answer panels) share the same exact-target receipt. */
-  async writeInteraction(target: InteractionTarget, what: string, write: () => unknown): Promise<unknown> {
+  /**
+   * Moves an accepted Compact or Reload to its real end, only on what the session reports: a bridge that reports
+   * nothing keeps the plain Accepted. True while the receipt stands.
+   */
+  private followCommand(result: NonNullable<ReturnType<typeof this.deliveryResults.get>>, session: RuntimeSession, target: InteractionTarget | undefined): boolean {
+    const { command, since, seen } = result.awaits!;
+    if (command === "reload") {
+      if (session.piSessionId !== result.target.piSessionId || sameInteractionTarget(result.target, target)) return false;
+      result.status = session.status;
+      const gone = session.statusEvidence?.reason === "tmux-missing" || session.statusEvidence?.reason === "pi-exited";
+      if (!target) { result.state = "accepted"; result.text = gone ? `Reload not confirmed ${glyphs.pendingStep} Pi ended` : `Reloading${glyphs.ellipsis}`; return true; }
+      Object.assign(result, { target, awaits: undefined, text: `${glyphs.ready} Reloaded` });
+      return true;
+    }
+    if (!sameInteractionTarget(result.target, target)) return false;
+    const compaction = session.activity?.compaction;
+    if (!compaction || compaction.at === since) {
+      // Not started yet as far as Hub knows; a bridge that never reports it keeps the plain receipt's rules.
+      if (!seen) return session.status !== "running";
+      Object.assign(result, { awaits: undefined, text: `Compaction not confirmed ${glyphs.pendingStep} Check Pi` });
+      return true;
+    }
+    result.awaits!.seen = true;
+    result.status = session.status;
+    const text = compactionText(compaction);
+    // Once per change: a refused reply's reason stays until the compaction ends. Pi's own error text is never translated.
+    if (result.awaits!.told !== text) Object.assign(result, { state: "accepted", text: `${compaction.phase === "done" ? `${glyphs.ready} ` : ""}${compaction.phase === "failed" ? text : plainMarks(text)}` });
+    result.awaits!.told = text;
+    if (compaction.phase !== "running") result.awaits = undefined;
+    return true;
+  }
+
+  /** All card writers (including reply/answer panels) share the same exact-target receipt. `command`: Pi's own command this sends. */
+  async writeInteraction(target: InteractionTarget, what: string, write: () => unknown, command?: "compact" | "reload"): Promise<unknown> {
     this.reconcileDeliveryResults();
     if (this.deliveryResults.get(target.managedId)?.state === "submitting") throw new Error("write is submitting");
     const session = this.controller.snapshot().sessions.find(row => row.id === target.managedId);
     if (!session || !sameInteractionTarget(target, this.actions.interactionTarget?.(session))) throw new Error("write target changed");
-    clearTimeout(this.deliveryResults.get(target.managedId)?.settle);
-    const result: NonNullable<ReturnType<typeof this.deliveryResults.get>> = { target, state: "submitting", text: `Submitting${glyphs.ellipsis}`, status: session.status };
+    const previous = this.deliveryResults.get(target.managedId);
+    clearTimeout(previous?.settle);
+    const result: NonNullable<ReturnType<typeof this.deliveryResults.get>> = { target, state: "submitting", text: `Submitting${glyphs.ellipsis}`, status: session.status,
+      // A reply sent meanwhile does not end the watch on a Compact or Reload.
+      ...(command ? { awaits: { command, since: session.activity?.compaction?.at } } : previous?.awaits ? { awaits: previous.awaits } : {}) };
     this.deliveryResults.set(target.managedId, result);
     this.actions.requestRender?.();
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -1670,7 +1710,8 @@ export class SessionsView implements Component {
         timer = setTimeout(() => reject(new Error(DELIVERY_UNCONFIRMED)), INTERACTION_TIMEOUT_MS);
       })]);
       result.state = "accepted";
-      result.text = `${glyphs.ready} Sent ${glyphs.pendingStep} Accepted ${glyphs.pendingStep} ${what}`;
+      const returned = isObject(value) ? (value as Partial<StopResult>).returned : undefined;
+      result.text = returned ? `${glyphs.ready} ${plainMarks(returnedText(returned))}` : `${glyphs.ready} Sent ${glyphs.pendingStep} Accepted ${glyphs.pendingStep} ${what}`;
       if (!noColor() && process.env.PI_AGENT_HUB_REDUCED_MOTION !== "1") {
         result.emphasis = true;
         result.settle = setTimeout(() => {
@@ -1680,6 +1721,7 @@ export class SessionsView implements Component {
         result.settle.unref?.();
       }
     } catch (error) {
+      if (command) result.awaits = undefined;
       const reason = errorMessage(error);
       const unknown = reason === DELIVERY_UNCONFIRMED || /timeout|timed out/i.test(reason);
       result.state = unknown ? "unknown" : "rejected";
@@ -1919,11 +1961,11 @@ export class SessionsView implements Component {
    * A one-shot card write to a fresh catalog command's session, behind its guard and the shared exact-target receipt.
    * `writeInteraction` then refuses the write if that session's bridge identity changed.
    */
-  private writeBound(command: DashboardCommand | undefined, what: string, write: (target: InteractionTarget) => unknown): void {
+  private writeBound(command: DashboardCommand | undefined, what: string, write: (target: InteractionTarget) => unknown, awaits?: "compact" | "reload"): void {
     const session = command?.targetSessionId ? this.controller.snapshot().sessions.find(row => row.id === command.targetSessionId) : undefined;
     const target = session && this.actions.interactionTarget?.(session);
     if (!target || !command?.enabled) { this.flashMessage(command?.disabledReason ?? "session is no longer available", REFUSAL_TTL_MS, true); return; }
-    void this.writeInteraction(target, what, () => write(target))
+    void this.writeInteraction(target, what, () => write(target), awaits)
       .catch(() => this.reconcileCardPanel())
       .finally(() => this.actions.requestRender?.());
   }
@@ -1939,7 +1981,7 @@ export class SessionsView implements Component {
       if (!command?.enabled) throw new Error(command?.disabledReason ?? "reply target is no longer available");
       if (busyRace) throw new Error("Pi started working; choose Steer now or Queue for later");
       return this.actions.sendMessage!(draft.target, text, draft.delivery);
-    }).then(() => {
+    }, piCommand(text)).then(() => {
       draft.input = createTextInput();
       draft.pick = undefined;
       draft.delivery = "send";

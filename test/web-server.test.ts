@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { request, type IncomingMessage } from "node:http";
 import { connect, type AddressInfo } from "node:net";
@@ -11,7 +11,7 @@ import { join } from "node:path";
 import { createWebServer, expectedOrigin, type WebServerDeps } from "../src/web/server.js";
 import { buildDashboardCommands } from "../src/tui/dashboard-commands.js";
 import type { ConversationItem } from "../src/core/conversation.js";
-import { DELIVERY_UNCONFIRMED, type SessionInteractionState } from "../src/core/session-interaction.js";
+import { DELIVERY_UNCONFIRMED, type ReturnedMessages, type SessionInteractionState } from "../src/core/session-interaction.js";
 import type { ManagedSession, RuntimeSession } from "../src/core/types.js";
 import type { RegistryChange, SessionUndo } from "../src/core/session-undo.js";
 import type { UsageData } from "../src/core/usage.js";
@@ -49,6 +49,7 @@ interface Harness {
   /** The items every conversation read returns, instead of the defaults. */
   items?: ConversationItem[];
   undone: SessionUndo[];
+  returned?: ReturnedMessages;
   /** A start waits for this before it answers. */
   starting?: Promise<void>;
   publish(): void;
@@ -88,7 +89,8 @@ async function withServer(fn: (h: Harness) => Promise<void>, sessions: RuntimeSe
     async open(id, expected) { h.calls.push(`open:${id}:${expected.piSessionId}`); },
     get shortcuts() { return h.shortcuts ?? [{ key: "c", send: "/skill:commit", label: "Commit" }]; },
     async runShortcut(target, key, send) { h.calls.push(`shortcut:${target.instanceId}:${key}:${send}`); if (h.fail) throw h.fail; },
-    async stop(target) { h.calls.push(`stop:${target.instanceId}`); if (h.fail) throw h.fail; },
+    async stop(target) { h.calls.push(`stop:${target.instanceId}`); if (h.fail) throw h.fail; return { accepted: true, ...(h.returned ? { returned: h.returned } : {}) }; },
+    async takeBack(target, token, claim) { h.calls.push(`take-back:${target.instanceId}:${token}:${claim}`); if (h.fail) throw h.fail; return { accepted: true, text: "later" }; },
     async loadModels(target) {
       h.calls.push(`models:${target.instanceId}`);
       return { current: { provider: "anthropic", id: "opus" }, thinking: "high", models: Array.from({ length: 60 }, (_, index) => ({ provider: "anthropic", id: index ? `m${index}` : "opus", levels: ["off", "high"] })) };
@@ -583,6 +585,29 @@ test("stop reaches only the conversation the page displayed", async () => {
     assert.deepEqual(h.calls, []);
     assert.equal((await h.post("/api/sessions/ask/stop", TARGET)).status, 200);
     assert.deepEqual(h.calls, ["stop:inst-1", "touch:ask"]);
+    // Messages Pi kept back come with their words; taking them back names that Stop.
+    h.returned = { token: randomUUID(), text: "later", images: 2 };
+    assert.deepEqual(await (await h.post("/api/sessions/ask/stop", TARGET)).json(), { status: "accepted",
+      returned: { ...h.returned, note: "Stopped · Queued messages were not sent; they are in Pi's editor · 2 pictures were dropped" } });
+    h.calls.length = 0;
+    assert.equal((await h.post("/api/sessions/ask/take-back", { ...TARGET, token: "x" })).status, 400);
+    assert.equal((await h.post("/api/sessions/ask/take-back", { ...TARGET, instanceId: "old", token: h.returned.token })).status, 409);
+    assert.deepEqual(h.calls, []);
+    assert.equal((await h.post("/api/sessions/ask/take-back", { ...TARGET, token: h.returned.token })).status, 400, "no claim");
+    const claim = randomUUID();
+    assert.deepEqual(await (await h.post("/api/sessions/ask/take-back", { ...TARGET, token: h.returned.token, claim })).json(), { status: "accepted", text: "later" });
+    assert.deepEqual(h.calls, [`take-back:inst-1:${h.returned.token}:${claim}`, "touch:ask"]);
+    // Only the bridge's own refusal ends a claim.
+    h.fail = new Error("Pi's editor changed; the messages stay there");
+    assert.equal((await (await h.post("/api/sessions/ask/take-back", { ...TARGET, token: h.returned.token, claim })).json() as any).claimRefused, true);
+    h.fail = new Error("Session interaction unavailable");
+    assert.equal("claimRefused" in (await (await h.post("/api/sessions/ask/take-back", { ...TARGET, token: h.returned.token, claim })).json() as any), false);
+    h.fail = undefined;
+    assert.equal("claimRefused" in (await (await h.post("/api/sessions/ask/take-back", { ...TARGET, instanceId: "old", token: h.returned.token, claim })).json() as any), false);
+    // Every reader sees the offer, without the text.
+    h.state = { ...STATE, returned: { token: h.returned.token, movable: true } };
+    const { interaction } = await (await fetch(`${h.base}/api/sessions/ask`)).json() as any;
+    assert.deepEqual(interaction.returned, { token: h.returned.token, movable: true, note: "Stopped · Queued messages were not sent; they are in Pi's editor" });
   });
 });
 

@@ -268,7 +268,7 @@ const actionSpecs: ActionSpec[] = [
   { name: "later", label: `Later${glyphs.ellipsis}`, hint: "defer this request for 30 minutes, 2 hours or until tomorrow at 9 AM; it stays unread", keys: [], available: laterAvailability },
   { name: "wake", label: "Wake", hint: "show the deferred request again now", keys: [], available: wakeAvailability },
   // No direct keys, since reserving one would break existing configured shortcuts that use it.
-  { name: "stop-turn", label: "Stop turn", hint: "interrupt the agent's turn; Pi stays open", keys: [], bridgeBound: true, available: stopTurnAvailability },
+  { name: "stop-turn", label: "Stop turn", hint: "interrupt the agent's turn; Pi stays open, queued messages go to its editor", keys: [], bridgeBound: true, available: stopTurnAvailability },
   { name: "compact", label: "Compact", hint: "summarize the conversation to free context", keys: [], bridgeBound: true, available: compactAvailability },
 ];
 

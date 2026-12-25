@@ -762,6 +762,55 @@ test("the card's NOW shows the live call and RECENT the three newest finished on
   assert.equal(field(idle, "RECENT").length, 3, idle.join("\n"));
 });
 
+test("the card shows your last prompt as YOU between GOAL and the work, only in spare rows, and never as a repeat", () => {
+  const goalMission = { ...mission, context: { version: 1 as const, updatedAt: NOW, progress: { goal: "Ship the pane", updatedAt: NOW } } };
+  const long = "Move the detail pane beside the roster and keep the list as it is. ".repeat(4).trim();
+  const card = (input: Partial<BuildRenderModelInput> = {}, row: RuntimeSession = goalMission) => cardText(render([row, critic, ...panelFleet], { width: 130, height: 60, selectedId: "mission", selectedPrompt: long, ...input }));
+  const at = (lines: string[], label: string) => lines.findIndex((line) => new RegExp(`^ *${label}\\b`).test(line));
+  const full = card();
+  assert.ok(at(full, "GOAL") >= 0 && at(full, "YOU") > at(full, "GOAL") && at(full, "NOW") > at(full, "YOU"), full.join("\n"));
+  assert.equal(field(full, "YOU").length, 2, full.join("\n"));
+  assert.match(field(full, "YOU")[1]!, /…$/);
+  for (const width of [130, 200, 260]) assert.ok(at(card({ width }), "YOU") >= 0, `${width}`);
+  // A repeat of the goal, the title or a request, apart from case, spacing and closing marks, is left out.
+  for (const selectedPrompt of ["ship  the pane.", `${mission.title.toUpperCase()}!`]) assert.equal(at(card({ selectedPrompt }), "YOU"), -1, selectedPrompt);
+  const asking = { ...goalMission, status: "waiting" as const, context: { ...goalMission.context, attention: { kind: "question" as const, requestId: "q", text: "Seven rows?" } } };
+  assert.equal(at(card({ selectedPrompt: "Seven rows?" }, asking), "YOU"), -1);
+  const asked = card({}, asking);
+  assert.ok(at(asked, "YOU") > asked.findIndex((line) => line.includes("Seven rows?")), asked.join("\n"));
+  // Never at the cost of another row: whatever a window shows without it stays.
+  const said = "Each agent reports here. ".repeat(30);
+  for (const width of [80, 130, 200, 260]) for (let height = 12; height <= 60; height += 3) for (const row of [goalMission, asking]) {
+    const input = { width, height, selectedMessage: said };
+    const without = card({ ...input, selectedPrompt: undefined }, row).filter((line) => line.trim() && !/^ *(?:\d|RECENT)/.test(line));
+    const shown = card(input, row);
+    if (width < 200) for (const line of without) assert.ok(shown.includes(line) || /edit|read|bash/.test(line), `${width}x${height}: ${line}\n${shown.join("\n")}`);
+  }
+  assert.equal(at(card({ cardPanel: replyPanel }), "YOU"), -1, "a reply is open");
+  const unheard = { ...mission, id: "unheard", status: "idle" as const, workflow: undefined, lens: undefined, activity: undefined, context: undefined };
+  assert.match(card({ selectedId: "unheard" }, unheard).join("\n"), /nothing reported yet[\s\S]*YOU/, "the prompt never replaces the quiet line");
+  // Beside the list with few rows: without finished calls, the card with the prompt is the card without it plus the prompt.
+  for (let width = 100; width <= 150; width += 5) for (let height = 8; height <= 30; height += 1) for (const row of [goalMission, asking]) {
+    const quiet = { ...row, activity: { current: row.activity!.current } };
+    for (const selectedMessage of [said, "Short.", undefined]) {
+      const input = { width, height, selectedMessage };
+      const without = card({ ...input, selectedPrompt: undefined }, quiet);
+      const shown = card(input, quiet);
+      const start = at(shown, "YOU");
+      assert.deepEqual(start < 0 ? shown : [...shown.slice(0, start), ...shown.slice(start + 2)], without, `${width}x${height}`);
+    }
+    assert.equal(at(card({ width, height, cardPanel: replyPanel }, quiet), "YOU"), -1);
+  }
+});
+
+test("a running compaction takes the row and NOW, and nothing says it once it ends", () => {
+  const compacting = (phase: "running" | "done") => ({ ...mission, workflow: undefined, lens: undefined, activity: { compaction: { phase, at: NOW } } });
+  const live = render([compacting("running"), ...panelFleet], { width: 130, height: 60, selectedId: "mission" });
+  assert.match(cardText(live).join("\n"), /NOW +Compacting…/);
+  assert.match(rosterPlain(live).join("\n"), /DOING +Compacting…/);
+  assert.doesNotMatch(render([compacting("done"), ...panelFleet], { width: 130, height: 60, selectedId: "mission" }).lines.join("\n"), /Compact/);
+});
+
 test("a resting card puts RECENT after SAID, and RECENT never takes a row from SAID, with Details open or closed", () => {
   const resting = { ...mission, status: "idle" as const, activity: { recent: mission.activity!.recent } };
   for (const details of [false, true]) {

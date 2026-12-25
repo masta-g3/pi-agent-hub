@@ -1,7 +1,7 @@
 // Web app for pi-agent-hub. Producer text only ever reaches the page through text nodes.
 import { acceptPage, clearTranscript, newTranscript, shownItems } from "/transcript.js";
 import { editRefusal, settleSent, storedEdit } from "/chat.js";
-import { editablePrompt, promptLabel, splitPrompt } from "/prompt.js";
+import { editablePrompt, promptLabel, repeatsText, splitPrompt } from "/prompt.js";
 import { diffNodes, renderMarkdown } from "/markdown.js";
 import { skillMatches, toSkillCommand } from "/skill-reply.js";
 // The dashboard's glyph tables: the page always draws the Nerd Font set, from its bundled font.
@@ -60,7 +60,7 @@ const ROLE_LABELS = { user: "You", assistant: "Agent", question: "Question", ans
 const QUIET_ROLES = new Set(["user", "assistant"]);
 // Pi's own commands the reply box can run; the bridge performs them while Pi is idle.
 const PI_COMMANDS = [{ name: "compact", description: "Summarize the conversation to free context; text after it guides the summary" }, { name: "reload", description: "Reload extensions, skills, prompts and themes" }];
-const SENT_LABELS = { sending: "Sending…", unknown: "Delivery unknown" };
+const SENT_LABELS = { sending: "Sending…", unknown: "Delivery unknown", returned: "Not sent · in Pi's editor" };
 
 const state = {
   snapshot: undefined,
@@ -90,7 +90,8 @@ const state = {
   edits: new Map(),            // "id:piSessionId" -> the earlier message edited for a new session (see "edit an earlier message"); changed ones mirrored to sessionStorage
   edit: undefined,             // the edit in the reply box's place: { key, id, place } where place is the reading position to return to; page memory
   expect: undefined,           // { id, piSessionId } of an opened fork: every read in this view is tied to that conversation
-  receipts: new Map(),         // session id -> { kind, text }
+  receipts: new Map(),         // session id -> { kind, text, undo?, returned?, at? }
+  awaits: new Map(),           // session id -> an accepted Compact or Reload whose end is still to come (`settleAwaits()`); page memory
   pending: new Set(),          // session ids with a write in flight
   listY: 0,                    // list scroll position, restored on return
   sheet: undefined,            // the open card sheet: { id, shown? }
@@ -406,12 +407,15 @@ function connect() {
     let readDetail = Boolean(wasStale && route());
     if (selected) {
       const current = rows().find((row) => row.id === selected.id);
-      if (!current || current.piSessionId !== selected.piSessionId || current.instanceId !== selected.instanceId) {
+      // A reload this page asked for replaces the bridge of the same conversation: the reader stays.
+      if (!current || current.piSessionId !== selected.piSessionId || (current.instanceId !== selected.instanceId && !reloading(current))) {
         // Left on every snapshot, so a row that goes and comes back while hidden still leaves its preview.
         history.replaceState(null, "", "#/");
         reset = true;
       } else if (paneBinding(current) !== paneBinding(selected)) readDetail = true;
     }
+    // After the check above, which asks whether a reload is still awaited.
+    if (settleAwaits() && route()) readDetail = true;
     void closeSpentNotifications();
     // Checked on every snapshot, so a held request that goes and comes back while hidden still lets go.
     paneRequest();
@@ -467,6 +471,8 @@ async function closeSpentNotifications() {
 function watchConnection() {
   const stale = Date.now() - state.lastEventAt > STALE_MS;
   if (stale !== state.stale || stale) { state.stale = stale; render(); }
+  // A reload that never came back brings no snapshot of its own.
+  else if (settleAwaits() && !document.hidden) render();
   // Reopen a silent stream, at most once per stale interval.
   if (stale && Date.now() - connectedAt > STALE_MS) connect();
 }
@@ -702,6 +708,7 @@ function applyDetail(id, data, preview = false) {
     state.chat = { id, piSessionId, openNotes: new Set(), moreLines: new Map(), openFrom: new Map(), tiles: new Map(), opening: true, ...newTranscript() };
     state.sent = [];
   }
+  if (!data.parent) noteReturned(data.session, data.interaction);
   if (!data.conversation) return;
   const chat = state.chat;
   if (data.conversation.unchanged) {
@@ -817,7 +824,7 @@ function receiptOf({ kind, data, status }, what) {
  * Every write shows a receipt and is sent once. Returns the receipt kind. `what` names the change on an accepted
  * receipt; `onAccepted(data)` gets the accepted answer (an undo token, a fork's id and note) and may return the receipt.
  */
-async function write(session, action, body, what, { onAccepted, timeout, type, gone = false, advance = false, spend } = {}) {
+async function write(session, action, body, what, { onAccepted, onRejected, timeout, type, gone = false, advance = false, spend } = {}) {
   if (state.pending.has(session.id) || state.stale) return undefined;
   // Act and advance: where the reader is and the requests after this one, read before the write.
   const origin = advance ? advanceFrom(session.id) : undefined;
@@ -825,13 +832,19 @@ async function write(session, action, body, what, { onAccepted, timeout, type, g
   // A read that began before this write cannot show its effect.
   detailToken += 1;
   state.receipts.set(session.id, { kind: "submitting", text: "Submitting…" });
+  // Watched from before the send: a reload can replace the bridge before its answer arrives.
+  const awaited = action === "reply" && body.delivery === "send" && awaitedCommand(session.id, body.text);
+  if (awaited) state.awaits.set(session.id, awaited);
   render();
   const answer = await post(`/api/sessions/${session.id}/${action}`, body, { timeout, type });
+  if (answer.kind === "rejected") onRejected?.(answer.data);
   const receipt = (answer.kind === "accepted" && onAccepted?.(answer.data)) || receiptOf(answer, what);
   state.pending.delete(session.id);
   state.receipts.set(session.id, receipt);
   // Named, so the spoken line says what it is and never repeats the receipt's own text word for word.
   announce(`Receipt: ${receipt.text}`);
+  if (awaited && receipt.kind !== "accepted") state.awaits.delete(session.id);
+  else if (awaited) { awaited.accepted = true; settleAwaits(); }
   // An answered or marked-read request is spent here until the snapshot drops it, so nothing advances back to it.
   if (receipt.kind === "accepted" && spend) state.spent.add(`${session.id}:${spend}`);
   render();
@@ -842,6 +855,133 @@ async function write(session, action, body, what, { onAccepted, timeout, type, g
   // After the caller's own work on the accepted answer (a cleared draft or form), which runs before this timer.
   if (origin && receipt.kind === "accepted") setTimeout(() => advanceAfter(origin));
   return receipt.kind;
+}
+
+// ---- what a write led to: Compact, Reload and Stop ----
+
+/** A reload whose new bridge has not answered by now is not confirmed. */
+const RELOAD_WAIT_MS = 30_000;
+
+/** What to watch after Pi's own `/compact` or `/reload` is sent, as the row was before it; undefined for any other text. */
+function awaitedCommand(id, text) {
+  const command = /^\/(compact|reload)(?:\s|$)/u.exec(text.trim())?.[1];
+  const row = command && rows().find((session) => session.id === id);
+  return row && { command, piSessionId: row.piSessionId, instanceId: row.instanceId, since: row.compaction?.at, until: Date.now() + RELOAD_WAIT_MS };
+}
+/** This page asked this conversation to reload and its new bridge has not answered yet. */
+const reloading = (session) => { const awaited = state.awaits.get(session.id); return awaited?.command === "reload" && awaited.piSessionId === session.piSessionId; };
+
+/**
+ * Move each accepted Compact or Reload to its real end, only on what the snapshot reports: a session that reports
+ * nothing (an older extension) keeps its plain receipt. Returns whether a receipt changed.
+ */
+function settleAwaits() {
+  let changed = false;
+  const tell = (id, kind, text) => {
+    // Once per change: a refused reply's reason stays until the next one.
+    if (state.awaits.get(id).told === text) return;
+    state.awaits.get(id).told = text;
+    state.receipts.set(id, { kind, text });
+    announce(`Receipt: ${text}`);
+    changed = true;
+  };
+  for (const [id, awaited] of state.awaits) {
+    if (!awaited.accepted || state.pending.has(id)) continue;
+    const row = rows().find((session) => session.id === id);
+    if (!row || row.piSessionId !== awaited.piSessionId) { state.awaits.delete(id); continue; }
+    const same = row.instanceId === awaited.instanceId;
+    if (awaited.command === "reload") {
+      if (row.instanceId && !same) { tell(id, "accepted", `Reloaded · ${clock()}`); state.awaits.delete(id); }
+      else if (Date.now() > awaited.until) { if (!same) tell(id, "unknown", "Reload not confirmed · Check Pi"); state.awaits.delete(id); }
+      else if (!same) tell(id, "accepted", "Reloading…");
+      continue;
+    }
+    const compaction = same && row.compaction?.at !== awaited.since ? row.compaction : undefined;
+    if (compaction) {
+      awaited.seen = true;
+      tell(id, compaction.phase === "failed" ? "rejected" : "accepted", compaction.text);
+      if (compaction.phase !== "running") state.awaits.delete(id);
+    } else if (awaited.seen || !same) {
+      if (awaited.seen) tell(id, "unknown", "Compaction not confirmed · Check Pi");
+      state.awaits.delete(id);
+    }
+  }
+  return changed;
+}
+
+/** Stop the turn. Pi moves its queued messages into its own editor: the receipt says so, and the next read offers them. */
+const stopTurn = (session) => write(session, "stop", target(session), "Stop requested", { onAccepted: ({ returned }) => {
+  if (!returned) return undefined;
+  // Replies shown as queued did not go out; without the text nothing says which.
+  const all = returned.text === undefined ? undefined : `\n\n${returned.text}\n\n`;
+  if (state.chat?.id === session.id) {
+    state.chat.returned = returned.token;
+    state.sent = state.sent.map((entry) => entry.delivery === "send" ? entry : { ...entry,
+      status: all?.includes(`\n\n${entry.text.replace(/\r\n?/gu, "\n").replace(/\t/gu, "    ")}\n\n`) ? "returned" : all ? entry.status : "unknown" });
+  }
+  return { kind: "accepted", text: returned.note, returned: true, at: readCount };
+} });
+
+/** This tab's claim on a Stop's messages, stored before it is sent, so a reload after a lost answer can ask again. */
+const CLAIM_STORE = "hub.claim:";
+const claims = new Map();
+function claimOf(key) {
+  if (!claims.has(key)) { const json = tabStore((store) => store.getItem(CLAIM_STORE + key)); if (json) claims.set(key, JSON.parse(json)); }
+  return claims.get(key);
+}
+function setClaim(key, claim) {
+  if (claim) claims.set(key, claim); else claims.delete(key);
+  tabStore((store) => claim ? store.setItem(CLAIM_STORE + key, JSON.stringify(claim)) : store.removeItem(CLAIM_STORE + key));
+}
+
+/**
+ * What the dock offers: first a claim whose answer was lost, since only this tab can still get that text, else what the
+ * last read says a Stop left in Pi's editor. The bridge stops offering messages once they are changed, sent or claimed.
+ */
+function returnedOffer(session, interaction) {
+  if (!interaction || state.pending.has(session.id)) return undefined;
+  const held = claimOf(draftKey(session));
+  return held ? { ...held, movable: true, note: "Queued messages left Pi's editor, but the answer was lost" } : interaction.returned;
+}
+/** Keep this page's reply bubbles true to a read: another page or the terminal can stop the turn, or use the messages. */
+function noteReturned(session, interaction) {
+  if (!interaction) return;
+  const token = interaction.returned?.token;
+  if (token && state.chat.returned !== token) {
+    state.chat.returned = token;
+    // Which of the queued replies went out is not known here.
+    state.sent = state.sent.map((entry) => entry.delivery !== "send" && entry.status === "accepted" ? { ...entry, status: "unknown" } : entry);
+  }
+  // No longer in Pi's editor: sent, edited or cleared there, or in another page's box.
+  if (!token && !claimOf(draftKey(session))) state.sent = state.sent.filter((entry) => entry.status !== "returned");
+}
+
+/** The offer in the receipt's place: it follows every read, so a reload or a second page has it too. */
+const offerLine = (session, offer, blocked) => h("div", { class: "receipt accepted" }, offer.note,
+  offer.movable && [" · ", h("button", { class: "link-btn undo-key", type: "button", disabled: blocked, onclick: () => takeBack(session, offer) }, "Put in reply box")]);
+
+/**
+ * Move those messages from Pi's editor into the reply box. The bridge gives the text to one claim, once Pi's editor has
+ * let go of it, so it is never in two boxes; nothing is sent here. After a lost answer the same claim asks again.
+ */
+async function takeBack(session, { token, claim = crypto.randomUUID() }) {
+  const key = draftKey(session);
+  setClaim(key, { token, claim });
+  let text;
+  await write(session, "take-back", { ...target(session), token, claim }, undefined, { onAccepted: (data) => {
+    text = data.text;
+    // Saved before the claim is let go, so a reload at any moment finds the text in one of them.
+    setDraft(key, [text, draftOf(key)].filter((part) => part?.trim()).join("\n\n"));
+    flushDrafts();
+    setClaim(key);
+    if (state.chat?.id === session.id) state.sent = state.sent.filter((entry) => entry.status !== "returned");
+    return { kind: "accepted", text: "In the reply box · Nothing was sent" };
+  },
+  // Only the bridge's own refusal says this claim holds nothing; a refusal on the way there keeps it.
+  onRejected: (data) => { if (data.claimRefused) setClaim(key); } });
+  if (text === undefined || (viewKey() !== session.id && paneRequest()?.id !== session.id)) return;
+  const box = showComposer(session.id);
+  if (box?.dataset.draft === key) { box.value = draftOf(key); box.dispatchEvent(new Event("input")); box.focus(); }
 }
 
 /** Other sessions' requests: beside the title from 760, in the measured readout on a phone. */
@@ -1100,7 +1240,7 @@ function stepperNodes(stepper, form) {
  */
 const LINE_WORDS = {
   "request-ready": ["Ready", "request"], "request-question": ["Asks", "request"], "request-blocked": ["Blocked", "request"],
-  error: ["Error", "fault"], now: ["Working", "live"], stale: ["Stale"], doing: ["Doing"], sub: ["Helper"], said: ["Said"], task: ["Task"],
+  error: ["Error", "fault"], now: ["Working", "live"], compacting: ["Compacting", "live"], stale: ["Stale"], doing: ["Doing"], sub: ["Helper"], said: ["Said"], task: ["Task"],
 };
 /** Parents whose subagents are unfolded in the list: page memory, never stored. */
 const unfolded = new Set();
@@ -2364,7 +2504,7 @@ function composer(session, interaction, blocked, keys) {
     row.append(...busy
       ? [h("button", { class: "send", type: "button", disabled: blocked, title: "Deliver after the agent finishes", onclick: send("followUp") }, "Queue"),
          h("button", { class: "send", type: "button", disabled: blocked, title: `Deliver now, while it works (${MOD}Enter)`, onclick: send("steer") }, "Steer"),
-         h("button", { class: "send stop", type: "button", disabled: blocked, title: "Interrupt the agent", onclick: () => write(session, "stop", target(session), "Stop requested") }, "Stop")]
+         h("button", { class: "send stop", type: "button", disabled: blocked, title: "Interrupt the agent", onclick: () => stopTurn(session) }, "Stop")]
       : [h("button", { class: "send primary", type: "button", disabled: blocked, title: `Send (${MOD}Enter)`, onclick: send("send") }, "Send")]);
     offer();
     suggest();
@@ -2718,6 +2858,7 @@ function turnSummary(run, before, after, partial) {
  * Between calls it names the last finished one after `Last`, so a finished call never reads as live.
  */
 function activityLine(work, fallbackTools = 0) {
+  if (work.compacting) return h("span", { class: "activity", role: "status" }, h("span", { class: "dots", "aria-hidden": "true" }, h("i"), h("i"), h("i")), h("b", {}, "Compacting"));
   const calls = work.calls ?? fallbackTools;
   return h("span", { class: "activity", role: "status" },
     h("span", { class: "dots", "aria-hidden": "true" }, h("i"), h("i"), h("i")),
@@ -2974,8 +3115,12 @@ function turnItems(entry, hit) {
 /** Token counts as the dashboard's Usage view writes them: 840, 84k, 1.2M. */
 const tokenCount = (n) => n >= 1e6 ? `${+(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${Math.round(n / 1e3)}k` : String(n);
 
+/** The context reading: its percent, or, while Pi cannot size a compacted conversation, that alone. */
+const contextText = (use) => use.percent === undefined ? "after compaction" : `${use.percent}%`;
+const contextTitle = (use) => `Context window: ${use.tokens === undefined ? "" : `${use.afterCompaction ? "about " : ""}${tokenCount(use.tokens)} of `}${tokenCount(use.window)} tokens${use.afterCompaction ? ", after compaction" : ""}`;
+
 const stateTone = (session) => session.attention ? "request" : session.status;
-const stateWord = (session) => session.attention ? KIND_LABELS[session.attention.kind] : STATUS_WORDS[session.status] ?? session.status;
+const stateWord = (session) => session.attention ? KIND_LABELS[session.attention.kind] : session.work?.compacting ? "Compacting" : STATUS_WORDS[session.status] ?? session.status;
 /** The readout's state segment: the request's or the status's glyph, then the state word. */
 const stateSegment = (session, attrs) => h("span", { class: "ro-seg ro-state", ...attrs },
   h("span", { class: `ro-glyph is-${stateTone(session)}`, "aria-hidden": "true" }, session.attention ? KIND_GLYPHS[session.attention.kind] : STATUS_GLYPHS[session.status]), stateWord(session));
@@ -3023,8 +3168,8 @@ function syncReadout(root, session, card, key, writable, asking, others) {
       step.mode ? h("span", { class: "mode" }, step.name) : step.name, step.at && step.of && h("span", { class: "ro-pos" }, ` ${step.at}/${step.of}`)))],
     ["tasks", JSON.stringify([session.progress ?? null, Boolean(session.steps?.length)]), session.progress && (() => h("span", { class: "ro-seg ro-tasks", "data-fact": "tasks" },
       h("span", { class: "ro-cells" }, meter(session.progress.completed, session.progress.total)), h("span", { class: "count" }, taskCount(session.progress, session))))],
-    ["ctx", JSON.stringify(use ?? null), use && (() => h("span", { class: `ro-seg ro-ctx${high ? " warn" : ""}`, "data-fact": "context", title: `Context window: ${tokenCount(use.tokens)} of ${tokenCount(use.window)} tokens` },
-      h("span", { class: "ro-label" }, "CTX"), h("span", { class: "ro-ctx-cells" }, meter(use.percent, 100, high)), h("span", { class: "count" }, `${use.percent}%`)))],
+    ["ctx", JSON.stringify(use ?? null), use && (() => h("span", { class: `ro-seg ro-ctx${high ? " warn" : ""}`, "data-fact": "context", title: contextTitle(use) },
+      h("span", { class: "ro-label" }, "CTX"), use.percent !== undefined && h("span", { class: "ro-ctx-cells" }, meter(use.percent, 100, high)), h("span", { class: "count" }, contextText(use))))],
     ["chev", true, !pad.matches && summaryChevron],
   ]);
   fitReadout(root);
@@ -3070,7 +3215,8 @@ function backLink(parent) {
 const summaryChevron = () => h("span", { class: "ro-chev", "aria-hidden": "true" }, icon("down"));
 
 function renderDetail() {
-  const detail = state.detail;
+  // A snapshot can land after the address changed and before its `hashchange` runs: the detail held is then the last screen's.
+  const detail = state.detail?.id === viewKey() ? state.detail : undefined;
   // A subagent's view: read only, under its parent, which the band names.
   const parent = childRoute() ? detail?.data?.parent : undefined;
   // The list snapshot is fresher than the last detail fetch for everything it carries.
@@ -3181,7 +3327,7 @@ function renderDetail() {
     const partial = !before && Boolean(chat.before);
     const summary = live ? undefined : turnSummary(run, before, shown[end + 1], partial);
     const liveTools = toolCount(run);
-    const key = live ? JSON.stringify([run[0].id, time, opened, work.tool, work.last, work.calls, work.since, liveTools]) : JSON.stringify([summary, time, opened]);
+    const key = live ? JSON.stringify([run[0].id, time, opened, work.tool, work.last, work.calls, work.since, work.compacting, liveTools]) : JSON.stringify([summary, time, opened]);
     turns.push([`f:${run[0].id}`, key, () => turnLine({ chat, body, run, time, opened, summary, live: live && work, liveTools })]);
     liveLine ||= live;
     if (opened) {
@@ -3240,7 +3386,7 @@ function renderDetail() {
     ...turns,
     ...(chat ? state.sent : []).map((reply) => [`l:${reply.localId}`, reply.status, () => localTurn(reply)]),
     // A run with no note yet: the running line ends the transcript on its own.
-    ["activity", working && !liveLine && JSON.stringify([work.tool, work.last, work.calls, work.since]), working && !liveLine && (() => h("div", { class: "turn-line running" }, activityLine(work)))],
+    ["activity", working && !liveLine && JSON.stringify([work.tool, work.last, work.calls, work.since, work.compacting]), working && !liveLine && (() => h("div", { class: "turn-line running" }, activityLine(work)))],
     ["request", request ? request.tone : "", request && (() => h("section", { class: `block ${request.tone}` }))],
     ["unavailable", String(Boolean(parent && unavailable)), parent && unavailable && (() => h("p", { class: "notice" }, unavailable))],
     readState(detail.id),
@@ -3286,6 +3432,10 @@ function shortcutFace({ label, send }) {
 function syncSessionDock(dock, body, session, { chat, interaction, unavailable, open, blocked, passive, loading, handoff }) {
   const next = open && !handoff ? interaction?.nextSkill : undefined;
   const shortcuts = open ? interaction?.shortcuts ?? [] : [];
+  const offer = returnedOffer(session, interaction);
+  // The offer says what this receipt said; once it is gone the messages are no longer in Pi's editor.
+  const said = state.receipts.get(session.id);
+  if (interaction && said?.returned && (passive ? state.paneDetail : state.detail)?.data?.seq > said.at) state.receipts.delete(session.id);
   const receipt = state.receipts.get(session.id);
   // The composer is rebuilt only for another conversation or bridge; the draft is in state, so only focus needs restoring.
   const typing = document.activeElement?.matches?.(".dock textarea") ? document.activeElement : undefined;
@@ -3294,10 +3444,12 @@ function syncSessionDock(dock, body, session, { chat, interaction, unavailable, 
   sync(dock, [
     pillPart(chat),
     ["receipt", receiptKey(session.id), receipt && (() => receiptLine(session.id))],
+    ["offer", JSON.stringify([offer, blocked]), offer && (() => offerLine(session, offer, blocked))],
     // Act and advance: the request just handled, with its Undo, still bound to that session.
     ...(() => { const from = state.carried?.to === (passive ? "pane" : session.id) ? state.carried.from : undefined;
       return [["carried", JSON.stringify([from, from && receiptKey(from)]), from && state.receipts.has(from) && (() => receiptLine(from, true))]]; })(),
-    ["closed", `${open}:${unavailable}:${resumable(session)}:${blocked}`, !loading && !open && (() => resumable(session)
+    // A reload ends one bridge before the next answers: that pause is not a stopped session, so no Resume.
+    ["closed", `${open}:${unavailable}:${resumable(session)}:${blocked}:${reloading(session)}`, !loading && !open && (() => reloading(session) ? h("p", { class: "notice" }, "Pi is reloading…") : resumable(session)
       ? h("div", { class: "closed" }, h("p", { class: "notice grow" }, session.status === "error" ? "Session stopped with an error." : "Session is not running."),
           h("button", { class: "send primary", type: "button", disabled: blocked, onclick: () => write(session, "resume", { piSessionId: session.piSessionId }) }, "Resume"))
       // A starting session gets its bridge in a moment; nothing to do but wait.
@@ -4167,7 +4319,7 @@ function syncCard(root, host) {
   // A new tool, a heartbeat's age or a fold must not replace the focused Details key.
   const body = root.hubParts.get("body").el;
   sync(body, [
-    ["report", JSON.stringify([card, liveSection, live.steps, live.ticketId, live.subtitle, live.closure, live.orchestrator, memo.list, Boolean(parent), memo.older, request, thinking]),
+    ["report", JSON.stringify([card, liveSection, live.steps, live.ticketId, live.subtitle, live.closure, live.orchestrator, memo.list, Boolean(parent), memo.older, request, thinking, live.work?.compacting]),
       () => h("div", { class: "card-report" }, cardBody(live, card, memo, !parent && liveSection !== "archived" && (() => openSubs(detail.id)), detail.data.details, { request, thinking, quiet: !parent }))],
     ["changes", detail.id, !parent && (() => h("div", {},
       h("button", { class: "sub-key changes-key", type: "button", onclick: () => void openChanges(detail.id) }, "Changed files ›")))],
@@ -4220,7 +4372,7 @@ function cardBody(live, card, memo, showSubs, details, { request, thinking, quie
   const extra = preview ? preview.extra : fields;
   const run = preview && card.run;
   if (preview) {
-    if (live.contextUse) extra.push(field("Context", `${live.contextUse.percent}%`));
+    if (live.contextUse) extra.push(field("Context", contextText(live.contextUse)));
   } else if (card.goal) fields.push(field("Goal", card.goal));
   if (run) fields.push(previewTickets(run));
   else if (card.stepper) {
@@ -4235,7 +4387,7 @@ function cardBody(live, card, memo, showSubs, details, { request, thinking, quie
   // The live call shows beside DOING, as on the dashboard card: the label can stay the same for a whole step.
   const tools = live.orchestrator || request ? extra : fields;
   if (card.now) tools.push(field("Now", h("span", { class: "live" }, card.now)));
-  else if (thinking) tools.push(field("Now", "Thinking…"));
+  else if (thinking) tools.push(field("Now", live.work?.compacting ? "Compacting…" : "Thinking…"));
   // The three newest finished calls with their age, under Now and wherever it goes; the rest of the published list folds.
   const older = card.log.slice(RECENT_CALLS);
   if (card.log.length) tools.push(field("Recent", cardLog(card.log.slice(0, RECENT_CALLS)),
@@ -5215,10 +5367,6 @@ function ticketMark(ticket) {
   return ticket.stalled ? [nerd.stalled, "request", "Stalled"] : [nerd.running, "live"];
 }
 
-/** Two texts say the same thing: equal apart from spacing, letter case and closing punctuation. */
-const wordsOf = (text) => text.toLowerCase().replace(/\s+/gu, " ").trim().replace(/[\s.!?…:;,]+$/u, "");
-const sameWords = (a, b) => Boolean(a && b) && wordsOf(a) === wordsOf(b);
-
 function syncPreview(root, session, data, { passive = false, error } = {}) {
   // The same conversation and bridge whose request just left (an answer, Mark read): its text stays until the fresh read,
   // without the request's form, and every control waits for that read. Any other change shows nothing of the old read.
@@ -5284,10 +5432,10 @@ function syncPreview(root, session, data, { passive = false, error } = {}) {
   // Your latest prompt, unless it only repeats text this page already shows. Kept like the message through a failed poll.
   const prompt = data?.unavailable && session.canInteract ? body.hubPrompt : interaction?.lastPrompt;
   body.hubPrompt = prompt;
-  const showPrompt = prompt && ![outcome, card?.goal, card?.doing, headline, copy?.text, copy?.recommendation].some((text) => sameWords(text, prompt));
+  const showPrompt = prompt && !repeatsText(prompt, [session.title, outcome, card?.goal, card?.doing, headline, copy?.text, copy?.recommendation, ...(interaction?.pending ?? []).flatMap((request) => request.questions.map((question) => question.ask))]);
   const foldMessage = Boolean(isLive(session) || copy || asking);
   const memo = cardMemo(session.id);
-  const summaryKey = JSON.stringify([handoff, card, session.status, session.closure, session.steps, session.stepDone, session.contextUse, outcome, session.orchestrator, memo.list, memo.older, data?.details, headline, attention?.kind, asking, Boolean(showMessage), Boolean(showPrompt)]);
+  const summaryKey = JSON.stringify([handoff, card, session.status, session.closure, session.steps, session.stepDone, session.contextUse, session.work?.compacting, outcome, session.orchestrator, memo.list, memo.older, data?.details, headline, attention?.kind, asking, Boolean(showMessage), Boolean(showPrompt)]);
   if (body.hubPreview?.key !== summaryKey) {
     const preview = { extra: [], handoff };
     if (handoff && outcome) preview.extra.push(h("p", { class: "card-context" }, outcome));
@@ -5739,7 +5887,7 @@ function helpSheet() {
       [["V"], "Review diff or open site"],
       [[], "Changed files: in the summary, or All actions"],
       [["i"], "Session summary"],
-      [[], "Stop turn: Stop in the reply box, with the agent working and the box empty"],
+      [[], "Stop turn: Stop in the reply box, with the agent working and the box empty. Queued messages are not sent"],
       [[], "Rename and Compact: in the summary, or All actions"],
       [[], "Open a helper: Helpers below the title or in the summary, or its row in the list"],
       [[], "Model and effort: the model below the title"],
@@ -5806,7 +5954,7 @@ function helpSheet() {
       ["Review diff or Open site", "Inspect handoff evidence without marking it read"],
       ["Changed files in the summary", "See what changed in the session's folders"],
       ["Mark read", "Clear the request shown"],
-      ["Stop in the reply box", "Stop turn, while the agent works and the box is empty"],
+      ["Stop in the reply box", "Stop turn, while the agent works and the box is empty. Queued messages are not sent"],
       ["Conversation at the top of a preview", "Read the full chat"],
       ["Rename in the summary", "Change the session name"],
       ["Compact in the summary", "Summarize the conversation to free context"],

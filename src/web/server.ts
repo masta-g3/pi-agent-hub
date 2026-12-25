@@ -14,7 +14,7 @@ import { SESSION_CHANGED, type HistoricalForkInput, type HistoricalForkResult, t
 import { isObject } from "../core/atomic-json.js";
 import { FolderError, type FolderListing } from "../core/folders.js";
 import { validForkText, type ConversationRead, type Exchange, type Picture } from "../core/conversation.js";
-import { DELIVERY_UNCONFIRMED, FORK_VERSION_ERROR, forkPromptChanged, INTERACTION_BYTE_CAP, isForkUuid, validForkSelection, type ForkSelection, IMAGE_FRAME_CAP, IMAGE_REPLY_TYPE, IMAGES_UNAVAILABLE, imageDimensions, imageReplyError, validPictureRef, parseInteractionRequest, sameInteractionTarget, type AnswerInput, type InteractionIdentity, type InteractionTarget, type MessageDelivery, type ReplyImage, type SessionInteractionState, type SessionModels, type ThinkingLevelName } from "../core/session-interaction.js";
+import { claimRefused, DELIVERY_UNCONFIRMED, FORK_VERSION_ERROR, forkPromptChanged, INTERACTION_BYTE_CAP, isForkUuid, validForkSelection, type ForkSelection, IMAGE_FRAME_CAP, IMAGE_REPLY_TYPE, IMAGES_UNAVAILABLE, imageDimensions, imageReplyError, validPictureRef, parseInteractionRequest, returnedText, sameInteractionTarget, type AnswerInput, type InteractionIdentity, type InteractionTarget, type MessageDelivery, type ReplyImage, type SessionInteractionState, type SessionModels, type StopResult, type TakenBack, type ThinkingLevelName } from "../core/session-interaction.js";
 import type { SessionFavorite } from "../core/session-favorites.js";
 import { nextSkill, workflowSkillSteps } from "../core/skill-reply.js";
 import type { SessionSection } from "../core/session-bucket.js";
@@ -96,7 +96,9 @@ export interface WebServerDeps {
   /** With images, Pi gets the caption and every image as one message, or nothing. */
   sendMessage(target: InteractionTarget, text: string, delivery: MessageDelivery, images?: ReplyImage[]): Promise<void>;
   /** Abort the running agent turn. */
-  stop?(target: InteractionTarget): Promise<void>;
+  stop?(target: InteractionTarget): Promise<StopResult>;
+  /** Clear the messages a Stop put in Pi's editor, so the page's reply box holds them instead. */
+  takeBack?(target: InteractionTarget, token: string, claim: string): Promise<TakenBack>;
   /** A bridge's identity from its managed id alone: a subagent's heartbeat names no bridge. Read only. */
   identify?(managedId: string): Promise<InteractionIdentity>;
   /** The models the session may switch to, read when the page opens its panel. */
@@ -405,7 +407,7 @@ export function createWebServer(deps: WebServerDeps): WebServer {
    * `definite`: a refusal is certain whatever text (such as a title) it carries; only rename and the bridge writes,
    * which wait on Pi, can answer Delivery unknown.
    */
-  const write = async (res: ServerResponse, send: () => Promise<unknown>, { after, accepted, definite = false }: { after?: () => Promise<void>; accepted?: (result: any) => Record<string, unknown>; definite?: boolean } = {}) => {
+  const write = async (res: ServerResponse, send: () => Promise<unknown>, { after, accepted, rejected, definite = false }: { rejected?: (reason: string) => Record<string, unknown>; after?: () => Promise<void>; accepted?: (result: any) => Record<string, unknown>; definite?: boolean } = {}) => {
     let result: unknown;
     try {
       result = await send();
@@ -413,7 +415,7 @@ export function createWebServer(deps: WebServerDeps): WebServer {
       const message = error instanceof Error ? error.message : String(error);
       // As the dashboard reads them: a write Pi did not confirm may still have happened.
       const unknown = !definite && (message === DELIVERY_UNCONFIRMED || /not confirmed|timeout|timed out/iu.test(message));
-      return json(res, unknown ? 504 : 409, { status: unknown ? "unknown" : "rejected", error: boundedText(message, 240) ?? "" });
+      return json(res, unknown ? 504 : 409, { status: unknown ? "unknown" : "rejected", error: boundedText(message, 240) ?? "", ...(unknown ? {} : rejected?.(message)) });
     }
     // Bookkeeping cannot turn confirmed delivery into a rejection.
     try { await after?.(); } catch { /* the next refresh shows the true state */ }
@@ -461,7 +463,7 @@ export function createWebServer(deps: WebServerDeps): WebServer {
     if (!origin) throw new HttpError(403, "Host not allowed");
     const url = new URL(req.url ?? "/", origin);
     const path = url.pathname;
-    const sessionRoute = /^\/api\/sessions\/([a-zA-Z0-9_-]{1,128})(?:\/(answer|reply|read|open|conversation|site|diff|changes|next|shortcut|stop|resume|restart|fork|fork-from-message|fork-selection|fork-check|rename|group|delete|archive|backlog|restore|later|wake|model|models|picture))?$/u.exec(path);
+    const sessionRoute = /^\/api\/sessions\/([a-zA-Z0-9_-]{1,128})(?:\/(answer|reply|read|open|conversation|site|diff|changes|next|shortcut|stop|take-back|resume|restart|fork|fork-from-message|fork-selection|fork-check|rename|group|delete|archive|backlog|restore|later|wake|model|models|picture))?$/u.exec(path);
     const [, sessionId, action] = sessionRoute ?? [];
 
     // A subagent's read-only view: a GET under its parent, and never a target of any write route.
@@ -821,7 +823,14 @@ export function createWebServer(deps: WebServerDeps): WebServer {
     }
     if (action === "stop" && deps.stop) {
       const stop = deps.stop;
-      return write(res, () => stop(target), { after: touch });
+      // The words are the dashboard's; the messages stay in this answer and the page.
+      return write(res, () => stop(target), { after: touch, accepted: (result: StopResult) => result.returned ? { returned: { ...result.returned, note: returnedText(result.returned) } } : {} });
+    }
+    if (action === "take-back" && deps.takeBack) {
+      const takeBack = deps.takeBack;
+      const request = parseInteractionRequest({ ...target, version: 1, id: randomUUID(), kind: "take-back", token: body.token, claim: body.claim });
+      if (request?.kind !== "take-back") throw new HttpError(400, "Invalid request");
+      return write(res, () => takeBack(target, request.token, request.claim), { after: touch, accepted: ({ text }: TakenBack) => ({ text }), rejected: (reason) => claimRefused(reason) ? { claimRefused: true } : {} });
     }
     if (action === "model" && deps.setModel) {
       const setModel = deps.setModel;
@@ -983,6 +992,7 @@ export function createWebServer(deps: WebServerDeps): WebServer {
           ...(state.questionUnavailableReason ? { answerUnavailable: state.questionUnavailableReason } : {}),
           messageDelivery: state.messageDelivery ?? "idle",
           ...(state.imageInput ? { canSendImages: true } : {}),
+          ...(state.returned ? { returned: { ...state.returned, note: returnedText(state.returned) } } : {}),
           ...(canCheckFork ? (forkRefused ? { messageForkUnavailable: forkRefused } : { messageFork: true }) : {}),
           ...(skills.length ? { skills } : {}),
           ...(steps ? { steps } : {}),

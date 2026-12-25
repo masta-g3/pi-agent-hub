@@ -106,6 +106,17 @@ export interface SessionActivity {
   recent?: SessionAction[];
   /** Tool calls started in the current or last agent run. */
   calls?: number;
+  /** The running compaction, else how the last one in this Pi process ended. */
+  compaction?: SessionCompaction;
+}
+
+/** A context compaction; `at` is when this phase began. Sizes are tokens: `after` is Pi's estimate, known only for Hub's own Compact. */
+export interface SessionCompaction {
+  phase: "running" | "done" | "cancelled" | "failed";
+  at: number;
+  before?: number;
+  after?: number;
+  error?: string;
 }
 
 /** The producer's goal for the session. */
@@ -334,8 +345,11 @@ export interface HeartbeatModel {
 
 /** How full the model's context window is, as Pi estimates it; never persisted. */
 export interface ContextUsage {
-  tokens: number;
+  /** Absent right after a compaction Pi cannot size yet. */
+  tokens?: number;
   window: number;
+  /** No response since the last compaction: `tokens`, when present, is an estimate. */
+  afterCompaction?: true;
 }
 
 export type TmuxPresence = "present" | "missing" | "unknown";

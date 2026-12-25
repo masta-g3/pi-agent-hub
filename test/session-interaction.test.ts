@@ -18,7 +18,7 @@ test("bridge binds identities, pages branches, and guards/replays configured dis
   const adapter: InteractionAdapter = { managedId: "managed", piSessionId: "pi", env,
     events: { on: (name, fn) => { events.on(name, fn); return () => { events.off(name, fn); }; }, emit: (name, value) => { events.emit(name, value); } },
     getPiSessionId: () => "pi", getBranch: () => [], isIdle: () => true, hasPendingMessages: () => false,
-    getEditorText: () => draft, uiPromptOpen: () => false, getCommands: () => [], abort() {}, compact() {}, reload() {},
+    getEditorText: () => draft, setEditorText() {}, compacting: () => false, uiPromptOpen: () => false, getCommands: () => [], abort() {}, compact() {}, reload() {},
     listModels: () => ({ models: [] }), async setModel() { return true; }, setThinkingLevel() {},
     sendUserMessage: (text, options) => { assert.equal(text, "/skill:review"); assert.equal(options.expandPromptTemplates, true); sends++; },
   };
@@ -53,7 +53,7 @@ async function fixture(overrides: { [K in keyof InteractionAdapter]?: Interactio
     managedId: "managed", piSessionId: "pi", env,
     events: { on(name, fn) { bus.on(name, fn); return () => { bus.off(name, fn); }; }, emit(name, data) { bus.emit(name, data); } },
     getPiSessionId: () => "pi", getBranch: () => [], isIdle: () => true, hasPendingMessages: () => false,
-    getEditorText: () => "", uiPromptOpen: () => false, getCommands: () => [], sendUserMessage() { throw new Error("unexpected send"); },
+    getEditorText: () => "", setEditorText() {}, compacting: () => false, uiPromptOpen: () => false, getCommands: () => [], sendUserMessage() { throw new Error("unexpected send"); },
     abort() { throw new Error("unexpected abort"); }, compact() { throw new Error("unexpected compact"); }, reload() { throw new Error("unexpected reload"); },
     listModels: () => ({ models: [] }), async setModel() { throw new Error("unexpected setModel"); }, setThinkingLevel() { throw new Error("unexpected setThinkingLevel"); }, ...overrides,
   };
@@ -516,6 +516,78 @@ test("stop aborts a working agent once and refuses an idle one", async () => {
     idle = true;
     await assert.rejects(f.request({ kind: "stop" }), /not working/);
     assert.equal(aborts, 1);
+  } finally { await f.close(); }
+});
+
+test("Stop returns the messages Pi moved into its editor, and taking them back clears them once and only while unchanged", async () => {
+  let editor = "";
+  let queue: string[] = [];
+  const sent: unknown[] = [];
+  // As Pi's abort: queued messages first, then the draft; pictures are dropped.
+  const f = await fixture({ isIdle: () => false, getEditorText: () => editor, setEditorText: (text) => { editor = text; },
+    abort: () => { if (queue.length) editor = [...queue, editor].filter((text) => text.trim()).join("\n\n"); queue = []; },
+    listModels: () => ({ current: { provider: "p", id: "m", input: ["text", "image"] }, models: [] }),
+    sendUserMessage: (content) => { sent.push(content); queue.push(typeof content === "string" ? content : (content[0] as { text: string }).text); } });
+  type Stopped = { accepted: true; returned?: { token: string; text?: string; images?: number } };
+  const stop = async () => await f.request({ kind: "stop" }) as Stopped;
+  try {
+    assert.deepEqual(await stop(), { accepted: true }, "nothing queued, nothing returned");
+    queue = ["first\n\nwith a gap", "typed in Pi"];
+    editor = "my draft";
+    const { returned } = await stop();
+    assert.equal(returned?.text, "first\n\nwith a gap\n\ntyped in Pi");
+    assert.equal(returned?.images, undefined);
+    const offer = async () => (await f.request({ kind: "state" }) as SessionInteractionState).returned;
+    assert.deepEqual(await offer(), { token: returned!.token, movable: true }, "any page can offer it, and no text rides the state");
+    const [mine, other] = [crypto.randomUUID(), crypto.randomUUID()];
+    const take = (token: string, claim: string) => f.request({ kind: "take-back", token, claim });
+    // Two pages at once: one gets the text.
+    const both = await Promise.allSettled([take(returned!.token, mine), take(returned!.token, other)]);
+    assert.deepEqual(both.map((result) => result.status), ["fulfilled", "rejected"]);
+    assert.deepEqual((both[0] as PromiseFulfilledResult<unknown>).value, { accepted: true, text: returned!.text });
+    assert.match(String((both[1] as PromiseRejectedResult).reason), /Already moved to another reply box/);
+    assert.equal(editor, "my draft", "Pi's own draft stays");
+    editor = "typed since";
+    assert.deepEqual(await take(returned!.token, mine), { accepted: true, text: returned!.text }, "the same claim after a lost answer");
+    assert.equal(editor, "typed since");
+    assert.equal(await offer(), undefined, "claimed: no page offers it");
+    await assert.rejects(take(crypto.randomUUID(), mine), /no longer known/);
+    // Changed or sent in Pi since: the messages stay there, and nothing offers them.
+    editor = "";
+    queue = ["second"];
+    const again = await stop();
+    for (const now of ["second, edited", ""]) {
+      editor = now;
+      assert.equal(await offer(), undefined);
+      await assert.rejects(take(again.returned!.token, mine), /editor changed/);
+      assert.equal(editor, now);
+    }
+    assert.deepEqual(await take(returned!.token, mine), { accepted: true, text: returned!.text }, "a lost answer outlives another Stop");
+    // Too long to send back: still reported.
+    editor = "";
+    queue = ["x".repeat(70_000)];
+    assert.deepEqual(Object.keys((await stop()).returned!), ["token"]);
+    // A queued picture is gone; one already delivered is not counted.
+    editor = "";
+    const image = { mimeType: "image/png", data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==" };
+    await f.request({ kind: "send-images", text: "delivered", images: [image], delivery: "steer" });
+    queue = [];
+    await f.request({ kind: "send-images", text: "look here", images: [image], delivery: "followUp" });
+    const pictures = await stop();
+    assert.deepEqual([pictures.returned?.text, pictures.returned?.images], ["look here", 1]);
+  } finally { await f.close(); }
+});
+
+test("a message sent while a manual compaction runs is refused with the reason and never reaches Pi", async () => {
+  let compacting = true;
+  const sent: unknown[] = [];
+  const f = await fixture({ isIdle: () => false, compacting: () => compacting, sendUserMessage: (text) => { sent.push(text); } });
+  try {
+    for (const delivery of ["send", "steer", "followUp"]) await assert.rejects(f.request({ kind: "send-message", text: "hello", delivery }), /Pi is compacting; send this again when it finishes/);
+    assert.deepEqual(sent, []);
+    compacting = false;
+    await f.request({ kind: "send-message", text: "hello", delivery: "followUp" });
+    assert.deepEqual(sent, ["hello"]);
   } finally { await f.close(); }
 });
 

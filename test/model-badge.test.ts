@@ -127,6 +127,8 @@ test("the card's model line ends with context use, in the warning role from 80 p
   const high = cardLine({ contextUsage: { tokens: 160_000, window: 200_000 } });
   assert.ok(high.includes(styleToken(darkTheme, "warning", " · ctx 80%")));
   assert.doesNotMatch(stripAnsi(cardLine({})), /ctx/);
+  assert.match(stripAnsi(cardLine({ contextUsage: { window: 200_000, afterCompaction: true } })), / · ctx after compaction/);
+  assert.match(stripAnsi(cardLine({ contextUsage: { tokens: 18_000, window: 200_000, afterCompaction: true } })), / · ctx 9%/);
   assert.doesNotMatch(stripAnsi(cardLine({ status: "stopped", contextUsage: { tokens: 1, window: 2 } })), /ctx/);
   // Roster rows never show it.
   const layout = render([session("sel", { model: opus, contextUsage: { tokens: 86_000, window: 200_000 } }), session("other", { contextUsage: { tokens: 86_000, window: 200_000 } })]);

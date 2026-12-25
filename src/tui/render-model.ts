@@ -71,6 +71,8 @@ export interface RenderSession {
   pendingQuestion?: { header: string; question: string };
   /** The selected session's latest message to the user, read live from its Pi branch; never persisted. */
   lastMessage?: string;
+  /** Your latest prompt in that conversation as one bounded line; shown only on rows the card has spare. */
+  lastPrompt?: string;
   messageExpanded?: boolean;
   /** Live tool calls from a fresh heartbeat. */
   activity?: SessionActivity;
@@ -78,6 +80,8 @@ export interface RenderSession {
   model?: HeartbeatModel;
   /** Percent of the context window used, from a fresh heartbeat; absent when unknown or stopped. */
   contextPercent?: number;
+  /** No response since the last compaction, so the percent is an estimate or absent. */
+  afterCompaction?: true;
   progress?: SessionProgress;
   deliveryResult?: string;
   deliveryEmphasis?: boolean;
@@ -600,6 +604,7 @@ export interface BuildRenderModelInput {
   workspaceFullScreen?: boolean;
   selectedQuestion?: { header: string; question: string };
   selectedMessage?: string;
+  selectedPrompt?: string;
   /** `C` shows the selected session's whole message in its card. */
   selectedMessageExpanded?: boolean;
   deliveryResults?: ReadonlyMap<string, string>;
@@ -684,6 +689,7 @@ export function buildRenderModel(input: BuildRenderModelInput): RenderModel {
       session.forkedFrom = session.kind === "subagent" ? undefined : historicalForkSource({ sessions: input.sessions }, session.id)?.title;
       session.pendingQuestion = input.selectedQuestion;
       session.lastMessage = input.selectedMessage;
+      session.lastPrompt = session.kind === "subagent" ? undefined : input.selectedPrompt;
       session.messageExpanded = input.selectedMessageExpanded;
     }
   }
@@ -1093,7 +1099,7 @@ function toRenderSession(session: RuntimeSession, selected: boolean, sessions: R
     context: session.context,
     ...(session.activity && session.status !== "stopped" ? { activity: session.activity } : {}),
     ...(session.model && session.status !== "stopped" ? { model: session.model } : {}),
-    ...(session.contextUsage && session.status !== "stopped" ? { contextPercent: contextPercent(session.contextUsage) } : {}),
+    ...(session.contextUsage && session.status !== "stopped" ? { contextPercent: contextPercent(session.contextUsage), ...(session.contextUsage.afterCompaction ? { afterCompaction: true as const } : {}) } : {}),
     ...(session.context?.progress ? { progress: session.context.progress } : {}),
     ...ticketDisplay(session),
     ...(session.kind !== "subagent" && subagentStats?.total ? {

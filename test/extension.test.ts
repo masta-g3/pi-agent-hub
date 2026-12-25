@@ -64,14 +64,14 @@ test("piAgentHubExtension registers handlers once per active process", async () 
   piAgentHubExtension(pi as unknown as Parameters<typeof piAgentHubExtension>[0]);
   piAgentHubExtension(pi as unknown as Parameters<typeof piAgentHubExtension>[0]);
 
-  assert.deepEqual(events, ["before_agent_start", "session_start", "session_tree", "model_select", "thinking_level_select", "session_info_changed", "agent_start", "tool_execution_start", "tool_execution_end", "agent_end", "agent_settled", "session_before_compact", "session_compact", "ui_prompt_start", "ui_prompt_end", "session_shutdown"]);
+  assert.deepEqual(events, ["before_agent_start", "session_start", "session_tree", "model_select", "thinking_level_select", "session_info_changed", "agent_start", "tool_execution_start", "tool_execution_end", "agent_end", "agent_settled", "session_before_compact", "session_compact", "session_compact_failed", "ui_prompt_start", "ui_prompt_end", "session_shutdown"]);
 
   await handlers.get("session_shutdown")?.({}, { cwd: "/repo" });
   piAgentHubExtension(pi as unknown as Parameters<typeof piAgentHubExtension>[0]);
 
   assert.deepEqual(events, [
-    "before_agent_start", "session_start", "session_tree", "model_select", "thinking_level_select", "session_info_changed", "agent_start", "tool_execution_start", "tool_execution_end", "agent_end", "agent_settled", "session_before_compact", "session_compact", "ui_prompt_start", "ui_prompt_end", "session_shutdown",
-    "before_agent_start", "session_start", "session_tree", "model_select", "thinking_level_select", "session_info_changed", "agent_start", "tool_execution_start", "tool_execution_end", "agent_end", "agent_settled", "session_before_compact", "session_compact", "ui_prompt_start", "ui_prompt_end", "session_shutdown",
+    "before_agent_start", "session_start", "session_tree", "model_select", "thinking_level_select", "session_info_changed", "agent_start", "tool_execution_start", "tool_execution_end", "agent_end", "agent_settled", "session_before_compact", "session_compact", "session_compact_failed", "ui_prompt_start", "ui_prompt_end", "session_shutdown",
+    "before_agent_start", "session_start", "session_tree", "model_select", "thinking_level_select", "session_info_changed", "agent_start", "tool_execution_start", "tool_execution_end", "agent_end", "agent_settled", "session_before_compact", "session_compact", "session_compact_failed", "ui_prompt_start", "ui_prompt_end", "session_shutdown",
   ]);
   delete (globalThis as Record<symbol, unknown>)[EXTENSION_KEY];
 });
@@ -384,47 +384,148 @@ test("an extension error owns lifecycle state over a stale prompt end", async ()
   }
 });
 
-test("compaction watchdog restores the prior state when completion is missing", async (t) => {
+test("a failed or cancelled compaction ends with its reason, and a long one stays live without a watchdog", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
-  const { root, handlers, load, readHeartbeat, shutdown, close } = await extensionHarness("compaction-watchdog", "pi-agent-hub-extension-watchdog-");
+  const { root, handlers, load, readHeartbeat, shutdown, close } = await extensionHarness("compaction-failed", "pi-agent-hub-extension-compact-failed-");
   const ctx = { cwd: root, hasUI: false };
-  // Heartbeat writes are real file I/O while timers are mocked; poll by wall-clock time, not a turn count.
-  const readCompactionHeartbeat = async (predicate?: (heartbeat: Heartbeat) => boolean): Promise<Heartbeat> => {
-    const deadline = Date.now() + 2_000;
-    while (Date.now() < deadline) {
-      try {
-        const heartbeat = await readHeartbeat();
-        if (!predicate || predicate(heartbeat)) return heartbeat;
-      } catch {}
-      await new Promise<void>((resolve) => setImmediate(resolve));
-    }
-    assert.fail("timed out waiting for compaction watchdog heartbeat");
-  };
-
   try {
     load();
     await handlers.get("session_start")?.({}, ctx);
-    t.mock.timers.tick(3_000);
-    await new Promise<void>((resolve) => setImmediate(resolve));
+    const started = await readHeartbeat();
     await handlers.get("session_before_compact")?.({ reason: "manual", willRetry: false }, ctx);
-    // session_start already wrote a heartbeat; wait for the compaction write, not that earlier one.
-    let heartbeat = await readCompactionHeartbeat((item) => item.state === "running");
+    t.mock.timers.tick(HEARTBEAT_STALE_MS * 2);
+    for (let i = 0; i < 20; i += 1) await new Promise<void>((resolve) => setImmediate(resolve));
+    let heartbeat = await readHeartbeat();
     assert.equal(heartbeat.state, "running");
-
-    t.mock.timers.tick(HEARTBEAT_STALE_MS);
-    heartbeat = await readCompactionHeartbeat((item) => item.state === "waiting");
+    assert.equal(heartbeat.activity?.compaction?.phase, "running");
+    await handlers.get("session_compact_failed")?.({ reason: "manual", aborted: false, errorMessage: "Compaction failed: no credit" }, ctx);
+    heartbeat = await readHeartbeat();
     assert.equal(heartbeat.state, "waiting");
+    assert.equal(heartbeat.stateSince, started.stateSince);
+    assert.deepEqual({ ...heartbeat.activity?.compaction, at: 0 }, { phase: "failed", at: 0, error: "no credit" });
+    await handlers.get("session_before_compact")?.({ reason: "threshold", willRetry: false }, ctx);
+    await handlers.get("session_compact_failed")?.({ reason: "threshold", aborted: true }, ctx);
+    assert.equal((await readHeartbeat()).activity?.compaction?.phase, "cancelled");
+    // A failure Pi reports without having started one changes nothing.
+    await handlers.get("session_compact_failed")?.({ reason: "overflow", aborted: false, errorMessage: "late" }, ctx);
+    assert.equal((await readHeartbeat()).activity?.compaction?.phase, "cancelled");
+    await shutdown(ctx);
+    assert.equal((await readHeartbeat()).activity, undefined);
+  } finally {
+    t.mock.timers.reset();
+    close();
+  }
+});
 
-    await handlers.get("session_before_compact")?.({ reason: "overflow", willRetry: true }, ctx);
-    await handlers.get("session_compact")?.({ reason: "overflow", willRetry: true }, ctx);
-    t.mock.timers.tick(HEARTBEAT_STALE_MS);
-    await new Promise<void>((resolve) => setImmediate(resolve));
-    heartbeat = await readCompactionHeartbeat((item) => item.state === "running");
-    assert.equal(heartbeat.state, "running");
+test("a compaction whose end Pi never reports does not stay: two idle ticks or a settled run drop it, a busy Pi keeps it", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+  const { root, handlers, load, readHeartbeat, shutdown, close } = await extensionHarness("compaction-missed", "pi-agent-hub-extension-compact-missed-");
+  let idle = false;
+  const ctx = { cwd: root, hasUI: false, isIdle: () => idle };
+  const until = async (predicate: (heartbeat: Heartbeat) => boolean) => {
+    for (const end = Date.now() + 2_000; Date.now() < end; await new Promise<void>((resolve) => setImmediate(resolve))) {
+      const heartbeat = await readHeartbeat().catch(() => undefined);
+      if (heartbeat && predicate(heartbeat)) return heartbeat;
+    }
+    assert.fail("heartbeat never matched");
+  };
+  const settle = async () => { for (let i = 0; i < 50; i += 1) await new Promise<void>((resolve) => setImmediate(resolve)); };
+  try {
+    load();
+    await handlers.get("session_start")?.({}, ctx);
+    await handlers.get("session_before_compact")?.({ reason: "manual", willRetry: false }, ctx);
+    for (let i = 0; i < 8; i += 1) { t.mock.timers.tick(HEARTBEAT_INTERVAL_MS); await settle(); }
+    assert.equal((await readHeartbeat()).activity?.compaction?.phase, "running", "slow is not missed");
+    idle = true;
+    t.mock.timers.tick(HEARTBEAT_INTERVAL_MS); await settle();
+    assert.equal((await readHeartbeat()).activity?.compaction?.phase, "running");
+    t.mock.timers.tick(HEARTBEAT_INTERVAL_MS);
+    const dropped = await until((heartbeat) => heartbeat.state === "waiting");
+    assert.equal(dropped.activity, undefined, "no claimed result");
+    idle = false;
+    await handlers.get("agent_start")?.({}, ctx);
+    await handlers.get("session_before_compact")?.({ reason: "threshold", willRetry: false }, ctx);
+    await handlers.get("agent_settled")?.({}, ctx);
+    const settled = await readHeartbeat();
+    assert.deepEqual([settled.state, settled.activity], ["waiting", undefined]);
   } finally {
     await shutdown(ctx);
     t.mock.timers.reset();
     close();
+  }
+});
+
+test("Hub's own Compact reports the size before and after; an automatic one the size before; sends wait only for a manual one", async () => {
+  delete (globalThis as Record<symbol, unknown>)[EXTENSION_KEY];
+  const root = await mkdtemp(join(tmpdir(), "pi-agent-hub-extension-compact-size-"));
+  const restore = overrideEnv({ [SESSION_ID_ENV]: "compact-size", [STATE_ENV]: root, [KIND_ENV]: undefined, PI_TMUX_SUBAGENTS_JOB_ID: undefined });
+  const handlers = new Map<string, (event: unknown, ctx: unknown) => Promise<void>>();
+  const pi = { on(name: string, handler: (event: unknown, ctx: unknown) => Promise<void>) { handlers.set(name, handler); }, registerTool() {}, events: { on: () => () => {}, emit() {} }, getCommands: () => [] };
+  let adapter!: Parameters<typeof import("../src/extension/session-interaction.js").startSessionInteraction>[0];
+  let idle = true;
+  let tokens: number | null = 152_000;
+  let options!: { onComplete(result: unknown): void; onError(error: Error): void };
+  const ctx = { cwd: root, hasUI: false, isIdle: () => idle, hasPendingMessages: () => false, ui: { getEditorText: () => "", setEditorText() {} },
+    getContextUsage: () => ({ tokens, contextWindow: 200_000 }), compact(value: typeof options) { options = value; idle = false; },
+    sessionManager: { getSessionId: () => "conversation", getBranch: () => [] } };
+  const emit = (name: string, event: unknown = {}) => handlers.get(name)!(event, ctx);
+  const read = async () => JSON.parse(await readFile(heartbeatPath("compact-size", { PI_AGENT_HUB_DIR: root }), "utf8")) as Heartbeat;
+  try {
+    piAgentHubExtension(pi as unknown as Parameters<typeof piAgentHubExtension>[0], { registerMcp: async () => async () => {},
+      startInteraction: async (value) => { adapter = value; return { target: { managedId: "compact-size", piSessionId: "conversation", instanceId: "i" }, lifecycleChanged() {}, branchChanged() {}, close: async () => {} }; } });
+    await emit("session_start");
+    assert.deepEqual((await read()).contextUsage, { tokens: 152_000, window: 200_000 });
+    let done = 0;
+    adapter.compact(undefined, { onComplete: () => { done += 1; }, onError() {} });
+    assert.equal(adapter.compacting(), true, "from the call, before Pi's first event");
+    await emit("session_before_compact", { reason: "manual", willRetry: false });
+    tokens = null;
+    await emit("session_compact", { reason: "manual", willRetry: false, compactionEntry: { tokensBefore: 152_000 } });
+    assert.equal((await read()).activity?.compaction?.phase, "running", "the size after comes with Pi's callback");
+    assert.equal(adapter.compacting(), true);
+    idle = true;
+    options.onComplete({ estimatedTokensAfter: 18_000 });
+    assert.equal(done, 1);
+    assert.equal(adapter.compacting(), false);
+    await emit("model_select");
+    let heartbeat = await read();
+    assert.deepEqual({ ...heartbeat.activity?.compaction, at: 0 }, { phase: "done", at: 0, before: 152_000, after: 18_000 });
+    assert.equal(heartbeat.state, "waiting");
+    assert.deepEqual(heartbeat.contextUsage, { tokens: 18_000, window: 200_000, afterCompaction: true });
+    // Pi's own compaction during a run: messages queue as usual, and nobody knows the size after.
+    idle = false;
+    await emit("before_agent_start", { systemPrompt: "" });
+    await emit("agent_start");
+    await emit("session_before_compact", { reason: "threshold", willRetry: false });
+    assert.equal(adapter.compacting(), false);
+    await emit("session_compact", { reason: "threshold", willRetry: false, compactionEntry: { tokensBefore: 170_000 } });
+    heartbeat = await read();
+    assert.deepEqual({ ...heartbeat.activity?.compaction, at: 0 }, { phase: "done", at: 0, before: 170_000 });
+    assert.equal(heartbeat.state, "running");
+    assert.deepEqual(heartbeat.contextUsage, { window: 200_000, afterCompaction: true });
+    tokens = 21_000;
+    await emit("model_select");
+    assert.deepEqual((await read()).contextUsage, { tokens: 21_000, window: 200_000 });
+    // Another extension starts a run while a manual one goes on: Pi still refuses messages, and the end still counts.
+    await emit("session_before_compact", { reason: "manual", willRetry: false });
+    await emit("before_agent_start", { systemPrompt: "" });
+    await emit("agent_start");
+    assert.equal(adapter.compacting(), true);
+    assert.equal((await read()).activity?.compaction?.phase, "running");
+    const ending = emit("session_compact", { reason: "manual", willRetry: false, compactionEntry: { tokensBefore: 50_000 } });
+    await ending.then(() => assert.equal(adapter.compacting(), true, "until Pi itself lets go"));
+    assert.equal((await read()).activity?.compaction?.phase, "done");
+    assert.equal((await read()).state, "running");
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    assert.equal(adapter.compacting(), false);
+    // One the user typed in the terminal holds sends too.
+    await emit("session_before_compact", { reason: "manual", willRetry: false });
+    assert.equal(adapter.compacting(), true);
+    await emit("session_shutdown");
+  } finally {
+    restore();
+    delete (globalThis as Record<symbol, unknown>)[EXTENSION_KEY];
+    await rm(root, { recursive: true, force: true });
   }
 });
 
@@ -498,14 +599,14 @@ test("heartbeats carry the live model and republish on model and thinking change
     await handlers.get("session_start")?.({}, ctx);
     await handlers.get("agent_start")?.({}, ctx);
     assert.deepEqual((await read()).model, { provider: "anthropic", id: "claude-opus-4-5", thinking: "medium" });
-    // Context use rides the same heartbeat; unknown right after a compaction, it is left out.
+    // Context use rides the same heartbeat; unknown right after a compaction, it says so without the old number.
     assert.equal((await read()).contextUsage, undefined);
     ctx.getContextUsage = () => ({ tokens: 84_000, contextWindow: 200_000, percent: 42 });
     await handlers.get("model_select")?.({}, ctx);
     assert.deepEqual((await read()).contextUsage, { tokens: 84_000, window: 200_000 });
     ctx.getContextUsage = () => ({ tokens: null, contextWindow: 200_000, percent: null });
     await handlers.get("model_select")?.({}, ctx);
-    assert.equal((await read()).contextUsage, undefined);
+    assert.deepEqual((await read()).contextUsage, { window: 200_000, afterCompaction: true });
     ctx.model = { provider: "openai", id: "gpt-5" };
     await handlers.get("model_select")?.({}, ctx);
     assert.deepEqual((await read()).model, { provider: "openai", id: "gpt-5", thinking: "medium" });
