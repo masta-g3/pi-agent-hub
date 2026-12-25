@@ -32,7 +32,7 @@ Rules reads tickets and plans from project files. The main agent names sessions 
 pi install npm:pi-tmux-subagents
 ```
 
-Reload or restart the parent Pi session after installation. When a managed parent launches a child, expand its Hub row with `→`. Children keep their own status and task text. Running children keep their loaded code until relaunched.
+Reload or restart the parent Pi session after installation. When a managed parent launches a child, expand its Hub row with `→`. Children keep their own status and task text. Hub also reads the agent definition (`agentType`), the usage totals (`lifetimeUsage`, else `usage`) and the result path from a child's heartbeat. It shows the totals as they are and never stores them. When you open or select a child that ended, or whose live conversation cannot be read, Hub reads that child's own result file, up to 64 KB, and keeps no copy. Running children keep their loaded code until relaunched.
 
 Rules' sync also adds this package to Pi settings. You do not need a second installation for the same setup.
 

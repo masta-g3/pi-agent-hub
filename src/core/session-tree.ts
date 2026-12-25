@@ -134,7 +134,9 @@ export function orderedSessionRows(sessions: RuntimeSession[], filter?: string):
     if (added.has(session.id)) return;
     rows.push(session);
     added.add(session.id);
-    for (const child of orderedSessions(childrenByParent.get(session.id) ?? [])) addWithChildren(child);
+    // Ended helpers follow the ones that still exist.
+    const children = orderedSessions(childrenByParent.get(session.id) ?? []);
+    for (const child of [...children.filter((row) => !row.ended), ...children.filter((row) => row.ended)]) addWithChildren(child);
   }
 
   for (const parent of orderedSessions(visible.filter((session) => !isSubagentSession(session)))) addWithChildren(parent);

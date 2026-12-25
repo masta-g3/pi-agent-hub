@@ -1451,3 +1451,131 @@ test("refresh exposes the observed attention count options only after a tick tha
     assert.equal(controller.observedAttentionOptions, undefined);
   });
 });
+
+const HELPER_ID = "64469c27-0b10-4d03-9a50-b2a89f9a5a72";
+/** A parent with one helper that `pi-tmux-subagents` mirrors; `end` removes row and heartbeat, as its producer does. */
+async function withHelper(fn: (h: { controller: SessionsController; beat(state: string, stateSince: number, more?: Record<string, unknown>): Promise<void>; answer(at: number): Promise<void>; end(at: number): Promise<void>; helper(): ReturnType<SessionsController["snapshot"]>["sessions"][number] | undefined; list(rows: ManagedSession[]): Promise<void>; row: ManagedSession }) => Promise<void>) {
+  await withTempSessionsDir(async () => {
+    const dir = join(await mkdtemp(join(tmpdir(), "pi-agent-hub-job-")), HELPER_ID);
+    await mkdir(dir);
+    const resultPath = join(dir, "result.md");
+    const row = session("running", { id: HELPER_ID, title: "critic-1", kind: "subagent", parentId: "p", agentName: "critic-1", agentType: "code-critic", taskPreview: "Review the diff", resultPath });
+    const parent = session("idle", { id: "p", title: "parent" });
+    await updateRegistry(() => ({ version: 1, sessions: [parent, row] }));
+    const controller = new SessionsController(undefined, async () => "present");
+    await fn({
+      controller, row,
+      async beat(state, stateSince, more = {}) {
+        await seedHeartbeat("p", { managedSessionId: "p", cwd: "/tmp/parent", state: "waiting", stateSince: 1, updatedAt: stateSince });
+        await seedHeartbeat(HELPER_ID, { managedSessionId: HELPER_ID, cwd: "/tmp/critic-1", state, stateSince, updatedAt: stateSince, kind: "subagent", parentId: "p", agentName: "critic-1", agentType: "code-critic", resultPath, ...more });
+        await controller.refresh(stateSince);
+      },
+      async answer(at) { await writeFile(resultPath, "Two findings.\n"); await fsPromises.utimes(resultPath, at / 1000, at / 1000); },
+      async end(at) {
+        await updateRegistry((latest) => ({ ...latest, sessions: latest.sessions.filter((item) => item.id !== HELPER_ID) }));
+        await fsPromises.rm(heartbeatPath(HELPER_ID), { force: true });
+        await controller.refresh(at);
+      },
+      async list(rows) { await updateRegistry(() => ({ version: 1, sessions: rows })); },
+      helper: () => controller.snapshot().sessions.find((item) => item.id === HELPER_ID),
+    });
+  });
+}
+
+test("a helper its producer removed stays listed in memory with how it ended, and never in the registry", async () => {
+  await withHelper(async ({ controller, beat, answer, end, helper }) => {
+    await beat("running", 10_000, { model: { provider: "anthropic", id: "claude-opus-5-6", thinking: "high" }, lifetimeUsage: { totalTokens: 61_000, cost: { total: 0.42 } }, activity: { current: { tool: "read", detail: "a.ts", at: 11_000 } } });
+    controller.keepHelperTask(HELPER_ID, "Review the whole diff");
+    assert.deepEqual([helper()?.lastRun, helper()?.spend, helper()?.agentType], [{ since: 10_000 }, { cost: 0.42, tokens: 61_000 }, "code-critic"]);
+    const before = controller.snapshot().sessions.find((item) => item.id === "p");
+    // The producer closes it right after its answer, so Hub never sees it wait.
+    await answer(70_000);
+    await end(71_000);
+    const ended = helper()!;
+    assert.deepEqual([ended.status, ended.ended, ended.lastRun, ended.task, ended.model?.id, ended.spend?.cost], ["stopped", { how: "finished", at: 70_000 }, { since: 10_000, until: 70_000 }, "Review the whole diff", "claude-opus-5-6", 0.42]);
+    assert.deepEqual(ended.activity, { recent: [{ tool: "read", detail: "a.ts", at: 11_000 }] }, "no call is left running");
+    assert.equal(controller.snapshot().registry.sessions.length, 1);
+    assert.equal((await loadRegistry()).sessions.length, 1, "nothing is stored");
+    const parent = controller.snapshot().sessions.find((item) => item.id === "p");
+    assert.deepEqual([parent?.status, parent?.updatedAt], [before?.status, before?.updatedAt]);
+    await controller.refresh(90_000);
+    assert.deepEqual(helper()?.ended, { how: "finished", at: 70_000 }, "it stays, unchanged");
+    assert.equal(new SessionsController(await loadRegistry()).snapshot().sessions.length, 1, "a new Hub does not know it");
+  });
+});
+
+test("a helper that failed, was closed while it worked, or rested ends with its own word", async () => {
+  await withHelper(async ({ beat, end, helper }) => {
+    await beat("running", 10_000);
+    await beat("error", 20_000, { message: "The usage limit has been reached" });
+    await end(30_000);
+    assert.deepEqual([helper()?.ended, helper()?.error], [{ how: "failed", at: 20_000 }, "The usage limit has been reached"]);
+  });
+  await withHelper(async ({ beat, answer, end, helper }) => {
+    await answer(5_000);
+    await beat("running", 10_000);
+    await end(30_000);
+    assert.deepEqual(helper()?.ended, { how: "stopped", at: 30_000 }, "an earlier run's answer is not this run's end");
+  });
+  await withHelper(async ({ beat, answer, end, helper }) => {
+    await beat("running", 10_000);
+    await answer(19_000);
+    await beat("waiting", 20_000);
+    await end(400_000);
+    assert.deepEqual([helper()?.ended, helper()?.lastRun], [{ how: "finished", at: 20_000 }, { since: 10_000, until: 20_000 }]);
+  });
+});
+
+test("ended helpers are capped for each parent, newest first, and go with the parent or when they run again", async () => {
+  await withHelper(async ({ controller, beat, end, helper, list, row }) => {
+    const parent = session("idle", { id: "p", title: "parent" });
+    const other = session("idle", { id: "q", title: "other" });
+    await beat("running", 10_000);
+    await end(20_000);
+    await list([parent, other, row]);
+    await controller.refresh(21_000);
+    assert.equal(helper()?.ended, undefined, "resumed");
+    assert.equal(controller.snapshot().sessions.filter((item) => item.id === HELPER_ID).length, 1);
+    const many = Array.from({ length: 25 }, (_, index) => session("running", { id: `k${index}`, kind: "subagent", parentId: "p", agentName: `k${index}` }));
+    await list([parent, other, session("running", { id: "z", kind: "subagent", parentId: "q" })]);
+    await controller.refresh(22_000);
+    for (const [index, kid] of many.entries()) {
+      await list([parent, other, kid]);
+      await controller.refresh(30_000 + index * 1_000);
+      await list([parent, other]);
+      await controller.refresh(30_500 + index * 1_000);
+    }
+    const kept = controller.snapshot().sessions.filter((item) => item.ended && item.parentId === "p");
+    assert.equal(kept.length, 20);
+    assert.equal(kept.some((item) => item.id === "k4"), false, "the oldest go");
+    assert.equal(controller.snapshot().sessions.filter((item) => item.parentId === "q").length, 1, "the other parent keeps its own");
+    await list([other]);
+    await controller.refresh(90_000);
+    assert.deepEqual(controller.snapshot().sessions.map((item) => item.id), ["q", "z"]);
+    controller.removeSession("q");
+    assert.deepEqual(controller.snapshot().sessions, []);
+  });
+});
+
+test("a helper that comes back and ends within one tick, or that two refreshes find gone, is listed once", async () => {
+  await withHelper(async ({ controller, beat, end, helper, list, row }) => {
+    const ids = () => controller.snapshot().sessions.map((item) => item.id);
+    await beat("running", 10_000);
+    controller.keepHelperTask(HELPER_ID, "The whole task");
+    await updateRegistry((latest) => ({ ...latest, sessions: latest.sessions.filter((item) => item.id !== HELPER_ID) }));
+    await Promise.all([controller.refresh(20_000), controller.refresh(20_001)]);
+    assert.deepEqual(ids(), ["p", HELPER_ID]);
+    // Resumed, and its tmux session is gone again before Hub looks: seen and pruned by the same refresh.
+    const gone = new SessionsController(undefined, async (name) => name.includes(HELPER_ID) ? "missing" : "present");
+    for (const at of [30_000, 40_000]) {
+      await list([session("idle", { id: "p", title: "parent" }), row]);
+      await gone.refresh(at);
+      assert.deepEqual(gone.snapshot().sessions.map((item) => item.id), ["p", HELPER_ID], String(at));
+    }
+    await end(50_000);
+    assert.equal(helper()?.task, "The whole task");
+    // The parent's new group is its helper's too, so the old one is offered nowhere.
+    await controller.renameGroup("default", "shop");
+    assert.deepEqual(controller.snapshot().sessions.map((item) => item.group), ["shop", "shop"]);
+  });
+});

@@ -1,3 +1,4 @@
+import { helperTask, HELPER_TASK_CHARS } from "../src/core/prompt.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp, readdir, rm, stat, writeFile } from "node:fs/promises";
@@ -1002,4 +1003,18 @@ test("a subagent's read-only bridge sends no prompt line", async () => {
   const branch = [{ type: "message", id: "u1", timestamp: "2026-12-23T10:00:00.000Z", message: { role: "user", content: "Parent task text" } }];
   const f = await fixture({ getBranch: () => branch, readOnly: true });
   try { assert.equal("lastPrompt" in (await f.request({ kind: "state" }) as SessionInteractionState), false); } finally { await f.close(); }
+});
+
+test("only a helper's bridge tells its whole task, without the contract its producer adds", async () => {
+  const task = "Review the address diff.\n\n- only high-impact problems\n\nContext:\nsee the plan";
+  const contract = "\n\nContext:\n- Parent session id: p\n- Child session id: c\n\nOutput:\n- Direct answer.\n";
+  const sent = `<file name="/jobs/c/task.md">\nTask: ${task}${contract}\n</file>\n`;
+  assert.equal(helperTask(sent), task);
+  assert.equal(helperTask("Task: typed by hand"), "Task: typed by hand", "another shape stays as it is");
+  assert.equal([...helperTask("x".repeat(20_000))!].length, HELPER_TASK_CHARS + 1);
+  const branch = [{ type: "message", id: "1", message: { role: "user", content: [{ type: "text", text: sent }] } }, { type: "message", id: "2", message: { role: "user", content: "Now the tests" } }];
+  for (const readOnly of [true, false]) {
+    const f = await fixture({ getBranch: () => branch, readOnly });
+    try { assert.equal((await f.request({ kind: "state" }) as SessionInteractionState).task, readOnly ? task : undefined); } finally { await f.close(); }
+  }
 });

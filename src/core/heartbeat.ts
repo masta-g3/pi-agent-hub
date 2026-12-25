@@ -14,6 +14,7 @@ import type {
   SessionActivity,
   SessionCompaction,
   SessionOrchestration,
+  SessionSpend,
   WorkflowActivityDisplay,
   WorkflowLens,
   WorkflowLensState,
@@ -53,6 +54,7 @@ export function parseHeartbeat(value: unknown, expectedSessionId: string): Heart
   const activity = parseSessionActivity(value.activity);
   const model = parseHeartbeatModel(value.model);
   const contextUsage = parseContextUsage(value.contextUsage);
+  const spend = parseSpend(value.lifetimeUsage) ?? parseSpend(value.usage);
   const orchestration = isObject(value.orchestration) ? orchestrationOf(value.orchestration.ticketIds, value.orchestration.goal) : undefined;
   return {
     managedSessionId,
@@ -69,6 +71,7 @@ export function parseHeartbeat(value: unknown, expectedSessionId: string): Heart
     ...(value.kind === "main" || value.kind === "subagent" ? { kind: value.kind } : {}),
     ...optionalStringField("parentId", value.parentId),
     ...optionalStringField("agentName", value.agentName),
+    ...optionalStringField("agentType", value.agentType),
     ...optionalStringField("taskPreview", value.taskPreview),
     ...optionalStringField("resultPath", value.resultPath),
     ...(activeTheme ? { activeTheme } : {}),
@@ -80,7 +83,16 @@ export function parseHeartbeat(value: unknown, expectedSessionId: string): Heart
     ...(activity ? { activity } : {}),
     ...(model ? { model } : {}),
     ...(contextUsage ? { contextUsage } : {}),
+    ...(spend ? { spend } : {}),
   };
+}
+
+/** The totals pi-tmux-subagents publishes for a helper; a zero says nothing yet. */
+function parseSpend(value: unknown): SessionSpend | undefined {
+  if (!isObject(value)) return undefined;
+  const cost = isObject(value.cost) && nonnegativeFinite(value.cost.total) && value.cost.total ? { cost: value.cost.total } : {};
+  const tokens = nonnegativeFinite(value.totalTokens) && value.totalTokens ? { tokens: value.totalTokens } : {};
+  return Object.keys({ ...cost, ...tokens }).length ? { ...cost, ...tokens } : undefined;
 }
 
 const CONTEXT_TOKENS_MAX = 1_000_000_000;

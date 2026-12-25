@@ -5,7 +5,7 @@ import { dirname } from "node:path";
 import { isErrno, isObject } from "../core/atomic-json.js";
 import { effectiveDashboardShortcuts } from "../core/config.js";
 import { supportsHistoricalFork, forkPublisher, type ForkSdk, type Source } from "./historical-fork.js";
-import { conversationPicture, conversationText, conversationToken, lastAssistantText, lastPrompt, questionCallArguments, readConversation, toolDetail } from "../core/conversation.js";
+import { conversationPicture, conversationText, conversationToken, firstTask, lastAssistantText, lastPrompt, questionCallArguments, readConversation, toolDetail } from "../core/conversation.js";
 import { LAST_MESSAGE_CHARS, RETURNED_BYTES_MAX, RETURNED_CHANGED, RETURNED_MOVED, RETURNED_UNKNOWN, SKILL_DESCRIPTION_CHARS, SKILL_LIST_MAX, SKILL_NAME, OPTION_PREVIEW_BYTE_CAP, INTERACTION_BYTE_CAP, INTERACTION_TIMEOUT_MS, DELIVERY_UNCONFIRMED, IMAGE_FRAME_CAP, IMAGE_FRAME_PREFIX, IMAGES_UNAVAILABLE, interactionSocketPath, probeSocket, isWriteRequest, parseInteractionRequest, parsePendingQuestions, responseCap, sameInteractionTarget, sessionModels, thinkingLevels, type ForkDelivery, type InteractionRequest, type InteractionResponse, type InteractionResult, type InteractionTarget, type PendingQuestion, type PiModelInfo, type SessionInteractionState, type SessionSkill, type ReturnedOffer, type StopResult, type ThinkingLevelName } from "../core/session-interaction.js";
 
 function boundedPreview(source: string, bytes: number): string | undefined {
@@ -295,6 +295,9 @@ export async function startSessionInteraction(adapter: InteractionAdapter) {
       const prompt = adapter.readOnly ? undefined : lastPrompt(branch);
       const promptBytes = prompt === undefined ? 0 : Buffer.byteLength(JSON.stringify(prompt)) + 14;
       if (prompt !== undefined && promptBytes <= budget) { state.lastPrompt = prompt; budget -= promptBytes; }
+      const task = adapter.readOnly ? firstTask(branch) : undefined;
+      const taskBytes = task === undefined ? 0 : Buffer.byteLength(JSON.stringify(task)) + 8;
+      if (task !== undefined && taskBytes <= budget) { state.task = task; budget -= taskBytes; }
       const lastMessage = lastAssistantText(branch, LAST_MESSAGE_CHARS);
       const fitted = lastMessage && boundedPreview(lastMessage, budget - 16);
       if (fitted) state.lastMessage = fitted;

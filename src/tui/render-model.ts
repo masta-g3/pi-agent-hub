@@ -13,7 +13,7 @@ import { runView, type RunnerFacts, type RunView, type StallMinutes } from "../c
 import { createSessionTreeIndex, orderedSessionRows, sessionDepth, type SessionTreeIndex } from "../core/session-tree.js";
 import { primaryWorktree } from "../core/worktree.js";
 import { effectiveWorktreeLifecycle, worktreeMarker } from "../core/worktree-lifecycle.js";
-import type { PiAgentHubContextV1, RuntimeSession, HeartbeatModel, SessionActivity, SessionAttention, SessionProgress, SessionClosure, SessionStatus, WorkflowLens, WorkflowRuntimeSnapshot, WorkflowSnapshot, WorktreeLifecycleSnapshot } from "../core/types.js";
+import type { HelperEnd, PiAgentHubContextV1, RuntimeSession, HeartbeatModel, SessionActivity, SessionAttention, SessionProgress, SessionSpend, SessionClosure, SessionStatus, WorkflowLens, WorkflowRuntimeSnapshot, WorkflowSnapshot, WorktreeLifecycleSnapshot } from "../core/types.js";
 import { archiveSectionRows, effectiveSessionLifecycle } from "./archive-section.js";
 import { ageLabel } from "./age.js";
 import type { CollapsibleSection } from "./dialog.js";
@@ -61,6 +61,8 @@ export interface RenderSession {
   parentId?: string;
   agentName?: string;
   taskPreview?: string;
+  /** Subagents only: what their card adds. `repoName` and `runAge` are their own, not their owner's. */
+  helper?: { parent?: string; agent?: string; task?: string; spend?: SessionSpend; repoName: string; ended?: HelperEnd; endedAge?: string; runAge?: string };
   context?: PiAgentHubContextV1;
   ticketId?: string;
   ticketSubtitle?: string;
@@ -1096,9 +1098,10 @@ function toRenderSession(session: RuntimeSession, selected: boolean, sessions: R
     parentId: session.parentId,
     agentName: session.agentName,
     taskPreview: session.taskPreview,
+    ...(session.kind === "subagent" ? { helper: helperFacts(session, tree.get(session.parentId ?? ""), now) } : {}),
     context: session.context,
-    ...(session.activity && session.status !== "stopped" ? { activity: session.activity } : {}),
-    ...(session.model && session.status !== "stopped" ? { model: session.model } : {}),
+    ...(session.activity && (session.ended || session.status !== "stopped") ? { activity: session.activity } : {}),
+    ...(session.model && (session.ended || session.status !== "stopped") ? { model: session.model } : {}),
     ...(session.contextUsage && session.status !== "stopped" ? { contextPercent: contextPercent(session.contextUsage), ...(session.contextUsage.afterCompaction ? { afterCompaction: true as const } : {}) } : {}),
     ...(session.context?.progress ? { progress: session.context.progress } : {}),
     ...ticketDisplay(session),
@@ -1130,6 +1133,19 @@ function toRenderSession(session: RuntimeSession, selected: boolean, sessions: R
   };
 }
 
+function helperFacts(session: RuntimeSession, parent: RuntimeSession | undefined, now: number | undefined): NonNullable<RenderSession["helper"]> {
+  const { agentType, task, spend, ended, lastRun } = session;
+  const live = session.status === "running" || session.status === "starting";
+  const until = lastRun?.until ?? (live ? now : undefined);
+  return {
+    ...(parent ? { parent: parent.agentName ?? parent.title } : {}),
+    ...(agentType ? { agent: agentType } : {}), ...(task ? { task } : {}), ...(spend ? { spend } : {}),
+    repoName: basename(primaryWorktree(session)?.repoRoot ?? session.cwd),
+    ...(ended ? { ended: ended.how, ...(now === undefined ? {} : { endedAge: ageLabel(Math.max(0, now - ended.at), "now") }) } : {}),
+    ...(lastRun && until !== undefined ? { runAge: ageLabel(Math.max(0, until - lastRun.since)) } : {}),
+  };
+}
+
 function archivedAge(section: SessionSection, changedAt: number | undefined, now: number | undefined): Pick<RenderSession, "archivedAge"> {
   if (section !== "archived" || changedAt === undefined || now === undefined) return {};
   return { archivedAge: ageLabel(Math.max(0, now - changedAt), "now") };
@@ -1156,7 +1172,7 @@ export function orchestratorRun(session: RuntimeSession, tree: SessionTreeIndex<
   if (!run) return undefined;
   const runners = new Map<string, RunnerFacts>();
   for (const child of tree.descendants(session.id)) {
-    const ticketId = child.kind === "subagent" && child.parentId === session.id ? child.workflow?.ticketId?.toLowerCase() : undefined;
+    const ticketId = child.kind === "subagent" && !child.ended && child.parentId === session.id ? child.workflow?.ticketId?.toLowerCase() : undefined;
     if (!ticketId || !session.orchestration!.ticketIds.includes(ticketId)) continue;
     const step = child.workflow?.steps[child.workflow.activeIndex]?.short;
     // The newest runner per ticket wins: a relaunched runner replaces a failed one.

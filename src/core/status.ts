@@ -104,6 +104,7 @@ export function applyComputedStatus(session: ManagedSession, computed: ComputedS
     kind: heartbeat?.kind ?? session.kind,
     parentId: heartbeat?.parentId ?? session.parentId,
     agentName: heartbeat?.agentName ?? session.agentName,
+    ...(heartbeat?.agentType ?? session.agentType ? { agentType: heartbeat?.agentType ?? session.agentType } : {}),
     taskPreview: heartbeat?.taskPreview ?? session.taskPreview,
     resultPath: heartbeat?.resultPath ?? session.resultPath,
     activeTheme: isFreshHeartbeat(heartbeat, now) ? heartbeat.activeTheme : undefined,

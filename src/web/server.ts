@@ -8,6 +8,7 @@ import { promisify } from "node:util";
 import { brotliCompress, constants as zlib, createGzip, gzip, type Gzip } from "node:zlib";
 import { listChangedFiles, readChangedFile } from "../app/changed-files.js";
 import { readHandoffDiff } from "../app/handoff-diff.js";
+import { helperResultTime, isFinalAnswer, readHelperResult } from "../app/helper-result.js";
 import { isErrno } from "../core/atomic-json.js";
 import { interactionTarget } from "../app/session-interaction.js";
 import { SESSION_CHANGED, type HistoricalForkInput, type HistoricalForkResult, type SessionInput } from "../app/session-lifecycle.js";
@@ -22,6 +23,7 @@ import type { RuntimeSession, SessionBucket, SessionClosure } from "../core/type
 import { accountStale, aggregateUsage, mergeUsageBuckets, USAGE_PERIODS, usagePace, windowExpired, type UsageData, type UsagePeriod } from "../core/usage.js";
 import { coLocateCatchAll, displayOption, formatQuestionText } from "../core/question-text.js";
 import { handoffEvidence, type HandoffEvidence } from "../core/row-lead.js";
+import { helperTask } from "../core/prompt.js";
 import { effectiveSnooze, outstandingAttention, visibleAttention } from "../core/unread.js";
 import { isSnoozePreset, snoozeUntil } from "../core/snooze.js";
 import { sessionUndo, type RegistryChange, type SessionUndo, type UndoKind } from "../core/session-undo.js";
@@ -111,6 +113,8 @@ export interface WebServerDeps {
   takeBack?(target: InteractionTarget, token: string, claim: string): Promise<TakenBack>;
   /** A bridge's identity from its managed id alone: a subagent's heartbeat names no bridge. Read only. */
   identify?(managedId: string): Promise<InteractionIdentity>;
+  /** Keep a helper's whole task, read once from its live bridge, for the visits after it ends. */
+  keepHelperTask?(managedId: string, task: string): void;
   /** The models the session may switch to, read when the page opens its panel. */
   loadModels?(target: InteractionTarget): Promise<SessionModels>;
   setModel?(target: InteractionTarget, choice: { provider: string; model: string; thinking?: ThinkingLevelName }): Promise<void>;
@@ -490,7 +494,7 @@ export function createWebServer(deps: WebServerDeps): WebServer {
     if (childRoute) {
       if (req.method !== "GET" || !deps.identify) throw new HttpError(404, "Not found");
       const [, parentId, childId, paging] = childRoute;
-      if (!paging) return json(res, 200, await childView(parentId!, childId!, sinceParam(url)));
+      if (!paging) return json(res, 200, await childView(parentId!, childId!, sinceParam(url), Number(url.searchParams.get("saved")) || undefined));
       const opened = paging === "/tool" ? toolParams(url) : undefined;
       const cursor = opened ? undefined : cursorParams(url);
       if (!inboxChild(deps.sessions(), parentId!, childId!, now())) throw new HttpError(404, "Session not found");
@@ -996,19 +1000,46 @@ export function createWebServer(deps: WebServerDeps): WebServer {
     return webActions({ sessions: deps.sessions(), session, state, unavailable, shortcuts });
   };
 
-  /** Row, card and newest page only: never the questionnaire, shortcuts, skills or steps. */
-  const childView = async (parentId: string, childId: string, since?: string) => {
+  /** Bridges already asked for their helper's task, so one that predates it is asked once. */
+  const askedTask = new Set<string>();
+
+  /**
+   * Row, card and newest page only: never the questionnaire, shortcuts, skills or steps. A helper that ended, or whose
+   * live read fails, shows the last answer it saved. `saved` is the time of the answer the page holds.
+   */
+  const childView = async (parentId: string, childId: string, since?: string, saved?: number) => {
     const shown = inboxChild(deps.sessions(), parentId, childId, now());
     if (!shown) throw new HttpError(404, "Session not found");
-    const base = { parent: shown.parent, session: shown.session, card: shown.card, ...(shown.details ? { details: shown.details } : {}) };
-    const notAvailable = { ...base, unavailable: "Conversation not available" };
-    if (shown.session.status === "stopped" || shown.session.status === "error") return notAvailable;
-    let identity: InteractionIdentity;
-    try { identity = await deps.identify!(childId); } catch { return notAvailable; }
-    try {
-      const conversation = await deps.loadConversation({ managedId: childId, ...identity }, since === undefined ? undefined : { since });
+    const { row, parent, session, card, details } = shown;
+    const base = { parent, session, card, ...(details ? { details } : {}) };
+    const over = row.status === "stopped";
+    if (!over) try {
+      const target = { managedId: childId, ...await deps.identify!(childId) };
+      const conversation = await deps.loadConversation(target, since === undefined ? undefined : { since });
+      const task = row.task ?? await wholeTask(target, conversation);
+      if (task && !row.task) {
+        deps.keepHelperTask?.(childId, task);
+        card.helper!.task = { text: task, whole: true };
+      }
+      const { managedId: _, ...identity } = target;
       return { ...base, identity, conversation: conversationPage(conversation) };
-    } catch { return notAvailable; }
+    } catch { /* its saved answer, when it has one */ }
+    if (saved !== undefined && await helperResultTime(row) === saved) return { ...base, result: { at: saved, unchanged: true, ...(isFinalAnswer(row, saved) ? { final: true } : {}) } };
+    const result = await readHelperResult(row);
+    return { ...base, ...(result ? { result: { ...result, ...(isFinalAnswer(row, result.at) ? { final: true } : {}) } } : {}),
+      ...(over ? (result ? {} : { unavailable: "No answer was saved" }) : { unavailable: "Conversation not available" }) };
+  };
+
+  /** A helper's task is its first prompt: on the page when that page starts the conversation, else one read of its bridge. */
+  const wholeTask = async (target: InteractionTarget, page: ConversationRead): Promise<string | undefined> => {
+    const first = "items" in page && page.before === undefined ? page.items.find((item) => item.role === "user") : undefined;
+    if (first && !first.truncated) return helperTask(first.text);
+    if (askedTask.has(target.instanceId)) return undefined;
+    try {
+      const { task } = await deps.loadState(target);
+      askedTask.add(target.instanceId);
+      return task;
+    } catch { return undefined; }
   };
 
   const detail = async (session: RuntimeSession, withConversation: boolean, since?: string) => {
