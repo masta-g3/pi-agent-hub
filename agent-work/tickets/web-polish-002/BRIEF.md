@@ -5,7 +5,7 @@ You pay for the best apps for supervising coding assistants. Be demanding. Try H
 Replace `A` with your letter. `./go A brief` gives your role and goals. `./go A start` starts the browser. Prefix each action below with `./go A`.
 
 - `open 1` starts goal 1 from scratch. Use your own goal numbers, one at a time.
-- `tap 'Search'` taps visible words or an icon by name. `tap 120 240` uses x, y from the large picture's top left. `type 'Hello'` inserts text. `key Enter` presses a key.
+- `tap 'Search'` taps visible words or an icon by name. `tap 120 240` uses x, y from the large picture's top left. `type 'Hello'` inserts text. `key Enter` presses a key, `key Shift+Tab` a combination (`Meta` is ⌘).
 - `back`, `scroll up`, `scroll down`, `attach` (supplied picture), `rotate`, `offline`, `online`, `look`, `wait 5` (one to five seconds). Assistants work during actions and waits. The page's own timers always run.
 
 The JPG shows now on the left, earlier moments on the right. Read pictures for decisions and outcomes, not every keystroke. **Before starting the next goal**, replay and read at least the two actions that changed the screen most. `./go A replay` shows the last action. `./go A replay 003` shows the action that returned `003.jpg` in this goal. Read in marked order. Record your assessment now, even if stuck. Finish with `./go A stop`.

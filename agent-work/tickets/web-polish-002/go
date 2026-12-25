@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 import {spawn} from 'node:child_process';
-import {existsSync, mkdirSync, readFileSync, rmSync, writeFileSync, openSync} from 'node:fs';
+import {existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync, openSync} from 'node:fs';
 import {createServer,createConnection} from 'node:net';
-import {resolve,join} from 'node:path';
+import {dirname,resolve,join} from 'node:path';
 import {homedir} from 'node:os';
 import {people,flows} from './flows.mjs';
 
@@ -46,9 +46,18 @@ if (command === 'brief') {
     const palette = join(homedir(),'.pi/agent/git/github.com/hasit/pi-community-themes/themes',`catppuccin-${theme}.json`);
     const fixed = fixture.webTheme(JSON.parse(readFileSync(palette)));
     if (!fixed) throw Error('Invalid theme');
+    const {shopFiles} = await import('./shop.mjs');
+    fixture.files = shopFiles(resolve(scratch));
+    // The theme picker offers what is installed here; one without a web palette is listed without its colours.
+    const themesDir = dirname(palette);
+    fixture.themes = Object.fromEntries(['dark','light',...readdirSync(themesDir).map(file => file.replace(/\.json$/,''))].map(name => {
+      const file = existsSync(join(themesDir,`${name}.json`)) ? JSON.parse(readFileSync(join(themesDir,`${name}.json`))) : undefined;
+      return [name,file && fixture.webTheme(file) ? file : undefined];
+    }));
+    fixture.savedTheme = {setting:`catppuccin-${theme}`,syncPi:true};
     const seed = n => fixture.sim = story(fixture,n,fixture.webThemeSheet({fixed}));
     if (mode === 'prove') {
-      const text = await (await import('./prove.mjs')).prove(fixture.browser,seed,fixture.world);
+      const text = await (await import('./prove.mjs')).prove(fixture.browser,seed,fixture.world,fixture.files);
       await cleanup(); process.send({text}); return;
     }
     mkdirSync(out,{recursive:true});
@@ -82,12 +91,19 @@ if (command === 'brief') {
   };
   replace(/dirname\(dirname\(fileURLToPath\(import.meta.url\)\)\)/,JSON.stringify(root));
   replace(/process.exit\(0\);/,'process.exit(1);');
-  replace(/let world;/,`const {markInteracted,markAcknowledged}=await import(${JSON.stringify(join(root,'dist/src/core/status.js'))});\nconst {lastPrompt}=await import(${JSON.stringify(join(root,'dist/src/core/conversation.js'))});\nconst fixture={};let world;`);
+  replace(/let world;/,`const {markInteracted,markAcknowledged}=await import(${JSON.stringify(join(root,'dist/src/core/status.js'))});\nconst {lastPrompt,liveText}=await import(${JSON.stringify(join(root,'dist/src/core/conversation.js'))});\nconst fixture={};let world;\n// The text so far of an answer being written, once this build has it (web-next-005).\nconst liveOf=id=>liveText?.(world.branches.get(id) ?? [],fixture.sim.writing(id));`);
   replace(/world.pending.delete\(target.managedId\);/,'fixture.sim.answer(target.managedId,toolCallId,answers);');
   // The bridge's prompt line, from the live branch as the extension reads it (web-polish-014).
   replace(/\.\.\.\(world\.prompts\.has\(target\.managedId\)[^\n]*/,'...(lastPrompt(world.branches.get(target.managedId) ?? []) ? { lastPrompt: lastPrompt(world.branches.get(target.managedId) ?? []) } : {}) };');
   replace(/if \(world.record && delivery === "send"\).*?;/,'fixture.sim.send(target.managedId,text,delivery,images);');
-  replace(/async stop\(target\) \{/, 'async stop(target) { fixture.sim.stop(target.managedId);');
+  replace(/async stop\(target\) \{[^\n]*\},/,'async stop(target) { world.calls.push(`stop:${target.managedId}`); return fixture.sim.stop(target.managedId); },');
+  replace(/async takeBack\(target, token, claim\) \{/,'async takeBack(target, token, claim) { return fixture.sim.takeBack(target.managedId,token,claim);');
+  replace(/\.\.\.\(world\.offer \? \{ returned: world\.offer \} : \{\}\)/,'...(fixture.sim.offer(target.managedId) ? { returned: fixture.sim.offer(target.managedId) } : {})');
+  replace(/\.\.\.\(world\.said\.has\(target\.managedId\)/,'...(liveOf(target.managedId) ? { lastMessage: liveOf(target.managedId).text, writing: true } : world.said.has(target.managedId)');
+  replace(/\{ tools: true, cwd: "\/repo"/,'{ tools: true, live: true, cwd: "/repo"');
+  replace(/return result;/,'const live = options.before ? undefined : liveOf(target.managedId); return live ? { ...result, live } : result;');
+  replace(/function PI_THEMES\(\) \{[^\n]*\}/,'function PI_THEMES() { return fixture.themes; }');
+  replace(/lightTheme: "pi-light", darkTheme: "pi-dark"/,'lightTheme: "catppuccin-latte", darkTheme: "catppuccin-mocha"');
   replace(/if \(world.modelError\) throw new Error\(world.modelError\);/,'fixture.sim.model(target.managedId,choice);');
   replace(/\{ \.\.\.row, acknowledgedAt: Date.now\(\), .*? \} : row/,'markAcknowledged(row,Date.now(),true,requestId) : row');
   replace(/async touch\(\) \{\}/,'async touch(id) {fixture.sim.touch(id);}');

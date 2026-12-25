@@ -24,6 +24,19 @@ export const flows = [null,
   ['/s/q1', 'Start drafting a reply. Lose your connection (offline), finish your draft if possible, reconnect (online) and send once.'],
   ['/s/q1', 'Read part of the migration report, rotate or resize the screen (rotate), then continue reading.'],
   ['/s/fork', 'Find out which helpers the parity team brought in, what each was asked to do, and how the work ends.'],
+  // Second round (web-next-010): these goals add the sessions of shop.mjs.
+  ['/', 'Start work on the storefront. The team always uses the same set of repositories for it.'],
+  ['/', 'Hub has never worked on your calculator project, which is in your Code folder. Start there, on a new branch called rounding.'],
+  ['/', 'You know what Calc report needs: JSON, sent to a file. Get there and send both answers without your hands leaving the keyboard.'],
+  ['/s/fees', 'One check failed while Refund fees worked. Which one, and what did it print?'],
+  ['/', 'Basket totals says it is finished. What exactly changed in the code, and would you accept it?'],
+  ['/s/address', 'A helper tried real addresses for Address checks. What was it asked, what did it conclude, and what did it cost?'],
+  ['/s/receipts', 'What did you answer to the last questions Receipt emails asked, and which options did you turn down?'],
+  ['/s/guide', 'Ask Returns guide how a customer sends something back. Watch the answer being written, read how it begins, then go on to its end. What are the first and the last step?'],
+  ['/s/ledger', 'Ledger import is running out of memory (context). Free some up and tell whether it worked.'],
+  ['/s/rates', 'Shipping rates is working. Leave it a message for when it is done: “Then check Norway.” Then change your mind and halt the work. What happened to your message?'],
+  ['/s/poster', 'You once sent Shop poster a picture of the draft. Find it and look at it large. What time is printed in its corner?'],
+  ['/', 'It is evening and the page is too bright. Make Hub easier on the eyes, on all your devices.'],
 ];
 
 export const people = {
@@ -39,4 +52,17 @@ export const people = {
   J: [1440, 'latte', 'First morning as a team lead', 1, 7, 12, 14, 20, 22],
   K: [1440, 'mocha', 'Clearing a queue before a meeting', 3, 5, 10, 16, 18, 24],
   L: [1440, 'latte', 'Returning to a busy shift', 2, 6, 9, 11, 15, 23],
+  // Second round. Goal 27 is for a keyboard, so all three of its testers sit at a desk; goal 36 needs a light page.
+  M: [390, 'latte', 'Waiting for a bus', 36, 28, 2, 32],
+  N: [390, 'mocha', 'In bed, one last look', 25, 30, 14, 34],
+  O: [390, 'latte', 'Between two school runs', 29, 35, 6, 33, 23],
+  P: [390, 'mocha', 'New to the shop team', 26, 31, 11, 18],
+  Q: [820, 'mocha', 'At the kitchen table', 28, 26, 6, 35],
+  R: [820, 'latte', 'Late shift, tired eyes', 36, 31, 34, 11],
+  S: [820, 'mocha', 'Team lead on a train', 30, 25, 33, 2, 18],
+  T: [820, 'latte', 'Reviewing before a release', 29, 32, 14, 23],
+  U: [1440, 'mocha', 'Never touches the mouse', 27, 29, 33, 11, 25],
+  V: [1440, 'latte', 'Owner of the shop project', 36, 30, 26, 2, 34],
+  W: [1440, 'mocha', 'Careful reader at a desk', 32, 27, 35, 28, 14],
+  X: [1440, 'latte', 'Back from a week off', 31, 27, 6, 18, 23],
 };

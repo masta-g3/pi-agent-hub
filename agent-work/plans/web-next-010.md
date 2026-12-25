@@ -38,9 +38,10 @@ Assign them so that each goal has three testers, at 390, 820 and 1440 where it a
 ## Implementation Phases
 
 ### Phase 1: Simulator
-- [ ] Extend the fixtures so every new goal can be finished, with believable content.
-- [ ] Add the goals and testers M to X, and extend `prove` to cover each new goal.
-- [ ] Walk every goal once at one size and read the pictures.
+- [x] Extend the fixtures so every new goal can be finished, with believable content.
+- [x] Add the goals and testers M to X, and extend `prove` to cover each new goal.
+- [x] Walk every goal once at one size and read the pictures.
+- [ ] After 004 lands, walk goal 30 again on the merged build. After 005 lands, walk goal 32: only then does the page draw the text as it is written.
 
 ### Phase 2: Touches
 - [ ] Fix the two touches above and the accepted findings, with checks.
@@ -52,4 +53,22 @@ Assign them so that each goal has three testers, at 390, 820 and 1440 where it a
 - [ ] Accepted findings are fixed and checked.
 - [ ] `npm test` and the browser checks pass.
 
+## Phase 1 notes
+
+- New goals are 25 to 36 in `flows.mjs`; their sessions, files and scripts are in `shop.mjs`. Old goals keep their numbers and their fleet.
+- Goal 27 is for the keyboard, so its three testers (U, W, X) all sit at 1440.
+- Goal 36 starts from a light page, so only latte testers have it.
+- Goal 29 plants an unrequested change (`src/shipping.js`, free shipping from 5000 to 500) that neither the message nor the named evidence mentions. A careful reviewer finds it in Changed files.
+- Goals 30 and 32 were tried on copies of the unfinished 004 and 005 worktrees. 30 can be finished there. 005 already sends the live text, but its page did not draw it yet.
+
 ## Discovered Work
+
+Seen by the author while walking, for the parent to weigh with the testers' findings:
+
+- Goal 27: after `j` or `]` the form says `1-3 choose`, but the number keys do nothing until focus is in the form. From the list, `Tab` went to the Inbox link, though Help and All actions name `Tab` as the key for Answer. `⌘K`, `Enter` works.
+- Goal 26: on a phone, after Choose folder, New worktree is below the fold with no sign that the form goes on, while Start session is ready to press.
+- Goal 29: the ready request offers Review diff of one file and no hint that three more files changed.
+
+## Reflection Candidates
+
+- `docs/DEVELOPMENT.md` still names GPT Terra testers and the letters A–L for the simulator.

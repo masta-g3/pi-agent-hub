@@ -4,7 +4,8 @@ import {existsSync,readFileSync} from 'node:fs';
 import {people} from './flows.mjs';
 import {promptLabel} from '../../../dist/src/core/prompt.js';
 process.chdir(import.meta.dirname);
-const ids=Object.keys(people);
+// The first round only; M to X have their own reports.
+const ids=Object.keys(people).filter(id=>id<'M');
 const data=file=>readFileSync(file,'utf8');
 const log=(run,name)=>data(`runs/${run}/${name}.jsonl`).trim().split('\n').map(s=>JSON.parse(s));
 const totals={goals:0,replays:0,actions:0,moves:0,slow:0,focus:0};
