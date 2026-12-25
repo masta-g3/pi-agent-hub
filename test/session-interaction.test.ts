@@ -1,3 +1,4 @@
+import { helperTask, HELPER_TASK_CHARS } from "../src/core/prompt.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp, readdir, rm, stat, writeFile } from "node:fs/promises";
@@ -18,7 +19,7 @@ test("bridge binds identities, pages branches, and guards/replays configured dis
   const adapter: InteractionAdapter = { managedId: "managed", piSessionId: "pi", env,
     events: { on: (name, fn) => { events.on(name, fn); return () => { events.off(name, fn); }; }, emit: (name, value) => { events.emit(name, value); } },
     getPiSessionId: () => "pi", getBranch: () => [], isIdle: () => true, hasPendingMessages: () => false,
-    getEditorText: () => draft, uiPromptOpen: () => false, getCommands: () => [], abort() {}, compact() {}, reload() {},
+    getEditorText: () => draft, setEditorText() {}, compacting: () => false, uiPromptOpen: () => false, getCommands: () => [], abort() {}, compact() {}, reload() {},
     listModels: () => ({ models: [] }), async setModel() { return true; }, setThinkingLevel() {},
     sendUserMessage: (text, options) => { assert.equal(text, "/skill:review"); assert.equal(options.expandPromptTemplates, true); sends++; },
   };
@@ -53,7 +54,7 @@ async function fixture(overrides: { [K in keyof InteractionAdapter]?: Interactio
     managedId: "managed", piSessionId: "pi", env,
     events: { on(name, fn) { bus.on(name, fn); return () => { bus.off(name, fn); }; }, emit(name, data) { bus.emit(name, data); } },
     getPiSessionId: () => "pi", getBranch: () => [], isIdle: () => true, hasPendingMessages: () => false,
-    getEditorText: () => "", uiPromptOpen: () => false, getCommands: () => [], sendUserMessage() { throw new Error("unexpected send"); },
+    getEditorText: () => "", setEditorText() {}, compacting: () => false, uiPromptOpen: () => false, getCommands: () => [], sendUserMessage() { throw new Error("unexpected send"); },
     abort() { throw new Error("unexpected abort"); }, compact() { throw new Error("unexpected compact"); }, reload() { throw new Error("unexpected reload"); },
     listModels: () => ({ models: [] }), async setModel() { throw new Error("unexpected setModel"); }, setThinkingLevel() { throw new Error("unexpected setThinkingLevel"); }, ...overrides,
   };
@@ -519,6 +520,78 @@ test("stop aborts a working agent once and refuses an idle one", async () => {
   } finally { await f.close(); }
 });
 
+test("Stop returns the messages Pi moved into its editor, and taking them back clears them once and only while unchanged", async () => {
+  let editor = "";
+  let queue: string[] = [];
+  const sent: unknown[] = [];
+  // As Pi's abort: queued messages first, then the draft; pictures are dropped.
+  const f = await fixture({ isIdle: () => false, getEditorText: () => editor, setEditorText: (text) => { editor = text; },
+    abort: () => { if (queue.length) editor = [...queue, editor].filter((text) => text.trim()).join("\n\n"); queue = []; },
+    listModels: () => ({ current: { provider: "p", id: "m", input: ["text", "image"] }, models: [] }),
+    sendUserMessage: (content) => { sent.push(content); queue.push(typeof content === "string" ? content : (content[0] as { text: string }).text); } });
+  type Stopped = { accepted: true; returned?: { token: string; text?: string; images?: number } };
+  const stop = async () => await f.request({ kind: "stop" }) as Stopped;
+  try {
+    assert.deepEqual(await stop(), { accepted: true }, "nothing queued, nothing returned");
+    queue = ["first\n\nwith a gap", "typed in Pi"];
+    editor = "my draft";
+    const { returned } = await stop();
+    assert.equal(returned?.text, "first\n\nwith a gap\n\ntyped in Pi");
+    assert.equal(returned?.images, undefined);
+    const offer = async () => (await f.request({ kind: "state" }) as SessionInteractionState).returned;
+    assert.deepEqual(await offer(), { token: returned!.token, movable: true }, "any page can offer it, and no text rides the state");
+    const [mine, other] = [crypto.randomUUID(), crypto.randomUUID()];
+    const take = (token: string, claim: string) => f.request({ kind: "take-back", token, claim });
+    // Two pages at once: one gets the text.
+    const both = await Promise.allSettled([take(returned!.token, mine), take(returned!.token, other)]);
+    assert.deepEqual(both.map((result) => result.status), ["fulfilled", "rejected"]);
+    assert.deepEqual((both[0] as PromiseFulfilledResult<unknown>).value, { accepted: true, text: returned!.text });
+    assert.match(String((both[1] as PromiseRejectedResult).reason), /Already moved to another reply box/);
+    assert.equal(editor, "my draft", "Pi's own draft stays");
+    editor = "typed since";
+    assert.deepEqual(await take(returned!.token, mine), { accepted: true, text: returned!.text }, "the same claim after a lost answer");
+    assert.equal(editor, "typed since");
+    assert.equal(await offer(), undefined, "claimed: no page offers it");
+    await assert.rejects(take(crypto.randomUUID(), mine), /no longer known/);
+    // Changed or sent in Pi since: the messages stay there, and nothing offers them.
+    editor = "";
+    queue = ["second"];
+    const again = await stop();
+    for (const now of ["second, edited", ""]) {
+      editor = now;
+      assert.equal(await offer(), undefined);
+      await assert.rejects(take(again.returned!.token, mine), /editor changed/);
+      assert.equal(editor, now);
+    }
+    assert.deepEqual(await take(returned!.token, mine), { accepted: true, text: returned!.text }, "a lost answer outlives another Stop");
+    // Too long to send back: still reported.
+    editor = "";
+    queue = ["x".repeat(70_000)];
+    assert.deepEqual(Object.keys((await stop()).returned!), ["token"]);
+    // A queued picture is gone; one already delivered is not counted.
+    editor = "";
+    const image = { mimeType: "image/png", data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==" };
+    await f.request({ kind: "send-images", text: "delivered", images: [image], delivery: "steer" });
+    queue = [];
+    await f.request({ kind: "send-images", text: "look here", images: [image], delivery: "followUp" });
+    const pictures = await stop();
+    assert.deepEqual([pictures.returned?.text, pictures.returned?.images], ["look here", 1]);
+  } finally { await f.close(); }
+});
+
+test("a message sent while a manual compaction runs is refused with the reason and never reaches Pi", async () => {
+  let compacting = true;
+  const sent: unknown[] = [];
+  const f = await fixture({ isIdle: () => false, compacting: () => compacting, sendUserMessage: (text) => { sent.push(text); } });
+  try {
+    for (const delivery of ["send", "steer", "followUp"]) await assert.rejects(f.request({ kind: "send-message", text: "hello", delivery }), /Pi is compacting; send this again when it finishes/);
+    assert.deepEqual(sent, []);
+    compacting = false;
+    await f.request({ kind: "send-message", text: "hello", delivery: "followUp" });
+    assert.deepEqual(sent, ["hello"]);
+  } finally { await f.close(); }
+});
+
 test("/compact and /reload run Pi's own commands while idle, and never reach the model as text", async () => {
   let idle = true;
   const ran: string[] = [];
@@ -821,8 +894,8 @@ test("tool lines travel only on a read that asks for them, fit the page and fram
     assert.equal(JSON.stringify(plain).includes("\"tools\""), false, "a read without the flag is today's page");
     const page = await f.request({ kind: "read", limit: 20, tools: true }) as Read;
     assert.ok(page.items!.length > 0);
-    assert.equal(page.items!.at(-1)!.tools!.length, 30);
-    assert.equal(page.items!.at(-1)!.moreTools, 11);
+    // Past thirty the calls go on in an item of their own, so each keeps its line.
+    assert.deepEqual(page.items!.slice(-2).map((item) => [item.tools!.length, item.moreTools]), [[30, undefined], [11, undefined]]);
     const json = JSON.stringify(page);
     assert.ok(Buffer.byteLength(json) <= 240 * 1024 + 1024, "the page stays inside its bound");
     assert.equal(json.includes("SENTINEL-RESULT"), false);
@@ -832,11 +905,11 @@ test("tool lines travel only on a read that asks for them, fit the page and fram
     (branch[19] as { message: { content: unknown[] } }).message.content.push({ type: "toolCall", id: "late", name: "read", arguments: { path: "/repo/late.ts" } });
     const changed = await f.request({ kind: "read", limit: 20, tools: true, since }) as Read;
     assert.equal(changed.unchanged, undefined);
-    assert.equal(changed.items!.at(-1)!.moreTools, 12);
+    assert.equal(changed.items!.at(-1)!.tools!.length, 12);
     assert.equal(parseInteractionRequest({ ...f.server.target, version: 1, id: "r", kind: "read", tools: false }), undefined);
     // A tool named like an Object property is still a plain name.
     branch.splice(0, branch.length, { type: "message", id: "odd", timestamp: at, message: { role: "assistant", content: [{ type: "toolCall", id: "o1", name: "constructor", arguments: {} }] } });
-    assert.deepEqual((await f.request({ kind: "read", limit: 20, tools: true }) as Read).items!.at(-1)!.tools, [{ tool: "constructor" }]);
+    assert.deepEqual((await f.request({ kind: "read", limit: 20, tools: true }) as Read).items!.at(-1)!.tools, [{ tool: "constructor", call: "odd:0", pending: true }]);
   } finally { await f.close(); }
 });
 
@@ -863,6 +936,7 @@ test("the read check accepts tool lines and pages without them, and refuses wron
     for (const bad of [
       { tools: "bash" }, { tools: [{ detail: "x" }] }, { tools: [{ tool: "" }] }, { tools: [{ tool: "x".repeat(41) }] },
       { tools: [{ tool: "bash", detail: "x".repeat(101) }] }, { tools: Array.from({ length: 31 }, () => ({ tool: "bash" })) },
+      { tools: [{ tool: "bash", call: "../x" }] }, { tools: [{ tool: "bash", ms: -1 }] }, { tools: [{ tool: "bash", failed: "yes" }] },
       { moreTools: 0 }, { moreTools: 1.5 }, { moreTools: "2" },
     ]) await assert.rejects(read([{ ...note, ...bad }]), /Invalid interaction response/, JSON.stringify(bad).slice(0, 60));
   } finally { await new Promise((resolve) => server.close(resolve)); await rm(dir, { recursive: true, force: true }); }
@@ -929,4 +1003,93 @@ test("a subagent's read-only bridge sends no prompt line", async () => {
   const branch = [{ type: "message", id: "u1", timestamp: "2026-12-23T10:00:00.000Z", message: { role: "user", content: "Parent task text" } }];
   const f = await fixture({ getBranch: () => branch, readOnly: true });
   try { assert.equal("lastPrompt" in (await f.request({ kind: "state" }) as SessionInteractionState), false); } finally { await f.close(); }
+});
+
+test("live text: both reads carry the message being written, and stop once the branch holds it", async () => {
+  const at = "2026-12-25T10:00:00.000Z";
+  const entry = (id: string, message: Record<string, unknown>) => ({ type: "message", id, timestamp: at, message });
+  const branch: unknown[] = [entry("u1", { role: "user", content: "go" }), entry("a1", { role: "assistant", timestamp: 1, content: [{ type: "text", text: "Earlier note" }, { type: "toolCall", id: "t1", name: "bash", arguments: {} }] })];
+  let writing: unknown;
+  const message = (timestamp: number, ...content: unknown[]) => { writing = { role: "assistant", timestamp, stopReason: "pending", content }; };
+  const text = (value: string) => ({ type: "text", text: value });
+  const thinking = { type: "thinking", thinking: "SECRET thought" };
+  const f = await fixture({ getBranch: () => branch, writing: () => writing, isIdle: () => false });
+  type Read = { branchId: string; revision: string; unchanged?: true; live?: { at: number; text: string; truncated?: true }; items?: { id: string; text: string; started?: number }[] };
+  const read = (extra: Record<string, unknown> = {}) => f.request({ kind: "read", limit: 20, tools: true, live: true, ...extra }) as Promise<Read>;
+  const state = (extra: Record<string, unknown> = { live: true }) => f.request({ kind: "state", ...extra }) as Promise<SessionInteractionState>;
+  try {
+    const first = await read();
+    const since = `${first.branchId}:${first.revision}`;
+    assert.equal(first.live, undefined);
+    assert.equal(first.items![1]!.started, 1);
+
+    message(2, thinking);
+    assert.equal((await read({ since })).live, undefined, "thinking alone shows nothing");
+    assert.equal((await state()).lastMessage, "Earlier note");
+
+    message(2, thinking, text("Hel"));
+    assert.deepEqual(await read({ since }), { branchId: first.branchId, revision: first.revision, unchanged: true, live: { at: 2, text: "Hel" } });
+    message(2, thinking, text("Hello \u001b[31mthere"));
+    assert.deepEqual((await read()).live, { at: 2, text: "Hello there" }, "it grows, and terminal commands never travel");
+    const now = await state();
+    assert.deepEqual([now.lastMessage, now.writing], ["Hello there", true]);
+    // A reader that did not ask, such as an older Hub process, gets the answer it knows.
+    assert.deepEqual(await f.request({ kind: "read", limit: 20, tools: true, since: `${first.branchId}:${(await read({ live: undefined }) as Read).revision}` }), { branchId: first.branchId, revision: (await read({ live: undefined }) as Read).revision, unchanged: true });
+    assert.deepEqual([(await state({})).lastMessage, (await state({})).writing], ["Earlier note", undefined]);
+    assert.equal((await read({ before: "a1", since: undefined })).live, undefined, "an older page has none");
+
+    // A tool call: the text before it stays, its arguments never show, and text after it is the newest part.
+    const call = { type: "toolCall", id: "t2", name: "bash", arguments: { command: "SECRET command" } };
+    message(2, thinking, text("Hello there"), call);
+    assert.equal((await read()).live!.text, "Hello there");
+    message(2, thinking, text("Hello there"), call, text("And more"));
+    assert.equal((await read()).live!.text, "And more");
+    assert.equal((await state()).lastMessage, "Hello there\nAnd more");
+    assert.equal(JSON.stringify([await read(), await state()]).includes("SECRET"), false);
+
+    // Written but not in the branch yet: still live, so no read finds neither. Then the recorded items name it.
+    branch.push(entry("a2", writing as Record<string, unknown>));
+    (writing as { stopReason: string }).stopReason = "aborted";
+    const done = await read({ since });
+    assert.equal(done.live, undefined);
+    assert.deepEqual(done.items!.slice(2).map((item) => [item.id, item.text, item.started]), [["a2", "Hello there", 2], ["a2:t1", "And more", 2]]);
+    assert.equal((await state()).writing, undefined);
+  } finally { await f.close(); }
+});
+
+test("live text fits what the frame has left, and says when it was cut", async () => {
+  const at = "2026-12-25T10:00:00.000Z";
+  let branch: unknown[] = [];
+  let writing: unknown = { role: "assistant", timestamp: 5, content: [{ type: "text", text: "\"界\n".repeat(60_000) }] };
+  const f = await fixture({ getBranch: () => branch, writing: () => writing });
+  type Read = { items: { text: string }[]; live?: { text: string; truncated?: true } };
+  try {
+    const alone = await f.request({ kind: "read", limit: 20, live: true }) as Read;
+    assert.equal(alone.live!.truncated, true);
+    assert.ok(Buffer.byteLength(alone.live!.text) > 30_000 && Buffer.byteLength(alone.live!.text) <= 64 * 1024);
+    // A page near its own cap leaves little: it comes whole, and the live text takes the rest or gives way.
+    for (const last of [40_000, 60_000]) {
+      branch = [60_000, 60_000, 60_000, last].map((size, index) => ({ type: "message", id: `m${index}`, timestamp: at, message: { role: "assistant", timestamp: index, content: "x".repeat(size) } }));
+      const full = await f.request({ kind: "read", limit: 20, live: true }) as Read;
+      assert.equal(full.items.length, 4);
+      assert.ok(Buffer.byteLength(JSON.stringify({ version: 1, id: "x".repeat(36), ...f.server.target, ok: true, result: full })) + 1 <= INTERACTION_BYTE_CAP);
+      assert.equal(full.live?.truncated, true);
+    }
+    writing = { role: "assistant", timestamp: 5, content: [{ type: "text", text: "y".repeat(LAST_MESSAGE_CHARS * 2) }] };
+    assert.equal([...(await f.request({ kind: "state", live: true }) as SessionInteractionState).lastMessage!].length, LAST_MESSAGE_CHARS + 1);
+  } finally { await f.close(); }
+});
+
+test("only a helper's bridge tells its whole task, without the contract its producer adds", async () => {
+  const task = "Review the address diff.\n\n- only high-impact problems\n\nContext:\nsee the plan";
+  const contract = "\n\nContext:\n- Parent session id: p\n- Child session id: c\n\nOutput:\n- Direct answer.\n";
+  const sent = `<file name="/jobs/c/task.md">\nTask: ${task}${contract}\n</file>\n`;
+  assert.equal(helperTask(sent), task);
+  assert.equal(helperTask("Task: typed by hand"), "Task: typed by hand", "another shape stays as it is");
+  assert.equal([...helperTask("x".repeat(20_000))!].length, HELPER_TASK_CHARS + 1);
+  const branch = [{ type: "message", id: "1", message: { role: "user", content: [{ type: "text", text: sent }] } }, { type: "message", id: "2", message: { role: "user", content: "Now the tests" } }];
+  for (const readOnly of [true, false]) {
+    const f = await fixture({ getBranch: () => branch, readOnly });
+    try { assert.equal((await f.request({ kind: "state" }) as SessionInteractionState).task, readOnly ? task : undefined); } finally { await f.close(); }
+  }
 });

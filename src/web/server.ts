@@ -6,25 +6,31 @@ import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { brotliCompress, constants as zlib, createGzip, gzip, type Gzip } from "node:zlib";
+import { listChangedFiles, readChangedFile } from "../app/changed-files.js";
 import { readHandoffDiff } from "../app/handoff-diff.js";
+import { helperResultTime, isFinalAnswer, readHelperResult } from "../app/helper-result.js";
 import { isErrno } from "../core/atomic-json.js";
 import { interactionTarget } from "../app/session-interaction.js";
-import { SESSION_CHANGED, type HistoricalForkInput, type HistoricalForkResult } from "../app/session-lifecycle.js";
+import { SESSION_CHANGED, type HistoricalForkInput, type HistoricalForkResult, type SessionInput } from "../app/session-lifecycle.js";
 import { isObject } from "../core/atomic-json.js";
-import { validForkText, type ConversationRead } from "../core/conversation.js";
-import { DELIVERY_UNCONFIRMED, FORK_VERSION_ERROR, forkPromptChanged, INTERACTION_BYTE_CAP, isForkUuid, validForkSelection, type ForkSelection, IMAGE_FRAME_CAP, IMAGE_REPLY_TYPE, IMAGES_UNAVAILABLE, imageReplyError, parseInteractionRequest, sameInteractionTarget, type AnswerInput, type InteractionIdentity, type InteractionTarget, type MessageDelivery, type ReplyImage, type SessionInteractionState, type SessionModels, type ThinkingLevelName } from "../core/session-interaction.js";
+import { FolderError, type FolderListing } from "../core/folders.js";
+import { validForkText, validToolCall, type ConversationRead, type Exchange, type Picture, type ToolDetail } from "../core/conversation.js";
+import { claimRefused, DELIVERY_UNCONFIRMED, FORK_VERSION_ERROR, forkPromptChanged, INTERACTION_BYTE_CAP, isForkUuid, validForkSelection, type ForkSelection, IMAGE_FRAME_CAP, IMAGE_REPLY_TYPE, IMAGES_UNAVAILABLE, imageDimensions, imageReplyError, validPictureRef, parseInteractionRequest, returnedText, sameInteractionTarget, type AnswerInput, type InteractionIdentity, type InteractionTarget, type MessageDelivery, type ReplyImage, type SessionInteractionState, type SessionModels, type StopResult, type TakenBack, type ThinkingLevelName } from "../core/session-interaction.js";
+import type { SessionFavorite } from "../core/session-favorites.js";
 import { nextSkill, workflowSkillSteps } from "../core/skill-reply.js";
 import type { SessionSection } from "../core/session-bucket.js";
 import type { RuntimeSession, SessionBucket, SessionClosure } from "../core/types.js";
 import { accountStale, aggregateUsage, mergeUsageBuckets, USAGE_PERIODS, usagePace, windowExpired, type UsageData, type UsagePeriod } from "../core/usage.js";
 import { coLocateCatchAll, displayOption, formatQuestionText } from "../core/question-text.js";
 import { handoffEvidence, type HandoffEvidence } from "../core/row-lead.js";
+import { helperTask } from "../core/prompt.js";
 import { effectiveSnooze, outstandingAttention, visibleAttention } from "../core/unread.js";
 import { isSnoozePreset, snoozeUntil } from "../core/snooze.js";
 import { sessionUndo, type RegistryChange, type SessionUndo, type UndoKind } from "../core/session-undo.js";
 import { archiveRefusal, messageForkRefusal, nextSkillRefusal, registryActionRefusal, webActions } from "./commands.js";
 import { boundedText, buildInboxSnapshot, displayTitle, forkLinks, inboxChild, inboxDetail } from "./inbox.js";
 import { ALERT_MODES, type AlertMode } from "./push.js";
+import type { WebThemeChoices } from "./theme.js";
 
 const WEB_BODY_CAP = 64 * 1024;
 /** Image replies read at once; another is refused rather than queued, so memory stays bounded. */
@@ -36,6 +42,10 @@ const WEB_PING_MS = 4_000;
 const WEB_STREAM_QUEUE_BYTES = 1024 * 1024;
 const CURSOR_CHARS = 256;
 const GROUP_CHARS = 120;
+const BRANCH_CHARS = 200;
+const PATH_CHARS = 4096;
+/** Starts remembered after they succeed, so a page whose answer was lost can ask again. */
+const STARTS_KEPT = 32;
 const TITLE_CHARS = 120;
 /** A confirmed title is the page's displayed form, at most 120 characters; anything longer cannot match. */
 const SHOWN_TITLE_CHARS = 240;
@@ -50,7 +60,18 @@ const CURSOR_GONE = /^Conversation (?:branch changed|cursor is no longer on the 
 
 export interface PushSubscriptionInput { endpoint: string; p256dh: string; auth: string }
 export interface WebShortcut { key: string; send: string; label?: string }
-export interface NewSessionOptions { repos: string[]; groups: string[] }
+/** What the New session form lists. The reader can also choose any other folder with `folders()`. */
+export interface NewSessionOptions {
+  repos: string[];
+  favorites: SessionFavorite[];
+  /** Why the favorites could not be read; repositories still start. */
+  favoritesError?: string;
+  groups: string[];
+  /** Whether New worktree starts on. */
+  worktree: boolean;
+  /** Listed directories that are not there now. */
+  missing: string[];
+}
 /** The parent the page displayed; lifecycle writes refuse when the latest row differs, including an absent Pi id. */
 export interface LifecycleTarget { piSessionId: string | undefined; section?: SessionSection; bucket?: SessionBucket; closure?: SessionClosure }
 
@@ -62,6 +83,13 @@ export interface WebServerDeps {
   staticDir: string;
   /** The Pi theme as the page's stylesheet, and the key a snapshot carries so an open page loads a changed one. Absent: the page keeps its own palette. */
   theme?: () => { css: string; key: string };
+  /** The theme picker. `preview` only reads, and has nothing for a theme it does not list; a rejected `save` changed nothing. */
+  themes?: {
+    choices(): Promise<WebThemeChoices>;
+    preview(setting: string): Promise<{ css: string } | undefined>;
+    /** `theme()` is the saved one afterwards; a string is a note on a theme that was saved. */
+    save(setting: string, syncPi: boolean): Promise<string | undefined>;
+  };
   sessions(): RuntimeSession[];
   now?: () => number;
   /** `dashboard.stallMinutes` over the defaults, for a run's tickets. */
@@ -72,13 +100,21 @@ export interface WebServerDeps {
    * newest read answers unchanged, without items, when that token still names the newest page.
    */
   loadConversation(target: InteractionTarget, options?: { before: string; branchId: string } | { since: string }): Promise<ConversationRead>;
+  /** One picture of a user message on the live branch, read when the page draws it. */
+  loadPicture?(target: InteractionTarget, entryId: string, index: number): Promise<Picture>;
+  /** One tool call of the branch the page shows, with its output, read only when the reader opens it. */
+  loadTool?(target: InteractionTarget, branchId: string, call: string): Promise<ToolDetail>;
   submitAnswer(target: InteractionTarget, toolCallId: string, answers: AnswerInput[]): Promise<void>;
   /** With images, Pi gets the caption and every image as one message, or nothing. */
   sendMessage(target: InteractionTarget, text: string, delivery: MessageDelivery, images?: ReplyImage[]): Promise<void>;
   /** Abort the running agent turn. */
-  stop?(target: InteractionTarget): Promise<void>;
+  stop?(target: InteractionTarget): Promise<StopResult>;
+  /** Clear the messages a Stop put in Pi's editor, so the page's reply box holds them instead. */
+  takeBack?(target: InteractionTarget, token: string, claim: string): Promise<TakenBack>;
   /** A bridge's identity from its managed id alone: a subagent's heartbeat names no bridge. Read only. */
   identify?(managedId: string): Promise<InteractionIdentity>;
+  /** Keep a helper's whole task, read once from its live bridge, for the visits after it ends. */
+  keepHelperTask?(managedId: string, task: string): void;
   /** The models the session may switch to, read when the page opens its panel. */
   loadModels?(target: InteractionTarget): Promise<SessionModels>;
   setModel?(target: InteractionTarget, choice: { provider: string; model: string; thinking?: ThinkingLevelName }): Promise<void>;
@@ -117,8 +153,12 @@ export interface WebServerDeps {
   /** Runs `take()` inside the serialized mutator, then applies the entry it returns; `take` throws when there is none. */
   undo?(take: () => SessionUndo): Promise<void>;
   newSession?: {
-    options(): NewSessionOptions;
-    create(input: { cwd: string; group: string }): Promise<string>;
+    options(): Promise<NewSessionOptions>;
+    /** The sub-folders of one folder, the home folder without a path; a `FolderError` says why there are none. */
+    folders(path?: string): Promise<FolderListing>;
+    /** Both refuse a directory that is not there. A rejected start started nothing. */
+    create(input: SessionInput): Promise<string>;
+    saveFavorite(name: string, cwds: string[], instructions?: string): Promise<SessionFavorite>;
   };
   /** Archive (with an optional outcome), Backlog and Restore; labels only, except that Archive ends failed and stopped subagents. */
   lifecycle?: {
@@ -147,18 +187,34 @@ export interface WebServer {
 const unavailableReason = (session: RuntimeSession) => session.status === "stopped" || session.status === "error" ? "Session is not running"
   : session.status === "starting" ? "Session is starting" : "Restart this session to reply from Hub";
 
-/** Only the fields the page renders; an item an older extension sent has no time. `forks`: a parent's own page, whose prompts can be edited. */
-function conversationPage(page: ConversationRead, forks = false) {
-  if ("unchanged" in page) return { branchId: page.branchId, revision: page.revision, unchanged: true as const };
+/** Only the fields the page renders; an item an older extension sent has no time. `own`: a parent's page, whose prompts can be edited and pictures shown; a helper's has only their count. */
+function conversationPage(page: ConversationRead, own = false) {
+  const live = page.live && { live: { at: page.live.at, text: page.live.text, ...(page.live.truncated ? { truncated: true as const } : {}) } };
+  if ("unchanged" in page) return { branchId: page.branchId, revision: page.revision, unchanged: true as const, ...live };
   return {
     branchId: page.branchId,
     revision: page.revision,
+    ...live,
     ...(page.before === undefined ? {} : { before: page.before }),
-    items: page.items.map(({ id, role, text, truncated, toolCallId, at, interim, tools, moreTools, forkToken }) => ({
-      id, role, text, ...(truncated ? { truncated } : {}), ...(interim ? { interim } : {}), ...(toolCallId === undefined ? {} : { toolCallId }), ...(at === undefined ? {} : { at }), ...(forks && forkToken ? { forkToken } : {}),
-      // A tool line's name and short argument only, copied field by field.
-      ...(tools ? { tools: tools.map(({ tool, detail }) => ({ tool, ...(detail === undefined ? {} : { detail }) })) } : {}), ...(moreTools ? { moreTools } : {}),
+    items: page.items.map(({ id, role, text, truncated, toolCallId, at, interim, tools, moreTools, forkToken, exchange, pictures, morePictures = 0, started }) => ({
+      id, role, text, ...(truncated ? { truncated } : {}), ...(interim ? { interim } : {}), ...(toolCallId === undefined ? {} : { toolCallId }), ...(at === undefined ? {} : { at }), ...(started === undefined ? {} : { started }), ...(own && forkToken ? { forkToken } : {}),
+      ...(exchange ? { exchange: exchangeFields(exchange) } : {}),
+      ...(own && pictures ? { pictures: pictures.map(({ index, bytes, type, width, height }) => ({ index, bytes, ...(type ? { type, width, height } : {}) })) } : {}),
+      ...(own ? morePictures && { morePictures } : pictures && { morePictures: pictures.length + morePictures }),
+      // A tool line's name, short argument and small facts only, copied field by field.
+      ...(tools ? { tools: tools.map(({ tool, detail, call, pending, failed, ms, added, removed }) => ({ tool, ...(detail === undefined ? {} : { detail }), ...(call ? { call } : {}),
+        ...(pending ? { pending } : {}), ...(failed ? { failed } : {}), ...(ms === undefined ? {} : { ms }), ...(added === undefined ? {} : { added }), ...(removed === undefined ? {} : { removed }) })) } : {}), ...(moreTools ? { moreTools } : {}),
     })),
+  };
+}
+
+function exchangeFields({ questions, note, cancelled }: Exchange): Exchange {
+  return {
+    questions: questions.map(({ question, options, typed, note, unanswered }) => ({
+      question, options: options.map(({ label, description, chosen, recommended }) => ({ label, ...(description ? { description } : {}), ...(chosen ? { chosen } : {}), ...(recommended ? { recommended } : {}) })),
+      ...(typed ? { typed } : {}), ...(note ? { note } : {}), ...(unanswered ? { unanswered } : {}),
+    })),
+    ...(note ? { note } : {}), ...(cancelled ? { cancelled } : {}),
   };
 }
 
@@ -182,11 +238,38 @@ function cursorParams(url: URL): { before: string; branchId: string } {
   return { before, branchId };
 }
 
+/** The tool call the reader opened, on the branch the page displays. */
+function toolParams(url: URL): { branchId: string; call: string } {
+  const branchId = url.searchParams.get("branch");
+  const call = url.searchParams.get("call");
+  if (!branchId || branchId.length > CURSOR_CHARS || !validToolCall(call)) throw new HttpError(400, "Invalid tool call");
+  return { branchId, call };
+}
+
 /** The Pi conversation the page displayed: a malformed id is a 400, one the latest row no longer shows a 409. */
 function expectedPi(session: RuntimeSession, body: Record<string, unknown>): string | undefined {
   if (body.piSessionId !== undefined && typeof body.piSessionId !== "string") throw new HttpError(400, "Invalid target");
   if (session.piSessionId !== body.piSessionId) throw new HttpError(409, "Session changed; reload the page");
   return body.piSessionId;
+}
+
+/** A favorite for the page: whether it has instructions, never their text. */
+const pageFavorite = ({ id, name, cwds, workspaceInstructions }: SessionFavorite) => ({ id, name, cwds, ...(workspaceInstructions ? { instructions: true } : {}) });
+
+/** The one check of the folders a page sends, for a start and for a saved favorite; the host then checks that each is there. */
+function chosenCwds(value: unknown): string[] {
+  if (!Array.isArray(value) || !value.length) throw new HttpError(400, "Choose a repository");
+  if (!value.every((cwd) => typeof cwd === "string" && isAbsolute(cwd) && !cwd.includes("\0"))) throw new HttpError(400, "Not a full folder path");
+  const cwds = value.map((cwd: string) => resolve(cwd));
+  if (new Set(cwds).size !== cwds.length) throw new HttpError(400, "A repository is listed twice");
+  return cwds;
+}
+
+/** The instructions of the favorite the page names, read here: the page sends only its id. */
+function favoriteInstructions(options: NewSessionOptions, id: unknown): string | undefined {
+  const favorite = options.favorites.find((item) => item.id === id);
+  if (!favorite) throw new HttpError(409, "This favorite no longer exists; choose again");
+  return favorite.workspaceInstructions;
 }
 
 const onlyKeys = (body: Record<string, unknown>, keys: readonly string[]) => Object.keys(body).length === keys.length && keys.every((key) => key in body);
@@ -349,7 +432,7 @@ export function createWebServer(deps: WebServerDeps): WebServer {
    * `definite`: a refusal is certain whatever text (such as a title) it carries; only rename and the bridge writes,
    * which wait on Pi, can answer Delivery unknown.
    */
-  const write = async (res: ServerResponse, send: () => Promise<unknown>, { after, accepted, definite = false }: { after?: () => Promise<void>; accepted?: (result: any) => Record<string, unknown>; definite?: boolean } = {}) => {
+  const write = async (res: ServerResponse, send: () => Promise<unknown>, { after, accepted, rejected, definite = false }: { rejected?: (reason: string) => Record<string, unknown>; after?: () => Promise<void>; accepted?: (result: any) => Record<string, unknown>; definite?: boolean } = {}) => {
     let result: unknown;
     try {
       result = await send();
@@ -357,7 +440,7 @@ export function createWebServer(deps: WebServerDeps): WebServer {
       const message = error instanceof Error ? error.message : String(error);
       // As the dashboard reads them: a write Pi did not confirm may still have happened.
       const unknown = !definite && (message === DELIVERY_UNCONFIRMED || /not confirmed|timeout|timed out/iu.test(message));
-      return json(res, unknown ? 504 : 409, { status: unknown ? "unknown" : "rejected", error: boundedText(message, 240) ?? "" });
+      return json(res, unknown ? 504 : 409, { status: unknown ? "unknown" : "rejected", error: boundedText(message, 240) ?? "", ...(unknown ? {} : rejected?.(message)) });
     }
     // Bookkeeping cannot turn confirmed delivery into a rejection.
     try { await after?.(); } catch { /* the next refresh shows the true state */ }
@@ -385,21 +468,37 @@ export function createWebServer(deps: WebServerDeps): WebServer {
     return entry.undo;
   };
 
+  /** Starts by the id each form made: a repeat joins the running or finished start instead of making a second session. */
+  const starts = new Map<string, { key: string; result: Promise<string> }>();
+  const startOnce = (id: string, key: string, start: () => Promise<string>): Promise<string> => {
+    const known = starts.get(id);
+    if (known) return known.result;
+    const result = start();
+    starts.set(id, { key, result });
+    result.then(
+      () => { while (starts.size > STARTS_KEPT) starts.delete(starts.keys().next().value!); },
+      // Nothing started, so the corrected form may use its id again.
+      () => { starts.delete(id); },
+    );
+    return result;
+  };
+
   const routes = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
     const origin = expectedOrigin(req.headers.host);
     if (!origin) throw new HttpError(403, "Host not allowed");
     const url = new URL(req.url ?? "/", origin);
     const path = url.pathname;
-    const sessionRoute = /^\/api\/sessions\/([a-zA-Z0-9_-]{1,128})(?:\/(answer|reply|read|open|conversation|site|diff|next|shortcut|stop|resume|restart|fork|fork-from-message|fork-selection|fork-check|rename|group|delete|archive|backlog|restore|later|wake|model|models))?$/u.exec(path);
+    const sessionRoute = /^\/api\/sessions\/([a-zA-Z0-9_-]{1,128})(?:\/(answer|reply|read|open|conversation|site|diff|changes|next|shortcut|stop|take-back|resume|restart|fork|fork-from-message|fork-selection|fork-check|rename|group|delete|archive|backlog|restore|later|wake|model|models|picture|tool))?$/u.exec(path);
     const [, sessionId, action] = sessionRoute ?? [];
 
     // A subagent's read-only view: a GET under its parent, and never a target of any write route.
-    const childRoute = /^\/api\/sessions\/([a-zA-Z0-9_-]{1,128})\/agents\/([a-zA-Z0-9_-]{1,128})(\/conversation)?$/u.exec(path);
+    const childRoute = /^\/api\/sessions\/([a-zA-Z0-9_-]{1,128})\/agents\/([a-zA-Z0-9_-]{1,128})(\/conversation|\/tool)?$/u.exec(path);
     if (childRoute) {
       if (req.method !== "GET" || !deps.identify) throw new HttpError(404, "Not found");
       const [, parentId, childId, paging] = childRoute;
-      if (!paging) return json(res, 200, await childView(parentId!, childId!, sinceParam(url)));
-      const cursor = cursorParams(url);
+      if (!paging) return sendRead(req, res, await childView(parentId!, childId!, sinceParam(url), Number(url.searchParams.get("saved")) || undefined));
+      const opened = paging === "/tool" ? toolParams(url) : undefined;
+      const cursor = opened ? undefined : cursorParams(url);
       if (!inboxChild(deps.sessions(), parentId!, childId!, now())) throw new HttpError(404, "Session not found");
       const shown = { managedId: childId!, piSessionId: url.searchParams.get("piSessionId") ?? "", instanceId: url.searchParams.get("instanceId") ?? "" };
       let identity: InteractionIdentity;
@@ -408,7 +507,7 @@ export function createWebServer(deps: WebServerDeps): WebServer {
       catch (error) { throw new HttpError(503, error instanceof Error ? error.message : "Session interaction unavailable"); }
       // The bridge the page read from, or a refusal: never a replacement's conversation under the old one.
       if (!sameInteractionTarget({ managedId: childId!, ...identity }, shown)) throw new HttpError(409, "Session changed; reload the page");
-      return json(res, 200, await olderPage(shown, cursor));
+      return json(res, 200, opened ? await openedTool(shown, opened) : await olderPage(shown, cursor!));
     }
 
     if (req.method === "GET") {
@@ -426,6 +525,14 @@ export function createWebServer(deps: WebServerDeps): WebServer {
         res.end(sheet?.css ?? "");
         return;
       }
+      if (path === "/theme-preview.css" && deps.themes) {
+        const sheet = await deps.themes.preview(url.searchParams.get("theme") ?? "");
+        if (!sheet) throw new HttpError(404, "Theme is not installed");
+        res.writeHead(200, { ...baseHeaders, "Content-Type": "text/css; charset=utf-8", "Cache-Control": "no-store" });
+        res.end(sheet.css);
+        return;
+      }
+      if (path === "/api/themes" && deps.themes) return json(res, 200, await deps.themes.choices());
       const asset = STATIC_FILES[path];
       if (asset) return serveStatic(req, res, asset, isAbsolute(asset.file) ? asset.file : join(deps.staticDir, asset.file));
       if (path === "/api/events") {
@@ -446,7 +553,10 @@ export function createWebServer(deps: WebServerDeps): WebServer {
         return;
       }
       if (path === "/api/instance" && deps.instanceId) return json(res, 200, { instanceId: deps.instanceId });
-      if (path === "/api/new" && deps.newSession) return json(res, 200, deps.newSession.options());
+      if (path === "/api/new" && deps.newSession) {
+        const options = await deps.newSession.options();
+        return json(res, 200, { ...options, favorites: options.favorites.map(pageFavorite), ...(deps.instanceId ? { instanceId: deps.instanceId } : {}) });
+      }
       if (path === "/api/push/key" && deps.push) return json(res, 200, { key: await deps.push.publicKey() });
       if (path === "/api/usage") {
         const period = url.searchParams.get("period") as UsagePeriod;
@@ -463,12 +573,12 @@ export function createWebServer(deps: WebServerDeps): WebServer {
         if (piSessionId !== null) expectedPi(session, { piSessionId });
         if (!action) {
           const read = await detail(session, url.searchParams.get("conversation") !== "0", sinceParam(url));
-          if (piSessionId === null) return json(res, 200, read);
+          if (piSessionId === null) return sendRead(req, res, read);
           // The bridge can take a while: the page may open this conversation only while it and its fork links still stand.
           // Only those are read again, so the row stays the one its conversation was read for.
           expectedPi(findSession(session.id), { piSessionId });
           const { forkOf: _, forks: __, ...card } = read.card;
-          return json(res, 200, { ...read, card: { ...card, ...forkLinks(deps.sessions(), session.id) } });
+          return sendRead(req, res, { ...read, card: { ...card, ...forkLinks(deps.sessions(), session.id) } });
         }
         const cursor = cursorParams(url);
         const target = interactionTarget(session);
@@ -489,6 +599,25 @@ export function createWebServer(deps: WebServerDeps): WebServer {
         const target = boundTarget(session, Object.fromEntries(url.searchParams));
         try { return json(res, 200, await deps.loadModels(target)); }
         catch (error) { throw new HttpError(503, error instanceof Error ? error.message : "Session interaction unavailable"); }
+      }
+      if (action === "picture" && deps.loadPicture) {
+        const target = boundTarget(findSession(sessionId!), Object.fromEntries(url.searchParams));
+        const entryId = url.searchParams.get("entry");
+        const index = Number(url.searchParams.get("index") || NaN);
+        if (!validPictureRef(entryId, index)) throw new HttpError(400, "Invalid picture");
+        let picture: Picture;
+        try { picture = await deps.loadPicture(target, entryId!, index); }
+        catch (error) { throw new HttpError(503, error instanceof Error ? error.message : "Session interaction unavailable"); }
+        const bytes = Buffer.from(picture.data, "base64");
+        // The type is served only when the bytes are that type.
+        if (!imageDimensions(bytes, picture.type)) throw new HttpError(503, "Picture unavailable");
+        res.writeHead(200, { ...baseHeaders, "Content-Type": picture.type, "Content-Length": bytes.length, "Cache-Control": "no-store", "Cross-Origin-Resource-Policy": "same-origin" });
+        res.end(bytes);
+        return;
+      }
+      if (action === "tool") {
+        const target = boundTarget(findSession(sessionId!), Object.fromEntries(url.searchParams));
+        return json(res, 200, await openedTool(target, toolParams(url)));
       }
       throw new HttpError(404, "Not found");
     }
@@ -535,13 +664,47 @@ export function createWebServer(deps: WebServerDeps): WebServer {
       return json(res, 200, { ok: true });
     }
     if (path === "/api/sessions" && deps.newSession) {
-      const create = deps.newSession.create;
-      const group = typeof body.group === "string" ? body.group.trim() : "";
-      // Only a repository the page offered: the phone never names an arbitrary directory.
-      if (typeof body.cwd !== "string" || !deps.newSession.options().repos.includes(body.cwd)) throw new HttpError(400, "Choose a listed repository");
-      if (!group || [...group].length > GROUP_CHARS) throw new HttpError(400, "Group is required");
-      const cwd = body.cwd;
-      return write(res, () => create({ cwd, group }), { accepted: (id: string) => ({ id }) });
+      const { options, create } = deps.newSession;
+      const { submissionId, cwds, favorite } = body;
+      if (!isForkUuid(submissionId)) throw new HttpError(400, "Invalid start");
+      // A retry names the process its lost start went to. After a restart nobody remembers that start, so it is not repeated.
+      if (body.retryOf !== undefined && body.retryOf !== deps.instanceId) throw new HttpError(409, "Hub restarted since the first try; check the list, then open New session again");
+      const group = oneLine(body.group, GROUP_CHARS, "Group must be one nonblank line of at most 120 characters");
+      const branch = body.branch === undefined ? undefined : oneLine(body.branch, BRANCH_CHARS, "Enter a branch name for the worktree");
+      const key = JSON.stringify([cwds, group, branch, favorite]);
+      // Before the start, so the page can tell it from a start that was refused.
+      if ((starts.get(submissionId as string)?.key ?? key) !== key) throw new HttpError(409, "This form was already sent with other choices; check the list, then open New session again");
+      return write(res, () => startOnce(submissionId as string, key, async () => {
+        const [cwd, ...additionalCwds] = chosenCwds(cwds);
+        const workspaceInstructions = favorite === undefined ? undefined : favoriteInstructions(await options(), favorite);
+        return create({
+          cwd: cwd!, group,
+          // As in the terminal, a favorite's instructions belong to a workspace of several repositories.
+          ...(additionalCwds.length ? { additionalCwds, ...(workspaceInstructions ? { workspaceInstructions } : {}) } : {}),
+          ...(branch ? { worktree: { branch } } : {}),
+        });
+      }), { accepted: (id: string) => ({ id }), definite: true });
+    }
+    // A POST, so no folder path rides a URL or a log line.
+    if (path === "/api/folders" && deps.newSession) {
+      if (body.path !== undefined && (typeof body.path !== "string" || body.path.length > PATH_CHARS)) throw new HttpError(400, "Invalid path");
+      try { return json(res, 200, await deps.newSession.folders(body.path)); }
+      catch (error) { if (error instanceof FolderError) throw new HttpError(409, error.message); throw error; }
+    }
+    if (path === "/api/favorites" && deps.newSession) {
+      const { options, saveFavorite } = deps.newSession;
+      const name = oneLine(body.name, GROUP_CHARS, "Name must be one nonblank line of at most 120 characters");
+      const cwds = chosenCwds(body.cwds);
+      const instructions = body.favorite === undefined ? undefined : favoriteInstructions(await options(), body.favorite);
+      return write(res, () => saveFavorite(name, cwds, instructions), { accepted: (favorite: SessionFavorite) => ({ favorite: pageFavorite(favorite) }), definite: true });
+    }
+    if (path === "/api/theme" && deps.themes) {
+      const { save } = deps.themes;
+      const { theme, syncPi } = body;
+      if (!onlyKeys(body, ["theme", "syncPi"]) || typeof theme !== "string" || !theme || typeof syncPi !== "boolean") throw new HttpError(400, "Invalid theme");
+      return write(res, () => save(theme, syncPi), {
+        accepted: (note?: string) => ({ look: deps.theme?.().key ?? "none", ...(note ? { note: boundedText(note, 240) } : {}) }), definite: true,
+      });
     }
     if (path === "/api/undo" && deps.undo) {
       const undo = deps.undo;
@@ -550,7 +713,7 @@ export function createWebServer(deps: WebServerDeps): WebServer {
       let applied: SessionUndo | undefined;
       return write(res, () => undo(() => (applied = take())), { accepted: () => ({ sessionId: applied!.sessionId, label: applied!.label }), definite: true });
     }
-    if (!action || action === "conversation" || action === "models" || action === "site") throw new HttpError(404, "Not found");
+    if (!action || action === "conversation" || action === "models" || action === "site" || action === "picture" || action === "tool") throw new HttpError(404, "Not found");
     const session = findSession(sessionId!);
     const touch = () => deps.touch(session.id);
 
@@ -562,6 +725,17 @@ export function createWebServer(deps: WebServerDeps): WebServer {
       catch (error) { throw new HttpError(409, error instanceof Error ? error.message : "Diff unavailable"); }
       boundEvidence(findSession(session.id), "file", token);
       return json(res, 200, { patch });
+    }
+
+    // Read only. Without a token, the list; with one from that list, a file's patch. The page never names a path.
+    if (action === "changes") {
+      if (url.search || Object.keys(body).some((key) => key !== "token") || (body.token !== undefined && (typeof body.token !== "string" || body.token.length > TOKEN_CHARS))) throw new HttpError(400, "Expected a file token only");
+      refuse(session, "changes");
+      let read: object;
+      try { read = body.token === undefined ? { repos: await listChangedFiles(session) } : await readChangedFile(session, body.token as string); }
+      catch (error) { throw new HttpError(409, error instanceof Error ? error.message : "Changes could not be read"); }
+      findSession(session.id);
+      return json(res, 200, read);
     }
 
     if (action === "resume" && deps.resume) {
@@ -695,7 +869,14 @@ export function createWebServer(deps: WebServerDeps): WebServer {
     }
     if (action === "stop" && deps.stop) {
       const stop = deps.stop;
-      return write(res, () => stop(target), { after: touch });
+      // The words are the dashboard's; the messages stay in this answer and the page.
+      return write(res, () => stop(target), { after: touch, accepted: (result: StopResult) => result.returned ? { returned: { ...result.returned, note: returnedText(result.returned) } } : {} });
+    }
+    if (action === "take-back" && deps.takeBack) {
+      const takeBack = deps.takeBack;
+      const request = parseInteractionRequest({ ...target, version: 1, id: randomUUID(), kind: "take-back", token: body.token, claim: body.claim });
+      if (request?.kind !== "take-back") throw new HttpError(400, "Invalid request");
+      return write(res, () => takeBack(target, request.token, request.claim), { after: touch, accepted: ({ text }: TakenBack) => ({ text }), rejected: (reason) => claimRefused(reason) ? { claimRefused: true } : {} });
     }
     if (action === "model" && deps.setModel) {
       const setModel = deps.setModel;
@@ -779,6 +960,16 @@ export function createWebServer(deps: WebServerDeps): WebServer {
     } finally { imageUploads--; }
   };
 
+  /** One opened tool call; a branch that moved on is a 409, as for an older page. */
+  const openedTool = async (target: InteractionTarget, { branchId, call }: { branchId: string; call: string }) => {
+    if (!deps.loadTool) throw new HttpError(404, "Not found");
+    try { return await deps.loadTool(target, branchId, call); }
+    catch (error) {
+      const message = error instanceof Error ? error.message : "Session interaction unavailable";
+      throw new HttpError(CURSOR_GONE.test(message) ? 409 : 503, message);
+    }
+  };
+
   /** An older page of the displayed branch. */
   const olderPage = async (target: InteractionTarget, cursor: { before: string; branchId: string }, forks = false) => {
     let page: ConversationRead;
@@ -811,19 +1002,46 @@ export function createWebServer(deps: WebServerDeps): WebServer {
     return webActions({ sessions: deps.sessions(), session, state, unavailable, shortcuts });
   };
 
-  /** Row, card and newest page only: never the questionnaire, shortcuts, skills or steps. */
-  const childView = async (parentId: string, childId: string, since?: string) => {
+  /** Bridges already asked for their helper's task, so one that predates it is asked once. */
+  const askedTask = new Set<string>();
+
+  /**
+   * Row, card and newest page only: never the questionnaire, shortcuts, skills or steps. A helper that ended, or whose
+   * live read fails, shows the last answer it saved. `saved` is the time of the answer the page holds.
+   */
+  const childView = async (parentId: string, childId: string, since?: string, saved?: number) => {
     const shown = inboxChild(deps.sessions(), parentId, childId, now());
     if (!shown) throw new HttpError(404, "Session not found");
-    const base = { parent: shown.parent, session: shown.session, card: shown.card, ...(shown.details ? { details: shown.details } : {}) };
-    const notAvailable = { ...base, unavailable: "Conversation not available" };
-    if (shown.session.status === "stopped" || shown.session.status === "error") return notAvailable;
-    let identity: InteractionIdentity;
-    try { identity = await deps.identify!(childId); } catch { return notAvailable; }
-    try {
-      const conversation = await deps.loadConversation({ managedId: childId, ...identity }, since === undefined ? undefined : { since });
+    const { row, parent, session, card, details } = shown;
+    const base = { parent, session, card, ...(details ? { details } : {}) };
+    const over = row.status === "stopped";
+    if (!over) try {
+      const target = { managedId: childId, ...await deps.identify!(childId) };
+      const conversation = await deps.loadConversation(target, since === undefined ? undefined : { since });
+      const task = row.task ?? await wholeTask(target, conversation);
+      if (task && !row.task) {
+        deps.keepHelperTask?.(childId, task);
+        card.helper!.task = { text: task, whole: true };
+      }
+      const { managedId: _, ...identity } = target;
       return { ...base, identity, conversation: conversationPage(conversation) };
-    } catch { return notAvailable; }
+    } catch { /* its saved answer, when it has one */ }
+    if (saved !== undefined && await helperResultTime(row) === saved) return { ...base, result: { at: saved, unchanged: true, ...(isFinalAnswer(row, saved) ? { final: true } : {}) } };
+    const result = await readHelperResult(row);
+    return { ...base, ...(result ? { result: { ...result, ...(isFinalAnswer(row, result.at) ? { final: true } : {}) } } : {}),
+      ...(over ? (result ? {} : { unavailable: "No answer was saved" }) : { unavailable: "Conversation not available" }) };
+  };
+
+  /** A helper's task is its first prompt: on the page when that page starts the conversation, else one read of its bridge. */
+  const wholeTask = async (target: InteractionTarget, page: ConversationRead): Promise<string | undefined> => {
+    const first = "items" in page && page.before === undefined ? page.items.find((item) => item.role === "user") : undefined;
+    if (first && !first.truncated) return helperTask(first.text);
+    if (askedTask.has(target.instanceId)) return undefined;
+    try {
+      const { task } = await deps.loadState(target);
+      askedTask.add(target.instanceId);
+      return task;
+    } catch { return undefined; }
   };
 
   const detail = async (session: RuntimeSession, withConversation: boolean, since?: string) => {
@@ -850,13 +1068,14 @@ export function createWebServer(deps: WebServerDeps): WebServer {
         card,
         ...details,
         interaction: {
-          ...(!withConversation && state.lastMessage ? { lastMessage: state.lastMessage } : {}),
+          ...(!withConversation && state.lastMessage ? { lastMessage: state.lastMessage, ...(state.writing ? { writing: true } : {}) } : {}),
           ...(!withConversation && state.lastPrompt ? { lastPrompt: state.lastPrompt } : {}),
           canAnswer: state.answerChannel === "rpiv-events" && state.questionProtocol && !state.questionUnavailableReason,
           ...(state.answerChannel ? {} : { answerUnavailable: "Reload Pi in this session to answer from Hub" }),
           ...(state.questionUnavailableReason ? { answerUnavailable: state.questionUnavailableReason } : {}),
           messageDelivery: state.messageDelivery ?? "idle",
           ...(state.imageInput ? { canSendImages: true } : {}),
+          ...(state.returned ? { returned: { ...state.returned, note: returnedText(state.returned) } } : {}),
           ...(canCheckFork ? (forkRefused ? { messageForkUnavailable: forkRefused } : { messageFork: true }) : {}),
           ...(skills.length ? { skills } : {}),
           ...(steps ? { steps } : {}),
@@ -985,6 +1204,15 @@ function oneLine(value: unknown, limit: number, message: string): string {
   const text = typeof value === "string" ? value.trim() : "";
   if (!text || /[\r\n]/u.test(text) || [...text].length > limit) throw new HttpError(400, message);
   return text;
+}
+
+/** A session read, compressed when long: the page asks every 1.5 seconds, and a message being written comes whole each time. */
+async function sendRead(req: IncomingMessage, res: ServerResponse, value: unknown): Promise<void> {
+  const body = JSON.stringify(value);
+  if (body.length < 2_048 || !accepts(req, "gzip")) { json(res, 200, value); return; }
+  const sent = await gzipAsync(body);
+  res.writeHead(200, { ...baseHeaders, "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", "Content-Encoding": "gzip", Vary: "Accept-Encoding" });
+  res.end(sent);
 }
 
 function json(res: ServerResponse, status: number, value: unknown): void {

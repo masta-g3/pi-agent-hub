@@ -38,7 +38,7 @@ Pins and follow view are opt-in. Use `P` to keep a live session beside the list,
 | Explainable status | `i` or `pi-hub explain <id-or-prefix>` shows the evidence behind status and placement. |
 | Reply | `p` edits a reply on the card: Send while idle, or Steer/Queue while busy. `/` completes the agent's skills; workflow steps appear as chips. |
 | Next skill | `>` sends the next workflow step's skill once the current step is complete. |
-| Stop turn and Compact | **Stop turn** interrupts a working agent's turn and leaves Pi open; **Compact** sends `/compact` to an idle agent. Both are in `:` and Help, with no key; **Stop turn** can also appear on a working parent's card. |
+| Stop turn and Compact | **Stop turn** interrupts a working agent's turn and leaves Pi open; **Compact** sends `/compact` to an idle agent and shows when it ends. Both are in `:` and Help, with no key; **Stop turn** can also appear on a working parent's card. |
 | Web app | `pi-hub web` serves a web app for phone, tablet and desktop: answer, reply with skills, read the session summary, change model and effort, read subagents, find actions, sessions and filters with `⌘K`, compact or reload, advance workflows, archive or backlog, resume or start sessions, and get notifications. Start or stop it from the dashboard's `:` palette; the header shows `web` while it runs. |
 | Custom shortcuts | Configure keys that send Pi commands to a live session. |
 | Themes | `t` previews Pi themes and saves a global or Hub-only choice. |
@@ -46,7 +46,7 @@ Pins and follow view are opt-in. Use `P` to keep a live session beside the list,
 | Multi-repo sessions | `Ctrl+R` adds a repo in the new-session form. |
 | Isolated worktrees | `Ctrl+T` enables a branch session; `w` finishes it. |
 | Project skills and MCP | `s` and `m` choose capabilities for the primary repo. |
-| Optional subagents | `pi-tmux-subagents` reports child agents under their parent. A child that runs a workflow skill shows its step and `DOING`, and its own card when selected. |
+| Optional subagents | `pi-tmux-subagents` reports child agents under their parent. A child's row shows its step, what it does and how long it works or took; its card shows its task, model, time, cost and latest message. One that ended stays under its parent with its last answer. |
 | Optional workflows | Compatible Pi extensions supply tickets, explicit requests, workflow steps, and progress. `S` opens the board. |
 
 Hub works without the optional integrations. See [Configuration](CONFIG.md#optional-integrations) to set up Rules, tmux subagents, inline questions, pi-accounts, or your own metadata producer.
@@ -75,7 +75,7 @@ Hub works without the optional integrations. See [Configuration](CONFIG.md#optio
 | `c` | Show or hide Conversation below the fleet |
 | `?` | Show help and status legend |
 | `q` | Quit the dashboard |
-| `C` | Show or fold the selected card's whole latest message |
+| `C` | Show or fold the selected card's whole latest message, also while the agent writes it |
 | `i` | Toggle Details in the selected fleet card or pinned strip; below 120 columns the board opens its full-width view |
 | `↑↓` / `j` / `k` | Move selection |
 | `←` / `→` | Collapse / expand the selected subagent tree |
@@ -105,7 +105,7 @@ Hub works without the optional integrations. See [Configuration](CONFIG.md#optio
 
 Session actions apply to the exact selected row. Section headers are not sessions. Unavailable actions appear with a reason in `:`. A key whose action is unavailable shows that reason in the footer for about four seconds, or until you move the selection; real failures stay until the next command or `Esc`. Footer keys that still fit stay tappable while a message shows.
 
-**Stop turn** and **Compact** have no key; use `:`. **Stop turn** can also appear on a working parent's card, after **Reply**. It interrupts the agent's turn without stopping Pi or tmux and needs no confirmation; it is unavailable with "Pi is not working" while the agent is idle. **Compact** sends `/compact` while the agent is idle and is unavailable with "Pi is busy" while it works. Both show the card's receipt, and a refusal from Pi shows as **Rejected** with Pi's reason. Both are disabled for subagents.
+**Stop turn** and **Compact** have no key; use `:`. **Stop turn** can also appear on a working parent's card, after **Reply**. It interrupts the agent's turn without stopping Pi or tmux and needs no confirmation; it is unavailable with "Pi is not working" while the agent is idle. **Compact** sends `/compact` while the agent is idle and is unavailable with "Pi is busy" while it works. When you stop an agent that had messages waiting, Pi moves them, also ones you typed there, into its own editor and drops queued pictures; the receipt says so and nothing is sent. Compact's receipt reads **Compacting…**, then **Compacted** with the size before and after when known, or why it failed. Both show the card's receipt, and a refusal from Pi shows as **Rejected** with Pi's reason. Both are disabled for subagents.
 
 Press `?` for a static reference grouped into Session actions, Pins, Views, and Filters, followed by the Status view tiers with their header-meter dots and request kinds, the row status legend, navigation, return keys, choice dialogs, the new-session form, pickers, and views. Help uses base action names and primary keys even when no session is selected; it does not show availability. Keys stay aligned on the right. At 160+ columns, sections use two columns. Palette-only filters have no key and share the note `via : palette`. Use `↑` / `↓` or `PgUp` / `PgDn` to scroll, and `Esc` to return.
 
@@ -139,14 +139,24 @@ The chart shows the Breakdown row selected with `↑`/`↓` as a solid accent fi
 
 Press `V` when a ready handoff offers evidence. Selection alone does not read files or visit sites. Inspection leaves the request pending. `Esc` returns from the panel.
 
-- **Review diff** compares the file currently on disk in the session's primary working directory with Git `HEAD`. It shows the net changes by anyone, not a separate copy of the staged version. Scroll with `PgUp` / `PgDn`. Only tracked, regular text files qualify. Hub excludes symlinks, untracked files and paths outside the repository. Each input is limited to 1 MiB and the patch to 256 KiB. Review cannot stage or edit anything.
+- **Review diff** compares the file currently on disk in the session's primary working directory with Git `HEAD`. It shows the net changes by anyone, not a separate copy of the staged version. Added and removed lines take the Pi theme's diff colors and keep their `+` and `-`. Scroll with `PgUp` / `PgDn`. Only tracked, regular text files qualify. Hub excludes symlinks, untracked files and paths outside the repository. Each input is limited to 1 MiB and the patch to 256 KiB. Review cannot stage or edit anything. Hunk headings name the lines in words, and a line says how many other files changed. A file that holds secrets, as **Changed files** knows them, is not shown, and a repository whose Git folder **Changed files** refuses is refused here too.
 - **Open site** uses the displayed HTTP or HTTPS address. If the address did not fit, `V` first shows it; press `V` again to launch. Over SSH, [enable terminal links](CONFIG.md#open-handoff-sites-over-ssh) to open it on your own computer instead.
+
+## Changed files
+
+Choose **Changed files** in `:` to list what changed in the selected session's repositories, with added and removed line counts. It has no key of its own and also works on a stopped session. `↑↓` / `j` / `k` choose a file, `Enter` opens its diff, `Esc` returns to the list, and `r` reads again; nothing refreshes by itself.
+
+- A session in a Hub worktree lists its whole branch since it left the base branch, commits included, and says `since main`. Any other session lists what is `not committed`, staged or not, including untracked files. Ignored files never show.
+- Each of the session's repositories has its own section. The list covers the whole repository, so changes that you or another session made there are in it too.
+- A letter names the change: `M` modified, `A` added, `D` deleted, `R` renamed, `T` type changed, `U` in conflict. The first 200 files show, then a count of the rest.
+- Binary files, files over 1 MiB, symbolic links and submodules show only a name, and a diff over 256 KiB does not open. Files that hold secrets by convention, such as `.env` and private keys, are listed but their content is never read out. A renamed one stays hidden while Git shows the rename, for a Hub worktree also since its base, or while its content equals the version in the base, the last commit or the index. Otherwise Hub knows secrets by name only. So a secret shows if it sits in any other file, was moved and also edited where Git shows no rename, was moved in an earlier commit (in a Hub worktree only if the base never held it, or the base is gone), or is stored encrypted through a Git filter and then moved.
+- Hub only reads. It runs no filter, hook or other program that the repository configures. A repository whose Git folder belongs to or borrows from another one is refused, such as a `git clone --shared` or `--separate-git-dir`; linked worktrees and submodules work.
 
 ## Conversation
 
-Press `c` to read the selected live parent's completed messages below the fleet. Close pinned panes or leave follow view first. `YOU` and `PI` headings separate messages. `PgUp` / `PgDn` scroll history; `End` returns to the latest messages. A working indicator appears while Pi runs.
+Press `c` to read the selected session's completed messages below the fleet. Close pinned panes or leave follow view first. `YOU` and `PI` headings separate messages. An answered question is one block under `PI · QUESTION`: the question, your choice or words after `✓`, your note, and the names of the other options. A message with pictures shows how many. `PgUp` / `PgDn` scroll history; `End` returns to the latest messages. A working indicator appears while Pi runs.
 
-Conversation is read-only. It shows completed text and validated question/answer history, not tools, thinking, or streaming fragments. It reads the live bridge without saving a second transcript or searching messages. Opening or hiding it neither answers nor cancels a request. Stopped sessions require Restart. After updating Hub, reopen the dashboard and run `/reload` in existing idle Pi sessions if their extension changed.
+Conversation is read-only. For a subagent it shows the live conversation, or the last answer it saved once it ended. It shows completed text, validated question/answer history and the agent's work, not thinking or streaming fragments. Each turn's work is one line, such as `Worked 6m · 41 tools · 8 notes`, or `1 failed` in place of the notes when calls failed; while Pi runs, its newest note stays below. Press `←` / `→` to choose a turn or call and `Enter` to open or close it, or click it. `↑` / `↓` scroll. An opened turn lists notes and tool calls with their results and times. An opened call shows its command and output, diff, or arguments and result, read from the live session at that moment and limited to 64 KB for each text. It reads the live bridge without saving a second transcript or searching messages. Opening or hiding it neither answers nor cancels a request. Stopped parent sessions require Restart. After updating Hub, reopen the dashboard and run `/reload` in existing idle Pi sessions if their extension changed.
 
 ## Answer from a card
 
@@ -183,7 +193,7 @@ When the session reports workflow steps that are all loaded skills, an empty Rep
 
 `>` sends the next step's skill without opening Reply. It works only when the current step is complete, the next step is a loaded skill, and Pi is idle. Otherwise the card says why. The card shows it as `> Next: /reflect`.
 
-`/compact`, with optional instructions after it, and `/reload` run Pi's own commands from a reply, here and in the [web app](WEB.md). A compaction, whoever started it, leaves a **Context compacted** line in the conversation with the size it started from; the summary itself is not shown. They run only while Pi is idle; a busy session rejects them and says so. When Pi refuses a compaction at once, such as **Nothing to compact (session too small)**, the reply is rejected with Pi's reason. After `/reload` the card or page reconnects by itself within a few seconds. An extension command with the same name takes their place.
+`/compact`, with optional instructions after it, and `/reload` run Pi's own commands from a reply, here and in the [web app](WEB.md). A compaction, whoever started it, leaves a **Context compacted** line in the conversation with the size it started from; the summary itself is not shown. They run only while Pi is idle; a busy session rejects them and says so. While a compaction you asked for runs, a message is refused with the reason and stays in the reply box; during one Pi starts by itself in a turn, messages queue as usual. After any compaction the context reading is the new size when Pi knows it, else **after compaction**, until the next response. When Pi refuses a compaction at once, such as **Nothing to compact (session too small)**, the reply is rejected with Pi's reason. After `/reload` the card or page reconnects by itself within a few seconds and says **Reloaded**; the web page stays on the preview or conversation you sent it from. An extension command with the same name takes their place.
 
 Replies use Pi's exact-session bridge without changing its editor draft. Idle Send expands commands and prompt templates; busy Steer/Queue send literal text, except a loaded skill, which still runs as that skill in the chosen queue. Card feedback uses **Submitting**, **Accepted**, **Rejected**, or **Delivery unknown**. Accepted means dispatch, not task completion. Unknown delivery never retries automatically; check Pi before retrying. Use `]` to move on.
 
@@ -301,9 +311,9 @@ The selected agent's card sits beside the list at 100+ columns and in a fixed st
 | `EXECUTE`, `REVIEW`, … | The steps inside the current workflow step, under that step's name: `✓` done, `◉` underway with its count, `·` to come, and a diamond (`◇` waiting, `◈` underway, `◆` passed) for the check that ends the step. Execute shows the plan's phases. Review shows `audit`, `fix` with the settled findings, and `accept` when the plan has acceptance criteria. `pass N` follows the step underway. Narrow cards drop names before counts |
 | `DOING` | What the workflow step is doing: during Execute the first open task, during Review and Reflect the finding or candidate being worked on, otherwise the current activity such as `Fixing findings`; for an orchestrator, the parent's own work, not its workers' tasks |
 | `TASKS` / `ACCEPT` / `DRAFT` / `FOUND` / `CANDS` / `CLOSE` | The step's list, named by the workflow. A list that can be counted starts with a meter, one cell per line, and its count. During Execute, `TASKS` with the current phase's tasks; during Plan, `DRAFT` with the plan's phase, task and criteria counts and answered and waiting questions (the critic pass shows once, on the stepper); during Review, `FOUND` with one line per finding, then `ACCEPT` while it checks the acceptance criteria; during Reflect, `CANDS` with one line per candidate; Review and Reflect keep their final list after the step completes; during Commit, `CLOSE` with the archived plan, the finished ticket and one line per commit (repo, short hash, subject), kept after the workflow completes; for an epic orchestrator, `TIX` with one line per ticket (id, title, step or state, commit). Marks: `✓` done, `◉` underway, `·` to do, `!` needs attention, `–` skipped |
-| `NOW` | The tool call in progress, with how long it has run in front; `Thinking…` while a running agent is between tool calls |
+| `NOW` | The tool call in progress, with how long it has run in front; between tool calls, `Writing…` while a running agent writes a message, else `Thinking…` |
 | `SUB` | A collapsed tree's running subagent |
-| `SAID` | What the agent has said since your last message (nothing while it is still working on it), under its own rule, with its bold text kept, folded at 14 lines; `C` shows it whole or folds it, `c` opens the whole conversation |
+| `SAID` | What the agent has said since your last message, also the text so far of a message it is still writing, with a cursor after the last word (nothing until it writes any), under its own rule, with its bold text kept, folded at 14 lines; `C` shows it whole or folds it, `c` opens the whole conversation |
 
 An orchestrator running tickets through Rules' `workflow-orchestrator` gets its own row and card while it has no step of its own underway.
 
@@ -350,13 +360,13 @@ Step checks show position, not an execution audit. Earlier positions are checked
 
 At wider sizes, board cards show the step's own steps, or else the activity, beside the task bar when available. Rules' active focus mode displays `FOC` without creating another workflow lane. Task progress, workflow position, runtime status, and requests remain separate facts.
 
-Subagent trees start collapsed in both fleet and board; see [Dashboard keys](#dashboard-keys) to unfold them. Filtering reveals matching child context without changing saved section preferences. Each visible child remains independently selectable.
+Subagent trees start collapsed in both fleet and board; see [Dashboard keys](#dashboard-keys) to unfold them. A selected subagent's card shows `TASK`, `FOR` (its parent), `RUN` (how long it works, or how and when it ended), `AGENT` (its definition, model and context), `USED` (cost and tokens as its producer counts them) and `IN` (repository and branch), each only when known. A subagent that ended stays under its parent, marked `✓` finished, `×` failed or `-` stopped; it never changes the parent's tier or counts. `Enter` or `c` reads its last saved answer. Hub keeps the 20 newest for each parent in memory, until the parent or this dashboard goes. Filtering reveals matching child context without changing saved section preferences. Each visible child remains independently selectable.
 
 ## Dashboard themes
 
 Press `t` to choose a built-in or globally available Pi theme. Moving between fixed choices previews immediately. Automatic offers separate light/dark choices; use `←` / `→` to change them. `Space` toggles **Sync to Pi**, `Enter` applies, and `Esc` restores the opening theme.
 
-Sync is on by default. Confirmation updates Pi's global default and applies it to current managed sessions, including subagents. Turn sync off for a Hub-only theme. Opening differently themed sessions does not recolor the dashboard. See [Theme behavior](CONFIG.md#theme-behavior) for details.
+Sync is on by default. Confirmation updates Pi's global default and applies it to current managed sessions, including subagents. Turn sync off for a Hub-only theme. Opening differently themed sessions does not recolor the dashboard. The web app has the same choice under [**Theme…**](WEB.md). See [Theme behavior](CONFIG.md#theme-behavior) for details.
 
 ## Dashboard tmux behavior
 

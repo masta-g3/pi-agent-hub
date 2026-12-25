@@ -42,6 +42,17 @@ test("client rejects malformed state, history and acceptance payloads before the
     await assert.rejects(request("read", { since: "b:other" }), /Invalid interaction response/);
     result = { branchId: "b", revision: "r", unchanged: true, items: [] };
     await assert.rejects(request("read", { since: "b:r" }), /Invalid interaction response/);
+    // Live text answers only a newest-page read that asked for it.
+    for (const page of [{ unchanged: true }, { items: [] }]) {
+      result = { branchId: "b", revision: "r", ...page, live: { at: 1, text: "so far" } };
+      assert.deepEqual(await request("read", { since: "b:r", live: true }), result);
+      await assert.rejects(request("read", { since: "b:r" }), /Invalid interaction response/);
+    }
+    result = { branchId: "b", revision: "r", items: [], live: { at: 1, text: 2 } };
+    await assert.rejects(request("read", { live: true }), /Invalid interaction response/);
+    result = { questionProtocol: true, pending: [], lastMessage: "so far", writing: true };
+    assert.deepEqual(await request("state", { live: true }), result);
+    await assert.rejects(request("state"), /Invalid interaction response/);
     result = { accepted: false };
     await assert.rejects(request("submit-answer"), /Invalid interaction response/);
     result = { accepted: true };

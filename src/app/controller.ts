@@ -17,6 +17,7 @@ import type { SessionsRegistry, ManagedSession, RuntimeSession, PiAgentHubContex
 import { observeSessions, type HeartbeatCache, type SessionObservation } from "./session-observation.js";
 import { identifySession } from "./session-interaction.js";
 import { removeSessionFiles } from "./session-lifecycle.js";
+import { helperResultTime } from "./helper-result.js";
 
 export interface SessionsSnapshot {
   registry: SessionsRegistry;
@@ -25,6 +26,9 @@ export interface SessionsSnapshot {
   filter?: string;
   usage?: UsageData;
 }
+
+/** Ended helpers kept under one parent. */
+const ENDED_HELPERS_MAX = 20;
 
 export type SyncPiNameResult =
   | { status: "synced"; name: string }
@@ -40,7 +44,15 @@ export class SessionsController {
   private interactions = new Map<string, RuntimeSession["interaction"]>();
   private workflowModes = new Map<string, WorkflowModeDisplay>();
   /** Live-only detail from fresh heartbeats: recent tool calls, the model and its context use. */
-  private liveDetails = new Map<string, Pick<RuntimeSession, "activity" | "model" | "contextUsage">>();
+  private liveDetails = new Map<string, Pick<RuntimeSession, "activity" | "model" | "contextUsage" | "spend">>();
+  /** Each helper's current or last run, from its heartbeats. */
+  private helperRuns = new Map<string, NonNullable<RuntimeSession["lastRun"]>>();
+  /** Each helper's whole task, once a reader's screen learned it from the live bridge. */
+  private helperTasks = new Map<string, string>();
+  /** Every helper as the last refresh left it: its producer removes the row and heartbeat the moment it ends. */
+  private helpers = new Map<string, RuntimeSession>();
+  /** Helpers that are gone, newest first, at most `ENDED_HELPERS_MAX` for a parent. Memory only. */
+  private ended: RuntimeSession[] = [];
   private statusEvidence = new Map<string, { fingerprint: string; evidence: RuntimeStatusEvidence }>();
   /** Why the last tick's tmux query failed; rows keep their state meanwhile, so the refresh loop reports it. */
   private tmuxFailure: string | undefined;
@@ -180,8 +192,13 @@ export class SessionsController {
         if (activeMode) this.workflowModes.set(id, activeMode);
         else this.workflowModes.delete(id);
         const fresh = observation.presence === "present" && isFreshHeartbeat(observation.heartbeat, now) ? observation.heartbeat : undefined;
-        if (fresh?.activity || fresh?.model || fresh?.contextUsage) this.liveDetails.set(id, { ...(fresh.activity ? { activity: fresh.activity } : {}), ...(fresh.model ? { model: fresh.model } : {}), ...(fresh.contextUsage ? { contextUsage: fresh.contextUsage } : {}) });
+        if (fresh?.activity || fresh?.model || fresh?.contextUsage || fresh?.spend) this.liveDetails.set(id, { ...(fresh.activity ? { activity: fresh.activity } : {}), ...(fresh.model ? { model: fresh.model } : {}), ...(fresh.contextUsage ? { contextUsage: fresh.contextUsage } : {}), ...(fresh.spend ? { spend: fresh.spend } : {}) });
         else this.liveDetails.delete(id);
+        if (fresh && latest && isSubagentSession(latest)) {
+          const run = this.helperRuns.get(id);
+          if (fresh.state === "running") this.helperRuns.set(id, { since: fresh.stateSince });
+          else if (run && run.until === undefined && fresh.state !== "starting") this.helperRuns.set(id, { ...run, until: fresh.stateSince });
+        }
       } else {
         // A row another process retargeted or gave a new conversation must not keep the old Pi's bridge or request.
         const source = this.metadataSources.get(id);
@@ -191,8 +208,51 @@ export class SessionsController {
     for (const id of this.metadataSources.keys()) if (!latestById.has(id)) this.clearLiveMetadata(id);
     this.clock = now;
     this.metadataRevision += 1;
+    await this.keepEndedHelpers(observed.value.sessions, now);
     for (const session of prunedSessions) await removeDashboardState(session);
     this.repairSelection();
+  }
+
+  /** Moves the helpers this refresh no longer found into `ended`, and forgets those whose parent is gone. */
+  private async keepEndedHelpers(observed: readonly ManagedSession[], now: number): Promise<void> {
+    const live = new Set(this.registry.sessions.map((session) => session.id));
+    for (const session of observed) if (isSubagentSession(session) && !this.helpers.has(session.id)) this.helpers.set(session.id, session);
+    const gone = [...this.helpers.values()].filter((session) => !live.has(session.id));
+    const fresh = await Promise.all(gone.map((session) => endedHelper({ ...session, task: this.helperTasks.get(session.id) ?? session.task ?? this.ended.find((row) => row.id === session.id)?.task }, now)));
+    // By id: one that came back and ended again within a tick, or that two refreshes both found gone, is one helper.
+    const rows = [...new Map([...this.ended, ...fresh].map((row) => [row.id, row])).values()].sort((a, b) => b.ended!.at - a.ended!.at);
+    const counts = new Map<string, number>();
+    this.ended = this.attachedHelpers(rows).filter(({ parentId }) => {
+      const count = (counts.get(parentId!) ?? 0) + 1;
+      counts.set(parentId!, count);
+      return count <= ENDED_HELPERS_MAX;
+    });
+    this.helpers = new Map();
+    this.metadataRevision += 1;
+    this.helpers = new Map(this.sessionsWithMetadata().filter((row) => isSubagentSession(row) && live.has(row.id)).map((row) => [row.id, row]));
+    for (const kept of [this.helperRuns, this.helperTasks]) for (const id of kept.keys()) if (!live.has(id)) kept.delete(id);
+  }
+
+  /** Ended helpers still under a listed parent, without one that runs again. */
+  private attachedHelpers(rows: readonly RuntimeSession[]): RuntimeSession[] {
+    const live = new Set(this.registry.sessions.map((session) => session.id));
+    const ended = rows.filter((row) => !live.has(row.id));
+    if (!ended.length) return ended;
+    const tree = createSessionTreeIndex<RuntimeSession>([...this.registry.sessions, ...ended]);
+    return ended.flatMap((row) => {
+      const owner = tree.trace(row).owner;
+      // A moved or renamed group is the parent's: the registry no longer updates this row.
+      return !owner ? [] : [owner.group === row.group ? row : { ...row, group: owner.group }];
+    });
+  }
+
+  /** The whole task a helper's live bridge told a reader's screen; kept with the helper, also after it ends. */
+  keepHelperTask(id: string, task: string): void {
+    if (this.helperTasks.get(id) === task) return;
+    if (this.registry.sessions.some((session) => session.id === id && isSubagentSession(session))) this.helperTasks.set(id, task);
+    // It can end while the answer is on its way.
+    this.ended = this.ended.map((row) => row.id === id ? { ...row, task } : row);
+    this.metadataRevision += 1;
   }
 
   private clearLiveMetadata(id: string): void {
@@ -532,7 +592,9 @@ export class SessionsController {
     for (const removedId of ids) {
       this.clearLiveMetadata(removedId);
       this.statusEvidence.delete(removedId);
+      this.helpers.delete(removedId);
     }
+    this.ended = this.ended.filter((row) => !ids.has(row.id) && !ids.has(row.parentId!));
     this.registry = { ...this.registry, sessions: this.registry.sessions.filter((session) => !ids.has(session.id)) };
     const after = this.visibleSessions();
     this.selectedId = wasSelected ? after[Math.min(oldIndex, after.length - 1)]?.id : keepSelection(after, this.selectedId);
@@ -584,7 +646,7 @@ export class SessionsController {
   }
 
   private buildSessionsWithMetadata(): RuntimeSession[] {
-    return this.registry.sessions.map((session) => {
+    const rows = this.registry.sessions.map((session): RuntimeSession => {
       // Live metadata shows only under the tmux target and conversation it came from.
       const source = this.metadataSources.get(session.id);
       const current = source?.tmuxSession === session.tmuxSession && source.piSessionId === session.piSessionId;
@@ -595,13 +657,35 @@ export class SessionsController {
       const workflow = session.workflow && activeMode ? { ...session.workflow, activeMode } : session.workflow;
       const evidence = this.statusEvidence.get(session.id);
       const statusEvidence = evidence?.fingerprint === statusEvidenceFingerprint(session) ? evidence.evidence : undefined;
-      const row: RuntimeSession = interaction || context || workflow !== session.workflow || statusEvidence || live
-        ? { ...session, ...(interaction ? { interaction } : {}), ...(context ? { context } : {}), workflow, ...live, ...(statusEvidence ? { statusEvidence } : {}) }
+      const lastRun = this.helperRuns.get(session.id);
+      const task = this.helperTasks.get(session.id);
+      const row: RuntimeSession = interaction || context || workflow !== session.workflow || statusEvidence || live || lastRun || task
+        ? { ...session, ...(interaction ? { interaction } : {}), ...(context ? { context } : {}), workflow, ...live, ...(statusEvidence ? { statusEvidence } : {}), ...(lastRun ? { lastRun } : {}), ...(task ? { task } : {}) }
         : session;
       const snooze = session.snooze && effectiveSnooze(row);
       return snooze && snooze.until > this.clock ? { ...row, deferred: true } : row;
     });
+    // One that just went keeps its last row until `keepEndedHelpers()` says how it ended, so a selection stays on it.
+    return [...rows, ...this.attachedHelpers([...this.helpers.values(), ...this.ended])];
   }
+}
+
+/**
+ * How a helper that is gone ended. Its producer closes it within milliseconds of its answer, so the last status seen is
+ * often still `running`: an answer saved in that run says it finished.
+ */
+async function endedHelper(session: RuntimeSession, now: number): Promise<RuntimeSession> {
+  const saved = await helperResultTime(session);
+  // One that ended between two refreshes was never seen to run: an answer newer than its row is from that run.
+  const run = session.lastRun ?? (saved !== undefined && saved >= session.updatedAt ? { since: session.updatedAt } : undefined);
+  const rested = session.status === "waiting" || session.status === "idle";
+  const answered = saved !== undefined && (run ? saved >= run.since : rested);
+  const how = session.status === "error" ? "failed" as const : answered || (!run && rested) ? "finished" as const : "stopped" as const;
+  const at = run?.until ?? (answered ? saved : run ? now : session.lastActivityAt ?? now);
+  const { interaction: _, statusEvidence: __, error, task, activity, ...row } = session;
+  // The call it was in when Hub last looked is over too.
+  const recent = [...(activity?.current ? [activity.current] : []), ...(activity?.recent ?? [])];
+  return { ...row, ...(task ? { task } : {}), ...(recent.length ? { activity: { recent } } : {}), status: "stopped", ...(how === "failed" && error ? { error } : {}), ...(run ? { lastRun: { ...run, until: at } } : {}), ended: { how, at } };
 }
 
 function applyObservedWorktreeLifecycle(

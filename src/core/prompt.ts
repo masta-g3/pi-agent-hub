@@ -10,6 +10,10 @@ const EXPANSION_HEAD = /^<(?:skill|file) name="/u;
 /** Characters of the overview's prompt line, before its ellipsis. */
 export const PROMPT_LABEL_CHARS = 160;
 const baseName = (path: string) => path.split("/").filter(Boolean).at(-1) ?? path;
+/** Two texts say the same thing: equal apart from spacing, letter case and closing punctuation. */
+const wordsOf = (text: string) => text.toLowerCase().replace(/\s+/gu, " ").trim().replace(/[\s.!?…:;,]+$/u, "");
+/** Whether your prompt only repeats a text shown beside it; the dashboard card and the web preview then leave it out. */
+export const repeatsText = (prompt: string, shown: readonly (string | undefined)[]): boolean => shown.some((text) => Boolean(text) && wordsOf(text!) === wordsOf(prompt));
 const oneLine = (text: string) => text.trim().replace(/\s+/gu, " ");
 
 /** Pi's skill block, matched as Pi's own parser does: the first `\n</skill>` followed by the end or a blank line. */
@@ -59,6 +63,21 @@ export function splitPrompt(text: string): { attachments: PromptPart[]; text: st
 export function promptLabel(text: string): string {
   const { attachments, text: typed } = splitPrompt(text);
   return oneLine(typed) || attachments.map((part) => `${part.kind === "skill" ? "/" : "@"}${part.name}`).join(" ");
+}
+
+/** A helper's whole task at most, before its ellipsis. */
+export const HELPER_TASK_CHARS = 8_000;
+/**
+ * What a helper was asked, from its first prompt: `pi-tmux-subagents` sends the task as a file and adds its own contract
+ * from `Context:` on. A prompt in another shape stays as it is.
+ */
+export function helperTask(prompt: string): string | undefined {
+  const { attachments, text } = splitPrompt(prompt);
+  const file = attachments.length === 1 && attachments[0]!.kind === "file" && !text ? attachments[0]!.body : prompt;
+  const contract = file.lastIndexOf("\n\nContext:\n- Parent session id: ");
+  const task = (contract > 0 ? file.slice(0, contract).replace(/^Task: /u, "") : file).trim();
+  const chars = [...task];
+  return chars.length > HELPER_TASK_CHARS ? `${chars.slice(0, HELPER_TASK_CHARS).join("")}…` : task || undefined;
 }
 
 /** A prompt that can be edited in a new session: whole, recorded and typed, with nothing Pi expanded folded away. */

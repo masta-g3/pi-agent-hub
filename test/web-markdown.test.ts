@@ -5,7 +5,16 @@ type Inline = { type: string; text?: string; href?: string; inline?: Inline[] };
 type Block = { type: string; level?: number; lang?: string; text?: string; ordered?: boolean; start?: number; inline?: Inline[]; blocks?: Block[]; items?: Block[][]; head?: Inline[][]; align?: (string | null)[]; rows?: Inline[][][] };
 
 // The page ships as plain browser modules, so the test loads the same file the phone does.
-const { parseMarkdown } = await import(new URL("../../web/markdown.js", import.meta.url).href) as { parseMarkdown(text: string): Block[] };
+type Node = string | { tag: string; class?: string; children: Node[] };
+type Build = (tag: string, props: { class?: string }, ...children: unknown[]) => Node;
+const { closeOpenMarks, parseMarkdown, diffNodes, renderMarkdown } = await import(new URL("../../web/markdown.js", import.meta.url).href) as {
+  closeOpenMarks(text: string): string;
+  parseMarkdown(text: string): Block[]; diffNodes(text: string, h: Build, hunk?: boolean): Node[]; renderMarkdown(text: string, h: Build): Node[];
+};
+const build: Build = (tag, props, ...children) => ({ tag, ...(props?.class ? { class: props.class } : {}), children: children.flat(Infinity).filter(Boolean) as Node[] });
+const textOf = (nodes: Node[]): string => nodes.map((node) => typeof node === "string" ? node : textOf(node.children)).join("");
+/** Each run of a diff as `[kind, text]`. */
+const runs = (nodes: Node[]) => nodes.map((node) => typeof node === "string" ? ["", node] : [node.class, textOf(node.children)]);
 
 const t = (text: string): Inline => ({ type: "text", text });
 const code = (text: string): Inline => ({ type: "code", text });
@@ -211,4 +220,35 @@ test("hostile long input parses in linear time", () => {
     }
   }
   assert.deepEqual(parseMarkdown("# Title\u2028rest"), [{ type: "heading", level: 1, inline: [t("Title\u2028rest")] }]);
+});
+
+test("a diff marks added and removed lines, keeps every character, and leaves file names plain", () => {
+  const patch = "diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1,3 +1,3 @@\n same\n-old\n--- not a name\n+new\n+++ b\n\\ No newline at end of file";
+  assert.deepEqual(runs(diffNodes(patch, build)), [
+    ["", "diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1,3 +1,3 @@\n same\n"], ["diff-del", "-old\n--- not a name\n"], ["diff-add", "+new\n+++ b\n"], ["", "\\ No newline at end of file"],
+  ]);
+  assert.equal(textOf(diffNodes(patch, build)), patch);
+  // Inside one hunk a removed `-- x` and an added `++ x` are lines, never names.
+  assert.deepEqual(runs(diffNodes("--- x\n+++ y\n", build, true)), [["diff-del", "--- x\n"], ["diff-add", "+++ y\n"]]);
+  // Agents often write a block without hunk lines.
+  assert.deepEqual(runs(diffNodes("--- a/x\n+++ b/x\n-a\n+b", build)), [["", "--- a/x\n+++ b/x\n"], ["diff-del", "-a\n"], ["diff-add", "+b"]]);
+});
+
+test("only a diff or patch code block gets diff colours", () => {
+  const classes = (text: string) => JSON.stringify(renderMarkdown(text, build)).match(/diff-(?:add|del)/gu) ?? [];
+  assert.deepEqual(classes("```diff\n-a\n+b\n```"), ["diff-del", "diff-add"]);
+  assert.deepEqual(classes("```patch\n+b\n```"), ["diff-add"]);
+  assert.deepEqual(classes("```yaml\n- a\n+ b\n```"), []);
+});
+
+test("text being written closes the emphasis its last line leaves open, and holds back marks at its end", () => {
+  assert.equal(closeOpenMarks("Done.\n**First step: the"), "Done.\n**First step: the**");
+  assert.equal(closeOpenMarks("**a *b"), "**a *b***");
+  assert.equal(closeOpenMarks("**First** and **"), "**First** and ");
+  assert.equal(closeOpenMarks("**First step*"), "**First step**");
+  assert.equal(closeOpenMarks("2 * 3 = 6 and snake_case"), "2 * 3 = 6 and snake_case");
+  assert.equal(closeOpenMarks("* "), "* ");
+  // Code and table rows stay as they are: in a list, a quote, a longer fence, or code not closed yet.
+  for (const text of ["```js\nconst a = b **", "1. Run:\n\n    ```sh\n    git add *.ts and", "> ```sh\n> git add *.ts and", "````md\n```\nsome *text", "| **a | b", "Run `git add *.ts and"]) assert.equal(closeOpenMarks(text), text);
+  assert.equal(closeOpenMarks("```js\nx\n```\n**Then"), "```js\nx\n```\n**Then**");
 });

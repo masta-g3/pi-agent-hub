@@ -36,6 +36,7 @@ export const WEB_ACTIONS: readonly { name: string; bridge: boolean }[] = [
   { name: "send", bridge: true },
   { name: "next-skill", bridge: true },
   { name: "evidence", bridge: false },
+  { name: "changes", bridge: false },
   { name: "shortcut", bridge: true },
   { name: "rename", bridge: false },
   { name: "move-group", bridge: false },
@@ -117,7 +118,7 @@ export function webActions(input: {
     selectedId: session.id,
     interactionState: state,
     configuredShortcuts: input.shortcuts,
-    capabilities: { sendMessage: true, runConfiguredShortcut: true, acknowledge: true, snooze: true, answerQuestion: true, evidence: true, renameSession: true, forkSession: true, restart: true, deleteSession: true },
+    capabilities: { sendMessage: true, runConfiguredShortcut: true, acknowledge: true, snooze: true, answerQuestion: true, evidence: true, changedFiles: true, renameSession: true, forkSession: true, restart: true, deleteSession: true },
   });
   const byName = new Map<string, DashboardCommand[]>();
   for (const command of commands) {

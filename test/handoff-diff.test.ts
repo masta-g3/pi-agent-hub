@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
+import { listChangedFiles } from "../src/app/changed-files.js";
 import { readHandoffDiff } from "../src/app/handoff-diff.js";
 import { handoffEvidence } from "../src/core/row-lead.js";
 import type { RuntimeSession } from "../src/core/types.js";
@@ -183,4 +184,70 @@ test("ignores inherited Git overrides and never runs repo filters, fsmonitor, di
   assert.match(await review(cwd, "other.txt"), /-other\n\+changed/);
   assert.equal(existsSync(marker), false);
   assert.deepEqual(readFileSync(index), before);
+});
+
+test("a file that holds secrets by name is refused, as Changed files hides it", async (t) => {
+  const { cwd, git, write, commit } = fixture(t);
+  write(".env", "KEY=old\n");
+  write(".env.example", "KEY=\n");
+  commit();
+  write(".env", "KEY=new\n");
+  write(".env.example", "KEY=change-me\n");
+  await assert.rejects(review(cwd, "./.env"), /Hidden: may hold secrets\./);
+  assert.match(await review(cwd, "./.env.example"), /\+KEY=change-me/);
+  // Moved, staged and edited, or only moved: neither name nor content comes out.
+  git("mv", ".env", "plain.txt");
+  await assert.rejects(review(cwd, "./plain.txt"), /Hidden: may hold secrets\./);
+  git("reset", "-q", "--hard");
+  renameSync(join(cwd, ".env"), join(cwd, "copy.txt"));
+  git("add", "-N", "copy.txt");
+  await assert.rejects(review(cwd, "./copy.txt"), /Hidden: may hold secrets\./);
+});
+
+test("old lines of a secret stay hidden after its file was moved, copied or cleaned, also in an earlier commit of the branch", async (t) => {
+  const { root, git, write, commit } = fixture(t);
+  write(".env", "KEY=supersecret\nHOST=a\nPORT=1\nUSER=u\n");
+  write("copy.txt", "KEY=supersecret\nHOST=a\nPORT=1\nUSER=u\n");
+  write("src/.env", "");
+  write("empty.txt", "");
+  commit();
+  git("branch", "-M", "main");
+  const tree = join(root, "tree");
+  git("worktree", "add", "-q", "-b", "work", tree);
+  const at = (...args: string[]) => git("-C", tree, ...args);
+  const row = (artifact: string) => ({ ...session(tree, artifact), worktrees: [{ path: tree, repoRoot: join(root, "repo"), branch: "work", baseBranch: "main", role: "primary" as const }] });
+  const read = async (artifact: string) => { const shown = row(artifact); return readHandoffDiff(shown, handoffEvidence(shown)!.token); };
+  // Moved and edited in one commit, then cleaned: neither the old nor the new bytes are the secret's own.
+  at("mv", ".env", "config.txt");
+  writeFileSync(join(tree, "config.txt"), "KEY=supersecret\nHOST=a\nPORT=1\nUSER=v\n");
+  at("-c", "user.name=t", "-c", "user.email=t@example.org", "commit", "-qam", "move");
+  writeFileSync(join(tree, "config.txt"), "nothing\n");
+  writeFileSync(join(tree, "copy.txt"), "nothing\n");
+  rmSync(join(tree, "src/.env"));
+  writeFileSync(join(tree, "empty.txt"), "words\n");
+  for (const file of ["./config.txt", "./copy.txt"]) await assert.rejects(read(file), /Hidden: may hold secrets\./, file);
+  assert.match(await read("./empty.txt"), /\+words/, "an empty secret hides no other empty file");
+  const [repo] = await listChangedFiles(row("./copy.txt"));
+  assert.deepEqual(repo!.files.filter((file) => file.note).map((file) => file.path).sort(), [".env", "config.txt", "copy.txt", "src/.env"]);
+  // The edited secret, out of Git's hands again: its bytes are only in the commit.
+  at("checkout", "-q", "--", "config.txt");
+  at("mv", "config.txt", "c2.txt");
+  at("reset", "-q");
+  const [moved] = await listChangedFiles(row("./c2.txt"));
+  assert.equal(moved!.files.find((file) => file.path === "c2.txt")?.note, "Hidden: may hold secrets");
+  // The comparison is with HEAD, so a base branch that is gone does not matter.
+  git("checkout", "-q", "--detach");
+  git("branch", "-D", "main");
+  assert.match(await read("./empty.txt"), /\+words/);
+});
+
+test("a Git folder that belongs to another repository is refused, as Changed files refuses it", async (t) => {
+  const { root, cwd, write } = fixture(t);
+  const other = join(root, "other");
+  mkdirSync(join(other, "src"), { recursive: true });
+  writeFileSync(join(other, ".git"), `gitdir: ${join(cwd, ".git")}\n`);
+  writeFileSync(join(other, "src/file.txt"), "mine\n");
+  await assert.rejects(review(other, "src/file.txt"), /Its Git folder points elsewhere/);
+  write("src/file.txt", "edited\n");
+  assert.match(await review(cwd, "src/file.txt"), /-base\n\+edited/);
 });

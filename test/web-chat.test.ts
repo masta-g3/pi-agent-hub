@@ -126,9 +126,9 @@ test("tool calls attach to the note they follow, in block order, named with one 
   const page = withTools(entries);
   assert.deepEqual(page.items.map((item) => [item.id, item.text, item.interim, item.tools]), [
     ["u1", "go", undefined, undefined],
-    ["a1", "Running the tests.", true, [{ tool: "bash", detail: "npm test" }, { tool: "read", detail: "src/a.ts" }]],
+    ["a1", "Running the tests.", true, [{ tool: "bash", detail: "npm test", call: "a1:1" }, { tool: "read", detail: "src/a.ts", call: "a1:2", pending: true }]],
     // A later part of the message keeps its own id; a tool run with no text before it joins the note it follows.
-    ["a1:t1", "Then building.", true, [{ tool: "agent", detail: "scout look" }, { tool: "edit", detail: "/elsewhere/b.ts" }]],
+    ["a1:t1", "Then building.", true, [{ tool: "agent", detail: "scout look", call: "a1:4", pending: true }, { tool: "edit", detail: "/elsewhere/b.ts", call: "a2:0", pending: true }]],
     ["a3", "Done.", undefined, undefined],
   ]);
   const json = JSON.stringify(page);
@@ -149,12 +149,12 @@ test("a tool run with no note before it is one empty interim item; requests and 
   const items = withTools(entries).items;
   assert.deepEqual(items.map((item) => [item.id, item.text, item.interim, item.tools]), [
     ["u1", "go", undefined, undefined],
-    ["a1:w0", "", true, [{ tool: "bash", detail: "ls" }, { tool: "bash", detail: "pwd" }]],
+    ["a1:w0", "", true, [{ tool: "bash", detail: "ls", call: "a1:0", pending: true }, { tool: "bash", detail: "pwd", call: "a2:0", pending: true }]],
   ]);
   assert.equal(items[1]!.at, Date.parse("2026-12-08T10:00:00.000Z"));
   // A message that starts with a tool call: its first text still keeps the entry's id.
   const lead = withTools([said("a1", call("c1", "bash", { command: "ls" }), text("Found it."), call("c2", "bash", { command: "pwd" }))]).items;
-  assert.deepEqual(lead.map((item) => [item.id, item.text, item.tools]), [["a1:w0", "", [{ tool: "bash", detail: "ls" }]], ["a1", "Found it.", [{ tool: "bash", detail: "pwd" }]]]);
+  assert.deepEqual(lead.map((item) => [item.id, item.text, item.tools?.map((line) => line.detail)]), [["a1:w0", "", ["ls"]], ["a1", "Found it.", ["pwd"]]]);
   // A reply that only hands off is the turn's answer, not a note; the notes-only read keeps its old shape.
   const handed = [said("a1", text("All done."), call("h1", "hand_off", { kind: "ready" }))];
   assert.equal(withTools(handed).items[0]!.interim, undefined);
@@ -162,12 +162,12 @@ test("a tool run with no note before it is one empty interim item; requests and 
   assert.equal(withTools([said("a1", call("h1", "hand_off", {}))]).items.length, 0);
 });
 
-test("an item carries at most thirty tool lines and counts the rest", () => {
+test("an item carries at most thirty tool lines and the rest go on in the next", () => {
   const calls = Array.from({ length: 41 }, (_, index) => call(`c${index}`, "bash", { command: `step ${index}` }));
-  const [note] = withTools([said("a1", text("Working."), ...calls)]).items;
+  const [note, next] = withTools([said("a1", text("Working."), ...calls)]).items;
   assert.equal(note!.tools!.length, 30);
   assert.equal(note!.tools![29]!.detail, "step 29");
-  assert.equal(note!.moreTools, 11);
+  assert.deepEqual([next!.text, next!.interim, next!.tools!.length, next!.tools![0]!.detail], ["", true, 11, "step 30"]);
 });
 
 test("a tool-only change moves the revision", () => {

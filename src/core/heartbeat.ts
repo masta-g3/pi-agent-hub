@@ -12,7 +12,9 @@ import type {
   HeartbeatModel,
   SessionAction,
   SessionActivity,
+  SessionCompaction,
   SessionOrchestration,
+  SessionSpend,
   WorkflowActivityDisplay,
   WorkflowLens,
   WorkflowLensState,
@@ -52,6 +54,7 @@ export function parseHeartbeat(value: unknown, expectedSessionId: string): Heart
   const activity = parseSessionActivity(value.activity);
   const model = parseHeartbeatModel(value.model);
   const contextUsage = parseContextUsage(value.contextUsage);
+  const spend = parseSpend(value.lifetimeUsage) ?? parseSpend(value.usage);
   const orchestration = isObject(value.orchestration) ? orchestrationOf(value.orchestration.ticketIds, value.orchestration.goal) : undefined;
   return {
     managedSessionId,
@@ -68,6 +71,7 @@ export function parseHeartbeat(value: unknown, expectedSessionId: string): Heart
     ...(value.kind === "main" || value.kind === "subagent" ? { kind: value.kind } : {}),
     ...optionalStringField("parentId", value.parentId),
     ...optionalStringField("agentName", value.agentName),
+    ...optionalStringField("agentType", value.agentType),
     ...optionalStringField("taskPreview", value.taskPreview),
     ...optionalStringField("resultPath", value.resultPath),
     ...(activeTheme ? { activeTheme } : {}),
@@ -79,7 +83,16 @@ export function parseHeartbeat(value: unknown, expectedSessionId: string): Heart
     ...(activity ? { activity } : {}),
     ...(model ? { model } : {}),
     ...(contextUsage ? { contextUsage } : {}),
+    ...(spend ? { spend } : {}),
   };
+}
+
+/** The totals pi-tmux-subagents publishes for a helper; a zero says nothing yet. */
+function parseSpend(value: unknown): SessionSpend | undefined {
+  if (!isObject(value)) return undefined;
+  const cost = isObject(value.cost) && nonnegativeFinite(value.cost.total) && value.cost.total ? { cost: value.cost.total } : {};
+  const tokens = nonnegativeFinite(value.totalTokens) && value.totalTokens ? { tokens: value.totalTokens } : {};
+  return Object.keys({ ...cost, ...tokens }).length ? { ...cost, ...tokens } : undefined;
 }
 
 const CONTEXT_TOKENS_MAX = 1_000_000_000;
@@ -87,13 +100,40 @@ const CONTEXT_TOKENS_MAX = 1_000_000_000;
 export function parseContextUsage(value: unknown): ContextUsage | undefined {
   if (!isObject(value)) return undefined;
   const { tokens, window } = value;
-  if (!nonnegativeFinite(tokens) || !nonnegativeFinite(window) || window < 1 || tokens > CONTEXT_TOKENS_MAX || window > CONTEXT_TOKENS_MAX) return undefined;
-  return { tokens: Math.round(tokens), window: Math.round(window) };
+  const after = value.afterCompaction === true ? { afterCompaction: true as const } : {};
+  if (!nonnegativeFinite(window) || window < 1 || window > CONTEXT_TOKENS_MAX) return undefined;
+  if (tokens === undefined && value.afterCompaction === true) return { window: Math.round(window), ...after };
+  if (!nonnegativeFinite(tokens) || tokens > CONTEXT_TOKENS_MAX) return undefined;
+  return { tokens: Math.round(tokens), window: Math.round(window), ...after };
 }
 
-/** Percent of the context window used, capped at 100; the dashboard card and the web app share it. */
-export function contextPercent(usage: ContextUsage): number {
-  return Math.min(100, Math.round(usage.tokens / usage.window * 100));
+/** Percent of the context window used, capped at 100, or undefined while its size is unknown; the dashboard card and the web app share it. */
+export function contextPercent(usage: ContextUsage): number | undefined {
+  return usage.tokens === undefined ? undefined : Math.min(100, Math.round(usage.tokens / usage.window * 100));
+}
+
+const COMPACTION_PHASES = ["running", "done", "cancelled", "failed"] as const;
+const COMPACTION_ERROR_MAX = 240;
+
+function parseCompaction(value: unknown): SessionCompaction | undefined {
+  if (!isObject(value) || !nonnegativeFinite(value.at)) return undefined;
+  const phase = COMPACTION_PHASES.find((item) => item === value.phase);
+  if (!phase) return undefined;
+  const size = (tokens: unknown) => nonnegativeFinite(tokens) && tokens <= CONTEXT_TOKENS_MAX ? Math.round(tokens) : undefined;
+  const before = size(value.before);
+  const after = size(value.after);
+  const error = typeof value.error === "string" ? actionText([...value.error].slice(0, COMPACTION_ERROR_MAX).join(""), COMPACTION_ERROR_MAX) : undefined;
+  return { phase, at: value.at, ...(before === undefined ? {} : { before }), ...(after === undefined ? {} : { after }), ...(error ? { error } : {}) };
+}
+
+/** What a receipt says about a compaction, on the dashboard and the web. */
+export function compactionText({ phase, before, after, error }: SessionCompaction): string {
+  const size = (tokens: number) => tokens >= 1000 ? `${Math.round(tokens / 1000)}k` : String(tokens);
+  if (phase === "running") return "Compacting…";
+  if (phase === "cancelled") return "Compaction cancelled";
+  if (phase === "failed") return error ? `Compaction failed: ${error}` : "Compaction failed";
+  if (before === undefined) return after === undefined ? "Compacted" : `Compacted to about ${size(after)} tokens`;
+  return after === undefined ? `Compacted from ${size(before)} tokens` : `Compacted from ${size(before)} to about ${size(after)} tokens`;
 }
 
 const MODEL_TEXT_MAX = 80;
@@ -129,8 +169,9 @@ export function parseSessionActivity(value: unknown): SessionActivity | undefine
   const current = parseAction(value.current);
   const recent = Array.isArray(value.recent) ? value.recent.slice(0, ACTIVITY_RECENT_MAX).flatMap((item) => parseAction(item) ?? []) : [];
   const calls = Number.isInteger(value.calls) && (value.calls as number) > 0 && (value.calls as number) <= ACTIVITY_CALLS_MAX ? value.calls as number : undefined;
-  return current || recent.length || calls
-    ? { ...(current ? { current } : {}), ...(recent.length ? { recent } : {}), ...(calls ? { calls } : {}) }
+  const compaction = parseCompaction(value.compaction);
+  return current || recent.length || calls || compaction
+    ? { ...(current ? { current } : {}), ...(recent.length ? { recent } : {}), ...(calls ? { calls } : {}), ...(compaction ? { compaction } : {}) }
     : undefined;
 }
 

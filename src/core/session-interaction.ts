@@ -1,10 +1,10 @@
 import { createConnection } from "node:net";
 import { isAbsolute, join } from "node:path";
-import { isObject } from "./atomic-json.js";
+import { isObject, nonnegativeFinite } from "./atomic-json.js";
 import { sessionsStateDir } from "./paths.js";
-import { CONVERSATION_ROLES, conversationToken, validForkText, TOOL_LINES_MAX, type ConversationRead } from "./conversation.js";
+import { CONVERSATION_ROLES, ITEM_BYTES, conversationToken, validForkText, validToolCall, PICTURE_BYTES_MAX, TOOL_LINES_MAX, TOOL_PATH_CHARS, TOOL_SECTIONS_MAX, TOOL_TEXT_BYTES, type ConversationRead, type Picture, type ToolDetail } from "./conversation.js";
 import { ACTION_DETAIL_MAX, ACTION_TOOL_MAX } from "./tool-action.js";
-import { PROMPT_LABEL_CHARS } from "./prompt.js";
+import { HELPER_TASK_CHARS, PROMPT_LABEL_CHARS } from "./prompt.js";
 import { CAPTION_BYTES_MAX, IMAGE_BYTES_MAX, IMAGE_COUNT_MAX, IMAGE_MIME_TYPES, IMAGE_PIXELS_MAX, IMAGE_TOTAL_BYTES_MAX, IMAGE_REPLY_TYPE, imageDimensions, type ImageMimeType } from "./image-header.js";
 
 export { CAPTION_BYTES_MAX, IMAGE_BYTES_MAX, IMAGE_COUNT_MAX, IMAGE_MIME_TYPES, IMAGE_PIXELS_MAX, IMAGE_TOTAL_BYTES_MAX, IMAGE_REPLY_TYPE, imageDimensions, type ImageMimeType };
@@ -22,6 +22,8 @@ export const ANSWER_NOTES_LIMIT = 8192;
 export type AnswerInput = ({ questionIndex: number; kind: "option"; optionIndex: number }
   | { questionIndex: number; kind: "custom"; text: string }
   | { questionIndex: number; kind: "multi"; optionIndices: number[] }) & { notes?: string };
+/** Pi's own command a reply runs, which the bridge performs while Pi is idle. */
+export const piCommand = (text: string) => /^\/(compact|reload)(?:\s|$)/u.exec(text.trim())?.[1] as "compact" | "reload" | undefined;
 export type MessageDelivery = "send" | "steer" | "followUp";
 const DELIVERIES: readonly unknown[] = ["send", "steer", "followUp"];
 export interface ReplyImage { mimeType: ImageMimeType; data: string }
@@ -66,11 +68,17 @@ export interface SessionInteractionState { answerChannel?: "rpiv-events"; questi
   imageInput?: true;
   /** The agent's latest text to the user on the live branch, bounded; shown on the selected session only. */
   lastMessage?: string;
+  /** `lastMessage` is the text so far of a message the agent is still writing; only for a read that asked for live text. */
+  writing?: true;
   /**
    * Your latest prompt on the live branch as one bounded line (`promptHeadline()`): typed words, `/skill` or `@file`
    * names, never an expanded body. The web overview shows it; an older bridge never sets it.
    */
   lastPrompt?: string;
+  /** Only a helper's read-only bridge sends it: its whole task (`helperTask()`). Older bridges never do. */
+  task?: string;
+  /** What the last Stop left in Pi's editor, so a reloaded or second page offers it too. */
+  returned?: ReturnedOffer;
   /** Skills loaded in this Pi session that `/skill:<name>` runs; reply completion and workflow chips use them. */
   skills?: SessionSkill[] }
 /** Models the session can switch to; the list `models` returns, read when the page opens its panel. */
@@ -130,9 +138,14 @@ export const isForkUuid = (value: unknown): value is string => typeof value === 
 export type InteractionRequest = InteractionTarget & { version: 1; id: string } & (
   /**
    * `since` is the token of the newest page the reader holds; it is never sent with an older-page cursor. `tools` asks
-   * for tool lines (name and one short argument); an extension that predates it ignores it and answers notes only.
+   * for tool lines (name, one short argument and small facts); an extension that predates it ignores it and answers notes only.
+   * `live` asks for the text so far of the message being written: a Hub from before it refuses an answer that carries it.
    */
-  { kind: "state" } | { kind: "read"; before?: string; branchId?: string; limit?: number; since?: string; tools?: true }
+  { kind: "state"; live?: true } | { kind: "read"; before?: string; branchId?: string; limit?: number; since?: string; tools?: true; live?: true }
+  /** One picture of a user message on the live branch; only its answer may use the image frame. */
+  | { kind: "picture"; entryId: string; index: number }
+  /** One tool call of the branch the reader shows, with its output, by the place its tool line names. */
+  | { kind: "tool"; branchId: string; call: string }
   | ({ kind: "check-fork" } & ForkSelection)
   | ({ kind: "prepare-fork"; submissionId: string; childId: string } & ForkSelection)
   | { kind: "publish-fork"; handle: string }
@@ -143,6 +156,11 @@ export type InteractionRequest = InteractionTarget & { version: 1; id: string } 
   /** A literal caption and its images, dispatched to Pi together; never expanded as a command or template. */
   | { kind: "send-images"; text: string; images: ReplyImage[]; delivery: MessageDelivery }
   | { kind: "stop" }
+  /**
+   * Move the messages a Stop put into Pi's editor to the caller, by that Stop's token. `claim` is the caller's own id:
+   * the first claim gets the text, and only that claim can ask again after a lost answer.
+   */
+  | { kind: "take-back"; token: string; claim: string }
   | { kind: "models" }
   /** Switch model, then thinking level. `model` is the model id: the envelope's `id` is the request id. */
   | { kind: "set-model"; provider: string; model: string; thinking?: ThinkingLevelName })
@@ -151,8 +169,26 @@ export type InteractionRequest = InteractionTarget & { version: 1; id: string } 
    * It returns the identity and nothing else, and performs no action.
    */
   | { version: 1; id: string; managedId: string; kind: "identify" };
+/**
+ * What a Stop left behind: Pi moved its queued messages into its own editor. `text` is those messages as Pi joined
+ * them, absent when they cannot be told apart from the draft there or are too long; `images` counts pictures sent
+ * through this bridge that Pi dropped.
+ */
+export interface ReturnedMessages { token: string; text?: string; images?: number }
+/** The receipt for a Stop that left messages behind, on the dashboard and the web. */
+export const returnedText = ({ images }: { images?: number }): string => `Stopped · Queued messages were not sent; Pi put them back in its own editor${images ? ` · ${images} ${images === 1 ? "picture was" : "pictures were"} dropped` : ""}`;
+/** The same as the bridge reports it to every reader, without the text, while Pi's editor still holds exactly that. */
+export interface ReturnedOffer { token: string; movable?: true; images?: number }
+export const RETURNED_UNKNOWN = "These messages are no longer known; check Pi's editor";
+export const RETURNED_CHANGED = "Pi's editor changed; the messages stay there";
+export const RETURNED_MOVED = "Already moved to another reply box";
+/** The bridge's own refusals of a `take-back`: this claim holds nothing. Any other failure leaves that open. */
+export const claimRefused = (reason: string): boolean => [RETURNED_UNKNOWN, RETURNED_CHANGED, RETURNED_MOVED].includes(reason);
+export interface TakenBack { accepted: true; text: string }
+export interface StopResult { accepted: true; returned?: ReturnedMessages }
+export const RETURNED_BYTES_MAX = 64 * 1024;
 export interface InteractionIdentity { piSessionId: string; instanceId: string }
-export type InteractionResult = { delivery: ForkDelivery } | ForkPreparation | SessionInteractionState | ConversationRead | SessionModels | InteractionIdentity | { accepted: true };
+export type InteractionResult = { delivery: ForkDelivery } | ForkPreparation | SessionInteractionState | ConversationRead | Picture | ToolDetail | SessionModels | InteractionIdentity | StopResult | TakenBack | { accepted: true };
 export type InteractionResponse = Partial<InteractionTarget> & { managedId: string; version: 1; id: string } & ({ ok: true; result: InteractionResult } | { ok: false; error: string });
 const identifier = (value: unknown): value is string => typeof value === "string" && /^[a-zA-Z0-9_-]{1,128}$/.test(value);
 /**
@@ -175,7 +211,12 @@ export function interactionSocketPath(managedId: string, env: NodeJS.ProcessEnv 
 }
 /** Requests that change the session: sent once, and a lost response is reported as unconfirmed. */
 export const isWriteRequest = (request: InteractionRequest): boolean => !READ_KINDS.has(request.kind);
-const READ_KINDS = new Set<InteractionRequest["kind"]>(["state", "read", "models", "identify", "check-fork"]);
+const READ_KINDS = new Set<InteractionRequest["kind"]>(["state", "read", "picture", "tool", "models", "identify", "check-fork"]);
+/** JSON can double a text of quotes or line breaks: an opened call's two texts and their envelope still fit. */
+const TOOL_FRAME_CAP = 2 * TOOL_SECTIONS_MAX * TOOL_TEXT_BYTES + 16 * 1024;
+/** The largest answer to a request: only a picture's and an opened tool call's may pass the ordinary cap. */
+export const responseCap = (request: InteractionRequest): number => request.kind === "picture" ? IMAGE_FRAME_CAP : request.kind === "tool" ? TOOL_FRAME_CAP : INTERACTION_BYTE_CAP;
+export const validPictureRef = (entryId: unknown, index: unknown): boolean => identifier(entryId) && Number.isInteger(index) && Number(index) >= 0;
 const digest = (value: unknown) => typeof value === "string" && /^[0-9a-f]{64}$/.test(value);
 export const validForkSelection = (value: Partial<ForkSelection>) => identifier(value.branchId) && identifier(value.entryId) && digest(value.forkToken);
 export function sameInteractionTarget(a?: Partial<InteractionTarget>, b?: Partial<InteractionTarget>): boolean {
@@ -186,14 +227,17 @@ export function parseInteractionRequest(value: unknown): InteractionRequest | un
   if (value.kind === "identify") return value.piSessionId === undefined && value.instanceId === undefined ? { version: 1, id: value.id, managedId: value.managedId, kind: "identify" } : undefined;
   if (!identifier(value.piSessionId) || !identifier(value.instanceId)) return;
   const text = (v: unknown) => typeof v === "string";
-  if (value.kind === "state" || value.kind === "stop" || value.kind === "models"
+  if (value.kind === "state" && optionalTrue(value.live) || value.kind === "stop" || value.kind === "models"
+    || value.kind === "picture" && validPictureRef(value.entryId, value.index)
+    || value.kind === "tool" && identifier(value.branchId) && validToolCall(value.call)
     || value.kind === "check-fork" && validForkSelection(value)
     || value.kind === "prepare-fork" && validForkSelection(value) && isForkUuid(value.submissionId) && isForkUuid(value.childId)
+    || value.kind === "take-back" && isForkUuid(value.token) && isForkUuid(value.claim)
     || value.kind === "publish-fork" && isForkUuid(value.handle)
     || value.kind === "deliver-fork" && isForkUuid(value.token) && validForkText(value.text) && value.images === undefined
     || value.kind === "set-model" && modelId(value.provider) && modelId(value.model) && (value.thinking === undefined || (THINKING_LEVELS as readonly unknown[]).includes(value.thinking))
     || value.kind === "read" && (value.before === undefined || text(value.before)) && (value.branchId === undefined || text(value.branchId)) && (value.limit === undefined || Number.isInteger(value.limit) && Number(value.limit) > 0 && Number(value.limit) <= 20)
-      && (value.since === undefined || text(value.since) && value.before === undefined) && (value.tools === undefined || value.tools === true)
+      && (value.since === undefined || text(value.since) && value.before === undefined) && (value.tools === undefined || value.tools === true) && optionalTrue(value.live)
     || value.kind === "send-message" && typeof value.text === "string" && Boolean(value.text.trim()) && DELIVERIES.includes(value.delivery) && value.images === undefined
     || value.kind === "send-images" && DELIVERIES.includes(value.delivery) && imageReplyError(value.text, value.images) === undefined
     || value.kind === "run-shortcut" && text(value.key) && text(value.expectedSend)
@@ -225,7 +269,8 @@ export function requestSessionInteraction(request: InteractionRequest, env: Node
   if (Buffer.byteLength(frame) > (images ? IMAGE_FRAME_CAP : INTERACTION_BYTE_CAP)) return Promise.reject(new Error("Interaction request too large"));
   return new Promise((resolve, reject) => {
     const socket = createConnection(path);
-    let buffer = Buffer.alloc(0);
+    const chunks: Buffer[] = [];
+    let size = 0;
     let settled = false;
     const write = isWriteRequest(request);
     let dispatched = false;
@@ -240,12 +285,13 @@ export function requestSessionInteraction(request: InteractionRequest, env: Node
     socket.on("error", () => finish(new Error(write ? DELIVERY_UNCONFIRMED : "Session interaction unavailable")));
     socket.on("close", () => finish(new Error(write ? DELIVERY_UNCONFIRMED : "Session interaction closed")));
     socket.on("data", (chunk: Buffer) => {
-      if (buffer.length + chunk.length > INTERACTION_BYTE_CAP) return finish(new Error("Interaction response too large"));
-      buffer = Buffer.concat([buffer, chunk]);
-      const newline = buffer.indexOf(10);
+      const newline = chunk.indexOf(10);
+      size += chunk.length;
+      if (size > responseCap(request)) return finish(new Error("Interaction response too large"));
+      chunks.push(newline < 0 ? chunk : chunk.subarray(0, newline));
       if (newline < 0) return;
       try {
-        const response: unknown = JSON.parse(buffer.subarray(0, newline).toString("utf8"));
+        const response: unknown = JSON.parse(Buffer.concat(chunks).toString("utf8"));
         if (!isObject(response) || response.version !== 1 || response.id !== request.id || (request.kind === "identify" ? response.managedId !== request.managedId : !sameInteractionTarget(response as Partial<InteractionTarget>, request))) throw new Error("Session interaction identity mismatch");
         if (response.ok === false && typeof response.error === "string") return finish(new Error(response.error.slice(0, 500)));
         if (response.ok !== true || !validResult(request, response.result)) throw new Error("Invalid interaction response");
@@ -263,34 +309,67 @@ function isSessionSkill(value: unknown): value is SessionSkill {
 
 function isToolLine(value: unknown): boolean {
   return isObject(value) && typeof value.tool === "string" && Boolean(value.tool) && [...value.tool].length <= ACTION_TOOL_MAX
-    && (value.detail === undefined || typeof value.detail === "string" && [...value.detail].length <= ACTION_DETAIL_MAX);
+    && (value.detail === undefined || typeof value.detail === "string" && [...value.detail].length <= ACTION_DETAIL_MAX)
+    && (value.call === undefined || validToolCall(value.call)) && optionalTrue(value.pending) && optionalTrue(value.failed)
+    && [value.ms, value.added, value.removed].every((count) => count === undefined || nonnegativeFinite(count));
 }
+const toolText = (value: unknown) => typeof value === "string" && Buffer.byteLength(value) <= TOOL_TEXT_BYTES;
+const isToolSection = (value: unknown): boolean => isObject(value) && typeof value.label === "string" && value.label.length <= 80 && Number.isInteger(value.lines)
+  && toolText(value.text) && (value.tail === undefined || toolText(value.tail)) && (value.diff === undefined || value.diff === "numbered" || value.diff === "plain")
+  && (value.skipped === undefined || isObject(value.skipped) && Number.isInteger(value.skipped.lines) && Number.isInteger(value.skipped.bytes));
+const isToolDetail = (value: Record<string, unknown>): boolean => optionalTrue(value.pending)
+  && (value.path === undefined || typeof value.path === "string" && value.path.length <= TOOL_PATH_CHARS)
+  && Array.isArray(value.sections) && value.sections.length <= TOOL_SECTIONS_MAX && value.sections.every(isToolSection)
+  && (value.pictures === undefined || Array.isArray(value.pictures) && value.pictures.length <= TOOL_LINES_MAX && value.pictures.every((picture) => isObject(picture) && Number.isFinite(picture.bytes)));
+
+const optionalText = (value: unknown) => value === undefined || typeof value === "string";
+const optionalTrue = (value: unknown) => value === undefined || value === true;
+const isExchange = (value: unknown): boolean => isObject(value) && optionalText(value.note) && optionalTrue(value.cancelled)
+  && Array.isArray(value.questions) && value.questions.length >= 1 && value.questions.length <= 4
+  && value.questions.every((q: unknown) => isObject(q) && typeof q.question === "string" && optionalText(q.typed) && optionalText(q.note) && optionalTrue(q.unanswered)
+    && Array.isArray(q.options) && q.options.length <= 4 && q.options.every((o: unknown) => isObject(o) && typeof o.label === "string" && optionalText(o.description) && optionalTrue(o.chosen) && optionalTrue(o.recommended)));
+const isPictureRef = (value: unknown): boolean => isObject(value) && validPictureRef("entry", value.index) && Number.isFinite(value.bytes)
+  && (value.type === undefined || (IMAGE_MIME_TYPES as readonly unknown[]).includes(value.type) && Number(value.width) > 0 && Number(value.height) > 0);
+
+/** Absent, or the answer to a newest-page read that asked for it. */
+const isLiveText = (request: Extract<InteractionRequest, { kind: "read" }>, value: unknown): boolean => value === undefined
+  || request.live === true && request.before === undefined && isObject(value) && Number.isFinite(value.at) && typeof value.text === "string"
+    && Buffer.byteLength(value.text) <= ITEM_BYTES && optionalTrue(value.truncated);
 
 function validResult(request: InteractionRequest, value: unknown): value is InteractionResult {
   if (!isObject(value)) return false;
   const kind = request.kind;
   // Unchanged is accepted only as the answer to the token this read sent, and carries nothing else.
   if (kind === "read" && value.unchanged !== undefined) return value.unchanged === true && typeof value.branchId === "string" && typeof value.revision === "string"
-    && Object.keys(value).length === 3 && request.since !== undefined && request.since === conversationToken(value as { branchId: string; revision: string });
+    && Object.keys(value).length === (value.live === undefined ? 3 : 4) && isLiveText(request, value.live) && request.since !== undefined && request.since === conversationToken(value as { branchId: string; revision: string });
   if (kind === "state") return (value.answerChannel === undefined || value.answerChannel === "rpiv-events") && typeof value.questionProtocol === "boolean" && parsePendingQuestions(value.pending) !== undefined
     && (value.questionUnavailableReason === undefined || typeof value.questionUnavailableReason === "string")
     && (value.shortcutDisabledReason === undefined || typeof value.shortcutDisabledReason === "string")
     && (value.messageDelivery === undefined || value.messageDelivery === "idle" || value.messageDelivery === "busy")
     && (value.imageInput === undefined || value.imageInput === true)
     && (value.lastMessage === undefined || typeof value.lastMessage === "string" && [...value.lastMessage].length <= LAST_MESSAGE_CHARS + 1)
+    && (value.writing === undefined || request.live === true && value.writing === true && value.lastMessage !== undefined)
     && (value.lastPrompt === undefined || typeof value.lastPrompt === "string" && [...value.lastPrompt].length <= PROMPT_LABEL_CHARS + 1)
+    && (value.task === undefined || typeof value.task === "string" && [...value.task].length <= HELPER_TASK_CHARS + 1)
+    && (value.returned === undefined || isObject(value.returned) && isForkUuid(value.returned.token) && (value.returned.movable === undefined || value.returned.movable === true)
+      && (value.returned.images === undefined || Number.isInteger(value.returned.images) && Number(value.returned.images) > 0))
     && (value.skills === undefined || Array.isArray(value.skills) && value.skills.length <= SKILL_LIST_MAX && value.skills.every(isSessionSkill));
-  if (kind === "read") return typeof value.branchId === "string" && typeof value.revision === "string"
+  if (kind === "read") return isLiveText(request, value.live) && typeof value.branchId === "string" && typeof value.revision === "string"
     && (value.before === undefined || typeof value.before === "string") && Array.isArray(value.items) && value.items.length <= 20
     && value.items.every((item) => isObject(item) && typeof item.id === "string" && typeof item.text === "string"
       && (CONVERSATION_ROLES as readonly unknown[]).includes(item.role) && (item.truncated === undefined || typeof item.truncated === "boolean")
       && (item.toolCallId === undefined || typeof item.toolCallId === "string") && (item.interim === undefined || item.interim === true)
-      && (item.at === undefined || Number.isFinite(item.at))
+      && (item.at === undefined || Number.isFinite(item.at)) && (item.started === undefined || Number.isFinite(item.started))
       && (item.forkToken === undefined || item.role === "user" && !item.truncated && identifier(item.id) && validForkText(item.text) && digest(item.forkToken))
       // Tool lines only answer a read that asked for them.
       && (request.tools === true || item.tools === undefined && item.moreTools === undefined)
       && (item.tools === undefined || Array.isArray(item.tools) && item.tools.length <= TOOL_LINES_MAX && item.tools.every(isToolLine))
-      && (item.moreTools === undefined || Number.isInteger(item.moreTools) && Number(item.moreTools) > 0));
+      && (item.moreTools === undefined || Number.isInteger(item.moreTools) && Number(item.moreTools) > 0)
+      && (item.exchange === undefined || item.role === "answer" && typeof item.toolCallId === "string" && isExchange(item.exchange))
+      && (item.pictures === undefined || item.role === "user" && Array.isArray(item.pictures) && item.pictures.length <= IMAGE_COUNT_MAX && item.pictures.every(isPictureRef))
+      && (item.morePictures === undefined || Number.isInteger(item.morePictures) && Number(item.morePictures) > 0));
+  if (kind === "picture") return (IMAGE_MIME_TYPES as readonly unknown[]).includes(value.type) && typeof value.data === "string" && Buffer.byteLength(value.data, "base64") <= PICTURE_BYTES_MAX;
+  if (kind === "tool") return isToolDetail(value);
   if (kind === "models") return (value.current === undefined || isObject(value.current) && modelId(value.current.provider) && modelId(value.current.id))
     && (value.thinking === undefined || typeof value.thinking === "string") && Array.isArray(value.models) && value.models.length <= MODEL_LIST_MAX
     && value.models.every((entry) => isObject(entry) && modelId(entry.provider) && modelId(entry.id) && (entry.name === undefined || typeof entry.name === "string" && [...entry.name].length <= MODEL_NAME_CHARS)
@@ -300,6 +379,10 @@ function validResult(request: InteractionRequest, value: unknown): value is Inte
     && typeof value.file === "string" && value.file.length < 4096 && !value.file.includes("\0") && isAbsolute(value.file) && value.file.endsWith(`_${value.piSessionId}.jsonl`)
     && typeof value.device === "string" && /^\d{1,20}$/.test(value.device) && typeof value.inode === "string" && /^\d{1,20}$/.test(value.inode)
     && typeof value.boundary === "string" && /^\d{1,10}:[a-f0-9]{64}$/.test(value.boundary);
+  if (kind === "take-back") return value.accepted === true && typeof value.text === "string";
+  if (kind === "stop" && value.returned !== undefined) return value.accepted === true && isObject(value.returned) && isForkUuid(value.returned.token)
+    && (value.returned.text === undefined || typeof value.returned.text === "string" && Buffer.byteLength(value.returned.text) <= RETURNED_BYTES_MAX)
+    && (value.returned.images === undefined || Number.isInteger(value.returned.images) && Number(value.returned.images) > 0);
   if (kind === "identify") return identifier(value.piSessionId) && identifier(value.instanceId);
   return value.accepted === true;
 }

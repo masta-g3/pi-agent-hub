@@ -59,6 +59,8 @@ function fileTail(artifact: string): string | undefined {
   return pathLike ? artifact.split("/").slice(-2).join("/") : undefined;
 }
 
+export const isCompacting = (activity: SessionActivity | undefined): boolean => activity?.compaction?.phase === "running";
+
 /** The facts a list row may lead with, as each front end reads them from its own session shape. */
 export interface RowLeadFacts {
   /** The visible request, if any. */
@@ -69,6 +71,7 @@ export interface RowLeadFacts {
   stale?: string;
   /** The agent works now (starting or running). */
   live: boolean;
+  /** `activity.compaction` running takes the line of a live row: no tool runs meanwhile. */
   activity?: SessionActivity;
   /** The row can draw a stepper: the nodes of the session's current workflow step. */
   stepper?: boolean;
@@ -87,6 +90,7 @@ export type RowLead =
   | { kind: "request"; attention: SessionAttention }
   | { kind: "error"; text: string }
   | { kind: "stale"; age: string }
+  | { kind: "compacting" }
   | { kind: "stepper" }
   | { kind: "doing"; text: string }
   | { kind: "now"; action: SessionAction }
@@ -95,7 +99,7 @@ export type RowLead =
   | { kind: "task"; text: string };
 
 /**
- * The one precedence for a list row's status: the request, the fault, a Pi that stopped reporting, the stepper, the lens DOING,
+ * The one precedence for a list row's status: the request, the fault, a Pi that stopped reporting, a running compaction, the stepper, the lens DOING,
  * the live (or last) tool call, the running subagent, a handoff already read, then the task.
  */
 export function rowLead(facts: RowLeadFacts): RowLead | undefined {
@@ -103,6 +107,7 @@ export function rowLead(facts: RowLeadFacts): RowLead | undefined {
   if (facts.attention) return { kind: "request", attention: facts.attention };
   if (facts.error) return { kind: "error", text: facts.error };
   if (facts.stale) return { kind: "stale", age: facts.stale };
+  if (facts.live && isCompacting(facts.activity)) return { kind: "compacting" };
   if (facts.stepper) return { kind: "stepper" };
   if (facts.doing) return { kind: "doing", text: facts.doing };
   if (action) return { kind: "now", action };

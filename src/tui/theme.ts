@@ -10,7 +10,7 @@ import { colorFromAnsi } from "../core/theme-color.js";
 import { agentDir, sessionsStateDir } from "../core/paths.js";
 import type { ActiveThemeSnapshot } from "../core/types.js";
 
-export type ThemeToken = "accent" | "success" | "warning" | "error" | "muted" | "dim" | "text" | "border" | "statusLineBg" | "selectedBg";
+export type ThemeToken = "accent" | "success" | "warning" | "error" | "muted" | "dim" | "text" | "border" | "statusLineBg" | "selectedBg" | "toolDiffAdded" | "toolDiffRemoved";
 
 export type SessionsTheme = Record<ThemeToken, string | number>;
 
@@ -46,6 +46,8 @@ export const darkTheme: SessionsTheme = {
   border: 240,
   statusLineBg: "#1a1b26",
   selectedBg: "#33405e",
+  toolDiffAdded: "#9ece6a",
+  toolDiffRemoved: "#f7768e",
 };
 
 export const lightTheme: SessionsTheme = {
@@ -59,6 +61,8 @@ export const lightTheme: SessionsTheme = {
   border: "#547da7",
   statusLineBg: "#dce0e8",
   selectedBg: "#c8d0dc",
+  toolDiffAdded: "#588458",
+  toolDiffRemoved: "#aa5555",
 };
 
 interface PiSettings {
@@ -183,10 +187,19 @@ export async function saveGlobalPiTheme(
 ): Promise<void> {
   const trimmed = setting.trim();
   if (!trimmed || (trimmed.includes("/") && !parseAutomaticTheme(trimmed))) throw new Error("invalid Pi theme setting");
-  const settings = options.settingsManager ?? await globalPiSettings(env);
+  await writeGlobalPiTheme(trimmed, options.settingsManager ?? await globalPiSettings(env));
+}
+
+/** Put back a setting read before a save, as it was: any value, or none. */
+export async function restoreGlobalPiTheme(setting: string | undefined, env: NodeJS.ProcessEnv = process.env): Promise<void> {
+  await writeGlobalPiTheme(setting, await globalPiSettings(env));
+}
+
+async function writeGlobalPiTheme(setting: string | undefined, settings: SettingsManager): Promise<void> {
   const loadErrors = settings.drainErrors();
   if (loadErrors.length) throw settingsError(loadErrors);
-  settings.setTheme(trimmed);
+  // Pi's type wants a name; an undefined one leaves the key out of the file.
+  settings.setTheme(setting as string);
   await settings.flush();
   const writeErrors = settings.drainErrors();
   if (writeErrors.length) throw settingsError(writeErrors);
@@ -338,7 +351,7 @@ export function luminance(rgb: Rgb): number {
 
 /** Unfocused sidebar: everything muted except alert tones, with no row or footer tint. */
 export function quietTheme(theme: SessionsTheme): SessionsTheme {
-  return { ...theme, accent: theme.muted, success: theme.muted, text: theme.muted, border: theme.muted, selectedBg: "", statusLineBg: "" };
+  return { ...theme, accent: theme.muted, success: theme.muted, text: theme.muted, border: theme.muted, toolDiffAdded: theme.muted, toolDiffRemoved: theme.muted, selectedBg: "", statusLineBg: "" };
 }
 
 export function stripAnsi(text: string): string {
@@ -394,6 +407,8 @@ export function themeFromPiTheme(theme: PiThemeFile): SessionsTheme {
     border: resolveToken("border"),
     statusLineBg: resolveOptionalToken("statusLineBg"),
     selectedBg: resolveToken("selectedBg"),
+    toolDiffAdded: resolveToken("toolDiffAdded"),
+    toolDiffRemoved: resolveToken("toolDiffRemoved"),
   };
 }
 
@@ -584,7 +599,7 @@ async function sessionsThemeFromRuntime(theme: PiTheme): Promise<SessionsTheme> 
     if (file) return themeFromPiTheme(file);
   }
   const next = { ...(theme.name === "light" ? lightTheme : darkTheme) };
-  const foregroundTokens: Exclude<ThemeToken, "statusLineBg" | "selectedBg">[] = ["accent", "success", "warning", "error", "muted", "dim", "text", "border"];
+  const foregroundTokens: Exclude<ThemeToken, "statusLineBg" | "selectedBg">[] = ["accent", "success", "warning", "error", "muted", "dim", "text", "border", "toolDiffAdded", "toolDiffRemoved"];
   for (const token of foregroundTokens) {
     const value = colorFromAnsi(theme.getFgAnsi(token));
     if (value !== undefined) next[token] = value;

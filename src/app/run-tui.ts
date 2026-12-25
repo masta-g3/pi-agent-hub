@@ -1,4 +1,5 @@
-import { interactionTarget, loadSessionInteractionState, loadSessionConversation, submitSessionAnswer, runSessionShortcut, sendSessionMessage, stopSessionRun } from "./session-interaction.js";
+import { identifySession, interactionTarget, loadSessionInteractionState, loadSessionConversation, loadSessionTool, submitSessionAnswer, runSessionShortcut, sendSessionMessage, stopSessionRun } from "./session-interaction.js";
+import { readHelperResult } from "./helper-result.js";
 import { execFile, spawn } from "node:child_process";
 import { statSync } from "node:fs";
 import { resolve } from "node:path";
@@ -8,18 +9,18 @@ import { ProcessTerminal, TuiMainScreen } from "@earendil-works/pi-tui";
 import { errorMessage, readJsonOr, writeJsonAtomic } from "../core/atomic-json.js";
 import { uiStatePath } from "../core/paths.js";
 import { loadRegistry } from "../core/registry.js";
+import { listChangedFiles, readChangedFile } from "./changed-files.js";
 import { readHandoffDiff } from "./handoff-diff.js";
 import { SessionsController } from "./controller.js";
 import { createRegistryMutator, startRefreshLoop, type RefreshLoopHandle } from "./refresh-loop.js";
 import { SessionsView } from "../tui/sessions-view.js";
 import { MOUSE_DISABLE, MOUSE_ENABLE } from "../tui/mouse.js";
 import type { NewFormContext } from "../tui/new-form.js";
-import { dashboardThemeForSetting, readDashboardAppearance, effectiveDashboardTheme, loadGlobalThemeCatalog, noColor, saveGlobalPiTheme, type SessionsTheme } from "../tui/theme.js";
+import { dashboardThemeForSetting, readDashboardAppearance, effectiveDashboardTheme, loadGlobalThemeCatalog, noColor, resolveThemeName, type SessionsTheme } from "../tui/theme.js";
 import { loadProjectSkillsState, setProjectSkills } from "../skills/attach.js";
 import { listSkillPool } from "../skills/catalog.js";
 import { loadMcpCatalog, loadProjectMcpState, setProjectMcpServers } from "../mcp/config.js";
-import { dashboardFlag, effectiveStallMinutes, effectiveDashboardShortcuts, effectiveDashboardThemePreference, effectiveSkillPoolDirs, effectiveWorktreeDefault, setDashboardFlag, setDashboardThemePreference, setSkillPoolDirs } from "../core/config.js";
-import { publishThemeCommand } from "../core/theme-command.js";
+import { dashboardFlag, effectiveStallMinutes, effectiveDashboardShortcuts, effectiveDashboardThemePreference, effectiveSkillPoolDirs, effectiveWorktreeDefault, setDashboardFlag, setSkillPoolDirs } from "../core/config.js";
 import { projectStateCwd } from "../core/multi-repo.js";
 import { tmuxChromeFromTheme } from "../core/chrome.js";
 import { sessionSection } from "../core/session-bucket.js";
@@ -27,17 +28,18 @@ import type { RegistryChange } from "../core/session-undo.js";
 import { dashboardFilterFromState, dashboardFilterState, parseDashboardFilter, serializeDashboardFilter } from "../core/dashboard-filter.js";
 import { loadRepoHistory, mergeRepoCwds, rankedRepoCwds } from "../core/repo-history.js";
 import { loadSessionFavorites, saveSessionFavorite, updateSessionFavorite, renameSessionFavorite, removeSessionFavorite } from "../core/session-favorites.js";
-import { attachSessionCommand, cliTuiCommand, configureDashboardStatusBar, configureManagedSessionStatusBar, currentTmuxSession, displayClientMessage, hasTmux, listTmuxClients, realTmuxExec, setDashboardMouse, setSessionAttentionCounts, type TmuxClient } from "../core/tmux.js";
+import { attachSessionCommand, cliTuiCommand, configureDashboardStatusBar, currentTmuxSession, displayClientMessage, hasTmux, listTmuxClients, realTmuxExec, setDashboardMouse, setSessionAttentionCounts, type TmuxClient } from "../core/tmux.js";
 import { createSidePaneLifecycle, type SidePaneLifecycle } from "./side-pane-lifecycle.js";
 import { DASHBOARD_SESSION, dashboardEnv } from "./dashboard.js";
 import { CLI_FILE, phoneInboxAddress, startWebInbox, stopWebInbox } from "./web-inbox.js";
 import { readWebStatuses } from "../core/web-status.js";
 import { consumeDashboardAction, type DashboardAction } from "./dashboard-action.js";
 import { closeSubagentRows, deleteManagedSession, deleteManagedSubagentSessions } from "./delete-session.js";
-import { addManagedSession, configureSessionChrome, createHistoricalFork, type HistoricalForkInput, forkManagedSession, restartManagedSession, restartManagedSessionFresh } from "./session-lifecycle.js";
+import { addManagedSession, configureSessionChrome, createHistoricalFork, type HistoricalForkInput, forkManagedSession, restartManagedSession, restartManagedSessionFresh, sourceCwds } from "./session-lifecycle.js";
 import { renameManagedSession, syncManagedSessionStatusBars } from "./session-commands.js";
 import { discardWorktreeSession, finishWorktreeSession } from "./worktree-session.js";
 import { cleanupRetiredSessionMetadata } from "./state-migration.js";
+import { saveDashboardTheme } from "./save-theme.js";
 import { stateSweeper } from "./state-sweep.js";
 import { primaryWorktree, sessionWorktrees } from "../core/worktree.js";
 import type { ManagedSession, RuntimeSession, SessionClosure } from "../core/types.js";
@@ -265,12 +267,9 @@ export function restartAllTargets(sessions: ManagedSession[]): ManagedSession[] 
   return sessions.filter((session) => session.kind !== "subagent" && sessionSection(session) === "active");
 }
 
-export function liveChromeTargets(sessions: ManagedSession[]): ManagedSession[] {
-  return sessions.filter((session) => session.status !== "stopped" && session.status !== "error");
-}
-
 export interface ThemeRefreshLoopOptions {
-  initialTheme: SessionsTheme;
+  /** The theme on screen, which a picker also changes. */
+  current: () => SessionsTheme;
   load: () => Promise<SessionsTheme>;
   apply: (theme: SessionsTheme) => void;
   suspended?: () => boolean;
@@ -278,7 +277,6 @@ export interface ThemeRefreshLoopOptions {
 }
 
 export function startThemeRefreshLoop(options: ThemeRefreshLoopOptions): () => void {
-  let activeThemeKey = themeKey(options.initialTheme);
   let inFlight: Promise<void> | undefined;
   let stopped = false;
   const run = () => {
@@ -287,9 +285,7 @@ export function startThemeRefreshLoop(options: ThemeRefreshLoopOptions): () => v
       try {
         const nextTheme = await options.load();
         if (stopped || options.suspended?.()) return;
-        const nextThemeKey = themeKey(nextTheme);
-        if (nextThemeKey === activeThemeKey) return;
-        activeThemeKey = nextThemeKey;
+        if (themeKey(nextTheme) === themeKey(options.current())) return;
         options.apply(nextTheme);
       } catch {
         // Keep the last good theme if settings/theme files are mid-write.
@@ -306,23 +302,6 @@ export function startThemeRefreshLoop(options: ThemeRefreshLoopOptions): () => v
 
 function themeKey(theme: SessionsTheme): string {
   return JSON.stringify(theme);
-}
-
-export interface PersistDashboardThemeDeps {
-  savePi(setting: string): Promise<void>;
-  savePreference(preference: { syncPi: boolean; theme?: string }): Promise<void>;
-  publish(setting: string): Promise<void>;
-}
-
-export async function persistDashboardThemeSelection(setting: string, syncPi: boolean, deps: PersistDashboardThemeDeps): Promise<void> {
-  if (syncPi) await deps.savePi(setting);
-  try {
-    await deps.savePreference({ syncPi, ...(syncPi ? {} : { theme: setting }) });
-  } catch (error) {
-    if (syncPi) throw new Error(`Pi default changed; Hub preference not saved: ${errorMessage(error)}`);
-    throw error;
-  }
-  if (syncPi) await deps.publish(setting);
 }
 
 /**
@@ -403,7 +382,7 @@ export async function runTui(): Promise<void> {
   };
   // The startup reads are independent, so they run together; the theme selection below waits on its three inputs.
   const [
-    initialAppearance, themeCatalog, initialThemePreference,
+    initialAppearance, initialThemeCatalog, initialThemePreference,
     dashboardShortcuts, siteLinks, initialAttentionBell, initialFollowDefault, stallMinutes, initialWebAutostart,
     attentionNotifyEnabled, worktreeDefault, initialSkillPoolDirs, initialSkillPool, mcpCatalog, repoHistory, ownsDashboardTmux,
   ] = await Promise.all([
@@ -426,6 +405,9 @@ export async function runTui(): Promise<void> {
     controller.refresh(),
   ]);
   let terminalAppearance = initialAppearance;
+  let themeCatalog = initialThemeCatalog;
+  /** A saved theme the catalog did not have when last reloaded. */
+  let missingTheme: string | undefined;
   let themePreference = initialThemePreference;
   let dashboardTheme = noColor()
     ? dashboardThemeForSetting(themeCatalog, "dark", terminalAppearance)
@@ -560,7 +542,8 @@ export async function runTui(): Promise<void> {
     ownPane: () => process.env.TMUX_PANE,
     insideTmux: () => Boolean(process.env.TMUX),
     // Runtime rows: pin focus reads a request the row shows, as Enter does.
-    sessions: () => controller.snapshot().sessions,
+    // An ended helper has no tmux session to show in a pane.
+    sessions: () => controller.snapshot().sessions.filter((session) => !session.ended),
     selectedSessionId: () => view?.selectedSessionTarget,
     revealSession: (sessionId) => view.revealSession(sessionId),
     touchSession: (sessionId, read) => mutateRegistry(() => controller.touchSession(sessionId, Date.now(), read)),
@@ -576,6 +559,11 @@ export async function runTui(): Promise<void> {
     const enabledSkillNames = new Set(state.attached.map((skill) => skill.name));
     return skillPool.map((skill) => ({ name: skill.name, enabled: enabledSkillNames.has(skill.name) }));
   };
+  const readDashboardTheme = async () => {
+    terminalAppearance = await readDashboardAppearance();
+    themePreference = await effectiveDashboardThemePreference();
+    dashboardTheme = await effectiveDashboardTheme(themeCatalog, themePreference, terminalAppearance);
+  };
   const applyDashboardThemeLocal = (nextTheme: SessionsTheme) => {
     currentTheme = nextTheme;
     view.setTheme(nextTheme);
@@ -583,18 +571,6 @@ export async function runTui(): Promise<void> {
     sidePanes?.refreshPanelChrome();
     tui.invalidate();
     tui.requestRender();
-  };
-  const applyThemeToLiveManagedChrome = async (nextTheme: SessionsTheme) => {
-    const paneledSessions = new Set(sidePanes?.snapshot().pins.map((pin) => pin.tmuxSession) ?? []);
-    for (const session of liveChromeTargets(controller.snapshot().registry.sessions)) {
-      await configureManagedSessionStatusBar({
-        name: session.tmuxSession,
-        title: session.title,
-        cwd: session.cwd,
-        theme: nextTheme,
-        visible: !paneledSessions.has(session.tmuxSession),
-      }).catch(() => {});
-    }
   };
   // The user's own open, pin focus, answer, and send count as session activity for recency ordering.
   const touchSession = (sessionId: string) => mutateRegistry(() => controller.touchSession(sessionId));
@@ -605,12 +581,15 @@ export async function runTui(): Promise<void> {
   view = new SessionsView(controller, stop, {
     interactionTarget,
     readHandoffDiff,
+    changedFiles: { list: listChangedFiles, read: readChangedFile },
     openHandoffSite: siteLinks ? "link" : address => new Promise<void>((resolve, reject) => {
       const opener = process.platform === "darwin" ? "open" : "xdg-open";
       execFile(opener, [address], { timeout: 5000 }, error => error ? reject(error) : resolve());
     }),
     loadInteractionState: loadSessionInteractionState,
     loadConversation: loadSessionConversation,
+    loadTool: loadSessionTool,
+    helper: { identify: identifySession, answer: readHelperResult, keepTask: (id, task) => controller.keepHelperTask(id, task) },
     submitAnswer: submitSessionAnswer,
     requestRender: () => tui.requestRender(),
     initialViewState,
@@ -682,8 +661,7 @@ export async function runTui(): Promise<void> {
     createSession(input) {
       return mutateRegistry(async () => {
         const created = await addManagedSession(input);
-        const createdHistory = input.worktree ? [input.cwd, ...(input.additionalCwds ?? [])] : [created.cwd, ...(created.additionalCwds ?? [])];
-        historyCwds = mergeRepoCwds(createdHistory, historyCwds);
+        historyCwds = mergeRepoCwds(sourceCwds(input, created), historyCwds);
         return created.id;
       });
     },
@@ -813,9 +791,8 @@ export async function runTui(): Promise<void> {
       await setProjectMcpServers(projectCwd, items.filter((item) => item.enabled).map((item) => item.name));
     },
     async themeSettings() {
-      terminalAppearance = await readDashboardAppearance();
-      themePreference = await effectiveDashboardThemePreference();
-      dashboardTheme = await effectiveDashboardTheme(themeCatalog, themePreference, terminalAppearance);
+      themeCatalog = await loadGlobalThemeCatalog();
+      await readDashboardTheme();
       return {
         names: themeCatalog.options.map((option) => option.name),
         setting: dashboardTheme.setting,
@@ -832,16 +809,17 @@ export async function runTui(): Promise<void> {
     },
     async applyDashboardTheme(setting, syncPi) {
       const next = dashboardThemeForSetting(themeCatalog, setting, terminalAppearance);
-      await persistDashboardThemeSelection(setting, syncPi, {
-        savePi: (value) => saveGlobalPiTheme(value),
-        savePreference: (preference) => setDashboardThemePreference(preference),
-        publish: (value) => publishThemeCommand(value, next.name).then(() => {}),
+      const note = await saveDashboardTheme({
+        setting, syncPi, selection: next, sessions: controller.snapshot().registry.sessions,
+        visible: (tmuxSession) => !sidePanes?.snapshot().pins.some((pin) => pin.tmuxSession === tmuxSession),
+        saved() {
+          themePreference = { syncPi, ...(syncPi ? {} : { theme: setting }) };
+          dashboardTheme = next;
+          applyDashboardThemeLocal(next.theme);
+        },
       });
-      themePreference = { syncPi, ...(syncPi ? {} : { theme: setting }) };
-      dashboardTheme = next;
-      applyDashboardThemeLocal(next.theme);
-      if (syncPi) await applyThemeToLiveManagedChrome(next.theme);
       themePreviewActive = false;
+      return note;
     },
     copy(text) {
       if (process.platform !== "darwin") return;
@@ -853,13 +831,18 @@ export async function runTui(): Promise<void> {
     terminalRows: () => terminal.rows,
   }, theme);
   stopThemeLoop = noColor() ? undefined : startThemeRefreshLoop({
-    initialTheme: theme,
+    current: () => currentTheme,
     // Another pane in the window has the keyboard: the next poll after focus returns picks up any change.
     suspended: () => themePreviewActive || sidePanes?.snapshot().dashboardFocus === "unfocused",
     async load() {
-      terminalAppearance = await readDashboardAppearance();
-      themePreference = await effectiveDashboardThemePreference();
-      dashboardTheme = await effectiveDashboardTheme(themeCatalog, themePreference, terminalAppearance);
+      await readDashboardTheme();
+      // The web can save a theme installed since the start: look for it, once per name.
+      const name = resolveThemeName(dashboardTheme.setting, terminalAppearance);
+      if (name !== dashboardTheme.name && name !== missingTheme) {
+        themeCatalog = await loadGlobalThemeCatalog();
+        await readDashboardTheme();
+        missingTheme = name === dashboardTheme.name ? undefined : name;
+      }
       return dashboardTheme.theme;
     },
     apply(nextTheme) {

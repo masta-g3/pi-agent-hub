@@ -77,7 +77,7 @@ export async function createOwnedWorktrees(input: CreateWorktreesInput): Promise
     await validateBranchName(root, branch);
     if (await branchExists(root, branch)) throw new Error(`Branch already exists in ${root}: ${branch}`);
     const baseBranch = await currentBranch(root);
-    if (!baseBranch) throw new Error("Cannot create worktree from detached HEAD");
+    if (!baseBranch) throw new Error(`Cannot create worktree from detached HEAD in ${root}`);
     const target = worktreePath(basename(root), input.sessionId, branchSlug(branch), input.env);
     if (seenTargets.has(resolve(target))) throw new Error(`Duplicate worktree target: ${target}`);
     seenTargets.add(resolve(target));
@@ -90,7 +90,7 @@ export async function createOwnedWorktrees(input: CreateWorktreesInput): Promise
   try {
     for (const repo of repos) {
       await mkdir(dirname(repo.target), { recursive: true });
-      await git(repo.root, ["worktree", "add", "-b", branch, repo.target]);
+      await addWorktree(repo.root, branch, repo.target);
       created.push({
         cwd: repo.target,
         worktreePath: repo.target,
@@ -115,6 +115,19 @@ export async function createOwnedWorktrees(input: CreateWorktreesInput): Promise
     worktrees: created.map(toManagedWorktree),
     primary,
   };
+}
+
+/** Git keeps the new branch, and after a failed hook the worktree too, when the checkout fails: both go, or the error names what stays. */
+async function addWorktree(root: string, branch: string, target: string): Promise<void> {
+  try {
+    await git(root, ["worktree", "add", "-b", branch, target]);
+  } catch (error) {
+    await gitOk(root, ["worktree", "remove", "--force", target]);
+    // `-d` refuses a branch that holds commits of its own or is checked out elsewhere.
+    await gitOk(root, ["branch", "-d", branch]);
+    const kept = await branchExists(root, branch) ? `; branch ${branch} remains there` : "";
+    throw new Error(`Cannot create worktree in ${root}: ${errorMessage(error)}${kept}`);
+  }
 }
 
 export async function finishOwnedWorktrees(input: FinishWorktreeInput): Promise<FinishedWorktrees> {
@@ -169,7 +182,9 @@ export async function hasUncommittedChanges(cwd: string, options: { ignorePiStat
 
 export async function validateBranchName(cwd: string, branch: string): Promise<void> {
   if (!branch.trim()) throw new Error("Worktree branch is required");
-  await git(cwd, ["check-ref-format", "--branch", branch.trim()]);
+  // It also expands shorthands such as `@{-1}` to another branch, which a failed start would then clean up.
+  const name = (await git(cwd, ["check-ref-format", "--branch", branch.trim()])).replace(/\r?\n$/u, "");
+  if (name !== branch.trim()) throw new Error(`Not a new branch name: ${branch.trim()}`);
 }
 
 export function branchSlug(branch: string): string {
@@ -273,7 +288,7 @@ async function repoRoot(cwd: string): Promise<string> {
   try {
     return resolve((await git(cwd, ["rev-parse", "--show-toplevel"])).trim());
   } catch {
-    throw new Error("Project path is not a Git repository");
+    throw new Error(`Project path is not a Git repository: ${cwd}`);
   }
 }
 

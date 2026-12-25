@@ -1,6 +1,6 @@
 import { glyphs } from "./glyphs.js";
-import { homedir } from "node:os";
-import { basename, join } from "node:path";
+import { basename } from "node:path";
+import { expandHome } from "../core/folders.js";
 import { normalizeGroup } from "../core/registry.js";
 import type { SessionFavorite } from "../core/session-favorites.js";
 import { charLength, editKey } from "./text-input.js";
@@ -263,10 +263,6 @@ function uniqueWithFirst(first: string, items: string[]): string[] {
     out.push(value);
   }
   return out;
-}
-
-function expandHome(path: string): string {
-  return path === "~" ? homedir() : path.startsWith("~/") ? join(homedir(), path.slice(2)) : path;
 }
 
 function projectBasename(path: string): string {

@@ -106,6 +106,17 @@ export interface SessionActivity {
   recent?: SessionAction[];
   /** Tool calls started in the current or last agent run. */
   calls?: number;
+  /** The running compaction, else how the last one in this Pi process ended. */
+  compaction?: SessionCompaction;
+}
+
+/** A context compaction; `at` is when this phase began. Sizes are tokens: `after` is Pi's estimate, known only for Hub's own Compact. */
+export interface SessionCompaction {
+  phase: "running" | "done" | "cancelled" | "failed";
+  at: number;
+  before?: number;
+  after?: number;
+  error?: string;
 }
 
 /** The producer's goal for the session. */
@@ -221,6 +232,8 @@ export interface ManagedSession {
   kind?: "main" | "subagent";
   parentId?: string;
   agentName?: string;
+  /** The agent definition a helper runs, such as `code-critic`; its name can be another. */
+  agentType?: string;
   taskPreview?: string;
   resultPath?: string;
   resultSummary?: string;
@@ -281,6 +294,16 @@ export interface RuntimeSession extends ManagedSession {
   activity?: SessionActivity;
   model?: HeartbeatModel;
   contextUsage?: ContextUsage;
+  spend?: SessionSpend;
+  /** Helpers only: their current or last run, as Hub saw it. Never persisted. */
+  lastRun?: { since: number; until?: number };
+  /** Helpers only: the whole task, once their live bridge told it. Never persisted. */
+  task?: string;
+  /**
+   * A helper whose producer removed it: the controller keeps its last known row in memory, `stopped`, so its answer
+   * stays readable. It is not in the registry, so nothing can act on it.
+   */
+  ended?: { how: HelperEnd; at: number };
   statusEvidence?: RuntimeStatusEvidence;
   /** The outstanding request is snoozed at the last refresh's clock; see `effectiveSnooze()`. Never persisted. */
   deferred?: true;
@@ -311,6 +334,7 @@ export interface Heartbeat {
   kind?: "main" | "subagent";
   parentId?: string;
   agentName?: string;
+  agentType?: string;
   taskPreview?: string;
   resultPath?: string;
   activeTheme?: ActiveThemeSnapshot;
@@ -323,7 +347,13 @@ export interface Heartbeat {
   activity?: SessionActivity;
   model?: HeartbeatModel;
   contextUsage?: ContextUsage;
+  spend?: SessionSpend;
 }
+
+export type HelperEnd = "finished" | "failed" | "stopped";
+
+/** What a helper's producer says it used in all, in US dollars and tokens; Hub counts nothing itself and never persists it. */
+export interface SessionSpend { cost?: number; tokens?: number }
 
 /** The session's live model selection, as Pi reports it; never persisted. */
 export interface HeartbeatModel {
@@ -334,8 +364,11 @@ export interface HeartbeatModel {
 
 /** How full the model's context window is, as Pi estimates it; never persisted. */
 export interface ContextUsage {
-  tokens: number;
+  /** Absent right after a compaction Pi cannot size yet. */
+  tokens?: number;
   window: number;
+  /** No response since the last compaction: `tokens`, when present, is an estimate. */
+  afterCompaction?: true;
 }
 
 export type TmuxPresence = "present" | "missing" | "unknown";

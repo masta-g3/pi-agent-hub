@@ -1,15 +1,36 @@
 import { createHash } from "node:crypto";
 import { colorToHex, colorToOklch, colorToRgb, oklchColor, parseColor, rgbColor } from "@earendil-works/pi-tui";
+import { saveDashboardTheme } from "../app/save-theme.js";
 import { effectiveDashboardThemePreference } from "../core/config.js";
+import type { TmuxExec } from "../core/tmux.js";
+import type { ManagedSession } from "../core/types.js";
+import { createThemeDialog } from "../tui/theme-dialog.js";
 import {
-  dashboardThemeSetting, hexRgb, loadGlobalThemeCatalog, luminance, mixRgb, parseAutomaticTheme, readThemeJson, resolveThemeName, rgbHex,
-  type DashboardThemeCatalog, type PiThemeFile, type Rgb,
+  dashboardThemeForSetting, dashboardThemeSetting, readDashboardAppearance, hexRgb, loadGlobalThemeCatalog, luminance, mixRgb, parseAutomaticTheme, readThemeJson, resolveThemeName, rgbHex,
+  type DashboardThemeCatalog, type PiThemeFile, type Rgb, type TerminalAppearance,
 } from "../tui/theme.js";
 
 /** The page's colour tokens from one Pi theme, each already readable on the surfaces it is drawn on. */
 export interface WebPalette { scheme: "light" | "dark"; tokens: Record<string, string> }
 /** The stylesheet `/theme.css` serves, and the key the snapshot carries so an open page notices a change. */
 export interface WebThemeSheet { css: string; key: string }
+/** What the page's theme picker shows: the terminal picker's choices. A theme without `marks` leaves the page its own colours. */
+export interface WebThemeChoices {
+  themes: { name: string; marks?: string[] }[];
+  setting: string;
+  syncPi: boolean;
+  /** The two sides Automatic starts with. */
+  pair: { lightTheme: string; darkTheme: string };
+}
+export interface WebThemeSource {
+  current(): WebThemeSheet;
+  choices(): Promise<WebThemeChoices>;
+  /** The sheet of a theme or an automatic pair, or nothing when one is not installed. Writes nothing. */
+  preview(setting: string): Promise<WebThemeSheet | undefined>;
+  /** Saves as the terminal picker does; `current()` is the saved theme afterwards. Resolves with a note on a saved theme. */
+  save(setting: string, syncPi: boolean, sessions: ManagedSession[], exec?: TmuxExec): Promise<string | undefined>;
+  stop(): void;
+}
 
 const WHITE: Rgb = [255, 255, 255];
 const BLACK: Rgb = [0, 0, 0];
@@ -69,7 +90,8 @@ export function webTheme(file: PiThemeFile): WebPalette | undefined {
   const derived = base && (luminance(base) > 0.5 ? { page: brightness(base, 0.96), band: base } : { page: brightness(base, 0.7), band: brightness(base, 0.85) });
   const page = color(file.export?.pageBg) ?? derived?.page;
   const [accentIn, border, successIn, warningIn, errorIn, mutedIn] = [colors.accent, colors.border, colors.success, colors.warning, colors.error, colors.muted].map(color);
-  if (rejected || !page || !accentIn || !border || !successIn || !warningIn || !errorIn || !mutedIn) return undefined;
+  const [addedIn, removedIn] = [color(colors.toolDiffAdded) ?? successIn, color(colors.toolDiffRemoved) ?? errorIn];
+  if (rejected || !page || !accentIn || !border || !successIn || !warningIn || !errorIn || !mutedIn || !addedIn || !removedIn) return undefined;
 
   // The pole is the end of the scale the text sits at: it names the scheme and is where a weak text colour moves.
   const pole = contrast(WHITE, page) >= contrast(BLACK, page) ? WHITE : BLACK;
@@ -100,11 +122,11 @@ export function webTheme(file: PiThemeFile): WebPalette | undefined {
     }
     return best;
   };
-  const accent = ink(accentIn), success = ink(successIn), warning = ink(warningIn), error = ink(errorIn);
+  const accent = ink(accentIn), success = ink(successIn), warning = ink(warningIn), error = ink(errorIn), added = ink(addedIn), removed = ink(removedIn);
   const edge = lift(border, text, [page, band, plate], EDGE_RATIO);
   const onAccent = contrast(page, accent) >= contrast(text, accent) ? page : text;
 
-  const reads = [text, muted, accent, success, warning, error].every(readable)
+  const reads = [text, muted, accent, success, warning, error, added, removed].every(readable)
     && [page, band, plate].every((surface) => contrast(edge, surface) >= EDGE_RATIO)
     && contrast(onAccent, accent) >= TEXT_RATIO;
   if (!reads) return undefined;
@@ -115,10 +137,14 @@ export function webTheme(file: PiThemeFile): WebPalette | undefined {
       "--page": hex(page), "--band": hex(band), "--plate": hex(plate),
       "--text": hex(text), "--muted": hex(muted), "--rule": hex(mixRgb(border, page, 0.5)), "--edge": hex(edge),
       "--accent": hex(accent), "--on-accent": hex(onAccent), "--success": hex(success), "--warning": hex(warning), "--error": hex(error),
+      "--diff-add": hex(added), "--diff-del": hex(removed),
       "--shadow": scheme === "dark" ? "rgb(0 0 0 / 0.45)" : "rgb(0 0 0 / 0.18)",
     },
   };
 }
+
+/** The small colour marks that stand for a theme in the picker. */
+export const themeMarks = ({ tokens }: WebPalette): string[] => ["--page", "--accent", "--success", "--warning", "--error"].map((name) => tokens[name]!);
 
 const NO_THEME: WebThemeSheet = { css: "", key: "none" };
 
@@ -140,7 +166,7 @@ export function webThemeSheet(palettes: { fixed?: WebPalette; light?: WebPalette
  * The web's theme source: the dashboard's theme setting, resolved once before the server listens and again every
  * few seconds. A failed read keeps the last good sheet (the empty one at first) and is reported once.
  */
-export async function startWebTheme(options: { env?: NodeJS.ProcessEnv; intervalMs?: number; report?: (message: string) => void } = {}): Promise<{ current(): WebThemeSheet; stop(): void }> {
+export async function startWebTheme(options: { env?: NodeJS.ProcessEnv; intervalMs?: number; report?: (message: string) => void; appearance?: () => Promise<TerminalAppearance> } = {}): Promise<WebThemeSource> {
   const env = options.env ?? process.env;
   let catalog: DashboardThemeCatalog | undefined;
   /** A named theme the catalog did not have when last reloaded: the catalog is not reloaded for it again. */
@@ -160,12 +186,23 @@ export async function startWebTheme(options: { env?: NodeJS.ProcessEnv; interval
     const file = path ? await readThemeJson(path) : undefined;
     return file && webTheme(file);
   };
-  const resolve = async (): Promise<WebThemeSheet> => {
-    const setting = await dashboardThemeSetting(await effectiveDashboardThemePreference(env), env);
-    catalog ??= await loadGlobalThemeCatalog(env);
+  const savedSetting = async () => dashboardThemeSetting(await effectiveDashboardThemePreference(env), env);
+  const sheetFor = async (setting: string): Promise<WebThemeSheet> => {
     const pair = parseAutomaticTheme(setting);
     return pair ? webThemeSheet({ light: await palette(pair.lightTheme), dark: await palette(pair.darkTheme) })
       : webThemeSheet({ fixed: await palette(resolveThemeName(setting, "dark")) });
+  };
+  const resolve = async (): Promise<WebThemeSheet> => {
+    const setting = await savedSetting();
+    catalog ??= await loadGlobalThemeCatalog(env);
+    return sheetFor(setting);
+  };
+  /** The catalog as it is now, when it has every theme `setting` names: one can be removed while a picker shows it. */
+  const catalogWith = async (setting: string): Promise<DashboardThemeCatalog | undefined> => {
+    catalog = await loadGlobalThemeCatalog(env);
+    const pair = parseAutomaticTheme(setting);
+    const names = pair ? [pair.lightTheme, pair.darkTheme] : [setting];
+    return names.every((name) => catalog!.options.some((option) => option.name === name)) ? catalog : undefined;
   };
   let running: Promise<void> | undefined;
   const tick = (): Promise<void> => running ??= resolve().then(
@@ -180,5 +217,34 @@ export async function startWebTheme(options: { env?: NodeJS.ProcessEnv; interval
   await tick();
   const timer = setInterval(() => { void tick(); }, options.intervalMs ?? 5_000);
   timer.unref();
-  return { current: () => sheet, stop: () => clearInterval(timer) };
+  return {
+    current: () => sheet,
+    async choices() {
+      // Read again on every opening, so a theme installed since the start is listed.
+      catalog = await loadGlobalThemeCatalog(env);
+      const { syncPi, theme } = await effectiveDashboardThemePreference(env);
+      const saved = await dashboardThemeSetting({ syncPi, theme }, env);
+      const automatic = parseAutomaticTheme(saved);
+      const setting = automatic ? `${automatic.lightTheme}/${automatic.darkTheme}` : saved.trim();
+      // A slash in a name would read as an automatic pair.
+      const names = catalog.options.map((option) => option.name).filter((name) => !name.includes("/"));
+      const themes = await Promise.all(names.map(async (name) => {
+        const colors = await palette(name);
+        return { name, ...(colors ? { marks: themeMarks(colors) } : {}) };
+      }));
+      return { themes, setting, syncPi, pair: createThemeDialog({ names, setting, syncPi }).automaticPair };
+    },
+    preview: async (setting) => await catalogWith(setting) && sheetFor(setting),
+    async save(setting, syncPi, sessions, exec) {
+      const known = await catalogWith(setting);
+      if (!known) throw new Error("Theme is not installed; open Theme again");
+      const selection = dashboardThemeForSetting(known, setting, await (options.appearance ?? (() => readDashboardAppearance(env)))());
+      const note = await saveDashboardTheme({ setting, syncPi, selection, sessions, visible: () => "keep", env, ...(exec ? { exec } : {}) });
+      // A read that began before the save may still hold the old theme.
+      await running;
+      await tick();
+      return note;
+    },
+    stop: () => clearInterval(timer),
+  };
 }

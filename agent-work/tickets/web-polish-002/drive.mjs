@@ -9,7 +9,7 @@ function reject(publicMessage) { throw Object.assign(Error(publicMessage),{publi
 // A label can be aimed at only if it has a point inside the current viewport and is not covered by another control.
 export function aim(label) {
   const root = document.querySelector('dialog[open]') ?? document;
-  const controls='button,a,input:not([type=hidden]),textarea,label,summary,[role=option],[role=button],[role=tab]';
+  const controls='button,a,input:not([type=hidden]),select,textarea,label,summary,[role=option],[role=button],[role=tab]';
   const disabled = el => el.matches(':disabled,[aria-disabled=true]') || Boolean(el.control?.disabled);
   if (label && typeof label==='object') {
     const el=document.elementFromPoint(label.x,label.y)?.closest(controls);
@@ -28,12 +28,16 @@ export function aim(label) {
     const labels=[name,text,el.placeholder,el.title].filter(Boolean).map(norm);
     if (!label) {
       if (name && !text && name.length<=32 && el.tagName==='BUTTON') items.push(name);
-    } else if (labels.some(s=>s.includes(norm(label)))) items.push({x,y,exact:labels.includes(norm(label)),disabled:disabled(el)});
+    } else if (labels.some(s=>s.includes(norm(label)))) items.push({el,x,y,exact:labels.includes(norm(label)),disabled:disabled(el)});
   }
   if (!label) return [...new Set(items)].slice(0,8);
   const exact=items.filter(t=>t.exact);
-  const matches=exact.length ? exact : items;
-  return matches.length>1 ? {ambiguous:true} : matches[0];
+  // A field and the label around it are one target.
+  const matches=(exact.length ? exact : items).filter((t,_,all)=>!all.some(other=>other!==t && t.el.control===other.el));
+  if (matches.length>1) return {ambiguous:true};
+  if (!matches[0]) return undefined;
+  const {el,...target}=matches[0];
+  return target;
 }
 
 // Draw on a blank page so replay cannot touch the app, move its clock or generate input.

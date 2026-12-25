@@ -5,8 +5,8 @@ import { dirname } from "node:path";
 import { isErrno, isObject } from "../core/atomic-json.js";
 import { effectiveDashboardShortcuts } from "../core/config.js";
 import { supportsHistoricalFork, forkPublisher, type ForkSdk, type Source } from "./historical-fork.js";
-import { conversationText, conversationToken, lastAssistantText, lastPrompt, questionCallArguments, readConversation } from "../core/conversation.js";
-import { LAST_MESSAGE_CHARS, SKILL_DESCRIPTION_CHARS, SKILL_LIST_MAX, SKILL_NAME, OPTION_PREVIEW_BYTE_CAP, INTERACTION_BYTE_CAP, INTERACTION_TIMEOUT_MS, DELIVERY_UNCONFIRMED, IMAGE_FRAME_CAP, IMAGE_FRAME_PREFIX, IMAGES_UNAVAILABLE, interactionSocketPath, probeSocket, isWriteRequest, parseInteractionRequest, parsePendingQuestions, sameInteractionTarget, sessionModels, thinkingLevels, type ForkDelivery, type InteractionRequest, type InteractionResponse, type InteractionResult, type InteractionTarget, type PendingQuestion, type PiModelInfo, type SessionInteractionState, type SessionSkill, type ThinkingLevelName } from "../core/session-interaction.js";
+import { conversationPicture, conversationText, conversationToken, cutText, firstTask, ITEM_BYTES, lastAssistantText, liveText, lastPrompt, questionCallArguments, readConversation, toolDetail, type ConversationRead } from "../core/conversation.js";
+import { LAST_MESSAGE_CHARS, RETURNED_BYTES_MAX, RETURNED_CHANGED, RETURNED_MOVED, RETURNED_UNKNOWN, SKILL_DESCRIPTION_CHARS, SKILL_LIST_MAX, SKILL_NAME, OPTION_PREVIEW_BYTE_CAP, INTERACTION_BYTE_CAP, INTERACTION_TIMEOUT_MS, DELIVERY_UNCONFIRMED, IMAGE_FRAME_CAP, IMAGE_FRAME_PREFIX, IMAGES_UNAVAILABLE, interactionSocketPath, probeSocket, isWriteRequest, parseInteractionRequest, parsePendingQuestions, responseCap, sameInteractionTarget, sessionModels, thinkingLevels, type ForkDelivery, type InteractionRequest, type InteractionResponse, type InteractionResult, type InteractionTarget, type PendingQuestion, type PiModelInfo, type SessionInteractionState, type SessionSkill, type ReturnedOffer, type StopResult, type ThinkingLevelName } from "../core/session-interaction.js";
 
 function boundedPreview(source: string, bytes: number): string | undefined {
   if (bytes < 2) return;
@@ -27,6 +27,10 @@ export interface InteractionAdapter {
   managedId: string; piSessionId: string; env?: NodeJS.ProcessEnv;
   /** The session's working directory, so a tool line names a path inside it relative to it. */
   cwd?: string;
+  /** Pi's assistant message being written, or the last one written: only a reference, its text is taken when a reader asks. */
+  writing?(): unknown;
+  /** How long a tool call ran, by Pi's call id, when this extension saw it run. */
+  toolMs?(toolCallId: string): number | undefined;
   forkVersion?: string;
   forkManager?: Source;
   forkSdk?: ForkSdk;
@@ -37,10 +41,13 @@ export interface InteractionAdapter {
   isIdle(): boolean;
   hasPendingMessages(): boolean;
   getEditorText(): string;
+  setEditorText(text: string): void;
   uiPromptOpen(): boolean;
   sendUserMessage(content: string | PiUserContent[], options: { expandPromptTemplates: boolean; deliverAs?: "steer" | "followUp" }): void;
   /** Abort the running agent turn, as Escape does in Pi. */
   abort(): void;
+  /** A compaction the user asked for is running: Pi throws on any message sent now, after the send returned. */
+  compacting(): boolean;
   /** Pi's own `/compact` and `/reload`, which its terminal input handles and a sent message cannot reach. */
   compact(instructions: string | undefined, done: { onComplete(): void; onError(error: Error): void }): void;
   reload(): void;
@@ -51,7 +58,7 @@ export interface InteractionAdapter {
   /** Pi's `setModel`: false when the provider has no credentials. */
   setModel(model: PiModelInfo): Promise<boolean>;
   setThinkingLevel(level: ThinkingLevelName): void;
-  /** A mirrored subagent: answer `state`, `read` and `identify`; refuse every write. */
+  /** A mirrored subagent: answer `state`, `read`, `tool` and `identify`; refuse every write. */
   readOnly?: boolean;
 }
 
@@ -73,11 +80,17 @@ export type PiUserContent = { type: "text"; text: string } | { type: "image"; da
 /** Image frames held at once across connections; another one waits for none and is closed. */
 const IMAGE_FRAMES_IN_FLIGHT = 2;
 const IMAGE_PREFIX = Buffer.from(IMAGE_FRAME_PREFIX);
+/** `live` around its text: the names, a time and the mark of a cut. */
+const LIVE_FIELD_BYTES = 80;
 const RELOAD_DELAY_MS = 100;
 /** Pi refuses a compaction it cannot run at once; one still running after this is accepted. Under the client's timeout. */
 const COMPACT_REFUSAL_WAIT_MS = 2_000;
+const COMPACTING = "Pi is compacting; send this again when it finishes";
+/** Captions of the newest image messages sent to a working agent, kept to say when a Stop dropped their pictures. */
+const IMAGE_CAPTIONS_KEPT = 8;
+const TAKEN_KEPT = 8;
 /** What a read-only (subagent) bridge answers; every other kind, including the model list, is refused. */
-const READ_ONLY_KINDS = new Set<InteractionRequest["kind"]>(["state", "read", "identify"]);
+const READ_ONLY_KINDS = new Set<InteractionRequest["kind"]>(["state", "read", "tool", "identify"]);
 
 export async function startSessionInteraction(adapter: InteractionAdapter) {
   const target: InteractionTarget = { managedId: adapter.managedId, piSessionId: adapter.piSessionId, instanceId: randomUUID() };
@@ -96,6 +109,11 @@ export async function startSessionInteraction(adapter: InteractionAdapter) {
   let branchId: string = randomUUID();
   let dispatching = false;
   let imageFrames = 0;
+  let busyImages: { text: string; count: number }[] = [];
+  /** The last Stop's messages in Pi's editor: the whole editor text then, and the draft that was there before. */
+  let returned: { token: string; whole: string; draft: string; text?: string; images?: number } | undefined;
+  /** Messages already given to a page, by Stop: the same claim can ask again after a lost answer, also after another Stop. */
+  const taken = new Map<string, { claim: string; text: string }>();
   const imageInput = () => !adapter.readOnly && Boolean(adapter.listModels().current?.input?.includes("image"));
   const questionnaires = new Map<string, PendingQuestion>();
   const unsupported = new Set<string>();
@@ -158,6 +176,23 @@ export async function startSessionInteraction(adapter: InteractionAdapter) {
     if (adapter.uiPromptOpen() || pending.length || unsupported.size) return "Answer the pending Pi question first";
     if (adapter.getEditorText().trim()) return "Clear the Pi editor draft first";
   }
+  function stopResult(draft: string, whole: string): StopResult {
+    const sentImages = busyImages;
+    busyImages = [];
+    if (whole === draft) return { accepted: true };
+    const token = randomUUID();
+    const text = !draft.trim() ? whole : whole.endsWith(`\n\n${draft}`) ? whole.slice(0, -draft.length - 2) : undefined;
+    const images = text === undefined ? 0 : sentImages.filter((sent) => `\n\n${text}\n\n`.includes(`\n\n${sent.text}\n\n`)).reduce((sum, sent) => sum + sent.count, 0);
+    const shown = { ...(text !== undefined && Buffer.byteLength(JSON.stringify(text)) <= RETURNED_BYTES_MAX ? { text } : {}), ...(images ? { images } : {}) };
+    returned = { token, whole, draft, ...shown };
+    return { accepted: true, returned: { token, ...shown } };
+  }
+  /** Gone once Pi's editor holds anything else: the messages were sent, edited or cleared there. */
+  function returnedOffer(): ReturnedOffer | undefined {
+    if (!returned || adapter.getEditorText() !== returned.whole) return undefined;
+    const { token, text, images } = returned;
+    return { token, ...(text === undefined ? {} : { movable: true as const }), ...(images ? { images } : {}) };
+  }
   function queuedSkill(text: string): boolean {
     const name = /^\/skill:([^\s]+)(?:\s|$)/.exec(text)?.[1];
     return Boolean(name) && loadedSkills(adapter.getCommands()).some((skill) => skill.name === name);
@@ -206,14 +241,32 @@ export async function startSessionInteraction(adapter: InteractionAdapter) {
       if (request.branchId !== undefined && request.branchId !== branchId) throw new Error("Conversation branch changed");
       const branch = [...adapter.getBranch()];
       checkRequest();
-      const page = readConversation(branch, { forks, branchId: generation, before: request.before, limit: request.limit, ...(request.tools ? { tools: true, cwd: adapter.cwd } : {}) });
+      const page = readConversation(branch, { forks, branchId: generation, before: request.before, limit: request.limit, ...(request.tools ? { tools: true, cwd: adapter.cwd, toolMs: adapter.toolMs } : {}), ...(request.live ? { live: true } : {}) });
       // The reader already holds this newest page: answer without the items, so nothing large is serialised.
-      if (request.since === conversationToken(page)) return { branchId: page.branchId, revision: page.revision, unchanged: true };
-      return page;
+      const result: ConversationRead = request.since === conversationToken(page) ? { branchId: page.branchId, revision: page.revision, unchanged: true } : page;
+      const live = request.live && request.before === undefined ? liveText(branch, adapter.writing?.()) : undefined;
+      if (!live) return result;
+      // The page comes first; the text so far takes what the frame has left, up to a message's own limit.
+      const room = INTERACTION_BYTE_CAP - Buffer.byteLength(JSON.stringify({ version: 1, id: request.id, ...target, ok: true, result })) - 1 - LIVE_FIELD_BYTES;
+      const text = boundedPreview(live.text, Math.min(ITEM_BYTES, room));
+      return text ? { ...result, live: { at: live.at, text, ...(text.length < live.text.length ? { truncated: true as const } : {}) } } : result;
+    }
+    if (request.kind === "picture") {
+      const picture = conversationPicture(adapter.getBranch(), request.entryId, request.index);
+      checkRequest();
+      if (!picture) throw new Error("Picture unavailable");
+      return picture;
+    }
+    if (request.kind === "tool") {
+      if (request.branchId !== branchId) throw new Error("Conversation branch changed");
+      const detail = toolDetail(adapter.getBranch(), request.call);
+      checkRequest();
+      if (!detail) throw new Error("Tool call unavailable");
+      return detail;
     }
     if (request.kind === "state") {
       const pending = structuredClone(pendingQuestions());
-      const state: SessionInteractionState = { answerChannel: "rpiv-events", questionProtocol, pending, questionUnavailableReason: unavailableReason(), shortcutDisabledReason: disabled(pending), messageDelivery: adapter.isIdle() ? "idle" : "busy", ...(imageInput() ? { imageInput: true as const } : {}) };
+      const state: SessionInteractionState = { answerChannel: "rpiv-events", questionProtocol, pending, questionUnavailableReason: unavailableReason(), shortcutDisabledReason: disabled(pending), messageDelivery: adapter.isIdle() ? "idle" : "busy", ...(imageInput() ? { imageInput: true as const } : {}), ...(returnedOffer() ? { returned: returnedOffer() } : {}) };
       // Include the full response envelope, including the caller's ID, in the preview budget.
       let budget = INTERACTION_BYTE_CAP - Buffer.byteLength(JSON.stringify({ version: 1, id: request.id, ...target, ok: true, result: state })) - 1;
       const branch = adapter.getBranch();
@@ -251,9 +304,13 @@ export async function startSessionInteraction(adapter: InteractionAdapter) {
       const prompt = adapter.readOnly ? undefined : lastPrompt(branch);
       const promptBytes = prompt === undefined ? 0 : Buffer.byteLength(JSON.stringify(prompt)) + 14;
       if (prompt !== undefined && promptBytes <= budget) { state.lastPrompt = prompt; budget -= promptBytes; }
-      const lastMessage = lastAssistantText(branch, LAST_MESSAGE_CHARS);
-      const fitted = lastMessage && boundedPreview(lastMessage, budget - 16);
-      if (fitted) state.lastMessage = fitted;
+      const task = adapter.readOnly ? firstTask(branch) : undefined;
+      const taskBytes = task === undefined ? 0 : Buffer.byteLength(JSON.stringify(task)) + 8;
+      if (task !== undefined && taskBytes <= budget) { state.task = task; budget -= taskBytes; }
+      const live = request.live ? liveText(branch, adapter.writing?.(), true)?.text.trim() : undefined;
+      const lastMessage = live ? cutText(live, LAST_MESSAGE_CHARS) : lastAssistantText(branch, LAST_MESSAGE_CHARS);
+      const fitted = lastMessage && boundedPreview(lastMessage, budget - 16 - (live ? 15 : 0));
+      if (fitted) { state.lastMessage = fitted; if (live) state.writing = true; }
       return state;
     }
     if (request.kind === "submit-answer") {
@@ -276,14 +333,31 @@ export async function startSessionInteraction(adapter: InteractionAdapter) {
     }
     if (request.kind === "stop") {
       if (adapter.isIdle()) throw new Error("Pi is not working");
+      // Pi's abort puts every queued message, also ones typed there, before the draft in its editor, at once.
+      const draft = adapter.getEditorText();
       adapter.abort();
-      return { accepted: true };
+      return stopResult(draft, adapter.getEditorText());
     }
+    if (request.kind === "take-back") {
+      const given = taken.get(request.token);
+      if (given && given.claim !== request.claim) throw new Error(RETURNED_MOVED);
+      if (given) return { accepted: true, text: given.text };
+      if (returned?.token !== request.token || returned.text === undefined) throw new Error(RETURNED_UNKNOWN);
+      if (adapter.getEditorText() !== returned.whole) throw new Error(RETURNED_CHANGED);
+      adapter.setEditorText(returned.draft);
+      const { text } = returned;
+      taken.set(request.token, { claim: request.claim, text });
+      if (taken.size > TAKEN_KEPT) taken.delete(taken.keys().next().value!);
+      returned = undefined;
+      return { accepted: true, text };
+    }
+    if ((request.kind === "send-message" || request.kind === "send-images") && adapter.compacting()) throw new Error(COMPACTING);
     if (request.kind === "send-images") {
       if (request.delivery === "send" && !adapter.isIdle()) throw new Error("Pi started working; choose Steer now or Queue for later");
       // The model is read at dispatch: one switched since the page loaded may not take images.
       if (!imageInput()) throw new Error(IMAGES_UNAVAILABLE);
       checkRequest();
+      if (!adapter.isIdle()) busyImages = [...busyImages, { text: request.text.replace(/\r\n?/gu, "\n").replace(/\t/gu, "    "), count: request.images.length }].slice(-IMAGE_CAPTIONS_KEPT);
       // Every block in one message, the caption literal: never a command, skill or template.
       adapter.sendUserMessage([{ type: "text", text: request.text }, ...request.images.map(({ mimeType, data }) => ({ type: "image" as const, data, mimeType }))], {
         deliverAs: request.delivery === "followUp" ? "followUp" : "steer", expandPromptTemplates: false,
@@ -365,10 +439,11 @@ export async function startSessionInteraction(adapter: InteractionAdapter) {
       if (!request || imageSlot && request.kind !== "send-images") { socket.destroy(); return; }
       const identity = { version: 1 as const, id: request.id, ...target };
       const failure = (error: string): InteractionResponse => ({ ...identity, ok: false, error });
+      const cap = responseCap(request);
       const send = (response: InteractionResponse) => {
         if (socket.destroyed) return;
         let frame = JSON.stringify(response) + "\n";
-        if (Buffer.byteLength(frame) > INTERACTION_BYTE_CAP) frame = JSON.stringify(failure("Interaction response too large")) + "\n";
+        if (Buffer.byteLength(frame) > cap) frame = JSON.stringify(failure("Interaction response too large")) + "\n";
         socket.end(frame);
       };
       if (request.kind === "identify") {

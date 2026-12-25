@@ -14,6 +14,7 @@ Use this section while developing. Move entries into a versioned section before 
 - Add an attention-first Status view, repository grouping with `v`, and a read-only workflow board with `S`.
 - Add selected-session task context and actions, live status evidence with `i`, and `pi-hub explain`.
 - Add read-only Conversation with completed messages, question/answer history, and a working indicator.
+- Open a turn's work as a timeline in the web app and in Conversation (`c`), and open any tool call to its command and output, diff, or arguments and result. Reload running sessions to use it.
 - Add `:` search for actions, sessions, and filters, plus notifications for fresh explicit requests.
 - Add up to four live session pins with stable slots, `Alt+1`–`Alt+4` focus, and `x` to close the selected session's pin.
 - Add opt-in follow view with `o`: one pane beside the list that shows the selected session; `Enter` types into it. **Follow view by default** in `:` enables startup and reopening after archive, stop, or delete via `dashboard.followDefault`.
@@ -21,18 +22,27 @@ Use this section while developing. Move entries into a versioned section before 
 - Add dashboard theme preview and Pi theme synchronization.
 - Add `pi-hub web`, a web app served on localhost for Tailscale Serve: answer questions, reply with Send/Steer/Queue, mark requests read, and receive a Web Push notification for each new request. The session screen is a live chat with Markdown rendering, earlier-message paging, and sent replies shown at once. Your messages show as bubbles, `/skill` and `@file` prompts fold to a chip, and Back keeps the list's place. While the agent works, the chat shows the live tool or Thinking, the run's tool count and its time; messages written on the way to a tool call are muted. List question cards step through every question and send all answers together.
 - Phone chat folds the agent's notes between tool calls into one line per turn, keeping the final reply and, while it works, the newest note in view.
-- Phone controls: the `pi-hub web` chat offers **Next: /<skill>** when a step is complete and your `dashboard.shortcuts` as chips, resumes stopped sessions, and **+** starts a session in a known repository. The band shows the tightest quota with a Limits sheet, **⌕** searches the list, and a folded **ARCHIVED** section lists the 20 newest archived sessions.
+- Phone controls: the `pi-hub web` chat offers **Next: /<skill>** when a step is complete and your `dashboard.shortcuts` as chips, resumes stopped sessions, and **+** starts a session from a favorite, recent repositories or any folder, also in a new worktree. The band shows the tightest quota with a Limits sheet, **⌕** searches the list, and a folded **ARCHIVED** section lists the 20 newest archived sessions.
 - Phone power tools: tap the `pi-hub web` chat header for the session card (DOING, workflow steps, progress and checklist, live and recent tool calls, subagents, model). Archive (Done, Abandoned, archive only), Backlog and Restore from the card; a phone archive closes the session's dashboard pin at the next refresh. `/` in the reply box completes loaded skills and step chips fill the next step. List rows add a progress line, and backlogged sessions get a folded **BACKLOG** section.
 - Add a live agent card beside the fleet roster: request, progress note, workflow step, plan checklist, live and recent tool calls, subagents, and the agent's latest message.
+- Say what happened after **Compact**, **Reload** and **Stop**, on the dashboard and the web: a live **Compacting…** with the size before and after, or why it failed; **Reloaded**; and that Stop left queued messages in Pi's editor, which the web can move into the reply box. Messages sent while Pi compacts are refused instead of lost, and the context reading stays after a compaction. Needs sessions started or reloaded with this version.
+- Show the agent's message while it writes it, in the web conversation and overview and on the dashboard's card. The text grows about once a second, and the finished message takes its place without moving the page. Reload running sessions to use it.
+- Read finished subagents: one that ended stays under its parent with how it ended and its last saved answer, on the dashboard (`c` or `Enter`) and the web. A subagent's card and web page also show its whole task, agent, model, run time, cost and latest calls, and the web steps to the next or previous helper. The whole task needs children started since the update.
+- A finished turn's closed line names its failed tool calls, Review diff says how many other files changed, and an answer form's keys work without focus in it.
+- Show your latest prompt as `YOU` on the selected card when it has rows to spare.
 - Add `z` to undo the last Backlog, Archive, Restore, Mark read, or group move; the footer names the moved session.
 - Document optional Rules and subagent setup and refresh the dashboard image.
 - Add `X` to close the selected session's idle subagents (waiting, idle, error or stopped); **Close idle subagents (all sessions)** in `:` does the same across the fleet. Running and starting subagents keep going.
 - `pi-hub doctor` reports registry health, the registry lock, rows with no tmux session, and leftover state files, as counts, and exits non-zero on an unreadable registry. It does not repair, unlock, or remove anything.
 - Add a README section and image for the web app, and re-render the dashboard image and daily-loop GIF from the current renderer.
+- Choose the theme in the web app with **Theme…** (`t`): it previews on that page only, then saves the dashboard's setting, also for Pi and its sessions.
+- Add **Changed files** to `:` and to the web app: the files changed in a session's repositories with line counts and diffs, for a Hub worktree since its base branch. Diffs now use the Pi theme's added and removed colors, also in diff blocks in web messages.
 
 ### Changed
 
 - Redesign the web app on phone and desktop: one raised reading sheet for previews and conversations, a calmer Inbox, questions without boxes, and matching dialogs, Board and Usage. State colours keep the Pi theme's hue. After an answer you stay in a session you picked, while **Next request** still moves through the queue. Search finds your prompts in the open conversation, rotation keeps your place, **Actions** and **Helpers** are named, and the phone has a **Board** tab that asks for a wider screen. Previews show your last prompt and have the model picker.
+- Show an answered question as one block, with your choice and note, in the web app and the terminal's Conversation. The web chat shows the pictures you sent as thumbnails that open large, and opens a long last answer at its first line. Run `/reload` in existing idle Pi sessions to get the blocks and pictures.
+- Give web actions one quiet outline and put **Conversation** in reach on every preview. In the desktop list a double-click, or `Enter` on the previewed row, opens the conversation; `⌘Enter` (`Ctrl+Enter`) sends the reply or the answers from anywhere in a session. **Next request** and shortcut keys say what they do, and **Rename…** is in the summary.
 - Name the last three finished tool calls under **Now** in the web overview, and as `RECENT` on the agent card where it has spare rows; Details lists the rest.
 - Start fleet and board subagent trees collapsed; use arrow keys for one tree and Shift with arrows for all trees.
 - Replace the framed dashboard and tier navigator with painted header and footer bands, ruled tier headings, a clickable fleet meter, and keycap footer controls.
@@ -65,6 +75,7 @@ Use this section while developing. Move entries into a versioned section before 
 
 ### Fixed
 
+- Refuse a branch shorthand such as `@{-1}` for a new worktree: a failed start could delete the branch it stands for.
 - Web app: keep live text in place while the agent works, never redraw an answered question as unanswered, keep notes typed during a send, and keep a second open question visible after you answer the first.
 - Stop intercepting `Alt+↑`/`Alt+↓` while pins are open, so Pi's `Alt+↑` edits the last queued message again. Spatial focus keeps `Alt+←`/`Alt+→`.
 - Resolve pin focus through live pane identity instead of stale slot targets.

@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { ManagedSession, RuntimeSession } from "../core/types.js";
-import type { ConversationPage, ConversationRead } from "../core/conversation.js";
-import { requestSessionInteraction, type ForkDelivery, type ForkPreparation, type ForkSelection, type AnswerInput, type InteractionIdentity, type InteractionRequest, type InteractionTarget, type MessageDelivery, type ReplyImage, type SessionInteractionState, type SessionModels, type ThinkingLevelName } from "../core/session-interaction.js";
+import type { ConversationPage, ConversationRead, Picture, ToolDetail } from "../core/conversation.js";
+import { requestSessionInteraction, type ForkDelivery, type ForkPreparation, type ForkSelection, type AnswerInput, type InteractionIdentity, type InteractionRequest, type InteractionTarget, type MessageDelivery, type ReplyImage, type SessionInteractionState, type SessionModels, type StopResult, type TakenBack, type ThinkingLevelName } from "../core/session-interaction.js";
 export type { AnswerInput, InteractionTarget, PendingQuestion, SessionInteractionState } from "../core/session-interaction.js";
 
 export function interactionTarget(session: RuntimeSession): InteractionTarget | undefined {
@@ -10,13 +10,21 @@ export function interactionTarget(session: RuntimeSession): InteractionTarget | 
 }
 const envelope = (target: InteractionTarget) => ({ ...target, version: 1 as const, id: randomUUID() });
 export async function loadSessionInteractionState(target: InteractionTarget): Promise<SessionInteractionState> {
-  return await requestSessionInteraction({ ...envelope(target), kind: "state" }) as SessionInteractionState;
+  return await requestSessionInteraction({ ...envelope(target), kind: "state", live: true }) as SessionInteractionState;
 }
 /** With `since`, the answer may be unchanged instead of a page; without it, it is always a page. */
-export async function loadSessionConversation(target: InteractionTarget, options?: { before?: string; branchId?: string; limit?: number; tools?: true }): Promise<ConversationPage>;
-export async function loadSessionConversation(target: InteractionTarget, options?: { before?: string; branchId?: string; limit?: number; since?: string; tools?: true }): Promise<ConversationRead>;
-export async function loadSessionConversation(target: InteractionTarget, options: { before?: string; branchId?: string; limit?: number; since?: string; tools?: true } = {}): Promise<ConversationRead> {
+export async function loadSessionConversation(target: InteractionTarget, options?: { before?: string; branchId?: string; limit?: number; tools?: true; live?: true }): Promise<ConversationPage>;
+export async function loadSessionConversation(target: InteractionTarget, options?: { before?: string; branchId?: string; limit?: number; since?: string; tools?: true; live?: true }): Promise<ConversationRead>;
+export async function loadSessionConversation(target: InteractionTarget, options: { before?: string; branchId?: string; limit?: number; since?: string; tools?: true; live?: true } = {}): Promise<ConversationRead> {
   return await requestSessionInteraction({ ...envelope(target), kind: "read", ...options }) as ConversationRead;
+}
+/** One picture of a message the page shows. */
+export async function loadSessionPicture(target: InteractionTarget, entryId: string, index: number): Promise<Picture> {
+  return await requestSessionInteraction({ ...envelope(target), kind: "picture", entryId, index }) as Picture;
+}
+/** One tool call of the conversation a reader shows, with its output, read only when they open it. */
+export async function loadSessionTool(target: InteractionTarget, branchId: string, call: string): Promise<ToolDetail> {
+  return await requestSessionInteraction({ ...envelope(target), kind: "tool", branchId, call }) as ToolDetail;
 }
 export async function checkForkSelection(target: InteractionTarget, { branchId, entryId, forkToken }: ForkSelection): Promise<void> {
   await requestSessionInteraction({ ...envelope(target), kind: "check-fork", branchId, entryId, forkToken });
@@ -49,8 +57,11 @@ export async function submitSessionAnswer(target: InteractionTarget, toolCallId:
 export async function sendSessionMessage(target: InteractionTarget, text: string, delivery: MessageDelivery, images?: ReplyImage[]): Promise<void> {
   await requestSessionInteraction(images ? { ...envelope(target), kind: "send-images", text, images, delivery } : { ...envelope(target), kind: "send-message", text, delivery });
 }
-export async function stopSessionRun(target: InteractionTarget): Promise<void> {
-  await requestSessionInteraction({ ...envelope(target), kind: "stop" });
+export async function stopSessionRun(target: InteractionTarget): Promise<StopResult> {
+  return await requestSessionInteraction({ ...envelope(target), kind: "stop" }) as StopResult;
+}
+export async function takeBackMessages(target: InteractionTarget, token: string, claim: string): Promise<TakenBack> {
+  return await requestSessionInteraction({ ...envelope(target), kind: "take-back", token, claim }) as TakenBack;
 }
 export async function runSessionShortcut(target: InteractionTarget, key: string, expectedSend: string): Promise<void> {
   const request: InteractionRequest = { ...envelope(target), kind: "run-shortcut", key, expectedSend };

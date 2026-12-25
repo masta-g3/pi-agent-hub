@@ -11,7 +11,7 @@ import { readHandoffDiff } from "../src/app/handoff-diff.js";
 import type { RuntimeSession } from "../src/core/types.js";
 import type { SessionsViewActions } from "../src/tui/dialog.js";
 import { SessionsView } from "../src/tui/sessions-view.js";
-import { darkTheme, stripAnsi } from "../src/tui/theme.js";
+import { darkTheme, stripAnsi, styleToken } from "../src/tui/theme.js";
 
 function handoff(artifact: string, actions: SessionsViewActions, cwd = tmpdir()) {
   const attention = { kind: "ready" as const, requestId: "request", text: "Inspect result", recommendation: "Check the outcome", artifact };
@@ -62,7 +62,7 @@ test("Review diff reads only the named staged + unstaged working file, without a
   assert.equal(reads, 1);
   const patch = render();
   assert.match(patch, /Current working tree vs HEAD/);
-  assert.match(patch, /@@/);
+  assert.match(patch, /Lines 1–43/);
   assert.match(patch, /-old/);
   assert.match(patch, /\+staged/);
   assert.match(patch, /\+unstaged/);
@@ -96,6 +96,17 @@ test("late reads cannot replace the same panel after Back, a changed request, di
     await setImmediate();
     assert.doesNotMatch(render(), /stale|Current working tree/);
   }
+});
+
+test("a patch colours added and removed lines, and leaves the file names plain", async () => {
+  const { view, render } = handoff("models.py", { readHandoffDiff: async () => "diff --git a/m b/m\n--- a/m\n+++ b/m\n@@ -1 +1 @@\n-old\n+new\n same\n" });
+  render();
+  view.handleInput("V");
+  await setImmediate();
+  const row = (text: string) => view.render(126).find((line) => stripAnsi(line).includes(text))!;
+  assert.ok(row("+new").includes(styleToken(darkTheme, "toolDiffAdded", "+new")));
+  assert.ok(row("-old").includes(styleToken(darkTheme, "toolDiffRemoved", "-old")));
+  for (const name of ["--- a/m", "+++ b/m"]) assert.ok(!row(name).includes(styleToken(darkTheme, "toolDiffAdded", name)) && !row(name).includes(styleToken(darkTheme, "toolDiffRemoved", name)));
 });
 
 test("a read that finishes after reopening the same handoff cannot overwrite the newer patch", async () => {
@@ -267,4 +278,19 @@ test("synthetic targets, children, dismissed requests and invalid destinations h
     await setImmediate();
     assert.deepEqual(calls, []);
   }
+});
+
+test("a review names its hunks in words and says how many other files changed, without waiting for them", async () => {
+  let list!: (repos: Awaited<ReturnType<NonNullable<SessionsViewActions["changedFiles"]>["list"]>>) => void;
+  const { view, render } = handoff("models.py", { readHandoffDiff: async () => "diff --git a/models.py b/models.py\n--- a/models.py\n+++ b/models.py\n@@ -1,2 +1,2 @@ def run():\n-old\n+new\n same\n",
+    changedFiles: { list: () => new Promise(resolve => { list = resolve; }), read: async () => { throw new Error("not read"); } } });
+  render();
+  view.handleInput("V");
+  await setImmediate();
+  assert.match(render(), /Lines 1–2 · def run\(\):/);
+  assert.doesNotMatch(render(), /@@|other file/);
+  const file = (path: string) => ({ token: path, status: "M" as const, path });
+  list([{ name: "models", files: [file("models.py"), file("n"), file("o")], more: 0 }]);
+  await setImmediate();
+  assert.match(render(), /2 other files changed: Changed files in All actions/);
 });

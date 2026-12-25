@@ -392,6 +392,19 @@ test("the card carries the dashboard card's fields, bounded, windowed and withou
   assert.equal(inboxDetail([parent, ...kids], "kid1", NOW), undefined);
 });
 
+test("a running compaction leads the row and its work; its end and a context without a size reach the page", () => {
+  const row = (values: Partial<RuntimeSession>) => inboxDetail([session("a", values)], "a", 1_000)!.session;
+  const live = row({ status: "running", activity: { recent: [{ tool: "read", at: 1 }], compaction: { phase: "running", at: 5 } }, context: { version: 1, updatedAt: 1, progress: { goal: "Ship", updatedAt: 1 } } });
+  assert.deepEqual(live.line, { kind: "compacting", text: "the conversation", tone: "live" });
+  assert.deepEqual(live.work, { compacting: true });
+  assert.deepEqual(live.compaction, { phase: "running", at: 5, text: "Compacting…" });
+  const done = row({ status: "idle", activity: { compaction: { phase: "done", at: 6, before: 152_000 } }, contextUsage: { window: 200_000, afterCompaction: true } });
+  assert.equal(done.work, undefined);
+  assert.deepEqual(done.compaction, { phase: "done", at: 6, text: "Compacted from 152k tokens" });
+  assert.deepEqual(done.contextUse, { window: 200_000, afterCompaction: true });
+  assert.equal(row({ status: "stopped", activity: { compaction: { phase: "running", at: 5 } } }).compaction, undefined);
+});
+
 test("a preview run keeps the dashboard's time in step, stall limits and quiet runners", () => {
   const minutes = (count: number) => NOW - count * 60_000;
   const tickets = [{ id: "w-008", state: "committed" as const, since: minutes(90) }, { id: "w-009", state: "running" as const, step: "CM", since: minutes(47) },

@@ -76,6 +76,7 @@ export interface DashboardCommandCapabilities {
   webInbox?: boolean;
   answerQuestion?: boolean;
   evidence?: boolean;
+  changedFiles?: boolean;
   copyPath?: boolean;
 }
 
@@ -199,6 +200,7 @@ const laterAvailability = guards(notSubagent, notClosed,
 const wakeAvailability = guards(notSubagent, (session) => session.deferred && effectiveSnooze(session) ? undefined : "no deferred request", capable("snooze", "snooze unavailable"));
 const markReadAvailability = guards((session) => isUnread(session) ? undefined : "session has no unread attention", capable("acknowledge", "acknowledge unavailable"));
 const evidenceAvailability = guards((session) => handoffEvidence(session) ? undefined : "no actionable handoff evidence", capable("evidence", "evidence unavailable"));
+const changesAvailability = guards(notSubagent, capable("changedFiles", "changed files unavailable"));
 const copyPathAvailability = guards((session) => visibleAttention(session)?.artifact ? undefined : "no handoff evidence path", capable("copyPath", "clipboard unavailable"));
 const focusFollowAvailability = guards((session, input) => input.pinState?.following && isLive(session) ? undefined : "follow view is off",
   capable("focusFollow", "follow focus transport unavailable"));
@@ -245,7 +247,7 @@ const actionSpecs: ActionSpec[] = [
   { name: "archive", label: `Archive${glyphs.ellipsis}`, hint: "record done or abandoned, or archive only, without stopping Pi", keys: ["A"], available: archiveAvailability },
   { name: "backlog", label: "Backlog", hint: "move to Backlog without stopping Pi", keys: ["B"], available: backlogAvailability },
   { name: "restore", label: "Restore active", hint: "return this session to Active", keys: ["U"], available: restoreAvailability },
-  { name: "delete", label: `Delete${glyphs.ellipsis}`, hint: "remove the Hub session record", keys: ["d"], available: guards(capable("deleteSession", "delete unavailable")) },
+  { name: "delete", label: `Delete${glyphs.ellipsis}`, hint: "remove the Hub session record", keys: ["d"], available: guards((session) => session.ended ? "already ended" : undefined, capable("deleteSession", "delete unavailable")) },
   { name: "close-idle-subagents", label: "Close idle subagents", hint: "stop finished, waiting and failed subagents under this session; running ones stay", keys: ["X"], available: closeIdleSubagentsAvailability },
   { name: "finish-worktree", label: `Finish worktree${glyphs.ellipsis}`, hint: "finish or discard the Hub-owned worktree", keys: ["w"], available: worktreeAvailability },
   { name: "skills", label: `Skills${glyphs.ellipsis}`, hint: "edit project skills", keys: ["s"], available: guards(notSubagent, capable("skills", "Skills catalog unavailable")) },
@@ -258,13 +260,15 @@ const actionSpecs: ActionSpec[] = [
   { name: "info", label: "Details", hint: "show runtime and placement evidence", keys: ["i"], available: () => enabled() },
   { name: "message", label: "Full message", hint: "show or fold the agent's whole latest message in its card", keys: ["C"], available: mainAvailability },
   { name: "evidence", label: "Evidence", hint: "inspect the exact evidence from this handoff", keys: ["V"], available: evidenceAvailability },
+  // Keyless for the same reason as Later below.
+  { name: "changes", label: "Changed files", hint: "list what changed in this session's repositories and read each diff", keys: [], available: changesAvailability },
   { name: "copy-path", label: "Copy path", hint: "copy the handoff evidence path", keys: ["y"], available: copyPathAvailability },
   { name: "mark-read", label: "Mark read", hint: "acknowledge the selected waiting session", keys: ["a"], available: markReadAvailability },
   // Keyless like Stop turn: a new letter would break configured shortcuts that use it.
   { name: "later", label: `Later${glyphs.ellipsis}`, hint: "defer this request for 30 minutes, 2 hours or until tomorrow at 9 AM; it stays unread", keys: [], available: laterAvailability },
   { name: "wake", label: "Wake", hint: "show the deferred request again now", keys: [], available: wakeAvailability },
   // No direct keys, since reserving one would break existing configured shortcuts that use it.
-  { name: "stop-turn", label: "Stop turn", hint: "interrupt the agent's turn; Pi stays open", keys: [], bridgeBound: true, available: stopTurnAvailability },
+  { name: "stop-turn", label: "Stop turn", hint: "interrupt the agent's turn; Pi stays open, queued messages go to its editor", keys: [], bridgeBound: true, available: stopTurnAvailability },
   { name: "compact", label: "Compact", hint: "summarize the conversation to free context", keys: [], bridgeBound: true, available: compactAvailability },
 ];
 
@@ -532,7 +536,8 @@ function actionCommand(spec: ActionSpec, session: RuntimeSession, input: Dashboa
   // One destination is named and bound; several open a list bound to this session.
   const link = links?.length === 1 ? links[0] : undefined;
   const isQuestion = visibleAttention(session)?.kind === "question" || Boolean(input.interactionState?.pending.length || input.interactionState?.questionUnavailableReason);
-  const label = spec.name === "open" && restartsOnOpen(session)
+  const label = spec.name === "open" && session.ended ? "Read answer"
+    : spec.name === "open" && restartsOnOpen(session)
     ? "Restart"
     : spec.name === "open" && hasKeptPane(session)
       ? "Open"
@@ -669,7 +674,7 @@ function viewCommands(input: DashboardCommandInput): DashboardCommand[] {
   const webReason = webAvailable ? undefined : "web app unavailable";
   return [
     makeCommand({ id: "action:new", group: "views", label: "New session", hint: "create a managed Pi session", displayKey: "n", bindings: [{ key: "n" }], enabled: true, searchText: "n new session create" }),
-    makeCommand({ id: "view:conversation", group: "views", label: input.conversation ? "Return to overview" : "Conversation", helpLabel: "Show/hide conversation", hint: "read the selected live conversation", displayKey: "c", bindings: [{ key: "c" }], enabled: !input.pinState?.count, disabledReason: input.pinState?.following ? FOLLOWING_REASON : input.pinState?.count ? "Close pinned panes to use Conversation" : undefined, searchText: "c conversation read overview" }),
+    makeCommand({ id: "view:conversation", group: "views", label: input.conversation ? "Return to overview" : "Conversation", helpLabel: "Show/hide conversation", hint: "read the selected conversation, also a subagent's, or its last answer once it ended; left/right and Enter open its work", displayKey: "c", bindings: [{ key: "c" }], enabled: !input.pinState?.count, disabledReason: input.pinState?.following ? FOLLOWING_REASON : input.pinState?.count ? "Close pinned panes to use Conversation" : undefined, searchText: "c conversation read overview" }),
     followCommand(input),
     makeCommand({ id: "view:palette", group: "views", label: "Actions", hint: "search actions, sessions, bounded context, and filters", displayKey: ":", bindings: [{ key: ":" }], enabled: true, searchText: ": actions commands palette sessions bounded context filters search" }),
     makeCommand({ id: "view:theme", group: "views", label: `Theme${glyphs.ellipsis}`, hint: "preview and select the dashboard theme", displayKey: "t", bindings: [{ key: "t" }], enabled: input.capabilities?.theme === true && !input.interactionBlockedReason, disabledReason: input.interactionBlockedReason ?? (input.capabilities?.theme === true ? undefined : "theme settings unavailable"), searchText: "t theme colors appearance" }),
@@ -819,6 +824,8 @@ function sessionHint(session: RuntimeSession): string {
 }
 
 function openAvailability(session: RuntimeSession, input: DashboardCommandInput): Availability {
+  // Nothing is left to attach to: Open reads its saved answer in Conversation.
+  if (session.ended) return input.conversation ? disabled("subagent session ended") : input.pinState?.count ? disabled("Close pinned panes to use Conversation") : enabled();
   if (isLive(session) || subagentAttachable(session) || hasKeptPane(session)) return input.capabilities?.openSession === true ? enabled() : disabled("session transport unavailable");
   if (session.kind === "subagent") return disabled("subagent session ended");
   return input.capabilities?.restart === true ? enabled() : disabled("restart transport unavailable");
@@ -893,7 +900,7 @@ function pinCountAvailability(state: DashboardPinState): Availability {
 /** Subagents under `ownerId`, or in the whole fleet, that are not starting or running. */
 export function idleSubagentIds(sessions: readonly RuntimeSession[], ownerId?: string): string[] {
   const rows = ownerId === undefined ? sessions : createSessionTreeIndex(sessions).descendants(ownerId);
-  return rows.filter((session) => session.kind === "subagent" && session.status !== "starting" && session.status !== "running").map((session) => session.id);
+  return rows.filter((session) => session.kind === "subagent" && !session.ended && session.status !== "starting" && session.status !== "running").map((session) => session.id);
 }
 
 function isLive(session: RuntimeSession): boolean {

@@ -11,12 +11,12 @@ import { actionDetail, actionTool, CONVERSATION_TOOLS } from "../core/tool-actio
 import { loadThemeCommand } from "../core/theme-command.js";
 import { loadNameCommand, NAME_COMMAND_TIMEOUT_MS } from "../core/name-command.js";
 import { colorFromAnsi } from "../core/theme-color.js";
-import { HEARTBEAT_INTERVAL_MS, HEARTBEAT_STALE_MS } from "../core/status.js";
+import { HEARTBEAT_INTERVAL_MS } from "../core/status.js";
 import { ACTIVITY_RECENT_MAX, parseEntryOrchestration, parseWorkflowEntry } from "../core/heartbeat.js";
 import { registerMcpTools } from "../mcp/register-tools.js";
 import { parseSessionContext } from "../core/session-context.js";
 import { errorMessage, writeJsonAtomic } from "../core/atomic-json.js";
-import type { ActiveThemeSnapshot, ActiveThemeToken, Heartbeat, HeartbeatOperation, SessionAction, SessionOrchestration, WorkflowLens, WorkflowRuntimeSnapshot } from "../core/types.js";
+import type { ActiveThemeSnapshot, ActiveThemeToken, ContextUsage, Heartbeat, HeartbeatOperation, SessionAction, SessionCompaction, SessionOrchestration, WorkflowLens, WorkflowRuntimeSnapshot } from "../core/types.js";
 
 type PiTheme = {
   name?: string;
@@ -30,10 +30,11 @@ type PiContext = {
   isIdle?: () => boolean;
   hasPendingMessages?: () => boolean;
   abort?: () => void;
-  compact: (options?: { customInstructions?: string; onComplete?: () => void; onError?: (error: Error) => void }) => void;
+  compact: (options?: { customInstructions?: string; onComplete?: (result?: { estimatedTokensAfter?: number }) => void; onError?: (error: Error) => void }) => void;
   ui?: {
     theme?: PiTheme;
     getEditorText?: () => string;
+    setEditorText?: (text: string) => void;
     getTheme?: (name: string) => Theme | undefined;
     notify?: (message: string, type?: "info" | "warning" | "error") => void;
     setTheme?: (theme: string | Theme) => unknown;
@@ -108,7 +109,13 @@ export default function piAgentHubExtension(pi: ExtensionAPI, dependencies: {
   let startupCompactionTimer: ReturnType<typeof setTimeout> | undefined;
   let settledHeartbeatTimers: ReturnType<typeof setTimeout>[] = [];
   let compactionSnapshot: { state: Heartbeat["state"]; stateSince: number } | undefined;
-  let compactionWatchdog: ReturnType<typeof setTimeout> | undefined;
+  let compaction: SessionCompaction | undefined;
+  /** A compaction the user asked for runs, until Pi reports its end. Another extension can start a run meanwhile; that ends nothing. */
+  let manualCompaction = false;
+  /** Hub asked for the running compaction: its callback, right after `session_compact`, brings the size after. */
+  let hubCompaction = false;
+  /** The last tick found Pi idle under a compaction it never reported as ended. */
+  let compactionMissed = false;
   let lifecycleRevision = 0;
   let promptSnapshot: { state: Heartbeat["state"]; stateSince: number; ownedRevision: number } | undefined;
   let heartbeatWrite: Promise<void> = Promise.resolve();
@@ -116,6 +123,10 @@ export default function piAgentHubExtension(pi: ExtensionAPI, dependencies: {
   // Tool names and one short argument only; the dashboard shows what the agent is doing, never tool output.
   const running = new Map<string, SessionAction>();
   let recentActions: SessionAction[] = [];
+  /** How long each recent call ran, by Pi's call id, for the conversation's tool lines. */
+  const toolMs = new Map<string, number>();
+  /** The assistant message Pi writes, or wrote last: a reference only, for the bridge's live text. Never in the heartbeat or on disk. */
+  let writing: unknown;
   let runCalls = 0;
   let activityTimer: ReturnType<typeof setTimeout> | undefined;
   let activityCtx: PiContext | undefined;
@@ -197,7 +208,6 @@ export default function piAgentHubExtension(pi: ExtensionAPI, dependencies: {
       stateSince = stateSinceOverride ?? Date.now();
     }
     const file = join(process.env[STATE_ENV] ?? sessionsStateDir(), "heartbeats", `${id}.json`);
-    // Unknown right after a compaction, until the next model response.
     const usage = state === "shutdown" ? undefined : ctx.getContextUsage?.();
     const write = heartbeatWrite.then(async () => {
       // Read when the write runs, as a queued heartbeat must not publish an older branch than its other fields.
@@ -221,15 +231,16 @@ export default function piAgentHubExtension(pi: ExtensionAPI, dependencies: {
         piSessionName: normalizedName(pi.getSessionName?.()),
         context: sessionContextSnapshot(branch),
         ...workflowFields(branch),
-        ...(state !== "shutdown" && (running.size || recentActions.length || runCalls) ? { activity: {
+        ...(state !== "shutdown" && (running.size || recentActions.length || runCalls || compaction) ? { activity: {
           ...(running.size ? { current: [...running.values()].at(-1)! } : {}),
           ...(recentActions.length ? { recent: recentActions } : {}),
           ...(runCalls ? { calls: runCalls } : {}),
+          ...(compaction ? { compaction } : {}),
         } } : {}),
         ...(forkCompactOperation ? { operation: forkCompactOperation } : {}),
         ...(state !== "shutdown" && ctx.model?.provider && ctx.model.id
           ? { model: { provider: ctx.model.provider, id: ctx.model.id, ...(ctx.thinkingLevel ? { thinking: ctx.thinkingLevel } : {}) } } : {}),
-        ...(usage && typeof usage.tokens === "number" && usage.contextWindow > 0 ? { contextUsage: { tokens: usage.tokens, window: usage.contextWindow } } : {}),
+        ...(usage && usage.contextWindow > 0 ? { contextUsage: contextUsage(usage, compaction) } : {}),
       } satisfies Heartbeat);
     });
     // One notice per outage: callers that Pi does not await drop the error, and every tick would repeat it.
@@ -277,18 +288,32 @@ export default function piAgentHubExtension(pi: ExtensionAPI, dependencies: {
           ? await runningForkSdk(ctx.sessionManager).catch(() => undefined) : undefined;
         if (!active()) return;
         const start = (dependencies.startInteraction ?? startSessionInteraction)({
-          managedId, piSessionId, events: pi.events, readOnly: child, cwd: piCtx.cwd,
+          managedId, piSessionId, events: pi.events, readOnly: child, cwd: piCtx.cwd, toolMs: (id) => toolMs.get(id), writing: () => writing,
           forkVersion: forkSdk?.VERSION, forkManager: ctx.sessionManager, forkSdk,
           deliverFork: delivery?.bind(_event.reason, () => ctx.sessionManager.getBranch()),
           getPiSessionId: () => piCtx.sessionManager?.getSessionId?.(),
           getBranch: () => piCtx.sessionManager!.getBranch!() ?? [],
           isIdle: () => piCtx.isIdle!(), hasPendingMessages: () => piCtx.hasPendingMessages!(),
           getEditorText: () => piCtx.ui!.getEditorText!(),
+          setEditorText: (text) => piCtx.ui!.setEditorText!(text),
+          compacting: () => (manualCompaction || hubCompaction) && !piCtx.isIdle!(),
           uiPromptOpen: () => Boolean(promptSnapshot) || Boolean(forkCompactOperation),
           sendUserMessage: (text, options) => pi.sendUserMessage(text, options),
           getCommands: () => pi.getCommands(),
           abort: () => piCtx.abort?.(),
-          compact: (customInstructions, done) => piCtx.compact({ ...(customInstructions ? { customInstructions } : {}), ...done }),
+          compact: (customInstructions, done) => {
+            hubCompaction = true;
+            try { piCtx.compact({
+              ...(customInstructions ? { customInstructions } : {}),
+              onComplete: (result) => {
+                manualCompaction = hubCompaction = false;
+                const after = result?.estimatedTokensAfter;
+                background(endCompaction(piCtx, { phase: "done", ...(typeof after === "number" ? { after } : {}) }));
+                done.onComplete();
+              },
+              onError: (error) => { manualCompaction = hubCompaction = false; done.onError(error); },
+            }); } catch (error) { hubCompaction = false; throw error; }
+          },
           // Pi reloads only from a command handler.
           reload: () => pi.sendUserMessage(`/${RELOAD_COMMAND}`, { expandPromptTemplates: true }),
           listModels: () => {
@@ -319,7 +344,13 @@ export default function piAgentHubExtension(pi: ExtensionAPI, dependencies: {
       if (heartbeatTimer) clearInterval(heartbeatTimer);
       if (commandTimer) clearInterval(commandTimer);
       for (const timer of startupHeartbeatTimers) clearTimeout(timer);
-      heartbeatTimer = setInterval(() => background(heartbeat(currentState, piCtx)), HEARTBEAT_INTERVAL_MS);
+      heartbeatTimer = setInterval(() => {
+        // Pi is never idle while it compacts. Two ticks, so an end still on its way keeps its own words.
+        const missed = compaction?.phase === "running" && Boolean(piCtx.isIdle?.());
+        if (missed && compactionMissed) { manualCompaction = hubCompaction = false; dropCompaction(); }
+        compactionMissed = missed;
+        background(heartbeat(currentState, piCtx));
+      }, HEARTBEAT_INTERVAL_MS);
       acceptingNameCommands = true;
       commandTimer = setInterval(() => {
         void applyNameCommand(piCtx);
@@ -381,30 +412,45 @@ export default function piAgentHubExtension(pi: ExtensionAPI, dependencies: {
     }, 0);
   });
 
-  pi.on("session_tree", () => { interaction?.branchChanged(); });
+  // Runs for every piece of a message, so it only keeps the reference. After `message_end` it stays until Pi's branch holds
+  // the message, so no read finds neither.
+  const write = (event: { message: { role: string } }) => { if (event.message.role === "assistant") writing = event.message; };
+  pi.on("message_start", write);
+  pi.on("message_update", write);
+  pi.on("message_end", write);
+
+  pi.on("session_tree", () => {
+    writing = undefined;
+    // Another branch has its own compactions.
+    if (compaction?.phase !== "running") compaction = undefined;
+    interaction?.branchChanged();
+  });
 
   pi.on("model_select", async (_event, ctx) => heartbeat(currentState, ctx as PiContext));
   pi.on("thinking_level_select", async (_event, ctx) => heartbeat(currentState, ctx as PiContext));
 
   pi.on("session_info_changed", async (_event, ctx) => refreshHeartbeat(ctx as PiContext));
-  const clearCompaction = () => {
-    if (compactionWatchdog) clearTimeout(compactionWatchdog);
-    compactionWatchdog = undefined;
+  /** Pi went on without saying how the compaction ended: nothing claims a result, and the interrupted state is back. */
+  const dropCompaction = () => {
+    if (compaction?.phase !== "running" || manualCompaction || hubCompaction) return;
+    compaction = undefined;
+    if (compactionSnapshot) ({ state: currentState, stateSince } = compactionSnapshot);
     compactionSnapshot = undefined;
   };
-
-  const restoreCompaction = async (ctx: PiContext) => {
+  /** Publishes how the running compaction ended, back in the state it interrupted. Sizes gathered on the way stay. */
+  const endCompaction = async (ctx: PiContext, end: Omit<SessionCompaction, "at">) => {
+    if (compaction?.phase !== "running") return;
+    const { before } = compaction;
+    compaction = { ...(before === undefined ? {} : { before }), ...end, at: Date.now() };
     const snapshot = compactionSnapshot;
-    clearCompaction();
-    if (snapshot) {
-      lifecycleRevision += 1;
-      await heartbeat(snapshot.state, ctx, undefined, snapshot.stateSince);
-    }
+    compactionSnapshot = undefined;
+    lifecycleRevision += 1;
+    await heartbeat(snapshot?.state ?? currentState, ctx, undefined, snapshot?.stateSince);
   };
 
   const completeForkCompaction = async (ctx: PiContext, pending: () => boolean) => {
     if (!pending()) return;
-    await restoreCompaction(ctx);
+    await endCompaction(ctx, { phase: "done" });
     if (!pending() || !forkCompactOperation) return;
     if (!forkResetReady(ctx.sessionManager?.getBranch?.() ?? [], forkCompactOperation.id)) {
       await failForkCompaction(ctx, new Error("Ticket or workflow changed during compaction. Clear it and retry from the original session."));
@@ -416,13 +462,14 @@ export default function piAgentHubExtension(pi: ExtensionAPI, dependencies: {
   };
 
   const failForkCompaction = async (ctx: PiContext, error: Error) => {
-    clearCompaction();
+    compactionSnapshot = undefined;
     if (forkCompactOperation) forkCompactOperation = { ...forkCompactOperation, phase: "error" };
     await publishLifecycle("error", ctx, `Fork compaction failed: ${error.message}`);
   };
 
   pi.on("agent_start", async (_event, ctx) => {
-    clearCompaction();
+    dropCompaction();
+    compactionSnapshot = undefined;
     for (const timer of settledHeartbeatTimers) clearTimeout(timer);
     settledHeartbeatTimers = [];
     runCalls = 0;
@@ -440,16 +487,20 @@ export default function piAgentHubExtension(pi: ExtensionAPI, dependencies: {
     const action = running.get(event.toolCallId);
     if (!action) return;
     running.delete(event.toolCallId);
+    toolMs.set(event.toolCallId, Date.now() - action.at);
+    if (toolMs.size > TOOL_TIMES_MAX) toolMs.delete(toolMs.keys().next().value!);
     recentActions = [action, ...recentActions].slice(0, ACTIVITY_RECENT_MAX);
     publishActivity(ctx as PiContext);
   });
   pi.on("agent_end", async (_event, ctx) => {
     running.clear();
-    clearCompaction();
+    writing = undefined;
+    compactionSnapshot = undefined;
     await publishLifecycle("waiting", ctx as PiContext);
   });
   pi.on("agent_settled", async (_event, ctx) => {
-    clearCompaction();
+    dropCompaction();
+    compactionSnapshot = undefined;
     await publishLifecycle("waiting", ctx as PiContext);
     for (const timer of settledHeartbeatTimers) clearTimeout(timer);
     settledHeartbeatTimers = SETTLED_HEARTBEAT_DELAYS_MS.map((delay) => setTimeout(() => background(heartbeat(currentState, ctx as PiContext)), delay));
@@ -457,24 +508,30 @@ export default function piAgentHubExtension(pi: ExtensionAPI, dependencies: {
   pi.on("session_before_compact", async (event, ctx) => {
     if (process.env.PI_TMUX_SUBAGENTS_JOB_ID) return;
     if (delivery?.cancelCompaction(event.reason)) return { cancel: true };
-    clearCompaction();
     const snapshot = { state: currentState, stateSince };
     compactionSnapshot = snapshot;
+    compaction = { phase: "running", at: Date.now() };
+    manualCompaction = event.reason === "manual";
     lifecycleRevision += 1;
-    compactionWatchdog = setTimeout(() => {
-      if (compactionSnapshot !== snapshot) return;
-      background(restoreCompaction(ctx as PiContext));
-    }, HEARTBEAT_STALE_MS);
     await heartbeat("running", ctx as PiContext, undefined, snapshot.stateSince);
   });
   pi.on("session_compact", async (event, ctx) => {
+    if (process.env.PI_TMUX_SUBAGENTS_JOB_ID || compaction?.phase !== "running") return;
+    const before = event.compactionEntry?.tokensBefore;
+    if (typeof before === "number") compaction = { ...compaction, before };
+    // The retried turn goes on: it stays running.
+    if (event.willRetry) compactionSnapshot = undefined;
+    if (hubCompaction) return;
+    // Pi awaits this handler, then lets go of the compaction: messages stay refused until after both.
+    try { await endCompaction(ctx as PiContext, { phase: "done" }); }
+    // Not for one that started meanwhile.
+    finally { setTimeout(() => { if (compaction?.phase !== "running") manualCompaction = false; }, 0); }
+  });
+  pi.on("session_compact_failed", async (event, ctx) => {
     if (process.env.PI_TMUX_SUBAGENTS_JOB_ID) return;
-    if (event.willRetry) {
-      clearCompaction();
-      lifecycleRevision += 1;
-      return;
-    }
-    await restoreCompaction(ctx as PiContext);
+    manualCompaction = false;
+    const error = event.errorMessage?.replace(/^(?:Auto-c|C)ompaction failed: /u, "");
+    await endCompaction(ctx as PiContext, event.aborted ? { phase: "cancelled" } : { phase: "failed", ...(error ? { error } : {}) });
   });
   (pi.on as any)("ui_prompt_start", async (_event: unknown, ctx: PiContext) => {
     if (process.env.PI_TMUX_SUBAGENTS_JOB_ID || promptSnapshot) return;
@@ -493,12 +550,14 @@ export default function piAgentHubExtension(pi: ExtensionAPI, dependencies: {
   pi.on("session_shutdown", async (_event, ctx) => {
     startupGeneration += 1;
     acceptingNameCommands = false;
+    writing = undefined;
     mcpAbort?.abort();
     mcpAbort = undefined;
     try {
       await interaction?.close();
       interaction = undefined;
-      clearCompaction();
+      compactionSnapshot = undefined;
+      compaction = undefined;
       promptSnapshot = undefined;
       lifecycleRevision += 1;
       if (heartbeatTimer) clearInterval(heartbeatTimer);
@@ -519,7 +578,15 @@ export default function piAgentHubExtension(pi: ExtensionAPI, dependencies: {
   });
 }
 
+/** Calls whose run time is kept: far more than a page of the conversation holds. */
+const TOOL_TIMES_MAX = 2_000;
 const ACTIVITY_HEARTBEAT_DELAY_MS = 750;
+/** Pi knows no size (`tokens: null`) from a compaction to the next response: say so, with the estimate Hub's own Compact got. */
+function contextUsage(usage: { tokens: number | null; contextWindow: number }, compaction: SessionCompaction | undefined): ContextUsage {
+  if (usage.tokens !== null) return { tokens: usage.tokens, window: usage.contextWindow };
+  const after = compaction?.phase === "done" ? compaction.after : undefined;
+  return { ...(after === undefined ? {} : { tokens: after }), window: usage.contextWindow, afterCompaction: true };
+}
 /** Pi's active branch, read once per use: Pi rebuilds the array on every call. */
 function activeBranch(ctx: PiContext): readonly unknown[] | undefined {
   try { return ctx.sessionManager?.getBranch?.(); } catch { return undefined; }

@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { request, type IncomingMessage } from "node:http";
 import { connect, type AddressInfo } from "node:net";
@@ -10,11 +10,12 @@ import { brotliDecompressSync, createGunzip, gunzipSync } from "node:zlib";
 import { join } from "node:path";
 import { createWebServer, expectedOrigin, type WebServerDeps } from "../src/web/server.js";
 import { buildDashboardCommands } from "../src/tui/dashboard-commands.js";
-import type { ConversationItem } from "../src/core/conversation.js";
-import { DELIVERY_UNCONFIRMED, type SessionInteractionState } from "../src/core/session-interaction.js";
+import type { ConversationItem, LiveText } from "../src/core/conversation.js";
+import { DELIVERY_UNCONFIRMED, type ReturnedMessages, type SessionInteractionState } from "../src/core/session-interaction.js";
 import type { ManagedSession, RuntimeSession } from "../src/core/types.js";
 import type { RegistryChange, SessionUndo } from "../src/core/session-undo.js";
 import type { UsageData } from "../src/core/usage.js";
+import { FolderError } from "../src/core/folders.js";
 import { managedSession } from "./helpers.js";
 
 function asking(overrides: Partial<RuntimeSession> = {}): RuntimeSession {
@@ -48,6 +49,9 @@ interface Harness {
   /** The items every conversation read returns, instead of the defaults. */
   items?: ConversationItem[];
   undone: SessionUndo[];
+  returned?: ReturnedMessages;
+  /** A start waits for this before it answers. */
+  starting?: Promise<void>;
   publish(): void;
   post(path: string, body: unknown, headers?: Record<string, string>): Promise<Response>;
 }
@@ -65,7 +69,9 @@ async function withServer(fn: (h: Harness) => Promise<void>, sessions: RuntimeSe
       h.calls.push(`read:${target.instanceId}:${JSON.stringify(options ?? {})}`);
       if (h.fail) throw h.fail;
       if (h.items) return { branchId: "b", revision: "r", items: h.items };
-      if (options && "since" in options && (h as unknown as { unchanged?: boolean }).unchanged) return { branchId: "b", revision: "r", unchanged: true as const };
+      const { live, unchanged } = h as unknown as { live?: LiveText; unchanged?: boolean };
+      if (options && "since" in options && unchanged) return { branchId: "b", revision: "r", unchanged: true as const, ...(live ? { live } : {}) };
+      if (live) return { branchId: "b", revision: "r", items: [], live };
       return options && "before" in options
         ? { branchId: "b", revision: "r", items: [{ id: "0", role: "user", text: "Earlier" }] }
         : { branchId: "b", revision: "r", before: "1", items: [{ id: "1", role: "assistant", text: "Hello", toolCallId: "x", at: 1_700_000_000_000 }, { id: "2", role: "user", text: "Long", truncated: true },
@@ -85,7 +91,8 @@ async function withServer(fn: (h: Harness) => Promise<void>, sessions: RuntimeSe
     async open(id, expected) { h.calls.push(`open:${id}:${expected.piSessionId}`); },
     get shortcuts() { return h.shortcuts ?? [{ key: "c", send: "/skill:commit", label: "Commit" }]; },
     async runShortcut(target, key, send) { h.calls.push(`shortcut:${target.instanceId}:${key}:${send}`); if (h.fail) throw h.fail; },
-    async stop(target) { h.calls.push(`stop:${target.instanceId}`); if (h.fail) throw h.fail; },
+    async stop(target) { h.calls.push(`stop:${target.instanceId}`); if (h.fail) throw h.fail; return { accepted: true, ...(h.returned ? { returned: h.returned } : {}) }; },
+    async takeBack(target, token, claim) { h.calls.push(`take-back:${target.instanceId}:${token}:${claim}`); if (h.fail) throw h.fail; return { accepted: true, text: "later" }; },
     async loadModels(target) {
       h.calls.push(`models:${target.instanceId}`);
       return { current: { provider: "anthropic", id: "opus" }, thinking: "high", models: Array.from({ length: 60 }, (_, index) => ({ provider: "anthropic", id: index ? `m${index}` : "opus", levels: ["off", "high"] })) };
@@ -95,6 +102,7 @@ async function withServer(fn: (h: Harness) => Promise<void>, sessions: RuntimeSe
       if (h.identifyFail) throw h.identifyFail;
       return { piSessionId: `pi-${managedId}`, instanceId: `inst-${managedId}` };
     },
+    keepHelperTask(id, task) { h.calls.push(`task:${id}`); h.sessions = h.sessions.map((row) => row.id === id ? { ...row, task } : row); },
     async setModel(target, choice) { h.calls.push(`model:${target.instanceId}:${choice.provider}/${choice.model}:${choice.thinking}`); if (h.fail) throw h.fail; },
     async resume(id, expected) { h.calls.push(`resume:${id}:${expected.piSessionId}`); if (h.fail) throw h.fail; },
     async restart(id, mode, expected) { h.calls.push(`restart:${id}:${mode}:${expected.piSessionId}`); if (h.fail) throw h.fail; },
@@ -105,8 +113,26 @@ async function withServer(fn: (h: Harness) => Promise<void>, sessions: RuntimeSe
     async deleteSession(id, title, expected) { h.calls.push(`delete:${id}:${title}:${expected.piSessionId}`); if (h.fail) throw h.fail; },
     async undo(take) { const undo = take(); h.calls.push(`undo:${undo.label}`); if (h.fail) throw h.fail; h.undone.push(undo); },
     newSession: {
-      options: () => ({ repos: ["/tmp/repo-a", "/tmp/repo-b"], groups: ["default", "ui"] }),
-      async create(input) { h.calls.push(`create:${input.cwd}:${input.group}`); if (h.fail) throw h.fail; return "new-id"; },
+      options: async () => ({
+        repos: ["/tmp/repo-a", "/tmp/repo-b"], groups: ["default", "ui"], worktree: false, missing: ["/tmp/gone"],
+        favorites: [{ id: "f1", name: "hub", cwds: ["/tmp/repo-b", "/tmp/fav-only"], workspaceInstructions: "SECRET" }, { id: "f2", name: "old", cwds: ["/tmp/repo-a", "/tmp/gone"] }],
+      }),
+      async folders(path) {
+        h.calls.push(`folders:${path}`);
+        if (h.fail) throw h.fail;
+        return { path: "/tmp", shown: "/tmp", name: "tmp", parent: "/", repo: false, folders: [{ name: "a", repo: true }], more: 0 };
+      },
+      async create(input) {
+        h.calls.push(`create:${JSON.stringify(input)}`);
+        await h.starting;
+        if (h.fail) throw h.fail;
+        return `new-${h.calls.length}`;
+      },
+      async saveFavorite(name, cwds, instructions) {
+        h.calls.push(`favorite:${name}:${cwds.join(",")}:${instructions}`);
+        if (h.fail) throw h.fail;
+        return { id: "f3", name, cwds, ...(instructions ? { workspaceInstructions: instructions } : {}) };
+      },
     },
     lifecycle: {
       async archive(id, closure, expected) { h.calls.push(`archive:${id}:${closure}:${expected.piSessionId}:${expected.section}`); if (h.fail) throw h.fail; return h.change; },
@@ -115,6 +141,16 @@ async function withServer(fn: (h: Harness) => Promise<void>, sessions: RuntimeSe
     },
     usage: () => h.usage,
     theme: () => h.theme ?? { css: "", key: "none" },
+    themes: {
+      choices: async () => ({ themes: [{ name: "dark" }, { name: "nord", marks: ["#111111"] }], setting: "nord", syncPi: true, pair: { lightTheme: "dark", darkTheme: "dark" } }),
+      async preview(setting) { h.calls.push(`preview:${setting}`); return setting === "nord" ? { css: ":root { --page: #111111; }" } : undefined; },
+      async save(setting, syncPi) {
+        h.calls.push(`theme:${setting}:${syncPi}`);
+        if (h.fail) throw h.fail;
+        h.theme = { css: "x", key: "t9" };
+        return syncPi ? undefined : "a note";
+      },
+    },
     instanceId: "instance-1",
     ...(push ? { push } : {}),
   };
@@ -205,6 +241,25 @@ test("event stream sends a snapshot on connect and again only after a change", a
     const second = await next();
     assert.equal(second.tiers[0].sessions[0].title, "Renamed");
     await reader.cancel();
+  });
+});
+
+test("the theme picker's routes list, preview without a write, and save only a well-formed choice", async () => {
+  await withServer(async (h) => {
+    assert.equal((await (await fetch(`${h.base}/api/themes`)).json() as { setting: string }).setting, "nord");
+    const preview = await fetch(`${h.base}/theme-preview.css?theme=nord`);
+    assert.deepEqual([preview.status, preview.headers.get("content-type"), preview.headers.get("cache-control")], [200, "text/css; charset=utf-8", "no-store"]);
+    assert.equal((await fetch(`${h.base}/theme-preview.css?theme=other`)).status, 404);
+    assert.equal((await fetch(`${h.base}/theme-preview.css`)).status, 404);
+    h.calls.length = 0;
+    for (const body of [{}, { theme: "nord" }, { theme: "", syncPi: true }, { theme: 4, syncPi: true }, { theme: "nord", syncPi: "yes" }, { theme: "nord", syncPi: true, path: "/x" }]) assert.equal((await h.post("/api/theme", body)).status, 400, JSON.stringify(body));
+    assert.equal((await h.post("/api/theme", { theme: "nord", syncPi: true }, { Origin: "https://evil.example" })).status, 403);
+    assert.deepEqual(h.calls, []);
+    assert.deepEqual(await (await h.post("/api/theme", { theme: "nord", syncPi: true })).json(), { status: "accepted", look: "t9" });
+    assert.deepEqual(await (await h.post("/api/theme", { theme: "nord/dark", syncPi: false })).json(), { status: "accepted", look: "t9", note: "a note" });
+    h.fail = new Error("global settings: disk full, write timed out");
+    const failed = await h.post("/api/theme", { theme: "nord", syncPi: true });
+    assert.deepEqual([failed.status, await failed.json()], [409, { status: "rejected", error: "global settings: disk full, write timed out" }], "a refusal is certain, whatever its words");
   });
 });
 
@@ -562,6 +617,29 @@ test("stop reaches only the conversation the page displayed", async () => {
     assert.deepEqual(h.calls, []);
     assert.equal((await h.post("/api/sessions/ask/stop", TARGET)).status, 200);
     assert.deepEqual(h.calls, ["stop:inst-1", "touch:ask"]);
+    // Messages Pi kept back come with their words; taking them back names that Stop.
+    h.returned = { token: randomUUID(), text: "later", images: 2 };
+    assert.deepEqual(await (await h.post("/api/sessions/ask/stop", TARGET)).json(), { status: "accepted",
+      returned: { ...h.returned, note: "Stopped · Queued messages were not sent; Pi put them back in its own editor · 2 pictures were dropped" } });
+    h.calls.length = 0;
+    assert.equal((await h.post("/api/sessions/ask/take-back", { ...TARGET, token: "x" })).status, 400);
+    assert.equal((await h.post("/api/sessions/ask/take-back", { ...TARGET, instanceId: "old", token: h.returned.token })).status, 409);
+    assert.deepEqual(h.calls, []);
+    assert.equal((await h.post("/api/sessions/ask/take-back", { ...TARGET, token: h.returned.token })).status, 400, "no claim");
+    const claim = randomUUID();
+    assert.deepEqual(await (await h.post("/api/sessions/ask/take-back", { ...TARGET, token: h.returned.token, claim })).json(), { status: "accepted", text: "later" });
+    assert.deepEqual(h.calls, [`take-back:inst-1:${h.returned.token}:${claim}`, "touch:ask"]);
+    // Only the bridge's own refusal ends a claim.
+    h.fail = new Error("Pi's editor changed; the messages stay there");
+    assert.equal((await (await h.post("/api/sessions/ask/take-back", { ...TARGET, token: h.returned.token, claim })).json() as any).claimRefused, true);
+    h.fail = new Error("Session interaction unavailable");
+    assert.equal("claimRefused" in (await (await h.post("/api/sessions/ask/take-back", { ...TARGET, token: h.returned.token, claim })).json() as any), false);
+    h.fail = undefined;
+    assert.equal("claimRefused" in (await (await h.post("/api/sessions/ask/take-back", { ...TARGET, instanceId: "old", token: h.returned.token, claim })).json() as any), false);
+    // Every reader sees the offer, without the text.
+    h.state = { ...STATE, returned: { token: h.returned.token, movable: true } };
+    const { interaction } = await (await fetch(`${h.base}/api/sessions/ask`)).json() as any;
+    assert.deepEqual(interaction.returned, { token: h.returned.token, movable: true, note: "Stopped · Queued messages were not sent; Pi put them back in its own editor" });
   });
 });
 
@@ -622,6 +700,50 @@ test("a child's view is read only: its row, card and conversation, through ident
   }, [asking(), CHILD]);
 });
 
+test("a helper's page carries its facts, its neighbours and its whole task", async () => {
+  await withServer(async (h) => {
+    const task = "Review the address diff.\n\n- only high-impact problems";
+    h.items = [{ id: "1", role: "user", text: `<file name="/jobs/kid/task.md">\nTask: ${task}\n\nContext:\n- Parent session id: ask\n\n</file>\n` }, { id: "2", role: "assistant", text: "Working" }];
+    const read = async (id: string) => await (await fetch(`${h.base}/api/sessions/ask/agents/${id}`)).json() as any;
+    assert.deepEqual((await read("kid")).card.helper, { agent: "code-critic", task: { text: task, whole: true }, run: { since: 500 }, spend: { cost: 0.42, tokens: 61_000 },
+      place: { at: 1, of: 3, next: { id: "kid2", name: "scout" } } });
+    assert.deepEqual(h.calls, ["identify:kid", "read:inst-kid:{}", "task:kid"], "kept once, without another read");
+    // A later page has no first prompt: the bridge is asked once for the task, and one that predates it is not asked again.
+    h.items = undefined;
+    h.state = { ...STATE, task: "From the bridge" } as never;
+    assert.deepEqual((await read("kid2")).card.helper.task, { text: "From the bridge", whole: true });
+    assert.deepEqual((await read("old")).card.helper.place, { at: 3, of: 3, previous: { id: "kid2", name: "scout" } });
+  }, [asking(), { ...CHILD, agentType: "code-critic", lastRun: { since: 500 }, spend: { cost: 0.42, tokens: 61_000 } }, { ...CHILD, id: "kid2", agentName: "scout", createdAt: 2 }, { ...CHILD, id: "old", status: "stopped", ended: { how: "stopped", at: 700 } }]);
+});
+
+test("a helper that ended shows its saved answer, or says that none was saved; no write reaches it", async () => {
+  const id = "ended-1";
+  const dir = join(await mkdtemp(join(tmpdir(), "pi-agent-hub-job-")), id);
+  await mkdir(dir);
+  const resultPath = join(dir, "result.md");
+  await withServer(async (h) => {
+    const read = async (query = "") => await (await fetch(`${h.base}/api/sessions/ask/agents/${id}${query}`)).json() as any;
+    let view = await read();
+    assert.deepEqual([view.unavailable, view.result, view.session.ended], ["No answer was saved", undefined, "finished"]);
+    await writeFile(resultPath, "**Two** findings.\n");
+    view = await read();
+    const { at } = view.result;
+    assert.deepEqual(view.result, { text: "**Two** findings.", at, final: true });
+    assert.equal(view.unavailable, undefined);
+    assert.deepEqual((await read(`?saved=${at}`)).result, { at, unchanged: true, final: true }, "an answer the page holds is not sent again");
+    assert.deepEqual(h.calls, [], "its bridge is gone: nothing is asked");
+    h.sessions = h.sessions.map((row) => row.id === id ? { ...row, ended: { how: "failed", at: 900 }, error: "Out of quota" } : row);
+    view = await read();
+    assert.deepEqual([view.result.final, view.card.error], [undefined, "Out of quota"], "an earlier answer is not called final");
+    for (const action of ["reply", "delete", "archive", "resume", "stop"]) assert.equal((await h.post(`/api/sessions/${id}/${action}`, { piSessionId: "pi-kid", text: "x" })).status, 404, action);
+    // A live helper whose bridge fails shows what it saved, and still says the conversation is missing.
+    h.identifyFail = new Error("gone");
+    h.sessions = h.sessions.map((row) => row.id === id ? { ...row, status: "running", ended: undefined } : row);
+    view = await read();
+    assert.deepEqual([view.result.text, view.unavailable], ["**Two** findings.", "Conversation not available"]);
+  }, [asking(), { ...CHILD, id, status: "stopped", resultPath, lastRun: { since: 500, until: 800 }, ended: { how: "finished", at: 800 } }]);
+});
+
 test("a child without a bridge shows its card and says the conversation is not available", async () => {
   await withServer(async (h) => {
     h.identifyFail = new Error("Session interaction unavailable");
@@ -674,17 +796,122 @@ test("resume restarts only a stopped or failed session the page displayed", asyn
   });
 });
 
-test("a new session starts only in an offered repository", async () => {
+const START = { submissionId: "7c9e6679-7425-40de-944b-e07fc1f90ae7", cwds: ["/tmp/repo-a"], group: "ui" };
+
+test("the form's options name each favorite's directories, and never its instructions", async () => {
   await withServer(async (h) => {
-    assert.deepEqual(await (await fetch(`${h.base}/api/new`)).json(), { repos: ["/tmp/repo-a", "/tmp/repo-b"], groups: ["default", "ui"] });
-    assert.equal((await h.post("/api/sessions", { cwd: "/etc", group: "x" })).status, 400);
-    assert.equal((await h.post("/api/sessions", { cwd: "/tmp/repo-a", group: "  " })).status, 400);
-    assert.equal((await h.post("/api/sessions", { cwd: "/tmp/repo-a", group: "g".repeat(121) })).status, 400);
-    assert.equal((await h.post("/api/sessions", { cwd: "/tmp/repo-a", group: "ui" }, { Origin: "https://evil.example.com" })).status, 403);
+    assert.deepEqual(await (await fetch(`${h.base}/api/new`)).json(), {
+      repos: ["/tmp/repo-a", "/tmp/repo-b"], groups: ["default", "ui"], worktree: false, missing: ["/tmp/gone"], instanceId: "instance-1",
+      favorites: [{ id: "f1", name: "hub", cwds: ["/tmp/repo-b", "/tmp/fav-only"], instructions: true }, { id: "f2", name: "old", cwds: ["/tmp/repo-a", "/tmp/gone"] }],
+    });
+  });
+});
+
+test("a new session starts in full folder paths, each once", async () => {
+  await withServer(async (h) => {
+    for (const [body, error] of [
+      [{ cwds: [] }, /Choose a repository/],
+      [{ cwds: "/tmp/repo-a" }, /Choose a repository/],
+      [{ cwds: ["repo-a"] }, /Not a full folder path/],
+      [{ cwds: ["/tmp/repo-a", "~/b"] }, /Not a full folder path/],
+      [{ cwds: ["/tmp/a\0b"] }, /Not a full folder path/],
+      [{ cwds: [7] }, /Not a full folder path/],
+      [{ cwds: ["/tmp/repo-a", "/tmp/x/../repo-a/"] }, /listed twice/],
+      [{ favorite: "nope" }, /favorite no longer exists/],
+      [{ group: "  " }, /Group/], [{ group: "g".repeat(121) }, /Group/],
+      [{ branch: " " }, /branch/], [{ branch: 4 }, /branch/], [{ branch: "a\nb" }, /branch/],
+      [{ submissionId: undefined }, /Invalid start/],
+    ] as const) {
+      const refused = await h.post("/api/sessions", { ...START, ...body });
+      assert.ok([400, 409].includes(refused.status), JSON.stringify(body));
+      assert.match((await refused.json() as any).error, error);
+    }
+    assert.equal((await h.post("/api/sessions", START, { Origin: "https://evil.example.com" })).status, 403);
     assert.deepEqual(h.calls, []);
-    const created = await h.post("/api/sessions", { cwd: "/tmp/repo-a", group: " ui " });
-    assert.deepEqual(await created.json(), { status: "accepted", id: "new-id" });
-    assert.deepEqual(h.calls, ["create:/tmp/repo-a:ui"]);
+    // A refused start leaves its id free, so the corrected form can use it.
+    const created = await h.post("/api/sessions", { ...START, group: " ui " });
+    assert.deepEqual(await created.json(), { status: "accepted", id: "new-1" });
+    // A folder the form did not list is as good as one it did, in its resolved spelling.
+    await h.post("/api/sessions", { ...START, submissionId: START.submissionId.replace(/^7/u, "8"), cwds: ["/elsewhere/x/../y/"] });
+    assert.deepEqual(h.calls, ['create:{"cwd":"/tmp/repo-a","group":"ui"}', 'create:{"cwd":"/elsewhere/y","group":"ui"}']);
+  });
+});
+
+test("folders are listed only for the page itself, by a path in the body", async () => {
+  await withServer(async (h) => {
+    assert.equal((await h.post("/api/folders", { path: "/tmp" }, { Origin: "https://evil.example.com" })).status, 403);
+    assert.equal((await h.post("/api/folders", { path: "/tmp" }, { "Content-Type": "text/plain" })).status, 403);
+    assert.equal((await fetch(`${h.base}/api/folders`)).status, 404);
+    for (const path of [4, "/".repeat(5000)]) assert.equal((await h.post("/api/folders", { path })).status, 400);
+    assert.deepEqual(h.calls, []);
+    assert.equal((await (await h.post("/api/folders", {})).json() as any).name, "tmp");
+    await h.post("/api/folders", { path: "~/x" });
+    assert.deepEqual(h.calls, ["folders:undefined", "folders:~/x"]);
+    h.fail = new FolderError("No permission to read: ~/x");
+    const refused = await h.post("/api/folders", { path: "~/x" });
+    assert.deepEqual([refused.status, await refused.json()], [409, { error: "No permission to read: ~/x" }]);
+  });
+});
+
+test("a favorite gives a start its stored instructions, only while several directories are chosen", async () => {
+  await withServer(async (h) => {
+    const start = async (n: number, body: object) => {
+      assert.equal((await h.post("/api/sessions", { ...START, submissionId: START.submissionId.replace(/^7/u, String(n)), favorite: "f1", ...body })).status, 200);
+      return JSON.parse(h.calls.at(-1)!.slice("create:".length));
+    };
+    assert.deepEqual(await start(1, { cwds: ["/tmp/repo-b", "/tmp/fav-only"], branch: " topic ", workspaceInstructions: "injected" }),
+      { cwd: "/tmp/repo-b", group: "ui", additionalCwds: ["/tmp/fav-only"], workspaceInstructions: "SECRET", worktree: { branch: "topic" } });
+    // The directories shown win over the favorite's own; its instructions stay after an edit.
+    assert.deepEqual(await start(2, { cwds: ["/tmp/repo-b", "/tmp/repo-a"] }), { cwd: "/tmp/repo-b", group: "ui", additionalCwds: ["/tmp/repo-a"], workspaceInstructions: "SECRET" });
+    assert.deepEqual(await start(3, { cwds: ["/tmp/repo-b"] }), { cwd: "/tmp/repo-b", group: "ui" });
+  });
+});
+
+test("a repeated submission joins its start, running or done, and never makes a second session", async () => {
+  await withServer(async (h) => {
+    let release!: () => void;
+    h.starting = new Promise((done) => { release = done; });
+    const both = [h.post("/api/sessions", START), h.post("/api/sessions", START)];
+    while (!h.calls.length) await new Promise((done) => setTimeout(done, 5));
+    const changed = await h.post("/api/sessions", { ...START, group: "other" });
+    assert.equal(changed.status, 409);
+    assert.match((await changed.json() as any).error, /already sent with other choices/);
+    release();
+    for (const answer of await Promise.all(both)) assert.deepEqual(await answer.json(), { status: "accepted", id: "new-1" });
+    assert.deepEqual(await (await h.post("/api/sessions", START)).json(), { status: "accepted", id: "new-1" });
+    assert.equal(h.calls.length, 1);
+
+    // A retry of a start another server process took is refused: this one cannot know what became of it.
+    const fresh = { ...START, submissionId: START.submissionId.replace(/^7/u, "8") };
+    const restarted = await h.post("/api/sessions", { ...fresh, retryOf: "instance-0" });
+    assert.equal(restarted.status, 409);
+    assert.match((await restarted.json() as any).error, /Hub restarted/);
+    assert.equal(h.calls.length, 1);
+    // One that never arrived starts now.
+    assert.equal((await h.post("/api/sessions", { ...fresh, retryOf: "instance-1" })).status, 200);
+    assert.equal(h.calls.length, 2);
+  });
+});
+
+test("a refused start is certain, whatever its text says", async () => {
+  await withServer(async (h) => {
+    h.fail = new Error("Branch already exists in /tmp/repo-a: fix-timeout");
+    const refused = await h.post("/api/sessions", { ...START, branch: "fix-timeout" });
+    assert.equal(refused.status, 409);
+    assert.deepEqual(await refused.json(), { status: "rejected", error: "Branch already exists in /tmp/repo-a: fix-timeout" });
+  });
+});
+
+test("saving a favorite takes full folder paths, each once, and copies the instructions of the one it came from", async () => {
+  await withServer(async (h) => {
+    for (const body of [{ cwds: ["repo-a"] }, { cwds: ["/tmp/repo-a", "~/b"] }, { cwds: ["/tmp/repo-a", "/tmp/repo-a"] }, { cwds: [] }, { name: " " }, { favorite: "nope" }]) {
+      const refused = await h.post("/api/favorites", { name: "mine", cwds: ["/tmp/repo-a"], ...body });
+      assert.ok([400, 409].includes(refused.status), JSON.stringify(body));
+    }
+    assert.deepEqual(h.calls, []);
+    const saved = await h.post("/api/favorites", { name: " mine ", cwds: ["/tmp/repo-b", "/tmp/repo-a"], favorite: "f1" });
+    assert.deepEqual(await saved.json(), { status: "accepted", favorite: { id: "f3", name: "mine", cwds: ["/tmp/repo-b", "/tmp/repo-a"], instructions: true } });
+    assert.deepEqual(h.calls, ["favorite:mine:/tmp/repo-b,/tmp/repo-a:SECRET"]);
   });
 });
 
@@ -859,11 +1086,42 @@ test("diff reads only the bound working file against HEAD, without a bridge, mut
   });
 });
 
+test("changes lists the session's own repositories and opens a file by its token only", async () => {
+  await withServer(async (h) => {
+    const cwd = h.staticDir;
+    const git = (...args: string[]) => execFileSync("git", args, { cwd, env: { PATH: process.env.PATH, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" } });
+    git("init", "-q");
+    await writeFile(join(cwd, "models.py"), "old\n");
+    git("add", ".");
+    git("-c", "user.name=Hub", "-c", "user.email=hub@example.test", "commit", "-qm", "baseline");
+    await writeFile(join(cwd, "models.py"), "new\n");
+    // A stopped session with no conversation: only its folder is needed.
+    h.sessions = [asking({ cwd, status: "stopped", interaction: undefined, piSessionId: undefined, context: undefined }), asking({ id: "kid", kind: "subagent", parentId: "ask", cwd })];
+    const path = "/api/sessions/ask/changes";
+    const listed = await h.post(path, {});
+    assert.equal(listed.status, 200);
+    assert.equal(listed.headers.get("cache-control"), "no-store");
+    const { repos } = await listed.json() as any;
+    assert.deepEqual(repos.map((repo: any) => repo.files.map((file: any) => [file.status, file.path, file.added, file.removed])), [[["M", "models.py", 1, 1]]]);
+    // The answer names no folder of this machine.
+    assert.doesNotMatch(JSON.stringify(repos), new RegExp(cwd));
+    const { token } = repos[0].files[0];
+    assert.match((await (await h.post(path, { token })).json() as any).patch, /-old\n\+new/u);
+    for (const [body, status] of [[{ token: "models.py" }, 409], [{ token: "../models.py" }, 409], [{ path: "models.py" }, 400], [{ token, path: "x" }, 400], [{ token: 1 }, 400], [{ token: "x".repeat(65) }, 400]] as const) {
+      assert.equal((await h.post(path, body)).status, status, JSON.stringify(body));
+    }
+    assert.equal((await h.post(path, {}, { Origin: "https://other.test" })).status, 403);
+    assert.equal((await fetch(h.base + path)).status, 404);
+    assert.equal((await h.post("/api/sessions/kid/changes", {})).status, 404);
+    assert.deepEqual(h.calls, []);
+  });
+});
+
 test("the commands route lists only the web's actions, in the table's order, with catalog labels", async () => {
   await withServer(async (h) => {
     h.state = IDLE;
     const { actions } = await actionsOf(h);
-    assert.deepEqual(actions.map((action) => action.name), ["send", "next-skill", "shortcut", "rename", "move-group", "restart", "fork", "fork-compact", "mark-read", "later", "wake", "archive", "backlog", "restore", "web:compact", "web:reload", "delete"]);
+    assert.deepEqual(actions.map((action) => action.name), ["send", "next-skill", "changes", "shortcut", "rename", "move-group", "restart", "fork", "fork-compact", "mark-read", "later", "wake", "archive", "backlog", "restore", "web:compact", "web:reload", "delete"]);
     const by = (name: string) => actions.find((action) => action.name === name);
     assert.deepEqual(by("send"), { name: "send", label: "Reply", hint: "send, steer now, or queue for later from this card", key: "p", enabled: true });
     assert.deepEqual(by("next-skill"), { name: "next-skill", label: "Next: /review", hint: by("next-skill").hint, key: ">", enabled: true, skill: "review" });
@@ -1585,4 +1843,35 @@ test("a bound detail read is checked again after the bridge answers, with curren
     assert.equal((await read([{ ...fork, piSessionId: "pi-2" }, source])).status, 409);
     for (const after of [[fork], [fork, { ...source, piSessionId: "pi-new" }]]) assert.equal(await original(after), undefined);
   }, [fork, source]);
+});
+
+test("live text passes to the page with the conversation, also an unchanged one, and as the preview's message", async () => {
+  await withServer(async (h) => {
+    const deps = h as unknown as { unchanged?: boolean; live?: LiveText };
+    deps.live = { at: 7, text: "So far", truncated: true };
+    const get = async (query = "") => (await (await fetch(`${h.base}/api/sessions/ask${query}`)).json() as any);
+    assert.deepEqual((await get()).conversation.live, { at: 7, text: "So far", truncated: true });
+    deps.unchanged = true;
+    assert.deepEqual((await get("?since=b%3Ar")).conversation, { branchId: "b", revision: "r", unchanged: true, live: { at: 7, text: "So far", truncated: true } });
+    h.items = [{ id: "a1", role: "assistant", text: "Done", started: 7 }];
+    assert.deepEqual((await get()).conversation.items, h.items);
+    h.state = { ...STATE, lastMessage: "So far", writing: true };
+    const preview = await get("?conversation=0");
+    assert.deepEqual([preview.interaction.lastMessage, preview.interaction.writing], ["So far", true]);
+    assert.equal("writing" in (await get()).interaction, false);
+  });
+});
+
+test("a long conversation read is compressed for a browser that takes it, and plain for one that does not", async () => {
+  await withServer(async (h) => {
+    const text = "Words the agent wrote so far. ".repeat(2_000);
+    (h as unknown as { live?: LiveText }).live = { at: 7, text };
+    const zipped = await rawGet(h.base, "/api/sessions/ask", { "Accept-Encoding": "gzip" });
+    assert.equal(zipped.headers["content-encoding"], "gzip");
+    assert.ok(zipped.body.length < text.length / 4);
+    assert.equal(JSON.parse(gunzipSync(zipped.body).toString()).conversation.live.text, text);
+    const plain = await rawGet(h.base, "/api/sessions/ask", {});
+    assert.equal(plain.headers["content-encoding"], undefined);
+    assert.equal(JSON.parse(plain.body.toString()).conversation.live.text, text);
+  });
 });

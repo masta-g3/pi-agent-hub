@@ -86,7 +86,7 @@ function linkTarget(text, open) {
   return href ? { href, end: index + 1 } : undefined;
 }
 
-export function parseInline(text) {
+export function parseInline(text, left) {
   const out = [];
   const delimiters = [];                       // open emphasis runs: { char, count, index }
   const open = { "*": 0, _: 0, "~": 0 };       // how many of each are on the stack
@@ -216,7 +216,34 @@ export function parseInline(text) {
     } else index += 1;
   }
   flush(index);
+  left?.push(...delimiters.map(({ char, count }) => char.repeat(count)));
   return mergeText(out);
+}
+
+/** Whether the text ends inside a code fence, also one in a list or a quote. */
+function inFence(text) {
+  let open;
+  for (const line of text.split("\n")) {
+    const [, run, rest] = /^[\s>]*(?:(?:[-*+]|\d+[.)])\s+)*(`{3,}|~{3,})(.*)$/u.exec(line) ?? [];
+    if (!run) continue;
+    if (!open) { if (run[0] === "~" || !rest.includes("`")) open = run; }
+    else if (run[0] === open[0] && run.length >= open.length && !rest.trim()) open = undefined;
+  }
+  return Boolean(open);
+}
+
+/**
+ * Text that is still being written: emphasis its last line leaves open is closed there, and marks at its very end wait
+ * for the words after them, so a reader never sees the raw marks. Code and table rows are left as they are.
+ */
+export function closeOpenMarks(text) {
+  const start = text.lastIndexOf("\n") + 1;
+  const last = text.slice(start);
+  if (/^\s*\|/u.test(last) || (last.match(/`/gu)?.length ?? 0) % 2 || inFence(text)) return text;
+  const line = last.replace(/[*_~]+$/u, "");
+  const left = [];
+  parseInline(line, left);
+  return text.slice(0, start) + (left.length ? line.trimEnd() + left.reverse().join("") : line);
 }
 
 // ---- blocks ----
@@ -366,7 +393,7 @@ function parseBlocks(lines, depth) {
         const cells = splitRow(lines[index]);
         rows.push(table.align.map((_, column) => parseInline(cells[column] ?? "")));
       }
-      blocks.push({ type: "table", head: table.head.map(parseInline), align: table.align, rows });
+      blocks.push({ type: "table", head: table.head.map((cell) => parseInline(cell)), align: table.align, rows });
       continue;
     }
 
@@ -433,6 +460,30 @@ function inlineNodes(inline, h) {
   });
 }
 
+/**
+ * A unified diff's text in spans of added and removed lines; the text itself is unchanged, signs included. File
+ * headers stay plain. `hunk`: the text is already the inside of a hunk, so a removed `-- x` line is never a header.
+ */
+export function diffNodes(text, h, hunk = false) {
+  const lines = text.split(/(?<=\n)/u);
+  const marked = !hunk && lines.some((line) => line.startsWith("@@"));
+  let inside = !marked;
+  const nodes = [];
+  let run = "", kind;
+  const flush = () => { if (run) nodes.push(kind ? h("span", { class: `diff-${kind}` }, run) : run); run = ""; };
+  lines.forEach((line, index) => {
+    if (marked && line.startsWith("diff ")) inside = false;
+    // `---` then `+++`, and before a hunk when the text has any: the names of the file.
+    const names = (at) => !hunk && lines[at]?.startsWith("--- ") && lines[at + 1]?.startsWith("+++ ") && (!marked || lines[at + 2]?.startsWith("@@"));
+    const next = !inside || names(index) || names(index - 1) ? undefined : line.startsWith("+") ? "add" : line.startsWith("-") ? "del" : undefined;
+    if (line.startsWith("@@")) inside = true;
+    if (next !== kind) { flush(); kind = next; }
+    run += line;
+  });
+  flush();
+  return nodes;
+}
+
 function blockNodes(blocks, h) {
   return blocks.map((block) => {
     if (block.type === "heading") return h(`h${block.level}`, {}, inlineNodes(block.inline, h));
@@ -443,7 +494,7 @@ function blockNodes(blocks, h) {
       // The language stays on the block, so a highlighter can be added without changing the parser.
       return h("div", { class: "md-code", "data-lang": block.lang || undefined },
         block.lang && h("div", { class: "md-lang" }, block.lang),
-        h("pre", {}, h("code", {}, block.text)));
+        h("pre", {}, h("code", {}, /^(?:diff|patch)$/iu.test(block.lang ?? "") ? diffNodes(block.text, h) : block.text)));
     }
     if (block.type === "list") {
       return h(block.ordered ? "ol" : "ul", { start: block.ordered && block.start !== 1 ? block.start : undefined }, block.items.map((item) => h("li", {},

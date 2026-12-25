@@ -1,5 +1,6 @@
 import type { InteractionTarget, SessionInteractionState, AnswerInput, MessageDelivery } from "../core/session-interaction.js";
-import type { ConversationRead } from "../core/conversation.js";
+import type { ConversationRead, ToolDetail } from "../core/conversation.js";
+import type { HelperResult } from "../app/helper-result.js";
 import type { SessionsController, SyncPiNameResult } from "../app/controller.js";
 import type { CloseSidePaneResult, FocusSidePaneResult, FollowSidePaneResult, ResizeSidePaneResult, SidePaneResult, SidePaneSlot, SpatialDirection } from "../app/side-pane.js";
 import type { DashboardShortcut } from "../core/dashboard-shortcuts.js";
@@ -98,10 +99,24 @@ export interface FollowPreferenceActions {
 export interface SessionsViewActions {
   interactionTarget?: (session: import("../core/types.js").RuntimeSession) => InteractionTarget | undefined;
   readHandoffDiff?: (session: import("../core/types.js").RuntimeSession, token: string) => Promise<string>;
+  /** Changed files of a session's own repositories, read from Git on request. */
+  changedFiles?: {
+    list(session: import("../core/types.js").RuntimeSession): Promise<import("../app/changed-files.js").ChangedRepo[]>;
+    read(session: import("../core/types.js").RuntimeSession, token: string): Promise<import("../app/changed-files.js").ChangedFileDiff>;
+  };
   openHandoffSite?: "link" | ((address: string) => Promise<void>);
   loadInteractionState?: (target: InteractionTarget) => Promise<SessionInteractionState>;
   /** With `since`, the answer may be unchanged instead of a page. */
-  loadConversation?: (target: InteractionTarget, options?: { before?: string; branchId?: string } | { since: string }) => Promise<ConversationRead>;
+  loadConversation?: (target: InteractionTarget, options?: { before?: string; branchId?: string; tools?: true } | { since: string; tools?: true }) => Promise<ConversationRead>;
+  /** One tool call of the conversation shown, with its output, read only when the user opens it. */
+  loadTool?: (target: InteractionTarget, branchId: string, call: string) => Promise<ToolDetail>;
+  /** A subagent's own read-only sources; never a target for a write. */
+  helper?: {
+    identify(managedId: string): Promise<import("../core/session-interaction.js").InteractionIdentity>;
+    /** The last answer it saved; `held` when that has not changed. */
+    answer(session: import("../core/types.js").RuntimeSession, held?: HelperResult): Promise<HelperResult | undefined>;
+    keepTask(managedId: string, task: string): void;
+  };
   submitAnswer?: (target: InteractionTarget, toolCallId: string, answers: AnswerInput[]) => Promise<void>;
   requestRender?: () => void;
   /** Bookkeeping runs only after delivery is confirmed; it cannot change the receipt. */
@@ -169,7 +184,8 @@ export interface SessionsViewActions {
   themeSettings?: () => ThemeDialogInput | Promise<ThemeDialogInput>;
   previewDashboardTheme?: (setting: string) => void;
   cancelDashboardTheme?: (setting: string) => void;
-  applyDashboardTheme?: (setting: string, syncPi: boolean) => void | Promise<void>;
+  /** A string is a note on a theme that was saved. */
+  applyDashboardTheme?: (setting: string, syncPi: boolean) => string | void | Promise<string | void>;
   sendMessage?: (target: InteractionTarget, message: string, delivery: MessageDelivery) => unknown;
   /** Interrupts the exact session's running turn; Pi and tmux stay up. */
   stopTurn?: (target: InteractionTarget) => unknown;

@@ -72,6 +72,11 @@ function assertExpectedSession(registry: SessionsRegistry, id: string, expected:
   if (idle && current.status === "starting") throw new SessionTargetChanged(SESSION_STARTING);
 }
 
+/** The repositories a new session came from, for the history: never the worktrees Hub made for it. */
+export function sourceCwds(input: SessionInput, created: ManagedSession): string[] {
+  return input.worktree ? [resolve(input.cwd), ...(input.additionalCwds ?? [])] : [created.cwd, ...(created.additionalCwds ?? [])];
+}
+
 const FORK_COMPACT_TIMEOUT_MS = 15_000;
 const FORK_COMPACT_POLL_MS = 50;
 
@@ -113,8 +118,7 @@ async function addManagedSessionImpl(input: SessionInput): Promise<ManagedSessio
     throw error;
   }
   try {
-    const historyCwds = input.worktree ? [originalCwd, ...originalAdditionalCwds] : [record.cwd, ...(record.additionalCwds ?? [])];
-    await recordRepoUsage(historyCwds);
+    await recordRepoUsage(sourceCwds(input, record));
   } catch {
     // Repo history is a convenience cache; session creation already succeeded.
   }
