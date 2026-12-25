@@ -394,7 +394,7 @@ tailscale serve --bg 4747     # prints https://<machine>.<tailnet>.ts.net
 tailscale serve reset         # stop sharing
 ```
 
-Anyone who can open the page can make your agents act, change their model, resume them, archive or backlog them, see the folder names on this computer, and start new sessions in any of its folders, also in new worktrees, so do not publish it with Tailscale Funnel or a public tunnel. The server refuses requests whose `Host` is not a loopback name or a `.ts.net` name, and writes that do not come from the page's own origin.
+Anyone who can open the page can read your conversations, with the pictures you sent in them, and can make your agents act, change their model, resume them, archive or backlog them, see the folder names on this computer, and start new sessions in any of its folders, also in new worktrees, so do not publish it with Tailscale Funnel or a public tunnel. The server refuses requests whose `Host` is not a loopback name or a `.ts.net` name, and writes that do not come from the page's own origin.
 
 To get notifications on an iPhone, open the `https://…ts.net` address in Safari, choose **Share → Add to Home Screen**, open Hub from the Home Screen, then tap the bell and choose **All requests** or **Questions and blockers**. iOS offers notifications only to Home Screen web apps. Other browsers can subscribe from a normal tab.
 

@@ -2,7 +2,7 @@ import { createConnection } from "node:net";
 import { isAbsolute, join } from "node:path";
 import { isObject } from "./atomic-json.js";
 import { sessionsStateDir } from "./paths.js";
-import { CONVERSATION_ROLES, conversationToken, validForkText, TOOL_LINES_MAX, type ConversationRead } from "./conversation.js";
+import { CONVERSATION_ROLES, conversationToken, validForkText, PICTURE_BYTES_MAX, TOOL_LINES_MAX, type ConversationRead, type Picture } from "./conversation.js";
 import { ACTION_DETAIL_MAX, ACTION_TOOL_MAX } from "./tool-action.js";
 import { PROMPT_LABEL_CHARS } from "./prompt.js";
 import { CAPTION_BYTES_MAX, IMAGE_BYTES_MAX, IMAGE_COUNT_MAX, IMAGE_MIME_TYPES, IMAGE_PIXELS_MAX, IMAGE_TOTAL_BYTES_MAX, IMAGE_REPLY_TYPE, imageDimensions, type ImageMimeType } from "./image-header.js";
@@ -133,6 +133,8 @@ export type InteractionRequest = InteractionTarget & { version: 1; id: string } 
    * for tool lines (name and one short argument); an extension that predates it ignores it and answers notes only.
    */
   { kind: "state" } | { kind: "read"; before?: string; branchId?: string; limit?: number; since?: string; tools?: true }
+  /** One picture of a user message on the live branch; only its answer may use the image frame. */
+  | { kind: "picture"; entryId: string; index: number }
   | ({ kind: "check-fork" } & ForkSelection)
   | ({ kind: "prepare-fork"; submissionId: string; childId: string } & ForkSelection)
   | { kind: "publish-fork"; handle: string }
@@ -152,7 +154,7 @@ export type InteractionRequest = InteractionTarget & { version: 1; id: string } 
    */
   | { version: 1; id: string; managedId: string; kind: "identify" };
 export interface InteractionIdentity { piSessionId: string; instanceId: string }
-export type InteractionResult = { delivery: ForkDelivery } | ForkPreparation | SessionInteractionState | ConversationRead | SessionModels | InteractionIdentity | { accepted: true };
+export type InteractionResult = { delivery: ForkDelivery } | ForkPreparation | SessionInteractionState | ConversationRead | Picture | SessionModels | InteractionIdentity | { accepted: true };
 export type InteractionResponse = Partial<InteractionTarget> & { managedId: string; version: 1; id: string } & ({ ok: true; result: InteractionResult } | { ok: false; error: string });
 const identifier = (value: unknown): value is string => typeof value === "string" && /^[a-zA-Z0-9_-]{1,128}$/.test(value);
 /**
@@ -175,7 +177,10 @@ export function interactionSocketPath(managedId: string, env: NodeJS.ProcessEnv 
 }
 /** Requests that change the session: sent once, and a lost response is reported as unconfirmed. */
 export const isWriteRequest = (request: InteractionRequest): boolean => !READ_KINDS.has(request.kind);
-const READ_KINDS = new Set<InteractionRequest["kind"]>(["state", "read", "models", "identify", "check-fork"]);
+const READ_KINDS = new Set<InteractionRequest["kind"]>(["state", "read", "picture", "models", "identify", "check-fork"]);
+/** The largest answer to a request: a picture's alone may pass the ordinary cap. */
+export const responseCap = (request: InteractionRequest): number => request.kind === "picture" ? IMAGE_FRAME_CAP : INTERACTION_BYTE_CAP;
+export const validPictureRef = (entryId: unknown, index: unknown): boolean => identifier(entryId) && Number.isInteger(index) && Number(index) >= 0;
 const digest = (value: unknown) => typeof value === "string" && /^[0-9a-f]{64}$/.test(value);
 export const validForkSelection = (value: Partial<ForkSelection>) => identifier(value.branchId) && identifier(value.entryId) && digest(value.forkToken);
 export function sameInteractionTarget(a?: Partial<InteractionTarget>, b?: Partial<InteractionTarget>): boolean {
@@ -187,6 +192,7 @@ export function parseInteractionRequest(value: unknown): InteractionRequest | un
   if (!identifier(value.piSessionId) || !identifier(value.instanceId)) return;
   const text = (v: unknown) => typeof v === "string";
   if (value.kind === "state" || value.kind === "stop" || value.kind === "models"
+    || value.kind === "picture" && validPictureRef(value.entryId, value.index)
     || value.kind === "check-fork" && validForkSelection(value)
     || value.kind === "prepare-fork" && validForkSelection(value) && isForkUuid(value.submissionId) && isForkUuid(value.childId)
     || value.kind === "publish-fork" && isForkUuid(value.handle)
@@ -225,7 +231,8 @@ export function requestSessionInteraction(request: InteractionRequest, env: Node
   if (Buffer.byteLength(frame) > (images ? IMAGE_FRAME_CAP : INTERACTION_BYTE_CAP)) return Promise.reject(new Error("Interaction request too large"));
   return new Promise((resolve, reject) => {
     const socket = createConnection(path);
-    let buffer = Buffer.alloc(0);
+    const chunks: Buffer[] = [];
+    let size = 0;
     let settled = false;
     const write = isWriteRequest(request);
     let dispatched = false;
@@ -240,12 +247,13 @@ export function requestSessionInteraction(request: InteractionRequest, env: Node
     socket.on("error", () => finish(new Error(write ? DELIVERY_UNCONFIRMED : "Session interaction unavailable")));
     socket.on("close", () => finish(new Error(write ? DELIVERY_UNCONFIRMED : "Session interaction closed")));
     socket.on("data", (chunk: Buffer) => {
-      if (buffer.length + chunk.length > INTERACTION_BYTE_CAP) return finish(new Error("Interaction response too large"));
-      buffer = Buffer.concat([buffer, chunk]);
-      const newline = buffer.indexOf(10);
+      const newline = chunk.indexOf(10);
+      size += chunk.length;
+      if (size > responseCap(request)) return finish(new Error("Interaction response too large"));
+      chunks.push(newline < 0 ? chunk : chunk.subarray(0, newline));
       if (newline < 0) return;
       try {
-        const response: unknown = JSON.parse(buffer.subarray(0, newline).toString("utf8"));
+        const response: unknown = JSON.parse(Buffer.concat(chunks).toString("utf8"));
         if (!isObject(response) || response.version !== 1 || response.id !== request.id || (request.kind === "identify" ? response.managedId !== request.managedId : !sameInteractionTarget(response as Partial<InteractionTarget>, request))) throw new Error("Session interaction identity mismatch");
         if (response.ok === false && typeof response.error === "string") return finish(new Error(response.error.slice(0, 500)));
         if (response.ok !== true || !validResult(request, response.result)) throw new Error("Invalid interaction response");
@@ -265,6 +273,15 @@ function isToolLine(value: unknown): boolean {
   return isObject(value) && typeof value.tool === "string" && Boolean(value.tool) && [...value.tool].length <= ACTION_TOOL_MAX
     && (value.detail === undefined || typeof value.detail === "string" && [...value.detail].length <= ACTION_DETAIL_MAX);
 }
+
+const optionalText = (value: unknown) => value === undefined || typeof value === "string";
+const optionalTrue = (value: unknown) => value === undefined || value === true;
+const isExchange = (value: unknown): boolean => isObject(value) && optionalText(value.note) && optionalTrue(value.cancelled)
+  && Array.isArray(value.questions) && value.questions.length >= 1 && value.questions.length <= 4
+  && value.questions.every((q: unknown) => isObject(q) && typeof q.question === "string" && optionalText(q.typed) && optionalText(q.note) && optionalTrue(q.unanswered)
+    && Array.isArray(q.options) && q.options.length <= 4 && q.options.every((o: unknown) => isObject(o) && typeof o.label === "string" && optionalText(o.description) && optionalTrue(o.chosen) && optionalTrue(o.recommended)));
+const isPictureRef = (value: unknown): boolean => isObject(value) && validPictureRef("entry", value.index) && Number.isFinite(value.bytes)
+  && (value.type === undefined || (IMAGE_MIME_TYPES as readonly unknown[]).includes(value.type) && Number(value.width) > 0 && Number(value.height) > 0);
 
 function validResult(request: InteractionRequest, value: unknown): value is InteractionResult {
   if (!isObject(value)) return false;
@@ -290,7 +307,11 @@ function validResult(request: InteractionRequest, value: unknown): value is Inte
       // Tool lines only answer a read that asked for them.
       && (request.tools === true || item.tools === undefined && item.moreTools === undefined)
       && (item.tools === undefined || Array.isArray(item.tools) && item.tools.length <= TOOL_LINES_MAX && item.tools.every(isToolLine))
-      && (item.moreTools === undefined || Number.isInteger(item.moreTools) && Number(item.moreTools) > 0));
+      && (item.moreTools === undefined || Number.isInteger(item.moreTools) && Number(item.moreTools) > 0)
+      && (item.exchange === undefined || item.role === "answer" && typeof item.toolCallId === "string" && isExchange(item.exchange))
+      && (item.pictures === undefined || item.role === "user" && Array.isArray(item.pictures) && item.pictures.length <= IMAGE_COUNT_MAX && item.pictures.every(isPictureRef))
+      && (item.morePictures === undefined || Number.isInteger(item.morePictures) && Number(item.morePictures) > 0));
+  if (kind === "picture") return (IMAGE_MIME_TYPES as readonly unknown[]).includes(value.type) && typeof value.data === "string" && Buffer.byteLength(value.data, "base64") <= PICTURE_BYTES_MAX;
   if (kind === "models") return (value.current === undefined || isObject(value.current) && modelId(value.current.provider) && modelId(value.current.id))
     && (value.thinking === undefined || typeof value.thinking === "string") && Array.isArray(value.models) && value.models.length <= MODEL_LIST_MAX
     && value.models.every((entry) => isObject(entry) && modelId(entry.provider) && modelId(entry.id) && (entry.name === undefined || typeof entry.name === "string" && [...entry.name].length <= MODEL_NAME_CHARS)

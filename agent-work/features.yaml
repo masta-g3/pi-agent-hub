@@ -3426,7 +3426,7 @@
   plan_file: agent-work/history/20261224_web-next-002_web_session_form.md
   completed_at: '2026-12-24'
 - id: web-next-003
-  status: pending
+  status: done
   title: Richer conversation
   subtitle: Questions, pictures and long answers
   description: The chat shows each question with your answer in one block, shows the
@@ -3435,7 +3435,8 @@
   created_at: '2026-12-24'
   references:
   - agent-work/plans/web-next-000.md
-  plan_file: agent-work/plans/web-next-003.md
+  plan_file: agent-work/history/20261224_web-next-003_richer_conversation.md
+  completed_at: '2026-12-24'
 - id: web-next-004
   status: pending
   title: Finished helpers

@@ -12,8 +12,8 @@ import { interactionTarget } from "../app/session-interaction.js";
 import { SESSION_CHANGED, type HistoricalForkInput, type HistoricalForkResult, type SessionInput } from "../app/session-lifecycle.js";
 import { isObject } from "../core/atomic-json.js";
 import { FolderError, type FolderListing } from "../core/folders.js";
-import { validForkText, type ConversationRead } from "../core/conversation.js";
-import { DELIVERY_UNCONFIRMED, FORK_VERSION_ERROR, forkPromptChanged, INTERACTION_BYTE_CAP, isForkUuid, validForkSelection, type ForkSelection, IMAGE_FRAME_CAP, IMAGE_REPLY_TYPE, IMAGES_UNAVAILABLE, imageReplyError, parseInteractionRequest, sameInteractionTarget, type AnswerInput, type InteractionIdentity, type InteractionTarget, type MessageDelivery, type ReplyImage, type SessionInteractionState, type SessionModels, type ThinkingLevelName } from "../core/session-interaction.js";
+import { validForkText, type ConversationRead, type Exchange, type Picture } from "../core/conversation.js";
+import { DELIVERY_UNCONFIRMED, FORK_VERSION_ERROR, forkPromptChanged, INTERACTION_BYTE_CAP, isForkUuid, validForkSelection, type ForkSelection, IMAGE_FRAME_CAP, IMAGE_REPLY_TYPE, IMAGES_UNAVAILABLE, imageDimensions, imageReplyError, validPictureRef, parseInteractionRequest, sameInteractionTarget, type AnswerInput, type InteractionIdentity, type InteractionTarget, type MessageDelivery, type ReplyImage, type SessionInteractionState, type SessionModels, type ThinkingLevelName } from "../core/session-interaction.js";
 import type { SessionFavorite } from "../core/session-favorites.js";
 import { nextSkill, workflowSkillSteps } from "../core/skill-reply.js";
 import type { SessionSection } from "../core/session-bucket.js";
@@ -89,6 +89,8 @@ export interface WebServerDeps {
    * newest read answers unchanged, without items, when that token still names the newest page.
    */
   loadConversation(target: InteractionTarget, options?: { before: string; branchId: string } | { since: string }): Promise<ConversationRead>;
+  /** One picture of a user message on the live branch, read when the page draws it. */
+  loadPicture?(target: InteractionTarget, entryId: string, index: number): Promise<Picture>;
   submitAnswer(target: InteractionTarget, toolCallId: string, answers: AnswerInput[]): Promise<void>;
   /** With images, Pi gets the caption and every image as one message, or nothing. */
   sendMessage(target: InteractionTarget, text: string, delivery: MessageDelivery, images?: ReplyImage[]): Promise<void>;
@@ -168,18 +170,31 @@ export interface WebServer {
 const unavailableReason = (session: RuntimeSession) => session.status === "stopped" || session.status === "error" ? "Session is not running"
   : session.status === "starting" ? "Session is starting" : "Restart this session to reply from Hub";
 
-/** Only the fields the page renders; an item an older extension sent has no time. `forks`: a parent's own page, whose prompts can be edited. */
-function conversationPage(page: ConversationRead, forks = false) {
+/** Only the fields the page renders; an item an older extension sent has no time. `own`: a parent's page, whose prompts can be edited and pictures shown; a helper's has only their count. */
+function conversationPage(page: ConversationRead, own = false) {
   if ("unchanged" in page) return { branchId: page.branchId, revision: page.revision, unchanged: true as const };
   return {
     branchId: page.branchId,
     revision: page.revision,
     ...(page.before === undefined ? {} : { before: page.before }),
-    items: page.items.map(({ id, role, text, truncated, toolCallId, at, interim, tools, moreTools, forkToken }) => ({
-      id, role, text, ...(truncated ? { truncated } : {}), ...(interim ? { interim } : {}), ...(toolCallId === undefined ? {} : { toolCallId }), ...(at === undefined ? {} : { at }), ...(forks && forkToken ? { forkToken } : {}),
+    items: page.items.map(({ id, role, text, truncated, toolCallId, at, interim, tools, moreTools, forkToken, exchange, pictures, morePictures = 0 }) => ({
+      id, role, text, ...(truncated ? { truncated } : {}), ...(interim ? { interim } : {}), ...(toolCallId === undefined ? {} : { toolCallId }), ...(at === undefined ? {} : { at }), ...(own && forkToken ? { forkToken } : {}),
+      ...(exchange ? { exchange: exchangeFields(exchange) } : {}),
+      ...(own && pictures ? { pictures: pictures.map(({ index, bytes, type, width, height }) => ({ index, bytes, ...(type ? { type, width, height } : {}) })) } : {}),
+      ...(own ? morePictures && { morePictures } : pictures && { morePictures: pictures.length + morePictures }),
       // A tool line's name and short argument only, copied field by field.
       ...(tools ? { tools: tools.map(({ tool, detail }) => ({ tool, ...(detail === undefined ? {} : { detail }) })) } : {}), ...(moreTools ? { moreTools } : {}),
     })),
+  };
+}
+
+function exchangeFields({ questions, note, cancelled }: Exchange): Exchange {
+  return {
+    questions: questions.map(({ question, options, typed, note, unanswered }) => ({
+      question, options: options.map(({ label, description, chosen, recommended }) => ({ label, ...(description ? { description } : {}), ...(chosen ? { chosen } : {}), ...(recommended ? { recommended } : {}) })),
+      ...(typed ? { typed } : {}), ...(note ? { note } : {}), ...(unanswered ? { unanswered } : {}),
+    })),
+    ...(note ? { note } : {}), ...(cancelled ? { cancelled } : {}),
   };
 }
 
@@ -445,7 +460,7 @@ export function createWebServer(deps: WebServerDeps): WebServer {
     if (!origin) throw new HttpError(403, "Host not allowed");
     const url = new URL(req.url ?? "/", origin);
     const path = url.pathname;
-    const sessionRoute = /^\/api\/sessions\/([a-zA-Z0-9_-]{1,128})(?:\/(answer|reply|read|open|conversation|site|diff|next|shortcut|stop|resume|restart|fork|fork-from-message|fork-selection|fork-check|rename|group|delete|archive|backlog|restore|later|wake|model|models))?$/u.exec(path);
+    const sessionRoute = /^\/api\/sessions\/([a-zA-Z0-9_-]{1,128})(?:\/(answer|reply|read|open|conversation|site|diff|next|shortcut|stop|resume|restart|fork|fork-from-message|fork-selection|fork-check|rename|group|delete|archive|backlog|restore|later|wake|model|models|picture))?$/u.exec(path);
     const [, sessionId, action] = sessionRoute ?? [];
 
     // A subagent's read-only view: a GET under its parent, and never a target of any write route.
@@ -548,6 +563,21 @@ export function createWebServer(deps: WebServerDeps): WebServer {
         try { return json(res, 200, await deps.loadModels(target)); }
         catch (error) { throw new HttpError(503, error instanceof Error ? error.message : "Session interaction unavailable"); }
       }
+      if (action === "picture" && deps.loadPicture) {
+        const target = boundTarget(findSession(sessionId!), Object.fromEntries(url.searchParams));
+        const entryId = url.searchParams.get("entry");
+        const index = Number(url.searchParams.get("index") || NaN);
+        if (!validPictureRef(entryId, index)) throw new HttpError(400, "Invalid picture");
+        let picture: Picture;
+        try { picture = await deps.loadPicture(target, entryId!, index); }
+        catch (error) { throw new HttpError(503, error instanceof Error ? error.message : "Session interaction unavailable"); }
+        const bytes = Buffer.from(picture.data, "base64");
+        // The type is served only when the bytes are that type.
+        if (!imageDimensions(bytes, picture.type)) throw new HttpError(503, "Picture unavailable");
+        res.writeHead(200, { ...baseHeaders, "Content-Type": picture.type, "Content-Length": bytes.length, "Cache-Control": "no-store", "Cross-Origin-Resource-Policy": "same-origin" });
+        res.end(bytes);
+        return;
+      }
       throw new HttpError(404, "Not found");
     }
 
@@ -634,7 +664,7 @@ export function createWebServer(deps: WebServerDeps): WebServer {
       let applied: SessionUndo | undefined;
       return write(res, () => undo(() => (applied = take())), { accepted: () => ({ sessionId: applied!.sessionId, label: applied!.label }), definite: true });
     }
-    if (!action || action === "conversation" || action === "models" || action === "site") throw new HttpError(404, "Not found");
+    if (!action || action === "conversation" || action === "models" || action === "site" || action === "picture") throw new HttpError(404, "Not found");
     const session = findSession(sessionId!);
     const touch = () => deps.touch(session.id);
 

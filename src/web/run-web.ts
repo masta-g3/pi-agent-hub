@@ -3,7 +3,7 @@ import { realpathSync, statSync } from "node:fs";
 import { SessionsController } from "../app/controller.js";
 import { createRegistryMutator, startRefreshLoop, type RefreshLoopHandle } from "../app/refresh-loop.js";
 import { buildNewFormContext } from "../app/run-tui.js";
-import { checkForkSelection, identifySession, interactionTarget, loadSessionConversation, loadSessionInteractionState, loadSessionModels, runSessionShortcut, sendSessionMessage, setSessionModel, stopSessionRun, submitSessionAnswer } from "../app/session-interaction.js";
+import { checkForkSelection, identifySession, interactionTarget, loadSessionConversation, loadSessionInteractionState, loadSessionModels, loadSessionPicture, runSessionShortcut, sendSessionMessage, setSessionModel, stopSessionRun, submitSessionAnswer } from "../app/session-interaction.js";
 import { deleteManagedSession } from "../app/delete-session.js";
 import { renameManagedSession } from "../app/session-commands.js";
 import { addManagedSession, createHistoricalFork, forkManagedSession, restartManagedSession, restartManagedSessionFresh, SESSION_CHANGED, SESSION_STARTING, SessionTargetChanged, sourceCwds, type ExpectedSession } from "../app/session-lifecycle.js";
@@ -66,6 +66,7 @@ export async function runWeb(options: { port?: number } = {}): Promise<void> {
     sessions: () => controller.snapshot().sessions,
     loadState: loadSessionInteractionState,
     loadConversation: (target, options) => loadSessionConversation(target, { ...options, limit: 20, tools: true }),
+    loadPicture: loadSessionPicture,
     submitAnswer: submitSessionAnswer,
     sendMessage: sendSessionMessage,
     stop: stopSessionRun,

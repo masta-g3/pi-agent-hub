@@ -29,7 +29,14 @@ export function clearTranscript(transcript: Transcript): void {
 
 const sameItem = (a: ConversationItem, b: ConversationItem) =>
   a.text === b.text && a.role === b.role && a.truncated === b.truncated && a.at === b.at && a.toolCallId === b.toolCallId && a.interim === b.interim && a.forkToken === b.forkToken
-  && a.moreTools === b.moreTools && JSON.stringify(a.tools) === JSON.stringify(b.tools);
+  && a.moreTools === b.moreTools && JSON.stringify(a.tools) === JSON.stringify(b.tools)
+  && a.morePictures === b.morePictures && JSON.stringify(a.pictures) === JSON.stringify(b.pictures) && JSON.stringify(a.exchange) === JSON.stringify(b.exchange);
+
+/** The items a screen draws: an answer that carries its questionnaire stands for the question too. */
+export function shownItems(items: readonly ConversationItem[]): ConversationItem[] {
+  const answered = new Set(items.flatMap((item) => item.exchange ? [item.toolCallId] : []));
+  return items.filter((item) => item.role !== "question" || !answered.has(item.toolCallId));
+}
 
 /**
  * Merge a page into the transcript. `older` is a page loaded with the transcript's `before` cursor.

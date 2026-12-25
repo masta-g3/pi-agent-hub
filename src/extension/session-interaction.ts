@@ -5,8 +5,8 @@ import { dirname } from "node:path";
 import { isErrno, isObject } from "../core/atomic-json.js";
 import { effectiveDashboardShortcuts } from "../core/config.js";
 import { supportsHistoricalFork, forkPublisher, type ForkSdk, type Source } from "./historical-fork.js";
-import { conversationText, conversationToken, lastAssistantText, lastPrompt, questionCallArguments, readConversation } from "../core/conversation.js";
-import { LAST_MESSAGE_CHARS, SKILL_DESCRIPTION_CHARS, SKILL_LIST_MAX, SKILL_NAME, OPTION_PREVIEW_BYTE_CAP, INTERACTION_BYTE_CAP, INTERACTION_TIMEOUT_MS, DELIVERY_UNCONFIRMED, IMAGE_FRAME_CAP, IMAGE_FRAME_PREFIX, IMAGES_UNAVAILABLE, interactionSocketPath, probeSocket, isWriteRequest, parseInteractionRequest, parsePendingQuestions, sameInteractionTarget, sessionModels, thinkingLevels, type ForkDelivery, type InteractionRequest, type InteractionResponse, type InteractionResult, type InteractionTarget, type PendingQuestion, type PiModelInfo, type SessionInteractionState, type SessionSkill, type ThinkingLevelName } from "../core/session-interaction.js";
+import { conversationPicture, conversationText, conversationToken, lastAssistantText, lastPrompt, questionCallArguments, readConversation } from "../core/conversation.js";
+import { LAST_MESSAGE_CHARS, SKILL_DESCRIPTION_CHARS, SKILL_LIST_MAX, SKILL_NAME, OPTION_PREVIEW_BYTE_CAP, INTERACTION_BYTE_CAP, INTERACTION_TIMEOUT_MS, DELIVERY_UNCONFIRMED, IMAGE_FRAME_CAP, IMAGE_FRAME_PREFIX, IMAGES_UNAVAILABLE, interactionSocketPath, probeSocket, isWriteRequest, parseInteractionRequest, parsePendingQuestions, responseCap, sameInteractionTarget, sessionModels, thinkingLevels, type ForkDelivery, type InteractionRequest, type InteractionResponse, type InteractionResult, type InteractionTarget, type PendingQuestion, type PiModelInfo, type SessionInteractionState, type SessionSkill, type ThinkingLevelName } from "../core/session-interaction.js";
 
 function boundedPreview(source: string, bytes: number): string | undefined {
   if (bytes < 2) return;
@@ -211,6 +211,12 @@ export async function startSessionInteraction(adapter: InteractionAdapter) {
       if (request.since === conversationToken(page)) return { branchId: page.branchId, revision: page.revision, unchanged: true };
       return page;
     }
+    if (request.kind === "picture") {
+      const picture = conversationPicture(adapter.getBranch(), request.entryId, request.index);
+      checkRequest();
+      if (!picture) throw new Error("Picture unavailable");
+      return picture;
+    }
     if (request.kind === "state") {
       const pending = structuredClone(pendingQuestions());
       const state: SessionInteractionState = { answerChannel: "rpiv-events", questionProtocol, pending, questionUnavailableReason: unavailableReason(), shortcutDisabledReason: disabled(pending), messageDelivery: adapter.isIdle() ? "idle" : "busy", ...(imageInput() ? { imageInput: true as const } : {}) };
@@ -365,10 +371,11 @@ export async function startSessionInteraction(adapter: InteractionAdapter) {
       if (!request || imageSlot && request.kind !== "send-images") { socket.destroy(); return; }
       const identity = { version: 1 as const, id: request.id, ...target };
       const failure = (error: string): InteractionResponse => ({ ...identity, ok: false, error });
+      const cap = responseCap(request);
       const send = (response: InteractionResponse) => {
         if (socket.destroyed) return;
         let frame = JSON.stringify(response) + "\n";
-        if (Buffer.byteLength(frame) > INTERACTION_BYTE_CAP) frame = JSON.stringify(failure("Interaction response too large")) + "\n";
+        if (Buffer.byteLength(frame) > cap) frame = JSON.stringify(failure("Interaction response too large")) + "\n";
         socket.end(frame);
       };
       if (request.kind === "identify") {
