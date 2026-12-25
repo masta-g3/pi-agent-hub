@@ -10,7 +10,7 @@ import { brotliDecompressSync, createGunzip, gunzipSync } from "node:zlib";
 import { join } from "node:path";
 import { createWebServer, expectedOrigin, type WebServerDeps } from "../src/web/server.js";
 import { buildDashboardCommands } from "../src/tui/dashboard-commands.js";
-import type { ConversationItem } from "../src/core/conversation.js";
+import type { ConversationItem, LiveText } from "../src/core/conversation.js";
 import { DELIVERY_UNCONFIRMED, type ReturnedMessages, type SessionInteractionState } from "../src/core/session-interaction.js";
 import type { ManagedSession, RuntimeSession } from "../src/core/types.js";
 import type { RegistryChange, SessionUndo } from "../src/core/session-undo.js";
@@ -69,7 +69,9 @@ async function withServer(fn: (h: Harness) => Promise<void>, sessions: RuntimeSe
       h.calls.push(`read:${target.instanceId}:${JSON.stringify(options ?? {})}`);
       if (h.fail) throw h.fail;
       if (h.items) return { branchId: "b", revision: "r", items: h.items };
-      if (options && "since" in options && (h as unknown as { unchanged?: boolean }).unchanged) return { branchId: "b", revision: "r", unchanged: true as const };
+      const { live, unchanged } = h as unknown as { live?: LiveText; unchanged?: boolean };
+      if (options && "since" in options && unchanged) return { branchId: "b", revision: "r", unchanged: true as const, ...(live ? { live } : {}) };
+      if (live) return { branchId: "b", revision: "r", items: [], live };
       return options && "before" in options
         ? { branchId: "b", revision: "r", items: [{ id: "0", role: "user", text: "Earlier" }] }
         : { branchId: "b", revision: "r", before: "1", items: [{ id: "1", role: "assistant", text: "Hello", toolCallId: "x", at: 1_700_000_000_000 }, { id: "2", role: "user", text: "Long", truncated: true },
@@ -100,6 +102,7 @@ async function withServer(fn: (h: Harness) => Promise<void>, sessions: RuntimeSe
       if (h.identifyFail) throw h.identifyFail;
       return { piSessionId: `pi-${managedId}`, instanceId: `inst-${managedId}` };
     },
+    keepHelperTask(id, task) { h.calls.push(`task:${id}`); h.sessions = h.sessions.map((row) => row.id === id ? { ...row, task } : row); },
     async setModel(target, choice) { h.calls.push(`model:${target.instanceId}:${choice.provider}/${choice.model}:${choice.thinking}`); if (h.fail) throw h.fail; },
     async resume(id, expected) { h.calls.push(`resume:${id}:${expected.piSessionId}`); if (h.fail) throw h.fail; },
     async restart(id, mode, expected) { h.calls.push(`restart:${id}:${mode}:${expected.piSessionId}`); if (h.fail) throw h.fail; },
@@ -695,6 +698,50 @@ test("a child's view is read only: its row, card and conversation, through ident
     h.sessions = [asking({ bucket: "archived" }), CHILD];
     assert.equal((await fetch(`${h.base}/api/sessions/ask/agents/kid`)).status, 404);
   }, [asking(), CHILD]);
+});
+
+test("a helper's page carries its facts, its neighbours and its whole task", async () => {
+  await withServer(async (h) => {
+    const task = "Review the address diff.\n\n- only high-impact problems";
+    h.items = [{ id: "1", role: "user", text: `<file name="/jobs/kid/task.md">\nTask: ${task}\n\nContext:\n- Parent session id: ask\n\n</file>\n` }, { id: "2", role: "assistant", text: "Working" }];
+    const read = async (id: string) => await (await fetch(`${h.base}/api/sessions/ask/agents/${id}`)).json() as any;
+    assert.deepEqual((await read("kid")).card.helper, { agent: "code-critic", task: { text: task, whole: true }, run: { since: 500 }, spend: { cost: 0.42, tokens: 61_000 },
+      place: { at: 1, of: 3, next: { id: "kid2", name: "scout" } } });
+    assert.deepEqual(h.calls, ["identify:kid", "read:inst-kid:{}", "task:kid"], "kept once, without another read");
+    // A later page has no first prompt: the bridge is asked once for the task, and one that predates it is not asked again.
+    h.items = undefined;
+    h.state = { ...STATE, task: "From the bridge" } as never;
+    assert.deepEqual((await read("kid2")).card.helper.task, { text: "From the bridge", whole: true });
+    assert.deepEqual((await read("old")).card.helper.place, { at: 3, of: 3, previous: { id: "kid2", name: "scout" } });
+  }, [asking(), { ...CHILD, agentType: "code-critic", lastRun: { since: 500 }, spend: { cost: 0.42, tokens: 61_000 } }, { ...CHILD, id: "kid2", agentName: "scout", createdAt: 2 }, { ...CHILD, id: "old", status: "stopped", ended: { how: "stopped", at: 700 } }]);
+});
+
+test("a helper that ended shows its saved answer, or says that none was saved; no write reaches it", async () => {
+  const id = "ended-1";
+  const dir = join(await mkdtemp(join(tmpdir(), "pi-agent-hub-job-")), id);
+  await mkdir(dir);
+  const resultPath = join(dir, "result.md");
+  await withServer(async (h) => {
+    const read = async (query = "") => await (await fetch(`${h.base}/api/sessions/ask/agents/${id}${query}`)).json() as any;
+    let view = await read();
+    assert.deepEqual([view.unavailable, view.result, view.session.ended], ["No answer was saved", undefined, "finished"]);
+    await writeFile(resultPath, "**Two** findings.\n");
+    view = await read();
+    const { at } = view.result;
+    assert.deepEqual(view.result, { text: "**Two** findings.", at, final: true });
+    assert.equal(view.unavailable, undefined);
+    assert.deepEqual((await read(`?saved=${at}`)).result, { at, unchanged: true, final: true }, "an answer the page holds is not sent again");
+    assert.deepEqual(h.calls, [], "its bridge is gone: nothing is asked");
+    h.sessions = h.sessions.map((row) => row.id === id ? { ...row, ended: { how: "failed", at: 900 }, error: "Out of quota" } : row);
+    view = await read();
+    assert.deepEqual([view.result.final, view.card.error], [undefined, "Out of quota"], "an earlier answer is not called final");
+    for (const action of ["reply", "delete", "archive", "resume", "stop"]) assert.equal((await h.post(`/api/sessions/${id}/${action}`, { piSessionId: "pi-kid", text: "x" })).status, 404, action);
+    // A live helper whose bridge fails shows what it saved, and still says the conversation is missing.
+    h.identifyFail = new Error("gone");
+    h.sessions = h.sessions.map((row) => row.id === id ? { ...row, status: "running", ended: undefined } : row);
+    view = await read();
+    assert.deepEqual([view.result.text, view.unavailable], ["**Two** findings.", "Conversation not available"]);
+  }, [asking(), { ...CHILD, id, status: "stopped", resultPath, lastRun: { since: 500, until: 800 }, ended: { how: "finished", at: 800 } }]);
 });
 
 test("a child without a bridge shows its card and says the conversation is not available", async () => {
@@ -1796,4 +1843,35 @@ test("a bound detail read is checked again after the bridge answers, with curren
     assert.equal((await read([{ ...fork, piSessionId: "pi-2" }, source])).status, 409);
     for (const after of [[fork], [fork, { ...source, piSessionId: "pi-new" }]]) assert.equal(await original(after), undefined);
   }, [fork, source]);
+});
+
+test("live text passes to the page with the conversation, also an unchanged one, and as the preview's message", async () => {
+  await withServer(async (h) => {
+    const deps = h as unknown as { unchanged?: boolean; live?: LiveText };
+    deps.live = { at: 7, text: "So far", truncated: true };
+    const get = async (query = "") => (await (await fetch(`${h.base}/api/sessions/ask${query}`)).json() as any);
+    assert.deepEqual((await get()).conversation.live, { at: 7, text: "So far", truncated: true });
+    deps.unchanged = true;
+    assert.deepEqual((await get("?since=b%3Ar")).conversation, { branchId: "b", revision: "r", unchanged: true, live: { at: 7, text: "So far", truncated: true } });
+    h.items = [{ id: "a1", role: "assistant", text: "Done", started: 7 }];
+    assert.deepEqual((await get()).conversation.items, h.items);
+    h.state = { ...STATE, lastMessage: "So far", writing: true };
+    const preview = await get("?conversation=0");
+    assert.deepEqual([preview.interaction.lastMessage, preview.interaction.writing], ["So far", true]);
+    assert.equal("writing" in (await get()).interaction, false);
+  });
+});
+
+test("a long conversation read is compressed for a browser that takes it, and plain for one that does not", async () => {
+  await withServer(async (h) => {
+    const text = "Words the agent wrote so far. ".repeat(2_000);
+    (h as unknown as { live?: LiveText }).live = { at: 7, text };
+    const zipped = await rawGet(h.base, "/api/sessions/ask", { "Accept-Encoding": "gzip" });
+    assert.equal(zipped.headers["content-encoding"], "gzip");
+    assert.ok(zipped.body.length < text.length / 4);
+    assert.equal(JSON.parse(gunzipSync(zipped.body).toString()).conversation.live.text, text);
+    const plain = await rawGet(h.base, "/api/sessions/ask", {});
+    assert.equal(plain.headers["content-encoding"], undefined);
+    assert.equal(JSON.parse(plain.body.toString()).conversation.live.text, text);
+  });
 });

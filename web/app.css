@@ -632,6 +632,10 @@ span.picture.lost { display: inline-flex; align-items: center; height: var(--tap
 .fork-mark { margin: calc(-1 * var(--s1)) 0 calc(-1 * var(--s2)); font-size: var(--t-xs); }
 .turn.local.sending .turn-body { opacity: 0.6; }
 .turn.local.unknown .turn-state { color: var(--error); }
+/* The message being written, as the running turn's newest note: at the answer's size, since it may be the answer. */
+.turn.interim.live-text .turn-body { color: var(--ink); font-size: var(--t-prose); }
+/* It takes no room, so it never breaks a line and nothing moves when it goes. */
+.writing { display: inline-block; width: 0.5ch; height: 1em; margin-right: -0.5ch; vertical-align: -0.12em; background: var(--muted); opacity: 0.6; }
 /* Text, but a step under the answer that ends the turn: smaller, and never in the ink tone. */
 .turn.interim .turn-body { color: var(--text); font-size: var(--t-md); }
 .attach { min-width: 0; }
@@ -1100,6 +1104,19 @@ dialog:has(> .model-panel) { max-height: 60dvh; }
 .crumb { color: var(--muted); font-weight: 400; font-size: var(--t-md); margin-right: var(--s1); }
 .readonly { display: flex; align-items: center; gap: var(--s2); min-height: var(--tap); padding: 0 var(--s2); color: var(--muted); font-size: var(--t-sm); }
 .readonly .grow { flex: 1; }
+.helper-step { display: flex; align-items: center; }
+/* A helper's page starts with its overview, set apart from the conversation or answer below it. */
+.overview { padding-bottom: var(--s4); border-bottom: var(--hairline) solid var(--rule); }
+.overview, .overview .card-fields { display: flex; flex-direction: column; gap: var(--s3); }
+.overview > *, .saved-answer .turn-body { max-width: var(--measure); }
+.task-text { white-space: pre-wrap; color: var(--ink); }
+/* Folded, its lines run on: a blank one must not take one of the four. */
+.task-text.clamp { white-space: normal; }
+.task-more { margin-bottom: calc(var(--s3) * -1); }
+.card-value .fault { color: var(--error); }
+.saved-answer { display: flex; flex-direction: column; gap: var(--s3); min-width: 0; }
+.saved-answer > h2 { font-size: var(--t-sm); font-weight: 600; }
+.saved-answer > h2 .muted { font-weight: 400; }
 /* Beside the list, a back link that leads somewhere the list is not (a subagent's parent, the board) stays. */
 body.split .back.up, body.split .back.to-board { display: inline-flex; }
 

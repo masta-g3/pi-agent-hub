@@ -147,7 +147,8 @@ export function matchesDashboardFilter(
   tree?: SessionTreeIndex<RuntimeSession>,
 ): boolean {
   if (!filter.lifecycle.has(effectiveLifecycle(session, tree))) return false;
-  if (filter.status && session.status !== filter.status) return false;
+  // An ended helper is only a record: `status:stopped` finds sessions.
+  if (filter.status && (session.ended || session.status !== filter.status)) return false;
   if (filter.group !== undefined && session.group !== filter.group) return false;
   if (filter.later && !session.deferred) return false;
   if (!filter.text) return true;

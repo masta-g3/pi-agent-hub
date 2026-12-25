@@ -1,4 +1,5 @@
-import { interactionTarget, loadSessionInteractionState, loadSessionConversation, loadSessionTool, submitSessionAnswer, runSessionShortcut, sendSessionMessage, stopSessionRun } from "./session-interaction.js";
+import { identifySession, interactionTarget, loadSessionInteractionState, loadSessionConversation, loadSessionTool, submitSessionAnswer, runSessionShortcut, sendSessionMessage, stopSessionRun } from "./session-interaction.js";
+import { readHelperResult } from "./helper-result.js";
 import { execFile, spawn } from "node:child_process";
 import { statSync } from "node:fs";
 import { resolve } from "node:path";
@@ -541,7 +542,8 @@ export async function runTui(): Promise<void> {
     ownPane: () => process.env.TMUX_PANE,
     insideTmux: () => Boolean(process.env.TMUX),
     // Runtime rows: pin focus reads a request the row shows, as Enter does.
-    sessions: () => controller.snapshot().sessions,
+    // An ended helper has no tmux session to show in a pane.
+    sessions: () => controller.snapshot().sessions.filter((session) => !session.ended),
     selectedSessionId: () => view?.selectedSessionTarget,
     revealSession: (sessionId) => view.revealSession(sessionId),
     touchSession: (sessionId, read) => mutateRegistry(() => controller.touchSession(sessionId, Date.now(), read)),
@@ -587,6 +589,7 @@ export async function runTui(): Promise<void> {
     loadInteractionState: loadSessionInteractionState,
     loadConversation: loadSessionConversation,
     loadTool: loadSessionTool,
+    helper: { identify: identifySession, answer: readHelperResult, keepTask: (id, task) => controller.keepHelperTask(id, task) },
     submitAnswer: submitSessionAnswer,
     requestRender: () => tui.requestRender(),
     initialViewState,

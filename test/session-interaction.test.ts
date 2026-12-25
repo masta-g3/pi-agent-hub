@@ -1,3 +1,4 @@
+import { helperTask, HELPER_TASK_CHARS } from "../src/core/prompt.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp, readdir, rm, stat, writeFile } from "node:fs/promises";
@@ -1002,4 +1003,93 @@ test("a subagent's read-only bridge sends no prompt line", async () => {
   const branch = [{ type: "message", id: "u1", timestamp: "2026-12-23T10:00:00.000Z", message: { role: "user", content: "Parent task text" } }];
   const f = await fixture({ getBranch: () => branch, readOnly: true });
   try { assert.equal("lastPrompt" in (await f.request({ kind: "state" }) as SessionInteractionState), false); } finally { await f.close(); }
+});
+
+test("live text: both reads carry the message being written, and stop once the branch holds it", async () => {
+  const at = "2026-12-25T10:00:00.000Z";
+  const entry = (id: string, message: Record<string, unknown>) => ({ type: "message", id, timestamp: at, message });
+  const branch: unknown[] = [entry("u1", { role: "user", content: "go" }), entry("a1", { role: "assistant", timestamp: 1, content: [{ type: "text", text: "Earlier note" }, { type: "toolCall", id: "t1", name: "bash", arguments: {} }] })];
+  let writing: unknown;
+  const message = (timestamp: number, ...content: unknown[]) => { writing = { role: "assistant", timestamp, stopReason: "pending", content }; };
+  const text = (value: string) => ({ type: "text", text: value });
+  const thinking = { type: "thinking", thinking: "SECRET thought" };
+  const f = await fixture({ getBranch: () => branch, writing: () => writing, isIdle: () => false });
+  type Read = { branchId: string; revision: string; unchanged?: true; live?: { at: number; text: string; truncated?: true }; items?: { id: string; text: string; started?: number }[] };
+  const read = (extra: Record<string, unknown> = {}) => f.request({ kind: "read", limit: 20, tools: true, live: true, ...extra }) as Promise<Read>;
+  const state = (extra: Record<string, unknown> = { live: true }) => f.request({ kind: "state", ...extra }) as Promise<SessionInteractionState>;
+  try {
+    const first = await read();
+    const since = `${first.branchId}:${first.revision}`;
+    assert.equal(first.live, undefined);
+    assert.equal(first.items![1]!.started, 1);
+
+    message(2, thinking);
+    assert.equal((await read({ since })).live, undefined, "thinking alone shows nothing");
+    assert.equal((await state()).lastMessage, "Earlier note");
+
+    message(2, thinking, text("Hel"));
+    assert.deepEqual(await read({ since }), { branchId: first.branchId, revision: first.revision, unchanged: true, live: { at: 2, text: "Hel" } });
+    message(2, thinking, text("Hello \u001b[31mthere"));
+    assert.deepEqual((await read()).live, { at: 2, text: "Hello there" }, "it grows, and terminal commands never travel");
+    const now = await state();
+    assert.deepEqual([now.lastMessage, now.writing], ["Hello there", true]);
+    // A reader that did not ask, such as an older Hub process, gets the answer it knows.
+    assert.deepEqual(await f.request({ kind: "read", limit: 20, tools: true, since: `${first.branchId}:${(await read({ live: undefined }) as Read).revision}` }), { branchId: first.branchId, revision: (await read({ live: undefined }) as Read).revision, unchanged: true });
+    assert.deepEqual([(await state({})).lastMessage, (await state({})).writing], ["Earlier note", undefined]);
+    assert.equal((await read({ before: "a1", since: undefined })).live, undefined, "an older page has none");
+
+    // A tool call: the text before it stays, its arguments never show, and text after it is the newest part.
+    const call = { type: "toolCall", id: "t2", name: "bash", arguments: { command: "SECRET command" } };
+    message(2, thinking, text("Hello there"), call);
+    assert.equal((await read()).live!.text, "Hello there");
+    message(2, thinking, text("Hello there"), call, text("And more"));
+    assert.equal((await read()).live!.text, "And more");
+    assert.equal((await state()).lastMessage, "Hello there\nAnd more");
+    assert.equal(JSON.stringify([await read(), await state()]).includes("SECRET"), false);
+
+    // Written but not in the branch yet: still live, so no read finds neither. Then the recorded items name it.
+    branch.push(entry("a2", writing as Record<string, unknown>));
+    (writing as { stopReason: string }).stopReason = "aborted";
+    const done = await read({ since });
+    assert.equal(done.live, undefined);
+    assert.deepEqual(done.items!.slice(2).map((item) => [item.id, item.text, item.started]), [["a2", "Hello there", 2], ["a2:t1", "And more", 2]]);
+    assert.equal((await state()).writing, undefined);
+  } finally { await f.close(); }
+});
+
+test("live text fits what the frame has left, and says when it was cut", async () => {
+  const at = "2026-12-25T10:00:00.000Z";
+  let branch: unknown[] = [];
+  let writing: unknown = { role: "assistant", timestamp: 5, content: [{ type: "text", text: "\"界\n".repeat(60_000) }] };
+  const f = await fixture({ getBranch: () => branch, writing: () => writing });
+  type Read = { items: { text: string }[]; live?: { text: string; truncated?: true } };
+  try {
+    const alone = await f.request({ kind: "read", limit: 20, live: true }) as Read;
+    assert.equal(alone.live!.truncated, true);
+    assert.ok(Buffer.byteLength(alone.live!.text) > 30_000 && Buffer.byteLength(alone.live!.text) <= 64 * 1024);
+    // A page near its own cap leaves little: it comes whole, and the live text takes the rest or gives way.
+    for (const last of [40_000, 60_000]) {
+      branch = [60_000, 60_000, 60_000, last].map((size, index) => ({ type: "message", id: `m${index}`, timestamp: at, message: { role: "assistant", timestamp: index, content: "x".repeat(size) } }));
+      const full = await f.request({ kind: "read", limit: 20, live: true }) as Read;
+      assert.equal(full.items.length, 4);
+      assert.ok(Buffer.byteLength(JSON.stringify({ version: 1, id: "x".repeat(36), ...f.server.target, ok: true, result: full })) + 1 <= INTERACTION_BYTE_CAP);
+      assert.equal(full.live?.truncated, true);
+    }
+    writing = { role: "assistant", timestamp: 5, content: [{ type: "text", text: "y".repeat(LAST_MESSAGE_CHARS * 2) }] };
+    assert.equal([...(await f.request({ kind: "state", live: true }) as SessionInteractionState).lastMessage!].length, LAST_MESSAGE_CHARS + 1);
+  } finally { await f.close(); }
+});
+
+test("only a helper's bridge tells its whole task, without the contract its producer adds", async () => {
+  const task = "Review the address diff.\n\n- only high-impact problems\n\nContext:\nsee the plan";
+  const contract = "\n\nContext:\n- Parent session id: p\n- Child session id: c\n\nOutput:\n- Direct answer.\n";
+  const sent = `<file name="/jobs/c/task.md">\nTask: ${task}${contract}\n</file>\n`;
+  assert.equal(helperTask(sent), task);
+  assert.equal(helperTask("Task: typed by hand"), "Task: typed by hand", "another shape stays as it is");
+  assert.equal([...helperTask("x".repeat(20_000))!].length, HELPER_TASK_CHARS + 1);
+  const branch = [{ type: "message", id: "1", message: { role: "user", content: [{ type: "text", text: sent }] } }, { type: "message", id: "2", message: { role: "user", content: "Now the tests" } }];
+  for (const readOnly of [true, false]) {
+    const f = await fixture({ getBranch: () => branch, readOnly });
+    try { assert.equal((await f.request({ kind: "state" }) as SessionInteractionState).task, readOnly ? task : undefined); } finally { await f.close(); }
+  }
 });

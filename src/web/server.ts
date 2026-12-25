@@ -8,6 +8,7 @@ import { promisify } from "node:util";
 import { brotliCompress, constants as zlib, createGzip, gzip, type Gzip } from "node:zlib";
 import { listChangedFiles, readChangedFile } from "../app/changed-files.js";
 import { readHandoffDiff } from "../app/handoff-diff.js";
+import { helperResultTime, isFinalAnswer, readHelperResult } from "../app/helper-result.js";
 import { isErrno } from "../core/atomic-json.js";
 import { interactionTarget } from "../app/session-interaction.js";
 import { SESSION_CHANGED, type HistoricalForkInput, type HistoricalForkResult, type SessionInput } from "../app/session-lifecycle.js";
@@ -22,6 +23,7 @@ import type { RuntimeSession, SessionBucket, SessionClosure } from "../core/type
 import { accountStale, aggregateUsage, mergeUsageBuckets, USAGE_PERIODS, usagePace, windowExpired, type UsageData, type UsagePeriod } from "../core/usage.js";
 import { coLocateCatchAll, displayOption, formatQuestionText } from "../core/question-text.js";
 import { handoffEvidence, type HandoffEvidence } from "../core/row-lead.js";
+import { helperTask } from "../core/prompt.js";
 import { effectiveSnooze, outstandingAttention, visibleAttention } from "../core/unread.js";
 import { isSnoozePreset, snoozeUntil } from "../core/snooze.js";
 import { sessionUndo, type RegistryChange, type SessionUndo, type UndoKind } from "../core/session-undo.js";
@@ -111,6 +113,8 @@ export interface WebServerDeps {
   takeBack?(target: InteractionTarget, token: string, claim: string): Promise<TakenBack>;
   /** A bridge's identity from its managed id alone: a subagent's heartbeat names no bridge. Read only. */
   identify?(managedId: string): Promise<InteractionIdentity>;
+  /** Keep a helper's whole task, read once from its live bridge, for the visits after it ends. */
+  keepHelperTask?(managedId: string, task: string): void;
   /** The models the session may switch to, read when the page opens its panel. */
   loadModels?(target: InteractionTarget): Promise<SessionModels>;
   setModel?(target: InteractionTarget, choice: { provider: string; model: string; thinking?: ThinkingLevelName }): Promise<void>;
@@ -185,13 +189,15 @@ const unavailableReason = (session: RuntimeSession) => session.status === "stopp
 
 /** Only the fields the page renders; an item an older extension sent has no time. `own`: a parent's page, whose prompts can be edited and pictures shown; a helper's has only their count. */
 function conversationPage(page: ConversationRead, own = false) {
-  if ("unchanged" in page) return { branchId: page.branchId, revision: page.revision, unchanged: true as const };
+  const live = page.live && { live: { at: page.live.at, text: page.live.text, ...(page.live.truncated ? { truncated: true as const } : {}) } };
+  if ("unchanged" in page) return { branchId: page.branchId, revision: page.revision, unchanged: true as const, ...live };
   return {
     branchId: page.branchId,
     revision: page.revision,
+    ...live,
     ...(page.before === undefined ? {} : { before: page.before }),
-    items: page.items.map(({ id, role, text, truncated, toolCallId, at, interim, tools, moreTools, forkToken, exchange, pictures, morePictures = 0 }) => ({
-      id, role, text, ...(truncated ? { truncated } : {}), ...(interim ? { interim } : {}), ...(toolCallId === undefined ? {} : { toolCallId }), ...(at === undefined ? {} : { at }), ...(own && forkToken ? { forkToken } : {}),
+    items: page.items.map(({ id, role, text, truncated, toolCallId, at, interim, tools, moreTools, forkToken, exchange, pictures, morePictures = 0, started }) => ({
+      id, role, text, ...(truncated ? { truncated } : {}), ...(interim ? { interim } : {}), ...(toolCallId === undefined ? {} : { toolCallId }), ...(at === undefined ? {} : { at }), ...(started === undefined ? {} : { started }), ...(own && forkToken ? { forkToken } : {}),
       ...(exchange ? { exchange: exchangeFields(exchange) } : {}),
       ...(own && pictures ? { pictures: pictures.map(({ index, bytes, type, width, height }) => ({ index, bytes, ...(type ? { type, width, height } : {}) })) } : {}),
       ...(own ? morePictures && { morePictures } : pictures && { morePictures: pictures.length + morePictures }),
@@ -490,7 +496,7 @@ export function createWebServer(deps: WebServerDeps): WebServer {
     if (childRoute) {
       if (req.method !== "GET" || !deps.identify) throw new HttpError(404, "Not found");
       const [, parentId, childId, paging] = childRoute;
-      if (!paging) return json(res, 200, await childView(parentId!, childId!, sinceParam(url)));
+      if (!paging) return sendRead(req, res, await childView(parentId!, childId!, sinceParam(url), Number(url.searchParams.get("saved")) || undefined));
       const opened = paging === "/tool" ? toolParams(url) : undefined;
       const cursor = opened ? undefined : cursorParams(url);
       if (!inboxChild(deps.sessions(), parentId!, childId!, now())) throw new HttpError(404, "Session not found");
@@ -567,12 +573,12 @@ export function createWebServer(deps: WebServerDeps): WebServer {
         if (piSessionId !== null) expectedPi(session, { piSessionId });
         if (!action) {
           const read = await detail(session, url.searchParams.get("conversation") !== "0", sinceParam(url));
-          if (piSessionId === null) return json(res, 200, read);
+          if (piSessionId === null) return sendRead(req, res, read);
           // The bridge can take a while: the page may open this conversation only while it and its fork links still stand.
           // Only those are read again, so the row stays the one its conversation was read for.
           expectedPi(findSession(session.id), { piSessionId });
           const { forkOf: _, forks: __, ...card } = read.card;
-          return json(res, 200, { ...read, card: { ...card, ...forkLinks(deps.sessions(), session.id) } });
+          return sendRead(req, res, { ...read, card: { ...card, ...forkLinks(deps.sessions(), session.id) } });
         }
         const cursor = cursorParams(url);
         const target = interactionTarget(session);
@@ -996,19 +1002,46 @@ export function createWebServer(deps: WebServerDeps): WebServer {
     return webActions({ sessions: deps.sessions(), session, state, unavailable, shortcuts });
   };
 
-  /** Row, card and newest page only: never the questionnaire, shortcuts, skills or steps. */
-  const childView = async (parentId: string, childId: string, since?: string) => {
+  /** Bridges already asked for their helper's task, so one that predates it is asked once. */
+  const askedTask = new Set<string>();
+
+  /**
+   * Row, card and newest page only: never the questionnaire, shortcuts, skills or steps. A helper that ended, or whose
+   * live read fails, shows the last answer it saved. `saved` is the time of the answer the page holds.
+   */
+  const childView = async (parentId: string, childId: string, since?: string, saved?: number) => {
     const shown = inboxChild(deps.sessions(), parentId, childId, now());
     if (!shown) throw new HttpError(404, "Session not found");
-    const base = { parent: shown.parent, session: shown.session, card: shown.card, ...(shown.details ? { details: shown.details } : {}) };
-    const notAvailable = { ...base, unavailable: "Conversation not available" };
-    if (shown.session.status === "stopped" || shown.session.status === "error") return notAvailable;
-    let identity: InteractionIdentity;
-    try { identity = await deps.identify!(childId); } catch { return notAvailable; }
-    try {
-      const conversation = await deps.loadConversation({ managedId: childId, ...identity }, since === undefined ? undefined : { since });
+    const { row, parent, session, card, details } = shown;
+    const base = { parent, session, card, ...(details ? { details } : {}) };
+    const over = row.status === "stopped";
+    if (!over) try {
+      const target = { managedId: childId, ...await deps.identify!(childId) };
+      const conversation = await deps.loadConversation(target, since === undefined ? undefined : { since });
+      const task = row.task ?? await wholeTask(target, conversation);
+      if (task && !row.task) {
+        deps.keepHelperTask?.(childId, task);
+        card.helper!.task = { text: task, whole: true };
+      }
+      const { managedId: _, ...identity } = target;
       return { ...base, identity, conversation: conversationPage(conversation) };
-    } catch { return notAvailable; }
+    } catch { /* its saved answer, when it has one */ }
+    if (saved !== undefined && await helperResultTime(row) === saved) return { ...base, result: { at: saved, unchanged: true, ...(isFinalAnswer(row, saved) ? { final: true } : {}) } };
+    const result = await readHelperResult(row);
+    return { ...base, ...(result ? { result: { ...result, ...(isFinalAnswer(row, result.at) ? { final: true } : {}) } } : {}),
+      ...(over ? (result ? {} : { unavailable: "No answer was saved" }) : { unavailable: "Conversation not available" }) };
+  };
+
+  /** A helper's task is its first prompt: on the page when that page starts the conversation, else one read of its bridge. */
+  const wholeTask = async (target: InteractionTarget, page: ConversationRead): Promise<string | undefined> => {
+    const first = "items" in page && page.before === undefined ? page.items.find((item) => item.role === "user") : undefined;
+    if (first && !first.truncated) return helperTask(first.text);
+    if (askedTask.has(target.instanceId)) return undefined;
+    try {
+      const { task } = await deps.loadState(target);
+      askedTask.add(target.instanceId);
+      return task;
+    } catch { return undefined; }
   };
 
   const detail = async (session: RuntimeSession, withConversation: boolean, since?: string) => {
@@ -1035,7 +1068,7 @@ export function createWebServer(deps: WebServerDeps): WebServer {
         card,
         ...details,
         interaction: {
-          ...(!withConversation && state.lastMessage ? { lastMessage: state.lastMessage } : {}),
+          ...(!withConversation && state.lastMessage ? { lastMessage: state.lastMessage, ...(state.writing ? { writing: true } : {}) } : {}),
           ...(!withConversation && state.lastPrompt ? { lastPrompt: state.lastPrompt } : {}),
           canAnswer: state.answerChannel === "rpiv-events" && state.questionProtocol && !state.questionUnavailableReason,
           ...(state.answerChannel ? {} : { answerUnavailable: "Reload Pi in this session to answer from Hub" }),
@@ -1171,6 +1204,15 @@ function oneLine(value: unknown, limit: number, message: string): string {
   const text = typeof value === "string" ? value.trim() : "";
   if (!text || /[\r\n]/u.test(text) || [...text].length > limit) throw new HttpError(400, message);
   return text;
+}
+
+/** A session read, compressed when long: the page asks every 1.5 seconds, and a message being written comes whole each time. */
+async function sendRead(req: IncomingMessage, res: ServerResponse, value: unknown): Promise<void> {
+  const body = JSON.stringify(value);
+  if (body.length < 2_048 || !accepts(req, "gzip")) { json(res, 200, value); return; }
+  const sent = await gzipAsync(body);
+  res.writeHead(200, { ...baseHeaders, "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", "Content-Encoding": "gzip", Vary: "Accept-Encoding" });
+  res.end(sent);
 }
 
 function json(res: ServerResponse, status: number, value: unknown): void {

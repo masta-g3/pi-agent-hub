@@ -7,7 +7,8 @@ import { createUsageView, handleUsageInput, renderUsageView } from "./usage-view
 import { mergeUsageSnapshots } from "../core/usage.js";
 import { ConversationReader, renderConversationPane, SelectedInteractionObserver } from "./conversation.js";
 import { conversationToken } from "../core/conversation.js";
-import { answerUnavailableReason, DELIVERY_UNCONFIRMED, INTERACTION_TIMEOUT_MS, piCommand, returnedText, sameInteractionTarget, type InteractionTarget, type MessageDelivery, type SessionSkill, type StopResult } from "../core/session-interaction.js";
+import { isFinalAnswer, type HelperResult } from "../app/helper-result.js";
+import { answerUnavailableReason, DELIVERY_UNCONFIRMED, INTERACTION_TIMEOUT_MS, LAST_MESSAGE_CHARS, piCommand, returnedText, sameInteractionTarget, type InteractionTarget, type MessageDelivery, type SessionSkill, type StopResult } from "../core/session-interaction.js";
 import { nextSkill, skillMatches, toSkillCommand, workflowSkillSteps } from "../core/skill-reply.js";
 import { collapsedQuestion, createQuestionDialog, handleQuestionInput, renderQuestionPanel, type QuestionDialog } from "./question-dialog.js";
 import { Key, matchesKey, truncateToWidth, visibleWidth, type Component } from "@earendil-works/pi-tui";
@@ -55,6 +56,13 @@ type ListHeader = Extract<SessionListTarget, { kind: "archive-disclosure" | "sec
 
 function isListHeader(target: SessionListTarget): target is ListHeader {
   return target.kind === "archive-disclosure" || target.kind === "section-header" || target.kind === "repo-header";
+}
+
+/** `14:02`, with the date when it is not today's. */
+function savedTime(at: number, now: number): string {
+  const date = new Date(at);
+  const time = date.toTimeString().slice(0, 5);
+  return date.toDateString() === new Date(now).toDateString() ? time : `${date.toLocaleDateString("en-US", { month: "short", day: "numeric" })} ${time}`;
 }
 
 /** One string per list row, so a selection and a click can be compared across renders. */
@@ -145,6 +153,8 @@ export class SessionsView implements Component {
   private interaction = new SelectedInteractionObserver();
   private conversationActions: DashboardCommand[] = [];
   private conversationActionRows: (string | undefined)[] = [];
+  /** The selected subagent's live bridge, or the last answer it saved when it has none. */
+  private helper?: { id: string; target?: InteractionTarget; answer?: HelperResult; read?: true; reading?: true };
   private conversationStartY = 1;
   private olderConversationRequested = false;
   private dialog: SessionDialog | undefined;
@@ -657,7 +667,9 @@ export class SessionsView implements Component {
       selectedQuestion: this.interaction.state?.questionProtocol && sameInteractionTarget(this.interaction.target, selected && this.actions.interactionTarget?.(selected)) ? questionSummary(this.interaction.state.pending[0]?.params.questions[0]) : undefined,
       selectedMessageExpanded: selected?.id === this.messageExpandedSessionId,
       selectedPrompt: sameInteractionTarget(this.interaction.target, selected && this.actions.interactionTarget?.(selected)) ? this.interaction.state?.lastPrompt : undefined,
-      selectedMessage: sameInteractionTarget(this.interaction.target, selected && this.actions.interactionTarget?.(selected)) ? this.interaction.state?.lastMessage : undefined,
+      selectedMessage: this.cardAnswer(selected) ?? (sameInteractionTarget(this.interaction.target, this.readTarget(selected)) ? this.interaction.state?.lastMessage : undefined),
+      // A saved answer is finished text.
+      selectedWriting: !this.cardAnswer(selected) && this.interaction.state?.writing,
       height: fleetHeight,
       listScrollTop: this.listScrollTop,
       cardScrollOffset: this.cardScrollOffset,
@@ -742,7 +754,9 @@ export class SessionsView implements Component {
     this.normalizeListSelection();
     const question = this.inlineQuestion;
     const selected = this.selectedInteractionSession();
-    const target = selected && this.actions.interactionTarget?.(selected);
+    if (selected?.kind === "subagent") await this.observeHelper(selected);
+    if (this.interactionStopped || this.selectedInteractionSession()?.id !== selected?.id) return;
+    const target = this.readTarget(selected);
     if (!sameInteractionTarget(target, this.interaction.target)) {
       this.interaction.setTarget(target);
       this.conversationReader.clear();
@@ -762,13 +776,15 @@ export class SessionsView implements Component {
         : reader.branchId && reader.revision ? { since: conversationToken({ branchId: reader.branchId, revision: reader.revision }), tools: true } : { tools: true });
       if ("unchanged" in page) return;
       const selected = this.selectedInteractionSession();
-      if (boundCurrent() && this.conversationOpen && generation === this.conversationGeneration && sameInteractionTarget(bound, selected && this.actions.interactionTarget?.(selected))) {
+      if (boundCurrent() && this.conversationOpen && generation === this.conversationGeneration && sameInteractionTarget(bound, this.readTarget(selected))) {
         this.conversationReader.accept(page, older);
         this.loadOpenedCalls();
       }
     } : undefined);
     // A reply for a target left meanwhile, even one selected again since, belongs to an older request.
     if (!current) return;
+    const task = selected?.kind === "subagent" ? this.interaction.state?.task : undefined;
+    if (task && task !== selected!.task) this.actions.helper?.keepTask(selected!.id, task);
     if (question && this.inlineQuestion === question && sameInteractionTarget(question.target, target) && !question.submitting) {
       const current = this.controller.snapshot().sessions.find(session => session.id === question.target.managedId);
       if (!sameInteractionTarget(question.target, current && this.actions.interactionTarget?.(current)) || (this.interaction.state && !this.interaction.state.pending.some(request => request.toolCallId === question.request.toolCallId))) {
@@ -784,6 +800,42 @@ export class SessionsView implements Component {
     if (published || this.interactionChanged(before)) this.actions.requestRender?.();
   }
 
+  /** What the observer and Conversation read: a parent's bound bridge, or a subagent's, which no write path ever sees. */
+  private readTarget(session: RuntimeSession | undefined): InteractionTarget | undefined {
+    if (session?.kind !== "subagent") return session && this.actions.interactionTarget?.(session);
+    return session.status !== "stopped" && this.helper?.id === session.id ? this.helper.target : undefined;
+  }
+
+  /** The saved answer shown in place of a live conversation. */
+  private helperAnswer(session: RuntimeSession | undefined): HelperResult | undefined {
+    return session?.kind === "subagent" && this.helper?.id === session.id && !this.readTarget(session) ? this.helper.answer : undefined;
+  }
+
+  /** The card's part of a saved answer, as long as a live message; Conversation reads the whole. */
+  private cardAnswer(session: RuntimeSession | undefined): string | undefined {
+    const text = this.helperAnswer(session)?.text;
+    return text && text.length > LAST_MESSAGE_CHARS ? `${text.slice(0, LAST_MESSAGE_CHARS).replace(/[\uD800-\uDBFF]$/u, "")}${glyphs.ellipsis}` : text;
+  }
+
+  /** A bridge is asked who it is once, and again only after a failed read. */
+  private async observeHelper(session: RuntimeSession): Promise<void> {
+    if (this.helper?.id !== session.id) this.helper = { id: session.id };
+    const helper = this.helper;
+    const source = this.actions.helper;
+    if (!source || helper.reading) return;
+    helper.reading = true;
+    try {
+      if (session.status === "stopped") { if (helper.target) helper.target = helper.read = undefined; }
+      else if (!helper.target || this.interaction.error) {
+        const identity = await source.identify(session.id).catch(() => undefined);
+        // A read that failed this once keeps the conversation the reader has.
+        if (identity) helper.target = { managedId: session.id, ...identity };
+      }
+      helper.answer = helper.target ? undefined : await source.answer(session, helper.answer);
+      helper.read = true;
+    } finally { helper.reading = undefined; }
+  }
+
   private interactionChanged(before: unknown[]): boolean {
     return this.interactionView().some((value, index) => !Object.is(value, before[index]));
   }
@@ -794,7 +846,7 @@ export class SessionsView implements Component {
     const question = this.inlineQuestion;
     return [this.interaction.target, JSON.stringify(this.interaction.state), this.interaction.error,
       reader.items, reader.branchId, reader.before, reader.newMessages, reader.following,
-      question, question?.available, this.cardPanel, this.message];
+      question, question?.available, this.cardPanel, this.message, this.helper?.answer, this.helper?.read];
   }
 
   /** Exact selected session id; undefined while a synthetic header, disclosure, or cue is selected. */
@@ -811,7 +863,7 @@ export class SessionsView implements Component {
   get conversationWorking(): boolean {
     if (!this.conversationOpen || this.interaction.error || this.interaction.state?.pending.length) return false;
     const selected = this.selectedInteractionSession();
-    const target = selected && this.actions.interactionTarget?.(selected);
+    const target = this.readTarget(selected);
     return selected?.status === "running" && !!target && sameInteractionTarget(target, this.interaction.target);
   }
 
@@ -916,30 +968,46 @@ export class SessionsView implements Component {
       return [...fleet, truncateToWidth("Resize to read Conversation", width)];
     }
     const selected = this.selectedInteractionSession();
-    const target = selected && this.actions.interactionTarget?.(selected);
+    const target = this.readTarget(selected);
     if (!sameInteractionTarget(target, this.interaction.target)) {
       this.interaction.setTarget(target); this.conversationReader.clear(); this.olderConversationRequested = false;
       if (this.conversationFocus !== "fleet") void this.refreshInteraction();
     }
+    const answer = this.helperAnswer(selected);
+    if (answer) this.showAnswer(selected!, answer);
+    else if (!target) this.conversationReader.clear();
     this.conversationStartY = fleet.length + 1;
     if (this.hits) this.hits.workspaceRowTargets = [];
     const commands = this.dashboardCommands();
     this.conversationActions = selected ? commands.filter(command => command.enabled && (command.id === `action:${selected.id}:open` || (command.action === "shortcut" && command.targetSessionId === selected.id))) : [];
     if (this.conversationFocus !== "fleet" && this.conversationFocus !== "content" && !this.conversationActions.some(command => command.id === this.conversationFocus)) this.conversationFocus = "content";
-    const title = `CONVERSATION ${glyphs.pendingStep} ${selected ? `${selected.title} [${selected.group}]` : "Select a session"}`;
+    const heading = answer ? `${isFinalAnswer(selected!, answer.at) ? "FINAL ANSWER" : "LAST SAVED ANSWER"} ${glyphs.pendingStep} saved ${savedTime(answer.at, this.actions.now?.() ?? Date.now())}${answer.shortened ? ` ${glyphs.pendingStep} shortened to 64 KB` : ""}` : "CONVERSATION";
+    const title = `${heading} ${glyphs.pendingStep} ${selected ? `${selected.title} [${selected.group}]` : "Select a session"}`;
     const actionHeight = Math.min(2, this.conversationActions.length);
     const actions = this.conversationActions.slice(0, actionHeight);
-    const reason = !selected ? "Select a session" : !target ? selected.kind === "subagent" ? "Open in Pi for this subagent" : "Restart this session to enable Conversation" : this.interaction.error ?? (this.interaction.state?.questionUnavailableReason ? `${this.interaction.state.questionUnavailableReason} ${glyphs.pendingStep} Open in Pi` : selected.context?.attention?.kind === "question" && this.interaction.state?.questionProtocol === false ? `Direct answering unavailable ${glyphs.pendingStep} Open in Pi` : this.interaction.state?.shortcutDisabledReason);
+    const reason = !selected ? "Select a session" : answer ? undefined : !target ? selected.kind !== "subagent" ? "Restart this session to enable Conversation" : this.helper?.id !== selected.id || !this.helper.read || selected.status === "stopped" && this.helper.target ? `Loading${glyphs.ellipsis}` : selected.status === "stopped" ? "No answer was saved" : "Conversation not available" : this.interaction.error ?? (this.interaction.state?.questionUnavailableReason ? `${this.interaction.state.questionUnavailableReason} ${glyphs.pendingStep} Open in Pi` : selected.context?.attention?.kind === "question" && this.interaction.state?.questionProtocol === false ? `Direct answering unavailable ${glyphs.pendingStep} Open in Pi` : this.interaction.state?.shortcutDisabledReason);
     const transcriptHeight = Math.max(0, height - actions.length - 3);
     const workingAt = this.conversationWorking ? (this.actions.now?.() ?? Date.now()) : undefined;
     this.conversationReader.working = this.conversationWorking;
-    const transcript = target ? this.conversationReader.render(width, transcriptHeight - (workingAt === undefined ? 0 : 1), this.theme) : [];
+    const transcript = target || answer ? this.conversationReader.render(width, transcriptHeight - (workingAt === undefined ? 0 : 1), this.theme) : [];
     const choice = this.conversationFocus === "content" ? this.conversationReader.choice : "none";
     const choose = choice === "none" ? "" : `${glyphs.pendingStep} ${glyphs.left}/${glyphs.right} Choose ${choice === "chosen" ? `${glyphs.pendingStep} Enter Open/close ` : ""}`;
     const layout = renderConversationPane({ width, height, title, transcript, transcriptHeight, workingAt,
       status: this.statusNotice ?? reason ?? (this.conversationReader.newMessages ? `New messages ${glyphs.down} ${glyphs.pendingStep} End Latest` : `${this.conversationFocus === "fleet" ? "Fleet focused" : "Conversation focused"} ${glyphs.pendingStep} Tab Focus ${choose}${glyphs.pendingStep} PgUp/PgDn Read ${glyphs.pendingStep} c Hide`), actions, focusedAction: this.conversationFocus }, this.theme);
     this.conversationActionRows = layout.actionRows;
     return [...fleet, ...layout.lines];
+  }
+
+  /** A subagent's task and its saved answer, drawn as the conversation they were, from the answer's first line. */
+  private showAnswer(session: RuntimeSession, { text, at }: HelperResult): void {
+    const reader = this.conversationReader;
+    const branchId = `answer:${session.id}:${at}`;
+    if (reader.branchId === branchId) return;
+    reader.clear();
+    const task = session.task ?? session.taskPreview;
+    reader.accept({ branchId, revision: "saved", items: [...(task ? [{ id: "task", role: "user" as const, text: task }] : []), { id: "answer", role: "assistant", text }] });
+    reader.following = false;
+    reader.anchor = { id: "answer", offset: 0, item: "answer" };
   }
 
   private openQuestion(): void {
@@ -2459,6 +2527,7 @@ export class SessionsView implements Component {
     this.resetNotice();
     const selected = this.controller.selected();
     if (!selected) return;
+    if (selected.ended) { if (!this.conversationOpen) this.toggleConversation(); return; }
     if (restartsOnOpen(selected)) {
       if (this.actions.restart) this.runAction(() => this.actions.restart?.(selected.id), "starting session...");
       else this.message = `session ${selected.status}; press r twice to restart`;

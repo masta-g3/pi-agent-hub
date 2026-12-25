@@ -3438,7 +3438,7 @@
   plan_file: agent-work/history/20261224_web-next-003_richer_conversation.md
   completed_at: '2026-12-24'
 - id: web-next-004
-  status: pending
+  status: done
   title: Finished helpers
   subtitle: Read what a helper answered
   description: The last answer of a finished helper stays readable on the web and
@@ -3449,9 +3449,10 @@
   - web-next-003
   references:
   - agent-work/plans/web-next-000.md
-  plan_file: agent-work/plans/web-next-004.md
+  plan_file: agent-work/history/20261225_web-next-004_finished_helpers.md
+  completed_at: '2026-12-25'
 - id: web-next-005
-  status: pending
+  status: done
   title: Live answer
   subtitle: Show text while the agent writes
   description: The web conversation and the terminal card show the answer as the agent
@@ -3466,7 +3467,8 @@
   - web-next-009
   references:
   - agent-work/plans/web-next-000.md
-  plan_file: agent-work/plans/web-next-005.md
+  plan_file: agent-work/history/20261225_web-next-005_live_answer.md
+  completed_at: '2026-12-25'
 - id: web-next-006
   status: done
   title: Changed files

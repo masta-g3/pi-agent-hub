@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { glyphs } from "../src/tui/glyphs.js";
 import { sliceByColumn, visibleWidth } from "@earendil-works/pi-tui";
 import { buildRenderModel, type BuildRenderModelInput } from "../src/tui/render-model.js";
 import { renderSessions } from "../src/tui/layout.js";
@@ -986,6 +987,15 @@ test("a running agent between tool calls says Thinking and does not repeat a han
   // Its text since your message shows as soon as there is some.
   const speaking = cardText(render([thinking, ...panelFleet], { width: 130, height: 40, selectedId: "thinking", selectedMessage: "Checking the parser first." }));
   assert.ok(speaking.some((line) => line.includes("Checking the parser first.")));
+  // While that text is still being written the card says so, with a cursor after the last word and in the same rows.
+  for (const [width, height] of [[130, 40], [90, 30], [60, 24]] as const) {
+    const lines = (selectedWriting: boolean) => cardText(render([thinking, ...panelFleet], { width, height, selectedId: "thinking", selectedMessage: "Checking the parser first.", selectedWriting }));
+    const writing = lines(true);
+    assert.ok(writing.some((line) => /NOW {6}Writing…/.test(line)), writing.join("\n"));
+    assert.ok(writing.some((line) => line.includes(`Checking the parser first.${glyphs.cursor}`)), writing.join("\n"));
+    assert.equal(writing.length, lines(false).length);
+    assert.ok(!lines(false).join("").includes(glyphs.cursor));
+  }
 });
 
 test("orchestrator lenses render DOING, a rail-free WHERE with summary, and the ticket list", () => {

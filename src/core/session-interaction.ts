@@ -2,9 +2,9 @@ import { createConnection } from "node:net";
 import { isAbsolute, join } from "node:path";
 import { isObject, nonnegativeFinite } from "./atomic-json.js";
 import { sessionsStateDir } from "./paths.js";
-import { CONVERSATION_ROLES, conversationToken, validForkText, validToolCall, PICTURE_BYTES_MAX, TOOL_LINES_MAX, TOOL_PATH_CHARS, TOOL_SECTIONS_MAX, TOOL_TEXT_BYTES, type ConversationRead, type Picture, type ToolDetail } from "./conversation.js";
+import { CONVERSATION_ROLES, ITEM_BYTES, conversationToken, validForkText, validToolCall, PICTURE_BYTES_MAX, TOOL_LINES_MAX, TOOL_PATH_CHARS, TOOL_SECTIONS_MAX, TOOL_TEXT_BYTES, type ConversationRead, type Picture, type ToolDetail } from "./conversation.js";
 import { ACTION_DETAIL_MAX, ACTION_TOOL_MAX } from "./tool-action.js";
-import { PROMPT_LABEL_CHARS } from "./prompt.js";
+import { HELPER_TASK_CHARS, PROMPT_LABEL_CHARS } from "./prompt.js";
 import { CAPTION_BYTES_MAX, IMAGE_BYTES_MAX, IMAGE_COUNT_MAX, IMAGE_MIME_TYPES, IMAGE_PIXELS_MAX, IMAGE_TOTAL_BYTES_MAX, IMAGE_REPLY_TYPE, imageDimensions, type ImageMimeType } from "./image-header.js";
 
 export { CAPTION_BYTES_MAX, IMAGE_BYTES_MAX, IMAGE_COUNT_MAX, IMAGE_MIME_TYPES, IMAGE_PIXELS_MAX, IMAGE_TOTAL_BYTES_MAX, IMAGE_REPLY_TYPE, imageDimensions, type ImageMimeType };
@@ -68,11 +68,15 @@ export interface SessionInteractionState { answerChannel?: "rpiv-events"; questi
   imageInput?: true;
   /** The agent's latest text to the user on the live branch, bounded; shown on the selected session only. */
   lastMessage?: string;
+  /** `lastMessage` is the text so far of a message the agent is still writing; only for a read that asked for live text. */
+  writing?: true;
   /**
    * Your latest prompt on the live branch as one bounded line (`promptHeadline()`): typed words, `/skill` or `@file`
    * names, never an expanded body. The web overview shows it; an older bridge never sets it.
    */
   lastPrompt?: string;
+  /** Only a helper's read-only bridge sends it: its whole task (`helperTask()`). Older bridges never do. */
+  task?: string;
   /** What the last Stop left in Pi's editor, so a reloaded or second page offers it too. */
   returned?: ReturnedOffer;
   /** Skills loaded in this Pi session that `/skill:<name>` runs; reply completion and workflow chips use them. */
@@ -135,8 +139,9 @@ export type InteractionRequest = InteractionTarget & { version: 1; id: string } 
   /**
    * `since` is the token of the newest page the reader holds; it is never sent with an older-page cursor. `tools` asks
    * for tool lines (name, one short argument and small facts); an extension that predates it ignores it and answers notes only.
+   * `live` asks for the text so far of the message being written: a Hub from before it refuses an answer that carries it.
    */
-  { kind: "state" } | { kind: "read"; before?: string; branchId?: string; limit?: number; since?: string; tools?: true }
+  { kind: "state"; live?: true } | { kind: "read"; before?: string; branchId?: string; limit?: number; since?: string; tools?: true; live?: true }
   /** One picture of a user message on the live branch; only its answer may use the image frame. */
   | { kind: "picture"; entryId: string; index: number }
   /** One tool call of the branch the reader shows, with its output, by the place its tool line names. */
@@ -222,7 +227,7 @@ export function parseInteractionRequest(value: unknown): InteractionRequest | un
   if (value.kind === "identify") return value.piSessionId === undefined && value.instanceId === undefined ? { version: 1, id: value.id, managedId: value.managedId, kind: "identify" } : undefined;
   if (!identifier(value.piSessionId) || !identifier(value.instanceId)) return;
   const text = (v: unknown) => typeof v === "string";
-  if (value.kind === "state" || value.kind === "stop" || value.kind === "models"
+  if (value.kind === "state" && optionalTrue(value.live) || value.kind === "stop" || value.kind === "models"
     || value.kind === "picture" && validPictureRef(value.entryId, value.index)
     || value.kind === "tool" && identifier(value.branchId) && validToolCall(value.call)
     || value.kind === "check-fork" && validForkSelection(value)
@@ -232,7 +237,7 @@ export function parseInteractionRequest(value: unknown): InteractionRequest | un
     || value.kind === "deliver-fork" && isForkUuid(value.token) && validForkText(value.text) && value.images === undefined
     || value.kind === "set-model" && modelId(value.provider) && modelId(value.model) && (value.thinking === undefined || (THINKING_LEVELS as readonly unknown[]).includes(value.thinking))
     || value.kind === "read" && (value.before === undefined || text(value.before)) && (value.branchId === undefined || text(value.branchId)) && (value.limit === undefined || Number.isInteger(value.limit) && Number(value.limit) > 0 && Number(value.limit) <= 20)
-      && (value.since === undefined || text(value.since) && value.before === undefined) && (value.tools === undefined || value.tools === true)
+      && (value.since === undefined || text(value.since) && value.before === undefined) && (value.tools === undefined || value.tools === true) && optionalTrue(value.live)
     || value.kind === "send-message" && typeof value.text === "string" && Boolean(value.text.trim()) && DELIVERIES.includes(value.delivery) && value.images === undefined
     || value.kind === "send-images" && DELIVERIES.includes(value.delivery) && imageReplyError(value.text, value.images) === undefined
     || value.kind === "run-shortcut" && text(value.key) && text(value.expectedSend)
@@ -326,28 +331,35 @@ const isExchange = (value: unknown): boolean => isObject(value) && optionalText(
 const isPictureRef = (value: unknown): boolean => isObject(value) && validPictureRef("entry", value.index) && Number.isFinite(value.bytes)
   && (value.type === undefined || (IMAGE_MIME_TYPES as readonly unknown[]).includes(value.type) && Number(value.width) > 0 && Number(value.height) > 0);
 
+/** Absent, or the answer to a newest-page read that asked for it. */
+const isLiveText = (request: Extract<InteractionRequest, { kind: "read" }>, value: unknown): boolean => value === undefined
+  || request.live === true && request.before === undefined && isObject(value) && Number.isFinite(value.at) && typeof value.text === "string"
+    && Buffer.byteLength(value.text) <= ITEM_BYTES && optionalTrue(value.truncated);
+
 function validResult(request: InteractionRequest, value: unknown): value is InteractionResult {
   if (!isObject(value)) return false;
   const kind = request.kind;
   // Unchanged is accepted only as the answer to the token this read sent, and carries nothing else.
   if (kind === "read" && value.unchanged !== undefined) return value.unchanged === true && typeof value.branchId === "string" && typeof value.revision === "string"
-    && Object.keys(value).length === 3 && request.since !== undefined && request.since === conversationToken(value as { branchId: string; revision: string });
+    && Object.keys(value).length === (value.live === undefined ? 3 : 4) && isLiveText(request, value.live) && request.since !== undefined && request.since === conversationToken(value as { branchId: string; revision: string });
   if (kind === "state") return (value.answerChannel === undefined || value.answerChannel === "rpiv-events") && typeof value.questionProtocol === "boolean" && parsePendingQuestions(value.pending) !== undefined
     && (value.questionUnavailableReason === undefined || typeof value.questionUnavailableReason === "string")
     && (value.shortcutDisabledReason === undefined || typeof value.shortcutDisabledReason === "string")
     && (value.messageDelivery === undefined || value.messageDelivery === "idle" || value.messageDelivery === "busy")
     && (value.imageInput === undefined || value.imageInput === true)
     && (value.lastMessage === undefined || typeof value.lastMessage === "string" && [...value.lastMessage].length <= LAST_MESSAGE_CHARS + 1)
+    && (value.writing === undefined || request.live === true && value.writing === true && value.lastMessage !== undefined)
     && (value.lastPrompt === undefined || typeof value.lastPrompt === "string" && [...value.lastPrompt].length <= PROMPT_LABEL_CHARS + 1)
+    && (value.task === undefined || typeof value.task === "string" && [...value.task].length <= HELPER_TASK_CHARS + 1)
     && (value.returned === undefined || isObject(value.returned) && isForkUuid(value.returned.token) && (value.returned.movable === undefined || value.returned.movable === true)
       && (value.returned.images === undefined || Number.isInteger(value.returned.images) && Number(value.returned.images) > 0))
     && (value.skills === undefined || Array.isArray(value.skills) && value.skills.length <= SKILL_LIST_MAX && value.skills.every(isSessionSkill));
-  if (kind === "read") return typeof value.branchId === "string" && typeof value.revision === "string"
+  if (kind === "read") return isLiveText(request, value.live) && typeof value.branchId === "string" && typeof value.revision === "string"
     && (value.before === undefined || typeof value.before === "string") && Array.isArray(value.items) && value.items.length <= 20
     && value.items.every((item) => isObject(item) && typeof item.id === "string" && typeof item.text === "string"
       && (CONVERSATION_ROLES as readonly unknown[]).includes(item.role) && (item.truncated === undefined || typeof item.truncated === "boolean")
       && (item.toolCallId === undefined || typeof item.toolCallId === "string") && (item.interim === undefined || item.interim === true)
-      && (item.at === undefined || Number.isFinite(item.at))
+      && (item.at === undefined || Number.isFinite(item.at)) && (item.started === undefined || Number.isFinite(item.started))
       && (item.forkToken === undefined || item.role === "user" && !item.truncated && identifier(item.id) && validForkText(item.text) && digest(item.forkToken))
       // Tool lines only answer a read that asked for them.
       && (request.tools === true || item.tools === undefined && item.moreTools === undefined)

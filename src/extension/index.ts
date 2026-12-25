@@ -125,6 +125,8 @@ export default function piAgentHubExtension(pi: ExtensionAPI, dependencies: {
   let recentActions: SessionAction[] = [];
   /** How long each recent call ran, by Pi's call id, for the conversation's tool lines. */
   const toolMs = new Map<string, number>();
+  /** The assistant message Pi writes, or wrote last: a reference only, for the bridge's live text. Never in the heartbeat or on disk. */
+  let writing: unknown;
   let runCalls = 0;
   let activityTimer: ReturnType<typeof setTimeout> | undefined;
   let activityCtx: PiContext | undefined;
@@ -286,7 +288,7 @@ export default function piAgentHubExtension(pi: ExtensionAPI, dependencies: {
           ? await runningForkSdk(ctx.sessionManager).catch(() => undefined) : undefined;
         if (!active()) return;
         const start = (dependencies.startInteraction ?? startSessionInteraction)({
-          managedId, piSessionId, events: pi.events, readOnly: child, cwd: piCtx.cwd, toolMs: (id) => toolMs.get(id),
+          managedId, piSessionId, events: pi.events, readOnly: child, cwd: piCtx.cwd, toolMs: (id) => toolMs.get(id), writing: () => writing,
           forkVersion: forkSdk?.VERSION, forkManager: ctx.sessionManager, forkSdk,
           deliverFork: delivery?.bind(_event.reason, () => ctx.sessionManager.getBranch()),
           getPiSessionId: () => piCtx.sessionManager?.getSessionId?.(),
@@ -410,7 +412,15 @@ export default function piAgentHubExtension(pi: ExtensionAPI, dependencies: {
     }, 0);
   });
 
+  // Runs for every piece of a message, so it only keeps the reference. After `message_end` it stays until Pi's branch holds
+  // the message, so no read finds neither.
+  const write = (event: { message: { role: string } }) => { if (event.message.role === "assistant") writing = event.message; };
+  pi.on("message_start", write);
+  pi.on("message_update", write);
+  pi.on("message_end", write);
+
   pi.on("session_tree", () => {
+    writing = undefined;
     // Another branch has its own compactions.
     if (compaction?.phase !== "running") compaction = undefined;
     interaction?.branchChanged();
@@ -484,6 +494,7 @@ export default function piAgentHubExtension(pi: ExtensionAPI, dependencies: {
   });
   pi.on("agent_end", async (_event, ctx) => {
     running.clear();
+    writing = undefined;
     compactionSnapshot = undefined;
     await publishLifecycle("waiting", ctx as PiContext);
   });
@@ -513,7 +524,8 @@ export default function piAgentHubExtension(pi: ExtensionAPI, dependencies: {
     if (hubCompaction) return;
     // Pi awaits this handler, then lets go of the compaction: messages stay refused until after both.
     try { await endCompaction(ctx as PiContext, { phase: "done" }); }
-    finally { setTimeout(() => { manualCompaction = false; }, 0); }
+    // Not for one that started meanwhile.
+    finally { setTimeout(() => { if (compaction?.phase !== "running") manualCompaction = false; }, 0); }
   });
   pi.on("session_compact_failed", async (event, ctx) => {
     if (process.env.PI_TMUX_SUBAGENTS_JOB_ID) return;
@@ -538,6 +550,7 @@ export default function piAgentHubExtension(pi: ExtensionAPI, dependencies: {
   pi.on("session_shutdown", async (_event, ctx) => {
     startupGeneration += 1;
     acceptingNameCommands = false;
+    writing = undefined;
     mcpAbort?.abort();
     mcpAbort = undefined;
     try {

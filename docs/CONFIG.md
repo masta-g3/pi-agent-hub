@@ -32,7 +32,7 @@ Rules reads tickets and plans from project files. The main agent names sessions 
 pi install npm:pi-tmux-subagents
 ```
 
-Reload or restart the parent Pi session after installation. When a managed parent launches a child, expand its Hub row with `→`. Children keep their own status and task text. Running children keep their loaded code until relaunched.
+Reload or restart the parent Pi session after installation. When a managed parent launches a child, expand its Hub row with `→`. Children keep their own status and task text. Hub also reads the agent definition (`agentType`), the usage totals (`lifetimeUsage`, else `usage`) and the result path from a child's heartbeat. It shows the totals as they are and never stores them. When you open or select a child that ended, or whose live conversation cannot be read, Hub reads that child's own result file, up to 64 KB, and keeps no copy. Running children keep their loaded code until relaunched.
 
 Rules' sync also adds this package to Pi settings. You do not need a second installation for the same setup.
 
@@ -301,7 +301,7 @@ The web preview shows the session goal, ticket subtitle or description, or orche
 
 In the split Inbox, a **Ready** handoff leads with the result. If there’s a goal or ticket description, it appears in **Details**. When available, **Run /skill** sends the next workflow step immediately. In an interactive session, **Use as reply** copies a recommendation into the reply box without sending it.
 
-The web preview keeps the latest answer open unless the agent is working or has a request. In those cases, expand **Latest message** to read it. **Log** shows recent tool calls. **Details** shows the model, context usage, work location and supporting activity. Each opens independently. For runs with ticket data, one list shows the tickets, their stages and the committed count. The active worker count comes from live subagents, not ticket states.
+The web preview keeps the latest answer open unless the agent is working or has a request. In those cases, expand **Latest message** to read it. Without a request, a message the agent is writing shows open as it grows, and the section stays open until the turn ends. **Log** shows recent tool calls. **Details** shows the model, context usage, work location and supporting activity. Each opens independently. For runs with ticket data, one list shows the tickets, their stages and the committed count. The active worker count comes from live subagents, not ticket states.
 
 The lens `run` may also carry `tickets` (1–32 entries of `{ id, state, since, title?, step?, blocker?, commit? }`, with `state` one of `queued`, `running`, `gated`, `parked`, `committed`, `since` a millisecond time, and `step` a step short of at most 16 characters) and `pr: { label, state? }` with `state` one of `open`, `checks-failed`, `merged`. When a lens-only entry also carries `steps`, Hub keeps their shorts as the run's `stepOrder`: it orders STEPS and the gauge by it, sorts steps outside it last, and treats a runner as ahead only when both steps are in it. Hub keeps no list of step names of its own. Any malformed ticket drops `tickets` but keeps the nodes. With them, the badge counts committed tickets, the row names the ticket that has waited longest in its step, and the card shows a ticket table; without them Hub reads the same facts from the nodes and the ticket ids, with no times. A direct runner child whose workflow reports a later step than the ticket's overrides the step, and a runner in error marks its ticket failed.
 
