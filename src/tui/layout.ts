@@ -11,7 +11,8 @@ import { RUN_STEP_MAX } from "../core/heartbeat.js";
 import type { SessionAction, WorkflowLens, WorkflowLensRun, WorkflowLensState, WorkflowModeDisplay, WorkflowRuntimeSnapshot } from "../core/types.js";
 import { alwaysExpanded, COCKPIT_ROW_LABELS, type CockpitTier, type RenderModel, type RenderSession, type RenderWorkspace } from "./render-model.js";
 import { ageLabel } from "./age.js";
-import { renderMarkdown } from "./conversation.js";
+import { inGlyphs, renderMarkdown } from "./conversation.js";
+import { hunkLabel } from "../core/transcript.js";
 import { formatKey } from "./dashboard-shortcuts.js";
 import { createTextInput, cursorRow, renderTextInput, rowTextBefore, textRows, type TextInputState } from "./text-input.js";
 import { hasUsefulStatusResult, statusEvidenceFields, type StatusEvidenceField } from "./status-evidence.js";
@@ -1470,7 +1471,9 @@ function renderFocusedPanel(title: string, panel: NonNullable<RenderWorkspace["p
       return [indent + styles.accent(renderCursorValue(line.value, line.cursor, contentWidth, "start"))];
     }
     if (panel.kind === "diff") {
-      const tone = line.startsWith("@@") ? styles.strong : firstHunk < 0 || index < firstHunk ? styles.text
+      const hunk = index >= firstHunk ? hunkLabel(line) : undefined;
+      if (hunk) return wrapTextWithAnsi([inGlyphs(hunk.lines), hunk.context].filter(Boolean).join(` ${glyphs.pendingStep} `), contentWidth).map(part => indent + styles.muted(part));
+      const tone = firstHunk < 0 || index < firstHunk ? styles.text
         : line.startsWith("+") ? styles.diffAdded : line.startsWith("-") ? styles.diffRemoved : styles.text;
       return wrapTextWithAnsi(line, contentWidth).map(part => indent + tone(part));
     }

@@ -176,7 +176,7 @@ export type InteractionRequest = InteractionTarget & { version: 1; id: string } 
  */
 export interface ReturnedMessages { token: string; text?: string; images?: number }
 /** The receipt for a Stop that left messages behind, on the dashboard and the web. */
-export const returnedText = ({ images }: { images?: number }): string => `Stopped · Queued messages were not sent; they are in Pi's editor${images ? ` · ${images} ${images === 1 ? "picture was" : "pictures were"} dropped` : ""}`;
+export const returnedText = ({ images }: { images?: number }): string => `Stopped · Queued messages were not sent; Pi put them back in its own editor${images ? ` · ${images} ${images === 1 ? "picture was" : "pictures were"} dropped` : ""}`;
 /** The same as the bridge reports it to every reader, without the text, while Pi's editor still holds exactly that. */
 export interface ReturnedOffer { token: string; movable?: true; images?: number }
 export const RETURNED_UNKNOWN = "These messages are no longer known; check Pi's editor";

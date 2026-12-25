@@ -781,17 +781,18 @@ test("the card shows your last prompt as YOU between GOAL and the work, only in 
   assert.ok(at(asked, "YOU") > asked.findIndex((line) => line.includes("Seven rows?")), asked.join("\n"));
   // Never at the cost of another row: whatever a window shows without it stays.
   const said = "Each agent reports here. ".repeat(30);
-  for (const width of [80, 130, 200, 260]) for (let height = 12; height <= 60; height += 3) for (const row of [goalMission, asking]) {
+  for (const width of [80, 130]) for (let height = 12; height <= 60; height += 3) for (const row of [goalMission, asking]) {
     const input = { width, height, selectedMessage: said };
     const without = card({ ...input, selectedPrompt: undefined }, row).filter((line) => line.trim() && !/^ *(?:\d|RECENT)/.test(line));
     const shown = card(input, row);
-    if (width < 200) for (const line of without) assert.ok(shown.includes(line) || /edit|read|bash/.test(line), `${width}x${height}: ${line}\n${shown.join("\n")}`);
+    for (const line of without) assert.ok(shown.includes(line) || /edit|read|bash/.test(line), `${width}x${height}: ${line}\n${shown.join("\n")}`);
   }
   assert.equal(at(card({ cardPanel: replyPanel }), "YOU"), -1, "a reply is open");
   const unheard = { ...mission, id: "unheard", status: "idle" as const, workflow: undefined, lens: undefined, activity: undefined, context: undefined };
   assert.match(card({ selectedId: "unheard" }, unheard).join("\n"), /nothing reported yet[\s\S]*YOU/, "the prompt never replaces the quiet line");
   // Beside the list with few rows: without finished calls, the card with the prompt is the card without it plus the prompt.
-  for (let width = 100; width <= 150; width += 5) for (let height = 8; height <= 30; height += 1) for (const row of [goalMission, asking]) {
+  // The card beside the list at its narrowest and at its step to two columns, from too short to roomy.
+  for (const width of [100, 149, 150]) for (const height of [8, 12, 16, 20, 30]) for (const row of [goalMission, asking]) {
     const quiet = { ...row, activity: { current: row.activity!.current } };
     for (const selectedMessage of [said, "Short.", undefined]) {
       const input = { width, height, selectedMessage };

@@ -160,7 +160,7 @@ export function shopFleet(f, files, {model,message,settled}) {
       task:'Review the new postcode rules and report only problems that would refuse a real customer.\n\nTry real addresses from Germany, Norway and Ireland. Name the file and line of each problem, and say whether you would ship the change.',
       activity:{recent:[{tool:'bash',detail:'node scripts/try-addresses.mjs IE',at:ago(21)},{tool:'read',detail:'src/address/postcode.js',at:ago(23)}]},
       spend:{cost:0.38,tokens:52000},lastRun:{since:ago(25),until:ago(20)},ended:{how:'finished',at:ago(20)},lastActivityAt:ago(20),resultPath:files.answer}),
-    session('scout',{kind:'subagent',parentId:'address',group:'shop',agentName:'scout-forms',agentType:'scout',status:'stopped',cwd:'/src/shop',model,createdAt:1,
+    session('scout-forms',{kind:'subagent',parentId:'address',group:'shop',agentName:'scout-forms',agentType:'scout',status:'stopped',cwd:'/src/shop',model,createdAt:1,
       piSessionId:undefined,interaction:undefined,taskPreview:'List every form that asks for an address.',task:'List every form that asks for an address.',
       spend:{cost:0.06,tokens:9000},lastRun:{since:ago(31),until:ago(30)},ended:{how:'stopped',at:ago(30)},lastActivityAt:ago(30)}),
   ];

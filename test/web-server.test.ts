@@ -620,7 +620,7 @@ test("stop reaches only the conversation the page displayed", async () => {
     // Messages Pi kept back come with their words; taking them back names that Stop.
     h.returned = { token: randomUUID(), text: "later", images: 2 };
     assert.deepEqual(await (await h.post("/api/sessions/ask/stop", TARGET)).json(), { status: "accepted",
-      returned: { ...h.returned, note: "Stopped · Queued messages were not sent; they are in Pi's editor · 2 pictures were dropped" } });
+      returned: { ...h.returned, note: "Stopped · Queued messages were not sent; Pi put them back in its own editor · 2 pictures were dropped" } });
     h.calls.length = 0;
     assert.equal((await h.post("/api/sessions/ask/take-back", { ...TARGET, token: "x" })).status, 400);
     assert.equal((await h.post("/api/sessions/ask/take-back", { ...TARGET, instanceId: "old", token: h.returned.token })).status, 409);
@@ -639,7 +639,7 @@ test("stop reaches only the conversation the page displayed", async () => {
     // Every reader sees the offer, without the text.
     h.state = { ...STATE, returned: { token: h.returned.token, movable: true } };
     const { interaction } = await (await fetch(`${h.base}/api/sessions/ask`)).json() as any;
-    assert.deepEqual(interaction.returned, { token: h.returned.token, movable: true, note: "Stopped · Queued messages were not sent; they are in Pi's editor" });
+    assert.deepEqual(interaction.returned, { token: h.returned.token, movable: true, note: "Stopped · Queued messages were not sent; Pi put them back in its own editor" });
   });
 });
 

@@ -207,10 +207,10 @@ test("the terminal folds a turn's work to one line that opens to its notes and c
   const reader = new ConversationReader();
   reader.accept(readConversation([...WORK(), entry("z", { role: "assistant", content: "Fixed." }, 120)], { branchId: "b", tools: true, cwd: "/repo" }));
   const draw = (width = 60, height = 30) => reader.render(width, height).map((line) => stripAnsi(line).trimEnd());
-  assert.deepEqual(draw().filter((line) => line.trim()), ["  YOU", "  Fix it", "  ▸ Worked 2m · 2 tools · 2 notes", "  PI", "  Fixed."]);
+  assert.deepEqual(draw().filter((line) => line.trim()), ["  YOU", "  Fix it", "  ▸ Worked 2m · 2 tools · 1 failed", "  PI", "  Fixed."]);
   assert.equal(reader.choice, "some");
   reader.step(1);
-  assert.ok(draw().includes("▎ ▸ Worked 2m · 2 tools · 2 notes"));
+  assert.ok(draw().includes("▎ ▸ Worked 2m · 2 tools · 1 failed"));
   assert.equal(reader.toggle(), true);
   const text = draw().join("\n");
   assert.match(text, /▾ Worked 2m.*\n {4}First look\. +\d\d:\d\d\n {4}│ read {3}a\.ts\n {4}Now test\. +\d\d:\d\d\n {4}│ bash {3}npm test +× Failed 9s\n/u);

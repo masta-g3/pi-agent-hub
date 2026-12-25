@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { readConversation } from "../src/core/conversation.js";
-import { acceptPage, newTranscript, type Transcript } from "../src/core/transcript.js";
+import { acceptPage, hunkLabel, newTranscript, otherChanges, runSummary, type Transcript } from "../src/core/transcript.js";
 
 type Entry = { type: "message"; id: string; message: { role: string; content: string } };
 const entry = (id: string, role: string, content: string): Entry => ({ type: "message", id, message: { role, content } });
@@ -196,4 +196,28 @@ test("a prompt whose fork token changed is replaced in place, though its text di
   const items = chat.items;
   acceptPage(chat, page());
   assert.equal(chat.items, items, "an unchanged token keeps the list");
+});
+
+test("a run's line names its failed calls in place of the notes, once the run ended", () => {
+  const run = [{ id: "a", role: "assistant" as const, text: "Checking.", interim: true as const, at: 0, tools: [{ tool: "bash", failed: true as const }, { tool: "read" }, { tool: "bash", pending: true as const }] }];
+  const texts = (live: boolean, partial = false) => runSummary(run, undefined, undefined, partial, live).map((part) => part.text);
+  assert.deepEqual(texts(false).slice(1), ["3 tools", "1 failed"]);
+  assert.deepEqual(texts(true).slice(1), ["3 tools", "1 note"]);
+  assert.deepEqual(texts(false, true), ["Worked …", "3+ tools", "1+ failed", "earlier steps above"]);
+  assert.deepEqual(runSummary(run, undefined, undefined, false).filter((part) => part.fault).map((part) => part.text), ["1 failed"]);
+});
+
+test("a hunk's line reads as the lines it covers", () => {
+  assert.deepEqual(hunkLabel("@@ -4,7 +4,9 @@ export function totals() {"), { lines: "Lines 4–12", context: "export function totals() {" });
+  assert.deepEqual(hunkLabel("@@ -1 +1 @@"), { lines: "Line 1", context: "" });
+  assert.deepEqual(hunkLabel("@@ -3,2 +2,0 @@"), { lines: "Lines 3–4", context: "" });
+  assert.equal(hunkLabel("@@ changes @@"), undefined);
+});
+
+test("other changes leave out the reviewed file, count the unlisted ones, and stay unknown when a repository failed", () => {
+  const files = [{ path: "a.ts" }, { path: "src/b.ts" }];
+  assert.equal(otherChanges([{ files, more: 3 }], "--- a/src/b.ts\n+++ b/src/b.ts\n@@ -1 +1 @@\n"), 4);
+  assert.equal(otherChanges([{ files, more: 0 }], ""), undefined);
+  assert.equal(otherChanges([{ files: [{ path: "a.ts" }], more: 0 }], "+++ b/a.ts\n"), 0);
+  assert.equal(otherChanges([{ files, more: 0 }, { files: [], more: 0, error: "Not a Git repository" }], "+++ b/a.ts\n"), undefined);
 });

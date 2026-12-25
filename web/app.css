@@ -297,6 +297,7 @@ kbd {
 .ro-ctx.warn .count { color: var(--warning); }
 .ro-ctx-cells { display: none; }
 .ro-chev { color: var(--muted); flex: none; }
+.ro-sub.ended { color: var(--muted); }
 .ro-sub { flex: none; padding: 0; display: inline-flex; align-items: center; justify-content: center; }
 /* Bounded so an unusual tag never crowds out the summary key; its full name stays in the accessible label. */
 .ro-model { flex: none; max-width: 45%; margin-left: auto; padding: 0 0 0 var(--s1); display: inline-flex; align-items: center; text-underline-offset: 4px; }
@@ -328,9 +329,9 @@ kbd {
 }
 
 /* List */
-.list { --pad: var(--s4); flex: 1; background: var(--rail); padding: 0 var(--safe-r) calc(var(--safe-b) + var(--s5)) var(--safe-l); }
+/* The column of the helpers' arrow is always there, so no row moves when a session gets its first helper. */
+.list { --pad: calc(var(--tap) - var(--s2)); flex: 1; background: var(--rail); padding: 0 var(--safe-r) calc(var(--safe-b) + var(--s5)) var(--safe-l); }
 .list > ul { margin-inline: var(--s2); }
-.list:has(.disclose) { --pad: var(--tap); }
 .empty { color: var(--muted); padding: var(--s5) var(--s4); }
 .tier-head {
   display: flex; align-items: center; gap: var(--s2); width: 100%; min-height: var(--tap);
@@ -382,7 +383,7 @@ kbd {
 .list .head.drop-new { flex-wrap: wrap; }
 .list .head.drop-new > .title { flex: 1 1 12ch; }
 .disclose {
-  position: absolute; z-index: 1; top: 0; left: 0; display: flex; align-items: flex-start; width: var(--tap); height: var(--tap);
+  position: absolute; z-index: 1; top: 0; left: calc(-1 * var(--s2)); display: flex; align-items: flex-start; width: var(--tap); height: var(--tap);
   padding: var(--s2) 0 0 var(--s3); border: 0; background: none;
   /* A control, so accent. The system sans draws ▸ ▾ at half size; the mono face draws them at the glyph's height. */
   color: var(--accent); font: var(--t-md)/calc(var(--t-md) * var(--lh)) var(--mono);
@@ -481,6 +482,7 @@ kbd {
 .q-note .hint { margin-left: var(--s1); }
 .q-keys { display: none; color: var(--muted); font-size: var(--t-xs); padding-right: var(--s2); }
 .q-send { display: contents; }
+:is(.q-choose, .q-go, .q-enter) { display: inline-flex; align-items: center; gap: var(--s1); }
 /* Beside a narrow column the key line goes under the keys, so Back and Next stay on one row. */
 @container stage (width < 45rem) { .q-keys { order: 1; flex-basis: 100%; justify-content: end; padding-right: 0; } }
 .q-foot:not(:has(.q-note)) { justify-content: end; }
@@ -500,6 +502,14 @@ kbd {
   .q-keys { display: inline-flex; align-items: center; gap: var(--s1); }
   /* The note's key keeps its cap: an outlined key has no blank end. */
   :is(.q-keys, .q-note) .hint { visibility: visible; }
+  /* A key shown is a key that works: in a text box a letter only types, and a link or the reply box keeps its own Enter. */
+  #app:has(:is(textarea, .field):focus) :is(.option > .hint, .q-choose, .q-choose .hint, .q-note .hint, .typed .hint),
+  body:has(#side :focus, .dock textarea:focus) :is(.q-go, .q-go .hint) { visibility: hidden; }
+  /* Enter on another key presses that key. */
+  #app:has(:is(button, a, summary):focus:not([data-answer] *)) :is(.q-enter, .q-enter .hint) { visibility: hidden; }
+  /* `n` and `t` are the form's once the reader picked its session or is in it, else New session's and Theme's. */
+  body:not(.unpicked):has(#app .qform) .key-foot kbd:has(.new-cap), body:has(#app .qform:focus-within) .key-foot kbd:has(.new-cap),
+  body.unpicked #app .qform:not(:focus-within) :is(.q-note, .typed) .hint { visibility: hidden; }
   .typed .field { padding-right: calc(var(--s3) + 3ch); }
   .typed .hint { position: absolute; top: 50%; right: var(--s3); transform: translateY(-50%); }
 }
@@ -620,6 +630,8 @@ details > summary { min-height: var(--tap); display: flex; align-items: center; 
 .ex-more[open] summary .icon { transform: rotate(90deg); }
 .ex-options { font-size: var(--t-md); padding-bottom: var(--s2); }
 .ex-options .badge { display: block; margin: 0; }
+/* That you took the recommendation is part of the opened options, not of the answer. */
+.ex:not(:has(.ex-more[open])) .ex-picked .badge { display: none; }
 /* Your pictures, at their final size before they load. */
 .pictures { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); }
 .picture { height: 96px; max-width: 100%; padding: 0; overflow: hidden; border: 0; border-radius: var(--r-key); background: var(--code); color: var(--muted); font-size: var(--t-xs); }
@@ -803,11 +815,17 @@ div.call-head { min-height: 28px; }
   .composer .chip { padding-inline: var(--s2); }
 }
 .pill {
-  position: absolute; bottom: 100%; left: 50%; transform: translateX(-50%); margin-bottom: var(--s2);
-  min-height: var(--tap); padding: 0 var(--s4); white-space: nowrap;
-  background: var(--plate); border: var(--hairline) solid var(--edge); border-radius: var(--r-key); color: var(--accent); font-weight: 600;
-  box-shadow: 0 2px 8px var(--shadow);
+  position: absolute; bottom: 100%; right: calc(var(--safe-r) + var(--inset)); display: flex; align-items: flex-end;
+  min-width: var(--tap); min-height: var(--tap); padding: 0; border: 0; background: none; white-space: nowrap;
 }
+/* At the column's end just above the reply box, a small face in a full touch box: it covers as few words as it can. */
+.pill > span {
+  padding: var(--s1) var(--s2); background: var(--plate); border: var(--hairline) solid var(--edge); border-radius: var(--r-key);
+  color: var(--accent); font-size: var(--t-sm); font-weight: 600; box-shadow: 0 2px 8px var(--shadow);
+}
+.transcript { padding-bottom: calc(var(--s5) + var(--s2)); }
+/* A failure in a closed turn's line: the one part in the fault tone. */
+.turn-sum .fault { color: var(--error); }
 /* An edit for a new session takes the reply box's place; only its text shrinks when the screen does. */
 .edit-head, .edit-acts { display: flex; align-items: center; gap: var(--s2); min-width: 0; }
 .edit-acts { flex-wrap: wrap; justify-content: flex-end; }
@@ -886,6 +904,8 @@ dialog.dragging { transition: none; }
 .sheet .option-label { font-weight: 400; }
 .sheet :checked + span .option-label { font-weight: 700; }
 .repos { max-height: 40dvh; overflow-y: auto; padding-bottom: 2px; }
+.repo-choice { display: flex; align-items: center; gap: var(--s2); }
+.repo-choice .option { flex: 1; min-width: 0; }
 .repos .option > span { flex: 1; display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: var(--s1) var(--s2); }
 .sheet .option.off { color: var(--muted); cursor: default; }
 /* New session: one list to choose from, then what follows from the choice; the actions and their receipt stay in view. */
@@ -1213,7 +1233,7 @@ body.split .back { display: none; }
 .pane-idle .notice { display: inline-flex; align-items: center; gap: var(--s1); font-size: var(--t-sm); }
 /* Inbox preview: one outcome, quiet identity and evidence, then explicit actions. */
 .preview-id .band-name { flex: none; }
-.preview-headline { font-size: var(--t-outcome); line-height: 1.25; text-wrap: balance; color: var(--ink); }
+.preview-headline:not(.ask) { font-size: var(--t-outcome); line-height: 1.25; text-wrap: balance; color: var(--ink); }
 .preview-body > section.preview-message, .preview-summary { display: flex; flex-direction: column; gap: var(--s2); padding-top: var(--s3); border-top: var(--hairline) solid var(--rule); }
 .preview-body > details { border-top: var(--hairline) solid var(--rule); min-width: 0; }
 /* A rule only parts a section from what is above it: the band already rules off the top, and Conversation is a key. */
@@ -1243,7 +1263,8 @@ body.split .back { display: none; }
 .patch pre { background: var(--code); padding: var(--s2); user-select: text; }
 .diff-add { color: var(--diff-add); }
 .diff-del { color: var(--diff-del); }
-.patch summary { display: list-item; padding-block: var(--s3); }
+.patch summary { display: list-item; padding-block: var(--s2); color: var(--muted); font-weight: 400; }
+.other-files { align-self: flex-start; padding-inline: 0; font-size: var(--t-sm); font-weight: 500; }
 /* On a phone the way in is a row of its own: the whole column, its chevron at the end. */
 .preview-open { display: flex; }
 .preview-open .conversation-key { --face-gap: 0px; flex: 1; display: flex; align-items: center; justify-content: space-between; font-size: var(--t-md); }

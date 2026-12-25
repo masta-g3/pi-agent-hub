@@ -182,7 +182,9 @@ export async function hasUncommittedChanges(cwd: string, options: { ignorePiStat
 
 export async function validateBranchName(cwd: string, branch: string): Promise<void> {
   if (!branch.trim()) throw new Error("Worktree branch is required");
-  await git(cwd, ["check-ref-format", "--branch", branch.trim()]);
+  // It also expands shorthands such as `@{-1}` to another branch, which a failed start would then clean up.
+  const name = (await git(cwd, ["check-ref-format", "--branch", branch.trim()])).replace(/\r?\n$/u, "");
+  if (name !== branch.trim()) throw new Error(`Not a new branch name: ${branch.trim()}`);
 }
 
 export function branchSlug(branch: string): string {

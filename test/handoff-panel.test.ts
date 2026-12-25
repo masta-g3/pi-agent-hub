@@ -62,7 +62,7 @@ test("Review diff reads only the named staged + unstaged working file, without a
   assert.equal(reads, 1);
   const patch = render();
   assert.match(patch, /Current working tree vs HEAD/);
-  assert.match(patch, /@@/);
+  assert.match(patch, /Lines 1–43/);
   assert.match(patch, /-old/);
   assert.match(patch, /\+staged/);
   assert.match(patch, /\+unstaged/);
@@ -278,4 +278,19 @@ test("synthetic targets, children, dismissed requests and invalid destinations h
     await setImmediate();
     assert.deepEqual(calls, []);
   }
+});
+
+test("a review names its hunks in words and says how many other files changed, without waiting for them", async () => {
+  let list!: (repos: Awaited<ReturnType<NonNullable<SessionsViewActions["changedFiles"]>["list"]>>) => void;
+  const { view, render } = handoff("models.py", { readHandoffDiff: async () => "diff --git a/models.py b/models.py\n--- a/models.py\n+++ b/models.py\n@@ -1,2 +1,2 @@ def run():\n-old\n+new\n same\n",
+    changedFiles: { list: () => new Promise(resolve => { list = resolve; }), read: async () => { throw new Error("not read"); } } });
+  render();
+  view.handleInput("V");
+  await setImmediate();
+  assert.match(render(), /Lines 1–2 · def run\(\):/);
+  assert.doesNotMatch(render(), /@@|other file/);
+  const file = (path: string) => ({ token: path, status: "M" as const, path });
+  list([{ name: "models", files: [file("models.py"), file("n"), file("o")], more: 0 }]);
+  await setImmediate();
+  assert.match(render(), /2 other files changed: Changed files in All actions/);
 });

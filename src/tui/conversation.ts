@@ -94,7 +94,7 @@ function renderExchange(exchange: Exchange, width: number, theme?: SessionsTheme
 }
 
 /** The shared run facts in the active glyph set. */
-const inGlyphs = (text: string) => text.replaceAll(unicode.ellipsis, glyphs.ellipsis).replaceAll(unicode.pendingStep, glyphs.pendingStep).replaceAll(unicode.range, glyphs.range).replaceAll("\u2212", "-");
+export const inGlyphs = (text: string) => text.replaceAll(unicode.ellipsis, glyphs.ellipsis).replaceAll(unicode.pendingStep, glyphs.pendingStep).replaceAll(unicode.range, glyphs.range).replaceAll("\u2212", "-");
 
 /**
  * `run`: the items of the turn line this row is. `target`: what Enter opens or closes here. `plain`: a note's text,
@@ -236,8 +236,9 @@ export class ConversationReader implements Transcript {
     const ids = run.map((item) => item.id);
     const opened = ids.some((id) => this.openRuns.has(id));
     const id = `f:${ids[0]}`;
-    const summary = runSummary(run, before, after, !before && Boolean(this.before));
-    const rows: TranscriptLine[] = [{ id, offset: 0, item: ids[0]!, run: ids, target: id, text: paint("muted", inGlyphs(`${opened ? glyphs.expanded : glyphs.collapsed} ${[live ? "Working" : summary[0], ...summary.slice(1)].join(` ${unicode.pendingStep} `)}`)) }];
+    const summary = runSummary(run, before, after, !before && Boolean(this.before), live);
+    const dot = ` ${glyphs.pendingStep} `;
+    const rows: TranscriptLine[] = [{ id, offset: 0, item: ids[0]!, run: ids, target: id, text: summary.map(({ text, fault }, index) => paint(fault ? "error" : "muted", inGlyphs(index ? text : `${opened ? glyphs.expanded : glyphs.collapsed} ${live ? "Working" : text}`))).join(paint("muted", dot)) }];
     const lines = run.flatMap((item) => runLines([item]).map((line) => ({ ...line, item: item.id })));
     let minute = "";
     const noteRows = (note: ConversationItem) => {
