@@ -792,6 +792,32 @@ dialog.dragging { transition: none; }
 .sheet :checked + span .option-label { font-weight: 700; }
 .repos { max-height: 40dvh; overflow-y: auto; padding-bottom: 2px; }
 .repos .option > span { flex: 1; display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: var(--s1) var(--s2); }
+.sheet .option.off { color: var(--muted); cursor: default; }
+/* New session: one list to choose from, then what follows from the choice; the actions and their receipt stay in view. */
+.new-body, .new-chosen, .new-branch { display: flex; flex-direction: column; gap: var(--s4); }
+.new-chosen, .new-branch { gap: var(--s1); }
+.repos > .label { padding: var(--s2) var(--s3) var(--s1); }
+.chosen { display: flex; flex-wrap: wrap; margin: 0; padding: 0; list-style: none; }
+.chosen li { max-width: 100%; }
+.chosen .filter-chip { font-size: var(--t-sm); }
+.new-acts, .new-naming { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s1) var(--s2); }
+.new-acts .btn { padding-inline: var(--s1); }
+.chosen, .new-acts { margin-left: calc(-1 * var(--s1)); }
+.new-naming .field { flex: 1 1 9rem; width: auto; }
+.new-session [hidden] { display: none; }
+dialog[open]:has(> .new-session) { display: flex; flex-direction: column; overflow: hidden; }
+.new-session, .new-body { min-height: 0; }
+/* Room for a focus ring at the scrolling edge. */
+.new-session, .new-body { margin: -3px; padding: 3px; }
+.new-body { overflow-y: auto; overscroll-behavior: contain; }
+.new-body > *, .new-foot { flex: none; }
+/* The folder browser takes the form's place: its rows scroll with the sheet, and it keeps one height as folders change. */
+.new-session:has(.folders) { height: 75dvh; }
+.new-session:has(.folders) .new-body { flex: 1; }
+.folders:focus { outline: none; }
+.folder { width: 100%; justify-content: space-between; border: 0; background: none; font: inherit; text-align: left; }
+.folder .option-label { min-width: 0; overflow-wrap: anywhere; }
+.folder-key { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
 .alert-note { padding: var(--s3) var(--s4) 0; }
 
 /* Help: grouped like the dashboard's, keys right-aligned. */

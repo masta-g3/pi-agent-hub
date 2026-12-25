@@ -3413,7 +3413,7 @@
   - agent-work/plans/web-next-000.md
   plan_file: agent-work/plans/web-next-001.md
 - id: web-next-002
-  status: pending
+  status: done
   title: Web session form
   subtitle: Favorites, several repos and worktrees
   description: Start a web session from a saved favorite, with several repositories,
@@ -3422,7 +3422,8 @@
   created_at: '2026-12-24'
   references:
   - agent-work/plans/web-next-000.md
-  plan_file: agent-work/plans/web-next-002.md
+  plan_file: agent-work/history/20261224_web-next-002_web_session_form.md
+  completed_at: '2026-12-24'
 - id: web-next-003
   status: pending
   title: Richer conversation

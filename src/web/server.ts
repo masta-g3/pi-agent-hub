@@ -9,10 +9,12 @@ import { brotliCompress, constants as zlib, createGzip, gzip, type Gzip } from "
 import { readHandoffDiff } from "../app/handoff-diff.js";
 import { isErrno } from "../core/atomic-json.js";
 import { interactionTarget } from "../app/session-interaction.js";
-import { SESSION_CHANGED, type HistoricalForkInput, type HistoricalForkResult } from "../app/session-lifecycle.js";
+import { SESSION_CHANGED, type HistoricalForkInput, type HistoricalForkResult, type SessionInput } from "../app/session-lifecycle.js";
 import { isObject } from "../core/atomic-json.js";
+import { FolderError, type FolderListing } from "../core/folders.js";
 import { validForkText, type ConversationRead } from "../core/conversation.js";
 import { DELIVERY_UNCONFIRMED, FORK_VERSION_ERROR, forkPromptChanged, INTERACTION_BYTE_CAP, isForkUuid, validForkSelection, type ForkSelection, IMAGE_FRAME_CAP, IMAGE_REPLY_TYPE, IMAGES_UNAVAILABLE, imageReplyError, parseInteractionRequest, sameInteractionTarget, type AnswerInput, type InteractionIdentity, type InteractionTarget, type MessageDelivery, type ReplyImage, type SessionInteractionState, type SessionModels, type ThinkingLevelName } from "../core/session-interaction.js";
+import type { SessionFavorite } from "../core/session-favorites.js";
 import { nextSkill, workflowSkillSteps } from "../core/skill-reply.js";
 import type { SessionSection } from "../core/session-bucket.js";
 import type { RuntimeSession, SessionBucket, SessionClosure } from "../core/types.js";
@@ -36,6 +38,10 @@ const WEB_PING_MS = 4_000;
 const WEB_STREAM_QUEUE_BYTES = 1024 * 1024;
 const CURSOR_CHARS = 256;
 const GROUP_CHARS = 120;
+const BRANCH_CHARS = 200;
+const PATH_CHARS = 4096;
+/** Starts remembered after they succeed, so a page whose answer was lost can ask again. */
+const STARTS_KEPT = 32;
 const TITLE_CHARS = 120;
 /** A confirmed title is the page's displayed form, at most 120 characters; anything longer cannot match. */
 const SHOWN_TITLE_CHARS = 240;
@@ -50,7 +56,18 @@ const CURSOR_GONE = /^Conversation (?:branch changed|cursor is no longer on the 
 
 export interface PushSubscriptionInput { endpoint: string; p256dh: string; auth: string }
 export interface WebShortcut { key: string; send: string; label?: string }
-export interface NewSessionOptions { repos: string[]; groups: string[] }
+/** What the New session form lists. The reader can also choose any other folder with `folders()`. */
+export interface NewSessionOptions {
+  repos: string[];
+  favorites: SessionFavorite[];
+  /** Why the favorites could not be read; repositories still start. */
+  favoritesError?: string;
+  groups: string[];
+  /** Whether New worktree starts on. */
+  worktree: boolean;
+  /** Listed directories that are not there now. */
+  missing: string[];
+}
 /** The parent the page displayed; lifecycle writes refuse when the latest row differs, including an absent Pi id. */
 export interface LifecycleTarget { piSessionId: string | undefined; section?: SessionSection; bucket?: SessionBucket; closure?: SessionClosure }
 
@@ -117,8 +134,12 @@ export interface WebServerDeps {
   /** Runs `take()` inside the serialized mutator, then applies the entry it returns; `take` throws when there is none. */
   undo?(take: () => SessionUndo): Promise<void>;
   newSession?: {
-    options(): NewSessionOptions;
-    create(input: { cwd: string; group: string }): Promise<string>;
+    options(): Promise<NewSessionOptions>;
+    /** The sub-folders of one folder, the home folder without a path; a `FolderError` says why there are none. */
+    folders(path?: string): Promise<FolderListing>;
+    /** Both refuse a directory that is not there. A rejected start started nothing. */
+    create(input: SessionInput): Promise<string>;
+    saveFavorite(name: string, cwds: string[], instructions?: string): Promise<SessionFavorite>;
   };
   /** Archive (with an optional outcome), Backlog and Restore; labels only, except that Archive ends failed and stopped subagents. */
   lifecycle?: {
@@ -187,6 +208,25 @@ function expectedPi(session: RuntimeSession, body: Record<string, unknown>): str
   if (body.piSessionId !== undefined && typeof body.piSessionId !== "string") throw new HttpError(400, "Invalid target");
   if (session.piSessionId !== body.piSessionId) throw new HttpError(409, "Session changed; reload the page");
   return body.piSessionId;
+}
+
+/** A favorite for the page: whether it has instructions, never their text. */
+const pageFavorite = ({ id, name, cwds, workspaceInstructions }: SessionFavorite) => ({ id, name, cwds, ...(workspaceInstructions ? { instructions: true } : {}) });
+
+/** The one check of the folders a page sends, for a start and for a saved favorite; the host then checks that each is there. */
+function chosenCwds(value: unknown): string[] {
+  if (!Array.isArray(value) || !value.length) throw new HttpError(400, "Choose a repository");
+  if (!value.every((cwd) => typeof cwd === "string" && isAbsolute(cwd) && !cwd.includes("\0"))) throw new HttpError(400, "Not a full folder path");
+  const cwds = value.map((cwd: string) => resolve(cwd));
+  if (new Set(cwds).size !== cwds.length) throw new HttpError(400, "A repository is listed twice");
+  return cwds;
+}
+
+/** The instructions of the favorite the page names, read here: the page sends only its id. */
+function favoriteInstructions(options: NewSessionOptions, id: unknown): string | undefined {
+  const favorite = options.favorites.find((item) => item.id === id);
+  if (!favorite) throw new HttpError(409, "This favorite no longer exists; choose again");
+  return favorite.workspaceInstructions;
 }
 
 const onlyKeys = (body: Record<string, unknown>, keys: readonly string[]) => Object.keys(body).length === keys.length && keys.every((key) => key in body);
@@ -385,6 +425,21 @@ export function createWebServer(deps: WebServerDeps): WebServer {
     return entry.undo;
   };
 
+  /** Starts by the id each form made: a repeat joins the running or finished start instead of making a second session. */
+  const starts = new Map<string, { key: string; result: Promise<string> }>();
+  const startOnce = (id: string, key: string, start: () => Promise<string>): Promise<string> => {
+    const known = starts.get(id);
+    if (known) return known.result;
+    const result = start();
+    starts.set(id, { key, result });
+    result.then(
+      () => { while (starts.size > STARTS_KEPT) starts.delete(starts.keys().next().value!); },
+      // Nothing started, so the corrected form may use its id again.
+      () => { starts.delete(id); },
+    );
+    return result;
+  };
+
   const routes = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
     const origin = expectedOrigin(req.headers.host);
     if (!origin) throw new HttpError(403, "Host not allowed");
@@ -446,7 +501,10 @@ export function createWebServer(deps: WebServerDeps): WebServer {
         return;
       }
       if (path === "/api/instance" && deps.instanceId) return json(res, 200, { instanceId: deps.instanceId });
-      if (path === "/api/new" && deps.newSession) return json(res, 200, deps.newSession.options());
+      if (path === "/api/new" && deps.newSession) {
+        const options = await deps.newSession.options();
+        return json(res, 200, { ...options, favorites: options.favorites.map(pageFavorite), ...(deps.instanceId ? { instanceId: deps.instanceId } : {}) });
+      }
       if (path === "/api/push/key" && deps.push) return json(res, 200, { key: await deps.push.publicKey() });
       if (path === "/api/usage") {
         const period = url.searchParams.get("period") as UsagePeriod;
@@ -535,13 +593,39 @@ export function createWebServer(deps: WebServerDeps): WebServer {
       return json(res, 200, { ok: true });
     }
     if (path === "/api/sessions" && deps.newSession) {
-      const create = deps.newSession.create;
-      const group = typeof body.group === "string" ? body.group.trim() : "";
-      // Only a repository the page offered: the phone never names an arbitrary directory.
-      if (typeof body.cwd !== "string" || !deps.newSession.options().repos.includes(body.cwd)) throw new HttpError(400, "Choose a listed repository");
-      if (!group || [...group].length > GROUP_CHARS) throw new HttpError(400, "Group is required");
-      const cwd = body.cwd;
-      return write(res, () => create({ cwd, group }), { accepted: (id: string) => ({ id }) });
+      const { options, create } = deps.newSession;
+      const { submissionId, cwds, favorite } = body;
+      if (!isForkUuid(submissionId)) throw new HttpError(400, "Invalid start");
+      // A retry names the process its lost start went to. After a restart nobody remembers that start, so it is not repeated.
+      if (body.retryOf !== undefined && body.retryOf !== deps.instanceId) throw new HttpError(409, "Hub restarted since the first try; check the list, then open New session again");
+      const group = oneLine(body.group, GROUP_CHARS, "Group must be one nonblank line of at most 120 characters");
+      const branch = body.branch === undefined ? undefined : oneLine(body.branch, BRANCH_CHARS, "Enter a branch name for the worktree");
+      const key = JSON.stringify([cwds, group, branch, favorite]);
+      // Before the start, so the page can tell it from a start that was refused.
+      if ((starts.get(submissionId as string)?.key ?? key) !== key) throw new HttpError(409, "This form was already sent with other choices; check the list, then open New session again");
+      return write(res, () => startOnce(submissionId as string, key, async () => {
+        const [cwd, ...additionalCwds] = chosenCwds(cwds);
+        const workspaceInstructions = favorite === undefined ? undefined : favoriteInstructions(await options(), favorite);
+        return create({
+          cwd: cwd!, group,
+          // As in the terminal, a favorite's instructions belong to a workspace of several repositories.
+          ...(additionalCwds.length ? { additionalCwds, ...(workspaceInstructions ? { workspaceInstructions } : {}) } : {}),
+          ...(branch ? { worktree: { branch } } : {}),
+        });
+      }), { accepted: (id: string) => ({ id }), definite: true });
+    }
+    // A POST, so no folder path rides a URL or a log line.
+    if (path === "/api/folders" && deps.newSession) {
+      if (body.path !== undefined && (typeof body.path !== "string" || body.path.length > PATH_CHARS)) throw new HttpError(400, "Invalid path");
+      try { return json(res, 200, await deps.newSession.folders(body.path)); }
+      catch (error) { if (error instanceof FolderError) throw new HttpError(409, error.message); throw error; }
+    }
+    if (path === "/api/favorites" && deps.newSession) {
+      const { options, saveFavorite } = deps.newSession;
+      const name = oneLine(body.name, GROUP_CHARS, "Name must be one nonblank line of at most 120 characters");
+      const cwds = chosenCwds(body.cwds);
+      const instructions = body.favorite === undefined ? undefined : favoriteInstructions(await options(), body.favorite);
+      return write(res, () => saveFavorite(name, cwds, instructions), { accepted: (favorite: SessionFavorite) => ({ favorite: pageFavorite(favorite) }), definite: true });
     }
     if (path === "/api/undo" && deps.undo) {
       const undo = deps.undo;
