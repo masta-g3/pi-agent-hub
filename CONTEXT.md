@@ -13,7 +13,7 @@ Hub has two front ends: the terminal dashboard and the web app. The web app star
 - **Shared:** features, philosophy and aesthetic. Both show the same fleet, facts, order and actions, and both stay calm and minimal.
 - **Different where the medium calls for it:** each one tries to be the best tool for its medium. The terminal uses the keyboard, tmux and dense text. The web uses touch, pointer, responsive layout, images and push notifications. Features, visuals and concepts may differ when that makes one of them better.
 - **New features:** design each one for both surfaces, and give each its own best version. If one surface does not get it, the plan states the reason. Do not copy a pattern across only for symmetry.
-- **Current gaps:** pins, panes and opening Pi stay in the terminal because they depend on tmux. Worktree creation and finish, multi-repo sessions, and the Skills and MCP pickers are missing from the web only because nobody has needed them there yet. Add them when needed.
+- **Current gaps:** pins, panes and opening Pi stay in the terminal because they depend on tmux. Finishing or discarding a worktree and the Skills and MCP pickers are missing from the web only because nobody has needed them there yet. Add them when needed.
 
 ## Target user
 

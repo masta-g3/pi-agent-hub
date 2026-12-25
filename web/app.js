@@ -5563,7 +5563,7 @@ function helpSheet() {
       ["A message’s pencil or Search, then Fork from message", "Edit one of your prompts and send it in a new session"],
       [pad.matches ? "?N › beside the title" : "Next request below the list", "Next request"],
       ["A count at the top, such as 4 for you", "Jump to that section"],
-      ["New session", "Start a session in a known repository"],
+      ["New session", "Start a session from a favorite, a recent repository or any folder"],
     ]],
     ["Session", [
       ["The title or the status below it", "Session summary"],
@@ -5606,58 +5606,347 @@ const openHelp = () => openSheet(HELP, helpSheet);
 
 const baseName = (path) => path.split("/").filter(Boolean).at(-1) ?? path;
 
-/** Start a session in a repository the dashboard already knows; the first prompt is a normal reply once Pi is live. */
+// ---- New session ----
+
+/** Worktrees in several large repositories take a while; a lost answer is asked for again, never assumed failed. */
+const START_TIMEOUT_MS = 120_000;
+/** Recent repositories shown before Show more, and the number of choices that brings the filter. */
+const RECENT_SHOWN = 20;
+const FILTER_FROM = 8;
+const countOf = (n, word) => `${n} ${n === 1 ? word : word.replace(/y$/u, "ie") + "s"}`;
+
+/** Shows the form whose start has no answer yet: closing and reopening it must not make a second session. */
+let unsettledForm;
+
+/**
+ * Start a session from a favorite, a recent repository or any folder, with more repositories and a worktree branch.
+ * The first prompt is a normal reply once Pi is live. The sheet is built once and its parts change in place, so
+ * typing, focus and the list's scroll survive every choice.
+ */
 async function openNewSession() {
-  const current = openSheet("New session", () => h("div", { class: "sheet" }, h("h2", {}, "New session"), h("p", { class: "notice" }, "Loading repositories…")));
+  const name = "New session";
+  if (unsettledForm) { unsettledForm(); return; }
+  let current = openSheet(name, () => h("div", { class: "sheet" }, h("h2", {}, name), h("p", { class: "notice" }, "Loading repositories…")));
   let options;
   try { options = await getJson("/api/new"); }
-  catch (error) { if (current()) openSheet("New session", () => h("div", { class: "sheet" }, h("h2", {}, "New session"), h("p", { class: "receipt rejected" }, `Unavailable · ${error.message}`), closeButton())); return; }
+  catch (error) { if (current()) openSheet(name, () => h("div", { class: "sheet" }, h("h2", {}, name), h("p", { class: "receipt rejected" }, `Unavailable · ${error.message}`), closeButton())); return; }
   // Closed, or replaced by another sheet, while the list loaded.
   if (!current()) return;
+  const missing = new Set(options.missing);
+  const known = () => [...new Set([...options.repos, ...options.favorites.flatMap((favorite) => favorite.cwds)])];
+  // Two folders with one name also show the folder they are in.
+  const label = (cwd) => [...known(), ...form.cwds].filter((other, index, all) => all.indexOf(other) === index && baseName(other) === baseName(cwd)).length > 1 ? cwd.split("/").filter(Boolean).slice(-2).join("/") : baseName(cwd);
   // As the dashboard starts with the selected session's group: the list's group, when one group filter names it.
   const groups = state.filters.filter((filter) => filter.kind === "group");
-  const form = { cwd: undefined, group: groups.length === 1 ? groups[0].value : "", touched: groups.length === 1, receipt: undefined, busy: false };
-  const draw = () => current() && openSheet("New session", () => {
-    const group = h("input", { class: "field", type: "text", autocomplete: "off", list: "groups", value: form.group, "aria-label": "Group", placeholder: "Group",
-      oninput: (event) => { form.group = event.target.value; form.touched = true; submit.disabled = !ready(); } });
-    const ready = () => Boolean(form.cwd && form.group.trim()) && !form.busy && !state.stale;
-    const submit = h("button", { class: "btn primary new-submit", type: "button", disabled: !ready(), onclick: async () => {
-      if (!ready()) return;
-      form.busy = true;
-      form.receipt = { kind: "submitting", text: "Starting…" };
-      draw();
-      const { data: result, status } = await post("/api/sessions", { cwd: form.cwd, group: form.group }, { timeout: 60_000 });
-      form.busy = false;
-      if (status === 200 && result.id) {
-        // The user moved on while it started; the new session is in the list.
-        if (!current()) return;
-        leaveSheet(() => { history.pushState(entryFrom(), "", `#/s/${result.id}`); onRoute(); });
-        return;
-      }
-      // Accepted without an id means the response was cut off: the session may exist.
-      form.receipt = status === undefined || status === 504 || status === 200
-        ? { kind: "unknown", text: "Delivery unknown · Check the list before retrying" }
-        : { kind: "rejected", text: `Rejected · ${result.error ?? `HTTP ${status}`}` };
-      draw();
-    } }, "Start session");
-    submit.hubReady = ready;
-    return h("div", { class: "sheet" }, h("h2", {}, "New session"),
-      options.repos.length
-        ? h("div", { class: "repos", role: "radiogroup", "aria-label": "Repository" }, options.repos.map((cwd) => h("label", { class: "option" },
-            h("input", { type: "radio", name: "repo", checked: form.cwd === cwd, onchange: () => {
-              form.cwd = cwd;
-              // The group follows the repository until it is typed, as in the dashboard.
-              if (!form.touched) form.group = baseName(cwd);
-              draw();
-            } }),
-            h("span", {}, h("span", { class: "option-label" }, baseName(cwd)), h("span", { class: "path muted" }, cwd)))))
-        : h("p", { class: "notice" }, "No known repositories. Start one session from the terminal dashboard first."),
-      h("label", { class: "label" }, "Group", group),
-      h("datalist", { id: "groups" }, options.groups.map((name) => h("option", { value: name }))),
-      form.receipt && h("p", { class: `receipt ${form.receipt.kind}`, role: "status" }, form.receipt.text),
-      h("div", { class: "sheet-foot" }, closeButton("Cancel"), submit));
-  });
-  draw();
+  /** `typed`: the group to keep instead of the chosen repository's name. `unknown`: an answer was lost, so a start may exist. */
+  const form = { cwds: [], favorite: undefined, typed: groups.length === 1 ? groups[0].value : undefined, adding: false, more: false, busy: false, unknown: false };
+  // One id per form: the server joins a repeat to the first start.
+  const submissionId = crypto.randomUUID();
+
+  const onEnter = (run) => (event) => {
+    if (event.isComposing || event.keyCode === 229 || event.key !== "Enter") return;
+    event.preventDefault();
+    if (!event.repeat) run();
+  };
+  const field = (label, props) => h("input", { class: "field", type: "text", autocomplete: "off", "aria-label": label, ...props });
+
+  // The choices: favorites and recent repositories, or, while adding, every offered repository as a checkbox.
+  const filter = field("Filter repositories", { placeholder: "Filter", spellcheck: false, oninput: () => drawList() });
+  const list = h("div", { class: "repos" });
+  const row = (type, { title, detail, path, checked, disabled, onchange }) => h("label", { class: `option${disabled ? " off" : ""}` },
+    h("input", { type, name: type === "radio" ? "repo" : undefined, checked, disabled, onchange }),
+    h("span", {}, h("span", { class: "option-label" }, title), h("span", { class: path ? "path muted" : "muted" }, detail)));
+  const drawList = () => {
+    const words = filter.value.trim().toLowerCase();
+    const matches = (text) => !words || text.toLowerCase().includes(words);
+    const pool = (form.adding ? known() : options.repos).filter(matches);
+    const shown = words || form.more ? pool : pool.slice(0, RECENT_SHOWN);
+    const favorites = form.adding ? [] : options.favorites.filter((favorite) => matches(favorite.name) || favorite.cwds.some(matches));
+    const repoRow = (cwd) => {
+      const main = form.cwds[0] === cwd;
+      return row(form.adding ? "checkbox" : "radio", {
+        title: baseName(cwd), detail: missing.has(cwd) ? `Folder not available: ${cwd}` : cwd, path: true,
+        checked: form.adding ? form.cwds.includes(cwd) : main && !form.favorite, disabled: missing.has(cwd) || (form.adding && main),
+        onchange: () => form.adding ? toggle(cwd) : pickMain(cwd),
+      });
+    };
+    filter.hidden = known().length + options.favorites.length <= FILTER_FROM;
+    list.setAttribute("role", form.adding ? "group" : "radiogroup");
+    list.setAttribute("aria-label", form.adding ? "Add repositories" : "Repository");
+    list.replaceChildren(...[
+      favorites.length && h("p", { class: "label" }, "Favorites"),
+      ...favorites.map((favorite) => {
+        const gone = favorite.cwds.filter((cwd) => missing.has(cwd));
+        return row("radio", { title: favorite.name, checked: form.favorite?.id === favorite.id, disabled: gone.length > 0,
+          detail: gone.length ? `Folder not available: ${gone.join(", ")}` : favorite.cwds.length === 1 ? label(favorite.cwds[0]) : countOf(favorite.cwds.length, "repository"),
+          onchange: () => pick([...favorite.cwds], favorite) });
+      }),
+      shown.length && (form.adding || options.favorites.length) && h("p", { class: "label" }, form.adding ? "Add repositories" : "Recent"),
+      ...shown.map(repoRow),
+      pool.length > shown.length && h("button", { class: "btn quiet", type: "button", onclick: () => {
+        form.more = true;
+        drawList();
+        // The key is gone: focus goes to the first row it brought.
+        list.querySelectorAll(form.adding ? "[type=checkbox]" : "[name=repo]")[favorites.length + shown.length]?.focus();
+      } }, `Show ${pool.length - shown.length} more`),
+      !favorites.length && !shown.length && h("p", { class: "notice" }, words ? "No match" : "No repositories yet. Choose a folder to start in."),
+    ].filter(Boolean));
+  };
+
+  /** Any folder, chosen in the browser: it joins the list, as it does for good once a session starts there. */
+  const browse = h("button", { class: "btn quiet", type: "button", onclick: () => {
+    const scrolls = [body, list].map((el) => [el, el.scrollTop]);
+    const back = () => {
+      sheet.replaceChildren(...views);
+      for (const [el, top] of scrolls) el.scrollTop = top;
+      refresh();
+      browse.focus();
+    };
+    folderBrowser(sheet, { back, choose: (cwd) => {
+      options.repos = [cwd, ...options.repos.filter((other) => other !== cwd)];
+      missing.delete(cwd);
+      filter.value = "";
+      if (!form.adding) pickMain(cwd);
+      else if (!form.cwds.includes(cwd)) toggle(cwd);
+      drawList();
+      back();
+      list.scrollTop = 0;
+    } });
+  } }, "Choose folder…");
+
+  // The chosen set, in order: the first is the main one.
+  const chips = h("ul", { class: "chosen" });
+  const add = h("button", { class: "btn quiet", type: "button", onclick: () => {
+    form.adding = !form.adding;
+    filter.value = "";
+    drawList();
+    refresh();
+    if (form.adding) list.scrollIntoView({ block: "nearest" });
+  } });
+  const save = h("button", { class: "btn quiet", type: "button", onclick: () => { favoriteName.value = options.favorites.some((favorite) => favorite.name === group.value.trim()) ? "" : group.value.trim(); naming.hidden = false; refresh(); favoriteName.focus(); favoriteName.select(); } }, "Save as favorite…");
+  const from = h("p", { class: "notice" });
+  const chosen = h("section", { class: "new-chosen", "aria-label": "Repositories" }, h("p", { class: "label" }, "Repositories"), chips, from, h("div", { class: "new-acts" }, add, save));
+
+  const favoriteName = field("Favorite name", { placeholder: "Favorite name", enterKeyHint: "done", oninput: () => refresh(), onkeydown: onEnter(() => saveFavorite()) });
+  const store = h("button", { class: "btn", type: "button", onclick: () => saveFavorite() }, "Save");
+  const naming = h("div", { class: "new-naming", hidden: true }, favoriteName, store,
+    h("button", { class: "btn quiet", type: "button", onclick: () => { naming.hidden = true; refresh(); save.focus(); } }, "Not now"));
+
+  const group = field("Group", { list: "groups", placeholder: "Group", enterKeyHint: "go", value: form.typed ?? "", oninput: () => { form.typed = group.value; refresh(); }, onkeydown: onEnter(() => start()) });
+  const worktree = h("input", { type: "checkbox", checked: options.worktree, onchange: () => { refresh(); if (worktree.checked) branch.focus(); } });
+  const branch = field("Branch", { spellcheck: false, autocapitalize: "none", enterKeyHint: "go", oninput: () => refresh(), onkeydown: onEnter(() => start()) });
+  const branchNote = h("p", { class: "notice" });
+  const branchRow = h("div", { class: "new-branch" }, h("label", { class: "label" }, "Branch", branch), branchNote);
+
+  const receipt = h("p", { class: "receipt", role: "status" });
+  const tell = (kind, text) => { receipt.className = `receipt ${kind}`; receipt.textContent = text; };
+  const submit = h("button", { class: "btn primary new-submit", type: "button", onclick: () => start() }, "Start session");
+  const ready = () => Boolean(form.cwds.length && group.value.trim() && (!worktree.checked || branch.value.trim())) && !form.busy && !state.stale;
+  submit.hubReady = ready;
+  const body = h("div", { class: "new-body" },
+    filter, h("div", {}, list, browse),
+    options.favoritesError && h("p", { class: "receipt rejected" }, "Favorites could not be read"),
+    chosen, naming,
+    h("label", { class: "label" }, "Group", group), h("datalist", { id: "groups" }, options.groups.map((value) => h("option", { value }))),
+    h("div", {}, h("label", { class: "option" }, worktree, h("span", { class: "option-label" }, "New worktree")), branchRow));
+
+  /** Everything that follows from the choices, except the list. */
+  const refresh = () => {
+    const { cwds, favorite } = form;
+    chosen.hidden = !cwds.length;
+    chips.replaceChildren(...cwds.map((cwd, index) => h("li", {}, index
+      ? h("button", { class: "filter-chip", type: "button", title: cwd, "aria-label": `Remove ${label(cwd)}`, onclick: () => { toggle(cwd); drawList(); add.focus(); } },
+          h("span", { class: "chip-face" }, h("span", { class: "chip-label" }, label(cwd)), h("span", { class: "chip-x", "aria-hidden": "true" }, icon("close"))))
+      : h("span", { class: "filter-chip", title: cwd }, h("span", { class: "chip-face" }, h("span", { class: "chip-label" }, label(cwd)), cwds.length > 1 && h("span", { class: "muted" }, "main"))))));
+    const same = (other) => other.cwds.length === cwds.length && other.cwds.every((cwd, index) => cwd === cwds[index]);
+    from.textContent = [favorite && !same(favorite) && `Changed from ${favorite.name}`, favorite?.instructions && cwds.length > 1 && `Uses ${favorite.name}’s workspace instructions`].filter(Boolean).join(" · ");
+    from.hidden = !from.textContent;
+    add.textContent = form.adding ? "Done adding" : "+ Add";
+    save.hidden = !naming.hidden || options.favorites.some(same);
+    store.disabled = !favoriteName.value.trim() || form.busy;
+    branchRow.hidden = !worktree.checked;
+    branchNote.textContent = cwds.length > 1 ? `A new branch in each of the ${cwds.length} repositories` : "A new branch in its own folder";
+    submit.textContent = form.unknown ? "Check again" : "Start session";
+    submit.disabled = !ready();
+  };
+  const pick = (cwds, favorite) => {
+    form.cwds = cwds;
+    form.favorite = favorite;
+    // The group follows the choice until it is typed; a favorite always brings its name, as in the dashboard.
+    group.value = favorite?.name ?? form.typed ?? baseName(cwds[0]);
+    refresh();
+  };
+  const pickMain = (cwd) => pick([cwd, ...form.favorite ? [] : form.cwds.slice(1).filter((other) => other !== cwd)]);
+  const toggle = (cwd) => { form.cwds = form.cwds.includes(cwd) ? form.cwds.filter((other) => other !== cwd) : [...form.cwds, cwd]; refresh(); };
+
+  /** One request at a time; the form keeps its values and stays still until the answer. */
+  const send = async (text, path, data, timeout) => {
+    const focused = document.activeElement;
+    // A key that is disabled, or a field in an inert form, drops the focus; Escape must stay in the sheet.
+    const refocus = () => {
+      const now = document.activeElement;
+      if (current() && sheet.contains(focused) && (now === settings || !settings.contains(now))) focused.focus();
+    };
+    form.busy = true;
+    body.inert = true;
+    tell("submitting", text);
+    refresh();
+    const answer = await post(path, { ...data, cwds: form.cwds, ...(form.favorite ? { favorite: form.favorite.id } : {}) }, { timeout });
+    form.busy = false;
+    body.inert = false;
+    refresh();
+    refocus();
+    return answer;
+  };
+  async function saveFavorite() {
+    if (!favoriteName.value.trim() || form.busy || state.stale) return;
+    const { kind, data, status } = await send("Saving…", "/api/favorites", { name: favoriteName.value.trim() });
+    if (kind !== "accepted" || !data.favorite) {
+      const refused = kind === "rejected" && status < 500;
+      tell(refused ? "rejected" : "unknown", refused ? `Not saved · ${data.error ?? `HTTP ${status}`}` : "Delivery unknown · Open New session again to see whether it was saved");
+      return;
+    }
+    options.favorites = [...options.favorites, data.favorite].sort((a, b) => a.name.localeCompare(b.name));
+    form.favorite = data.favorite;
+    naming.hidden = true;
+    tell("accepted", `Saved · ${data.favorite.name}`);
+    drawList();
+    refresh();
+    add.focus();
+  }
+  async function start() {
+    if (!ready()) return;
+    unsettledForm = show;
+    const { data, status } = await send(worktree.checked ? "Creating the worktree and starting…" : "Starting…", "/api/sessions", {
+      submissionId, group: group.value.trim(), ...(worktree.checked ? { branch: branch.value.trim() } : {}), ...(form.unknown ? { retryOf: options.instanceId } : {}),
+    }, START_TIMEOUT_MS);
+    if (status === 200 && data.id) {
+      unsettledForm = undefined;
+      // The user moved on while it started; the new session is in the list.
+      if (!current()) return;
+      leaveSheet(() => { history.pushState(entryFrom(), "", `#/s/${data.id}`); onRoute(); });
+      return;
+    }
+    // Accepted without an id, or an answer from a proxy instead of Hub: the session may exist.
+    if (status === undefined || status >= 500 || status === 200) {
+      form.unknown = true;
+      // Only the same choices can be checked again.
+      body.inert = true;
+      tell("unknown", "Delivery unknown · It may still be starting. Check again never starts a second one.");
+    } else {
+      unsettledForm = undefined;
+      // Refused by the start itself: no session exists, so the corrected form starts afresh.
+      if (data.status === "rejected") form.unknown = false;
+      else body.inert = form.unknown;
+      tell("rejected", `Rejected · ${data.error ?? `HTTP ${status}`}`);
+    }
+    refresh();
+    if (!current()) showStatus(form.unknown && unsettledForm ? "New session: Delivery unknown · Open New session to check again" : `New session: ${receipt.textContent}`);
+    else if (form.unknown) submit.focus();
+  }
+
+  drawList();
+  refresh();
+  const views = [h("h2", {}, name), body, h("div", { class: "new-foot" }, receipt, h("div", { class: "sheet-foot" }, closeButton("Cancel"), submit))];
+  const sheet = h("div", { class: "sheet new-session" }, views);
+  // Refreshed: the connection may have changed while the form was out of the page.
+  const show = () => { current = openSheet(name, () => sheet); refresh(); };
+  show();
+}
+
+const FOLDER_KEY = "hub.lastFolder";
+let lastFolder = stored((store) => store.getItem(FOLDER_KEY)) ?? undefined;
+
+/**
+ * The terminal picker's browse mode, in the New session sheet: a tap opens a folder, the filled key chooses the one
+ * shown. It starts beside the folder chosen last on this device, else at home. `back` puts the form in its place again.
+ */
+function folderBrowser(sheet, { back, choose }) {
+  let shown;
+  let asked = 0;
+  let busy = false;
+  const onEnter = (run) => (event) => {
+    if (event.isComposing || event.keyCode === 229) return;
+    if (event.key === "Enter") { event.preventDefault(); if (!event.repeat) run(); }
+    else if (event.key === "Backspace" && event.target === filter && !filter.value && shown?.parent) { event.preventDefault(); up(); }
+  };
+  const path = h("input", { class: "field", type: "text", autocomplete: "off", autocapitalize: "none", spellcheck: false, enterKeyHint: "go", "aria-label": "Path", oninput: () => key(), onkeydown: onEnter(() => load(path.value)) });
+  const filter = h("input", { class: "field", type: "text", autocomplete: "off", autocapitalize: "none", spellcheck: false, "aria-label": "Filter folders", placeholder: "Filter", oninput: () => draw(),
+    onkeydown: onEnter(() => { if (filter.value.trim()) rows.querySelector(".folder")?.click(); }) });
+  const rows = h("div", { class: "folders", role: "group", tabIndex: -1 });
+  const upKey = h("button", { class: "btn quiet", type: "button", disabled: true, onclick: () => up() }, "Up");
+  const here = h("span", { class: "muted", role: "status" });
+  const note = h("p", { class: "receipt", role: "status" });
+  const main = h("button", { class: "btn primary folder-key", type: "button", onclick: () => {
+    // Not disabled while a folder loads: that would drop the focus.
+    if (busy) return;
+    if (typed()) { load(path.value); return; }
+    lastFolder = shown.path;
+    stored((store) => store.setItem(FOLDER_KEY, lastFolder));
+    choose(shown.path);
+  } });
+  /** A path typed and not opened yet: the key opens it first, so it never chooses the folder shown before. */
+  const typed = () => path.value.trim() !== (shown?.shown ?? "");
+  const key = () => {
+    main.textContent = typed() || !shown ? "Open path" : `Choose ${shown.name}`;
+    main.disabled = typed() ? !path.value.trim() : !shown;
+  };
+  const tell = (text, rejected) => { note.className = `receipt${rejected ? " rejected" : ""}`; note.textContent = text; };
+  const draw = () => {
+    if (!shown) return;
+    const words = filter.value.trim().toLowerCase();
+    const folders = shown.folders.filter((folder) => folder.name.toLowerCase().includes(words));
+    rows.replaceChildren(...folders.map((folder) => h("button", { class: "option folder", type: "button", onclick: (event) => {
+      // The second click of a double-click would open whatever the first one brought there.
+      if (event.detail < 2) load(`${shown.path === "/" ? "" : shown.path}/${folder.name}`);
+    } },
+      h("span", { class: "option-label" }, folder.name), folder.repo && h("span", { class: "muted" }, "Git"))),
+      ...[!folders.length && h("p", { class: "notice" }, words ? "No match" : "No folders in here"),
+        shown.more > 0 && h("p", { class: "notice" }, `and ${shown.more} more · type the path to open one of them`)].filter(Boolean));
+  };
+  const up = () => { const from = shown.name; load(shown.parent, { from }); };
+  /** `from`: the folder just left, which keeps the focus. `fallback`: home, when the remembered place is gone. */
+  async function load(target, { from, fallback = false } = {}) {
+    const mine = asked += 1;
+    busy = true;
+    const slow = setTimeout(() => { if (mine === asked) tell("Loading…"); }, 300);
+    const { kind, data } = await post("/api/folders", target === undefined ? {} : { path: target });
+    clearTimeout(slow);
+    // Another folder was asked for, or the form is back.
+    if (mine !== asked || !sheet.contains(rows)) return;
+    if (kind !== "accepted" && fallback) { load(); return; }
+    busy = false;
+    if (kind !== "accepted") { tell(data.error ?? "Folder could not be read · Check the connection", true); key(); return; }
+    shown = data;
+    path.value = shown.shown;
+    filter.value = "";
+    upKey.disabled = !shown.parent;
+    const count = shown.folders.length + shown.more;
+    // Spoken when a folder opens, with its path, which the field above shows.
+    here.replaceChildren(h("span", { class: "sr" }, `${shown.shown}, `), [count === 1 ? "1 folder" : `${count} folders`, shown.repo && "Git repository"].filter(Boolean).join(" · "));
+    rows.setAttribute("aria-label", `Folders in ${shown.shown}`);
+    tell("");
+    draw();
+    key();
+    browser.scrollTop = 0;
+    const left = from && [...rows.querySelectorAll(".folder")].find((row) => row.firstChild.textContent === from);
+    // A finger gets no on-screen keyboard it did not ask for.
+    (left || (desk.matches ? filter : rows)).focus();
+  }
+  const leave = () => { asked += 1; back(); };
+  const browser = h("div", { class: "new-body" }, h("label", { class: "label" }, "Path", path), h("div", { class: "new-acts folder-acts" }, upKey, here), filter, rows);
+  const escape = (event) => {
+    if (event.isComposing || event.key !== "Escape") return;
+    event.preventDefault();
+    leave();
+  };
+  const views = [h("h2", {}, "Choose folder"), browser, h("div", { class: "new-foot" }, note, h("div", { class: "sheet-foot" }, h("button", { class: "btn quiet", type: "button", onclick: leave }, "Back"), main))];
+  for (const view of views) view.addEventListener("keydown", escape);
+  sheet.replaceChildren(...views);
+  // Escape works before the first folder is there.
+  rows.focus();
+  key();
+  load(lastFolder?.replace(/\/[^/]*$/u, "") || undefined, { fallback: Boolean(lastFolder) });
 }
 
 const ALERT_CHOICES = [

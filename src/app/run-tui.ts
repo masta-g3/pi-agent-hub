@@ -34,7 +34,7 @@ import { CLI_FILE, phoneInboxAddress, startWebInbox, stopWebInbox } from "./web-
 import { readWebStatuses } from "../core/web-status.js";
 import { consumeDashboardAction, type DashboardAction } from "./dashboard-action.js";
 import { closeSubagentRows, deleteManagedSession, deleteManagedSubagentSessions } from "./delete-session.js";
-import { addManagedSession, configureSessionChrome, createHistoricalFork, type HistoricalForkInput, forkManagedSession, restartManagedSession, restartManagedSessionFresh } from "./session-lifecycle.js";
+import { addManagedSession, configureSessionChrome, createHistoricalFork, type HistoricalForkInput, forkManagedSession, restartManagedSession, restartManagedSessionFresh, sourceCwds } from "./session-lifecycle.js";
 import { renameManagedSession, syncManagedSessionStatusBars } from "./session-commands.js";
 import { discardWorktreeSession, finishWorktreeSession } from "./worktree-session.js";
 import { cleanupRetiredSessionMetadata } from "./state-migration.js";
@@ -682,8 +682,7 @@ export async function runTui(): Promise<void> {
     createSession(input) {
       return mutateRegistry(async () => {
         const created = await addManagedSession(input);
-        const createdHistory = input.worktree ? [input.cwd, ...(input.additionalCwds ?? [])] : [created.cwd, ...(created.additionalCwds ?? [])];
-        historyCwds = mergeRepoCwds(createdHistory, historyCwds);
+        historyCwds = mergeRepoCwds(sourceCwds(input, created), historyCwds);
         return created.id;
       });
     },

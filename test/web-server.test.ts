@@ -15,6 +15,7 @@ import { DELIVERY_UNCONFIRMED, type SessionInteractionState } from "../src/core/
 import type { ManagedSession, RuntimeSession } from "../src/core/types.js";
 import type { RegistryChange, SessionUndo } from "../src/core/session-undo.js";
 import type { UsageData } from "../src/core/usage.js";
+import { FolderError } from "../src/core/folders.js";
 import { managedSession } from "./helpers.js";
 
 function asking(overrides: Partial<RuntimeSession> = {}): RuntimeSession {
@@ -48,6 +49,8 @@ interface Harness {
   /** The items every conversation read returns, instead of the defaults. */
   items?: ConversationItem[];
   undone: SessionUndo[];
+  /** A start waits for this before it answers. */
+  starting?: Promise<void>;
   publish(): void;
   post(path: string, body: unknown, headers?: Record<string, string>): Promise<Response>;
 }
@@ -105,8 +108,26 @@ async function withServer(fn: (h: Harness) => Promise<void>, sessions: RuntimeSe
     async deleteSession(id, title, expected) { h.calls.push(`delete:${id}:${title}:${expected.piSessionId}`); if (h.fail) throw h.fail; },
     async undo(take) { const undo = take(); h.calls.push(`undo:${undo.label}`); if (h.fail) throw h.fail; h.undone.push(undo); },
     newSession: {
-      options: () => ({ repos: ["/tmp/repo-a", "/tmp/repo-b"], groups: ["default", "ui"] }),
-      async create(input) { h.calls.push(`create:${input.cwd}:${input.group}`); if (h.fail) throw h.fail; return "new-id"; },
+      options: async () => ({
+        repos: ["/tmp/repo-a", "/tmp/repo-b"], groups: ["default", "ui"], worktree: false, missing: ["/tmp/gone"],
+        favorites: [{ id: "f1", name: "hub", cwds: ["/tmp/repo-b", "/tmp/fav-only"], workspaceInstructions: "SECRET" }, { id: "f2", name: "old", cwds: ["/tmp/repo-a", "/tmp/gone"] }],
+      }),
+      async folders(path) {
+        h.calls.push(`folders:${path}`);
+        if (h.fail) throw h.fail;
+        return { path: "/tmp", shown: "/tmp", name: "tmp", parent: "/", repo: false, folders: [{ name: "a", repo: true }], more: 0 };
+      },
+      async create(input) {
+        h.calls.push(`create:${JSON.stringify(input)}`);
+        await h.starting;
+        if (h.fail) throw h.fail;
+        return `new-${h.calls.length}`;
+      },
+      async saveFavorite(name, cwds, instructions) {
+        h.calls.push(`favorite:${name}:${cwds.join(",")}:${instructions}`);
+        if (h.fail) throw h.fail;
+        return { id: "f3", name, cwds, ...(instructions ? { workspaceInstructions: instructions } : {}) };
+      },
     },
     lifecycle: {
       async archive(id, closure, expected) { h.calls.push(`archive:${id}:${closure}:${expected.piSessionId}:${expected.section}`); if (h.fail) throw h.fail; return h.change; },
@@ -674,17 +695,122 @@ test("resume restarts only a stopped or failed session the page displayed", asyn
   });
 });
 
-test("a new session starts only in an offered repository", async () => {
+const START = { submissionId: "7c9e6679-7425-40de-944b-e07fc1f90ae7", cwds: ["/tmp/repo-a"], group: "ui" };
+
+test("the form's options name each favorite's directories, and never its instructions", async () => {
   await withServer(async (h) => {
-    assert.deepEqual(await (await fetch(`${h.base}/api/new`)).json(), { repos: ["/tmp/repo-a", "/tmp/repo-b"], groups: ["default", "ui"] });
-    assert.equal((await h.post("/api/sessions", { cwd: "/etc", group: "x" })).status, 400);
-    assert.equal((await h.post("/api/sessions", { cwd: "/tmp/repo-a", group: "  " })).status, 400);
-    assert.equal((await h.post("/api/sessions", { cwd: "/tmp/repo-a", group: "g".repeat(121) })).status, 400);
-    assert.equal((await h.post("/api/sessions", { cwd: "/tmp/repo-a", group: "ui" }, { Origin: "https://evil.example.com" })).status, 403);
+    assert.deepEqual(await (await fetch(`${h.base}/api/new`)).json(), {
+      repos: ["/tmp/repo-a", "/tmp/repo-b"], groups: ["default", "ui"], worktree: false, missing: ["/tmp/gone"], instanceId: "instance-1",
+      favorites: [{ id: "f1", name: "hub", cwds: ["/tmp/repo-b", "/tmp/fav-only"], instructions: true }, { id: "f2", name: "old", cwds: ["/tmp/repo-a", "/tmp/gone"] }],
+    });
+  });
+});
+
+test("a new session starts in full folder paths, each once", async () => {
+  await withServer(async (h) => {
+    for (const [body, error] of [
+      [{ cwds: [] }, /Choose a repository/],
+      [{ cwds: "/tmp/repo-a" }, /Choose a repository/],
+      [{ cwds: ["repo-a"] }, /Not a full folder path/],
+      [{ cwds: ["/tmp/repo-a", "~/b"] }, /Not a full folder path/],
+      [{ cwds: ["/tmp/a\0b"] }, /Not a full folder path/],
+      [{ cwds: [7] }, /Not a full folder path/],
+      [{ cwds: ["/tmp/repo-a", "/tmp/x/../repo-a/"] }, /listed twice/],
+      [{ favorite: "nope" }, /favorite no longer exists/],
+      [{ group: "  " }, /Group/], [{ group: "g".repeat(121) }, /Group/],
+      [{ branch: " " }, /branch/], [{ branch: 4 }, /branch/], [{ branch: "a\nb" }, /branch/],
+      [{ submissionId: undefined }, /Invalid start/],
+    ] as const) {
+      const refused = await h.post("/api/sessions", { ...START, ...body });
+      assert.ok([400, 409].includes(refused.status), JSON.stringify(body));
+      assert.match((await refused.json() as any).error, error);
+    }
+    assert.equal((await h.post("/api/sessions", START, { Origin: "https://evil.example.com" })).status, 403);
     assert.deepEqual(h.calls, []);
-    const created = await h.post("/api/sessions", { cwd: "/tmp/repo-a", group: " ui " });
-    assert.deepEqual(await created.json(), { status: "accepted", id: "new-id" });
-    assert.deepEqual(h.calls, ["create:/tmp/repo-a:ui"]);
+    // A refused start leaves its id free, so the corrected form can use it.
+    const created = await h.post("/api/sessions", { ...START, group: " ui " });
+    assert.deepEqual(await created.json(), { status: "accepted", id: "new-1" });
+    // A folder the form did not list is as good as one it did, in its resolved spelling.
+    await h.post("/api/sessions", { ...START, submissionId: START.submissionId.replace(/^7/u, "8"), cwds: ["/elsewhere/x/../y/"] });
+    assert.deepEqual(h.calls, ['create:{"cwd":"/tmp/repo-a","group":"ui"}', 'create:{"cwd":"/elsewhere/y","group":"ui"}']);
+  });
+});
+
+test("folders are listed only for the page itself, by a path in the body", async () => {
+  await withServer(async (h) => {
+    assert.equal((await h.post("/api/folders", { path: "/tmp" }, { Origin: "https://evil.example.com" })).status, 403);
+    assert.equal((await h.post("/api/folders", { path: "/tmp" }, { "Content-Type": "text/plain" })).status, 403);
+    assert.equal((await fetch(`${h.base}/api/folders`)).status, 404);
+    for (const path of [4, "/".repeat(5000)]) assert.equal((await h.post("/api/folders", { path })).status, 400);
+    assert.deepEqual(h.calls, []);
+    assert.equal((await (await h.post("/api/folders", {})).json() as any).name, "tmp");
+    await h.post("/api/folders", { path: "~/x" });
+    assert.deepEqual(h.calls, ["folders:undefined", "folders:~/x"]);
+    h.fail = new FolderError("No permission to read: ~/x");
+    const refused = await h.post("/api/folders", { path: "~/x" });
+    assert.deepEqual([refused.status, await refused.json()], [409, { error: "No permission to read: ~/x" }]);
+  });
+});
+
+test("a favorite gives a start its stored instructions, only while several directories are chosen", async () => {
+  await withServer(async (h) => {
+    const start = async (n: number, body: object) => {
+      assert.equal((await h.post("/api/sessions", { ...START, submissionId: START.submissionId.replace(/^7/u, String(n)), favorite: "f1", ...body })).status, 200);
+      return JSON.parse(h.calls.at(-1)!.slice("create:".length));
+    };
+    assert.deepEqual(await start(1, { cwds: ["/tmp/repo-b", "/tmp/fav-only"], branch: " topic ", workspaceInstructions: "injected" }),
+      { cwd: "/tmp/repo-b", group: "ui", additionalCwds: ["/tmp/fav-only"], workspaceInstructions: "SECRET", worktree: { branch: "topic" } });
+    // The directories shown win over the favorite's own; its instructions stay after an edit.
+    assert.deepEqual(await start(2, { cwds: ["/tmp/repo-b", "/tmp/repo-a"] }), { cwd: "/tmp/repo-b", group: "ui", additionalCwds: ["/tmp/repo-a"], workspaceInstructions: "SECRET" });
+    assert.deepEqual(await start(3, { cwds: ["/tmp/repo-b"] }), { cwd: "/tmp/repo-b", group: "ui" });
+  });
+});
+
+test("a repeated submission joins its start, running or done, and never makes a second session", async () => {
+  await withServer(async (h) => {
+    let release!: () => void;
+    h.starting = new Promise((done) => { release = done; });
+    const both = [h.post("/api/sessions", START), h.post("/api/sessions", START)];
+    while (!h.calls.length) await new Promise((done) => setTimeout(done, 5));
+    const changed = await h.post("/api/sessions", { ...START, group: "other" });
+    assert.equal(changed.status, 409);
+    assert.match((await changed.json() as any).error, /already sent with other choices/);
+    release();
+    for (const answer of await Promise.all(both)) assert.deepEqual(await answer.json(), { status: "accepted", id: "new-1" });
+    assert.deepEqual(await (await h.post("/api/sessions", START)).json(), { status: "accepted", id: "new-1" });
+    assert.equal(h.calls.length, 1);
+
+    // A retry of a start another server process took is refused: this one cannot know what became of it.
+    const fresh = { ...START, submissionId: START.submissionId.replace(/^7/u, "8") };
+    const restarted = await h.post("/api/sessions", { ...fresh, retryOf: "instance-0" });
+    assert.equal(restarted.status, 409);
+    assert.match((await restarted.json() as any).error, /Hub restarted/);
+    assert.equal(h.calls.length, 1);
+    // One that never arrived starts now.
+    assert.equal((await h.post("/api/sessions", { ...fresh, retryOf: "instance-1" })).status, 200);
+    assert.equal(h.calls.length, 2);
+  });
+});
+
+test("a refused start is certain, whatever its text says", async () => {
+  await withServer(async (h) => {
+    h.fail = new Error("Branch already exists in /tmp/repo-a: fix-timeout");
+    const refused = await h.post("/api/sessions", { ...START, branch: "fix-timeout" });
+    assert.equal(refused.status, 409);
+    assert.deepEqual(await refused.json(), { status: "rejected", error: "Branch already exists in /tmp/repo-a: fix-timeout" });
+  });
+});
+
+test("saving a favorite takes full folder paths, each once, and copies the instructions of the one it came from", async () => {
+  await withServer(async (h) => {
+    for (const body of [{ cwds: ["repo-a"] }, { cwds: ["/tmp/repo-a", "~/b"] }, { cwds: ["/tmp/repo-a", "/tmp/repo-a"] }, { cwds: [] }, { name: " " }, { favorite: "nope" }]) {
+      const refused = await h.post("/api/favorites", { name: "mine", cwds: ["/tmp/repo-a"], ...body });
+      assert.ok([400, 409].includes(refused.status), JSON.stringify(body));
+    }
+    assert.deepEqual(h.calls, []);
+    const saved = await h.post("/api/favorites", { name: " mine ", cwds: ["/tmp/repo-b", "/tmp/repo-a"], favorite: "f1" });
+    assert.deepEqual(await saved.json(), { status: "accepted", favorite: { id: "f3", name: "mine", cwds: ["/tmp/repo-b", "/tmp/repo-a"], instructions: true } });
+    assert.deepEqual(h.calls, ["favorite:mine:/tmp/repo-b,/tmp/repo-a:SECRET"]);
   });
 });
 

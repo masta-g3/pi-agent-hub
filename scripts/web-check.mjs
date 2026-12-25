@@ -53,6 +53,7 @@ if (HELPER) process.send({ chrome: Number(execFileSync("pgrep", ["-P", String(pr
 // Same isolation as npm test, after Playwright resolves through PI_CODING_AGENT_DIR: inherited Hub
 // variables would change glyphs or reach live state. Every dist import must come after this line.
 await import(pathToFileURL(join(repo, "dist/test/setup-env.js")).href);
+const { FolderError } = await import(pathToFileURL(join(repo, "dist/src/core/folders.js")).href);
 const { createWebServer } = await import(pathToFileURL(join(repo, "dist/src/web/server.js")).href);
 const { buildInboxSnapshot } = await import(pathToFileURL(join(repo, "dist/src/web/inbox.js")).href);
 const { readConversation } = await import(pathToFileURL(join(repo, "dist/src/core/conversation.js")).href);
@@ -266,11 +267,30 @@ web = createWebServer({
     change(() => { world.sessions = applySessionUndo(world.sessions, undo, Date.now()); });
   },
   newSession: {
-    options: () => ({ repos: ["/src/alpha", "/src/beta"], groups: ["default", "ui"] }),
+    // `world.newOptions` adds favorites, more repositories, a missing folder or the worktree default.
+    options: async () => ({ repos: ["/src/alpha", "/src/beta"], favorites: [], missing: [], worktree: false, groups: ["default", "ui"], ...world.newOptions }),
     async create(input) {
-      world.calls.push(`create:${input.cwd}:${input.group}`);
+      const { cwd, group, ...more } = input;
+      world.calls.push(`create:${cwd}:${group}${Object.keys(more).length ? `:${JSON.stringify(more)}` : ""}`);
+      if (world.hold === null) await held();
+      failing();
       change(() => { world.sessions = [...world.sessions, session("fresh", { title: "New · beta", group: input.group, status: "starting", piSessionId: undefined, interaction: undefined })]; });
       return "fresh";
+    },
+    // `world.tree`: each folder's sub-folders by path; a name ending in `*` is a Git repository, and an absent path is not there.
+    async folders(path = "~") {
+      const dir = path.trim().replace(/^~/u, "/Users/me").replace(/(.)\/$/u, "$1");
+      world.calls.push(`folders:${dir}`);
+      const names = world.tree?.[dir];
+      const shown = dir.replace(/^\/Users\/me/u, "~");
+      if (!names) throw new FolderError(`Folder not found: ${shown}`);
+      return { path: dir, shown, name: dir.split("/").at(-1) || "/", ...(dir === "/" ? {} : { parent: dir.replace(/\/[^/]*$/u, "") || "/" }), repo: Boolean(names.repo),
+        folders: names.map((name) => ({ name: name.replace("*", ""), repo: name.endsWith("*") })), more: names.more ?? 0 };
+    },
+    async saveFavorite(name, cwds, workspaceInstructions) {
+      world.calls.push(`favorite:${name}:${cwds.join(",")}:${workspaceInstructions ?? ""}`);
+      failing();
+      return { id: "saved", name, cwds, ...(workspaceInstructions ? { workspaceInstructions } : {}) };
     },
   },
   // Lifecycle labels, applied to the in-memory fleet the way the controller applies them to the registry.
@@ -2026,6 +2046,346 @@ check("+ starts a session in a listed repository and opens it", async (page) => 
   assert.deepEqual(world.calls, ["create:/src/beta:ui"]);
   // Until its bridge answers, the new session says it is starting, not that it needs a restart.
   await page.locator(".dock").getByText("Session is starting…", { exact: true }).waitFor();
+});
+
+// ---- New session: favorites, more repositories, a worktree ----
+
+const FORM = { repos: ["/src/alpha", "/src/beta", "/old/tools"], missing: ["/old/tools"], favorites: [
+  { id: "f1", name: "hub", cwds: ["/src/beta", "/src/rules"], workspaceInstructions: "Keep in step." },
+  { id: "f2", name: "stale", cwds: ["/src/alpha", "/gone/lib"] },
+] };
+const newForm = async (page, options = FORM) => {
+  reset([session("a")]);
+  world.newOptions = { ...options, missing: [...(options.missing ?? []), ...(options === FORM ? ["/gone/lib"] : [])] };
+  await open(page);
+  await page.getByRole("button", { name: "New session" }).first().click();
+  await page.getByRole("button", { name: "Start session" }).waitFor();
+};
+/** The chosen set in order; the main one of several is marked. */
+const chosenRepos = (page) => page.locator(".chosen .chip-face").evaluateAll((faces) => faces.map((face) => [...face.querySelectorAll(".chip-label, .muted")].map((el) => el.textContent).join(" ")));
+const startKey = (page) => page.locator(".new-submit");
+
+for (const [size, viewport] of [["phone", VIEWPORT], ["tablet", { width: 820, height: 1180 }], ["desktop", { width: 1440, height: 900 }]]) {
+  check(`New session (${size}): a favorite brings its repositories in order and its name, and starts in one more step`, async (page) => {
+    await page.setViewportSize(viewport);
+    await newForm(page);
+    assert.equal(await startKey(page).isDisabled(), true, "nothing starts before a choice");
+    await page.getByRole("radio", { name: /^hub/u }).check();
+    assert.deepEqual(await chosenRepos(page), ["beta main", "rules"]);
+    assert.equal(await page.getByLabel("Group", { exact: true }).inputValue(), "hub");
+    await page.getByText("Uses hub’s workspace instructions").waitFor();
+    assert.deepEqual(world.calls, [], "a choice starts nothing");
+    // The actions sit under the scrolling choices, never over them.
+    const [scrolled, actions] = await Promise.all([".new-body", ".new-foot"].map((part) => page.locator(part).boundingBox()));
+    assert.ok(scrolled.y + scrolled.height <= actions.y, "nothing shows through the actions");
+    const foot = await startKey(page).boundingBox();
+    assert.ok(foot.y + foot.height <= viewport.height && foot.height >= 44, "Start is in view");
+    await startKey(page).click();
+    await page.locator(".band-name", { hasText: "New · beta" }).waitFor();
+    assert.deepEqual(world.calls, ['create:/src/beta:hub:{"additionalCwds":["/src/rules"],"workspaceInstructions":"Keep in step."}']);
+  });
+}
+
+check("New session: repositories are added and removed, the first is the main one, and a worktree names its branch", async (page) => {
+  await newForm(page);
+  await page.getByRole("radio", { name: /alpha/u }).check();
+  assert.deepEqual(await chosenRepos(page), ["alpha"]);
+  await page.getByRole("button", { name: "+ Add" }).click();
+  assert.equal(await page.getByRole("checkbox", { name: /alpha/u }).isDisabled(), true, "the main one stays");
+  // A repository only a favorite names can be added too.
+  await page.getByRole("checkbox", { name: /rules/u }).check();
+  await page.getByRole("checkbox", { name: /beta/u }).check();
+  await page.getByRole("button", { name: "Done adding" }).click();
+  assert.deepEqual(await chosenRepos(page), ["alpha main", "rules", "beta"]);
+  await page.getByRole("button", { name: "Remove rules" }).click();
+  assert.equal(await page.evaluate(() => document.activeElement.textContent), "+ Add", "focus stays in the form");
+  await page.getByRole("checkbox", { name: "New worktree" }).check();
+  assert.equal(await startKey(page).isDisabled(), true, "a worktree needs a branch");
+  await page.getByText("A new branch in each of the 2 repositories").waitFor();
+  await page.getByLabel("Branch").fill("fix-timeout");
+  await page.keyboard.press("Enter");
+  await page.locator(".band-name", { hasText: "New · beta" }).waitFor();
+  assert.deepEqual(world.calls, ['create:/src/alpha:alpha:{"additionalCwds":["/src/beta"],"worktree":{"branch":"fix-timeout"}}']);
+});
+
+check("New session: a missing folder is named and cannot be chosen; the worktree setting starts on", async (page) => {
+  await newForm(page, { ...FORM, missing: ["/old/tools", "/gone/lib"], worktree: true });
+  const stale = page.getByRole("radio", { name: /^stale/u });
+  assert.equal(await stale.isDisabled(), true);
+  await page.getByText("Folder not available: /gone/lib").waitFor();
+  assert.equal(await page.getByRole("radio", { name: /tools/u }).isDisabled(), true);
+  assert.equal(await page.getByRole("checkbox", { name: "New worktree" }).isChecked(), true);
+  await page.getByLabel("Branch").waitFor();
+});
+
+check("New session: a refusal keeps every value and says why", async (page) => {
+  await newForm(page);
+  await page.getByRole("radio", { name: /^hub/u }).check();
+  await page.getByLabel("Group", { exact: true }).fill("ops");
+  await page.getByRole("checkbox", { name: "New worktree" }).check();
+  await page.getByLabel("Branch").fill("fix-timeout");
+  world.actionError = "Branch already exists in /src/rules: fix-timeout";
+  await startKey(page).click();
+  await page.getByText("Rejected · Branch already exists in /src/rules: fix-timeout").waitFor();
+  assert.equal(await startKey(page).textContent(), "Start session");
+  assert.equal(await page.evaluate(() => document.activeElement.textContent), "Start session", "the focus stays in the form");
+  assert.deepEqual([await page.getByLabel("Group", { exact: true }).inputValue(), await page.getByLabel("Branch").inputValue(), (await chosenRepos(page)).length], ["ops", "fix-timeout", 2]);
+  world.actionError = undefined;
+  await page.getByLabel("Branch").fill("fix-timeout-2");
+  await startKey(page).click();
+  await page.locator(".band-name", { hasText: "New · beta" }).waitFor();
+});
+
+check("New session: a lost answer is unknown, and Check again joins the same start", async (page) => {
+  await newForm(page);
+  await page.getByRole("radio", { name: /beta/u }).check();
+  // The request arrives; its answer never does.
+  await page.route("**/api/sessions", async (route) => { await route.fetch().catch(() => {}); await route.abort(); }, { times: 1 });
+  await startKey(page).click();
+  await page.getByText(/^Delivery unknown/u).waitFor();
+  assert.equal(world.calls.length, 1);
+  await page.getByRole("button", { name: "Check again" }).click();
+  await page.locator(".band-name", { hasText: "New · beta" }).waitFor();
+  assert.deepEqual(world.calls, ["create:/src/beta:beta"], "one session");
+  // A start that failed while its answer was lost is refused for certain, and the corrected form starts afresh.
+  await newForm(page);
+  await page.getByRole("radio", { name: /beta/u }).check();
+  world.actionError = "Pi did not start: no space";
+  await page.route("**/api/sessions", async (route) => { await route.fetch().catch(() => {}); await route.abort(); }, { times: 1 });
+  await startKey(page).click();
+  await page.getByRole("button", { name: "Check again" }).click();
+  await page.getByText("Rejected · Pi did not start: no space").waitFor();
+  assert.equal(await startKey(page).textContent(), "Start session");
+});
+
+check("New session: a proxy error is unknown, and a closed form comes back to check its start", async (page) => {
+  await newForm(page);
+  await page.getByRole("radio", { name: /beta/u }).check();
+  // Hub got the request; the proxy in front of it answers for it.
+  await page.route("**/api/sessions", async (route) => { await route.fetch(); await route.fulfill({ status: 502, body: "Bad Gateway" }); }, { times: 1 });
+  await startKey(page).focus();
+  await page.keyboard.press("Enter");
+  await page.getByText(/^Delivery unknown/u).waitFor();
+  await assertSoon(async () => assert.equal(await page.evaluate(() => document.activeElement.textContent), "Check again"));
+  assert.equal(await page.locator(".new-body").evaluate((el) => el.inert), true, "only the same choices can be checked");
+  await page.getByRole("button", { name: "Cancel" }).click();
+  await sheetGone(page);
+  await page.getByRole("button", { name: "New session" }).first().click();
+  await page.getByRole("button", { name: "Check again" }).click();
+  await page.locator(".band-name", { hasText: "New · beta" }).waitFor();
+  assert.deepEqual(world.calls, ["create:/src/beta:beta"], "one session");
+  // Settled: the next form is a new one.
+  await open(page);
+  await page.getByRole("button", { name: "New session" }).first().click();
+  await startKey(page).waitFor();
+  assert.deepEqual([await startKey(page).textContent(), await chosenRepos(page)], ["Start session", []]);
+});
+
+check("New session: a form closed during an outage can check its start once the connection is back", async (page) => {
+  await newForm(page);
+  await page.getByRole("radio", { name: /beta/u }).check();
+  await page.route("**/api/sessions", async (route) => { await route.fetch(); await route.abort(); }, { times: 1 });
+  await startKey(page).click();
+  await page.getByText(/^Delivery unknown/u).waitFor();
+  stall();
+  try {
+    await page.getByRole("button", { name: "Cancel" }).click();
+    await sheetGone(page);
+    await assertSoon(async () => assert.equal(await page.evaluate(() => document.querySelector(".new-submit").disabled), true), 20_000);
+    // Another sheet takes the form out of the page before the connection returns.
+    await page.getByRole("button", { name: "Notifications" }).click();
+    await sheet(page).getByRole("button", { name: "Close" }).click();
+    await sheetGone(page);
+  } finally { resume(); }
+  await page.locator(".conn.on").waitFor({ timeout: 20_000 });
+  await page.getByRole("button", { name: "New session" }).first().click();
+  await page.getByRole("button", { name: "Check again" }).click();
+  await page.locator(".band-name", { hasText: "New · beta" }).waitFor();
+  assert.deepEqual(world.calls, ["create:/src/beta:beta"], "one session");
+});
+
+check("New session: closing a running start and reopening it shows the same start", async (page) => {
+  await newForm(page);
+  await page.getByRole("radio", { name: /beta/u }).check();
+  world.hold = null;
+  await startKey(page).click();
+  await assertSoon(async () => assert.equal(typeof world.hold, "function"));
+  await page.getByRole("button", { name: "Cancel" }).click();
+  await sheetGone(page);
+  await page.getByRole("button", { name: "New session" }).first().click();
+  await page.locator(".new-foot").getByText("Starting…").waitFor();
+  assert.equal(await startKey(page).isDisabled(), true);
+  world.hold();
+  await page.locator(".band-name", { hasText: "New · beta" }).waitFor();
+  assert.deepEqual(world.calls, ["create:/src/beta:beta"]);
+});
+
+check("New session: a slow start says so, holds the form still, and a failure after closing is still told", async (page) => {
+  await newForm(page);
+  await page.getByRole("radio", { name: /beta/u }).check();
+  world.hold = null;
+  world.actionError = "Pi did not start: no space";
+  await startKey(page).click();
+  await page.locator(".new-foot").getByText("Starting…").waitFor();
+  assert.equal(await startKey(page).isDisabled(), true);
+  assert.equal(await page.locator(".new-body").evaluate((el) => el.inert), true);
+  await page.getByRole("button", { name: "Cancel" }).click();
+  await sheetGone(page);
+  await assertSoon(async () => assert.equal(typeof world.hold, "function"));
+  world.hold();
+  await page.getByText("New session: Rejected · Pi did not start: no space").waitFor();
+});
+
+check("New session: the set is saved as a favorite, which is then chosen", async (page) => {
+  await newForm(page);
+  await page.getByRole("radio", { name: /^hub/u }).check();
+  assert.equal(await page.getByRole("button", { name: "Save as favorite…" }).isVisible(), false, "it is one already");
+  await page.getByRole("button", { name: "Remove rules" }).click();
+  await page.getByText("Changed from hub").waitFor();
+  await page.getByRole("button", { name: "Save as favorite…" }).click();
+  assert.equal(await page.getByLabel("Favorite name").inputValue(), "", "a taken name is not suggested");
+  await page.getByLabel("Favorite name").fill("hub");
+  world.actionError = 'A session favorite named "hub" already exists';
+  await page.keyboard.press("Enter");
+  await page.getByText('Not saved · A session favorite named "hub" already exists').waitFor();
+  world.actionError = undefined;
+  await page.getByLabel("Favorite name").fill("solo");
+  await page.keyboard.press("Enter");
+  await page.getByText("Saved · solo").waitFor();
+  assert.equal(await page.getByRole("radio", { name: /^solo/u }).isChecked(), true);
+  assert.equal(world.calls.at(-1), "favorite:solo:/src/beta:Keep in step.");
+});
+
+const TREE = () => ({ "/": ["Users"], "/Users": ["me"], "/Users/me": Object.assign(["Code", "Documents", "Music"], { more: 3 }), "/Users/me/Code": ["agents", "hub*", "notes"],
+  "/Users/me/Code/hub": Object.assign(["src"], { repo: true }), "/Users/me/Code/agents": [], "/Users/me/.config": ["pi"] });
+const pathField = (page) => page.getByLabel("Path", { exact: true });
+const folder = (page, name) => page.locator(".folder", { has: page.getByText(name, { exact: true }) });
+
+for (const [size, viewport] of [["phone", VIEWPORT], ["desktop", { width: 1440, height: 900 }]]) {
+  check(`New session (${size}): Choose folder browses from home, chooses the folder shown and starts there`, async (page) => {
+    const run = async (p) => {
+      await newForm(p);
+      world.tree = TREE();
+      await p.getByLabel("Group", { exact: true }).fill("ops");
+      await p.getByRole("button", { name: "Choose folder…" }).click();
+      await folder(p, "Code").waitFor();
+      assert.equal(await pathField(p).inputValue(), "~");
+      await p.getByText("and 3 more").waitFor();
+      await folder(p, "Code").click();
+      await folder(p, "hub").getByText("Git", { exact: true }).waitFor();
+      await folder(p, "hub").click();
+      await p.getByText("Git repository").waitFor();
+      assert.deepEqual(await filled(p), ["Choose hub"]);
+      // Up returns to the folder just left.
+      await p.getByRole("button", { name: "Up", exact: true }).click();
+      await folder(p, "notes").waitFor();
+      assert.match(await p.evaluate(() => document.activeElement.textContent), /^hub/u);
+      await p.keyboard.press("Enter");
+      const key = p.getByRole("button", { name: "Choose hub" });
+      const box = await key.boundingBox();
+      assert.ok(box.height >= 44 && box.y + box.height <= viewport.height, "the key is in view");
+      await key.click();
+      assert.deepEqual(await chosenRepos(p), ["hub"]);
+      assert.equal(await p.getByRole("radio", { name: /Code\/hub/u }).isChecked(), true);
+      assert.equal(await p.getByLabel("Group", { exact: true }).inputValue(), "ops", "the form keeps its values");
+      // The next visit starts beside it, also when adding.
+      await p.getByRole("button", { name: "+ Add" }).click();
+      await p.getByRole("button", { name: "Choose folder…" }).click();
+      await folder(p, "notes").waitFor();
+      assert.equal(await pathField(p).inputValue(), "~/Code");
+      await folder(p, "agents").click();
+      await p.getByText("No folders in here").waitFor();
+      await p.getByRole("button", { name: "Choose agents" }).click();
+      assert.deepEqual(await chosenRepos(p), ["hub main", "agents"]);
+      await startKey(p).click();
+      await p.locator(".band-name", { hasText: "New · beta" }).waitFor();
+      assert.equal(world.calls.at(-1), 'create:/Users/me/Code/hub:ops:{"additionalCwds":["/Users/me/Code/agents"]}');
+    };
+    if (size === "phone") await run(page);
+    else await desktop(page, async (wide) => { await wide.setViewportSize(viewport); await run(wide); });
+  });
+}
+
+check("New session: a typed path opens before anything is chosen, a bad one says why, and Esc returns to the form", async (page) => {
+  await desktop(page, async (wide) => {
+    await newForm(wide, { repos: [], favorites: [] });
+    world.tree = TREE();
+    await wide.getByText("No repositories yet. Choose a folder to start in.").waitFor();
+    await wide.evaluate(() => localStorage.setItem("hub.lastFolder", "/gone/away"));
+    await wide.reload();
+    await wide.getByRole("button", { name: "New session" }).first().click();
+    await wide.getByRole("button", { name: "Choose folder…" }).click();
+    await folder(wide, "Code").waitFor();
+    assert.equal(await pathField(wide).inputValue(), "~", "home, when the last place is gone");
+    await pathField(wide).fill("~/nope");
+    assert.deepEqual(await filled(wide), ["Open path"], "never the folder shown before");
+    await wide.locator(".folder-key").click();
+    await wide.getByText("Folder not found: ~/nope").waitFor();
+    assert.match(await wide.evaluate(() => document.activeElement.className), /folder-key/u, "the focus stays on the key");
+    await wide.keyboard.press("Escape");
+    await wide.getByRole("button", { name: "Choose folder…" }).waitFor();
+    // Escape before the first folder is there also leaves the browser, not the form.
+    await wide.route("**/api/folders", async (route) => { await new Promise((done) => setTimeout(done, 400)); await route.continue().catch(() => {}); }, { times: 1 });
+    await wide.keyboard.press("Enter");
+    await pathField(wide).waitFor();
+    await wide.keyboard.press("Escape");
+    await startKey(wide).waitFor();
+    await wide.keyboard.press("Enter");
+    await folder(wide, "Code").waitFor();
+    assert.equal(await wide.locator(".folder-acts [role=status]").textContent(), "~, 6 folders", "the folder is spoken");
+    // A double-click opens one folder, not one inside it.
+    await folder(wide, "Code").dblclick();
+    await folder(wide, "notes").waitFor();
+    await wide.waitForTimeout(200);
+    assert.equal(await pathField(wide).inputValue(), "~/Code");
+    await pathField(wide).fill("~/nope");
+    await wide.keyboard.press("Enter");
+    await wide.getByText("Folder not found: ~/nope").waitFor();
+    assert.equal(await pathField(wide).inputValue(), "~/nope");
+    await pathField(wide).fill("~/.config/");
+    await wide.keyboard.press("Enter");
+    await folder(wide, "pi").waitFor();
+    // The filter has the focus: Backspace goes up, words narrow, Enter opens the first match.
+    await wide.keyboard.press("Backspace");
+    await folder(wide, "Code").waitFor();
+    await wide.getByLabel("Filter folders").fill("cod");
+    assert.equal(await wide.locator(".folder").count(), 1);
+    await wide.keyboard.press("Enter");
+    await folder(wide, "notes").waitFor();
+    await wide.keyboard.press("Escape");
+    await startKey(wide).waitFor();
+    assert.equal(await wide.evaluate(() => document.activeElement.textContent), "Choose folder…");
+    assert.equal(await startKey(wide).isDisabled(), true, "nothing was chosen");
+  });
+});
+
+check("New session: a long list filters, keeps its scroll and focus on a choice, and fits enlarged text", async (page) => {
+  const repos = Array.from({ length: 34 }, (_, index) => `/src/project-${String(index + 1).padStart(2, "0")}`);
+  await newForm(page, { repos: [...repos, "/work/project-01"], favorites: FORM.favorites.slice(0, 1) });
+  const list = page.locator(".repos");
+  assert.equal(await page.getByRole("radio").count(), 21);
+  await page.getByRole("button", { name: "Show 15 more" }).click();
+  assert.equal(await page.getByRole("radio").count(), 36);
+  assert.match(await page.evaluate(() => document.activeElement.closest("label").textContent), /project-21/u);
+  // The arrows move the choice, one row at a time, without losing the place.
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("ArrowDown");
+  assert.match(await page.evaluate(() => document.activeElement.closest("label").textContent), /project-23/u);
+  assert.deepEqual(await chosenRepos(page), ["project-23"]);
+  assert.ok(await list.evaluate((el) => el.scrollTop) > 0);
+  await page.getByLabel("Filter repositories").fill("ject-01");
+  assert.equal(await page.getByRole("radio").count(), 2);
+  await page.getByRole("radio", { name: /\/work\/project-01/u }).check();
+  assert.deepEqual(await chosenRepos(page), ["work/project-01"], "two folders of one name are told apart");
+  await page.getByLabel("Filter repositories").fill("zzz");
+  await list.getByText("No match").waitFor();
+  assert.deepEqual(await chosenRepos(page), ["work/project-01"]);
+  await page.getByLabel("Filter repositories").fill("");
+  await page.setViewportSize({ width: 340, height: 667 });
+  await page.evaluate(() => { document.documentElement.style.fontSize = "200%"; });
+  await page.getByRole("checkbox", { name: "New worktree" }).check();
+  await page.getByRole("button", { name: "Save as favorite…" }).click();
+  assert.deepEqual(await sheet(page).evaluate((el) => [el, ...el.querySelectorAll("*")].filter((item) => item.clientWidth && item.scrollWidth > item.clientWidth + 1 && !["INPUT"].includes(item.tagName) && !item.classList.contains("chip-label")).map((item) => item.className)), [], "no sideways scroll");
 });
 
 check("the band shows the tightest quota and it opens Usage, whose Limits list every window", async (page) => {
@@ -4277,7 +4637,7 @@ check("controls and keyboard hints stay flat on the list, a session, the palette
 check("dialogs: New session keeps long paths and both actions in reach, with a handle only below 700", async (page) => {
   reset([session("a")]);
   const path = `/src/${"verylongdirectory".repeat(8)}/beta`;
-  await page.route("**/api/new", (route) => route.fulfill({ json: { repos: ["/src/alpha", path], groups: [] } }));
+  await page.route("**/api/new", (route) => route.fulfill({ json: { repos: ["/src/alpha", path], favorites: [], missing: [], worktree: false, groups: [] } }));
   await open(page);
   await page.getByRole("button", { name: "New session" }).click();
   await page.getByRole("radio", { name: /beta/u }).check();
@@ -9089,10 +9449,18 @@ check("palette screenshots", async (page) => {
       ["help-390", VIEWPORT, "/", async (themed) => { await themed.getByRole("button", { name: "Notifications" }).click(); await themed.locator("dialog").getByRole("button", { name: "Help" }).click(); }],
       ["new-390", VIEWPORT, "/", async (themed) => { await themed.getByRole("button", { name: "New session" }).click(); await themed.getByRole("radio", { name: /beta/u }).check(); }],
       ["new-1440", { width: 1440, height: 900 }, "/#/s/notes", async (themed) => { await themed.locator("#side").getByRole("button", { name: "New session" }).click(); await themed.getByRole("radio", { name: /beta/u }).check(); }],
+      // A favorite with a worktree, over a list with a missing folder and enough choices for the filter.
+      ...[["new-favorite-390", VIEWPORT, "/"], ["new-favorite-820", { width: 820, height: 1180 }, "/"], ["new-favorite-1440", { width: 1440, height: 900 }, "/#/s/notes"]].map(([name, viewport, path]) => [name, viewport, path, async (themed) => {
+        world.newOptions = { ...FORM, missing: ["/old/tools", "/gone/lib"], repos: ["/src/alpha", "/src/beta", "/src/pi-agent-hub", "/src/plaza", "/src/records", "/src/rules", "/old/tools"] };
+        await themed.getByRole("button", { name: "New session" }).first().click();
+        await themed.getByRole("radio", { name: /^hub/u }).check();
+        await themed.getByRole("checkbox", { name: "New worktree" }).check();
+        await themed.getByLabel("Branch").fill("fix-timeout");
+      }]),
       ["rename-810", { width: 810, height: 700 }, "/#/s/notes", async (themed) => { await themed.locator(".ro-summary").waitFor(); await themed.locator("#app .band-name").click(); await themed.keyboard.press("R"); }],
     ]) {
       reset(MOCK_LIST());
-      await shoot(page, { viewport, colorScheme: scheme, hasTouch: ["palette-390", "help-390", "new-390"].includes(name) }, path, async (themed) => {
+      await shoot(page, { viewport, colorScheme: scheme, hasTouch: ["palette-390", "help-390", "new-390", "new-favorite-390", "new-favorite-820"].includes(name) }, path, async (themed) => {
         if (path === "/") await themed.locator(".tier-head").first().waitFor();
         else await reply(themed).waitFor();
         await run(themed);

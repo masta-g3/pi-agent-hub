@@ -1,18 +1,21 @@
 import { randomUUID } from "node:crypto";
-import { realpathSync } from "node:fs";
+import { realpathSync, statSync } from "node:fs";
 import { SessionsController } from "../app/controller.js";
 import { createRegistryMutator, startRefreshLoop, type RefreshLoopHandle } from "../app/refresh-loop.js";
 import { buildNewFormContext } from "../app/run-tui.js";
 import { checkForkSelection, identifySession, interactionTarget, loadSessionConversation, loadSessionInteractionState, loadSessionModels, runSessionShortcut, sendSessionMessage, setSessionModel, stopSessionRun, submitSessionAnswer } from "../app/session-interaction.js";
 import { deleteManagedSession } from "../app/delete-session.js";
 import { renameManagedSession } from "../app/session-commands.js";
-import { addManagedSession, createHistoricalFork, forkManagedSession, restartManagedSession, restartManagedSessionFresh, SESSION_CHANGED, SESSION_STARTING, SessionTargetChanged, type ExpectedSession } from "../app/session-lifecycle.js";
-import { isErrno } from "../core/atomic-json.js";
-import { effectiveDashboardShortcuts, effectiveStallMinutes } from "../core/config.js";
+import { addManagedSession, createHistoricalFork, forkManagedSession, restartManagedSession, restartManagedSessionFresh, SESSION_CHANGED, SESSION_STARTING, SessionTargetChanged, sourceCwds, type ExpectedSession } from "../app/session-lifecycle.js";
+import { errorMessage, isErrno } from "../core/atomic-json.js";
+import { effectiveDashboardShortcuts, effectiveStallMinutes, effectiveWorktreeDefault } from "../core/config.js";
+import { listFolder } from "../core/folders.js";
 import { CLI_COMMAND } from "../core/names.js";
+import { worktreesDir } from "../core/paths.js";
 import { historicalForkSource, loadRegistry } from "../core/registry.js";
 import { sameInteractionTarget } from "../core/session-interaction.js";
 import { loadRepoHistory, mergeRepoCwds, rankedRepoCwds } from "../core/repo-history.js";
+import { loadSessionFavorites, saveSessionFavorite } from "../core/session-favorites.js";
 import { isWorktreeSession, sessionWorktrees } from "../core/worktree.js";
 import type { SessionClosure } from "../core/types.js";
 import { clearWebStatus, writeWebStatus } from "../core/web-status.js";
@@ -24,7 +27,8 @@ import { DEFAULT_WEB_PORT } from "./port.js";
 import { startWebTheme } from "./theme.js";
 import { cleanupRetiredSessionMetadata } from "../app/state-migration.js";
 
-const NEW_SESSION_REPOS = 20;
+/** As many as the repository history keeps; the form has a filter. */
+const NEW_SESSION_REPOS = 50;
 const RESUME_SETTLE_MS = 60_000;
 
 /** A headless dashboard: the same refresh and registry bookkeeping as the TUI, serving the web app on loopback. */
@@ -41,18 +45,7 @@ export async function runWeb(options: { port?: number } = {}): Promise<void> {
 
   const shortcuts = await effectiveDashboardShortcuts();
   const stallMinutes = await effectiveStallMinutes();
-  let historyCwds = rankedRepoCwds((await loadRepoHistory()).repos);
-  /**
-   * The dashboard's known repositories, without any Hub-owned worktree, so the phone starts sessions only in source repos.
-   * No launch directory: where the headless server was started says nothing about the user's projects.
-   */
-  const newSessionOptions = () => {
-    const sessions = controller.snapshot().registry.sessions;
-    const worktrees = new Set(sessions.flatMap((session) => sessionWorktrees(session).map((worktree) => worktree.path)));
-    const repos = distinctDirectories(buildNewFormContext({ cwd: "", sessions, historyCwds }).knownCwds?.filter((cwd) => !worktrees.has(cwd)) ?? []).slice(0, NEW_SESSION_REPOS);
-    const groups = [...new Set(sessions.filter((session) => session.kind !== "subagent").map((session) => session.group))];
-    return { repos, groups };
-  };
+  const historyCwds = rankedRepoCwds((await loadRepoHistory()).repos);
 
   const push = createPushSender();
   const notifier = createRequestNotifier(controller.snapshot().sessions, (message, kind) => {
@@ -84,14 +77,7 @@ export async function runWeb(options: { port?: number } = {}): Promise<void> {
     stallMinutes,
     runShortcut: runSessionShortcut,
     ...writes,
-    newSession: {
-      options: newSessionOptions,
-      create: (input) => lifecycleWrite(mutate, async () => {
-        const created = await addManagedSession(input);
-        historyCwds = mergeRepoCwds([created.cwd], historyCwds);
-        return created.id;
-      }),
-    },
+    newSession: webNewSession({ controller, mutate: (action) => mutate(action), historyCwds }),
     usage: () => controller.snapshot().usage,
     theme: theme.current,
     instanceId,
@@ -154,6 +140,54 @@ function lifecycleWrite<T>(mutate: ReturnType<typeof createRegistryMutator>, act
   let result: T;
   return mutate(async () => { result = await action(); done = true; return result; })
     .catch((error: unknown) => { if (done) return result; throw error; });
+}
+
+/** The New session form: what it offers, a start through the terminal's own create, and saving a favorite. */
+export function webNewSession(deps: {
+  controller: SessionsController;
+  mutate: ReturnType<typeof createRegistryMutator>;
+  historyCwds: string[];
+}): NonNullable<WebServerDeps["newSession"]> {
+  const { controller, mutate } = deps;
+  let historyCwds = deps.historyCwds;
+  return {
+    /**
+     * The dashboard's known repositories, without any Hub-owned worktree, so the phone starts sessions only in source repos.
+     * No launch directory: where the headless server was started says nothing about the user's projects.
+     */
+    async options() {
+      const sessions = controller.snapshot().registry.sessions;
+      const worktrees = new Set(sessions.flatMap((session) => sessionWorktrees(session).map((worktree) => worktree.path)));
+      const known = distinctDirectories(buildNewFormContext({ cwd: "", sessions, historyCwds }).knownCwds?.filter((cwd) => !worktrees.has(cwd) && !cwd.startsWith(`${worktreesDir()}/`)) ?? []).slice(0, NEW_SESSION_REPOS);
+      // A favorites file that cannot be read must not stop a start in a known repository.
+      const { favorites, favoritesError } = await loadSessionFavorites().then(
+        (store) => ({ favorites: [...store.favorites].sort((a, b) => a.name.localeCompare(b.name)), favoritesError: undefined }),
+        (error: unknown) => ({ favorites: [], favoritesError: errorMessage(error) }));
+      const missing = [...new Set([...known, ...favorites.flatMap((favorite) => favorite.cwds)])].filter((cwd) => !isDirectory(cwd));
+      const gone = new Set(missing);
+      return {
+        repos: [...known.filter((cwd) => !gone.has(cwd)), ...known.filter((cwd) => gone.has(cwd))],
+        favorites, missing, worktree: await effectiveWorktreeDefault(),
+        ...(favoritesError ? { favoritesError } : {}),
+        groups: [...new Set(sessions.filter((session) => session.kind !== "subagent").map((session) => session.group))],
+      };
+    },
+    folders: (path = "~") => listFolder(path),
+    create: (input) => lifecycleWrite(mutate, async () => {
+      assertDirectories([input.cwd, ...(input.additionalCwds ?? [])]);
+      const created = await addManagedSession(input).catch((error: unknown) => {
+        // The reason alone: the form already shows what was being started, and a launch command would hide its own error.
+        throw new Error(errorMessage(error).replace(`add managed session ${input.cwd}: `, "").replace(/^fatal: /u, "").replace(/^tmux [\s\S]*? failed: /u, "Pi did not start: "));
+      });
+      historyCwds = mergeRepoCwds(sourceCwds(input, created), historyCwds);
+      return created.id;
+    }),
+    async saveFavorite(name, cwds, instructions) {
+      assertDirectories(cwds);
+      // Saving appends, so the new favorite is the last one.
+      return (await saveSessionFavorite(name, cwds, undefined, instructions)).favorites.at(-1)!;
+    },
+  };
 }
 
 /** The app functions the web's writes call; a test replaces one to act as a second Hub process would. */
@@ -300,8 +334,18 @@ export function webWrites(deps: {
   };
 }
 
-/** A path that cannot be resolved stands for itself; Start reports the real problem when it is chosen. */
-const UNRESOLVED = ["ENOENT", "ENOTDIR", "EACCES", "ELOOP"];
+/** A path that cannot be resolved stands for itself; the form lists it as not available. */
+const UNRESOLVED = ["ENOENT", "ENOTDIR", "EACCES", "EPERM", "ELOOP"];
+
+function isDirectory(path: string): boolean {
+  try { return statSync(path).isDirectory(); }
+  catch (error) { if (UNRESOLVED.some((code) => isErrno(error, code))) return false; throw error; }
+}
+
+function assertDirectories(cwds: readonly string[]): void {
+  const missing = cwds.find((cwd) => !isDirectory(cwd));
+  if (missing) throw new Error(`Folder not available: ${missing}`);
+}
 
 /** Each real directory once, in its first spelling: `/tmp/x` and `/private/tmp/x` are one. */
 export function distinctDirectories(cwds: readonly string[]): string[] {

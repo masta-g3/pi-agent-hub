@@ -3,6 +3,7 @@ import { existsSync, readdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { isErrno } from "../core/atomic-json.js";
+import { compactPath, expandHome, folderNames } from "../core/folders.js";
 import { createTextInput, type TextInputState } from "./text-input.js";
 import { NARROW_LAYOUT_MAX_WIDTH, clampScroll, frameBox, pad, renderCursorValue, truncate, windowIndexes, wrapWords } from "./layout.js";
 import { darkTheme, styleToken, type SessionsTheme } from "./theme.js";
@@ -43,7 +44,8 @@ export function createRepoPicker(cwds: string[]): RepoPickerState {
 /** Switches between recent repos and folder browsing; browsing starts at `start` when it is a folder. */
 export function toggleRepoPickerMode(state: RepoPickerState, start: string): RepoPickerState {
   if (state.mode === "browse") return { ...state, mode: "recent", items: state.recent, selected: 0, filter: createTextInput(), detailOffset: 0, dir: undefined, error: undefined };
-  const path = expandHome(start.trim());
+  const typed = expandHome(start.trim());
+  const path = typed && resolve(typed);
   return browseRepoPicker(state, path && existsSync(path) && statSync(path).isDirectory() ? path : homedir());
 }
 
@@ -62,10 +64,7 @@ function browseRepoPicker(state: RepoPickerState, dir: string): RepoPickerState 
   const items: RepoPickerItem[] = dirname(dir) === dir ? [] : [{ cwd: dirname(dir), label: "../", detail: compactPath(dirname(dir)) }];
   let error: string | undefined;
   try {
-    const names = readdirSync(dir, { withFileTypes: true })
-      .filter((entry) => entry.isDirectory() && !entry.name.startsWith("."))
-      .map((entry) => entry.name)
-      .sort((a, b) => a.localeCompare(b));
+    const names = folderNames(readdirSync(dir, { withFileTypes: true }));
     items.push(...names.map((name) => ({ cwd: join(dir, name), label: `${name}/`, detail: compactPath(join(dir, name)) })));
   } catch (caught) {
     if (!["EACCES", "EPERM", "ENOENT", "ENOTDIR"].some((code) => isErrno(caught, code))) throw caught;
@@ -164,15 +163,6 @@ function selectedIndex(state: RepoPickerState): number | undefined {
   const indexes = visibleRepoIndexes(state);
   if (!indexes.length) return undefined;
   return indexes.includes(state.selected) ? state.selected : indexes[0];
-}
-
-function expandHome(path: string): string {
-  return path === "~" ? homedir() : path.startsWith("~/") ? join(homedir(), path.slice(2)) : path && resolve(path);
-}
-
-function compactPath(path: string): string {
-  const home = homedir();
-  return path === home ? "~" : path.startsWith(`${home}/`) ? `~/${path.slice(home.length + 1)}` : path;
 }
 
 function createStyles(theme: SessionsTheme) {

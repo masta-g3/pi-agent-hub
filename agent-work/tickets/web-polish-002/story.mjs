@@ -72,6 +72,10 @@ export function story(f, goal, theme) {
   }
   reset(fleet);
   const w = f.world();
+  // Choose folder: each folder's sub-folders; `*` marks a Git repository.
+  w.tree = {'/':['Users'],'/Users':['me'],'/Users/me':['Code','Documents','Downloads'],'/Users/me/Documents':['Launch'],'/Users/me/Downloads':[],'/Users/me/Documents/Launch':[],
+    '/Users/me/Code':['calculator*','release-notes*','sketches'],'/Users/me/Code/sketches':[],
+    '/Users/me/Code/calculator':Object.assign(['src'],{repo:true}),'/Users/me/Code/calculator/src':[],'/Users/me/Code/release-notes':Object.assign([],{repo:true})};
   Object.assign(w,{theme,usage:f.USAGE_DATA(),undoable:true,imageInput:true});
   const row = id => w.sessions.find(s => s.id === id);
   const patch = (id, data) => { w.sessions = w.sessions.map(s => s.id === id ? {...s,...data} : s); };
