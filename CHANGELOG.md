@@ -33,6 +33,7 @@ Use this section while developing. Move entries into a versioned section before 
 ### Changed
 
 - Redesign the web app on phone and desktop: one raised reading sheet for previews and conversations, a calmer Inbox, questions without boxes, and matching dialogs, Board and Usage. State colours keep the Pi theme's hue. After an answer you stay in a session you picked, while **Next request** still moves through the queue. Search finds your prompts in the open conversation, rotation keeps your place, **Actions** and **Helpers** are named, and the phone has a **Board** tab that asks for a wider screen. Previews show your last prompt and have the model picker.
+- Give web actions one quiet outline and put **Conversation** in reach on every preview. In the desktop list a double-click, or `Enter` on the previewed row, opens the conversation; `⌘Enter` (`Ctrl+Enter`) sends the reply or the answers from anywhere in a session. **Next request** and shortcut keys say what they do, and **Rename…** is in the summary.
 - Name the last three finished tool calls under **Now** in the web overview, and as `RECENT` on the agent card where it has spare rows; Details lists the rest.
 - Start fleet and board subagent trees collapsed; use arrow keys for one tree and Shift with arrows for all trees.
 - Replace the framed dashboard and tier navigator with painted header and footer bands, ruled tier headings, a clickable fleet meter, and keycap footer controls.

@@ -843,7 +843,7 @@ async function write(session, action, body, what, { onAccepted, timeout, type, g
 /** Other sessions' requests: beside the title from 760, in the measured readout on a phone. */
 const nextRequestPart = (count, onclick = openNextRequest) => ["next", count, count && (() => h("button", {
   class: pad.matches ? "next-request" : "next-key", type: "button", "aria-label": `Next request, ${count} waiting`, title: "Next request (])", onclick,
-}, pad.matches ? h("span", { class: "key-face" }, `?${count} ›`) : ["Next", h("span", {}, " request"), ` · ${count}`]))];
+}, pad.matches ? h("span", { class: "key-face" }, h("span", {}, "Next", h("span", { class: "next-word" }, " request"), ` · ${count} ›`)) : ["Next", h("span", {}, " request"), ` · ${count}`]))];
 
 /** Counts route changes, so a write's advance knows the reader never left, even for the same address. */
 let viewGeneration = 0;
@@ -1225,7 +1225,7 @@ function rowParts(session, board, tier, preview = false) {
   const proof = session.evidence;
   const cue = proof ? `${proof.kind === "file" ? "Review diff" : "Open site"} · ${proof.label}` : attention?.recommendation;
   const main = () => h("a", { class: "row-main", href: board ? `#/s/${session.id}` : previewHref(session.id), "data-focus": `row:${session.id}`,
-    "aria-current": open ? "page" : undefined, "aria-details": preview ? "request-pane" : undefined, onclick: openFromList },
+    "aria-current": open ? "page" : undefined, "aria-details": preview ? "request-pane" : undefined, onclick: openFromList, onkeydown: enterFromList },
     outcome && h("div", { class: "status-line outcome" }, lineWord(...LINE_WORDS[`request-${attention.kind}`]), " ",
       h("span", { class: "line-text" }, attention.title || attention.text)),
     // `new` follows the title unless the row sits under the NEW heading, which already says it.
@@ -1776,7 +1776,7 @@ function listDock() {
   const count = requestRows().length;
   return h("nav", { class: "list-dock", "aria-label": "List keys" },
     h("button", { class: "icon-btn find", type: "button", "aria-label": "Search", onclick: () => openPalette() }, icon("search")),
-    count ? h("button", { class: "btn next-key", type: "button", onclick: openNextRequest }, `Next request · ${count}`) : h("span", { class: "band-fill" }),
+    count ? h("button", { class: "link-btn next-key", type: "button", onclick: openNextRequest }, `Next request · ${count}`) : h("span", { class: "band-fill" }),
     h("button", { class: "icon-btn", type: "button", "aria-label": "New session", disabled: state.stale, onclick: openNewSession }, icon("plus")));
 }
 
@@ -1864,6 +1864,11 @@ function questionForm(session, request, requestId) {
     if (sent !== "accepted") focusKey(`send:${base}`);
     else if (!queued()) focusBody();
   };
+  /** Command+Enter: send a complete form, else show the first open question. */
+  const submitForm = () => {
+    if (answersFor(request, form)) return send();
+    go(request.questions.findIndex((item, index) => !answered(item, form[index])));
+  };
   const forward = () => { if (!last) go(at + 1); else if (answersFor(request, form)) void send(); };
   const keys = answerKeys({
     option: (_, index) => radios()[index],
@@ -1887,6 +1892,8 @@ function questionForm(session, request, requestId) {
     } });
   const options = question.options.map((option, optionIndex) => {
     const input = h("input", { type: question.multiSelect ? "checkbox" : "radio", name: `q-${base}-${at}`, disabled: busy, "data-focus": optionIndex === 0 ? `opt:${base}:${at}` : undefined,
+      // Safari gives a clicked choice no focus: Enter then moves on from it, as after its number.
+      onclick: (event) => event.currentTarget.focus({ preventScroll: true }),
       checked: question.multiSelect ? entry.selected.has(optionIndex) : entry.option === optionIndex,
       onchange: (event) => {
         if (question.multiSelect) { if (event.target.checked) entry.selected.add(optionIndex); else entry.selected.delete(optionIndex); }
@@ -1910,7 +1917,7 @@ function questionForm(session, request, requestId) {
     : h("button", { class: "btn primary", type: "button", disabled: busy, "data-focus": `next:${base}`, onclick: () => go(at + 1) }, "Next question");
   submit.classList.add("form-key");
   const sendRow = h("span", { class: "q-send", "data-answer": "" },
-    at > 0 && h("button", { class: "btn quiet q-back", type: "button", disabled: busy, "data-focus": `back:${base}`, onclick: () => go(at - 1) }, "Back"),
+    at > 0 && h("button", { class: "btn q-back", type: "button", disabled: busy, "data-focus": `back:${base}`, onclick: () => go(at - 1) }, "Back"),
     submit);
   root = h("div", { class: "qform", "data-answer": "", onkeydown: keys },
     h("section", { class: "question", "data-question": String(at) },
@@ -1923,8 +1930,8 @@ function questionForm(session, request, requestId) {
       question.catchAll ? [...options.slice(0, -1), catchAllRow(options.at(-1), typedRow)] : [...options, typedRow],
       noteOpen && noteField(entry, `note:${base}:${at}`, busy)),
     h("div", { class: "q-foot" },
-      !noteOpen && h("button", { class: "link-btn q-note", type: "button", disabled: busy, "data-focus": `note:${base}:${at}:open`, onclick: () => { entry.noteOpen = true; render(false); focusKey(`note:${base}:${at}`); } }, "Add a note", hint("n")),
-      h("span", { class: "q-keys", "aria-hidden": "true" }, hint(`1–${Math.min(9, question.options.length)}`), " choose · ", hint("Enter"), last ? " send" : " next"), sendRow));
+      !noteOpen && h("button", { class: "btn q-note", type: "button", disabled: busy, "data-focus": `note:${base}:${at}:open`, onclick: () => { entry.noteOpen = true; render(false); focusKey(`note:${base}:${at}`); } }, "Add a note", hint("n")),
+      h("span", { class: "q-keys", "aria-hidden": "true" }, hint(`1–${Math.min(9, question.options.length)}`), " choose · ", !last && [hint("Enter"), " next · "], hint(`${MOD}Enter`), " send"), sendRow));
   const inputs = options.map((option) => option.querySelector("input"));
   root.hubPatch = () => {
     if (tally) tally.textContent = `${request.questions.filter((item, index) => answered(item, form[index])).length} answered`;
@@ -1934,6 +1941,8 @@ function questionForm(session, request, requestId) {
   };
   root.hubPatch();
   root.hubSend = sendRow;
+  root.hubSubmit = submitForm;
+  root.hubStarted = () => request.questions.some((item, index) => answered(item, form[index]));
   root.hubPage = at;
   root.dataset.tool = request.toolCallId;
   root.hubFoot = root.querySelector(".q-foot");
@@ -2094,7 +2103,7 @@ function requestBlock(session, interaction, card, { reply, canRead, blocked, pre
     for (const request of pending) {
       if (request !== active) {
         const count = request.questions.length;
-        parts.push([`more:${request.toolCallId}`, String(count), () => h("button", { class: "btn quiet other-form", type: "button", onclick: () => {
+        parts.push([`more:${request.toolCallId}`, String(count), () => h("button", { class: "btn other-form", type: "button", onclick: () => {
           state.activeForms.set(memo, request.toolCallId);
           render(false);
           focusChoiceOf(`${session.id}:${request.toolCallId}`, Math.min(formFor(session, request).page ?? 0, count - 1));
@@ -2121,8 +2130,8 @@ function requestBlock(session, interaction, card, { reply, canRead, blocked, pre
       if (box) { box.value = reuse; box.dispatchEvent(new Event("input")); box.focus(); }
     } }, "Use as reply"),
     canRead && h("button", { class: "btn read-key", type: "button", disabled: blocked, title: "Mark read (a)", onclick: () => markRead(session, shownRequestId(session)) }, "Mark read"),
-    later && h("button", { class: "btn quiet later-key", type: "button", disabled: blocked, title: "Defer this request; it stays unread", onclick: () => openPalette({ step: "later", shown: shownTarget(session) }) }, "Later…"),
-    deferred && h("button", { class: "btn quiet wake-key", type: "button", disabled: blocked, title: "Show this request again now", onclick: () => wake(shownTarget(session)) }, "Wake"))]);
+    later && h("button", { class: "btn later-key", type: "button", disabled: blocked, title: "Defer this request; it stays unread", onclick: () => openPalette({ step: "later", shown: shownTarget(session) }) }, "Later…"),
+    deferred && h("button", { class: "btn wake-key", type: "button", disabled: blocked, title: "Show this request again now", onclick: () => wake(shownTarget(session)) }, "Wake"))]);
   // A deferred request is still the request on this block, so its tone (and the block) stays.
   return { tone: attention || session.snooze?.deferred ? "request" : session.status === "error" ? "fault" : "read", parts };
 }
@@ -2220,8 +2229,8 @@ function composer(session, interaction, blocked, keys) {
         suggest();
         return;
       }
-      if (event.key !== "Enter" || event.shiftKey) return;
-      if (!(event.metaKey || event.ctrlKey) && !desk.matches) return;
+      // Command+Enter is the page's (`commandEnter()`): it works from outside the box too.
+      if (event.key !== "Enter" || !plain || !desk.matches) return;
       event.preventDefault();
       // A held key sends once. The filled button: Send while idle, Steer while the agent works.
       if (event.repeat) return;
@@ -2347,9 +2356,9 @@ function composer(session, interaction, blocked, keys) {
     for (const button of row.querySelectorAll(".send")) button.remove();
     row.append(...busy
       ? [h("button", { class: "send", type: "button", disabled: blocked, title: "Deliver after the agent finishes", onclick: send("followUp") }, "Queue"),
-         h("button", { class: "send", type: "button", disabled: blocked, title: "Deliver now, while it works", onclick: send("steer") }, "Steer"),
+         h("button", { class: "send", type: "button", disabled: blocked, title: `Deliver now, while it works (${MOD}Enter)`, onclick: send("steer") }, "Steer"),
          h("button", { class: "send stop", type: "button", disabled: blocked, title: "Interrupt the agent", onclick: () => write(session, "stop", target(session), "Stop requested") }, "Stop")]
-      : [h("button", { class: "send primary", type: "button", disabled: blocked, onclick: send("send") }, "Send")]);
+      : [h("button", { class: "send primary", type: "button", disabled: blocked, title: `Send (${MOD}Enter)`, onclick: send("send") }, "Send")]);
     offer();
     suggest();
   };
@@ -2412,6 +2421,8 @@ function composer(session, interaction, blocked, keys) {
   compose.hubSuggest = suggest;
   compose.hubBlock = block;
   compose.hubDeliver = deliver;
+  compose.hubReady = () => Boolean(box.value.trim() || shotsOf(key)?.items.length);
+  compose.hubSend = () => send(busy ? "steer" : "send")();
   return compose;
 }
 
@@ -2447,7 +2458,7 @@ function syncDockBar(dock, body, session, open) {
     focusChoiceOf(formId, form.hubPage);
   };
   sync(dock.hubParts.get("form").el, [
-    ["mode", [mode, formId, form?.hubPage], mode && (() => h("button", { class: "link-btn mode-key", type: "button", onclick: toggle }, mode))],
+    ["mode", [mode, formId, form?.hubPage], mode && (() => h("button", { class: "btn mode-key", type: "button", onclick: toggle }, mode))],
     ["send", form?.hubSend, docked && (() => form.hubSend)],
   ]);
   if (!docked && form && !form.hubSend.parentElement) form.hubFoot.append(form.hubSend);
@@ -2880,6 +2891,10 @@ function fitReadout(root) {
   root.classList.remove(...READOUT_DROPS);
   for (const name of READOUT_DROPS) { if (root.scrollWidth <= root.clientWidth) break; root.classList.add(name); }
   root.classList.remove("measure");
+  // From 760 Next request sits beside the title: it shortens before it cuts a name.
+  const row = root.parentElement.querySelector(".band-row");
+  row.classList.remove("drop-next");
+  row.classList.toggle("drop-next", [...row.querySelectorAll(".band-name, .crumb-name")].some((name) => name.scrollWidth > name.clientWidth));
   // At enlarged text sizes a resize can move Next request onto a second line.
   document.documentElement.style.setProperty("--band-h", `${root.parentElement.offsetHeight}px`);
 }
@@ -2918,7 +2933,7 @@ function renderDetail() {
           h("span", { class: "band-name", title: session.title }, session.title), pad.matches && summaryChevron()),
         h("span", { class: "intro" }))
         : h("span", { class: "band-fill" }),
-      session && !parent && h("button", { class: "btn all-actions", type: "button", "data-focus": "chat-actions", onclick: () => openPalette() }, "Actions"),
+      session && !parent && h("button", { class: "link-btn all-actions", type: "button", "data-focus": "chat-actions", onclick: () => openPalette() }, "Actions"),
       // Synced in place: a request elsewhere never rebuilds the band under a press.
       h("span", { class: "next-slot" }),
       searchKey(),
@@ -3061,7 +3076,7 @@ function renderDetail() {
   body.hubMarks = marked;
   sync(body, [
     chat?.before && !unavailable
-      ? ["earlier", String(state.earlier), () => h("button", { class: "earlier", type: "button", disabled: state.earlier, onclick: () => loadEarlier() }, "Earlier messages")]
+      ? ["earlier", String(state.earlier), () => h("button", { class: "btn earlier", type: "button", disabled: state.earlier, onclick: () => loadEarlier() }, "Earlier messages")]
       : ["start", `${Boolean(chat?.before)}:${turns.length}`, !chat?.before && turns.length && (() => h("p", { class: "start" }, "Start of conversation"))],
     ...turns,
     ...(chat ? state.sent : []).map((reply) => [`l:${reply.localId}`, reply.status, () => localTurn(reply)]),
@@ -3102,6 +3117,12 @@ function nextSkillButton(session, skill, blocked, handoff = false) {
     onclick: () => write(session, "next", { ...target(session), skill }) }, `${handoff ? "Run" : "Next:"} /${skill}`);
 }
 
+/** A shortcut's key names the command it sends as you would type it, `/commit`, unless its label already says so. */
+function shortcutFace({ label, send }) {
+  const command = send.replace(/^\/skill:/u, "/");
+  return !send.startsWith("/") || label.toLowerCase().includes(command.toLowerCase()) ? label : command;
+}
+
 /** The preview and the conversation share the same bound reply, receipts and phone controls. */
 function syncSessionDock(dock, body, session, { chat, interaction, unavailable, open, blocked, passive, loading, handoff }) {
   const next = open && !handoff ? interaction?.nextSkill : undefined;
@@ -3135,7 +3156,7 @@ function syncSessionDock(dock, body, session, { chat, interaction, unavailable, 
       // The dashboard's `>`: only offered while the step is complete and Pi idle; the server checks again.
       next && nextSkillButton(session, next, blocked),
       ...shortcuts.map((shortcut) => h("button", { class: "chip", type: "button", disabled: blocked || Boolean(shortcut.disabled), title: shortcut.disabled ?? shortcut.send,
-        onclick: () => write(session, "shortcut", { ...target(session), index: shortcut.index, send: shortcut.send }) }, shortcut.label)),
+        onclick: () => write(session, "shortcut", { ...target(session), index: shortcut.index, send: shortcut.send }) }, shortcutFace(shortcut))),
     ].filter(Boolean));
   }
   // No reply box, no step chips.
@@ -3528,7 +3549,7 @@ function editRows(session) {
   });
   return ["edits", JSON.stringify(list.map(({ at, text, acts }) => [at, text, acts.map(({ label, disabled }) => [label, disabled])])), list.length > 0 && (() => h("div", { class: "edit-rows" },
     list.map(({ text, acts }) => h("div", { class: "edit-row" }, h("p", { class: "edit-row-text", title: text }, text),
-      acts.length > 0 && h("div", { class: "edit-row-acts" }, acts.map(({ label, run, disabled, cls }) => h("button", { class: `link-btn ${cls}`, type: "button", disabled, onclick: run }, label)))))))];
+      acts.length > 0 && h("div", { class: "edit-row-acts" }, acts.map(({ label, run, disabled, cls }) => h("button", { class: `btn ${cls}`, type: "button", disabled, onclick: run }, label)))))))];
 }
 
 /** The edit in the reply box's place: its source, the text, what the new session leaves out, and one key. Enter only writes a line. */
@@ -3554,7 +3575,7 @@ function editComposer(id, edit) {
     } });
   const notes = h("div", { class: "edit-notes", role: "status" });
   const copy = h("button", { class: "btn", type: "button", onclick: () => copyEdit(edit) }, "Copy edit");
-  const discard = h("button", { class: "btn quiet", type: "button", onclick: () => discardEdit(key) }, "Discard");
+  const discard = h("button", { class: "btn", type: "button", onclick: () => discardEdit(key) }, "Discard");
   const go = h("button", { class: "send primary", type: "button", title: `Send in new session (${MOD}Enter)`, onclick: send }, "Send in new session");
   /** Live facts only: the box keeps its node, text, caret and focus. */
   function update() {
@@ -3583,7 +3604,7 @@ function editComposer(id, edit) {
     ondrop: (event) => { if (event.dataTransfer?.types.includes("Files")) { event.preventDefault(); showStatus("An edit takes text only"); } } },
   h("div", { class: "edit-head" },
     h("button", { class: "link-btn edit-source", type: "button", title: "Show the message", onclick: () => revealEdit(true) }, h("span", {}, `Replacing “${excerpt(edit.original)}”`)),
-    h("button", { class: "link-btn", type: "button", onclick: () => pauseEdit() }, "Pause")),
+    h("button", { class: "btn", type: "button", onclick: () => pauseEdit() }, "Pause")),
   h("span", { class: "reply-field" }, box), notes, h("div", { class: "edit-acts" }, discard, copy, go));
   el.hubEdit = update;
   return el;
@@ -3981,7 +4002,7 @@ function syncCard(root, host) {
     ["receipt", JSON.stringify(state.receipts.get(detail.id) ?? null), host === "sheet" && state.receipts.has(detail.id) && (() => receiptLine(live.id))],
     // A subagent's card changes nothing: only the sheet's Close.
     ["actions", JSON.stringify([card.section, shown.piSessionId, shown.instanceId, shown.closure, shown.status, blocked, idle, host, Boolean(parent)]), () => parent
-      ? (host === "sheet" ? h("div", { class: "card-actions" }, h("div", { class: "card-buttons" }, h("button", { class: "btn quiet", type: "button", onclick: () => leaveSheet() }, "Close"))) : h("div"))
+      ? (host === "sheet" ? h("div", { class: "card-actions" }, h("div", { class: "card-foot" }, closeButton("Close", "link-btn"))) : h("div"))
       : cardActions(live, shown, card, { blocked, idle, host })],
   ]);
   // A new tool, a heartbeat's age or a fold must not replace the focused Details key.
@@ -4133,19 +4154,21 @@ function cardBody(live, card, memo, showSubs, details, { request, thinking, quie
 }
 
 /**
- * Three keys: a contextual one (Restart… when stopped or failed, Compact while idle), the lifecycle one (Archive… while
+ * Rename… and Compact (while idle), or Restart… when stopped or failed, then the lifecycle key (Archive… while
  * Active, Restore otherwise), then All actions. Everything else is in the palette. Archive… opens the palette's
  * outcome step, the one place Archive's outcomes are chosen.
  */
 function cardActions(live, shown, card, { blocked, idle, host }) {
-  const close = host === "sheet" && h("button", { class: "btn quiet", type: "button", onclick: () => leaveSheet() }, "Close");
   const key = (label, onclick, title) => h("button", { class: "btn", type: "button", disabled: blocked, title, onclick }, label);
-  const first = resumable(shown) ? key("Restart…", () => openPalette({ step: "restart" }), "Restart (r)")
-    : idle ? key("Compact", () => sendText(shown, "/compact", "Compact"), "Summarize the conversation to free context") : undefined;
+  const first = resumable(shown) ? [key("Restart…", () => openPalette({ step: "restart" }), "Restart (r)")]
+    : [key("Rename…", () => openPalette({ step: "rename" }), "Rename (R)"),
+      idle && key("Compact", () => sendText(shown, "/compact", "Compact"), "Summarize the conversation to free context")];
   const second = card.section === "active" ? key("Archive…", () => openPalette({ step: "archive" }), "Archive (A)")
     : key("Restore", () => restore(shown, card.section), "Restore active (U)");
-  const all = h("button", { class: "btn all-actions", type: "button", onclick: () => openPalette() }, "All actions", h("kbd", { class: "hint", "aria-hidden": "true" }, `${MOD}K`));
-  return h("div", { class: "card-actions" }, h("div", { class: "card-buttons" }, first, second, all), close);
+  const sheet = host === "sheet";
+  const all = h("button", { class: `${sheet ? "link-btn" : "btn"} all-actions`, type: "button", onclick: () => openPalette() }, "All actions", h("kbd", { class: "hint", "aria-hidden": "true" }, `${MOD}K`));
+  return h("div", { class: "card-actions" }, h("div", { class: "card-buttons" }, first, second, !sheet && all),
+    sheet && h("div", { class: "card-foot" }, all, closeButton("Close", "link-btn")));
 }
 
 /** A tool call's age in the card's fixed column: 12s, 4m, 2h. */
@@ -4309,7 +4332,18 @@ function fetchActions(entry) {
   const shown = entry.shown;
   // Only for the target it was asked for: a replacement conversation has the same id but its own read.
   const current = () => state.palette === entry && entry.shown === shown;
-  loadActions(shown.id).then((actions) => { if (current()) { entry.actions = actions; renderPalette(); } })
+  loadActions(shown.id).then((actions) => {
+    if (!current()) return;
+    entry.actions = actions;
+    // A step opened from the summary that cannot run says why before anything is typed.
+    const refused = entry.step && actions.find((action) => ACTION_STEPS[action.name] === entry.step && !action.enabled);
+    if (refused) {
+      leaveStep(entry);
+      entry.at = Math.max(0, entry.items.findIndex((item) => item.id === `a:${refused.name}:`));
+      entry.reason = refused.reason;
+    }
+    renderPalette();
+  })
     .catch((error) => { if (current()) { entry.error = error.message; renderPalette(); } });
 }
 
@@ -4333,7 +4367,7 @@ function paletteShell(entry) {
     onkeydown: (event) => paletteKeys(event, entry) });
   Object.assign(entry, { input, chips, list, foot });
   // Touch has no Esc: a Close key at the field's end.
-  const close = h("button", { class: "link-btn pal-close", type: "button", onclick: () => leaveSheet() }, "Close");
+  const close = h("button", { class: "btn pal-close", type: "button", onclick: () => leaveSheet() }, "Close");
   const field = h("div", { class: "pal-field" }, chips, input, close);
   entry.field = field;
   return h("div", { class: "sheet palette" }, field, list, foot);
@@ -4418,7 +4452,7 @@ const stepKeys = (entry) => (event) => {
 /** Delete's confirm: it names the session and what is kept; nothing is deleted without the second key. */
 function deleteStep(entry) {
   const shown = entry.shown;
-  const keep = h("button", { class: "btn quiet", type: "button", "data-focus": "pal:keep", onclick: () => closePalette() }, "Keep");
+  const keep = h("button", { class: "btn", type: "button", "data-focus": "pal:keep", onclick: () => closePalette() }, "Keep");
   const remove = h("button", { class: "btn danger", type: "button", onclick: () => {
     closePalette();
     write({ id: shown.id }, "delete", { piSessionId: shown.piSessionId, title: shown.title }, undefined, { gone: true, onAccepted: () => {
@@ -4478,7 +4512,7 @@ function textStep(entry, step) {
     choices.length ? h("div", { class: "pal-choices", role: "group", "aria-label": "Groups" }, choices.map((name) => h("button", { class: "link-btn", type: "button",
       onpointerdown: (event) => event.preventDefault(),
       onclick: () => { input.value = name; submit.disabled = !ready(); input.focus(); } }, name))) : undefined,
-    h("div", { class: "sheet-foot" }, h("button", { class: "btn quiet", type: "button", onclick: () => leaveStep(entry) }, "Cancel"), submit));
+    h("div", { class: "sheet-foot" }, h("button", { class: "btn", type: "button", onclick: () => leaveStep(entry) }, "Cancel"), submit));
 }
 
 /**
@@ -5050,7 +5084,7 @@ function syncPreview(root, session, data, { passive = false, error } = {}) {
     ["head", JSON.stringify([passive, session.id, session.title, identity, state.stale, roomy.matches, sideOff, pad.matches]), () => h("header", { class: "band preview-band" },
       h("div", { class: "band-row" }, !passive && backLink(), sideOff && sideToggle(), h("div", { class: "preview-id" },
         h("h1", { class: "band-name", title: session.title }, session.title), identity && h("p", { class: "preview-identity" }, identity)),
-        h("span", { class: "next-slot" }), searchKey(), connection(true)), staleBanner(),
+        h("span", { class: "open-slot" }), h("span", { class: "next-slot" }), searchKey(), connection(true)), staleBanner(),
       h("div", { class: "readout preview-readout" }))],
     ["body", paneBinding(session), () => h("main", { class: "detail preview-body", id: "request-pane", onfocusin: hold, oninput: hold, onchange: hold })],
     ["dock", paneBinding(session), () => { const dock = h("footer", { class: "dock preview-dock", onpointerdown: keepDockFocus, onfocusin: hold, oninput: hold, onchange: hold }); dock.hubStrip = chipStrip(); return dock; }],
@@ -5058,6 +5092,10 @@ function syncPreview(root, session, data, { passive = false, error } = {}) {
   const header = root.hubParts.get("head").el;
   const readout = header.querySelector(".readout");
   const subs = session.runningSubagents;
+  // The way in: in the header where a conversation has Actions, on a phone the first row under it, so a request that
+  // comes or goes never moves it. The conversation keeps how its preview was reached: the queue or the right pane, or a pick.
+  const way = () => h("button", { class: "btn conversation-key", type: "button", onclick: () => openSession(session.id, undefined, queued()) }, "Conversation", !pad.matches && icon("right"));
+  sync(header.querySelector(".open-slot"), [["conversation", session.id, pad.matches && way]]);
   sync(header.querySelector(".next-slot"), pad.matches ? [nextRequest] : []);
   sync(readout, [
     ["state", [stateTone(session), stateWord(session)], !asking && (() => stateSegment(session))],
@@ -5101,6 +5139,7 @@ function syncPreview(root, session, data, { passive = false, error } = {}) {
   // Keep the disclosure nodes while their contents refresh. A new pane binding resets them.
   const disclosure = (name, label) => h("details", { class: `preview-${name}` }, h("summary", { class: `${name}-key` }, label), h("div", {}));
   sync(body, [
+    ["conversation", session.id, !pad.matches && (() => h("div", { class: "preview-open" }, way()))],
     ["outcome", outcome ?? "", !handoff && outcome && (() => h("p", { class: "card-context preview-copy" }, outcome))],
     ["headline", headline ?? "", headline && (() => h("h2", { class: "preview-headline" }, headline))],
     ["request-text", copy?.text ?? "", !asking && copy?.text && copy.text !== headline && (() => h("p", { class: "pre preview-copy" }, copy.text))],
@@ -5116,14 +5155,10 @@ function syncPreview(root, session, data, { passive = false, error } = {}) {
     ...(!foldMessage ? [progress] : []),
     ["error", error ?? "", error && (() => h("p", { class: "notice" }, error))],
     ["loading", String(Boolean(!data && !error)), !data && !error && (() => h("p", { class: "notice" }, "Loading…"))],
-    ["actions", session.id, () => h("div", { class: "preview-actions" })],
-  ]);
-  const links = body.hubParts.get("actions").el;
-  sync(links, [
     ["details", true, extra.length && (() => disclosure("details", "Details"))],
-    // The conversation keeps the way its preview was reached: the queue's preview or the right pane, or a pick.
-    ["conversation", session.id, () => h("button", { class: "btn conversation-key", type: "button", onclick: () => openSession(session.id, undefined, queued()) }, "Conversation")],
   ]);
+  // Filled only when nothing else needs the reader: no request, no form and no Resume.
+  root.querySelector(".conversation-key").classList.toggle("primary", !attention && !asking && !resumable(session));
   if (handoff) {
     const actions = body.hubParts.get("artifact").el;
     const { row, button, output } = actions.hubEvidence;
@@ -5140,7 +5175,7 @@ function syncPreview(root, session, data, { passive = false, error } = {}) {
   if (showMessage) sync(body.hubParts.get("message").el.lastElementChild, [
     ["copy", message, () => h("div", { class: "preview-copy md" }, renderMarkdown(message, h))],
   ]);
-  if (extra.length) sync(links.hubParts.get("details").el.lastElementChild, [["fields", summaryKey, () => h("div", { class: "card-fields" }, extra)]]);
+  if (extra.length) sync(body.hubParts.get("details").el.lastElementChild, [["fields", summaryKey, () => h("div", { class: "card-fields" }, extra)]]);
   const dock = root.hubParts.get("dock").el;
   syncSessionDock(dock, body, session, { interaction, unavailable: data?.unavailable, open, blocked, passive, loading: !data, handoff });
   if (state.answerFocus === session.id && data) {
@@ -5233,6 +5268,38 @@ function openFromList(event) {
   event.preventDefault();
   openListHref(event.currentTarget.getAttribute("href"));
 }
+
+/** Enter on the row already previewed opens its conversation; the first Enter is the link's own click. A held key stops there. */
+function enterFromList(event) {
+  if (event.key !== "Enter" || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+  if (event.repeat) { event.preventDefault(); return; }
+  const id = PREVIEW_ROUTE.exec(event.currentTarget.getAttribute("href"))?.[1];
+  if (!id || id !== previewRoute()) return;
+  event.preventDefault();
+  openSession(id);
+}
+
+/**
+ * A mouse's double-click in the list beside the page opens the conversation its first click previewed. Counted on the
+ * list, not with `dblclick`: that click rebuilds the row's link, and a list that re-orders before the second click puts
+ * another row under the pointer, for which browsers send no `dblclick`.
+ */
+let sidePointer;
+let sidePick;
+side.addEventListener("pointerdown", (event) => { sidePointer = event.pointerType; });
+side.addEventListener("mousedown", (event) => {
+  // A live update can swallow the first click: an earlier row must not stand in for it.
+  if (event.detail < 2) sidePick = undefined;
+  // The second press would select a word of the title.
+  else if (event.target.closest(".row-main")) event.preventDefault();
+}, true);
+side.addEventListener("click", (event) => {
+  if (event.detail < 2) { sidePick = PREVIEW_ROUTE.exec(event.target.closest(".row-main")?.getAttribute("href") ?? "")?.[1]; return; }
+  if (!sidePick || sidePointer !== "mouse" || !split() || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+  event.preventDefault();
+  event.stopPropagation();
+  if (event.detail === 2) openSession(sidePick);
+}, true);
 
 function openListHref(href) {
   if (afterSheet(() => openListHref(href))) return;
@@ -5484,7 +5551,7 @@ function openSheet(name, build) {
   return () => token === sheetToken && settings.open;
 }
 
-const closeButton = (label = "Close") => h("button", { class: "btn quiet", type: "button", onclick: () => leaveSheet() }, label);
+const closeButton = (label = "Close", look = "btn") => h("button", { class: look, type: "button", onclick: () => leaveSheet() }, label);
 
 const HELP = "Help";
 /**
@@ -5496,6 +5563,7 @@ function helpSheet() {
     ["Find", [
       [[`${MOD}K`, ":", "/"], "All actions: sessions, actions, filters and, in a conversation, your prompts"],
       [["j", "k"], "Next or previous session"],
+      [["Enter"], "On a list row, preview; again, open the conversation. A double-click opens it too"],
       [["]"], "Next request"],
       [["J", "K"], "Next or previous prompt in the conversation"],
       roomy.matches && [[`${MOD}B`], "Show or hide the session list"],
@@ -5508,7 +5576,7 @@ function helpSheet() {
       [["V"], "Review diff or open site"],
       [["i"], "Session summary"],
       [[], "Stop turn: Stop in the reply box, with the agent working and the box empty"],
-      [[], "Compact: in the summary, or All actions"],
+      [[], "Rename and Compact: in the summary, or All actions"],
       [[], "Open a helper: Helpers below the title or in the summary, or its row in the list"],
       [[], "Model and effort: the model below the title"],
       [["a"], "Mark the request read"],
@@ -5533,6 +5601,7 @@ function helpSheet() {
       [["t"], "Type an answer"],
       [["n"], "Add a note; Enter saves it"],
       [["Enter"], "In a typed answer, next question, or send once all are answered"],
+      [[`${MOD}Enter`], "Send all answers from anywhere in the form, or go to the first open question"],
       [["Esc"], "Leave the field, then the question"],
     ]],
     ["Views", [
@@ -5548,8 +5617,9 @@ function helpSheet() {
     ]],
     ["Reply", [
       [["Enter"], "Send a reply, or Steer while the agent works"],
+      [[`${MOD}Enter`], "The same, also with focus outside the reply box"],
       [["Shift+Enter"], "New line"],
-      [[`${MOD}Enter`], "Send an edit in a new session; Enter adds a line"],
+      [[`${MOD}Enter`], "In an edit, send it in a new session; Enter adds a line"],
       [["↑", "↓"], "Choose a skill after /"],
       [["Tab"], "Complete the skill; Enter too"],
       [["←", "→"], "Pick a workflow step in an empty box; Enter sends it"],
@@ -5561,7 +5631,7 @@ function helpSheet() {
       ["Search, then a word from your prompt", "Go to that prompt in the open conversation"],
       ["Search, then Jump to turn", "Go to one of your prompts, or back to the latest message"],
       ["A message’s pencil or Search, then Fork from message", "Edit one of your prompts and send it in a new session"],
-      [pad.matches ? "?N › beside the title" : "Next request below the list", "Next request"],
+      [pad.matches ? "Next request beside the title" : "Next request below the list", "Next request"],
       ["A count at the top, such as 4 for you", "Jump to that section"],
       ["New session", "Start a session from a favorite, a recent repository or any folder"],
     ]],
@@ -5572,6 +5642,8 @@ function helpSheet() {
       ["Review diff or Open site", "Inspect handoff evidence without marking it read"],
       ["Mark read", "Clear the request shown"],
       ["Stop in the reply box", "Stop turn, while the agent works and the box is empty"],
+      ["Conversation at the top of a preview", "Read the full chat"],
+      ["Rename in the summary", "Change the session name"],
       ["Compact in the summary", "Summarize the conversation to free context"],
       ["All actions", "Rename, Move group, Restart, Fork, Fork and compact, Archive, Backlog, Restore, Delete"],
       ["Undo on a receipt, or All actions", "Undo the last archive, backlog, restore, group move or mark read"],
@@ -5683,7 +5755,7 @@ async function openNewSession() {
       }),
       shown.length && (form.adding || options.favorites.length) && h("p", { class: "label" }, form.adding ? "Add repositories" : "Recent"),
       ...shown.map(repoRow),
-      pool.length > shown.length && h("button", { class: "btn quiet", type: "button", onclick: () => {
+      pool.length > shown.length && h("button", { class: "btn", type: "button", onclick: () => {
         form.more = true;
         drawList();
         // The key is gone: focus goes to the first row it brought.
@@ -5694,7 +5766,7 @@ async function openNewSession() {
   };
 
   /** Any folder, chosen in the browser: it joins the list, as it does for good once a session starts there. */
-  const browse = h("button", { class: "btn quiet", type: "button", onclick: () => {
+  const browse = h("button", { class: "btn", type: "button", onclick: () => {
     const scrolls = [body, list].map((el) => [el, el.scrollTop]);
     const back = () => {
       sheet.replaceChildren(...views);
@@ -5716,21 +5788,21 @@ async function openNewSession() {
 
   // The chosen set, in order: the first is the main one.
   const chips = h("ul", { class: "chosen" });
-  const add = h("button", { class: "btn quiet", type: "button", onclick: () => {
+  const add = h("button", { class: "btn", type: "button", onclick: () => {
     form.adding = !form.adding;
     filter.value = "";
     drawList();
     refresh();
     if (form.adding) list.scrollIntoView({ block: "nearest" });
   } });
-  const save = h("button", { class: "btn quiet", type: "button", onclick: () => { favoriteName.value = options.favorites.some((favorite) => favorite.name === group.value.trim()) ? "" : group.value.trim(); naming.hidden = false; refresh(); favoriteName.focus(); favoriteName.select(); } }, "Save as favorite…");
+  const save = h("button", { class: "btn", type: "button", onclick: () => { favoriteName.value = options.favorites.some((favorite) => favorite.name === group.value.trim()) ? "" : group.value.trim(); naming.hidden = false; refresh(); favoriteName.focus(); favoriteName.select(); } }, "Save as favorite…");
   const from = h("p", { class: "notice" });
   const chosen = h("section", { class: "new-chosen", "aria-label": "Repositories" }, h("p", { class: "label" }, "Repositories"), chips, from, h("div", { class: "new-acts" }, add, save));
 
   const favoriteName = field("Favorite name", { placeholder: "Favorite name", enterKeyHint: "done", oninput: () => refresh(), onkeydown: onEnter(() => saveFavorite()) });
   const store = h("button", { class: "btn", type: "button", onclick: () => saveFavorite() }, "Save");
   const naming = h("div", { class: "new-naming", hidden: true }, favoriteName, store,
-    h("button", { class: "btn quiet", type: "button", onclick: () => { naming.hidden = true; refresh(); save.focus(); } }, "Not now"));
+    h("button", { class: "link-btn", type: "button", onclick: () => { naming.hidden = true; refresh(); save.focus(); } }, "Not now"));
 
   const group = field("Group", { list: "groups", placeholder: "Group", enterKeyHint: "go", value: form.typed ?? "", oninput: () => { form.typed = group.value; refresh(); }, onkeydown: onEnter(() => start()) });
   const worktree = h("input", { type: "checkbox", checked: options.worktree, onchange: () => { refresh(); if (worktree.checked) branch.focus(); } });
@@ -5847,7 +5919,7 @@ async function openNewSession() {
 
   drawList();
   refresh();
-  const views = [h("h2", {}, name), body, h("div", { class: "new-foot" }, receipt, h("div", { class: "sheet-foot" }, closeButton("Cancel"), submit))];
+  const views = [h("h2", {}, name), body, h("div", { class: "new-foot" }, receipt, h("div", { class: "sheet-foot" }, closeButton("Cancel", "link-btn"), submit))];
   const sheet = h("div", { class: "sheet new-session" }, views);
   // Refreshed: the connection may have changed while the form was out of the page.
   const show = () => { current = openSheet(name, () => sheet); refresh(); };
@@ -5874,7 +5946,7 @@ function folderBrowser(sheet, { back, choose }) {
   const filter = h("input", { class: "field", type: "text", autocomplete: "off", autocapitalize: "none", spellcheck: false, "aria-label": "Filter folders", placeholder: "Filter", oninput: () => draw(),
     onkeydown: onEnter(() => { if (filter.value.trim()) rows.querySelector(".folder")?.click(); }) });
   const rows = h("div", { class: "folders", role: "group", tabIndex: -1 });
-  const upKey = h("button", { class: "btn quiet", type: "button", disabled: true, onclick: () => up() }, "Up");
+  const upKey = h("button", { class: "link-btn", type: "button", disabled: true, onclick: () => up() }, "Up");
   const here = h("span", { class: "muted", role: "status" });
   const note = h("p", { class: "receipt", role: "status" });
   const main = h("button", { class: "btn primary folder-key", type: "button", onclick: () => {
@@ -5940,7 +6012,7 @@ function folderBrowser(sheet, { back, choose }) {
     event.preventDefault();
     leave();
   };
-  const views = [h("h2", {}, "Choose folder"), browser, h("div", { class: "new-foot" }, note, h("div", { class: "sheet-foot" }, h("button", { class: "btn quiet", type: "button", onclick: leave }, "Back"), main))];
+  const views = [h("h2", {}, "Choose folder"), browser, h("div", { class: "new-foot" }, note, h("div", { class: "sheet-foot" }, h("button", { class: "link-btn", type: "button", onclick: leave }, "Back"), main))];
   for (const view of views) view.addEventListener("keydown", escape);
   sheet.replaceChildren(...views);
   // Escape works before the first folder is there.
@@ -6002,7 +6074,7 @@ async function renderSettings(message) {
   }
   if (message) sheet.append(h("p", { class: "receipt rejected", role: "status" }, message));
   // The list band's menu: Help is reachable without a keyboard.
-  sheet.append(h("div", { class: "sheet-foot" }, h("button", { class: "btn quiet", type: "button", onclick: openHelp }, HELP), close));
+  sheet.append(h("div", { class: "sheet-foot" }, h("button", { class: "btn", type: "button", onclick: openHelp }, HELP), close));
   openSheet("Notifications", () => sheet);
 }
 
@@ -6156,11 +6228,51 @@ new ResizeObserver(() => {
 }).observe(stage);
 window.addEventListener("scroll", () => { if (!restoring) anchor = readingAnchor(); }, { passive: true });
 
+/**
+ * Presses during a send, or this soon after it settled, are the same intent: they never send another answer or draft,
+ * here or on the next request. A reader who left while it was out has moved on; an advance comes only after it settled.
+ */
+const COMMAND_GAP_MS = 1_000;
+let commandSent;
+function commandSend(target, send) {
+  const last = commandSent;
+  if (last && (last.at === undefined ? last.view === viewGeneration : last.target !== target && Date.now() - last.at < COMMAND_GAP_MS)) {
+    if (last.at !== undefined) last.at = Date.now();
+    return;
+  }
+  const mine = commandSent = { target, view: viewGeneration, at: undefined };
+  void Promise.resolve(send()).finally(() => { mine.at = Date.now(); });
+}
+
+/**
+ * Command+Enter (Ctrl+Enter) sends what the reader prepared, from anywhere in a preview or conversation: focus in the
+ * answer form sends or completes the form; otherwise the text in the reply box goes, else a form with an answer. Only
+ * what is on screen counts: never a draft behind a docked form or an edit. A link keeps the key: it opens a new tab.
+ */
+function commandEnter(event) {
+  if (event.defaultPrevented || settings.open || state.models || state.subs) return;
+  const el = document.activeElement;
+  if (el !== document.body && (!app.contains(el) || el.closest("a[href]"))) return;
+  const form = app.querySelector(".qform");
+  const compose = [...app.querySelectorAll(".dock .compose[data-draft]")].find((item) => item.getClientRects().length);
+  const answering = el.closest("[data-answer]");
+  const replying = Boolean(compose?.contains(el));
+  if (!answering && !replying && el.matches("input, textarea, select")) return;
+  // A focused button must not click as well.
+  event.preventDefault();
+  if (event.repeat) return;
+  const answer = () => commandSend(form.dataset.tool, form.hubSubmit);
+  if (answering) { if (form) answer(); }
+  else if (compose?.hubReady()) commandSend(compose.dataset.draft, compose.hubSend);
+  else if (!replying && form?.hubStarted()) answer();
+}
+
 // Single keys follow the terminal dashboard where it has the same action: j k / : ] n p > V a A B U R g r f F d z i ?
 // J and K step through the open conversation's prompts, which the dashboard does not have.
 document.addEventListener("keydown", (event) => {
   // 229: Safari's key for an input method's text. A held key acts once.
   if (event.isComposing || event.keyCode === 229 || event.altKey) return;
+  if (event.key === "Enter" && event.metaKey !== event.ctrlKey && !event.shiftKey) { commandEnter(event); return; }
   // An answer card has its own keys, as the dashboard's answer focus does; no global key acts inside it.
   if (event.target instanceof HTMLElement && event.target.closest("[data-answer]")) return;
   const mod = APPLE ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;

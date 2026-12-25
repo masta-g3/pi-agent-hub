@@ -17,6 +17,8 @@
   --chosen: color-mix(in srgb, var(--paper) 25%, var(--plate));
   /* Inline code and paths: a soft tint, never the readout's surface. */
   --code: var(--plate);
+  /* An action's outline: its label carries the contrast, so the line stays quiet. Fields and choices keep --edge. */
+  --line: color-mix(in srgb, var(--rule) 65%, var(--edge));
   --shadow: rgb(0 0 0 / 0.18);
   /* Hover and press tint a control on any surface it sits on, so they read on a plate as on the page. */
   --hover: color-mix(in srgb, var(--text) 7%, transparent); --press: color-mix(in srgb, var(--text) 14%, transparent);
@@ -84,28 +86,32 @@ button { cursor: pointer; }
 /* A field label: a sentence-case word in the muted tone. */
 .label { color: var(--muted); font: 500 var(--t-xs)/var(--lh) var(--mono); }
 
-/* Controls are flat. A press darkens. */
-.btn, .send, .chip, .option, .quota { transition: background-color var(--d-hover) var(--ease), border-color var(--d-hover) var(--ease); }
-.btn, .send, .chip { border: var(--hairline) solid var(--edge); border-radius: var(--r-key); background: transparent; color: var(--text); }
-.btn:active:not(:disabled), .send:active:not(:disabled), .chip:active:not(:disabled), .option:active, .quota:active { background: var(--press); }
+/* Controls are flat: one quiet outline, and a press darkens. The visible face is 36px inside a 44px box: transparent
+   block borders keep the touch area, and the fill and the inset line stop at the padding edge. */
+.btn, .send, .chip, .option, .quota { transition: background-color var(--d-hover) var(--ease), box-shadow var(--d-hover) var(--ease); }
+.btn, .send, .chip {
+  --face-gap: 4px; --face-r: var(--r-plate); --face-edge: var(--line);
+  border: 0 solid transparent; border-block-width: var(--face-gap); border-radius: var(--face-r) / calc(var(--face-r) + var(--face-gap));
+  background: transparent padding-box; box-shadow: inset 0 0 0 var(--hairline) var(--face-edge); color: var(--text);
+}
+:is(.btn, .send, .chip):focus-visible { --face-edge: var(--edge); outline-offset: 0; }
+.btn:active:not(:disabled), .send:active:not(:disabled), .chip:active:not(:disabled), .option:active, .quota:active { background-color: var(--press); }
 .btn, .send { min-height: var(--tap); min-width: var(--tap); padding: var(--s2) var(--s4); font-weight: 500; font-size: var(--t-sm); }
 .btn { text-align: left; }
-/* One filled control: dialog first, then an answer, the handoff step, evidence, then Send or Resume. */
+/* One filled control: dialog first, then an answer, the handoff step, evidence, a preview's Conversation, then Send or Resume. */
 :is(.btn, .send).primary { --fill-bg: var(--accent); --fill-edge: var(--accent); --fill-text: var(--on-accent); }
-:is(.btn, .send).primary:not(:disabled) { background: var(--fill-bg); border-color: var(--fill-edge); color: var(--fill-text); font-weight: 600; }
-:is(.btn, .send).primary:active:not(:disabled) { background: var(--fill-press, var(--fill-bg)); }
+:is(.btn, .send).primary:not(:disabled) { --face-edge: var(--fill-edge); background-color: var(--fill-bg); color: var(--fill-text); font-weight: 600; }
+:is(.btn, .send).primary:active:not(:disabled) { background-color: var(--fill-press, var(--fill-bg)); }
 body:has(dialog[open]) :is(#side, #stage) :is(.btn, .send).primary,
 #app:has(:is(.qform, .dock-form) .form-key:not(:disabled)) .evidence-key,
-#app:has(:is(.qform, .dock-form) .form-key:not(:disabled), .handoff .primary, .evidence-key) .dock .send.primary {
-  --fill-bg: transparent; --fill-edge: var(--edge); --fill-text: var(--text); --fill-hover: var(--hover); --fill-press: var(--press);
+#app:has(:is(.qform, .dock-form) .form-key:not(:disabled), .handoff .primary, .evidence-key, .conversation-key.primary) .dock .send.primary {
+  --fill-bg: transparent; --fill-edge: var(--line); --fill-text: var(--text); --fill-hover: var(--hover); --fill-press: var(--press);
 }
 /* Its own rule: a browser without popovers drops only this one. */
 body:has(.model-pop:popover-open) :is(#side, #stage) :is(.btn, .send).primary {
-  --fill-bg: transparent; --fill-edge: var(--edge); --fill-text: var(--text); --fill-hover: var(--hover); --fill-press: var(--press);
+  --fill-bg: transparent; --fill-edge: var(--line); --fill-text: var(--text); --fill-hover: var(--hover); --fill-press: var(--press);
 }
-.btn.quiet { border-color: transparent; color: var(--accent); }
-.btn:disabled, .send:disabled, .chip:disabled { border-color: var(--rule); color: var(--muted); cursor: default; }
-.btn.quiet:disabled { border-color: transparent; }
+.btn:disabled, .send:disabled, .chip:disabled { --face-edge: var(--rule); color: var(--muted); cursor: default; }
 .send[hidden] { display: none; }
 .chip { flex: none; min-height: var(--tap); padding: 0 var(--s3); font-size: var(--t-sm); font-weight: 500; white-space: nowrap; }
 kbd {
@@ -116,6 +122,7 @@ kbd {
   background: none; border: 0; padding: 0 var(--s2); min-height: var(--tap); min-width: var(--tap);
   color: var(--accent); font-weight: 600;
 }
+.link-btn:disabled { color: var(--muted); cursor: default; }
 
 /* Meters: eight cells, filled by class, with the number beside them. */
 .meter { display: inline-flex; gap: 2px; vertical-align: middle; flex: none; }
@@ -249,7 +256,10 @@ kbd {
 .band-row > :is(.band-id, .preview-id) { flex: 1; min-width: 0; display: flex; flex-direction: column; justify-content: center; min-height: var(--tap); }
 .band-id { padding: 0; border: 0; background: none; text-align: left; }
 .intro, .preview-identity { color: var(--muted); font-size: var(--t-xs); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.chat-band .all-actions { color: var(--muted); padding-inline: var(--s2); border: 0; font-weight: 400; }
+.chat-band .all-actions { color: var(--muted); font-size: var(--t-sm); font-weight: 400; }
+/* A preview's way in is the header's one shaped key. */
+.open-slot { display: contents; }
+.band .conversation-key { margin-right: var(--s2); }
 .band-id[aria-expanded=true] + .all-actions { display: none; }
 /* A narrow or enlarged phone keeps the title readable: Actions stays in the summary and Search. */
 @container stage (width < 22.5rem) { .chat-band .all-actions { display: none; } }
@@ -297,7 +307,9 @@ kbd {
   button.ro-model:hover { text-decoration: underline; }
 }
 /* Shorten Next request before dropping any readings. Measure before letting a long step shrink. */
-.readout:empty, .readout:has(> .ro-summary:only-child:empty), .ro-summary:empty, .readout.drop-next .next-key span { display: none; }
+.readout:empty, .readout:has(> .ro-summary:only-child:empty), .ro-summary:empty, .readout.drop-next .next-key span, .drop-next .next-word { display: none; }
+/* A question without a model leaves a phone preview's readout empty: its row stays, so Conversation below it never moves. */
+@media (max-width: 759px) { .preview-readout:empty { display: flex; } }
 .readout:has(.next-key) { font-size: var(--t-xs); }
 .readout:has(.next-key) .ro-summary { gap: var(--s1); }
 .readout .next-key { flex: none; margin-left: auto; padding: 0; }
@@ -450,7 +462,7 @@ kbd {
 
 /* One question, one reading of progress. The radios and checks carry the choice, not the whole row. */
 .qform, .question { display: flex; flex-direction: column; min-width: 0; }
-.qform { gap: var(--s2); }
+.qform { gap: var(--s3); }
 .q-head, .q-foot { display: flex; align-items: center; flex-wrap: wrap; gap: var(--s2); }
 .q-head { margin-bottom: var(--s3); font-size: var(--t-sm); }
 .q-pos { color: var(--warning); font-weight: 500; white-space: pre-wrap; }
@@ -462,11 +474,13 @@ kbd {
 .question .option-label { color: var(--ink); font-weight: 500; }
 .question .option-desc { line-height: 1.55; font-size: var(--small); }
 .question > :is(.typed, .note-field) { margin-top: var(--s3); }
-.q-foot .form-key { min-width: 25%; padding-inline: var(--s5); font-size: var(--small); }
+.q-foot .form-key { min-width: 25%; text-align: center; padding-inline: var(--s5); font-size: var(--small); }
 .q-note { margin-right: auto; }
 .q-note .hint { margin-left: var(--s1); }
 .q-keys { display: none; color: var(--muted); font-size: var(--t-xs); padding-right: var(--s2); }
 .q-send { display: contents; }
+/* Beside a narrow column the key line goes under the keys, so Back and Next stay on one row. */
+@container stage (width < 45rem) { .q-keys { order: 1; flex-basis: 100%; justify-content: end; padding-right: 0; } }
 .q-foot:not(:has(.q-note)) { justify-content: end; }
 @media (min-width: 760px) {
   .question .ask { font-size: var(--t-title); }
@@ -482,7 +496,8 @@ kbd {
   .hint { display: inline-block; }
   [data-answer]:hover .hint, [data-answer]:focus-within .hint { visibility: visible; }
   .q-keys { display: inline-flex; align-items: center; gap: var(--s1); }
-  .q-keys .hint { visibility: visible; }
+  /* The note's key keeps its cap: an outlined key has no blank end. */
+  :is(.q-keys, .q-note) .hint { visibility: visible; }
   .typed .field { padding-right: calc(var(--s3) + 3ch); }
   .typed .hint { position: absolute; top: 50%; right: var(--s3); transform: translateY(-50%); }
 }
@@ -509,14 +524,11 @@ kbd {
 .ev-value { display: flex; align-items: center; gap: var(--s2); min-width: 0; max-width: 100%; }
 .ev .path { color: var(--muted); user-select: text; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .copy-key { flex: none; }
-.block-acts { display: flex; flex-wrap: wrap; gap: var(--s5); }
-.block-acts .btn, .copy-key, .q-note, .conversation-key { border: 0; padding-inline: 0; font-size: var(--small); font-weight: 400; }
-.block-acts .btn:enabled { color: var(--text); }
-.conversation-key { color: var(--accent); }
-.block:has(.qform) .block-acts { margin-top: var(--s2); }
+.block-acts { display: flex; flex-wrap: wrap; gap: 0 var(--s2); }
+.copy-key { padding-inline: 0; font-size: var(--small); font-weight: 400; }
 /* With the send keys docked, let the note share the row with Mark read and Later in source order. */
 .block:has(.qform):not(:has(.q-send)) {
-  flex-flow: row wrap; gap: var(--s4) var(--s5);
+  flex-flow: row wrap; gap: var(--s3) var(--s2);
   & :is(.qform, .q-foot, .block-acts) { display: contents; }
   & .q-keys { display: none; }
   & .q-note { margin-right: 0; }
@@ -550,8 +562,7 @@ details > summary { min-height: var(--tap); display: flex; align-items: center; 
 
 /* Transcript: a chat. Your messages are bubbles on the right; the agent writes on the page, full width,
    so its Markdown, code and tables keep their room. */
-.earlier { align-self: center; min-height: var(--tap); background: none; border: 0; padding: 0 var(--s3); color: var(--accent); font-size: var(--t-sm); font-weight: 600; }
-.earlier:disabled { color: var(--muted); }
+.earlier { align-self: center; }
 .start { color: var(--muted); font-size: var(--t-xs); text-align: center; }
 .turn { display: flex; flex-direction: column; gap: var(--s1); min-width: 0; }
 .turn:focus, main.detail:focus { outline: none; }
@@ -695,14 +706,13 @@ details > summary { min-height: var(--tap); display: flex; align-items: center; 
 .composer { display: flex; align-items: center; gap: var(--s2); }
 .compose-tools { flex: 1; min-width: 0; display: flex; gap: var(--s1); overflow-x: auto; scrollbar-width: none; }
 .compose-keys, .strip-slot { display: contents; }
-.composer :is(.chip, .send) { min-width: var(--tap); border-radius: var(--r-input); font-size: var(--small); }
-@media (forced-colors: none) { .composer :is(.chip, .send) { border: 0; } }
-.composer .chip { font-weight: 400; background: var(--paper); }
+.composer :is(.chip, .send) { --face-gap: 6px; min-width: var(--tap); font-size: var(--small); }
+.composer .chip { font-weight: 400; background-color: var(--paper); }
 .composer .chip:enabled { color: var(--accent); }
-.steps-row .primary { outline: 2px solid var(--accent); outline-offset: -2px; }
+.steps-row .primary { box-shadow: inset 0 0 0 2px var(--accent); }
 .compose-tools .chip:focus-visible { outline-offset: -2px; text-decoration: underline; text-underline-offset: 3px; }
 .send { flex: none; padding: 0 var(--s4); }
-.send.stop:enabled { color: var(--error); background: var(--paper); }
+.send.stop:enabled { color: var(--error); background-color: var(--paper); }
 @container stage (width < 16rem) {
   .composer .send { padding-inline: var(--s1); }
   .composer .chip { padding-inline: var(--s2); }
@@ -725,7 +735,7 @@ details > summary { min-height: var(--tap); display: flex; align-items: center; 
 .edit-rows { display: flex; flex-direction: column; gap: var(--s1); }
 .edit-row { display: flex; flex-wrap: wrap; align-items: center; column-gap: var(--s2); padding: 0 var(--s2); font-size: var(--t-sm); }
 .edit-row-text { flex: 1 1 24ch; min-width: 0; margin: 0; color: var(--muted); overflow-wrap: anywhere; }
-.edit-row-acts { display: flex; flex-wrap: wrap; margin-left: auto; }
+.edit-row-acts { display: flex; flex-wrap: wrap; gap: 0 var(--s2); margin-left: auto; }
 .copy-text { width: 100%; }
 .closed { display: flex; align-items: center; gap: var(--s2); }
 .closed .grow { flex: 1; }
@@ -781,10 +791,10 @@ dialog.dragging { transition: none; }
 .sheet h2 { font-size: var(--headline); }
 .sheet label.label { display: flex; flex-direction: column; gap: var(--s2); }
 .sheet label.label, .pal-head { color: var(--text); font-size: var(--small); font-weight: 400; }
-.sheet > .quiet { align-self: flex-end; }
+.sheet > .btn { align-self: flex-end; }
 .sheet-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--s3); }
 .sheet-foot .btn { text-align: center; }
-.sheet-foot .quiet { padding-inline: var(--s3); color: var(--text); }
+:is(.sheet-foot, .new-acts, .new-naming) .link-btn { font-size: var(--t-sm); font-weight: 500; }
 .steps { padding-left: var(--s5); list-style: decimal; color: var(--muted); }
 .sheet .option { border-radius: var(--r-plate); align-items: center; padding: var(--s3); }
 .sheet .option:has(:checked) { background: var(--soft); }
@@ -801,8 +811,8 @@ dialog.dragging { transition: none; }
 .chosen li { max-width: 100%; }
 .chosen .filter-chip { font-size: var(--t-sm); }
 .new-acts, .new-naming { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s1) var(--s2); }
-.new-acts .btn { padding-inline: var(--s1); }
-.chosen, .new-acts { margin-left: calc(-1 * var(--s1)); }
+.new-acts .link-btn { padding-inline: 0; }
+.chosen { margin-left: calc(-1 * var(--s1)); }
 .new-naming .field { flex: 1 1 9rem; width: auto; }
 .new-session [hidden] { display: none; }
 dialog[open]:has(> .new-session) { display: flex; flex-direction: column; overflow: hidden; }
@@ -858,7 +868,7 @@ dialog[open]:has(> .palette) { display: flex; flex-direction: column; padding: 0
 .pal-field { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s1); padding: var(--s2) var(--s4); border-bottom: var(--hairline) solid var(--rule); }
 .pal-field[hidden] { display: none; }
 .pal-chips { display: contents; }
-.pal-close { flex: none; font-weight: 400; }
+.pal-close { flex: none; }
 @media (hover: hover) and (pointer: fine) { .pal-close { display: none; } }
 .pal-input { flex: 1 1 12ch; min-width: 0; min-height: var(--tap); border: 0; background: none; font-size: var(--t-input); outline: none; caret-color: var(--accent); }
 .pal-field:has(.pal-input:focus-visible:not(:placeholder-shown)) { border-color: var(--accent); }
@@ -1007,12 +1017,16 @@ body.split .back.up, body.split .back.to-board { display: inline-flex; }
 .card-log li:has(.live) { display: block; }
 .log-age { color: var(--muted); font-variant-numeric: tabular-nums; }
 .log-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.card-actions { display: flex; flex-direction: column; gap: 10px; }
-.card-buttons { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s4); }
-.card-host .card-buttons { gap: var(--s5); }
-.card-buttons .btn { border: 0; padding: 0; font-size: var(--small); font-weight: 400; text-align: center; white-space: nowrap; }
-.card-buttons .all-actions { margin-left: auto; display: inline-flex; align-items: center; gap: var(--s1); color: var(--accent); }
-.card-sheet .card-actions > .btn { text-align: center; background: var(--page); color: var(--text); }
+.card-actions { display: flex; flex-direction: column; gap: var(--s1); }
+.card-buttons { display: flex; flex-wrap: wrap; align-items: center; gap: 0 var(--s2); }
+.card-buttons .btn { padding-inline: var(--s3); text-align: center; white-space: nowrap; }
+/* A phone's summary: the actions in one row, then the two ways out as text. */
+.card-sheet .card-buttons .btn { flex: 1 0 auto; }
+.card-foot { display: flex; flex-wrap: wrap; justify-content: space-between; }
+.card-foot .link-btn { padding: 0; font-size: var(--t-sm); font-weight: 500; }
+.card-foot > :only-child { margin-left: auto; }
+.card-buttons .all-actions { display: inline-flex; align-items: center; gap: var(--s1); }
+.card-host .card-buttons .all-actions { margin-left: auto; }
 @media (hover: hover) and (pointer: fine) { .all-actions .hint { visibility: visible; } }
 
 /* Pointer devices: rows and controls answer the cursor. */
@@ -1021,10 +1035,11 @@ body.split .back.up, body.split .back.to-board { display: inline-flex; }
   .row-main:hover .title { color: var(--accent); }
   .row:has(.row-main:hover), .micro:hover, button.tier-head:hover, .model-option:not([aria-checked="true"]):hover, :is(.level, .period):hover, .pal-item:not([aria-selected="true"], .off):hover { background: var(--hover); }
   .icon-btn:hover:not(:disabled), .back:hover, .tab:not([aria-current]):hover, .foot-key:not(:disabled):hover { background: var(--hover); color: var(--text); }
-  .link-btn:not(:disabled):hover, .earlier:not(:disabled):hover { text-decoration: underline; text-underline-offset: var(--s1); }
+  .link-btn:not(:disabled):hover { text-decoration: underline; text-underline-offset: var(--s1); }
   .btn:hover:not(:disabled, :active, .primary), .send:hover:not(:disabled, :active, .primary), .chip:hover:not(:disabled, :active),
-  .quota:hover:not(:active), .option:hover:not(:active), .answer-key:hover:not(:active) .key-face, .next-request:hover:not(:active) .key-face { background: var(--hover); }
-  :is(.btn, .send).primary:hover:not(:disabled, :active) { background: var(--fill-hover, var(--fill-bg)); }
+  .quota:hover:not(:active), .option:hover:not(:active), .answer-key:hover:not(:active) .key-face, .next-request:hover:not(:active) .key-face { background-color: var(--hover); }
+  :is(.btn, .send, .chip):hover:not(:disabled, .primary, .danger) { --face-edge: var(--edge); }
+  :is(.btn, .send).primary:hover:not(:disabled, :active) { background-color: var(--fill-hover, var(--fill-bg)); }
   .skill:not([aria-selected="true"]):hover { background: var(--page); }
   .fleet-group:hover { background: var(--plate); }
 }
@@ -1054,8 +1069,9 @@ body.split .back { display: none; }
 .preview-headline { font-size: var(--t-outcome); line-height: 1.25; text-wrap: balance; color: var(--ink); }
 .preview-body > section.preview-message, .preview-summary { display: flex; flex-direction: column; gap: var(--s2); padding-top: var(--s3); border-top: var(--hairline) solid var(--rule); }
 .preview-body > details { border-top: var(--hairline) solid var(--rule); min-width: 0; }
-/* A rule only parts a section from what is above it: the band already rules off the top. */
-.preview-body > :is(section.preview-message, .preview-summary, details):first-child { padding-top: 0; border-top: 0; }
+/* A rule only parts a section from what is above it: the band already rules off the top, and Conversation is a key. */
+.preview-body > :is(section.preview-message, .preview-summary, details):first-child,
+.preview-open + :is(section.preview-message, .preview-summary, details) { padding-top: 0; border-top: 0; }
 .preview-body > details > summary { display: list-item; font-size: var(--t-sm); line-height: var(--tap); }
 .preview-body > details + details { margin-top: calc(-1 * var(--s4)); border-top: 0; }
 .preview-body > details[open] { padding-bottom: var(--s4); }
@@ -1079,10 +1095,10 @@ body.split .back { display: none; }
 .patch pre, .patch summary { font: var(--t-sm)/var(--lh) var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
 .patch pre { background: var(--code); padding: var(--s2); user-select: text; }
 .patch summary { display: list-item; padding-block: var(--s3); }
-.preview-actions { display: flex; flex-wrap: wrap; align-items: start; gap: var(--s5); padding-top: var(--s2); }
-.preview-actions .details-key { font-size: var(--small); font-weight: 500; }
-.preview-actions .details-key::before { content: ""; border: var(--s1) solid transparent; border-left-color: currentColor; margin-right: var(--s1); }
-.preview-details[open] .details-key::before { transform: rotate(90deg); }
+/* On a phone the way in is a row of its own: the whole column, its chevron at the end. */
+.preview-open { display: flex; }
+.preview-open .conversation-key { --face-gap: 0px; flex: 1; display: flex; align-items: center; justify-content: space-between; font-size: var(--t-md); }
+.preview-open .icon { font-size: var(--t-title); }
 .handoff { display: flex; align-items: center; flex-wrap: wrap; gap: var(--s4); }
 .handoff:empty { display: none; }
 .handoff .block-acts { display: contents; }
@@ -1107,10 +1123,12 @@ body.split .preview-body > details > summary { font-size: var(--t-md); }
   .meter i.on, .readout .meter i.on, .meter.warn i.on { background: CanvasText; }
   .readout { border: var(--hairline) solid CanvasText; }
   .head > .state-dot { forced-color-adjust: none; background: CanvasText; }
-  .btn, .send, .chip { border-color: ButtonText; }
+  /* Shadows are not drawn here: the box takes a real border, and the picked step an outline. */
+  .steps-row .primary { outline: 2px solid Highlight; outline-offset: -2px; }
+  .btn, .send, .chip { border: var(--hairline) solid ButtonText; }
   :is(.pal-item, .skill)[aria-selected="true"] { outline: 2px solid Highlight; outline-offset: -2px; }
   /* Only the winning candidate keeps a Highlight edge: the precedence rules above reset the losers' edge variable. */
-  :is(.btn, .send).primary { --fill-edge: Highlight; }
+  :is(.btn, .send).primary { --fill-edge: Highlight; border-color: var(--fill-edge); }
   :is(.level, .period)[aria-pressed="true"] { text-decoration: underline; }
 }
 
@@ -1122,7 +1140,7 @@ body.split .preview-body > details > summary { font-size: var(--t-md); }
 .pal-step-text { color: var(--text); font-size: var(--t-sm); }
 .pal-step-now { font-size: var(--t-sm); margin-top: calc(var(--s2) * -1); }
 .pal-choices { display: flex; flex-wrap: wrap; gap: var(--s2); font-size: var(--small); }
-.btn.danger { border-color: var(--error); color: var(--error); }
+.btn.danger { --face-edge: var(--error); color: var(--error); }
 /* Inline in the receipt's line, with a finger-sized hit box around it that does not move the line. */
 .receipt .undo-key { position: relative; min-height: 0; min-width: 0; padding: 0; font-size: inherit; }
 .receipt .undo-key::after { content: ""; position: absolute; inset: -14px -10px; }
@@ -1266,16 +1284,15 @@ body.split .preview-body > details > summary { font-size: var(--t-md); }
   padding: var(--s2) calc(var(--safe-r) + var(--s3)) max(var(--safe-b), var(--s2)) calc(var(--safe-l) + var(--s3));
   background: var(--band);
 }
-.next-key { border: 0; color: var(--warning); font-weight: 500; text-align: center; white-space: nowrap; }
+.next-key { color: var(--warning); font-weight: 500; text-align: center; white-space: nowrap; }
 .list-dock .next-key { flex: 1; min-width: 0; font-size: var(--t-md); white-space: normal; }
 .dock-form { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); }
 .dock-form:empty, .compose[hidden] { display: none; }
-.mode-key { padding: 0 var(--s3) 0 0; color: var(--text); font-size: var(--small); font-weight: 400; }
 /* Tab between choices, the note and the footer without leaving focus under a sticky band. */
 :root:has(.dock-form .q-send) { scroll-padding-block: var(--band-h) var(--dock-h); }
 .dock:has(.q-send) { padding-block: var(--s1) max(var(--safe-b), var(--s3)); }
-.dock-form .btn { padding: 0 var(--s1); }
-.dock-form .form-key { flex: 1 0 14ch; font-size: var(--t-md); text-align: center; border-radius: var(--r-input); }
+.dock-form .btn { padding: 0 var(--s3); }
+.dock-form .form-key { flex: 1 0 14ch; padding-inline: var(--s1); font-size: var(--t-md); line-height: 1.2; text-align: center; }
 @media (max-width: 759px) { .wide-only { display: none; } }
 @media (min-width: 760px) { .list-dock { display: none; } }
 
@@ -1295,7 +1312,7 @@ body.split .preview-body > details > summary { font-size: var(--t-md); }
 .read-state .grow { flex: 1; min-width: 0; }
 .dock .read-state, .detail > .read-state { padding: 0; }
 /* Touch: no grey tap flash on rows, headings and palette items; a press fills the plate instead. */
-:is(.row-main, .micro, .tier-head, .pal-item) { -webkit-tap-highlight-color: transparent; }
+:is(.row-main, .micro, .tier-head, .pal-item) { -webkit-tap-highlight-color: transparent; touch-action: manipulation; }
 :is(.row-main, .micro, .tier-head, .pal-item):active { background: var(--plate); }
 
 /* Images for a reply: a strip of thumbnails above the field, only while it holds one. */

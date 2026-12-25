@@ -3401,7 +3401,7 @@
   completed_at: '2026-12-23'
   plan_file: agent-work/history/20261223_branching-005_bundled_pi_forks.md
 - id: web-next-001
-  status: pending
+  status: done
   title: Clear actions
   subtitle: Button shapes and quicker session entry
   description: Actions look like buttons, Conversation is the prominent way into a
@@ -3411,7 +3411,8 @@
   created_at: '2026-12-24'
   references:
   - agent-work/plans/web-next-000.md
-  plan_file: agent-work/plans/web-next-001.md
+  plan_file: agent-work/history/20261224_web-next-001_clear_actions.md
+  completed_at: '2026-12-24'
 - id: web-next-002
   status: done
   title: Web session form
