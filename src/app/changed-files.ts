@@ -1,18 +1,19 @@
 import { isUtf8 } from "node:buffer";
 import { createHash } from "node:crypto";
 import { constants } from "node:fs";
-import { lstat, open, readdir, realpath } from "node:fs/promises";
+import { lstat, mkdtemp, open, readdir, realpath, rm, utimes, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import { isErrno } from "../core/atomic-json.js";
 import type { ManagedSession } from "../core/types.js";
 import { sessionWorktrees } from "../core/worktree.js";
-import { bounded, checkedPath, git, INPUT_LIMIT, patch, ReviewError, workingBytes } from "./handoff-diff.js";
+import { bounded, checkedPath, git, HIDDEN, INPUT_LIMIT, patch, ReviewError, secret, workingBytes } from "./git-reader.js";
 
 /** Files listed per repository; the rest are only counted. */
 const FILE_LIMIT = 200;
 const LIST_BYTES = 8 * 1024 * 1024;
-const LIST_TIME = 10_000;
+export const LIST_TIME = 10_000;
 
 /** Modified, added, deleted, renamed, another type of file, or in conflict. */
 export type ChangeStatus = "M" | "A" | "D" | "R" | "T" | "U";
@@ -38,25 +39,18 @@ export interface ChangedRepo {
 }
 export interface ChangedFileDiff { patch: string; added: number; removed: number; note?: string }
 
-interface Change { status: ChangeStatus; path: string; from?: string; oldMode: string; newMode: string; oldId: string; added?: number; removed?: number; binary?: boolean; untracked?: boolean; hidden?: boolean }
+interface Change { status: ChangeStatus; path: string; from?: string; oldMode: string; newMode: string; oldId: string; newId?: string; added?: number; removed?: number; binary?: boolean; untracked?: boolean; hidden?: boolean }
 interface Repo { root: string; name: string; base: string; since?: string; env: Record<string, string>; changes: Change[]; secrets: Set<string> }
 
 const lines = (output: Buffer) => output.toString("utf8").trimEnd();
 /** One line of plain text for a terminal and a page. */
 const shown = (path: string) => stripVTControlCharacters(path).replace(/[\p{Cc}\p{Bidi_Control}]/gu, "");
 
-/** Names that hold secrets by convention: listed, but their content never leaves the reader. */
-function secret(path: string): boolean {
-  const parts = path.toLowerCase().split("/");
-  const name = parts.pop()!;
-  if (parts.some((part) => part === ".ssh" || part === ".aws" || part === ".gnupg")) return true;
-  if (/^\.env\.(?:example|sample|template|dist)$/u.test(name)) return false;
-  return /^\.env(?:\..+|rc)?$|\.env$|\.(?:pem|key|p8|p12|pfx|jks|keystore|kdbx)$|^id_(?:rsa|dsa|ecdsa|ed25519)(?:_sk)?$|^\.(?:netrc|npmrc|pypirc|pgpass|git-credentials|htpasswd)$|^(?:credentials|secrets?)(?:\.(?:json|ya?ml|toml|ini|txt))?$|^service[-_]account.*\.json$/u.test(name);
-}
-
-const HIDDEN = "Hidden: may hold secrets";
-/** The earlier blobs of every changed secret file: Git calls an unstaged move an unrelated new file, and the old name can be in use again. */
-const secretBlobs = (changes: Change[]) => new Set(changes.filter((change) => secret(change.from ?? change.path) && /[1-9a-f]/u.test(change.oldId)).map((change) => change.oldId));
+/** The recorded blobs of every changed file that is or was a secret by name: Git calls an unstaged move an unrelated new file, and the old name can be in use again. */
+const secretBlobs = (changes: Change[]) => new Set(changes.filter((change) => secret(change.path) || change.from !== undefined && secret(change.from))
+  .flatMap(({ oldId, newId = "" }) => [oldId, newId]).filter((id) => /[1-9a-f]/u.test(id))
+  // An empty file shares its blob with every other empty file and holds nothing.
+  .filter((id) => !isBlob(Buffer.alloc(0), new Set([id]))));
 
 /** Whether the bytes are one of these blobs, as they are or as Git stores a file with carriage returns. */
 function isBlob(bytes: Buffer, ids: Set<string>): boolean {
@@ -115,7 +109,7 @@ async function ownGitFolder(root: string, signal: AbortSignal): Promise<void> {
 }
 
 /** The folder holding the nearest `.git`, which must be Git's own top level: `core.worktree` can point anywhere. */
-async function repositoryRoot(cwd: string, signal: AbortSignal): Promise<string> {
+export async function repositoryRoot(cwd: string, signal: AbortSignal): Promise<string> {
   let real: string;
   try { real = await realpath(cwd); }
   catch (error) { if (isErrno(error, "ENOENT")) throw new ReviewError("Folder no longer exists"); throw error; }
@@ -130,18 +124,21 @@ async function repositoryRoot(cwd: string, signal: AbortSignal): Promise<string>
 }
 
 /**
- * Settings on top of the safe runner. Every filter the repository defines is blanked: `diff` would run it. They go
- * through the environment, since `-c` cannot carry a filter name with `=`. The reader's own ignore file is named
- * again, because the runner hides their global configuration and `git status` honours it.
+ * Settings on top of the safe runner, so that nothing the repository configures runs: every filter is blanked, since
+ * `diff` would run it, and every hook it defines is switched off, since `core.hooksPath` covers only the hooks folder.
+ * They go through the environment, since `-c` cannot carry a name with `=`. An index read in two parts is written in
+ * one, so a refresh leaves no shared part in the Git folder. The reader's own ignore file is named again, because the
+ * runner hides their global configuration and `git status` honours it.
  */
 async function readerEnv(root: string, signal: AbortSignal): Promise<Record<string, string>> {
   const home = homeEnv();
-  const found = await git(root, ["config", "-z", "--name-only", "--get-regexp", "^(filter\\..*|core\\.excludesfile)$"], signal, LIST_BYTES, { none: true, env: home });
-  // The environment carries text only: a name with other bytes could not be blanked, and its filter would run.
+  const found = await git(root, ["config", "-z", "--name-only", "--get-regexp", "^((filter|hook)\\..*|core\\.excludesfile)$"], signal, LIST_BYTES, { none: true, env: home });
+  // The environment carries text only: a name with other bytes could not be blanked, and its program would run.
   if (!isUtf8(found)) throw new ReviewError("Its Git configuration cannot be read safely");
   const names = found.toString("utf8").split("\0").filter(Boolean);
-  const filters = new Set(names.filter((name) => name.startsWith("filter.")).map((name) => name.slice(0, name.lastIndexOf("."))));
-  const settings: [string, string][] = [...filters].flatMap((name): [string, string][] => [[`${name}.clean`, ""], [`${name}.smudge`, ""], [`${name}.process`, ""], [`${name}.required`, "false"]]);
+  const sections = new Set(names.filter((name) => /^(?:filter|hook)\./u.test(name)).map((name) => name.slice(0, name.lastIndexOf("."))));
+  const settings: [string, string][] = [["core.splitIndex", "false"], ...[...sections].flatMap((name): [string, string][] => name.startsWith("hook") ? [[`${name}.enabled`, "false"]]
+    : [[`${name}.clean`, ""], [`${name}.smudge`, ""], [`${name}.process`, ""], [`${name}.required`, "false"]])];
   if (home.HOME && !names.includes("core.excludesfile")) {
     // The one read of the user's own configuration.
     const { GIT_CONFIG_GLOBAL } = process.env;
@@ -155,15 +152,44 @@ async function readerEnv(root: string, signal: AbortSignal): Promise<Record<stri
   };
 }
 
+/**
+ * Runs `use` against a copy of the index. `git diff` writes a refreshed index back, also with `GIT_OPTIONAL_LOCKS=0`,
+ * and a read must leave the repository as it was.
+ */
+async function withIndexCopy<T>(root: string, env: Record<string, string>, signal: AbortSignal, use: (env: Record<string, string>) => Promise<T>): Promise<T> {
+  const path = (await git(root, ["rev-parse", "--path-format=absolute", "--git-path", "index"], signal, 8192, { env })).toString("utf8").replace(/\n$/u, "");
+  const temp = await mkdtemp(join(await realpath(tmpdir()), "hub-index-"));
+  try {
+    const copy = join(temp, "index");
+    const index = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK).catch((error: unknown) => { if (isErrno(error, "ENOENT")) return undefined; throw error; });
+    // Before the first `git add` there is none, and Git reads a missing one as empty.
+    if (index) try {
+      const stat = await index.stat();
+      if (!stat.isFile()) throw new ReviewError("Its Git folder cannot be read");
+      await writeFile(copy, await index.readFile(), { signal });
+      // Git re-reads a file changed since the index was written. A newer copy would hide such a change.
+      const written = Math.floor(stat.mtimeMs / 1000);
+      await utimes(copy, written, written);
+    } finally { await index.close(); }
+    const indexed = { ...env, GIT_INDEX_FILE: copy };
+    // Once for all: otherwise each command reads every file that is newer than its entry. Exit code 1 is a changed file.
+    if (index) await git(root, ["update-index", "-q", "--refresh", "--ignore-submodules"], signal, LIST_BYTES, { none: true, env: indexed });
+    return await use(indexed);
+  } finally {
+    // A read that failed can leave another still ending beside the copy.
+    await rm(temp, { recursive: true, force: true, maxRetries: 5 });
+  }
+}
+
 /** `git diff --raw --numstat -z`: every raw record first, then the counts in the same order. */
 function parseDiff(output: Buffer): Change[] {
   const fields = output.toString("utf8").split("\0");
   const changes: Change[] = [];
   let at = 0;
   for (; fields[at]?.startsWith(":"); at += 1) {
-    const [oldMode, newMode, oldId, , letter] = fields[at]!.slice(1).split(" ");
+    const [oldMode, newMode, oldId, newId, letter] = fields[at]!.slice(1).split(" ");
     const renamed = letter!.startsWith("R");
-    changes.push({ status: letter![0] as ChangeStatus, oldMode: oldMode!, newMode: newMode!, oldId: oldId!, ...(renamed ? { from: fields[at += 1]! } : {}), path: fields[at += 1]! });
+    changes.push({ status: letter![0] as ChangeStatus, oldMode: oldMode!, newMode: newMode!, oldId: oldId!, newId: newId!, ...(renamed ? { from: fields[at += 1]! } : {}), path: fields[at += 1]! });
   }
   const counts = new Map<string, [string, string]>();
   for (; fields[at]; at += 1) {
@@ -180,7 +206,8 @@ function parseDiff(output: Buffer): Change[] {
   return changes;
 }
 
-async function readRepo(session: ManagedSession, root: string, signal: AbortSignal): Promise<Repo> {
+/** `baseOptional`: a reader that compares with `HEAD` goes on when the base branch of a Hub worktree is gone or shares no commit. */
+export async function readRepo(session: ManagedSession, root: string, signal: AbortSignal, { baseOptional = false } = {}): Promise<Repo> {
   let since: string | undefined;
   let name = basename(root);
   for (const worktree of sessionWorktrees(session)) {
@@ -189,29 +216,38 @@ async function readRepo(session: ManagedSession, root: string, signal: AbortSign
   const env = await readerEnv(root, signal);
   const head = lines(await git(root, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], signal, 8192, { none: true, env }));
   let base = head;
+  if (since && !lines(await git(root, ["rev-parse", "--verify", "--quiet", `refs/heads/${since}^{commit}`], signal, 8192, { none: true, env }))) {
+    if (!baseOptional) throw new ReviewError(`Base branch ${since} no longer exists`);
+    since = undefined;
+  }
   if (since) {
-    if (!lines(await git(root, ["rev-parse", "--verify", "--quiet", `refs/heads/${since}^{commit}`], signal, 8192, { none: true, env }))) throw new ReviewError(`Base branch ${since} no longer exists`);
-    base = lines(await git(root, ["merge-base", `refs/heads/${since}`, "HEAD"], signal, 8192, { none: true, env }));
-    if (!base) throw new ReviewError(`No common commit with ${since}`);
+    const common = lines(await git(root, ["merge-base", `refs/heads/${since}`, "HEAD"], signal, 8192, { none: true, env }));
+    if (common) base = common;
+    else if (baseOptional) since = undefined;
+    else throw new ReviewError(`No common commit with ${since}`);
   }
   // Before the first commit everything is new.
   base ||= lines(await git(root, ["hash-object", "-t", "tree", "/dev/null"], signal, 8192, { env }));
-  const list = (args: string[]) => git(root, args, signal, LIST_BYTES, { env });
-  const against = (args: string[]) => list(["diff", "--raw", "-z", "--no-abbrev", "-M", "--no-relative", "--ignore-submodules=dirty", "--no-ext-diff", "--no-textconv", ...args, "--"]);
-  const [diff, unmerged, others, ...moves] = await Promise.all([
-    // The algorithm is `patch()`'s, whatever the repository sets, so counts and patches agree.
-    list(["diff", "--raw", "--numstat", "-z", "--no-abbrev", "-M", "--no-relative", "--diff-algorithm=myers", "--ignore-submodules=dirty", "--no-ext-diff", "--no-textconv", base, "--"]),
-    list(["ls-files", "--unmerged", "-z"]),
-    list(["ls-files", "--others", "--exclude-standard", "-z"]),
-    // A secret added or committed since the base and then moved is in neither side of the diff above.
-    // The staged side alone also gives the renames `git status` shows, which a later edit can hide from the others.
-    against([]), against(["--cached"]), ...(since ? [against([head])] : []),
-  ]);
+  type List = (args: string[]) => Promise<Buffer>;
+  const against = (list: List, args: string[]) => list(["diff", "--raw", "-z", "--no-abbrev", "-M", "--no-relative", "--ignore-submodules=dirty", "--no-ext-diff", "--no-textconv", ...args, "--"]);
+  const [diff, unmerged, others, ...moves] = await withIndexCopy(root, env, signal, (indexed) => {
+    const list: List = (args) => git(root, args, signal, LIST_BYTES, { env: indexed });
+    return Promise.all([
+      // The algorithm is `patch()`'s, whatever the repository sets, so counts and patches agree.
+      list(["diff", "--raw", "--numstat", "-z", "--no-abbrev", "-M", "--no-relative", "--diff-algorithm=myers", "--ignore-submodules=dirty", "--no-ext-diff", "--no-textconv", base, "--"]),
+      list(["ls-files", "--unmerged", "-z"]),
+      list(["ls-files", "--others", "--exclude-standard", "-z"]),
+      // A secret added or committed since the base and then moved is in neither side of the diff above.
+      // The staged side alone also gives the renames `git status` shows, which a later edit can hide from the others.
+      against(list, []), against(list, ["--cached"]), ...(since ? [against(list, [head]), against(list, [base, head])] : []),
+    ]);
+  });
   const changes = parseDiff(diff);
   const earlier = moves.flatMap(parseDiff);
   const secrets = secretBlobs([...changes, ...earlier]);
   const renamed = new Set(earlier.filter((change) => change.from !== undefined && secret(change.from)).map((change) => change.path));
-  for (const change of changes) if (renamed.has(change.path)) change.hidden = true;
+  // Its removed lines are the old content, so that counts too.
+  for (const change of changes) if (renamed.has(change.path) || secrets.has(change.oldId)) change.hidden = true;
   for (const path of new Set(unmerged.toString("utf8").split("\0").filter(Boolean).map((record) => record.slice(record.indexOf("\t") + 1)))) {
     const change = changes.find((item) => item.path === path);
     if (change) change.status = "U";
@@ -235,6 +271,12 @@ function nameOnly(change: Change): string | undefined {
   if (change.path.endsWith("/")) return "Folder with its own repository";
   if (change.hidden || secret(change.path) || (change.from !== undefined && secret(change.from))) return HIDDEN;
   return change.binary ? "Cannot show: binary file" : undefined;
+}
+
+/** Whether a file must stay hidden: by its name, an earlier name, or bytes it shares with a secret. */
+export function withheld(repo: Repo, path: string, bytes: Buffer): boolean {
+  const change = repo.changes.find((item) => item.path === path);
+  return secret(path) || Boolean(change && nameOnly(change) === HIDDEN) || bytes.length > 0 && isBlob(bytes, repo.secrets);
 }
 
 const LARGE = "Cannot show: larger than 1 MiB";
@@ -292,7 +334,7 @@ async function repositories<T>(session: ManagedSession, signal: AbortSignal, rea
 
 /**
  * What changed in a session's repositories, read from Git on request. Read only: it runs no program of the repository,
- * takes no lock and writes nothing. Changes made by anyone in the folder are in it.
+ * takes no lock and changes neither the index nor any content. With a sparse index Git can add objects it computed. Changes made by anyone in the folder are in it.
  */
 export function listChangedFiles(session: ManagedSession): Promise<ChangedRepo[]> {
   return bounded((signal) => repositories<ChangedRepo>(session, signal, async (root) => {

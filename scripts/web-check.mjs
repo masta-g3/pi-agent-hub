@@ -1058,10 +1058,14 @@ check("handoff evidence: tracked file review uses collapsible text hunks; late r
     await review.waitFor();
     assert.deepEqual(reads, []);
     await review.click();
-    const hunks = page.locator("details", { has: page.locator("summary", { hasText: "@@" }) });
+    const hunks = page.locator("details", { has: page.locator("summary", { hasText: /^Lines \d+–\d+/u }) });
     await hunks.nth(1).waitFor();
     assert.deepEqual(reads.map(Object.keys), [["token"]]);
     await page.getByText("Current working tree vs HEAD", { exact: true }).waitFor();
+    // The evidence names one file: the rest of the change is one key away, beside it and under the diff.
+    await assertSoon(async () => assert.equal(await page.locator(".patch .other-files").textContent(), "1 other file changed ›"));
+    assert.ok(await page.locator(".ev .other-files").count() <= 1);
+    assert.equal(await hunks.first().locator("summary").evaluate((el) => getComputedStyle(el).color), await resolved(page, "--muted"));
     assert.match(await hunks.first().textContent(), /-old\n\+staged/u);
     assert.match(await hunks.last().textContent(), /\+<script>unstaged<\/script>/u);
     assert.equal(await hunks.locator("script").count(), 0);
@@ -1893,23 +1897,23 @@ check("queue intent survives reload, Back and Conversation; picking the open ses
   await open(page);
   await page.locator("#app").getByText("First done").first().waitFor();
   await page.keyboard.press("]");
-  await page.waitForURL(/#\/preview\/a$/u);
+  await page.waitForURL(/#\/preview\/b$/u);
   assert.equal(await queuedNow(page), true);
-  await rowOf(page, "First").locator(".row-main").click();
+  await rowOf(page, "Second").locator(".row-main").click();
   assert.equal(await queuedNow(page), false);
-  await markReadStays(page, "#/preview/a", "picked again");
+  await markReadStays(page, "#/preview/b", "picked again");
   reset(QUEUE());
   world.undoable = true;
   await open(page);
   await page.locator("#app").getByText("First done").first().waitFor();
   await page.keyboard.press("]");
-  await page.waitForURL(/#\/preview\/a$/u);
-  await page.route("**/api/sessions/a/read", async (route) => { await new Promise((resolve) => setTimeout(resolve, 500)); await route.continue(); });
+  await page.waitForURL(/#\/preview\/b$/u);
+  await page.route("**/api/sessions/b/read", async (route) => { await new Promise((resolve) => setTimeout(resolve, 500)); await route.continue(); });
   await markReadKey(page).click();
-  await rowOf(page, "First").locator(".row-main").click();
+  await rowOf(page, "Second").locator(".row-main").click();
   await page.locator("#app .receipt", { hasText: /^Marked read/u }).waitFor();
   await page.waitForTimeout(300);
-  assert.equal(await hashOf(page), "#/preview/a", "a pick during the send cancels its advance");
+  assert.equal(await hashOf(page), "#/preview/b", "a pick during the send cancels its advance");
 });
 
 check("a picked session stays after an image reply and after Later, keeps the reply box and Next request, and `]` works at once after an answer", async (page) => {
@@ -2374,10 +2378,12 @@ check("New session: secondary keys have the one outline, Cancel, Back and Up are
     await view.getByRole("button", { name: "Remove rules" }).click();
     await view.getByRole("button", { name: "Save as favorite…" }).waitFor();
     let now = await shapes();
-    for (const name of ["Choose folder…", "+ Add", "Save as favorite…"]) assert.ok(now.shaped.includes(name), `${name}: ${JSON.stringify(now)}`);
-    assert.deepEqual(now.bare, ["Cancel"]);
+    for (const name of ["+ Add", "Save as favorite…"]) assert.ok(now.shaped.includes(name), `${name}: ${JSON.stringify(now)}`);
+    assert.deepEqual(now.bare, ["Change", "Cancel"]);
     await assertSoon(async () => assert.deepEqual(await filled(view), ["Start session"]));
     if (process.env.SHOTS) { await hubFonts(view); await view.screenshot({ path: join(process.env.SHOTS, `new-form-${viewport.width}.png`) }); }
+    await view.getByRole("button", { name: "Change" }).click();
+    assert.ok((await shapes()).shaped.includes("Choose folder…"));
     await view.getByRole("button", { name: "Choose folder…" }).click();
     await folder(view, "Code").waitFor();
     now = await shapes();
@@ -2458,6 +2464,10 @@ check("New session: a long list filters, keeps its scroll and focus on a choice,
   assert.equal(await page.getByRole("radio").count(), 2);
   await page.getByRole("radio", { name: /\/work\/project-01/u }).check();
   assert.deepEqual(await chosenRepos(page), ["work/project-01"], "two folders of one name are told apart");
+  // A tapped choice folds the list to it; Change brings the list back, at the choice.
+  assert.equal(await page.getByRole("radio").count(), 1);
+  await page.getByRole("button", { name: "Change" }).click();
+  assert.match(await page.evaluate(() => document.activeElement.closest("label").textContent), /\/work\/project-01/u);
   await page.getByLabel("Filter repositories").fill("zzz");
   await list.getByText("No match").waitFor();
   assert.deepEqual(await chosenRepos(page), ["work/project-01"]);
@@ -3149,9 +3159,8 @@ check("an answered question is one block: the question once, your choice and not
   assert.equal(await more.innerText().then((text) => text.replace(/[^\w ]/gu, "").trim()), "1 other option");
   assert.ok((await more.boundingBox()).height >= 44);
   await more.click();
-  assert.deepEqual(await first.locator(".ex-options .ex-label").allTextContents(), ["Transcript", "Bubbles"]);
+  assert.deepEqual(await first.locator(".ex-options .ex-label").allTextContents(), ["Transcript"], "only what was not chosen");
   await first.getByText("Full width").waitFor();
-  assert.equal(await first.locator(".ex-options .ex-mark .sr").count(), 1, "the chosen one is marked");
   // A poll keeps it open.
   await page.waitForTimeout(1_800);
   assert.equal(await first.getByText("Full width").isVisible(), true);
@@ -3811,11 +3820,17 @@ for (const [where, viewport] of [["a phone", VIEWPORT], ["a desktop", { width: 1
   // At the end of the page: the pressed line stays, open and closed again, though the page gets shorter.
   for (const text of ["step 3", "slow test", "step 5"]) {
     const head = callOf(p, text).locator(".call-head");
-    await head.scrollIntoViewIfNeeded();
+    // Clear of the header and the reply box, so the press itself scrolls nothing.
+    await head.evaluate((el) => el.scrollIntoView({ block: "center" }));
+    await p.waitForTimeout(50);
     const was = await topOf(head);
     await head.click();
     await callOf(p, text).locator(".call-part, .call-note:not([role])").first().waitFor();
-    assert.ok(Math.abs(await topOf(head) - was) <= 1, `${text} opened`);
+    // What it opened to is in view above the reply box: the line moves up only as far as that needs.
+    await assertSoon(async () => {
+      const [end, dock, top] = [...await callOf(p, text).evaluate((el) => [el.querySelector(".call-body").lastElementChild.getBoundingClientRect().bottom, document.querySelector("#app .dock").getBoundingClientRect().top]), await topOf(head)];
+      assert.ok(end <= dock + 1 && (Math.abs(top - was) <= 1 || top < was && Math.abs(end - dock) <= 1), `${text} opened: ${JSON.stringify({ end, dock, top, was })}`);
+    });
   }
   assert.match(await running.textContent(), /Still running/u);
   const read = callOf(p, "step 5").locator(".call-text");
@@ -3972,9 +3987,10 @@ check("timeline: output with markup, long lines and binary text stays text insid
   await callOf(page, "cat odd").locator(".call-head").click();
   const box = callOf(page, "cat odd").locator(".call-text");
   await box.waitFor();
-  const seen = await box.evaluate((el) => ({ text: el.textContent, elements: el.querySelectorAll("*:not(.call-gap)").length, sideways: el.scrollWidth > el.clientWidth + 1, stop: el.tabIndex }));
+  const seen = await box.evaluate((el) => ({ text: el.textContent, elements: el.querySelectorAll("*:not(.call-gap)").length, sideways: el.scrollWidth > el.clientWidth + 1 }));
   assert.ok(seen.text.startsWith("<img src=x onerror") && seen.text.endsWith("red \ufffd end"), seen.text.slice(-40));
-  assert.deepEqual([seen.elements, seen.sideways, seen.stop], [0, false, 0]);
+  assert.deepEqual([seen.elements, seen.sideways], [0, false]);
+  await assertSoon(async () => assert.equal(await box.evaluate((el) => el.tabIndex), 0));
   assert.match(await box.locator(".call-gap").textContent(), /KB left out$/u);
   await callOf(page, "true").locator(".call-head").click();
   await callOf(page, "true").getByText("No output").waitFor();
@@ -6570,8 +6586,8 @@ check("feedback: Stop says queued messages were not sent and moves them to the r
     world.returned = { token, text: "typed in Pi\n\nthen update the docs", images: 1 };
     await page.getByRole("button", { name: "Stop" }).click();
     const receipt = page.locator(".dock .receipt");
-    await receipt.getByText(/Queued messages were not sent; they are in Pi's editor · 1 picture was dropped/u).waitFor();
-    await page.locator(".turn.local", { hasText: "Not sent · in Pi's editor" }).waitFor();
+    await receipt.getByText(/Queued messages were not sent; Pi put them back in its own editor · 1 picture was dropped/u).waitFor();
+    await page.locator(".turn.local", { hasText: "Not sent · Pi put it back in its own editor" }).waitFor();
     assert.equal(await reply(page).inputValue(), "");
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `no sideways scroll at ${width}`);
     // Refused, as when Pi's editor changed: the box stays empty.
@@ -7414,7 +7430,7 @@ check("a long title drops the step before the group and the age, and the task me
   assert.equal(await page.locator(".row-meter").count(), 0);
 });
 
-check("Inbox rows: the first and last disclosure refit unchanged titles without replacing them", async (page) => {
+check("Inbox rows: the first and last disclosure move no title and replace no row", async (page) => {
   const [parent, kid] = LIST_KIDS();
   const long = session("long", { title: "Long title beside the gutter", group: "platform-design", status: "running", lastActivityAt: Date.now() - 60_000 });
   reset([parent, long]);
@@ -7424,12 +7440,12 @@ check("Inbox rows: the first and last disclosure refit unchanged titles without 
   await main.waitFor();
   await hubFonts(page);
   const original = await main.elementHandle();
+  const place = (await main.locator(".title").boundingBox()).x;
   for (const children of [[], [kid], []]) {
     change(() => { world.sessions = [parent, long, ...children]; });
     await page.locator(".disclose").waitFor({ state: children.length ? "visible" : "hidden" });
     assert.ok(await original.evaluate((el) => el.isConnected));
-    assert.equal(await main.locator(".group").isVisible(), !children.length);
-    assert.equal((await main.locator(".title").boundingBox()).x, children.length ? 52 : 24);
+    assert.equal((await main.locator(".title").boundingBox()).x, place, "no row moves when a session gets a helper");
   }
 });
 
@@ -8179,7 +8195,7 @@ check("the direct keys R g r f F d z run the same entries and do nothing while t
   });
 });
 
-check("Undo restores an archived session from its receipt, whose Undo key is gone after 8 seconds", async (page) => {
+check("Undo restores an archived session from its receipt, whose Undo key stays until the next action", async (page) => {
   reset([session("a"), session("b")]);
   world.undoable = true;
   await openSession(page, "a");
@@ -8192,13 +8208,19 @@ check("Undo restores an archived session from its receipt, whose Undo key is gon
   await page.locator(".dock").getByText("Archive undone", { exact: true }).waitFor();
   assert.equal(world.calls.at(-1), "undo:Archived · Done");
   assert.equal(world.sessions.find((row) => row.id === "a").bucket, undefined);
-  // A second change offers Undo again, for eight seconds only.
+  // A second change offers Undo again, for as long as the reader takes. The next action's receipt ends it; `z` still undoes.
   await page.locator(".chat-band").getByRole("button", { name: "Search" }).click();
   await palItem(page, /^Backlog/u).click();
   await undo.waitFor();
   await page.waitForTimeout(8_300);
+  assert.equal(await undo.count(), 1);
+  await reply(page).fill("Go on");
+  await page.getByRole("button", { name: "Send", exact: true }).click();
+  await page.locator(".dock").getByText(/^Accepted/u).waitFor();
   assert.equal(await undo.count(), 0);
-  await page.locator(".dock").getByText("Backlog", { exact: true }).waitFor();
+  await blurReply(page);
+  await page.keyboard.press("z");
+  await assertSoon(() => assert.equal(world.calls.at(-1), "undo:Backlog"));
 });
 
 check("Answer in the palette focuses the preview form without opening chat", async (page) => {
@@ -8961,7 +8983,7 @@ check("rows in words: parent rows carry no glyph, model tag, repo count or workt
   assert.equal(await row.locator(".row-main .glyph").count(), 0, "no state glyph");
   assert.equal(await row.locator(".head").evaluate((head, marks) => marks.some((mark) => head.textContent.includes(mark)) || /haiku/u.test(head.textContent), [nerd.repos, nerd.orchestration, nerd.worktree, nerd.worktreeMerge, nerd.worktreeCheck]), false, `no markers: ${await row.locator(".head").textContent()}`);
   // Before this change the same title was 152.66px wide at 390 (the Where line keeps the markers: see the title-markers check).
-  await assertSoon(async () => { const width = await row.locator(".title").evaluate((el) => el.getBoundingClientRect().width); assert.ok(width > 160, `the title is ${width}px`); });
+  await assertSoon(async () => { const width = await row.locator(".title").evaluate((el) => el.getBoundingClientRect().width); assert.ok(width > 153, `the title is ${width}px`); });
   // A request row's hidden child requests read muted.
   change(() => { world.sessions = [{ ...world.sessions[0], status: "waiting", ...attention("ready", "r-hub", "Done") }, world.sessions[1],
     session("kid", { kind: "subagent", parentId: "hub", status: "waiting", agentName: "kid", piSessionId: undefined, interaction: undefined, ...attention("question", "r-kid", "Kid?") })]; });
@@ -9374,7 +9396,7 @@ check("F2: Steer, Queue, Stop and Compact name the action in the receipt with th
   assert.deepEqual(world.calls, ["send:a:followUp:later", "send:a:steer:now", "stop:a", "stop:a", "send:a:send:plain", "send:a:send:/compact"]);
 });
 
-check("F3: z and the palette's Undo outlive the receipt's key until the server's token lifetime ends, and a refused token shows the reason", async (page) => {
+check("F3: z and the palette's Undo last until the server's token lifetime ends, and a refused token shows the reason", async (page) => {
   await desktop(page, async (wide) => {
     reset([session("a", { status: "running" }), session("b", { status: "running" })]);
     world.undoable = true;
@@ -9382,9 +9404,6 @@ check("F3: z and the palette's Undo outlive the receipt's key until the server's
     await wide.locator("#app .band-name").click();
     await wide.keyboard.press("B");
     await wide.locator(".dock").getByText("Backlog · Undo").waitFor();
-    // The receipt's key fades after 8 seconds; the token stays.
-    await wide.locator(".dock .undo-key").waitFor({ state: "detached", timeout: 10_000 });
-    await wide.locator(".dock").getByText("Backlog", { exact: true }).waitFor();
     // From another session, nine minutes on, the palette's entry and z both name the session the undo is for.
     await wide.locator("#side .row-main", { hasText: "Session b" }).click();
     await wide.waitForURL(/#\/preview\/b$/u);
@@ -9534,7 +9553,8 @@ check("F7: New session prefills Group only when exactly one group filter is appl
   // Choosing a repository keeps the prefilled group.
   await page.getByRole("radio", { name: /beta/u }).check();
   assert.equal(await page.getByLabel("Group", { exact: true }).inputValue(), "gamma");
-  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "Cancel" }).click();
+  await sheetGone(page);
   await applyFilter(page, "Group: beta");
   await page.getByRole("button", { name: "New session" }).click();
   assert.equal(await page.getByLabel("Group", { exact: true }).inputValue(), "");
@@ -13098,7 +13118,12 @@ check("names: finished helpers open from the summary, a preview's count is text,
   await page.setViewportSize(VIEWPORT);
   await open(page, "/#/s/a");
   await page.locator(".readout .ro-summary").waitFor();
-  assert.equal(await page.locator(".readout .ro-sub").count(), 0, "no running count");
+  // Once every helper ended, the readout still leads to them, in the muted tone.
+  const ended = page.locator(".readout").getByRole("button", { name: "1 helper, none running" });
+  assert.equal(await ended.evaluate((el) => getComputedStyle(el).color), await resolved(page, "--muted"));
+  await ended.click();
+  await subs(page).getByText("old-scout").waitFor();
+  await page.keyboard.press("Escape");
   await page.locator(".ro-summary").click();
   await card(page).getByRole("button", { name: "Helpers, 1" }).click();
   await subs(page).getByText("old-scout").waitFor();
@@ -15625,6 +15650,609 @@ check("clear actions: Rename… in the summary opens its field, and says why bef
     assert.equal(await stopped.getByRole("button", { name: "Rename…" }).count(), 0);
   }
 });
+
+// ---- web-next-010: what the second round's test users ran into ----
+
+check("answer keys: what the form prints works without focus in it, from j, ] and beside the reply box; a letter that only types is not shown", async (page) => {
+  await desktop(page, async (p) => {
+    const start = async (path) => {
+      reset([ASK("q", "Asker"), ASK("z", "Other"), session("b", { title: "Beta" })]);
+      world.pending.set("q", [TWO_Q("q")]);
+      world.pending.set("z", [ONE_Q("z")]);
+      await open(p, path);
+      await p.locator(".qform").waitFor();
+    };
+    const shown = (selector) => p.locator(selector).first().evaluate((el) => getComputedStyle(el).visibility);
+    for (const path of ["/", "/#/preview/q", "/#/s/q"]) {
+      await start(path);
+      assert.equal(await p.evaluate(() => document.activeElement === document.body), true, path);
+      const picked = path !== "/";
+      assert.deepEqual([await shown(".key-foot .new-cap"), await shown(".q-note .hint")], picked ? ["hidden", "visible"] : ["visible", "hidden"], `who has n at ${path}`);
+      // A request the pane shows by itself leaves n and t to the page, until the focus is in its form.
+      if (!picked) {
+        await p.locator(".typed").hover();
+        assert.equal(await shown(".typed .hint"), "hidden");
+        await p.keyboard.press("t");
+        await p.locator("dialog[open]").getByText("Same theme in Pi").waitFor();
+        await p.keyboard.press("Escape");
+        await sheetGone(p);
+        await p.keyboard.press("n");
+        await startKey(p).waitFor();
+        await p.keyboard.press("Escape");
+        await sheetGone(p);
+        assert.equal(await p.getByLabel("Note", { exact: true }).count(), 0, "no note on a question nobody chose");
+        await p.locator(".qform .option input").first().focus();
+        assert.deepEqual([await shown(".key-foot .new-cap"), await shown(".q-note .hint")], ["hidden", "visible"]);
+      }
+      await p.keyboard.press("t");
+      await p.keyboard.type("My own");
+      assert.equal(await p.locator("dialog[open]").count(), 0, "t types an answer, never the theme");
+      assert.equal(await p.getByLabel("Type an answer").inputValue(), "My own");
+      assert.equal(await shown(".q-choose"), "hidden", "a number only types now");
+      await p.keyboard.press("Escape");
+      await p.keyboard.press("Escape");
+      await p.keyboard.press("3");
+      assert.equal(await p.getByRole("radio", { name: /Gamma/u }).isChecked(), true, path);
+      await p.keyboard.press("Enter");
+      await p.getByText("Second for q").waitFor();
+      await p.keyboard.press("ArrowLeft");
+      await p.getByText("Question for q", { exact: true }).waitFor();
+      await p.keyboard.press("ArrowRight");
+      await p.keyboard.press("1");
+      await p.keyboard.press("Enter");
+      await assertSoon(() => assert.deepEqual(answers(), ['answer:q:call-q:[{"questionIndex":0,"kind":"option","optionIndex":2},{"questionIndex":1,"kind":"option","optionIndex":0}]']));
+    }
+    // Tab enters the form; n opens the note of a picked session; Command+Enter on an open question leads to it.
+    await start("/");
+    await p.keyboard.press("Tab");
+    assert.equal(await p.evaluate(() => document.activeElement.matches(".option input")), true, "Tab enters the form");
+    await start("/#/preview/q");
+    await p.keyboard.press("n");
+    assert.equal(await p.getByLabel("Note", { exact: true }).evaluate((el) => el === document.activeElement), true);
+    await start("/");
+    await p.keyboard.press(`${MOD_KEY}+Enter`);
+    assert.equal(await p.evaluate(() => document.activeElement.matches(".option input")), true);
+    assert.deepEqual(answers(), []);
+    // The list and the reply box keep their own keys; j and ] still move.
+    await p.locator("#side .row-main", { hasText: "Asker" }).focus();
+    assert.equal(await shown(".q-go"), "hidden", "Enter belongs to the row");
+    await p.keyboard.press("2");
+    assert.equal(await p.getByRole("radio", { name: /Beta/u }).isChecked(), true);
+    await reply(p).fill("");
+    await p.keyboard.type("13t");
+    assert.equal(await reply(p).inputValue(), "13t");
+    await blurReply(p);
+    await p.keyboard.press("j");
+    await p.keyboard.press("]");
+    await p.locator("#app .band-name", { hasText: "Other" }).waitFor();
+    await p.keyboard.press("k");
+    await p.locator("#app .band-name", { hasText: "Asker" }).waitFor();
+    // Without a form on screen, t is the theme's again.
+    await open(p, "/#/s/b");
+    await p.locator("#app .band-name", { hasText: "Beta" }).waitFor();
+    await p.keyboard.press("t");
+    await p.locator("dialog[open]").getByText("Same theme in Pi").waitFor();
+  });
+});
+
+check("a closed turn names its failed calls in the fault tone, and only those", async (page) => {
+  reset([session("a")]);
+  timeline("a");
+  say("a", "user", "And now?");
+  work("a", "Looking.", [["bash", { command: "ls" }]]);
+  say("a", "assistant", "All well.");
+  await openChat(page);
+  const lines = page.locator(".turn-sum");
+  assert.match(await lines.first().textContent(), /^Worked \d+m · 7 tools · 1 failed$/u);
+  assert.equal(await lines.first().locator(".fault").textContent(), "1 failed");
+  assert.equal(await lines.first().locator(".fault").evaluate((el) => getComputedStyle(el).color), await resolved(page, "--error"));
+  assert.match(await lines.last().textContent(), /1 tool · 1 note$/u);
+});
+
+for (const [where, viewport] of [["a phone", VIEWPORT], ["a tablet", { width: 820, height: 1180 }], ["a desktop", { width: 1440, height: 900 }]]) check(`a failed call opened near the reply box shows its last lines above it, on ${where}`, async (page) => withPage(page, { viewport }, async (p) => {
+  reset([session("a")]);
+  fill("a", 6);
+  timeline("a");
+  await openChat(p);
+  await p.locator(".turn-head").click();
+  const head = callOf(p, "npm test -- fork").locator(".call-head");
+  await head.evaluate((el) => window.scrollBy(0, el.getBoundingClientRect().bottom - document.querySelector("#app .dock").getBoundingClientRect().top + 4));
+  await p.waitForTimeout(50);
+  await head.click();
+  await assertSoon(async () => {
+    const box = await callOf(p, "npm test -- fork").locator(".call-text").last().evaluate((el) => ({ bottom: el.getBoundingClientRect().bottom, end: el.scrollHeight - el.scrollTop - el.clientHeight, dock: document.querySelector("#app .dock").getBoundingClientRect().top }));
+    assert.ok(box.bottom <= box.dock + 1 && box.end <= 1, JSON.stringify(box));
+  });
+  // Its place is the reader's: nothing moves it afterwards.
+  const y = await p.evaluate(() => scrollY);
+  await p.waitForTimeout(1_800);
+  assert.equal(await p.evaluate(() => scrollY), y);
+}));
+
+check("the other options of an answer open under a line that stays, also at the end of the conversation", async (page) => {
+  for (const viewport of [VIEWPORT, { width: 1440, height: 900 }]) {
+    await page.setViewportSize(viewport);
+    reset([session("a")]);
+    fill("a", 8);
+    asked("a", "call-1", [LAYOUT_Q], chose());
+    say("a", "assistant", "Done.");
+    await openChat(page);
+    await assertSoon(async () => assert.ok(await fromEnd(page) <= 2));
+    const more = page.locator(".ex-more summary");
+    const was = await topOf(more);
+    await more.click();
+    await page.getByText("Full width").waitFor();
+    for (let frame = 0; frame < 10; frame += 1) { assert.ok(Math.abs(await topOf(more) - was) <= 1); await page.waitForTimeout(200); }
+    await more.click();
+    assert.ok(Math.abs(await topOf(more) - was) <= 1, "closed again");
+  }
+});
+
+check("New session: a tapped choice keeps New worktree and Branch in view, Change brings the list back, and Enter starts it", async (page) => {
+  for (const viewport of [VIEWPORT, { width: 820, height: 1180 }, { width: 1440, height: 900 }]) {
+    await page.setViewportSize(viewport);
+    await newForm(page, { ...FORM, repos: Array.from({ length: 12 }, (_, index) => `/src/project-${index + 10}`) });
+    world.tree = TREE();
+    const inView = () => page.getByRole("checkbox", { name: "New worktree" }).evaluate((el) => { const [box, body] = [el.getBoundingClientRect(), document.querySelector(".new-body").getBoundingClientRect()]; return box.top >= body.top && box.bottom <= body.bottom; });
+    await page.getByRole("radio", { name: /project-12/u }).click();
+    assert.equal(await inView(), true, `tapped at ${viewport.width}`);
+    await page.getByRole("button", { name: "Change" }).click();
+    assert.equal(await page.getByRole("radio").count(), 14);
+    await page.getByRole("button", { name: "Choose folder…" }).click();
+    // It opens beside the folder chosen last.
+    if (viewport === VIEWPORT) await folder(page, "Code").click();
+    await folder(page, "hub").click();
+    await page.getByRole("button", { name: "Choose hub" }).click();
+    assert.equal(await inView(), true, `browsed at ${viewport.width}`);
+    assert.deepEqual(await chosenRepos(page), ["hub"]);
+    // Focus rests on the choice: Enter starts, but not while the worktree still needs its branch.
+    await page.getByRole("checkbox", { name: "New worktree" }).check();
+    await page.getByRole("radio").focus();
+    await page.keyboard.press("Enter");
+    assert.equal(world.calls.some((call) => call.startsWith("create:")), false);
+    await page.getByRole("checkbox", { name: "New worktree" }).uncheck();
+    await page.keyboard.press(viewport.width === 820 ? `${MOD_KEY}+Enter` : "Enter");
+    await page.locator(".band-name", { hasText: "New · beta" }).waitFor();
+    assert.equal(world.calls.at(-1), "create:/Users/me/Code/hub:hub");
+  }
+  // Cancel keeps its own Enter.
+  await newForm(page);
+  await page.getByRole("radio", { name: /beta/u }).check();
+  await page.getByRole("button", { name: "Cancel" }).focus();
+  await page.keyboard.press("Enter");
+  await sheetGone(page);
+  assert.equal(world.calls.some((call) => call.startsWith("create:")), false);
+});
+
+check("Help opens at its top", async (page) => {
+  await desktop(page, async (p) => {
+    reset([session("a")]);
+    await open(p);
+    await p.locator("#side .tier-head").first().waitFor();
+    await p.keyboard.press("?");
+    await p.locator("dialog .help").waitFor();
+    assert.ok(await p.locator("dialog").evaluate((el) => el.scrollHeight > el.clientHeight && el.scrollTop === 0));
+  });
+});
+
+check("palette: whole and leading matches come first, Theme is found by what it does, and a preview's conversation opens", async (page) => {
+  await desktop(page, async (p) => {
+    reset([session("a", { title: "Alpha" }), session("b", { title: "Beta" })]);
+    await open(p, "/#/preview/a");
+    await p.locator(".preview-band").waitFor();
+    const first = async (text) => { await palField(p).fill(text); return palette(p).getByRole("option").first(); };
+    await p.keyboard.press(`${MOD_KEY}+k`);
+    await palItem(p, /^Compact/u).waitFor();
+    assert.match(await (await first("compact")).textContent(), /^Compact/u);
+    for (const word of ["dark", "light", "colour", "appearance"]) { await palField(p).fill(word); await palItem(p, /^Theme…/u).waitFor(); }
+    const way = await first("conversation");
+    assert.match(await way.textContent(), /^Open conversation/u);
+    await p.keyboard.press("Enter");
+    await p.waitForURL(/#\/s\/a$/u);
+  });
+});
+
+check("theme picker says what the choice reaches", async (page) => {
+  reset([session("a", { status: "running" })]);
+  await openThemes(page);
+  const sync = themeSheet(page).getByRole("checkbox", { name: /Same theme in Pi/u });
+  await themeSheet(page).getByText("Hub on every device. Pi and all sessions too.").waitFor();
+  await sync.uncheck();
+  await themeSheet(page).getByText("Hub on every device. Pi and its sessions keep theirs.").waitFor();
+  await themeSheet(page).getByRole("radio", { name: "pi-indigo" }).check();
+  await themeSheet(page).getByRole("button", { name: "Use theme" }).click();
+  await page.getByText("Theme saved · on every device").waitFor();
+});
+
+check("a worktree's branch stands in the header until a ticket names the work", async (page) => {
+  const tree = { worktreeBranch: "rounding", worktreePath: "/w/a", worktreeRepoRoot: "/src/a", worktreeBaseBranch: "main" };
+  reset([session("a", tree)]);
+  for (const [path, line] of [["/#/s/a", ".intro"], ["/#/preview/a", ".preview-identity"]]) {
+    await open(page, path);
+    await assertSoon(async () => assert.ok((await page.locator(line).textContent()).includes(`${nerd.worktree} rounding`)));
+  }
+});
+
+check("live text never shows an unfinished mark at its end", async (page) => {
+  reset([session("a", { status: "running" })]);
+  say("a", "user", "Write");
+  const write = (text) => world.writing.set("a", { role: "assistant", timestamp: 5, content: [{ type: "text", text }] });
+  write("**First step: the");
+  await openChat(page);
+  const live = page.locator(".turn", { has: page.locator(".writing") }).locator(".turn-body");
+  await live.locator("strong", { hasText: "First step: the" }).waitFor({ timeout: 4_000 });
+  assert.equal((await live.innerText()).includes("*"), false);
+  write("**First step: the order** and *");
+  await live.getByText(/order and/u).waitFor({ timeout: 4_000 });
+  assert.equal((await live.innerText()).includes("*"), false);
+});
+
+check("the next question has its final size and place before its form arrives", async (page) => {
+  for (const viewport of [VIEWPORT, { width: 1440, height: 900 }]) {
+    await page.setViewportSize(viewport);
+    reset([ASK("q", "Asker")]);
+    world.sessions[0].context.attention.text = "Question for q";
+    world.pending.set("q", [ONE_Q("q")]);
+    world.detailHold = true;
+    await open(page, "/#/preview/q");
+    const ask = page.locator(".question .ask", { hasText: "Question for q" });
+    await ask.waitFor();
+    const measure = () => ask.evaluate((el) => { const box = el.getBoundingClientRect(); return [getComputedStyle(el).fontSize, Math.round(box.top), Math.round(box.height)]; });
+    const before = await measure();
+    world.detailHold = false;
+    for (const release of world.detailHeld.splice(0)) release();
+    await page.locator(".qform").waitFor();
+    assert.deepEqual(await measure(), before, `${viewport.width}`);
+  }
+});
+
+check("New messages keeps to the end of the column in a small face, and the page has room for it", async (page) => {
+  for (const viewport of [VIEWPORT, { width: 1440, height: 900 }]) {
+    await page.setViewportSize(viewport);
+    reset([session("a")]);
+    fill("a", 20);
+    await openChat(page);
+    await scrollTo(page, 0);
+    say("a", "assistant", "News");
+    const pill = page.locator(".pill");
+    await pill.waitFor({ timeout: 4_000 });
+    const [box, face, dock, column] = await Promise.all([pill, pill.locator("span"), page.locator("#app .dock"), page.locator("#app .compose")].map((part) => part.boundingBox()));
+    assert.ok(box.height >= 44 && face.height <= 32, JSON.stringify({ box, face }));
+    assert.ok(Math.abs(face.x + face.width - (column.x + column.width)) <= 1 && face.y + face.height <= dock.y + 1);
+    await pill.click();
+    await assertSoon(async () => assert.ok(await fromEnd(page) <= 2));
+    const last = await turnWith(page, "News").boundingBox();
+    assert.ok(last.y + last.height + 28 <= (await page.locator("#app .dock").boundingBox()).y, "a key there would cover no words");
+  }
+});
+
+check("after an automatic move the receipt names what was accepted and what shows now", async (page) => {
+  await desktop(page, async (p) => {
+    reset([ASK("q", "Asker"), ASK("z", "Other")]);
+    world.pending.set("q", [ONE_Q("q")]);
+    world.pending.set("z", [ONE_Q("z")]);
+    for (const path of ["/", "/#/preview/z"]) {
+      if (path === "/") await open(p); else await openQueued(p, path);
+      const name = await p.locator("#app .band-name").textContent();
+      const next = name === "Asker" ? "Other" : "Asker";
+      await p.getByRole("radio", { name: /Alpha/u }).check();
+      await p.getByRole("button", { name: "Send answer" }).click();
+      await p.locator(".dock .receipt").getByText(new RegExp(`^${name} · Accepted · Alpha · .* · Next: ${next}$`, "u")).waitFor();
+      world.pending.set("q", [ONE_Q("q")]);
+      world.pending.set("z", [ONE_Q("z")]);
+    }
+  });
+});
+
+check("a late answer never closes the sheet the reader opened meanwhile, after Mark read or a fork", async (page) => {
+  await desktop(page, async (p) => {
+    const slow = (path) => p.route(path, async (route) => { await new Promise((resolve) => setTimeout(resolve, 700)); await route.continue(); }, { times: 1 });
+    reset([session("a", { status: "waiting", lastActivityAt: 30, ...attention("ready", "ra", "A done") }), session("b", { status: "waiting", lastActivityAt: 20, ...attention("ready", "rb", "B done") })]);
+    world.undoable = true;
+    await openQueued(p, "/#/s/a");
+    await slow("**/api/sessions/a/read");
+    await p.locator(".block").getByRole("button", { name: "Mark read" }).click();
+    await p.locator("#side").getByRole("button", { name: "New session" }).click();
+    await p.getByRole("radio", { name: /beta/u }).check();
+    await assertSoon(() => assert.ok(world.calls.includes("ack:a:ra")));
+    await p.waitForTimeout(800);
+    assert.deepEqual([await hashOf(p), await chosenRepos(p)], ["#/s/a", ["beta"]]);
+    await p.getByRole("button", { name: "Cancel" }).click();
+    await sheetGone(p);
+    await p.locator("#app .band-name").click();
+    await p.keyboard.press("f");
+    await stepField(p, "Fork into group").waitFor();
+    await slow("**/api/sessions/a/fork");
+    await p.keyboard.press("Enter");
+    await palette(p).waitFor({ state: "detached" });
+    await p.waitForTimeout(100);
+    await p.keyboard.press("?");
+    await p.locator("dialog .help").waitFor();
+    await assertSoon(() => assert.ok(world.calls.some((call) => call.startsWith("fork:a"))));
+    await p.waitForTimeout(800);
+    assert.equal(await p.locator("dialog .help").isVisible(), true);
+    assert.equal(await hashOf(p), "#/s/a");
+  });
+});
+
+check("New session: Back, a tap outside and All actions keep the form; Back in the folder browser returns to it; Cancel and a start let go", async (page) => {
+  await desktop(page, async (p) => {
+    await newForm(p);
+    world.tree = TREE();
+    const again = async () => { await p.locator("#side").getByRole("button", { name: "New session" }).click(); await startKey(p).waitFor(); };
+    const kept = async () => assert.deepEqual([await chosenRepos(p), await p.getByLabel("Branch").inputValue()], [["beta main", "rules"], "rounding"]);
+    await p.getByRole("radio", { name: /^hub/u }).check();
+    await p.getByRole("checkbox", { name: "New worktree" }).check();
+    await p.getByLabel("Branch").fill("rounding");
+    await p.goBack();
+    await sheetGone(p);
+    await again(); await kept();
+    await p.mouse.click(5, 5);
+    await sheetGone(p);
+    await again(); await kept();
+    await p.keyboard.press(`${MOD_KEY}+k`);
+    await palette(p).waitFor();
+    await p.keyboard.press("Escape");
+    await sheetGone(p);
+    await again(); await kept();
+    // One step back from the folders is the form; the next closes it.
+    await p.getByRole("button", { name: "Change" }).click();
+    await p.getByRole("button", { name: "Choose folder…" }).click();
+    await folder(p, "Code").waitFor();
+    await p.goBack();
+    await startKey(p).waitFor(); await kept();
+    await p.goBack();
+    await sheetGone(p);
+    // Closed from the folders, it opens at the form.
+    await again();
+    await p.getByRole("button", { name: "Choose folder…" }).click();
+    await folder(p, "Code").waitFor();
+    await p.mouse.click(5, 5);
+    await sheetGone(p);
+    await again(); await kept();
+    // An unanswered start survives Back from anywhere, and Cancel too.
+    await p.route("**/api/sessions", async (route) => { await route.fetch().catch(() => {}); await route.abort(); }, { times: 1 });
+    await startKey(p).click();
+    await p.getByText(/^Delivery unknown/u).waitFor();
+    await p.goBack();
+    await sheetGone(p);
+    await again(); await kept();
+    await p.getByRole("button", { name: "Cancel" }).click();
+    await sheetGone(p);
+    await again();
+    await p.getByRole("button", { name: "Check again" }).click();
+    await p.locator(".band-name", { hasText: "New · beta" }).waitFor();
+    assert.equal(world.calls.filter((call) => call.startsWith("create:")).length, 1);
+    await again();
+    assert.deepEqual(await chosenRepos(p), [], "a start lets go of it");
+    await p.getByRole("radio", { name: /beta/u }).check();
+    await p.getByRole("button", { name: "Cancel" }).click();
+    await sheetGone(p);
+    await again();
+    assert.deepEqual(await chosenRepos(p), [], "and so does Cancel");
+  });
+});
+
+check("New session: after a lost start that Hub can no longer check, the next opening is a new form", async (page) => {
+  await newForm(page);
+  await page.getByRole("radio", { name: /beta/u }).check();
+  await page.route("**/api/sessions", (route) => route.abort(), { times: 1 });
+  await startKey(page).click();
+  await page.getByText(/^Delivery unknown/u).waitFor();
+  await page.route("**/api/sessions", (route) => route.fulfill({ status: 409, json: { error: "Hub restarted since the first try; check the list, then open New session again" } }), { times: 1 });
+  await page.getByRole("button", { name: "Check again" }).click();
+  await page.getByText(/^Rejected · Hub restarted/u).waitFor();
+  await page.getByRole("button", { name: "Cancel" }).click();
+  await sheetGone(page);
+  await page.getByRole("button", { name: "New session" }).first().click();
+  await startKey(page).waitFor();
+  assert.deepEqual([await startKey(page).textContent(), await chosenRepos(page)], ["Start session", []]);
+});
+
+check("answer keys do not act behind the Helpers panel, and Enter next hides beside another key", async (page) => {
+  await desktop(page, async (p) => {
+    reset([ASK("a", "Asker"), ...KIDS()]);
+    world.pending.set("a", [TWO_Q("a")]);
+    await open(p, "/#/s/a");
+    await p.locator(".qform").waitFor();
+    await p.locator(".readout .ro-sub").click();
+    await subs(p).waitFor();
+    await p.keyboard.press("1");
+    await p.keyboard.press("t");
+    assert.equal(await p.locator(".qform :checked").count(), 0);
+    assert.equal(await p.getByLabel("Type an answer").evaluate((el) => el === document.activeElement), false);
+    await p.keyboard.press("Escape");
+    const next = () => p.locator(".q-enter").evaluate((el) => getComputedStyle(el).visibility);
+    await p.locator(".qform .option input").first().focus();
+    assert.equal(await next(), "visible");
+    await p.locator("#app .all-actions").focus();
+    assert.equal(await next(), "hidden");
+  });
+});
+
+check("answer keys never answer a question that just replaced the one being read, by itself or after an answer", async (page) => {
+  await desktop(page, async (p) => {
+    reset([ASK("q", "Asker", { lastActivityAt: 1 })]);
+    for (const id of ["q", "n", "z"]) world.pending.set(id, [ONE_Q(id)]);
+    await open(p);
+    await p.getByText("Question for q", { exact: true }).waitFor();
+    change(() => { world.sessions = [ASK("n", "Newer", { lastActivityAt: Date.now() }), ASK("z", "Third", { lastActivityAt: 5 }), ...world.sessions]; });
+    await p.getByText("Question for n", { exact: true }).waitFor();
+    for (const key of ["2", `${MOD_KEY}+Enter`]) await p.keyboard.press(key);
+    assert.equal(await p.locator(".qform :checked").count(), 0, "a key for the question before");
+    await p.waitForTimeout(1_100);
+    await p.keyboard.press("2");
+    await p.keyboard.press("Enter");
+    await p.getByText("Question for z", { exact: true }).waitFor();
+    await p.keyboard.press("3");
+    assert.equal(await p.locator(".qform :checked").count(), 0, "after an advance");
+    assert.deepEqual(answers().map((call) => call.split(":")[1]), ["n"]);
+    // The reader's own step is never held back.
+    await p.keyboard.press("]");
+    await p.waitForURL(/preview/u);
+    await p.locator(".qform").waitFor();
+    await p.keyboard.press("1");
+    assert.equal(await p.locator(".qform :checked").count(), 1);
+  });
+});
+
+check("Command+Enter never sends a draft of the session that just took the pane, question or ready", async (page) => {
+  await desktop(page, async (p) => {
+    for (const row of [ASK("n", "Newer", { lastActivityAt: 9 }), session("n", { title: "Newer", status: "waiting", lastActivityAt: 9, ...attention("blocked", "rn", "Need access") })]) {
+      reset([row, ASK("q", "Asker", { lastActivityAt: 1 })]);
+      for (const id of ["q", "n"]) world.pending.set(id, row.context.attention.kind === "blocked" && id === "n" ? [] : [ONE_Q(id)]);
+      await open(p, "/#/preview/n");
+      await reply(p).fill("Half a thought");
+      change(() => { world.sessions = world.sessions.filter((each) => each.id !== "n"); });
+      await open(p);
+      await p.locator("#app .band-name", { hasText: "Asker" }).waitFor();
+      change(() => { world.sessions = [row, ...world.sessions]; });
+      await p.locator("#app .band-name", { hasText: "Newer" }).waitFor();
+      await assertSoon(async () => assert.equal(await reply(p).inputValue(), "Half a thought"));
+      await p.keyboard.press(`${MOD_KEY}+Enter`);
+      await p.waitForTimeout(300);
+      assert.deepEqual([sends(), answers()], [[], []]);
+      // Seen by now, it goes as asked.
+      await p.waitForTimeout(1_000);
+      await p.keyboard.press(`${MOD_KEY}+Enter`);
+      await assertSoon(() => assert.deepEqual(sends(), ["send:n:send:Half a thought"]));
+    }
+  });
+});
+
+check("New session: another address from the folder browser leaves no extra Back step", async (page) => {
+  await desktop(page, async (p) => {
+    await newForm(p);
+    world.tree = TREE();
+    await p.getByRole("button", { name: "Choose folder…" }).click();
+    await folder(p, "Code").waitFor();
+    await p.evaluate(() => { location.hash = "#/s/a"; });
+    await p.locator("#app .band-name", { hasText: "Session a" }).waitFor();
+    await sheetGone(p);
+    assert.equal(await p.evaluate(() => Boolean(history.state?.sheet)), false);
+  });
+});
+
+check("a closed call keeps none of its output", async (page) => {
+  reset([session("a")]);
+  timeline("a");
+  await openChat(page);
+  await page.locator(".turn-head").click();
+  const row = callOf(page, "npm test -- fork");
+  await row.locator(".call-head").click();
+  await row.locator(".call-part").first().waitFor();
+  const held = () => row.evaluate((el) => JSON.stringify([el.hubCall.read, el.hubDrawn])?.includes("not ok 61") ?? false);
+  assert.equal(await held(), true);
+  await row.locator(".call-head").click();
+  assert.equal(await held(), false);
+  await row.locator(".call-head").click();
+  await row.getByText("not ok 61").waitFor();
+});
+
+check("All actions opens from inside an answer form, its fields and its note, and has New session", async (page) => {
+  await desktop(page, async (p) => {
+    reset([ASK("q", "Asker"), session("b", { title: "Beta" })]);
+    world.pending.set("q", [ONE_Q("q")]);
+    for (const path of ["/", "/#/s/q"]) {
+      await open(p, path);
+      await p.locator(".qform").waitFor();
+      const from = async (el, name) => {
+        await el.focus();
+        await p.keyboard.press(`${MOD_KEY}+k`);
+        await palette(p).waitFor({ timeout: 2_000 }).catch(() => assert.fail(`nothing from ${name} at ${path}`));
+        // Closed and asked for again at once, before the dialog's own close event.
+        await p.evaluate(() => { document.querySelector("dialog").close(); document.dispatchEvent(new KeyboardEvent("keydown", { key: "k", metaKey: /Mac/u.test(navigator.platform), ctrlKey: !/Mac/u.test(navigator.platform), bubbles: true, cancelable: true })); });
+        await p.waitForTimeout(100);
+        assert.equal(await palette(p).count(), 1, `again after ${name}`);
+        await p.keyboard.press("Escape");
+        await palette(p).waitFor({ state: "detached" });
+        await sheetGone(p);
+        await assertSoon(async () => assert.equal(await p.evaluate(() => Boolean(history.state?.sheet)), false));
+      };
+      await from(p.locator(".qform .option input").first(), "an option");
+      await from(p.getByLabel("Type an answer"), "the typed answer");
+      await p.getByRole("button", { name: "Add a note" }).click();
+      await from(p.getByLabel("Note", { exact: true }), "the note");
+      await from(p.locator(".qform .form-key"), "Send");
+    }
+    // The key is named only where it starts a session.
+    for (const [path, key] of [["/#/s/q", 0], ["/", 1]]) {
+      await open(p, path);
+      await p.locator(".qform").waitFor();
+      await p.keyboard.press(`${MOD_KEY}+k`);
+      await palField(p).fill("new");
+      const item = palItem(p, /^New session/u);
+      assert.equal(await item.locator("kbd").count(), key, path);
+      if (key) await item.click(); else { await p.keyboard.press("Escape"); await sheetGone(p); }
+    }
+    await startKey(p).waitFor();
+  });
+});
+
+check("] and Next request go past the request the right pane shows by itself; with no other they say so", async (page) => {
+  await withPage(page, { viewport: { width: 1440, height: 900 } }, async (p) => {
+    const start = async (rows) => { reset(rows); await open(p); await p.locator("#app .band-name", { hasText: "First" }).waitFor(); };
+    for (const press of [() => p.keyboard.press("]"), () => p.locator(".key-foot").getByRole("button", { name: /Next request/u }).click(),
+      async () => { await p.keyboard.press(`${MOD_KEY}+k`); await palItem(p, /^Next request.*Second/u).click(); }]) {
+      await start(QUEUE());
+      await press();
+      await p.waitForURL(/#\/preview\/b$/u);
+    }
+    await start(QUEUE().slice(0, 1));
+    await p.keyboard.press("]");
+    await p.locator(".page-status", { hasText: "No other requests" }).waitFor();
+    assert.equal(await hashOf(p), "");
+  });
+});
+
+check("no frame of an automatic move pairs a receipt with the wrong next session", async (page) => {
+  await desktop(page, async (p) => {
+    for (const path of ["/", "/#/preview/a"]) {
+      reset(QUEUE());
+      world.undoable = true;
+      if (path === "/") await open(p); else await openQueued(p, path);
+      await markReadKey(p).waitFor();
+      await p.evaluate(() => { window.lines = []; new MutationObserver(() => { for (const el of document.querySelectorAll("#app .receipt")) { const text = `${document.querySelector("#app .band-name")?.textContent}: ${el.textContent}`; if (window.lines.at(-1) !== text) window.lines.push(text); } }).observe(document.body, { childList: true, subtree: true, characterData: true }); });
+      for (const next of ["Second", "Third"]) { await markReadKey(p).click(); await p.locator("#app .band-name", { hasText: next }).waitFor(); await p.waitForTimeout(400); }
+      const lines = await p.evaluate(() => window.lines);
+      const pairs = lines.filter((line) => line.includes("Next:")).map((line) => /^(\w+): (\w+) .*Next: (\w+)/u.exec(line).slice(1).join(" "));
+      assert.deepEqual([...new Set(pairs)], ["Second First Second", "Third Second Third"], JSON.stringify(lines));
+    }
+  });
+});
+
+check("the folder browser's key says Choose home folder at home", async (page) => {
+  await newForm(page);
+  world.tree = TREE();
+  await page.getByRole("button", { name: "Choose folder…" }).click();
+  await page.getByRole("button", { name: "Choose home folder", exact: true }).waitFor();
+  await folder(page, "Code").click();
+  await page.getByRole("button", { name: "Choose Code", exact: true }).waitFor();
+});
+
+for (const [size, viewport] of [["phone", VIEWPORT], ["tablet", { width: 820, height: 1180 }], ["desktop", { width: 1440, height: 900 }]]) check(`a failed call's line stays where its output fits below it, and else moves only as far as the output needs, on a ${size}`, async (page) => withPage(page, { viewport }, async (p) => {
+  reset([session("a")]);
+  fill("a", 6);
+  timeline("a");
+  fill("a", 6);
+  await openChat(p);
+  await p.locator(".turn-head").first().click();
+  const row = callOf(p, "npm test -- fork"), head = row.locator(".call-head");
+  const place = (at) => head.evaluate((el, at) => { const [top, end] = [document.querySelector("#app .band"), document.querySelector("#app .dock")].map((each) => each.getBoundingClientRect()); window.scrollBy(0, el.getBoundingClientRect().top - (top.bottom + (end.top - top.bottom) * at)); }, at);
+  const settle = async () => { await row.locator(".call-part").last().waitFor(); await p.waitForTimeout(200); return row.evaluate((el) => ({ top: el.getBoundingClientRect().top, end: el.querySelector(".call-body").lastElementChild.getBoundingClientRect().bottom, dock: document.querySelector("#app .dock").getBoundingClientRect().top })); };
+  for (const at of [0.02, 0.8]) {
+    await place(at);
+    await p.waitForTimeout(100);
+    const was = await topOf(head);
+    await head.click();
+    const now = await settle();
+    const fits = was + (now.end - now.top) <= now.dock;
+    assert.ok(fits ? Math.abs(now.top - was) <= 1 : Math.abs(now.end - now.dock) <= 1, JSON.stringify({ at, was, now }));
+    if (at === 0.8) assert.equal(fits, false);
+    else if (size !== "phone") assert.equal(fits, true);
+    await head.click();
+  }
+}));
 
 // ---- run ----
 

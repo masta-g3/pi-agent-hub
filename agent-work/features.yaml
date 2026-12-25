@@ -3520,7 +3520,7 @@
   plan_file: agent-work/history/20261225_web-next-009_work_details.md
   completed_at: '2026-12-25'
 - id: web-next-010
-  status: pending
+  status: done
   title: Flow check
   subtitle: Test users try every new feature
   description: Simulated users can try every new feature of this round, their real
@@ -3532,4 +3532,5 @@
   - web-next-005
   references:
   - agent-work/plans/web-next-000.md
-  plan_file: agent-work/plans/web-next-010.md
+  plan_file: agent-work/history/20261225_web-next-010_flow_check.md
+  completed_at: '2026-12-25'

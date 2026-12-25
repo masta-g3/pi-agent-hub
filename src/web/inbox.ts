@@ -46,6 +46,8 @@ export interface InboxSession {
   ended?: HelperEnd;
   age?: string;
   ticketId?: string;
+  /** The branch of its worktree, only without a ticket to name the work. */
+  branch?: string;
   subtitle?: string;
   /** Producer label of the active step (its id only without a short), and every step's short code with its positional state. */
   step?: string;
@@ -541,12 +543,14 @@ export function inboxChild(sessions: RuntimeSession[], parentId: string, childId
   };
 }
 
+const worktreeBranch = (row: RuntimeSession) => row.worktreeBranch ?? row.worktreeLifecycle?.repositories?.find((item) => item.role === "primary" && item.state !== "cleaned")?.branch;
+
 function inboxCard(row: RuntimeSession, descendants: readonly RuntimeSession[], section: SessionSection, now: number): InboxCard {
   const text = (value: string | undefined, limit = CARD_CHARS) => boundedText(value, limit);
   const lens = row.workflow?.lens ?? row.lens;
   const { subtitle, progress } = sessionCopy(row);
   const action = (tool: string, detail: string | undefined) => text(`${tool}${detail ? ` ${detail}` : ""}`)!;
-  const branch = row.worktreeBranch ?? row.worktreeLifecycle?.repositories?.find((item) => item.role === "primary" && item.state !== "cleaned")?.branch;
+  const branch = worktreeBranch(row);
   const stepper = stepperOf(row, CARD_STEPPER_CELLS, "full");
   const stages = workflowStepper(row.workflow)?.stages;
   const active = stages?.findIndex(stage => stage.state === "active");
@@ -629,6 +633,7 @@ function inboxSession(row: RuntimeSession, descendants: readonly RuntimeSession[
     ...endedAs(row),
     ...(ageFrom === undefined ? {} : { age: ageLabel(Math.max(0, now - ageFrom), "now") }),
     ...optional("ticketId", ticketId, TITLE_CHARS),
+    ...(ticketId || row.kind === "subagent" ? {} : optional("branch", worktreeBranch(row), TITLE_CHARS)),
     ...optional("subtitle", subtitle, 240),
     // The producer's label names the step; the id only stands in when there is no short either.
     ...optional("step", step?.label ?? (step?.short ? undefined : step?.id), TITLE_CHARS),

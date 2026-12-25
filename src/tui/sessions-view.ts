@@ -8,6 +8,7 @@ import { mergeUsageSnapshots } from "../core/usage.js";
 import { ConversationReader, renderConversationPane, SelectedInteractionObserver } from "./conversation.js";
 import { conversationToken } from "../core/conversation.js";
 import { isFinalAnswer, type HelperResult } from "../app/helper-result.js";
+import { otherChanges } from "../core/transcript.js";
 import { answerUnavailableReason, DELIVERY_UNCONFIRMED, INTERACTION_TIMEOUT_MS, LAST_MESSAGE_CHARS, piCommand, returnedText, sameInteractionTarget, type InteractionTarget, type MessageDelivery, type SessionSkill, type StopResult } from "../core/session-interaction.js";
 import { nextSkill, skillMatches, toSkillCommand, workflowSkillSteps } from "../core/skill-reply.js";
 import { collapsedQuestion, createQuestionDialog, handleQuestionInput, renderQuestionPanel, type QuestionDialog } from "./question-dialog.js";
@@ -1677,6 +1678,15 @@ export class SessionsView implements Component {
         const patch = await this.actions.readHandoffDiff!(this.controller.selected()!, token);
         if (!current()) return;
         panel.body = [heading, ...(patch ? patch.replace(/\n$/, "").replace(/\t/g, "    ").split("\n") : [artifact, "No changes"])];
+        // After the patch, which never waits for the list; unknown says nothing.
+        void this.actions.changedFiles?.list(this.controller.selected()!).then((repos) => {
+          const others = otherChanges(repos, patch);
+          if (!others || !current()) return;
+          panel.body = [heading, `${others} other ${others === 1 ? "file" : "files"} changed: Changed files in All actions`, ...panel.body.slice(1)];
+          // A reader who scrolled on keeps their lines.
+          if (panel.offset) panel.offset += 1;
+          this.actions.requestRender?.();
+        }, () => {});
       } catch (error) {
         if (!current()) return;
         panel.body = [heading, artifact, plainTerminalText(errorMessage(error))];

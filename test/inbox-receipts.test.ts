@@ -122,7 +122,7 @@ test("Stop turn names messages Pi kept back", async () => {
   const view = new SessionsView(controller, () => {}, { terminalRows: () => 40, interactionTarget });
   view.render(160);
   await view.writeInteraction(interactionTarget(session)!, "Stop requested", () => ({ accepted: true, returned: { token: "t", text: "later" } }));
-  assert.match(stripAnsi(view.render(160).join("\n")), /Stopped · Queued messages were not sent; they are in Pi's editor/);
+  assert.match(stripAnsi(view.render(160).join("\n")), /Stopped · Queued messages were not sent; Pi put them back in its own editor/);
 });
 
 test("an early-return narrow notice clears expanded-card action hits", async () => {

@@ -28,6 +28,7 @@ Use this section while developing. Move entries into a versioned section before 
 - Say what happened after **Compact**, **Reload** and **Stop**, on the dashboard and the web: a live **Compacting…** with the size before and after, or why it failed; **Reloaded**; and that Stop left queued messages in Pi's editor, which the web can move into the reply box. Messages sent while Pi compacts are refused instead of lost, and the context reading stays after a compaction. Needs sessions started or reloaded with this version.
 - Show the agent's message while it writes it, in the web conversation and overview and on the dashboard's card. The text grows about once a second, and the finished message takes its place without moving the page. Reload running sessions to use it.
 - Read finished subagents: one that ended stays under its parent with how it ended and its last saved answer, on the dashboard (`c` or `Enter`) and the web. A subagent's card and web page also show its whole task, agent, model, run time, cost and latest calls, and the web steps to the next or previous helper. The whole task needs children started since the update.
+- A finished turn's closed line names its failed tool calls, Review diff says how many other files changed, and an answer form's keys work without focus in it.
 - Show your latest prompt as `YOU` on the selected card when it has rows to spare.
 - Add `z` to undo the last Backlog, Archive, Restore, Mark read, or group move; the footer names the moved session.
 - Document optional Rules and subagent setup and refresh the dashboard image.
@@ -74,6 +75,7 @@ Use this section while developing. Move entries into a versioned section before 
 
 ### Fixed
 
+- Refuse a branch shorthand such as `@{-1}` for a new worktree: a failed start could delete the branch it stands for.
 - Web app: keep live text in place while the agent works, never redraw an answered question as unanswered, keep notes typed during a send, and keep a second open question visible after you answer the first.
 - Stop intercepting `Alt+↑`/`Alt+↓` while pins are open, so Pi's `Alt+↑` edits the last queued message again. Spatial focus keeps `Alt+←`/`Alt+→`.
 - Resolve pin focus through live pane identity instead of stale slot targets.

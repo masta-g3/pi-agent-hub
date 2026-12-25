@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
@@ -238,11 +238,13 @@ test("a hostile repository runs nothing: filters of any name, hooks, fsmonitor, 
   git("-c", "protocol.file.allow=always", "submodule", "add", "-q", module.cwd, "module");
   write("a.txt", "a\n");
   write("b.txt", "b\n");
+  write("same.txt", "same\n");
   commit();
   const index = () => readFileSync(join(cwd, ".git/index"));
   for (const [where, folder] of [[git, cwd], [(...args: string[]) => execFileSync("git", args, { cwd: join(cwd, "module"), env: GIT_ENV }), join(cwd, "module")]] as const) {
     for (const [key, value] of [["filter.a=b.C.clean", command], ["filter.a=b.C.smudge", command], ["filter.a=b.C.required", "true"], ["filter.long.process", command], ["filter.long.required", "true"],
-      ["diff.unsafe.textconv", command], ["diff.unsafe.command", command], ["diff.external", command], ["core.fsmonitor", command], ["core.pager", command]] as const) where("config", key, value);
+      ["diff.unsafe.textconv", command], ["diff.unsafe.command", command], ["diff.external", command], ["core.fsmonitor", command], ["core.pager", command],
+      ["hook.a=b.C.command", `touch '${marker}'`], ["hook.a=b.C.event", "post-index-change"]] as const) where("config", key, value);
     writeFileSync(join(folder, ".gitattributes"), "a.txt filter=a=b.C diff=unsafe\nb.txt filter=long diff=unsafe\nm.txt filter=long\n");
   }
   mkdirSync(join(cwd, ".git/hooks"), { recursive: true });
@@ -250,6 +252,8 @@ test("a hostile repository runs nothing: filters of any name, hooks, fsmonitor, 
   write("a.txt", "changed\n");
   write("b.txt", "changed\n");
   write("module/m.txt", "changed\n");
+  // Unchanged but newer than the index: Git refreshes its entry, writes the index and runs the hooks for that.
+  utimesSync(join(cwd, "same.txt"), new Date(), new Date(Date.now() + 5000));
   // The fixture is hostile: Git itself runs a filter for the same question.
   execFileSync("git", ["diff", "--numstat", "HEAD", "--", "a.txt"], { cwd, env: GIT_ENV, stdio: "pipe" });
   assert.equal(existsSync(marker), true);
@@ -264,7 +268,28 @@ test("a hostile repository runs nothing: filters of any name, hooks, fsmonitor, 
   assert.equal(existsSync(marker), false);
   assert.deepEqual(index(), before);
   assert.equal(git("rev-parse", "HEAD"), head);
-  assert.deepEqual(readdirSync(tmpdir()).filter((name) => name.startsWith("hub-diff-")), []);
+  assert.deepEqual(readdirSync(tmpdir()).filter((name) => /^hub-(?:diff|index)-/u.test(name)), []);
+});
+
+test("reading leaves the index and Git folder as they were, split or not, and still sees an edit from the second the index was written", async (t) => {
+  const { cwd, git, write, commit } = fixture(t);
+  for (const split of [false, true]) {
+    write("same.txt", "same\n");
+    write("edit.txt", "one\n");
+    if (split) git("config", "core.splitIndex", "true");
+    git("add", "-A");
+    git("commit", "-qm", "base", "--allow-empty");
+    if (split) git("update-index", "--split-index");
+    // The same length, at once: only its content tells.
+    write("edit.txt", "two\n");
+    const folder = () => readdirSync(join(cwd, ".git")).sort();
+    utimesSync(join(cwd, "same.txt"), new Date(), new Date(Date.now() + 5000));
+    const before = readFileSync(join(cwd, ".git/index")), names = folder();
+    assert.deepEqual(rows(await only(at(cwd))), [["M", "edit.txt", 1, 1]], `split: ${split}`);
+    assert.deepEqual(readFileSync(join(cwd, ".git/index")), before);
+    assert.deepEqual(folder(), names);
+    git("checkout", "-q", "--", "edit.txt");
+  }
 });
 
 test("a repository whose Git folder names another working folder is refused", async (t) => {

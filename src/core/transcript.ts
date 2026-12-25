@@ -89,19 +89,35 @@ function workedLabel(ms: number): string {
 /** Tool calls in a run: the lines the page holds and the calls the bridge only counted. Zero from a bridge without tool lines. */
 export const toolCount = (run: readonly ConversationItem[]) => run.reduce((sum, item) => sum + (item.tools?.length ?? 0) + (item.moreTools ?? 0), 0);
 
-/** `Worked 6m · 41 tools · 8 notes`: each part only when known and not zero; a run the page starts inside says so. */
-export function runSummary(run: readonly ConversationItem[], before: ConversationItem | undefined, after: ConversationItem | undefined, partial: boolean): string[] {
+/** One part of a run's line; `fault` takes the fault tone. */
+export interface SummaryPart { text: string; fault?: true }
+/**
+ * `Worked 6m · 41 tools · 8 notes`: each part only when known and not zero; a run the page starts inside says so. Calls
+ * recorded as failed take the notes' place once the run ended, so a closed line never hides one.
+ */
+export function runSummary(run: readonly ConversationItem[], before: ConversationItem | undefined, after: ConversationItem | undefined, partial: boolean, live = false): SummaryPart[] {
   const start = run[0]!.at ?? (before?.role === "user" ? before.at : undefined);
   const end = after?.role === "assistant" ? after.at : run.at(-1)!.at;
   const tools = toolCount(run);
-  const notes = run.filter((item) => item.text.trim()).length;
+  const failed = live ? 0 : run.reduce((sum, item) => sum + (item.tools?.filter((tool) => tool.failed).length ?? 0), 0);
+  const notes = failed ? 0 : run.filter((item) => item.text.trim()).length;
   const more = partial ? "+" : "";
-  return [
+  const parts = [
     partial ? "Worked …" : start !== undefined && end !== undefined ? `Worked ${workedLabel(end - start)}` : "Worked",
     tools && `${tools}${more} ${tools === 1 && !more ? "tool" : "tools"}`,
     notes && `${notes}${more} ${notes === 1 && !more ? "note" : "notes"}`,
     partial && "earlier steps above",
-  ].filter((part): part is string => Boolean(part));
+  ].filter((part): part is string => Boolean(part)).map((text): SummaryPart => ({ text }));
+  if (failed) parts.splice(2, 0, { text: `${failed}${more} failed`, fault: true });
+  return parts;
+}
+
+/** A hunk's `@@` line in words: the lines it covers in the new file, or in the old one when all of them are gone, and Git's context. */
+export function hunkLabel(line: string): { lines: string; context: string } | undefined {
+  const [, from, before = "1", to, after = "1", context = ""] = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@ ?(.*)$/u.exec(line) ?? [];
+  if (from === undefined) return undefined;
+  const [start, count] = Number(after) ? [Number(to), Number(after)] : [Number(from), Number(before)];
+  return { lines: count > 1 ? `Lines ${start}–${start + count - 1}` : `Line ${start}`, context };
 }
 
 export type RunLine = { key: string } & ({ note: ConversationItem } | { tool: ToolLine } | { more: number });
@@ -137,4 +153,15 @@ export function callParts(line: ToolLine, detail: ToolDetail, live: boolean): { 
   if (detail.pending) notes.push(live ? "Still running. Its result shows here when it ends." : "No result was recorded.");
   else if (!answered && !notes.length) notes.push("No output");
   return { ...(path ? { path } : {}), sections, notes };
+}
+
+/**
+ * How many files changed besides the one a review shows, from the session's list. Undefined when a repository could not
+ * be read, or when the patch is empty and so names no file. A patch names its file by the list's own path.
+ */
+export function otherChanges(repos: readonly { files: readonly { path: string }[]; more: number; error?: string }[], patch: string): number | undefined {
+  const shown = /^\+\+\+ b\/(.*)$/mu.exec(patch)?.[1];
+  if (shown === undefined || repos.some((repo) => repo.error)) return undefined;
+  const total = repos.reduce((sum, repo) => sum + repo.files.length + repo.more, 0);
+  return total - (repos.some((repo) => repo.files.some((file) => file.path === shown)) ? 1 : 0);
 }

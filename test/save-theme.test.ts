@@ -101,8 +101,10 @@ test("a failed Pi write leaves Hub's setting alone", async () => {
 test("a second save waits until the first is done", async () => {
   const p = await profile({ theme: "dark" });
   try {
-    const first = deferred();
-    const holding = withFileLock(themeCommandPath(p.env), () => first.promise);
+    const first = deferred(), held = deferred();
+    const holding = withFileLock(themeCommandPath(p.env), () => { held.resolve(); return first.promise; });
+    // Callers that start together race for the lock: the second starts only once the first has it.
+    await held.promise;
     const second = p.save("custom", true);
     await new Promise((done) => setTimeout(done, 80));
     assert.equal(await readGlobalPiThemeSetting(p.env), "dark", "nothing is written while another save runs");

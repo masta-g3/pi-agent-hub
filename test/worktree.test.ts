@@ -380,3 +380,11 @@ function worktreeSession(created: Awaited<ReturnType<typeof createOwnedWorktrees
     worktreeOwnedByHub: true,
   };
 }
+
+test("a branch shorthand is refused, and the branch it stands for survives", async () => {
+  const { repo, env } = await tempRepo();
+  await git(repo, ["checkout", "-qb", "feature"]);
+  await git(repo, ["checkout", "-q", "main"]);
+  for (const branch of ["@{-1}", " @{-1} "]) await assert.rejects(createOwnedWorktrees({ cwds: [repo], sessionId: "s1", branch, env }), /Not a new branch name: @\{-1\}/);
+  assert.match(await git(repo, ["branch"]), /feature/);
+});

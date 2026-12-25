@@ -7,7 +7,8 @@ type Block = { type: string; level?: number; lang?: string; text?: string; order
 // The page ships as plain browser modules, so the test loads the same file the phone does.
 type Node = string | { tag: string; class?: string; children: Node[] };
 type Build = (tag: string, props: { class?: string }, ...children: unknown[]) => Node;
-const { parseMarkdown, diffNodes, renderMarkdown } = await import(new URL("../../web/markdown.js", import.meta.url).href) as {
+const { closeOpenMarks, parseMarkdown, diffNodes, renderMarkdown } = await import(new URL("../../web/markdown.js", import.meta.url).href) as {
+  closeOpenMarks(text: string): string;
   parseMarkdown(text: string): Block[]; diffNodes(text: string, h: Build, hunk?: boolean): Node[]; renderMarkdown(text: string, h: Build): Node[];
 };
 const build: Build = (tag, props, ...children) => ({ tag, ...(props?.class ? { class: props.class } : {}), children: children.flat(Infinity).filter(Boolean) as Node[] });
@@ -238,4 +239,16 @@ test("only a diff or patch code block gets diff colours", () => {
   assert.deepEqual(classes("```diff\n-a\n+b\n```"), ["diff-del", "diff-add"]);
   assert.deepEqual(classes("```patch\n+b\n```"), ["diff-add"]);
   assert.deepEqual(classes("```yaml\n- a\n+ b\n```"), []);
+});
+
+test("text being written closes the emphasis its last line leaves open, and holds back marks at its end", () => {
+  assert.equal(closeOpenMarks("Done.\n**First step: the"), "Done.\n**First step: the**");
+  assert.equal(closeOpenMarks("**a *b"), "**a *b***");
+  assert.equal(closeOpenMarks("**First** and **"), "**First** and ");
+  assert.equal(closeOpenMarks("**First step*"), "**First step**");
+  assert.equal(closeOpenMarks("2 * 3 = 6 and snake_case"), "2 * 3 = 6 and snake_case");
+  assert.equal(closeOpenMarks("* "), "* ");
+  // Code and table rows stay as they are: in a list, a quote, a longer fence, or code not closed yet.
+  for (const text of ["```js\nconst a = b **", "1. Run:\n\n    ```sh\n    git add *.ts and", "> ```sh\n> git add *.ts and", "````md\n```\nsome *text", "| **a | b", "Run `git add *.ts and"]) assert.equal(closeOpenMarks(text), text);
+  assert.equal(closeOpenMarks("```js\nx\n```\n**Then"), "```js\nx\n```\n**Then**");
 });
