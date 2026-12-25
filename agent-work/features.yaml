@@ -1948,7 +1948,7 @@
   created_at: '2026-11-28'
   discovered_from: web-012
 - id: web-016
-  status: pending
+  status: superseded
   title: Finished receipts
   subtitle: Show when reload or compact finishes
   description: After Reload or Compact the web app shows that the operation finished,
@@ -1956,6 +1956,8 @@
   priority: 3
   created_at: '2026-11-28'
   discovered_from: web-012
+  references:
+  - agent-work/history/20261224_web-next-007_session_feedback.md
 - id: web-017
   status: superseded
   title: Lighter phone dock
@@ -1966,7 +1968,7 @@
   created_at: '2026-11-28'
   discovered_from: web-012
 - id: web-018
-  status: pending
+  status: superseded
   title: Queue after Stop
   subtitle: Show messages returned by Stop
   description: After Stop the web app shows that queued messages went back to Pi editor,
@@ -1974,6 +1976,8 @@
   priority: 3
   created_at: '2026-11-28'
   discovered_from: web-012
+  references:
+  - agent-work/history/20261224_web-next-007_session_feedback.md
 - id: web-019
   status: pending
   title: Tap across rebuild
@@ -2135,7 +2139,7 @@
   created_at: '2026-11-29'
   discovered_from: web-parity-001
 - id: web-022
-  status: pending
+  status: superseded
   title: Answer form focus
   subtitle: Advance focus after option click
   description: In the chat answer form a Space or click on an option moves focus to
@@ -2143,6 +2147,8 @@
   priority: 3
   created_at: '2026-11-29'
   discovered_from: web-parity-001
+  references:
+  - agent-work/history/20261224_web-next-001_clear_actions.md
 - id: web-023
   status: pending
   title: Unfolded SUB line
@@ -2189,7 +2195,7 @@
   priority: 2
   created_at: '2026-11-29'
 - id: web-026
-  status: pending
+  status: superseded
   title: Context after compact
   subtitle: Show context use after compaction
   description: Context percent disappears from the dashboard card and the web readout
@@ -2197,8 +2203,10 @@
     (web-parity-007 finding L12).
   priority: 3
   created_at: '2026-11-29'
+  references:
+  - agent-work/history/20261224_web-next-007_session_feedback.md
 - id: subagents-002
-  status: pending
+  status: superseded
   title: Read subagent answer
   subtitle: Dashboard shows a subagent conversation
   description: The dashboard cannot show a subagent answer, while the web reads it
@@ -2206,6 +2214,8 @@
     (web-parity-007 finding L14).
   priority: 3
   created_at: '2026-11-29'
+  references:
+  - agent-work/history/20261225_web-next-004_finished_helpers.md
 - id: web-027
   status: pending
   title: Summary list label
@@ -2626,7 +2636,7 @@
   plan_file: agent-work/history/20261207_orch-view-001_orchestrator_run_display.md
   completed_at: '2026-12-07'
 - id: changes-001
-  status: pending
+  status: superseded
   title: Changed files view
   subtitle: Changed files with read-only diff
   description: Show what a session changed (file list, line counts, read-only diff)
@@ -2636,6 +2646,7 @@
   created_at: '2026-12-07'
   references:
   - agent-work/web-ux-research/SYNTHESIS.md
+  - agent-work/history/20261224_web-next-006_changed_files.md
 - id: web-quiet-001
   status: done
   title: Quiet surface
@@ -3165,13 +3176,15 @@
   plan_file: agent-work/history/20261223_web-polish-003_commercial_gap_review.md
   completed_at: '2026-12-23'
 - id: web-038
-  status: pending
+  status: superseded
   title: Web theme picker
   subtitle: Preview and choose themes in browser
   description: Choose the Pi theme from the web app with a live preview; the choice
     saves to the same setting as the terminal picker, so both stay in sync.
   priority: 2
   created_at: '2026-12-22'
+  references:
+  - agent-work/history/20261225_web-next-008_theme_picker.md
 - id: web-polish-004
   status: done
   title: Live activity
@@ -3354,7 +3367,7 @@
   plan_file: agent-work/history/20261223_web-polish-015_merge_prompt_editing.md
   completed_at: '2026-12-23'
 - id: web-nav-001
-  status: pending
+  status: superseded
   title: Back loading race
   subtitle: Survive snapshots while Back loads chat
   description: A fleet snapshot that lands just as Back leaves Usage for a conversation
@@ -3362,6 +3375,8 @@
   priority: 3
   created_at: '2026-12-23'
   discovered_from: branching-002
+  references:
+  - agent-work/history/20261224_web-next-007_session_feedback.md
 - id: test-isolation-004
   status: pending
   title: Theme check timing
