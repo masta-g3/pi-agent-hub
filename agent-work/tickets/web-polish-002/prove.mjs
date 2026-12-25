@@ -147,13 +147,13 @@ async function round2(seed, world, files) {
   sim = seed(32);
   sim.send('guide','How does a customer send something back?','send');
   sim.tick(6000);
-  const early = sim.writing('guide');
+  const early = world().writing.get('guide');
   sim.tick(6000);
-  const later = sim.writing('guide');
+  const later = world().writing.get('guide');
   assert.ok(later.content[0].text.startsWith(early.content[0].text) && later.content[0].text.length > early.content[0].text.length);
   assert.equal(later.timestamp,early.timestamp);
   sim.tick(9000);
-  assert.equal(sim.writing('guide'),undefined);
+  assert.equal(world().writing.get('guide'),undefined);
   const guide = world().branches.get('guide').at(-1).message;
   assert.equal(guide.timestamp,early.timestamp);
   assert.match(guide.content[0].text,/First step[^]*Last step/);

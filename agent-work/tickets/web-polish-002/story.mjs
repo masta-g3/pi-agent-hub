@@ -118,8 +118,9 @@ export function story(f, goal, theme) {
   }
   if (goal > 24) shopFleet(f,f.files,{model,message,settled});
   const runs = new Map(), activeCalls = new Map();
-  // A compaction or reload under way; the text so far of an answer; and what the last halt left in Pi's editor.
-  const pauses = new Map(), writing = new Map(), returned = new Map(), taken = new Map();
+  // A compaction or reload under way, and what the last halt left in Pi's editor.
+  const {writing} = w;
+  const pauses = new Map(), returned = new Map(), taken = new Map();
   const completed = id => [ ...(activeCalls.get(id) ?? []).toReversed(), ...(row(id).activity?.recent ?? []) ].slice(0,6);
   let clock = 0, serial = 0;
   const events = [];
@@ -215,7 +216,6 @@ export function story(f, goal, theme) {
   return {
     events,tick,
     state:() => ({goal,clock, rows:w.sessions.map(({id,status,title,bucket,model,activity,dismissedRequestId}) => [id,status,title,bucket,model?.id,activity?.calls,dismissedRequestId]), pending:[...w.pending.keys()], busy:[...w.busy], opens:w.opens, calls:w.calls, theme:w.saved?.setting}),
-    writing:id => writing.get(id),
     touch(id) { change(() => patch(id,markInteracted(row(id)))); },
     send(id,text,delivery,images) {
       const run = runs.get(id);

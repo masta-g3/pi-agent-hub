@@ -155,12 +155,12 @@ export function shopFleet(f, files, {model,message,settled}) {
     row('fees','Refund fees',14), row('address','Address checks',18), row('receipts','Receipt emails',22),
     row('guide','Returns guide',35), row('ledger','Ledger import',41,{contextUsage:{tokens:152000,window:200000}}), row('poster','Shop poster',55),
     // Finished helpers, as Hub keeps them in memory after their producer closed them (web-next-004).
-    session('critic',{kind:'subagent',parentId:'address',agentName:'critic-postcodes',agentType:'code-critic',status:'stopped',cwd:'/src/shop',model,createdAt:2,
+    session('critic',{kind:'subagent',parentId:'address',group:'shop',agentName:'critic-postcodes',agentType:'code-critic',status:'stopped',cwd:'/src/shop',model,createdAt:2,
       piSessionId:undefined,interaction:undefined,taskPreview:'Review the new postcode rules and report only problems that would refuse a real customer.',
       task:'Review the new postcode rules and report only problems that would refuse a real customer.\n\nTry real addresses from Germany, Norway and Ireland. Name the file and line of each problem, and say whether you would ship the change.',
       activity:{recent:[{tool:'bash',detail:'node scripts/try-addresses.mjs IE',at:ago(21)},{tool:'read',detail:'src/address/postcode.js',at:ago(23)}]},
       spend:{cost:0.38,tokens:52000},lastRun:{since:ago(25),until:ago(20)},ended:{how:'finished',at:ago(20)},lastActivityAt:ago(20),resultPath:files.answer}),
-    session('scout',{kind:'subagent',parentId:'address',agentName:'scout-forms',agentType:'scout',status:'stopped',cwd:'/src/shop',model,createdAt:1,
+    session('scout',{kind:'subagent',parentId:'address',group:'shop',agentName:'scout-forms',agentType:'scout',status:'stopped',cwd:'/src/shop',model,createdAt:1,
       piSessionId:undefined,interaction:undefined,taskPreview:'List every form that asks for an address.',task:'List every form that asks for an address.',
       spend:{cost:0.06,tokens:9000},lastRun:{since:ago(31),until:ago(30)},ended:{how:'stopped',at:ago(30)},lastActivityAt:ago(30)}),
   ];
