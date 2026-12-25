@@ -15,6 +15,28 @@ A stopped helper shows "Conversation not available", although its answer is on d
 - No result file, an empty one, or one that cannot be read: "No answer was saved", without an error.
 - In the helper lists of both surfaces, a finished helper with an answer opens like a running one.
 
+**A fuller helper page (maintainer, 2026-12-24: "right now it's limited").** Today a helper's page shows its name, a goal cut to a short preview, and the conversation. The page and its summary show, each only when known:
+
+```text
+code-critic · of Checkout flow                      Finished · 4m
+Task     Review the address validation diff and report
+         only high-impact problems.                  Show all
+Agent    code-critic · opus5.6 high · ctx 23%
+Work     EX 2/3 · 14 tools · 6 files read
+Now      read src/checkout/address.ts          (while it runs)
+Recent   the last finished calls
+Cost     $0.42 · 61k tokens
+Where    pi-agent-hub · web-next-003
+Helpers  its own helpers, if any
+```
+
+- The full task is its first prompt, read from the helper's live conversation or, when it has ended, from what Hub kept in memory; the heartbeat's preview is the fallback. Show at most four lines, then `Show all`.
+- Time running or how long it took, how it ended (finished, failed with its reason, stopped), and when.
+- Next and previous helper of the same parent, without going back to the list.
+- The helper lists on both surfaces show for each helper: state, task start, time, and its last step or tool.
+- The terminal's helper card shows the same facts in its own field order, within its rows.
+- Usage numbers only when the producer's heartbeat carries them; Hub counts nothing itself and stores nothing.
+
 ## Corrections from the plan review
 
 These win over the rest of the plan. Each one needs a test.
@@ -46,6 +68,7 @@ These win over the rest of the plan. Each one needs a test.
 ### Phase 2: Surfaces
 - [ ] Add failing checks for a finished helper on the web and in the terminal.
 - [ ] Show the final answer on the web screen.
+- [ ] Build the fuller helper page, the helper lists and the terminal card.
 - [ ] Let `c` open a helper's conversation or answer in the terminal, and show SAID on its card.
 
 ### Phase 3: Finish
@@ -55,6 +78,7 @@ These win over the rest of the plan. Each one needs a test.
 
 ## Acceptance Criteria
 
+- [ ] A helper's page answers at a glance: what it was asked, by whom, with which model, what it does or did, how long, at what cost, and its result, on both surfaces.
 - [ ] A finished helper's answer is readable on the web and in the terminal; a running helper's conversation is too.
 - [ ] Hub reads no other file than that helper's own result file, and nothing of it is stored.
 - [ ] A helper without a saved answer says so plainly.

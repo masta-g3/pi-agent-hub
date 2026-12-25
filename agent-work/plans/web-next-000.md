@@ -13,7 +13,9 @@
 
 - Build A to G of the gap review. Hold H (starting points for new sessions).
 - Also: a double-click on a session in the desktop list opens its conversation. New session offers the saved groups (favorites). Command+Enter sends from a preview. Better questions and answers in the chat. The last prompt where it is still missing. **Conversation** is more prominent on the overview, because people enter sessions often.
-- New session may start only in folders Hub knows: recent repositories, current sessions and favorites. No typed or browsed folder on the web.
+- New session starts in recent repositories, current sessions, favorites, or any folder on the Mac chosen in a folder browser. This replaces the maintainer's first answer (known folders only); he needs it often.
+- A helper's page shows more: full task, model, time, work, cost and result.
+- The opened work of a turn shows notes and tool calls well, with every detail on demand. The conversation stays the focus.
 - Include the pending tickets that touch these screens, the changed files view and the web theme picker.
 - When all is tested: install it, keep the PR open.
 - OpenAI models are not available: every worker, reviewer and tester is Claude Opus 5.6, thinking high.
@@ -28,6 +30,9 @@
 
 - Finished helpers stay listed in memory only, at most 20 per parent, until the parent or Hub goes away. Keeping them over a restart would need a new store.
 - Order: 001, 002 and 003 first. Then 006, 007 and 008, and 004 after 003. 005 last.
+
+- Work details reverses the rule that Hub never sends tool output: one call at a time, only when opened, size-capped, page memory only.
+- Added on 2026-12-24 while building: 009 after 003; 005 stays last, after 009 too.
 
 ## Rules for every ticket
 
@@ -47,8 +52,9 @@
 - `web-next-006` Changed files: works when changed files and coloured diffs show on both surfaces. D. Closes changes-001.
 - `web-next-007` Session feedback: works when the card shows the last prompt, and Compact and Stop say what happened. Closes web-016, web-018, web-026, web-nav-001.
 - `web-next-008` Web theme picker: works when a theme chosen on the web is the theme everywhere. Closes web-038.
+- `web-next-009` Work details: works when an opened turn reads as a timeline and each call opens to its command and output. Blocked by 003.
 
 ## Out of scope
 
-- H, a changed Back order between sessions, syntax colours, a typed folder on the web.
+- H, a changed Back order between sessions, syntax colours.
 - Push, merge or release of `main`.
