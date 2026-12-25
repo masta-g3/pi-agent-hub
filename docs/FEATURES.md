@@ -139,8 +139,18 @@ The chart shows the Breakdown row selected with `↑`/`↓` as a solid accent fi
 
 Press `V` when a ready handoff offers evidence. Selection alone does not read files or visit sites. Inspection leaves the request pending. `Esc` returns from the panel.
 
-- **Review diff** compares the file currently on disk in the session's primary working directory with Git `HEAD`. It shows the net changes by anyone, not a separate copy of the staged version. Scroll with `PgUp` / `PgDn`. Only tracked, regular text files qualify. Hub excludes symlinks, untracked files and paths outside the repository. Each input is limited to 1 MiB and the patch to 256 KiB. Review cannot stage or edit anything.
+- **Review diff** compares the file currently on disk in the session's primary working directory with Git `HEAD`. It shows the net changes by anyone, not a separate copy of the staged version. Added and removed lines take the Pi theme's diff colors and keep their `+` and `-`. Scroll with `PgUp` / `PgDn`. Only tracked, regular text files qualify. Hub excludes symlinks, untracked files and paths outside the repository. Each input is limited to 1 MiB and the patch to 256 KiB. Review cannot stage or edit anything.
 - **Open site** uses the displayed HTTP or HTTPS address. If the address did not fit, `V` first shows it; press `V` again to launch. Over SSH, [enable terminal links](CONFIG.md#open-handoff-sites-over-ssh) to open it on your own computer instead.
+
+## Changed files
+
+Choose **Changed files** in `:` to list what changed in the selected session's repositories, with added and removed line counts. It has no key of its own and also works on a stopped session. `↑↓` / `j` / `k` choose a file, `Enter` opens its diff, `Esc` returns to the list, and `r` reads again; nothing refreshes by itself.
+
+- A session in a Hub worktree lists its whole branch since it left the base branch, commits included, and says `since main`. Any other session lists what is `not committed`, staged or not, including untracked files. Ignored files never show.
+- Each of the session's repositories has its own section. The list covers the whole repository, so changes that you or another session made there are in it too.
+- A letter names the change: `M` modified, `A` added, `D` deleted, `R` renamed, `T` type changed, `U` in conflict. The first 200 files show, then a count of the rest.
+- Binary files, files over 1 MiB, symbolic links and submodules show only a name, and a diff over 256 KiB does not open. Files that hold secrets by convention, such as `.env` and private keys, are listed but their content is never read out. A renamed one stays hidden while `git status` shows the rename, or while its content equals the version in the base, the last commit or the index. Otherwise Hub knows secrets by name only. So a secret shows if it sits in any other file, was moved and also edited where `git status` shows no rename, was renamed in an earlier commit of the branch, or is stored encrypted through a Git filter and then moved.
+- Hub only reads. It runs no filter, hook or other program that the repository configures. A repository whose Git folder belongs to or borrows from another one is refused, such as a `git clone --shared` or `--separate-git-dir`; linked worktrees and submodules work.
 
 ## Conversation
 

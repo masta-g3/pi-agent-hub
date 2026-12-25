@@ -173,8 +173,9 @@ export interface BoardHiddenCounts {
 }
 
 export interface RenderCardPanel {
-  kind?: "answer" | "reply" | "diff" | "site";
-  body: (string | { value: string; cursor: number } | { siteLink: string })[];
+  kind?: "answer" | "reply" | "diff" | "site" | "files";
+  /** A `path` row stays one line: its start gives way, so the file name and the tail always show. */
+  body: (string | { value: string; cursor: number } | { siteLink: string } | { lead: string; path: string; tail: string })[];
   /** Body-row continuation indentation, applied by the shared panel wrapper. */
   hangingIndents?: number[];
   /** Body rows cut to the panel width instead of wrapping, such as one-line skill completions. */

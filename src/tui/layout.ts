@@ -495,7 +495,7 @@ function selectedCard(model: RenderModel, width: number, styles: LayoutStyles, r
 
   // The card is a panel: its fields scroll between the identity rows and the keys. An open Answer or Reply
   // panel follows the fields, which give way from their end when the pane is short.
-  const context = panel?.kind === "diff" || panel?.kind === "site" ? [] : [...body, ...details];
+  const context = panel?.kind === "diff" || panel?.kind === "site" || panel?.kind === "files" ? [] : [...body, ...details];
   if (panel && context.length && model.height) {
     const own = renderFocusedPanel("", panel, width, undefined, plated, indent).lines.length;
     context.length = Math.min(context.length, Math.max(0, model.height - 3 - own - (head.metadata ? 1 : 0)));
@@ -611,6 +611,8 @@ interface LayoutStyles {
   /** Bold primary text; the only emphasis that does not borrow a semantic color. */
   strong(text: string): string;
   warning(text: string): string;
+  diffAdded(text: string): string;
+  diffRemoved(text: string): string;
   selected(text: string): string;
   /** Live work: running glyphs and running-subagent counts, which keep `success` in the panel palette. */
   live(text: string): string;
@@ -659,6 +661,8 @@ function createStyles(theme: SessionsTheme, live: string | number = theme.succes
     text: (text) => styleToken(theme, "text", text, plain),
     strong: (text) => text ? `\u001b[1m${styleToken(theme, "text", text, plain)}\u001b[22m` : text,
     warning: (text) => styleToken(theme, "warning", text, plain),
+    diffAdded: (text) => styleToken(theme, "toolDiffAdded", text, plain),
+    diffRemoved: (text) => styleToken(theme, "toolDiffRemoved", text, plain),
     selected: (text) => styleBgToken(theme, "selectedBg", text, plain),
     band: (text) => styleBg(surfaces.bandBg, text, plain),
     keycap: (key) => {
@@ -675,7 +679,7 @@ function createStyles(theme: SessionsTheme, live: string | number = theme.succes
 }
 
 function plainStyles(panel = false): LayoutStyles {
-  return createStyles({ ...darkTheme, accent: "", border: "", dim: "", error: "", muted: "", success: "", warning: "", selectedBg: "", statusLineBg: "" }, "", panel);
+  return createStyles({ ...darkTheme, accent: "", border: "", dim: "", error: "", muted: "", success: "", warning: "", selectedBg: "", statusLineBg: "", toolDiffAdded: "", toolDiffRemoved: "" }, "", panel);
 }
 
 function emptyLines(inner: number, styles: LayoutStyles): string[] {
@@ -1451,15 +1455,23 @@ interface WorkspaceBlock extends WorkspaceRendered {
 
 function renderFocusedPanel(title: string, panel: NonNullable<RenderWorkspace["panel"]>, width: number, maxRows: number | undefined, styles: LayoutStyles, indent = "", retained: string[] = []): { lines: string[]; panelViewport: PanelViewport; fallback: boolean } {
   const contentWidth = Math.max(1, width - indent.length);
+  // Before the first hunk, `---` and `+++` name the file; from there each sign is a removed or added line.
+  const firstHunk = panel.kind === "diff" ? panel.body.findIndex((line) => typeof line === "string" && line.startsWith("@@")) : -1;
   const body = panel.body.flatMap((line, index) => {
     if (typeof line !== "string") {
       if ("siteLink" in line) {
         return wrapTextWithAnsi(line.siteLink, contentWidth).map(part => indent + styles.accent(hyperlink(part, line.siteLink)));
       }
+      if ("path" in line) {
+        const path = truncateValue(line.path, contentWidth - displayWidth(line.lead) - (line.tail ? displayWidth(line.tail) + 2 : 0), "start");
+        const row = twoColumn(`${line.lead}${path}`, line.tail, contentWidth);
+        return [indent + (panel.focusRows?.includes(index) ? styles.option(pad(row, contentWidth)) : row)];
+      }
       return [indent + styles.accent(renderCursorValue(line.value, line.cursor, contentWidth, "start"))];
     }
     if (panel.kind === "diff") {
-      const tone = line.startsWith("@@") ? styles.strong : line.startsWith("+") ? styles.accent : line.startsWith("-") ? styles.muted : styles.text;
+      const tone = line.startsWith("@@") ? styles.strong : firstHunk < 0 || index < firstHunk ? styles.text
+        : line.startsWith("+") ? styles.diffAdded : line.startsWith("-") ? styles.diffRemoved : styles.text;
       return wrapTextWithAnsi(line, contentWidth).map(part => indent + tone(part));
     }
     if (panel.clipRows?.includes(index)) return [indent + truncate(line, contentWidth)];

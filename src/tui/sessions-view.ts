@@ -34,6 +34,7 @@ import { isUnread, visibleAttention } from "../core/unread.js";
 import { alwaysExpanded, buildDashboardProjection, COCKPIT_ROW_LABELS, buildRenderModel, needsYouOwners, type AttentionAnnouncement, type CockpitTier, type DashboardProjection, type FilterDisclosure, type RenderCardPanel } from "./render-model.js";
 import { meterGlyph, MIN_LAYOUT_WIDTH, NARROW_LAYOUT_MAX_WIDTH, pad, renderSessions, truncate, wrapWords, type PanelViewport, type SessionListTarget, type SessionsLayout } from "./layout.js";
 import { isMouseSequence, parseMouseEvent, type MouseEvent } from "./mouse.js";
+import { changesLoaded, createChangesPanel, handleChangesInput, renderChangesPanel, type ChangesPanel } from "./changes-panel.js";
 import { DOWN, PAGE_DOWN, PAGE_UP, UP, hitAt, type DialogHit } from "./dialog-mouse.js";
 import { noColor, quietTheme, stripAnsi, styleToken, type SessionsTheme } from "./theme.js";
 import type { PickerItem } from "./two-column-picker.js";
@@ -43,6 +44,10 @@ import { errorMessage } from "../core/atomic-json.js";
 import { isPromise, type CloseSidePaneResult, type DialogContext, type ResizeSidePaneResult, type SessionDialog, type SessionsViewActions, type SidePaneResult, type SidePaneViewState } from "./dialog.js";
 
 type EvidenceTarget = { managedId: string; evidenceToken: string };
+type ChangesTarget = { managedId: string; changes: ChangesPanel };
+/** What a card panel is bound to; the last two only read and need no bridge. */
+type PanelTarget = InteractionTarget | EvidenceTarget | ChangesTarget;
+const readsOnly = (target: PanelTarget): target is EvidenceTarget | ChangesTarget => "evidenceToken" in target || "changes" in target;
 
 /** List rows that fold: the archive disclosure, tier sections and repo headers. */
 type ListHeader = Extract<SessionListTarget, { kind: "archive-disclosure" | "section-header" | "repo-header" }>;
@@ -124,7 +129,7 @@ export class SessionsView implements Component {
   private messageForks = new Map<string, MessageForkDraft>();
   private deliveryResults = new Map<string, { target: InteractionTarget; state: "submitting" | "accepted" | "rejected" | "unknown"; text: string; status: RuntimeSession["status"]; emphasis?: boolean; settle?: ReturnType<typeof setTimeout> }>();
   private shownEvidence?: { token: string; destinationVisible: boolean };
-  private cardPanel: { target: InteractionTarget | EvidenceTarget; panel: RenderCardPanel; handleInput: (data: string) => void } | undefined;
+  private cardPanel: { target: PanelTarget; panel: RenderCardPanel; handleInput: (data: string) => void } | undefined;
   private panelViewport: PanelViewport = { pageSize: 1, maxOffset: 0 };
   private conversationOpen = false;
   private conversationGeneration = 0;
@@ -226,10 +231,10 @@ export class SessionsView implements Component {
   }
 
   /** Writers require a bridge; read-only evidence follows the exact visible handoff instead. */
-  setCardPanel(target: InteractionTarget | EvidenceTarget, panel: RenderCardPanel, handleInput: (data: string) => void): void {
+  setCardPanel(target: PanelTarget, panel: RenderCardPanel, handleInput: (data: string) => void): void {
     this.replyEditor = undefined;
     this.cardPanel = { target, panel, handleInput };
-    if (!("evidenceToken" in target)) this.workspaceSessionId = target.managedId;
+    if (!readsOnly(target)) this.workspaceSessionId = target.managedId;
     this.panelViewport = { pageSize: 1, maxOffset: 0 };
     this.actions.requestRender?.();
   }
@@ -391,13 +396,14 @@ export class SessionsView implements Component {
 
     const focused = this.cardPanel;
     this.reconcileCardPanel();
-    if (focused && "evidenceToken" in focused.target && !this.cardPanel) return;
+    if (focused && readsOnly(focused.target) && !this.cardPanel) return;
     if (this.cardPanel) {
       if (this.panelViewport.fallback && isEnterKey(data)) {
         this.executeDashboardCommand(`action:${this.cardPanel.target.managedId}:open`);
         return;
       }
-      if (matchesKey(data, Key.pageUp) || matchesKey(data, Key.pageDown)) {
+      const choosing = "changes" in this.cardPanel.target && !this.cardPanel.target.changes.file;
+      if (!choosing && (matchesKey(data, Key.pageUp) || matchesKey(data, Key.pageDown))) {
         const step = this.panelViewport.pageSize;
         this.cardPanel.panel.offset = Math.max(0, Math.min(this.panelViewport.maxOffset, this.cardPanel.panel.offset + (matchesKey(data, Key.pageUp) ? -step : step)));
       } else this.cardPanel.handleInput(data);
@@ -621,6 +627,7 @@ export class SessionsView implements Component {
       panel.offset = this.cardPanel.panel.offset;
       this.cardPanel.panel = panel;
     }
+    if (this.cardPanel && "changes" in this.cardPanel.target) this.cardPanel.panel = renderChangesPanel(this.cardPanel.target.changes, this.cardPanel.panel.offset, this.theme);
     const panelHeight = this.conversationOpen ? Math.max(0, Math.min(Math.ceil((height || 24) * 0.65), (height || 24) - 4)) : 0;
     const fleetHeight = this.conversationOpen ? Math.max(4, (height || 24) - panelHeight) : height;
     const model = buildRenderModel({
@@ -1184,6 +1191,7 @@ export class SessionsView implements Component {
       answerQuestion: Boolean(this.actions.submitAnswer),
       evidence: Boolean(selectedVisible && this.selectedSessionTarget === selectedVisible.id &&
         (handoffEvidence(selectedVisible)?.kind === "site" ? this.actions.openHandoffSite : this.actions.readHandoffDiff)),
+      changedFiles: Boolean(this.actions.changedFiles),
       copyPath: Boolean(this.actions.copy),
       skills: Boolean(this.actions.skills),
       mcp: Boolean(this.actions.mcpServers),
@@ -1407,6 +1415,7 @@ export class SessionsView implements Component {
         case "dismiss-result": this.deliveryResults.delete(command.targetSessionId); return;
         case "answer": this.openQuestion(); return;
         case "evidence": void this.inspectHandoff(command, command.id.slice(`action:${command.targetSessionId}:evidence:`.length)); return;
+        case "changes": void this.openChanges(command.targetSessionId); return;
         case "copy-path": this.copyHandoffPath(command.targetSessionId); return;
         case "stop-turn": this.writeBound(command, "Stop requested", target => this.actions.stopTurn!(target)); return;
         case "compact": this.writeBound(command, "Compact", target => this.actions.sendMessage!(target, "/compact", "send")); return;
@@ -1573,6 +1582,44 @@ export class SessionsView implements Component {
     this.actions.requestRender?.();
   }
 
+  /** The changed files of the selected session in the Review diff reader. Each read is asked for by a key. */
+  private async openChanges(sessionId: string): Promise<void> {
+    if (this.selectedInteractionSession()?.id !== sessionId) { this.message = "select a visible session first"; return; }
+    if (this.conversationOpen) this.closeConversation();
+    const changes = createChangesPanel();
+    const { list, read } = this.actions.changedFiles!;
+    const current = () => { this.reconcileCardPanel(); return this.cardPanel !== undefined && "changes" in this.cardPanel.target && this.cardPanel.target.changes === changes; };
+    const session = () => this.controller.snapshot().sessions.find((row) => row.id === sessionId)!;
+    let reading = false;
+    const load = async () => {
+      if (reading) return;
+      reading = true;
+      changes.error = undefined;
+      changes.repos = undefined;
+      try { changesLoaded(changes, await list(session())); }
+      catch (error) { changes.error = plainTerminalText(errorMessage(error)); }
+      reading = false;
+      if (current()) this.actions.requestRender?.();
+    };
+    this.setCardPanel({ managedId: sessionId, changes }, renderChangesPanel(changes, 0, this.theme), (data) => {
+      const { panel } = this.cardPanel!;
+      const asked = handleChangesInput(changes, panel, this.panelViewport, data);
+      if (asked === "close") { this.clearCardPanel(); return; }
+      if (asked === "refresh") void load();
+      if (asked === "open") {
+        const of = changes.repos!.flatMap((repo) => repo.files).find((file) => file.token === changes.token)!;
+        const file: NonNullable<ChangesPanel["file"]> = { of, ...(of.note ? { error: of.note } : {}) };
+        changes.listOffset = panel.offset;
+        panel.offset = 0;
+        changes.file = file;
+        if (!of.note) void read(session(), of.token).then((diff) => { file.diff = diff; }, (error) => { file.error = plainTerminalText(errorMessage(error)); })
+          .then(() => { if (current()) this.actions.requestRender?.(); });
+      }
+      this.actions.requestRender?.();
+    });
+    await load();
+  }
+
   private reconcileCardPanel(): void {
     const sessions = this.controller.snapshot().sessions;
     for (const [id, draft] of this.replyDrafts) {
@@ -1586,8 +1633,8 @@ export class SessionsView implements Component {
     if (!this.cardPanel) return;
     const target = this.cardPanel.target;
     const selected = this.selectedInteractionSession();
-    const matches = "evidenceToken" in target
-      ? selected && selected.id === target.managedId && handoffEvidence(selected)?.token === target.evidenceToken
+    const matches = "changes" in target ? selected?.id === target.managedId
+      : "evidenceToken" in target ? selected && selected.id === target.managedId && handoffEvidence(selected)?.token === target.evidenceToken
       : sameInteractionTarget(target, selected && this.actions.interactionTarget?.(selected));
     if (!matches) {
       if (this.cardPanel.handleInput === this.questionPanelInput) this.inlineQuestion = undefined;
@@ -2496,7 +2543,7 @@ export class SessionsView implements Component {
     if ((next.kind === "session" || next.kind === "session-continuation") && !this.controller.selectSession(next.id)) return false;
     const target = listTargetValue(next);
     if (this.flash?.refusal && target !== previous) this.clearFlash();
-    if (target !== previous && this.cardPanel && "evidenceToken" in this.cardPanel.target) this.clearCardPanel();
+    if (target !== previous && this.cardPanel && readsOnly(this.cardPanel.target)) this.clearCardPanel();
     this.initialSelectionPending = false;
     this.releaseCueSelected = next.kind === "release-cue";
     this.selectedHeader = isListHeader(next) ? next : undefined;

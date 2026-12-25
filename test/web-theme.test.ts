@@ -15,7 +15,7 @@ const contrast = (a: string, b: string) => { const [hi, lo] = [lum(a), lum(b)].s
 function assertReadable(palette: WebPalette, name: string): void {
   const t = palette.tokens;
   for (const surface of ["--page", "--band", "--plate"]) {
-    for (const ink of ["--text", "--muted", "--accent", "--success", "--warning", "--error"]) {
+    for (const ink of ["--text", "--muted", "--accent", "--success", "--warning", "--error", "--diff-add", "--diff-del"]) {
       assert.ok(contrast(t[ink]!, t[surface]!) >= 4.5, `${name}: ${ink} on ${surface} is ${contrast(t[ink]!, t[surface]!).toFixed(2)}`);
     }
   }
@@ -97,6 +97,16 @@ test("surfaces that do not separate and a weak state colour are adjusted", () =>
   assert.notEqual(palette.tokens["--error"], "#8a4a44");
   assert.equal(palette.tokens["--success"], flat.vars.green.toLowerCase(), "the already readable green stays unchanged");
   assertReadable(palette, "flat");
+});
+
+test("the diff colours are the theme's own, made readable; an unset one takes the state colour", () => {
+  const themed = webTheme({ ...CITRUS_DARK, colors: { ...CITRUS_DARK.colors, toolDiffAdded: "#66ddaa", toolDiffRemoved: "#663333" } })!;
+  assert.equal(themed.tokens["--diff-add"], "#66ddaa");
+  assert.notEqual(themed.tokens["--diff-del"], "#663333");
+  assertReadable(themed, "own diff colours");
+  const unset = webTheme({ ...CITRUS_DARK, colors: { ...CITRUS_DARK.colors, toolDiffAdded: "" } })!;
+  assert.equal(unset.tokens["--diff-add"], unset.tokens["--success"]);
+  assert.equal(unset.tokens["--diff-del"], unset.tokens["--error"]);
 });
 
 test("a theme without an export block takes its surfaces from the user message background, as Pi's HTML export does", () => {

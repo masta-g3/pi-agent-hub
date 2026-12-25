@@ -433,6 +433,30 @@ function inlineNodes(inline, h) {
   });
 }
 
+/**
+ * A unified diff's text in spans of added and removed lines; the text itself is unchanged, signs included. File
+ * headers stay plain. `hunk`: the text is already the inside of a hunk, so a removed `-- x` line is never a header.
+ */
+export function diffNodes(text, h, hunk = false) {
+  const lines = text.split(/(?<=\n)/u);
+  const marked = !hunk && lines.some((line) => line.startsWith("@@"));
+  let inside = !marked;
+  const nodes = [];
+  let run = "", kind;
+  const flush = () => { if (run) nodes.push(kind ? h("span", { class: `diff-${kind}` }, run) : run); run = ""; };
+  lines.forEach((line, index) => {
+    if (marked && line.startsWith("diff ")) inside = false;
+    // `---` then `+++`, and before a hunk when the text has any: the names of the file.
+    const names = (at) => !hunk && lines[at]?.startsWith("--- ") && lines[at + 1]?.startsWith("+++ ") && (!marked || lines[at + 2]?.startsWith("@@"));
+    const next = !inside || names(index) || names(index - 1) ? undefined : line.startsWith("+") ? "add" : line.startsWith("-") ? "del" : undefined;
+    if (line.startsWith("@@")) inside = true;
+    if (next !== kind) { flush(); kind = next; }
+    run += line;
+  });
+  flush();
+  return nodes;
+}
+
 function blockNodes(blocks, h) {
   return blocks.map((block) => {
     if (block.type === "heading") return h(`h${block.level}`, {}, inlineNodes(block.inline, h));
@@ -443,7 +467,7 @@ function blockNodes(blocks, h) {
       // The language stays on the block, so a highlighter can be added without changing the parser.
       return h("div", { class: "md-code", "data-lang": block.lang || undefined },
         block.lang && h("div", { class: "md-lang" }, block.lang),
-        h("pre", {}, h("code", {}, block.text)));
+        h("pre", {}, h("code", {}, /^(?:diff|patch)$/iu.test(block.lang ?? "") ? diffNodes(block.text, h) : block.text)));
     }
     if (block.type === "list") {
       return h(block.ordered ? "ol" : "ul", { start: block.ordered && block.start !== 1 ? block.start : undefined }, block.items.map((item) => h("li", {},

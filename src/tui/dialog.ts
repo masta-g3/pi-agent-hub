@@ -98,6 +98,11 @@ export interface FollowPreferenceActions {
 export interface SessionsViewActions {
   interactionTarget?: (session: import("../core/types.js").RuntimeSession) => InteractionTarget | undefined;
   readHandoffDiff?: (session: import("../core/types.js").RuntimeSession, token: string) => Promise<string>;
+  /** Changed files of a session's own repositories, read from Git on request. */
+  changedFiles?: {
+    list(session: import("../core/types.js").RuntimeSession): Promise<import("../app/changed-files.js").ChangedRepo[]>;
+    read(session: import("../core/types.js").RuntimeSession, token: string): Promise<import("../app/changed-files.js").ChangedFileDiff>;
+  };
   openHandoffSite?: "link" | ((address: string) => Promise<void>);
   loadInteractionState?: (target: InteractionTarget) => Promise<SessionInteractionState>;
   /** With `since`, the answer may be unchanged instead of a page. */

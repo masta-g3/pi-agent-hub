@@ -8,6 +8,7 @@ import { ProcessTerminal, TuiMainScreen } from "@earendil-works/pi-tui";
 import { errorMessage, readJsonOr, writeJsonAtomic } from "../core/atomic-json.js";
 import { uiStatePath } from "../core/paths.js";
 import { loadRegistry } from "../core/registry.js";
+import { listChangedFiles, readChangedFile } from "./changed-files.js";
 import { readHandoffDiff } from "./handoff-diff.js";
 import { SessionsController } from "./controller.js";
 import { createRegistryMutator, startRefreshLoop, type RefreshLoopHandle } from "./refresh-loop.js";
@@ -605,6 +606,7 @@ export async function runTui(): Promise<void> {
   view = new SessionsView(controller, stop, {
     interactionTarget,
     readHandoffDiff,
+    changedFiles: { list: listChangedFiles, read: readChangedFile },
     openHandoffSite: siteLinks ? "link" : address => new Promise<void>((resolve, reject) => {
       const opener = process.platform === "darwin" ? "open" : "xdg-open";
       execFile(opener, [address], { timeout: 5000 }, error => error ? reject(error) : resolve());

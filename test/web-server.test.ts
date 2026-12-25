@@ -985,11 +985,42 @@ test("diff reads only the bound working file against HEAD, without a bridge, mut
   });
 });
 
+test("changes lists the session's own repositories and opens a file by its token only", async () => {
+  await withServer(async (h) => {
+    const cwd = h.staticDir;
+    const git = (...args: string[]) => execFileSync("git", args, { cwd, env: { PATH: process.env.PATH, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" } });
+    git("init", "-q");
+    await writeFile(join(cwd, "models.py"), "old\n");
+    git("add", ".");
+    git("-c", "user.name=Hub", "-c", "user.email=hub@example.test", "commit", "-qm", "baseline");
+    await writeFile(join(cwd, "models.py"), "new\n");
+    // A stopped session with no conversation: only its folder is needed.
+    h.sessions = [asking({ cwd, status: "stopped", interaction: undefined, piSessionId: undefined, context: undefined }), asking({ id: "kid", kind: "subagent", parentId: "ask", cwd })];
+    const path = "/api/sessions/ask/changes";
+    const listed = await h.post(path, {});
+    assert.equal(listed.status, 200);
+    assert.equal(listed.headers.get("cache-control"), "no-store");
+    const { repos } = await listed.json() as any;
+    assert.deepEqual(repos.map((repo: any) => repo.files.map((file: any) => [file.status, file.path, file.added, file.removed])), [[["M", "models.py", 1, 1]]]);
+    // The answer names no folder of this machine.
+    assert.doesNotMatch(JSON.stringify(repos), new RegExp(cwd));
+    const { token } = repos[0].files[0];
+    assert.match((await (await h.post(path, { token })).json() as any).patch, /-old\n\+new/u);
+    for (const [body, status] of [[{ token: "models.py" }, 409], [{ token: "../models.py" }, 409], [{ path: "models.py" }, 400], [{ token, path: "x" }, 400], [{ token: 1 }, 400], [{ token: "x".repeat(65) }, 400]] as const) {
+      assert.equal((await h.post(path, body)).status, status, JSON.stringify(body));
+    }
+    assert.equal((await h.post(path, {}, { Origin: "https://other.test" })).status, 403);
+    assert.equal((await fetch(h.base + path)).status, 404);
+    assert.equal((await h.post("/api/sessions/kid/changes", {})).status, 404);
+    assert.deepEqual(h.calls, []);
+  });
+});
+
 test("the commands route lists only the web's actions, in the table's order, with catalog labels", async () => {
   await withServer(async (h) => {
     h.state = IDLE;
     const { actions } = await actionsOf(h);
-    assert.deepEqual(actions.map((action) => action.name), ["send", "next-skill", "shortcut", "rename", "move-group", "restart", "fork", "fork-compact", "mark-read", "later", "wake", "archive", "backlog", "restore", "web:compact", "web:reload", "delete"]);
+    assert.deepEqual(actions.map((action) => action.name), ["send", "next-skill", "changes", "shortcut", "rename", "move-group", "restart", "fork", "fork-compact", "mark-read", "later", "wake", "archive", "backlog", "restore", "web:compact", "web:reload", "delete"]);
     const by = (name: string) => actions.find((action) => action.name === name);
     assert.deepEqual(by("send"), { name: "send", label: "Reply", hint: "send, steer now, or queue for later from this card", key: "p", enabled: true });
     assert.deepEqual(by("next-skill"), { name: "next-skill", label: "Next: /review", hint: by("next-skill").hint, key: ">", enabled: true, skill: "review" });
