@@ -3504,7 +3504,7 @@
   plan_file: agent-work/history/20261225_web-next-008_theme_picker.md
   completed_at: '2026-12-25'
 - id: web-next-009
-  status: pending
+  status: done
   title: Work details
   subtitle: Open tool calls and notes nicely
   description: The opened work of a turn reads as a timeline of notes and tool calls,
@@ -3515,4 +3515,5 @@
   - web-next-003
   references:
   - agent-work/plans/web-next-000.md
-  plan_file: agent-work/plans/web-next-009.md
+  plan_file: agent-work/history/20261225_web-next-009_work_details.md
+  completed_at: '2026-12-25'

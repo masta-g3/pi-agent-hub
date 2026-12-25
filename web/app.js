@@ -1,5 +1,5 @@
 // Web app for pi-agent-hub. Producer text only ever reaches the page through text nodes.
-import { acceptPage, clearTranscript, newTranscript, shownItems } from "/transcript.js";
+import { acceptPage, callParts, callResult, clearTranscript, newTranscript, runLines, runSummary, shownItems, sizeLabel, toolCount } from "/transcript.js";
 import { editRefusal, settleSent, storedEdit } from "/chat.js";
 import { editablePrompt, promptLabel, repeatsText, splitPrompt } from "/prompt.js";
 import { diffNodes, renderMarkdown } from "/markdown.js";
@@ -705,7 +705,7 @@ function applyDetail(id, data, preview = false) {
   // Leaving the screen drops the transcript, so only a restarted session can differ here.
   if (!state.chat || state.chat.piSessionId !== piSessionId) {
     if (state.edit && state.edit.key !== draftKey(data.session)) leaveEdit();
-    state.chat = { id, piSessionId, openNotes: new Set(), moreLines: new Map(), openFrom: new Map(), tiles: new Map(), opening: true, ...newTranscript() };
+    state.chat = { id, piSessionId, openNotes: new Set(), openTo: new Map(), openFrom: new Map(), openCalls: new Set(), calls: new Map(), blocks: new Map(), tiles: new Map(), opening: true, ...newTranscript() };
     state.sent = [];
   }
   if (!data.parent) noteReturned(data.session, data.interaction);
@@ -731,6 +731,9 @@ function applyDetail(id, data, preview = false) {
   // A jump and an Earlier read belong to the branch they were made on; a late answer is ignored by its token.
   if (branchId !== chat.branchId) {
     chat.hold = undefined;
+    // An opened call was read on the branch the session left.
+    chat.openCalls.clear();
+    chat.calls.clear();
     earlierToken += 1;
     state.earlier = false;
     if (state.readFail?.retry === retryEarlier) state.readFail = undefined;
@@ -2196,12 +2199,7 @@ function artifactPart(session, preview, handoff = false) {
 
 function evidence(id, artifact, proof, preview) {
   const face = h("span", { class: "path", title: artifact }, !preview && proof?.kind === "file" ? shortPath(artifact) : artifact);
-  const copy = navigator.clipboard && h("button", { class: "link-btn copy-key", type: "button", "aria-label": `Copy ${artifact}`, onclick: async (event) => {
-    const key = event.currentTarget;
-    await navigator.clipboard.writeText(artifact);
-    key.textContent = "Copied";
-    setTimeout(() => { key.textContent = "Copy"; }, 1500);
-  } }, "Copy");
+  const copy = copyKey(artifact, artifact);
   const row = h("div", { class: "ev" }, h("span", { class: "label" }, "Evidence"), h("span", { class: "ev-value" }, face, copy));
   if (!proof) return { row };
   const site = proof.kind === "site";
@@ -2631,9 +2629,10 @@ function keepDockFocus(event) {
 
 // ---- transcript ----
 
+const clockLabel = (at) => new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 function timeLabel(at) {
   const date = new Date(at);
-  const time = date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  const time = clockLabel(at);
   return date.toDateString() === new Date().toDateString() ? time : `${date.toLocaleDateString([], { month: "short", day: "numeric" })}, ${time}`;
 }
 
@@ -2668,7 +2667,6 @@ function exchangeBody({ questions, note, cancelled }) {
 
 const PICTURE_HEIGHT = 96;
 const PICTURE_READ_MS = 15_000;
-const sizeLabel = (bytes) => bytes < 1024 * 1024 ? `${Math.max(1, Math.round(bytes / 1024))} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 /** One at a time, so pictures never take the connections the conversation and a reply need. */
 let pictureQueue = Promise.resolve();
 const pictureWatch = new IntersectionObserver((entries) => {
@@ -2795,62 +2793,38 @@ function turn(item, time, replaced = false, forks = []) {
 /** Lines a turn line shows when opened before `N more ›`. */
 const TURN_LINES = 12;
 const plural = (count, word) => `${count} ${word}${count === 1 ? "" : "s"}`;
-/** Tool calls in a run: the lines the page holds and the calls the bridge only counted. Zero from a bridge without tool lines. */
-const toolCount = (run) => run.reduce((sum, item) => sum + (item.tools?.length ?? 0) + (item.moreTools ?? 0), 0);
-
-/** A run's notes and tool lines in time order. */
-function turnLines(run) {
-  const lines = [];
-  for (const item of run) {
-    if (item.text.trim()) lines.push({ note: item });
-    item.tools?.forEach((line, at) => lines.push({ tool: line, key: `${item.id}:${at}` }));
-    if (item.moreTools) lines.push({ more: item.moreTools, key: `${item.id}:more` });
-  }
-  return lines;
-}
-
-const lineKey = (line) => line.key ?? line.note.id;
 /** Where a list opened during its run starts, by the line it was opened at; undefined for one opened after the run. */
 function openStart(chat, run, lines) {
   const key = run.map((item) => chat.openFrom.get(item.id)).find((from) => from !== undefined);
-  return key === undefined ? undefined : Math.max(0, lines.findIndex((line) => lineKey(line) === key));
+  return key === undefined ? undefined : Math.max(0, lines.findIndex((line) => line.key === key));
 }
 
 /** Whether the list of the run that ends the transcript is open. */
 const openTail = (chat) => chat.items.slice(chat.items.findLastIndex((item) => !item.interim) + 1).some((item) => chat.openNotes.has(item.id));
 
-/** Consecutive tool lines share one block; each note stays a turn of its own. */
-function groupLines(lines) {
+/** Where a list opened after its run ends: at the line it showed last, so earlier pages loaded above hide none of it. */
+function openEnd(chat, run, lines) {
+  const key = run.map((item) => chat.openTo.get(item.id)).find((to) => to !== undefined);
+  return Math.max(TURN_LINES, lines.findIndex((line) => line.key === key) + 1);
+}
+
+/**
+ * Consecutive tool lines share one block; each note stays a turn of its own. A block keeps the name it got first
+ * (`chat.blocks`) while lines join at either end, so its rows stay on the page and an open box keeps its scroll.
+ */
+function groupLines(chat, lines) {
   const groups = [];
   for (const line of lines) {
     if (line.note) { groups.push({ note: line.note }); continue; }
     const last = groups.at(-1);
     if (last && !last.note) last.lines.push(line);
-    else groups.push({ key: line.key, lines: [line] });
+    else groups.push({ lines: [line] });
+  }
+  for (const group of groups) if (group.lines) {
+    group.key = group.lines.map((line) => chat.blocks.get(line.key)).find(Boolean) ?? group.lines[0].key;
+    for (const line of group.lines) chat.blocks.set(line.key, group.key);
   }
   return groups;
-}
-
-/** Time worked as the dashboard writes run times, in whole minutes: <1m, 6m, 1h 5m. */
-function workedLabel(ms) {
-  const minutes = Math.floor(ms / 60_000);
-  if (minutes < 1) return "<1m";
-  return minutes < 60 ? `${minutes}m` : `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
-}
-
-/** `Worked 6m · 41 tools · 8 notes`: each part only when known and not zero; a run the page starts inside says so. */
-function turnSummary(run, before, after, partial) {
-  const start = run[0].at ?? (before?.role === "user" ? before.at : undefined);
-  const end = after?.role === "assistant" ? after.at : run.at(-1).at;
-  const tools = toolCount(run);
-  const notes = run.filter((item) => item.text.trim()).length;
-  const more = partial ? "+" : "";
-  return [
-    partial ? "Worked …" : start !== undefined && end !== undefined ? `Worked ${workedLabel(end - start)}` : "Worked",
-    tools && `${tools}${more} ${tools === 1 && !more ? "tool" : "tools"}`,
-    notes && `${notes}${more} ${notes === 1 && !more ? "note" : "notes"}`,
-    partial && "earlier steps above",
-  ].filter(Boolean);
 }
 
 /**
@@ -2871,7 +2845,7 @@ function activityLine(work, fallbackTools = 0) {
 }
 
 /** The line that starts a turn; opening it shows the notes and tool lines under it. */
-function turnLine({ chat, body, run, time, opened, summary, live, liveTools }) {
+function turnLine({ chat, body, run, time, opened, anyOpen, summary, live, liveTools }) {
   const id = run[0].id;
   const toggle = (event) => {
     const was = event.currentTarget.getBoundingClientRect().top;
@@ -2880,29 +2854,237 @@ function turnLine({ chat, body, run, time, opened, summary, live, liveTools }) {
     if (opened) for (const note of run) { chat.openNotes.delete(note.id); chat.openFrom.delete(note.id); }
     else {
       chat.openNotes.add(run.at(-1).id);
-      if (live) chat.openFrom.set(run.at(-1).id, lineKey(turnLines(run).slice(-TURN_LINES)[0]));
+      const lines = runLines(run);
+      if (live) chat.openFrom.set(run.at(-1).id, lines.slice(-TURN_LINES)[0].key);
+      else chat.openTo.set(run.at(-1).id, lines[openEnd(chat, run, lines) - 1]?.key ?? lines.at(-1).key);
     }
     if (stay) follow(chat);
     else chat.following = false;
     render(false);
     const line = body.hubParts.get(`f:${id}`)?.el.querySelector(".turn-head");
     if (!line) return;
-    if (!stay) window.scrollBy(0, line.getBoundingClientRect().top - was);
+    if (!stay) keepLine(line, was);
     line.focus({ preventScroll: true });
+  };
+  // Every call of the turn, also those behind `N more ›`; each is read only when it comes near the screen.
+  const calls = opened ? runLines(run).flatMap((line) => line.tool?.call ? [line.key] : []) : [];
+  const toggleAll = (event) => {
+    const was = event.currentTarget.getBoundingClientRect().top;
+    for (const key of calls) { if (anyOpen) chat.openCalls.delete(key); else chat.openCalls.add(key); }
+    if (!anyOpen) {
+      if (run.some((note) => chat.openFrom.has(note.id))) for (const note of run) { if (chat.openFrom.has(note.id)) chat.openFrom.set(note.id, runLines(run)[0].key); }
+      else for (const note of run) chat.openTo.set(note.id, runLines(run).at(-1).key);
+    }
+    chat.following = false;
+    chat.hold = { id: "call", y: window.scrollY, quiet: !chat.hold || chat.hold.quiet };
+    render(false);
+    const all = body.hubParts.get(`f:${id}`)?.el.querySelector(".turn-all");
+    if (!all) return;
+    keepLine(all, was);
+    all.focus({ preventScroll: true });
   };
   const face = live ? activityLine(live, liveTools)
     : h("span", { class: "turn-sum" }, h("b", {}, summary[0]), summary.slice(1).map((part) => ` · ${part}`));
   return h("div", { class: `turn-line${live ? " running" : ""}` },
     time && h("time", { class: "stamp" }, time),
-    h("button", { class: "turn-head", type: "button", "aria-expanded": String(opened), onclick: toggle }, face,
-      h("span", { class: "turn-chev", "aria-hidden": "true" }, icon(opened ? "down" : "right"))));
+    h("div", { class: "turn-row" },
+      h("button", { class: "turn-head", type: "button", "aria-expanded": String(opened), onclick: toggle }, face,
+        h("span", { class: "turn-chev", "aria-hidden": "true" }, icon(opened ? "down" : "right"))),
+      calls.length > 1 && h("button", { class: "link-btn turn-all", type: "button", "aria-label": `${anyOpen ? "Close" : "Open"} all tool calls of this turn`, onclick: toggleAll }, anyOpen ? "Close all" : "Open all")));
 }
 
-/** Tool lines: the tool's name and one short argument, never output; calls the bridge only counted, as a plain line. */
-function toolRun(lines) {
-  return h("ul", { class: "tool-run" }, lines.map((line) => line.more
-    ? h("li", { class: "tool-more" }, `and ${plural(line.more, "more tool call")}`)
-    : h("li", {}, h("span", { class: "tool-name" }, line.tool.tool), line.tool.detail && h("span", { class: "tool-detail" }, line.tool.detail))));
+/** A note in an opened turn, with its time beside it when the minute is a new one. */
+function timelineNote(item, time) {
+  const el = turn(item, "");
+  if (time) { el.classList.add("timed"); el.prepend(h("time", { class: "note-at" }, time)); }
+  return el;
+}
+
+// ---- an opened tool call: read when the reader opens it, page memory only ----
+
+/*
+ * Each call has one element for as long as its conversation is open (`chat.calls`, by the call's key), so live updates
+ * never close it, move it or drop a selection in it. `chat.openCalls` holds the open ones.
+ */
+const callWatch = new IntersectionObserver((entries) => {
+  for (const { isIntersecting, target: row } of entries) if (isIntersecting) { callWatch.unobserve(row); loadCall(row); }
+}, { rootMargin: "600px 0px" });
+/** One at a time, so `Open all` never takes the connections the conversation and a reply need. */
+let callQueue = Promise.resolve();
+function loadCall(row) {
+  const turn = callQueue.then(async () => {
+    const { chat, key } = row.hubCall;
+    // Closed, or gone with its conversation, before its turn came; drawn open again, it is watched again.
+    if (!chat.openCalls.has(key)) return;
+    if (state.chat !== chat || !row.isConnected) { callWatch.observe(row); return; }
+    const asked = row.hubCall.line;
+    const { session, identity } = state.detail.data;
+    const bound = identity ?? target(session);
+    const path = `/api/sessions/${route()}${childRoute() ? `/agents/${childRoute()}` : ""}/tool`;
+    let read;
+    try { read = { detail: await getJson(`${path}?${new URLSearchParams({ piSessionId: bound.piSessionId, instanceId: bound.instanceId, branch: chat.branchId, call: asked.call })}`) }; }
+    catch (error) { read = { error: error.name === "TimeoutError" ? "No answer in time" : error.message }; }
+    if (!chat.openCalls.has(key)) return;
+    row.hubCall.read = read;
+    // It ended while its answer was on the way: the end is read too.
+    if (read.detail?.pending && !row.hubCall.line.pending) callWatch.observe(row);
+    if (state.chat !== chat || !row.isConnected) { drawCall(row); return; }
+    keepPlace(row.firstChild, () => drawCall(row), false);
+  });
+  // A fault is reported, and the next call is still read.
+  callQueue = turn.catch((error) => console.error(error));
+}
+
+/** The one element of a call in this transcript. */
+function callElement(chat, { key, tool: line }) {
+  let row = chat.calls.get(key);
+  if (!row) {
+    row = h("li", { class: "call" }, h(line.call ? "button" : "div", line.call ? { class: "call-head", type: "button", onclick: () => toggleCall(row) } : { class: "call-head" }));
+    chat.calls.set(key, row);
+  }
+  return row;
+}
+
+/** Updates a call's row in place, once it is on the page: `live` when its turn still runs. */
+function callRow(chat, { key, tool: line }, live) {
+  const row = callElement(chat, { key, tool: line });
+  const was = row.hubCall;
+  const open = chat.openCalls.has(key);
+  const shown = JSON.stringify([line, live, open]);
+  if (was?.shown === shown) return;
+  row.hubCall = { chat, key, line, live, shown, read: open ? was?.read : undefined };
+  // Not read yet, or read before it ended.
+  if (open && (!row.hubCall.read || was.line.pending && !line.pending)) callWatch.observe(row);
+  drawCall(row);
+}
+
+const CALL_SIGNS = { done: () => nerd.ready, failed: () => nerd.error };
+function drawCall(row) {
+  const { chat, key, line, live, read } = row.hubCall;
+  const open = chat.openCalls.has(key);
+  const head = row.firstChild;
+  const { state: result, text } = callResult(line, live);
+  row.classList.toggle("open", open);
+  if (line.call) head.setAttribute("aria-expanded", String(open));
+  sync(head, [
+    ["name", line.tool, () => h("span", { class: "tool-name", title: line.tool }, line.tool)],
+    ["detail", line.detail ?? "", () => h("span", { class: "tool-detail", title: line.detail }, line.detail)],
+    ["result", `${result} ${text}`, () => h("span", { class: `call-result${result ? ` ${result}` : ""}` }, CALL_SIGNS[result] && h("span", { class: "call-sign", "aria-hidden": "true" }, CALL_SIGNS[result]()), text)],
+    ["chev", String(open), line.call && (() => h("span", { class: "turn-chev", "aria-hidden": "true" }, icon(open ? "down" : "right")))],
+  ]);
+  // The body stays while its call's result is on the way again, and is replaced only by another one.
+  if (!open) { row.children[1]?.remove(); return; }
+  // Whether the turn still runs changes only the words of a call without a result.
+  const drawn = [read, Boolean(read?.detail?.pending) && live];
+  if (row.children[1] && row.hubDrawn && sameKey(row.hubDrawn, drawn)) return;
+  row.hubDrawn = drawn;
+  row.children[1]?.remove();
+  row.append(callBody(row));
+  // What went wrong is at the end of a failed command's output.
+  if (line.failed && line.tool === "bash") { const output = [...row.querySelectorAll(".call-text")].at(-1); if (output) output.scrollTop = output.scrollHeight; }
+}
+
+function toggleCall(row) {
+  const { chat, key, line, live } = row.hubCall;
+  if (!chat.openCalls.delete(key)) chat.openCalls.add(key);
+  keepPlace(row.firstChild, () => {
+    callRow(chat, { key, tool: line }, live);
+    // The turn's line names what its key does now.
+    render(false);
+  });
+}
+
+function callBody(row) {
+  const { line, live, read } = row.hubCall;
+  if (!read) return h("div", { class: "call-body" }, h("p", { class: "call-note", role: "status" }, "Loading…"));
+  if (read.error) return h("div", { class: "call-body" }, h("p", { class: "call-note" }, `Could not load this call · ${read.error}`,
+    h("button", { class: "link-btn", type: "button", onclick: () => { row.hubCall.read = undefined; drawCall(row); loadCall(row); } }, "Retry")));
+  const { path, sections, notes } = callParts(line, read.detail, live);
+  return h("div", { class: "call-body" }, path && h("p", { class: "call-path" }, path),
+    sections.map((section) => callSection(section)), notes.map((note) => h("p", { class: "call-note" }, note)));
+}
+
+const callBoxes = new ResizeObserver((entries) => { for (const { target: box } of entries) if (box.isConnected) box.hubFit(); });
+/** One text of a call in a box of its own: it scrolls inside, `Show all` gives it its whole height. */
+function callSection({ label, lines, text, tail, leftOut, diff }) {
+  const draw = (part) => diff ? part.replace(/\n$/u, "").split("\n").map((line) => diffLine(line, diff)) : part;
+  const gap = leftOut && h("span", { class: "call-gap" }, `${leftOut}`);
+  const box = h("div", { class: `call-text${diff ? " diff" : ""}`, role: "group", "aria-label": label }, draw(text), gap, tail !== undefined && draw(tail));
+  const more = h("button", { class: "link-btn", type: "button", hidden: true, onclick: () => keepPlace(more, () => {
+    more.textContent = box.classList.toggle("whole") ? "Show less" : "Show all";
+    more.setAttribute("aria-label", `${more.textContent} of ${label}`);
+  }) }, "Show all");
+  more.setAttribute("aria-label", `Show all of ${label}`);
+  // Only a box that scrolls is a stop for the keyboard and has Show all; a turned phone can change which one does.
+  box.hubFit = () => {
+    const scrolls = box.scrollHeight > box.clientHeight + 1;
+    more.hidden = !scrolls && !box.classList.contains("whole");
+    if (scrolls) box.tabIndex = 0; else box.removeAttribute("tabindex");
+  };
+  callBoxes.observe(box);
+  return h("section", { class: "call-part" },
+    h("div", { class: "call-bar" }, h("span", { class: "label" }, label, lines > 1 && !label.startsWith("Line") && ` · ${lines.toLocaleString()} lines`), more,
+      copyKey(label, leftOut ? `${text}\n… ${leftOut} …\n${tail}` : text)), box);
+}
+
+/** One line of a change: its sign says added or removed, its number stays apart from the words. */
+function diffLine(line, kind) {
+  const [, sign, number, text] = (kind === "numbered" && /^([-+ ])( *\d*) (.*)$/u.exec(line)) || [undefined, line[0] ?? " ", "", line.slice(1)];
+  return h("span", { class: `diff-line${sign === "+" ? " diff-add" : sign === "-" ? " diff-del" : ""}` }, kind === "numbered" && h("span", { class: "diff-number" }, number), h("span", { class: "diff-sign" }, sign), h("span", { class: "diff-text" }, text || " "), "\n");
+}
+
+/** A key that copies `text`, where the browser has a clipboard. */
+function copyKey(name, text) {
+  return navigator.clipboard && h("button", { class: "link-btn copy-key", type: "button", "aria-label": `Copy ${name}`, onclick: async (event) => {
+    const key = event.currentTarget;
+    await navigator.clipboard.writeText(text);
+    key.textContent = "Copied";
+    setTimeout(() => { key.textContent = "Copy"; }, 1500);
+  } }, "Copy");
+}
+
+/**
+ * Puts a line back at `was` on screen. Where the page became too short for that, room is held under the transcript
+ * until the reader scrolls away from it or follows the end again (`letRoomGo()`).
+ */
+function keepLine(el, was) {
+  const off = () => el.getBoundingClientRect().top - was;
+  window.scrollBy(0, off());
+  const short = off();
+  const chat = state.chat;
+  if (short > 0.5) {
+    const body = app.hubParts.get("body").el;
+    body.style.minHeight = `${body.offsetHeight + short}px`;
+    body.hubRoom = { chat, height: (body.hubRoom?.chat === chat ? body.hubRoom.height : 0) + short };
+    window.scrollBy(0, off());
+  }
+  if (chat?.hold?.id) chat.hold.y = window.scrollY;
+}
+function letRoomGo(body, always) {
+  const room = body?.hubRoom;
+  if (!room || !(always || room.chat !== state.chat || fromEnd() >= room.height)) return;
+  body.hubRoom = undefined;
+  body.style.minHeight = "";
+}
+
+/**
+ * Changes the page while the words being read stay where they are: `line` when it is on screen, else the first line that
+ * is. After a press the hold keeps it so also near the end, where the page would follow, until the reader scrolls. An
+ * answer that arrives (`pressed` false) leaves following, a tall note's place and a jump as they are.
+ */
+function keepPlace(line, change, pressed = true) {
+  const chat = state.chat;
+  if (pressed) {
+    chat.following = false;
+    chat.pin = undefined;
+    // `quiet`: it offers no Latest key of its own, but keeps one that a jump offered.
+    chat.hold = { id: "call", y: window.scrollY, quiet: !chat.hold || chat.hold.quiet };
+  } else if (atEnd()) { change(); scrollToEnd(); return; }
+  const seen = line.getBoundingClientRect().bottom > readingTop() ? line : readingAnchor()?.el;
+  const was = seen?.getBoundingClientRect().top;
+  change();
+  if (seen?.isConnected) keepLine(seen, was);
+  if (chat.pin !== undefined) chat.pin = window.scrollY;
 }
 
 /** A reply the user sent that Pi has not recorded yet. */
@@ -2972,6 +3154,7 @@ function followTranscript(body) {
   const chat = state.chat;
   // Following again, by a reply, a question's step or Latest: a jump made before no longer holds.
   if (chat?.following) chat.hold = undefined;
+  letRoomGo(body, chat?.following);
   if (chat) holdRoom(body, chat);
   // The turn ended: its tall note is folded away, so there is nothing left to stay at.
   if (chat && !body.hubLive.running) chat.pin = undefined;
@@ -3005,7 +3188,7 @@ function followTranscript(body) {
 
 /** The pill over the dock: New messages after an arrival, else Latest while a jump left the reader upthread. */
 function pillPart(chat) {
-  const label = chat?.newMessages ? "New messages ↓" : chat?.hold && !chat.following && !state.edit ? "Latest ↓" : "";
+  const label = chat?.newMessages ? "New messages ↓" : chat?.hold && !chat.hold.quiet && !chat.following && !state.edit ? "Latest ↓" : "";
   return ["pill", label, label && (() => h("button", { class: "pill", type: "button", onclick: goToEnd }, label))];
 }
 
@@ -3289,6 +3472,7 @@ function renderDetail() {
   const target = parent ? undefined : editing(session)?.binding;
   const shown = shownItems(chat?.items ?? []).filter((item) => item.role !== "question" || !answering.has(item.toolCallId));
   const turns = [];
+  const runs = [];             // the blocks of tool calls, filled once they are in place
   const marks = [];            // the prompts with forks, as their marks are drawn
   const folds = new Map();     // folded item id -> the turn line's part key, so a new note can be revealed through it
   const work = session.work ?? {};
@@ -3325,30 +3509,38 @@ function renderDetail() {
     const visible = new Set();
     // The page starts inside this run: its counts are a part, never a total.
     const partial = !before && Boolean(chat.before);
-    const summary = live ? undefined : turnSummary(run, before, shown[end + 1], partial);
+    const summary = live ? undefined : runSummary(run, before, shown[end + 1], partial);
     const liveTools = toolCount(run);
-    const key = live ? JSON.stringify([run[0].id, time, opened, work.tool, work.last, work.calls, work.since, work.compacting, liveTools]) : JSON.stringify([summary, time, opened]);
-    turns.push([`f:${run[0].id}`, key, () => turnLine({ chat, body, run, time, opened, summary, live: live && work, liveTools })]);
+    const anyOpen = opened && run.some((note) => note.tools?.some((line) => chat.openCalls.has(line.call)));
+    const key = live ? JSON.stringify([run[0].id, time, opened, anyOpen, work.tool, work.last, work.calls, work.since, work.compacting, liveTools]) : JSON.stringify([summary, time, opened, anyOpen]);
+    turns.push([`f:${run[0].id}`, key, () => turnLine({ chat, body, run, time, opened, anyOpen, summary, live: live && work, liveTools })]);
     liveLine ||= live;
     if (opened) {
-      const lines = turnLines(run);
+      const lines = runLines(run);
+      let minute;
       // Opened during the run, it shows its newest lines and every later one; else its first lines, with the rest a key away.
       const from = openStart(chat, run, lines);
-      const limit = from !== undefined ? lines.length : TURN_LINES + Math.max(0, ...run.map((note) => chat.moreLines.get(note.id) ?? 0));
+      const limit = from !== undefined ? lines.length : openEnd(chat, run, lines);
       if (from) turns.push([`m:${run[0].id}`, String(from), () => h("button", { class: "more-lines", type: "button", onclick: () => {
-        for (const note of run) if (chat.openFrom.has(note.id)) chat.openFrom.set(note.id, lineKey(lines[0]));
+        for (const note of run) if (chat.openFrom.has(note.id)) chat.openFrom.set(note.id, lines[0].key);
         chat.following = false;
         render(false);
       } }, `${from} earlier ›`)]);
-      for (const group of groupLines(lines.slice(from ?? 0, limit))) {
-        if (group.note) visible.add(group.note.id);
-        turns.push(group.note ? [`t:${group.note.id}`, [group.note, ""], () => turn(group.note, "")]
-          : [`k:${group.key}`, JSON.stringify(group.lines), () => toolRun(group.lines)]);
+      for (const group of groupLines(chat, lines.slice(from ?? 0, limit))) {
+        if (!group.note) {
+          turns.push([`k:${group.key}`, "calls", () => h("ul", { class: "tool-run" })]);
+          runs.push({ ...group, live });
+          continue;
+        }
+        visible.add(group.note.id);
+        const at = group.note.at === undefined ? "" : clockLabel(group.note.at);
+        const shownAt = at === minute ? "" : minute = at;
+        turns.push([`t:${group.note.id}`, [group.note.text, shownAt], () => timelineNote(group.note, shownAt)]);
       }
       if (newest && visible.has(newest.id)) newest = undefined;
       const hidden = lines.length - limit;
       if (hidden > 0) turns.push([`m:${run[0].id}`, String(hidden), () => h("button", { class: "more-lines", type: "button", onclick: () => {
-        chat.moreLines.set(run[0].id, lines.length);
+        for (const note of run) chat.openTo.set(note.id, lines.at(-1).key);
         chat.following = false;
         render(false);
       } }, `${hidden} more ›`)]);
@@ -3379,6 +3571,9 @@ function renderDetail() {
   const marked = marks.join("\n");
   const place = body.hubMarks !== undefined && body.hubMarks !== marked && !chat?.following ? readingPlace() : undefined;
   body.hubMarks = marked;
+  // A running turn's line is rebuilt with each call: the keyboard stays on its key.
+  const focus = document.activeElement;
+  const focused = focus?.closest(".turn-row") && [...body.hubParts ?? []].find(([name, { el }]) => name.startsWith("f:") && el.contains(focus))?.[0];
   sync(body, [
     chat?.before && !unavailable
       ? ["earlier", String(state.earlier), () => h("button", { class: "btn earlier", type: "button", disabled: state.earlier, onclick: () => loadEarlier() }, "Earlier messages")]
@@ -3391,6 +3586,10 @@ function renderDetail() {
     ["unavailable", String(Boolean(parent && unavailable)), parent && unavailable && (() => h("p", { class: "notice" }, unavailable))],
     readState(detail.id),
   ]);
+  if (focused && !focus.isConnected) body.hubParts.get(focused)?.el.querySelector(focus.matches(".turn-all") ? ".turn-all" : ".turn-head")?.focus({ preventScroll: true });
+  for (const { key, lines } of runs) sync(body.hubParts.get(`k:${key}`).el, lines.map((line) => line.more
+    ? [line.key, String(line.more), () => h("li", { class: "tool-more" }, `and ${plural(line.more, "more tool call")}`)] : [line.key, [callElement(chat, line)], () => callElement(chat, line)]));
+  for (const { lines, live } of runs) for (const line of lines) if (line.tool) callRow(chat, line, live);
   returnTo(place);
   if (request) sync(body.hubParts.get("request").el, request.parts);
   placePencil(parent ? undefined : session, chat);
@@ -5880,6 +6079,7 @@ function helpSheet() {
       [["Enter"], "On a list row, preview; again, open the conversation. A double-click opens it too"],
       [["]"], "Next request"],
       [["J", "K"], "Next or previous prompt in the conversation"],
+      [[], "What the agent did: the Worked line of a turn, then a tool call for its command and output"],
       roomy.matches && [[`${MOD}B`], "Show or hide the session list"],
       [["?"], "Help"],
     ]],
@@ -5960,6 +6160,7 @@ function helpSheet() {
       ["Mark read", "Clear the request shown"],
       ["Stop in the reply box", "Stop turn, while the agent works and the box is empty. Queued messages are not sent"],
       ["Conversation at the top of a preview", "Read the full chat"],
+      ["The Worked line of a turn, then a tool call", "See what the agent did, with commands, output and changes"],
       ["Rename in the summary", "Change the session name"],
       ["Compact in the summary", "Summarize the conversation to free context"],
       ["All actions", "Rename, Move group, Restart, Fork, Fork and compact, Archive, Backlog, Restore, Delete"],
@@ -6605,7 +6806,7 @@ function readingAnchor() {
   if (!state.chat) return undefined;
   const band = readingTop();
   // Paragraph level inside a long message: a turn counts only when it holds no such block.
-  const blocks = [...app.querySelectorAll(".transcript > .turn .turn-body > *, .transcript > .turn .md > *, .transcript > .turn:not(:has(.turn-body > *, .md > *))")];
+  const blocks = [...app.querySelectorAll(".transcript > .turn .turn-body > *, .transcript > .turn .md > *, .transcript > .turn:not(:has(.turn-body > *, .md > *)), .transcript .call-head, .transcript .call-part")];
   const el = blocks.find((block) => block.getBoundingClientRect().top >= band);
   const room = (app.hubParts?.get("dock")?.el.getBoundingClientRect().top ?? innerHeight) - band;
   const offset = el ? el.getBoundingClientRect().top - band : Infinity;
@@ -6763,6 +6964,7 @@ setInterval(() => {
 window.addEventListener("scroll", () => {
   const chat = state.chat;
   if (!chat || !route()) return;
+  letRoomGo(app.hubParts?.get("body")?.el);
   if (chat.pin !== undefined) {
     if (restoring) chat.pin = window.scrollY;
     if (Math.abs(window.scrollY - chat.pin) <= 1) return;
@@ -6777,7 +6979,7 @@ window.addEventListener("scroll", () => {
     // The header changed height and the browser scrolled to match: the words did not move, so it was not the reader.
     if (hold.answer && Math.abs((turnEl(hold.id)?.querySelector(".turn-body")?.getBoundingClientRect().top ?? NaN) - hold.top) <= 1) { placeAnswer(chat, hold.id); return; }
     // The reader moved on: Latest stays, the place is theirs.
-    chat.hold = { released: true };
+    chat.hold = hold.quiet ? undefined : { released: true };
   }
   const following = fromEnd() <= (app.hubParts?.get("body")?.el.hubQuestion ? 1 : FOLLOW_PX);
   // While editing, the end is read, not followed.

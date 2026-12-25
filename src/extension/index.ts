@@ -123,6 +123,8 @@ export default function piAgentHubExtension(pi: ExtensionAPI, dependencies: {
   // Tool names and one short argument only; the dashboard shows what the agent is doing, never tool output.
   const running = new Map<string, SessionAction>();
   let recentActions: SessionAction[] = [];
+  /** How long each recent call ran, by Pi's call id, for the conversation's tool lines. */
+  const toolMs = new Map<string, number>();
   let runCalls = 0;
   let activityTimer: ReturnType<typeof setTimeout> | undefined;
   let activityCtx: PiContext | undefined;
@@ -284,7 +286,7 @@ export default function piAgentHubExtension(pi: ExtensionAPI, dependencies: {
           ? await runningForkSdk(ctx.sessionManager).catch(() => undefined) : undefined;
         if (!active()) return;
         const start = (dependencies.startInteraction ?? startSessionInteraction)({
-          managedId, piSessionId, events: pi.events, readOnly: child, cwd: piCtx.cwd,
+          managedId, piSessionId, events: pi.events, readOnly: child, cwd: piCtx.cwd, toolMs: (id) => toolMs.get(id),
           forkVersion: forkSdk?.VERSION, forkManager: ctx.sessionManager, forkSdk,
           deliverFork: delivery?.bind(_event.reason, () => ctx.sessionManager.getBranch()),
           getPiSessionId: () => piCtx.sessionManager?.getSessionId?.(),
@@ -475,6 +477,8 @@ export default function piAgentHubExtension(pi: ExtensionAPI, dependencies: {
     const action = running.get(event.toolCallId);
     if (!action) return;
     running.delete(event.toolCallId);
+    toolMs.set(event.toolCallId, Date.now() - action.at);
+    if (toolMs.size > TOOL_TIMES_MAX) toolMs.delete(toolMs.keys().next().value!);
     recentActions = [action, ...recentActions].slice(0, ACTIVITY_RECENT_MAX);
     publishActivity(ctx as PiContext);
   });
@@ -561,6 +565,8 @@ export default function piAgentHubExtension(pi: ExtensionAPI, dependencies: {
   });
 }
 
+/** Calls whose run time is kept: far more than a page of the conversation holds. */
+const TOOL_TIMES_MAX = 2_000;
 const ACTIVITY_HEARTBEAT_DELAY_MS = 750;
 /** Pi knows no size (`tokens: null`) from a compaction to the next response: say so, with the estimate Hub's own Compact got. */
 function contextUsage(usage: { tokens: number | null; contextWindow: number }, compaction: SessionCompaction | undefined): ContextUsage {

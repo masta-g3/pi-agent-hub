@@ -632,7 +632,8 @@ span.picture.lost { display: inline-flex; align-items: center; height: var(--tap
 .fork-mark { margin: calc(-1 * var(--s1)) 0 calc(-1 * var(--s2)); font-size: var(--t-xs); }
 .turn.local.sending .turn-body { opacity: 0.6; }
 .turn.local.unknown .turn-state { color: var(--error); }
-.turn.interim .turn-body { color: var(--muted); font-size: var(--t-sm); padding-left: var(--s3); }
+/* Text, but a step under the answer that ends the turn: smaller, and never in the ink tone. */
+.turn.interim .turn-body { color: var(--text); font-size: var(--t-md); }
 .attach { min-width: 0; }
 .attach summary {
   display: inline-flex; align-items: center; gap: var(--s1); max-width: 100%; min-height: var(--tap); padding: 0 var(--s3);
@@ -657,13 +658,62 @@ span.picture.lost { display: inline-flex; align-items: center; height: var(--tap
 .turn-sum { flex: 0 1 auto; min-width: 0; }
 .turn-sum b, .activity-count b { color: var(--text); font-weight: 600; }
 .turn-chev { flex: none; display: inline-flex; }
+.turn-row { display: flex; align-items: flex-start; gap: var(--s2); min-width: 0; }
+.turn-row > .turn-head { flex: 1; }
+.turn-all { flex: none; padding-right: 0; font-size: var(--t-sm); font-weight: 500; }
+/* An opened turn is a timeline: notes as text, and under each its calls on one thin line, in columns. */
+.note-at { color: var(--muted); font-size: var(--t-xs); font-variant-numeric: tabular-nums; }
 .tool-run {
-  display: flex; flex-direction: column; gap: var(--s1); padding-left: var(--s3); margin-top: calc(-1 * var(--s2));
-  font: var(--t-xs)/var(--lh-code) var(--mono); color: var(--muted); min-width: 0;
+  --tool-col: 6ch; display: flex; flex-direction: column; margin-top: calc(-1 * var(--s2)); padding-left: var(--s3); min-width: 0;
+  border-left: var(--hairline) solid var(--line); font: var(--t-sm)/var(--lh-code) var(--mono); color: var(--muted);
 }
-.tool-run li { display: flex; gap: var(--s2); min-width: 0; }
-.tool-name { flex: none; }
-.tool-detail { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.call { min-width: 0; }
+.call-head {
+  display: flex; align-items: center; gap: var(--s2); width: 100%; min-width: 0; min-height: var(--tap); padding: 0; border: 0; background: none;
+  color: inherit; font: inherit; text-align: left;
+}
+div.call-head { min-height: 28px; }
+.tool-more { padding-block: var(--s1); }
+.tool-name { flex: none; min-width: var(--tool-col); max-width: 16ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tool-detail { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
+.call-result { flex: none; font-size: var(--t-xs); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.call-sign { margin-right: 0.5ch; }
+.call-result.running { color: var(--success); }
+.call-result.failed { color: var(--error); font-weight: 600; }
+/* Open, the whole command shows, and its name, result and mark stay on its first line. */
+.call.open > .call-head { align-items: flex-start; padding-block: var(--s3); color: var(--text); }
+.call-head > :is(.call-result, .turn-chev) { line-height: calc(var(--t-sm) * var(--lh-code)); }
+.call.open .tool-detail { white-space: normal; color: var(--ink); font-weight: 600; }
+.call-body { display: flex; flex-direction: column; gap: var(--s2); min-width: 0; padding-bottom: var(--s4); }
+.call-part { min-width: 0; }
+.call-bar { display: flex; align-items: center; gap: var(--s3); min-height: var(--tap); }
+.call-bar .label { flex: 1; min-width: 0; }
+.call-bar .link-btn { min-width: 0; padding: 0; font-size: var(--t-xs); font-weight: 500; }
+/* Every line wraps, so a phone never scrolls sideways; the box scrolls, and Show all gives it its whole height. */
+.call-text {
+  max-height: min(45dvh, 380px); overflow: auto; overscroll-behavior: auto; padding: var(--s3); border-radius: var(--r-plate); background: var(--soft);
+  color: var(--text); font: var(--t-sm)/var(--lh-code) var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; tab-size: 2;
+}
+.call-text.whole { max-height: none; }
+.call-text:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.call-gap { display: block; margin-block: var(--s2); padding-block: var(--s1); border-block: var(--hairline) dashed var(--line); color: var(--muted); font-size: var(--t-xs); text-align: center; }
+.call-path, .call-note { color: var(--muted); font-size: var(--t-xs); }
+.call-note { display: flex; align-items: center; flex-wrap: wrap; column-gap: var(--s2); }
+.diff-line { display: flex; }
+.diff-number { flex: none; margin-right: 1ch; color: var(--muted); white-space: pre; user-select: none; }
+.diff-sign { flex: none; width: 2ch; }
+.diff-text { min-width: 0; }
+.diff-line:not(.diff-add, .diff-del) { color: var(--muted); }
+@media (hover: hover) and (pointer: fine) {
+  .call-head, .call-bar, .call-bar .link-btn { min-height: 28px; }
+  .call.open > .call-head { padding-block: var(--s1); }
+  button.call-head:hover .tool-detail { color: var(--accent); }
+}
+@media (min-width: 760px) {
+  /* The time has its own column at the right, beside the note's first line. */
+  .turn.timed { position: relative; padding-right: 9ch; }
+  .note-at { position: absolute; top: 0.3em; right: 0; }
+}
 .more-lines {
   align-self: flex-start; min-height: var(--tap); padding: 0 var(--s3); border: 0; background: none;
   color: var(--accent); font-size: var(--t-xs); font-weight: 500;

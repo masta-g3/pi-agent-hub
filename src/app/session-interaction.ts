@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { ManagedSession, RuntimeSession } from "../core/types.js";
-import type { ConversationPage, ConversationRead, Picture } from "../core/conversation.js";
+import type { ConversationPage, ConversationRead, Picture, ToolDetail } from "../core/conversation.js";
 import { requestSessionInteraction, type ForkDelivery, type ForkPreparation, type ForkSelection, type AnswerInput, type InteractionIdentity, type InteractionRequest, type InteractionTarget, type MessageDelivery, type ReplyImage, type SessionInteractionState, type SessionModels, type StopResult, type TakenBack, type ThinkingLevelName } from "../core/session-interaction.js";
 export type { AnswerInput, InteractionTarget, PendingQuestion, SessionInteractionState } from "../core/session-interaction.js";
 
@@ -21,6 +21,10 @@ export async function loadSessionConversation(target: InteractionTarget, options
 /** One picture of a message the page shows. */
 export async function loadSessionPicture(target: InteractionTarget, entryId: string, index: number): Promise<Picture> {
   return await requestSessionInteraction({ ...envelope(target), kind: "picture", entryId, index }) as Picture;
+}
+/** One tool call of the conversation a reader shows, with its output, read only when they open it. */
+export async function loadSessionTool(target: InteractionTarget, branchId: string, call: string): Promise<ToolDetail> {
+  return await requestSessionInteraction({ ...envelope(target), kind: "tool", branchId, call }) as ToolDetail;
 }
 export async function checkForkSelection(target: InteractionTarget, { branchId, entryId, forkToken }: ForkSelection): Promise<void> {
   await requestSessionInteraction({ ...envelope(target), kind: "check-fork", branchId, entryId, forkToken });

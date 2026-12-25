@@ -893,8 +893,8 @@ test("tool lines travel only on a read that asks for them, fit the page and fram
     assert.equal(JSON.stringify(plain).includes("\"tools\""), false, "a read without the flag is today's page");
     const page = await f.request({ kind: "read", limit: 20, tools: true }) as Read;
     assert.ok(page.items!.length > 0);
-    assert.equal(page.items!.at(-1)!.tools!.length, 30);
-    assert.equal(page.items!.at(-1)!.moreTools, 11);
+    // Past thirty the calls go on in an item of their own, so each keeps its line.
+    assert.deepEqual(page.items!.slice(-2).map((item) => [item.tools!.length, item.moreTools]), [[30, undefined], [11, undefined]]);
     const json = JSON.stringify(page);
     assert.ok(Buffer.byteLength(json) <= 240 * 1024 + 1024, "the page stays inside its bound");
     assert.equal(json.includes("SENTINEL-RESULT"), false);
@@ -904,11 +904,11 @@ test("tool lines travel only on a read that asks for them, fit the page and fram
     (branch[19] as { message: { content: unknown[] } }).message.content.push({ type: "toolCall", id: "late", name: "read", arguments: { path: "/repo/late.ts" } });
     const changed = await f.request({ kind: "read", limit: 20, tools: true, since }) as Read;
     assert.equal(changed.unchanged, undefined);
-    assert.equal(changed.items!.at(-1)!.moreTools, 12);
+    assert.equal(changed.items!.at(-1)!.tools!.length, 12);
     assert.equal(parseInteractionRequest({ ...f.server.target, version: 1, id: "r", kind: "read", tools: false }), undefined);
     // A tool named like an Object property is still a plain name.
     branch.splice(0, branch.length, { type: "message", id: "odd", timestamp: at, message: { role: "assistant", content: [{ type: "toolCall", id: "o1", name: "constructor", arguments: {} }] } });
-    assert.deepEqual((await f.request({ kind: "read", limit: 20, tools: true }) as Read).items!.at(-1)!.tools, [{ tool: "constructor" }]);
+    assert.deepEqual((await f.request({ kind: "read", limit: 20, tools: true }) as Read).items!.at(-1)!.tools, [{ tool: "constructor", call: "odd:0", pending: true }]);
   } finally { await f.close(); }
 });
 
@@ -935,6 +935,7 @@ test("the read check accepts tool lines and pages without them, and refuses wron
     for (const bad of [
       { tools: "bash" }, { tools: [{ detail: "x" }] }, { tools: [{ tool: "" }] }, { tools: [{ tool: "x".repeat(41) }] },
       { tools: [{ tool: "bash", detail: "x".repeat(101) }] }, { tools: Array.from({ length: 31 }, () => ({ tool: "bash" })) },
+      { tools: [{ tool: "bash", call: "../x" }] }, { tools: [{ tool: "bash", ms: -1 }] }, { tools: [{ tool: "bash", failed: "yes" }] },
       { moreTools: 0 }, { moreTools: 1.5 }, { moreTools: "2" },
     ]) await assert.rejects(read([{ ...note, ...bad }]), /Invalid interaction response/, JSON.stringify(bad).slice(0, 60));
   } finally { await new Promise((resolve) => server.close(resolve)); await rm(dir, { recursive: true, force: true }); }

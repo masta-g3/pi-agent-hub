@@ -758,11 +758,14 @@ export class SessionsView implements Component {
       this.olderConversationRequested = false;
       const reader = this.conversationReader;
       // A newest-page poll names the page the reader holds, so an unchanged conversation sends no items.
-      const page = await this.actions.loadConversation!(bound, older ? { before: reader.before, branchId: reader.branchId }
-        : reader.branchId && reader.revision ? { since: conversationToken({ branchId: reader.branchId, revision: reader.revision }) } : undefined);
+      const page = await this.actions.loadConversation!(bound, older ? { before: reader.before, branchId: reader.branchId, tools: true }
+        : reader.branchId && reader.revision ? { since: conversationToken({ branchId: reader.branchId, revision: reader.revision }), tools: true } : { tools: true });
       if ("unchanged" in page) return;
       const selected = this.selectedInteractionSession();
-      if (boundCurrent() && this.conversationOpen && generation === this.conversationGeneration && sameInteractionTarget(bound, selected && this.actions.interactionTarget?.(selected))) this.conversationReader.accept(page, older);
+      if (boundCurrent() && this.conversationOpen && generation === this.conversationGeneration && sameInteractionTarget(bound, selected && this.actions.interactionTarget?.(selected))) {
+        this.conversationReader.accept(page, older);
+        this.loadOpenedCalls();
+      }
     } : undefined);
     // A reply for a target left meanwhile, even one selected again since, belongs to an older request.
     if (!current) return;
@@ -857,9 +860,34 @@ export class SessionsView implements Component {
     else if (matchesKey(data, Key.end)) { this.conversationReader.end(); this.interaction.invalidate(); void this.refreshInteraction(); }
     else if (matchesKey(data, Key.up)) this.scrollConversation(-1);
     else if (matchesKey(data, Key.down)) this.scrollConversation(1);
-    else if (isEnterKey(data)) return true;
+    // The arrows up and down only scroll; these choose a turn or call for Enter.
+    else if (matchesKey(data, Key.left)) this.conversationReader.step(-1);
+    else if (matchesKey(data, Key.right)) this.conversationReader.step(1);
+    else if (isEnterKey(data)) this.toggleConversationRow();
     else return false;
     return true;
+  }
+
+  private toggleConversationRow(row?: number): void {
+    if (this.conversationReader.toggle(row)) this.loadOpenedCalls();
+  }
+
+  /** Reads the calls the user opened, bound to the conversation and branch they were shown on. */
+  private loadOpenedCalls(): void {
+    const target = this.interaction.target;
+    const reader = this.conversationReader;
+    const { branchId } = reader;
+    const generation = this.conversationGeneration;
+    if (!target || !branchId || !this.actions.loadTool) return;
+    for (const call of reader.unread()) {
+      void this.actions.loadTool(target, branchId, call).then((detail) => ({ detail }), (error: unknown) => ({ error: errorMessage(error) })).then((read) => {
+        if (generation !== this.conversationGeneration || reader.branchId !== branchId || !sameInteractionTarget(target, this.interaction.target)) return;
+        reader.showCall(call, read);
+        // It may have ended while its answer was on the way.
+        this.loadOpenedCalls();
+        this.actions.requestRender?.();
+      });
+    }
   }
 
   private scrollConversation(delta: number): void {
@@ -878,6 +906,7 @@ export class SessionsView implements Component {
     const command = this.conversationActionRows[localY];
     this.conversationFocus = "content";
     if (command) this.executeDashboardCommand(command);
+    else if (event.kind === "press") this.toggleConversationRow(localY - 1);
     return true;
   }
 
@@ -903,9 +932,12 @@ export class SessionsView implements Component {
     const reason = !selected ? "Select a session" : !target ? selected.kind === "subagent" ? "Open in Pi for this subagent" : "Restart this session to enable Conversation" : this.interaction.error ?? (this.interaction.state?.questionUnavailableReason ? `${this.interaction.state.questionUnavailableReason} ${glyphs.pendingStep} Open in Pi` : selected.context?.attention?.kind === "question" && this.interaction.state?.questionProtocol === false ? `Direct answering unavailable ${glyphs.pendingStep} Open in Pi` : this.interaction.state?.shortcutDisabledReason);
     const transcriptHeight = Math.max(0, height - actions.length - 3);
     const workingAt = this.conversationWorking ? (this.actions.now?.() ?? Date.now()) : undefined;
+    this.conversationReader.working = this.conversationWorking;
     const transcript = target ? this.conversationReader.render(width, transcriptHeight - (workingAt === undefined ? 0 : 1), this.theme) : [];
+    const choice = this.conversationFocus === "content" ? this.conversationReader.choice : "none";
+    const choose = choice === "none" ? "" : `${glyphs.pendingStep} ${glyphs.left}/${glyphs.right} Choose ${choice === "chosen" ? `${glyphs.pendingStep} Enter Open/close ` : ""}`;
     const layout = renderConversationPane({ width, height, title, transcript, transcriptHeight, workingAt,
-      status: this.statusNotice ?? reason ?? (this.conversationReader.newMessages ? `New messages ${glyphs.down} ${glyphs.pendingStep} End Latest` : `${this.conversationFocus === "fleet" ? "Fleet focused" : "Conversation focused"} ${glyphs.pendingStep} Tab Focus ${glyphs.pendingStep} PgUp/PgDn Read ${glyphs.pendingStep} c Hide`), actions, focusedAction: this.conversationFocus }, this.theme);
+      status: this.statusNotice ?? reason ?? (this.conversationReader.newMessages ? `New messages ${glyphs.down} ${glyphs.pendingStep} End Latest` : `${this.conversationFocus === "fleet" ? "Fleet focused" : "Conversation focused"} ${glyphs.pendingStep} Tab Focus ${choose}${glyphs.pendingStep} PgUp/PgDn Read ${glyphs.pendingStep} c Hide`), actions, focusedAction: this.conversationFocus }, this.theme);
     this.conversationActionRows = layout.actionRows;
     return [...fleet, ...layout.lines];
   }

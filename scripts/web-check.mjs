@@ -56,7 +56,7 @@ await import(pathToFileURL(join(repo, "dist/test/setup-env.js")).href);
 const { FolderError } = await import(pathToFileURL(join(repo, "dist/src/core/folders.js")).href);
 const { createWebServer } = await import(pathToFileURL(join(repo, "dist/src/web/server.js")).href);
 const { buildInboxSnapshot } = await import(pathToFileURL(join(repo, "dist/src/web/inbox.js")).href);
-const { conversationPicture, readConversation } = await import(pathToFileURL(join(repo, "dist/src/core/conversation.js")).href);
+const { conversationPicture, readConversation, toolDetail } = await import(pathToFileURL(join(repo, "dist/src/core/conversation.js")).href);
 const { DELIVERY_UNCONFIRMED } = await import(pathToFileURL(join(repo, "dist/src/core/session-interaction.js")).href);
 const { ORCHESTRATION_RUN_ENTRY } = await import(pathToFileURL(join(repo, "dist/test/fixtures/orchestration.js")).href);
 const { applySessionUndo } = await import(pathToFileURL(join(repo, "dist/src/core/session-undo.js")).href);
@@ -87,7 +87,7 @@ function reset(sessions) {
       { provider: "anthropic", id: "claude-sonnet-5", levels: ["off", "low", "medium", "high"] },
       { provider: "openai", id: "gpt-plain", levels: ["off"] },
     ], failEarlier: undefined, oldBridge: false, readDelayMs: 0, openReads: 0, maxOpenReads: 0, next: 0, undoable: false, forkNote: undefined, actionError: undefined,
-    detailStatus: 0, detailHold: false, detailHeld: [], stateError: undefined, theme: undefined, imageInput: false, images: [], pushFail: undefined, pictures: [], pictureError: undefined, holdPicture: undefined,
+    detailStatus: 0, detailHold: false, detailHeld: [], stateError: undefined, theme: undefined, imageInput: false, images: [], pushFail: undefined, pictures: [], tools: [], toolError: undefined, holdTool: undefined, pictureError: undefined, holdPicture: undefined,
   };
   rmSync(pushPath, { force: true });
   pushed.length = 0;
@@ -106,6 +106,7 @@ function say(id, role, text, at = Date.now()) {
 /**
  * An agent message on the way to tool calls, as Pi records it: its text (may be empty), then each `[name, args]` call.
  * The page sees each call as a tool line unless `world.oldBridge` reads the page as an extension that predates them.
+ * Each call's result follows: `result` as a third value gives its text, error and details, null leaves it running.
  */
 function work(id, text, calls = [["bash", { command: "npm test" }]], at = Date.now()) {
   const branch = world.branches.get(id) ?? [];
@@ -114,7 +115,14 @@ function work(id, text, calls = [["bash", { command: "npm test" }]], at = Date.n
   const entry = { type: "message", id: `m${number}`, timestamp: new Date(at).toISOString(), message: { role: "assistant",
     content: [...text ? [{ type: "text", text }] : [], ...calls.map(([name, args], index) => ({ type: "toolCall", id: `c${number}-${index}`, name, arguments: args }))] } };
   branch.push(entry);
+  calls.forEach(([name, , result = {}], index) => { if (result && name !== "ask_user_question") ended(id, `c${number}-${index}`, name, result, at); });
   return entry;
+}
+
+/** The result of a call, `seconds` after `at`. */
+function ended(id, call, name, { text = "done", failed = false, details, content, seconds = 0 } = {}, at = Date.now()) {
+  world.branches.get(id).push({ type: "message", id: `r-${call}`, timestamp: new Date(at + seconds * 1000).toISOString(),
+    message: { role: "toolResult", toolCallId: call, toolName: name, content: content ?? [{ type: "text", text }], details, isError: failed } });
 }
 
 /** `count` three-line messages, so a page of them is taller than the phone. */
@@ -156,6 +164,7 @@ web = createWebServer({
       if (options.before && world.failEarlier) throw world.failEarlier;
       if (options.branchId !== undefined && options.branchId !== (world.branchId ?? "branch")) throw new Error("Conversation branch changed");
       const read = readConversation(world.branches.get(target.managedId) ?? [], { branchId: world.branchId ?? "branch", before: options.before, limit: 20, forks: Boolean(world.forks), ...(world.oldBridge ? {} : { tools: true, cwd: "/repo" }) });
+      if (world.oldTools) for (const item of read.items) if (item.tools) item.tools = item.tools.map(({ tool, detail }) => ({ tool, detail }));
       const page = options.before ? read : { ...read, items: [...read.items, ...world.extraItems] };
       // As the bridge does: the newest page the reader already holds comes back without items.
       const result = options.since !== undefined && options.since === `${page.branchId}:${page.revision}` ? { branchId: page.branchId, revision: page.revision, unchanged: true } : page;
@@ -169,6 +178,15 @@ web = createWebServer({
     const picture = !world.pictureError && conversationPicture(world.branches.get(target.managedId) ?? [], entryId, index);
     if (!picture) throw new Error("Picture unavailable");
     return picture;
+  },
+  async loadTool(target, branchId, call) {
+    world.tools.push(`${target.managedId}:${call}`);
+    if (world.holdTool) await world.holdTool;
+    if (world.toolError) throw new Error(world.toolError);
+    if (branchId !== (world.branchId ?? "branch")) throw new Error("Conversation branch changed");
+    const detail = toolDetail(world.branches.get(target.managedId) ?? [], call);
+    if (!detail) throw new Error("Tool call unavailable");
+    return detail;
   },
   async submitAnswer(target, toolCallId, answers) {
     world.calls.push(`answer:${target.managedId}:${toolCallId}:${JSON.stringify(answers)}`);
@@ -3670,7 +3688,7 @@ check("a finished turn reads Worked 6m · 41 tools · 8 notes, closed; open, it 
   reset([session("a")]);
   const start = Date.now() - 7 * 60_000;
   say("a", "user", "install it so I can test", start);
-  // 8 notes; 41 tool calls: two calls with no note, one note before 32 calls (30 sent, 2 counted), seven notes with one call each.
+  // 8 notes; 41 tool calls: two calls with no note, one note before 32 calls, seven notes with one call each.
   work("a", "", [["bash", { command: "git merge main" }], ["bash", { command: "npm test" }]], start + 1000);
   work("a", "Tests pass; building the package.", [["bash", { command: "npm install -g ./pi-agent-hub.tgz" }], ...Array.from({ length: 31 }, (_, index) => ["read", { path: `/repo/src/f${index}.ts` }])], start + 2000);
   for (let index = 0; index < 7; index += 1) work("a", `Note ${index + 2}`, [["edit", { path: `/repo/web/e${index}.js`, oldText: "SECRET-OLD" }]], start + 3000 + index);
@@ -3685,16 +3703,322 @@ check("a finished turn reads Worked 6m · 41 tools · 8 notes, closed; open, it 
   await page.locator(".tool-run").first().waitFor();
   // Time order: two calls with no note before them, the note, its calls; capped at twelve lines.
   const shown = await page.evaluate(() => [...document.querySelectorAll(".tool-run li, .turn.interim .turn-body")].map((el) => el.textContent.replace(/\s+/gu, " ").trim()));
-  assert.deepEqual(shown.slice(0, 5), ["bashgit merge main", "bashnpm test", "Tests pass; building the package.", "bashnpm install -g ./pi-agent-hub.tgz", "readsrc/f0.ts"]);
+  assert.deepEqual(shown.slice(0, 5), ["bashgit merge main", "bashnpm test", "Tests pass; building the package.", "bashnpm install -g ./pi-agent-hub.tgz", "readsrc/f0.ts"].map((line) => line.startsWith("bash") ? `${line}${nerd.ready}` : line));
   assert.equal(shown.length, 12);
   assert.equal(JSON.stringify(shown).includes("SECRET"), false);
   const tool = await page.locator(".tool-name").first().evaluate((el) => getComputedStyle(el).fontFamily);
   assert.match(tool, /mono|Menlo/iu);
-  // `N more ›` reveals the lines the page holds; the two calls the bridge only counted are a plain line, not a key.
-  await page.getByRole("button", { name: "36 more ›" }).click();
-  await page.locator(".tool-more", { hasText: "and 2 more tool calls" }).waitFor();
+  // `N more ›` reveals every other call, also those past thirty after one note.
+  await page.getByRole("button", { name: "37 more ›" }).click();
+  await page.locator(".tool-detail", { hasText: "src/f30.ts" }).waitFor();
+  assert.equal(await page.locator(".tool-more").count(), 0);
   assert.equal(await page.getByRole("button", { name: /more ›$/u }).count(), 0);
   await turnWith(page, "Note 8").waitFor();
+});
+
+// ---- web-next-009: an opened turn as a timeline, and its calls ----
+
+const EDIT_DIFF = " 40 export function fork(id: string) {\n-41   const row = rows.find((each) => each.id === id);\n+41   const row = findRow(id);\n+42   if (!row) throw new Error(`No session ${id}`);\n 43   return copy(row);\n 44 }\n    ...";
+const TEST_LOG = [...Array.from({ length: 60 }, (_, index) => `ok ${index + 1} - fork keeps its original, case ${index + 1}`), "not ok 61 - fork names a missing session", "  expected: Error: No session x", "  actual: undefined", "", "Command exited with code 1"].join("\n");
+/** A finished turn with one call of each kind. */
+function timeline(id, at = Date.now() - 6 * 60_000) {
+  say(id, "user", "Make fork refuse a missing session", at);
+  work(id, "I'll check the two entry points.", [["read", { path: "/repo/src/web/server.ts" }, { text: Array.from({ length: 80 }, (_, index) => `const line${index + 1} = ${index};`).join("\n") }],
+    ["read", { path: "/repo/src/app/fork.ts", offset: 40, limit: 3 }, { text: "export function fork(id: string) {\n  return copy(row);\n}\n\n[12 more lines in file. Use offset=43 to continue.]" }]], at + 1000);
+  work(id, "", [["bash", { command: "npm run typecheck" }, { text: "> tsc --noEmit", seconds: 4 }]], at + 5000);
+  work(id, "The types pass. One test still fails.", [["edit", { path: "/repo/src/app/fork.ts", edits: [] }, { text: "ok", details: { diff: EDIT_DIFF } }]], at + 130_000);
+  work(id, "", [["bash", { command: "cd /repo && npm test -- fork\nnpm run lint" }, { text: TEST_LOG, failed: true, seconds: 69 }]], at + 140_000);
+  work(id, "", [["web_search", { query: "node test reporter options", limit: 5 }, { content: [{ type: "text", text: "Three reporters: spec, tap, dot." }, { type: "image", mimeType: "image/png", data: "A".repeat(4000) }] }],
+    ["write", { path: "/repo/test/fork.test.ts", content: "import test from \"node:test\";\n\ntest(\"fork\", () => {});\n" }, { text: "ok" }]], at + 230_000);
+  say(id, "assistant", "Fork now **refuses a missing session** and says which one.\n\nThe new test covers it.", at + 300_000);
+}
+const callOf = (page, text) => page.locator(".call", { has: page.locator(".tool-detail", { hasText: text }) });
+const topOf = (locator) => locator.evaluate((el) => Math.round(el.getBoundingClientRect().top));
+
+check("timeline: an opened turn lists notes with their calls, results and times; nothing is read before a call opens", async (page) => {
+  reset([session("a")]);
+  timeline("a");
+  await openChat(page);
+  await page.locator(".turn-head").click();
+  await page.locator(".call").first().waitFor();
+  const parts = await page.evaluate(() => [...document.querySelectorAll(".transcript > .turn.interim .turn-body, .call-head")].map((el) => el.matches(".call-head")
+    ? [...el.querySelectorAll(".tool-name, .tool-detail, .call-result")].map((part) => part.textContent.trim()).join(" | ") : el.textContent.trim()));
+  assert.deepEqual(parts, ["I'll check the two entry points.", "read | src/web/server.ts | ", "read | src/app/fork.ts | ", `bash | npm run typecheck | ${nerd.ready}4s`,
+    "The types pass. One test still fails.", "edit | src/app/fork.ts | +2 −1", `bash | npm test -- fork | ${nerd.error}Failed 1m 9s`, "search | node test reporter options | ", "write | test/fork.test.ts | "]);
+  // A failure is a word and a sign as well as the fault tone, and its button says so.
+  assert.equal(await page.getByRole("button", { name: /bash.*npm test -- fork.*Failed 1m 9s/u }).getAttribute("aria-expanded"), "false");
+  assert.equal(await page.locator(".note-at").count(), 2, "each note in a new minute shows its time");
+  const sizes = await page.evaluate(() => [".turn.interim .turn-body", ".turn.is-assistant:not(.interim) .turn-body"].map((name) => parseFloat(getComputedStyle(document.querySelector(name)).fontSize)));
+  assert.ok(sizes[0] < sizes[1], "a note is smaller than the answer");
+  assert.deepEqual(world.tools, []);
+  assert.equal(JSON.stringify(world.reads).includes("fork keeps its original"), false, "the list carries no output");
+});
+
+check("timeline: a command, an edit, a read, a write and another tool open in place, each in its own form", async (page) => {
+  reset([session("a")]);
+  timeline("a");
+  await openChat(page);
+  await page.locator(".turn-head").click();
+  const openCall = async (text) => { const row = callOf(page, text); await row.locator(".call-head").click(); await row.locator(".call-part").first().waitFor(); return row; };
+  const bash = await openCall("npm test -- fork");
+  assert.deepEqual(await bash.locator(".call-bar .label").allTextContents(), ["Command · 2 lines", "Output · 65 lines"]);
+  assert.match(await bash.locator(".call-text").first().textContent(), /^cd \/repo && npm test -- fork\nnpm run lint$/u);
+  // The long output scrolls in its own box; Show all gives it its height without moving its key.
+  const output = bash.locator(".call-text").nth(1);
+  assert.equal(await output.evaluate((el) => el.scrollHeight > el.clientHeight), true);
+  const all = bash.getByRole("button", { name: "Show all of Output" });
+  // Clear of the header and the reply box, so the press itself scrolls nothing.
+  await all.evaluate((el) => el.scrollIntoView({ block: "center" }));
+  await page.waitForTimeout(50);
+  assert.ok(await output.evaluate((el) => el.scrollTop > 0), "a failed command opens at the end of its output");
+  const was = await topOf(all);
+  await all.click();
+  assert.equal(await output.evaluate((el) => el.scrollHeight <= el.clientHeight + 1), true);
+  assert.ok(Math.abs(await topOf(bash.getByRole("button", { name: "Show less of Output" })) - was) <= 1);
+  assert.equal(await bash.getByRole("button", { name: /of Command/u }).count(), 0, "a short text has no Show all");
+  const edit = callOf(page, "src/app/fork.ts").nth(1);
+  await edit.locator(".call-head").click();
+  await edit.locator(".diff-line").first().waitFor();
+  assert.deepEqual(await edit.locator(".diff-line.diff-add").evaluateAll((all) => all.map((line) => line.textContent.trim())), ["41+  const row = findRow(id);", "42+  if (!row) throw new Error(`No session ${id}`);"]);
+  assert.equal(await edit.locator(".diff-line.diff-del").count(), 1);
+  assert.equal(await (await openCall("src/web/server.ts")).locator(".label").textContent(), "Lines 1–80");
+  assert.equal(await (await openCall("test/fork.test.ts")).locator(".label").textContent(), "Written · 3 lines");
+  const search = await openCall("node test reporter");
+  assert.deepEqual(await search.locator(".call-text").allTextContents(), ["query: node test reporter options\nlimit: 5", "Three reporters: spec, tap, dot."]);
+  assert.equal(await search.locator(".call-note").textContent(), "Picture · 3 KB");
+  assert.equal(await search.locator("img, canvas").count(), 0);
+  assert.equal(await page.locator(".call.open").count(), 5, "several calls stay open");
+  assert.equal(world.tools.length, 5, "one read per opened call");
+  assert.equal(await page.evaluate(() => JSON.stringify([{ ...localStorage }, { ...sessionStorage }]).includes("fork keeps")), false);
+});
+
+for (const [where, viewport] of [["a phone", VIEWPORT], ["a desktop", { width: 1440, height: 900 }]]) check(`timeline on ${where}: opening, closing and live calls never move the line the reader is at`, async (page) => withPage(page, { viewport }, async (p) => {
+  reset([session("a", { status: "running" })]);
+  fill("a", 10);
+  timeline("a");
+  say("a", "user", "Again");
+  work("a", "Looking once more.", Array.from({ length: 6 }, (_, index) => ["bash", { command: `step ${index}` }, { text: TEST_LOG }]));
+  const live = work("a", "", [["bash", { command: "slow test" }, null]]);
+  await openChat(p);
+  await p.locator(".turn-head").last().click();
+  const running = callOf(p, "slow test");
+  await running.waitFor();
+  assert.match(await running.textContent(), /Running/u);
+  // At the end of the page: the pressed line stays, open and closed again, though the page gets shorter.
+  for (const text of ["step 3", "slow test", "step 5"]) {
+    const head = callOf(p, text).locator(".call-head");
+    await head.scrollIntoViewIfNeeded();
+    const was = await topOf(head);
+    await head.click();
+    await callOf(p, text).locator(".call-part, .call-note:not([role])").first().waitFor();
+    assert.ok(Math.abs(await topOf(head) - was) <= 1, `${text} opened`);
+  }
+  assert.match(await running.textContent(), /Still running/u);
+  const read = callOf(p, "step 5").locator(".call-text");
+  await read.evaluate((el) => { el.scrollTop = 200; const range = document.createRange(); range.selectNodeContents(el); getSelection().removeAllRanges(); getSelection().addRange(range); el.hubMark = true; });
+  const chosen = await p.evaluate(() => getSelection().toString().length);
+  const head = callOf(p, "step 5").locator(".call-head");
+  const was = await topOf(head);
+  // The running call ends and new ones join: the open call keeps its element, scroll and selection, and the page its place.
+  ended("a", live.message.content[0].id, "bash", { text: "slow test passed", seconds: 30 });
+  for (let index = 0; index < 5; index += 1) work("a", "", [["bash", { command: `later ${index}` }]]);
+  await callOf(p, "later 4").waitFor({ state: "attached" });
+  await running.getByText("slow test passed").waitFor({ state: "attached" });
+  assert.deepEqual(await read.evaluate((el) => [el.hubMark, el.scrollTop]), [true, 200]);
+  assert.equal(await p.evaluate(() => getSelection().toString().length), chosen);
+  assert.ok(Math.abs(await topOf(head) - was) <= 1, "live calls");
+  assert.equal(await p.locator(".pill").textContent(), "New messages ↓");
+  for (const text of ["step 5", "step 3"]) {
+    const line = callOf(p, text).locator(".call-head");
+    await line.scrollIntoViewIfNeeded();
+    const before = await topOf(line);
+    await line.click();
+    await p.waitForTimeout(100);
+    assert.ok(Math.abs(await topOf(line) - before) <= 1, `${text} closed`);
+    assert.equal(await callOf(p, text).locator(".call-body").count(), 0);
+  }
+}));
+
+check("timeline: Open all and Close all keep their key in place; a hundred calls open quickly and are read as they come near", async (page) => {
+  reset([session("a")]);
+  say("a", "user", "Go");
+  work("a", "Many steps.", Array.from({ length: 100 }, (_, index) => ["bash", { command: `step ${index}` }, { text: TEST_LOG }]));
+  say("a", "assistant", "Done.");
+  await openChat(page);
+  const key = page.locator(".turn-all");
+  assert.equal(await key.count(), 0, "a closed turn stays one quiet line");
+  await page.locator(".turn-head").click();
+  await key.scrollIntoViewIfNeeded();
+  const was = await topOf(key);
+  const took = await page.evaluate(() => { const start = performance.now(); document.querySelector(".turn-all").click(); document.body.getBoundingClientRect(); return performance.now() - start; });
+  assert.ok(took < 500, `opened in ${took} ms`);
+  assert.equal(await page.locator(".call.open").count(), 100);
+  assert.ok(Math.abs(await topOf(key) - was) <= 1);
+  await page.locator(".call-part").first().waitFor();
+  await page.waitForTimeout(500);
+  assert.ok(world.tools.length < 40, `only calls near the screen are read: ${world.tools.length}`);
+  assert.equal(await key.textContent(), "Close all");
+  await key.click();
+  assert.equal(await page.locator(".call.open").count(), 0);
+  assert.ok(Math.abs(await topOf(key) - was) <= 1);
+  assert.equal(await page.evaluate(() => document.activeElement.className), "link-btn turn-all");
+});
+
+check("timeline: a failed read says so with Retry, an older bridge has no open key, and a helper's calls open too", async (page) => {
+  reset([session("a")]);
+  timeline("a");
+  world.toolError = "Session interaction timed out";
+  await openChat(page);
+  await page.locator(".turn-head").click();
+  const row = callOf(page, "npm run typecheck");
+  await row.locator(".call-head").click();
+  await row.getByText("Could not load this call").waitFor();
+  world.toolError = undefined;
+  await row.getByRole("button", { name: "Retry" }).click();
+  await row.getByText("> tsc --noEmit").waitFor();
+  // The session moved to another branch: what was open belongs to the one it left.
+  world.branchId = "other";
+  world.branches.set("a", []);
+  timeline("a");
+  await page.waitForFunction(() => !document.querySelector(".call.open"));
+  // An extension that cannot open a call names none.
+  reset([session("a"), session("kid", { kind: "subagent", parentId: "a", status: "running", piSessionId: undefined, interaction: undefined })]);
+  timeline("a");
+  world.oldTools = true;
+  await page.reload();
+  await page.locator(".turn-head").click();
+  await page.locator(".call").first().waitFor();
+  assert.equal(await page.locator("button.call-head, .turn-all").count(), 0);
+  world.oldTools = false;
+  world.bridges.set("kid", "inst-kid");
+  timeline("kid");
+  await page.goto(`${base}/#/s/a/a/kid`);
+  await page.locator(".turn-head").first().click();
+  await callOf(page, "npm run typecheck").locator(".call-head").click();
+  await page.getByText("> tsc --noEmit").waitFor();
+  assert.match(world.tools.at(-1), /^kid:/u);
+});
+
+check("timeline: a branch that shares the turn, an answer that arrives while following, and the end of a turn keep calls working", async (page) => {
+  reset([session("a", { status: "running" })]);
+  fill("a", 10);
+  say("a", "user", "Go");
+  work("a", "Testing.", [["bash", { command: "first test" }, { text: TEST_LOG }]]);
+  const slow = work("a", "", [["bash", { command: "slow test" }, null]]);
+  await openChat(page);
+  await page.locator(".turn-head").last().click();
+  const press = async (text) => { const head = callOf(page, text).locator(".call-head"); await head.scrollIntoViewIfNeeded(); await head.click(); };
+  await press("slow test");
+  await callOf(page, "slow test").getByText("Still running").waitFor();
+  await press("first test");
+  const box = callOf(page, "first test").locator(".call-text");
+  await callOf(page, "first test").getByRole("button", { name: "Show all of Output" }).click();
+  await box.evaluate((el) => { el.hubMark = true; });
+  // Back at the end, the running command's result arrives: the page still follows.
+  await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+  await page.waitForTimeout(150);
+  ended("a", slow.message.content[0].id, "bash", { text: TEST_LOG });
+  await callOf(page, "slow test").getByText("not ok 61").waitFor();
+  work("a", "", [["bash", { command: "one more" }]]);
+  await callOf(page, "one more").waitFor();
+  await page.waitForTimeout(150);
+  assert.ok(await fromEnd(page) <= 2, "still following");
+  assert.equal(await page.locator(".pill").count(), 0);
+  // The turn ends: the open box is the same one, still at its whole height.
+  change(() => { world.sessions = [session("a")]; say("a", "assistant", "All done."); });
+  await turnWith(page, "All done.").waitFor();
+  assert.deepEqual(await box.evaluate((el) => [el.hubMark, el.classList.contains("whole")]), [true, true]);
+  // Another branch with the same turn: its calls are closed, and open again when pressed.
+  world.branchId = "other";
+  await page.waitForFunction(() => !document.querySelector(".call.open"));
+  await callOf(page, "first test").locator(".call-head").evaluate((el) => el.click());
+  await callOf(page, "first test").locator(".call-part").first().waitFor();
+});
+
+for (const [where, viewport] of [["a phone", VIEWPORT], ["a desktop", { width: 1440, height: 900 }]]) check(`timeline on ${where}: Earlier messages inside a run of hundreds of calls keeps the open call, its scroll and every shown line`, async (page) => withPage(page, { viewport }, async (p) => {
+  reset([session("a")]);
+  say("a", "user", "Go");
+  for (let index = 0; index < 700; index += 1) work("a", "", [["bash", { command: `step ${index}` }, { text: TEST_LOG }]]);
+  say("a", "assistant", "Done.");
+  await openChat(p);
+  await p.locator(".turn-head").click();
+  await p.locator(".more-lines").click();
+  const shown = await p.locator(".call").count();
+  const row = p.locator(".call").nth(3);
+  const name = await row.locator(".tool-detail").textContent();
+  await row.locator(".call-head").click();
+  await row.locator(".call-text").waitFor();
+  const box = callOf(p, new RegExp(`^${name}$`, "u")).locator(".call-text");
+  await box.evaluate((el) => { el.scrollTop = 150; });
+  await p.evaluate(() => window.scrollTo(0, 0));
+  const was = await topOf(box);
+  await p.locator(".earlier").click();
+  await p.waitForFunction((count) => document.querySelectorAll(".call").length > count, shown);
+  assert.ok(Math.abs(await topOf(box) - was) <= 1, `moved from ${was} to ${await topOf(box)}`);
+  assert.equal(await box.evaluate((el) => el.scrollTop), 150);
+  assert.equal(await p.locator(".call").count(), 700, "the lines shown before are still shown");
+}));
+
+check("timeline: output with markup, long lines and binary text stays text inside its box; the keyboard keeps its key while a turn runs", async (page) => {
+  reset([session("a", { status: "running" })]);
+  say("a", "user", "Go");
+  work("a", "Look.", [["bash", { command: "cat odd" }, { text: `<img src=x onerror="document.title='broken'"><b>bold</b>\n${"x".repeat(150_000)}\n\x1b[31mred\x1b[0m \x1b(B\0\x01\ufffd end` }], ["bash", { command: "true" }, { text: "" }]]);
+  await openChat(page);
+  await page.locator(".turn-head").click();
+  await callOf(page, "cat odd").locator(".call-head").click();
+  const box = callOf(page, "cat odd").locator(".call-text");
+  await box.waitFor();
+  const seen = await box.evaluate((el) => ({ text: el.textContent, elements: el.querySelectorAll("*:not(.call-gap)").length, sideways: el.scrollWidth > el.clientWidth + 1, stop: el.tabIndex }));
+  assert.ok(seen.text.startsWith("<img src=x onerror") && seen.text.endsWith("red \ufffd end"), seen.text.slice(-40));
+  assert.deepEqual([seen.elements, seen.sideways, seen.stop], [0, false, 0]);
+  assert.match(await box.locator(".call-gap").textContent(), /KB left out$/u);
+  await callOf(page, "true").locator(".call-head").click();
+  await callOf(page, "true").getByText("No output").waitFor();
+  assert.equal(await page.locator(".transcript [role=region]").count(), 0, "opened calls add no landmarks");
+  for (const key of [".turn-all", ".turn-head"]) {
+    await page.locator(key).focus();
+    const count = await page.locator(".call").count();
+    work("a", "", [["bash", { command: `next ${count}` }]]);
+    await page.waitForFunction((n) => document.querySelectorAll(".call").length > n, count);
+    assert.equal(await page.evaluate((name) => document.activeElement.matches(name), key), true, key);
+  }
+});
+
+check("timeline: with enlarged text nothing is cut off sideways, keys keep 44px on touch, and the keyboard opens a call", async (page) => {
+  reset([session("a")]);
+  timeline("a");
+  for (const width of [390, 820, 1440]) await withPage(page, { viewport: { width, height: 900 }, hasTouch: width < 1000, isMobile: width < 1000 }, async (p) => {
+    await open(p, "/#/s/a");
+    await p.evaluate(() => { document.documentElement.style.fontSize = "150%"; });
+    await p.locator(".turn-head").click();
+    const head = callOf(p, "npm test -- fork").locator(".call-head");
+    await head.focus();
+    await p.keyboard.press("Enter");
+    await callOf(p, "npm test -- fork").locator(".call-part").first().waitFor();
+    assert.equal(await head.evaluate((el) => el === document.activeElement), true, "focus stays on the call");
+    const wide = await p.evaluate(() => [...document.querySelectorAll(".transcript :is(.call-head, .call-bar, .call-text, .call-result, .turn-row, .turn-all)")].filter((el) => { const box = el.getBoundingClientRect(); return box.right > innerWidth || el.matches(".call-text") && el.scrollWidth > el.clientWidth + 1; }).map((el) => el.className));
+    assert.deepEqual(wide, [], `at ${width}`);
+    if (width < 1000) for (const height of await p.locator(".call-head, .call-bar .link-btn:not([hidden]), .turn-all").evaluateAll((all) => all.map((el) => el.getBoundingClientRect().height))) assert.ok(height >= 44, `${height} at ${width}`);
+    if (process.env.SHOTS) await p.screenshot({ path: join(process.env.SHOTS, `timeline-large-${width}.png`) });
+  });
+});
+
+check("timeline screenshots", async (page) => {
+  if (!process.env.SHOTS) return;
+  const show = {
+    closed: async () => {},
+    open: async (p) => { await p.locator(".turn-head").first().click(); },
+    calls: async (p) => { await p.locator(".turn-head").first().click(); for (const text of ["npm run typecheck", "npm test -- fork"]) { await callOf(p, text).locator(".call-head").click(); await callOf(p, text).locator(".call-part").first().waitFor(); }
+      const edit = callOf(p, "src/app/fork.ts").nth(1); await edit.locator(".call-head").click(); await edit.locator(".diff-line").first().waitFor(); },
+    all: async (p) => { await p.locator(".turn-head").first().click(); await p.locator(".turn-all").click(); await p.waitForTimeout(600); },
+  };
+  for (const [name, run] of Object.entries(show)) for (const theme of ["latte", "mocha"]) for (const width of [390, 820, 1440]) {
+    reset([session("a", { title: "Fork checks" })]);
+    timeline("a");
+    // THEMES: a folder with the Catppuccin theme files; without it the page keeps its own palette.
+    if (process.env.THEMES) world.theme = webThemeSheet({ fixed: webTheme(JSON.parse(readFileSync(join(process.env.THEMES, `catppuccin-${theme}.json`), "utf8"))) });
+    await shoot(page, { viewport: { width, height: width === 390 ? 1500 : 1300 }, hasTouch: width < 1000, colorScheme: theme === "latte" ? "light" : "dark" }, "/#/s/a", async (p) => { await p.locator(".turn-head").first().waitFor(); await run(p); await p.evaluate(() => window.scrollTo(0, 0)); }, `timeline-${name}-${width}-${theme}.png`);
+  }
 });
 
 check("an older bridge shows the turn line without a tool count; a turn without notes or tools has none", async (page) => {

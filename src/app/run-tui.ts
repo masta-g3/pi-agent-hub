@@ -1,4 +1,4 @@
-import { interactionTarget, loadSessionInteractionState, loadSessionConversation, submitSessionAnswer, runSessionShortcut, sendSessionMessage, stopSessionRun } from "./session-interaction.js";
+import { interactionTarget, loadSessionInteractionState, loadSessionConversation, loadSessionTool, submitSessionAnswer, runSessionShortcut, sendSessionMessage, stopSessionRun } from "./session-interaction.js";
 import { execFile, spawn } from "node:child_process";
 import { statSync } from "node:fs";
 import { resolve } from "node:path";
@@ -586,6 +586,7 @@ export async function runTui(): Promise<void> {
     }),
     loadInteractionState: loadSessionInteractionState,
     loadConversation: loadSessionConversation,
+    loadTool: loadSessionTool,
     submitAnswer: submitSessionAnswer,
     requestRender: () => tui.requestRender(),
     initialViewState,

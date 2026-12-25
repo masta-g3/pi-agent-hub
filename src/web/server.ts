@@ -13,7 +13,7 @@ import { interactionTarget } from "../app/session-interaction.js";
 import { SESSION_CHANGED, type HistoricalForkInput, type HistoricalForkResult, type SessionInput } from "../app/session-lifecycle.js";
 import { isObject } from "../core/atomic-json.js";
 import { FolderError, type FolderListing } from "../core/folders.js";
-import { validForkText, type ConversationRead, type Exchange, type Picture } from "../core/conversation.js";
+import { validForkText, validToolCall, type ConversationRead, type Exchange, type Picture, type ToolDetail } from "../core/conversation.js";
 import { claimRefused, DELIVERY_UNCONFIRMED, FORK_VERSION_ERROR, forkPromptChanged, INTERACTION_BYTE_CAP, isForkUuid, validForkSelection, type ForkSelection, IMAGE_FRAME_CAP, IMAGE_REPLY_TYPE, IMAGES_UNAVAILABLE, imageDimensions, imageReplyError, validPictureRef, parseInteractionRequest, returnedText, sameInteractionTarget, type AnswerInput, type InteractionIdentity, type InteractionTarget, type MessageDelivery, type ReplyImage, type SessionInteractionState, type SessionModels, type StopResult, type TakenBack, type ThinkingLevelName } from "../core/session-interaction.js";
 import type { SessionFavorite } from "../core/session-favorites.js";
 import { nextSkill, workflowSkillSteps } from "../core/skill-reply.js";
@@ -100,6 +100,8 @@ export interface WebServerDeps {
   loadConversation(target: InteractionTarget, options?: { before: string; branchId: string } | { since: string }): Promise<ConversationRead>;
   /** One picture of a user message on the live branch, read when the page draws it. */
   loadPicture?(target: InteractionTarget, entryId: string, index: number): Promise<Picture>;
+  /** One tool call of the branch the page shows, with its output, read only when the reader opens it. */
+  loadTool?(target: InteractionTarget, branchId: string, call: string): Promise<ToolDetail>;
   submitAnswer(target: InteractionTarget, toolCallId: string, answers: AnswerInput[]): Promise<void>;
   /** With images, Pi gets the caption and every image as one message, or nothing. */
   sendMessage(target: InteractionTarget, text: string, delivery: MessageDelivery, images?: ReplyImage[]): Promise<void>;
@@ -193,8 +195,9 @@ function conversationPage(page: ConversationRead, own = false) {
       ...(exchange ? { exchange: exchangeFields(exchange) } : {}),
       ...(own && pictures ? { pictures: pictures.map(({ index, bytes, type, width, height }) => ({ index, bytes, ...(type ? { type, width, height } : {}) })) } : {}),
       ...(own ? morePictures && { morePictures } : pictures && { morePictures: pictures.length + morePictures }),
-      // A tool line's name and short argument only, copied field by field.
-      ...(tools ? { tools: tools.map(({ tool, detail }) => ({ tool, ...(detail === undefined ? {} : { detail }) })) } : {}), ...(moreTools ? { moreTools } : {}),
+      // A tool line's name, short argument and small facts only, copied field by field.
+      ...(tools ? { tools: tools.map(({ tool, detail, call, pending, failed, ms, added, removed }) => ({ tool, ...(detail === undefined ? {} : { detail }), ...(call ? { call } : {}),
+        ...(pending ? { pending } : {}), ...(failed ? { failed } : {}), ...(ms === undefined ? {} : { ms }), ...(added === undefined ? {} : { added }), ...(removed === undefined ? {} : { removed }) })) } : {}), ...(moreTools ? { moreTools } : {}),
     })),
   };
 }
@@ -227,6 +230,14 @@ function cursorParams(url: URL): { before: string; branchId: string } {
   const branchId = url.searchParams.get("branch");
   if (!before || !branchId || before.length > CURSOR_CHARS || branchId.length > CURSOR_CHARS) throw new HttpError(400, "Invalid conversation cursor");
   return { before, branchId };
+}
+
+/** The tool call the reader opened, on the branch the page displays. */
+function toolParams(url: URL): { branchId: string; call: string } {
+  const branchId = url.searchParams.get("branch");
+  const call = url.searchParams.get("call");
+  if (!branchId || branchId.length > CURSOR_CHARS || !validToolCall(call)) throw new HttpError(400, "Invalid tool call");
+  return { branchId, call };
 }
 
 /** The Pi conversation the page displayed: a malformed id is a 400, one the latest row no longer shows a 409. */
@@ -471,16 +482,17 @@ export function createWebServer(deps: WebServerDeps): WebServer {
     if (!origin) throw new HttpError(403, "Host not allowed");
     const url = new URL(req.url ?? "/", origin);
     const path = url.pathname;
-    const sessionRoute = /^\/api\/sessions\/([a-zA-Z0-9_-]{1,128})(?:\/(answer|reply|read|open|conversation|site|diff|changes|next|shortcut|stop|take-back|resume|restart|fork|fork-from-message|fork-selection|fork-check|rename|group|delete|archive|backlog|restore|later|wake|model|models|picture))?$/u.exec(path);
+    const sessionRoute = /^\/api\/sessions\/([a-zA-Z0-9_-]{1,128})(?:\/(answer|reply|read|open|conversation|site|diff|changes|next|shortcut|stop|take-back|resume|restart|fork|fork-from-message|fork-selection|fork-check|rename|group|delete|archive|backlog|restore|later|wake|model|models|picture|tool))?$/u.exec(path);
     const [, sessionId, action] = sessionRoute ?? [];
 
     // A subagent's read-only view: a GET under its parent, and never a target of any write route.
-    const childRoute = /^\/api\/sessions\/([a-zA-Z0-9_-]{1,128})\/agents\/([a-zA-Z0-9_-]{1,128})(\/conversation)?$/u.exec(path);
+    const childRoute = /^\/api\/sessions\/([a-zA-Z0-9_-]{1,128})\/agents\/([a-zA-Z0-9_-]{1,128})(\/conversation|\/tool)?$/u.exec(path);
     if (childRoute) {
       if (req.method !== "GET" || !deps.identify) throw new HttpError(404, "Not found");
       const [, parentId, childId, paging] = childRoute;
       if (!paging) return json(res, 200, await childView(parentId!, childId!, sinceParam(url)));
-      const cursor = cursorParams(url);
+      const opened = paging === "/tool" ? toolParams(url) : undefined;
+      const cursor = opened ? undefined : cursorParams(url);
       if (!inboxChild(deps.sessions(), parentId!, childId!, now())) throw new HttpError(404, "Session not found");
       const shown = { managedId: childId!, piSessionId: url.searchParams.get("piSessionId") ?? "", instanceId: url.searchParams.get("instanceId") ?? "" };
       let identity: InteractionIdentity;
@@ -489,7 +501,7 @@ export function createWebServer(deps: WebServerDeps): WebServer {
       catch (error) { throw new HttpError(503, error instanceof Error ? error.message : "Session interaction unavailable"); }
       // The bridge the page read from, or a refusal: never a replacement's conversation under the old one.
       if (!sameInteractionTarget({ managedId: childId!, ...identity }, shown)) throw new HttpError(409, "Session changed; reload the page");
-      return json(res, 200, await olderPage(shown, cursor));
+      return json(res, 200, opened ? await openedTool(shown, opened) : await olderPage(shown, cursor!));
     }
 
     if (req.method === "GET") {
@@ -597,6 +609,10 @@ export function createWebServer(deps: WebServerDeps): WebServer {
         res.end(bytes);
         return;
       }
+      if (action === "tool") {
+        const target = boundTarget(findSession(sessionId!), Object.fromEntries(url.searchParams));
+        return json(res, 200, await openedTool(target, toolParams(url)));
+      }
       throw new HttpError(404, "Not found");
     }
 
@@ -691,7 +707,7 @@ export function createWebServer(deps: WebServerDeps): WebServer {
       let applied: SessionUndo | undefined;
       return write(res, () => undo(() => (applied = take())), { accepted: () => ({ sessionId: applied!.sessionId, label: applied!.label }), definite: true });
     }
-    if (!action || action === "conversation" || action === "models" || action === "site" || action === "picture") throw new HttpError(404, "Not found");
+    if (!action || action === "conversation" || action === "models" || action === "site" || action === "picture" || action === "tool") throw new HttpError(404, "Not found");
     const session = findSession(sessionId!);
     const touch = () => deps.touch(session.id);
 
@@ -936,6 +952,16 @@ export function createWebServer(deps: WebServerDeps): WebServer {
       if (!state.imageInput) throw new HttpError(409, IMAGES_UNAVAILABLE);
       return await write(res, () => deps.sendMessage(target, request.text, request.delivery, request.images), { after: () => deps.touch(session.id) });
     } finally { imageUploads--; }
+  };
+
+  /** One opened tool call; a branch that moved on is a 409, as for an older page. */
+  const openedTool = async (target: InteractionTarget, { branchId, call }: { branchId: string; call: string }) => {
+    if (!deps.loadTool) throw new HttpError(404, "Not found");
+    try { return await deps.loadTool(target, branchId, call); }
+    catch (error) {
+      const message = error instanceof Error ? error.message : "Session interaction unavailable";
+      throw new HttpError(CURSOR_GONE.test(message) ? 409 : 503, message);
+    }
   };
 
   /** An older page of the displayed branch. */

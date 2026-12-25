@@ -25,10 +25,11 @@ export interface ConversationItem {
   at?: number;
   /**
    * Only for a reader that asked for tool lines: the work tool calls the agent made from this item up to its next text,
-   * in order, each a name and one short argument, never output. Absent from extensions that predate them.
+   * in order, each a name, one short argument and small facts, never output. A longer run continues in an item without
+   * text. Absent from extensions that predate them.
    */
   tools?: ToolLine[];
-  /** Tool calls in that run whose lines were not sent, past `TOOL_LINES_MAX`. */
+  /** Tool calls only counted: those without a name, and from an older extension those past `TOOL_LINES_MAX`. */
   moreTools?: number;
   /** Only on an answer: its whole questionnaire, so one block shows both. Absent from extensions that predate it. */
   exchange?: Exchange;
@@ -56,10 +57,47 @@ export interface Picture { type: ImageMimeType; data: string }
 /** A larger picture is only named: with this, base64 and envelope still fit the bridge's image frame. */
 export const PICTURE_BYTES_MAX = IMAGE_TOTAL_BYTES_MAX;
 
-export interface ToolLine { tool: string; detail?: string }
+export interface ToolLine {
+  tool: string;
+  detail?: string;
+  /**
+   * The call's place, `<entryId>:<block>`, which `toolDetail()` opens. Pi's own call id is not used: a provider's can be
+   * hundreds of characters, and some repeat. Absent from extensions that cannot open a call.
+   */
+  call?: string;
+  /** No result is recorded: the call still runs, or its turn was stopped. */
+  pending?: true;
+  failed?: true;
+  /** How long it ran, in milliseconds, only when known for this very call. */
+  ms?: number;
+  /** Lines an edit added and removed, from the diff Pi stored with its result. */
+  added?: number;
+  removed?: number;
+}
 
-/** Tool lines one item carries; the rest are only counted. */
+/** Tool lines one item carries; the calls after them go on in an item of their own. */
 export const TOOL_LINES_MAX = 30;
+
+/**
+ * One call as a reader opened it: what it was given and what came back. Both surfaces draw the sections as they are.
+ * A result's pictures are only named by their size.
+ */
+export interface ToolDetail { path?: string; sections: ToolSection[]; pictures?: { bytes: number }[]; pending?: true }
+export interface ToolSection {
+  label: string;
+  /** Lines of the whole text, before a cut. */
+  lines: number;
+  text: string;
+  /** The end of a text past `TOOL_TEXT_BYTES`, with what was left out between `text` and it. */
+  tail?: string;
+  skipped?: { lines: number; bytes: number };
+  /** `numbered`: Pi's own diff, a sign, a line number, a space and the text; `plain`: a sign and the text. */
+  diff?: "numbered" | "plain";
+}
+export const TOOL_TEXT_BYTES = 64 * 1024;
+export const TOOL_PATH_CHARS = 1_000;
+export const TOOL_SECTIONS_MAX = 2;
+export const validToolCall = (value: unknown): value is string => typeof value === "string" && /^[a-zA-Z0-9_-]{1,128}:\d{1,5}$/u.test(value);
 
 export interface ConversationPage {
   branchId: string;
@@ -93,10 +131,12 @@ type Question = { question: string; options: { label: string; description: strin
 /** Keep Markdown whitespace, but never transport terminal commands from message text. */
 export function conversationText(value: string): string {
   return value
-    .replace(/\x1b\][^\x07]*(?:\x07|\x1b\\)/gu, "")
+    .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/gu, "")
     .replace(/\x1bP[^\x1b]*(?:\x1b\\)/gu, "")
     .replace(/\x1b\[[0-?]*[ -/]*[@-~]/gu, "")
-    .replace(/\x1b[@-_]/gu, "")
+    // `tput sgr0` and others also choose a character set: ESC, one sign, one letter.
+    .replace(/\x1b[ -/]+[0-~]/gu, "")
+    .replace(/\x1b[0-~]/gu, "")
     .replace(/\r\n?/gu, "\n")
     .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/gu, "");
 }
@@ -301,50 +341,164 @@ function textOf(blocks: readonly unknown[]): string {
   return blocks.filter((block) => isObject(block) && block.type === "text" && typeof block.text === "string").map((block) => (block as { text: string }).text).join("\n");
 }
 
+/** A tool call that is work to list; `index` is its block's place in the message. */
+interface WorkCall { block: RecordValue & { name: string }; index: number }
+const isWorkCall = (block: unknown): block is WorkCall["block"] => isObject(block) && block.type === "toolCall" && typeof block.name === "string" && !CONVERSATION_TOOLS.has(block.name);
+
 /** A message's blocks cut where text follows a tool call: each part is its text and the tool calls after it, in block order. */
-function messageParts(content: readonly unknown[]): { text: string; calls: RecordValue[] }[] {
-  const parts: { blocks: unknown[]; calls: RecordValue[] }[] = [{ blocks: [], calls: [] }];
-  for (const block of content) {
+function messageParts(content: readonly unknown[]): { text: string; calls: WorkCall[] }[] {
+  const parts: { blocks: unknown[]; calls: WorkCall[] }[] = [{ blocks: [], calls: [] }];
+  for (const [index, block] of content.entries()) {
     if (!isObject(block)) continue;
     if (block.type === "text" && typeof block.text === "string") {
       if (parts.at(-1)!.calls.length) parts.push({ blocks: [], calls: [] });
       parts.at(-1)!.blocks.push(block);
-    } else if (block.type === "toolCall" && typeof block.name === "string" && !CONVERSATION_TOOLS.has(block.name)) parts.at(-1)!.calls.push(block);
+    } else if (isWorkCall(block)) parts.at(-1)!.calls.push({ block, index });
   }
   return parts.map((part) => ({ text: textOf(part.blocks), calls: part.calls }));
 }
 
-function addTools(target: ConversationItem, calls: readonly RecordValue[], cwd: string | undefined): void {
-  for (const call of calls) {
-    if ((target.tools?.length ?? 0) >= TOOL_LINES_MAX) { target.moreTools = (target.moreTools ?? 0) + 1; continue; }
-    const tool = actionTool(call.name as string);
-    if (!tool) { target.moreTools = (target.moreTools ?? 0) + 1; continue; }
-    const detail = actionDetail(call.name as string, call.arguments, cwd);
-    (target.tools ??= []).push({ tool, ...(detail ? { detail } : {}) });
+/** The diff Pi stored with an edit's result. */
+const storedDiff = (details: unknown) => isObject(details) && typeof details.diff === "string" && details.diff ? details.diff : undefined;
+const splitLines = (text: string) => text.replace(/\n$/u, "").split("\n");
+
+/** A text within `TOOL_TEXT_BYTES`: past it the start and the end stay, whole lines where there are any, and the middle is counted. */
+function toolSection(label: string, source: string, diff?: ToolSection["diff"]): ToolSection {
+  const text = conversationText(source);
+  const section = { label, lines: splitLines(text).length, text, ...(diff ? { diff } : {}) };
+  const bytes = Buffer.from(text);
+  if (bytes.length <= TOOL_TEXT_BYTES) return section;
+  const half = TOOL_TEXT_BYTES / 2;
+  // Never half a character; a line break in the outer half of each part is a better place to cut.
+  let end = half;
+  while ((bytes[end]! & 0xc0) === 0x80) end -= 1;
+  let start = bytes.length - half;
+  while ((bytes[start]! & 0xc0) === 0x80) start += 1;
+  const before = bytes.lastIndexOf(10, end - 1);
+  if (before > half / 2) end = before + 1;
+  const after = bytes.indexOf(10, start);
+  if (after >= 0 && after < bytes.length - half / 2) start = after + 1;
+  const middle = bytes.subarray(end, start);
+  let breaks = 0;
+  for (const byte of middle) if (byte === 10) breaks += 1;
+  return { ...section, text: bytes.subarray(0, end).toString("utf8"), tail: bytes.subarray(start).toString("utf8"), skipped: { lines: breaks, bytes: middle.length } };
+}
+
+/** A call's arguments as `name: value` lines; a text of several lines starts under its name. */
+function argumentText(args: unknown): string {
+  if (!isObject(args)) return "";
+  return Object.entries(args).map(([name, value]) => {
+    const text = typeof value === "string" ? value : JSON.stringify(value, null, 2) ?? "";
+    return `${name}:${typeof value === "string" && text.includes("\n") ? "\n" : " "}${text}`;
+  }).join("\n");
+}
+
+/** What an edit asked for, when Pi stored no diff: it failed, or still runs. */
+function askedDiff(args: RecordValue): string {
+  const edits = Array.isArray(args.edits) ? args.edits : [args];
+  return edits.flatMap((edit: unknown) => isObject(edit) && typeof edit.oldText === "string" && typeof edit.newText === "string"
+    ? [[...splitLines(edit.oldText).map((line) => `-${line}`), ...splitLines(edit.newText).map((line) => `+${line}`)].join("\n")] : []).join("\n \n");
+}
+
+/** The text of a read and which lines of the file it holds. Pi's note about the rest becomes part of the label. */
+function readSection(source: string, args: RecordValue): ToolSection {
+  const note = /\n\n\[(?:Showing lines \d+-\d+ of (\d+)|(\d+) more lines in file)[^\]\n]*\]$/u.exec(source);
+  const text = note ? source.slice(0, note.index) : source;
+  const first = typeof args.offset === "number" && args.offset > 0 ? Math.floor(args.offset) : 1;
+  const last = first + splitLines(text).length - 1;
+  const total = note && (note[1] ? Number(note[1]) : last + Number(note[2]));
+  return toolSection(`${last > first ? `Lines ${first}–${last}` : `Line ${first}`}${total ? ` of ${total}` : ""}`, text);
+}
+
+/** One work call of the supplied branch in full, by the place its tool line names. Never the agent's thoughts. */
+export function toolDetail(branch: readonly unknown[], call: string): ToolDetail | undefined {
+  const split = call.lastIndexOf(":");
+  const at = branch.findIndex((value) => isObject(value) && value.type === "message" && value.id === call.slice(0, split));
+  const message = at < 0 ? undefined : (branch[at] as RecordValue).message;
+  if (!isObject(message) || message.role !== "assistant" || message.stopReason === "pending" || !Array.isArray(message.content)) return;
+  const block: unknown = message.content[Number(call.slice(split + 1))];
+  if (!isWorkCall(block)) return;
+  // The first result after the call: an id that a provider repeats names a later call's result too.
+  const entry = branch.slice(at + 1).find((value) => isObject(value) && isObject(value.message) && value.message.role === "toolResult" && value.message.toolCallId === block.id);
+  const result = isObject(entry) && isObject(entry.message) ? entry.message : undefined;
+  const failed = result?.isError === true;
+  const args = isObject(block.arguments) ? block.arguments : {};
+  const content = Array.isArray(result?.content) ? result.content : [];
+  const said = textOf(content);
+  const pictures = content.filter(isPicture).map((picture) => ({ bytes: Buffer.byteLength(picture.data, "base64") }));
+  const path = [args.path, args.file_path].find((value): value is string => typeof value === "string" && Boolean(value.trim()));
+  const sections: ToolSection[] = [];
+  const add = (label: string, text: string, diff?: ToolSection["diff"]) => { if (text.trim()) sections.push(toolSection(label, text, diff)); };
+  const file = block.name === "read" || block.name === "edit" || block.name === "write";
+  if (block.name === "bash" && typeof args.command === "string") {
+    add("Command", args.command);
+    add("Output", said);
+  } else if (block.name === "read" && path) {
+    if (failed) add("Error", said);
+    else if (pictures.length) add("Result", said);
+    else if (said.trim()) sections.push(readSection(said, args));
+  } else if (block.name === "edit" && path) {
+    const diff = failed ? undefined : storedDiff(result?.details);
+    if (diff) add("Change", diff, "numbered");
+    else { add(failed ? "Change asked for" : "Change", askedDiff(args), "plain"); add(failed ? "Error" : "Result", said); }
+  } else if (block.name === "write" && typeof args.content === "string") {
+    // Pi does not record what the file held before, so this is the text written, not a diff.
+    add(failed ? "Text to write" : "Written", args.content);
+    if (failed) add("Error", said);
+  } else {
+    add("Arguments", argumentText(args));
+    add(failed ? "Error" : "Result", said);
   }
+  return { ...(file && path ? { path: conversationText(path).slice(0, TOOL_PATH_CHARS) } : {}), sections,
+    ...(pictures.length ? { pictures: pictures.slice(0, TOOL_LINES_MAX) } : {}), ...(result ? {} : { pending: true as const }) };
 }
 
 /**
  * Projects only the supplied active branch. It never reads or mutates Pi session files. With `tools`, items also carry
- * the agent's tool lines (name and one short argument, never output); without it the page is the notes-only projection
- * the terminal's Conversation view reads.
+ * the agent's tool lines (name, one short argument and small facts, never output); without it the page is the notes-only
+ * projection. `toolMs` gives the time a call took by Pi's call id, when the extension saw it run.
  */
 export function readConversation(
   branch: readonly unknown[],
-  options: { branchId: string; before?: string; limit?: number; tools?: boolean; forks?: boolean; cwd?: string },
+  options: { branchId: string; before?: string; limit?: number; tools?: boolean; forks?: boolean; cwd?: string; toolMs?: (toolCallId: string) => number | undefined },
 ): ConversationPage {
   const items: ConversationItem[] = [];
   const pending = new Map<string, Question[]>();
   const push = (value: ConversationItem | undefined) => { if (value) items.push(value); };
+  /** Calls without a result yet, by Pi's call id; `at` only for the one call of its message. */
+  const waiting = new Map<unknown, { line: ToolLine; at?: number }>();
   /** Tool calls attach to the agent's note they follow; a run with no note before it gets one empty note of its own. */
-  const pushTools = (id: string, calls: readonly RecordValue[], at: number | undefined) => {
-    if (!calls.length) return;
-    let target = items.at(-1);
-    if (target?.role !== "assistant" || !target.interim) {
-      target = { id, role: "assistant", text: "", interim: true, ...(at === undefined ? {} : { at }) };
-      items.push(target);
+  const pushTools = (entryId: string, id: string, calls: readonly WorkCall[], at: number | undefined, alone: boolean) => {
+    for (const { block, index } of calls) {
+      const last = items.at(-1);
+      const joins = last?.role === "assistant" && last.interim;
+      const full = joins && (last.tools?.length ?? 0) >= TOOL_LINES_MAX;
+      const target: ConversationItem = joins && !full ? last : { id: full ? `${entryId}:c${index}` : id, role: "assistant", text: "", interim: true, ...(at === undefined ? {} : { at }) };
+      if (target !== last) items.push(target);
+      const tool = actionTool(block.name);
+      if (!tool) { target.moreTools = (target.moreTools ?? 0) + 1; continue; }
+      const detail = actionDetail(block.name, block.arguments, options.cwd);
+      const call = `${entryId}:${index}`;
+      const line: ToolLine = { tool, ...(detail ? { detail } : {}), ...(validToolCall(call) ? { call } : {}), pending: true };
+      (target.tools ??= []).push(line);
+      waiting.set(block.id, { line, ...(alone && at !== undefined ? { at } : {}) });
     }
-    addTools(target, calls, options.cwd);
+  };
+  /**
+   * Pi records the results of calls that ran together at once, when the last one ends, so its stored times say how long
+   * a call took only when the message made that one call. The extension's own measure covers the others.
+   */
+  const settleTool = (result: RecordValue, at: number | undefined) => {
+    const known = waiting.get(result.toolCallId);
+    if (!known) return;
+    waiting.delete(result.toolCallId);
+    const { line } = known;
+    delete line.pending;
+    if (result.isError === true) line.failed = true;
+    const ms = options.toolMs?.(result.toolCallId as string) ?? (at !== undefined && known.at !== undefined ? at - known.at : undefined);
+    if (ms !== undefined && ms >= 0) line.ms = ms;
+    const diff = result.toolName === "edit" && !line.failed ? storedDiff(result.details) : undefined;
+    if (diff) { line.added = diff.match(/^\+/gmu)?.length ?? 0; line.removed = diff.match(/^-/gmu)?.length ?? 0; }
   };
   for (const entry of branch) {
     if (isObject(entry) && entry.type === "compaction" && typeof entry.id === "string") {
@@ -367,13 +521,14 @@ export function readConversation(
         // The first text keeps `<entryId>`, as the notes-only page names it; later texts are `<entryId>:t<n>`.
         const id = entry.id;
         // A reply that only hands off or asks is the turn's answer, not a note on the way to work.
-        const working = content.some((block) => isObject(block) && block.type === "toolCall" && typeof block.name === "string" && !CONVERSATION_TOOLS.has(block.name));
+        const working = content.some(isWorkCall);
+        const alone = content.filter((block) => isObject(block) && block.type === "toolCall").length === 1;
         let texts = 0;
         messageParts(content).forEach((part, index) => {
           const said = part.text.trim() ? item(texts ? `${id}:t${texts}` : id, "assistant", part.text, at) : undefined;
           if (said) texts += 1;
           push(said && working ? { ...said, interim: true } : said);
-          pushTools(`${id}:w${index}`, part.calls, at);
+          pushTools(id, `${id}:w${index}`, part.calls, at, alone);
         });
       } else {
         const body = typeof content === "string" ? content : Array.isArray(content) ? textOf(content) : "";
@@ -396,7 +551,8 @@ export function readConversation(
         const exchange = item(`${entry.id}:question:${block.id}`, "question", params.map((q) => [q.question, ...q.options.map((o, i) => `${i + 1}. ${o.label} — ${o.description}`)].join("\n")).join("\n\n"), at);
         if (exchange) push({ ...exchange, toolCallId: block.id });
       }
-    } else if (message.role === "toolResult" && message.toolName === "ask_user_question" && typeof message.toolCallId === "string" && message.isError !== true) {
+    } else if (message.role === "toolResult" && waiting.has(message.toolCallId)) settleTool(message, at);
+    else if (message.role === "toolResult" && message.toolName === "ask_user_question" && typeof message.toolCallId === "string" && message.isError !== true) {
       const params = pending.get(message.toolCallId);
       if (!params) continue;
       const answer = answerOf(message.details, params);
