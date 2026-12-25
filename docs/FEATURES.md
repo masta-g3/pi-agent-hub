@@ -46,7 +46,7 @@ Pins and follow view are opt-in. Use `P` to keep a live session beside the list,
 | Multi-repo sessions | `Ctrl+R` adds a repo in the new-session form. |
 | Isolated worktrees | `Ctrl+T` enables a branch session; `w` finishes it. |
 | Project skills and MCP | `s` and `m` choose capabilities for the primary repo. |
-| Optional subagents | `pi-tmux-subagents` reports child agents under their parent. A child that runs a workflow skill shows its step and `DOING`, and its own card when selected. |
+| Optional subagents | `pi-tmux-subagents` reports child agents under their parent. A child's row shows its step, what it does and how long it works or took; its card shows its task, model, time, cost and latest message. One that ended stays under its parent with its last answer. |
 | Optional workflows | Compatible Pi extensions supply tickets, explicit requests, workflow steps, and progress. `S` opens the board. |
 
 Hub works without the optional integrations. See [Configuration](CONFIG.md#optional-integrations) to set up Rules, tmux subagents, inline questions, pi-accounts, or your own metadata producer.
@@ -154,9 +154,9 @@ Choose **Changed files** in `:` to list what changed in the selected session's r
 
 ## Conversation
 
-Press `c` to read the selected live parent's completed messages below the fleet. Close pinned panes or leave follow view first. `YOU` and `PI` headings separate messages. An answered question is one block under `PI · QUESTION`: the question, your choice or words after `✓`, your note, and the names of the other options. A message with pictures shows how many. `PgUp` / `PgDn` scroll history; `End` returns to the latest messages. A working indicator appears while Pi runs.
+Press `c` to read the selected session's completed messages below the fleet. Close pinned panes or leave follow view first. `YOU` and `PI` headings separate messages. An answered question is one block under `PI · QUESTION`: the question, your choice or words after `✓`, your note, and the names of the other options. A message with pictures shows how many. `PgUp` / `PgDn` scroll history; `End` returns to the latest messages. A working indicator appears while Pi runs.
 
-Conversation is read-only. It shows completed text, validated question/answer history and the agent's work, not thinking or streaming fragments. Each turn's work is one line, such as `Worked 6m · 41 tools · 8 notes`; while Pi runs, its newest note stays below. Press `←` / `→` to choose a turn or call and `Enter` to open or close it, or click it. `↑` / `↓` scroll. An opened turn lists notes and tool calls with their results and times. An opened call shows its command and output, diff, or arguments and result, read from the live session at that moment and limited to 64 KB for each text. It reads the live bridge without saving a second transcript or searching messages. Opening or hiding it neither answers nor cancels a request. Stopped sessions require Restart. After updating Hub, reopen the dashboard and run `/reload` in existing idle Pi sessions if their extension changed.
+Conversation is read-only. For a subagent it shows the live conversation, or the last answer it saved once it ended. It shows completed text, validated question/answer history and the agent's work, not thinking or streaming fragments. Each turn's work is one line, such as `Worked 6m · 41 tools · 8 notes`; while Pi runs, its newest note stays below. Press `←` / `→` to choose a turn or call and `Enter` to open or close it, or click it. `↑` / `↓` scroll. An opened turn lists notes and tool calls with their results and times. An opened call shows its command and output, diff, or arguments and result, read from the live session at that moment and limited to 64 KB for each text. It reads the live bridge without saving a second transcript or searching messages. Opening or hiding it neither answers nor cancels a request. Stopped parent sessions require Restart. After updating Hub, reopen the dashboard and run `/reload` in existing idle Pi sessions if their extension changed.
 
 ## Answer from a card
 
@@ -360,7 +360,7 @@ Step checks show position, not an execution audit. Earlier positions are checked
 
 At wider sizes, board cards show the step's own steps, or else the activity, beside the task bar when available. Rules' active focus mode displays `FOC` without creating another workflow lane. Task progress, workflow position, runtime status, and requests remain separate facts.
 
-Subagent trees start collapsed in both fleet and board; see [Dashboard keys](#dashboard-keys) to unfold them. Filtering reveals matching child context without changing saved section preferences. Each visible child remains independently selectable.
+Subagent trees start collapsed in both fleet and board; see [Dashboard keys](#dashboard-keys) to unfold them. A selected subagent's card shows `TASK`, `FOR` (its parent), `RUN` (how long it works, or how and when it ended), `AGENT` (its definition, model and context), `USED` (cost and tokens as its producer counts them) and `IN` (repository and branch), each only when known. A subagent that ended stays under its parent, marked `✓` finished, `×` failed or `-` stopped; it never changes the parent's tier or counts. `Enter` or `c` reads its last saved answer. Hub keeps the 20 newest for each parent in memory, until the parent or this dashboard goes. Filtering reveals matching child context without changing saved section preferences. Each visible child remains independently selectable.
 
 ## Dashboard themes
 

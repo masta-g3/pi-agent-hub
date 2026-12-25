@@ -74,6 +74,7 @@ export async function runWeb(options: { port?: number } = {}): Promise<void> {
     takeBack: takeBackMessages,
     loadModels: loadSessionModels,
     identify: identifySession,
+    keepHelperTask: (id, task) => controller.keepHelperTask(id, task),
     setModel: setSessionModel,
     touch: (id) => mutate(() => controller.touchSession(id)),
     shortcuts,

@@ -51,10 +51,14 @@ const STATUS_GLYPHS = { starting: nerd.running, running: nerd.running, waiting: 
 const KIND_GLYPHS = { question: nerd.requestQuestion, ready: nerd.requestReady, blocked: nerd.requestBlocked };
 const KIND_LABELS = { question: "Question", ready: "Ready", blocked: "Blocked" };
 const STATUS_WORDS = { starting: "Starting", running: "Working", waiting: "Waiting", idle: "Idle", error: "Error", stopped: "Stopped" };
+/** A helper that is gone, by how it ended. */
+const END_WORDS = { finished: "Finished", failed: "Failed", stopped: "Stopped" };
+const END_GLYPHS = { finished: nerd.ready, failed: nerd.error, stopped: nerd.stopped };
+const rowWord = (row) => END_WORDS[row.ended] ?? STATUS_WORDS[row.status] ?? row.status;
 const isLive = (row) => row.status === "running" || row.status === "starting";
 /** A subagent's state mark: its request's glyph, else its status's, toned request, fault or live. */
-const stateGlyph = (row, kind, attrs) => h("span", { class: `glyph${kind ? " request" : row.status === "error" ? " fault" : isLive(row) ? " live" : ""}`, ...attrs },
-  kind ? KIND_GLYPHS[kind] : STATUS_GLYPHS[row.status] ?? "·");
+const stateGlyph = (row, kind, attrs) => h("span", { class: `glyph${kind ? " request" : row.status === "error" || row.ended === "failed" ? " fault" : isLive(row) ? " live" : ""}`, ...attrs },
+  kind ? KIND_GLYPHS[kind] : END_GLYPHS[row.ended] ?? STATUS_GLYPHS[row.status] ?? "·");
 // You and the agent are told apart by layout; other kinds keep a visible name.
 const ROLE_LABELS = { user: "You", assistant: "Agent", question: "Question", answer: "Your answer" };
 const QUIET_ROLES = new Set(["user", "assistant"]);
@@ -361,8 +365,8 @@ function previewShot(key, item) {
 }
 
 /** How long the agent has been working: 45s, 2m, 1h 5m. */
-function runTime(since) {
-  const seconds = Math.max(0, Math.floor((Date.now() - since) / 1000));
+function runTime(since, until = Date.now()) {
+  const seconds = Math.max(0, Math.floor((until - since) / 1000));
   if (seconds < 60) return `${seconds}s`;
   const minutes = Math.floor(seconds / 60);
   return minutes < 60 ? `${minutes}m` : `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
@@ -626,6 +630,8 @@ async function loadDetail() {
       if (expect) query.set("expectedPi", expect.piSessionId);
       if (preview) query.set("conversation", "0");
       else if (held) query.set("since", `${held.branchId}:${held.revision}`);
+      const answer = child && state.detail?.id === id ? state.detail.data?.result : undefined;
+      if (answer) query.set("saved", String(answer.at));
       const since = query.size ? `?${query}` : "";
       const controller = new AbortController();
       detailAbort = controller;
@@ -678,11 +684,19 @@ function loadPaneDetail(row, refresh = false) {
 }
 
 function applyDetail(id, data, preview = false) {
+  const shown = state.detail?.id === id ? state.detail.data : undefined;
+  if (data.result?.unchanged) data = { ...data, result: { ...shown.result, final: data.result.final } };
+  // A helper that ended under its reader: the conversation on screen stays, and its answer joins it.
+  if (data.parent && data.session.status === "stopped" && state.chat?.id === id && shown?.identity) {
+    state.detail = { id, data: { ...data, identity: shown.identity } };
+    return;
+  }
   // A subagent read that failed this once keeps the bridge and transcript the last good read confirmed.
   if (data.parent && !data.identity && state.chat?.id === id && state.detail?.data?.identity) {
     const reason = data.unavailable;
     data = { ...data, identity: state.detail.data.identity };
     delete data.unavailable;
+    delete data.result;
     state.detail = { id, data };
     state.readFail = { id, text: `Conversation unavailable · ${reason}` };
     return;
@@ -1292,7 +1306,7 @@ const lineWord = (word, tone) => h("span", { class: `state-word${tone ? ` ${tone
 
 /** One subagent under its parent: branch mark, state, name, its step, then its DOING or task. Opens read only. */
 function microRow(parent, child) {
-  const word = STATUS_WORDS[child.status] ?? child.status;
+  const word = rowWord(child);
   return h("li", {}, h("a", { class: child.attention === "ready" ? "micro ready" : "micro", href: `#/s/${parent.id}/a/${child.id}`, "data-focus": `child:${parent.id}:${child.id}`, onclick: (event) => openChildFromList(event, parent.id, child.id) },
     h("span", { class: "branch", "aria-hidden": "true" }, "└"),
     // The child's own request replaces its state glyph, as on the dashboard's micro row.
@@ -3160,6 +3174,16 @@ function followTranscript(body) {
   if (chat && !body.hubLive.running) chat.pin = undefined;
   const reveal = state.reveal;
   state.reveal = undefined;
+  // A helper's page opens at its overview, not at the end of its conversation.
+  if (childRoute() && chat?.opening) {
+    // Only an answer: nothing to follow, so a turned phone stays where the reader is.
+    if (chat.branchId === undefined) { chat.following = false; return; }
+    chat.following = true;
+    chat.opening = false;
+    if (fromEnd() > FOLLOW_PX) { chat.following = false; chat.hold = { released: true }; render(false); }
+    shownHeight = document.documentElement.scrollHeight;
+    return;
+  }
   const height = document.documentElement.scrollHeight;
   // Start a long question at its prompt, but don't return there when the dock changes height.
   const form = body.querySelector(".block .qform");
@@ -3302,11 +3326,11 @@ const tokenCount = (n) => n >= 1e6 ? `${+(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `$
 const contextText = (use) => use.percent === undefined ? "after compaction" : `${use.percent}%`;
 const contextTitle = (use) => `Context window: ${use.tokens === undefined ? "" : `${use.afterCompaction ? "about " : ""}${tokenCount(use.tokens)} of `}${tokenCount(use.window)} tokens${use.afterCompaction ? ", after compaction" : ""}`;
 
-const stateTone = (session) => session.attention ? "request" : session.status;
-const stateWord = (session) => session.attention ? KIND_LABELS[session.attention.kind] : session.work?.compacting ? "Compacting" : STATUS_WORDS[session.status] ?? session.status;
+const stateTone = (session) => session.attention ? "request" : session.ended === "failed" ? "error" : session.status;
+const stateWord = (session) => session.attention ? KIND_LABELS[session.attention.kind] : session.work?.compacting ? "Compacting" : rowWord(session);
 /** The readout's state segment: the request's or the status's glyph, then the state word. */
 const stateSegment = (session, attrs) => h("span", { class: "ro-seg ro-state", ...attrs },
-  h("span", { class: `ro-glyph is-${stateTone(session)}`, "aria-hidden": "true" }, session.attention ? KIND_GLYPHS[session.attention.kind] : STATUS_GLYPHS[session.status]), stateWord(session));
+  h("span", { class: `ro-glyph is-${stateTone(session)}`, "aria-hidden": "true" }, session.attention ? KIND_GLYPHS[session.attention.kind] : END_GLYPHS[session.ended] ?? STATUS_GLYPHS[session.status]), stateWord(session));
 
 /** The workflow position: the step label (`stepLabel()`) and its place, `RV` and `3/5`, kept when the step is complete. */
 function stepPosition(session) {
@@ -3428,7 +3452,7 @@ function renderDetail() {
     // A snapshot can render before the route's first read starts, with no detail and no failure yet.
     const fail = detail && state.readFail?.id === detail.id ? state.readFail.text : "";
     sync(app, [band, ["empty", JSON.stringify([detail?.missing, fail]), () => h("main", { class: "detail" },
-      fail ? readState(detail.id)[2]() : h("p", { class: "empty" }, detail?.missing ? "This session is no longer in the inbox." : "Loading…"))]]);
+      fail ? readState(detail.id)[2]() : h("p", { class: "empty" }, detail?.missing ? childRoute() ? "This helper is no longer listed." : "This session is no longer in the inbox." : "Loading…"))]]);
     renderCardSheet();
     return;
   }
@@ -3574,8 +3598,18 @@ function renderDetail() {
   // A running turn's line is rebuilt with each call: the keyboard stays on its key.
   const focus = document.activeElement;
   const focused = focus?.closest(".turn-row") && [...body.hubParts ?? []].find(([name, { el }]) => name.startsWith("f:") && el.contains(focus))?.[0];
+  const overview = parent && body.hubParts?.get("overview")?.el;
+  // A key of the overview is found again by its classes.
+  const overviewKey = overview?.contains(focus) && `.${[...focus.classList].join(".")}`;
+  // The overview above the reader changes with each call: the words being read stay where they are.
+  const reading = overview && !chat?.following && overview.getBoundingClientRect().bottom <= readingLine() ? readingPlace() : undefined;
+  const over = Boolean(parent) && session.status === "stopped";
+  const result = parent && detail.data.result;
+  // The conversation on screen already ends with the answer: it is not shown twice.
+  const unsaid = result && !shown.some((item) => item.role === "assistant" && !item.interim && item.text.trim() === result.text);
   sync(body, [
-    chat?.before && !unavailable
+    ["overview", "overview", parent && (() => h("section", { class: "overview", "aria-label": "Overview" }))],
+    chat?.before && !unavailable && !over
       ? ["earlier", String(state.earlier), () => h("button", { class: "btn earlier", type: "button", disabled: state.earlier, onclick: () => loadEarlier() }, "Earlier messages")]
       : ["start", `${Boolean(chat?.before)}:${turns.length}`, !chat?.before && turns.length && (() => h("p", { class: "start" }, "Start of conversation"))],
     ...turns,
@@ -3583,14 +3617,17 @@ function renderDetail() {
     // A run with no note yet: the running line ends the transcript on its own.
     ["activity", working && !liveLine && JSON.stringify([work.tool, work.last, work.calls, work.since, work.compacting]), working && !liveLine && (() => h("div", { class: "turn-line running" }, activityLine(work)))],
     ["request", request ? request.tone : "", request && (() => h("section", { class: `block ${request.tone}` }))],
-    ["unavailable", String(Boolean(parent && unavailable)), parent && unavailable && (() => h("p", { class: "notice" }, unavailable))],
+    ["answer", JSON.stringify([result?.at, result?.final]), unsaid && (() => savedAnswer(result))],
+    ["unavailable", String(unavailable), parent && unavailable && (() => h("p", { class: "notice" }, unavailable))],
     readState(detail.id),
   ]);
+  if (parent) syncOverview(body.hubParts.get("overview").el, session, detail.data.card, cardMemo(detail.id));
+  if (overviewKey && !focus.isConnected) body.querySelector(`.overview ${overviewKey}`)?.focus({ preventScroll: true });
   if (focused && !focus.isConnected) body.hubParts.get(focused)?.el.querySelector(focus.matches(".turn-all") ? ".turn-all" : ".turn-head")?.focus({ preventScroll: true });
   for (const { key, lines } of runs) sync(body.hubParts.get(`k:${key}`).el, lines.map((line) => line.more
     ? [line.key, String(line.more), () => h("li", { class: "tool-more" }, `and ${plural(line.more, "more tool call")}`)] : [line.key, [callElement(chat, line)], () => callElement(chat, line)]));
   for (const { lines, live } of runs) for (const line of lines) if (line.tool) callRow(chat, line, live);
-  returnTo(place);
+  returnTo(place ?? reading);
   if (request) sync(body.hubParts.get("request").el, request.parts);
   placePencil(parent ? undefined : session, chat);
   // Answer from the palette: the form's first choice takes focus once the form is there.
@@ -3599,12 +3636,21 @@ function renderDetail() {
     body.querySelector(".block .option input")?.focus();
   }
   if (parent) {
-    // Read only: no composer, chips or lifecycle; the strip where a reply box would go names that.
+    const { place } = detail.data.card.helper;
+    // Read only: no composer, chips or lifecycle; the strip where a reply box would go names that, and leads on.
     sync(dock, [
       pillPart(chat),
-      ["readonly", parent.id, () => h("div", { class: "readonly" }, h("span", { class: "live mono", "aria-hidden": "true" }, nerd.subagents), h("span", { class: "grow" }, "Read only"),
+      ["readonly", JSON.stringify([parent.id, place]), () => h("div", { class: "readonly" }, h("span", { class: "grow" }, "Read only"),
+        place.of > 1 && h("span", { class: "helper-step" }, helperStep(parent.id, place.previous, "Previous helper", "back"),
+          h("span", { class: "count", "aria-label": `Helper ${place.at} of ${place.of}` }, `${place.at}/${place.of}`), helperStep(parent.id, place.next, "Next helper", "right")),
         h("button", { class: "btn", type: "button", onclick: (event) => { stampOpen(route()); openParent(event); } }, "Open parent"))],
     ]);
+    if (state.helperFocus) {
+      const side = state.helperFocus;
+      state.helperFocus = undefined;
+      // At either end the key that got here is off: the other one takes over.
+      if (document.activeElement === document.body) (dock.querySelector(`[data-focus="helper:${side}"]:not(:disabled)`) ?? dock.querySelector(".helper-step button:not(:disabled)"))?.focus({ preventScroll: true });
+    }
     followTranscript(body);
     renderCardSheet();
     return;
@@ -4341,6 +4387,58 @@ function renderModels() {
 
 // ---- subagents ----
 
+/** The top of a helper's page. The task is its own part: each tool call changes only the facts below it. */
+function syncOverview(root, session, card, memo) {
+  const { task, ...helper } = card.helper;
+  const { error, ...facts } = { ...card, helper };
+  // Between two calls the Now row stays, so the page below does not jump. A helper that reports no calls has none.
+  const thinking = isLive(session) && !card.now && card.log.length > 0;
+  sync(root, [
+    ["error", error, error && (() => errorField(error))],
+    ["task", JSON.stringify([task, memo.task]), task && (() => taskField(task, memo))],
+    ["facts", JSON.stringify([facts, session.steps, session.stepDone, session.work?.compacting, memo.older, memo.list, thinking]),
+      () => h("div", {}, cardBody(session, facts, memo, undefined, undefined, { quiet: false, thinking }))],
+  ]);
+}
+
+const cardField = (label, ...value) => h("div", { class: "card-field" }, h("span", { class: "card-label" }, label), h("div", { class: "card-value" }, ...value));
+const errorField = (error) => cardField("Error", h("span", { class: "fault" }, error));
+function taskField(task, memo) {
+  const words = h("div", { class: memo.task ? "task-text" : "task-text clamp" }, task.text);
+  const more = !memo.task && unfold(memo, "task", "Show all");
+  // Only a task the four lines cut gets the key; a turned phone or a late font measures again.
+  if (more) { more.hidden = true; new ResizeObserver(() => { more.hidden = words.scrollHeight <= words.clientHeight + 1; }).observe(words); }
+  return cardField("Task", words, more);
+}
+
+/** A helper's own facts in its overview and its summary: what it was asked, its run and what it used. */
+function helperFields({ helper, error }, memo) {
+  const { agent, task, run, ended, spend } = helper;
+  const took = run?.until !== undefined && runTime(run.since, run.until);
+  const time = ended ? [`${END_WORDS[ended.how]} ${timeLabel(ended.at)}`, took && ` · took ${took}`]
+    : run && (took ? `Last run took ${took}` : ["Working for ", h("span", { class: "activity-time", "data-since": String(run.since) }, runTime(run.since))]);
+  const used = [spend?.cost !== undefined && dollars(spend.cost), spend?.tokens !== undefined && `${tokenCount(spend.tokens)} tokens`].filter(Boolean).join(" · ");
+  return [
+    error && errorField(error),
+    task && taskField(task, memo),
+    agent && cardField("Agent", agent),
+    time && cardField("Time", h("span", {}, time)),
+    used && cardField("Used", used),
+  ].filter(Boolean);
+}
+
+/** Text from a file: it reads as the agent's Markdown, but a link in it only shows where it leads. */
+const inert = (tag, props, ...children) => tag === "a" ? h("span", { title: props.href }, ...children) : h(tag, props, ...children);
+/** The answer a helper saved to its result file. */
+const savedAnswer = ({ text, at, final, shortened }) => h("section", { class: "saved-answer" },
+  h("h2", {}, final ? "Final answer" : "Last saved answer", h("span", { class: "muted" }, ` · saved ${timeLabel(at)}`)),
+  h("div", { class: "turn-body md" }, renderMarkdown(text, inert)),
+  shortened && h("p", { class: "notice" }, "Shortened to its first 64 KB"));
+
+/** The next or previous helper of the same parent, in the parent's entry, so Back still returns there. */
+const helperStep = (parentId, helper, label, side) => h("button", { class: "icon-btn", type: "button", disabled: !helper, title: helper?.name, "aria-label": helper ? `${label}: ${helper.name}` : label, "data-focus": `helper:${side}`,
+  onclick: () => { history.replaceState(history.state, "", `#/s/${parentId}/a/${helper.id}`); onRoute(); state.helperFocus = side; } }, icon(side));
+
 const SUBS_SHEET = "Helpers";
 // The list beside the readout from 760, as the model panel is; a bottom sheet on a phone.
 const subsPop = popPanel("subs-panel", SUBS_SHEET, () => { if (state.subs?.host === "pop") state.subs = undefined; });
@@ -4382,9 +4480,12 @@ function renderSubs() {
         stateGlyph(child, undefined, { "aria-hidden": "true" }),
         h("span", { class: "title" }, child.name),
         // One word per state, the same as the list's micro row says.
-        h("span", { class: "meta" }, [STATUS_WORDS[child.status] ?? child.status, child.step && h("span", { class: "step" }, child.step), child.age].filter(Boolean).flatMap((part, index) => index ? [" · ", part] : [part]), h("span", { class: "go", "aria-hidden": "true" }, " ›"))),
-      child.task && h("p", { class: "sub-task one-line" }, child.task)));
+        h("span", { class: "meta" }, [rowWord(child), child.step && h("span", { class: "step" }, child.step), ...helperTimes(child)].filter(Boolean).flatMap((part, index) => index ? [" · ", part] : [part]), h("span", { class: "go", "aria-hidden": "true" }, " ›"))),
+      child.task && h("p", { class: "sub-task one-line" }, child.task),
+      child.last && child.last !== child.task && h("p", { class: "sub-task one-line" }, h("span", { class: isLive(child) ? "live" : "" }, isLive(child) ? "Now " : "Last "), child.last)));
   };
+  const helperTimes = ({ run, ended, age }) => run && run.until === undefined ? [h("span", { class: "activity-time", "data-since": String(run.since) }, runTime(run.since))]
+    : [run && `took ${runTime(run.since, run.until)}`, age && (ended && age !== "now" ? `${age} ago` : age)];
   const title = rows().find((item) => item.id === entry.id)?.title ?? detail.data.session.title;
   sync(root, [
     ["head", title, () => h("h2", {}, `Helpers · ${title}`)],
@@ -4518,7 +4619,7 @@ function syncCard(root, host) {
   // A new tool, a heartbeat's age or a fold must not replace the focused Details key.
   const body = root.hubParts.get("body").el;
   sync(body, [
-    ["report", JSON.stringify([card, liveSection, live.steps, live.ticketId, live.subtitle, live.closure, live.orchestrator, memo.list, Boolean(parent), memo.older, request, thinking, live.work?.compacting]),
+    ["report", JSON.stringify([card, liveSection, live.steps, live.ticketId, live.subtitle, live.closure, live.orchestrator, memo.list, Boolean(parent), memo.older, memo.task, request, thinking, live.work?.compacting]),
       () => h("div", { class: "card-report" }, cardBody(live, card, memo, !parent && liveSection !== "archived" && (() => openSubs(detail.id)), detail.data.details, { request, thinking, quiet: !parent }))],
     ["changes", detail.id, !parent && (() => h("div", {},
       h("button", { class: "sub-key changes-key", type: "button", onclick: () => void openChanges(detail.id) }, "Changed files ›")))],
@@ -4565,7 +4666,7 @@ function listWindow(list, all) {
  * conversation owns the request and the latest message, so none of those show here. A label never shows without a value.
  */
 function cardBody(live, card, memo, showSubs, details, { request, thinking, quiet, preview = false }) {
-  const field = (label, ...value) => h("div", { class: "card-field" }, h("span", { class: "card-label" }, label), h("div", { class: "card-value" }, ...value));
+  const field = cardField;
   const fields = [];
   // The conversation keeps its flat summary. In a preview, route secondary facts to Details.
   const extra = preview ? preview.extra : fields;
@@ -4573,6 +4674,7 @@ function cardBody(live, card, memo, showSubs, details, { request, thinking, quie
   if (preview) {
     if (live.contextUse) extra.push(field("Context", contextText(live.contextUse)));
   } else if (card.goal) fields.push(field("Goal", card.goal));
+  if (card.helper) fields.push(...helperFields(card, memo));
   if (run) fields.push(previewTickets(run));
   else if (card.stepper) {
     const target = card.doing || live.stepDone ? extra : fields;
@@ -4645,7 +4747,7 @@ function cardBody(live, card, memo, showSubs, details, { request, thinking, quie
     // Running ones by name; when all are done, how many. The label is the key to the list.
     const value = running.length ? running.slice(0, 3).map((child) => [h("span", { class: "live" }, `${nerd.running} `), child.name, child.step && h("span", { class: "mono muted" }, ` ${child.step}`)]).flatMap((part, index) => index ? [" · ", part] : [part])
       // Not running: counted by their own state word, as the list and the panel say it.
-      : [...new Set(card.subagents.map((child) => child.status))].map((status) => `${card.subagents.filter((child) => child.status === status).length} ${(STATUS_WORDS[status] ?? status).toLowerCase()}`).join(" · ");
+      : [...new Set(card.subagents.map(rowWord))].map((word) => `${card.subagents.filter((child) => rowWord(child) === word).length} ${word.toLowerCase()}`).join(" · ");
     extra.push(showSubs
       ? h("div", { class: "card-field" }, h("button", { class: "card-label sub-key", type: "button", "aria-label": `Helpers, ${card.subagents.length}`, onclick: showSubs }, "Helpers ›"),
           h("div", { class: "card-value" }, h("span", {}, value)))
@@ -5829,6 +5931,8 @@ function onRoute(seed) {
   if (!alerted) alertIntent = undefined;
   state.alertNote = undefined;
   viewGeneration += 1;
+  // Only for the helper that Next or Previous leads to, set after this.
+  state.helperFocus = undefined;
   leaveEdit();
   paneDetailToken += 1;
   state.paneDetail = undefined;
@@ -6092,7 +6196,7 @@ function helpSheet() {
       [["i"], "Session summary"],
       [[], "Stop turn: Stop in the reply box, with the agent working and the box empty. Queued messages are not sent"],
       [[], "Rename and Compact: in the summary, or All actions"],
-      [[], "Open a helper: Helpers below the title or in the summary, or its row in the list"],
+      [[], "Open a helper, working or ended: Helpers below the title or in the summary, or its row in the list"],
       [[], "Model and effort: the model below the title"],
       [["a"], "Mark the request read"],
       [["A"], "Archive…"],
@@ -6153,7 +6257,7 @@ function helpSheet() {
     ]],
     ["Session", [
       ["The title or the status below it", "Session summary"],
-      ["Helpers below the title or in the summary", "Open a helper"],
+      ["Helpers below the title or in the summary", "Open a helper, working or ended, to read its task, work and answer"],
       ["The model below the title", "Model and effort"],
       ["Review diff or Open site", "Inspect handoff evidence without marking it read"],
       ["Changed files in the summary", "See what changed in the session's folders"],

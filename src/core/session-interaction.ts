@@ -4,7 +4,7 @@ import { isObject, nonnegativeFinite } from "./atomic-json.js";
 import { sessionsStateDir } from "./paths.js";
 import { CONVERSATION_ROLES, conversationToken, validForkText, validToolCall, PICTURE_BYTES_MAX, TOOL_LINES_MAX, TOOL_PATH_CHARS, TOOL_SECTIONS_MAX, TOOL_TEXT_BYTES, type ConversationRead, type Picture, type ToolDetail } from "./conversation.js";
 import { ACTION_DETAIL_MAX, ACTION_TOOL_MAX } from "./tool-action.js";
-import { PROMPT_LABEL_CHARS } from "./prompt.js";
+import { HELPER_TASK_CHARS, PROMPT_LABEL_CHARS } from "./prompt.js";
 import { CAPTION_BYTES_MAX, IMAGE_BYTES_MAX, IMAGE_COUNT_MAX, IMAGE_MIME_TYPES, IMAGE_PIXELS_MAX, IMAGE_TOTAL_BYTES_MAX, IMAGE_REPLY_TYPE, imageDimensions, type ImageMimeType } from "./image-header.js";
 
 export { CAPTION_BYTES_MAX, IMAGE_BYTES_MAX, IMAGE_COUNT_MAX, IMAGE_MIME_TYPES, IMAGE_PIXELS_MAX, IMAGE_TOTAL_BYTES_MAX, IMAGE_REPLY_TYPE, imageDimensions, type ImageMimeType };
@@ -73,6 +73,8 @@ export interface SessionInteractionState { answerChannel?: "rpiv-events"; questi
    * names, never an expanded body. The web overview shows it; an older bridge never sets it.
    */
   lastPrompt?: string;
+  /** Only a helper's read-only bridge sends it: its whole task (`helperTask()`). Older bridges never do. */
+  task?: string;
   /** What the last Stop left in Pi's editor, so a reloaded or second page offers it too. */
   returned?: ReturnedOffer;
   /** Skills loaded in this Pi session that `/skill:<name>` runs; reply completion and workflow chips use them. */
@@ -339,6 +341,7 @@ function validResult(request: InteractionRequest, value: unknown): value is Inte
     && (value.imageInput === undefined || value.imageInput === true)
     && (value.lastMessage === undefined || typeof value.lastMessage === "string" && [...value.lastMessage].length <= LAST_MESSAGE_CHARS + 1)
     && (value.lastPrompt === undefined || typeof value.lastPrompt === "string" && [...value.lastPrompt].length <= PROMPT_LABEL_CHARS + 1)
+    && (value.task === undefined || typeof value.task === "string" && [...value.task].length <= HELPER_TASK_CHARS + 1)
     && (value.returned === undefined || isObject(value.returned) && isForkUuid(value.returned.token) && (value.returned.movable === undefined || value.returned.movable === true)
       && (value.returned.images === undefined || Number.isInteger(value.returned.images) && Number(value.returned.images) > 0))
     && (value.skills === undefined || Array.isArray(value.skills) && value.skills.length <= SKILL_LIST_MAX && value.skills.every(isSessionSkill));

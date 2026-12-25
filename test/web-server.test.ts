@@ -100,6 +100,7 @@ async function withServer(fn: (h: Harness) => Promise<void>, sessions: RuntimeSe
       if (h.identifyFail) throw h.identifyFail;
       return { piSessionId: `pi-${managedId}`, instanceId: `inst-${managedId}` };
     },
+    keepHelperTask(id, task) { h.calls.push(`task:${id}`); h.sessions = h.sessions.map((row) => row.id === id ? { ...row, task } : row); },
     async setModel(target, choice) { h.calls.push(`model:${target.instanceId}:${choice.provider}/${choice.model}:${choice.thinking}`); if (h.fail) throw h.fail; },
     async resume(id, expected) { h.calls.push(`resume:${id}:${expected.piSessionId}`); if (h.fail) throw h.fail; },
     async restart(id, mode, expected) { h.calls.push(`restart:${id}:${mode}:${expected.piSessionId}`); if (h.fail) throw h.fail; },
@@ -695,6 +696,50 @@ test("a child's view is read only: its row, card and conversation, through ident
     h.sessions = [asking({ bucket: "archived" }), CHILD];
     assert.equal((await fetch(`${h.base}/api/sessions/ask/agents/kid`)).status, 404);
   }, [asking(), CHILD]);
+});
+
+test("a helper's page carries its facts, its neighbours and its whole task", async () => {
+  await withServer(async (h) => {
+    const task = "Review the address diff.\n\n- only high-impact problems";
+    h.items = [{ id: "1", role: "user", text: `<file name="/jobs/kid/task.md">\nTask: ${task}\n\nContext:\n- Parent session id: ask\n\n</file>\n` }, { id: "2", role: "assistant", text: "Working" }];
+    const read = async (id: string) => await (await fetch(`${h.base}/api/sessions/ask/agents/${id}`)).json() as any;
+    assert.deepEqual((await read("kid")).card.helper, { agent: "code-critic", task: { text: task, whole: true }, run: { since: 500 }, spend: { cost: 0.42, tokens: 61_000 },
+      place: { at: 1, of: 3, next: { id: "kid2", name: "scout" } } });
+    assert.deepEqual(h.calls, ["identify:kid", "read:inst-kid:{}", "task:kid"], "kept once, without another read");
+    // A later page has no first prompt: the bridge is asked once for the task, and one that predates it is not asked again.
+    h.items = undefined;
+    h.state = { ...STATE, task: "From the bridge" } as never;
+    assert.deepEqual((await read("kid2")).card.helper.task, { text: "From the bridge", whole: true });
+    assert.deepEqual((await read("old")).card.helper.place, { at: 3, of: 3, previous: { id: "kid2", name: "scout" } });
+  }, [asking(), { ...CHILD, agentType: "code-critic", lastRun: { since: 500 }, spend: { cost: 0.42, tokens: 61_000 } }, { ...CHILD, id: "kid2", agentName: "scout", createdAt: 2 }, { ...CHILD, id: "old", status: "stopped", ended: { how: "stopped", at: 700 } }]);
+});
+
+test("a helper that ended shows its saved answer, or says that none was saved; no write reaches it", async () => {
+  const id = "ended-1";
+  const dir = join(await mkdtemp(join(tmpdir(), "pi-agent-hub-job-")), id);
+  await mkdir(dir);
+  const resultPath = join(dir, "result.md");
+  await withServer(async (h) => {
+    const read = async (query = "") => await (await fetch(`${h.base}/api/sessions/ask/agents/${id}${query}`)).json() as any;
+    let view = await read();
+    assert.deepEqual([view.unavailable, view.result, view.session.ended], ["No answer was saved", undefined, "finished"]);
+    await writeFile(resultPath, "**Two** findings.\n");
+    view = await read();
+    const { at } = view.result;
+    assert.deepEqual(view.result, { text: "**Two** findings.", at, final: true });
+    assert.equal(view.unavailable, undefined);
+    assert.deepEqual((await read(`?saved=${at}`)).result, { at, unchanged: true, final: true }, "an answer the page holds is not sent again");
+    assert.deepEqual(h.calls, [], "its bridge is gone: nothing is asked");
+    h.sessions = h.sessions.map((row) => row.id === id ? { ...row, ended: { how: "failed", at: 900 }, error: "Out of quota" } : row);
+    view = await read();
+    assert.deepEqual([view.result.final, view.card.error], [undefined, "Out of quota"], "an earlier answer is not called final");
+    for (const action of ["reply", "delete", "archive", "resume", "stop"]) assert.equal((await h.post(`/api/sessions/${id}/${action}`, { piSessionId: "pi-kid", text: "x" })).status, 404, action);
+    // A live helper whose bridge fails shows what it saved, and still says the conversation is missing.
+    h.identifyFail = new Error("gone");
+    h.sessions = h.sessions.map((row) => row.id === id ? { ...row, status: "running", ended: undefined } : row);
+    view = await read();
+    assert.deepEqual([view.result.text, view.unavailable], ["**Two** findings.", "Conversation not available"]);
+  }, [asking(), { ...CHILD, id, status: "stopped", resultPath, lastRun: { since: 500, until: 800 }, ended: { how: "finished", at: 800 } }]);
 });
 
 test("a child without a bridge shows its card and says the conversation is not available", async () => {

@@ -14,8 +14,8 @@ const right = (s: string, w: number) => " ".repeat(Math.max(0, w - visibleWidth(
 const bold = (s: string) => `\x1b[1m${s}\x1b[22m`;
 function paint(theme: SessionsTheme | undefined, token: ThemeToken, value: string): string { return theme ? styleToken(theme, token, value) : value; }
 export function usageTokens(n: number): string { return n >= 1e9 ? `${(n / 1e9).toFixed(1)}B` : n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${(n / 1e3).toFixed(1)}k` : String(Math.round(n)); }
-const dollars = (n: number) => `$${n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-const approx = (n: number) => `${glyphs.approximate}${dollars(n)}`;
+export const usageCost = (n: number) => `$${n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+const approx = (n: number) => `${glyphs.approximate}${usageCost(n)}`;
 function updatedAge(timestamp: number | undefined, now: number): string {
   if (timestamp === undefined) return "at an unknown time";
   const age = ageLabel(Math.max(0, now - timestamp), "now");
@@ -149,8 +149,8 @@ export function renderUsageView(data: UsageData, state: UsageViewState, width: n
       const compact = w < 138;
       const deltaText = compact ? delta.replace("vs prior ", "prior ") : delta;
       const cacheText = compact ? `${Math.round(agg.total.cacheHit * 100)}% cache` + (agg.total.savings !== undefined ? ` ${glyphs.approximate}$${usageTokens(agg.total.savings)} saved` : "") : cache;
-      add(`${bold(p("text", headline))}  ${p("muted", deltaText)}  ${p("text", tokens)}${p("muted", cacheText)}  ${p("text", dollars(agg.total.recorded))}${p("muted", " recorded")}${w >= 148 ? p("muted", `  ${agg.activeDays} active days`) : ""}`);
-    } else { add(`${bold(p("text", headline))}  ${p("muted", delta)}`); add(`${p("text", tokens)}${p("muted", cache)}  ${p("muted", `${dollars(agg.total.recorded)} recorded`)}`); }
+      add(`${bold(p("text", headline))}  ${p("muted", deltaText)}  ${p("text", tokens)}${p("muted", cacheText)}  ${p("text", usageCost(agg.total.recorded))}${p("muted", " recorded")}${w >= 148 ? p("muted", `  ${agg.activeDays} active days`) : ""}`);
+    } else { add(`${bold(p("text", headline))}  ${p("muted", delta)}`); add(`${p("text", tokens)}${p("muted", cache)}  ${p("muted", `${usageCost(agg.total.recorded)} recorded`)}`); }
     if (state.tab === "tokens") add(p("muted", `Input ${usageTokens(agg.total.input)}  Output ${usageTokens(agg.total.output)}  Cache read ${usageTokens(agg.total.cacheRead)}  Write ${usageTokens(agg.total.cacheWrite)}`));
     const age = updatedAge(data.updatedAt, now);
     const note = w >= 98 ? `Estimated from API list prices by ${data.producers.join(", ")}; not your bill. ${agg.unpriced ? `${agg.unpriced} ${agg.unpriced === 1 ? "model" : "models"} unpriced. ` : ""}Updated ${age}.` : `API estimate; not your bill. ${agg.unpriced ? `${agg.unpriced} unpriced. ` : ""}Updated ${age}.`;

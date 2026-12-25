@@ -224,6 +224,7 @@ web = createWebServer({
     if (!world.bridges.has(managedId)) throw new Error("Session interaction unavailable");
     return { piSessionId: `pi-${managedId}`, instanceId: world.bridges.get(managedId) };
   },
+  keepHelperTask(id, task) { world.sessions = world.sessions.map((row) => row.id === id ? { ...row, task } : row); },
   async setModel(target, choice) {
     world.calls.push(`model:${target.managedId}:${choice.provider}/${choice.model}:${choice.thinking ?? ""}`);
     if (world.modelError) throw new Error(world.modelError);
@@ -6649,6 +6650,204 @@ check("↳N opens the subagent list; a child opens read only with its readout an
   await page.waitForURL(/#\/s\/a$/u);
   await page.getByText("Parent message").waitFor();
   await reply(page).waitFor();
+});
+
+/** A saved answer where its producer puts it: `<job id>/result.md`, removed with the run. */
+const jobsDir = mkdtempSync(join(tmpdir(), "pi-agent-hub-web-jobs-"));
+process.on("exit", () => rmSync(jobsDir, { recursive: true, force: true }));
+function saveAnswer(id, text) {
+  mkdirSync(join(jobsDir, id), { recursive: true });
+  const path = join(jobsDir, id, "result.md");
+  writeFileSync(path, `${text}\n`);
+  return path;
+}
+const HELPER_TASK = `Review the address validation diff in the checkout and report only high-impact problems.\n\n${Array.from({ length: 6 }, (_, index) => `${index + 1}. Check file ${index + 1} for a wrong country rule, and name the line.`).join("\n")}`;
+/** A parent with a working helper, one that finished with an answer, one that failed and one that left nothing. */
+function helperFleet() {
+  const now = Date.now();
+  const kid = (id, agentName, more) => session(id, { kind: "subagent", parentId: "a", agentName, piSessionId: undefined, interaction: undefined, cwd: "/src/shop", ...more });
+  const model = { provider: "anthropic", id: "claude-opus-4-5", thinking: "high" };
+  return [
+    session("a", { title: "Checkout flow", status: "running" }),
+    kid("h1", "critic-address", { createdAt: 1, status: "running", agentType: "code-critic", taskPreview: "Review the address validation diff in the ch...", model, lastRun: { since: now - 245_000 }, spend: { cost: 0.42, tokens: 61_000 },
+      contextUsage: { tokens: 46_000, window: 200_000 }, worktreeBranch: "checkout-004",
+      activity: { current: { tool: "read", detail: "src/checkout/address.ts", at: now - 3_000 }, recent: [{ tool: "bash", detail: "git diff main", at: now - 9_000 }, { tool: "read", detail: "src/checkout/country.ts", at: now - 20_000 }] } }),
+    kid("h2", "docs-critic", { createdAt: 2, status: "stopped", agentType: "docs-critic", taskPreview: "Check the checkout docs against the code.", task: "Check the checkout docs against the code.", model, lastRun: { since: now - 900_000, until: now - 600_000 }, ended: { how: "finished", at: now - 600_000 }, spend: { cost: 1.27, tokens: 240_000 },
+      resultPath: saveAnswer("h2", "Two findings.\n\n1. **docs/CHECKOUT.md** still names the old postcode rule.\n2. The [setup page](https://example.com/setup) misses `CHECKOUT_REGION`.\n\n| File | Change |\n| --- | --- |\n| CHECKOUT.md | postcode rule |") }),
+    kid("h3", "planner", { createdAt: 3, status: "stopped", taskPreview: "Plan the migration", lastRun: { since: now - 90_000, until: now - 60_000 }, ended: { how: "failed", at: now - 60_000 }, error: "The usage limit has been reached", resultPath: saveAnswer("h3", "An earlier plan.") }),
+    kid("h4", "old-scout", { createdAt: 4, status: "stopped", taskPreview: "Map the web files", ended: { how: "stopped", at: now - 3_600_000 } }),
+  ];
+}
+const helperField = (page, label) => page.locator(".overview .card-field", { has: page.locator(".card-label", { hasText: new RegExp(`^${label}$`, "u") }) }).locator(".card-value");
+
+check("a working helper's page says what it was asked, by which agent, for how long, at what cost, and what it does; its whole task opens", async (page) => {
+  reset(helperFleet());
+  world.bridges.set("h1", "inst-h1");
+  say("h1", "user", `<file name="/jobs/h1/task.md">\nTask: ${HELPER_TASK}\n\nContext:\n- Parent session id: a\n\n</file>\n`);
+  for (let index = 0; index < 8; index += 1) say("h1", "assistant", `Checked file ${index}\nsecond\nthird`);
+  for (const width of [340, 390, 1440]) {
+    await page.setViewportSize({ width, height: 844 });
+    await open(page, "/#/s/a/a/h1");
+    await turnWith(page, "Checked file 7").waitFor();
+    assert.equal(await page.evaluate(() => scrollY), 0, `it opens at its overview at ${width}`);
+    await helperField(page, "Agent").getByText("code-critic").waitFor();
+    assert.match(await helperField(page, "Time").innerText(), /^Working for 4m/u);
+    assert.equal(await helperField(page, "Used").innerText(), "$0.42 · 61k tokens");
+    assert.match(await helperField(page, "Now").innerText(), /read src\/checkout\/address\.ts/u);
+    assert.match(await helperField(page, "Recent").innerText(), /git diff main/u);
+    assert.match(await helperField(page, "Where").innerText(), /shop.*checkout-004/su);
+    // The readout owns model and context, so the overview repeats neither.
+    await page.locator(".readout .ro-model", { hasText: "opus4.5 high" }).waitFor();
+    const task = helperField(page, "Task");
+    assert.match(await task.locator(".task-text").innerText(), /^Review the address validation diff/u);
+    const folded = (await task.locator(".task-text").boundingBox()).height;
+    await task.getByRole("button", { name: "Show all" }).click();
+    await assertSoon(async () => assert.ok((await task.locator(".task-text").boundingBox()).height > folded));
+    assert.match(await task.innerText(), /6\. Check file 6/u);
+    assert.doesNotMatch(await task.innerText(), /Parent session id/u, "without the contract its producer adds");
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `no sideways scroll at ${width}`);
+    await page.locator(".pill", { hasText: "Latest" }).click();
+    await assertSoon(async () => assert.ok(await fromEnd(page) <= 2));
+    // Page memory: the next width starts folded.
+    await page.reload();
+  }
+});
+
+check("a helper that ended shows its answer as text that acts on nothing; next and previous walk its parent's helpers and Back returns to the parent", async (page) => {
+  reset(helperFleet());
+  await open(page, "/#/s/a");
+  await page.goto(`${page.url().split("#")[0]}#/s/a/a/h2`);
+  const answer = page.locator(".saved-answer");
+  await answer.getByRole("heading", { name: /^Final answer · saved/u }).waitFor();
+  await answer.getByText("still names the old postcode rule.").waitFor();
+  assert.equal(await answer.locator("td", { hasText: "postcode rule" }).count(), 1, "Markdown");
+  assert.equal(await answer.locator("a").count(), 0, "no link acts");
+  assert.equal(await answer.locator("[title='https://example.com/setup']").count(), 1);
+  assert.match(await helperField(page, "Time").innerText(), /^Finished .* · took 5m$/u);
+  await page.locator(".readout", { hasText: "Finished" }).waitFor();
+  assert.equal(await page.locator(".overview").getByRole("button", { name: "Show all" }).count(), 0, "a short task has no key");
+  assert.equal(await page.locator(".transcript .start").count(), 0);
+  // An answer from before a failure is not called final.
+  await page.getByRole("button", { name: /^Previous helper: /u }).click();
+  await answer.getByRole("heading", { name: /^Last saved answer/u }).waitFor();
+  await helperField(page, "Error").getByText("The usage limit has been reached").waitFor();
+  assert.match(await helperField(page, "Time").innerText(), /^Failed/u);
+  assert.equal(await page.locator(".overview .card-label").first().innerText(), "Error");
+  await page.getByRole("button", { name: /^Previous helper: critic-address/u }).click();
+  await page.waitForURL(/a\/h1$/u);
+  assert.equal(await page.getByRole("button", { name: "Previous helper", exact: true }).isDisabled(), true);
+  for (const id of ["h3", "h2", "h4"]) { await page.getByRole("button", { name: /^Next helper: /u }).click(); await page.waitForURL(new RegExp(`a/${id}$`, "u")); }
+  await page.getByText("No answer was saved").waitFor();
+  await page.locator(".readonly .count", { hasText: "4/4" }).waitFor();
+  await page.goBack();
+  await page.waitForURL(/#\/s\/a$/u);
+  assert.deepEqual(world.calls.filter((call) => !call.startsWith("identify:") && !call.startsWith("models:")), [], "nothing is written");
+});
+
+check("a helper that ends while it is read keeps its conversation, and its answer joins it once", async (page) => {
+  reset(helperFleet());
+  world.bridges.set("h1", "inst-h1");
+  say("h1", "user", "Review it");
+  say("h1", "assistant", "Reading the diff");
+  await open(page, "/#/s/a/a/h1");
+  await turnWith(page, "Reading the diff").waitFor();
+  const end = (text) => change(() => { world.bridges.delete("h1"); world.sessions = world.sessions.map((row) => row.id === "h1" ? { ...row, status: "stopped", activity: undefined, lastRun: { ...row.lastRun, until: Date.now() }, ended: { how: "finished", at: Date.now() }, resultPath: saveAnswer("h1", text) } : row); });
+  end("One finding.");
+  await page.locator(".saved-answer", { hasText: "One finding." }).waitFor();
+  assert.equal(await turnWith(page, "Reading the diff").count(), 1);
+  assert.equal(await page.locator(".read-state").count(), 0, "no failed read is reported");
+  // The page already showed the answer as its last message: it does not say it twice.
+  reset(helperFleet());
+  world.bridges.set("h1", "inst-h1");
+  say("h1", "user", "Review it");
+  say("h1", "assistant", "One finding.");
+  await page.reload();
+  await turnWith(page, "One finding.").waitFor();
+  end("One finding.");
+  await helperField(page, "Time").getByText(/^Finished/u).waitFor();
+  assert.equal(await page.locator(".saved-answer").count(), 0);
+  // Gone with its parent's memory of it.
+  change(() => { world.sessions = world.sessions.filter((row) => row.id !== "h1"); });
+  await page.getByText("This helper is no longer listed.").waitFor();
+});
+
+check("a helper's live calls never move the words being read or drop the keyboard; next and previous keep it too", async (page) => {
+  reset(helperFleet());
+  world.bridges.set("h1", "inst-h1");
+  say("h1", "user", HELPER_TASK);
+  for (let index = 0; index < 14; index += 1) say("h1", "assistant", `Checked file ${index}\nsecond\nthird`);
+  const act = (activity) => change(() => { world.sessions = world.sessions.map((row) => row.id === "h1" ? { ...row, activity } : row); });
+  const at = Date.now() - 1_000;
+  const recent = [1, 2, 3].map((index) => ({ tool: "bash", detail: `step ${index}`, at }));
+  for (const width of [390, 1180]) {
+    await page.setViewportSize({ width, height: 700 });
+    act({ current: { tool: "read", detail: "one.ts", at } });
+    await open(page, "/#/s/a/a/h1");
+    await turnWith(page, "Checked file 13").waitFor();
+    await helperField(page, "Now").getByText("one.ts").waitFor();
+    const key = helperField(page, "Task").getByRole("button", { name: "Show all" });
+    await key.focus();
+    act({ recent });
+    await helperField(page, "Now").getByText("Thinking").waitFor();
+    assert.equal(await key.evaluate((el) => el === document.activeElement), true, `the key keeps the keyboard at ${width}`);
+    await page.evaluate(() => { const el = [...document.querySelectorAll(".turn")].find((turn) => turn.textContent.includes("Checked file 5")); window.scrollBy(0, el.getBoundingClientRect().top - 300); });
+    await page.waitForTimeout(200);
+    const top = () => turnWith(page, "Checked file 5").evaluate((el) => el.getBoundingClientRect().top);
+    const before = await top();
+    act({ current: { tool: "read", detail: "two.ts", at }, recent: recent.slice(0, 1) });
+    await helperField(page, "Now").getByText("two.ts").waitFor({ state: "attached" });
+    assert.ok(Math.abs(await top() - before) <= 1, `the words stay at ${width}: ${before} ${await top()}`);
+  }
+  await page.getByRole("button", { name: /^Next helper: /u }).focus();
+  await page.keyboard.press("Enter");
+  await page.waitForURL(/a\/h3$/u);
+  await page.locator('[data-focus="helper:right"]:focus').waitFor();
+  await page.keyboard.press("Enter");
+  await page.waitForURL(/a\/h2$/u);
+  await page.locator('[data-focus="helper:right"]:focus').waitFor();
+  await page.keyboard.press("Enter");
+  await page.waitForURL(/a\/h4$/u);
+  await page.locator('[data-focus="helper:back"]:focus').waitFor();
+  // Typing somewhere else while the next helper loads keeps the keyboard there; leaving forgets the step.
+  world.detailHold = true;
+  await page.getByRole("button", { name: /^Previous helper: /u }).click();
+  await page.waitForURL(/a\/h2$/u);
+  await page.keyboard.press("/");
+  await palField(page).fill("find");
+  world.detailHold = false;
+  releaseDetail();
+  await page.locator(".saved-answer").waitFor();
+  await page.waitForTimeout(200);
+  assert.equal(await palField(page).evaluate((el) => el === document.activeElement), true);
+  await page.keyboard.press("Escape");
+  await open(page, "/#/s/a/a/h4");
+  // A long answer: turning the phone leaves the reader at the overview.
+  change(() => { world.sessions = world.sessions.map((row) => row.id === "h4" ? { ...row, resultPath: saveAnswer("h4", Array.from({ length: 60 }, (_, index) => `Paragraph ${index}`).join("\n\n")) } : row); });
+  await page.locator(".saved-answer").waitFor();
+  await page.setViewportSize({ width: 700, height: 390 });
+  await page.waitForTimeout(400);
+  assert.equal(await page.evaluate(() => scrollY), 0);
+});
+
+check("the helper lists say how each ended, how long it took and what it does or did", async (page) => {
+  reset(helperFleet());
+  await open(page, "/#/s/a");
+  await page.getByRole("button", { name: "1 running helpers" }).click();
+  const row = (name) => subs(page).locator(".sub-row", { has: page.locator(".title", { hasText: name }) });
+  await row("critic-address").getByText("Now read src/checkout/address.ts").waitFor();
+  assert.match(await row("critic-address").locator(".meta").innerText(), /^Working · 4m \d+m|^Working · 4m/u);
+  await subs(page).getByRole("button", { name: /Other/u }).click();
+  assert.deepEqual(await subs(page).locator(".sub-row .title").allTextContents(), ["critic-address", "planner", "docs-critic", "old-scout"], "the newest end first");
+  assert.match(await row("docs-critic").locator(".meta").innerText(), /^Finished · took 5m · 10m ago/u);
+  assert.match(await row("planner").locator(".meta").innerText(), /^Failed · took 30s · 1m ago/u);
+  assert.equal(await row("planner").locator(".glyph.fault").count(), 1);
+  await row("docs-critic").click();
+  await page.locator(".saved-answer").waitFor();
+  // The list's micro rows open an ended one the same way, and it never counts as running.
+  await open(page);
+  await press(page, rowOf(page, "Checkout flow").getByRole("button", { name: "Checkout flow: helpers" }));
+  assert.equal(await microsOf(page, "Checkout flow").nth(1).locator(".sr").textContent(), "Failed, ");
+  assert.equal(await rowOf(page, "Checkout flow").locator(".live.mono").innerText(), `${nerd.subagents}1`);
 });
 
 check("a child without a bridge shows its card and the not-available line", async (page) => {

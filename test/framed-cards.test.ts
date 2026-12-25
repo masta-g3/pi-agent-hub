@@ -186,10 +186,10 @@ test("selected subagent micro rows and synthetic headers stay unstriped cards", 
   const child: RuntimeSession = { ...session, id: "child", title: "Child", kind: "subagent", parentId: session.id, agentName: "worker", taskPreview: "Inspect tests", workflow: undefined };
   for (const width of [120, 80]) {
     const childLayout = render(width, { sessions: [session, child], selectedId: child.id, expandedProjectParentIds: new Set([session.id]) });
-    // A selected child shows its micro row and actions, not a parent card.
+    // A selected child shows its micro row, its own fields and its actions, not a parent card; FOR names the parent once.
     const card = paneRows(childLayout) ?? childLayout.lines.slice(dockStart(childLayout)).map(stripAnsi);
     assert.match(card[0]!, /worker/, `${width}`);
-    assert.ok(!card.some((row) => /Selected request|WHERE/.test(row)), card.join("\n"));
+    assert.deepEqual(card.filter((row) => /Selected request|WHERE/.test(row)).map((row) => row.trim()), ["FOR      Selected request"], card.join("\n"));
     assert.equal(cardRows(childLayout, "s").length, 0);
     assert.ok(moduleRows(childLayout, "s").every((row) => !row.startsWith(STRIPE)));
     const synthetic = render(width, { selectedSection: "active" });
@@ -249,7 +249,7 @@ test("a workflow subagent's request shows once on its card, above its keys, and 
     const card = paneRows(layout) ?? layout.lines.slice(dockStart(layout)).map(stripAnsi);
     const text = card.join("\n");
     assert.equal(card.filter((row) => row.includes("Which tile CDN?")).length, 1, `${width}:\n${text}`);
-    assert.equal(card.filter((row) => row.includes("Launch task")).length, 0, `${width}:\n${text}`);
+    assert.equal(card.filter((row) => row.includes("Launch task")).length, 1, `its task shows once, below the request at ${width}:\n${text}`);
     const ask = card.findIndex((row) => /ASK {6}Which tile CDN\?/.test(row));
     const keys = card.findIndex((row) => /Open in Pi/.test(row));
     assert.ok(ask >= 0 && keys > ask, `${width}:\n${text}`);

@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { isObject } from "./atomic-json.js";
 import { actionDetail, actionTool, CONVERSATION_TOOLS } from "./tool-action.js";
-import { promptHeadline } from "./prompt.js";
+import { helperTask, promptHeadline } from "./prompt.js";
 import { displayOption } from "./question-text.js";
 import { IMAGE_COUNT_MAX, IMAGE_MIME_TYPES, IMAGE_PIXELS_MAX, IMAGE_TOTAL_BYTES_MAX, imageDimensions, type ImageMimeType } from "./image-header.js";
 
@@ -324,6 +324,15 @@ export function lastPrompt(branch: readonly unknown[]): string | undefined {
     if (!isObject(entry) || entry.type !== "message" || !isObject(entry.message) || entry.message.role !== "user" || entry.message.stopReason === "pending") continue;
     const content = entry.message.content;
     return promptHeadline(conversationText(typeof content === "string" ? content : Array.isArray(content) ? textOf(content) : ""));
+  }
+}
+
+/** The helper's whole task, from the first user message of its branch; see `helperTask()`. */
+export function firstTask(branch: readonly unknown[]): string | undefined {
+  for (const entry of branch) {
+    if (!isObject(entry) || entry.type !== "message" || !isObject(entry.message) || entry.message.role !== "user") continue;
+    const content = entry.message.content;
+    return helperTask(conversationText(typeof content === "string" ? content : Array.isArray(content) ? textOf(content) : ""));
   }
 }
 

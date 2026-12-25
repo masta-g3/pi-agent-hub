@@ -1,6 +1,6 @@
 import { modelBadge, modelCardText } from "./model-badge.js";
 import { glyphs, icons, meterCell } from "./glyphs.js";
-import { quotaSegment } from "./usage-view.js";
+import { quotaSegment, usageCost, usageTokens } from "./usage-view.js";
 import { hyperlink, sliceByColumn, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { plainTerminalText } from "../core/terminal-text.js";
 import { isCompacting, outcomeHeadline, rowLead } from "../core/row-lead.js";
@@ -450,13 +450,12 @@ function selectedCard(model: RenderModel, width: number, styles: LayoutStyles, r
 
   const full = activeParent(session);
   const archived = !child && session.section === "archived";
-  const childCard = child && Boolean(session.workflow || session.lens);
   const fieldOptions = { terminalWidth: model.width, now: model.now, replying: Boolean(panel) };
   const fieldCard = (full || archived) && !model.compactRows;
   const sections = (recent: number, prompt: boolean) => fieldCard
     ? detailFieldSections(session, inner, plated, { ...fieldOptions, recent, prompt, hideQuestion: panel?.kind === "answer" })
-    // A child that runs a workflow shows its own field card, which already holds its request and receipt.
-    : childCard ? detailFieldSections(session, inner, plated, { ...fieldOptions, recent }) : undefined;
+    // A child's field card already holds its request and receipt.
+    : child ? detailFieldSections(session, inner, plated, { ...fieldOptions, recent }) : undefined;
   // The card without YOU and RECENT, then with what fits: they take only rows the card has spare after the rest, so
   // nothing else scrolls away for them. Details lists exactly the calls RECENT leaves out.
   const cardContent = (recent: number, prompt: boolean, fieldRows = sections(recent, prompt)) => {
@@ -464,7 +463,7 @@ function selectedCard(model: RenderModel, width: number, styles: LayoutStyles, r
     const blocks = workspace ? actionWorkspaceBlocks({ ...workspace, session: { ...workspace.session, forkedFrom: undefined } }, inner, model.now, plated, false, fieldRows?.recent ?? 0) : [];
     const block = (...blockKeys: WorkspaceBlock["key"][]) => blocks.flatMap((candidate) => blockKeys.includes(candidate.key) ? candidate.rows.map(({ line }) => line) : []);
     const body = [...workspaceClosureLine(session, styles), ...(fieldRows?.lines.map((field) => field.line) ?? []), ...[
-      ...(full || childCard || archived ? [] : [...block("request", "receipt", "task"), ...(panel ? [] : forkedFromLine(session, inner, plated).map((field) => field.line))]),
+      ...(full || child || archived ? [] : [...block("request", "receipt", "task"), ...(panel ? [] : forkedFromLine(session, inner, plated).map((field) => field.line))]),
       // A parent's ERR field already states the error; guidance adds only what to do about it.
       ...(full || archived ? (workspace?.guidance ? wrapWords(workspace.guidance, inner, inner) : []) : block("guidance")),
     ].map((line) => truncate(line, inner))];
@@ -2584,6 +2583,26 @@ const RECENT_CALLS = 3;
 
 const SAID_LINES = 14;
 
+const HELPER_TASK_LINES = 4;
+const HELPER_ENDS = { finished: "Finished", failed: "Failed", stopped: "Stopped" } as const;
+
+/** A subagent's own facts: what it was asked, how its run goes or went, who does it, what it used, and where. */
+function helperLines(session: RenderSession, width: number, styles: LayoutStyles): FieldLine[] {
+  const { parent, agent, task, spend, repoName, ended, endedAge, runAge } = session.helper!;
+  const words = wrapWords(plainAttentionText(task ?? session.taskPreview ?? ""), width, width).filter(Boolean);
+  const shown = words.length > HELPER_TASK_LINES ? [...words.slice(0, HELPER_TASK_LINES - 1), truncate(words.slice(HELPER_TASK_LINES - 1).join(" "), width)] : words;
+  const run = ended ? [`${HELPER_ENDS[ended]}${endedAge ? ` ${endedAge === "now" ? "just now" : `${endedAge} ago`}` : ""}`, runAge && `ran ${runAge}`]
+    : [runAge && `${session.displayStatus === "running" ? "Working" : "last ran"} ${runAge}`];
+  const who = [agent !== session.agentName && agent, session.model && `${modelBadge(session.model)}${session.model.thinking ? ` ${session.model.thinking}` : ""}`, session.contextPercent !== undefined && `ctx ${session.contextPercent}%`];
+  const used = [spend?.cost !== undefined && usageCost(spend.cost), spend?.tokens !== undefined && `${usageTokens(spend.tokens)} tokens`];
+  const field = (label: string, parts: (string | false | undefined)[], priority: number) => {
+    const text = parts.filter(Boolean).join(` ${glyphs.pendingStep} `);
+    return text ? fieldLines(label, styles.muted, [truncate(plainAttentionText(text), width)], [priority]) : [];
+  };
+  return [...fieldLines("TASK", styles.muted, shown.map(styles.text), [1]), ...field("FOR", [parent], 2), ...field("RUN", run, 1), ...field("AGENT", who, 2), ...field("USED", used, 3),
+    ...field("IN", [repoName, session.worktreeBranch], 3)];
+}
+
 function forkedFromLine(session: RenderSession, width: number, styles: LayoutStyles): FieldLine[] {
   return session.forkedFrom ? fieldLines("FROM", styles.muted, [styles.muted(truncate(plainAttentionText(session.forkedFrom), Math.max(1, width - FIELD_INDENT.length)))], [3]) : [];
 }
@@ -2618,7 +2637,8 @@ function detailFieldSections(session: RenderSession, width: number, styles: Layo
   const lastOutcome = previousReady && (session.lastMessage || previousReady.title) ? plainAttentionText(outcomeHeadline(previousReady)) : undefined;
   if (lastOutcome) lines.push(...fieldLines("LAST", styles.muted, wrapWords(lastOutcome, proseWidth, proseWidth).map(styles.text), [0]));
   if (session.deliveryResult) lines.push({ line: receiptLine(session, width, styles), priority: 0 });
-  const error = session.displayStatus === "error" && session.error ? plainAttentionText(session.error) : "";
+  const helper = session.helper;
+  const error = (session.displayStatus === "error" || helper?.ended === "failed") && session.error ? plainAttentionText(session.error) : "";
   if (error) lines.push(...fieldLines("ERR", styles.error, wrapWords(error, proseWidth, proseWidth).map(styles.text), [0]));
   const summary = session.kind === "subagent" ? undefined : session.ticketSubtitle ?? session.ticketDescription;
   if (summary) lines.push(...wrapWords(plainAttentionText(summary), Math.min(width, PROSE_MEASURE), Math.min(width, PROSE_MEASURE)).map((line) => ({ line: styles.muted(line), priority: 2 })));
@@ -2630,6 +2650,9 @@ function detailFieldSections(session: RenderSession, width: number, styles: Layo
   if (!options.replying && !session.ticketSubtitle && !session.ticketDescription && goal) {
     lines.push(...fieldLines("GOAL", styles.muted, wrapWords(plainAttentionText(goal), proseWidth, proseWidth).map(styles.text), [2]));
   }
+  // The short dock shows its first rows only: there a working subagent leads with what it does.
+  const helperLast = Boolean(helper) && compact && session.displayStatus === "running";
+  if (helper && !helperLast) lines.push(...helperLines(session, proseWidth, styles));
   const beforePrompt = lines.length;
   const prompt = options.prompt && !options.replying ? session.lastPrompt : undefined;
   if (prompt && !repeatsText(prompt, [session.title, goal, session.ticketSubtitle, session.ticketDescription, request?.text, attention?.title, attention?.recommendation, question?.question, lastOutcome, lensOf(session)?.doing])) {
@@ -2652,7 +2675,7 @@ function detailFieldSections(session: RenderSession, width: number, styles: Layo
   const fromLast = railLast || Boolean(runCard);
   if (!fromLast) lines.push(...from);
   lines.push(...stepper);
-  const doing = lensOf(session)?.doing;
+  const doing = helper?.ended ? undefined : lensOf(session)?.doing;
   if (doing) lines.push(...fieldLines("DOING", styles.muted, wrapWords(plainAttentionText(doing), proseWidth, proseWidth).map(styles.strong), [1]));
   group();
   if (runCard) lines.push(...runCard.tickets);
@@ -2665,6 +2688,7 @@ function detailFieldSections(session: RenderSession, width: number, styles: Layo
   const thinking = !options.replying && !runCard && !now.length && session.displayStatus === "running" && session.kind !== "subagent";
   if (thinking) now.push(styles.text(`${isCompacting(session.activity) ? "Compacting" : "Thinking"}${glyphs.ellipsis}`));
   if (now.length) lines.push(...fieldLines("NOW", styles.live, now, [2]));
+  if (helperLast) lines.push(...helperLines(session, proseWidth, styles));
   // The newest finished calls, muted and aged, never in the live tone. A request or a run keeps them in Details, as the web does.
   const recent = options.replying || runCard || attention || question ? [] : (session.activity?.recent ?? []).slice(0, options.recent ?? 0);
   const recentLines = recent.length ? fieldLines("RECENT", styles.muted, recent.map((action) => actionRow(action, options.now, valueWidth, styles, styles.muted)), [3]) : [];
@@ -2672,7 +2696,7 @@ function detailFieldSections(session: RenderSession, width: number, styles: Layo
   const latest = session.lastMessage ?? previousReady?.text;
   const message = latest !== lastOutcome && latest !== request?.text ? latest : undefined;
   // At rest the message is the turn's answer: the calls that led to it follow it, never sit above it.
-  const recentAfterSaid = !live && Boolean(message);
+  const recentAfterSaid = !live && Boolean(message) && !helper;
   if (!recentAfterSaid) lines.push(...recentLines);
   if (where && railLast) lines.push({ line: where, priority: 3 });
   if (fromLast) lines.push(...from);
@@ -2701,7 +2725,7 @@ function detailFieldSections(session: RenderSession, width: number, styles: Layo
     const shown = cut < 0 ? said : said.slice(0, cut);
     while (shown.length && !stripAnsi(shown.at(-1)!).trim()) shown.pop();
     // The panel owns the keys while it is open, so the fold names no key there.
-    if (shown.length < said.length) shown.push(styles.muted(`${glyphs.ellipsis} ${said.length - shown.length} more lines${options.replying ? "" : ` ${glyphs.pendingStep} C Full message`}`));
+    if (shown.length < said.length) shown.push(styles.muted(`${glyphs.ellipsis} ${said.length - shown.length} more lines${options.replying ? "" : ` ${glyphs.pendingStep} ${helper ? "c Read all" : "C Full message"}`}`));
     else if (session.messageExpanded) shown.push(styles.muted(`C Fold ${glyphs.pendingStep} c Conversation`));
     if (ruled) {
       const head = `${styles.dim(glyphs.horizontal.repeat(2))} ${styles.muted(`${fieldIcon("SAID")}SAID`)} `;
@@ -2721,7 +2745,9 @@ function detailFieldSections(session: RenderSession, width: number, styles: Layo
 
 function renderSessionRow(session: RenderSession, width: number, styles: LayoutStyles, options: SessionRowOptions): string {
   const selection = session.selected ? selectionMarker(styles.accent(glyphs.selected)) : " ";
+  const ended = session.helper?.ended;
   const state = session.attention ? attentionGlyph(session.attention.kind, styles)
+    : ended ? ended === "failed" ? styles.error(glyphs.error) : ended === "finished" ? styles.text(glyphs.ready) : styles.muted(glyphs.stopped)
     : session.section === "active" ? styles.status(session.displayStatus, session.symbol)
     : styles.muted(session.symbol);
   const sidePaneMarker = pinGlyph(session, styles);
@@ -2731,8 +2757,12 @@ function renderSessionRow(session: RenderSession, width: number, styles: LayoutS
     const prefix = `${selection}${options.gutterColumn ? "  " : " "}${styles.dim(branch)} ${state} ${sidePaneMarker}`;
     // A child running a workflow names its step and what it is doing in place of its launch task.
     const step = subagentStep(session, styles);
-    const doing = lensOf(session)?.doing;
-    const room = Math.max(0, width - displayWidth(prefix) - (step ? displayWidth(step) + 2 : 0));
+    // One that ended is known by its task; a running one without a DOING by its live call.
+    const call = session.displayStatus === "running" ? session.activity?.current : undefined;
+    const doing = ended ? undefined : lensOf(session)?.doing ?? (call && `${call.tool}${call.detail ? ` ${call.detail}` : ""}`);
+    // How long it runs, or ran; the first thing to go on a narrow row.
+    const time = session.helper?.runAge && (ended || session.displayStatus === "running") && width >= 40 ? styles.muted(session.helper.runAge) : "";
+    const room = Math.max(0, width - displayWidth(prefix) - (step ? displayWidth(step) + 2 : 0) - (time ? displayWidth(time) + 1 : 0));
     const badge = rowModel(session, styles);
     // A run's ticket runner is named by its ticket, kept whole: ids that differ only in their number must stay apart.
     const identity = session.orchestratedTicket ? `${glyphs.orchestration} ${session.orchestratedTicket}` : session.agentName ?? "subagent";
@@ -2749,7 +2779,8 @@ function renderSessionRow(session: RenderSession, width: number, styles: LayoutS
     const name = styles.muted(truncate(identity, nameWidth));
     const taskWidth = Math.max(0, available - displayWidth(name) - (task ? 1 : 0));
     const taskText = task && taskWidth > 0 ? ` ${doing ? styles.text(truncate(task, taskWidth)) : styles.muted(truncate(task, taskWidth))}` : "";
-    return truncate(`${prefix}${name}${step ? `  ${step}` : ""}${model ? `  ${model}` : ""}${taskText}`, width);
+    const left = `${prefix}${name}${step ? `  ${step}` : ""}${model ? `  ${model}` : ""}${taskText}`;
+    return time ? twoColumn(left, time, width) : truncate(left, width);
   }
 
   const disclosure = session.boardDescendantCount
