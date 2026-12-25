@@ -26,6 +26,9 @@
 - Approval C lets Hub read one new file: the result file a helper names in its own heartbeat. Nothing else of the conversation on disk.
 - Changed files: Hub reads Git itself, read only and only when asked, with the safe Git runner that Review diff already uses. A producer snapshot would need changes in other tools.
 
+- Finished helpers stay listed in memory only, at most 20 per parent, until the parent or Hub goes away. Keeping them over a restart would need a new store.
+- Order: 001, 002 and 003 first. Then 006, 007 and 008, and 004 after 003. 005 last.
+
 ## Rules for every ticket
 
 - The look is `docs/STRUCTURE.md` **Web page look**. Phone and desktop count equally. A phone header row has no room for another key.
@@ -39,8 +42,8 @@
 - `web-next-001` Clear actions: works when actions look like buttons and the ways into a session are fast. A, F, double-click, Command+Enter, Conversation. Closes web-022.
 - `web-next-002` Web session form: works when favorites, several repositories and worktrees start from the web.
 - `web-next-003` Richer conversation: works when questions with answers read as one block, sent pictures show, and long answers open at their start. B, E.
-- `web-next-004` Finished helpers: works when a finished helper's answer is readable on both surfaces. C. Closes subagents-002.
-- `web-next-005` Live answer: works when text appears while the agent writes it. G. Blocked by 003.
+- `web-next-004` Finished helpers: works when a finished helper's answer is readable on both surfaces. C. Closes subagents-002. Blocked by 003.
+- `web-next-005` Live answer: works when text appears while the agent writes it. G. Blocked by 003, 004, 006 and 007.
 - `web-next-006` Changed files: works when changed files and coloured diffs show on both surfaces. D. Closes changes-001.
 - `web-next-007` Session feedback: works when the card shows the last prompt, and Compact and Stop say what happened. Closes web-016, web-018, web-026, web-nav-001.
 - `web-next-008` Web theme picker: works when a theme chosen on the web is the theme everywhere. Closes web-038.

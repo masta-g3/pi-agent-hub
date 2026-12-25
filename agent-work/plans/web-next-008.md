@@ -27,6 +27,17 @@ Theme
 - A theme that the web cannot show with enough contrast says that the web keeps its own colours for it.
 - On a phone the preview must be visible: the sheet leaves part of the page in view.
 
+## Corrections from the plan review
+
+These win over the rest of the plan. Each one needs a test.
+
+- **A failed save is half-saved today:** `persistDashboardThemeSelection()` writes Pi's theme first, then Hub's, and a test pins "Pi default changed; Hub preference not saved". Read Pi's old setting first and restore it when the second write fails, on both surfaces; update that test. A failed publish counts as saved, with a note.
+- **Tests and the disposable proof set both** `PI_CODING_AGENT_DIR` and `PI_AGENT_HUB_DIR` to temporary folders: `saveGlobalPiTheme()` writes under the first one, which is the maintainer's real Pi setting.
+- **Status bars in pins:** only the dashboard knows which sessions are pinned. From the web, use a "leave visibility alone" value that omits tmux's `status` option.
+- **After a save** wait for a theme read already in flight, then run a new one.
+- **Built-in `dark` and `light`** have no web palette: their rows say that the web keeps its own colours.
+- Owns `openSheet()` and `renderSettings()` changes. Plain `.btn`, no new button style.
+
 ## Decisions
 
 - One save path. Move the terminal's apply steps (`src/app/run-tui.ts` near `applyDashboardTheme`, `saveGlobalPiTheme`, `publishThemeCommand`, chrome of live sessions) into a shared function in `src/app/` that both call. Same order, same rollback on failure.

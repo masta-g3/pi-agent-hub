@@ -16,6 +16,19 @@ Starts after web-next-003 is merged: both change the conversation read and the t
 - A reader at the end stays at the end as text grows, until the message's first line would leave the screen: then the page stops moving and New messages leads on. A reader who scrolled away is never moved.
 - The agent's thoughts never show. A stopped or failed message leaves no half text behind that Pi did not keep.
 
+## Corrections from the plan review
+
+These win over the rest of the plan. Each one needs a test.
+
+- **Starts after 003, 004, 006 and 007 are merged.**
+- **Ask for it:** the bridge sends live text only when the read has `live: true`, as `tools: true` works today. An older Hub process accepts an unchanged answer only with exactly three keys. Handle the field before the early returns for `unchanged` in `conversationPage()`, `applyDetail()` and `refreshInteraction()`.
+- **Fit it** into what is left of the frame with `boundedPreview()`, as `lastMessage` does.
+- **Identity:** Pi makes the entry ID after `message_end`. Use the assistant message's own `timestamp` on the live field and on its recorded items. Stop sending live text once the branch holds that timestamp; clear it at `agent_end`, a branch change or shutdown, not at `message_end`.
+- In `message_update` keep only the message reference; extract the `text` blocks on read.
+- The conversation uses live text only from the conversation read, the overview and card only from the state read.
+- **Draw it as the running turn's newest note** (`interim`, in the existing `liveNote` slot) until Pi records it. This reuses `holdRoom()` and `chat.pin`, which already stop at a tall note's first line, and keeps the run live.
+- **Do not set `reveal`** when a recorded item replaces the live one on screen: the page would jump back to its first line.
+
 ## Decisions
 
 - The Hub extension keeps only the text blocks of the assistant message being written, from Pi's `message_update`, in memory, and drops them at `message_end`, a branch change or shutdown. Bounded: the last known text up to the same limit as a message; a longer one keeps its start and says it continues.

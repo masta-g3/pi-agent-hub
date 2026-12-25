@@ -27,6 +27,14 @@ Changed files · pi-agent-hub · not committed
 - Too many files: the first 200 and a count. A binary or very large file shows its name and "Cannot show".
 - **Terminal:** the same list as an action in `:` for the selected session, in the existing Review diff reader. A configured key is not needed.
 
+## Corrections from the plan review
+
+These win over the rest of the plan. Each one needs a test.
+
+- **Git filters run today.** With Git 2.55, `status` and `diff --numstat` run a filter named in `.gitattributes` and defined in the repository's config, also in a submodule. For the list: read the filter names from the config, then blank `clean` and `process` and set `required=false` through `GIT_CONFIG_COUNT` variables (a name with `=` breaks `-c`). Pass `--ignore-submodules=dirty`. Build each file's diff from `cat-file`, `workingBytes()` and `patch()`, never from `git diff` on the working folder.
+- **`core.worktree` can point elsewhere.** Find the nearest `.git` upward from the real `cwd`, and refuse unless Git's top level is exactly that folder.
+- Land the colour phase so that web-next-005 starts after it.
+
 ## Decisions
 
 - Hub reads Git itself, read only, when the reader asks; no polling, nothing in the snapshot. A Refresh key reads again. Reuse and extend the safe Git runner in `src/app/handoff-diff.ts`: its allowlisted environment, no hooks, no external diff, no textconv, no filters that run programs, time and size limits. Check that the commands used for a list keep these guarantees (for example, a clean filter from `.gitattributes` must not run).

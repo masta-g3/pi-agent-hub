@@ -32,6 +32,16 @@ Notes: only on phones
 
 **3. A long answer opens at its first line (E).** Opening a conversation whose last answer is taller than the reading space puts that answer's first line under the header. A working session, an open question, an unread request below the answer, a return to a place the reader left, and Latest keep today's rule.
 
+## Corrections from the plan review
+
+These win over the rest of the plan. Each one needs a test.
+
+- **The answer item carries the whole exchange:** question, options, choice and note, with its `toolCallId`. The question item hides when its answer is loaded. The two can sit on different pages.
+- **Pictures:** one `picture` request whose response alone may use the existing `IMAGE_FRAME_CAP`, in `requestSessionInteraction()` and in the bridge's `send()`. No parts. Add it to `READ_KINDS`, else its receipts keep picture data in memory. Leave it out of `READ_ONLY_KINDS`.
+- **Only your own pictures:** the bridge requires a `user` message on the live branch and an accepted type. Tool results can hold pictures too; those are never served.
+- **Opening at the first line:** set `following = false` and use `chat.hold = { y, id }`, once, when `state.chat` is created. Otherwise the 120 px follow margin jumps to the end when a thumbnail loads, and Latest after many new items would land at the first line.
+- The picture read is its own branch in `handle()`; 007 owns stop and send there.
+
 ## Decisions
 
 - The reader in `src/core/conversation.ts` adds structure to the items it already makes (`questions` on a question, `answers` on an answer); `text` stays, so an older page or bridge still works. Bounded like the text.

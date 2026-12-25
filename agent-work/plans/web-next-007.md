@@ -15,6 +15,17 @@
 5. **Stop with queued messages (web-018).** When you stop an agent that had messages waiting, the web says what happened to them, and offers to put them back in the reply box. It never sends them again by itself.
 6. **Loading crash (web-nav-001).** An update that lands while Back loads a conversation never breaks the page. web-polish-015 fixed one form of it: check, add the missing test, and close it.
 
+## Corrections from the plan review
+
+These win over the rest of the plan. Each one needs a test.
+
+- **Replies during Compact are lost today:** the page offers Steer and Queue, the bridge says accepted, and Pi throws. While a manual compaction runs, the extension refuses `send-message` and `send-images` with a reason; a refusal keeps the draft. Automatic compaction during a run queues normally.
+- **Stop:** Pi moves every queued message, also ones typed in the terminal, into its own editor, and drops queued pictures. In the `stop` handler compare `getEditorText()` before and after `abort()` and return the restored text. The receipt says it is in Pi's editor. Taking it back into the reply box clears it from Pi's editor, only if it is unchanged, so it cannot be sent twice. Do not infer it from `state.sent`.
+- **Reload** changes the `instanceId`, and `connect()` then sends the reader to the list. Keep the preview or conversation when this page asked for the reload and `piSessionId` is the same.
+- **Failed compaction:** handle `session_compact_failed` and remove `compactionWatchdog`, which shows Waiting beside Compacting after 60 seconds.
+- **Size after:** `session_compact` has only `tokensBefore`. `estimatedTokensAfter` reaches only `compact()`'s `onComplete`. Use it for Hub's own Compact; for an automatic one show the size before. Publish an explicit "after compaction" fact, since the heartbeat only omits `contextUsage`.
+- **Owns:** `write()`, receipts, `connect()`, stop and send in `handle()`. In `syncPreview()` change only the prompt part.
+
 ## Decisions
 
 - `compacting` is a transient fact in the heartbeat's existing activity area, ended by `session_compact`, `session_compact_failed` or shutdown. It is not a run state, attention or workflow state. Every surface treats a stale heartbeat as not compacting.

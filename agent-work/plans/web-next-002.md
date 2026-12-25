@@ -35,6 +35,18 @@ Group          [ hub                                   ]
 - With many repositories, a filter field appears above the list. The form keeps its values after a refusal and says what was wrong in words.
 - A one-tap path stays: pick a favorite or repository, then Start session.
 
+## Corrections from the plan review
+
+These win over the rest of the plan. Each one needs a test.
+
+- **Send the directories shown**, each checked against the offered set, plus the favorite's ID for its instructions only. A favorite sent by ID alone would start repositories the reader removed. The instructions stay after an edit, as in the terminal.
+- **One submission ID per form.** The server keeps an in-memory map from ID to the running start, so a retry after a timeout joins the first start.
+- **One directory check** for create and for saving a favorite, with a refusal test for each. Otherwise a saved favorite could bring in any folder.
+- **Real create tests** use `tmux` and `pi` stubs on PATH (`fakeBin`, as `test/session-commands.test.ts`). They never reach the user's tmux.
+- Pass `definite: true` for create: the error "Branch already exists … fix-timeout" would otherwise read as "Delivery unknown". `addManagedSession()` rolls back before it throws.
+- Record history with the terminal's `createdHistory` rule from `createSession` in `src/app/run-tui.ts`, so a finished worktree is not offered as a repository.
+- Changes only `openNewSession()` on the page: plain `.btn`, no new button style.
+
 ## Decisions
 
 - The server accepts only directories it offered: known repositories and directories of stored favorites. A favorite is sent by its ID; the server reads its directories and instructions itself. The page never sends instructions or a path it was not given.

@@ -15,6 +15,18 @@
 5. **Named keys (F).** Desktop shows `Next request · 4 ›` when it fits, else `Next · 4 ›`. A configured shortcut shows what it sends when its label does not say it, for example `/commit`. **Rename…** joins the summary's keys; at 390 the keys may wrap to a second row but never scroll sideways.
 6. **Answer focus (web-022).** A click or Space on an option moves focus as a digit key does.
 
+## Corrections from the plan review
+
+These win over the rest of the plan. Each one needs a test.
+
+- **One handler for Command+Enter.** One branch in the document `keydown`, before the `[data-answer]` guard. It returns on `defaultPrevented` or `repeat` and calls `preventDefault()` when it acts, so a focused button does not click as well. The answer form exposes its own `send` and `go` on its root.
+- **Only what is visible is sent.** Command+Enter uses a visible reply box, never `draftOf()`: while an earlier prompt is edited, or a phone form is docked, a kept reply draft is hidden. It acts only when focus is on the page body or inside `#app`, not on a list row (there the browser opens a new tab).
+- **Enter on a row:** handle it on the row's `keydown`, ignore `repeat`, and require that the row is the one previewed.
+- **Double-click applies when the list is beside the page** (`split()`). Below that the first click replaces the list. The first click rebuilds the row's link, so listen on the list container. Test it in WebKit too.
+- **One filled button:** Resume on a stopped session counts as something that needs the reader. Add Conversation to the CSS rule that un-fills Send.
+- **Answer focus** needs only `input.focus()` on a click: a digit key does no more.
+- **Owns:** `.btn` styles, `closeButton()`, `cardActions()`, the composer's keys, the document `keydown`, the layout of `syncPreview()`, `helpSheet()`.
+
 ## Decisions
 
 - One CSS rule for secondary actions, on the existing `.btn` family. Remove the text-only variants it replaces. No second outline style.

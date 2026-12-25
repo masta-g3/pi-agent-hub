@@ -15,6 +15,15 @@ A stopped helper shows "Conversation not available", although its answer is on d
 - No result file, an empty one, or one that cannot be read: "No answer was saved", without an error.
 - In the helper lists of both surfaces, a finished helper with an answer opens like a running one.
 
+## Corrections from the plan review
+
+These win over the rest of the plan. Each one needs a test.
+
+- **Starts after web-next-003 is merged** (both change `src/tui/conversation.ts` and the conversation screen).
+- **A finished helper has no row today:** the producer removes its row and heartbeat, and Hub prunes a helper without a tmux session. Decision of the parent: the controller keeps a bounded in-memory list of helpers that disappear under a listed parent: ID, parent, name, task, `resultPath`, how it ended, end time. At most 20 per parent, newest first, gone with the parent or a Hub restart. Nothing is stored. Both surfaces read it from the controller, and it never changes a parent's status, tier or counts of running helpers.
+- **The file can be an older turn's answer:** it is written only after a successful turn. Call it "Last saved answer" with the file's time. Say "final" only when the helper ended normally and the file is not older than its last run.
+- **Do not widen `interactionTarget()`:** it gates reply, answer, shortcuts and fork. Give `c` its own read-only target through `identifySession()`, as the web's `childView` does.
+
 ## Decisions
 
 - Hub reads only the exact `resultPath` of that helper's own heartbeat or registry row. Accept a regular file, not a symbolic link, inside the same job directory that names the helper; cap at 64 KB and say when it was shortened. Strip terminal control text as conversation text does.
