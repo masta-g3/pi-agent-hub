@@ -6571,7 +6571,7 @@ check("⌘K, : and / open the palette with the open session's actions first, the
     const heads = await palette(wide).locator(".pal-head").allTextContents();
     assert.deepEqual(heads, ["Project Notes", "Go", "Filter"], "no Sessions until text is typed");
     const labels = await palette(wide).locator(".pal-item .pal-label").allTextContents();
-    assert.deepEqual(labels.slice(0, 17), ["Reply", "Next: /review", "Commit", "Rename…", "Move group…", "Restart…", "Fork…", "Fork and compact…", "Mark read", "Later…", "Wake", "Archive…", "Backlog", "Restore active", "Compact", "Reload Pi", "Delete…"]);
+    assert.deepEqual(labels.slice(0, 18), ["Reply", "Next: /review", "Changed files", "Commit", "Rename…", "Move group…", "Restart…", "Fork…", "Fork and compact…", "Mark read", "Later…", "Wake", "Archive…", "Backlog", "Restore active", "Compact", "Reload Pi", "Delete…"]);
     for (const label of ["Next request", "Help", "Status: Waiting", "Lifecycle: Archived", "Group: default"]) assert.ok(labels.includes(label), label);
     // Dashboard-only, and Undo while this page holds no token.
     for (const label of ["Restart choices…", "Open in Pi", "Skills…", "Pin next free slot"]) assert.equal(labels.includes(label), false, label);
@@ -7091,6 +7091,146 @@ check("] from chat and the preview's Next request key select the next request in
     await wide.keyboard.press("]");
     await wide.locator(".page-status", { hasText: "No other requests" }).waitFor();
   });
+});
+
+/** A real repository with one change of each kind and a second, clean one. */
+function changedRepos() {
+  const root = mkdtempSync(join(tmpdir(), "hub-browser-changes-"));
+  const env = { PATH: process.env.PATH, HOME: root, GIT_CONFIG_NOSYSTEM: "1" };
+  const at = (name) => {
+    const cwd = join(root, name);
+    mkdirSync(join(cwd, "src"), { recursive: true });
+    const git = (...args) => execFileSync("git", args, { cwd, encoding: "utf8", env });
+    const write = (path, text) => writeFileSync(join(cwd, path), text);
+    git("init", "-q");
+    return { cwd, git, write, commit() { git("add", "."); git("-c", "user.name=Test", "-c", "user.email=test@localhost", "commit", "-qm", "base"); } };
+  };
+  const repo = at("pi-agent-hub"), clean = at("notes");
+  clean.write("a.txt", "a\n");
+  clean.commit();
+  const long = Array.from({ length: 60 }, (_, index) => `line ${index} of a file that is long enough to scroll\n`);
+  repo.write("src/application.js", long.join(""));
+  repo.write("src/old-name.js", "1\n2\n3\n4\n5\n");
+  repo.write("src/removed.js", "gone\n");
+  repo.commit();
+  repo.write("src/application.js", long.map((line, index) => index % 20 === 3 ? "const <b>changed</b> = true;\n" : line).join(""));
+  repo.git("mv", "src/old-name.js", "src/new-name-that-is-rather-long-for-a-phone.js");
+  rmSync(join(repo.cwd, "src/removed.js"));
+  repo.write("src/prompt.ts", "export const added = 1;\n");
+  repo.write(".env", "TOKEN=private\n");
+  return { root, repo, clean };
+}
+const changeRow = (page, name) => page.locator("dialog .change", { hasText: name });
+
+check("Changed files opens from the summary and All actions, lists every repository, and a file's patch opens under its row", async (page) => {
+  const { root, repo, clean } = changedRepos();
+  try {
+    reset([session("a", { title: "Changer", cwd: repo.cwd, additionalCwds: [clean.cwd] }), session("s", { title: "Stopped", status: "stopped", cwd: repo.cwd })]);
+    const reads = [];
+    page.on("request", (req) => { if (req.url().endsWith("/changes")) reads.push(req.postDataJSON()); });
+    await open(page, "/#/s/a");
+    await page.getByRole("button", { name: "Changer, session card" }).click();
+    assert.deepEqual(reads, []);
+    await card(page).getByRole("button", { name: "Changed files" }).click();
+    const sheet = page.getByRole("dialog", { name: "Changed files" });
+    await changeRow(page, "application.js").waitFor();
+    assert.deepEqual(reads, [{}]);
+    assert.deepEqual(await sheet.locator("h3").allTextContents(), ["pi-agent-hub · not committed", "notes · not committed"]);
+    await sheet.getByText("No changes", { exact: true }).waitFor();
+    assert.deepEqual(await sheet.locator(".change").evaluateAll((keys) => keys.map((key) => [key.querySelector("[aria-hidden]").textContent, key.querySelector(".change-count").textContent])),
+      [["M", "+3−3"], ["R", ""], ["D", "−1"], ["A", "Hidden"], ["A", "+1"]]);
+    assert.equal(await sheet.locator(".changes-total").textContent(), "5 files+4−4");
+    // One file at a time, in colour and with its sign, as text only.
+    await changeRow(page, "application.js").click();
+    await sheet.locator(".patch .diff-add").first().waitFor();
+    assert.deepEqual(Object.keys(reads[1]), ["token"]);
+    assert.equal(await sheet.locator(".patch .diff-add").first().textContent(), "+const <b>changed</b> = true;\n");
+    assert.equal(await sheet.locator(".patch b").count(), 0);
+    const colours = await sheet.locator(".patch").evaluate((el) => [".diff-add", ".diff-del", "pre"].map((name) => getComputedStyle(el.querySelector(name)).color));
+    assert.equal(new Set(colours).size, 3);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth && document.querySelector("dialog").scrollWidth <= document.querySelector("dialog").clientWidth), true);
+    // The next file closes this one, and its row stays where it was tapped.
+    await changeRow(page, "prompt.ts").scrollIntoViewIfNeeded();
+    const before = (await changeRow(page, "prompt.ts").boundingBox()).y;
+    await changeRow(page, "prompt.ts").click();
+    await sheet.locator(".patch", { hasText: "+export const added" }).waitFor();
+    assert.equal(await sheet.locator('.change[aria-expanded="true"]').count(), 1);
+    assert.ok((await changeRow(page, "prompt.ts").boundingBox()).y <= before + 1);
+    await changeRow(page, "prompt.ts").click();
+    assert.equal(await sheet.locator(".patch").count(), 0);
+    await changeRow(page, ".env").click();
+    await sheet.getByText("Hidden: may hold secrets").waitFor();
+    assert.equal(reads.length, 3);
+    await page.keyboard.press("Escape");
+    await sheet.waitFor({ state: "detached" }).catch(() => {});
+    assert.equal(new URL(page.url()).hash, "#/s/a");
+    // A stopped session has its folder still.
+    await open(page, "/#/s/s");
+    await page.locator(".chat-band").getByRole("button", { name: "Search" }).click();
+    await palItem(page, /Changed files/u).click();
+    await changeRow(page, "application.js").waitFor();
+    assert.deepEqual([...world.opens, ...world.calls], []);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+check("Changed files at 1200 shows the patch beside the list; keys move, Refresh reads again, and a late or failed read says so", async (page) => {
+  const { root, repo } = changedRepos();
+  try {
+    reset([session("a", { title: "Changer", cwd: repo.cwd })]);
+    await page.setViewportSize(WIDE_1200);
+    await open(page, "/#/s/a");
+    await page.locator(".chat-band").waitFor();
+    await page.keyboard.press(":");
+    await palItem(page, /Changed files/u).click();
+    const sheet = page.getByRole("dialog", { name: "Changed files" });
+    await sheet.getByText("Choose a file to see its changes").waitFor();
+    await changeRow(page, "application.js").press("Enter");
+    await sheet.locator(".changes-pane .diff-add").first().waitFor();
+    const [row, patch] = [await changeRow(page, "application.js").boundingBox(), await sheet.locator(".changes-pane .patch").boundingBox()];
+    assert.ok(patch.x >= row.x + row.width);
+    await page.keyboard.press("ArrowDown");
+    assert.match(await page.evaluate(() => document.activeElement.textContent), /new-name/u);
+    // The width can change while a file is open.
+    await page.setViewportSize({ width: 820, height: 1180 });
+    await sheet.locator(".changes-list .patch").waitFor();
+    await page.setViewportSize(WIDE_1200);
+    await sheet.locator(".changes-pane .patch").waitFor();
+    // Changed since the list: the token is refused, and Refresh shows the state now.
+    repo.git("checkout", "-q", "--", "src/application.js");
+    await changeRow(page, "application.js").click();
+    await sheet.getByText("Refresh the list").waitFor();
+    await sheet.getByRole("button", { name: "Refresh" }).click();
+    await changeRow(page, "application.js").waitFor({ state: "detached" });
+    await sheet.getByText("Choose a file to see its changes").waitFor();
+    // A list that arrives after the sheet closed changes nothing.
+    const held = Promise.withResolvers(), release = Promise.withResolvers();
+    await page.route("**/changes", async (route) => { const response = await route.fetch(); held.resolve(); await release.promise; await route.fulfill({ response }).catch(() => {}); }, { times: 1 });
+    await sheet.getByRole("button", { name: "Refresh" }).click();
+    await held.promise;
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("?");
+    await page.getByRole("dialog", { name: "Help" }).waitFor();
+    release.resolve();
+    await page.unrouteAll({ behavior: "wait" });
+    assert.equal(await page.locator("dialog .change").count(), 0);
+    await page.keyboard.press("Escape");
+    rmSync(repo.cwd, { recursive: true });
+    await page.keyboard.press(":");
+    await palItem(page, /Changed files/u).click();
+    await sheet.getByText("Folder no longer exists").waitFor();
+    await page.route("**/changes", (route) => route.abort(), { times: 1 });
+    await sheet.getByRole("button", { name: "Refresh" }).click();
+    await sheet.getByRole("alert").waitFor();
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+check("a diff block in a message colours its added and removed lines and stays text", async (page) => {
+  reset([session("a")]);
+  say("a", "assistant", "```diff\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-old <i>line</i>\n+new line\n```\n\n```yaml\n- item\n```");
+  await open(page, "/#/s/a");
+  await page.locator(".md-code .diff-add", { hasText: "+new line" }).waitFor();
+  assert.deepEqual(await page.locator(".md-code :is(.diff-add, .diff-del)").allTextContents(), ["-old <i>line</i>\n", "+new line"]);
+  assert.equal(await page.locator(".md-code i").count(), 0);
 });
 
 check("the summary shows Rename, Compact or Restart, the lifecycle key and All actions, and they stay in view at 760", async (page) => {
@@ -7989,7 +8129,7 @@ check("F1: the summary's SUB and Details keys show their whole label at 390, 810
       const lefts = [...root.querySelectorAll(".card-field")].filter((field) => !field.querySelector(".sub-key")).map((field) => Math.round(field.querySelector(".card-value").getBoundingClientRect().left));
       return { keys, lefts: [...new Set(lefts)] };
     });
-    assert.deepEqual(fit.keys, [["Helpers ›", true], [`Details ${nerd.collapsed}`, true]], `whole keys at ${width}`);
+    assert.deepEqual(fit.keys, [["Helpers ›", true], ["Changed files ›", true], [`Details ${nerd.collapsed}`, true]], `whole keys at ${width}`);
     assert.equal(await body.locator(".card-label", { hasText: /^Recent$/u }).count(), 1, `Recent at ${width}`);
     assert.equal(fit.lefts.length, 1, `plain values align at ${width}: ${fit.lefts}`);
     if (process.env.SHOTS && width === 390) await page.waitForTimeout(500);

@@ -11,7 +11,7 @@ import { readHandoffDiff } from "../src/app/handoff-diff.js";
 import type { RuntimeSession } from "../src/core/types.js";
 import type { SessionsViewActions } from "../src/tui/dialog.js";
 import { SessionsView } from "../src/tui/sessions-view.js";
-import { darkTheme, stripAnsi } from "../src/tui/theme.js";
+import { darkTheme, stripAnsi, styleToken } from "../src/tui/theme.js";
 
 function handoff(artifact: string, actions: SessionsViewActions, cwd = tmpdir()) {
   const attention = { kind: "ready" as const, requestId: "request", text: "Inspect result", recommendation: "Check the outcome", artifact };
@@ -96,6 +96,17 @@ test("late reads cannot replace the same panel after Back, a changed request, di
     await setImmediate();
     assert.doesNotMatch(render(), /stale|Current working tree/);
   }
+});
+
+test("a patch colours added and removed lines, and leaves the file names plain", async () => {
+  const { view, render } = handoff("models.py", { readHandoffDiff: async () => "diff --git a/m b/m\n--- a/m\n+++ b/m\n@@ -1 +1 @@\n-old\n+new\n same\n" });
+  render();
+  view.handleInput("V");
+  await setImmediate();
+  const row = (text: string) => view.render(126).find((line) => stripAnsi(line).includes(text))!;
+  assert.ok(row("+new").includes(styleToken(darkTheme, "toolDiffAdded", "+new")));
+  assert.ok(row("-old").includes(styleToken(darkTheme, "toolDiffRemoved", "-old")));
+  for (const name of ["--- a/m", "+++ b/m"]) assert.ok(!row(name).includes(styleToken(darkTheme, "toolDiffAdded", name)) && !row(name).includes(styleToken(darkTheme, "toolDiffRemoved", name)));
 });
 
 test("a read that finishes after reopening the same handoff cannot overwrite the newer patch", async () => {

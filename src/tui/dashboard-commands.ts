@@ -76,6 +76,7 @@ export interface DashboardCommandCapabilities {
   webInbox?: boolean;
   answerQuestion?: boolean;
   evidence?: boolean;
+  changedFiles?: boolean;
   copyPath?: boolean;
 }
 
@@ -199,6 +200,7 @@ const laterAvailability = guards(notSubagent, notClosed,
 const wakeAvailability = guards(notSubagent, (session) => session.deferred && effectiveSnooze(session) ? undefined : "no deferred request", capable("snooze", "snooze unavailable"));
 const markReadAvailability = guards((session) => isUnread(session) ? undefined : "session has no unread attention", capable("acknowledge", "acknowledge unavailable"));
 const evidenceAvailability = guards((session) => handoffEvidence(session) ? undefined : "no actionable handoff evidence", capable("evidence", "evidence unavailable"));
+const changesAvailability = guards(notSubagent, capable("changedFiles", "changed files unavailable"));
 const copyPathAvailability = guards((session) => visibleAttention(session)?.artifact ? undefined : "no handoff evidence path", capable("copyPath", "clipboard unavailable"));
 const focusFollowAvailability = guards((session, input) => input.pinState?.following && isLive(session) ? undefined : "follow view is off",
   capable("focusFollow", "follow focus transport unavailable"));
@@ -258,6 +260,8 @@ const actionSpecs: ActionSpec[] = [
   { name: "info", label: "Details", hint: "show runtime and placement evidence", keys: ["i"], available: () => enabled() },
   { name: "message", label: "Full message", hint: "show or fold the agent's whole latest message in its card", keys: ["C"], available: mainAvailability },
   { name: "evidence", label: "Evidence", hint: "inspect the exact evidence from this handoff", keys: ["V"], available: evidenceAvailability },
+  // Keyless for the same reason as Later below.
+  { name: "changes", label: "Changed files", hint: "list what changed in this session's repositories and read each diff", keys: [], available: changesAvailability },
   { name: "copy-path", label: "Copy path", hint: "copy the handoff evidence path", keys: ["y"], available: copyPathAvailability },
   { name: "mark-read", label: "Mark read", hint: "acknowledge the selected waiting session", keys: ["a"], available: markReadAvailability },
   // Keyless like Stop turn: a new letter would break configured shortcuts that use it.

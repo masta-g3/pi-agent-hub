@@ -2,7 +2,7 @@
 import { acceptPage, clearTranscript, newTranscript, shownItems } from "/transcript.js";
 import { editRefusal, settleSent, storedEdit } from "/chat.js";
 import { editablePrompt, promptLabel, splitPrompt } from "/prompt.js";
-import { renderMarkdown } from "/markdown.js";
+import { diffNodes, renderMarkdown } from "/markdown.js";
 import { skillMatches, toSkillCommand } from "/skill-reply.js";
 // The dashboard's glyph tables: the page always draws the Nerd Font set, from its bundled font.
 import { nerd, nerdIcons, webIcons } from "/glyph-sets.js";
@@ -2029,14 +2029,15 @@ async function reviewDiff(id, token, output) {
     return;
   }
   output.hubComplete = true;
-  const [header, ...hunks] = data.patch.split(/(?=^@@ )/mu);
   output.replaceChildren(h("p", { role: "status" }, "Current working tree vs HEAD"),
-    data.patch ? h("pre", {}, header) : h("p", {}, "No changes."),
-    ...hunks.map((hunk) => {
-      const end = hunk.indexOf("\n");
-      return h("details", { open: true }, h("summary", {}, hunk.slice(0, end)), h("pre", {}, hunk.slice(end + 1)));
-    }));
+    data.patch ? h("pre", {}, data.patch.split(/^@@ /mu, 1)[0]) : h("p", {}, "No changes."), ...hunkNodes(data.patch));
 }
+
+/** A patch's hunks, each folding under its own `@@` line. */
+const hunkNodes = (patch) => patch.split(/(?=^@@ )/mu).filter((part) => part.startsWith("@@ ")).map((hunk) => {
+  const end = hunk.indexOf("\n");
+  return h("details", { open: true }, h("summary", {}, hunk.slice(0, end)), h("pre", {}, diffNodes(hunk.slice(end + 1), h, true)));
+});
 
 /** Keep the whole destination visible. Only the server's bound evidence projection authorizes a control. */
 function artifactPart(session, preview, handoff = false) {
@@ -4168,6 +4169,8 @@ function syncCard(root, host) {
   sync(body, [
     ["report", JSON.stringify([card, liveSection, live.steps, live.ticketId, live.subtitle, live.closure, live.orchestrator, memo.list, Boolean(parent), memo.older, request, thinking]),
       () => h("div", { class: "card-report" }, cardBody(live, card, memo, !parent && liveSection !== "archived" && (() => openSubs(detail.id)), detail.data.details, { request, thinking, quiet: !parent }))],
+    ["changes", detail.id, !parent && (() => h("div", {},
+      h("button", { class: "sub-key changes-key", type: "button", onclick: () => void openChanges(detail.id) }, "Changed files ›")))],
     ["details", memo, detail.data.details && (() => h("div", { class: "card-field" },
       h("button", { class: "card-label sub-key details-key", type: "button", onclick: () => toggleDetails(memo) }),
       h("div", { class: "card-value muted" })))],
@@ -4403,6 +4406,8 @@ const blockedByEdit = (action) => state.edit && ["next-skill", "shortcut", "web:
 function runAction(action, shown) {
   if (blockedByEdit(action)) { showStatus("Pause the edit first"); return; }
   if (ACTION_STEPS[action.name]) { openPalette({ step: ACTION_STEPS[action.name], actions: state.palette?.actions, shown }); return; }
+  // It takes the palette's place in the one sheet.
+  if (action.name === "changes") { void openChanges(shown.id); return; }
   closePalette();
   const run = {
     // The chat shows the form; the first option takes focus once it is there.
@@ -5732,6 +5737,7 @@ function helpSheet() {
       [["p"], "Write a reply"],
       [[">"], "Next skill"],
       [["V"], "Review diff or open site"],
+      [[], "Changed files: in the summary, or All actions"],
       [["i"], "Session summary"],
       [[], "Stop turn: Stop in the reply box, with the agent working and the box empty"],
       [[], "Rename and Compact: in the summary, or All actions"],
@@ -5798,6 +5804,7 @@ function helpSheet() {
       ["Helpers below the title or in the summary", "Open a helper"],
       ["The model below the title", "Model and effort"],
       ["Review diff or Open site", "Inspect handoff evidence without marking it read"],
+      ["Changed files in the summary", "See what changed in the session's folders"],
       ["Mark read", "Clear the request shown"],
       ["Stop in the reply box", "Stop turn, while the agent works and the box is empty"],
       ["Conversation at the top of a preview", "Read the full chat"],
@@ -5835,6 +5842,111 @@ function helpSheet() {
 const openHelp = () => openSheet(HELP, helpSheet);
 
 const baseName = (path) => path.split("/").filter(Boolean).at(-1) ?? path;
+
+// ---- Changed files ----
+
+const CHANGES = "Changed files";
+const CHANGE_WORDS = { M: "Modified", A: "Added", D: "Deleted", R: "Renamed", T: "Type changed", U: "Conflict" };
+
+/**
+ * What changed in a session's repositories, read when asked: on opening, on Refresh and when a file opens. One file is
+ * open at a time, under its row, or beside the list from 1200. The page names a file only by the list's token.
+ */
+async function openChanges(id) {
+  const path = `/api/sessions/${encodeURIComponent(id)}/changes`;
+  const title = rows().find((row) => row.id === id)?.title;
+  let repos = [];
+  let reading = 0;
+  let open;
+  const list = h("div", { class: "changes-list", onkeydown: (event) => {
+    const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
+    const keys = [...list.querySelectorAll(".change")];
+    const at = keys.indexOf(document.activeElement);
+    if (!step || at < 0) return;
+    event.preventDefault();
+    keys[at + step]?.focus();
+  } });
+  const pane = h("div", { class: "changes-pane" });
+  const patch = h("section", { class: "patch", "aria-label": "File changes" });
+  const refresh = h("button", { class: "btn", type: "button", onclick: () => void load() }, "Refresh");
+  const shows = openSheet(CHANGES, () => h("div", { class: "sheet changes" }, h("div", {}, h("h2", {}, CHANGES), title && h("p", { class: "muted" }, title)),
+    h("div", { class: "changes-body" }, list, pane), h("div", { class: "sheet-foot" }, refresh, closeButton())));
+
+  // A file that shows no content says so in its row, in one word; the whole reason is under it.
+  const counts = ({ added, removed, note }) => note ? [h("span", { class: "muted" }, note.split(":")[0])] : [added > 0 && h("span", { class: "diff-add" }, `+${added}`), removed > 0 && h("span", { class: "diff-del" }, `−${removed}`)];
+  const files = () => repos.flatMap((repo) => repo.files);
+  const rowOf = (token) => [...list.querySelectorAll(".change")].find((key) => key.dataset.token === token);
+  const total = h("p", { class: "changes-total" });
+  /** Counts can move between the list and a file's read: the row and the total then follow the patch. */
+  const drawCounts = () => {
+    const more = repos.reduce((sum, repo) => sum + repo.more, 0);
+    const sum = (key) => files().reduce((all, file) => all + (file[key] ?? 0), 0);
+    total.replaceChildren(countOf(files().length + more, "file"), ...more ? [] : counts({ added: sum("added"), removed: sum("removed") }).filter(Boolean));
+    for (const file of files()) rowOf(file.token)?.querySelector(".change-count").replaceChildren(...counts(file).filter(Boolean));
+  };
+  /** The open file's row is marked and its patch sits where the width puts it. */
+  const place = () => {
+    for (const key of list.querySelectorAll(".change")) key.setAttribute("aria-expanded", String(key.dataset.token === open));
+    const row = open && rowOf(open);
+    if (columns.matches) pane.replaceChildren(row ? patch : h("p", { class: "notice" }, files().length ? "Choose a file to see its changes" : ""));
+    else { pane.replaceChildren(); if (row) row.after(patch); else patch.remove(); }
+  };
+  async function choose(file) {
+    const row = rowOf(file.token);
+    const scroller = list.closest(".changes-body");
+    const top = row.getBoundingClientRect().top;
+    open = open === file.token && !columns.matches ? undefined : file.token;
+    patch.replaceChildren();
+    place();
+    // The row stays under the finger while another file's patch closes above it, or its own below it.
+    scroller.scrollTop += row.getBoundingClientRect().top - top;
+    if (!open) { row.scrollIntoView({ block: "nearest" }); return; }
+    pane.scrollTop = 0;
+    if (columns.matches) patch.append(h("p", { class: "change-name" }, file.from ? `${file.from} → ${file.path}` : file.path));
+    const said = h("p", { role: "status" }, file.note ?? "Reading changes…");
+    patch.append(said);
+    if (file.note) return;
+    const { kind, data } = await post(path, { token: file.token });
+    if (!said.isConnected) return;
+    if (kind !== "accepted") { said.className = "notice"; said.textContent = data.error ?? "Changes could not be read · Check the connection"; return; }
+    Object.assign(file, { added: data.added, removed: data.removed });
+    drawCounts();
+    if (data.note) said.textContent = data.note;
+    else said.replaceWith(...hunkNodes(data.patch));
+  }
+  const repoSection = (repo) => h("section", {},
+    h("h3", {}, repo.name, !repo.error && h("span", { class: "muted" }, ` · ${repo.since ? `since ${repo.since}` : "not committed"}`)),
+    repo.error ? h("p", { class: "notice" }, repo.error) : !repo.files.length && h("p", { class: "muted" }, "No changes"),
+    h("ul", {}, repo.files.map((file) => h("li", {}, h("button", { class: "change", type: "button", "data-token": file.token, onclick: () => void choose(file) },
+      h("span", { class: "change-kind", title: CHANGE_WORDS[file.status] }, h("span", { "aria-hidden": "true" }, file.status), h("span", { class: "sr" }, CHANGE_WORDS[file.status])),
+      h("span", { class: "change-path" }, file.from && h("span", { class: "muted" }, `${file.from} → `), file.path),
+      h("span", { class: "change-count" }))))),
+    repo.more > 0 && h("p", { class: "muted" }, `and ${countOf(repo.more, "more file")}`));
+  async function load() {
+    const mine = reading += 1;
+    refresh.disabled = true;
+    if (!repos.length) list.replaceChildren(h("p", { role: "status" }, "Reading changes…"));
+    const { kind, data } = await post(path, {});
+    if (mine !== reading || !shows() || !list.isConnected) return;
+    refresh.disabled = false;
+    if (kind !== "accepted") {
+      repos = []; open = undefined;
+      list.replaceChildren(h("p", { class: "notice", role: "alert" }, data.error ?? "Changes could not be read · Check the connection"));
+      place();
+      return;
+    }
+    repos = data.repos;
+    const kept = files().find((file) => file.token === open);
+    open = undefined;
+    list.replaceChildren(...repos.map(repoSection), ...files().length ? [total] : [], h("p", { class: "muted" }, "Includes every change in these folders, whoever made it."));
+    drawCounts();
+    announce(`${countOf(files().length, "changed file")} listed`);
+    if (kept) await choose(kept); else place();
+  }
+  const moved = () => { if (list.isConnected) place(); else columns.removeEventListener("change", moved); };
+  columns.addEventListener("change", moved);
+  await load();
+}
 
 // ---- New session ----
 

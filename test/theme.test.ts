@@ -6,7 +6,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { buildRenderModel } from "../src/tui/render-model.js";
 import { renderDialog, renderSessions, renderForm } from "../src/tui/layout.js";
-import { darkTheme, lightTheme, loadActiveTheme, loadManagedSessionTheme, loadSessionsTheme, stripAnsi, stripAnsiExceptItalics, styleBgToken, styleToken, surfaceTokens, themeFromPiTheme } from "../src/tui/theme.js";
+import { darkTheme, lightTheme, loadActiveTheme, loadManagedSessionTheme, loadSessionsTheme, stripAnsi, stripAnsiExceptItalics, styleBgToken, styleToken, surfaceTokens, themeFromPiTheme, quietTheme } from "../src/tui/theme.js";
 import { managedSession } from "./helpers.js";
 
 const session = () => managedSession("s1", { title: "api", cwd: "/tmp/api", status: "waiting" });
@@ -400,4 +400,10 @@ test("surfaceTokens judges default-text themes by the selection's brightness", (
   assert.deepEqual(surfaceTokens({ ...darkTheme, text: "", selectedBg: "#313244", statusLineBg: "" }),
     { bandBg: "#191922", keycapBg: "#505160" });
   assert.equal(surfaceTokens({ ...lightTheme, text: "", selectedBg: "#c8d0dc", statusLineBg: "" }).bandBg, "#f1f3f6");
+});
+
+test("the diff colours come from the Pi theme and fade with an unfocused sidebar", () => {
+  const theme = themeFromPiTheme({ vars: { leaf: "#33aa55" }, colors: { accent: "#00aaff", muted: "#777777", toolDiffAdded: "leaf", toolDiffRemoved: "#cc3344" } });
+  assert.deepEqual([theme.toolDiffAdded, theme.toolDiffRemoved], ["#33aa55", "#cc3344"]);
+  assert.deepEqual([quietTheme(theme).toolDiffAdded, quietTheme(theme).toolDiffRemoved], ["#777777", "#777777"]);
 });

@@ -6,6 +6,7 @@ import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { brotliCompress, constants as zlib, createGzip, gzip, type Gzip } from "node:zlib";
+import { listChangedFiles, readChangedFile } from "../app/changed-files.js";
 import { readHandoffDiff } from "../app/handoff-diff.js";
 import { isErrno } from "../core/atomic-json.js";
 import { interactionTarget } from "../app/session-interaction.js";
@@ -460,7 +461,7 @@ export function createWebServer(deps: WebServerDeps): WebServer {
     if (!origin) throw new HttpError(403, "Host not allowed");
     const url = new URL(req.url ?? "/", origin);
     const path = url.pathname;
-    const sessionRoute = /^\/api\/sessions\/([a-zA-Z0-9_-]{1,128})(?:\/(answer|reply|read|open|conversation|site|diff|next|shortcut|stop|resume|restart|fork|fork-from-message|fork-selection|fork-check|rename|group|delete|archive|backlog|restore|later|wake|model|models|picture))?$/u.exec(path);
+    const sessionRoute = /^\/api\/sessions\/([a-zA-Z0-9_-]{1,128})(?:\/(answer|reply|read|open|conversation|site|diff|changes|next|shortcut|stop|resume|restart|fork|fork-from-message|fork-selection|fork-check|rename|group|delete|archive|backlog|restore|later|wake|model|models|picture))?$/u.exec(path);
     const [, sessionId, action] = sessionRoute ?? [];
 
     // A subagent's read-only view: a GET under its parent, and never a target of any write route.
@@ -676,6 +677,17 @@ export function createWebServer(deps: WebServerDeps): WebServer {
       catch (error) { throw new HttpError(409, error instanceof Error ? error.message : "Diff unavailable"); }
       boundEvidence(findSession(session.id), "file", token);
       return json(res, 200, { patch });
+    }
+
+    // Read only. Without a token, the list; with one from that list, a file's patch. The page never names a path.
+    if (action === "changes") {
+      if (url.search || Object.keys(body).some((key) => key !== "token") || (body.token !== undefined && (typeof body.token !== "string" || body.token.length > TOKEN_CHARS))) throw new HttpError(400, "Expected a file token only");
+      refuse(session, "changes");
+      let read: object;
+      try { read = body.token === undefined ? { repos: await listChangedFiles(session) } : await readChangedFile(session, body.token as string); }
+      catch (error) { throw new HttpError(409, error instanceof Error ? error.message : "Changes could not be read"); }
+      findSession(session.id);
+      return json(res, 200, read);
     }
 
     if (action === "resume" && deps.resume) {

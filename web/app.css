@@ -9,6 +9,8 @@
   --page: #ececea; --band: #e4e4e0; --plate: #dbdbd6;
   --text: #1c1c1a; --muted: #5a5a55; --rule: #d3d3cd; --edge: #76766f; --accent: #225e66; --on-accent: #ffffff;
   --success: #2f6a1e; --warning: #7d4f00; --error: #a2372e;
+  /* Added and removed lines; a Pi theme brings its own pair. The sign stays in the text. */
+  --diff-add: var(--success); --diff-del: var(--error);
   /* Derived from the active Pi or grey palette. */
   --ink: color-mix(in srgb, var(--text) 42%, light-dark(black, white));
   --paper: light-dark(color-mix(in srgb, var(--page) 25%, white), var(--page));
@@ -859,6 +861,35 @@ dialog[open]:has(> .new-session) { display: flex; flex-direction: column; overfl
 .folder-key { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
 .alert-note { padding: var(--s3) var(--s4) 0; }
 
+/* Changed files: the list and its actions stay in view; a patch opens under its row, or beside the list from 1200. */
+dialog[open]:has(> .changes) { display: flex; flex-direction: column; overflow: hidden; }
+.changes, .changes-body { min-height: 0; }
+.changes-body { overflow-y: auto; overscroll-behavior: contain; margin-inline: -3px; padding-inline: 3px; }
+.changes > *, .changes-pane:empty { flex: none; }
+.changes > .changes-body { flex: 0 1 auto; }
+.changes-list { display: flex; flex-direction: column; gap: var(--s4); }
+.changes h3 { font-size: var(--t-md); color: var(--ink); padding-block: var(--s1); }
+.changes h3 .muted { font-weight: 400; }
+.change {
+  display: grid; grid-template-columns: auto 1fr auto; align-items: baseline; align-content: center; gap: var(--s3); width: 100%; min-height: var(--tap); padding: var(--s2);
+  border: 0; border-radius: var(--r-key); background: var(--paper); text-align: left; font-size: var(--t-sm);
+}
+.change[aria-expanded=true] { background: var(--soft); font-weight: 700; position: sticky; top: 0; z-index: 1; }
+.change:focus-visible { outline-offset: -2px; }
+.change-kind { color: var(--muted); }
+.change-path { min-width: 0; }
+.change-count, .changes-total { display: flex; flex-wrap: wrap; gap: var(--s2); }
+.changes .patch { padding: var(--s2) 0 var(--s4); }
+.change-name { font-weight: 700; }
+@media (min-width: 1200px) {
+  dialog[open]:has(> .changes) { width: min(100% - var(--s5) * 2, 1360px); height: 85dvh; }
+  .changes { flex: 1; }
+  .changes > .changes-body { flex: 1; display: grid; grid-template-columns: minmax(320px, 2fr) 5fr; gap: var(--s5); overflow: hidden; }
+  .changes-list, .changes-pane { overflow-y: auto; overscroll-behavior: contain; min-height: 0; }
+  .change[aria-expanded=true] { position: static; }
+}
+@media (hover: hover) and (pointer: fine) { .change:hover { background: linear-gradient(var(--hover), var(--hover)), var(--paper); } }
+
 /* Help: grouped like the dashboard's, keys right-aligned. */
 .help section, .keys { display: flex; flex-direction: column; gap: var(--s2); }
 .help h3 { color: var(--ink); font-size: var(--t-md); }
@@ -1123,6 +1154,8 @@ body.split .back { display: none; }
 .patch [role="status"] { font-size: var(--t-sm); font-weight: 500; }
 .patch pre, .patch summary { font: var(--t-sm)/var(--lh) var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
 .patch pre { background: var(--code); padding: var(--s2); user-select: text; }
+.diff-add { color: var(--diff-add); }
+.diff-del { color: var(--diff-del); }
 .patch summary { display: list-item; padding-block: var(--s3); }
 /* On a phone the way in is a row of its own: the whole column, its chevron at the end. */
 .preview-open { display: flex; }

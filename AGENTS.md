@@ -62,6 +62,7 @@
 - Delete sessions through `src/app/delete-session.ts`, pause any active refresh loop first, and never delete Pi conversation/session files.
 - The web's Resume, Restart, Fork and Delete pass `expected` into the app functions, which check the exact parent and conversation as their last step before any tmux or file effect; keep that check last and leave calls without `expected` (dashboard, CLI) unchanged. See the web entry in `docs/STRUCTURE.md` for what it does not cover.
 - Normal delete must not remove hub-owned worktree directories; finish/discard through `src/app/worktree-session.ts`.
+- Hub may read the Git changes of a session's own repositories, only when the user asks and only through `src/app/changed-files.ts` and `src/app/handoff-diff.ts`: read only, and no program from the repository runs. **Changed files** withholds the content of secret-named files; Review diff does not. Keep the guards under **Changed files** in `docs/STRUCTURE.md`.
 - For worktree finish/discard, preflight Git cleanliness before stopping parent/subagent tmux sessions, process additional repos before the primary repo, and keep workspace `.pi` pointed at the source repo.
 - Archive pruning runs only in a dashboard process (the TUI or the headless `pi-hub web`) and starts after seven days: prune only after every row in the parent/subagent cascade is confirmed missing from tmux; keep rows when tmux presence is unknown.
 - Archive cleanup of failed/stopped subagents and the orphan sweep stay within the limits in `docs/STRUCTURE.md` (archive pruning) and `docs/CONFIG.md` Runtime state; the sweep never deletes outside those file kinds or a heartbeat whose child tmux presence is unconfirmed.
@@ -76,5 +77,5 @@
 
 ## Validation
 
-- Do not run `npm test` and `npm run package:check` concurrently because both rebuild `dist`.
+- Run `npm test`, `npm run package:check`, a build and the web checks one at a time: each build empties `dist`, which the others read.
 - If the user is actively using an installed/linked `pi-hub`, avoid build/package commands unless approved; prefer `npm run typecheck` for non-disruptive validation. Confirm install scope before building a dirty checkout: unrelated pending edits must not replace shipped behavior. Use the feature-only staging workflow in `docs/DEVELOPMENT.md` when only the reviewed feature is approved.

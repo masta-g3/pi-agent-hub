@@ -69,7 +69,8 @@ export function webTheme(file: PiThemeFile): WebPalette | undefined {
   const derived = base && (luminance(base) > 0.5 ? { page: brightness(base, 0.96), band: base } : { page: brightness(base, 0.7), band: brightness(base, 0.85) });
   const page = color(file.export?.pageBg) ?? derived?.page;
   const [accentIn, border, successIn, warningIn, errorIn, mutedIn] = [colors.accent, colors.border, colors.success, colors.warning, colors.error, colors.muted].map(color);
-  if (rejected || !page || !accentIn || !border || !successIn || !warningIn || !errorIn || !mutedIn) return undefined;
+  const [addedIn, removedIn] = [color(colors.toolDiffAdded) ?? successIn, color(colors.toolDiffRemoved) ?? errorIn];
+  if (rejected || !page || !accentIn || !border || !successIn || !warningIn || !errorIn || !mutedIn || !addedIn || !removedIn) return undefined;
 
   // The pole is the end of the scale the text sits at: it names the scheme and is where a weak text colour moves.
   const pole = contrast(WHITE, page) >= contrast(BLACK, page) ? WHITE : BLACK;
@@ -100,11 +101,11 @@ export function webTheme(file: PiThemeFile): WebPalette | undefined {
     }
     return best;
   };
-  const accent = ink(accentIn), success = ink(successIn), warning = ink(warningIn), error = ink(errorIn);
+  const accent = ink(accentIn), success = ink(successIn), warning = ink(warningIn), error = ink(errorIn), added = ink(addedIn), removed = ink(removedIn);
   const edge = lift(border, text, [page, band, plate], EDGE_RATIO);
   const onAccent = contrast(page, accent) >= contrast(text, accent) ? page : text;
 
-  const reads = [text, muted, accent, success, warning, error].every(readable)
+  const reads = [text, muted, accent, success, warning, error, added, removed].every(readable)
     && [page, band, plate].every((surface) => contrast(edge, surface) >= EDGE_RATIO)
     && contrast(onAccent, accent) >= TEXT_RATIO;
   if (!reads) return undefined;
@@ -115,6 +116,7 @@ export function webTheme(file: PiThemeFile): WebPalette | undefined {
       "--page": hex(page), "--band": hex(band), "--plate": hex(plate),
       "--text": hex(text), "--muted": hex(muted), "--rule": hex(mixRgb(border, page, 0.5)), "--edge": hex(edge),
       "--accent": hex(accent), "--on-accent": hex(onAccent), "--success": hex(success), "--warning": hex(warning), "--error": hex(error),
+      "--diff-add": hex(added), "--diff-del": hex(removed),
       "--shadow": scheme === "dark" ? "rgb(0 0 0 / 0.45)" : "rgb(0 0 0 / 0.18)",
     },
   };

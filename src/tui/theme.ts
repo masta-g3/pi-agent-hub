@@ -10,7 +10,7 @@ import { colorFromAnsi } from "../core/theme-color.js";
 import { agentDir, sessionsStateDir } from "../core/paths.js";
 import type { ActiveThemeSnapshot } from "../core/types.js";
 
-export type ThemeToken = "accent" | "success" | "warning" | "error" | "muted" | "dim" | "text" | "border" | "statusLineBg" | "selectedBg";
+export type ThemeToken = "accent" | "success" | "warning" | "error" | "muted" | "dim" | "text" | "border" | "statusLineBg" | "selectedBg" | "toolDiffAdded" | "toolDiffRemoved";
 
 export type SessionsTheme = Record<ThemeToken, string | number>;
 
@@ -46,6 +46,8 @@ export const darkTheme: SessionsTheme = {
   border: 240,
   statusLineBg: "#1a1b26",
   selectedBg: "#33405e",
+  toolDiffAdded: "#9ece6a",
+  toolDiffRemoved: "#f7768e",
 };
 
 export const lightTheme: SessionsTheme = {
@@ -59,6 +61,8 @@ export const lightTheme: SessionsTheme = {
   border: "#547da7",
   statusLineBg: "#dce0e8",
   selectedBg: "#c8d0dc",
+  toolDiffAdded: "#588458",
+  toolDiffRemoved: "#aa5555",
 };
 
 interface PiSettings {
@@ -338,7 +342,7 @@ export function luminance(rgb: Rgb): number {
 
 /** Unfocused sidebar: everything muted except alert tones, with no row or footer tint. */
 export function quietTheme(theme: SessionsTheme): SessionsTheme {
-  return { ...theme, accent: theme.muted, success: theme.muted, text: theme.muted, border: theme.muted, selectedBg: "", statusLineBg: "" };
+  return { ...theme, accent: theme.muted, success: theme.muted, text: theme.muted, border: theme.muted, toolDiffAdded: theme.muted, toolDiffRemoved: theme.muted, selectedBg: "", statusLineBg: "" };
 }
 
 export function stripAnsi(text: string): string {
@@ -394,6 +398,8 @@ export function themeFromPiTheme(theme: PiThemeFile): SessionsTheme {
     border: resolveToken("border"),
     statusLineBg: resolveOptionalToken("statusLineBg"),
     selectedBg: resolveToken("selectedBg"),
+    toolDiffAdded: resolveToken("toolDiffAdded"),
+    toolDiffRemoved: resolveToken("toolDiffRemoved"),
   };
 }
 
@@ -584,7 +590,7 @@ async function sessionsThemeFromRuntime(theme: PiTheme): Promise<SessionsTheme> 
     if (file) return themeFromPiTheme(file);
   }
   const next = { ...(theme.name === "light" ? lightTheme : darkTheme) };
-  const foregroundTokens: Exclude<ThemeToken, "statusLineBg" | "selectedBg">[] = ["accent", "success", "warning", "error", "muted", "dim", "text", "border"];
+  const foregroundTokens: Exclude<ThemeToken, "statusLineBg" | "selectedBg">[] = ["accent", "success", "warning", "error", "muted", "dim", "text", "border", "toolDiffAdded", "toolDiffRemoved"];
   for (const token of foregroundTokens) {
     const value = colorFromAnsi(theme.getFgAnsi(token));
     if (value !== undefined) next[token] = value;
