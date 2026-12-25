@@ -5,7 +5,7 @@ import { dirname } from "node:path";
 import { isErrno, isObject } from "../core/atomic-json.js";
 import { effectiveDashboardShortcuts } from "../core/config.js";
 import { supportsHistoricalFork, forkPublisher, type ForkSdk, type Source } from "./historical-fork.js";
-import { conversationPicture, conversationText, conversationToken, firstTask, lastAssistantText, lastPrompt, questionCallArguments, readConversation, toolDetail } from "../core/conversation.js";
+import { conversationPicture, conversationText, conversationToken, cutText, firstTask, ITEM_BYTES, lastAssistantText, liveText, lastPrompt, questionCallArguments, readConversation, toolDetail, type ConversationRead } from "../core/conversation.js";
 import { LAST_MESSAGE_CHARS, RETURNED_BYTES_MAX, RETURNED_CHANGED, RETURNED_MOVED, RETURNED_UNKNOWN, SKILL_DESCRIPTION_CHARS, SKILL_LIST_MAX, SKILL_NAME, OPTION_PREVIEW_BYTE_CAP, INTERACTION_BYTE_CAP, INTERACTION_TIMEOUT_MS, DELIVERY_UNCONFIRMED, IMAGE_FRAME_CAP, IMAGE_FRAME_PREFIX, IMAGES_UNAVAILABLE, interactionSocketPath, probeSocket, isWriteRequest, parseInteractionRequest, parsePendingQuestions, responseCap, sameInteractionTarget, sessionModels, thinkingLevels, type ForkDelivery, type InteractionRequest, type InteractionResponse, type InteractionResult, type InteractionTarget, type PendingQuestion, type PiModelInfo, type SessionInteractionState, type SessionSkill, type ReturnedOffer, type StopResult, type ThinkingLevelName } from "../core/session-interaction.js";
 
 function boundedPreview(source: string, bytes: number): string | undefined {
@@ -27,6 +27,8 @@ export interface InteractionAdapter {
   managedId: string; piSessionId: string; env?: NodeJS.ProcessEnv;
   /** The session's working directory, so a tool line names a path inside it relative to it. */
   cwd?: string;
+  /** Pi's assistant message being written, or the last one written: only a reference, its text is taken when a reader asks. */
+  writing?(): unknown;
   /** How long a tool call ran, by Pi's call id, when this extension saw it run. */
   toolMs?(toolCallId: string): number | undefined;
   forkVersion?: string;
@@ -78,6 +80,8 @@ export type PiUserContent = { type: "text"; text: string } | { type: "image"; da
 /** Image frames held at once across connections; another one waits for none and is closed. */
 const IMAGE_FRAMES_IN_FLIGHT = 2;
 const IMAGE_PREFIX = Buffer.from(IMAGE_FRAME_PREFIX);
+/** `live` around its text: the names, a time and the mark of a cut. */
+const LIVE_FIELD_BYTES = 80;
 const RELOAD_DELAY_MS = 100;
 /** Pi refuses a compaction it cannot run at once; one still running after this is accepted. Under the client's timeout. */
 const COMPACT_REFUSAL_WAIT_MS = 2_000;
@@ -237,10 +241,15 @@ export async function startSessionInteraction(adapter: InteractionAdapter) {
       if (request.branchId !== undefined && request.branchId !== branchId) throw new Error("Conversation branch changed");
       const branch = [...adapter.getBranch()];
       checkRequest();
-      const page = readConversation(branch, { forks, branchId: generation, before: request.before, limit: request.limit, ...(request.tools ? { tools: true, cwd: adapter.cwd, toolMs: adapter.toolMs } : {}) });
+      const page = readConversation(branch, { forks, branchId: generation, before: request.before, limit: request.limit, ...(request.tools ? { tools: true, cwd: adapter.cwd, toolMs: adapter.toolMs } : {}), ...(request.live ? { live: true } : {}) });
       // The reader already holds this newest page: answer without the items, so nothing large is serialised.
-      if (request.since === conversationToken(page)) return { branchId: page.branchId, revision: page.revision, unchanged: true };
-      return page;
+      const result: ConversationRead = request.since === conversationToken(page) ? { branchId: page.branchId, revision: page.revision, unchanged: true } : page;
+      const live = request.live && request.before === undefined ? liveText(branch, adapter.writing?.()) : undefined;
+      if (!live) return result;
+      // The page comes first; the text so far takes what the frame has left, up to a message's own limit.
+      const room = INTERACTION_BYTE_CAP - Buffer.byteLength(JSON.stringify({ version: 1, id: request.id, ...target, ok: true, result })) - 1 - LIVE_FIELD_BYTES;
+      const text = boundedPreview(live.text, Math.min(ITEM_BYTES, room));
+      return text ? { ...result, live: { at: live.at, text, ...(text.length < live.text.length ? { truncated: true as const } : {}) } } : result;
     }
     if (request.kind === "picture") {
       const picture = conversationPicture(adapter.getBranch(), request.entryId, request.index);
@@ -298,9 +307,10 @@ export async function startSessionInteraction(adapter: InteractionAdapter) {
       const task = adapter.readOnly ? firstTask(branch) : undefined;
       const taskBytes = task === undefined ? 0 : Buffer.byteLength(JSON.stringify(task)) + 8;
       if (task !== undefined && taskBytes <= budget) { state.task = task; budget -= taskBytes; }
-      const lastMessage = lastAssistantText(branch, LAST_MESSAGE_CHARS);
-      const fitted = lastMessage && boundedPreview(lastMessage, budget - 16);
-      if (fitted) state.lastMessage = fitted;
+      const live = request.live ? liveText(branch, adapter.writing?.(), true)?.text.trim() : undefined;
+      const lastMessage = live ? cutText(live, LAST_MESSAGE_CHARS) : lastAssistantText(branch, LAST_MESSAGE_CHARS);
+      const fitted = lastMessage && boundedPreview(lastMessage, budget - 16 - (live ? 15 : 0));
+      if (fitted) { state.lastMessage = fitted; if (live) state.writing = true; }
       return state;
     }
     if (request.kind === "submit-answer") {

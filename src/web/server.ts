@@ -189,13 +189,15 @@ const unavailableReason = (session: RuntimeSession) => session.status === "stopp
 
 /** Only the fields the page renders; an item an older extension sent has no time. `own`: a parent's page, whose prompts can be edited and pictures shown; a helper's has only their count. */
 function conversationPage(page: ConversationRead, own = false) {
-  if ("unchanged" in page) return { branchId: page.branchId, revision: page.revision, unchanged: true as const };
+  const live = page.live && { live: { at: page.live.at, text: page.live.text, ...(page.live.truncated ? { truncated: true as const } : {}) } };
+  if ("unchanged" in page) return { branchId: page.branchId, revision: page.revision, unchanged: true as const, ...live };
   return {
     branchId: page.branchId,
     revision: page.revision,
+    ...live,
     ...(page.before === undefined ? {} : { before: page.before }),
-    items: page.items.map(({ id, role, text, truncated, toolCallId, at, interim, tools, moreTools, forkToken, exchange, pictures, morePictures = 0 }) => ({
-      id, role, text, ...(truncated ? { truncated } : {}), ...(interim ? { interim } : {}), ...(toolCallId === undefined ? {} : { toolCallId }), ...(at === undefined ? {} : { at }), ...(own && forkToken ? { forkToken } : {}),
+    items: page.items.map(({ id, role, text, truncated, toolCallId, at, interim, tools, moreTools, forkToken, exchange, pictures, morePictures = 0, started }) => ({
+      id, role, text, ...(truncated ? { truncated } : {}), ...(interim ? { interim } : {}), ...(toolCallId === undefined ? {} : { toolCallId }), ...(at === undefined ? {} : { at }), ...(started === undefined ? {} : { started }), ...(own && forkToken ? { forkToken } : {}),
       ...(exchange ? { exchange: exchangeFields(exchange) } : {}),
       ...(own && pictures ? { pictures: pictures.map(({ index, bytes, type, width, height }) => ({ index, bytes, ...(type ? { type, width, height } : {}) })) } : {}),
       ...(own ? morePictures && { morePictures } : pictures && { morePictures: pictures.length + morePictures }),
@@ -494,7 +496,7 @@ export function createWebServer(deps: WebServerDeps): WebServer {
     if (childRoute) {
       if (req.method !== "GET" || !deps.identify) throw new HttpError(404, "Not found");
       const [, parentId, childId, paging] = childRoute;
-      if (!paging) return json(res, 200, await childView(parentId!, childId!, sinceParam(url), Number(url.searchParams.get("saved")) || undefined));
+      if (!paging) return sendRead(req, res, await childView(parentId!, childId!, sinceParam(url), Number(url.searchParams.get("saved")) || undefined));
       const opened = paging === "/tool" ? toolParams(url) : undefined;
       const cursor = opened ? undefined : cursorParams(url);
       if (!inboxChild(deps.sessions(), parentId!, childId!, now())) throw new HttpError(404, "Session not found");
@@ -571,12 +573,12 @@ export function createWebServer(deps: WebServerDeps): WebServer {
         if (piSessionId !== null) expectedPi(session, { piSessionId });
         if (!action) {
           const read = await detail(session, url.searchParams.get("conversation") !== "0", sinceParam(url));
-          if (piSessionId === null) return json(res, 200, read);
+          if (piSessionId === null) return sendRead(req, res, read);
           // The bridge can take a while: the page may open this conversation only while it and its fork links still stand.
           // Only those are read again, so the row stays the one its conversation was read for.
           expectedPi(findSession(session.id), { piSessionId });
           const { forkOf: _, forks: __, ...card } = read.card;
-          return json(res, 200, { ...read, card: { ...card, ...forkLinks(deps.sessions(), session.id) } });
+          return sendRead(req, res, { ...read, card: { ...card, ...forkLinks(deps.sessions(), session.id) } });
         }
         const cursor = cursorParams(url);
         const target = interactionTarget(session);
@@ -1066,7 +1068,7 @@ export function createWebServer(deps: WebServerDeps): WebServer {
         card,
         ...details,
         interaction: {
-          ...(!withConversation && state.lastMessage ? { lastMessage: state.lastMessage } : {}),
+          ...(!withConversation && state.lastMessage ? { lastMessage: state.lastMessage, ...(state.writing ? { writing: true } : {}) } : {}),
           ...(!withConversation && state.lastPrompt ? { lastPrompt: state.lastPrompt } : {}),
           canAnswer: state.answerChannel === "rpiv-events" && state.questionProtocol && !state.questionUnavailableReason,
           ...(state.answerChannel ? {} : { answerUnavailable: "Reload Pi in this session to answer from Hub" }),
@@ -1202,6 +1204,15 @@ function oneLine(value: unknown, limit: number, message: string): string {
   const text = typeof value === "string" ? value.trim() : "";
   if (!text || /[\r\n]/u.test(text) || [...text].length > limit) throw new HttpError(400, message);
   return text;
+}
+
+/** A session read, compressed when long: the page asks every 1.5 seconds, and a message being written comes whole each time. */
+async function sendRead(req: IncomingMessage, res: ServerResponse, value: unknown): Promise<void> {
+  const body = JSON.stringify(value);
+  if (body.length < 2_048 || !accepts(req, "gzip")) { json(res, 200, value); return; }
+  const sent = await gzipAsync(body);
+  res.writeHead(200, { ...baseHeaders, "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", "Content-Encoding": "gzip", Vary: "Accept-Encoding" });
+  res.end(sent);
 }
 
 function json(res: ServerResponse, status: number, value: unknown): void {

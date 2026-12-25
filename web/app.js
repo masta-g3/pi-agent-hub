@@ -13,6 +13,8 @@ const STALE_MS = 10_000;
 const DETAIL_POLL_MS = 1_500;
 const USAGE_POLL_MS = 60_000;
 const FOLLOW_PX = 120;             // this close to the end, the view follows new messages
+/** The row's own news of a finished turn comes within this of the message that ended it. */
+const WRITTEN_LAG_MS = 3_000;
 const TIME_GAP_MS = 5 * 60_000;    // a turn shows its time only after a pause this long
 const WRITE_TIMEOUT_MS = 15_000;
 // Fork and compact can outlast the usual deadline; the server answers once the fork exists or the compaction ends.
@@ -689,6 +691,13 @@ function applyDetail(id, data, preview = false) {
   // A helper that ended under its reader: the conversation on screen stays, and its answer joins it.
   if (data.parent && data.session.status === "stopped" && state.chat?.id === id && shown?.identity) {
     state.detail = { id, data: { ...data, identity: shown.identity } };
+    const chat = state.chat;
+    if (chat.live && data.result?.final) {
+      // It can close before a read holds its recorded message: the saved answer takes the place of the live text.
+      chat.wrote = { id: "answer", was: chat.live.id, first: "answer", time: Date.now(), fresh: true };
+      readOn(chat);
+    }
+    chat.live = undefined;
     return;
   }
   // A subagent read that failed this once keeps the bridge and transcript the last good read confirmed.
@@ -729,6 +738,7 @@ function applyDetail(id, data, preview = false) {
     // This transcript's own token: it is still current, and only the rest of the detail is new. Any other (a transcript
     // replaced while the read was out) holds no page yet, so the next poll asks for one.
     if (chat.branchId !== data.conversation.branchId || chat.revision !== data.conversation.revision) chat.revision = undefined;
+    else takeLive(chat, data.conversation.live);
     return;
   }
   const branchId = chat.branchId;
@@ -756,11 +766,55 @@ function applyDetail(id, data, preview = false) {
   const waiting = state.sent;
   state.sent = branchId !== undefined && branchId !== chat.branchId ? [] : settleSent(waiting, appended);
   keepTiles(chat, waiting.filter((reply) => reply.tiles && !state.sent.includes(reply)), appended);
+  // More than a page arrived, and the page was skipped to keep the reader's place: the text they read stays too, until New messages.
+  if (chat.revision === undefined) return;
   // Not for a first or replaced page: those open at the end.
   // Notes of a running turn: the newest leads; otherwise the first new message, read from its start.
-  if (appended.length && appended.length < chat.items.length) state.reveal = (appended.at(-1).interim ? appended.at(-1) : shownItems(appended)[0]).id;
+  // The message that was on screen as it was written is not new: it takes the place of its live text.
+  const written = chat.live && lastWritten(chat, chat.live);
+  const arrived = appended.slice(appended.indexOf(written) + 1);
+  if (arrived.length && appended.length < chat.items.length) state.reveal = (arrived.at(-1).interim ? arrived.at(-1) : shownItems(arrived)[0]).id;
+  takeLive(chat, data.conversation.live);
   const said = branchId !== undefined && appended.findLast((item) => item.role === "assistant" && !item.interim && item.text?.trim());
   if (said) announce(`${ROLE_LABELS.assistant}: ${said.text}`);
+}
+
+/** The recorded text that live text became: the message's newest, as the bridge sends it. */
+const lastWritten = (chat, live) => chat.items.findLast((item) => item.started === live.at && item.text.trim());
+
+/** An answer read from its first line as it was written: the reader stays, with the key that leads to the rest of it. */
+function readOn(chat) {
+  if (chat.pin !== undefined && fromEnd() > FOLLOW_PX) { chat.pin = undefined; chat.following = false; chat.newMessages = true; }
+}
+
+/**
+ * The text so far of the message being written (`chat.live`), drawn as the running turn's newest note until Pi records
+ * it. Then `chat.wrote` names the recorded item, which takes its place on screen (`settleWritten()`).
+ */
+function takeLive(chat, live) {
+  const was = chat.live;
+  if (was && live && was.at === live.at && was.text === live.text) return;
+  chat.live = live && { ...live, id: `live:${live.at}`, role: "assistant", interim: true, live: true };
+  const written = was && lastWritten(chat, was);
+  if (written) {
+    const first = chat.items.find((item) => item.started === was.at).id;
+    chat.wrote = { id: written.id, was: was.id, first, time: Date.now(), fresh: true };
+    // What the reader opened, and the room its slot holds, go on under the recorded name.
+    if (chat.room?.run === was.id) chat.room.run = first;
+    if (chat.openNotes.delete(was.id)) chat.openNotes.add(written.id);
+    for (const open of [chat.openFrom, chat.openTo]) {
+      for (const [id, line] of open) if (line === was.id) open.set(id, written.id);
+      if (open.has(was.id)) { open.set(written.id, open.get(was.id)); open.delete(was.id); }
+    }
+    if (!written.interim) readOn(chat);
+  }
+  if (!chat.live) return;
+  if (!chat.following) { chat.newMessages = true; return; }
+  const next = chat.live.id !== was?.id;
+  const body = app.hubParts?.get("body")?.el;
+  const lead = body?.hubParts?.get(body.hubFolds?.get(chat.live.id) ?? `t:${chat.live.id}`)?.el;
+  // It is followed until its first line reaches the header. A reader who went past that line follows the end.
+  if (next || chat.pin === undefined && lead?.getBoundingClientRect().top >= readingTop() - 1) state.reveal = chat.live.id;
 }
 
 let earlierToken = 0;
@@ -2793,7 +2847,7 @@ function turn(item, time, replaced = false, forks = []) {
     body = h("div", { class: text ? "turn-body" : "turn-body bare" }, picturesPart(item), attachments.map(attachment), text && h("div", { class: "pre" }, text));
   } else body = h("div", { class: "turn-body pre" }, item.text);
   // Said on the way to a tool call: quieter than the reply that ends the turn.
-  return h("article", { class: `turn is-${role.replace(/[^a-z0-9]/giu, "")}${item.interim ? " interim" : ""}${replaced ? " replaced" : ""}`, "data-turn": role === "user" ? item.id : undefined },
+  return h("article", { class: `turn is-${role.replace(/[^a-z0-9]/giu, "")}${item.interim ? " interim" : ""}${item.live ? " live-text" : ""}${replaced ? " replaced" : ""}`, "data-turn": role === "user" ? item.id : undefined },
     time && h("time", { class: "stamp" }, time),
     h("div", { class: QUIET_ROLES.has(role) ? "turn-role sr" : "turn-role" }, label),
     // The pencil hangs at the bubble's left tail, so choosing a prompt moves nothing.
@@ -2802,6 +2856,28 @@ function turn(item, time, replaced = false, forks = []) {
     // Below the bubble and outside it: it moves neither the pencil nor the chosen prompt.
     // A press keeps focus: an open box that lost it would shift the page and move the mark away before release.
     forks.length > 0 && h("button", { class: "link-btn fork-mark", type: "button", onpointerdown: (event) => event.preventDefault(), onclick: () => goToFork(turnsBinding(), item.id) }, `${plural(forks.length, "fork")} ›`));
+}
+
+/** Puts a text into its Markdown block by block, so blocks that did not change keep the reader's selection; `writing` ends it with the cursor. */
+function patchMarkdown(root, text, writing) {
+  root.querySelector(".writing")?.remove();
+  const blocks = renderMarkdown(text, h);
+  blocks.forEach((block, index) => {
+    const old = root.children[index];
+    if (!old) root.append(block);
+    else if (!old.isEqualNode(block)) old.replaceWith(block);
+  });
+  while (root.children.length > blocks.length) root.lastElementChild.remove();
+  if (!writing) return;
+  let end = root;
+  while (end.lastElementChild?.matches("p, ul, ol, li, blockquote, pre, code, table, thead, tbody, tr, th, td, h1, h2, h3, h4, h5, h6, div")) end = end.lastElementChild;
+  end.append(h("span", { class: "writing", "aria-hidden": "true" }));
+}
+
+/** Live text in place: its turn stays one element for as long as the message is written. */
+function writeLive(el, live) {
+  if (el.hubText !== live.text) patchMarkdown(el.querySelector(".turn-body"), el.hubText = live.text, true);
+  if (live.truncated && !el.querySelector(".turn-state")) el.append(h("div", { class: "turn-state" }, "Still writing · The rest shows when the message is finished"));
 }
 
 /** Lines a turn line shows when opened before `N more ›`. */
@@ -2845,7 +2921,7 @@ function groupLines(chat, lines) {
  * While the agent works: the dots, `Working 2m · 14 tools`, then the tool in flight, rebuilt per call so it flashes once.
  * Between calls it names the last finished one after `Last`, so a finished call never reads as live.
  */
-function activityLine(work, fallbackTools = 0) {
+function activityLine(work, fallbackTools = 0, writing = false) {
   if (work.compacting) return h("span", { class: "activity", role: "status" }, h("span", { class: "dots", "aria-hidden": "true" }, h("i"), h("i"), h("i")), h("b", {}, "Compacting"));
   const calls = work.calls ?? fallbackTools;
   return h("span", { class: "activity", role: "status" },
@@ -2854,23 +2930,25 @@ function activityLine(work, fallbackTools = 0) {
       work.since ? [" ", h("span", { class: "activity-time", "data-since": String(work.since) }, runTime(work.since))] : undefined,
       calls ? ` · ${plural(calls, "tool")}` : undefined),
     work.tool ? h("span", { class: "activity-text" }, work.tool)
-      : work.last ? h("span", { class: "activity-text" }, h("span", { class: "last-word" }, "Last "), work.last)
-      : h("span", { class: "activity-text thinking" }, "Thinking"));
+      : work.last && !writing ? h("span", { class: "activity-text" }, h("span", { class: "last-word" }, "Last "), work.last)
+      : h("span", { class: "activity-text thinking" }, writing ? "Writing" : "Thinking"));
 }
 
 /** The line that starts a turn; opening it shows the notes and tool lines under it. */
 function turnLine({ chat, body, run, time, opened, anyOpen, summary, live, liveTools }) {
   const id = run[0].id;
+  // The item that holds the disclosure: a recorded one, since live text can leave the run as its answer.
+  const keeper = (run.findLast((note) => !note.live) ?? run[0]).id;
   const toggle = (event) => {
     const was = event.currentTarget.getBoundingClientRect().top;
     // At the end of a running turn the newest line stays in view; elsewhere the line stays under the finger.
     const stay = live && chat.following;
     if (opened) for (const note of run) { chat.openNotes.delete(note.id); chat.openFrom.delete(note.id); }
     else {
-      chat.openNotes.add(run.at(-1).id);
+      chat.openNotes.add(keeper);
       const lines = runLines(run);
-      if (live) chat.openFrom.set(run.at(-1).id, lines.slice(-TURN_LINES)[0].key);
-      else chat.openTo.set(run.at(-1).id, lines[openEnd(chat, run, lines) - 1]?.key ?? lines.at(-1).key);
+      if (live) chat.openFrom.set(keeper, lines.slice(-TURN_LINES)[0].key);
+      else chat.openTo.set(keeper, lines[openEnd(chat, run, lines) - 1]?.key ?? lines.at(-1).key);
     }
     if (stay) follow(chat);
     else chat.following = false;
@@ -2897,7 +2975,7 @@ function turnLine({ chat, body, run, time, opened, anyOpen, summary, live, liveT
     keepLine(all, was);
     all.focus({ preventScroll: true });
   };
-  const face = live ? activityLine(live, liveTools)
+  const face = live ? activityLine(live, liveTools, run.at(-1).live)
     : h("span", { class: "turn-sum" }, h("b", {}, summary[0]), summary.slice(1).map((part) => ` · ${part}`));
   return h("div", { class: `turn-line${live ? " running" : ""}` },
     time && h("time", { class: "stamp" }, time),
@@ -3162,14 +3240,67 @@ function placeAnswer(chat, id) {
 /** Still at the answer the conversation opened at: the reader has not scrolled. */
 const atAnswer = (chat) => Boolean(chat?.hold?.answer) && !chat.following && Math.abs(window.scrollY - chat.hold.y) <= 1;
 
+/** Where live text sits before its recorded message is drawn; for a reader above it, the block they read instead. */
+function writtenPlace(body, chat) {
+  const live = chat?.wrote?.fresh && body.hubParts?.get(`t:${chat.wrote.was}`)?.el;
+  if (chat?.wrote) chat.wrote.fresh = false;
+  if (!live) return undefined;
+  // A reader at a helper's overview: it can grow under their eyes, and what is below it is not what they read.
+  if (!chat.following && body.hubParts.get("overview")?.el.getBoundingClientRect().bottom > readingLine()) return undefined;
+  const text = live.querySelector(".turn-body");
+  const above = chat.following ? undefined : readingAnchor()?.el;
+  const el = above && live.compareDocumentPosition(above) & Node.DOCUMENT_POSITION_PRECEDING ? above : undefined;
+  return { el, top: (el ?? text).getBoundingClientRect().top };
+}
+
+/**
+ * The recorded message in the place of its live text: the words stay where they were, though the running line above them
+ * goes or changes. False when the message is not on the page.
+ */
+function settleWritten(body, chat, place) {
+  const el = body.hubParts.get(`t:${chat.wrote.id}`)?.el;
+  if (!el) return false;
+  const words = place.el?.isConnected ? place.el : el.querySelector(".turn-body");
+  const room = body.hubRoom;
+  keepLine(words, place.top);
+  if (body.hubRoom && body.hubRoom !== room) body.hubRoom.written = true;
+  // A page too short to scroll: the room of the line that went stays, until something follows the message.
+  const gap = place.top - words.getBoundingClientRect().top;
+  if (gap > 0.5 && !place.el) { chat.gap = { id: chat.wrote.id, height: gap + (parseFloat(getComputedStyle(el).marginTop) || 0) }; keepGap(body, chat); }
+  if (!chat.following) return true;
+  // What was written since the last read follows like any other step.
+  const below = body.hubStill ? body.hubParts.get("request").el.getBoundingClientRect().bottom - el.getBoundingClientRect().bottom : 0;
+  const rest = fromEnd() - below;
+  if (chat.pin === undefined && rest > 0) {
+    const room = body.hubParts.get(body.hubFolds.get(chat.wrote.id) ?? `t:${chat.wrote.id}`).el.getBoundingClientRect().top - readingTop();
+    window.scrollBy(0, room < -1 ? rest : Math.min(rest, room));
+  }
+  chat.pin = body.hubLive.running && fromEnd() > 1 ? window.scrollY : undefined;
+  if (!body.hubLive.running && fromEnd() > FOLLOW_PX) chat.following = false;
+  return true;
+}
+/** The room kept above an answer while it ends the transcript. */
+function keepGap(body, chat) {
+  if (!chat?.gap) return;
+  const el = body.hubParts.get(`t:${chat.gap.id}`)?.el;
+  const ends = chat.items.at(-1)?.id === chat.gap.id && !chat.live;
+  if (el) el.style.marginTop = ends ? `${chat.gap.height}px` : "";
+  if (!ends) chat.gap = undefined;
+}
+
 let shownHeight = 0;
 /** After a render: a reader at the end sees new content from its first line. */
-function followTranscript(body) {
+function followTranscript(body, written) {
   const chat = state.chat;
+  keepGap(body, chat);
   // Following again, by a reply, a question's step or Latest: a jump made before no longer holds.
   if (chat?.following) chat.hold = undefined;
-  letRoomGo(body, chat?.following);
+  // Only a follower is taken to something new: any other reader keeps their words, also when it comes with the recorded message.
+  if (chat && !chat.following) state.reveal = undefined;
+  // Room under a message that was written on screen stays until something new comes.
+  letRoomGo(body, chat?.following && (!body.hubRoom?.written || state.reveal !== undefined));
   if (chat) holdRoom(body, chat);
+  if (written && state.reveal === undefined && settleWritten(body, chat, written)) { shownHeight = document.documentElement.scrollHeight; return; }
   // The turn ended: its tall note is folded away, so there is nothing left to stay at.
   if (chat && !body.hubLive.running) chat.pin = undefined;
   const reveal = state.reveal;
@@ -3197,6 +3328,7 @@ function followTranscript(body) {
   } else if (atAnswer(chat)) placeAnswer(chat, chat.hold.id);
   if (height === shownHeight && !entering && !reveal) return;
   shownHeight = height;
+  if (body.hubStill && !entering && !reveal) return;
   if (!chat?.following) return;
   const prompt = entering && form?.querySelector(".question");
   // A pending question replaces its conversation item, so the form is its reveal target.
@@ -3208,11 +3340,13 @@ function followTranscript(body) {
   if (first === prompt && fromEnd() > 0) chat.following = false;
   // A tall note of a running turn is read from its first line, and the next one still shows; an answer ends following.
   chat.pin = !prompt && body.hubLive.running && fromEnd() > 1 ? window.scrollY : undefined;
+  // Live text that goes on below the screen: the pill leads to it from this frame on.
+  if (chat.live && chat.pin !== undefined && !app.querySelector(".pill")) render(false);
 }
 
 /** The pill over the dock: New messages after an arrival, else Latest while a jump left the reader upthread. */
 function pillPart(chat) {
-  const label = chat?.newMessages ? "New messages ↓" : chat?.hold && !chat.hold.quiet && !chat.following && !state.edit ? "Latest ↓" : "";
+  const label = chat?.newMessages || chat?.live && chat.pin !== undefined ? "New messages ↓" : chat?.hold && !chat.hold.quiet && !chat.following && !state.edit ? "Latest ↓" : "";
   return ["pill", label, label && (() => h("button", { class: "pill", type: "button", onclick: goToEnd }, label))];
 }
 
@@ -3222,6 +3356,7 @@ function goToEnd() {
   chat.hold = undefined;
   follow(chat);
   chat.newMessages = false;
+  letRoomGo(app.hubParts?.get("body")?.el, true);
   render(false);
   scrollToEnd();
   // More than a page may have arrived while the reader was away from the end.
@@ -3491,15 +3626,19 @@ function renderDetail() {
   // A question that can be answered here is shown once, as the form.
   const answering = new Set(interaction?.canAnswer ? interaction.pending.map((pending) => pending.toolCallId) : []);
   let lastAt;
-  const working = isLive(session);
+  // The row can say the turn ended before the read that holds its last message: the turn runs until the live text is recorded.
+  const writing = !unavailable && session.status !== "stopped" && session.status !== "error" ? chat?.live : undefined;
+  const working = isLive(session) || Boolean(writing);
   // The prompt an open edit replaces: the cut is drawn before it.
   const target = parent ? undefined : editing(session)?.binding;
   const shown = shownItems(chat?.items ?? []).filter((item) => item.role !== "question" || !answering.has(item.toolCallId));
+  if (writing) shown.push(writing);
   const turns = [];
   const runs = [];             // the blocks of tool calls, filled once they are in place
   const marks = [];            // the prompts with forks, as their marks are drawn
   const folds = new Map();     // folded item id -> the turn line's part key, so a new note can be revealed through it
-  const work = session.work ?? {};
+  const work = session.work ?? (writing && chat.work) ?? {};
+  if (chat && session.work) chat.work = session.work;
   let liveLine = false;
   let liveNote;                // the parts of a closed running turn: its line and the newest note under it
   for (let index = 0; index < shown.length; index += 1) {
@@ -3536,7 +3675,7 @@ function renderDetail() {
     const summary = live ? undefined : runSummary(run, before, shown[end + 1], partial);
     const liveTools = toolCount(run);
     const anyOpen = opened && run.some((note) => note.tools?.some((line) => chat.openCalls.has(line.call)));
-    const key = live ? JSON.stringify([run[0].id, time, opened, anyOpen, work.tool, work.last, work.calls, work.since, work.compacting, liveTools]) : JSON.stringify([summary, time, opened, anyOpen]);
+    const key = live ? JSON.stringify([run[0].id, time, opened, anyOpen, work.tool, work.last, work.calls, work.since, work.compacting, liveTools, Boolean(writing)]) : JSON.stringify([summary, time, opened, anyOpen]);
     turns.push([`f:${run[0].id}`, key, () => turnLine({ chat, body, run, time, opened, anyOpen, summary, live: live && work, liveTools })]);
     liveLine ||= live;
     if (opened) {
@@ -3559,7 +3698,7 @@ function renderDetail() {
         visible.add(group.note.id);
         const at = group.note.at === undefined ? "" : clockLabel(group.note.at);
         const shownAt = at === minute ? "" : minute = at;
-        turns.push([`t:${group.note.id}`, [group.note.text, shownAt], () => timelineNote(group.note, shownAt)]);
+        turns.push([`t:${group.note.id}`, group.note.live ? ["live", shownAt] : [group.note.text, shownAt], () => timelineNote(group.note, shownAt)]);
       }
       if (newest && visible.has(newest.id)) newest = undefined;
       const hidden = lines.length - limit;
@@ -3573,8 +3712,10 @@ function renderDetail() {
       if (opened) visible.add(newest.id);
       else liveNote = { run: run[0].id, note: `t:${newest.id}` };
       // Its own key: the same note in the open list is another element, without the room this slot holds.
-      turns.push([`t:${newest.id}`, opened ? [newest, ""] : [newest, "", "live"], () => {
+      turns.push([`t:${newest.id}`, opened ? [newest, ""] : [newest.live ? "" : newest, "", "live"], () => {
         const el = turn(newest, "");
+        // Read as it was written, it keeps the answer's size while it is the newest note.
+        if (!opened && newest.id === chat.wrote?.id) el.classList.add("live-text");
         // Its room is set before it is on the page, so replacing a longer note never shrinks the page under the reader.
         if (!opened && chat.room?.run === run[0].id) el.style.minHeight = `${chat.room.height}px`;
         return el;
@@ -3586,7 +3727,9 @@ function renderDetail() {
   // A subagent's view has nothing to answer: its request shows on the parent. The footer reads the reply that ends the transcript.
   const last = shown.at(-1);
   const request = parent ? undefined : requestBlock(session, interaction, detail.data.card,
-    { reply: last?.role === "assistant" && !last.interim ? last : undefined, canRead: session.unread, blocked });
+    { reply: last?.role === "assistant" && !last.interim ? last : undefined, canRead: session.unread && !writing, blocked });
+  // Mark read under an answer that was written on screen: the page stays where it is, and the row is a short scroll away.
+  body.hubStill = request?.tone === "read" && !body.hubParts?.has("request") && Boolean(last) && last.id === chat?.wrote?.id;
   body.hubFolds = folds;
   // A finished answer with nothing to answer or decide below it: the one a conversation can open at.
   body.hubAnswer = !working && interaction?.messageDelivery !== "busy" && !interaction?.pending?.length && (!request || request.tone === "read") && last?.role === "assistant" && !last.interim ? last.id : undefined;
@@ -3597,7 +3740,10 @@ function renderDetail() {
   body.hubMarks = marked;
   // A running turn's line is rebuilt with each call: the keyboard stays on its key.
   const focus = document.activeElement;
-  const focused = focus?.closest(".turn-row") && [...body.hubParts ?? []].find(([name, { el }]) => name.startsWith("f:") && el.contains(focus))?.[0];
+  const written = writtenPlace(body, chat);
+  // The row can lag behind the read: an answer that was written on screen does not get a Working line under it for that moment.
+  const ending = last && !last.interim && last.id === chat.wrote?.id && Date.now() - chat.wrote.time < WRITTEN_LAG_MS;
+  let focused = focus?.closest(".turn-row") && [...body.hubParts ?? []].find(([name, { el }]) => name.startsWith("f:") && el.contains(focus))?.[0];
   const overview = parent && body.hubParts?.get("overview")?.el;
   // A key of the overview is found again by its classes.
   const overviewKey = overview?.contains(focus) && `.${[...focus.classList].join(".")}`;
@@ -3615,12 +3761,14 @@ function renderDetail() {
     ...turns,
     ...(chat ? state.sent : []).map((reply) => [`l:${reply.localId}`, reply.status, () => localTurn(reply)]),
     // A run with no note yet: the running line ends the transcript on its own.
-    ["activity", working && !liveLine && JSON.stringify([work.tool, work.last, work.calls, work.since, work.compacting]), working && !liveLine && (() => h("div", { class: "turn-line running" }, activityLine(work)))],
+    ["activity", working && !liveLine && !ending && JSON.stringify([work.tool, work.last, work.calls, work.since, work.compacting]), working && !liveLine && !ending && (() => h("div", { class: "turn-line running" }, activityLine(work)))],
     ["request", request ? request.tone : "", request && (() => h("section", { class: `block ${request.tone}` }))],
-    ["answer", JSON.stringify([result?.at, result?.final]), unsaid && (() => savedAnswer(result))],
+    ["t:answer", JSON.stringify([result?.at, result?.final]), unsaid && (() => savedAnswer(result))],
     ["unavailable", String(unavailable), parent && unavailable && (() => h("p", { class: "notice" }, unavailable))],
     readState(detail.id),
   ]);
+  if (writing) writeLive(body.hubParts.get(`t:${writing.id}`).el, writing);
+  if (focused === `f:${chat?.wrote?.was}`) focused = `f:${chat.wrote.first}`;
   if (parent) syncOverview(body.hubParts.get("overview").el, session, detail.data.card, cardMemo(detail.id));
   if (overviewKey && !focus.isConnected) body.querySelector(`.overview ${overviewKey}`)?.focus({ preventScroll: true });
   if (focused && !focus.isConnected) body.hubParts.get(focused)?.el.querySelector(focus.matches(".turn-all") ? ".turn-all" : ".turn-head")?.focus({ preventScroll: true });
@@ -3651,14 +3799,14 @@ function renderDetail() {
       // At either end the key that got here is off: the other one takes over.
       if (document.activeElement === document.body) (dock.querySelector(`[data-focus="helper:${side}"]:not(:disabled)`) ?? dock.querySelector(".helper-step button:not(:disabled)"))?.focus({ preventScroll: true });
     }
-    followTranscript(body);
+    followTranscript(body, written);
     renderCardSheet();
     return;
   }
   syncSessionDock(dock, body, session, { chat, interaction, unavailable, open, blocked });
   if (state.subsAfter === detail.id && detail.data && !childRoute()) { state.subsAfter = undefined; openSubs(detail.id); }
   renderSubs();
-  followTranscript(body);
+  followTranscript(body, written);
   renderCardSheet();
 }
 
@@ -4665,7 +4813,7 @@ function listWindow(list, all) {
  * The summary's fields, each fact once: the readout owns state, step place, tasks, context and model, and the
  * conversation owns the request and the latest message, so none of those show here. A label never shows without a value.
  */
-function cardBody(live, card, memo, showSubs, details, { request, thinking, quiet, preview = false }) {
+function cardBody(live, card, memo, showSubs, details, { request, thinking, writing, quiet, preview = false }) {
   const field = cardField;
   const fields = [];
   // The conversation keeps its flat summary. In a preview, route secondary facts to Details.
@@ -4688,7 +4836,7 @@ function cardBody(live, card, memo, showSubs, details, { request, thinking, quie
   // The live call shows beside DOING, as on the dashboard card: the label can stay the same for a whole step.
   const tools = live.orchestrator || request ? extra : fields;
   if (card.now) tools.push(field("Now", h("span", { class: "live" }, card.now)));
-  else if (thinking) tools.push(field("Now", live.work?.compacting ? "Compacting…" : "Thinking…"));
+  else if (thinking) tools.push(field("Now", live.work?.compacting ? "Compacting…" : writing ? "Writing…" : "Thinking…"));
   // The three newest finished calls with their age, under Now and wherever it goes; the rest of the published list folds.
   const older = card.log.slice(RECENT_CALLS);
   if (card.log.length) tools.push(field("Recent", cardLog(card.log.slice(0, RECENT_CALLS)),
@@ -5735,15 +5883,19 @@ function syncPreview(root, session, data, { passive = false, error } = {}) {
   const prompt = data?.unavailable && session.canInteract ? body.hubPrompt : interaction?.lastPrompt;
   body.hubPrompt = prompt;
   const showPrompt = prompt && !repeatsText(prompt, [session.title, outcome, card?.goal, card?.doing, headline, copy?.text, copy?.recommendation, ...(interaction?.pending ?? []).flatMap((request) => request.questions.map((question) => question.ask))]);
-  const foldMessage = Boolean(isLive(session) || copy || asking);
+  // Once a running session's message was seen as it is written, it stays open: folding it between messages would move the page.
+  if (interaction?.writing && isLive(session)) body.hubWriting = true;
+  else if (!isLive(session)) body.hubWriting = false;
+  const running = isLive(session) || Boolean(interaction?.writing);
+  const foldMessage = Boolean(running && !body.hubWriting && !interaction?.writing || copy || asking);
   const memo = cardMemo(session.id);
-  const summaryKey = JSON.stringify([handoff, card, session.status, session.closure, session.steps, session.stepDone, session.contextUse, session.work?.compacting, outcome, session.orchestrator, memo.list, memo.older, data?.details, headline, attention?.kind, asking, Boolean(showMessage), Boolean(showPrompt)]);
+  const summaryKey = JSON.stringify([handoff, card, session.status, session.closure, session.steps, session.stepDone, session.contextUse, session.work?.compacting, Boolean(interaction?.writing), outcome, session.orchestrator, memo.list, memo.older, data?.details, headline, attention?.kind, asking, Boolean(showMessage), Boolean(showPrompt)]);
   if (body.hubPreview?.key !== summaryKey) {
     const preview = { extra: [], handoff };
     if (handoff && outcome) preview.extra.push(h("p", { class: "card-context" }, outcome));
     const summary = card && cardBody(session, card, memo, undefined, data.details, {
       request: interaction?.pending?.length ? "question" : attention?.kind,
-      preview, thinking: !card.now && isLive(session), quiet: !outcome && !headline && !message && !showPrompt && !session.closure,
+      preview, thinking: !card.now && isLive(session), writing: interaction?.writing, quiet: !outcome && !headline && !message && !showPrompt && !session.closure,
     });
     body.hubPreview = { key: summaryKey, summary, extra: preview.extra, completed: preview.completed };
   }
@@ -5761,11 +5913,11 @@ function syncPreview(root, session, data, { passive = false, error } = {}) {
     ["held-patch", true, patch?.hubComplete && (() => patch)],
     ["request", request?.tone, !handoff && request?.parts.length && (() => h("section", { class: `block ${request.tone}` }))],
     ["prompt", showPrompt ? prompt : "", showPrompt && (() => h("p", { class: "preview-prompt" }, h("span", { class: "prompt-who" }, "You"), h("span", { class: "prompt-text", title: prompt }, prompt)))],
-    ...(foldMessage ? [progress] : []),
+    ...(foldMessage || running ? [progress] : []),
     ["completed", completed?.count, completed && (() => disclosure("completed", `${completed.count} of ${completed.count} complete`))],
     ["message", foldMessage, showMessage && (() => foldMessage ? disclosure("message", "Latest message")
       : h("section", { class: "preview-message" }, h("p", { class: "label" }, "Latest message"), h("div", {})))],
-    ...(!foldMessage ? [progress] : []),
+    ...(!foldMessage && !running ? [progress] : []),
     ["error", error ?? "", error && (() => h("p", { class: "notice" }, error))],
     ["loading", String(Boolean(!data && !error)), !data && !error && (() => h("p", { class: "notice" }, "Loading…"))],
     ["details", true, extra.length && (() => disclosure("details", "Details"))],
@@ -5785,9 +5937,13 @@ function syncPreview(root, session, data, { passive = false, error } = {}) {
     ]);
   } else if (request?.parts.length) sync(body.hubParts.get("request").el, request.parts);
   if (completed) sync(body.hubParts.get("completed").el.lastElementChild, [["list", summaryKey, () => completed.checklist]]);
-  if (showMessage) sync(body.hubParts.get("message").el.lastElementChild, [
-    ["copy", message, () => h("div", { class: "preview-copy md" }, renderMarkdown(message, h))],
-  ]);
+  if (showMessage) {
+    const holder = body.hubParts.get("message").el.lastElementChild;
+    sync(holder, [["copy", "copy", () => h("div", { class: "preview-copy md" })]]);
+    const text = holder.firstElementChild;
+    const shown = [message, Boolean(interaction?.writing)];
+    if (!text.hubShown || !sameKey(text.hubShown, shown)) patchMarkdown(text, ...(text.hubShown = shown));
+  }
   if (extra.length) sync(body.hubParts.get("details").el.lastElementChild, [["fields", summaryKey, () => h("div", { class: "card-fields" }, extra)]]);
   const dock = root.hubParts.get("dock").el;
   syncSessionDock(dock, body, session, { interaction, unavailable: data?.unavailable, open, blocked, passive, loading: !data, handoff });

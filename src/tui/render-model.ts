@@ -73,6 +73,8 @@ export interface RenderSession {
   pendingQuestion?: { header: string; question: string };
   /** The selected session's latest message to the user, read live from its Pi branch; never persisted. */
   lastMessage?: string;
+  /** `lastMessage` is the text so far of a message the agent is still writing. */
+  writing?: boolean;
   /** Your latest prompt in that conversation as one bounded line; shown only on rows the card has spare. */
   lastPrompt?: string;
   messageExpanded?: boolean;
@@ -606,6 +608,7 @@ export interface BuildRenderModelInput {
   workspaceFullScreen?: boolean;
   selectedQuestion?: { header: string; question: string };
   selectedMessage?: string;
+  selectedWriting?: boolean;
   selectedPrompt?: string;
   /** `C` shows the selected session's whole message in its card. */
   selectedMessageExpanded?: boolean;
@@ -691,6 +694,7 @@ export function buildRenderModel(input: BuildRenderModelInput): RenderModel {
       session.forkedFrom = session.kind === "subagent" ? undefined : historicalForkSource({ sessions: input.sessions }, session.id)?.title;
       session.pendingQuestion = input.selectedQuestion;
       session.lastMessage = input.selectedMessage;
+      session.writing = Boolean(input.selectedMessage && input.selectedWriting);
       session.lastPrompt = session.kind === "subagent" ? undefined : input.selectedPrompt;
       session.messageExpanded = input.selectedMessageExpanded;
     }

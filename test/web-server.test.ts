@@ -10,7 +10,7 @@ import { brotliDecompressSync, createGunzip, gunzipSync } from "node:zlib";
 import { join } from "node:path";
 import { createWebServer, expectedOrigin, type WebServerDeps } from "../src/web/server.js";
 import { buildDashboardCommands } from "../src/tui/dashboard-commands.js";
-import type { ConversationItem } from "../src/core/conversation.js";
+import type { ConversationItem, LiveText } from "../src/core/conversation.js";
 import { DELIVERY_UNCONFIRMED, type ReturnedMessages, type SessionInteractionState } from "../src/core/session-interaction.js";
 import type { ManagedSession, RuntimeSession } from "../src/core/types.js";
 import type { RegistryChange, SessionUndo } from "../src/core/session-undo.js";
@@ -69,7 +69,9 @@ async function withServer(fn: (h: Harness) => Promise<void>, sessions: RuntimeSe
       h.calls.push(`read:${target.instanceId}:${JSON.stringify(options ?? {})}`);
       if (h.fail) throw h.fail;
       if (h.items) return { branchId: "b", revision: "r", items: h.items };
-      if (options && "since" in options && (h as unknown as { unchanged?: boolean }).unchanged) return { branchId: "b", revision: "r", unchanged: true as const };
+      const { live, unchanged } = h as unknown as { live?: LiveText; unchanged?: boolean };
+      if (options && "since" in options && unchanged) return { branchId: "b", revision: "r", unchanged: true as const, ...(live ? { live } : {}) };
+      if (live) return { branchId: "b", revision: "r", items: [], live };
       return options && "before" in options
         ? { branchId: "b", revision: "r", items: [{ id: "0", role: "user", text: "Earlier" }] }
         : { branchId: "b", revision: "r", before: "1", items: [{ id: "1", role: "assistant", text: "Hello", toolCallId: "x", at: 1_700_000_000_000 }, { id: "2", role: "user", text: "Long", truncated: true },
@@ -1841,4 +1843,35 @@ test("a bound detail read is checked again after the bridge answers, with curren
     assert.equal((await read([{ ...fork, piSessionId: "pi-2" }, source])).status, 409);
     for (const after of [[fork], [fork, { ...source, piSessionId: "pi-new" }]]) assert.equal(await original(after), undefined);
   }, [fork, source]);
+});
+
+test("live text passes to the page with the conversation, also an unchanged one, and as the preview's message", async () => {
+  await withServer(async (h) => {
+    const deps = h as unknown as { unchanged?: boolean; live?: LiveText };
+    deps.live = { at: 7, text: "So far", truncated: true };
+    const get = async (query = "") => (await (await fetch(`${h.base}/api/sessions/ask${query}`)).json() as any);
+    assert.deepEqual((await get()).conversation.live, { at: 7, text: "So far", truncated: true });
+    deps.unchanged = true;
+    assert.deepEqual((await get("?since=b%3Ar")).conversation, { branchId: "b", revision: "r", unchanged: true, live: { at: 7, text: "So far", truncated: true } });
+    h.items = [{ id: "a1", role: "assistant", text: "Done", started: 7 }];
+    assert.deepEqual((await get()).conversation.items, h.items);
+    h.state = { ...STATE, lastMessage: "So far", writing: true };
+    const preview = await get("?conversation=0");
+    assert.deepEqual([preview.interaction.lastMessage, preview.interaction.writing], ["So far", true]);
+    assert.equal("writing" in (await get()).interaction, false);
+  });
+});
+
+test("a long conversation read is compressed for a browser that takes it, and plain for one that does not", async () => {
+  await withServer(async (h) => {
+    const text = "Words the agent wrote so far. ".repeat(2_000);
+    (h as unknown as { live?: LiveText }).live = { at: 7, text };
+    const zipped = await rawGet(h.base, "/api/sessions/ask", { "Accept-Encoding": "gzip" });
+    assert.equal(zipped.headers["content-encoding"], "gzip");
+    assert.ok(zipped.body.length < text.length / 4);
+    assert.equal(JSON.parse(gunzipSync(zipped.body).toString()).conversation.live.text, text);
+    const plain = await rawGet(h.base, "/api/sessions/ask", {});
+    assert.equal(plain.headers["content-encoding"], undefined);
+    assert.equal(JSON.parse(plain.body.toString()).conversation.live.text, text);
+  });
 });

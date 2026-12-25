@@ -56,7 +56,7 @@ await import(pathToFileURL(join(repo, "dist/test/setup-env.js")).href);
 const { FolderError } = await import(pathToFileURL(join(repo, "dist/src/core/folders.js")).href);
 const { createWebServer } = await import(pathToFileURL(join(repo, "dist/src/web/server.js")).href);
 const { buildInboxSnapshot } = await import(pathToFileURL(join(repo, "dist/src/web/inbox.js")).href);
-const { conversationPicture, readConversation, toolDetail } = await import(pathToFileURL(join(repo, "dist/src/core/conversation.js")).href);
+const { conversationPicture, liveText, readConversation, toolDetail } = await import(pathToFileURL(join(repo, "dist/src/core/conversation.js")).href);
 const { DELIVERY_UNCONFIRMED } = await import(pathToFileURL(join(repo, "dist/src/core/session-interaction.js")).href);
 const { ORCHESTRATION_RUN_ENTRY } = await import(pathToFileURL(join(repo, "dist/test/fixtures/orchestration.js")).href);
 const { applySessionUndo } = await import(pathToFileURL(join(repo, "dist/src/core/session-undo.js")).href);
@@ -87,7 +87,7 @@ function reset(sessions) {
       { provider: "anthropic", id: "claude-sonnet-5", levels: ["off", "low", "medium", "high"] },
       { provider: "openai", id: "gpt-plain", levels: ["off"] },
     ], failEarlier: undefined, oldBridge: false, readDelayMs: 0, openReads: 0, maxOpenReads: 0, next: 0, undoable: false, forkNote: undefined, actionError: undefined,
-    detailStatus: 0, detailHold: false, detailHeld: [], stateError: undefined, theme: undefined, imageInput: false, images: [], pushFail: undefined, pictures: [], tools: [], toolError: undefined, holdTool: undefined, pictureError: undefined, holdPicture: undefined,
+    detailStatus: 0, detailHold: false, detailHeld: [], stateError: undefined, theme: undefined, imageInput: false, images: [], pushFail: undefined, pictures: [], tools: [], toolError: undefined, holdTool: undefined, pictureError: undefined, holdPicture: undefined, writing: new Map(),
   };
   rmSync(pushPath, { force: true });
   pushed.length = 0;
@@ -152,8 +152,9 @@ web = createWebServer({
   sessions: () => world.sessions,
   async loadState(target) {
     if (world.stateError) throw new Error(world.stateError);
+    const live = liveText(world.branches.get(target.managedId) ?? [], world.writing.get(target.managedId), true);
     return { answerChannel: "rpiv-events", questionProtocol: true, pending: world.pending.get(target.managedId) ?? [], messageDelivery: world.busy.has(target.managedId) ? "busy" : "idle", skills: world.skills, ...(world.imageInput ? { imageInput: true } : {}), ...(world.offer ? { returned: world.offer } : {}),
-      ...(world.said.has(target.managedId) ? { lastMessage: world.said.get(target.managedId) } : {}),
+      ...(live ? { lastMessage: live.text, writing: true } : world.said.has(target.managedId) ? { lastMessage: world.said.get(target.managedId) } : {}),
       ...(world.prompts.has(target.managedId) ? { lastPrompt: world.prompts.get(target.managedId) } : {}) };
   },
   async loadConversation(target, options = {}) {
@@ -163,11 +164,13 @@ web = createWebServer({
       if (world.readDelayMs) await new Promise((resolve) => setTimeout(resolve, world.readDelayMs));
       if (options.before && world.failEarlier) throw world.failEarlier;
       if (options.branchId !== undefined && options.branchId !== (world.branchId ?? "branch")) throw new Error("Conversation branch changed");
-      const read = readConversation(world.branches.get(target.managedId) ?? [], { branchId: world.branchId ?? "branch", before: options.before, limit: 20, forks: Boolean(world.forks), ...(world.oldBridge ? {} : { tools: true, cwd: "/repo" }) });
+      const read = readConversation(world.branches.get(target.managedId) ?? [], { branchId: world.branchId ?? "branch", before: options.before, limit: 20, forks: Boolean(world.forks), live: true, ...(world.oldBridge ? {} : { tools: true, cwd: "/repo" }) });
       if (world.oldTools) for (const item of read.items) if (item.tools) item.tools = item.tools.map(({ tool, detail }) => ({ tool, detail }));
       const page = options.before ? read : { ...read, items: [...read.items, ...world.extraItems] };
       // As the bridge does: the newest page the reader already holds comes back without items.
-      const result = options.since !== undefined && options.since === `${page.branchId}:${page.revision}` ? { branchId: page.branchId, revision: page.revision, unchanged: true } : page;
+      const result = options.since !== undefined && options.since === `${page.branchId}:${page.revision}` ? { branchId: page.branchId, revision: page.revision, unchanged: true } : { ...page };
+      const live = options.before ? undefined : liveText(world.branches.get(target.managedId) ?? [], world.writing.get(target.managedId));
+      if (live) result.live = live;
       world.reads.push({ id: target.managedId, options, result });
       return result;
     } finally { world.openReads -= 1; }
@@ -4099,6 +4102,445 @@ async function arrive(page, tag, count, calls) {
   await page.locator(count ? ".transcript > .turn" : ".tool-run li", { hasText: count ? `${tag} line 1` : tag }).first().waitFor({ state: "attached", timeout: 4_000 });
   await page.waitForTimeout(200);
 }
+
+// ---- live text: the message as it is written ----
+
+/** The agent has written `text` so far, after thoughts that must never show; one message for as long as `at` is the same. */
+function writes(text, at = 1, calls = []) {
+  world.writing.set("a", { role: "assistant", timestamp: at, content: [{ type: "thinking", thinking: "SECRET thought" }, { type: "text", text }, ...calls] });
+}
+/** Pi records the message, with its tool calls or as the answer. The row says the turn ended `lag` later. */
+function records(text, at = 1, calls = undefined) {
+  const entry = calls ? work("a", text, calls) : say("a", "assistant", text);
+  entry.message.timestamp = at;
+  if (!calls) change(() => { world.sessions = [session("a", { status: "waiting" })]; });
+  return entry;
+}
+/** Every frame from now on: where the message's first line is, how much of it shows and how often, and where the page is. */
+const record = (page, tag) => page.evaluate((word) => {
+  window.frames = [];
+  const step = () => {
+    const bodies = [...document.querySelectorAll(".transcript .turn-body")].filter((el) => el.textContent.includes(`${word} line 1`));
+    const box = bodies[0]?.getBoundingClientRect();
+    const band = (document.querySelector(".card-host") ?? document.querySelector(".chat-band")).getBoundingClientRect().bottom;
+    window.frames.push({ count: bodies.length, words: bodies[0]?.textContent.length ?? 0, top: box && Math.round(box.top), bottom: box && Math.round(box.bottom), y: Math.round(window.scrollY),
+      band: Math.round(band), dock: Math.round(document.querySelector(".dock").getBoundingClientRect().top), end: Math.round(document.documentElement.scrollHeight - innerHeight - scrollY),
+      live: Boolean(document.querySelector(".writing")), pill: document.querySelector(".pill")?.textContent, secret: document.body.textContent.includes("SECRET") });
+    window.recording = requestAnimationFrame(step);
+  };
+  step();
+}, tag);
+const recorded = async (page) => { await page.waitForTimeout(250); return page.evaluate(() => { cancelAnimationFrame(window.recording); return window.frames; }); };
+/** From its first frame the message is on the page once and never loses text. */
+function steady(frames) {
+  const from = frames.findIndex((frame) => frame.count);
+  assert.ok(from >= 0, "the message showed");
+  const seen = frames.slice(from);
+  assert.deepEqual([...new Set(seen.map((frame) => frame.count))], [1], "on the page exactly once in every frame");
+  seen.forEach((frame, index) => { if (index) assert.ok(frame.words >= seen[index - 1].words, `frame ${index} lost text: ${seen[index - 1].words} to ${frame.words}`); });
+  assert.equal(frames.some((frame) => frame.secret), false, "no thoughts");
+  return seen;
+}
+const turnBody = (page, tag) => page.locator(".transcript .turn-body", { hasText: `${tag} line 1` });
+const cursorGone = (page) => page.waitForFunction(() => !document.querySelector(".writing"), undefined, { timeout: 4_000 });
+const LIVE_SIZES = [["short", 2], ["long", 12], ["very long", 60]];
+
+for (const where of ["a phone", "a desktop"]) {
+  const sized = (page, fn) => withPage(page, { viewport: where === "a phone" ? VIEWPORT : WIDE }, fn);
+  for (const [size, count] of LIVE_SIZES) for (const ends of ["the answer", "a note before a tool call"]) for (const history of ["after notes", "as the first words"]) {
+    check(`live text on ${where}: a ${size} message, ${history}, becomes ${ends} in place`, async (page) => sized(page, async (p) => {
+      reset([session("a", { status: "running" })]);
+      fill("a", 30);
+      say("a", "user", "Do the work");
+      if (history === "after notes") work("a", "Looking first.");
+      await openChat(p);
+      await p.waitForTimeout(300);
+      await record(p, "Live");
+      const steps = [1, Math.ceil(count / 3), Math.ceil(count * 2 / 3), count];
+      for (const lines of steps) {
+        writes(paragraphs("Live", lines));
+        await p.locator(".turn-body", { hasText: `Live line ${lines}` }).first().waitFor({ state: "attached", timeout: 4_000 });
+      }
+      await p.waitForTimeout(100);
+      const before = (await p.evaluate(() => window.frames.at(-1)));
+      assert.equal(before.live, true, "the cursor");
+      records(paragraphs("Live", count), 1, ends === "the answer" ? undefined : [["bash", { command: "npm test" }, null]]);
+      await cursorGone(p);
+      const frames = steady(await recorded(p));
+      const after = frames.at(-1);
+      const from = frames.findIndex((frame) => !frame.live);
+      // The recorded message takes the place of the live one: its first line does not move, in any frame.
+      for (const frame of frames.slice(from)) assert.ok(Math.abs(frame.top - before.top) <= 1, `the first line moved from ${before.top} to ${frame.top}`);
+      assert.ok(after.top >= after.band - 1, "its first line is on screen");
+      if (size === "very long") assert.deepEqual([before.pill, after.pill, before.end > 0], ["New messages ↓", ends === "the answer" ? "New messages ↓" : after.pill, true]);
+      else assert.ok(after.bottom <= after.dock + 1, "the whole message is on screen");
+      // While it grew the page only ever moved toward the end, and stopped once the first line reached the header.
+      const growing = frames.slice(0, from);
+      growing.forEach((frame, index) => { if (index) assert.ok(frame.y >= growing[index - 1].y - 1, `the page jumped back from ${growing[index - 1].y} to ${frame.y}`); assert.ok(frame.top >= frame.band - 1, "the first line never left the screen"); });
+    }));
+  }
+
+  check(`live text on ${where}: a reader who scrolled away is never moved`, async (page) => sized(page, async (p) => {
+    await openRunning(p);
+    await p.evaluate(() => window.scrollBy(0, -700));
+    await p.waitForTimeout(150);
+    await record(p, "Live");
+    for (const lines of [1, 5, 30]) { writes(paragraphs("Live", lines)); await turnBody(p, "Live").filter({ hasText: `Live line ${lines}` }).waitFor({ state: "attached", timeout: 4_000 }); }
+    records(paragraphs("Live", 30));
+    await cursorGone(p);
+    const frames = steady(await recorded(p));
+    assert.deepEqual([...new Set(frames.map((frame) => frame.y))].length, 1, "the page stayed still");
+    assert.equal(frames.at(-1).pill, "New messages ↓");
+  }));
+
+  check(`live text on ${where}: a reader inside the message being written keeps their line, also when it is recorded`, async (page) => sized(page, async (p) => {
+    await openRunning(p);
+    writes(paragraphs("Live", 60));
+    await turnBody(p, "Live").waitFor({ timeout: 4_000 });
+    await p.evaluate(() => window.scrollBy(0, 500));
+    await p.waitForTimeout(150);
+    await record(p, "Live");
+    writes(paragraphs("Live", 70));
+    await turnBody(p, "Live").filter({ hasText: "Live line 70" }).waitFor({ timeout: 4_000 });
+    records(paragraphs("Live", 70));
+    await cursorGone(p);
+    const frames = steady(await recorded(p));
+    for (const frame of frames) assert.ok(Math.abs(frame.top - frames[0].top) <= 1, `the words moved from ${frames[0].top} to ${frame.top}`);
+  }));
+}
+
+// `SHOTS=<dir> node scripts/web-check.mjs "live text screenshots"`: while it is written and just after, and the overview.
+check("live text screenshots", async (page) => {
+  if (!process.env.SHOTS) return;
+  const text = "The writers now use one model. I checked **both paths**:\n\n- `config/models.py` holds the name\n- `post_writer.py` reads it once per run\n\n| Writer | Model |\n| --- | --- |\n| Posts | Astra |\n\nNext I will run the tests, and then look at why the ";
+  for (const theme of ["latte", "mocha"]) for (const width of [390, 820, 1440]) for (const state of ["writing", "recorded", "overview"]) {
+    reset([session("a", { title: "Post writers", status: "running", activity: { calls: 4 } })]);
+    if (process.env.THEMES) world.theme = webThemeSheet({ fixed: webTheme(JSON.parse(readFileSync(join(process.env.THEMES, `catppuccin-${theme}.json`), "utf8"))) });
+    say("a", "user", "Move the writers to the new model");
+    work("a", "Looking at the config first.", [["read", { path: "/repo/config/models.py" }]]);
+    writes(text);
+    if (state === "recorded") records(text);
+    await shoot(page, { viewport: { width, height: 844 }, hasTouch: width < 1000, colorScheme: theme === "latte" ? "light" : "dark" }, state === "overview" ? "/#/preview/a" : "/#/s/a", async (p) => { await p.locator(".md", { hasText: "Next I will run" }).waitFor(); }, `live-${state}-${theme}-${width}.png`);
+  }
+});
+
+for (const reader of ["inside it", "at its first line"]) check(`live text: an answer recorded together with a queued message leaves a reader ${reader} in place`, async (page) => {
+  reset([session("a", { status: "running" })]);
+  fill("a", 30);
+  say("a", "user", "Do the work");
+  await openChat(page);
+  await page.waitForTimeout(300);
+  writes(paragraphs("Live", 60));
+  await turnBody(page, "Live").waitFor({ timeout: 4_000 });
+  if (reader === "inside it") await page.evaluate(() => window.scrollBy(0, 500));
+  await page.waitForTimeout(200);
+  await record(page, "Live");
+  // One read brings both.
+  say("a", "assistant", paragraphs("Live", 60)).message.timestamp = 1;
+  say("a", "user", "The queued message");
+  await turnWith(page, "The queued message").waitFor({ state: "attached", timeout: 4_000 });
+  const frames = steady(await recorded(page));
+  for (const frame of frames) assert.ok(Math.abs(frame.top - frames[0].top) <= 1, `the words moved from ${frames[0].top} to ${frame.top}`);
+  assert.equal(frames.at(-1).pill, "New messages ↓");
+});
+
+for (const where of ["a phone", "a desktop"]) check(`live text on ${where}: a helper's page shows it below the overview, records it in place, and drops it when the helper ends`, async (page) => withPage(page, { viewport: where === "a phone" ? VIEWPORT : WIDE }, async (p) => {
+  const kid = (overrides) => session("kid", { kind: "subagent", parentId: "a", agentName: "scout", taskPreview: "Look around", status: "running", piSessionId: undefined, interaction: undefined, ...overrides });
+  reset([session("a", { status: "running" }), kid()]);
+  world.bridges.set("kid", "inst-kid");
+  fill("kid", 30);
+  say("kid", "user", "Look around");
+  const kidWrites = (text, at) => world.writing.set("kid", { role: "assistant", timestamp: at, content: [{ type: "text", text }] });
+  await open(p, "/#/s/a/a/kid");
+  await p.locator(".overview").waitFor();
+  // A helper's page opens at its overview: a reader there is not moved.
+  await record(p, "Live");
+  kidWrites(paragraphs("Live", 2), 1);
+  await turnBody(p, "Live").waitFor({ state: "attached", timeout: 4_000 });
+  await p.locator(".pill", { hasText: "New messages" }).waitFor();
+  assert.equal(new Set((await recorded(p)).map((frame) => frame.y)).size, 1, "the overview stayed still");
+  await p.locator(".pill").click();
+  await p.waitForTimeout(300);
+  await record(p, "Live");
+  const { top } = await p.evaluate(() => window.frames.at(-1));
+  say("kid", "assistant", paragraphs("Live", 2)).message.timestamp = 1;
+  change(() => { world.sessions = [session("a", { status: "running" }), kid({ status: "waiting" })]; });
+  await cursorGone(p);
+  for (const frame of steady(await recorded(p))) assert.ok(Math.abs(frame.top - top) <= 1, `the words moved from ${top} to ${frame.top}`);
+  // It ends while it writes: the half text and its cursor go.
+  change(() => { world.sessions = [session("a", { status: "running" }), kid()]; });
+  kidWrites("Half a sent", 2);
+  await p.locator(".writing").waitFor({ timeout: 4_000 });
+  change(() => { world.sessions = [session("a", { status: "running" }), kid({ status: "stopped", ended: { how: "stopped", at: Date.now() } })]; });
+  await cursorGone(p);
+  assert.equal(await turnWith(p, "Half a sent").count(), 0);
+}));
+
+for (const reader of ["at its first line", "inside it"]) check(`live text: a helper that saves its answer and ends leaves a reader ${reader} in place`, async (page) => {
+  const root = mkdtempSync(join(tmpdir(), "hub-live-answer-"));
+  try {
+    const text = paragraphs("Live", 60);
+    const kid = (overrides) => session("kid", { kind: "subagent", parentId: "a", agentName: "scout", taskPreview: "Look around", status: "running", piSessionId: undefined, interaction: undefined, ...overrides });
+    reset([session("a", { status: "running" }), kid()]);
+    world.bridges.set("kid", "inst-kid");
+    fill("kid", 30);
+    say("kid", "user", "Look around");
+    await open(page, "/#/s/a/a/kid");
+    await page.locator(".overview").waitFor();
+    await page.locator(".pill").click();
+    world.writing.set("kid", { role: "assistant", timestamp: 1, content: [{ type: "text", text }] });
+    await turnBody(page, "Live").waitFor({ timeout: 4_000 });
+    if (reader === "inside it") await page.evaluate(() => window.scrollBy(0, 500));
+    await page.waitForTimeout(200);
+    await record(page, "Live");
+    const { top } = await page.evaluate(() => window.frames.at(-1));
+    // The producer closes it at once: no read ever holds the recorded message, only the saved answer.
+    const resultPath = join(root, "kid", "result.md");
+    mkdirSync(dirname(resultPath), { recursive: true });
+    writeFileSync(resultPath, text);
+    const at = Date.now();
+    world.bridges.delete("kid");
+    change(() => { world.sessions = [session("a", { status: "running" }), kid({ status: "stopped", resultPath, lastRun: { since: at - 5_000, until: at + 1_000 }, ended: { how: "finished", at: at + 1_000 } })]; });
+    await page.locator(".saved-answer", { hasText: "Final answer" }).waitFor({ timeout: 5_000 });
+    const frames = steady(await recorded(page));
+    for (const frame of frames) assert.ok(Math.abs(frame.top - top) <= 1, `the words moved from ${top} to ${frame.top}`);
+    assert.equal(frames.at(-1).live, false);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+check("live text: a helper's overview that grows as its message is recorded does not move a reader there", async (page) => {
+  const kid = (overrides) => session("kid", { kind: "subagent", parentId: "a", agentName: "scout", taskPreview: "Look around", status: "running", piSessionId: undefined, interaction: undefined, ...overrides });
+  reset([session("a", { status: "running" }), kid()]);
+  world.bridges.set("kid", "inst-kid");
+  fill("kid", 30);
+  world.writing.set("kid", { role: "assistant", timestamp: 1, content: [{ type: "text", text: "Live line 1" }] });
+  await open(page, "/#/s/a/a/kid");
+  await turnBody(page, "Live").waitFor({ state: "attached", timeout: 4_000 });
+  await page.waitForTimeout(300);
+  await record(page, "Live");
+  work("kid", "Live line 1", [["bash", { command: "npm test" }, null]]).message.timestamp = 1;
+  world.sessions = [session("a", { status: "running" }), kid({ activity: { current: { tool: "bash", detail: "npm test", at: 1 }, recent: [{ tool: "read", detail: "a.ts", at: 1 }], calls: 2 } })];
+  await cursorGone(page);
+  await page.locator(".overview", { hasText: "npm test" }).waitFor({ timeout: 4_000 });
+  assert.deepEqual([...new Set((await recorded(page)).map((frame) => frame.y))], [0]);
+});
+
+check("live text: a prompt edit and an answer form keep focus, words and place while text arrives and is recorded", async (page) => {
+  editable({ status: "running" });
+  fill("src", 20);
+  storage();
+  const live = (text, at = 1) => world.writing.set("src", { role: "assistant", timestamp: at, content: [{ type: "text", text }] });
+  await open(page, "/#/s/src");
+  await pencil(page).waitFor();
+  await editPrompt(page, "Add tests");
+  await editBox(page).fill("Add tests, half typed");
+  await page.waitForTimeout(300);
+  await record(page, "Live");
+  for (const lines of [2, 30]) { live(paragraphs("Live", lines)); await page.locator(".turn-body", { hasText: `Live line ${lines}` }).waitFor({ state: "attached", timeout: 4_000 }); }
+  say("src", "assistant", paragraphs("Live", 30)).message.timestamp = 1;
+  change(() => { world.sessions = [{ ...world.sessions[0], status: "waiting" }]; });
+  await cursorGone(page);
+  const frames = steady(await recorded(page));
+  assert.equal(new Set(frames.map((frame) => frame.y)).size, 1, "the page stayed still behind the edit");
+  assert.deepEqual([await editBox(page).inputValue(), await editBox(page).evaluate((el) => el === document.activeElement)], ["Add tests, half typed", true]);
+
+  // An answer form: a typed answer survives, and the question stays where it is.
+  reset([ASK("a", "Asker", { status: "running" })]);
+  world.pending.set("a", [ONE_Q("a")]);
+  fill("a", 20);
+  await open(page, "/#/s/a");
+  const typed = page.locator('.qform [data-role="typed"]');
+  await typed.fill("half an answer");
+  await page.waitForTimeout(300);
+  await record(page, "Live");
+  const form = await page.locator(".qform .question").boundingBox();
+  writes(paragraphs("Live", 3));
+  await turnBody(page, "Live").waitFor({ state: "attached", timeout: 4_000 });
+  await page.waitForTimeout(200);
+  assert.deepEqual([await typed.inputValue(), await typed.evaluate((el) => el === document.activeElement)], ["half an answer", true]);
+  const now = await page.locator(".qform .question").boundingBox();
+  assert.ok(Math.abs(now.y - form.y) <= 1, `the form moved from ${form.y} to ${now.y}`);
+});
+
+check("live text: an open tool call above it keeps its box, its scroll and the reader", async (page) => {
+  await openRunning(page, 2);
+  work("a", "Testing.", [["bash", { command: "npm run long" }, { text: Array.from({ length: 200 }, (_, index) => `out ${index}`).join("\n") }]]);
+  await turnWith(page, "Testing.").waitFor({ timeout: 4_000 });
+  await page.locator(".turn-head").last().click();
+  await callOf(page, "npm run long").locator(".call-head").click();
+  const box = callOf(page, "npm run long").locator(".call-text").last();
+  await box.waitFor();
+  await box.evaluate((el) => { el.scrollTop = 300; el.tag = "same"; });
+  await page.waitForTimeout(300);
+  await record(page, "Live");
+  const top = (await box.boundingBox()).y;
+  for (const lines of [2, 20]) { writes(paragraphs("Live", lines)); await turnBody(page, "Live").filter({ hasText: `Live line ${lines}` }).waitFor({ state: "attached", timeout: 4_000 }); }
+  records(paragraphs("Live", 20), 1, [["bash", { command: "npm test" }, null]]);
+  await cursorGone(page);
+  steady(await recorded(page));
+  assert.ok(Math.abs((await box.boundingBox()).y - top) <= 1, "the open call stayed under the reader");
+  assert.deepEqual(await box.evaluate((el) => [el.scrollTop, el.tag]), [300, "same"]);
+});
+
+check("live text: a reader inside it keeps the words when more than a page arrives at once", async (page) => {
+  await openRunning(page);
+  writes(paragraphs("Live", 60));
+  await turnBody(page, "Live").waitFor({ timeout: 4_000 });
+  await page.evaluate(() => window.scrollBy(0, 500));
+  await page.waitForTimeout(200);
+  await record(page, "Live");
+  // As after a locked phone: one read finds the message recorded and more than a page of later ones.
+  say("a", "assistant", paragraphs("Live", 60)).message.timestamp = 1;
+  for (let index = 1; index <= 24; index += 1) say("a", index % 2 ? "user" : "assistant", `Later ${index}`);
+  await page.locator(".pill", { hasText: "New messages" }).waitFor({ timeout: 4_000 });
+  await page.waitForTimeout(1_700);
+  const frames = steady(await recorded(page));
+  for (const frame of frames) assert.ok(Math.abs(frame.top - frames[0].top) <= 1, `the words moved from ${frames[0].top} to ${frame.top}`);
+  await page.locator(".pill").click();
+  await turnWith(page, "Later 24").waitFor({ timeout: 4_000 });
+  assert.equal(await page.locator(".writing").count(), 0);
+});
+
+check("live text: Next request leaves a message being written, and coming back shows it once", async (page) => {
+  reset([session("a", { title: "Writer", status: "running" }), session("r", { title: "Ready owner", status: "waiting", ...attention("ready", "rr", "Ready done") })]);
+  fill("a", 20);
+  writes(paragraphs("Live", 20));
+  await openChat(page);
+  await turnBody(page, "Live").waitFor({ timeout: 4_000 });
+  await nextKey(page).click();
+  await page.waitForURL(/#\/preview\/r$/u);
+  await page.waitForTimeout(1_700);
+  assert.equal(await page.locator(".writing").count(), 0);
+  assert.equal((await page.locator("#app").textContent()).includes("Live line"), false);
+  records(paragraphs("Live", 20));
+  change(() => { world.sessions = [...world.sessions, session("r", { title: "Ready owner", status: "waiting", ...attention("ready", "rr", "Ready done") })]; });
+  await page.evaluate(() => { location.hash = "#/s/a"; });
+  await turnBody(page, "Live").waitFor({ timeout: 4_000 });
+  assert.deepEqual([await turnBody(page, "Live").count(), await page.locator(".writing").count()], [1, 0]);
+});
+
+check("live text: a message that is stopped keeps only what Pi kept, and thoughts alone show nothing", async (page) => {
+  await openRunning(page);
+  world.writing.set("a", { role: "assistant", timestamp: 1, content: [{ type: "thinking", thinking: "SECRET thought" }] });
+  await page.waitForTimeout(1_800);
+  assert.equal(await page.locator(".writing").count(), 0);
+  assert.equal((await page.content()).includes("SECRET"), false);
+  writes("Half a sent");
+  await page.locator(".turn-body", { hasText: "Half a sent" }).waitFor({ timeout: 4_000 });
+  // Pi kept nothing of it: the half text goes, and nothing says it was read.
+  world.writing.clear();
+  change(() => { world.sessions = [session("a", { status: "waiting" })]; });
+  await cursorGone(page);
+  assert.equal(await page.locator(".turn", { hasText: "Half a sent" }).count(), 0);
+  // Pi kept half of another: that half stays, without the cursor.
+  change(() => { world.sessions = [session("a", { status: "running" })]; });
+  writes("Kept ha", 2);
+  await page.locator(".writing").waitFor({ timeout: 4_000 });
+  records("Kept half", 2).message.stopReason = "aborted";
+  await cursorGone(page);
+  assert.equal(await page.locator(".turn", { hasText: "Kept half" }).count(), 1);
+});
+
+check("live text: unfinished Markdown draws, blocks that are done keep their place, and a selection in them survives", async (page) => {
+  await openRunning(page);
+  const table = "First paragraph.\n\n| Name | Count |\n| --- | --- |\n| one | 1";
+  writes(table);
+  const body = page.locator(".turn.live-text .turn-body");
+  await body.locator("td", { hasText: "one" }).waitFor({ timeout: 4_000 });
+  await body.evaluate((el) => { const range = document.createRange(); range.selectNodeContents(el.querySelector("p")); getSelection().addRange(range); });
+  writes(`${table} |\n\n\`\`\`js\nconst open = 1;`);
+  await body.locator("pre", { hasText: "const open" }).waitFor({ timeout: 4_000 });
+  assert.equal(await page.evaluate(() => String(getSelection())), "First paragraph.");
+  assert.equal(await body.locator(".writing").count(), 1, "one cursor, at the end");
+  assert.equal(await body.locator("pre .writing").count(), 1);
+  assert.equal(await body.locator(".writing").getAttribute("aria-hidden"), "true");
+});
+
+check("live text: a screen reader hears the finished message once, and the page asks no more often than before", async (page) => {
+  const heard = () => page.locator(".announcer").textContent();
+  await openRunning(page);
+  const was = await heard();
+  const reads = world.reads.length;
+  const started = Date.now();
+  for (const lines of [1, 2, 3]) { writes(paragraphs("Live", lines)); await page.locator(".turn-body", { hasText: `Live line ${lines}` }).waitFor({ timeout: 4_000 }); assert.equal(await heard(), was); }
+  assert.ok(world.reads.length - reads <= Math.ceil((Date.now() - started) / 1500) + 1, "one read per poll");
+  records(paragraphs("Live", 3));
+  await cursorGone(page);
+  assert.match(await heard(), /Live line 1/u);
+});
+
+check("live text: in an opened turn it is the last line, and recording it changes nothing else", async (page) => {
+  await openRunning(page, 3);
+  await page.locator(".turn-head").last().click();
+  await page.locator(".tool-run").first().waitFor();
+  await record(page, "Live");
+  for (const lines of [1, 3]) { writes(paragraphs("Live", lines)); await page.locator(".turn-body", { hasText: `Live line ${lines}` }).waitFor({ timeout: 4_000 }); }
+  await page.waitForTimeout(100);
+  const top = (await page.evaluate(() => window.frames.at(-1))).top;
+  records(paragraphs("Live", 3), 1, [["bash", { command: "npm test" }, null]]);
+  await cursorGone(page);
+  await page.locator(".tool-detail", { hasText: "npm test" }).last().waitFor();
+  const frames = steady(await recorded(page));
+  assert.equal(await page.locator(".turn-head").last().getAttribute("aria-expanded"), "true");
+  // Its new call goes below it: the page follows by that much and never back.
+  assert.ok(frames.at(-1).top <= top && frames.at(-1).bottom <= frames.at(-1).dock);
+});
+
+check("live text: a turn opened while its first words are written stays open when they are recorded", async (page) => {
+  reset([session("a", { status: "running" })]);
+  say("a", "user", "go");
+  writes("First words");
+  await openChat(page);
+  await page.locator(".turn-head").click();
+  await page.locator('.turn-head[aria-expanded="true"]').waitFor();
+  records("First words here", 1, [["bash", { command: "npm test" }, null]]);
+  await cursorGone(page);
+  assert.equal(await page.locator(".turn-head").getAttribute("aria-expanded"), "true");
+  assert.equal(await page.locator(".turn", { hasText: "First words here" }).count(), 1);
+});
+
+check("live text: the row can end the turn before or after its message arrives, without a flash of the old state", async (page) => {
+  await openRunning(page);
+  writes(paragraphs("Live", 2));
+  await turnBody(page, "Live").waitFor({ timeout: 4_000 });
+  await record(page, "Live");
+  // The row first: the text stays as it is until the read that holds the message.
+  change(() => { world.sessions = [session("a", { status: "waiting" })]; });
+  await page.waitForTimeout(400);
+  say("a", "assistant", paragraphs("Live", 2)).message.timestamp = 1;
+  await cursorGone(page);
+  steady(await recorded(page));
+  // The message first: no Working line comes back under the answer while the row catches up.
+  change(() => { world.sessions = [session("a", { status: "running" })]; });
+  say("a", "user", "again");
+  writes("Second line 1", 2);
+  await turnBody(page, "Second").waitFor({ timeout: 4_000 });
+  say("a", "assistant", "Second line 1").message.timestamp = 2;
+  await cursorGone(page);
+  assert.equal(await page.locator(".activity").count(), 0);
+  change(() => { world.sessions = [session("a", { status: "waiting" })]; });
+  await page.waitForTimeout(300);
+  assert.equal(await page.locator(".activity").count(), 0);
+});
+
+check("live text: the overview shows the message as it is written, in one open place", async (page) => {
+  reset([session("a", { status: "running" })]);
+  say("a", "user", "go");
+  await open(page, "/#/preview/a");
+  const latest = page.locator("section.preview-message");
+  for (const text of ["Live wo", "Live words\n\nand mo", "Live words\n\nand more"]) {
+    writes(text);
+    await latest.locator("p", { hasText: text.split("\n\n").at(-1) }).waitFor({ timeout: 4_000 });
+    assert.equal(await latest.locator(".writing").count(), 1);
+  }
+  assert.equal(await page.locator(".preview-summary .card-field", { hasText: "Now" }).locator(".card-value").textContent(), "Writing…");
+  const node = await latest.elementHandle();
+  world.said.set("a", "Live words\n\nand more");
+  records("Live words\n\nand more", 1, [["bash", { command: "npm test" }, null]]);
+  await cursorGone(page);
+  assert.equal(await node.evaluate((el) => el.isConnected && el.textContent.includes("and more")), true, "the same place, still open");
+  assert.equal((await page.content()).includes("SECRET"), false);
+});
 
 for (const where of ["a phone", "a desktop"]) {
   const sized = (page, fn) => withPage(page, { viewport: where === "a phone" ? VIEWPORT : WIDE }, fn);

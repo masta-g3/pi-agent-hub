@@ -75,7 +75,7 @@ Hub works without the optional integrations. See [Configuration](CONFIG.md#optio
 | `c` | Show or hide Conversation below the fleet |
 | `?` | Show help and status legend |
 | `q` | Quit the dashboard |
-| `C` | Show or fold the selected card's whole latest message |
+| `C` | Show or fold the selected card's whole latest message, also while the agent writes it |
 | `i` | Toggle Details in the selected fleet card or pinned strip; below 120 columns the board opens its full-width view |
 | `↑↓` / `j` / `k` | Move selection |
 | `←` / `→` | Collapse / expand the selected subagent tree |
@@ -311,9 +311,9 @@ The selected agent's card sits beside the list at 100+ columns and in a fixed st
 | `EXECUTE`, `REVIEW`, … | The steps inside the current workflow step, under that step's name: `✓` done, `◉` underway with its count, `·` to come, and a diamond (`◇` waiting, `◈` underway, `◆` passed) for the check that ends the step. Execute shows the plan's phases. Review shows `audit`, `fix` with the settled findings, and `accept` when the plan has acceptance criteria. `pass N` follows the step underway. Narrow cards drop names before counts |
 | `DOING` | What the workflow step is doing: during Execute the first open task, during Review and Reflect the finding or candidate being worked on, otherwise the current activity such as `Fixing findings`; for an orchestrator, the parent's own work, not its workers' tasks |
 | `TASKS` / `ACCEPT` / `DRAFT` / `FOUND` / `CANDS` / `CLOSE` | The step's list, named by the workflow. A list that can be counted starts with a meter, one cell per line, and its count. During Execute, `TASKS` with the current phase's tasks; during Plan, `DRAFT` with the plan's phase, task and criteria counts and answered and waiting questions (the critic pass shows once, on the stepper); during Review, `FOUND` with one line per finding, then `ACCEPT` while it checks the acceptance criteria; during Reflect, `CANDS` with one line per candidate; Review and Reflect keep their final list after the step completes; during Commit, `CLOSE` with the archived plan, the finished ticket and one line per commit (repo, short hash, subject), kept after the workflow completes; for an epic orchestrator, `TIX` with one line per ticket (id, title, step or state, commit). Marks: `✓` done, `◉` underway, `·` to do, `!` needs attention, `–` skipped |
-| `NOW` | The tool call in progress, with how long it has run in front; `Thinking…` while a running agent is between tool calls |
+| `NOW` | The tool call in progress, with how long it has run in front; between tool calls, `Writing…` while a running agent writes a message, else `Thinking…` |
 | `SUB` | A collapsed tree's running subagent |
-| `SAID` | What the agent has said since your last message (nothing while it is still working on it), under its own rule, with its bold text kept, folded at 14 lines; `C` shows it whole or folds it, `c` opens the whole conversation |
+| `SAID` | What the agent has said since your last message, also the text so far of a message it is still writing, with a cursor after the last word (nothing until it writes any), under its own rule, with its bold text kept, folded at 14 lines; `C` shows it whole or folds it, `c` opens the whole conversation |
 
 An orchestrator running tickets through Rules' `workflow-orchestrator` gets its own row and card while it has no step of its own underway.
 
