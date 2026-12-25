@@ -2446,6 +2446,35 @@ check("New session: a typed path opens before anything is chosen, a bad one says
   });
 });
 
+check("New session: a path typed while a folder loads stays, and the key opens it", async (page) => {
+  await desktop(page, async (wide) => {
+    await newForm(wide, { repos: [], favorites: [] });
+    world.tree = TREE();
+    const slow = () => wide.route("**/api/folders", async (route) => { await new Promise((done) => setTimeout(done, 400)); await route.continue().catch(() => {}); }, { times: 1 });
+    const typedStays = async () => {
+      await pathField(wide).fill("~/Code/hub");
+      await folder(wide, "Code").waitFor();
+      assert.equal(await pathField(wide).inputValue(), "~/Code/hub");
+      assert.equal(await wide.evaluate(() => document.activeElement.getAttribute("aria-label")), "Path", "the field keeps the focus");
+      assert.deepEqual(await filled(wide), ["Open path"], "never the folder that just loaded");
+    };
+    await slow();
+    await wide.getByRole("button", { name: "Choose folder…" }).click();
+    await typedStays();
+    await wide.keyboard.press("Escape");
+    // Also when the remembered place is gone and home loads instead.
+    await wide.evaluate(() => localStorage.setItem("hub.lastFolder", "/gone/away"));
+    await wide.reload();
+    await wide.getByRole("button", { name: "New session" }).first().click();
+    await slow();
+    await wide.getByRole("button", { name: "Choose folder…" }).click();
+    await typedStays();
+    await wide.keyboard.press("Enter");
+    await wide.getByText("Git repository").waitFor();
+    assert.deepEqual(await filled(wide), ["Choose hub"]);
+  });
+});
+
 check("New session: a long list filters, keeps its scroll and focus on a choice, and fits enlarged text", async (page) => {
   const repos = Array.from({ length: 34 }, (_, index) => `/src/project-${String(index + 1).padStart(2, "0")}`);
   await newForm(page, { repos: [...repos, "/work/project-01"], favorites: FORM.favorites.slice(0, 1) });
@@ -11177,14 +11206,19 @@ const DOCS_QUESTION = { toolCallId: "call-docs", params: { questions: [{ questio
 check("readme screenshots", async (page) => {
   if (!process.env.SHOTS) return;
   for (const [name, viewport, path, ready] of [
-    ["readme-web-1280", { width: 1280, height: 760 }, "/#/s/panel", (themed) => themed.getByText("show inline card errors").waitFor()],
+    ["readme-web-1280", { width: 1280, height: 880 }, "/#/s/panel", async (themed) => { await themed.locator(".turn-head").first().click(); await themed.locator(".tool-run").first().waitFor(); }],
     ["readme-web-390", VIEWPORT, "/", (themed) => themed.getByRole("button", { name: "Answer Docs refresh" }).waitFor()],
   ]) {
     reset(README_FLEET());
     world.pending.set("docs", [DOCS_QUESTION]);
     world.busy.add("panel");
-    say("panel", "user", "Add guest checkout. Validate the address before payment, and keep the cart if payment fails.", Date.now() - 600_000);
-    say("panel", "assistant", "Guest checkout now **skips account creation** and validates the address before payment.\n\nNext I connect the payment form:\n- tokenize the card on submit\n- show inline card errors\n- keep the cart if payment fails", Date.now() - 120_000);
+    const start = Date.now() - 540_000;
+    say("panel", "user", "Add guest checkout. Keep the cart if payment fails.", start);
+    work("panel", "The address check comes first.", [["edit", { path: "src/checkout/address.ts" }, { details: { diff: "+1 a\n+2 b\n+3 c\n-4 d" }, seconds: 1 }], ["bash", { command: "npm test -- address" }, { seconds: 8 }]], start + 20_000);
+    asked("panel", "call-cart", [{ question: "How long should a guest's cart be kept?", header: "Cart", options: [{ label: "7 days", description: "matches signed-in carts" }, { label: "Until the browser closes", description: "stores nothing" }] }],
+      { answers: [{ questionIndex: 0, question: "How long should a guest's cart be kept?", kind: "option", answer: "7 days", notes: "Say so on the cart page" }], cancelled: false });
+    for (const entry of world.branches.get("panel").slice(-2)) entry.timestamp = new Date(start + 120_000).toISOString();
+    say("panel", "assistant", "Guests can check out **without an account**, and the cart is kept 7 days.", start + 400_000);
     await shoot(page, { viewport, colorScheme: "dark", hasTouch: viewport === VIEWPORT, deviceScaleFactor: 2 }, path, ready, `${name}.png`);
   }
 });

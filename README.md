@@ -22,7 +22,7 @@ Pi runs the agents. tmux keeps them alive. Hub adds one keyboard-driven dashboar
 | Actions and search | Find a session, send a message, or run an action from the dashboard. |
 | Live agent card | See the selected agent's plan checklist, current and recent tool calls, and latest message without opening it. |
 | Card answers and replies | Answer supported questions with `Tab`, or write a reply with `p`. |
-| Conversation | Read completed messages and question/answer history below the fleet. |
+| Conversation | Read messages, question/answer history and each turn's tool calls below the fleet. |
 | Web app | Answer, reply, change model and read subagents from a phone, tablet or desktop browser with `pi-hub web`, with optional push notifications for new requests. |
 | Optional workflow board | See workflow position, task progress, and nested subagents from [Rules](#integrations) or a compatible extension. |
 | Usage and account quotas | Press `u` for token and cost history and account limits from [pi-accounts](#integrations). |
@@ -88,11 +88,11 @@ Pins and follow view are opt-in. `P` keeps a live session beside the list, and `
 
 ## Web app
 
-`pi-hub web` serves the same fleet to a browser on your phone, tablet, or desktop. Select an Inbox row to preview the request, inspect evidence or answer a question. Choose **Conversation** for the full chat. Previewing alone does not mark a request read.
+`pi-hub web` serves the same fleet to a browser on your phone, tablet, or desktop. Select an Inbox row to preview the request, inspect evidence or answer a question. Choose **Conversation** for the full chat. Previewing alone does not mark a request read. In a conversation, open a finished turn to see its tool calls and their output, watch the agent's message as it writes, and see your answers and pictures in place. You can also check the files a session changed, read finished subagents, and start a session from a favorite, any folder or a new worktree.
 
 ![The pi-hub web app on a desktop and a phone](assets/pi-agent-hub-web.png)
 
-*Desktop at 1280 points with the open session beside the list, and a phone at 390 points showing the Inbox with a question to answer.*
+*Desktop at 1280 points: a conversation with an opened turn and an answered question, beside the list. Phone at 390 points: the Inbox with a question to answer.*
 
 The server listens on `127.0.0.1` only. Publish it to your devices with Tailscale Serve. See [Web app](docs/WEB.md) for the page and [Web app setup](docs/CONFIG.md#web-app) for publishing and notifications.
 

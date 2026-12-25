@@ -6996,8 +6996,11 @@ function folderBrowser(sheet, { back, choose }) {
         shown.more > 0 && h("p", { class: "notice" }, `and ${shown.more} more · type the path to open one of them`)].filter(Boolean));
   };
   const up = () => { const from = shown.name; load(shown.parent, { from }); };
-  /** `from`: the folder just left, which keeps the focus. `fallback`: home, when the remembered place is gone. */
-  async function load(target, { from, fallback = false } = {}) {
+  /**
+   * `from`: the folder just left, which keeps the focus. `fallback`: home, when the remembered place is gone.
+   * `before`: the path field as the load began; text typed since then stays, with the focus.
+   */
+  async function load(target, { from, fallback = false, before = path.value } = {}) {
     const mine = asked += 1;
     busy = true;
     const slow = setTimeout(() => { if (mine === asked) tell("Loading…"); }, 300);
@@ -7005,11 +7008,12 @@ function folderBrowser(sheet, { back, choose }) {
     clearTimeout(slow);
     // Another folder was asked for, or the form is back.
     if (mine !== asked || !sheet.contains(rows)) return;
-    if (kind !== "accepted" && fallback) { load(); return; }
+    if (kind !== "accepted" && fallback) { load(undefined, { before }); return; }
     busy = false;
     if (kind !== "accepted") { tell(data.error ?? "Folder could not be read · Check the connection", true); key(); return; }
     shown = data;
-    path.value = shown.shown;
+    const edited = path.value !== before;
+    if (!edited) path.value = shown.shown;
     filter.value = "";
     upKey.disabled = !shown.parent;
     const count = shown.folders.length + shown.more;
@@ -7020,6 +7024,7 @@ function folderBrowser(sheet, { back, choose }) {
     draw();
     key();
     browser.scrollTop = 0;
+    if (edited) return;
     const left = from && [...rows.querySelectorAll(".folder")].find((row) => row.firstChild.textContent === from);
     // A finger gets no on-screen keyboard it did not ask for.
     (left || (desk.matches ? filter : rows)).focus();

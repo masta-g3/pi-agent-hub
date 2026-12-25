@@ -59,3 +59,13 @@
 
 - H, a changed Back order between sessions, syntax colours.
 - Push, merge or release of `main`.
+
+## Result (parent orchestrator, 2026-12-25)
+
+All ten tickets are merged into web-next-integration, PR #52. Only the maintainer merges it.
+
+- 2,524 unit tests and 581 browser checks pass. Questions, pictures, New session with a favorite and a worktree, and Changed files are proven on a real Pi session; so are live text, tool calls, compaction and Stop.
+- Test users, round 1 (12 people, 56 goals): all goals finished, 11 of 12 would keep paying. 22 findings accepted and fixed. Round 2 (6 people, 27 goals, after the fixes): all goals finished, all 6 would keep paying; the keyboard answer fell from about 35 actions to a handful. Seven last findings fixed.
+- Three reviewers read the whole change. The serious one: a repository's own Git config could run a program when Changed files opened. Fixed, with tests, and tried again by the parent with six hostile settings.
+
+Left, without tickets: a key to open a finished turn's work; the summary's "nothing reported yet" beside a result; the few lines left on a phone held sideways; the All actions list changing while it loads; showing the running text of a message that continues after a tool call; H of the gap review stays on hold.
