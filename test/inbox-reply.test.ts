@@ -191,7 +191,7 @@ test("card replies reach the real guarded socket: idle expands, busy stays liter
     events: { on: (name, fn) => { events.on(name, fn); return () => { events.off(name, fn); }; }, emit: (name, value) => { events.emit(name, value); } },
     getPiSessionId: () => session.piSessionId!, getBranch: () => [], isIdle: () => idle, hasPendingMessages: () => false,
     abort() {}, compact() {}, reload() {}, listModels: () => ({ models: [] }), async setModel() { return true; }, setThinkingLevel() {},
-    getEditorText: () => nativeDraft, uiPromptOpen: () => false, getCommands: () => [],
+    getEditorText: () => nativeDraft, setEditorText() {}, compacting: () => false, uiPromptOpen: () => false, getCommands: () => [],
     sendUserMessage: (message, options) => { received.push({ message, options }); },
   });
   try {

@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { ManagedSession, RuntimeSession } from "../core/types.js";
 import type { ConversationPage, ConversationRead, Picture } from "../core/conversation.js";
-import { requestSessionInteraction, type ForkDelivery, type ForkPreparation, type ForkSelection, type AnswerInput, type InteractionIdentity, type InteractionRequest, type InteractionTarget, type MessageDelivery, type ReplyImage, type SessionInteractionState, type SessionModels, type ThinkingLevelName } from "../core/session-interaction.js";
+import { requestSessionInteraction, type ForkDelivery, type ForkPreparation, type ForkSelection, type AnswerInput, type InteractionIdentity, type InteractionRequest, type InteractionTarget, type MessageDelivery, type ReplyImage, type SessionInteractionState, type SessionModels, type StopResult, type TakenBack, type ThinkingLevelName } from "../core/session-interaction.js";
 export type { AnswerInput, InteractionTarget, PendingQuestion, SessionInteractionState } from "../core/session-interaction.js";
 
 export function interactionTarget(session: RuntimeSession): InteractionTarget | undefined {
@@ -53,8 +53,11 @@ export async function submitSessionAnswer(target: InteractionTarget, toolCallId:
 export async function sendSessionMessage(target: InteractionTarget, text: string, delivery: MessageDelivery, images?: ReplyImage[]): Promise<void> {
   await requestSessionInteraction(images ? { ...envelope(target), kind: "send-images", text, images, delivery } : { ...envelope(target), kind: "send-message", text, delivery });
 }
-export async function stopSessionRun(target: InteractionTarget): Promise<void> {
-  await requestSessionInteraction({ ...envelope(target), kind: "stop" });
+export async function stopSessionRun(target: InteractionTarget): Promise<StopResult> {
+  return await requestSessionInteraction({ ...envelope(target), kind: "stop" }) as StopResult;
+}
+export async function takeBackMessages(target: InteractionTarget, token: string, claim: string): Promise<TakenBack> {
+  return await requestSessionInteraction({ ...envelope(target), kind: "take-back", token, claim }) as TakenBack;
 }
 export async function runSessionShortcut(target: InteractionTarget, key: string, expectedSend: string): Promise<void> {
   const request: InteractionRequest = { ...envelope(target), kind: "run-shortcut", key, expectedSend };

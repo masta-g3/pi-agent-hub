@@ -60,6 +60,71 @@ test("Accepted clears when running is observed behind a modal", async () => {
   assert.doesNotMatch(text(view), /Accepted · Message sent/);
 });
 
+test("Compact and Reload follow what the session reports to their end, and an older bridge keeps Accepted", async () => {
+  const controller = new SessionsController({ version: 1, sessions: [structuredClone(session)] });
+  const row = () => controller.snapshot().sessions[0]!;
+  const view = new SessionsView(controller, () => {}, { terminalRows: () => 40, interactionTarget });
+  const send = (command: "compact" | "reload") => view.writeInteraction(interactionTarget(row())!, command === "compact" ? "Compact" : "Sent", () => {}, command);
+  view.render(120);
+  row().activity = { compaction: { phase: "done", at: 1, before: 90_000 } };
+  await send("compact");
+  assert.match(text(view), /Accepted · Compact/, "the last compaction is not this one");
+  Object.assign(row(), { status: "running", activity: { compaction: { phase: "running", at: 2 } } });
+  assert.match(text(view), /Compacting…/);
+  Object.assign(row(), { status: "waiting", activity: { compaction: { phase: "done", at: 3, before: 152_000, after: 18_000 } } });
+  assert.match(text(view), /Compacted from 152k to about 18k tokens/);
+  await send("compact");
+  Object.assign(row(), { status: "running", activity: { compaction: { phase: "running", at: 4 } } });
+  text(view);
+  row().activity = { compaction: { phase: "failed", at: 5, error: "no credit" } };
+  assert.match(text(view), /Compaction failed: no credit/);
+  // Seen running, then no longer reported.
+  await send("compact");
+  row().activity = { compaction: { phase: "running", at: 6 } }; text(view);
+  row().activity = undefined;
+  assert.match(text(view), /Compaction not confirmed · Check Pi/);
+  // An extension that reports no compaction: as before.
+  row().status = "waiting";
+  await send("compact");
+  assert.match(text(view), /Accepted · Compact/);
+  row().status = "running";
+  assert.doesNotMatch(text(view), /Accepted · Compact/);
+  row().status = "waiting";
+  await send("reload");
+  row().interaction = undefined;
+  assert.match(text(view), /Reloading…/);
+  row().interaction = { version: 1, instanceId: "after" };
+  assert.match(text(view), /Reloaded/);
+  row().interaction = { version: 1, instanceId: "another" };
+  assert.doesNotMatch(text(view), /Reloaded/);
+});
+
+test("a reply Pi refuses while it compacts keeps its draft and reason, and Compact still ends", async () => {
+  const controller = new SessionsController({ version: 1, sessions: [structuredClone(session)] });
+  const row = () => controller.snapshot().sessions[0]!;
+  const view = new SessionsView(controller, () => {}, { terminalRows: () => 40, interactionTarget,
+    loadInteractionState: async () => ({ questionProtocol: true, pending: [], messageDelivery: "busy" }),
+    sendMessage: async () => { throw new Error("Pi is compacting; send this again when it finishes"); } });
+  view.render(120); await view.refreshInteraction();
+  await view.writeInteraction(interactionTarget(row())!, "Compact", () => {}, "compact");
+  Object.assign(row(), { status: "running", activity: { compaction: { phase: "running", at: 2 } } });
+  text(view); send(view); await tick();
+  assert.match(text(view), /Rejected · Pi is compacting; send this again/);
+  assert.match(text(view), /Hello/, "the draft stays in the open editor");
+  assert.match(text(view), /Rejected · Pi is compacting/, "a redraw keeps the reason");
+  Object.assign(row(), { status: "waiting", activity: { compaction: { phase: "done", at: 3, before: 152_000 } } });
+  assert.match(text(view), /Compacted from 152k tokens/);
+  assert.match(text(view), /Hello/);
+});
+
+test("Stop turn names messages Pi kept back", async () => {
+  const controller = new SessionsController({ version: 1, sessions: [structuredClone(session)] });
+  const view = new SessionsView(controller, () => {}, { terminalRows: () => 40, interactionTarget });
+  view.render(160);
+  await view.writeInteraction(interactionTarget(session)!, "Stop requested", () => ({ accepted: true, returned: { token: "t", text: "later" } }));
+  assert.match(stripAnsi(view.render(160).join("\n")), /Stopped · Queued messages were not sent; they are in Pi's editor/);
+});
+
 test("an early-return narrow notice clears expanded-card action hits", async () => {
   const opened: string[] = [];
   const controller = new SessionsController({ version: 1, sessions: [session] });

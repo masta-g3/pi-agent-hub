@@ -28,3 +28,6 @@ export function worktreeGlyph(marker: string | undefined): string | undefined {
     .find(key => unicode[key] === marker);
   return key ? glyphs[key] : undefined;
 }
+
+/** Words core shares with the web, with their separators and ellipsis in this terminal's glyph set. */
+export const plainMarks = (text: string): string => text.replaceAll(unicode.pendingStep, glyphs.pendingStep).replaceAll(unicode.ellipsis, glyphs.ellipsis);

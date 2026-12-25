@@ -31,7 +31,7 @@ test("the compiled glyph sets import nothing, so the phone can load them as they
 });
 
 test("the dashboard's glyph module exports the shared tables and stable code points", () => {
-  assert.deepEqual(Object.keys(tui).sort(), ["ascii", "glyphs", "icons", "meterCell", "modelIcons", "nerd", "nerdIcons", "nerdModelIcons", "qrBlocks", "unicode", "worktreeGlyph"]);
+  assert.deepEqual(Object.keys(tui).sort(), ["ascii", "glyphs", "icons", "meterCell", "modelIcons", "nerd", "nerdIcons", "nerdModelIcons", "plainMarks", "qrBlocks", "unicode", "worktreeGlyph"]);
   // The sidebar's full request and error labels reserve the same blank icon slot as the card.
   assert.deepEqual(
     { unicode: digest(tui.unicode), ascii: digest(tui.ascii), nerd: digest(tui.nerd), nerdModelIcons: digest(tui.nerdModelIcons), nerdIcons: digest(tui.nerdIcons) },

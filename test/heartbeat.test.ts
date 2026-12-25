@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { parseContextUsage, parseEntryOrchestration, parseHeartbeat, parseHeartbeatModel, parseSessionActivity, parseWorkflowEntry, parseWorkflowSnapshot, readHeartbeat } from "../src/core/heartbeat.js";
+import { compactionText, contextPercent, parseContextUsage, parseEntryOrchestration, parseHeartbeat, parseHeartbeatModel, parseSessionActivity, parseWorkflowEntry, parseWorkflowSnapshot, readHeartbeat } from "../src/core/heartbeat.js";
 import { heartbeatPath } from "../src/core/paths.js";
 import { applyComputedStatus } from "../src/core/status.js";
 import type { ManagedSession } from "../src/core/types.js";
@@ -249,6 +249,23 @@ test("context usage is two bounded counts, and a malformed one never hides liven
   const parsed = parseHeartbeat({ ...core, contextUsage: { tokens: "many" } }, "api");
   assert.equal(parsed?.state, "waiting");
   assert.equal(parsed?.contextUsage, undefined);
+});
+
+test("a compaction is bounded, reads as one sentence, and a context after it may have no size", () => {
+  const parse = (compaction: unknown) => parseSessionActivity({ compaction })?.compaction;
+  assert.deepEqual(parse({ phase: "done", at: 5, before: 152_000, after: 18_000, extra: 1 }), { phase: "done", at: 5, before: 152_000, after: 18_000 });
+  assert.equal(parse({ phase: "paused", at: 5 }), undefined);
+  assert.equal(parse({ phase: "running" }), undefined);
+  assert.deepEqual(parse({ phase: "done", at: 5, before: -1, after: "x" }), { phase: "done", at: 5 });
+  assert.equal(parse({ phase: "failed", at: 5, error: `\u001b[31m${"no ".repeat(200)}` })!.error!.length <= 240, true);
+  const text = (value: object) => compactionText({ phase: "done", at: 1, ...value });
+  assert.equal(text({ before: 152_000, after: 18_000 }), "Compacted from 152k to about 18k tokens");
+  assert.equal(text({ before: 152_000 }), "Compacted from 152k tokens");
+  assert.equal(text({}), "Compacted");
+  assert.equal(text({ phase: "failed", error: "no credit" }), "Compaction failed: no credit");
+  assert.deepEqual(parseContextUsage({ window: 200_000, afterCompaction: true }), { window: 200_000, afterCompaction: true });
+  assert.equal(parseContextUsage({ window: 200_000 }), undefined, "no size without the reason");
+  assert.equal(contextPercent({ window: 200_000, afterCompaction: true }), undefined);
 });
 
 test("heartbeat model is bounded and a malformed one never hides liveness", () => {

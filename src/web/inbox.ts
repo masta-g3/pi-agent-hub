@@ -5,14 +5,14 @@ import { historicalForks, historicalForkSource } from "../core/registry.js";
 import type { SessionSection } from "../core/session-bucket.js";
 import { artifactText } from "../core/session-context.js";
 import { plainTerminalText } from "../core/terminal-text.js";
-import type { RuntimeSession, SessionAttentionKind, SessionClosure, SessionStatus, WorkflowLensState } from "../core/types.js";
-import { handoffEvidence, outcomeHeadline, rowLead, type HandoffEvidence } from "../core/row-lead.js";
+import type { RuntimeSession, SessionAttentionKind, SessionCompaction, SessionClosure, SessionStatus, WorkflowLensState } from "../core/types.js";
+import { handoffEvidence, isCompacting, outcomeHeadline, rowLead, type HandoffEvidence } from "../core/row-lead.js";
 import { activityLabel, fitRun, fitStepper, runParts, workflowStepper, type StepperPart } from "../core/stepper.js";
 import { searchableValues } from "../core/dashboard-filter.js";
 // The page draws the Nerd Font set from its bundled font, whatever glyph mode the dashboard runs in.
 import { nerd } from "../core/glyph-sets.js";
 import { inStepLabel, type StallMinutes } from "../core/run-view.js";
-import { contextPercent } from "../core/heartbeat.js";
+import { compactionText, contextPercent } from "../core/heartbeat.js";
 import { primaryWorktree } from "../core/worktree.js";
 import { ticketDisplay } from "../core/ticket-display.js";
 import { ageLabel } from "../tui/age.js";
@@ -91,9 +91,14 @@ export interface InboxSession {
    * Only while the agent works: the live tool call, else the last finished one (`last`; neither means it is thinking),
    * the run's call count, and when the run began.
    */
-  work?: { tool?: string; last?: string; calls?: number; since?: number };
-  /** A live session's context window: tokens used, window size, and the percent used. */
-  contextUse?: { tokens: number; window: number; percent: number };
+  work?: { tool?: string; last?: string; calls?: number; since?: number; compacting?: true };
+  /** The running compaction, or how the last one ended, in the dashboard's words; `at` tells one from the next. */
+  compaction?: { phase: SessionCompaction["phase"]; at: number; text: string };
+  /**
+   * A live session's context window: tokens used, window size, and the percent used. After a compaction the size is an
+   * estimate, or absent until the next response.
+   */
+  contextUse?: { tokens?: number; window: number; percent?: number; afterCompaction?: true };
   /** The repository the dashboard groups this owner under: a short hash of its path as `key`, never the path. */
   repo?: { key: string; label: string };
   /** The dashboard's title markers: the worktree's state (`⎇`, `⇡` awaiting merge, `⚠` check), an orchestrator's `⊛`, `⧉N` repositories (only above one), and `new`. */
@@ -110,7 +115,7 @@ export interface InboxSession {
 }
 
 /** What a status line leads with: `rowLead()`'s kind, a request by its kind. */
-export type InboxLineKind = `request-${SessionAttentionKind}` | "error" | "stale" | "doing" | "now" | "sub" | "said" | "task";
+export type InboxLineKind = `request-${SessionAttentionKind}` | "error" | "stale" | "compacting" | "doing" | "now" | "sub" | "said" | "task";
 
 /** The dashboard's stepper, already fitted: a row of toned text parts, each node starting at a `start` part. */
 export interface InboxStepper { kind: "step" | "run"; label: string; parts: StepperPart[] }
@@ -450,6 +455,7 @@ function statusLine(row: RuntimeSession, descendants: readonly RuntimeSession[],
     : lead.kind === "error" ? ["error", lead.text, "fault"]
     : lead.kind === "stale" ? ["stale", `not reporting ${lead.age}`, undefined]
     : lead.kind === "now" ? ["now", `${lead.action.tool}${lead.action.detail ? ` ${lead.action.detail}` : ""}`, "live"]
+    : lead.kind === "compacting" ? ["compacting", "the conversation", "live"]
     : lead.kind === "sub" ? ["sub", [lead.child.agentName, lead.child.taskPreview].filter(Boolean).join(" "), undefined]
     : lead.kind === "said" ? ["said", lead.attention.title ?? lead.attention.text, undefined]
     : [lead.kind, lead.text, undefined];
@@ -612,14 +618,16 @@ function inboxSession(row: RuntimeSession, descendants: readonly RuntimeSession[
     ...(row.model && row.status !== "stopped" ? optional("modelTag", modelTag(row.model), 40) : {}),
     ...(children.length ? { children: children.slice(0, LIST_CHILDREN).map((child) => listChild(child, row)) } : {}),
     ...(children.length > LIST_CHILDREN ? { moreChildren: children.length - LIST_CHILDREN } : {}),
-    ...(running(row) ? { work: {
+    ...(row.activity?.compaction && row.status !== "stopped" ? { compaction: { phase: row.activity.compaction.phase, at: row.activity.compaction.at, text: compactionText(row.activity.compaction) } } : {}),
+    // No tool runs during a compaction, and its state keeps the time of the one it interrupted.
+    ...(running(row) && isCompacting(row.activity) ? { work: { compacting: true as const } } : running(row) ? { work: {
       ...optional("tool", action && `${action.tool}${action.detail ? ` ${action.detail}` : ""}`, 240),
       ...(action ? {} : optional("last", lastCall && `${lastCall.tool}${lastCall.detail ? ` ${lastCall.detail}` : ""}`, 240)),
       ...(row.activity?.calls ? { calls: row.activity.calls } : {}),
       ...(row.statusEvidence?.heartbeat.state === "running" && row.statusEvidence.heartbeat.stateSince !== undefined ? { since: row.statusEvidence.heartbeat.stateSince } : {}),
     } } : {}),
     ...(row.contextUsage && row.status !== "stopped" ? { contextUse: {
-      tokens: row.contextUsage.tokens, window: row.contextUsage.window, percent: contextPercent(row.contextUsage),
+      ...row.contextUsage, ...(row.contextUsage.tokens === undefined ? {} : { percent: contextPercent(row.contextUsage) }),
     } } : {}),
     ...(repo ? { repo } : {}),
     ...(row.kind !== "subagent" && worktreeKind(row) ? { worktree: worktreeKind(row) } : {}),

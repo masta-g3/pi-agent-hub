@@ -10,6 +10,10 @@ const EXPANSION_HEAD = /^<(?:skill|file) name="/u;
 /** Characters of the overview's prompt line, before its ellipsis. */
 export const PROMPT_LABEL_CHARS = 160;
 const baseName = (path: string) => path.split("/").filter(Boolean).at(-1) ?? path;
+/** Two texts say the same thing: equal apart from spacing, letter case and closing punctuation. */
+const wordsOf = (text: string) => text.toLowerCase().replace(/\s+/gu, " ").trim().replace(/[\s.!?…:;,]+$/u, "");
+/** Whether your prompt only repeats a text shown beside it; the dashboard card and the web preview then leave it out. */
+export const repeatsText = (prompt: string, shown: readonly (string | undefined)[]): boolean => shown.some((text) => Boolean(text) && wordsOf(text!) === wordsOf(prompt));
 const oneLine = (text: string) => text.trim().replace(/\s+/gu, " ");
 
 /** Pi's skill block, matched as Pi's own parser does: the first `\n</skill>` followed by the end or a blank line. */

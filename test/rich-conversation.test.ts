@@ -164,7 +164,7 @@ async function bridge(overrides: Partial<InteractionAdapter> = {}) {
     managedId: "managed", piSessionId: "pi", env,
     events: { on(name, fn) { bus.on(name, fn); return () => { bus.off(name, fn); }; }, emit(name, data) { bus.emit(name, data); } },
     getPiSessionId: () => "pi", getBranch: () => [SENT, TOOL], isIdle: () => true, hasPendingMessages: () => false,
-    getEditorText: () => "", uiPromptOpen: () => false, getCommands: () => [], sendUserMessage() {},
+    getEditorText: () => "", setEditorText() {}, compacting: () => false, uiPromptOpen: () => false, getCommands: () => [], sendUserMessage() {},
     abort() {}, compact() {}, reload() {}, listModels: () => ({ models: [] }), async setModel() { return true; }, setThinkingLevel() {}, ...overrides,
   });
   return { server, request: (body: Record<string, unknown>) => requestSessionInteraction({ ...server.target, version: 1, id: crypto.randomUUID(), ...body } as InteractionRequest, env),

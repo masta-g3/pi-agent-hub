@@ -600,7 +600,7 @@ test("Stop turn and Compact are keyless catalog actions guarded by the bound bri
   const state = (command: DashboardCommand) => [command.enabled, command.disabledReason];
 
   const busy = build(live(), "busy");
-  assert.deepEqual([pick(busy, "stop-turn").label, pick(busy, "stop-turn").hint], ["Stop turn", "interrupt the agent's turn; Pi stays open"]);
+  assert.deepEqual([pick(busy, "stop-turn").label, pick(busy, "stop-turn").hint], ["Stop turn", "interrupt the agent's turn; Pi stays open, queued messages go to its editor"]);
   assert.deepEqual([pick(busy, "compact").label, pick(busy, "compact").hint], ["Compact", "summarize the conversation to free context"]);
   assert.deepEqual(state(pick(busy, "stop-turn")), [true, undefined]);
   assert.deepEqual(state(pick(busy, "compact")), [false, "Pi is busy"]);

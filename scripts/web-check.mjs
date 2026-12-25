@@ -144,7 +144,7 @@ web = createWebServer({
   sessions: () => world.sessions,
   async loadState(target) {
     if (world.stateError) throw new Error(world.stateError);
-    return { answerChannel: "rpiv-events", questionProtocol: true, pending: world.pending.get(target.managedId) ?? [], messageDelivery: world.busy.has(target.managedId) ? "busy" : "idle", skills: world.skills, ...(world.imageInput ? { imageInput: true } : {}),
+    return { answerChannel: "rpiv-events", questionProtocol: true, pending: world.pending.get(target.managedId) ?? [], messageDelivery: world.busy.has(target.managedId) ? "busy" : "idle", skills: world.skills, ...(world.imageInput ? { imageInput: true } : {}), ...(world.offer ? { returned: world.offer } : {}),
       ...(world.said.has(target.managedId) ? { lastMessage: world.said.get(target.managedId) } : {}),
       ...(world.prompts.has(target.managedId) ? { lastPrompt: world.prompts.get(target.managedId) } : {}) };
   },
@@ -184,7 +184,17 @@ web = createWebServer({
     // Pi records a message to an idle agent at once; a steered or queued one later.
     if (world.record && delivery === "send") say(target.managedId, "user", text).message.content.push(...(images ?? []).map((image) => ({ type: "image", ...image })));
   },
-  async stop(target) { world.calls.push(`stop:${target.managedId}`); if (world.hold === null) await held(); failing(); },
+  async stop(target) { world.calls.push(`stop:${target.managedId}`); if (world.hold === null) await held(); failing(); if (world.returned) { const { token, text, images } = world.returned; world.offer = { token, ...(text ? { movable: true } : {}), ...(images ? { images } : {}) }; } return { accepted: true, ...(world.returned ? { returned: world.returned } : {}) }; },
+  async takeBack(target, token, claim) {
+    world.calls.push(`take-back:${target.managedId}:${token}`);
+    if (world.taken && world.taken !== claim) throw new Error("Already moved to another reply box");
+    // `world.lost`: Pi let go of the messages, but the answer never arrives.
+    if (world.fail && !world.lost) throw world.fail;
+    world.taken = claim;
+    world.offer = undefined;
+    if (world.fail) throw world.fail;
+    return { accepted: true, text: world.returned.text };
+  },
   async loadModels(target) {
     world.calls.push(`models:${target.managedId}`);
     // As Pi does: the model and level the session's own heartbeat reports, else the harness default.
@@ -5691,6 +5701,221 @@ check("at 760 a long summary keeps its action row in the viewport and scrolls it
   assert.ok(box.actions <= 700 && box.actions <= box.bottom + 0.5, `actions in view: ${JSON.stringify(box)}`);
   await host(page).getByRole("button", { name: "Archive…" }).click();
   await palItem(page, "Abandoned").waitFor();
+});
+
+const compacted = (phase, at, more = {}) => ({ activity: { compaction: { phase, at, ...more } } });
+check("feedback: Compact follows the session to its end in the receipt, the readout and the list, and context stays without the old size", async (page) => {
+  reset([session("a", { contextUsage: { tokens: 152_000, window: 200_000 }, ...compacted("done", 1, { before: 90_000 }) })]);
+  const receipt = page.locator(".dock .receipt");
+  for (const [width, path] of [[390, "/#/s/a"], [820, "/#/preview/a"], [1440, "/#/s/a"]]) {
+    await page.setViewportSize({ width, height: 844 });
+    const at = Date.now();
+    change(() => { world.sessions = [session("a", { contextUsage: { tokens: 152_000, window: 200_000 }, ...compacted("done", 1, { before: 90_000 }) })]; });
+    await open(page, path);
+    await reply(page).fill("/compact");
+    await page.getByRole("button", { name: "Send", exact: true }).click();
+    await receipt.getByText(/^Accepted/u).waitFor();
+    change(() => { world.sessions = [session("a", { status: "running", contextUsage: { tokens: 152_000, window: 200_000 }, ...compacted("running", at) })]; });
+    await receipt.getByText("Compacting…", { exact: true }).waitFor();
+    if (path.includes("/s/")) {
+      await blurReply(page);
+      await page.locator(".ro-state", { hasText: "Compacting" }).waitFor();
+      await page.locator(".transcript .activity", { hasText: /^Compacting$/u }).waitFor();
+    }
+    if (width === 1440) await page.locator("#side .status-line", { hasText: "Compacting the conversation" }).waitFor();
+    change(() => { world.sessions = [session("a", { contextUsage: { window: 200_000, afterCompaction: true }, ...compacted("done", at + 1, { before: 152_000, after: 18_000 }) })]; });
+    await receipt.getByText("Compacted from 152k to about 18k tokens", { exact: true }).waitFor();
+    if (path.includes("/s/")) assert.equal(await page.locator(".ro-ctx .count").textContent(), "after compaction");
+    assert.ok(!(await page.locator("#app").innerText()).includes("76%"), "no old number");
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `no sideways scroll at ${width}`);
+  }
+  // A failure says why; one Pi starts by itself shows live without a receipt.
+  await reply(page).fill("/compact");
+  await page.getByRole("button", { name: "Send", exact: true }).click();
+  await receipt.getByText(/^Accepted/u).waitFor();
+  change(() => { world.sessions = [session("a", compacted("failed", Date.now() + 5, { error: "no credit" }))]; });
+  await page.locator(".dock .receipt.rejected", { hasText: "Compaction failed: no credit" }).waitFor();
+  reset([session("a", { status: "running", ...compacted("running", 9) })]);
+  await open(page, "/#/s/a");
+  await page.locator(".ro-state", { hasText: "Compacting" }).waitFor();
+  assert.equal(await receipt.count(), 0);
+  // Refused while it runs: the draft stays and nothing shows as sent. The compaction is still followed to its end below.
+  world.fail = new Error("Pi is compacting; send this again when it finishes");
+  world.busy.add("a");
+  await page.getByRole("button", { name: "Stop" }).waitFor();
+  await reply(page).fill("keep me");
+  await page.getByRole("button", { name: "Queue" }).click();
+  await receipt.getByText("Rejected · Pi is compacting; send this again when it finishes").waitFor();
+  assert.equal(await reply(page).inputValue(), "keep me");
+  assert.equal(await page.locator(".turn.local").count(), 0);
+});
+
+check("feedback: Reload keeps the reader on the preview or conversation and ends as Reloaded; another replaced bridge still leaves a preview", async (page) => {
+  for (const [width, path] of [[390, "/#/preview/a"], [1440, "/#/preview/a"], [820, "/#/s/a"]]) {
+    await page.setViewportSize({ width, height: 844 });
+    reset([session("a"), session("b")]);
+    say("a", "assistant", "Before the reload");
+    await open(page, path);
+    await reply(page).fill("/reload");
+    await page.getByRole("button", { name: "Send", exact: true }).click();
+    const receipt = page.locator(".dock .receipt");
+    await receipt.getByText(/^Accepted/u).waitFor();
+    change(() => { world.sessions = [session("a", { status: "stopped", interaction: undefined }), session("b")]; });
+    await receipt.getByText("Reloading…", { exact: true }).waitFor();
+    assert.equal(await page.locator(".dock").getByRole("button", { name: "Resume" }).count(), 0, "a pause, not a stopped session");
+    change(() => { world.sessions = [session("a", { interaction: { version: 1, instanceId: "inst-a-2" } }), session("b")]; });
+    await receipt.getByText(/^Reloaded · /u).waitFor();
+    assert.equal(new URL(page.url()).hash, path.slice(1), `${width}`);
+    await reply(page).waitFor();
+  }
+  await page.setViewportSize({ width: 390, height: 844 });
+  await open(page, "/#/preview/a");
+  await reply(page).waitFor();
+  change(() => { world.sessions = [session("a", { interaction: { version: 1, instanceId: "inst-a-3" } }), session("b")]; });
+  await page.waitForURL((url) => url.hash === "#/" || url.hash === "");
+});
+
+check("feedback: Stop says queued messages were not sent and moves them to the reply box once Pi let go of them, never sending", async (page) => {
+  const token = "11111111-1111-4111-8111-111111111111";
+  for (const width of [390, 820, 1440]) {
+    await page.setViewportSize({ width, height: 844 });
+    reset([session("a", { status: "running" })]);
+    world.busy.add("a");
+    await open(page, "/#/s/a");
+    await reply(page).fill("then update the docs");
+    await page.getByRole("button", { name: "Queue" }).click();
+    await page.locator(".turn.local", { hasText: "Queued" }).waitFor();
+    world.returned = { token, text: "typed in Pi\n\nthen update the docs", images: 1 };
+    await page.getByRole("button", { name: "Stop" }).click();
+    const receipt = page.locator(".dock .receipt");
+    await receipt.getByText(/Queued messages were not sent; they are in Pi's editor · 1 picture was dropped/u).waitFor();
+    await page.locator(".turn.local", { hasText: "Not sent · in Pi's editor" }).waitFor();
+    assert.equal(await reply(page).inputValue(), "");
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `no sideways scroll at ${width}`);
+    // Refused, as when Pi's editor changed: the box stays empty.
+    if (width === 390) {
+      world.fail = new Error("Pi's editor changed; the messages stay there");
+      await receipt.getByRole("button", { name: "Put in reply box" }).click();
+      await receipt.getByText("Rejected · Pi's editor changed; the messages stay there").waitFor();
+      assert.equal(await reply(page).inputValue(), "");
+      world.fail = undefined;
+      continue;
+    }
+    world.lost = true;
+    // A lost answer keeps the offer; the box fills only on a confirmed one, before the draft there.
+    world.fail = new Error(DELIVERY_UNCONFIRMED);
+    await receipt.getByRole("button", { name: "Put in reply box" }).click();
+    await receipt.getByText(/^Delivery unknown/u).waitFor();
+    assert.equal(await reply(page).inputValue(), "");
+    // The page reloads before it asks again: the same tab still can.
+    await page.reload();
+    await receipt.getByText(/left Pi's editor, but the answer was lost/u).waitFor();
+    // Refused before it reached Pi: the claim stays, so the text can still be fetched.
+    world.fail = new Error("Session interaction unavailable");
+    await receipt.getByRole("button", { name: "Put in reply box" }).click();
+    await receipt.getByText("Rejected · Session interaction unavailable").waitFor();
+    world.fail = undefined;
+    await reply(page).fill("my draft");
+    await receipt.getByRole("button", { name: "Put in reply box" }).click();
+    await assertSoon(async () => assert.equal(await reply(page).inputValue(), "typed in Pi\n\nthen update the docs\n\nmy draft"));
+    await receipt.getByText("In the reply box · Nothing was sent").waitFor();
+    assert.equal(await page.locator(".turn.local").count(), 0);
+    assert.deepEqual(sends(), ["send:a:followUp:then update the docs"]);
+  }
+});
+
+check("feedback: after Stop a reload and a second page offer the messages too, one of them gets the text, and a change in Pi ends the offer", async (page) => {
+  const token = "22222222-2222-4222-8222-222222222222";
+  const second = await (await browser.newContext({ viewport: { width: 1440, height: 900 } })).newPage();
+  try {
+    reset([session("a", { status: "running" })]);
+    world.busy.add("a");
+    await open(page, "/#/s/a");
+    await open(second, "/#/s/a");
+    await reply(second).fill("from the second page");
+    await second.getByRole("button", { name: "Queue" }).click();
+    await second.locator(".turn.local", { hasText: "Queued" }).waitFor();
+    await reply(page).waitFor();
+    world.returned = { token, text: "from the second page" };
+    await page.getByRole("button", { name: "Stop" }).click();
+    const key = (of) => of.locator(".dock").getByRole("button", { name: "Put in reply box" });
+    await key(page).waitFor();
+    // The other page no longer calls its reply queued.
+    await key(second).waitFor();
+    await second.locator(".turn.local", { hasText: "Delivery unknown" }).waitFor();
+    await page.reload();
+    await key(page).click();
+    await assertSoon(async () => assert.equal(await reply(page).inputValue(), "from the second page"));
+    await key(second).waitFor({ state: "detached" });
+    assert.equal(await second.locator(".turn.local", { hasText: "Not sent" }).count(), 0);
+    assert.equal(await reply(second).inputValue(), "");
+    await key(page).waitFor({ state: "detached" });
+    await page.reload();
+    assert.equal(await reply(page).inputValue(), "from the second page", "the draft outlives a reload");
+    assert.equal(await key(page).count(), 0);
+    assert.deepEqual(sends(), ["send:a:followUp:from the second page"]);
+    await reply(page).fill("");
+    // Sent or edited in Pi: the bridge stops offering them, and the page stops saying they were not sent.
+    world.taken = undefined;
+    world.returned = { token: "33333333-3333-4333-8333-333333333333", text: "one more" };
+    await reply(page).fill("one more");
+    await page.getByRole("button", { name: "Queue" }).click();
+    await page.locator(".turn.local", { hasText: "Queued" }).waitFor();
+    await page.getByRole("button", { name: "Stop" }).click();
+    await page.locator(".turn.local", { hasText: "Not sent" }).waitFor();
+    await key(page).waitFor();
+    world.offer = undefined;
+    await page.locator(".turn.local").waitFor({ state: "detached" });
+    await key(page).waitFor({ state: "detached" });
+    assert.equal(await page.locator(".dock .receipt", { hasText: "Pi's editor" }).count(), 0);
+  } finally { await second.context().close(); }
+});
+
+check("feedback: an update that lands while Back leaves a view for a conversation never breaks the page", async (page) => {
+  // Replays the page's last snapshot on demand, as one arriving at that moment.
+  await page.addInitScript(() => {
+    const Source = window.EventSource;
+    window.EventSource = class extends Source {
+      addEventListener(name, listener) {
+        super.addEventListener(name, name !== "snapshot" ? listener : (event) => { window.hubReplay = () => listener({ data: event.data }); listener(event); });
+      }
+    };
+  });
+  for (const [width, view] of [[390, "usage"], [1440, "usage"], [1440, "board"], [390, "preview/b"]]) {
+    await page.setViewportSize({ width, height: 844 });
+    reset([session("a", { status: "running" }), session("b", { status: "idle" })]);
+    say("a", "assistant", "Still here");
+    await open(page, "/#/s/a");
+    await page.getByText("Still here").waitFor();
+    await page.goto(`${base}/#/${view}`);
+    await page.locator(view === "preview/b" ? ".preview-band" : ".view-band").waitFor();
+    if (view === "preview/b") await reply(page).waitFor();
+    // The snapshot runs in the gap itself: the address has changed, its hashchange has not run.
+    world.detailHold = true;
+    await page.evaluate(() => { window.hubGap = []; addEventListener("popstate", () => { window.hubReplay(); window.hubGap.push(location.hash, document.querySelector("#app .detail").innerText); }, { once: true }); });
+    await page.goBack();
+    await assertSoon(async () => assert.deepEqual(await page.evaluate(() => window.hubGap), ["#/s/a", "Loading…"]));
+    // And again before the conversation's first read answers.
+    change(() => { world.sessions = [session("a", { status: "running", title: "Renamed" }), session("b")]; });
+    await page.locator(".chat-band").waitFor();
+    world.detailHold = false;
+    for (const release of world.detailHeld.splice(0)) release();
+    await page.getByText("Still here").waitFor();
+  }
+});
+
+check("feedback: at rest the preview shows your last prompt, with a finished answer or a question, unless the page already says it", async (page) => {
+  reset([session("a", { context: { version: 1, updatedAt: 1, progress: { goal: "Guest checkout", updatedAt: 1 } } })]);
+  world.prompts.set("a", "Now add the tests");
+  world.said.set("a", "Tests are in.");
+  await open(page, "/#/preview/a");
+  await page.locator(".preview-prompt", { hasText: "Now add the tests" }).waitFor();
+  // A question asked outside the request line, repeated by the prompt.
+  world.pending.set("a", [QUESTION]);
+  await page.locator(".preview-body .qform").waitFor();
+  await page.locator(".preview-prompt").waitFor();
+  world.prompts.set("a", "which layout");
+  await assertSoon(async () => assert.equal(await page.locator(".preview-prompt").count(), 0));
 });
 
 check("Compact shows in the summary while Pi is idle, Reload is in the palette, and both send their commands", async (page) => {

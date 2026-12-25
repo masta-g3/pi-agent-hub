@@ -103,7 +103,7 @@ async function bridge(overrides: Partial<InteractionAdapter> = {}) {
     managedId: "managed", piSessionId: "pi", env,
     events: { on(name, fn) { bus.on(name, fn); return () => { bus.off(name, fn); }; }, emit(name, data) { bus.emit(name, data); } },
     getPiSessionId: () => "pi", getBranch: () => [], isIdle: () => idle, hasPendingMessages: () => false,
-    getEditorText: () => "", uiPromptOpen: () => false, getCommands: () => [{ name: "look", source: "extension" }],
+    getEditorText: () => "", setEditorText() {}, compacting: () => false, uiPromptOpen: () => false, getCommands: () => [{ name: "look", source: "extension" }],
     sendUserMessage(content, options) { sent.push({ content, options }); },
     abort() {}, compact() {}, reload() {}, listModels: () => ({ current: model, models: [] }), async setModel() { return true; }, setThinkingLevel() {},
     ...overrides,
