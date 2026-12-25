@@ -668,6 +668,8 @@ export class SessionsView implements Component {
       selectedMessageExpanded: selected?.id === this.messageExpandedSessionId,
       selectedPrompt: sameInteractionTarget(this.interaction.target, selected && this.actions.interactionTarget?.(selected)) ? this.interaction.state?.lastPrompt : undefined,
       selectedMessage: this.cardAnswer(selected) ?? (sameInteractionTarget(this.interaction.target, this.readTarget(selected)) ? this.interaction.state?.lastMessage : undefined),
+      // A saved answer is finished text.
+      selectedWriting: !this.cardAnswer(selected) && this.interaction.state?.writing,
       height: fleetHeight,
       listScrollTop: this.listScrollTop,
       cardScrollOffset: this.cardScrollOffset,

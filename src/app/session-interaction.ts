@@ -10,12 +10,12 @@ export function interactionTarget(session: RuntimeSession): InteractionTarget | 
 }
 const envelope = (target: InteractionTarget) => ({ ...target, version: 1 as const, id: randomUUID() });
 export async function loadSessionInteractionState(target: InteractionTarget): Promise<SessionInteractionState> {
-  return await requestSessionInteraction({ ...envelope(target), kind: "state" }) as SessionInteractionState;
+  return await requestSessionInteraction({ ...envelope(target), kind: "state", live: true }) as SessionInteractionState;
 }
 /** With `since`, the answer may be unchanged instead of a page; without it, it is always a page. */
-export async function loadSessionConversation(target: InteractionTarget, options?: { before?: string; branchId?: string; limit?: number; tools?: true }): Promise<ConversationPage>;
-export async function loadSessionConversation(target: InteractionTarget, options?: { before?: string; branchId?: string; limit?: number; since?: string; tools?: true }): Promise<ConversationRead>;
-export async function loadSessionConversation(target: InteractionTarget, options: { before?: string; branchId?: string; limit?: number; since?: string; tools?: true } = {}): Promise<ConversationRead> {
+export async function loadSessionConversation(target: InteractionTarget, options?: { before?: string; branchId?: string; limit?: number; tools?: true; live?: true }): Promise<ConversationPage>;
+export async function loadSessionConversation(target: InteractionTarget, options?: { before?: string; branchId?: string; limit?: number; since?: string; tools?: true; live?: true }): Promise<ConversationRead>;
+export async function loadSessionConversation(target: InteractionTarget, options: { before?: string; branchId?: string; limit?: number; since?: string; tools?: true; live?: true } = {}): Promise<ConversationRead> {
   return await requestSessionInteraction({ ...envelope(target), kind: "read", ...options }) as ConversationRead;
 }
 /** One picture of a message the page shows. */

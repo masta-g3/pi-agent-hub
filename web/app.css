@@ -632,6 +632,10 @@ span.picture.lost { display: inline-flex; align-items: center; height: var(--tap
 .fork-mark { margin: calc(-1 * var(--s1)) 0 calc(-1 * var(--s2)); font-size: var(--t-xs); }
 .turn.local.sending .turn-body { opacity: 0.6; }
 .turn.local.unknown .turn-state { color: var(--error); }
+/* The message being written, as the running turn's newest note: at the answer's size, since it may be the answer. */
+.turn.interim.live-text .turn-body { color: var(--ink); font-size: var(--t-prose); }
+/* It takes no room, so it never breaks a line and nothing moves when it goes. */
+.writing { display: inline-block; width: 0.5ch; height: 1em; margin-right: -0.5ch; vertical-align: -0.12em; background: var(--muted); opacity: 0.6; }
 /* Text, but a step under the answer that ends the turn: smaller, and never in the ink tone. */
 .turn.interim .turn-body { color: var(--text); font-size: var(--t-md); }
 .attach { min-width: 0; }

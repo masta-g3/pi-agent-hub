@@ -37,7 +37,15 @@ export interface ConversationItem {
   pictures?: PictureRef[];
   /** Pictures of that message past `IMAGE_COUNT_MAX`, only counted. */
   morePictures?: number;
+  /** Only for a reader that asked for live text: the agent message's own time, which names the same message in `LiveText`. */
+  started?: number;
 }
+
+/**
+ * The text so far of the message the agent is writing, until the branch holds it. `at` is that message's own time: Pi
+ * names an entry only when it records it. Never the agent's thoughts or a tool call.
+ */
+export interface LiveText { at: number; text: string; truncated?: true }
 
 /** An answered or cancelled questionnaire, with what was chosen, typed and noted per question. */
 export interface Exchange { questions: ExchangeQuestion[]; note?: string; cancelled?: true }
@@ -104,6 +112,8 @@ export interface ConversationPage {
   revision: string;
   items: ConversationItem[];
   before?: string;
+  /** Only on a newest-page read that asked for it. */
+  live?: LiveText;
 }
 
 /**
@@ -114,6 +124,7 @@ export interface ConversationUnchanged {
   branchId: string;
   revision: string;
   unchanged: true;
+  live?: LiveText;
 }
 
 export type ConversationRead = ConversationPage | ConversationUnchanged;
@@ -121,7 +132,7 @@ export type ConversationRead = ConversationPage | ConversationUnchanged;
 /** The token a reader sends as `since` for the newest page it accepted. */
 export const conversationToken = (page: { branchId: string; revision: string }) => `${page.branchId}:${page.revision}`;
 
-const ITEM_BYTES = 64 * 1024;
+export const ITEM_BYTES = 64 * 1024;
 const PAGE_BYTES = 240 * 1024;
 const SHORTENED = "\n\nContent shortened — Open in Pi";
 
@@ -308,9 +319,28 @@ export function lastAssistantText(branch: readonly unknown[], maxChars: number):
     const content = entry.message.content;
     const body = conversationText(typeof content === "string" ? content : Array.isArray(content) ? textOf(content) : "").trim();
     if (!body) continue;
-    const chars = [...body];
-    return chars.length <= maxChars ? body : `${chars.slice(0, maxChars).join("")}…`;
+    return cutText(body, maxChars);
   }
+}
+/** The start of a text for the state read, with an ellipsis for the rest. */
+export function cutText(text: string, maxChars: number): string {
+  const chars = [...text];
+  return chars.length <= maxChars ? text : `${chars.slice(0, maxChars).join("")}…`;
+}
+
+/**
+ * What the agent has written of a message the branch does not hold yet, or undefined once Pi recorded it and for one that
+ * only thinks. A message with text on both sides of a tool call becomes several items: this is the newest one's text,
+ * or with `whole` all of it, as the state read shows a message.
+ */
+export function liveText(branch: readonly unknown[], message: unknown, whole = false): LiveText | undefined {
+  if (!isObject(message) || message.role !== "assistant" || typeof message.timestamp !== "number" || !Array.isArray(message.content)) return;
+  const at = message.timestamp;
+  const said = whole ? [textOf(message.content)] : messageParts(message.content).map((part) => part.text);
+  const text = said.map(conversationText).filter((part) => part.trim()).at(-1);
+  if (!text || branch.some((entry) => isObject(entry) && entry.type === "message" && isObject(entry.message)
+    && entry.message.role === "assistant" && entry.message.timestamp === at)) return;
+  return { at, text };
 }
 
 /**
@@ -469,7 +499,7 @@ export function toolDetail(branch: readonly unknown[], call: string): ToolDetail
  */
 export function readConversation(
   branch: readonly unknown[],
-  options: { branchId: string; before?: string; limit?: number; tools?: boolean; forks?: boolean; cwd?: string; toolMs?: (toolCallId: string) => number | undefined },
+  options: { branchId: string; before?: string; limit?: number; tools?: boolean; live?: boolean; forks?: boolean; cwd?: string; toolMs?: (toolCallId: string) => number | undefined },
 ): ConversationPage {
   const items: ConversationItem[] = [];
   const pending = new Map<string, Question[]>();
@@ -531,12 +561,13 @@ export function readConversation(
         const id = entry.id;
         // A reply that only hands off or asks is the turn's answer, not a note on the way to work.
         const working = content.some(isWorkCall);
+        const started = options.live && typeof message.timestamp === "number" ? { started: message.timestamp } : {};
         const alone = content.filter((block) => isObject(block) && block.type === "toolCall").length === 1;
         let texts = 0;
         messageParts(content).forEach((part, index) => {
           const said = part.text.trim() ? item(texts ? `${id}:t${texts}` : id, "assistant", part.text, at) : undefined;
           if (said) texts += 1;
-          push(said && working ? { ...said, interim: true } : said);
+          push(said && { ...said, ...(working ? { interim: true as const } : {}), ...started });
           pushTools(id, `${id}:w${index}`, part.calls, at, alone);
         });
       } else {

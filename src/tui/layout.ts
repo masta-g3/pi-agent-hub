@@ -2686,7 +2686,7 @@ function detailFieldSections(session: RenderSession, width: number, styles: Layo
   const now = options.replying || !current ? [] : [actionRow(current, options.now, valueWidth, styles, styles.text)];
   // A running agent between tool calls is thinking; the card says so instead of looking idle.
   const thinking = !options.replying && !runCard && !now.length && session.displayStatus === "running" && session.kind !== "subagent";
-  if (thinking) now.push(styles.text(`${isCompacting(session.activity) ? "Compacting" : "Thinking"}${glyphs.ellipsis}`));
+  if (thinking) now.push(styles.text(`${isCompacting(session.activity) ? "Compacting" : session.writing ? "Writing" : "Thinking"}${glyphs.ellipsis}`));
   if (now.length) lines.push(...fieldLines("NOW", styles.live, now, [2]));
   if (helperLast) lines.push(...helperLines(session, proseWidth, styles));
   // The newest finished calls, muted and aged, never in the live tone. A request or a run keeps them in Details, as the web does.
@@ -2724,6 +2724,12 @@ function detailFieldSections(session: RenderSession, width: number, styles: Layo
       : said.findIndex((line) => stripAnsi(line).trim() && ++textLines > cap);
     const shown = cut < 0 ? said : said.slice(0, cut);
     while (shown.length && !stripAnsi(shown.at(-1)!).trim()) shown.pop();
+    // Still being written: a quiet cursor after the last word, where the row has a cell for it.
+    if (session.writing && shown.length && shown.length === said.length) {
+      // Markdown pads its lines to the full width.
+      const end = shown.at(-1)!.replace(/ +((?:\x1b\[[\d;]*m)*)$/u, "$1");
+      if (displayWidth(end) < valueWidth) shown[shown.length - 1] = `${end}${styles.muted(glyphs.cursor)}`;
+    }
     // The panel owns the keys while it is open, so the fold names no key there.
     if (shown.length < said.length) shown.push(styles.muted(`${glyphs.ellipsis} ${said.length - shown.length} more lines${options.replying ? "" : ` ${glyphs.pendingStep} ${helper ? "c Read all" : "C Full message"}`}`));
     else if (session.messageExpanded) shown.push(styles.muted(`C Fold ${glyphs.pendingStep} c Conversation`));

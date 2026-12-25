@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import piAgentHubExtension from "../src/extension/index.js";
@@ -12,6 +12,7 @@ import { publishThemeCommand } from "../src/core/theme-command.js";
 import { nameCommandPath, publishNameCommand } from "../src/core/name-command.js";
 import { writeJsonAtomic } from "../src/core/atomic-json.js";
 import type { Heartbeat } from "../src/core/types.js";
+import type { InteractionAdapter } from "../src/extension/session-interaction.js";
 import { ORCHESTRATION_EPIC_ENTRY, ORCHESTRATION_PLANNING_ENTRY, ORCHESTRATION_RUN_ENTRY, ORCHESTRATION_TICKET_ENTRY } from "./fixtures/orchestration.js";
 import { overrideEnv } from "./helpers.js";
 
@@ -64,14 +65,14 @@ test("piAgentHubExtension registers handlers once per active process", async () 
   piAgentHubExtension(pi as unknown as Parameters<typeof piAgentHubExtension>[0]);
   piAgentHubExtension(pi as unknown as Parameters<typeof piAgentHubExtension>[0]);
 
-  assert.deepEqual(events, ["before_agent_start", "session_start", "session_tree", "model_select", "thinking_level_select", "session_info_changed", "agent_start", "tool_execution_start", "tool_execution_end", "agent_end", "agent_settled", "session_before_compact", "session_compact", "session_compact_failed", "ui_prompt_start", "ui_prompt_end", "session_shutdown"]);
+  assert.deepEqual(events, ["before_agent_start", "session_start", "message_start", "message_update", "message_end", "session_tree", "model_select", "thinking_level_select", "session_info_changed", "agent_start", "tool_execution_start", "tool_execution_end", "agent_end", "agent_settled", "session_before_compact", "session_compact", "session_compact_failed", "ui_prompt_start", "ui_prompt_end", "session_shutdown"]);
 
   await handlers.get("session_shutdown")?.({}, { cwd: "/repo" });
   piAgentHubExtension(pi as unknown as Parameters<typeof piAgentHubExtension>[0]);
 
   assert.deepEqual(events, [
-    "before_agent_start", "session_start", "session_tree", "model_select", "thinking_level_select", "session_info_changed", "agent_start", "tool_execution_start", "tool_execution_end", "agent_end", "agent_settled", "session_before_compact", "session_compact", "session_compact_failed", "ui_prompt_start", "ui_prompt_end", "session_shutdown",
-    "before_agent_start", "session_start", "session_tree", "model_select", "thinking_level_select", "session_info_changed", "agent_start", "tool_execution_start", "tool_execution_end", "agent_end", "agent_settled", "session_before_compact", "session_compact", "session_compact_failed", "ui_prompt_start", "ui_prompt_end", "session_shutdown",
+    "before_agent_start", "session_start", "message_start", "message_update", "message_end", "session_tree", "model_select", "thinking_level_select", "session_info_changed", "agent_start", "tool_execution_start", "tool_execution_end", "agent_end", "agent_settled", "session_before_compact", "session_compact", "session_compact_failed", "ui_prompt_start", "ui_prompt_end", "session_shutdown",
+    "before_agent_start", "session_start", "message_start", "message_update", "message_end", "session_tree", "model_select", "thinking_level_select", "session_info_changed", "agent_start", "tool_execution_start", "tool_execution_end", "agent_end", "agent_settled", "session_before_compact", "session_compact", "session_compact_failed", "ui_prompt_start", "ui_prompt_end", "session_shutdown",
   ]);
   delete (globalThis as Record<symbol, unknown>)[EXTENSION_KEY];
 });
@@ -506,8 +507,13 @@ test("Hub's own Compact reports the size before and after; an automatic one the 
     tokens = 21_000;
     await emit("model_select");
     assert.deepEqual((await read()).contextUsage, { tokens: 21_000, window: 200_000 });
-    // Another extension starts a run while a manual one goes on: Pi still refuses messages, and the end still counts.
+    // A manual one right after Pi's own: the end of the first does not let go of the second.
+    await emit("session_before_compact", { reason: "threshold", willRetry: false });
+    await emit("session_compact", { reason: "threshold", willRetry: false, compactionEntry: { tokensBefore: 60_000 } });
     await emit("session_before_compact", { reason: "manual", willRetry: false });
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    assert.equal(adapter.compacting(), true, "still held once the first one's timer has run");
+    // Another extension starts a run while a manual one goes on: Pi still refuses messages, and the end still counts.
     await emit("before_agent_start", { systemPrompt: "" });
     await emit("agent_start");
     assert.equal(adapter.compacting(), true);
@@ -521,8 +527,9 @@ test("Hub's own Compact reports the size before and after; an automatic one the 
     // One the user typed in the terminal holds sends too.
     await emit("session_before_compact", { reason: "manual", willRetry: false });
     assert.equal(adapter.compacting(), true);
-    await emit("session_shutdown");
   } finally {
+    // Also after a failure: its timers would keep the test process alive.
+    await emit("session_shutdown");
     restore();
     delete (globalThis as Record<symbol, unknown>)[EXTENSION_KEY];
     await rm(root, { recursive: true, force: true });
@@ -1399,4 +1406,35 @@ test("malformed context data is omitted and the heartbeat still publishes", asyn
   }] });
   assert.equal(heartbeat.context, undefined);
   assert.equal(heartbeat.workflow?.ticketId, "workflow-board-001");
+});
+
+test("the message being written is kept only in memory, from its first piece to the end of the run", async () => {
+  let adapter: InteractionAdapter | undefined;
+  const { root, handlers, close } = await extensionHarness("live-text", "live-text-");
+  const ctx = { cwd: root, hasUI: false, isIdle: () => false, hasPendingMessages: () => false, ui: { getEditorText: () => "" }, sessionManager: { getBranch: () => [], getSessionId: () => "pi" } };
+  const pi = { on(name: string, handler: (event: unknown, ctx: unknown) => Promise<void>) { handlers.set(name, handler); }, registerTool() {}, events: { on: () => () => {}, emit() {} } };
+  try {
+    piAgentHubExtension(pi as unknown as Parameters<typeof piAgentHubExtension>[0], { registerMcp: async () => async () => {},
+      startInteraction: async (given) => { adapter = given; return { target: { managedId: "live-text", piSessionId: "pi", instanceId: "i" }, branchChanged() {}, lifecycleChanged() {}, async close() {} }; } });
+    await handlers.get("session_start")!({}, ctx);
+    const send = (name: string, message: unknown = undefined) => handlers.get(name)!({ message }, ctx);
+    assert.equal(adapter!.writing!(), undefined);
+    const partial = { role: "assistant", content: [{ type: "text", text: "UNSAVED words" }] };
+    await send("message_start", { role: "user", content: "hi" });
+    assert.equal(adapter!.writing!(), undefined);
+    await send("message_update", partial);
+    assert.equal(adapter!.writing!(), partial, "a reference, never a copy");
+    const final = { ...partial };
+    await send("message_end", final);
+    assert.equal(adapter!.writing!(), final, "it stays until the branch holds it");
+    await send("message_start", { role: "toolResult", content: [] });
+    assert.equal(adapter!.writing!(), final);
+    await handlers.get("session_info_changed")!({}, ctx);
+    for (const file of await readdir(root, { recursive: true, withFileTypes: true })) if (file.isFile()) assert.equal((await readFile(join(file.parentPath, file.name), "utf8")).includes("UNSAVED"), false, file.name);
+    for (const end of ["agent_end", "session_tree", "session_shutdown"]) {
+      await send("message_update", partial);
+      await send(end);
+      assert.equal(adapter!.writing!(), undefined, end);
+    }
+  } finally { await handlers.get("session_shutdown")?.({}, ctx); close(); }
 });
