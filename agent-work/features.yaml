@@ -3615,3 +3615,4 @@
   depends_on:
   - feedback-001
   - feedback-002
+  plan_file: agent-work/plans/feedback-007.md
