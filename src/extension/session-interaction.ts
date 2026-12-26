@@ -9,6 +9,8 @@ import { isErrno, isObject } from "../core/atomic-json.js";
 import { effectiveDashboardShortcuts } from "../core/config.js";
 import { supportsHistoricalFork, forkPublisher, type ForkSdk, type Source } from "./historical-fork.js";
 import { conversationPicture, conversationText, conversationToken, cutText, firstTask, ITEM_BYTES, lastAssistantText, liveText, lastPrompt, questionCallArguments, readConversation, toolDetail, type ConversationRead } from "../core/conversation.js";
+import { conversationNotice } from "../core/turn.js";
+import type { TurnEnd } from "../core/types.js";
 import { captionError, HELD_IDLE, LAST_MESSAGE_CHARS, RETURNED_BYTES_MAX, RETURNED_CHANGED, RETURNED_MOVED, RETURNED_UNKNOWN, SKILL_DESCRIPTION_CHARS, SKILL_LIST_MAX, SKILL_NAME, OPTION_PREVIEW_BYTE_CAP, INTERACTION_BYTE_CAP, INTERACTION_TIMEOUT_MS, DELIVERY_UNCONFIRMED, IMAGE_FRAME_CAP, IMAGE_FRAME_PREFIX, IMAGES_UNAVAILABLE, interactionSocketPath, probeSocket, isWriteRequest, parseInteractionRequest, parsePendingQuestions, responseCap, sameInteractionTarget, sessionModels, thinkingLevels, type ForkDelivery, type InteractionRequest, type InteractionResponse, type InteractionResult, type InteractionTarget, type MessageDelivery, type ReplyImage, type PendingQuestion, type PiModelInfo, type SessionInteractionState, type SessionSkill, type ReturnedOffer, type StopResult, type ThinkingLevelName } from "../core/session-interaction.js";
 
 function boundedPreview(source: string, bytes: number): string | undefined {
@@ -42,6 +44,8 @@ export interface InteractionAdapter {
   eventAt?(): number | undefined;
   /** The running tool call's whole text, bounded, and its start as the heartbeat gives it; a parent's bridge only. */
   runningCall?(): { at: number; text: string } | undefined;
+  /** How the last turn ended when it did not finish; a parent's bridge only. */
+  turnEnd?(): TurnEnd | undefined;
   forkVersion?: string;
   forkManager?: Source;
   forkSdk?: ForkSdk;
@@ -125,6 +129,9 @@ const TAKEN_KEPT = 8;
 /** What a read-only (subagent) bridge answers; every other kind, including the model list, is refused. */
 const READ_ONLY_KINDS = new Set<InteractionRequest["kind"]>(["state", "read", "tool", "identify"]);
 
+/** Another live Pi still answers for this session. */
+export const ENDPOINT_OCCUPIED = "Interaction endpoint occupied";
+
 export async function startSessionInteraction(adapter: InteractionAdapter) {
   const target: InteractionTarget = { managedId: adapter.managedId, piSessionId: adapter.piSessionId, instanceId: randomUUID() };
   const path = interactionSocketPath(target.managedId, adapter.env);
@@ -133,7 +140,7 @@ export async function startSessionInteraction(adapter: InteractionAdapter) {
   try {
     const old = await lstat(path);
     if (!old.isSocket()) throw new Error("Interaction endpoint occupied by a non-socket");
-    if (await probeSocket(path) !== "refused") throw new Error("Interaction endpoint occupied");
+    if (await probeSocket(path) !== "refused") throw new Error(ENDPOINT_OCCUPIED);
     const current = await lstat(path);
     if (current.ino !== old.ino || current.dev !== old.dev) throw new Error("Interaction endpoint changed");
     await unlink(path);
@@ -275,7 +282,7 @@ export async function startSessionInteraction(adapter: InteractionAdapter) {
       if (request.branchId !== undefined && request.branchId !== branchId) throw new Error("Conversation branch changed");
       const branch = [...adapter.getBranch()];
       checkRequest();
-      const page = readConversation(branch, { forks, branchId: generation, before: request.before, limit: request.limit, ...(request.tools ? { tools: true, cwd: adapter.cwd, toolMs: adapter.toolMs } : {}), ...(request.live ? { live: true } : {}) });
+      const page = readConversation(branch, { forks, notice: adapter.readOnly ? undefined : conversationNotice(adapter.turnEnd?.()), branchId: generation, before: request.before, limit: request.limit, ...(request.tools ? { tools: true, cwd: adapter.cwd, toolMs: adapter.toolMs } : {}), ...(request.live ? { live: true } : {}) });
       // The reader already holds this newest page: answer without the items, so nothing large is serialised.
       const result: ConversationRead = request.since === conversationToken(page) ? { branchId: page.branchId, revision: page.revision, unchanged: true } : page;
       const live = request.live && request.before === undefined ? liveText(branch, adapter.writing?.()) : undefined;

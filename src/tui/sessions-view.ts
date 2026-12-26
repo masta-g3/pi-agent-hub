@@ -5,6 +5,7 @@ import { glyphs, plainMarks } from "./glyphs.js";
 import { sessionUndo, type RegistryChange, type SessionUndo, type UndoKind } from "../core/session-undo.js";
 import { createUsageView, handleUsageInput, renderUsageView } from "./usage-view.js";
 import { mergeUsageSnapshots } from "../core/usage.js";
+import { failedTurn } from "../core/turn.js";
 import { ConversationReader, inGlyphs, type LiveNow, renderConversationPane, SelectedInteractionObserver } from "./conversation.js";
 import { BRANCH_GONE, conversationToken } from "../core/conversation.js";
 import { callWords, SHELL_COMMAND } from "../core/tool-action.js";
@@ -872,7 +873,7 @@ export class SessionsView implements Component {
     const reader = this.conversationReader;
     const question = this.inlineQuestion;
     return [this.interaction.target, JSON.stringify(this.interaction.state), this.interaction.error,
-      reader.items, reader.branchId, reader.before, reader.newMessages, reader.following,
+      reader.items, reader.notice, reader.branchId, reader.before, reader.newMessages, reader.following,
       question, question?.available, this.cardPanel, this.message, this.helper?.answer, this.helper?.read];
   }
 
@@ -2042,7 +2043,8 @@ export class SessionsView implements Component {
   private followRequest(draft: ReplyDraft, session: RuntimeSession): boolean {
     // Without the live state the workflow chips are unknown, and nothing can be sent.
     if (draft.submitting || !this.interaction.state) return false;
-    const attention = visibleAttention(session);
+    // After a failed turn the reply is about the failure, not the older request.
+    const attention = failedTurn(session) ? undefined : visibleAttention(session);
     // With workflow chips the next step is the reply; the suggested one stays visible above the editor.
     const chips = Boolean(workflowSkillSteps(session.workflow, this.replySkills(draft)));
     const request = JSON.stringify([attention?.requestId, attention?.text, attention?.reply]);

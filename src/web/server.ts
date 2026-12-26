@@ -1,3 +1,4 @@
+import type { ConversationNotice } from "../core/turn.js";
 import type { StallMinutes } from "../core/run-view.js";
 import { createHash, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
@@ -197,6 +198,7 @@ function conversationPage(page: ConversationRead, own = false) {
     revision: page.revision,
     ...live,
     ...(page.before === undefined ? {} : { before: page.before }),
+    ...(page.notice ? { notice: noticeFields(page.notice) } : {}),
     items: page.items.map(({ id, role, text, truncated, toolCallId, at, interim, tools, moreTools, forkToken, exchange, pictures, morePictures = 0, started, until }) => ({
       id, role, text, ...(truncated ? { truncated } : {}), ...(interim ? { interim } : {}), ...(toolCallId === undefined ? {} : { toolCallId }), ...(at === undefined ? {} : { at }), ...(started === undefined ? {} : { started }), ...(until === undefined ? {} : { until }), ...(own && forkToken ? { forkToken } : {}),
       ...(exchange ? { exchange: exchangeFields(exchange) } : {}),
@@ -208,6 +210,8 @@ function conversationPage(page: ConversationRead, own = false) {
     })),
   };
 }
+
+const noticeFields = ({ kind, title, text, toolCallId }: ConversationNotice): ConversationNotice => ({ kind, title, ...(text ? { text } : {}), ...(toolCallId ? { toolCallId } : {}) });
 
 function exchangeFields({ questions, note, cancelled }: Exchange): Exchange {
   return {

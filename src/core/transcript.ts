@@ -2,6 +2,7 @@
 // It merges pages from `readConversation()` and nothing else. The phone loads the compiled file as is,
 // so this module must import only types and use no Node API.
 import type { ConversationItem, ConversationPage, ToolDetail, ToolLine, ToolSection } from "./conversation.js";
+import type { ConversationNotice } from "./turn.js";
 
 export interface Transcript {
   branchId?: string;
@@ -13,6 +14,8 @@ export interface Transcript {
   /** Cursor for the next older page; absent at the start of the conversation. */
   before?: string;
   items: ConversationItem[];
+  /** What closes the newest page, when the transcript holds it; see `ConversationPage`. */
+  notice?: ConversationNotice;
   /** The reader is at the end, so new content is shown as it arrives. */
   following: boolean;
   /** Content arrived while the reader was not at the end. */
@@ -20,7 +23,7 @@ export interface Transcript {
 }
 
 export function newTranscript(): Transcript {
-  return { branchId: undefined, revision: undefined, before: undefined, items: [], following: true, newMessages: false };
+  return { branchId: undefined, revision: undefined, before: undefined, items: [], notice: undefined, following: true, newMessages: false };
 }
 
 export function clearTranscript(transcript: Transcript): void {
@@ -53,7 +56,7 @@ export function acceptPage(transcript: Transcript, page: ConversationPage, older
   if (!older && transcript.items.length && added.length && added.length === page.items.length) {
     // More than a page arrived since the last poll. A gap is never spliced into the transcript:
     // a reader keeps their place, and a follower restarts at the newest page.
-    if (!transcript.following) { transcript.newMessages = true; transcript.revision = undefined; return []; }
+    if (!transcript.following) { transcript.newMessages = true; transcript.revision = undefined; transcript.notice = undefined; return []; }
     clearTranscript(transcript);
     added = page.items;
   }
@@ -73,6 +76,7 @@ export function acceptPage(transcript: Transcript, page: ConversationPage, older
   transcript.branchId = page.branchId;
   if (older) return [];
   transcript.revision = page.revision;
+  transcript.notice = page.notice;
   if (added.length && !transcript.following) transcript.newMessages = true;
   return added;
 }

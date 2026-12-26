@@ -1,3 +1,4 @@
+import { validNotice } from "./turn.js";
 import { createConnection } from "node:net";
 import { isAbsolute, join } from "node:path";
 import { isObject, nonnegativeFinite } from "./atomic-json.js";
@@ -425,7 +426,7 @@ function validResult(request: InteractionRequest, value: unknown): value is Inte
       && (value.returned.images === undefined || Number.isInteger(value.returned.images) && Number(value.returned.images) > 0))
     && (value.skills === undefined || Array.isArray(value.skills) && value.skills.length <= SKILL_LIST_MAX && value.skills.every(isSessionSkill));
   if (kind === "read") return isLiveText(request, value.live) && typeof value.branchId === "string" && typeof value.revision === "string"
-    && (value.before === undefined || typeof value.before === "string") && Array.isArray(value.items) && value.items.length <= 20
+    && (value.before === undefined || typeof value.before === "string") && (value.notice === undefined || request.before === undefined && validNotice(value.notice)) && Array.isArray(value.items) && value.items.length <= 20
     && value.items.every((item) => isObject(item) && typeof item.id === "string" && typeof item.text === "string"
       && (CONVERSATION_ROLES as readonly unknown[]).includes(item.role) && (item.truncated === undefined || typeof item.truncated === "boolean")
       && (item.toolCallId === undefined || typeof item.toolCallId === "string") && (item.interim === undefined || item.interim === true)
