@@ -13,6 +13,8 @@ Goal: Hub tells the truth about failed and cut-off turns, and replying takes les
 | feedback-005 | Running calls show their elapsed time | feedback-001 |
 | feedback-006 | The overview reads in time order, with ages | feedback-001, feedback-002 |
 | feedback-007 | Web questions and answers get a careful redesign; the user approves a mockup before it is built | feedback-001, feedback-002 |
+| feedback-008 | Hub blocks an agent command that would close the live tmux server. Installed ahead of the rest, with the queued-message change, as the user approved | |
+| feedback-009 | `d` removes one finished subagent, or all from the fold line; undo; nothing on disk is deleted; web has Remove and Remove all with Undo; the two surfaces keep separate lists | feedback-001 |
 
 Already done: queued messages expand in the web preview (`4095650`). The `/session-name-refresh` button was an entry in the user's own `config.json`; it was removed there, with no code change.
 
@@ -33,6 +35,7 @@ The parent answers from the plans and makes reversible choices. No changed crite
 
 ## Working rules
 
+- `$TMUX` beats `TMUX_TMPDIR`: a plain `tmux kill-server` from an agent's shell closes every live session (it did on 2026-12-26 at 10:40, 13:27 and 13:44). Use `env -u TMUX -u TMUX_PANE tmux -S <own socket>`.
 - Run a build, `npm test`, `npm run package:check` and the web checks one at a time in a worktree; each build empties `dist`.
 - `web/app.js`, `scripts/web-check.mjs`, `docs/WEB.md` and `CHANGELOG.md` are shared by every ticket: keep edits local and merge the integration tip before reporting a commit.
 

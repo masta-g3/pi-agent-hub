@@ -3615,3 +3615,21 @@
   depends_on:
   - feedback-001
   - feedback-002
+- id: feedback-008
+  status: pending
+  title: Session guard
+  subtitle: Keep agents from closing every session
+  description: User keeps every session when an agent runs a tmux command that would
+    shut down the live tmux server.
+  priority: 1
+  created_at: '2026-12-26'
+- id: feedback-009
+  status: pending
+  title: Remove finished subagents
+  subtitle: Clear finished subagents from the list
+  description: User can remove one finished subagent or all of them from the list,
+    with undo and without deleting saved files.
+  priority: 3
+  created_at: '2026-12-26'
+  depends_on:
+  - feedback-001
