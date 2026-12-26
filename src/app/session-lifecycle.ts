@@ -35,13 +35,12 @@ export interface SessionInput {
 
 export interface ForkInput {
   group?: string;
-  compact?: boolean;
   /** The conversation the caller displayed; the fork refuses without effect when the source row no longer carries it. */
   expected?: ExpectedSession;
   /** Called once, right after the fork's tmux session exists and before its status bar and any compaction wait. */
   started?: (record: ManagedSession) => void;
-  /** With it, a compact fork returns once launched and this receives the wait, already running: the caller must handle its failure. */
-  compacting?: (finished: Promise<void>) => void;
+  /** Makes it a compact fork: called once it is launched with the wait for its compaction, whose failure the caller must handle. */
+  compact?: (finished: Promise<void>) => void;
 }
 
 /** The parent a caller acted on: checked against the latest row as the last step before any tmux or filesystem effect. */
@@ -498,14 +497,47 @@ async function forkManagedSessionImpl(sourceId: string, input: ForkInput = {}): 
   // The fork exists from here: a later failure (status bar, compaction) keeps it.
   input.started?.(record);
   await configureSessionChrome(record);
-  if (compactAttemptId) {
-    const finished = waitForForkCompaction(record.id, compactAttemptId);
-    if (input.compacting) input.compacting(finished);
-    else await finished;
-  }
+  if (compactAttemptId) input.compact?.(waitForForkCompaction(record.id, compactAttemptId));
   return record;
 }
 
+export interface StartedFork {
+  id: string;
+  title: string;
+  /** Never rejects. `note`: the fork stands, but a later step did not finish. `error`: it was deleted meanwhile. */
+  finished: Promise<{ note?: string; error?: string }>;
+}
+
+/**
+ * Forks for a dashboard: only the launch holds its action `queue`, because a model writes a compact fork's summary.
+ * Rejects only when no fork exists; once its tmux session does, `finished` says how the rest went.
+ */
+export async function startFork(queue: <T>(action: () => Promise<T>) => Promise<T>, compact: boolean | undefined, fork: (hooks: Pick<ForkInput, "started" | "compact">) => Promise<ManagedSession>): Promise<StartedFork> {
+  const unfinished = (step: string, error: unknown) => ({ note: `Forked; ${step} did not finish: ${errorMessage(error).replace(/^fork managed session \S+: /u, "")}` });
+  return queue(async () => {
+    let created: ManagedSession | undefined;
+    let finished: StartedFork["finished"] = Promise.resolve({});
+    try {
+      created = await fork({
+        started: (record) => { created = record; },
+        ...(compact ? { compact: (compaction) => {
+          finished = compaction.then(() => ({}), async (error: unknown) => {
+            // Only a registry that was read can say the fork is gone; otherwise it is reported as made.
+            const registry = await loadRegistry().catch(() => undefined);
+            return registry && !registry.sessions.some((session) => session.id === created?.id)
+              ? { error: "The fork was deleted before its compaction finished" } : unfinished("compaction", error);
+          });
+        } } : {}),
+      });
+    } catch (error) {
+      if (!created) throw error;
+      finished = Promise.resolve(unfinished("status bar setup", error));
+    }
+    return { id: created.id, title: created.title, finished };
+  });
+}
+
+/** Never holds up the exit of a process that has nothing else to do. */
 async function waitForForkCompaction(sessionId: string, attemptId: string): Promise<void> {
   const deadline = Date.now() + FORK_COMPACT_TIMEOUT_MS;
   let phase: string | undefined;
@@ -517,7 +549,7 @@ async function waitForForkCompaction(sessionId: string, attemptId: string): Prom
       if (operation.phase === "error") throw new Error(heartbeat?.message ?? `fork compaction failed for ${sessionId}`);
       if (operation.phase === "complete") return;
     }
-    await new Promise((resolve) => setTimeout(resolve, FORK_COMPACT_POLL_MS));
+    await new Promise((resolve) => { setTimeout(resolve, FORK_COMPACT_POLL_MS).unref(); });
   }
   throw new Error(`fork compaction timed out for ${sessionId} (last phase: ${phase ?? "none"})`);
 }

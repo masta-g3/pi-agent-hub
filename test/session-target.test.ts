@@ -78,21 +78,20 @@ test("fork with a mismatched expected Pi id launches nothing and registers no fo
   });
 });
 
-test("fork calls started once, after the tmux session exists and before the status bar and the compaction wait", async () => {
+test("fork calls started once, after the tmux session exists and before the status bar, and hands over the compaction wait", async () => {
   await isolated(async ({ root, log, commands }) => {
     const history = join(root, "saved.jsonl");
     await writeFile(history, "{}\n", "utf8");
     await seed([row({ sessionFile: history })]);
     const seen: { id: string; log: string }[] = [];
-    const fork = forkManagedSession("source-session", {
-      compact: true, expected: { piSessionId: "pi-1" },
+    let finished: Promise<void> | undefined;
+    await forkManagedSession("source-session", {
+      compact: (compaction) => { finished = compaction; }, expected: { piSessionId: "pi-1" },
       // Read synchronously: the log as it stands at the call, before the fork goes on.
       started: (record) => { seen.push({ id: record.id, log: readFileSync(log, "utf8") }); },
     });
-    // The compaction never reports here, so the fork waits; `started` has already been called.
-    // Registry writes fsync, so under a loaded suite the launch can take well over a fixed window: wait for `started`.
-    const outcome = fork.then(() => "done", () => "failed");
-    for (let i = 0; i < 200 && seen.length === 0; i += 1) await new Promise((resolve) => setTimeout(resolve, 25));
+    // The compaction has not reported yet: the fork is returned and only the wait goes on.
+    const outcome = finished!.then(() => "done", () => "failed");
     const settled = await Promise.race([outcome, new Promise((resolve) => setTimeout(() => resolve("waiting"), 300))]);
     assert.equal(settled, "waiting");
     assert.equal(seen.length, 1);
@@ -104,7 +103,8 @@ test("fork calls started once, after the tmux session exists and before the stat
     await writeFile(heartbeatPath(seen[0]!.id), JSON.stringify({
       managedSessionId: seen[0]!.id, cwd: "/tmp/project", state: "error", stateSince: 1, updatedAt: Date.now(), message: "compaction failed", operation: { kind: "fork-compact", phase: "error", id: attemptId },
     }), "utf8");
-    await assert.rejects(fork, /compaction failed/);
+    assert.equal(await Promise.race([outcome, new Promise((resolve) => setTimeout(() => resolve("waiting"), 5_000))]), "failed");
+    await assert.rejects(finished!, /compaction failed/);
     assert.equal(seen.length, 1);
   });
 });

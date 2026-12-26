@@ -244,6 +244,18 @@ const session = (overrides: Partial<ManagedSession> = {}) =>
 /** A stub tmux whose session exists while the `alive` file does. */
 const aliveTmux = (log: string, alive: string) => loggingTmux(log, `if [ "$1" = "has-session" ]; then [ -f ${JSON.stringify(alive)} ] && exit 0 || exit 1; fi\nif [ "$1" = "kill-session" ]; then rm -f ${JSON.stringify(alive)}; exit 0; fi\nif [ "$1" = "new-session" ]; then touch ${JSON.stringify(alive)}; exit 0; fi\n`);
 
+/** Forks and waits for the compaction, as a dashboard does outside its queue. */
+async function compactFork(): Promise<ManagedSession> {
+  // The wait does not keep a process alive, so the test does.
+  const alive = setInterval(() => {}, 1_000);
+  try {
+    let finished: Promise<void> | undefined;
+    const fork = await forkManagedSession("source-session", { compact: (compaction) => { finished = compaction; } });
+    await finished;
+    return fork;
+  } finally { clearInterval(alive); }
+}
+
 async function waitForCompactLaunch(root: string, log: string): Promise<{ child: ManagedSession; attemptId: string }> {
   for (let poll = 0; poll < 200; poll += 1) {
     const child = (await loadRegistry()).sessions.find((item) => item.id !== "source-session");
@@ -491,7 +503,7 @@ test("forkManagedSession uses one compact attempt token and ignores wrong child 
     await updateRegistry(() => ({ version: 1, sessions: [session({ cwd: primary, sessionFile: history })] }));
     await mkdir(join(root, "hub", "heartbeats"), { recursive: true });
     let settled = false;
-    const forkTask = forkManagedSession("source-session", { compact: true }).finally(() => { settled = true; });
+    const forkTask = compactFork().finally(() => { settled = true; });
     const { child, attemptId } = await waitForCompactLaunch(root, log);
     assert.match(attemptId, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
 
@@ -531,7 +543,7 @@ test("forkManagedSession surfaces the matching compact failure and leaves the ch
   try {
     await updateRegistry(() => ({ version: 1, sessions: [session({ sessionFile: history })] }));
     await mkdir(join(root, "hub", "heartbeats"), { recursive: true });
-    const forkTask = forkManagedSession("source-session", { compact: true });
+    const forkTask = compactFork();
     const { child, attemptId } = await waitForCompactLaunch(root, log);
     await writeForkHeartbeat(root, child, { phase: "error", id: attemptId }, "Rules reset receipt missing; enable or update Rules and retry");
 

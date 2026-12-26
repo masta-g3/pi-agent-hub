@@ -2,12 +2,14 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import type { AddressInfo } from "node:net";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { SessionsController } from "../src/app/controller.js";
 import { createRegistryMutator } from "../src/app/refresh-loop.js";
 import { deleteManagedSession } from "../src/app/delete-session.js";
-import { forkManagedSession, restartManagedSession, restartManagedSessionFresh, type HistoricalForkInput, type HistoricalForkResult } from "../src/app/session-lifecycle.js";
+import { forkManagedSession, restartManagedSession, restartManagedSessionFresh, startFork, type HistoricalForkInput, type HistoricalForkResult } from "../src/app/session-lifecycle.js";
 import { heartbeatPath } from "../src/core/paths.js";
 import { loadRegistry, updateRegistry } from "../src/core/registry.js";
 import type { ManagedSession } from "../src/core/types.js";
@@ -240,6 +242,30 @@ test("a compact fork keeps its answer when the refresh after its launch fails, a
     await updateRegistry((registry) => ({ ...registry, sessions: registry.sessions.filter((item) => item.id !== gone.id) }));
     await gone.end("error", "Pi stopped");
     assert.deepEqual((await lost).body, { status: "rejected", error: "The fork was deleted before its compaction finished" });
+  });
+});
+
+test("a dashboard's compact fork leaves the queue at its launch, and quitting neither waits for it nor ends it", async () => {
+  await withWeb([row()], async (world) => {
+    const queue = createRegistryMutator({ async pause() {}, resume() {}, async refresh() {}, render() {} });
+    const fork = await startFork(queue, true, (hooks) => forkManagedSession("s1", hooks));
+    let ended = false;
+    void fork.finished.then(() => { ended = true; });
+    await queue(async () => {});
+    assert.equal(ended, false);
+    const launched = await compactLaunch(world);
+    assert.equal(launched.id, fork.id);
+    await launched.end("error", "Model refused");
+    assert.deepEqual(await fork.finished, { note: "Forked; compaction did not finish: Model refused" });
+
+    // A process with nothing left but the wait exits at once.
+    const lifecycle = new URL("../src/app/session-lifecycle.js", import.meta.url).href;
+    const script = `const { startFork, forkManagedSession } = await import(${JSON.stringify(lifecycle)}); await startFork((run) => run(), true, (hooks) => forkManagedSession("s1", hooks));`;
+    const started = Date.now();
+    await promisify(execFile)(process.execPath, ["--input-type=module", "-e", script], { timeout: 12_000 });
+    const left = (await loadRegistry()).sessions.length;
+    assert.equal(left, 3, `the fork stays after ${Date.now() - started} ms`);
+    assert.doesNotMatch(await world.log(), /kill-session/u);
   });
 });
 

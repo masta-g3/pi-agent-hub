@@ -51,9 +51,15 @@ export function parseHeartbeat(value: unknown, expectedSessionId: string): Heart
   const activeTheme = parseActiveTheme(value.activeTheme);
   const operation = parseHeartbeatOperation(value.operation);
   const context = parseSessionContext(value.context);
-  // Until its reset and compaction end, a compact fork's request is the one copied from its source, which still shows it.
-  if (operation?.phase === "running") delete context?.attention;
-  const activity = parseSessionActivity(value.activity);
+  let activity = parseSessionActivity(value.activity);
+  let state = value.state as Heartbeat["state"];
+  // From its launch to its end a compact fork is compacting, also while Pi waits idle for the reset before it.
+  if (operation?.phase === "running" && state !== "error" && state !== "shutdown") {
+    state = "running";
+    activity = { ...activity, compaction: activity?.compaction ?? { phase: "running", at: value.stateSince } };
+    // Its request is the one copied from its source, which still shows it.
+    delete context?.attention;
+  }
   const model = parseHeartbeatModel(value.model);
   const contextUsage = parseContextUsage(value.contextUsage);
   const spend = parseSpend(value.lifetimeUsage) ?? parseSpend(value.usage);
@@ -65,7 +71,7 @@ export function parseHeartbeat(value: unknown, expectedSessionId: string): Heart
     ...optionalStringField("piSessionFile", value.piSessionFile),
     ...optionalStringField("piSessionId", value.piSessionId),
     cwd,
-    state: value.state as Heartbeat["state"],
+    state,
     stateSince: value.stateSince,
     ...optionalStringField("message", value.message),
     updatedAt: value.updatedAt,

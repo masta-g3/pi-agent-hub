@@ -1,12 +1,12 @@
 import { randomUUID } from "node:crypto";
 import { realpathSync, statSync } from "node:fs";
 import { SessionsController } from "../app/controller.js";
-import { createRegistryMutator, startRefreshLoop, type RefreshLoopHandle } from "../app/refresh-loop.js";
+import { createRegistryMutator, lifecycleWrite, startRefreshLoop, type RefreshLoopHandle } from "../app/refresh-loop.js";
 import { buildNewFormContext } from "../app/run-tui.js";
 import { checkForkSelection, identifySession, interactionTarget, loadSessionConversation, loadSessionInteractionState, loadSessionModels, loadSessionPicture, loadSessionTool, runSessionShortcut, sendSessionMessage, setSessionModel, stopSessionRun, submitSessionAnswer, takeBackMessages } from "../app/session-interaction.js";
 import { deleteManagedSession } from "../app/delete-session.js";
 import { renameManagedSession } from "../app/session-commands.js";
-import { addManagedSession, createHistoricalFork, forkManagedSession, restartManagedSession, restartManagedSessionFresh, SESSION_CHANGED, SESSION_STARTING, SessionTargetChanged, sourceCwds, type ExpectedSession } from "../app/session-lifecycle.js";
+import { addManagedSession, createHistoricalFork, forkManagedSession, restartManagedSession, restartManagedSessionFresh, SESSION_CHANGED, SESSION_STARTING, SessionTargetChanged, sourceCwds, startFork, type ExpectedSession } from "../app/session-lifecycle.js";
 import { errorMessage, isErrno } from "../core/atomic-json.js";
 import { effectiveDashboardShortcuts, effectiveStallMinutes, effectiveWorktreeDefault } from "../core/config.js";
 import { listFolder } from "../core/folders.js";
@@ -148,14 +148,6 @@ Stop sharing:                 tailscale serve reset`);
   });
 }
 
-/** A lifecycle result stands even when the refresh after it fails: that refresh is bookkeeping, and a false rejection invites a duplicate. */
-function lifecycleWrite<T>(mutate: ReturnType<typeof createRegistryMutator>, action: () => Promise<T>): Promise<T> {
-  let done = false;
-  let result: T;
-  return mutate(async () => { result = await action(); done = true; return result; })
-    .catch((error: unknown) => { if (done) return result; throw error; });
-}
-
 /** The New session form: what it offers, a start through the terminal's own create, and saving a favorite. */
 export function webNewSession(deps: {
   controller: SessionsController;
@@ -294,36 +286,13 @@ export function webWrites(deps: {
     resume: (id, expected) => restart(id, "resume", expected, true),
     restart: (id, mode, expected) => restart(id, mode, expected, false),
     async fork(id, input, expected) {
-      const unfinished = (forkId: string, error: unknown) => {
-        const reason = errorMessage(error).replace(/^fork managed session \S+: /u, "");
-        const step = input.compact && !/^tmux /u.test(reason) ? "compaction" : "status bar setup";
-        return { id: forkId, note: `Forked; ${step} did not finish: ${reason}` };
-      };
-      // Settled from the start: it can fail while the queued step still refreshes.
-      let compaction: Promise<{ error: unknown } | undefined> | undefined;
-      const fork = await lifecycle(async () => {
+      const fork = await startFork(lifecycle, input.compact, async (hooks) => {
         await latest(id, expected);
-        let created: string | undefined;
-        try {
-          const record = await apps.fork(id, {
-            ...input, expected,
-            started: (record) => { created = record.id; },
-            compacting: (finished) => { compaction = finished.then(() => undefined, (error: unknown) => ({ error })); },
-          });
-          return { id: record.id };
-        } catch (error) {
-          // The fork exists once its tmux session does: report it, so the page never invites a second fork.
-          if (!created) throw error;
-          return unfinished(created, error);
-        }
+        return apps.fork(id, { group: input.group, expected, ...hooks });
       });
-      // Outside the queue: a model writes the summary, and other actions and live updates must not wait for it.
-      const failed = await compaction;
-      if (!failed) return fork;
-      // Only a registry that was read can say the fork is gone; otherwise it is reported as made.
-      const registry = await loadRegistry().catch(() => undefined);
-      if (registry && !registry.sessions.some((session) => session.id === fork.id)) throw new Error("The fork was deleted before its compaction finished");
-      return unfinished(fork.id, failed.error);
+      const { note, error } = await fork.finished;
+      if (error) throw new Error(error);
+      return { id: fork.id, ...(note ? { note } : {}) };
     },
     messageFork: {
       check: checkForkSelection,

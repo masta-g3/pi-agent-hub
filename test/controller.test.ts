@@ -12,6 +12,7 @@ import { HEARTBEAT_STALE_MS } from "../src/core/status.js";
 import { sessionUndo, type RegistryChange, type UndoKind } from "../src/core/session-undo.js";
 import type { ManagedSession } from "../src/core/types.js";
 import type { TmuxPresence, TmuxPresenceResult } from "../src/core/tmux.js";
+import { SessionsView } from "../src/tui/sessions-view.js";
 import { buildInboxSnapshot } from "../src/web/inbox.js";
 import { createRequestNotifier } from "../src/web/push.js";
 import { managedSession, withEnv } from "./helpers.js";
@@ -284,8 +285,13 @@ test("a fork that is still compacting neither shows nor announces the request it
       return { context: sessions[0]!.context, asks: buildInboxSnapshot(sessions, now).tiers.some((tier) => tier.sessions.some((row) => row.attention)), pushed: pushed.length, announced: seen.fresh.length };
     };
 
-    const pending = await observe({ operation: { kind: "fork-compact", phase: "running", id: "op-1" } });
+    const pending = await observe({ stateSince: 7, operation: { kind: "fork-compact", phase: "running", id: "op-1" } });
     assert.deepEqual(pending, { context: { version: 1, updatedAt: 1, ticket: { id: "old-001" } }, asks: false, pushed: 0, announced: 0 });
+    // Pi waits idle for the reset before it compacts: both list rows and the card say compacting from the launch.
+    const row = controller.snapshot().sessions[0]!;
+    assert.deepEqual([row.status, row.activity], ["running", { compaction: { phase: "running", at: 7 } }]);
+    assert.equal(buildInboxSnapshot([row], now).tiers.flatMap((tier) => tier.sessions)[0]?.line?.kind, "compacting");
+    assert.match(new SessionsView(controller, () => {}).render(120).join("\n"), /Compacting/);
     // A failed compaction leaves its operation on the heartbeat for good: what the reader then does in the fork must show.
     const own = await observe({ operation: { kind: "fork-compact", phase: "error", id: "op-1" }, context: { version: 1, updatedAt: 2, attention: { ...attention, requestId: "req-own" } } });
     assert.deepEqual([own.asks, own.pushed, own.announced], [true, 1, 1]);
