@@ -21,6 +21,7 @@ import { registerMcpTools } from "../mcp/register-tools.js";
 import { parseSessionContext } from "../core/session-context.js";
 import { failureReason, resumedTurn } from "../core/turn.js";
 import { errorMessage, isObject, writeJsonAtomic } from "../core/atomic-json.js";
+import { closesLiveTmux, TMUX_GUARD_REASON } from "./tmux-guard.js";
 import type { ActiveThemeSnapshot, ActiveThemeToken, ContextUsage, Heartbeat, HeartbeatOperation, SessionAction, SessionCompaction, SessionOrchestration, SessionTurn, WorkflowLens, WorkflowRuntimeSnapshot } from "../core/types.js";
 
 type PiTheme = {
@@ -307,6 +308,12 @@ export default function piAgentHubExtension(pi: ExtensionAPI, dependencies: {
     if (guidance && guidance.length <= WORKTREE_GUIDANCE_MAX_LENGTH) additions.push(guidance);
     if (!additions.length) return;
     return { systemPrompt: [event.systemPrompt, ...additions].join("\n\n") };
+  });
+
+  // Main agents and helpers alike: one cleanup command must not end every session.
+  pi.on("tool_call", (event) => {
+    const command = event.toolName === "bash" ? (event.input as { command?: unknown }).command : undefined;
+    if (typeof command === "string" && closesLiveTmux(command, process.env.TMUX)) return { block: true, reason: TMUX_GUARD_REASON };
   });
 
   pi.registerCommand?.(RELOAD_COMMAND, {
