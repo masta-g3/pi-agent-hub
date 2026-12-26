@@ -72,6 +72,8 @@ Agent   ⌄ 3 earlier · Show fewer
 - **Stay after sending.** Replies call `write()` without `advance`. That alone does not hold the default pane: `paneRequest()` drops its hold once the request clears, which can happen in a snapshot before the receipt. Set an exact session and conversation hold before either reply path sends, and resolve it from the fleet rows without needing a request. A pick, Next request, an answer or Mark read replaces or releases it. Remove code that only the reply's advance used.
 - **Dashboard.** Ages through the existing age helper. EARLIER shows the bridge's previous message when there is one, else the read handoff's text. The card and `C` resolve the shown message in one place, so `C` can expand an EARLIER one.
 
+- **Another session changes the run section of the preview** (`Orchestration Ticket Map`, uncommitted in the main checkout, 2026-12-26). It puts the run first in the facts through `syncTickets()`. Keep the run section first and this ticket's order below it, and do not edit the run section; the parent merges their work when it lands.
+
 ## Implementation Phases
 
 ### Phase 1: Facts
