@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -7,6 +8,8 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { runningForkSdk, stageHistoricalFork, supportsHistoricalFork } from "../src/extension/historical-fork.js";
 
 const sdk: typeof import("@earendil-works/pi-coding-agent") = await import(process.env.PI_HUB_TEST_SDK ?? "@earendil-works/pi-coding-agent");
+const root = join(dirname(fileURLToPath(process.env.PI_HUB_TEST_SDK ? pathToFileURL(process.env.PI_HUB_TEST_SDK).href : import.meta.resolve("@earendil-works/pi-coding-agent"))), "..");
+const { bin } = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
 
 test("the runtime check uses the SDK owning the live manager, not Hub's local peer", async () => {
   const manager = sdk.SessionManager.inMemory();
@@ -17,14 +20,38 @@ test("the runtime check uses the SDK owning the live manager, not Hub's local pe
 });
 
 test("the runtime check finds the build behind the installed pi command and Pi's modular CLI", async () => {
-  const root = join(dirname(fileURLToPath(process.env.PI_HUB_TEST_SDK ? pathToFileURL(process.env.PI_HUB_TEST_SDK).href : import.meta.resolve("@earendil-works/pi-coding-agent"))), "..");
-  const { bin } = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
   // Each build has its own SessionManager class, so finding the other one is not enough.
   for (const cli of [bin.pi, "dist/cli.js"]) {
     const entry = join(root, cli);
     const build: typeof sdk = await import(pathToFileURL(join(dirname(entry), "index.js")).href);
     assert.equal((await runningForkSdk(build.SessionManager.inMemory(), entry))?.SessionManager, build.SessionManager, cli);
   }
+});
+
+test("the runtime check loads nothing when the running Pi owns the conversation", () => {
+  // Hub's peer is a second full copy of Pi. A fresh process, because this one has already loaded it.
+  const probe = `
+    import { registerHooks } from "node:module";
+    const [entry, index, fork] = process.argv.slice(1);
+    const { SessionManager } = await import(index);
+    const { runningForkSdk } = await import(fork);
+    let loaded = 0;
+    registerHooks({ load(url, context, next) { loaded++; return next(url, context); } });
+    const owned = (await runningForkSdk(SessionManager.inMemory(), entry))?.SessionManager === SessionManager;
+    console.log(JSON.stringify({ owned, loaded }));`;
+  for (const cli of [bin.pi, "dist/cli.js"]) {
+    const entry = join(root, cli);
+    const output = execFileSync(process.execPath, ["--input-type=module", "-e", probe, entry,
+      pathToFileURL(join(dirname(entry), "index.js")).href, new URL("../src/extension/historical-fork.js", import.meta.url).href], { encoding: "utf8" });
+    assert.deepEqual(JSON.parse(output), { owned: true, loaded: 0 }, cli);
+  }
+});
+
+test("a failed look at the running Pi still finds the peer that owns the conversation, else reports the failure", async () => {
+  const peer = await import("@earendil-works/pi-coding-agent");
+  const missing = join(tmpdir(), "no-such-pi", "cli.js");
+  assert.equal((await runningForkSdk(peer.SessionManager.inMemory(), missing))?.SessionManager, peer.SessionManager);
+  await assert.rejects(runningForkSdk({}, missing), { code: "ENOENT" });
 });
 
 test("historical editing needs Pi's preflight navigation protection", () => {

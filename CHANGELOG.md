@@ -80,6 +80,7 @@ Use this section while developing. Move entries into a versioned section before 
 - The dashboard uses fewer resources while idle and opens sessions faster.
 - Web app: less on screen. A question's form and the reply box show one at a time (**Reply instead** / **Answer instead**), **All actions** lists only what can be done now until you type, the fleet counts and row **Answer** keys are gone, a quota shows only at 25% or less, Help is shorter, and filters and repo grouping stay in the address through a reload.
 - Conversation (`c`) scrolls and refreshes without wrapping every loaded message again, so long, formatted conversations respond at once.
+- With Hub installed by `npm install -g`, managed sessions start faster and each uses about 75 MB less memory: the extension reuses the running Pi instead of loading the copy installed beside Hub.
 - Removed unused public exports `McpTool`, `PiToolDefinition`, `buildPiCommand`, `sessionDir`, `tmuxMissing`, and `mcpCatalogPath`; removed the unused singular worktree-removal wrapper. The SemVer decision for the narrowed package surface remains deferred to publishing.
 
 ### Fixed
