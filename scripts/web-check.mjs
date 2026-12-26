@@ -6932,7 +6932,7 @@ check("the model panel shows the current model and four more, one effort strip, 
     assert.deepEqual(await panel(page).locator(".model-prov").allTextContents(), ["anthropic", "openai"]);
     assert.equal(await panel(page).getByRole("radio", { name: /claude-opus-4-5/u }).getAttribute("aria-checked"), "true", "the current one is marked");
     await panel(page).getByRole("button", { name: "All models…" }).waitFor();
-    assert.equal(await panel(page).getByLabel("Filter models").count(), 0, "no filter at rest");
+    assert.equal(await panel(page).getByLabel("Filter models").count(), 1, "the search is ready at rest");
     // One effort strip with the chosen model's levels; only Apply takes the accent fill.
     assert.deepEqual(await panel(page).locator(".level").evaluateAll((keys) => keys.map((key) => key.getAttribute("aria-label"))), ["off", "minimal", "low", "medium", "high", "xhigh"]);
     assert.equal(await panel(page).locator('.level[aria-pressed="true"]').getAttribute("aria-label"), "high");
@@ -6961,7 +6961,7 @@ check("the model panel shows the current model and four more, one effort strip, 
   assert.deepEqual(models(), [], "nothing sent without Apply");
 });
 
-check("All models… shows the filter and the full list, with provider headings when providers mix", async (page) => {
+check("All models… shows the full list, with provider headings when providers mix", async (page) => {
   reset([MODEL()]);
   world.models = [...SIX_MODELS(), ...Array.from({ length: 8 }, (_, index) => ({ provider: "openrouter", id: `vendor/model-${index}`, levels: ["off"] }))];
   await page.setViewportSize({ width: TABLET, height: 1000 });
@@ -6971,6 +6971,7 @@ check("All models… shows the filter and the full list, with provider headings 
   await panel(page).getByLabel("Filter models").waitFor();
   assert.equal((await modelRows(page)).length, 14);
   assert.deepEqual(await panel(page).locator(".model-prov").allTextContents(), ["anthropic", "openai", "openrouter"]);
+  assert.equal(await focusedIn(page), "claude-opus-4-5", "on touch All models… opens no keyboard");
   assert.equal(await panel(page).locator(".model-more").count(), 0, "a whole list says nothing");
   await panel(page).getByLabel("Filter models").fill("model-1");
   assert.deepEqual(await modelRows(page), ["vendor/model-1"]);
@@ -6982,12 +6983,95 @@ check("All models… shows the filter and the full list, with provider headings 
   // A list the bridge had to cut says so, also while the filter finds nothing.
   world.moreModels = 7;
   await page.locator(".ro-model").click();
-  await panel(page).getByRole("button", { name: "All models…" }).click();
   await panel(page).getByLabel("Filter models").fill("absent");
   await panel(page).getByText("7 more not listed. Use /model in Pi to reach them.").waitFor();
   if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/models-more.png` });
   await page.keyboard.press("Escape");
   assert.deepEqual(models(), []);
+});
+
+/** Messages per provider and model today, as a usage producer publishes them. */
+const usedModels = (rows) => ({ accounts: [], producers: ["p"], hiddenTimeZones: 0, histories: [{ generatedAt: Date.now(), source: "s", timeZone: "UTC", providers: [], hourly: [], projects: [],
+  daily: rows.map(([provider, model, messages]) => ({ day: new Date().toISOString().slice(0, 10), provider, model, messages, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0, estimatedCost: 0 })) }] });
+/** What has the focus in the panel: "search", or a row's model. */
+const focusedIn = (page) => page.evaluate(() => document.activeElement.matches(".model-filter") ? "search" : document.activeElement.querySelector(".model-id")?.textContent);
+
+check("the model panel opens on the current model and the most used, and its search reaches every model at once", async (page) => desktop(page, async (page) => {
+  reset([MODEL()]);
+  world.models = [...SIX_MODELS(), { provider: "openrouter", id: "claude-sonnet-5", levels: ["off"] }];
+  world.usage = usedModels([["openai", "gpt-sixth", 40], ["openrouter", "claude-sonnet-5", 30], ["anthropic", "claude-sonnet-5", 5], ["anthropic", "claude-opus-4-5", 1]]);
+  world.moreModels = 7;
+  await open(page, "/#/s/a");
+  await page.locator(".ro-model").click();
+  const search = panel(page).getByLabel("Filter models");
+  await search.waitFor();
+  const row = () => panel(page).locator(".model-option[data-model]").evaluateAll((rows) => rows.map((el) => el.dataset.model));
+  const RANKED = ["anthropic/claude-opus-4-5", "openai/gpt-sixth", "openrouter/claude-sonnet-5", "anthropic/claude-sonnet-5", "openai/gpt-plain"];
+  assert.deepEqual(await row(), RANKED, "current, then by use for each provider, then Pi's order");
+  assert.deepEqual(await panel(page).locator(".model-by").allTextContents(), ["anthropic", "openai", "openrouter", "anthropic", "openai"]);
+  assert.equal(await panel(page).locator(".model-prov").count(), 0, "no headings through an order of use");
+  assert.equal(await panel(page).locator(".model-more").count(), 0);
+  if (process.env.SHOTS) await page.screenshot({ path: join(process.env.SHOTS, "models-1440.png") });
+  // The search has the focus, and its empty field leaves the arrows to the panel.
+  assert.equal(await focusedIn(page), "search");
+  await page.keyboard.press("ArrowRight");
+  assert.equal(await panel(page).locator('.level[aria-pressed="true"]').getAttribute("aria-label"), "xhigh");
+  await search.evaluate((el) => { el.hubMark = true; });
+  await page.keyboard.type("fble");
+  await page.keyboard.press("ArrowLeft");
+  await page.keyboard.press("ArrowLeft");
+  await page.keyboard.press("ArrowLeft");
+  await page.keyboard.type("a");
+  assert.equal(await search.inputValue(), "fable", "the caret stays where it was put");
+  assert.equal(await search.evaluate((el) => el.hubMark), true, "one field throughout");
+  assert.deepEqual(await row(), ["anthropic/claude-fable-5"], "a model the short list leaves out");
+  assert.equal(await panel(page).getByRole("button", { name: "All models…" }).count(), 0);
+  await panel(page).getByText("7 more not listed. Use /model in Pi to reach them.").waitFor();
+  const apply = panel(page).getByRole("button", { name: "Apply" });
+  await page.keyboard.press("ArrowDown");
+  assert.equal(await focusedIn(page), "claude-fable-5");
+  assert.equal(await apply.isDisabled(), false);
+  // A letter on a row goes on with the search; clearing it returns the short list, where the choice is out of sight.
+  await page.keyboard.type("x");
+  assert.equal(await focusedIn(page), "search");
+  assert.equal(await search.inputValue(), "faxble", "at the caret it had");
+  assert.deepEqual(await row(), []);
+  await search.fill("");
+  assert.deepEqual(await row(), RANKED);
+  assert.equal(await apply.isDisabled(), true, "the choice is not shown");
+  await page.keyboard.press("Enter");
+  // After All models… too, a cleared filter is the short list.
+  await panel(page).getByRole("button", { name: "All models…" }).click();
+  assert.equal((await row()).length, 7);
+  assert.equal(await focusedIn(page), "search");
+  await page.keyboard.type("g");
+  await page.keyboard.press("Backspace");
+  assert.deepEqual(await row(), RANKED);
+  assert.deepEqual(models(), []);
+  await page.keyboard.type("sixth");
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Enter");
+  await assertSoon(() => assert.deepEqual(models(), ["model:a:openai/gpt-sixth:off"]));
+}));
+
+check("on a phone the model panel opens without the keyboard, and a hardware keyboard's arrows, Enter and letters work", async (page) => {
+  reset([MODEL()]);
+  world.models = SIX_MODELS();
+  world.usage = usedModels([["anthropic", "claude-haiku-5", 3], ["anthropic", "claude-fable-5", 2], ["anthropic", "claude-sonnet-5", 1]]);
+  await open(page, "/#/s/a");
+  await page.locator(".ro-model").click();
+  await panel(page).getByLabel("Filter models").waitFor();
+  assert.equal(await focusedIn(page), "claude-opus-4-5");
+  assert.deepEqual(await modelRows(page), ["claude-opus-4-5", "claude-haiku-5", "claude-fable-5", "claude-sonnet-5", "gpt-plain"]);
+  if (process.env.SHOTS) await page.screenshot({ path: join(process.env.SHOTS, "models-390.png") });
+  await panel(page).getByRole("button", { name: "All models…" }).click();
+  assert.equal(await focusedIn(page), "claude-opus-4-5");
+  await page.keyboard.type("haiku");
+  assert.equal(await panel(page).getByLabel("Filter models").inputValue(), "haiku");
+  assert.deepEqual(await modelRows(page), ["claude-haiku-5"]);
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Enter");
+  await assertSoon(() => assert.deepEqual(models(), ["model:a:anthropic/claude-haiku-5:low"]));
 });
 
 check("the model panel never applies a model the filter hides, holds page keys while open, follows the key on resize and returns focus", async (page) => {
