@@ -125,6 +125,8 @@ export class ConversationReader implements Transcript {
   /** The row Enter acts on, while it is on screen. */
   private mark?: string;
   private shown: TranscriptLine[] = [];
+  /** Each message's or note's rows as last wrapped. Never change an item in place: `acceptPage()` replaces a changed one, which drops its rows. */
+  private drawn = new WeakMap<ConversationItem, { width: number; theme?: SessionsTheme; rows: string[] }>();
   clear(): void {
     clearTranscript(this);
     this.anchor = undefined; this.lines = []; this.top = 0; this.revealId = undefined;
@@ -229,6 +231,14 @@ export class ConversationReader implements Transcript {
     open.drawn = { key, theme, rows };
     return rows;
   }
+  /** An item's rows, wrapped again only for another width or theme: a frame draws every held item. */
+  private itemRows(item: ConversationItem, width: number, theme: SessionsTheme | undefined, draw: () => string[]): string[] {
+    const drawn = this.drawn.get(item);
+    if (drawn?.width === width && drawn.theme === theme) return drawn.rows;
+    const rows = draw();
+    this.drawn.set(item, { width, theme, rows });
+    return rows;
+  }
   /** One turn's work: a line that opens to its notes and calls in order. A live run keeps its newest note below. */
   private runRows(run: ConversationItem[], before: ConversationItem | undefined, after: ConversationItem | undefined, width: number, theme?: SessionsTheme): TranscriptLine[] {
     const paint = (token: ThemeToken, text: string) => theme ? styleToken(theme, token, text) : text;
@@ -245,7 +255,8 @@ export class ConversationReader implements Transcript {
       const at = note.at === undefined ? "" : new Date(note.at).toTimeString().slice(0, 5);
       const time = at === minute ? "" : at;
       minute = at;
-      renderMarkdown(note.text, Math.max(1, width - 10), theme).forEach((text, offset) => rows.push({ id: note.id, offset, plain: true,
+      const room = Math.max(1, width - 10);
+      this.itemRows(note, room, theme, () => renderMarkdown(note.text, room, theme)).forEach((text, offset) => rows.push({ id: note.id, offset, plain: true,
         text: `  ${text}${!offset && time ? " ".repeat(Math.max(1, width - 7 - visibleWidth(text))) + paint("muted", time) : ""}` }));
     };
     if (!opened) {
@@ -284,15 +295,14 @@ export class ConversationReader implements Transcript {
         return this.runRows(items.slice(at, after < 0 ? undefined : after), items[at - 1], after < 0 ? undefined : items[after], bodyWidth, theme)
           .map((line) => ({ ...line, text: line.text && `  ${line.text}` }));
       }
-      return [item.exchange ? labels.question : labels[item.role],
+      return this.itemRows(item, width, theme, () => [item.exchange ? labels.question : labels[item.role],
       ...(item.exchange ? renderExchange(item.exchange, bodyWidth, theme) : item.text || !item.pictures ? renderMarkdown(item.text, bodyWidth, theme) : []),
       ...(item.pictures ? [pictureCount(item.pictures.length + (item.morePictures ?? 0))] : []),
       ...(item.truncated && (item.exchange || !item.text.includes(`Content shortened ${unicode.dash} Open in Pi`)) ? [`Content shortened ${glyphs.dash} Open in Pi`] : []), ""]
       .map((text, offset) => {
-        let line = text ? truncateToWidth(`  ${text}`, width) : "";
-        if (offset === 0 && theme) line = styleToken(theme, item.role === "user" || item.role === "answer" && !item.exchange ? "accent" : "success", line);
-        return { id: item.id, offset, text: line };
-      });
+        const line = text ? truncateToWidth(`  ${text}`, width) : "";
+        return offset === 0 && theme ? styleToken(theme, item.role === "user" || item.role === "answer" && !item.exchange ? "accent" : "success", line) : line;
+      })).map((text, offset) => ({ id: item.id, offset, text }));
     });
     if (this.following) {
       const start = this.revealId ? this.lines.findIndex(line => line.id === this.revealId || line.run?.includes(this.revealId!)) : -1;

@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { ConversationReader } from "../src/tui/conversation.js";
-import type { ConversationPage } from "../src/core/conversation.js";
+import type { ConversationItem, ConversationPage } from "../src/core/conversation.js";
+import { darkTheme, lightTheme, type SessionsTheme } from "../src/tui/theme.js";
 const page = (start: number): ConversationPage => ({ branchId: "b", revision: String(start), before: start ? `m${start}` : undefined, items: Array.from({ length: 20 }, (_, i) => ({ id: `m${start + i}`, role: "assistant", text: `Message ${start + i}` })) });
 
 test("a disconnected latest page keeps the missing middle history reloadable", () => {
@@ -61,4 +62,48 @@ test("a branch change opens the new branch at its end, not at a message it share
   const lines = reader.render(60, 6);
   assert.match(lines.join("\n"), /Fork 29/u);
   assert.doesNotMatch(lines.join("\n"), /Shared/u);
+});
+
+test("a frame wraps only messages and notes that changed, and draws what a new reader would", () => {
+  let painted = 0;
+  // Markdown reads the theme's text color for each piece it wraps; a turn's own lines without calls never do.
+  const counted: SessionsTheme = { ...darkTheme, get text() { painted += 1; return "#c0caf5"; } };
+  const at = Date.UTC(2026, 0, 1, 12);
+  const note = (id: string, minute: number): ConversationItem => ({ id, role: "assistant", interim: true, text: `Note **${id}**`, at: at + minute * 60_000 });
+  let items: ConversationItem[] = [note("n1", 1), note("n2", 2), { id: "a", role: "assistant", text: "The **reply** is here", at: at + 180_000 },
+    { id: "q", role: "answer", text: "", toolCallId: "t", exchange: { questions: [{ question: "Which *one*?", options: [{ label: "First", chosen: true }] }] } }];
+  const open = (reader: ConversationReader) => { reader.render(60, 40); reader.step(1); reader.toggle(); return reader; };
+  const accept = (reader: ConversationReader) => reader.accept({ branchId: "b", revision: "1", before: "n1", items: structuredClone(items) });
+  const reader = new ConversationReader();
+  accept(reader); open(reader);
+  const draw = (width = 60, theme = counted) => {
+    painted = 0;
+    reader.render(width, 40, theme);
+    const count = painted;
+    // The view and mark of a new reader, so only the rows can differ.
+    reader.end(); reader.step(1);
+    const lines = reader.render(width, 40, theme);
+    const fresh = new ConversationReader();
+    accept(fresh); open(fresh);
+    assert.deepEqual(lines, fresh.render(width, 40, theme));
+    return { count, text: lines.join("\n") };
+  };
+  const all = draw().count;
+  assert.ok(all > 0);
+  accept(reader);
+  assert.equal(draw().count, 0, "an unchanged page wraps nothing");
+  // An earlier note of the same minute takes the time off the note after it, whose text is not wrapped again.
+  const older = note("n0", 1);
+  items = [older, ...items];
+  reader.accept({ branchId: "b", revision: "1", before: "n1", items: [older] }, true);
+  const paged = draw().count;
+  assert.ok(paged > 0 && paged < all);
+  items = items.map((item) => item.id === "a" ? { ...item, text: "Another reply" } : item);
+  accept(reader);
+  const changed = draw();
+  assert.match(changed.text, /Another reply/u);
+  assert.ok(changed.count > 0 && changed.count < all);
+  assert.ok(draw(24).count > 0, "another width wraps again");
+  assert.notEqual(draw(24, lightTheme).text, draw(24, darkTheme).text);
+  assert.ok(draw().count >= all);
 });
