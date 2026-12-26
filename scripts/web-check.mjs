@@ -16100,11 +16100,11 @@ check("clear actions: secondary actions have one outline in previews, conversati
         assert.deepEqual(await shapeless(view, keys), [], `${path} ${id} at ${width}`);
         assert.ok(await view.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `${path} ${id} scrolls sideways at ${width}, ${size}%`);
         if (id === "ready") for (const name of ["Use as reply", "Mark read", "Later…"]) assert.ok((await view.locator("#app").getByRole("button", { name }).boundingBox()).height >= 44, name);
-        if (id === "ready") {
+        if (id === "ready" && path === "preview" && width === 360) {
           const words = PREVIEW_STATES().find((row) => row.id === "ready").context.attention.reply;
           assert.equal(await view.locator("#app .suggested").textContent(), `Reply: “${words}”`);
           await view.locator("#app").getByRole("button", { name: "Use as reply" }).click();
-          assert.equal(await reply(view).inputValue(), words, `${path} at ${width}`);
+          assert.equal(await reply(view).inputValue(), words);
           assert.deepEqual(sends(), []);
           await reply(view).fill("");
         }

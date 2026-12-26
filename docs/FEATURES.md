@@ -182,7 +182,7 @@ Answers require [rpiv 2.15.0+](CONFIG.md#inline-questions) official events. `Tab
 
 ## Reply
 
-Press `p` to edit a reply on the selected live parent's card. `Enter` sends; `Esc` leaves focus and keeps the draft in dashboard memory. `Ctrl+U` clears it. Reopening restores the draft for the exact Pi conversation and bridge instance; restart or replacement drops it. A new draft for a ready or blocked handoff starts with the reply the agent suggested, if it gave one, and is empty otherwise. Until you edit it, that text follows the request: a new request replaces or removes it. Nothing sends until you press `Enter`.
+Press `p` to edit a reply on the selected live parent's card. `Enter` sends; `Esc` leaves focus and keeps the draft in dashboard memory. `Ctrl+U` clears it. Reopening restores the draft for the exact Pi conversation and bridge instance; restart or replacement drops it. A new draft for a ready or blocked handoff starts with the reply the agent suggested, if it gave one, and is empty otherwise. Until you edit it, that text follows the request: a new request replaces or removes it, and if one arrives just as you press `Enter`, nothing is sent and Reply asks you to check the text. Nothing sends until you press `Enter`.
 
 Idle Pi offers **Send**. Busy Pi starts with **Steer now**, which delivers before its next model call after current tool calls finish. Press `Tab` to focus delivery and `←` / `→` to choose **Queue for later**, which delivers after the run. Press `Tab` back to the text and `Enter` to submit. If idle Pi becomes busy before submission, Hub rejects the send without losing text and exposes the busy choices.
 

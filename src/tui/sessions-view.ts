@@ -2029,26 +2029,29 @@ export class SessionsView implements Component {
     this.updateReplyPanel();
   }
 
-  /** Starts an untouched draft with the shown request's suggested reply; text the user typed or edited stays. */
-  private followRequest(draft: ReplyDraft, session: RuntimeSession): void {
-    if (draft.submitting) return;
+  /** Starts an untouched draft with the shown request's suggested reply; text the user typed or edited stays. Says whether a suggestion came, went or now answers another request. */
+  private followRequest(draft: ReplyDraft, session: RuntimeSession): boolean {
+    // Without the live state the workflow chips are unknown, and nothing can be sent.
+    if (draft.submitting || !this.interaction.state) return false;
     const attention = visibleAttention(session);
-    const request = attention ? JSON.stringify([attention.requestId, attention.text, attention.reply]) : "";
-    if (draft.request === request) return;
-    draft.request = request;
-    if (draft.edited && draft.input.value) return;
     // With workflow chips the next step is the reply; the suggested one stays visible above the editor.
-    const chips = workflowSkillSteps(session.workflow, this.replySkills(draft));
+    const chips = Boolean(workflowSkillSteps(session.workflow, this.replySkills(draft)));
+    const request = JSON.stringify([attention?.requestId, attention?.text, attention?.reply]);
+    // Steps that load later clear an untouched suggestion; steps that go never bring one back.
+    if (draft.request === request && !(chips && !draft.edited && draft.input.value)) return false;
+    draft.request = request;
+    if (draft.edited && draft.input.value) return false;
+    const before = draft.input.value;
     draft.input = createTextInput(chips ? "" : stripAnsi(attention?.reply ?? ""));
     draft.edited = false;
+    return Boolean(before || draft.input.value);
   }
 
   private putInReply(target: InteractionTarget, text: string): string | undefined {
     if (!sameInteractionTarget(target, this.interaction.target) || this.controller.selected()?.id !== target.managedId || !this.interaction.state?.messageDelivery) return "Reply is not available now; your text stays here";
-    const draft = this.replyDrafts.get(target.managedId);
-    const kept = draft?.edited ? draft.input.value.trim() : undefined;
     this.startReply();
     if (!this.replyEditor) return "Reply is not available now; your text stays here";
+    const kept = this.replyEditor.edited ? this.replyEditor.input.value.trim() : undefined;
     this.replyEditor.input = createTextInput([text.replace(/\s+/gu, " ").trim(), kept].filter(Boolean).join(" "));
     this.replyEditor.edited = true;
     this.updateReplyPanel();
@@ -2164,6 +2167,12 @@ export class SessionsView implements Component {
   }
 
   private submitReply(draft: ReplyDraft, typed = draft.input.value): void {
+    const session = this.controller.selected();
+    if (session?.id === draft.target.managedId && this.followRequest(draft, session)) {
+      this.message = "Request changed; check your reply";
+      this.updateReplyPanel();
+      return;
+    }
     if (!typed.trim()) { this.message = "message is required"; return; }
     const text = toSkillCommand(typed, this.replySkills(draft));
     const command = this.dashboardCommands().find(command => command.id === `action:${draft.target.managedId}:send`);
@@ -2172,6 +2181,8 @@ export class SessionsView implements Component {
     draft.submitting = true;
     void this.writeInteraction(draft.target, label, () => {
       if (!command?.enabled) throw new Error(command?.disabledReason ?? "reply target is no longer available");
+      // Sending it makes it the user's: a refused reply stays.
+      draft.edited = true;
       if (busyRace) throw new Error("Pi started working; choose Steer now or Queue for later");
       return this.actions.sendMessage!(draft.target, text, draft.delivery);
     }, piCommand(text)).then(() => {

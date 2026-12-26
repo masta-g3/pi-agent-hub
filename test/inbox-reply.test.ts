@@ -27,16 +27,18 @@ async function setup(options: { busy?: boolean; error?: string; ready?: boolean;
   const stops: unknown[] = [];
   let delivery: "idle" | "busy" = options.busy ? "busy" : "idle";
   let now = 1;
+  let offline = false;
   const view = new SessionsView(controller, () => { throw new Error("global quit fired"); }, {
     terminalRows: () => options.height ?? 24, interactionTarget, now: () => now,
-    loadInteractionState: async () => ({ questionProtocol: true, pending: [], messageDelivery: delivery, ...(options.skills || options.workflow ? { skills: SKILLS } : {}) }),
+    loadInteractionState: async () => { if (offline) throw new Error("bridge is silent"); return { questionProtocol: true, pending: [], messageDelivery: delivery, ...(options.skills || options.workflow ? { skills: SKILLS } : {}) }; },
     sendMessage: async (target, message, mode) => { sent.push({ target, message, delivery: mode }); if (options.error) throw new Error(options.error); },
     stopTurn: async (target) => { stops.push(target); },
     ...(options.host?.startsWith("board") ? { initialViewState: { grouping: "stage" as const } } : {}),
     ...(options.host === "pin" || options.host === "follow" ? { sidePaneState: () => ({ slots: [session.id], capacity: 2, constrained: false, splitPercent: 50, following: options.host === "follow" }) } : {}),
   });
   view.render(80); await view.refreshInteraction();
-  return { view, controller, sent, stops, busy: async () => { delivery = "busy"; now += 2000; await view.refreshInteraction(); } };
+  const poll = async (silent: boolean) => { offline = silent; now += 60_000; await view.refreshInteraction(); };
+  return { view, controller, sent, stops, poll, busy: async () => { delivery = "busy"; now += 2000; await view.refreshInteraction(); } };
 }
 
 test("p opens the shared card editor; literal keys and paste submit to the exact idle parent", async () => {
@@ -105,6 +107,64 @@ test("an untouched suggested reply follows its request, open or closed; edited t
   ask("r8", "Yes to that."); assert.match(text(view), /Yes to that\.█/);
   view.handleInput("\r"); await tick();
   assert.equal(sent[0]?.message, "Yes to that.");
+});
+
+const suggest = (controller: SessionsController, requestId: string, reply: string) => {
+  controller.snapshot().sessions[0]!.context = { version: 1, updatedAt: 2, attention: { kind: "ready", text: `Request ${requestId}`, requestId, reply } };
+};
+
+test("Enter never answers a new request with the reply suggested for the one before it", async () => {
+  const { view, controller, sent } = await setup({ ready: true });
+  view.handleInput("p"); assert.match(text(view), /them\.█/);
+  suggest(controller, "r2", "Delete it.");
+  view.handleInput("\r"); await tick();
+  assert.equal(sent.length, 0);
+  assert.match(text(view, 120), /Request changed/); assert.match(text(view), /Delete it\.█/);
+  // The same words for another request are still another answer.
+  suggest(controller, "r3", "Delete it.");
+  view.handleInput("\r"); await tick(); assert.equal(sent.length, 0);
+  text(view); view.handleInput("\r"); await tick(); assert.equal(sent[0]?.message, "Delete it.");
+});
+
+test("a refused suggested reply stays while the agent works", async () => {
+  const { view, controller } = await setup({ ready: true, error: "Pi started working; choose Steer now or Queue for later" });
+  view.handleInput("p"); text(view); view.handleInput("\r"); await tick();
+  controller.snapshot().sessions[0]!.status = "running";
+  assert.match(text(view), /them\.█/);
+});
+
+test("a request that arrives while the bridge is silent does not hide the workflow steps", async () => {
+  const { view, controller, poll } = await setup({ workflow: true, ready: true });
+  view.handleInput("p"); assert.match(text(view, 120), /\[reflect\]/);
+  await poll(true); suggest(controller, "r2", "Go on."); text(view, 120);
+  await poll(false); assert.match(text(view, 120), /\[reflect\]/);
+});
+
+test("Enter while the bridge is silent does not keep the old suggested reply for the next request", async () => {
+  const { view, controller, sent, poll } = await setup({ ready: true });
+  view.handleInput("p"); await poll(true); suggest(controller, "r2", "Go on.");
+  view.handleInput("\r"); await tick(); assert.equal(sent.length, 0);
+  await poll(false); assert.match(text(view), /Go on\.█/);
+});
+
+test("workflow steps that load after the suggested reply take its place; edited text stays", async () => {
+  for (const edited of [false, true]) {
+    const { view, controller } = await setup({ skills: true, ready: true });
+    view.handleInput("p"); if (edited) type(view, " Now.");
+    controller.snapshot().sessions[0]!.workflow = structuredClone(WORKFLOW);
+    if (edited) assert.match(text(view, 120), /them\. Now\.█/);
+    else assert.match(text(view, 120), /\[reflect\]/);
+  }
+});
+
+test("a sent or cleared suggested reply does not return when the workflow steps go", async () => {
+  for (const send of [true, false]) {
+    const { view, controller } = await setup({ skills: true, ready: true });
+    view.handleInput("p"); view.handleInput(send ? "\r" : "\u0015"); await tick(); if (!send) view.handleInput("\u001b");
+    const row = controller.snapshot().sessions[0]!;
+    row.workflow = structuredClone(WORKFLOW); view.handleInput("p"); assert.match(text(view, 120), /\[reflect\]/);
+    row.workflow = undefined; assert.doesNotMatch(text(view, 120), /them\.█/);
+  }
 });
 
 for (const queue of [false, true]) test(`busy reply ${queue ? "queues" : "steers"} literal text`, async () => {
