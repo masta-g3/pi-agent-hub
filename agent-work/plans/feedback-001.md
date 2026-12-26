@@ -69,18 +69,18 @@ CUT OFF BY CRASH OR RESTART (keeps its tier)
 ## Implementation Phases
 
 ### Phase 1: Outcome
-- [ ] Write failing extension tests for each way a turn can end
+- [x] Write failing extension tests for each way a turn can end
     Final error, retry, recovery, abort, Esc in backoff, cancelled recovery compaction, queued message that succeeds after an error, next turn.
-- [ ] Publish the outcome from `agent_settled` and stop publishing waiting at `agent_end`
-- [ ] Write failing tests for each restart case, including the never-marked ones
+- [x] Publish the outcome from `agent_settled` and stop publishing waiting at `agent_end`
+- [x] Write failing tests for each restart case, including the never-marked ones
     Hard kill, Hub Restart, Hub Stop and Resume, Hub fork, idle reload, `/tree`.
-- [ ] Derive interrupted and failed marks at `session_start`
-- [ ] Parse, bound and validate the heartbeat field; raise the protocol
+- [x] Derive interrupted and failed marks at `session_start`
+- [x] Parse, bound and validate the heartbeat field; raise the protocol
 
 ### Phase 2: Lists
-- [ ] Test and add HEALTH placement, order and row words for both kinds
-- [ ] Show the reason on the dashboard card, board and web list and preview
-- [ ] Prove live actions still work on a marked session on both surfaces
+- [x] Test and add HEALTH placement, order and row words for both kinds
+- [x] Show the reason on the dashboard card, board and web list and preview
+- [x] Prove live actions still work on a marked session on both surfaces
 
 ### Phase 3: Conversation
 - [ ] Test and add the closing notice to the conversation read
@@ -96,3 +96,20 @@ CUT OFF BY CRASH OR RESTART (keeps its tier)
 `docs/STRUCTURE.md` status, placement and conversation contracts; the HEALTH line in `AGENTS.md`.
 
 ## Discovered Work
+
+## Execution Notes (resume here: Phase 3)
+
+State: Phases 1 and 2 done, nothing committed, `npm test` 2658 pass, 1 skipped. `web/app.js` passes `node --check` but has not been seen in a browser yet.
+
+- **Test safety:** the shell sits in the user's live tmux server. Run every suite as `/tmp/fb001/t.sh npm test`: it unsets `TMUX_PANE`, sets `TMUX` to a socket that does not exist (some dashboard tests need `TMUX` set) and `TMUX_TMPDIR` to an own directory. If the script is gone, recreate it with those three settings. For real runs use `env -u TMUX -u TMUX_PANE tmux -S <own absolute socket>`, start Hub and Pi without `TMUX` and `TMUX_PANE`, and never run `kill-server` without `-S` on an own socket.
+- **Core:** `src/core/turn.ts` owns parsing, `failureReason()`, `resumedTurn()`, `turnEndOf()`, `failedTurn()`, `turnEndWords()`, `turnEndLine()`, and the still unused `conversationNotice()` and `validNotice()`. Types `TurnEnd` and `SessionTurn` are in `types.ts`.
+- **Field:** the one heartbeat field is `turn`. Besides `failed` and `interrupted` it has `open` (unsettled run, with the open question's `toolCallId`), which is the evidence for the next Pi. The controller projects only the first two, as `RuntimeSession.turnEnd`.
+- **Cancelled retry:** Pi reports it to no extension. It is read from Pi's `context_edit` that omits the last failed message, at least 250 ms before the run settles; an overflow with nothing to compact also omits it but settles at once and stays a failure.
+- **Shutdown:** the turn is frozen when `session_shutdown` begins, and no later state replaces the shutdown heartbeat.
+- **Request suppression:** in `outstandingAttention()`, by the exact `requestId` of the interrupted question. Rules also drops such a question itself at `session_start`.
+- **Words:** a failure without a message reads `Turn failed · no reason given`.
+- **Tests:** `test/turn-end.test.ts` (extension) and `test/turn-end-lists.test.ts` (lists). Two older extension tests now settle after `agent_end`.
+
+Phase 3, planned: add `turn()` to the bridge adapter in `src/extension/index.ts`; `readConversation()` puts `notice` on the newest page only (no `before`) and in its revision hash only when present; accept it in the response check of `src/core/session-interaction.ts`; copy it in `conversationPage()` in `src/web/server.ts`; hold it on `Transcript` in `acceptPage()` and `clearTranscript()`; add it to the redraw key in `src/tui/sessions-view.ts` (near line 862); draw it last in `ConversationReader.render()` and in the web chat; give the interrupted question (`notice.toolCallId`) a closed look on both. Cover the empty-content error message from the plan's real case. The web session view's `requestBlock()` still tests `status === "error"`; check that a failed turn needs nothing more there than the notice.
+
+Phase 4 also needs web checks for the failed and interrupted rows, the board card, the preview and the reply box.

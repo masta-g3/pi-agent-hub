@@ -16,11 +16,12 @@ import { loadThemeCommand } from "../core/theme-command.js";
 import { loadNameCommand, NAME_COMMAND_TIMEOUT_MS } from "../core/name-command.js";
 import { colorFromAnsi } from "../core/theme-color.js";
 import { HEARTBEAT_INTERVAL_MS } from "../core/status.js";
-import { ACTIVITY_RECENT_MAX, EXTENSION_PROTOCOL, parseEntryOrchestration, parseWorkflowEntry } from "../core/heartbeat.js";
+import { ACTIVITY_RECENT_MAX, EXTENSION_PROTOCOL, parseEntryOrchestration, parseWorkflowEntry, readHeartbeat } from "../core/heartbeat.js";
 import { registerMcpTools } from "../mcp/register-tools.js";
 import { parseSessionContext } from "../core/session-context.js";
-import { errorMessage, writeJsonAtomic } from "../core/atomic-json.js";
-import type { ActiveThemeSnapshot, ActiveThemeToken, ContextUsage, Heartbeat, HeartbeatOperation, SessionAction, SessionCompaction, SessionOrchestration, WorkflowLens, WorkflowRuntimeSnapshot } from "../core/types.js";
+import { failureReason, resumedTurn } from "../core/turn.js";
+import { errorMessage, isObject, writeJsonAtomic } from "../core/atomic-json.js";
+import type { ActiveThemeSnapshot, ActiveThemeToken, ContextUsage, Heartbeat, HeartbeatOperation, SessionAction, SessionCompaction, SessionOrchestration, SessionTurn, WorkflowLens, WorkflowRuntimeSnapshot } from "../core/types.js";
 
 type PiTheme = {
   name?: string;
@@ -147,6 +148,12 @@ export default function piAgentHubExtension(pi: ExtensionAPI, dependencies: {
       : pi.sendUserMessage(text, { deliverAs, expandPromptTemplates: queuedSkill(text, pi.getCommands()) }),
     toEditor: (texts) => queueCtx?.ui?.setEditorText?.([...texts, queueCtx.ui.getEditorText?.() ?? ""].filter((text) => text.trim()).join("\n\n")),
   });
+  /** The unsettled run, else how the last one ended when it did not finish. */
+  let turn: SessionTurn | undefined;
+  /** The last turn's error. Pi may still retry or recover: only `agent_settled` makes it the turn's end. */
+  let failure: { entryId?: string; reason?: string; overflow?: true } | undefined;
+  /** Pi ends: nothing later may replace what the shutdown heartbeat tells the next Pi. */
+  let closed = false;
   let runCalls = 0;
   let activityTimer: ReturnType<typeof setTimeout> | undefined;
   let activityCtx: PiContext | undefined;
@@ -240,7 +247,7 @@ export default function piAgentHubExtension(pi: ExtensionAPI, dependencies: {
     // pi-tmux-subagents' child bootstrap owns a helper's heartbeat and state, and writes the whole file each time.
     if (process.env.PI_TMUX_SUBAGENTS_JOB_ID) return helperCompaction();
     const id = process.env[SESSION_ID_ENV];
-    if (!id) return;
+    if (!id || closed && state !== "shutdown") return;
     if (state !== currentState || stateSinceOverride !== undefined) {
       currentState = state;
       stateSince = stateSinceOverride ?? Date.now();
@@ -278,6 +285,7 @@ export default function piAgentHubExtension(pi: ExtensionAPI, dependencies: {
           ...(compaction ? { compaction } : {}),
         } } : {}),
         ...(forkCompactOperation ? { operation: forkCompactOperation } : {}),
+        ...(turn && process.env[KIND_ENV] !== "subagent" ? { turn } : {}),
         ...(state !== "shutdown" && ctx.model?.provider && ctx.model.id
           ? { model: { provider: ctx.model.provider, id: ctx.model.id, ...(ctx.thinkingLevel ? { thinking: ctx.thinkingLevel } : {}) } } : {}),
         ...(usage && usage.contextWindow > 0 ? { contextUsage: contextUsage(usage, compaction) } : {}),
@@ -320,6 +328,14 @@ export default function piAgentHubExtension(pi: ExtensionAPI, dependencies: {
     queue.clear();
     queueCtx = piCtx;
     held.clear();
+    closed = false;
+    failure = turn = undefined;
+    // Before the first write replaces it: the last heartbeat of this managed session is the only evidence of a cut-off run.
+    if (managedId && !forkCompactPending && !process.env.PI_TMUX_SUBAGENTS_JOB_ID && process.env[KIND_ENV] !== "subagent") {
+      const previous = await readHeartbeat(managedId).catch(() => undefined);
+      if (!active()) return;
+      turn = resumedTurn(previous, piSessionId, activeBranch(piCtx) ?? []);
+    }
 
     const startInteraction = async () => {
       await interaction?.close();
@@ -353,7 +369,7 @@ export default function piAgentHubExtension(pi: ExtensionAPI, dependencies: {
           uiPromptOpen: () => Boolean(promptSnapshot) || Boolean(forkCompactOperation),
           sendUserMessage: (text, options) => pi.sendUserMessage(text, options),
           getCommands: () => pi.getCommands(),
-          abort: () => piCtx.abort?.(),
+          abort: () => { failure = undefined; piCtx.abort?.(); },
           compact: (customInstructions, done) => {
             hubCompaction = true;
             try { piCtx.compact({
@@ -474,7 +490,11 @@ export default function piAgentHubExtension(pi: ExtensionAPI, dependencies: {
     queue.input(event);
   });
   pi.on("context", (_event, ctx) => { held.requested(ctx.signal); });
-  pi.on("turn_end", async (event) => { queue.turnEnded(); await held.turnEnded(event.outcome, event.toolResults.map((result) => result.toolCallId)); });
+  pi.on("turn_end", async (event, ctx) => {
+    failure = event.outcome === "error" && !ctx.signal?.aborted
+      ? { entryId: event.messageEntryId, reason: failureReason((event.message as { errorMessage?: unknown }).errorMessage) } : undefined;
+    queue.turnEnded(); await held.turnEnded(event.outcome, event.toolResults.map((result) => result.toolCallId));
+  });
   pi.on("message_start", (event) => {
     if (event.message.role === "user") held.delivered();
     if (event.message.role === "user") queue.delivered(typeof event.message.content === "string" ? event.message.content : textOf(event.message.content));
@@ -487,13 +507,15 @@ export default function piAgentHubExtension(pi: ExtensionAPI, dependencies: {
   // Pi records the message now.
   pi.on("message_end", (event, ctx) => { write(event); publishActivity(ctx as PiContext); });
 
-  pi.on("session_tree", () => {
+  pi.on("session_tree", (_event, ctx) => {
     writing = undefined;
     eventAt = undefined;
     queue.clear();
     // Another branch has its own compactions.
     if (compaction?.phase !== "running") compaction = undefined;
     interaction?.branchChanged();
+    // The mark belongs to the branch left behind.
+    if (turn && turn.kind !== "open") { turn = undefined; background(heartbeat(currentState, ctx as PiContext)); }
   });
 
   pi.on("model_select", async (_event, ctx) => heartbeat(currentState, ctx as PiContext));
@@ -543,9 +565,12 @@ export default function piAgentHubExtension(pi: ExtensionAPI, dependencies: {
     for (const timer of settledHeartbeatTimers) clearTimeout(timer);
     settledHeartbeatTimers = [];
     runCalls = 0;
+    failure = undefined;
+    turn = { kind: "open" };
     await publishLifecycle("running", ctx as PiContext);
   });
   pi.on("tool_execution_start", (event, ctx) => {
+    if (event.toolName === "ask_user_question" && !event.parentToolCallId && turn?.kind === "open") turn = { kind: "open", toolCallId: event.toolCallId };
     // Requests and handoffs already show as the session's request, and a script's own calls under it: neither is work to
     // log, but both are signs of life.
     if (event.parentToolCallId || CONVERSATION_TOOLS.has(event.toolName)) { publishActivity(ctx as PiContext); return; }
@@ -560,6 +585,7 @@ export default function piAgentHubExtension(pi: ExtensionAPI, dependencies: {
   });
   pi.on("tool_execution_end", (event, ctx) => {
     held.toolEnded(event.toolCallId, event.result?.terminate === true);
+    if (turn?.kind === "open" && turn.toolCallId === event.toolCallId) turn = { kind: "open" };
     const action = running.get(event.toolCallId);
     if (!action) { publishActivity(ctx as PiContext); return; }
     running.delete(event.toolCallId);
@@ -569,17 +595,19 @@ export default function piAgentHubExtension(pi: ExtensionAPI, dependencies: {
     recentActions = [action, ...recentActions].slice(0, ACTIVITY_RECENT_MAX);
     publishActivity(ctx as PiContext);
   });
-  pi.on("agent_end", async (_event, ctx) => {
+  // Pi may retry, compact or take queued messages now: the session stays running until `agent_settled`.
+  pi.on("agent_end", async () => {
     await held.runEnded();
     running.clear();
     callTexts.clear();
     queue.runEnded();
     writing = undefined;
     compactionSnapshot = undefined;
-    await publishLifecycle("waiting", ctx as PiContext);
   });
   pi.on("agent_settled", async (_event, ctx) => {
     held.settled();
+    turn = failure && !retryCancelled(activeBranch(ctx as PiContext), failure) ? { kind: "failed", ...(failure.reason ? { reason: failure.reason } : {}) } : undefined;
+    failure = undefined;
     dropCompaction();
     compactionSnapshot = undefined;
     await publishLifecycle("waiting", ctx as PiContext);
@@ -609,6 +637,8 @@ export default function piAgentHubExtension(pi: ExtensionAPI, dependencies: {
   });
   pi.on("session_compact_failed", async (event, ctx) => {
     manualCompaction = false;
+    // The compaction would have recovered the turn: stopping it stops the turn.
+    if (event.reason === "overflow" && failure) { if (event.aborted) failure = undefined; else failure.overflow = true; }
     const error = event.errorMessage?.replace(/^(?:Auto-c|C)ompaction failed: /u, "");
     await endCompaction(ctx as PiContext, event.aborted ? { phase: "cancelled" } : { phase: "failed", ...(error ? { error } : {}) });
   });
@@ -628,6 +658,9 @@ export default function piAgentHubExtension(pi: ExtensionAPI, dependencies: {
   });
   pi.on("session_shutdown", async (_event, ctx) => {
     startupGeneration += 1;
+    // Other extensions end their prompts while this one closes; what the next Pi must know is how the run stood now.
+    const cutOff = turn;
+    closed = true;
     acceptingNameCommands = false;
     writing = undefined;
     queue.clear();
@@ -652,6 +685,7 @@ export default function piAgentHubExtension(pi: ExtensionAPI, dependencies: {
       for (const timer of settledHeartbeatTimers) clearTimeout(timer);
       settledHeartbeatTimers = [];
       await mcpCleanup?.();
+      turn = cutOff;
       await heartbeat("shutdown", ctx as PiContext);
     } finally {
       delete globalState[EXTENSION_KEY];
@@ -667,6 +701,17 @@ function contextUsage(usage: { tokens: number | null; contextWindow: number }, c
   if (usage.tokens !== null) return { tokens: usage.tokens, window: usage.contextWindow };
   const after = compaction?.phase === "done" ? compaction.after : undefined;
   return { ...(after === undefined ? {} : { tokens: after }), window: usage.contextWindow, afterCompaction: true };
+}
+/** An overflow Pi finds nothing to compact for settles at once; stopping a retry takes a person at least this long. */
+const RETRY_STOP_MS = 250;
+/**
+ * Pi takes a failed message out of the model's context when it plans to try again, and never for its last attempt. So one
+ * that is out when the run settles was a retry the user stopped, whatever Pi waited for: it reports that to no extension.
+ */
+function retryCancelled(branch: readonly unknown[] | undefined, failure: { entryId?: string; overflow?: true }): boolean {
+  if (failure.overflow || !failure.entryId) return false;
+  const edit = branch?.filter((entry) => isObject(entry) && entry.type === "context_edit" && entry.targetId === failure.entryId && entry.replacement === null).at(-1) as { timestamp?: unknown } | undefined;
+  return edit !== undefined && Date.now() - Date.parse(String(edit.timestamp)) >= RETRY_STOP_MS;
 }
 /** Pi's active branch, read once per use: Pi rebuilds the array on every call. */
 function activeBranch(ctx: PiContext): readonly unknown[] | undefined {

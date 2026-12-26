@@ -301,6 +301,8 @@ export interface RuntimeSession extends ManagedSession {
   model?: HeartbeatModel;
   contextUsage?: ContextUsage;
   spend?: SessionSpend;
+  /** From a fresh heartbeat; read it through `turnEndOf()`. Never persisted. */
+  turnEnd?: TurnEnd;
   /** Helpers only: their current or last run, as Hub saw it. Never persisted. */
   lastRun?: { since: number; until?: number };
   /** Helpers only: the whole task, once their live bridge told it. Never persisted. */
@@ -326,6 +328,14 @@ export interface HeartbeatOperation {
   id: string;
 }
 
+/** How a main session's last turn ended when it did not finish: it died on an error, or its Pi went away. Never persisted. */
+export type TurnEnd =
+  | { kind: "failed"; reason?: string }
+  /** `toolCallId` and `requestId` name the question that was open, in Pi and as its producer's request. */
+  | { kind: "interrupted"; what: "question" | "turn"; toolCallId?: string; requestId?: string };
+/** `open`: a run is not settled yet, with the question it has open. The next Pi reads it to tell that the run was cut off. */
+export type SessionTurn = TurnEnd | { kind: "open"; toolCallId?: string };
+
 export interface Heartbeat {
   /** `EXTENSION_PROTOCOL` of the Hub extension that wrote it; an extension from before it sends none. */
   extension?: number;
@@ -339,6 +349,8 @@ export interface Heartbeat {
   message?: string;
   updatedAt: number;
   operation?: HeartbeatOperation;
+  /** Main sessions only; absent once a turn finished. `state` never says it: an `error` there means Pi itself is gone. */
+  turn?: SessionTurn;
   kind?: "main" | "subagent";
   parentId?: string;
   agentName?: string;

@@ -43,8 +43,8 @@ export class SessionsController {
   private sessionContexts = new Map<string, PiAgentHubContextV1>();
   private interactions = new Map<string, RuntimeSession["interaction"]>();
   private workflowModes = new Map<string, WorkflowModeDisplay>();
-  /** Live-only detail from fresh heartbeats: recent tool calls, the model and its context use. */
-  private liveDetails = new Map<string, Pick<RuntimeSession, "activity" | "model" | "contextUsage" | "spend">>();
+  /** Live-only detail from fresh heartbeats: how the last turn ended, recent tool calls, the model and its context use. */
+  private liveDetails = new Map<string, Pick<RuntimeSession, "turnEnd" | "activity" | "model" | "contextUsage" | "spend">>();
   /** Each helper's current or last run, from its heartbeats. */
   private helperRuns = new Map<string, NonNullable<RuntimeSession["lastRun"]>>();
   /** Each helper's whole task, once a reader's screen learned it from the live bridge. */
@@ -192,7 +192,8 @@ export class SessionsController {
         if (activeMode) this.workflowModes.set(id, activeMode);
         else this.workflowModes.delete(id);
         const fresh = observation.presence === "present" && isFreshHeartbeat(observation.heartbeat, now) ? observation.heartbeat : undefined;
-        if (fresh?.activity || fresh?.model || fresh?.contextUsage || fresh?.spend) this.liveDetails.set(id, { ...(fresh.activity ? { activity: fresh.activity } : {}), ...(fresh.model ? { model: fresh.model } : {}), ...(fresh.contextUsage ? { contextUsage: fresh.contextUsage } : {}), ...(fresh.spend ? { spend: fresh.spend } : {}) });
+        const turnEnd = fresh?.turn && fresh.turn.kind !== "open" ? fresh.turn : undefined;
+        if (fresh && (turnEnd || fresh.activity || fresh.model || fresh.contextUsage || fresh.spend)) this.liveDetails.set(id, { ...(turnEnd ? { turnEnd } : {}), ...(fresh.activity ? { activity: fresh.activity } : {}), ...(fresh.model ? { model: fresh.model } : {}), ...(fresh.contextUsage ? { contextUsage: fresh.contextUsage } : {}), ...(fresh.spend ? { spend: fresh.spend } : {}) });
         else this.liveDetails.delete(id);
         if (fresh && latest && isSubagentSession(latest)) {
           const run = this.helperRuns.get(id);

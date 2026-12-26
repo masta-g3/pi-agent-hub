@@ -3,6 +3,7 @@ import { glyphs, icons, meterCell } from "./glyphs.js";
 import { quotaSegment, usageCost, usageTokens } from "./usage-view.js";
 import { hyperlink, sliceByColumn, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { plainTerminalText } from "../core/terminal-text.js";
+import { turnEndLine, turnEndWords } from "../core/turn.js";
 import { evidenceAction, isCompacting, lastEventAt, outcomeHeadline, rowLead, sameName, waitedFor, waitingWord, type HelperWait } from "../core/row-lead.js";
 import { QUEUED_WHEN, queuedLines, queuedRest, repeatsText } from "../core/prompt.js";
 import { activityLabel, fitRun, fitStepper, runParts, workflowStepper, type StepperPart } from "../core/stepper.js";
@@ -450,7 +451,7 @@ function selectedCard(model: RenderModel, width: number, styles: LayoutStyles, r
     const stacked = (from: string[][]) => from.filter((lines) => lines.length).flatMap((lines, index) => index ? ["", ...lines] : lines);
     // A request or fault earns its own column when there are three; otherwise it shares the first with the
     // work. A column taller than the card scrolls by itself; the others stay put.
-    const lead = Boolean(session.attention || session.pendingQuestion || (session.displayStatus === "error" && session.error));
+    const lead = Boolean(session.attention || session.pendingQuestion || faultText(session));
     const columnsFor = (recent: number, prompt: Yours, sections = fields(columnWidth, recent, prompt)) => {
       const part = (from: number, to: number) => trim(sections.lines.slice(from, to).map((field) => field.line));
       const request = [
@@ -962,10 +963,17 @@ interface SessionListContent {
   spanScroll?: number;
 }
 
+/** The last turn died on an error, while its Pi still lives and takes a reply. */
+const turnFailed = (session: RenderSession): boolean => session.turnEnd?.kind === "failed";
+const isFault = (session: RenderSession): boolean => session.displayStatus === "error" || turnFailed(session);
+/** What went wrong in words; empty without a fault, or with one that says nothing. */
+const faultText = (session: RenderSession): string => plainAttentionText((session.displayStatus === "error" ? session.error : turnFailed(session) ? turnEndLine(session.turnEnd!) : undefined) ?? "");
+const stateMark = (session: RenderSession, styles: LayoutStyles): string => turnFailed(session) ? styles.error(glyphs.error) : styles.status(session.displayStatus, session.symbol);
+
 /** The selected fleet module: a tone stripe down its left edge on the selection plate. */
 /** The selected card's stripe: the request tone, the health tone for errors, else accent. */
 function selectionTone(session: RenderSession, styles: LayoutStyles): (text: string) => string {
-  return session.pendingQuestion || (styles.panel && session.attention) ? styles.warning
+  return turnFailed(session) ? styles.error : session.pendingQuestion || (styles.panel && session.attention) ? styles.warning
     : session.attention?.kind === "ready" ? styles.success
     : session.attention?.kind === "question" ? styles.warning
     : session.attention?.kind === "blocked" || session.displayStatus === "error" ? styles.error
@@ -981,12 +989,12 @@ function selectedCardIdentity(session: RenderSession, width: number, terminalWid
   // Running subagents and extra repositories ride the title like on roster rows; tiny panes keep them on the metadata line.
   const counts = roomy ? cardMarkers(session, styles, true) : "";
   const marker = `${stripAnsi(titleMarkers(session, styles))}${stripAnsi(counts)}${session.unopened ? " new" : ""}`;
-  const state = session.attention ? attentionGlyph(session.attention.kind, styles) : styles.status(session.displayStatus, session.symbol);
+  const state = session.attention && !turnFailed(session) ? attentionGlyph(session.attention.kind, styles) : stateMark(session, styles);
   const disclosure = session.boardExpanded === undefined ? "" : `${session.boardExpanded ? glyphs.expanded : glyphs.collapsed} `;
   const prefix = `${disclosure}${state} `;
   // The age ends the title row like every other module's, when it leaves the title readable.
   const ageText = rowAge(session) ?? "";
-  const outcome = session.attention && outcomeHeadline(session.attention) !== session.attention.text ? session.attention : undefined;
+  const outcome = session.attention && !turnFailed(session) && outcomeHeadline(session.attention) !== session.attention.text ? session.attention : undefined;
   const headline = outcome ? plainAttentionText(outcomeHeadline(outcome)) : session.title;
   const age = ageText && contentWidth - displayWidth(prefix + marker) - displayWidth(ageText) - 2 >= Math.min(IDENTITY_WHOLE, (outcome ? 0 : projectCells(session, repoMode)) + Math.min(12, displayWidth(headline))) ? styles.muted(ageText) : "";
   const titleRoom = contentWidth - displayWidth(prefix + marker) - (age ? displayWidth(age) + 2 : 0);
@@ -1048,7 +1056,7 @@ function renderSessionList(model: RenderModel, width: number, styles: LayoutStyl
     const rowOptions = { repoMode: model.fleetGrouping === "repo", terminalWidth: model.width, childLast: lastChild(session, siblings), module };
     const titleRow = (options: SessionRowOptions) => memoRow(styles, session, ["row", width, plated, options], () => renderSessionRow(session, width, rowStyles, options));
     const runLine = details[0]?.runLine;
-    const outcome = Boolean(module && session.attention && details.length);
+    const outcome = Boolean(module && session.attention && !turnFailed(session) && details.length);
     const title = pushLine(titleRow({ ...rowOptions, runLine, outcome }), { kind: "session", id: session.id }, session);
     if (runLine && session.run?.exception) title.meta!.titleWithException = titleRow(rowOptions);
     if (outcome) title.meta!.identityTitle = titleRow(rowOptions);
@@ -1345,12 +1353,12 @@ function doneCheck(session: RenderSession, styles: LayoutStyles): string {
 /** A request or fault, which leads its card: the word, its tone and the producer's text. */
 function boardEvidence(session: RenderSession, styles: LayoutStyles): { label: string; glyph: string; text: string } | undefined {
   const { attention } = session;
-  if (attention) {
+  if (attention && !turnFailed(session)) {
     const word = attention.kind === "ready" ? "READY" : attention.kind === "question" ? "ASKS" : "BLOCKED";
     return { label: styles.warning(word), glyph: attentionGlyph(attention.kind, styles), text: plainAttentionText(outcomeHeadline(attention)) };
   }
-  return session.displayStatus === "error"
-    ? { label: styles.error("ERROR"), glyph: styles.status("error", session.symbol), text: plainAttentionText(session.error ?? "") } : undefined;
+  return isFault(session)
+    ? { label: styles.error("ERROR"), glyph: stateMark(session, styles), text: faultText(session) } : undefined;
 }
 
 /** The lead word, then its text over at most `rows` rows, cut only on the last. */
@@ -1365,16 +1373,16 @@ function boardStatusLine(session: RenderSession, width: number, styles: LayoutSt
   const workflow = session.workflow;
   const live = session.displayStatus === "running";
   const compacting = isCompacting(session.activity);
-  if (stepComplete(session) && !live && !compacting && !session.waiting && !session.notReportingAge) {
+  if (stepComplete(session) && !live && !compacting && !session.waiting && !session.notReportingAge && !session.turnEnd) {
     const next = workflow!.steps[workflow!.activeIndex + 1];
     return styles.muted(truncate(`Done ${glyphs.pendingStep} ${next ? `next ${plainAttentionText(next.label ?? next.short)}` : "last step"}`, width));
   }
-  if (session.run && !session.notReportingAge) return boardRunRecap(session, width, styles);
+  if (session.run && !session.notReportingAge && !session.turnEnd) return boardRunRecap(session, width, styles);
   const right = rosterProgress(session, styles, width);
   const room = Math.max(1, width - (right ? displayWidth(right) + 1 : 0));
-  const stepper = session.notReportingAge || session.waiting ? "" : stepperLine(session, room, styles, "compact", false);
+  const stepper = session.notReportingAge || session.waiting || session.turnEnd ? "" : stepperLine(session, room, styles, "compact", false);
   const lead = rowLead({
-    stale: session.notReportingAge, live, activity: session.activity, ...(session.waiting ? { waiting: session.waiting } : {}),
+    stale: session.notReportingAge, ...(session.turnEnd ? { turnEnd: session.turnEnd } : {}), live, activity: session.activity, ...(session.waiting ? { waiting: session.waiting } : {}),
     stepper: Boolean(stepper), doing: lensOf(session)?.doing, child: session.boardExpanded ? undefined : session.runningSubagent,
     task: session.ticketSubtitle ?? session.ticketDescription ?? session.progress?.goal,
   });
@@ -1385,6 +1393,7 @@ function boardStatusLine(session: RenderSession, width: number, styles: LayoutSt
   const text = !lead || activity && lead.kind === "task" ? words(activity)
     : lead.kind === "stepper" ? stepper
     : lead.kind === "stale" ? words(`Not reporting ${lead.age}`, styles.muted)
+    : lead.kind === "turn-end" ? words(turnEndLine(lead.end))
     : lead.kind === "compacting" ? words(`Compacting${glyphs.ellipsis}`)
     : lead.kind === "waiting" ? truncate(waitText(lead.wait, styles), room)
     : call ? callLine(call, room, (lead as { live: boolean }).live ? styles.text : styles.muted)
@@ -1428,7 +1437,7 @@ function columnCard(session: RenderSession, width: number, styles: LayoutStyles,
     columnIdentity(session, "", width, styles), title,
   ];
   const status = boardStatusLine(session, width, styles);
-  return [columnIdentity(session, styles.status(session.displayStatus, session.symbol), width, styles), title, ...(status ? [status] : [])];
+  return [columnIdentity(session, stateMark(session, styles), width, styles), title, ...(status ? [status] : [])];
 }
 
 /** A full-width card: the fleet's title row, then one status or evidence line. */
@@ -1446,8 +1455,8 @@ function laneSignals(section: RenderSection, room: number, styles: LayoutStyles)
   const parents = section.groups.flatMap((group) => group.sessions).filter((session) => session.kind !== "subagent");
   const count = (test: (session: RenderSession) => boolean) => parents.filter(test).length;
   const signals = [
-    [count((session) => Boolean(session.attention)), glyphs.question, styles.warning],
-    [count((session) => !session.attention && session.displayStatus === "error"), glyphs.error, styles.error],
+    [count((session) => Boolean(session.attention) && !turnFailed(session)), glyphs.question, styles.warning],
+    [count((session) => turnFailed(session) || !session.attention && session.displayStatus === "error"), glyphs.error, styles.error],
     [count(stepComplete), glyphs.ready, styles.text],
     [count((session) => session.displayStatus === "running"), glyphs.running, styles.live],
   ] as const;
@@ -1794,7 +1803,7 @@ function actionWorkspaceBlocks(workspace: RenderWorkspace, width: number, now: n
   ]);
   // Without a step line the block starts with a run, which the card above already shows.
   workflow.stepLines = stepLine.length || !lensRun(session) ? 1 : 0;
-  const guidanceText = [session.error ? `Error ${glyphs.pendingStep} ${stripAnsi(session.error)}` : undefined, workspace.guidance].filter(Boolean).join(` ${glyphs.pendingStep} `);
+  const guidanceText = [session.error ? `Error ${glyphs.pendingStep} ${stripAnsi(session.error)}` : session.turnEnd ? turnEndLine(session.turnEnd) : undefined, workspace.guidance].filter(Boolean).join(` ${glyphs.pendingStep} `);
   const lifecycleLines = session.worktreeLifecycle?.repositories?.flatMap((item) => {
     const state = item.state === "cleaned" ? `cleaned${item.outcome ? ` (${item.outcome})` : ""}` : item.state.replace(/-/gu, " ");
     const verification = item.verifiedAt ? ` ${glyphs.pendingStep} verified ${ageLabel(Math.max(0, now - item.verifiedAt), "now")} ago` : "";
@@ -1922,7 +1931,7 @@ function compactActionWorkspace(workspace: RenderWorkspace, blocks: WorkspaceBlo
 /** Static glyph: a second spinner here makes the main-screen diff repaint every row between it and the selected row. */
 function titleStatusRow(session: RenderSession, width: number, styles: LayoutStyles): string {
   const symbol = session.displayStatus === "running" ? glyphs.running : session.symbol;
-  const status = styles.status(session.displayStatus, `${symbol} ${session.waiting ? waitingWord(session.waiting).toLowerCase() : session.displayStatus}`);
+  const status = session.turnEnd ? turnFailed(session) ? styles.error(`${glyphs.error} turn failed`) : styles.muted(`${symbol} interrupted`) : styles.status(session.displayStatus, `${symbol} ${session.waiting ? waitingWord(session.waiting).toLowerCase() : session.displayStatus}`);
   const statusWidth = displayWidth(status);
   if (statusWidth >= width) return truncate(status, width);
   const title = truncate(styles.accent(session.title), Math.max(0, width - statusWidth - 2));
@@ -2161,7 +2170,7 @@ function fleetOneLineTail(session: RenderSession, width: number, styles: LayoutS
   const age = rowAge(session) ? styles.muted(rowAge(session)!.padStart(3)) : "";
   const mode = activeWorkflowMode(session);
   const step = board?.ownStep ? session.workflow?.steps[session.workflow.activeIndex] : undefined;
-  const signal = board ? step ? styles.accent(plainAttentionText(mode?.label ?? step.label ?? step.short)) : mode ? styles.accent(mode.short) : "" : session.run && !runLine && !session.attention && session.displayStatus !== "error"
+  const signal = board ? step ? styles.accent(plainAttentionText(mode?.label ?? step.label ?? step.short)) : mode ? styles.accent(mode.short) : "" : session.run && !runLine && !session.attention && !isFault(session)
     ? runException(session.run, styles, 14, false) : mode ? styles.accent(mode.short) : "";
   const model = board ? "" : rowModel(session, styles);
   const withModel = [hidden, model, signal, age].filter(Boolean).join("  ");
@@ -2706,7 +2715,7 @@ function runCardLines(session: RenderSession, width: number, styles: LayoutStyle
 /** A roster status line's right edge: the lens progress meter and count. */
 function rosterProgress(session: RenderSession, styles: LayoutStyles, width: number): string {
   // An orchestrator's title badge already carries its count.
-  const tasks = session.status !== "error" && !session.run ? lensProgress(lensOf(session)) : undefined;
+  const tasks = !isFault(session) && !session.run ? lensProgress(lensOf(session)) : undefined;
   if (!tasks) return "";
   const count = styles.text(`${tasks.completed}/${tasks.total}`);
   return width >= 40 ? `${taskMeter(tasks, styles)} ${count}` : count;
@@ -2736,10 +2745,10 @@ function waitText(wait: HelperWait, styles: LayoutStyles, words = "Waiting for "
 /** A request keeps its identity and optional cue. Other live rows show a single status. */
 function rosterLines(session: RenderSession, width: number, styles: LayoutStyles, options: { cue: boolean; receipt: boolean; repoMode: boolean }): FieldLine[] {
   const receipt = session.deliveryResult && options.receipt ? { line: receiptLine(session, width, styles), priority: 0 } : undefined;
-  if (session.cockpitTier === "quiet" && !session.notReportingAge) return receipt ? [receipt] : [];
+  if (session.cockpitTier === "quiet" && !session.notReportingAge && !session.turnEnd) return receipt ? [receipt] : [];
   const attention = session.attention;
-  const error = session.displayStatus === "error" && session.error ? plainAttentionText(session.error) : "";
-  const interrupted = attention || error || session.notReportingAge;
+  const error = session.displayStatus === "error" ? faultText(session) : "";
+  const interrupted = attention || error || session.notReportingAge || session.turnEnd;
   const stepper = interrupted ? "" : session.waiting && !session.run ? "" : session.run ? runRosterLine(session, width, styles) : stepperLine(session, width, styles, "compact");
   const right = !stepper ? rosterProgress(session, styles, width) : "";
   const workflow = interrupted || stepper ? undefined : session.workflow;
@@ -2752,6 +2761,7 @@ function rosterLines(session: RenderSession, width: number, styles: LayoutStyles
     attention,
     error,
     stale: session.notReportingAge,
+    ...(session.turnEnd ? { turnEnd: session.turnEnd } : {}),
     live,
     activity: session.activity,
     ...(session.waiting && !session.run ? { waiting: session.waiting } : {}),
@@ -2775,7 +2785,12 @@ function rosterLines(session: RenderSession, width: number, styles: LayoutStyles
     return extra ? [identity!, extra] : [identity!];
   }
   if (lead?.kind === "error") prose("ERROR", styles.error, lead.text, styles.text, 0);
-  else if (lead?.kind === "stale") lines.push(first("STALE", styles.muted, styles.muted(`not reporting ${lead.age}`), 1));
+  else if (lead?.kind === "turn-end") {
+    // A sentence of its own, not a labelled field: the word and what is known about it.
+    const { word, detail } = turnEndWords(lead.end);
+    const tail = ` ${glyphs.pendingStep} ${plainAttentionText(detail)}`;
+    lines.push({ line: truncate(lead.end.kind === "failed" ? `${styles.error(word)}${styles.text(tail)}` : `${styles.text(word)}${styles.muted(tail)}`, width), priority: 0 });
+  } else if (lead?.kind === "stale") lines.push(first("STALE", styles.muted, styles.muted(`not reporting ${lead.age}`), 1));
   else if (lead?.kind === "stepper") lines.push({ line: stepper, priority: 1, ...(session.run ? { runLine: true as const } : {}) });
   else if (lead?.kind === "compacting") prose(position ?? "DOING", position ? styles.accent : styles.live, `Compacting${glyphs.ellipsis}`, styles.text, 1);
   else if (lead?.kind === "waiting") lines.push(first(position ?? "WAITING", position ? styles.accent : styles.muted, truncate(waitText(lead.wait, styles, position ? "Waiting for " : ""), valueWidth), 1));
@@ -2878,8 +2893,9 @@ function detailFieldSections(session: RenderSession, width: number, styles: Layo
   if (lastOutcome) lines.push(...fieldLines("LAST", styles.muted, wrapWords(lastOutcome, proseWidth, proseWidth).map(styles.text), [0]));
   if (session.deliveryResult) lines.push({ line: receiptLine(session, width, styles), priority: 0 });
   const helper = session.helper;
-  const error = (session.displayStatus === "error" || helper?.ended === "failed") && session.error ? plainAttentionText(session.error) : "";
+  const error = faultText(session) || (helper?.ended === "failed" ? plainAttentionText(session.error ?? "") : "");
   if (error) lines.push(...fieldLines("ERR", styles.error, wrapWords(error, proseWidth, proseWidth).map(styles.text), [0]));
+  else if (session.turnEnd) lines.push(...fieldLines("TURN", styles.muted, wrapWords(turnEndLine(session.turnEnd), proseWidth, proseWidth).map(styles.text), [0]));
   const summary = session.kind === "subagent" ? undefined : session.ticketSubtitle ?? session.ticketDescription;
   if (summary) lines.push(...wrapWords(plainAttentionText(summary), Math.min(width, PROSE_MEASURE), Math.min(width, PROSE_MEASURE)).map((line) => ({ line: styles.muted(line), priority: 2 })));
   const compact = options.short || options.terminalWidth < WIDE_FLEET_MIN_WIDTH;
@@ -3021,9 +3037,9 @@ function detailFieldSections(session: RenderSession, width: number, styles: Layo
 function renderSessionRow(session: RenderSession, width: number, styles: LayoutStyles, options: SessionRowOptions): string {
   const selection = session.selected ? selectionMarker(styles.accent(glyphs.selected)) : " ";
   const ended = session.helper?.ended;
-  const state = session.attention ? attentionGlyph(session.attention.kind, styles)
+  const state = session.attention && !turnFailed(session) ? attentionGlyph(session.attention.kind, styles)
     : ended ? ended === "failed" ? styles.error(glyphs.error) : ended === "finished" ? styles.text(glyphs.ready) : styles.muted(glyphs.stopped)
-    : session.section === "active" ? styles.status(session.displayStatus, session.symbol)
+    : session.section === "active" ? stateMark(session, styles)
     : styles.muted(session.symbol);
   const sidePaneMarker = pinGlyph(session, styles);
 

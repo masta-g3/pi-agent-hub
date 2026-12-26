@@ -13,6 +13,7 @@ import { searchableValues } from "../core/dashboard-filter.js";
 import { nerd } from "../core/glyph-sets.js";
 import { inStepLabel, type StallMinutes } from "../core/run-view.js";
 import { callWords } from "../core/tool-action.js";
+import { failedTurn, turnEndOf, turnEndWords } from "../core/turn.js";
 import { compactionText, contextPercent } from "../core/heartbeat.js";
 import { primaryWorktree } from "../core/worktree.js";
 import { ticketDisplay } from "../core/ticket-display.js";
@@ -43,6 +44,8 @@ export interface InboxSession {
   title: string;
   group: string;
   status: SessionStatus;
+  /** How the last turn ended when it did not finish. The session still lives: a failed one is a fault only in its looks. */
+  turnEnd?: "failed" | "interrupted";
   /** A helper that is gone, kept in memory: how it ended. */
   ended?: HelperEnd;
   /** A helper whose conversation is being compacted, whatever state its producer reports. */
@@ -126,7 +129,7 @@ export interface InboxSession {
 }
 
 /** What a status line leads with: `rowLead()`'s kind, a request by its kind. */
-export type InboxLineKind = `request-${SessionAttentionKind}` | "error" | "stale" | "compacting" | "waiting" | "doing" | "now" | "last" | "sub" | "said" | "task";
+export type InboxLineKind = `request-${SessionAttentionKind}` | "error" | "failed" | "interrupted" | "stale" | "compacting" | "waiting" | "doing" | "now" | "last" | "sub" | "said" | "task";
 
 /** The dashboard's stepper, already fitted: a row of toned text parts, each node starting at a `start` part. */
 export interface InboxStepper { kind: "step" | "run"; label: string; parts: StepperPart[] }
@@ -479,6 +482,7 @@ function statusLine(row: RuntimeSession, descendants: readonly RuntimeSession[],
   const lead = rowLead({
     attention,
     error: row.status === "error" && row.error ? plainTerminalText(row.error) : "",
+    ...(turnEndOf(row) ? { turnEnd: turnEndOf(row) } : {}),
     ...(silentSince === undefined ? {} : { stale: ageLabel(Math.max(0, now - silentSince)) }),
     live: running(row),
     activity: row.activity,
@@ -494,6 +498,7 @@ function statusLine(row: RuntimeSession, descendants: readonly RuntimeSession[],
   const [kind, value, tone]: [InboxLineKind, string | undefined, "request" | "fault" | "live" | undefined] =
     lead.kind === "request" ? [`request-${lead.attention.kind}`, lead.attention.text, "request"]
     : lead.kind === "error" ? ["error", lead.text, "fault"]
+    : lead.kind === "turn-end" ? [lead.end.kind, turnEndWords(lead.end).detail, lead.end.kind === "failed" ? "fault" : undefined]
     : lead.kind === "stale" ? ["stale", `not reporting ${lead.age}`, undefined]
     : lead.kind === "now" ? [lead.live ? "now" : "last", nowWords(lead.action), lead.live ? "live" : undefined]
     : lead.kind === "compacting" ? ["compacting", "the conversation", "live"]
@@ -580,7 +585,7 @@ function stepPlace(row: RuntimeSession, lens: RuntimeSession["lens"]): InboxCard
 /** When a failed session failed: its reported fault, else the last heartbeat before it went. */
 function faultAt(row: RuntimeSession): number | undefined {
   const heartbeat = row.statusEvidence?.heartbeat;
-  return (heartbeat?.state === "error" ? heartbeat.stateSince : heartbeat?.updatedAt) ?? row.lastActivityAt;
+  return (heartbeat?.state === "error" || failedTurn(row) ? heartbeat?.stateSince : heartbeat?.updatedAt) ?? row.lastActivityAt;
 }
 
 const worktreeBranch = (row: RuntimeSession) => row.worktreeBranch ?? row.worktreeLifecycle?.repositories?.find((item) => item.role === "primary" && item.state !== "cleaned")?.branch;
@@ -610,7 +615,8 @@ function inboxCard(row: RuntimeSession, descendants: readonly RuntimeSession[], 
     // As the board's recap: the producer's activity when its lens says nothing.
     ...row.ended ? {} : optional("doing", lens?.doing || activityLabel(row.workflow?.activity), CARD_CHARS),
     ...((row.status === "error" || row.ended?.how === "failed") && text(row.error, TEXT_CHARS) ? { error: text(row.error, TEXT_CHARS) } : {}),
-    ...(row.status === "error" && faultAt(row) !== undefined ? { errorAt: faultAt(row) } : {}),
+    ...(failedTurn(row) ? { error: turnEndWords(failedTurn(row)!).detail } : {}),
+    ...((row.status === "error" || failedTurn(row)) && faultAt(row) !== undefined ? { errorAt: faultAt(row) } : {}),
     ...(step ? { step } : {}),
     ...(stepper ? { stepper } : {
       ...(lens?.stages?.length ? { stages: lens.stages.map((stage) => ({ label: text(stage.label, 40) ?? "", state: stage.state })) } : {}),
@@ -682,6 +688,7 @@ function inboxSession(row: RuntimeSession, descendants: readonly RuntimeSession[
     title: displayTitle(row),
     group: boundedText(row.group, TITLE_CHARS) ?? "",
     status: row.status,
+    ...(turnEndOf(row) ? { turnEnd: turnEndOf(row)!.kind } : {}),
     ...endedAs(row),
     ...(row.kind === "subagent" ? compactingAs(row) : {}),
     ...(ageFrom === undefined ? {} : { age: ageLabel(Math.max(0, now - ageFrom), "now") }),

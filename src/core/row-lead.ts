@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { callWords } from "./tool-action.js";
-import type { RuntimeSession, SessionAction, SessionActivity, SessionAttention } from "./types.js";
+import type { RuntimeSession, SessionAction, SessionActivity, SessionAttention, TurnEnd } from "./types.js";
+import { turnEndOf } from "./turn.js";
 import { visibleAttention } from "./unread.js";
 
 export interface HandoffEvidence {
@@ -101,7 +102,7 @@ export interface HelperWait { helpers: { name: string; doing?: string }[] }
  */
 export function waitingForHelpers(session: RuntimeSession, family: readonly RuntimeSession[]): HelperWait | undefined {
   if (session.status !== "waiting" && session.status !== "idle") return undefined;
-  if (session.ended || session.bucket === "archived" || isCompacting(session.activity) || session.statusEvidence?.reason === "heartbeat-stale" || visibleAttention(session)) return undefined;
+  if (session.ended || session.bucket === "archived" || isCompacting(session.activity) || session.statusEvidence?.reason === "heartbeat-stale" || turnEndOf(session) || visibleAttention(session)) return undefined;
   const helpers = family.filter((child) => child.kind === "subagent" && child.parentId === session.id && !child.ended && (child.status === "running" || child.status === "starting"))
     .sort((a, b) => a.createdAt - b.createdAt || (a.id < b.id ? -1 : 1))
     .map((child) => { const doing = helperDoing(child); return { name: child.agentName ?? child.title, ...(doing ? { doing } : {}) }; });
@@ -126,6 +127,8 @@ export interface RowLeadFacts {
   attention?: SessionAttention;
   /** The session reports an error: its fault text, already plain; empty means none. */
   error?: string;
+  /** How the last turn ended when it did not finish (`turnEndOf()`). */
+  turnEnd?: TurnEnd;
   /** Pi stopped reporting while its pane lives: how long ago it last reported, as the front end words an age. */
   stale?: string;
   /** The agent works now (starting or running). */
@@ -150,6 +153,7 @@ export interface RowLeadFacts {
 export type RowLead =
   | { kind: "request"; attention: SessionAttention }
   | { kind: "error"; text: string }
+  | { kind: "turn-end"; end: TurnEnd }
   | { kind: "stale"; age: string }
   | { kind: "compacting" }
   | { kind: "waiting"; wait: HelperWait }
@@ -162,14 +166,17 @@ export type RowLead =
   | { kind: "task"; text: string };
 
 /**
- * The one precedence for a list row's status: the request, the fault, a Pi that stopped reporting, a running compaction, a wait for helpers, the stepper, the lens DOING,
+ * The one precedence for a list row's status: a failed turn, the request, the fault, a Pi that stopped reporting, an interrupted turn, a running compaction, a wait for helpers, the stepper, the lens DOING,
  * the live (or last) tool call, the running subagent, a handoff already read, then the task.
  */
 export function rowLead(facts: RowLeadFacts): RowLead | undefined {
   const action = facts.live ? facts.activity?.current ?? facts.activity?.recent?.[0] : undefined;
+  // The failure put the row in HEALTH; an older request stays on the card.
+  if (facts.turnEnd?.kind === "failed") return { kind: "turn-end", end: facts.turnEnd };
   if (facts.attention) return { kind: "request", attention: facts.attention };
   if (facts.error) return { kind: "error", text: facts.error };
   if (facts.stale) return { kind: "stale", age: facts.stale };
+  if (facts.turnEnd) return { kind: "turn-end", end: facts.turnEnd };
   if (facts.live && isCompacting(facts.activity)) return { kind: "compacting" };
   if (facts.waiting) return { kind: "waiting", wait: facts.waiting };
   if (facts.stepper) return { kind: "stepper" };

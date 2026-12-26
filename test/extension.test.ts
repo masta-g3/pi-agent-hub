@@ -363,6 +363,7 @@ test("newer lifecycle transitions and shutdown reject stale prompt restoration",
 
     await handlers.get("ui_prompt_start")?.({ method: "custom" }, ctx);
     await handlers.get("agent_end")?.({}, ctx);
+    await handlers.get("agent_settled")?.({}, ctx);
     const differentStateOwner = await readHeartbeat();
     assert.equal(differentStateOwner.state, "waiting");
     await handlers.get("ui_prompt_end")?.({ method: "custom" }, ctx);
@@ -608,6 +609,7 @@ test("tool calls publish a debounced live activity heartbeat that agent_end clea
     });
 
     await handlers.get("agent_end")?.({}, ctx);
+    await handlers.get("agent_settled")?.({}, ctx);
     heartbeat = await readHeartbeat((item) => item.state === "waiting");
     assert.deepEqual(heartbeat.activity, { recent: [{ tool: "read", detail: "src/a.ts", at: 203_000 }], calls: 2, eventAt: 204_000 });
     // A new run counts from zero.
