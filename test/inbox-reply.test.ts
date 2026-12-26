@@ -131,6 +131,18 @@ test("an untouched suggested reply follows its request, open or closed; edited t
   assert.equal(sent[0]?.message, "Yes to that.");
 });
 
+test("a reply after a failed turn starts empty: the older request's suggestion answers something else", async () => {
+  const { view, controller, sent } = await setup({ ready: true });
+  view.handleInput("p"); assert.match(text(view), /them\.█/);
+  const row = controller.snapshot().sessions[0]! as RuntimeSession;
+  row.turnEnd = { kind: "failed", reason: "Overloaded" };
+  view.handleInput("\r"); await tick();
+  assert.equal(sent.length, 0);
+  assert.doesNotMatch(text(view), /them\.█/);
+  type(view, "try again"); view.handleInput("\r"); await tick();
+  assert.equal(sent[0]?.message, "try again");
+});
+
 const suggest = (controller: SessionsController, requestId: string, reply: string) => {
   controller.snapshot().sessions[0]!.context = { version: 1, updatedAt: 2, attention: { kind: "ready", text: `Request ${requestId}`, requestId, reply } };
 };
@@ -581,6 +593,16 @@ test("a suggested reply behind a recalled message still follows its request", as
   view.handleInput("\u001b[H"); view.handleInput(UP); await tick(); suggest(controller, "r3", "Keep it.");
   view.handleInput(DOWN); view.handleInput("\r"); await tick();
   assert.equal(sent.length, 0); assert.match(line(view), /Keep it\.█$/);
+});
+
+test("a turn that fails behind a recalled message drops the suggestion and keeps the recall", async () => {
+  const { view, controller, sent } = await setup({ ready: true, history: new History([["Earlier"]]) });
+  view.handleInput("p"); view.handleInput(UP); view.handleInput(UP); await tick(); assert.match(line(view), /█Earlier$/);
+  (controller.snapshot().sessions[0]! as RuntimeSession).turnEnd = { kind: "failed", reason: "Overloaded" };
+  assert.match(line(view), /█Earlier$/);
+  view.handleInput(DOWN); assert.doesNotMatch(text(view), /them\.█|Earlier/);
+  view.handleInput(UP); await tick(); view.handleInput("\r"); await tick();
+  assert.equal(sent[0]?.message, "Earlier");
 });
 
 test("a late, failed or other branch's read never replaces the reply", async () => {

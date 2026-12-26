@@ -8,13 +8,14 @@ import { parseDashboardFilter } from "../core/dashboard-filter.js";
 import { declaredRun, foldedWord, foldsAway, handoffEvidence, isCompacting, waitingForHelpers, type HandoffEvidence, type HelperWait } from "../core/row-lead.js";
 import { effectiveSnooze, visibleAttention } from "../core/unread.js";
 import { wakeTime } from "../core/snooze.js";
+import { failedTurn, turnEndOf } from "../core/turn.js";
 import { contextPercent } from "../core/heartbeat.js";
 import { ticketDisplay } from "../core/ticket-display.js";
 import { runView, type RunnerFacts, type RunView, type StallMinutes } from "../core/run-view.js";
 import { createSessionTreeIndex, orderedSessionRows, sessionDepth, type SessionTreeIndex } from "../core/session-tree.js";
 import { primaryWorktree } from "../core/worktree.js";
 import { effectiveWorktreeLifecycle, worktreeMarker } from "../core/worktree-lifecycle.js";
-import type { HelperEnd, PiAgentHubContextV1, RuntimeSession, HeartbeatModel, SessionActivity, SessionAttention, SessionProgress, SessionSpend, SessionClosure, SessionStatus, WorkflowLens, WorkflowRuntimeSnapshot, WorkflowSnapshot, WorktreeLifecycleSnapshot } from "../core/types.js";
+import type { HelperEnd, PiAgentHubContextV1, RuntimeSession, HeartbeatModel, SessionActivity, SessionAttention, SessionProgress, SessionSpend, SessionClosure, SessionStatus, TurnEnd, WorkflowLens, WorkflowRuntimeSnapshot, WorkflowSnapshot, WorktreeLifecycleSnapshot } from "../core/types.js";
 import { archiveSectionRows, effectiveSessionLifecycle } from "./archive-section.js";
 import { ageLabel } from "./age.js";
 import type { CollapsibleSection } from "./dialog.js";
@@ -29,6 +30,7 @@ export type CockpitPlacementReason =
   | { kind: "archived"; ownerId: string; ownerTitle: string }
   | { kind: "explicit-attention"; ownerId: string; ownerTitle: string; attentionKind: SessionAttention["kind"] }
   | { kind: "owner-error"; ownerId: string; ownerTitle: string }
+  | { kind: "owner-turn-failed"; ownerId: string; ownerTitle: string }
   | { kind: "unopened"; ownerId: string; ownerTitle: string }
   | { kind: "owner-active"; ownerId: string; ownerTitle: string; status: "starting" | "running" }
   | { kind: "descendant-active"; ownerId: string; ownerTitle: string; driverId: string; driverTitle: string; status: "starting" | "running" }
@@ -58,6 +60,8 @@ export interface RenderSession {
   symbol: string;
   selected: boolean;
   error?: string;
+  /** How the last turn ended when it did not finish; a failed one reads as a fault everywhere but for its actions. */
+  turnEnd?: TurnEnd;
   kind: "main" | "subagent";
   depth: number;
   parentId?: string;
@@ -547,6 +551,7 @@ function cockpitPlacementFor(
   if (effectiveSessionLifecycle(owner, rows, tree).section === "archived") {
     return { tier: "archived", placement: { kind: "archived", ...ownerFields } };
   }
+  if (failedTurn(owner)) return { tier: "health", placement: { kind: "owner-turn-failed", ...ownerFields } };
   const attention = visibleAttention(owner);
   if (attention) return { tier: "needs-you", placement: { kind: "explicit-attention", ...ownerFields, attentionKind: attention.kind } };
   if (owner.status === "error") return { tier: "health", placement: { kind: "owner-error", ...ownerFields } };
@@ -1118,6 +1123,7 @@ function toRenderSession(session: RuntimeSession, selected: boolean, sessions: R
     symbol: symbolFor(displayStatus, selected, now),
     selected,
     error: session.error,
+    ...(turnEndOf(session) ? { turnEnd: turnEndOf(session) } : {}),
     kind: session.kind ?? "main",
     depth: sessionDepth(session, sessions, tree),
     parentId: session.parentId,

@@ -57,6 +57,7 @@ const { FolderError } = await import(pathToFileURL(join(repo, "dist/src/core/fol
 const { createWebServer } = await import(pathToFileURL(join(repo, "dist/src/web/server.js")).href);
 const { buildInboxSnapshot } = await import(pathToFileURL(join(repo, "dist/src/web/inbox.js")).href);
 const { conversationPicture, liveText, readConversation, toolDetail } = await import(pathToFileURL(join(repo, "dist/src/core/conversation.js")).href);
+const { conversationNotice } = await import(pathToFileURL(join(repo, "dist/src/core/turn.js")).href);
 const { DELIVERY_UNCONFIRMED } = await import(pathToFileURL(join(repo, "dist/src/core/session-interaction.js")).href);
 const { ORCHESTRATION_RUN_ENTRY } = await import(pathToFileURL(join(repo, "dist/test/fixtures/orchestration.js")).href);
 const { applySessionUndo } = await import(pathToFileURL(join(repo, "dist/src/core/session-undo.js")).href);
@@ -170,7 +171,7 @@ web = createWebServer({
       if (world.readDelayMs) await new Promise((resolve) => setTimeout(resolve, world.readDelayMs));
       if (options.before && world.failEarlier) throw world.failEarlier;
       if (options.branchId !== undefined && options.branchId !== (world.branchId ?? "branch")) throw new Error("Conversation branch changed");
-      const read = readConversation(world.branches.get(target.managedId) ?? [], { branchId: world.branchId ?? "branch", before: options.before, limit: 20, forks: Boolean(world.forks), live: true, ...(world.oldBridge ? {} : { tools: true, cwd: "/repo" }) });
+      const read = readConversation(world.branches.get(target.managedId) ?? [], { branchId: world.branchId ?? "branch", before: options.before, limit: 20, forks: Boolean(world.forks), live: true, notice: conversationNotice(world.sessions.find((row) => row.id === target.managedId)?.turnEnd), ...(world.oldBridge ? {} : { tools: true, cwd: "/repo" }) });
       if (world.oldTools) for (const item of read.items) if (item.tools) item.tools = item.tools.map(({ tool, detail }) => ({ tool, detail }));
       const page = options.before ? read : { ...read, items: [...read.items, ...world.extraItems] };
       // As the bridge does: the newest page the reader already holds comes back without items.
@@ -17811,6 +17812,98 @@ check("list: grouped by repository a project that repeats the heading is left ou
   assert.deepEqual([await page.locator(".chat-band .band-project").textContent(), await page.locator(".chat-band .band-name").textContent()], ["Map", "Tiles"]);
   const weights = await page.locator(".chat-band .band-id").evaluate((el) => [".band-project", ".band-name"].map((name) => getComputedStyle(el.querySelector(name)).fontWeight));
   assert.deepEqual(weights, ["700", "400"]);
+});
+
+// ---- turns that did not finish ----
+
+const CUT_QUESTION = { kind: "interrupted", what: "question", toolCallId: "q1" };
+const TURN_END_STEPS = [{ id: "plan", short: "PL", label: "Plan" }, { id: "execute", short: "EX", label: "Execute" }];
+const turnEndFleet = () => {
+  const flow = { steps: TURN_END_STEPS, activeIndex: 1, updatedAt: 1 };
+  reset([
+    session("ask", { title: "Asks", group: "app", status: "waiting", ...attention("question", "r-ask", "Which layout?") }),
+    session("fail", { title: "Checkout", group: "myapp", lastActivityAt: Date.now() - 120_000, workflow: flow, turnEnd: { kind: "failed", reason: "Credit balance too low" } }),
+    session("both", { title: "Older request", group: "myapp", turnEnd: { kind: "failed", reason: "Overloaded" }, ...attention("ready", "r-old", "The plan is ready") }),
+    session("cut", { title: "Queued Messages", group: "hub", lastActivityAt: Date.now() - 60_000, turnEnd: CUT_QUESTION }),
+    session("half", { title: "Half done", group: "hub", workflow: flow, turnEnd: { kind: "interrupted", what: "turn" } }),
+  ]);
+  say("fail", "user", "Go on");
+  say("cut", "user", "Start");
+  work("cut", "", [["ask_user_question", { questions: [{ question: "Plan or build?", header: "Scope", options: [{ label: "Plan only", description: "Write the plan" }, { label: "Build", description: "Do it all" }] }] }]]);
+  world.branches.get("cut").at(-1).message.content[0].id = "q1";
+  say("half", "user", "Go");
+  work("half", "Reading the code", [["bash", { command: "npm test" }, null]]);
+};
+const endLine = (page) => page.locator(".transcript .turn-notice");
+
+check("a failed turn is a fault in the list, board and preview with its reason, before an older request; a cut-off one keeps its tier", async (page) => {
+  turnEndFleet();
+  await open(page);
+  const tier = (name) => page.locator(".row", { hasText: name }).evaluate((row) => { for (let el = row; el; el = el.previousElementSibling ?? el.parentElement) { const head = el.querySelector?.(".tier-head, h2"); if (head && !el.contains(row)) return head.textContent; if (el.matches?.(".tier-head, h2")) return el.textContent; } });
+  for (const [name, reason] of [["Checkout", "Credit balance too low"], ["Older request", "Overloaded"]]) {
+    const row = rowOf(page, name);
+    assert.deepEqual(await row.locator(".status-line .state-word, .status-line .line-text").allTextContents(), ["Turn failed", reason]);
+    assert.equal(await row.locator(".state-word").evaluate((el) => getComputedStyle(el).color), await resolved(page, "--error"));
+    assert.match(await tier(name) ?? "", /Health/iu);
+  }
+  await page.getByRole("button", { name: /^Resting/u }).click();
+  for (const [name, text] of [["Queued Messages", "question not answered"], ["Half done", "turn did not finish"]]) {
+    const row = rowOf(page, name);
+    assert.deepEqual(await row.locator(".status-line .state-word, .status-line .line-text").allTextContents(), ["Interrupted", text]);
+    assert.equal(await row.locator(".state-word").evaluate((el) => getComputedStyle(el).color), await resolved(page, "--muted"));
+  }
+  await open(page, "/#/preview/fail");
+  await page.locator(".preview-fault").waitFor();
+  assert.equal(await page.locator(".preview-fault").textContent(), "Credit balance too low");
+  assert.match(await page.locator(".preview-readout").textContent(), /^Turn failed/u);
+  assert.equal(await page.locator(".resume-key").count(), 0, "Pi still runs: there is nothing to resume");
+  assert.equal(await reply(page).isVisible(), true);
+  await open(page, "/#/preview/cut");
+  await page.locator(".ro-cut").waitFor();
+  assert.match(await page.locator(".preview-readout").textContent(), /^\S?\s*Interrupted · question not answered/u);
+  assert.equal(await page.locator(".preview-body .qform, .card-quiet").count(), 0);
+  await open(page, "/#/board");
+  const card = page.locator(".lane .row-main", { hasText: "Checkout" }).first();
+  await card.waitFor();
+  assert.match(await card.textContent(), /^Turn failed Credit balance too low/u);
+  assert.match(await page.locator(".lane .row-main", { hasText: "Half done" }).first().textContent(), /Interrupted · turn did not finish/u);
+});
+
+check("a conversation ends with why its turn did not finish; it appears and clears in the open view, and a reply is sent", async (page) => {
+  turnEndFleet();
+  // The older request's suggested reply is offered, never filled in.
+  world.sessions.find((row) => row.id === "both").context.attention.reply = "Ship it.";
+  say("both", "user", "Plan it");
+  await openChat(page, "both");
+  await endLine(page).waitFor();
+  assert.equal(await reply(page).inputValue(), "");
+  await openChat(page, "cut");
+  await page.locator(".transcript .cut-off").waitFor();
+  assert.equal(await endLine(page).textContent(), "Not answered. The session restarted. Reply to continue.");
+  assert.equal(await page.locator(".turn.is-question.cut-off").count(), 1);
+  assert.equal(await page.locator(".turn.is-question .turn-role").evaluate((el) => getComputedStyle(el).color), await resolved(page, "--muted"));
+  assert.equal(await page.locator(".qform").count(), 0);
+  await reply(page).fill("Plan only");
+  await page.locator(".dock").getByRole("button", { name: "Send", exact: true }).click();
+  await assertSoon(() => assert.ok(world.calls.includes("send:cut:send:Plan only")));
+  // The next turn starts: the row works before the read that no longer has the line.
+  change(() => { world.sessions = world.sessions.map((row) => row.id === "cut" ? { ...row, status: "running", turnEnd: undefined } : row); });
+  await endLine(page).waitFor({ state: "detached" });
+  // It fails in the view that is open.
+  change(() => { world.sessions = world.sessions.map((row) => row.id === "cut" ? { ...row, status: "waiting", turnEnd: { kind: "failed", reason: "tool_use ids were found without tool_result blocks" } } : row); });
+  await endLine(page).waitFor();
+  assert.deepEqual(await endLine(page).locator("p").allTextContents(), [`${nerd.error} Turn failed`, "tool_use ids were found without tool_result blocks"]);
+  assert.equal(await page.locator(".cut-off").count(), 0);
+  assert.ok(await fromEnd(page) <= 2, "the view follows to the line");
+  assert.equal(await reply(page).isEnabled(), true);
+  change(() => { world.sessions = world.sessions.map(({ turnEnd: _, ...row }) => row); });
+  await endLine(page).waitFor({ state: "detached" });
+  if (process.env.SHOTS) for (const [size, viewport] of [["390", VIEWPORT], ["1440", { width: 1440, height: 900 }]]) {
+    turnEndFleet();
+    const unfold = async (shot) => { const key = shot.getByRole("button", { name: /^Resting/u }); if (await key.isVisible()) await key.click(); };
+    for (const [name, path] of [["list", "/"], ["failed", "/#/s/fail"], ["cut", "/#/s/cut"], ["half", "/#/s/half"], ["preview-failed", "/#/preview/fail"], ["preview-both", "/#/preview/both"], ["preview-cut", "/#/preview/cut"], ["board", "/#/board/fail"]])
+      await shoot(page, { viewport }, path, unfold, `turn-${name}-${size}.png`, 700);
+  }
 });
 
 // ---- Up and Down in the reply box: earlier messages ----
