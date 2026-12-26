@@ -17109,7 +17109,14 @@ for (const width of [390, 1440]) check(`waiting messages: the overview lists wha
   waits("a", ["Use the new token name", "steer"], ["x".repeat(160), "followUp"], ["Third", "followUp"]);
   await assertSoon(async () => assert.equal((await lines()).at(-1), "1 more"));
   assert.equal((await lines()).length, 3);
+  const more = list.getByRole("button", { name: "1 more" });
+  await more.click();
+  assert.deepEqual(await list.locator(".queued-text").allTextContents(), ["Use the new token name", "x".repeat(160), "Third"]);
+  world.queued.get("a").more = 2;
+  await list.getByText("2 more not shown by Pi").waitFor();
   assert.ok(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "no sideways scroll");
+  await list.getByRole("button", { name: "Show fewer" }).click();
+  assert.equal(await list.locator(".queued-text").count(), 2);
   // Taken: it becomes your latest prompt and leaves the list, never both. The typed draft stays.
   await reply(p).click();
   await p.keyboard.type("half a ");
@@ -17206,6 +17213,19 @@ for (const [width, path] of [[390, "s"], [820, "s"], [1440, "s"], [390, "preview
   await waitKeys(p).first().waitFor();
   if (path === "s") assert.deepEqual(await p.locator(".turn.local .turn-state").allTextContents().then((all) => all.map((text) => text.replace("\u22EF", "").trim())), ["Sent", "Sent after the current step · 1 image", "Sent when the agent finishes"]);
   assert.equal(await waitKeys(p).count(), path === "s" ? 2 : 1, "none on the one typed in Pi; the overview shows two lines");
+  if (path === "preview") {
+    const toggle = p.locator(".preview-queued button[aria-expanded]");
+    assert.equal(await toggle.count(), 1);
+    await toggle.click();
+    assert.equal(await waitKeys(p).count(), 2);
+    await waitKeys(p).last().click();
+    await p.locator(".wait-panel .model-option", { hasText: "Edit" }).click();
+    await waitBox(p).waitFor();
+    assert.equal(await waitBox(p).inputValue(), "Then the docs\nand the changelog");
+    await p.keyboard.press("Escape");
+    await toggle.click();
+    assert.equal(await waitKeys(p).count(), 1);
+  }
   const box = await waitKeys(p).first().boundingBox();
   assert.ok(box.width >= 44 && box.height >= 44, JSON.stringify(box));
   await reply(p).fill("half a thought");

@@ -6426,16 +6426,24 @@ function syncPreview(root, session, data, { passive = false, error } = {}) {
   const showPrompt = prompt && !repeatsText(prompt, beside);
   // Never kept through a failed read: a message that no longer waits must not stay.
   const { edits, gone: goneEdits } = waitEditsOf(session, interaction?.queued?.messages);
-  const waiting = queuedLines(interaction?.queued, [...beside, prompt, message]);
-  // A message being edited stays, also when it is not among the lines shown.
-  for (const item of interaction?.queued?.messages ?? []) if (edits.has(item.id) && !waiting.lines.includes(item)) { waiting.lines.push(item); waiting.rest -= 1; }
-  const waitingMore = queuedRest(waiting.lines.length, waiting.rest);
-  const editLine = (edit) => [`e:${edit.id}`, true, () => h("li", {}, waitEditor(edit))];
-  const waitingLines = [...goneEdits.map(editLine), ...waiting.lines.map((item, index) => edits.has(item.id) ? editLine(edits.get(item.id))
-    : [item.id ? `q:${item.id}` : `q:${index}`, JSON.stringify(item), () => h("li", { class: "queued-message" }, h("span", { class: "queued-text" }, item.text), h("span", { class: "muted" }, QUEUED_SENT[item.delivery]), item.id && waitKey(session, item))]),
-    ["more", waitingMore, waitingMore && (() => h("li", { class: "muted" }, waitingMore))]];
+  const { lines } = queuedLines(interaction?.queued, [...beside, prompt, message]);
+  const messages = interaction?.queued?.messages ?? [];
+  // Keep an open editor even when the reader collapses the list.
+  for (const item of messages) if (edits.has(item.id) && !lines.includes(item)) lines.push(item);
   // What is unfolded lives with this body: another request or conversation starts closed.
   const memo = body.hubMemo ??= { folds: new Set() };
+  const hidden = messages.length - lines.length;
+  if (!messages.length) memo.queueOpen = false;
+  const expanded = hidden > 0 && memo.queueOpen;
+  const visible = expanded ? messages : lines;
+  const overflow = interaction?.queued?.more ?? 0;
+  const waitingMore = overflow && `${overflow} more not shown by Pi`;
+  const editLine = (edit) => [`e:${edit.id}`, true, () => h("li", {}, waitEditor(edit))];
+  const waitingLines = [...goneEdits.map(editLine), ...visible.map((item, index) => edits.has(item.id) ? editLine(edits.get(item.id))
+    : [item.id ? `q:${item.id}` : `q:${index}`, JSON.stringify(item), () => h("li", { class: "queued-message" }, h("span", { class: "queued-text" }, item.text), h("span", { class: "muted" }, QUEUED_SENT[item.delivery]), item.id && waitKey(session, item))]),
+    ["toggle", true, hidden > 0 && (() => h("li", {}, h("button", { type: "button", class: "link-btn queue-toggle",
+      onpointerdown: (event) => event.preventDefault(), onclick: () => { memo.queueOpen = !memo.queueOpen; render(false); } })))],
+    ["more", waitingMore, waitingMore && (() => h("li", { class: "muted" }, waitingMore))]];
   const request = data && requestBlock(session, interaction, card, { canRead: session.unread, blocked, preview: true });
 
   const you = ["you", showPrompt ? prompt : "", showPrompt && (() => cardField("You", h("span", { class: "prompt-text", title: prompt }, prompt)))];
@@ -6535,7 +6543,16 @@ function syncPreview(root, session, data, { passive = false, error } = {}) {
   if (part("facts")) {
     sync(part("facts"), facts);
     const list = part("facts").querySelector(".preview-queued");
-    if (list) { sync(list, waitingLines); updateWaitEditors(list); }
+    if (list) {
+      sync(list, waitingLines);
+      const toggle = list.querySelector(".queue-toggle");
+      if (toggle) {
+        toggle.setAttribute("aria-expanded", String(Boolean(expanded)));
+        const label = expanded ? "Show fewer" : queuedRest(lines.length, hidden);
+        if (toggle.textContent !== label) toggle.textContent = label;
+      }
+      updateWaitEditors(list);
+    }
   }
   if (part("folds")) {
     sync(part("folds"), folds.map(([name]) => [name, name, () => foldKey(name)]));
