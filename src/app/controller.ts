@@ -1,3 +1,4 @@
+import { unfinishedTurn } from "../core/turn.js";
 import { randomUUID } from "node:crypto";
 import { isErrno } from "../core/atomic-json.js";
 import { removeMultiRepoWorkspace } from "../core/multi-repo.js";
@@ -192,7 +193,7 @@ export class SessionsController {
         if (activeMode) this.workflowModes.set(id, activeMode);
         else this.workflowModes.delete(id);
         const fresh = observation.presence === "present" && isFreshHeartbeat(observation.heartbeat, now) ? observation.heartbeat : undefined;
-        const turnEnd = fresh?.turn && fresh.turn.kind !== "open" ? fresh.turn : undefined;
+        const turnEnd = unfinishedTurn(fresh?.turn);
         if (fresh && (turnEnd || fresh.activity || fresh.model || fresh.contextUsage || fresh.spend)) this.liveDetails.set(id, { ...(turnEnd ? { turnEnd } : {}), ...(fresh.activity ? { activity: fresh.activity } : {}), ...(fresh.model ? { model: fresh.model } : {}), ...(fresh.contextUsage ? { contextUsage: fresh.contextUsage } : {}), ...(fresh.spend ? { spend: fresh.spend } : {}) });
         else this.liveDetails.delete(id);
         if (fresh && latest && isSubagentSession(latest)) {

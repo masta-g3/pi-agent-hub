@@ -37,14 +37,14 @@ CUT OFF BY CRASH OR RESTART (keeps its tier)
 
 ## Acceptance Criteria
 
-- [ ] A final provider error puts a main session in HEALTH with `Turn failed · <reason>` on the dashboard and web, and ends both conversations with the reason.
-- [ ] While Pi retries or recovers by itself, the session shows as running, never waiting or failed; a recovered turn leaves no failure.
-- [ ] A turn the user stopped is not a failure.
-- [ ] After Pi was killed and restarted, an open question reads `Interrupted · question not answered` and a running turn `Interrupted · turn did not finish`, in the session's normal tier; the conversation ends with the matching line.
-- [ ] Both marks clear when the next turn starts, and opening the session does not clear them.
-- [ ] Reply, model, rename, compact and the other live-session actions work on a marked session; nothing resumes by itself.
-- [ ] New and forked sessions, finished turns, turns stopped with `Esc`, and a `/reload` while idle are never marked.
-- [ ] Subagents and notifications behave as before.
+- [x] A final provider error puts a main session in HEALTH with `Turn failed · <reason>` on the dashboard and web, and ends both conversations with the reason.
+- [x] While Pi retries or recovers by itself, the session shows as running, never waiting or failed; a recovered turn leaves no failure.
+- [x] A turn the user stopped is not a failure.
+- [x] After Pi was killed and restarted, an open question reads `Interrupted · question not answered` and a running turn `Interrupted · turn did not finish`, in the session's normal tier; the conversation ends with the matching line.
+- [x] Both marks clear when the next turn starts, and opening the session does not clear them.
+- [x] Reply, model, rename, compact and the other live-session actions work on a marked session; nothing resumes by itself.
+- [x] New and forked sessions, finished turns, turns stopped with `Esc`, and a `/reload` while idle are never marked.
+- [x] Subagents and notifications behave as before.
 
 ## Reuse
 
@@ -83,33 +83,27 @@ CUT OFF BY CRASH OR RESTART (keeps its tier)
 - [x] Prove live actions still work on a marked session on both surfaces
 
 ### Phase 3: Conversation
-- [ ] Test and add the closing notice to the conversation read
-- [ ] Render it in the dashboard and web conversation, and close the interrupted question
+- [x] Test and add the closing notice to the conversation read
+- [x] Render it in the dashboard and web conversation, and close the interrupted question
 
 ### Phase 4: Check
-- [ ] Run a real Pi against a failing local provider stub, then kill and restart it mid-question
+- [x] Run a real Pi against a failing local provider stub, then kill and restart it mid-question
     Isolated `PI_CODING_AGENT_DIR`, `PI_AGENT_HUB_DIR` and tmux socket; no paid calls and no live sessions touched.
-- [ ] Update CHANGELOG, `docs/FEATURES.md` and `docs/WEB.md`
-- [ ] Run `npm test`, `npm run package:check` and the web checks, one at a time
+- [x] Update CHANGELOG, `docs/FEATURES.md` and `docs/WEB.md`
+- [x] Run `npm test`, `npm run package:check` and the web checks, one at a time
 
 ## Reflection Candidates
 `docs/STRUCTURE.md` status, placement and conversation contracts; the HEALTH line in `AGENTS.md`.
 
 ## Discovered Work
 
-## Execution Notes (resume here: Phase 3)
+- **Fixed here:** after an ordinary restart with a question open, Hub could never reply to the session again. The old Pi needs about 5 seconds to end and still held the interaction socket, and the new Pi gave up at once. The integration branch has the same fault. The new Pi now retries in the background for up to 15 seconds.
+- **Fixed here:** `pi-hub explain` did not know the marks and named another tier than the dashboard.
 
-State: Phases 1 and 2 done, nothing committed, `npm test` 2658 pass, 1 skipped. `web/app.js` passes `node --check` but has not been seen in a browser yet.
+## Execution Notes
 
-- **Test safety:** the shell sits in the user's live tmux server. Run every suite as `/tmp/fb001/t.sh npm test`: it unsets `TMUX_PANE`, sets `TMUX` to a socket that does not exist (some dashboard tests need `TMUX` set) and `TMUX_TMPDIR` to an own directory. If the script is gone, recreate it with those three settings. For real runs use `env -u TMUX -u TMUX_PANE tmux -S <own absolute socket>`, start Hub and Pi without `TMUX` and `TMUX_PANE`, and never run `kill-server` without `-S` on an own socket.
-- **Core:** `src/core/turn.ts` owns parsing, `failureReason()`, `resumedTurn()`, `turnEndOf()`, `failedTurn()`, `turnEndWords()`, `turnEndLine()`, and the still unused `conversationNotice()` and `validNotice()`. Types `TurnEnd` and `SessionTurn` are in `types.ts`.
-- **Field:** the one heartbeat field is `turn`. Besides `failed` and `interrupted` it has `open` (unsettled run, with the open question's `toolCallId`), which is the evidence for the next Pi. The controller projects only the first two, as `RuntimeSession.turnEnd`.
-- **Cancelled retry:** Pi reports it to no extension. It is read from Pi's `context_edit` that omits the last failed message, at least 250 ms before the run settles; an overflow with nothing to compact also omits it but settles at once and stays a failure.
+- **Field:** `turn` in the heartbeat: `failed`, `interrupted`, or `open` (an unsettled run, with the open question's `toolCallId`), which is the evidence for the next Pi. Only the first two are projected, as `RuntimeSession.turnEnd`. `src/core/turn.ts` owns it.
+- **Cancelled retry:** Pi 1.12 sends `aborted` with `agent_settled`, which covers Stop turn. `Esc` in Pi's own screen during a retry still sends `aborted: false`, so the `context_edit` inference with its 250 ms rule stays (accepted at the gate by the orchestrator).
 - **Shutdown:** the turn is frozen when `session_shutdown` begins, and no later state replaces the shutdown heartbeat.
-- **Request suppression:** in `outstandingAttention()`, by the exact `requestId` of the interrupted question. Rules also drops such a question itself at `session_start`.
-- **Words:** a failure without a message reads `Turn failed · no reason given`.
-- **Tests:** `test/turn-end.test.ts` (extension) and `test/turn-end-lists.test.ts` (lists). Two older extension tests now settle after `agent_end`.
-
-Phase 3, planned: add `turn()` to the bridge adapter in `src/extension/index.ts`; `readConversation()` puts `notice` on the newest page only (no `before`) and in its revision hash only when present; accept it in the response check of `src/core/session-interaction.ts`; copy it in `conversationPage()` in `src/web/server.ts`; hold it on `Transcript` in `acceptPage()` and `clearTranscript()`; add it to the redraw key in `src/tui/sessions-view.ts` (near line 862); draw it last in `ConversationReader.render()` and in the web chat; give the interrupted question (`notice.toolCallId`) a closed look on both. Cover the empty-content error message from the plan's real case. The web session view's `requestBlock()` still tests `status === "error"`; check that a failed turn needs nothing more there than the notice.
-
-Phase 4 also needs web checks for the failed and interrupted rows, the board card, the preview and the reply box.
+- **Request suppression:** by the exact `requestId` of the interrupted question, in `outstandingAttention()`.
+- **Real run:** Pi 1.12.0 with the real question extension, a local failing stub and an own tmux socket. Covered: credit error, retry that works, `Esc` in backoff, exhausted retries, kill with a question open, kill mid-turn, ordinary restart, second restart, idle reload, `Esc` then restart, fork of a marked session, the 2026-12-26 case, and reply, model, rename and Compact on a marked or restarted session. No model call was made without a message.

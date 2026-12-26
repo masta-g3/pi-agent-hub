@@ -589,6 +589,9 @@ details > summary { min-height: var(--tap); display: flex; align-items: center; 
 .turn.is-compaction .turn-body { display: flex; align-items: center; gap: var(--s3); color: var(--muted); font-size: var(--t-xs); }
 .turn.is-compaction .turn-body::before, .turn.is-compaction .turn-body::after { content: ""; flex: 1; border-top: var(--hairline) solid var(--rule); }
 .turn.is-question .turn-role { color: var(--warning); }
+.turn.is-question.cut-off .turn-role { color: var(--muted); }
+.turn-notice > p { margin: 0; }
+.notice-title.fault { color: var(--error); font-weight: 700; }
 .turn-state { color: var(--muted); font-size: var(--t-xs); padding-right: var(--s2); }
 /* An answered question: one tinted block, your choice marked under it. The marks share one column, open or closed. */
 .turn.is-exchange .turn-body, .ex, .ex-picked, .ex-options { display: flex; flex-direction: column; gap: var(--s2); min-width: 0; }
@@ -1270,6 +1273,7 @@ body.split .back { display: none; }
 .preview-readout .ro-model { order: 1; max-width: 60%; }
 .preview-readout button.ro-model { color: var(--accent); }
 .ro-state.request { color: var(--warning); }
+.ro-cut { white-space: pre; }
 .ro-state.fault { color: var(--error); }
 .ro-failed, .ro-activity { white-space: pre; }
 @media (max-width: 759px) {

@@ -3051,8 +3051,13 @@ function keepTiles(chat, retired, appended) {
   }
 }
 
-/** One message. Only the agent writes Markdown; what a person typed is shown as typed, minus Pi's expansions. `replaced`: the prompt an edit takes the place of. `forks`: the sessions made from this prompt. */
-function turn(item, time, replaced = false, forks = []) {
+/** What closes a conversation whose last turn did not finish: a failure under its reason, an interruption as a sentence. */
+const noticeLine = ({ kind, title, text }) => kind === "failed"
+  ? h("div", { class: "turn-notice" }, h("p", { class: "notice-title fault" }, h("span", { "aria-hidden": "true" }, `${nerd.error} `), title), text && h("p", { class: "pre" }, text))
+  : h("p", { class: "turn-notice" }, h("strong", {}, `${title}.`), text && ` ${text}`);
+
+/** One message. Only the agent writes Markdown; what a person typed is shown as typed, minus Pi's expansions. `replaced`: the prompt an edit takes the place of. `forks`: the sessions made from this prompt. `cutOff`: a question that nothing can answer any more. */
+function turn(item, time, replaced = false, forks = [], cutOff = false) {
   // A kind this page does not know yet is still shown, as plain text under its own name.
   const role = String(item.role);
   // Not a message: a rule across the transcript where Pi summarized what came before.
@@ -3069,7 +3074,7 @@ function turn(item, time, replaced = false, forks = []) {
     body = h("div", { class: text ? "turn-body" : "turn-body bare" }, picturesPart(item), attachments.map(attachment), text && h("div", { class: "pre" }, text));
   } else body = h("div", { class: "turn-body pre" }, item.text);
   // Said on the way to a tool call: quieter than the reply that ends the turn.
-  return h("article", { class: `turn is-${role.replace(/[^a-z0-9]/giu, "")}${item.interim ? " interim" : ""}${replaced ? " replaced" : ""}`, "data-turn": role === "user" ? item.id : undefined },
+  return h("article", { class: `turn is-${role.replace(/[^a-z0-9]/giu, "")}${item.interim ? " interim" : ""}${replaced ? " replaced" : ""}${cutOff ? " cut-off" : ""}`, "data-turn": role === "user" ? item.id : undefined },
     time && h("time", { class: "stamp" }, time),
     h("div", { class: QUIET_ROLES.has(role) ? "turn-role sr" : "turn-role" }, label),
     // The pencil hangs at the bubble's left tail, so choosing a prompt moves nothing.
@@ -3645,7 +3650,7 @@ const contextText = (use) => use.percent === undefined ? "after compaction" : `$
 const contextTitle = (use) => `Context window: ${use.tokens === undefined ? "" : `${use.afterCompaction ? "about " : ""}${tokenCount(use.tokens)} of `}${tokenCount(use.window)} tokens${use.afterCompaction ? ", after compaction" : ""}`;
 
 const stateTone = (session) => turnFailed(session) ? "error" : session.attention ? "request" : session.ended === "failed" ? "error" : session.status;
-const stateWord = (session) => session.turnEnd ? LINE_WORDS[session.turnEnd][0] : session.attention ? KIND_LABELS[session.attention.kind] : session.work?.compacting ? "Compacting" : session.wait?.word ?? rowWord(session);
+const stateWord = (session) => turnFailed(session) ? LINE_WORDS.failed[0] : session.attention ? KIND_LABELS[session.attention.kind] : session.turnEnd ? LINE_WORDS.interrupted[0] : session.work?.compacting ? "Compacting" : session.wait?.word ?? rowWord(session);
 /** The readout's state segment: the request's or the status's glyph, then the state word. */
 const stateSegment = (session, attrs) => h("span", { class: "ro-seg ro-state", ...attrs },
   h("span", { class: `ro-glyph is-${stateTone(session)}`, "aria-hidden": "true" }, turnFailed(session) ? nerd.error : session.attention ? KIND_GLYPHS[session.attention.kind] : END_GLYPHS[session.ended] ?? STATUS_GLYPHS[session.status]), stateWord(session));
@@ -3830,6 +3835,8 @@ function renderDetail() {
   const end = shown.at(-1);
   const ending = Boolean(end) && !end.interim && end.id === chat?.said?.id && Date.now() - chat.said.time < WRITTEN_LAG_MS;
   const now = working && !ending && (!parent || chat) ? liveNow(session, writing) : undefined;
+  // It goes the moment the agent works again, also before the next read.
+  const notice = working || interaction?.messageDelivery === "busy" ? undefined : chat?.notice;
   let startKey = false;        // the key of a running turn's earlier notes starts the page: it goes before Earlier messages
   let lineLive = false;        // a run of calls ends the transcript, and its line says what happens now
   for (let index = 0; index < shown.length; index += 1) {
@@ -3846,7 +3853,8 @@ function renderDetail() {
       const mark = made.map((fork) => `${fork.id}:${fork.piSessionId}`).join(" ");
       // Read as it was written, the answer keeps its element, without a time above it that would move its words.
       const adopted = chat.adopted.get(item.id);
-      turns.push([`t:${item.id}`, adopted ? [item] : [item, time, replaced, mark], adopted ? () => settleLive(adopted, item) : () => turn(item, time, replaced, made)]);
+      const cutOff = item.role === "question" && item.toolCallId === notice?.toolCallId;
+      turns.push([`t:${item.id}`, adopted ? [item] : [item, time, replaced, mark, cutOff], adopted ? () => settleLive(adopted, item) : () => turn(item, time, replaced, made, cutOff)]);
       continue;
     }
     // A run of work between your message and the agent's reply: its notes, and between them each run of calls as one line.
@@ -3915,7 +3923,7 @@ function renderDetail() {
   body.hubStill = request?.tone === "read" && !body.hubParts?.has("request") && Boolean(last) && chat.adopted.has(last.id);
   body.hubFolds = folds;
   // A finished answer with nothing to answer or decide below it: the one a conversation can open at.
-  body.hubAnswer = !working && interaction?.messageDelivery !== "busy" && !interaction?.pending?.length && (!request || request.tone === "read") && last?.role === "assistant" && !last.interim ? last.id : undefined;
+  body.hubAnswer = !working && !notice && interaction?.messageDelivery !== "busy" && !interaction?.pending?.length && (!request || request.tone === "read") && last?.role === "assistant" && !last.interim ? last.id : undefined;
   const held = heldWords(body);
   const sent = chat ? state.sent : [];
   const local = (reply) => [`l:${reply.localId}`, reply.status, () => localTurn(reply)];
@@ -3923,6 +3931,7 @@ function renderDetail() {
     ["helper", "helper", parent && (() => h("section", { class: "preview-body helper-page", "aria-label": "Overview" }))],
     ["earlier", String(state.earlier), chat?.before && !unavailable && !(parent && session.status === "stopped") && !startKey && (() => h("button", { class: "btn earlier", type: "button", disabled: state.earlier, onclick: () => loadEarlier() }, "Earlier messages"))],
     ...turns,
+    ["notice", JSON.stringify(notice), notice && (() => noticeLine(notice))],
     ...sent.filter((reply) => reply.delivery === "send").map(local),
     // Where the agent is: after what it answers, before what waits.
     ["live", JSON.stringify(now), now && !lineLive && (() => h("div", { class: "turn-line live-line" }, liveFace(now)))],
@@ -5289,7 +5298,7 @@ function cardBody(live, card, memo, showSubs, { request, thinking }) {
     lifecycle && h("p", { class: "card-lifecycle muted" }, lifecycle),
     context && h("p", { class: "card-context" }, context),
     // A request or fault is something to report: the conversation shows it.
-    !reported && !request && !isFault(live) && h("p", { class: "notice card-quiet" }, quietLine(live)),
+    !reported && !request && !isFault(live) && !live.turnEnd && h("p", { class: "notice card-quiet" }, quietLine(live)),
     fields.length ? h("div", { class: "card-fields" }, fields) : undefined,
   ];
 }
@@ -6353,6 +6362,8 @@ function syncStatusLine(root, session, card, { interaction, asking, writable } =
   const failedAt = fault && !attention && card?.errorAt;
   sync(root, [
     ["state", [word ?? stateWord(session), fault, stateTone(session)], () => word ? h("strong", { class: `ro-state ${fault && !attention ? "fault" : "request"}` }, word) : stateSegment(session)],
+    // A state word alone would not say what was cut off.
+    ["cut-off", session.line?.kind === "interrupted" ? session.line.text : "", session.line?.kind === "interrupted" && !word && (() => h("span", { class: "ro-cut muted" }, " · ", session.line.text))],
     ["failed", failedAt || 0, failedAt && (() => h("span", { class: "ro-failed" }, " ", h("span", { class: "ago", "data-at": String(failedAt) }, agoText(failedAt))))],
     ["activity", true, eventAt > 0 && (() => h("span", { class: "ro-activity" }, h("span", { class: "ro-comma" }, ", "), "last activity ", h("span", { class: "ago" })))],
     modelPart(session, card, writable),
@@ -6515,7 +6526,7 @@ function syncPreview(root, session, data, { passive = false, error } = {}) {
   } });
   const opened = (name) => memo.folds.has(name) && folds.some((fold) => fold[0] === name);
   const fold = (name) => [`fold-${name}`, true, opened(name) && (() => h("div", { class: `preview-${name} fold-body`, id: `fold-${name}` }))];
-  const quiet = card && !working && !copy && !question && !fault && !goal && !headline && !message && !showPrompt && !session.closure && !facts.length;
+  const quiet = card && !session.turnEnd && !working && !copy && !question && !fault && !goal && !headline && !message && !showPrompt && !session.closure && !facts.length;
   const lifecycle = card && lifecycleText(session, card);
   const faultText = card?.error ?? (session.line?.tone === "fault" ? session.line.text : undefined) ?? "Session reported an error";
   sync(body, [
@@ -6523,13 +6534,14 @@ function syncPreview(root, session, data, { passive = false, error } = {}) {
     ["lifecycle", lifecycle, lifecycle && (() => h("p", { class: "card-lifecycle muted" }, lifecycle))],
     ["asked", true, question && showPrompt && (() => h("div", { class: "preview-asked" }))],
     ["goal", goal ?? "", !copy && !question && !headline && goal && (() => h("p", { class: "preview-copy preview-goal" }, goal))],
+    // Before an older request: the failure is what brought the session up.
+    ["fault", faultText, fault && (turnFailed(session) || !copy && !question) && (() => h("p", { class: "pre preview-copy preview-fault" }, faultText))],
     // A question has its form's look from the start, so nothing changes size when the form arrives.
     ["headline", [headline ?? "", question], headline && (() => question
       ? h("section", { class: "question" }, h("h2", { class: "ask pre preview-headline" }, headline))
       : h("h2", { class: "preview-headline" }, headline))],
     ["request-text", copy?.text ?? "", !asking && copy?.text && copy.text !== headline && (() => h("p", { class: "pre preview-copy" }, copy.text))],
     ["recommendation", copy?.recommendation ?? "", copy?.recommendation && (() => h("p", { class: "pre preview-copy preview-next" }, copy.recommendation))],
-    ["fault", faultText, fault && (turnFailed(session) || !copy && !question) && (() => h("p", { class: "pre preview-copy preview-fault" }, faultText))],
     ["resume", blocked, session.status === "error" && !question && !reloading(session) && (() => h("div", {}, resumeKey(session, blocked, "btn")))],
     ["said", true, showMessage && !folded && session.status !== "error" && (() => saidSection(memo))],
     ["held-patch", true, patch?.hubComplete && (() => patch)],

@@ -1,5 +1,5 @@
 import type { ExtensionAPI, Theme } from "@earendil-works/pi-coding-agent";
-import { queuedSkill, startSessionInteraction } from "./session-interaction.js";
+import { ENDPOINT_OCCUPIED, queuedSkill, startSessionInteraction } from "./session-interaction.js";
 import { heldMessages } from "./held-messages.js";
 import { messageQueue } from "./message-queue.js";
 import { textOf } from "../core/conversation.js";
@@ -19,7 +19,7 @@ import { HEARTBEAT_INTERVAL_MS } from "../core/status.js";
 import { ACTIVITY_RECENT_MAX, EXTENSION_PROTOCOL, parseEntryOrchestration, parseWorkflowEntry, readHeartbeat } from "../core/heartbeat.js";
 import { registerMcpTools } from "../mcp/register-tools.js";
 import { parseSessionContext } from "../core/session-context.js";
-import { failureReason, resumedTurn } from "../core/turn.js";
+import { failureReason, resumedTurn, unfinishedTurn } from "../core/turn.js";
 import { errorMessage, isObject, writeJsonAtomic } from "../core/atomic-json.js";
 import { closesLiveTmux, TMUX_GUARD_REASON } from "./tmux-guard.js";
 import type { ActiveThemeSnapshot, ActiveThemeToken, ContextUsage, Heartbeat, HeartbeatOperation, SessionAction, SessionCompaction, SessionOrchestration, SessionTurn, WorkflowLens, WorkflowRuntimeSnapshot } from "../core/types.js";
@@ -363,6 +363,7 @@ export default function piAgentHubExtension(pi: ExtensionAPI, dependencies: {
             return [...all.filter((entry) => entry.delivery === "steer"), ...all.filter((entry) => entry.delivery === "followUp")];
           },
           eventAt: () => eventAt,
+          turnEnd: () => unfinishedTurn(turn),
           runningCall: () => { const [id, action] = [...running].at(-1) ?? []; const text = id && callTexts.get(id); return text ? { at: action!.at, text } : undefined; },
           forkVersion: forkSdk?.VERSION, forkManager: ctx.sessionManager, forkSdk,
           deliverFork: delivery?.bind(_event.reason, () => ctx.sessionManager.getBranch()),
@@ -407,6 +408,18 @@ export default function piAgentHubExtension(pi: ExtensionAPI, dependencies: {
       }
     };
     const notify = (message: string) => { if (active()) piCtx.ui?.notify?.(message, "warning"); };
+    const bridgeFailed = (error: unknown) => notify(`Hub card answers and replies are unavailable: ${errorMessage(error)}`);
+    /** A Pi that ends with a question open keeps the bridge for some seconds more: this one takes over once it is gone. */
+    const takeOverInteraction = async () => {
+      const deadline = Date.now() + BRIDGE_TAKEOVER_MS;
+      for (;;) {
+        await new Promise((resolve) => setTimeout(resolve, BRIDGE_RETRY_MS));
+        if (!active()) return;
+        try { await startInteraction(); break; }
+        catch (error) { if (errorMessage(error) !== ENDPOINT_OCCUPIED || Date.now() >= deadline) return bridgeFailed(error); }
+      }
+      if (active()) await heartbeat(currentState, piCtx);
+    };
     const abort = new AbortController();
     mcpAbort = abort;
     const startMcp = async () => {
@@ -439,7 +452,10 @@ export default function piAgentHubExtension(pi: ExtensionAPI, dependencies: {
 
     if (!forkCompactPending) {
       // The bridge only adds card answers and replies: without it the session still reports to Hub.
-      await startInteraction().catch((error: unknown) => notify(`Hub card answers and replies are unavailable: ${errorMessage(error)}`));
+      await startInteraction().catch((error: unknown) => {
+        if (errorMessage(error) === ENDPOINT_OCCUPIED) background(takeOverInteraction());
+        else bridgeFailed(error);
+      });
       if (!active()) return;
       // MCP servers can take long or hang; they never hold up the session.
       void startMcp().catch((error: unknown) => notify(`MCP tools are unavailable: ${errorMessage(error)}`));
@@ -611,9 +627,11 @@ export default function piAgentHubExtension(pi: ExtensionAPI, dependencies: {
     writing = undefined;
     compactionSnapshot = undefined;
   });
-  pi.on("agent_settled", async (_event, ctx) => {
+  pi.on("agent_settled", async (event, ctx) => {
     held.settled();
-    turn = failure && !retryCancelled(activeBranch(ctx as PiContext), failure) ? { kind: "failed", ...(failure.reason ? { reason: failure.reason } : {}) } : undefined;
+    // Pi 1.12 says when the user stopped the run; before that it shows only in the branch.
+    const stopped = isObject(event) && event.aborted === true;
+    turn = failure && !stopped && !retryCancelled(activeBranch(ctx as PiContext), failure) ? { kind: "failed", ...(failure.reason ? { reason: failure.reason } : {}) } : undefined;
     failure = undefined;
     dropCompaction();
     compactionSnapshot = undefined;
@@ -703,6 +721,9 @@ export default function piAgentHubExtension(pi: ExtensionAPI, dependencies: {
 /** Calls whose run time is kept: far more than a page of the conversation holds. */
 const TOOL_TIMES_MAX = 2_000;
 const ACTIVITY_HEARTBEAT_DELAY_MS = 750;
+/** Pi gives itself 5 seconds to end once its terminal is gone. */
+const BRIDGE_TAKEOVER_MS = 15_000;
+const BRIDGE_RETRY_MS = 500;
 /** Pi knows no size (`tokens: null`) from a compaction to the next response: say so, with the estimate Hub's own Compact got. */
 function contextUsage(usage: { tokens: number | null; contextWindow: number }, compaction: SessionCompaction | undefined): ContextUsage {
   if (usage.tokens !== null) return { tokens: usage.tokens, window: usage.contextWindow };
@@ -713,7 +734,7 @@ function contextUsage(usage: { tokens: number | null; contextWindow: number }, c
 const RETRY_STOP_MS = 250;
 /**
  * Pi takes a failed message out of the model's context when it plans to try again, and never for its last attempt. So one
- * that is out when the run settles was a retry the user stopped, whatever Pi waited for: it reports that to no extension.
+ * that is out when the run settles was a retry the user stopped, whatever Pi waited for. Before 1.12 Pi reported that to no extension.
  */
 function retryCancelled(branch: readonly unknown[] | undefined, failure: { entryId?: string; overflow?: true }): boolean {
   if (failure.overflow || !failure.entryId) return false;

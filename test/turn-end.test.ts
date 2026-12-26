@@ -4,6 +4,7 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import piAgentHubExtension from "../src/extension/index.js";
+import { ENDPOINT_OCCUPIED } from "../src/extension/session-interaction.js";
 import { KIND_ENV, SESSION_ID_ENV, STATE_ENV } from "../src/core/names.js";
 import { heartbeatPath } from "../src/core/paths.js";
 import { parseHeartbeat } from "../src/core/heartbeat.js";
@@ -135,6 +136,17 @@ test("a turn the user stopped is not a failure, in the turn, in a retry's wait o
   await pi.send("session_compact_failed", { reason: "overflow", aborted: true });
   await pi.send("agent_settled");
   assert.equal((await pi.beat()).turn, undefined, "cancelled recovery");
+
+  await pi.run();
+  await pi.turn("error", "529 overloaded");
+  await pi.send("agent_end");
+  await pi.send("agent_settled", { aborted: true });
+  assert.equal((await pi.beat()).turn, undefined, "Pi says the run was stopped");
+  await pi.run();
+  await pi.turn("error", CREDIT);
+  await pi.send("agent_end");
+  await pi.send("agent_settled", { aborted: false });
+  assert.deepEqual((await pi.beat()).turn, { kind: "failed", reason: "Your credit balance is too low" }, "Pi says it was not");
 }));
 
 test("exhausted retries and a recovery that fails or has nothing to compact are failures", () => withPi(async (pi) => {
@@ -259,4 +271,36 @@ test("the reason is one bounded plain line, taken out of a JSON error", () => {
   assert.deepEqual(parseTurn({ kind: "failed", reason: "a\u001b[2Jb\n", extra: 1 }), { kind: "failed", reason: "ab" });
   assert.deepEqual(parseTurn({ kind: "interrupted", what: "turn", toolCallId: "no" }), { kind: "interrupted", what: "turn" });
   for (const bad of [null, "failed", { kind: "other" }, { kind: "interrupted" }]) assert.equal(parseTurn(bad), undefined);
+});
+
+test("a restarted Pi takes the bridge over once the Pi before it is gone, without holding up its start", async () => {
+  const root = await mkdtemp(join(tmpdir(), "turn-end-bridge-"));
+  const restore = overrideEnv({ [SESSION_ID_ENV]: "managed", [STATE_ENV]: root, [KIND_ENV]: undefined, PI_TMUX_SUBAGENTS_JOB_ID: undefined });
+  delete (globalThis as Record<symbol, unknown>)[EXTENSION_KEY];
+  const handlers = new Map<string, Handler>();
+  const notices: string[] = [];
+  let tries = 0;
+  const ctx = { cwd: root, hasUI: true, isIdle: () => true, hasPendingMessages: () => false, ui: { getEditorText: () => "", notify: (text: string) => { notices.push(text); } }, sessionManager: { getSessionId: () => "pi-1", getBranch: () => [] } };
+  piAgentHubExtension({ on: (name: string, handler: Handler) => { handlers.set(name, handler); }, registerTool() {}, events: { on: () => () => {}, emit() {} }, getCommands: () => [] } as unknown as Parameters<typeof piAgentHubExtension>[0], {
+    registerMcp: async () => async () => {},
+    startInteraction: (async () => {
+      if (++tries < 3) throw new Error(ENDPOINT_OCCUPIED);
+      return { target: { managedId: "managed", piSessionId: "pi-1", instanceId: "taken-over" }, branchChanged() {}, lifecycleChanged() {}, close: async () => {} };
+    }) as never,
+  });
+  const beat = async () => JSON.parse(await readFile(heartbeatPath("managed", { [STATE_ENV]: root }), "utf8")) as Heartbeat;
+  try {
+    await handlers.get("session_start")!({ reason: "startup" }, ctx);
+    assert.equal(tries, 1);
+    assert.equal((await beat()).interaction, undefined);
+    for (let i = 0; i < 100 && !(await beat()).interaction; i += 1) await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal((await beat()).interaction?.instanceId, "taken-over");
+    assert.equal(tries, 3);
+    assert.deepEqual(notices, []);
+  } finally {
+    await handlers.get("session_shutdown")!({ reason: "quit" }, ctx);
+    restore();
+    delete (globalThis as Record<symbol, unknown>)[EXTENSION_KEY];
+    await rm(root, { recursive: true, force: true });
+  }
 });

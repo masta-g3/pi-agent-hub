@@ -67,6 +67,9 @@ export function resumedTurn(previous: Heartbeat | undefined, piSessionId: string
 const asks = (message: RecordValue, toolCallId: string) => Array.isArray(message.content)
   && message.content.some((block) => isObject(block) && block.type === "toolCall" && block.id === toolCallId);
 
+/** How the turn ended when it did not finish; nothing while one is still open. */
+export const unfinishedTurn = (turn: SessionTurn | undefined): TurnEnd | undefined => turn?.kind === "open" ? undefined : turn;
+
 type TurnFields = Pick<RuntimeSession, "status" | "turnEnd">;
 /** How the last turn ended, while nothing runs: a failure or an interruption, never a finished turn. */
 export const turnEndOf = (session: TurnFields): TurnEnd | undefined =>
@@ -75,6 +78,12 @@ export const turnEndOf = (session: TurnFields): TurnEnd | undefined =>
 export const failedTurn = (session: TurnFields): Extract<TurnEnd, { kind: "failed" }> | undefined => {
   const end = turnEndOf(session);
   return end?.kind === "failed" ? end : undefined;
+};
+
+/** The request is the question that died with its Pi: nothing can answer it any more, and the row says so itself. */
+export const requestCutOff = (session: TurnFields, requestId: string | undefined): boolean => {
+  const end = turnEndOf(session);
+  return requestId !== undefined && end?.kind === "interrupted" && end.requestId === requestId;
 };
 
 /** The one wording both surfaces show for such an end: a word, and what is known about it. */
@@ -90,7 +99,7 @@ export const turnEndLine = (end: TurnEnd): string => { const { word, detail } = 
 export interface ConversationNotice { kind: "failed" | "interrupted"; title: string; text?: string; toolCallId?: string }
 export function conversationNotice(end: TurnEnd | undefined): ConversationNotice | undefined {
   if (!end) return undefined;
-  if (end.kind === "failed") return { kind: "failed", title: "Turn failed", ...(end.reason ? { text: end.reason } : {}) };
+  if (end.kind === "failed") return { kind: "failed", title: turnEndWords(end).word, ...(end.reason ? { text: end.reason } : {}) };
   return end.what === "question"
     ? { kind: "interrupted", title: "Not answered", text: "The session restarted. Reply to continue.", ...(end.toolCallId ? { toolCallId: end.toolCallId } : {}) }
     : { kind: "interrupted", title: "Interrupted", text: "The turn did not finish because the session restarted. Reply to continue." };

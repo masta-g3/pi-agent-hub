@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { isObject } from "./atomic-json.js";
 import { actionDetail, actionTool, CONVERSATION_TOOLS } from "./tool-action.js";
 import { conversationText, cutText } from "./terminal-text.js";
+import type { ConversationNotice } from "./turn.js";
 import { helperTask, promptHeadline } from "./prompt.js";
 import { displayOption } from "./question-text.js";
 import { IMAGE_COUNT_MAX, IMAGE_MIME_TYPES, IMAGE_PIXELS_MAX, IMAGE_TOTAL_BYTES_MAX, imageDimensions, type ImageMimeType } from "./image-header.js";
@@ -115,6 +116,8 @@ export interface ConversationPage {
   revision: string;
   items: ConversationItem[];
   before?: string;
+  /** Newest page only: how the last turn ended when it did not finish. It comes and goes with that state and is no item. */
+  notice?: ConversationNotice;
   /** Only on a newest-page read that asked for it. */
   live?: LiveText;
 }
@@ -522,14 +525,14 @@ const toolCalls = (message: RecordValue | undefined): RecordValue[] => message?.
 
 /**
  * Projects only the supplied active branch, only the part this page needs, and anew on every read: Pi lets
- * messages change in place. `revision` names this page (its items and cursor), not the rest of the branch.
+ * messages change in place. `revision` names this page (its items, cursor and notice), not the rest of the branch.
  * It never reads or mutates Pi session files. With `tools`, items also carry
  * the agent's tool lines (name, one short argument and small facts, never output); without it the page is the notes-only
  * projection. `toolMs` gives the time a call took by Pi's call id, when the extension saw it run.
  */
 export function readConversation(
   branch: readonly unknown[],
-  options: { branchId: string; before?: string; limit?: number; tools?: boolean; live?: boolean; forks?: boolean; cwd?: string; toolMs?: (toolCallId: string) => number | undefined },
+  options: { branchId: string; before?: string; limit?: number; tools?: boolean; live?: boolean; forks?: boolean; notice?: ConversationNotice; cwd?: string; toolMs?: (toolCallId: string) => number | undefined },
 ): ConversationPage {
   const limit = Math.min(20, Math.max(1, Math.floor(options.limit ?? 20)));
   // An item's id starts with its entry's.
@@ -661,10 +664,12 @@ export function readConversation(
   }
   const page = items.slice(start, end);
   const before = start > 0 && start < end ? items[start]!.id : undefined;
+  const notice = options.before === undefined ? options.notice : undefined;
   return {
     branchId: options.branchId,
-    revision: createHash("sha256").update(JSON.stringify([before, page])).digest("hex").slice(0, 24),
+    revision: createHash("sha256").update(JSON.stringify([before, page, ...(notice ? [notice] : [])])).digest("hex").slice(0, 24),
     items: page,
     ...(before === undefined ? {} : { before }),
+    ...(notice ? { notice } : {}),
   };
 }

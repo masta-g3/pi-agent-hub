@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
 import { explainSession, resolveSessionId } from "../src/app/explain-session.js";
-import type { ManagedSession, SessionsRegistry } from "../src/core/types.js";
+import type { Heartbeat, ManagedSession, SessionsRegistry } from "../src/core/types.js";
 import type { SessionObservation } from "../src/app/session-observation.js";
 import { managedSession } from "./helpers.js";
 
@@ -101,4 +101,17 @@ test("compiled CLI explanation is read-only", async () => {
   } finally {
     await rm(root, { recursive: true, force: true });
   }
+});
+
+test("the explanation places a failed turn in Health, as the dashboard and the web do", async () => {
+  const now = 100_000;
+  const item = session("failed");
+  const explain = (turn: Heartbeat["turn"]) => explainSession("failed", {
+    load: async () => ({ version: 1, sessions: [item] }),
+    observe: async () => new Map([[item.id, { tmuxSession: item.tmuxSession, observedUpdatedAt: item.updatedAt, presence: "present" as const,
+      heartbeat: { managedSessionId: item.id, cwd: item.cwd, state: "waiting" as const, stateSince: now - 1_000, updatedAt: now, turn } }]]),
+    now: () => now,
+  });
+  assert.match(await explain({ kind: "failed", reason: "Overloaded" }), /waiting · HEALTH · .*last turn failed/);
+  assert.doesNotMatch(await explain({ kind: "open" }), /HEALTH/);
 });
