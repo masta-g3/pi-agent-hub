@@ -259,7 +259,7 @@ test("a hostile repository runs nothing: filters of any name, hooks, fsmonitor, 
   assert.equal(existsSync(marker), true);
   rmSync(marker);
   const before = index(), head = git("rev-parse", "HEAD");
-  const restore = overrideEnv({ GIT_DIR: root, GIT_WORK_TREE: root, GIT_EXTERNAL_DIFF: command, GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "core.fsmonitor", GIT_CONFIG_VALUE_0: command });
+  const restore = overrideEnv({ TMPDIR: root, GIT_DIR: root, GIT_WORK_TREE: root, GIT_EXTERNAL_DIFF: command, GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "core.fsmonitor", GIT_CONFIG_VALUE_0: command });
   t.after(restore);
   const repo = await only(at(cwd));
   assert.deepEqual(rows(repo), [["M", "a.txt", 1, 1], ["M", "b.txt", 1, 1], ["A", ".gitattributes", 3, 0]]);
@@ -268,7 +268,7 @@ test("a hostile repository runs nothing: filters of any name, hooks, fsmonitor, 
   assert.equal(existsSync(marker), false);
   assert.deepEqual(index(), before);
   assert.equal(git("rev-parse", "HEAD"), head);
-  assert.deepEqual(readdirSync(tmpdir()).filter((name) => /^hub-(?:diff|index)-/u.test(name)), []);
+  assert.deepEqual(readdirSync(root).filter((name) => /^hub-(?:diff|index)-/u.test(name)), []);
 });
 
 test("reading leaves the index and Git folder as they were, split or not, and still sees an edit from the second the index was written", async (t) => {
