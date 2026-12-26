@@ -35,7 +35,7 @@ import { CLI_FILE, phoneInboxAddress, startWebInbox, stopWebInbox } from "./web-
 import { readWebStatuses } from "../core/web-status.js";
 import { consumeDashboardAction, type DashboardAction } from "./dashboard-action.js";
 import { closeSubagentRows, deleteManagedSession, deleteManagedSubagentSessions } from "./delete-session.js";
-import { addManagedSession, configureSessionChrome, createHistoricalFork, type HistoricalForkInput, forkManagedSession, restartManagedSession, restartManagedSessionFresh, sourceCwds } from "./session-lifecycle.js";
+import { addManagedSession, configureSessionChrome, createHistoricalFork, type HistoricalForkInput, forkManagedSession, restartManagedSession, restartManagedSessionFresh, restartManagedSessions, sourceCwds } from "./session-lifecycle.js";
 import { renameManagedSession, syncManagedSessionStatusBars } from "./session-commands.js";
 import { discardWorktreeSession, finishWorktreeSession } from "./worktree-session.js";
 import { cleanupRetiredSessionMetadata } from "./state-migration.js";
@@ -646,7 +646,7 @@ export async function runTui(): Promise<void> {
     restartAll() {
       return mutateRegistry(async () => {
         const sessions = restartAllTargets(controller.snapshot().registry.sessions);
-        for (const session of sessions) await restartManagedSession(session.id);
+        await restartManagedSessions(sessions.map((session) => session.id));
       });
     },
     deleteSession(sessionId) {
