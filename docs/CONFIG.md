@@ -144,7 +144,7 @@ Accounts deduplicate by producer + account ID, keeping the newest `fetchedAt`, t
 
 - Global state: `PI_AGENT_HUB_DIR` or `<PI_CODING_AGENT_DIR>/pi-agent-hub` or `~/.pi/agent/pi-agent-hub`
 - Config: `config.json` (`skills.poolDirs`, `mcp.catalogPath`, optional managed-session `session.prelude`, `session.worktreeDefault`, dashboard theme sync/override, shortcuts, attention bell and notifications, follow view default, and web app autostart)
-- Registry: `registry.json`, its lock directory `registry.lock` (shared with `pi-tmux-subagents`), and `registry.json.prev`, the copy Hub keeps before each change. If `registry.json` cannot be read, the error names both files; Hub does not restore the copy for you. If writes time out on a lock that no running Hub or subagent process holds, remove `registry.lock`.
+- Registry: `registry.json`, its lock directory `registry.lock` (shared with `pi-tmux-subagents`), and `registry.json.prev`, the copy Hub keeps before each change. If `registry.json` cannot be read, the error names both files; Hub does not restore the copy for you. The lock names its holder, and the next write takes it over once that process is dead. Only an older build of either package can leave a lock with no owner: if writes time out on one, stop the sessions still running that build, then remove `registry.lock`. `pi-hub doctor` shows the holder. A crash can leave a small `registry.lock.<pid>.…` entry beside it, which blocks nothing.
 - Heartbeats: `heartbeats/<session-id>.json`
 - Optional usage input: `usage/*.json` (producer-owned; read-only and transient in Hub)
 - Latest one-time managed-session theme request: `theme-command.json`

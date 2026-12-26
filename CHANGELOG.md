@@ -104,6 +104,7 @@ Use this section while developing. Move entries into a versioned section before 
 - Keep fresh attention requests visible after earlier requests were acknowledged. The dashboard, row order and web app now agree on which requests are unread.
 - Stop losing registry rows when Hub and `pi-tmux-subagents` write at once: both lock `registry.lock` again. A lock left by a crashed Hub process no longer blocks writes, a failing refresh shows `Refresh failed: …` in the dashboard, and an unreadable `registry.json` names itself and its `registry.json.prev` copy. After upgrading, restart every dashboard and `pi-hub web`.
 - Large results from pooled MCP servers (`pool: true`) take far less CPU in Pi: the client no longer searches the whole result again for each piece that arrives. A call whose connection to `pi-hub mcp-pool` drops before the answer now fails at once instead of never finishing.
+- A Hub killed while taking or releasing `registry.lock` no longer blocks every later write and start, and two processes can no longer both take over a dead process's lock. Update `pi-tmux-subagents` too, then restart running sessions: older builds can still leave a lock without an owner.
 
 ## 1.2.0 - 2026-05-26
 
