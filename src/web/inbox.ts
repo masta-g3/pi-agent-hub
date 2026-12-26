@@ -6,7 +6,7 @@ import type { SessionSection } from "../core/session-bucket.js";
 import { artifactText } from "../core/session-context.js";
 import { plainTerminalText } from "../core/terminal-text.js";
 import type { HelperEnd, RuntimeSession, SessionAction, SessionAttentionKind, SessionSpend, SessionCompaction, SessionClosure, SessionStatus, WorkflowLensState } from "../core/types.js";
-import { evidenceAction, handoffEvidence, declaredRun, isCompacting, outcomeHeadline, rowLead, sameName, waitedFor, waitingForHelpers, waitingWord, type HandoffEvidence, type HelperWait } from "../core/row-lead.js";
+import { evidenceAction, foldedWord, foldsAway, handoffEvidence, declaredRun, isCompacting, outcomeHeadline, rowLead, sameName, waitedFor, waitingForHelpers, waitingWord, type HandoffEvidence, type HelperWait } from "../core/row-lead.js";
 import { activityLabel, fitRun, fitStepper, runParts, workflowStepper, type StepperPart } from "../core/stepper.js";
 import { searchableValues } from "../core/dashboard-filter.js";
 // The page draws the Nerd Font set from its bundled font, whatever glyph mode the dashboard runs in.
@@ -92,8 +92,10 @@ export interface InboxSession {
   modelTag?: string;
   /** The first direct children, running first, for the list's micro rows; nothing in them moves with the clock. */
   children?: InboxListChild[];
-  /** Direct children beyond `children`. */
+  /** Direct children beyond `children`, without the ended ones that fold. */
   moreChildren?: number;
+  /** The line the ended children fold under, such as `18 finished`; the first of them follow the others in `children`. */
+  endedFold?: { text: string; count: number };
   /**
    * Only while the agent works: the call in flight in words (`callWords()`) with its start. Without one it waits for the
    * model, writes, or compacts.
@@ -671,7 +673,8 @@ function inboxSession(row: RuntimeSession, descendants: readonly RuntimeSession[
   // As the dashboard's archived rows: an archived parent's age is the time since it was archived.
   const lifecycle = effectiveSessionLifecycle(row, projection.allRows, projection.allTree);
   const ageFrom = lifecycle.section === "archived" && lifecycle.bucketChangedAt !== undefined ? lifecycle.bucketChangedAt : row.lastActivityAt;
-  const children = withChildren && row.kind !== "subagent" ? directChildren(row, descendants) : [];
+  const direct = withChildren && row.kind !== "subagent" ? directChildren(row, descendants) : [];
+  const [children, folded] = [direct.filter((child) => !foldsAway(child)), direct.filter(foldsAway)];
   return {
     id: row.id,
     ...(row.piSessionId ? { piSessionId: row.piSessionId } : {}),
@@ -716,8 +719,9 @@ function inboxSession(row: RuntimeSession, descendants: readonly RuntimeSession[
     ...(stepper ? { stepper } : {}),
     ...(boardStepper ? { boardStepper } : {}),
     ...(row.model && row.status !== "stopped" ? optional("modelTag", modelTag(row.model), 40) : {}),
-    ...(children.length ? { children: children.slice(0, LIST_CHILDREN).map((child) => listChild(child, row)) } : {}),
+    ...(direct.length ? { children: [...children.slice(0, LIST_CHILDREN), ...folded.slice(0, LIST_CHILDREN)].map((child) => listChild(child, row)) } : {}),
     ...(children.length > LIST_CHILDREN ? { moreChildren: children.length - LIST_CHILDREN } : {}),
+    ...(folded.length ? { endedFold: { text: foldedWord(folded), count: folded.length } } : {}),
     ...(row.activity?.compaction && row.status !== "stopped" ? { compaction: { phase: row.activity.compaction.phase, at: row.activity.compaction.at, text: compactionText(row.activity.compaction) } } : {}),
     // No tool runs during a compaction, and its state keeps the time of the one it interrupted.
     ...(running(row) && isCompacting(row.activity) ? { work: { compacting: true as const } } : running(row) ? { work: {

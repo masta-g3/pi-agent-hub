@@ -9,6 +9,13 @@ export interface HandoffEvidence {
   label: string;
 }
 
+/** A subagent that ended without failing: lists fold these under one line, and keep a failed one in view. */
+export const foldsAway = (session: Pick<RuntimeSession, "ended">): boolean => session.ended !== undefined && session.ended.how !== "failed";
+
+/** The line they fold under, such as `18 finished`; `ended` once one of them was stopped. */
+export const foldedWord = (rows: readonly Pick<RuntimeSession, "ended">[]): string =>
+  `${rows.length} ${rows.every((row) => row.ended?.how === "finished") ? "finished" : "ended"}`;
+
 /** The producer's short outcome when present, else the complete request text. */
 export function outcomeHeadline(attention: SessionAttention): string {
   return attention.title?.trim() || attention.text;

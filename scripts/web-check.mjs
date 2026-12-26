@@ -7712,6 +7712,38 @@ check("a parent's gutter key unfolds its subagents; a micro row opens the child 
   await page.waitForFunction(() => !document.querySelector(".micro"));
 });
 
+check("finished subagents fold under one line: a tap lists them, a failed one stays, a search shows its match", async (page) => {
+  const end = (id, how) => session(id, { kind: "subagent", parentId: "p", status: "stopped", agentName: id, taskPreview: `task of ${id}`, ended: { how, at: Date.now() - 60_000 } });
+  reset([...LIST_KIDS(), ...Array.from({ length: 10 }, (_, index) => end(`done-${index}`, "finished")), end("broken", "failed")]);
+  for (const width of [390, 1180]) {
+    await page.setViewportSize({ width, height: 900 });
+    await open(page);
+    const names = () => microsOf(page, "Project Notes").locator(".micro-name").allTextContents();
+    await press(page, page.getByRole("button", { name: "Project Notes: subagents" }));
+    const fold = page.getByRole("button", { name: "10 finished" });
+    await fold.waitFor();
+    assert.equal(await fold.getAttribute("aria-expanded"), "false");
+    assert.deepEqual(await names(), ["helper-notes", "asker", "broken"]);
+    assert.ok((await fold.boundingBox()).height >= 43.5);
+    if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/fold-${width}.png` });
+    await press(page, fold);
+    await page.locator(".micro-name", { hasText: "done-0" }).waitFor();
+    assert.equal(await fold.getAttribute("aria-expanded"), "true");
+    assert.equal((await names()).length, 11);
+    await page.getByRole("button", { name: "+ 2 more" }).waitFor();
+    if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/fold-open-${width}.png` });
+    await press(page, fold);
+    await page.locator(".micro-name", { hasText: "done-0" }).waitFor({ state: "detached" });
+    await press(page, page.getByRole("button", { name: "Project Notes: subagents" }));
+    await fold.waitFor({ state: "detached" });
+    await searchFor(page, "done-3");
+    await page.locator(".micro-name", { hasText: "done-3" }).waitFor();
+    assert.deepEqual(await names(), ["done-3"]);
+    assert.equal(await fold.count(), 0);
+    await removeChip(page, "Search: done-3");
+  }
+});
+
 check("a waiting subagent shows its request in its micro row and Waiting in the panel, with no stripe or plate", async (page) => {
   reset(LIST_KIDS());
   await open(page);

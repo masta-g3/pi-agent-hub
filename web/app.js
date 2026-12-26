@@ -1359,6 +1359,8 @@ const LINE_WORDS = {
 };
 /** Parents whose subagents are unfolded in the list: page memory, never stored. */
 const unfolded = new Set();
+/** Unfolded parents whose ended subagents show as rows too: page memory. */
+const endedOpen = new Set();
 /** While a search runs, folds are a search-only override (parent id -> open); cleared with the search, so the saved fold stays. */
 const searchFolds = new Map();
 
@@ -1451,17 +1453,22 @@ function microRow(parent, child) {
 /** A child matches what its micro row shows: name, runner ticket and text. */
 const childMatches = (child, query) => [child.name, child.ticket, child.text].filter(Boolean).join("\n").toLowerCase().includes(query);
 
+/** An ended child that did not fail folds with the others like it, as in the dashboard. */
+const foldsAway = (child) => Boolean(child.ended) && child.ended !== "failed";
+
 /**
  * A parent's subagents as the list shows them: a search shows the matching children unless its own fold says otherwise;
- * without a search, the saved fold. `shown` are the micro rows on screen.
+ * without a search, the saved fold. `shown` are the micro rows on screen; `ended` is the line the ended ones fold under,
+ * absent while a search shows only its matches.
  */
 function childFold(session, board = false) {
   const queries = textQueries();
   const query = queries.length > 0;
   const children = board ? [] : session.children ?? [];
   const treeOpen = query ? searchFolds.get(session.id) ?? (unfolded.has(session.id) || children.some((child) => childHit(child, queries))) : unfolded.has(session.id);
-  const shown = !treeOpen ? [] : !query || unfolded.has(session.id) || searchFolds.get(session.id) ? children : children.filter((child) => childHit(child, queries));
-  return { query, children, treeOpen, shown };
+  const whole = !query || unfolded.has(session.id) || searchFolds.get(session.id);
+  const shown = !treeOpen ? [] : children.filter((child) => whole ? !foldsAway(child) || endedOpen.has(session.id) || (query && childHit(child, queries)) : childHit(child, queries));
+  return { query, children, treeOpen, shown, ended: treeOpen && whole ? session.endedFold : undefined };
 }
 
 /** Child requests the reader cannot see: a request on a shown micro row is not counted again. */
@@ -1503,7 +1510,7 @@ function rowParts(session, board, tier, preview = false) {
   const fault = session.status === "error";
   const open = session.id === route();
   const fold = childFold(session, board);
-  const { query, children, treeOpen, shown } = fold;
+  const { query, children, treeOpen, shown, ended } = fold;
   // Every working row starts with its project; under a repository heading that says the same it adds nothing.
   const archived = tier === "archived";
   const project = !archived && !(tier?.startsWith("repo:") && session.repo?.same) ? session.group : "";
@@ -1535,7 +1542,7 @@ function rowParts(session, board, tier, preview = false) {
   };
   // The key shows what is visible: a search can reveal children without unfolding the saved fold, and then the key
   // reads as open; a tap saves the fold the other way from what it shows.
-  const expanded = shown.length > 0;
+  const expanded = shown.length > 0 || Boolean(ended);
   const disclose = () => h("button", { class: "disclose", type: "button", "aria-expanded": String(expanded), "aria-label": `${session.title}: subagents`,
     "data-focus": `fold:${session.id}`, onclick: () => {
       // During a search the tap changes only this search's fold; otherwise the saved one.
@@ -1546,10 +1553,17 @@ function rowParts(session, board, tier, preview = false) {
     icon(expanded ? "down" : "right"));
   // Micro rows sit outside the parent's selection.
   const more = treeOpen && session.moreChildren ? session.moreChildren : 0;
-  const micro = !board && (shown.length || more) ? () => h("li", { class: "micro-host" }, h("ul", { class: "micro-list" }, shown.map((child) => microRow(session, child)),
-    more ? h("li", {}, h("button", { class: "micro more", type: "button", onclick: () => openAllSubs(session.id) }, `+ ${more} more`)) : undefined)) : undefined;
+  const moreRow = (count) => count > 0 && h("li", {}, h("button", { class: "micro more", type: "button", onclick: () => openAllSubs(session.id) }, `+ ${count} more`));
+  const showEnded = Boolean(ended) && endedOpen.has(session.id);
+  const micro = !board && (shown.length || more || ended) ? () => h("li", { class: "micro-host" }, h("ul", { class: "micro-list" },
+    shown.filter((child) => !foldsAway(child)).map((child) => microRow(session, child)), moreRow(more),
+    ended && h("li", {}, h("button", { class: "micro ended-fold", type: "button", "aria-expanded": String(showEnded), "data-focus": `ended:${session.id}`, onclick: () => {
+      if (!endedOpen.delete(session.id)) endedOpen.add(session.id);
+      render();
+    } }, icon(showEnded ? "down" : "right"), ended.text)),
+    shown.filter(foldsAway).map((child) => microRow(session, child)), showEnded && moreRow(ended.count - children.filter(foldsAway).length))) : undefined;
   // The micro rows have their own part, so a child's update leaves the parent's row as it is.
-  const { children: _children, ...own } = session;
+  const { children: _children, endedFold: _ended, ...own } = session;
   // A receipt carried onto the next request's screen shows there, not twice.
   const receipt = (attention || fault) && state.carried?.from !== session.id ? state.receipts.get(session.id) : undefined;
   return {
@@ -1559,7 +1573,7 @@ function rowParts(session, board, tier, preview = false) {
       ["main", JSON.stringify([own, open, preview, board, project, showGroup, underNew, compact, hidden, expanded]), main],
       ["receipt", JSON.stringify([receipt ?? null, Boolean(receipt?.undo && state.undo?.token === receipt.undo)]), receipt && (() => receiptLine(session.id))],
     ],
-    micro: [`micro:${session.id}`, JSON.stringify([shown, more]), micro],
+    micro: [`micro:${session.id}`, JSON.stringify([shown, more, ended, showEnded]), micro],
   };
 }
 

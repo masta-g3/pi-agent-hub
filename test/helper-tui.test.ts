@@ -42,12 +42,60 @@ test("a subagent's card says what it was asked, by whom, with which model, for h
 });
 
 test("subagent rows say how one ended, how long it ran and its live call, and an ended one changes nothing of its parent", () => {
-  const layout = renderFleet(fleet, { selectedId: "p", now: NOW, height: 40, expandedProjectParentIds: new Set(["p"]) });
+  const layout = renderFleet(fleet, { selectedId: "p", now: NOW, height: 40, openEndedParentIds: new Set(["p"]), expandedProjectParentIds: new Set(["p"]) });
   assert.match(rowLine(layout, "live"), /● critic-1.*read src\/address.* 4m/);
   assert.match(rowLine(layout, "ended"), /✓ scout Map the web files +2m/);
   assert.match(rowLine(layout, "failed"), /× planner/);
   const head = (sessions: RuntimeSession[]) => rowLine(renderFleet(sessions, { selectedId: "p", now: NOW }), "p");
   assert.equal(head([parent, ended, failed]).replace("▸", " "), head([parent]).replace("▸", " "), "no count, no failure badge, the same tier");
+});
+
+test("finished subagents fold under one line on the fleet and the board; failed, live and selected ones stay", () => {
+  const other = { ...ended, id: "other", agentName: "mapper" };
+  const all = new Set(["p"]);
+  const ids = (input = {}, rows = [...fleet, other]) => {
+    const layout = renderFleet(rows, { selectedId: "p", now: NOW, height: 40, expandedProjectParentIds: all, expandedBoardParentIds: all, ...input });
+    return { ids: new Set([...layout.rowTargets, ...layout.cells.map((cell) => cell.target)].flatMap((target) => target?.kind === "session" ? [target.id] : [])), text: layout.lines.map(stripAnsi).join("\n") };
+  };
+  for (const grouping of ["project", "stage"] as const) for (const width of [60, 120, 200]) {
+    const folded = ids({ grouping, width });
+    assert.deepEqual([...folded.ids].sort(), ["failed", "live", "p"], `${grouping} ${width}`);
+    assert.match(folded.text, /▸ 2 finished/);
+    const open = ids({ grouping, width, openEndedParentIds: all });
+    assert.equal(open.ids.size, 5);
+    assert.match(open.text, /▾ 2 finished/);
+    assert.deepEqual([...ids({ grouping, width, selectedId: "other" }).ids].sort(), ["failed", "live", "other", "p"], "the selected one stays");
+  }
+  assert.doesNotMatch(ids({ expandedProjectParentIds: new Set() }).text, /finished/, "a folded tree says nothing");
+  assert.match(ids({}, [parent, ended, { ...other, ended: { how: "stopped", at: NOW } }]).text, /▸ 2 ended/);
+  assert.ok(ids({ filter: "Map the web" }).ids.has("ended"), "a filter shows its matches");
+});
+
+test("→ opens the tree, then its finished subagents; ← folds them in turn, and a click on the line toggles them", () => {
+  let selectedId = "p";
+  const sessions = [parent, live, ended];
+  const controller = {
+    snapshot: () => ({ registry: { version: 1, sessions: [parent, live] }, sessions, selectedId }), selected: () => sessions.find((row) => row.id === selectedId),
+    selectSession: (id: string) => { selectedId = id; return true; }, move() {}, setFilter() {}, hasExplicitSelection: true,
+  } as unknown as SessionsController;
+  const view = new SessionsView(controller, () => {}, { terminalRows: () => 40, now: () => NOW });
+  const list = () => view.render(120).map((line) => stripAnsi(line).slice(0, 50)).join("\n");
+  const [right, left] = ["\x1b[C", "\x1b[D"];
+  list();
+  view.handleInput(right);
+  assert.match(list(), /critic-1/); assert.match(list(), /▸ 1 finished/); assert.doesNotMatch(list(), /✓ scout/);
+  view.handleInput(right);
+  assert.match(list(), /✓ scout/);
+  selectedId = "ended"; list();
+  view.handleInput(left);
+  assert.equal(selectedId, "p", "folding the selected one selects its parent");
+  assert.match(list(), /critic-1/); assert.match(list(), /▸ 1 finished/);
+  const row = list().split("\n").findIndex((line) => /1 finished/.test(line)) + 1;
+  view.handleInput(`\x1b[<0;8;${row}M`);
+  assert.match(list(), /✓ scout/);
+  view.handleInput(left); list(); view.handleInput(left);
+  assert.doesNotMatch(list(), /[├└]|finished/);
+  view.disposeInteraction();
 });
 
 test("nothing can act on an ended subagent; Open reads its answer", () => {

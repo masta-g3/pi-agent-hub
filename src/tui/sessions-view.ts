@@ -221,6 +221,8 @@ export class SessionsView implements Component {
   private listScrollTop = 0;
   private expandedBoardParentIds = new Set<string>();
   private expandedProjectParentIds = new Set<string>();
+  /** Unfolded trees whose ended subagents show as rows. */
+  private openEndedParentIds = new Set<string>();
   private revealedSessionId: string | undefined;
   private themeLoadRequest = 0;
   private themeLoading = false;
@@ -701,6 +703,7 @@ export class SessionsView implements Component {
       selectedRepo: this.selectedRepo,
       expandedBoardParentIds: this.expandedBoardParentIds,
       expandedProjectParentIds: this.expandedProjectParentIds,
+      openEndedParentIds: this.openEndedParentIds,
       revealedSessionId: this.revealedSessionId,
       structuralProjection,
       attentionAnnouncements: this.dialog ? [] : this.activeAttentionAnnouncements(now),
@@ -1395,6 +1398,8 @@ export class SessionsView implements Component {
       collapsedRepos: this.collapsedRepos,
       expandedBoardParentIds: this.expandedBoardParentIds,
       expandedProjectParentIds: this.expandedProjectParentIds,
+      openEndedParentIds: this.openEndedParentIds,
+      selectedId: snapshot.selectedId,
       revealedSessionId: this.revealedSessionId,
     });
     this.unfilteredCache = { sessions: snapshot.sessions, key, projection };
@@ -1967,7 +1972,7 @@ export class SessionsView implements Component {
     const revealsDescendant = targetId !== ownerId;
     if (this.grouping === "stage") {
       const expandedParentIds = revealsDescendant ? new Set([ownerId]) : undefined;
-      const projection = buildDashboardProjection({ sessions: this.controller.snapshot().sessions, grouping: "stage", expandedBoardParentIds: expandedParentIds });
+      const projection = buildDashboardProjection({ sessions: this.controller.snapshot().sessions, grouping: "stage", expandedBoardParentIds: expandedParentIds, selectedId: targetId });
       if (projection.visible.some((session) => session.id === targetId)) {
         if (revealsDescendant) this.expandedBoardParentIds.add(ownerId);
       } else this.grouping = "project";
@@ -2431,6 +2436,11 @@ export class SessionsView implements Component {
       this.lastMouseClick = undefined;
       return;
     }
+    if (target.kind === "ended-fold") {
+      this.lastMouseClick = undefined;
+      this.toggleEnded(target.id);
+      return;
+    }
     const targetKey = listTargetKey(target);
     const now = this.actions.now?.() ?? Date.now();
     const doubleClick = this.isDoubleClick(targetKey, now);
@@ -2776,7 +2786,7 @@ export class SessionsView implements Component {
 
   private selectListTarget(next: SessionListTarget): boolean {
     const previous = this.releaseCueSelected ? "cue" : this.selectedHeader ? listTargetValue(this.selectedHeader) : this.controller.snapshot().selectedId;
-    if ((next.kind === "session" || next.kind === "session-continuation") && !this.controller.selectSession(next.id)) return false;
+    if ((next.kind === "session" || next.kind === "session-continuation" || next.kind === "ended-fold") && !this.controller.selectSession(next.id)) return false;
     const target = listTargetValue(next);
     if (this.flash?.refusal && target !== previous) this.clearFlash();
     if (target !== previous && this.cardPanel && readsOnly(this.cardPanel.target)) this.clearCardPanel();
@@ -2914,6 +2924,7 @@ export class SessionsView implements Component {
       archiveExpanded: this.archiveExpanded, collapsedSections: this.collapsedSections, collapsedRepos: this.collapsedRepos,
       selectedRepo: this.selectedRepo,
       expandedBoardParentIds: this.expandedBoardParentIds, expandedProjectParentIds: this.expandedProjectParentIds,
+      openEndedParentIds: this.openEndedParentIds, selectedId: snapshot.selectedId,
       revealedSessionId: this.revealedSessionId });
     const repoKeys = new Set([...this.projection.repoIdentityByOwnerId.values()].map((identity) => identity.key));
     for (const repoKey of this.collapsedRepos) if (!repoKeys.has(repoKey)) this.collapsedRepos.delete(repoKey);
@@ -2924,7 +2935,7 @@ export class SessionsView implements Component {
 
   /** View state every projection depends on; the filter is keyed separately. */
   private projectionViewKey(snapshot: ReturnType<SessionsController["snapshot"]>): string {
-    return `${this.grouping}|${this.fleetGrouping}|${this.archiveExpanded}|${snapshot.sessions.length}|${this.viewStateRevision}|${this.revealedSessionId ?? ""}|${[...this.collapsedSections].join(",")}|${[...this.collapsedRepos].join(",")}|${[...this.expandedBoardParentIds].join(",")}|${[...this.expandedProjectParentIds].join(",")}`;
+    return `${this.grouping}|${this.fleetGrouping}|${this.archiveExpanded}|${snapshot.sessions.length}|${this.viewStateRevision}|${this.revealedSessionId ?? ""}|${[...this.collapsedSections].join(",")}|${[...this.collapsedRepos].join(",")}|${[...this.expandedBoardParentIds].join(",")}|${[...this.expandedProjectParentIds].join(",")}|${[...this.openEndedParentIds].join(",")}|${snapshot.sessions.some((row) => row.id === snapshot.selectedId && row.ended) ? snapshot.selectedId : ""}`;
   }
 
   private topLevelBoardParentId(sessionId: string | undefined): string | undefined {
@@ -2956,6 +2967,12 @@ export class SessionsView implements Component {
     const selectedId = this.controller.snapshot().selectedId;
     const parentId = this.topLevelBoardParentId(selectedId);
     if (!parentId || !this.subagentParentIds().has(parentId)) return;
+    const trees = this.grouping === "stage" ? this.expandedBoardParentIds : this.expandedProjectParentIds;
+    // The tree opens first, then its ended subagents; they fold in the reverse order.
+    if (!this.controller.snapshot().filter?.trim() && trees.has(parentId) && this.openEndedParentIds.has(parentId) !== expanded) {
+      const fold = this.dashboardProjection(this.controller.snapshot()).endedFolds.has(parentId);
+      if (fold) { this.toggleEnded(parentId); return; }
+    }
     const expandedIds = this.grouping === "stage" ? this.expandedBoardParentIds : this.expandedProjectParentIds;
     if (this.controller.snapshot().filter?.trim()) {
       const collapsed = this.grouping === "stage" ? this.filterDisclosure.boardTrees : this.filterDisclosure.projectTrees;
@@ -2968,7 +2985,14 @@ export class SessionsView implements Component {
     this.listScrollTop = 0;
   }
 
+  private toggleEnded(parentId: string) {
+    if (!this.openEndedParentIds.delete(parentId)) this.openEndedParentIds.add(parentId);
+    else if (this.controller.selected()?.ended) this.controller.selectSession(parentId);
+    this.viewStateRevision += 1;
+  }
+
   private setAllSubagents(expanded: boolean) {
+    if (!expanded) this.openEndedParentIds.clear();
     this.revealedSessionId = undefined;
     const expandedIds = this.grouping === "stage" ? this.expandedBoardParentIds : this.expandedProjectParentIds;
     if (this.controller.snapshot().filter?.trim()) {
@@ -2990,6 +3014,7 @@ export class SessionsView implements Component {
   private toggleBoardSubagents() {
     const parentId = this.topLevelBoardParentId(this.controller.snapshot().selectedId);
     if (!parentId || !this.subagentParentIds().has(parentId)) return;
+    this.openEndedParentIds.delete(parentId);
     this.setSelectedSubagents(this.controller.snapshot().filter?.trim()
       ? this.filterDisclosure.boardTrees.has(parentId)
       : !this.expandedBoardParentIds.has(parentId));

@@ -5,7 +5,7 @@ import { glyphs, worktreeGlyph } from "./glyphs.js";
 import { basename, dirname, parse, resolve, sep } from "node:path";
 import { sessionClosure, type SessionSection } from "../core/session-bucket.js";
 import { parseDashboardFilter } from "../core/dashboard-filter.js";
-import { declaredRun, handoffEvidence, isCompacting, waitingForHelpers, type HandoffEvidence, type HelperWait } from "../core/row-lead.js";
+import { declaredRun, foldedWord, foldsAway, handoffEvidence, isCompacting, waitingForHelpers, type HandoffEvidence, type HelperWait } from "../core/row-lead.js";
 import { effectiveSnooze, visibleAttention } from "../core/unread.js";
 import { wakeTime } from "../core/snooze.js";
 import { contextPercent } from "../core/heartbeat.js";
@@ -97,6 +97,8 @@ export interface RenderSession {
   deliveryEmphasis?: boolean;
   boardDescendantCount?: number;
   boardExpanded?: boolean;
+  /** The line that stands for the ended subagents of this unfolded tree. */
+  endedFold?: EndedFold;
   runningSubagentCount?: number;
   /** The first starting/running descendant subagent, for card lines that name what the tree is doing. */
   runningSubagent?: { agentName: string; taskPreview?: string };
@@ -292,6 +294,8 @@ export interface DashboardProjection {
   cockpitPlacementById: ReadonlyMap<string, CockpitPlacementReason>;
   repoIdentityByOwnerId: ReadonlyMap<string, RepoIdentity>;
   repoSections: readonly RepoProjectionSection[];
+  /** By parent, the line its ended subagents fold under. */
+  endedFolds: ReadonlyMap<string, EndedFold>;
 }
 
 export interface FilterDisclosure {
@@ -313,7 +317,13 @@ function filterDisclosureInput<T extends DashboardProjectionInput>(input: T): T 
   };
 }
 
+export interface EndedFold { text: string; open: boolean }
+
 export interface DashboardProjectionInput {
+  /** Parents whose ended subagents show as rows; elsewhere they fold under one line. */
+  openEndedParentIds?: ReadonlySet<string>;
+  /** Stays in view when it ends while selected. */
+  selectedId?: string;
   filterDisclosure?: FilterDisclosure;
   sessions: RuntimeSession[];
   filter?: string;
@@ -389,8 +399,19 @@ export function buildDashboardProjection(input: DashboardProjectionInput): Dashb
     ? allRows.filter((session) => effectiveSessionLifecycle(session, allRows, allTree).section === "active")
     : sourceActiveRows;
   const boardTotalCardCount = sourceActiveRows.filter((session) => session.kind !== "subagent").length;
+  const expandedTrees = (board ? input.expandedBoardParentIds : input.expandedProjectParentIds) ?? new Set<string>();
+  const endedByOwner = new Map<string, RuntimeSession[]>();
+  // A filter already picks the rows, so it folds none.
+  if (!filterActive) for (const row of allRows) {
+    const owner = foldsAway(row) ? allTree.trace(row).owner : undefined;
+    if (owner && expandedTrees.has(owner.id)) endedByOwner.set(owner.id, [...(endedByOwner.get(owner.id) ?? []), row]);
+  }
+  const endedFolds = new Map([...endedByOwner].map(([id, rows]): [string, EndedFold] => [id, { text: foldedWord(rows), open: input.openEndedParentIds?.has(id) === true }]));
+  const foldedIds = new Set([...endedByOwner].flatMap(([id, rows]) => endedFolds.get(id)!.open ? [] : rows.map((row) => row.id)));
+  if (input.selectedId) foldedIds.delete(input.selectedId);
+  const unfolded = (row: RuntimeSession) => !foldedIds.has(row.id);
   const boardProjection = projectExpandedBoardRows(
-    projectBoardRows(activeRows, allRows), input.expandedBoardParentIds ?? new Set(), revealFilterMatches,
+    projectBoardRows(activeRows.filter(unfolded), allRows), input.expandedBoardParentIds ?? new Set(), revealFilterMatches,
   );
   // A filter that only picks lifecycles keeps the archive preview; a search shows every archived match.
   const parsedFilter = parseDashboardFilter(input.filter);
@@ -412,7 +433,7 @@ export function buildDashboardProjection(input: DashboardProjectionInput): Dashb
       rows: allRows.filter((row) => archiveRowIds.has(row.id) || revealedArchiveIds.has(row.id)),
     };
   }
-  const visibleProjectRows = visibleTreeRows(archive.rows, allRows, input.expandedProjectParentIds ?? new Set(), revealFilterMatches);
+  const visibleProjectRows = visibleTreeRows(archive.rows, allRows, input.expandedProjectParentIds ?? new Set(), revealFilterMatches).filter(unfolded);
   const projectRows = orderCockpitRows(visibleProjectRows, cockpitTierById, cockpitPlacementById);
   const repoIdentityByOwnerId = repoIdentities(sourceRows, cockpitOwnerById);
   const repoSections = buildRepoSections(sourceRows, projectRows, cockpitTierById, cockpitOwnerById, repoIdentityByOwnerId)
@@ -444,7 +465,7 @@ export function buildDashboardProjection(input: DashboardProjectionInput): Dashb
   const visible = board ? boardProjection.rows : repo ? [...repoVisible, ...archivedVisible] : statusVisible;
   return { allRows, allTree, activeRows, boardProjection, boardTotalCardCount, archive,
     archiveDisclosureVisible: archive.showDisclosure && !collapsedSections.has("archived"),
-    cockpitNavigation, visible, filterActive, board, cockpitTierById, cockpitOwnerById, cockpitPlacementById, repoIdentityByOwnerId, repoSections };
+    cockpitNavigation, visible, filterActive, board, cockpitTierById, cockpitOwnerById, cockpitPlacementById, repoIdentityByOwnerId, repoSections, endedFolds };
 }
 
 /** NEEDS YOU owners in unfiltered Status order. */
@@ -596,6 +617,7 @@ function orderCockpitRows(
 }
 
 export interface BuildRenderModelInput {
+  openEndedParentIds?: ReadonlySet<string>;
   usage?: UsageData;
   webPorts?: readonly number[];
   filterDisclosure?: FilterDisclosure;
@@ -696,6 +718,7 @@ export function buildRenderModel(input: BuildRenderModelInput): RenderModel {
     );
   });
   for (const session of allMapped) {
+    session.endedFold = projection.endedFolds.get(session.id);
     session.deliveryResult = input.deliveryResults?.get(session.id);
     session.deliveryEmphasis = input.deliveryEmphasis?.has(session.id);
     if (session.id === selectedId) {

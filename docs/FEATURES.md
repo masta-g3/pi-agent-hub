@@ -78,7 +78,7 @@ Hub works without the optional integrations. See [Configuration](CONFIG.md#optio
 | `C` | Show or fold the selected card's whole latest message, also while the agent writes it |
 | `i` | Toggle Details in the selected card or pinned strip |
 | `↑↓` / `j` / `k` | Move selection |
-| `←` / `→` | Collapse / expand the selected subagent tree |
+| `←` / `→` | Collapse / expand the selected subagent tree; `→` again shows its finished subagents |
 | `Shift+←` / `Shift+→` | Collapse / expand all trees in the current view |
 | `Space` | Toggle the selected tree on the workflow board |
 | `h` / `l` | On the workflow board, select the first card of the previous / next step with cards |
@@ -383,7 +383,7 @@ Columns need 22 cells each, so five steps fit from 118 columns. In a narrower wi
 
 Rules supplies Plan → Execute → Review → Reflect → Commit. Other producers can supply their own ordered steps. Hub's board is read-only: it does not dispatch skills, advance stages, or infer completion from an idle agent. A `✓` means the producer reported the current step complete, not that the session may move on. A stopped session can retain its last workflow position.
 
-Subagent trees start collapsed in both fleet and board; see [Dashboard keys](#dashboard-keys) to unfold them. A selected subagent's card shows `TASK`, `FOR` (its parent), `RUN` (how long it works, or how and when it ended), `AGENT` (its definition, model and context), `USED` (cost and tokens as its producer counts them) and `IN` (repository and branch), each only when known. A subagent that ended stays under its parent, marked `✓` finished, `×` failed or `-` stopped; it never changes the parent's tier or counts. `Enter` or `c` reads its last saved answer. Hub keeps the 20 newest for each parent in memory, until the parent or this dashboard goes. Filtering reveals matching child context without changing saved section preferences. Each visible child remains independently selectable.
+Subagent trees start collapsed in both fleet and board; see [Dashboard keys](#dashboard-keys) to unfold them. A selected subagent's card shows `TASK`, `FOR` (its parent), `RUN` (how long it works, or how and when it ended), `AGENT` (its definition, model and context), `USED` (cost and tokens as its producer counts them) and `IN` (repository and branch), each only when known. A subagent that ended stays under its parent, marked `✓` finished, `×` failed or `-` stopped; it never changes the parent's tier or counts. In an unfolded tree the finished and stopped ones share one line, such as `▸ 18 finished`: press `→` again or click it to list them, `←` to fold them. Failed ones and the selected one stay in view, and a filter shows every match. `Enter` or `c` reads its last saved answer. Hub keeps the 20 newest for each parent in memory, until the parent or this dashboard goes. Filtering reveals matching child context without changing saved section preferences. Each visible child remains independently selectable.
 
 ## Dashboard themes
 
