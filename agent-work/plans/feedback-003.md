@@ -38,11 +38,13 @@
 
 ## Approach
 
-- One pure function in `src/core/prompt.ts` turns a user item into its recall text or nothing; both surfaces use it. Consecutive repeats count once. At most the newest 100, as Pi keeps.
-- Read on demand at the first Up, newest page first, older pages only when the user goes past them. In the web conversation start from the loaded transcript. Keep it in memory, bound to the managed session, conversation and branch.
+- One pure function in `src/core/prompt.ts` turns a user item into its recall text or nothing; both surfaces use it. Only recorded user entries count, never the short labels of waiting messages. It leaves a message out when it cannot tell the typed words from added text: shortened, unclear expansion markup, or Pi's image notes it cannot separate. Whitespace that the read already cleaned may differ. Consecutive repeats count once. At most the newest 100, as Pi keeps.
+- Read on demand at the first Up, newest page first, older pages only when the user goes past them. In the web conversation start from the loaded transcript. Keep it in memory, bound to the managed session, conversation and branch. Pi can change branch under the same bridge, so each new browse checks the live branch before it uses kept history, and a late answer counts only while the editor, target, branch, draft and caret intent are the same.
+- A shown recall lives in the composer's memory: the stored draft stays the user's own until they edit the recall, so a reload never swaps it. Do not go through `setText()` as it is.
 - Web: Up acts with an empty selection at position 0. A recall puts the caret at the start going up and at the end going down, as Pi does. While an unedited recall shows, Up and Down at the start or end keep browsing; anywhere else they move the caret. A recall closes the skill list so a `/command` does not capture the arrows.
 - A slow or failed read leaves the box as it is and shows no error over the reply; a late answer never replaces text typed meanwhile.
-- A recall counts as edited for the request-bound prefill of feedback-002, but Down back to the draft restores its untouched state.
+- The request-bound suggestion of feedback-002: keep the draft with its request token and edited flag together. On the way back, and before a send, an untouched suggestion is checked against the live request again.
+- The dashboard reply is one line: a recalled message shows on one line, as a message put back in the reply already does there. Skill completion, step chips and delivery keys come before history.
 
 ## Implementation Phases
 
