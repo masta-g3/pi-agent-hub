@@ -58,18 +58,19 @@ Agent   ⌄ 3 earlier · Show fewer
 
 - `syncPreview()`, `saidSection()`/`showSaid()`, `cardField()`, `body.hubMemo`, `.queue-toggle`, `.ago` clock and `previewPlace()` in `web/app.js`.
 - `lastAssistantText()`, `lastPrompt()`, `liveText()` and `readConversation()` in `src/core/conversation.ts`; the state read in `src/extension/session-interaction.ts`; `validResult()` in `src/core/session-interaction.ts`.
-- The conversation route and the paging that feedback-003 uses (`readBack()`, `BRANCH_GONE`).
+- The conversation route and the paging that feedback-003 uses (`BRANCH_GONE`; its `readBack()` is for prompts only) and `acceptPage()` in `src/core/transcript.ts`.
 - `write(..., { advance })`, `advanceFrom()`, `advancePane()`, `holdPane()` and `paneRequest()`.
 - `detailLines()` prompt and SAID blocks in `src/tui/layout.ts`.
 
 ## Approach
 
-- Bridge state gets optional facts beside today's fields: the prompt's time, the message's time, the count of agent messages since the last user message, and, only when the user wrote last, the agent's previous message with its time. Times are the entries' own. `lastMessage` keeps its meaning: other readers rely on "nothing newer than the prompt". Everything stays inside the existing byte budget; the questionnaire and the message come before the new facts. `EXTENSION_PROTOCOL` stays 3: the epic raises it once.
-- The count uses the same definition as the messages that open: agent items with text in the conversation projection after the last user message, notes between tool calls included. Test that count and list agree. A message being written counts as the latest.
-- The earlier messages are read on click from the conversation route, bound to session, conversation and branch, and kept in page memory with the preview body. Show the newest 10 of them; when there are more, a line `N older in the conversation` opens the conversation. A failed read says so on that line and leaves the rest. New messages while open join the list.
-- One keyed part per message in `syncPreview()`, ordered by time, so a poll updates in place. No new sort of facts elsewhere.
-- Replies call `write()` without `advance`. The default pane then holds the replied session the way typing in its form does today; check that the hold survives the request clearing and a finished turn. Remove code that only the reply's advance used.
-- Dashboard: ages through the existing age helper; EARLIER is only a label for the handoff text shown when the user has written since.
+- **Facts.** The bridge state gets optional facts: the prompt's time, the message's time, the count of agent messages since the last user entry, the branch id and that entry's id as the turn's anchor, and, only when the user wrote last, the agent's previous message with its time. `lastMessage` keeps its meaning: other readers rely on "nothing newer than the prompt". `EXTENSION_PROTOCOL` stays 3.
+- **Budget.** Charge the UTF-8 bytes of every added field, and of the fitted message, which is not charged today. Send an age, count or anchor only with the text it describes. Extend the near-cap questionnaire test: the state reply must still fit.
+- **One definition of a message.** `lastAssistantText()` and the state read's live text join an entry's blocks; the conversation splits text around tool calls. The latest text, the count and the opened list all use the conversation's own text items after the last user entry, also when that entry has no prompt label. Text being written counts as the latest and is replaced by its recorded item, never counted twice.
+- **Opening the earlier ones.** On click, read the newest conversation page, then older pages through the existing pager and `acceptPage()`, by item id, never by text. All of them open in place, a page at a time: when more remain, `Show older` at the top loads the next page. Nothing jumps to the conversation. Keep them in page memory with the preview body; drop them, and any late answer, when session, bridge, branch or anchor differs. A failed read says so on that line and leaves the rest. New messages while open join the list.
+- **Layout.** One keyed part per message in `syncPreview()`, ordered by time, so a poll updates in place. Only the ordinary overview uses it: a request, a question, a fault, a failed turn or an interruption keeps its own lead, decided by feedback-001's predicates, never by runtime status alone. Leave its transcript notice and Resume guards as they are.
+- **Stay after sending.** Replies call `write()` without `advance`. That alone does not hold the default pane: `paneRequest()` drops its hold once the request clears, which can happen in a snapshot before the receipt. Set an exact session and conversation hold before either reply path sends, and resolve it from the fleet rows without needing a request. A pick, Next request, an answer or Mark read replaces or releases it. Remove code that only the reply's advance used.
+- **Dashboard.** Ages through the existing age helper. EARLIER shows the bridge's previous message when there is one, else the read handoff's text. The card and `C` resolve the shown message in one place, so `C` can expand an EARLIER one.
 
 ## Implementation Phases
 
@@ -77,12 +78,12 @@ Agent   ⌄ 3 earlier · Show fewer
 - [ ] Test and add the times, count and previous message to the bridge state, its validation and the web route
 
 ### Phase 2: Web overview
-- [ ] Write failing web checks for order, labels, ages, expanding, polling, branch change and an older bridge
+- [ ] Write failing web checks for order, labels, ages, expanding, more than one page, polling, branch change, failed and interrupted turns, and an older bridge
 - [ ] Draw the overview in time order
 - [ ] Look at it at 390 and 1440, light and dark, with short, long and many messages
 
 ### Phase 3: Stay after sending
-- [ ] Change the web checks that expect a reply to advance, then stop replies from advancing and hold the default pane
+- [ ] Change the web checks that expect a reply to advance, then stop replies from advancing and hold the default pane, also when the request clears before the receipt
 
 ### Phase 4: Dashboard and close
 - [ ] Test and add the ages and EARLIER on the card
