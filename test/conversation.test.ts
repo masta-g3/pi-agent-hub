@@ -222,3 +222,74 @@ test("fork selection excludes mixed blocks, pending messages, invalid identities
     assert.ok(page.items.every((item) => !("forkToken" in item)));
   }
 });
+
+test("a page is the same as from the whole branch, whatever part of the branch it needs", () => {
+  let seed = 7;
+  const chance = (share: number) => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff < share;
+  /** Every item, read page by page. */
+  const paged = (branch: unknown[], options: { limit: number; tools?: boolean }) => {
+    const items: unknown[] = [];
+    let before: string | undefined;
+    do {
+      const page = readConversation(branch, { branchId: "b", before, ...options });
+      items.unshift(...page.items);
+      before = page.before;
+    } while (before !== undefined);
+    return items;
+  };
+  for (let run = 0; run < 150; run += 1) {
+    const branch: unknown[] = [];
+    const open: { id: string; name: string }[] = [];
+    // At most 20 entries open an item, so pages of 20 are cut from the whole branch.
+    for (let opened = 0, index = 0; opened < 20 && index < 120; index += 1) {
+      const id = `e${index}`;
+      if (open.length && chance(0.4)) {
+        const settled = open.splice(chance(0.5) ? 0 : open.length - 1, 1)[0]!;
+        branch.push(entry(id, { role: "toolResult", toolCallId: settled.id, toolName: settled.name, isError: chance(0.1), details: { cancelled: true, answers: [] }, content: [] }));
+        continue;
+      }
+      const says = chance(0.2);
+      if (says) opened += 1;
+      if (says && chance(0.3)) { branch.push(entry(id, { role: "user", content: `prompt ${index}` })); continue; }
+      // Ids repeat, also between a questionnaire and other work, answered or not.
+      const calls = Array.from({ length: chance(0.3) ? 2 : 1 }, (_, place) => ({ ...call, id: chance(0.2) ? "again" : `c${index}-${place}`, name: chance(0.3) ? "ask_user_question" : "bash" }));
+      open.push(...calls.filter(() => chance(0.8)));
+      branch.push(entry(id, { role: "assistant", content: [...(says ? [text(`note ${index}`)] : []), ...calls, ...(chance(0.1) ? [text("after")] : [])] }));
+    }
+    for (const tools of [true, undefined]) {
+      const whole = paged(branch, { limit: 20, tools });
+      for (const limit of [1, 3]) assert.deepEqual(paged(branch, { limit, tools }), whole, `run ${run}`);
+    }
+  }
+});
+
+test("a questionnaire that repeats the id of an unanswered one stays hidden however far back that one is", () => {
+  const branch = [entry("q1", { role: "assistant", content: [call] }), ...Array.from({ length: 60 }, (_, i) => entry(`m${i}`, { role: "user", content: `message ${i}` })), entry("q2", { role: "assistant", content: [text("Again"), call] })];
+  assert.deepEqual(readConversation(branch, { branchId: "b" }).items.slice(-2).map((item) => item.id), ["m59", "q2"]);
+});
+
+test("a read looks only at the end of the branch, and its revision names the page", () => {
+  const read = new Set<string>();
+  const branch = Array.from({ length: 1_000 }, (_, i) => {
+    const message = { role: i % 2 ? "assistant" : "user", content: `message ${i}` };
+    return { type: "message", id: `m${i}`, get message() { read.add(`m${i}`); return message; } };
+  });
+  const page = readConversation(branch, { branchId: "b" });
+  assert.equal(page.items.length, 20);
+  assert.equal(read.size, 21);
+  read.clear();
+  readConversation(branch, { branchId: "b", before: page.before });
+  assert.equal(read.size, 22);
+
+  // Out of the page: the reader would get the same items again, so the token stays.
+  branch[500]!.message.content = "edited";
+  assert.equal(readConversation(branch, { branchId: "b" }).revision, page.revision);
+  branch[985]!.message.content = "edited";
+  assert.notEqual(readConversation(branch, { branchId: "b" }).revision, page.revision);
+
+  // A run without any text has no such entry: it is read from its start and still pages.
+  const calls = Array.from({ length: 700 }, (_, i) => entry(`w${i}`, { role: "assistant", content: [{ type: "toolCall", id: `w${i}`, name: "bash", arguments: {} }] }));
+  const run = readConversation(calls, { branchId: "b", tools: true });
+  assert.equal(run.items.length, 20);
+  assert.equal(run.before, run.items[0]!.id);
+});

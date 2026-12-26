@@ -492,8 +492,51 @@ export function toolDetail(branch: readonly unknown[], call: string): ToolDetail
     ...(pictures.length ? { pictures: pictures.slice(0, TOOL_LINES_MAX) } : {}), ...(result ? {} : { pending: true as const }) };
 }
 
+/** An entry that always gives an item which no earlier entry can change: a compaction, or a message with text. */
+function opensItem(entry: unknown): boolean {
+  if (!isObject(entry) || typeof entry.id !== "string") return false;
+  if (entry.type === "compaction") return true;
+  if (entry.type !== "message" || !isObject(entry.message) || entry.message.stopReason === "pending") return false;
+  const { role, content } = entry.message;
+  if (role !== "user" && role !== "assistant") return false;
+  const text = typeof content === "string" ? content : Array.isArray(content) ? textOf(content) : "";
+  return Boolean(conversationText(text).trim());
+}
+
 /**
- * Projects only the supplied active branch. It never reads or mutates Pi session files. With `tools`, items also carry
+ * Where to start projecting so that a page comes out as from the whole branch: at an entry that opens an item, with
+ * more items before the page's end than the page can hold. `cursor` is the entry an older page ends at.
+ * A questionnaire is matched by call id over the whole branch, so one whose id an earlier call has needs all of it.
+ */
+function pageStart(branch: readonly unknown[], limit: number, cursor: string | undefined): number {
+  let end = branch.length;
+  if (cursor !== undefined) do end -= 1; while (end >= 0 && (branch[end] as { id?: unknown } | undefined)?.id !== cursor);
+  let from = end;
+  for (let opened = 0; opened <= limit;) {
+    // Also for a cursor that is not on the branch, which the whole of it refuses.
+    if (from <= 0) return 0;
+    from -= 1;
+    if (opensItem(branch[from])) opened += 1;
+  }
+  const asked = new Set<unknown>();
+  for (let index = from; index <= end; index += 1) {
+    const message = messageOf(branch[index]);
+    if (message?.role === "toolResult" && message.toolName === "ask_user_question") asked.add(message.toolCallId);
+    for (const call of toolCalls(message)) if (call.name === "ask_user_question") asked.add(call.id);
+  }
+  if (asked.size) for (let index = 0; index < from; index += 1) {
+    if (toolCalls(messageOf(branch[index])).some((call) => asked.has(call.id))) return 0;
+  }
+  return from;
+}
+const messageOf = (entry: unknown) => isObject(entry) && isObject(entry.message) ? entry.message : undefined;
+const toolCalls = (message: RecordValue | undefined): RecordValue[] => message?.role === "assistant" && Array.isArray(message.content)
+  ? message.content.filter((block) => isObject(block) && block.type === "toolCall") : [];
+
+/**
+ * Projects only the supplied active branch, only the part this page needs, and anew on every read: Pi lets
+ * messages change in place. `revision` names this page (its items and cursor), not the rest of the branch.
+ * It never reads or mutates Pi session files. With `tools`, items also carry
  * the agent's tool lines (name, one short argument and small facts, never output); without it the page is the notes-only
  * projection. `toolMs` gives the time a call took by Pi's call id, when the extension saw it run.
  */
@@ -501,6 +544,10 @@ export function readConversation(
   branch: readonly unknown[],
   options: { branchId: string; before?: string; limit?: number; tools?: boolean; live?: boolean; forks?: boolean; cwd?: string; toolMs?: (toolCallId: string) => number | undefined },
 ): ConversationPage {
+  const limit = Math.min(20, Math.max(1, Math.floor(options.limit ?? 20)));
+  // An item's id starts with its entry's.
+  const cursor = options.before?.split(":", 1)[0];
+  const from = pageStart(branch, limit, cursor);
   const items: ConversationItem[] = [];
   const pending = new Map<string, Question[]>();
   const push = (value: ConversationItem | undefined) => { if (value) items.push(value); };
@@ -539,7 +586,12 @@ export function readConversation(
     const diff = result.toolName === "edit" && !line.failed ? storedDiff(result.details) : undefined;
     if (diff) { line.added = diff.match(/^\+/gmu)?.length ?? 0; line.removed = diff.match(/^-/gmu)?.length ?? 0; }
   };
-  for (const entry of branch) {
+  let passed = false;
+  for (let index = from; index < branch.length; index += 1) {
+    const entry = branch[index];
+    // After an older page only the results of its own calls still change it.
+    if (passed && !waiting.size) break;
+    if (cursor !== undefined && isObject(entry) && entry.id === cursor) passed = true;
     if (isObject(entry) && entry.type === "compaction" && typeof entry.id === "string") {
       const stamp = typeof entry.timestamp === "string" ? Date.parse(entry.timestamp) : NaN;
       const before = typeof entry.tokensBefore === "number" && entry.tokensBefore >= 1000 && entry.tokensBefore < 1e9 ? ` from ${Math.round(entry.tokensBefore / 1000)}k tokens` : "";
@@ -610,7 +662,6 @@ export function readConversation(
     end = items.findIndex((item) => item.id === options.before);
     if (end === -1) throw new Error("Conversation cursor is no longer on the current branch");
   }
-  const limit = Math.min(20, Math.max(1, Math.floor(options.limit ?? 20)));
   let start = end;
   let bytes = 0;
   while (start > 0 && end - start < limit) {
@@ -619,11 +670,12 @@ export function readConversation(
     bytes += size;
     start -= 1;
   }
-  const page: ConversationPage = {
+  const page = items.slice(start, end);
+  const before = start > 0 && start < end ? items[start]!.id : undefined;
+  return {
     branchId: options.branchId,
-    revision: createHash("sha256").update(JSON.stringify(items)).digest("hex").slice(0, 24),
-    items: items.slice(start, end),
+    revision: createHash("sha256").update(JSON.stringify([before, page])).digest("hex").slice(0, 24),
+    items: page,
+    ...(before === undefined ? {} : { before }),
   };
-  if (start > 0 && start < end) page.before = items[start]!.id;
-  return page;
 }
