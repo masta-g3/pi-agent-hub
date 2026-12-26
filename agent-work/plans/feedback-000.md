@@ -11,6 +11,7 @@ Goal: Hub tells the truth about failed and cut-off turns, and replying takes les
 | feedback-003 | Up and Down recall earlier messages | feedback-002 |
 | feedback-004 | Model panel: search at once, most used first | |
 | feedback-005 | Running calls show their elapsed time | feedback-001 |
+| feedback-006 | The overview reads in time order, with ages | feedback-001, feedback-002 |
 
 Already done: queued messages expand in the web preview (`4095650`). The `/session-name-refresh` button was an entry in the user's own `config.json`; it was removed there, with no code change.
 
@@ -21,6 +22,7 @@ Already done: queued messages expand in the web preview (`4095650`). The `/sessi
 - `Use as reply` uses only the suggested reply; without one there is no button and the dashboard reply starts empty. `recommendation` stays the agent's advice, and Next stays the workflow command.
 - Model panel: search always visible over every model; current first, then most used in 30 days; no usage data keeps today's order; the phone keyboard does not open by itself.
 - History: this session's messages; Up at the start of the box, Down returns to the unsent draft; multi-line caret movement and the skill list keep their arrows; no new phone button.
+- Overview (web): You and Agent in real time order, oldest first, each with an age; then Now, only while the agent works, with the step note under it; then the queued messages. Stopped: no Now, and the step note moves to Details. Requests and questions still lead. Long messages stay folded so Now stays visible. Dashboard card: layout kept, same ages, and a message older than the user's is labelled EARLIER, not SAID.
 
 ## Limits while the user is away
 

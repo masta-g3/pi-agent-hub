@@ -3593,3 +3593,14 @@
   created_at: '2026-12-26'
   depends_on:
   - feedback-001
+- id: feedback-006
+  status: pending
+  title: Overview order
+  subtitle: Show messages and work by time
+  description: User can tell from the overview what was said first, what came after
+    and what the agent is doing now.
+  priority: 1
+  created_at: '2026-12-26'
+  depends_on:
+  - feedback-001
+  - feedback-002
