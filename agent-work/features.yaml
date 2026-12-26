@@ -3577,13 +3577,15 @@
   depends_on:
   - feedback-002
 - id: feedback-004
-  status: pending
+  status: done
   title: Model search
   subtitle: Search models and see frequent ones
   description: User can search every model at once in the web model panel and sees
     the most used models first.
   priority: 2
   created_at: '2026-12-26'
+  plan_file: agent-work/history/20261226_feedback-004_model_search.md
+  completed_at: '2026-12-26'
 - id: feedback-005
   status: pending
   title: Running call time

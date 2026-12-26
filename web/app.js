@@ -4484,7 +4484,7 @@ function editComposer(id, edit) {
 
 // ---- model and thinking effort ----
 
-/** Models shown at rest: the current one and the next four the bridge lists; All models… shows the rest with a filter. */
+/** Models shown at rest: the current one and the four used most, else the next four the bridge lists; the filter and All models… reach the rest. */
 const MODEL_SHORT = 5;
 /** The effort strip's faces; each key's name stays Pi's word. */
 const LEVEL_FACES = { minimal: "min", medium: "med" };
@@ -4736,13 +4736,23 @@ function nearestLevel(levels, wanted) {
 
 const sameModel = (a, b) => Boolean(a && b) && a.provider === b.provider && a.id === b.id;
 
-/** The rows the panel shows: at rest the current model and the next four; after All models… every model the filter keeps. */
+/** At rest, with nothing typed and All models… not pressed, the panel shows its short list. */
+const modelsAtRest = (entry) => !entry.all && !entry.filter.trim();
+/** Whether that short list is in order of use: the server ranks only models used in the last 30 days. */
+const modelsByUse = (entry) => modelsAtRest(entry) && Boolean(entry.data?.models.some((model) => model.rank !== undefined));
+
+/** The rows the panel shows: at rest the current model and four more; otherwise every model the filter keeps. */
 function shownModels(entry) {
   const models = entry.data?.models ?? [];
   const query = entry.filter.trim().toLowerCase();
-  const list = entry.all
-    ? models.filter((model) => !query || `${model.id} ${model.provider} ${model.name ?? ""}`.toLowerCase().includes(query))
-    : [...models.filter((model) => sameModel(model, entry.current)), ...models.filter((model) => !sameModel(model, entry.current))].slice(0, MODEL_SHORT);
+  const byUse = modelsByUse(entry);
+  const others = models.filter((model) => !sameModel(model, entry.current));
+  if (byUse) others.sort((a, b) => (a.rank ?? models.length) - (b.rank ?? models.length));
+  const list = modelsAtRest(entry)
+    ? [...models.filter((model) => sameModel(model, entry.current)), ...others].slice(0, MODEL_SHORT)
+    : models.filter((model) => !query || `${model.id} ${model.provider} ${model.name ?? ""}`.toLowerCase().includes(query));
+  // Provider headings would break an order of use: those rows name their provider themselves.
+  if (byUse) return list;
   // Rows of one provider stay together under its heading, in the order they came.
   const providers = [...new Set(list.map((model) => model.provider))];
   return providers.flatMap((provider) => list.filter((model) => model.provider === provider));
@@ -4771,10 +4781,11 @@ async function applyModel(entry) {
   else renderModels();
 }
 
-/** The panel's keys: ↑/↓ a model, ←/→ the effort, Enter applies. Esc and a tap outside belong to the host. */
+/** The panel's keys: ↑/↓ a model, ←/→ the effort, Enter applies, a letter searches. Esc and a tap outside belong to the host. */
 function modelKeys(event) {
   const entry = state.models;
-  if (!entry?.data || event.isComposing || event.altKey || event.metaKey || event.ctrlKey) return;
+  // 229: Safari's key for an input method's text.
+  if (!entry?.data || event.isComposing || event.keyCode === 229 || event.altKey || event.metaKey || event.ctrlKey) return;
   const { chosen } = modelChoice(entry);
   const text = event.target instanceof HTMLInputElement;
   if (event.key === "ArrowUp" || event.key === "ArrowDown") {
@@ -4785,7 +4796,7 @@ function modelKeys(event) {
     const next = list[Math.max(0, Math.min(list.length - 1, at < 0 ? 0 : at + (event.key === "ArrowUp" ? -1 : 1)))];
     entry.keyed = true;
     chooseModel(entry, next);
-  } else if (!text && chosen && (event.key === "ArrowLeft" || event.key === "ArrowRight")) {
+  } else if (chosen && !(text && event.target.value) && (event.key === "ArrowLeft" || event.key === "ArrowRight")) {
     event.preventDefault();
     const at = chosen.levels.indexOf(modelChoice(entry).level);
     entry.thinking = chosen.levels[Math.max(0, Math.min(chosen.levels.length - 1, at + (event.key === "ArrowLeft" ? -1 : 1)))];
@@ -4793,6 +4804,9 @@ function modelKeys(event) {
   } else if (event.key === "Enter" && !event.repeat && !event.target.closest?.(".model-all, .model-apply")) {
     event.preventDefault();
     void applyModel(entry);
+  } else if (!text && (event.key === "Backspace" || event.key.length === 1 && event.key !== " ")) {
+    // The key lands in the field that has the focus when it types: a hardware keyboard searches from any row.
+    event.currentTarget.querySelector(".model-filter")?.focus();
   } else return;
   // The page's own keys never act inside the panel.
   event.stopPropagation();
@@ -4815,24 +4829,27 @@ function renderModels() {
   const data = entry.data;
   const { chosen, level, changed } = modelChoice(entry);
   const grouped = shownModels(entry);
-  // A provider heading only where the rows span more than one.
+  const byUse = modelsByUse(entry);
+  // The provider shows only where the rows span more than one: a heading, or in order of use on each row.
   const providers = new Set(grouped.map((model) => model.provider));
   const blocked = state.pending.has(entry.id) || state.stale;
   sync(root, [
     ["status", JSON.stringify([Boolean(data), entry.error]), !data && (() => h("p", { class: entry.error ? "receipt rejected" : "notice" }, entry.error ? `Unavailable · ${entry.error}` : "Loading models…"))],
-    ["filter", String(entry.all), data && entry.all && (() => h("input", { class: "field model-filter", type: "search", autocomplete: "off", placeholder: "Filter models", "aria-label": "Filter models",
-      oninput: (event) => { entry.filter = event.target.value; renderModels(); } }))],
+    // One field for as long as the panel is open, so its caret and an input method's text stay.
+    ["filter", "", data && (() => h("input", { class: "field model-filter", type: "search", autocomplete: "off", placeholder: "Filter models", "aria-label": "Filter models",
+      oninput: (event) => { entry.filter = event.target.value; if (!entry.filter.trim()) entry.all = false; renderModels(); } }))],
     // Keyed on the rows only: a choice marks a row in place, so focus and a press stay on it.
-    ["models", JSON.stringify(grouped.map((model) => [model.provider, model.id])), data && (() => h("div", { class: "model-list", role: "radiogroup", "aria-label": "Model" },
+    ["models", JSON.stringify([byUse, grouped.map((model) => [model.provider, model.id])]), data && (() => h("div", { class: "model-list", role: "radiogroup", "aria-label": "Model" },
       grouped.map((model, index) => [
-        providers.size > 1 && model.provider !== grouped[index - 1]?.provider && h("p", { class: "label model-prov", role: "presentation" }, model.provider),
+        !byUse && providers.size > 1 && model.provider !== grouped[index - 1]?.provider && h("p", { class: "label model-prov", role: "presentation" }, model.provider),
         h("button", { class: "model-option mono", type: "button", role: "radio", title: model.name, "data-model": `${model.provider}/${model.id}`, onclick: () => chooseModel(entry, model) },
           h("span", { class: "model-dot", "aria-hidden": "true" }), h("span", { class: "model-id" }, model.id),
+          byUse && providers.size > 1 && h("span", { class: "model-now model-by" }, model.provider),
           sameModel(model, entry.current) && h("span", { class: "model-now" }, "current")),
       ])))],
-    ["all", String(Boolean(data && !entry.all && data.models.length > MODEL_SHORT)), data && !entry.all && data.models.length > MODEL_SHORT && (() => h("button", { class: "model-option model-all", type: "button",
-      onclick: () => { entry.all = true; renderModels(); root.querySelector(".model-filter")?.focus(); } }, h("span", { class: "model-dot", "aria-hidden": "true" }), "All models…"))],
-    ["more", String(entry.all && data?.more), entry.all && data?.more && (() => h("p", { class: "notice model-more" }, `${data.more} more not listed. Use /model in Pi to reach them.`))],
+    ["all", "", data && modelsAtRest(entry) && data.models.length > MODEL_SHORT && (() => h("button", { class: "model-option model-all", type: "button",
+      onclick: () => { entry.all = true; renderModels(); focusModels(root); } }, h("span", { class: "model-dot", "aria-hidden": "true" }), "All models…"))],
+    ["more", "", !modelsAtRest(entry) && data?.more && (() => h("p", { class: "notice model-more" }, `${data.more} more not listed. Use /model in Pi to reach them.`))],
     ["effort", JSON.stringify(chosen?.levels ?? null), chosen && (() => h("div", { class: "levels", role: "group", "aria-label": "Thinking" }, chosen.levels.map((name) =>
       h("button", { class: "level", type: "button", "data-level": name, "aria-label": name, title: name, onclick: () => { entry.thinking = name; renderModels(); } }, LEVEL_FACES[name] ?? name))))],
     ["receipt", JSON.stringify(entry.sent ? state.receipts.get(entry.id) ?? null : null), entry.sent && state.receipts.has(entry.id) && (() => receiptLine(entry.id))],
@@ -4856,11 +4873,16 @@ function renderModels() {
   // A choice the filter hides cannot be applied: Apply acts only on what the reader sees.
   const visible = grouped.some((model) => sameModel(model, chosen));
   if (apply) apply.disabled = !changed || blocked || !visible;
-  // The chosen row takes focus once the list arrives, so the arrows and Enter work at once.
+  // Once the list arrives, so the keys work at once.
   if (!entry.focused && data) {
     entry.focused = true;
-    root.querySelector('.model-option[aria-checked="true"]')?.focus();
+    focusModels(root);
   }
+}
+
+/** With a mouse the search takes the focus; on touch the chosen row does, so no keyboard opens by itself. */
+function focusModels(root) {
+  root.querySelector(desk.matches ? ".model-filter" : '.model-option[aria-checked="true"]')?.focus();
 }
 
 // ---- subagents ----
