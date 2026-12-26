@@ -72,7 +72,7 @@ test("a message whose text changed is replaced in place", () => {
   assert.notEqual(chat.items[1], before[1]);
 });
 
-test("an earlier page is prepended although its revision equals the newest page's", () => {
+test("an earlier page is prepended and leaves the newest page's revision, which is what since names", () => {
   const entries = branch(45);
   const chat = newTranscript();
   const first = newest(entries);
@@ -81,12 +81,13 @@ test("an earlier page is prepended although its revision equals the newest page'
   assert.equal(chat.before, "m26");
 
   const older = earlier(entries, chat.before!);
-  // The revision covers the whole branch, so it cannot tell pages apart.
-  assert.equal(older.revision, first.revision);
+  // A revision names one page.
+  assert.notEqual(older.revision, first.revision);
   // An earlier page adds nothing at the end, so it can never be taken for a reply just sent.
   assert.deepEqual(acceptPage(chat, older, true), []);
   assert.deepEqual(ids(chat), range(6, 45));
   assert.equal(chat.before, "m6");
+  assert.equal(chat.revision, first.revision);
 
   // A newest-page poll must not move the history cursor back.
   acceptPage(chat, newest(entries));
