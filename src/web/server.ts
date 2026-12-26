@@ -5,7 +5,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { brotliCompress, constants as zlib, createGzip, gzip, type Gzip } from "node:zlib";
+import { brotliCompress, constants as zlib, createBrotliCompress, createGzip, gzip, type BrotliCompress, type Gzip } from "node:zlib";
 import { listChangedFiles, readChangedFile } from "../app/changed-files.js";
 import { readHandoffDiff } from "../app/handoff-diff.js";
 import { helperResultTime, isFinalAnswer, readHelperResult } from "../app/helper-result.js";
@@ -325,7 +325,13 @@ const brotliAsync = promisify(brotliCompress);
 // Quality 5: within a few percent of the default 11 for these files, at a hundredth of its time.
 const BROTLI = { params: { [zlib.BROTLI_PARAM_QUALITY]: 5 } };
 
-interface EventStream { res: ServerResponse; gzip?: Gzip }
+// Both flush every write, so each event leaves now, not when the window fills.
+const STREAM_GZIP = { flush: zlib.Z_SYNC_FLUSH };
+// Each frame repeats most of the one before it. gzip looks back only 32 KB, so once a frame is larger than that it is sent
+// almost whole; a 1 MB window still reaches the previous one, for about 3.4 MB more memory per open page.
+const STREAM_BROTLI = { flush: zlib.BROTLI_OPERATION_FLUSH, params: { [zlib.BROTLI_PARAM_QUALITY]: 4, [zlib.BROTLI_PARAM_LGWIN]: 20 } };
+
+interface EventStream { res: ServerResponse; zip?: Gzip | BrotliCompress }
 
 /** Whether the request's Accept-Encoding lists `coding` without `q=0`. */
 function accepts(req: IncomingMessage, coding: string): boolean {
@@ -387,7 +393,7 @@ export function createWebServer(deps: WebServerDeps): WebServer {
 
   const drop = (stream: EventStream) => {
     streams.delete(stream);
-    stream.gzip?.destroy();
+    stream.zip?.destroy();
     stream.res.destroy();
   };
   /**
@@ -395,12 +401,9 @@ export function createWebServer(deps: WebServerDeps): WebServer {
    * stream with nothing queued always takes the frame, so a fleet whose frame alone passes the bound still updates.
    */
   const send = (stream: EventStream, text: string) => {
-    const queued = stream.res.writableLength + (stream.gzip ? stream.gzip.writableLength + stream.gzip.readableLength : 0);
+    const queued = stream.res.writableLength + (stream.zip ? stream.zip.writableLength + stream.zip.readableLength : 0);
     if (queued && queued + Buffer.byteLength(text) > WEB_STREAM_QUEUE_BYTES) { drop(stream); return; }
-    if (!stream.gzip) { stream.res.write(text); return; }
-    stream.gzip.write(text);
-    // Each event leaves now, not when the compressor's window fills.
-    stream.gzip.flush(zlib.Z_SYNC_FLUSH);
+    (stream.zip ?? stream.res).write(text);
   };
 
   const snapshotFrame = () => {
@@ -542,13 +545,13 @@ export function createWebServer(deps: WebServerDeps): WebServer {
       const asset = STATIC_FILES[path];
       if (asset) return serveStatic(req, res, asset, isAbsolute(asset.file) ? asset.file : join(deps.staticDir, asset.file));
       if (path === "/api/events") {
-        // A near-identical frame compresses to a few hundred bytes against the one before it.
-        const zipped = accepts(req, "gzip");
-        res.writeHead(200, { ...baseHeaders, "Content-Type": "text/event-stream", "Cache-Control": "no-cache", "X-Accel-Buffering": "no", ...(zipped ? { "Content-Encoding": "gzip" } : {}) });
-        const stream: EventStream = { res, ...(zipped ? { gzip: createGzip() } : {}) };
-        if (stream.gzip) {
-          stream.gzip.pipe(res);
-          stream.gzip.on("error", () => drop(stream));
+        const coding = accepts(req, "br") ? "br" : accepts(req, "gzip") ? "gzip" : undefined;
+        res.writeHead(200, { ...baseHeaders, "Content-Type": "text/event-stream", "Cache-Control": "no-cache", "X-Accel-Buffering": "no", ...(coding ? { "Content-Encoding": coding } : {}) });
+        const zip = coding === "br" ? createBrotliCompress(STREAM_BROTLI) : coding === "gzip" ? createGzip(STREAM_GZIP) : undefined;
+        const stream: EventStream = { res, ...(zip ? { zip } : {}) };
+        if (zip) {
+          zip.pipe(res);
+          zip.on("error", () => drop(stream));
         }
         const { key, frame } = snapshotFrame();
         // Other pages may still be waiting for this state; only the first page owns the change marker.
@@ -1153,7 +1156,7 @@ export function createWebServer(deps: WebServerDeps): WebServer {
     },
     async close() {
       clearInterval(ping);
-      for (const stream of streams) (stream.gzip ?? stream.res).end();
+      for (const stream of streams) (stream.zip ?? stream.res).end();
       streams.clear();
       await new Promise<void>((done) => { server.close(() => done()); server.closeAllConnections(); });
     },
