@@ -49,7 +49,7 @@ BEFORE                                        AFTER
 - **Direct and nested.** Count running direct and nested subagents from the full tree, before any display cap. Show the split on the dashboard's card, its pin and follow strip, and the web card, also beside a run table. The count beside the title does not change.
 - **Rules branch.** Local branch `feedback-010`, made from local branch `feedback-002`, in a separate worktree, because the Rules checkout is shared. Never push, sync or deploy it.
 
-- **Another session changes the run card and ticket map** (`Orchestration Ticket Map`, uncommitted in the main checkout, 2026-12-26): `src/core/run-view.ts`, `runCardLines()`, `syncTickets()`, the ticket map and any board layout are theirs. Do not edit them here; the parent merges their work when it lands. Check with the parent before you remove `fitRun()` or `runRosterLine()`.
+- **Another session changes the run card and ticket map** (`Orchestration Ticket Map`, uncommitted in the main checkout, 2026-12-26): `src/core/run-view.ts`, `runCardLines()`, `syncTickets()`, the ticket map and any board layout are theirs. Do not edit them here; the parent merges their work when it lands. Agreed with them: they change no list row, board card or board recap and use neither `fitRun()` nor `runRosterLine()`, so those may go. Keep what `runView()` reads (`run.nodes`, `run.tickets`, `stepOrder`, the parent's `orchestration.ticketIds`), full ticket ids and the matched direct runner's session id. `declaredRun()` leaves out a parent with a positioned workflow, so it misses a planning orchestrator on an older Rules; handle that without changing what their map gets.
 
 ## Implementation Phases
 
