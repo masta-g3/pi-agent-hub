@@ -15,7 +15,7 @@ import { interactionTarget } from "../app/session-interaction.js";
 import { SESSION_CHANGED, type HistoricalForkInput, type HistoricalForkResult, type SessionInput } from "../app/session-lifecycle.js";
 import { isObject } from "../core/atomic-json.js";
 import { FolderError, type FolderListing } from "../core/folders.js";
-import { validForkText, validToolCall, type ConversationRead, type Exchange, type Picture, type ToolDetail } from "../core/conversation.js";
+import { BRANCH_GONE, validForkText, validToolCall, type ConversationRead, type Exchange, type Picture, type ToolDetail } from "../core/conversation.js";
 import { claimRefused, heldRefused, DELIVERY_UNCONFIRMED, FORK_VERSION_ERROR, forkPromptChanged, INTERACTION_BYTE_CAP, isForkUuid, validForkSelection, type ForkSelection, IMAGE_FRAME_CAP, IMAGE_REPLY_TYPE, IMAGES_UNAVAILABLE, imageDimensions, imageReplyError, validPictureRef, parseInteractionRequest, returnedText, sameInteractionTarget, type AnswerInput, type InteractionIdentity, type InteractionTarget, type MessageDelivery, type MessageSent, type QueuedChange, type QueuedChanged, type ReplyImage, type SessionInteractionState, type SessionModels, type StopResult, type TakenBack, type ThinkingLevelName } from "../core/session-interaction.js";
 import type { SessionFavorite } from "../core/session-favorites.js";
 import { nextSkill, workflowSkillSteps } from "../core/skill-reply.js";
@@ -56,8 +56,6 @@ export const UNDO_TTL_MS = 10 * 60_000;
 const CLOSURE_WORDS: Record<SessionClosure, string> = { done: "Done", abandoned: "Abandoned" };
 const SKILL_NAME_CHARS = 64;
 const SKILL_DESCRIPTION_CHARS = 160;
-/** The extension's two errors for a `read` whose branch or cursor is no longer current. */
-const CURSOR_GONE = /^Conversation (?:branch changed|cursor is no longer on the current branch)$/u;
 
 export interface PushSubscriptionInput { endpoint: string; p256dh: string; auth: string }
 export interface WebShortcut { key: string; send: string; label?: string }
@@ -1000,7 +998,7 @@ export function createWebServer(deps: WebServerDeps): WebServer {
     try { return await deps.loadTool(target, branchId, call); }
     catch (error) {
       const message = error instanceof Error ? error.message : "Session interaction unavailable";
-      throw new HttpError(CURSOR_GONE.test(message) ? 409 : 503, message);
+      throw new HttpError(BRANCH_GONE.test(message) ? 409 : 503, message);
     }
   };
 
@@ -1012,7 +1010,7 @@ export function createWebServer(deps: WebServerDeps): WebServer {
       const message = error instanceof Error ? error.message : "Session interaction unavailable";
       // 409 only when the cursor left the session's branch: the page then drops its history and reloads.
       // A read that merely failed must leave the history the reader loaded.
-      throw new HttpError(CURSOR_GONE.test(message) ? 409 : 503, message);
+      throw new HttpError(BRANCH_GONE.test(message) ? 409 : 503, message);
     }
     return conversationPage(page, forks);
   };

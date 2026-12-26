@@ -17906,6 +17906,256 @@ check("a conversation ends with why its turn did not finish; it appears and clea
   }
 });
 
+// ---- Up and Down in the reply box: earlier messages ----
+
+const replyState = (page) => reply(page).evaluate((box) => [box.value, box.selectionStart, box.selectionEnd]);
+/** Press `key`, then wait for the box to hold `text` with its caret at the start or end. */
+async function recalls(page, key, text, edge = "start") {
+  await page.keyboard.press(key);
+  const caret = edge === "start" ? 0 : text.length;
+  await assertSoon(async () => assert.deepEqual(await replyState(page), [text, caret, caret]));
+}
+/** Focus the reply box with this draft and the caret at its start. */
+async function startDraft(page, text = "") {
+  await reply(page).fill(text);
+  await reply(page).evaluate((box) => box.setSelectionRange(0, 0));
+}
+
+for (const [name, path, size] of [["conversation", "/#/s/a", WIDE], ["overview", "/#/preview/a", { width: 1440, height: 900 }]]) check(`reply history in the ${name}: Up goes back over pages, Down forward and to the exact draft`, async (page) => {
+  await withPage(page, { viewport: size }, async (wide) => {
+    reset([session("a")]);
+    say("a", "user", "The very first");
+    for (let index = 0; index < 45; index += 1) say("a", "assistant", `Note ${index}`);
+    say("a", "user", "Fix the login test");
+    say("a", "assistant", "Done.");
+    say("a", "user", "Run the full\nsuite");
+    say("a", "user", "Run the full\nsuite");
+    await open(wide, path);
+    await startDraft(wide, "half a thought ");
+    const read = world.reads.length;
+    await recalls(wide, "ArrowUp", "Run the full\nsuite");
+    assert.equal(world.reads.slice(read).filter(({ options }) => options.before).length, 0, "no older page before it is needed");
+    await recalls(wide, "ArrowUp", "Fix the login test");
+    await recalls(wide, "ArrowUp", "The very first");
+    await recalls(wide, "ArrowUp", "The very first");
+    await recalls(wide, "ArrowDown", "Fix the login test", "end");
+    await recalls(wide, "ArrowUp", "The very first");
+    // The stored draft is still the reader's own.
+    await wide.waitForTimeout(500);
+    assert.equal(await wide.evaluate(() => sessionStorage.getItem("hub.draft:a:pi-a")), "half a thought ");
+    assert.equal((await wide.evaluate(() => JSON.stringify({ ...sessionStorage, ...localStorage }))).includes("very first"), false, "nothing recalled is stored");
+    await recalls(wide, "ArrowDown", "Fix the login test", "end");
+    await recalls(wide, "ArrowDown", "Run the full\nsuite", "end");
+    await wide.keyboard.press("ArrowDown");
+    await assertSoon(async () => assert.deepEqual(await replyState(wide), ["half a thought ", 0, 0]));
+    assert.deepEqual(world.calls, [], "nothing is sent");
+    // An edit makes it the draft, and Down no longer leaves it.
+    await recalls(wide, "ArrowUp", "Run the full\nsuite");
+    await wide.keyboard.type("Now: ");
+    await wide.keyboard.press("ArrowDown");
+    assert.equal((await replyState(wide))[0], "Now: Run the full\nsuite");
+    await assertSoon(async () => assert.equal(await wide.evaluate(() => sessionStorage.getItem("hub.draft:a:pi-a")), "Now: Run the full\nsuite"));
+  });
+});
+
+check("reply history: the arrows still move the caret in several lines, and the skill list and step chips keep their keys", async (page) => {
+  await desktop(page, async (wide) => {
+    reset([session("a", { workflow: { steps: [{ id: "plan", short: "PL" }, { id: "review", short: "RV" }], activeIndex: 0, updatedAt: 1 } })]);
+    world.skills = [{ name: "plan" }, { name: "review" }, { name: "reflect" }];
+    say("a", "user", "Earlier");
+    say("a", "user", '<skill name="review" location="/s/SKILL.md">\nSECRET\n</skill>\n\nthe card');
+    say("a", "user", '<skill name="review" location="/s/SKILL.md">\nSECRET\n</skill>');
+    await open(wide, "/#/s/a");
+    await reply(wide).fill("one\ntwo");
+    await reply(wide).evaluate((box) => box.setSelectionRange(5, 5));
+    await wide.keyboard.press("ArrowUp");
+    assert.deepEqual(await replyState(wide), ["one\ntwo", 1, 1]);
+    await wide.keyboard.press("ArrowDown");
+    assert.deepEqual(await replyState(wide), ["one\ntwo", 5, 5]);
+    // The list takes the arrows while it shows.
+    await reply(wide).fill("/re");
+    await wide.keyboard.press("ArrowDown");
+    await wide.locator(".skill[aria-selected=true]", { hasText: "/reflect" }).waitFor();
+    assert.equal((await replyState(wide))[0], "/re");
+    // An empty box: left and right choose a step, up recalls. A recalled command opens no list over the arrows.
+    await startDraft(wide);
+    await wide.locator(".steps-row .chip.primary", { hasText: "/plan" }).waitFor();
+    await wide.keyboard.press("ArrowRight");
+    await wide.locator(".steps-row .chip.primary", { hasText: "/review" }).waitFor();
+    await recalls(wide, "ArrowUp", "/review");
+    assert.equal(await wide.locator(".skill").count(), 0);
+    await recalls(wide, "ArrowUp", "/review the card");
+    await recalls(wide, "ArrowUp", "Earlier");
+    await recalls(wide, "ArrowDown", "/review the card", "end");
+    await recalls(wide, "ArrowDown", "/review", "end");
+    await wide.keyboard.press("Enter");
+    await assertSoon(() => assert.deepEqual(sends(), ["send:a:send:/skill:review"]));
+  });
+});
+
+check("reply history: sending a recalled message keeps the unsent draft; a refused one stays in the box", async (page) => {
+  await desktop(page, async (wide) => {
+    reset([session("a")]);
+    say("a", "user", "Run it again");
+    await open(wide, "/#/s/a");
+    await startDraft(wide, "half a thought");
+    await recalls(wide, "ArrowUp", "Run it again");
+    world.fail = new Error("Not now");
+    await wide.keyboard.press("Enter");
+    await wide.getByText(/^Rejected/u).waitFor();
+    assert.equal((await replyState(wide))[0], "Run it again");
+    world.fail = undefined;
+    await wide.keyboard.press("Enter");
+    await assertSoon(async () => assert.equal((await replyState(wide))[0], "half a thought"));
+    assert.deepEqual(sends(), ["send:a:send:Run it again", "send:a:send:Run it again"]);
+  });
+});
+
+check("reply history: a late or failed read changes nothing; another session or branch never shows these messages", async (page) => {
+  await desktop(page, async (wide) => {
+    reset([session("a"), session("b")]);
+    say("a", "user", "From a");
+    say("b", "user", "From b");
+    await open(wide, "/#/s/a");
+    await startDraft(wide);
+    // Typed while the read is out: the text stays.
+    world.readDelayMs = 400;
+    await wide.keyboard.press("ArrowUp");
+    await wide.keyboard.type("typed");
+    await wide.waitForTimeout(900);
+    assert.equal((await replyState(wide))[0], "typed");
+    // Two presses behind one slow read are two steps.
+    world.readDelayMs = 0;
+    say("a", "user", "Newer from a");
+    await wide.getByText("Newer from a").first().waitFor();
+    await startDraft(wide);
+    world.readDelayMs = 400;
+    await wide.keyboard.press("ArrowUp");
+    await recalls(wide, "ArrowUp", "From a");
+    // The branch moves on: its messages are gone, and the draft is back.
+    world.readDelayMs = 0;
+    world.branchId = "other";
+    world.branches.set("a", []);
+    say("a", "user", "On the new branch");
+    await wide.getByText("On the new branch").first().waitFor();
+    await assertSoon(async () => assert.equal((await replyState(wide))[0], ""));
+    await recalls(wide, "ArrowUp", "On the new branch");
+    await wide.keyboard.press("ArrowDown");
+    // Read before the transcript shows a new branch, a message of that branch stays when it does.
+    world.branchId = "third";
+    world.branches.set("a", []);
+    say("a", "user", "On the third branch");
+    await recalls(wide, "ArrowUp", "On the third branch");
+    await wide.waitForTimeout(2_000);
+    assert.equal((await replyState(wide))[0], "On the third branch");
+    await wide.keyboard.press("ArrowDown");
+    await wide.evaluate(() => { location.hash = "#/s/b"; });
+    await wide.getByText("From b").first().waitFor();
+    assert.equal((await replyState(wide))[0], "");
+    await startDraft(wide);
+    await recalls(wide, "ArrowUp", "From b");
+    await recalls(wide, "ArrowUp", "From b");
+    // A bridge that fails says nothing over the reply.
+    await wide.keyboard.press("ArrowDown");
+    await startDraft(wide, "mine");
+    world.stateError = "bridge is silent";
+    await wide.keyboard.press("ArrowUp");
+    await wide.waitForTimeout(300);
+    assert.equal((await replyState(wide))[0], "mine");
+  });
+});
+
+check("reply history: an answer from the branch the session left, late behind the new branch, shows nothing", async (page) => {
+  await desktop(page, async (wide) => {
+    reset([session("a")]);
+    say("a", "user", "On the old branch");
+    await open(wide, "/#/s/a");
+    await startDraft(wide, "mine");
+    // The Up's own answer is read now and delivered only after a poll has shown the new branch.
+    let release;
+    let taken = false;
+    const gate = new Promise((resolve) => { release = resolve; });
+    let caught;
+    const old = new Promise((resolve) => { caught = resolve; });
+    await wide.route(/\/api\/sessions\/a\?expectedPi=/u, async (route) => {
+      if (taken) return route.continue();
+      taken = true;
+      const response = await route.fetch();
+      caught();
+      await gate;
+      await route.fulfill({ response });
+    });
+    await wide.keyboard.press("ArrowUp");
+    await old;
+    world.branchId = "other";
+    world.branches.set("a", []);
+    say("a", "user", "On the new branch");
+    await wide.getByText("On the new branch").first().waitFor();
+    release();
+    await wide.waitForTimeout(500);
+    assert.equal((await replyState(wide))[0], "mine");
+    await recalls(wide, "ArrowUp", "On the new branch");
+  });
+});
+
+check("reply history: images stay with the reply while a message is recalled and go with what is sent", async (page) => {
+  await desktop(page, async (wide) => {
+    reset([session("a")]);
+    world.imageInput = true;
+    say("a", "user", "Describe this");
+    await open(wide, "/#/s/a");
+    await startDraft(wide, "half a thought");
+    await pickImages(wide, [await synthImage(wide)]);
+    await wide.locator(".shot.ready").waitFor();
+    await startDraft(wide, "half a thought");
+    await recalls(wide, "ArrowUp", "Describe this");
+    assert.equal(await wide.locator(".shot.ready").count(), 1);
+    await wide.keyboard.press("ArrowDown");
+    await assertSoon(async () => assert.equal((await replyState(wide))[0], "half a thought"));
+    assert.equal(await wide.locator(".shot.ready").count(), 1);
+    await recalls(wide, "ArrowUp", "Describe this");
+    await wide.keyboard.press("Enter");
+    await assertSoon(async () => assert.equal((await replyState(wide))[0], "half a thought"));
+    assert.deepEqual(sends(), ["send:a:send:Describe this:1 images"]);
+    assert.equal(await wide.locator(".shot").count(), 0);
+  });
+});
+
+check("reply history: a sent draft never comes back, also when its box was left on a recalled message", async (page) => {
+  await desktop(page, async (wide) => {
+    reset([session("a"), session("b")]);
+    say("a", "user", "Earlier");
+    say("b", "user", "From b");
+    await open(wide, "/#/s/a");
+    await reply(wide).fill("my draft");
+    world.hold = null;
+    await wide.keyboard.press("Enter");
+    await assertSoon(() => assert.deepEqual(sends(), ["send:a:send:my draft"]));
+    await reply(wide).evaluate((box) => box.setSelectionRange(0, 0));
+    await recalls(wide, "ArrowUp", "Earlier");
+    await wide.evaluate(() => { location.hash = "#/s/b"; });
+    await wide.getByText("From b").first().waitFor();
+    assert.equal((await replyState(wide))[0], "");
+    await wide.evaluate(() => { location.hash = "#/s/a"; });
+    await wide.getByText("Earlier").first().waitFor();
+    world.hold();
+    await assertSoon(async () => assert.equal((await replyState(wide))[0], ""));
+    assert.equal(await wide.evaluate(() => sessionStorage.getItem("hub.draft:a:pi-a")), null);
+  });
+});
+
+check("reply history: without a mouse and keyboard Up changes nothing", async (page) => {
+  await withPage(page, { viewport: VIEWPORT, hasTouch: true, isMobile: true }, async (phone) => {
+    reset([session("a")]);
+    say("a", "user", "Earlier");
+    await open(phone, "/#/s/a");
+    await startDraft(phone, "mine");
+    await phone.keyboard.press("ArrowUp");
+    await phone.waitForTimeout(300);
+    assert.equal((await replyState(phone))[0], "mine");
+  });
+});
+
 // ---- run ----
 
 /** Run one check in its own context; the lines to print, and whether it passed. */
