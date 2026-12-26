@@ -29,7 +29,7 @@ BEFORE                                        AFTER
 - [ ] A working orchestrator reads `ORCH  <what it does> · 2 of 7 done`, never step symbols: its `doing` text, else `Planning` while it plans, else its live call as other rows. When space is short the count stays and the text is cut.
 - [ ] A request, fault, stale or compacting row reads as before. Ordinary workflow rows keep their symbols.
 - [ ] The count beside the title stays; the card tells direct from nested subagents when both exist.
-- [ ] Rules: from the first `set_orchestration`, also during an unfinished `plan-md`, Hub gets the ticket list. The orchestrator's own planning question and critic calls no longer change its card's step.
+- [ ] Rules: from the first `set_orchestration`, also with one ticket and during an unfinished `plan-md`, the card shows the ticket list. The orchestrator's own planning questions and critic passes are still tracked but do not change that card.
 - [ ] A Hub with this change and an older Rules still reads `ORCH  Planning` without symbols, and the reverse shows no error.
 
 ## Reuse
@@ -39,24 +39,27 @@ BEFORE                                        AFTER
 
 ## Approach
 
-- Put the words and the count in `src/core/row-lead.ts`, so both surfaces take them from one place. The wait outranks a declared run on list rows; the comment and contract that said otherwise change with it.
-- Board cards: apply the same wording where they use the list's line; the board's run recap stays.
-- A run of one ticket has no run nodes: it shows the text without a count.
-- Remove list-row run fitting (`fitRun()` and its web cells) only if nothing else draws it.
-- Rules: the orchestration lens wins whenever a run is declared. While `plan-md` is unfinished and no `doing` is set, `doing` reads `Planning`. Check the callers of `orchestrationLens()` and the test that expects the old planning card.
-- Rules change on its own local branch `feedback-010`, made from local branch `feedback-002` so both reach `main` together. Use a separate worktree, because the Rules checkout is shared. Never push, sync or deploy it.
+- **One source for the words.** Put the words and the committed count in `src/core/row-lead.ts`, so both surfaces take them from there. A wait outranks a declared run and a step name on list rows; change the comment and contract that said otherwise. Both renderers put the step's name before a wait today, so each needs its own change.
+- **The count never gives way.** Reserve it apart from the text that is cut and from the ordinary task meter, which the web can drop.
+- **Board.** The web takes `boardStepper` only when the list row has a stepper. Make the two independent, so the board's run recap on both surfaces stays as it is. A waiting card uses the same words. Then remove the list-row run fitting that nothing draws any more.
+- **What an orchestrator does.** Know it by its declared ticket ids. While its own `plan-md` is unfinished it reads `Planning`, whatever the planning lens says (`Inspecting code`, `Writing plan`); an older Rules sends that lens, so the existing old-entry fixture must pass on both lists. A run's own `doing` replaces `Planning`.
+- **One ticket.** `ticketLens()` sends no list. Publish a one-item list with `ticketItem()`; no run nodes and no count on the row.
+- **Rules: publish against track.** The run's lens wins whenever a run is declared, with `Planning` as `doing` when none is set. The hooks that track the parent's planning question and count its critic passes also ask `orchestrationLens()`; gate them on the parent's own unfinished `plan-md` instead, so they keep working and only the card changes.
+- **What moves with it.** A planning orchestrator leaves the Plan column for Other active on the board, and loses the planning reply chips, as every orchestrator already does after planning. Accept and test that; no second board model, and the parent's local step stays.
+- **Direct and nested.** Count running direct and nested subagents from the full tree, before any display cap. Show the split on the dashboard's card, its pin and follow strip, and the web card, also beside a run table. The count beside the title does not change.
+- **Rules branch.** Local branch `feedback-010`, made from local branch `feedback-002`, in a separate worktree, because the Rules checkout is shared. Never push, sync or deploy it.
 
 ## Implementation Phases
 
 ### Phase 1: Words
 - [ ] Test and add the wait and run wording to the shared row lead
-- [ ] Use it on the dashboard rows and the web list, at narrow and wide widths and with `NO_COLOR`
+- [ ] Use it on the dashboard rows and the web list, at narrow and wide widths and with `NO_COLOR`; prove the board recaps unchanged
 
 ### Phase 2: Card
 - [ ] Test and show direct and nested subagents on both cards
 
 ### Phase 3: Rules
-- [ ] Test and publish the run during planning on the local Rules branch
+- [ ] Test and publish the run during planning on the local Rules branch, with the planning hooks still tracking
 - [ ] Try a planning orchestrator end to end with an isolated Pi, Hub directory and tmux socket
 
 ### Phase 4: Close
