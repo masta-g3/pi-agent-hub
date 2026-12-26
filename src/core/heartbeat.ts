@@ -46,11 +46,13 @@ export function parseHeartbeat(value: unknown, expectedSessionId: string): Heart
   if (typeof value.state !== "string" || !HEARTBEAT_STATES.includes(value.state as Heartbeat["state"])) return undefined;
   if (!nonnegativeFinite(value.stateSince) || !nonnegativeFinite(value.updatedAt)) return undefined;
 
-  const context = parseSessionContext(value.context);
   const workflow = parseWorkflowSnapshot(value.workflow);
   const lens = workflow ? undefined : parseWorkflowLens(value.lens);
   const activeTheme = parseActiveTheme(value.activeTheme);
   const operation = parseHeartbeatOperation(value.operation);
+  const context = parseSessionContext(value.context);
+  // Until its reset and compaction end, a compact fork's request is the one copied from its source, which still shows it.
+  if (operation?.phase === "running") delete context?.attention;
   const activity = parseSessionActivity(value.activity);
   const model = parseHeartbeatModel(value.model);
   const contextUsage = parseContextUsage(value.contextUsage);
