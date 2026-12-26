@@ -5,6 +5,7 @@ import fsPromises, { access, mkdir, mkdtemp, readFile, stat, writeFile } from "n
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { createAttentionDeliveryState, observeAttentionDelivery } from "../src/app/attention-delivery.js";
 import { SessionsController } from "../src/app/controller.js";
 import { heartbeatPath, multiRepoWorkspacePath } from "../src/core/paths.js";
 import { loadRegistry, registryLockPath, updateRegistry } from "../src/core/registry.js";
@@ -13,6 +14,9 @@ import { sessionUndo, type RegistryChange, type UndoKind } from "../src/core/ses
 import type { ManagedSession } from "../src/core/types.js";
 import type { TmuxPresence, TmuxPresenceResult } from "../src/core/tmux.js";
 import { runTmuxChain } from "./fixtures/tmux-chain.js";
+import { SessionsView } from "../src/tui/sessions-view.js";
+import { buildInboxSnapshot } from "../src/web/inbox.js";
+import { createRequestNotifier } from "../src/web/push.js";
 import { managedSession, withEnv } from "./helpers.js";
 
 function session(status: ManagedSession["status"], overrides: Partial<ManagedSession> = {}): ManagedSession {
@@ -260,6 +264,39 @@ test("stable refreshes do not rewrite the registry", async () => {
 
     assert.equal(second.ino, first.ino);
     assert.equal(second.mtimeNs, first.mtimeNs);
+  });
+});
+
+test("a fork that is still compacting neither shows nor announces the request it copied from its source", async () => {
+  await withTempSessionsDir(async () => {
+    const now = Date.now();
+    const attention = { kind: "question", text: "Ship it?", requestId: "req-source" };
+    const beat = (extra: object) => ({ managedSessionId: "fork", cwd: "/tmp/fork", piSessionId: "pi-fork", state: "waiting", stateSince: now, updatedAt: now, context: { version: 1, updatedAt: 1, ticket: { id: "old-001" }, attention }, ...extra });
+    await updateRegistry(() => ({ version: 1, sessions: [managedSession("fork", { cwd: "/tmp/fork", status: "starting" })] }));
+    const controller = new SessionsController(undefined, async () => "present");
+    const pushed: string[] = [];
+    const web = createRequestNotifier([], (message) => { pushed.push(message.body); });
+    let terminal = createAttentionDeliveryState([]);
+    const observe = async (extra: object) => {
+      await seedHeartbeat("fork", beat(extra));
+      await controller.refresh();
+      const sessions = controller.snapshot().sessions;
+      web.observe(sessions);
+      const seen = observeAttentionDelivery(terminal, sessions);
+      terminal = seen.state;
+      return { context: sessions[0]!.context, asks: buildInboxSnapshot(sessions, now).tiers.some((tier) => tier.sessions.some((row) => row.attention)), pushed: pushed.length, announced: seen.fresh.length };
+    };
+
+    const pending = await observe({ stateSince: 7, operation: { kind: "fork-compact", phase: "running", id: "op-1" } });
+    assert.deepEqual(pending, { context: { version: 1, updatedAt: 1, ticket: { id: "old-001" } }, asks: false, pushed: 0, announced: 0 });
+    // Pi waits idle for the reset before it compacts: both list rows and the card say compacting from the launch.
+    const row = controller.snapshot().sessions[0]!;
+    assert.deepEqual([row.status, row.activity], ["running", { compaction: { phase: "running", at: 7 } }]);
+    assert.equal(buildInboxSnapshot([row], now).tiers.flatMap((tier) => tier.sessions)[0]?.line?.kind, "compacting");
+    assert.match(new SessionsView(controller, () => {}).render(120).join("\n"), /Compacting/);
+    // A failed compaction leaves its operation on the heartbeat for good: what the reader then does in the fork must show.
+    const own = await observe({ operation: { kind: "fork-compact", phase: "error", id: "op-1" }, context: { version: 1, updatedAt: 2, attention: { ...attention, requestId: "req-own" } } });
+    assert.deepEqual([own.asks, own.pushed, own.announced], [true, 1, 1]);
   });
 });
 

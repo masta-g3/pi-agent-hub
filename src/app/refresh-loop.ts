@@ -78,3 +78,11 @@ export function createRegistryMutator(deps: RegistryMutatorDeps): <T>(action: ()
     return result;
   };
 }
+
+/** A lifecycle result stands even when the refresh after it fails: that refresh is bookkeeping, and a false rejection invites a duplicate. */
+export function lifecycleWrite<T>(mutate: ReturnType<typeof createRegistryMutator>, action: () => Promise<T>): Promise<T> {
+  let done = false;
+  let result: T;
+  return mutate(async () => { result = await action(); done = true; return result; })
+    .catch((error: unknown) => { if (done) return result; throw error; });
+}

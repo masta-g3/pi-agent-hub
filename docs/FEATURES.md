@@ -216,7 +216,7 @@ Select a repo header and press `Enter`, or double-click it, to fold the section.
 
 ## Fork and compact
 
-`F` creates a child with the default fork name. Rules must confirm that the child's inherited ticket and workflow are cleared before Hub starts compaction. Hub reports success only after compaction finishes and the child still has no linked task. The source conversation and project files stay unchanged; the child retains compacted discussion context.
+`F` creates a child with the default fork name. Rules must confirm that the child's inherited ticket and workflow are cleared before Hub starts compaction. Hub reports success only after compaction finishes and the child still has no linked task. The dashboard stays usable meanwhile: the child is listed at once and its row says **Compacting…**. It refuses replies until the compaction ends. When it ends, Hub selects the child if you have done nothing since; otherwise your place, form and filter stay, and a line in the footer says how it went. You can open, archive, delete or restart the child, fork the source again, or quit; the child keeps compacting unless you restart or delete it. The source conversation and project files stay unchanged; the child retains compacted discussion context.
 
 Use matching updated Hub and Rules extensions. If Rules is missing, disabled, or cannot confirm the reset, Hub reports an error and does not start compaction. The child stays available for inspection. Enable or update Rules, then retry Fork and compact from the original session. Compaction errors and timeouts also leave the child available; a timeout does not mean compaction succeeded or stopped.
 

@@ -45,6 +45,7 @@ import type { PickerItem } from "./two-column-picker.js";
 import type { FollowSidePaneResult } from "../app/side-pane.js";
 import type { CollapsibleSection, SessionsViewState } from "./dialog.js";
 import { errorMessage, isObject } from "../core/atomic-json.js";
+import type { StartedFork } from "../app/session-lifecycle.js";
 import { compactionText } from "../core/heartbeat.js";
 import { isPromise, type CloseSidePaneResult, type DialogContext, type ResizeSidePaneResult, type SessionDialog, type SessionsViewActions, type SidePaneResult, type SidePaneViewState } from "./dialog.js";
 
@@ -168,6 +169,8 @@ export class SessionsView implements Component {
   private helpPageSize = 1;
   private helpMaxScroll = 0;
   private message: string | undefined;
+  /** Results that came after the user went on, oldest first: shown one at a time while no message or flash is. `brief`: it goes by itself. */
+  private lateNotices: { text: string; brief?: true; shownAt?: number }[] = [];
   /** Set while dashboard refreshes fail; cleared by the next successful refresh, never by Esc. */
   private refreshFailure: string | undefined;
   private flash: { text: string; expiresAt: number; refusal?: boolean } | undefined;
@@ -266,9 +269,9 @@ export class SessionsView implements Component {
     this.baseTheme = theme;
   }
 
-  /** The status text shown on the card, footer and conversation: message, then flash, then refresh failure. */
+  /** The status text shown on the card, footer and conversation: message, then flash, late result, refresh failure. */
   private get statusNotice(): string | undefined {
-    return this.message ?? this.flash?.text ?? this.refreshFailure;
+    return this.message ?? this.flash?.text ?? this.lateNotices[0]?.text ?? this.refreshFailure;
   }
 
   /** The selected repo header's key, for the render model and projection. */
@@ -453,6 +456,8 @@ export class SessionsView implements Component {
 
     if (matchesKey(data, Key.escape)) {
       this.clearPendingRestart();
+      // A late result is dismissed too, but never takes the key: the user did not ask for it now.
+      this.clearLateNotice(0);
       // A showing message takes the first Escape; the filter clears on the next one.
       if (this.message !== undefined || this.flash !== undefined) {
         this.message = undefined;
@@ -1226,6 +1231,7 @@ export class SessionsView implements Component {
       runAction: (action, pending, onSuccess) => this.runAction(action, pending, onSuccess),
       revealSession: (sessionId) => { this.revealSession(sessionId); },
       putInReply: (target, text) => this.putInReply(target, text),
+      followFork: (sourceId, fork) => this.followFork(sourceId, fork),
       attachSession: (session) => this.attachSession(session),
       stop: () => this.stop(),
     };
@@ -1970,6 +1976,20 @@ export class SessionsView implements Component {
     this.listScrollTop = 0;
     this.viewStateRevision += 1;
     return true;
+  }
+
+  /** The fork's row says it is compacting. Its end selects it only for a user who has done nothing since. */
+  private followFork(sourceId: string, { id, title, finished }: StartedFork): void {
+    const input = this.lastInputAt;
+    this.flashMessage(`Compacting${glyphs.ellipsis} ${glyphs.right} ${title}`, RECEIPT_TTL_MS);
+    void finished.then(({ note, error }) => {
+      if (note) this.lateNotices.push({ text: `${title} ${glyphs.pendingStep} ${plainTerminalText(note)}` });
+      else if (error) this.lateNotices.push({ text: `${title} ${glyphs.pendingStep} ${error}`, brief: true });
+      // Keys typed in a pin or the follow pane never reach this view, and a new selection would retarget that pane.
+      else if (this.lastInputAt === input && !this.dialog && this.selectedSessionTarget === sourceId && this.pinState().dashboardFocus !== "unfocused") this.revealSession(id);
+      else this.lateNotices.push({ text: `Forked and compacted ${glyphs.right} ${title}`, brief: true });
+      this.actions.requestRender?.();
+    });
   }
 
   private startReply(): void {
@@ -3100,9 +3120,16 @@ export class SessionsView implements Component {
 
   /** Clears a pending restart choice, the flash and the message before a new command speaks. */
   private resetNotice(): void {
+    this.clearLateNotice(RECEIPT_TTL_MS);
     this.clearPendingRestart();
     this.clearFlash();
     this.message = undefined;
+  }
+
+  /** Drops the late result on screen for at least `minMs`, so a key already on its way does not take it unread. */
+  private clearLateNotice(minMs: number): void {
+    const shownAt = this.lateNotices[0]?.shownAt;
+    if (this.message === undefined && this.flash === undefined && shownAt !== undefined && (this.actions.now?.() ?? Date.now()) - shownAt >= minMs) this.lateNotices.shift();
   }
 
   private clearPendingRestart() {
@@ -3152,9 +3179,10 @@ export class SessionsView implements Component {
   }
 
   private clearExpiredFlash(): void {
-    if (!this.flash) return;
     const now = this.actions.now?.() ?? Date.now();
-    if (this.flash.expiresAt <= now) this.flash = undefined;
+    if (this.flash && this.flash.expiresAt <= now) this.flash = undefined;
+    if (this.lateNotices[0]?.brief) this.clearLateNotice(RECEIPT_TTL_MS);
+    if (this.lateNotices[0] && this.message === undefined && !this.flash) this.lateNotices[0].shownAt ??= now;
   }
 
   private runAction<T>(action: () => T | Promise<T>, pendingMessage: string, onSuccess?: (result: T) => void): void {

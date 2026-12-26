@@ -12,7 +12,7 @@ import { loadRegistry } from "../core/registry.js";
 import { listChangedFiles, readChangedFile } from "./changed-files.js";
 import { readHandoffDiff } from "./handoff-diff.js";
 import { SessionsController } from "./controller.js";
-import { createRegistryMutator, startRefreshLoop, type RefreshLoopHandle } from "./refresh-loop.js";
+import { createRegistryMutator, lifecycleWrite, startRefreshLoop, type RefreshLoopHandle } from "./refresh-loop.js";
 import { SessionsView } from "../tui/sessions-view.js";
 import { MOUSE_DISABLE, MOUSE_ENABLE } from "../tui/mouse.js";
 import type { NewFormContext } from "../tui/new-form.js";
@@ -35,7 +35,7 @@ import { CLI_FILE, phoneInboxAddress, startWebInbox, stopWebInbox } from "./web-
 import { readWebStatuses } from "../core/web-status.js";
 import { consumeDashboardAction, type DashboardAction } from "./dashboard-action.js";
 import { closeSubagentRows, deleteManagedSession, deleteManagedSubagentSessions } from "./delete-session.js";
-import { addManagedSession, configureSessionChrome, createHistoricalFork, type HistoricalForkInput, forkManagedSession, restartManagedSession, restartManagedSessionFresh, sourceCwds } from "./session-lifecycle.js";
+import { addManagedSession, configureSessionChrome, createHistoricalFork, type HistoricalForkInput, forkManagedSession, restartManagedSession, restartManagedSessionFresh, sourceCwds, startFork } from "./session-lifecycle.js";
 import { renameManagedSession, syncManagedSessionStatusBars } from "./session-commands.js";
 import { discardWorktreeSession, finishWorktreeSession } from "./worktree-session.js";
 import { cleanupRetiredSessionMetadata } from "./state-migration.js";
@@ -666,7 +666,9 @@ export async function runTui(): Promise<void> {
       });
     },
     finishWorktree: (sessionId) => mutateRegistry(async () => { await finishWorktreeSession(sessionId); }),
-    forkSession: (sourceSessionId, input) => mutateRegistry(async () => (await forkManagedSession(sourceSessionId, input)).id),
+    forkSession: (sourceSessionId, input) => input.compact
+      ? startFork((action) => lifecycleWrite(mutateRegistry, action), true, (hooks) => forkManagedSession(sourceSessionId, { group: input.group, ...hooks }))
+      : mutateRegistry(async () => (await forkManagedSession(sourceSessionId, { group: input.group })).id),
     forkFromMessage: (input) => forkFromMessage(input, () => mutateRegistry(async () => {})),
     changeGroup: (sessionId, group) => mutateRegistry(() => controller.moveSessionToGroup(sessionId, group)),
     archiveSession: (sessionId, closure, expected) => mutateRegistry(() => archiveDashboardSession(controller, (tmuxSession) => sidePanes!.detach(tmuxSession), sessionId, closure, expected)),

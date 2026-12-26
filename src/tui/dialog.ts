@@ -21,7 +21,7 @@ import type { PhoneInboxDialog } from "./phone-inbox-dialog.js";
 import type { MessageForkDialog, MessageForkResult } from "./message-fork-dialog.js";
 import type { ForkLinksDialog } from "./fork-links-dialog.js";
 import type { WaitingDialog } from "./waiting-dialog.js";
-import type { HistoricalForkInput } from "../app/session-lifecycle.js";
+import type { HistoricalForkInput, StartedFork } from "../app/session-lifecycle.js";
 import type { CommandPaletteDialog } from "./command-palette-dialog.js";
 import type { CockpitOnboardingState } from "./cockpit-onboarding.js";
 import type { DashboardFilterState } from "../core/dashboard-filter.js";
@@ -155,6 +155,7 @@ export interface SessionsViewActions {
   discardWorktree?: (sessionId: string) => void | Promise<void>;
   finishWorktree?: (sessionId: string) => void | Promise<void>;
   createSession?: (input: NewFormSubmission) => unknown;
+  /** A compact fork resolves to a `StartedFork` once it is launched; any other to its id. */
   forkSession?: (sourceSessionId: string, input: ForkDialogInput) => unknown;
   /** Sends an edited earlier prompt once in a new session, outside the registry queue; a failure is a result, never a rejection. */
   forkFromMessage?: (input: HistoricalForkInput) => Promise<MessageForkResult>;
@@ -224,6 +225,8 @@ export interface DialogContext {
   revealSession?: (sessionId: string) => void;
   /** Opens Reply for this exact session with the text before its draft; nothing is sent. Returns why it could not. */
   putInReply?: (target: InteractionTarget, text: string) => string | undefined;
+  /** Reports a launched compact fork when its compaction ends, wherever the user is by then. */
+  followFork?: (sourceId: string, fork: StartedFork) => void;
   attachSession(session: ManagedSession): void;
   stop(): void;
 }

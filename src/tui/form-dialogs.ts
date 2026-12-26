@@ -6,6 +6,7 @@ import { isEnterKey } from "./text-input.js";
 import { createForm, editField, moveFocus, setFocus, setValue, validateRequired, type FormState } from "./form.js";
 import type { DialogHit } from "./dialog-mouse.js";
 import { clampScroll, renderForm, wrapWords } from "./layout.js";
+import type { StartedFork } from "../app/session-lifecycle.js";
 import { revealCreated, type FormDialogContext } from "./dialog.js";
 
 export type FormDialogPurpose = "fork" | "forkCompact" | "moveGroup" | "renameSession" | "renameGroup";
@@ -117,7 +118,8 @@ function submitForkDialog(dialog: FormDialog, ctx: FormDialogContext): FormDialo
   if (!result.ok) return { ...dialog, form: result.state };
   const group = result.state.fields.group.value;
   const compact = dialog.purpose === "forkCompact";
-  ctx.runAction(() => ctx.actions.forkSession?.(target.id, { group, ...(compact ? { compact: true } : {}) }), compact ? "forking and compacting session..." : "forking session...", (id) => revealCreated(ctx, id));
+  ctx.runAction(() => ctx.actions.forkSession?.(target.id, { group, ...(compact ? { compact: true } : {}) }), "forking session...",
+    (fork) => { if (compact && fork) ctx.followFork?.(target.id, fork as StartedFork); else revealCreated(ctx, fork); });
   return undefined;
 }
 

@@ -140,6 +140,20 @@ for (const service of ["interaction", "mcp"] as const) {
   });
 }
 
+test("the bridge refuses messages from the start of a compact fork until its compaction ends", async () => {
+  let adapter: Parameters<NonNullable<Dependencies["startInteraction"]>>[0] | undefined;
+  const h = await harness({ startInteraction: async (value) => { adapter = value; return { target: { managedId: "child", piSessionId: "conversation", instanceId: "test" }, lifecycleChanged() {}, branchChanged() {}, close: async () => {} }; } });
+  try {
+    await h.emit("session_start");
+    await until(() => adapter !== undefined);
+    assert.equal(adapter!.compacting(), true, "also while Pi waits idle for the reset");
+    h.branch.push(...resetEntries());
+    await until(() => h.compactions.length === 1);
+    await h.compactions[0].onComplete();
+    assert.equal(adapter!.compacting(), false);
+  } finally { await h.close(); }
+});
+
 test("shutdown or session replacement invalidates pending reset and late callbacks", async () => {
   for (const replace of [false, true]) {
     const h = await harness();

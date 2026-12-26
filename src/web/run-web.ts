@@ -1,12 +1,12 @@
 import { randomUUID } from "node:crypto";
 import { realpathSync, statSync } from "node:fs";
 import { SessionsController } from "../app/controller.js";
-import { createRegistryMutator, startRefreshLoop, type RefreshLoopHandle } from "../app/refresh-loop.js";
+import { createRegistryMutator, lifecycleWrite, startRefreshLoop, type RefreshLoopHandle } from "../app/refresh-loop.js";
 import { buildNewFormContext } from "../app/run-tui.js";
 import { changeQueuedMessage, checkForkSelection, identifySession, interactionTarget, loadSessionConversation, loadSessionInteractionState, loadSessionModels, loadSessionPicture, loadSessionTool, readQueuedMessage, runSessionShortcut, sendSessionMessage, setSessionModel, stopSessionRun, submitSessionAnswer, takeBackMessages } from "../app/session-interaction.js";
 import { deleteManagedSession } from "../app/delete-session.js";
 import { renameManagedSession } from "../app/session-commands.js";
-import { addManagedSession, createHistoricalFork, forkManagedSession, restartManagedSession, restartManagedSessionFresh, SESSION_CHANGED, SESSION_STARTING, SessionTargetChanged, sourceCwds, type ExpectedSession } from "../app/session-lifecycle.js";
+import { addManagedSession, createHistoricalFork, forkManagedSession, restartManagedSession, restartManagedSessionFresh, SESSION_CHANGED, SESSION_STARTING, SessionTargetChanged, sourceCwds, startFork, type ExpectedSession } from "../app/session-lifecycle.js";
 import { errorMessage, isErrno } from "../core/atomic-json.js";
 import { effectiveDashboardShortcuts, effectiveStallMinutes, effectiveWorktreeDefault } from "../core/config.js";
 import { listFolder } from "../core/folders.js";
@@ -150,14 +150,6 @@ Stop sharing:                 tailscale serve reset`);
   });
 }
 
-/** A lifecycle result stands even when the refresh after it fails: that refresh is bookkeeping, and a false rejection invites a duplicate. */
-function lifecycleWrite<T>(mutate: ReturnType<typeof createRegistryMutator>, action: () => Promise<T>): Promise<T> {
-  let done = false;
-  let result: T;
-  return mutate(async () => { result = await action(); done = true; return result; })
-    .catch((error: unknown) => { if (done) return result; throw error; });
-}
-
 /** The New session form: what it offers, a start through the terminal's own create, and saving a favorite. */
 export function webNewSession(deps: {
   controller: SessionsController;
@@ -166,6 +158,8 @@ export function webNewSession(deps: {
 }): NonNullable<WebServerDeps["newSession"]> {
   const { controller, mutate } = deps;
   let historyCwds = deps.historyCwds;
+  /** Worktree creates run one after another: two at once on one branch could each fail on the other's. */
+  let worktrees: Promise<unknown> = Promise.resolve();
   return {
     /**
      * The dashboard's known repositories, without any Hub-owned worktree, so the phone starts sessions only in source repos.
@@ -189,15 +183,21 @@ export function webNewSession(deps: {
       };
     },
     folders: (path = "~") => listFolder(path),
-    create: (input) => lifecycleWrite(mutate, async () => {
-      assertDirectories([input.cwd, ...(input.additionalCwds ?? [])]);
-      const created = await addManagedSession(input).catch((error: unknown) => {
+    async create(input) {
+      const add = async () => {
+        assertDirectories([input.cwd, ...(input.additionalCwds ?? [])]);
+        // Only the registration and launch hold the action queue: a large checkout must not hold up other actions.
+        return addManagedSession(input, (start) => lifecycleWrite(mutate, start));
+      };
+      const adding = input.worktree ? worktrees.then(add) : add();
+      if (input.worktree) worktrees = adding.catch(() => {});
+      const created = await adding.catch((error: unknown) => {
         // The reason alone: the form already shows what was being started, and a launch command would hide its own error.
         throw new Error(errorMessage(error).replace(`add managed session ${input.cwd}: `, "").replace(/^fatal: /u, "").replace(/^tmux [\s\S]*? failed: /u, "Pi did not start: "));
       });
       historyCwds = mergeRepoCwds(sourceCwds(input, created), historyCwds);
       return created.id;
-    }),
+    },
     async saveFavorite(name, cwds, instructions) {
       assertDirectories(cwds);
       // Saving appends, so the new favorite is the last one.
@@ -287,20 +287,15 @@ export function webWrites(deps: {
     open: (id, expected) => mutate(() => controller.touchSession(id, now(), undefined, { piSessionId: expected.piSessionId, strict: true })),
     resume: (id, expected) => restart(id, "resume", expected, true),
     restart: (id, mode, expected) => restart(id, mode, expected, false),
-    fork: (id, input, expected) => lifecycle(async () => {
-      await latest(id, expected);
-      let created: string | undefined;
-      try {
-        const record = await apps.fork(id, { ...input, expected, started: (fork) => { created = fork.id; } });
-        return { id: record.id };
-      } catch (error) {
-        // The fork exists once its tmux session does: report it, so the page never invites a second fork.
-        if (!created) throw error;
-        const reason = (error instanceof Error ? error.message : String(error)).replace(/^fork managed session \S+: /u, "");
-        const step = input.compact && !/^tmux /u.test(reason) ? "compaction" : "status bar setup";
-        return { id: created, note: `Forked; ${step} did not finish: ${reason}` };
-      }
-    }),
+    async fork(id, input, expected) {
+      const fork = await startFork(lifecycle, input.compact, async (hooks) => {
+        await latest(id, expected);
+        return apps.fork(id, { group: input.group, expected, ...hooks });
+      });
+      const { note, error } = await fork.finished;
+      if (error) throw new Error(error);
+      return { id: fork.id, ...(note ? { note } : {}) };
+    },
     messageFork: {
       check: checkForkSelection,
       create: (input) => lifecycle(async () => {

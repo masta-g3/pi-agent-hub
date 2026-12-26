@@ -3687,6 +3687,95 @@ test("fork dialog blocks other registry writes while async action is pending", (
   resolveFork?.();
 });
 
+/** A dashboard whose compact fork `x` of `api` is launched; `end` reports its compaction. */
+async function compactingFork(actions: SessionsViewActions = {}) {
+  const { controller, view } = viewOf([session("api", "api"), session("docs", "docs"), session("x", "Fork x")], {
+    ...actions,
+    now: () => clock.now,
+    forkSession: async () => ({ id: "x", title: "Fork x", finished: new Promise((resolve) => { finish = resolve; }) }),
+  });
+  const clock = { now: 1_000 };
+  let finish!: (result: { note?: string; error?: string }) => void;
+  const settle = () => new Promise((resolve) => setImmediate(resolve));
+  const select = (id: string) => { controller.selectSession(id); };
+  select("api");
+  view.handleInput("F");
+  view.handleInput("\r");
+  await settle();
+  return { controller, view, clock, select, selected: () => controller.selected()?.id, screen: () => view.render(160).join("\n"),
+    end: async (result: { note?: string; error?: string } = {}) => { finish(result); await settle(); } };
+}
+
+test("a launched compact fork frees the keys, and its end selects it only for a user who did nothing since", async () => {
+  const waiting = await compactingFork();
+  assert.match(waiting.screen(), /Compacting… → Fork x/);
+  assert.equal(waiting.selected(), "api", "the launch moves nothing");
+  await waiting.end();
+  assert.equal(waiting.selected(), "x");
+
+  for (const [name, keys, check] of [
+    ["another row", ["j"], (d) => assert.notEqual(d.selected(), "api")],
+    ["the source again", ["j", "k"], (d) => assert.equal(d.selected(), "api")],
+    ["a filter", ["/", "d", "o", "c", "s", "\r"], (d) => assert.equal(d.controller.snapshot().filter, "docs")],
+    ["an open form", ["F", "z"], (d) => assert.match(d.screen(), /defaultz/)],
+  ] as [string, string[], (d: Awaited<ReturnType<typeof compactingFork>>) => void][]) {
+    const d = await compactingFork();
+    for (const key of keys) { d.clock.now += 200; d.view.handleInput(key); }
+    check(d);
+    const [at, filter] = [d.selected(), d.controller.snapshot().filter];
+    await d.end();
+    assert.deepEqual([d.selected(), d.controller.snapshot().filter], [at, filter], name);
+    check(d);
+  }
+
+  // Another surface can open a dialog or move the selection without a key here.
+  const moved = await compactingFork();
+  moved.select("docs");
+  await moved.end();
+  assert.equal(moved.selected(), "docs");
+  // The user types in a pane beside the list, whose keys never come here.
+  let dashboardFocus: "focused" | "unfocused" = "focused";
+  const typing = await compactingFork({ sidePaneState: () => ({ slots: [], capacity: 4, constrained: false, hidden: false, following: true, splitPercent: 50, dashboardFocus }) });
+  dashboardFocus = "unfocused";
+  await typing.end();
+  assert.equal(typing.selected(), "api");
+  // As Alt+R inside Pi does.
+  const renaming = await compactingFork();
+  assert.equal(renaming.view.openRenameForTmuxSession(session("api", "api").tmuxSession), true);
+  await renaming.end();
+  assert.equal(renaming.selected(), "api");
+});
+
+test("a late fork result waits behind newer messages, is not lost to a key already on its way, and takes no key", async () => {
+  const d = await compactingFork();
+  d.view.setMessage("newer message");
+  await d.end({ note: "Forked; compaction did not finish: Model refused" });
+  assert.match(d.screen(), /newer message/);
+  assert.doesNotMatch(d.screen(), /Model refused/);
+  d.view.handleInput("\u001b");
+  assert.match(d.screen(), /Fork x · Forked; compaction did not finish: Model refused/);
+  // A command pressed as it appears runs, and the result stays to be read; a later one clears it.
+  d.view.handleInput("?");
+  d.view.handleInput("?");
+  assert.match(d.screen(), /Model refused/);
+  d.clock.now += 4_000;
+  assert.match(d.screen(), /Model refused/, "a failure waits for the user");
+  d.view.handleInput("?");
+  d.view.handleInput("?");
+  assert.doesNotMatch(d.screen(), /Model refused/);
+
+  const done = await compactingFork();
+  done.clock.now += 200;
+  done.view.handleInput("/");
+  for (const key of ["d", "o", "c", "s", "\r"]) done.view.handleInput(key);
+  await done.end();
+  done.clock.now += 4_000;
+  assert.match(done.screen(), /Forked and compacted → Fork x/);
+  done.view.handleInput("\u001b");
+  assert.equal(done.controller.snapshot().filter, undefined, "Esc still clears the filter");
+  assert.doesNotMatch(done.screen(), /Forked and compacted/);
+});
+
 test("async skills picker loads before rendering", async () => {
   const view = new SessionsView(new SessionsController(), () => {}, {
     skills: async () => [{ name: "repo-rules", enabled: false }],

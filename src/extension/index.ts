@@ -348,7 +348,8 @@ export default function piAgentHubExtension(pi: ExtensionAPI, dependencies: {
           isIdle: () => piCtx.isIdle!(), hasPendingMessages: () => piCtx.hasPendingMessages!(),
           getEditorText: () => piCtx.ui!.getEditorText!(),
           setEditorText: (text) => piCtx.ui!.setEditorText!(text),
-          compacting: () => (manualCompaction || hubCompaction) && !piCtx.isIdle!(),
+          // A compact fork's own compaction would abort a turn started before it.
+          compacting: () => forkCompactOperation?.phase === "running" || (manualCompaction || hubCompaction) && !piCtx.isIdle!(),
           uiPromptOpen: () => Boolean(promptSnapshot) || Boolean(forkCompactOperation),
           sendUserMessage: (text, options) => pi.sendUserMessage(text, options),
           getCommands: () => pi.getCommands(),
