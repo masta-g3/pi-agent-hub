@@ -31,12 +31,12 @@ hand_off({ kind: "ready", title: "...", text: "...",
 
 ## Acceptance Criteria
 
-- [ ] An agent can add a reply of up to 150 characters to a ready or blocked hand-off; a longer or blank one is refused like a bad recommendation.
-- [ ] The web shows the reply on the request in both the conversation and the overview, and `Use as reply` fills the box with exactly it and sends nothing.
-- [ ] Without a reply there is no `Use as reply` button and the dashboard reply starts empty.
-- [ ] The dashboard shows the reply on the card and `p` starts with it. When workflow chips show today, they still show and Enter still sends the picked step.
-- [ ] The recommendation still shows as before; a question's answer form and the Next button do not change, and a question shows no `Use as reply`.
-- [ ] An older Hub ignores the field, and hand-offs from an older Rules work.
+- [x] An agent can add a reply of up to 150 characters to a ready or blocked hand-off; a longer or blank one is refused like a bad recommendation.
+- [x] The web shows the reply on the request in both the conversation and the overview, and `Use as reply` fills the box with exactly it and sends nothing.
+- [x] Without a reply there is no `Use as reply` button and the dashboard reply starts empty.
+- [x] The dashboard shows the reply on the card and `p` starts with it. When workflow chips show today, they still show and Enter still sends the picked step.
+- [x] The recommendation still shows as before; a question's answer form and the Next button do not change, and a question shows no `Use as reply`.
+- [x] An older Hub ignores the field, and hand-offs from an older Rules work.
 
 ## Reuse
 
@@ -55,21 +55,31 @@ hand_off({ kind: "ready", title: "...", text: "...",
 ## Implementation Phases
 
 ### Phase 1: Rules
-- [ ] Write failing tests for a valid, long, blank and missing reply and its snapshot
-- [ ] Add the field, its validation and the agent guideline
+- [x] Write failing tests for a valid, long, blank and missing reply and its snapshot
+- [x] Add the field, its validation and the agent guideline
 
 ### Phase 2: Hub
-- [ ] Write failing parser, inbox and dashboard reply tests
-- [ ] Carry the field to both surfaces and switch both reply starts to it
-- [ ] Extend the web checks for the button, its absence and phone width
+- [x] Write failing parser, inbox and dashboard reply tests
+- [x] Carry the field to both surfaces and switch both reply starts to it
+- [x] Extend the web checks for the button, its absence and phone width
 
 ### Phase 3: Check
-- [ ] Feed a context entry from the changed Rules tool to the changed and the old Hub parser
-- [ ] Update CHANGELOG, `docs/FEATURES.md`, `docs/WEB.md` and the Rules README where they name the field
-- [ ] Run the Rules tests as its README says, with a temporary HOME
-- [ ] Run Hub's `npm test`, `npm run package:check` and the web checks, one at a time
+- [x] Feed a context entry from the changed Rules tool to the changed and the old Hub parser
+- [x] Update CHANGELOG, `docs/FEATURES.md`, `docs/WEB.md` and the Rules README where they name the field
+- [x] Run the Rules tests as its README says, with a temporary HOME
+- [x] Run Hub's `npm test`, `npm run package:check` and the web checks, one at a time
 
 ## Reflection Candidates
-Hand-off fields in `docs/STRUCTURE.md`.
+- Hand-off fields in `docs/STRUCTURE.md`.
+- `sessions-view.test.ts`: 4 tests expect `TMUX` to be set and fail without it (also on unmodified HEAD): pin mode Enter, side pane double-click, mouse section headers, Enter on a red subagent. They could use the file's own `insideTmux(t)`.
 
 ## Discovered Work
+- Not fixed, existed before: in the phone-width conversation, the first press on a request key while the reply box has focus only takes the focus away.
+
+## Validation
+- `EXTENSION_PROTOCOL` is 3; feedback-001 must keep 3 when merged, not raise it again.
+- The parser drops `reply` on a `question`; the web also hides it while an answer form is open.
+- `docs/CONFIG.md` changed too: it documents the entry's fields.
+- Rules: 81 passed with a temporary `HOME`. `package:check` and all web checks pass.
+- Hub `npm test` with `TMUX` unset: 2643 passed, 4 failed; the same 4 fail on unmodified HEAD without `TMUX`.
+- New and old Rules entries against the new and old Hub parsers: old Hub drops only `reply`, old Rules entries parse as before.

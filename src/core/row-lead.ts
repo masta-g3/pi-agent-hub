@@ -46,6 +46,7 @@ export function handoffEvidence(session: RuntimeSession): HandoffEvidence | unde
     attention.title ?? null,
     attention.text,
     attention.recommendation ?? null,
+    attention.reply ?? null,
     attention.artifact,
   ])).digest("hex").slice(0, 24);
   return { kind: site ? "site" : "file", token, label };

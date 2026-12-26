@@ -34,7 +34,7 @@ function fleet(): RuntimeSession[] {
     session("child", { kind: "subagent", parentId: "running", status: "running", agentName: "scout" }),
     session("broken", { status: "error", error: "tmux session is missing" }),
     asking("ask", {}, { lastActivityAt: NOW - 4 * 60_000, group: "ui" }),
-    asking("handoff", { kind: "ready", text: "Plan ready", recommendation: "Run execute", artifact: "/tmp/plan.md" }),
+    asking("handoff", { kind: "ready", text: "Plan ready", recommendation: "Run execute", reply: "Yes, build it.", artifact: "/tmp/plan.md" }),
     session("archived", { bucket: "archived", bucketChangedAt: NOW - 1000 }),
   ];
 }
@@ -103,7 +103,7 @@ test("rows carry the exact write target, request, step, status line and subagent
   assert.deepEqual(ask.attention, { requestId: "req-ask", kind: "question", text: "Question from ask?" });
   assert.equal(ask.age, "4m");
   assert.equal(ask.group, "ui");
-  assert.deepEqual(rows.get("handoff")!.attention, { requestId: "req-handoff", kind: "ready", text: "Plan ready", recommendation: "Run execute", artifact: "/tmp/plan.md" });
+  assert.deepEqual(rows.get("handoff")!.attention, { requestId: "req-handoff", kind: "ready", text: "Plan ready", recommendation: "Run execute", reply: "Yes, build it.", artifact: "/tmp/plan.md" });
   const running = rows.get("running")!;
   assert.equal(running.step, undefined, "no label: the short names the step");
   assert.deepEqual(running.steps, [{ short: "PL", label: "Plan", state: "done" }, { short: "EX", state: "active" }]);

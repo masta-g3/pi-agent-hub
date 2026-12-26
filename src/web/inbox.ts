@@ -32,6 +32,7 @@ export interface InboxAttention {
   text: string;
   title?: string;
   recommendation?: string;
+  reply?: string;
   artifact?: string;
 }
 
@@ -710,6 +711,7 @@ function inboxSession(row: RuntimeSession, descendants: readonly RuntimeSession[
       text,
       ...optional("title", attention.title, TITLE_CHARS),
       ...optional("recommendation", attention.recommendation, TEXT_CHARS),
+      ...optional("reply", attention.reply, TEXT_CHARS),
       ...(artifact ? { artifact } : {}),
     } } : {}),
     ...(evidence ? { evidence: { ...evidence, action: evidenceAction(evidence, attention!.artifact!) } } : {}),

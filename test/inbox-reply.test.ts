@@ -18,10 +18,10 @@ const type = (view: SessionsView, value: string) => { for (const char of value) 
 const text = (view: SessionsView, width = 80) => stripAnsi(view.render(width).join("\n"));
 const SKILLS = ["plan-md", "execute", "review", "reflect", "commit", "write-pr"].map(name => ({ name, description: name === "reflect" ? `${name} skill ${"and more words ".repeat(9).trim()}` : `${name} skill` }));
 const WORKFLOW = { steps: [["plan-md", "PL"], ["execute", "EX"], ["review", "RV"], ["reflect", "RF"], ["commit", "CM"]].map(([id, short]) => ({ id: id!, short: short! })), activeIndex: 2, currentStepComplete: true, updatedAt: 1 };
-async function setup(options: { busy?: boolean; error?: string; ready?: boolean; host?: string; height?: number; skills?: boolean; workflow?: boolean } = {}) {
+async function setup(options: { busy?: boolean; error?: string; ready?: boolean; host?: string; height?: number; skills?: boolean; workflow?: boolean; reply?: false } = {}) {
   const selected = structuredClone(session);
   if (options.workflow) selected.workflow = structuredClone(WORKFLOW);
-  if (options.ready) selected.context = { version: 1, updatedAt: 1, attention: { kind: "ready", text: "Review the change", recommendation: "Run the checks", requestId: "r" } };
+  if (options.ready) selected.context = { version: 1, updatedAt: 1, attention: { kind: "ready", text: "Review the change", recommendation: "Run the checks", ...(options.reply === false ? {} : { reply: "Yes, run them." }), requestId: "r" } };
   const controller = new SessionsController({ version: 1, sessions: [selected] });
   const sent: { target: unknown; message: string; delivery: MessageDelivery }[] = [];
   const stops: unknown[] = [];
@@ -57,14 +57,15 @@ test("ready handoff context stays visible above the focused reply editor", async
   view.handleInput("p");
   const rendered = text(view, 80);
   assert.match(rendered, /→ Run the checks/);
-  assert.match(rendered, /Go ahead: Run the checks█/);
+  assert.match(rendered, /Reply: “Yes, run them\.”/);
+  assert.match(rendered, /[^“]Yes, run them\.█/);
 });
 
 test("blank input stays focused; Esc preserves edited and intentionally empty drafts", async () => {
   const { view, sent } = await setup({ ready: true });
-  view.handleInput("p"); assert.match(text(view), /Go ahead: Run the checks█/); assert.equal(sent.length, 0);
+  view.handleInput("p"); assert.match(text(view), /Yes, run them\.█/); assert.equal(sent.length, 0);
   view.handleInput("\u0015"); view.handleInput("\r"); assert.match(text(view), /message is required/);
-  view.handleInput("\u001b"); view.handleInput("p"); assert.doesNotMatch(text(view), /Go ahead:/);
+  view.handleInput("\u001b"); view.handleInput("p"); assert.doesNotMatch(text(view), /them\.█/);
   type(view, "draft"); view.handleInput("\u001b"); view.handleInput("p"); assert.match(text(view), /draft█/);
   assert.equal(sent.length, 0);
 });
@@ -72,8 +73,38 @@ test("blank input stays focused; Esc preserves edited and intentionally empty dr
 test("ready prefill sends only on Enter and accepted draft is cleared without a second prefill", async () => {
   const { view, sent } = await setup({ ready: true });
   view.handleInput("p"); assert.equal(sent.length, 0);
-  view.handleInput("\r"); await tick(); assert.equal(sent[0]?.message, "Go ahead: Run the checks");
-  view.handleInput("p"); assert.doesNotMatch(text(view), /Go ahead:/);
+  view.handleInput("\r"); await tick(); assert.equal(sent[0]?.message, "Yes, run them.");
+  view.handleInput("p"); assert.doesNotMatch(text(view), /them\.█/);
+});
+
+test("without a suggested reply the editor starts empty and the recommendation stays on the card", async () => {
+  const { view, sent } = await setup({ ready: true, reply: false });
+  view.handleInput("p");
+  assert.match(text(view), /→ Run the checks/);
+  assert.doesNotMatch(text(view), /Go ahead|Reply:|checks█/);
+  view.handleInput("\r"); assert.match(text(view), /message is required/); assert.equal(sent.length, 0);
+});
+
+test("an untouched suggested reply follows its request, open or closed; edited text stays", async () => {
+  const { view, controller, sent } = await setup({ ready: true });
+  const ask = (requestId?: string, reply?: string) => {
+    controller.snapshot().sessions[0]!.context = { version: 1, updatedAt: 2, ...(requestId ? { attention: { kind: "blocked" as const, text: `Request ${requestId}`, requestId, ...(reply ? { reply } : {}) } } : {}) };
+  };
+  view.handleInput("p"); assert.match(text(view), /them\.█/);
+  // Open: the next request replaces it, one without a reply removes it.
+  ask("r2", "Use the new token."); assert.match(text(view), /token\.█/);
+  ask("r3"); assert.doesNotMatch(text(view), /token|them/);
+  // Closed: the next opening starts with the current request's reply, and none when the request is gone.
+  ask("r4", "Try again."); view.handleInput("\u001b"); ask("r5", "Skip it."); view.handleInput("p"); assert.match(text(view), /Skip it\.█/);
+  view.handleInput("\u001b"); ask(); view.handleInput("p"); assert.doesNotMatch(text(view), /Skip it/);
+  // Edited text stays through a new request; clearing it does not bring that request's reply in.
+  ask("r6", "Go on."); assert.match(text(view), /Go on\.█/);
+  type(view, " Then stop."); ask("r7", "No."); assert.match(text(view), /Go on\. Then stop\.█/);
+  view.handleInput("\u0015"); assert.doesNotMatch(text(view), /No\.█|Go on/);
+  // A box the user left empty holds nothing to keep.
+  ask("r8", "Yes to that."); assert.match(text(view), /Yes to that\.█/);
+  view.handleInput("\r"); await tick();
+  assert.equal(sent[0]?.message, "Yes to that.");
 });
 
 for (const queue of [false, true]) test(`busy reply ${queue ? "queues" : "steers"} literal text`, async () => {
@@ -274,8 +305,9 @@ test("a ready handoff with workflow chips starts empty so Enter sends the next s
   const { view, sent } = await setup({ workflow: true, ready: true });
   view.handleInput("p");
   assert.match(text(view, 120), /→ Run the checks/);
+  assert.match(text(view, 120), /Reply: “Yes, run them\.”/);
   assert.match(text(view, 120), /\[reflect\]/);
-  assert.doesNotMatch(text(view, 120), /Go ahead:/);
+  assert.doesNotMatch(text(view, 120), /them\.█/);
   view.handleInput("\r"); await tick();
   assert.equal(sent[0]?.message, "/skill:reflect");
 });
