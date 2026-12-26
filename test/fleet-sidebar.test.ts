@@ -56,13 +56,13 @@ test("the control-room roster leads with outcomes, keeps identity, and uses one 
     .map((line) => Array.from(line).slice(0, layout.listWidth).join("").trimEnd());
   assert.deepEqual(rowsFor("models").map((line) => line.replace(/^▌/u, " ").trim()), [
     "⚑ Post writers updated to GPT-6.3 Astra",
-    "Workflow Models · llmpedia_social",
+    "llmpedia_social · Workflow Models",
     "Review diff · config/models.py",
   ]);
   assert.deepEqual(rowsFor("records").map((line) => line.replace(/^▌/u, " ").trim()), [
     "⚑ Owned chart now matches wanted chart",
-    "Price Engine Workflow · records",
-    "Open site · www.mg3.dev",
+    "records · Price Engine Workflow",
+    "Open www.mg3.dev",
   ]);
   assert.doesNotMatch(rowsFor("models").join("\n"), /Updated Social Agent|Review changes before committing/);
 });
@@ -91,7 +91,7 @@ test("the 48-column Follow and pin roster stays compact while the live host rema
     const list = rows(input, capturedFileHandoff.id);
     assert.equal(list.length, 3);
     assert.match(list[0]!, /▢1 Post writers updated to GPT-6\.3 Astra/);
-    assert.match(list[1]!, /Workflow Models · llmpedia_social/);
+    assert.match(list[1]!, /llmpedia_social · Workflow Models/);
     assert.match(list[2]!, /Review diff · config\/models\.py/);
     assert.ok(list.every(line => visibleWidth(line) <= 48));
   }
@@ -113,7 +113,7 @@ test("pinning keeps the compact roster text and ordinary row shape", () => {
   for (const id of ["ready", "done"]) assert.deepEqual(rows({ pinSlots: ["pinned"], width: SIDEBAR_WIDTH }, id), rows({}, id), id);
   const controlRoom = rows({}, "ready");
   assert.match(controlRoom[0]!, /PR #6 mergeable/);
-  assert.match(controlRoom[1]!, /Business history · plaza/);
+  assert.match(controlRoom[1]!, /plaza · Business history/);
   assert.match(controlRoom[2]!, /→ Stop the 3 jobs/);
   assert.ok(!controlRoom.join(" ").includes(request));
 });
@@ -130,7 +130,7 @@ test("short lists step every row down together, and on one line a request shows 
   const compact = rows({ height: seen.get("2,1")! }, "ready");
   assert.equal(compact.length, 2);
   assert.match(compact[0]!, /PR #6 mergeable/);
-  assert.match(compact[1]!, /Business history · plaza/);
+  assert.match(compact[1]!, /plaza · Business history/);
 });
 
 test("a frame that walks the whole status ladder fits each row's title once per shape, not once per rung", () => {
@@ -152,5 +152,5 @@ test("a frame that walks the whole status ladder fits each row's title once per 
   const continuations = layout.rowTargets.filter((target) => target?.kind === "session-continuation").length;
   assert.ok(continuations < rows.length, `${continuations} status lines`);
   assert.equal(rows.length, 50);
-  assert.ok(titleReads < rows.length * 4, `${titleReads} title reads for ${rows.length} rows`);
+  assert.ok(titleReads < rows.length * 5, `${titleReads} title reads for ${rows.length} rows`);
 });

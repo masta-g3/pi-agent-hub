@@ -1,12 +1,14 @@
 import { historicalForks, historicalForkSource } from "../core/registry.js";
-import { handoffEvidence } from "../core/row-lead.js";
+import { handoffEvidence, isCompacting } from "../core/row-lead.js";
 import { plainTerminalText } from "../core/terminal-text.js";
 import { glyphs, plainMarks } from "./glyphs.js";
 import { sessionUndo, type RegistryChange, type SessionUndo, type UndoKind } from "../core/session-undo.js";
 import { createUsageView, handleUsageInput, renderUsageView } from "./usage-view.js";
 import { mergeUsageSnapshots } from "../core/usage.js";
-import { ConversationReader, renderConversationPane, SelectedInteractionObserver } from "./conversation.js";
+import { ConversationReader, inGlyphs, type LiveNow, renderConversationPane, SelectedInteractionObserver } from "./conversation.js";
 import { conversationToken } from "../core/conversation.js";
+import { callWords, SHELL_COMMAND } from "../core/tool-action.js";
+import { ageLabel } from "./age.js";
 import { isFinalAnswer, type HelperResult } from "../app/helper-result.js";
 import { otherChanges } from "../core/transcript.js";
 import { answerUnavailableReason, DELIVERY_UNCONFIRMED, INTERACTION_TIMEOUT_MS, LAST_MESSAGE_CHARS, piCommand, returnedText, sameInteractionTarget, type InteractionTarget, type MessageDelivery, type SessionSkill, type StopResult } from "../core/session-interaction.js";
@@ -99,6 +101,7 @@ import { createRestartDialog, handleArchiveInput, handleLaterInput, openLaterDia
 import { createPickerDialog, handlePickerDialogInput, renderPickerDialog } from "./picker-dialog.js";
 import { handleNewSessionInput, openNewSessionDialog, renderNewSessionDialog } from "./new-session-dialog.js";
 import { handleFavoritesInput, renderFavoritesDialog } from "./session-favorites-dialog.js";
+import { handleWaitingInput, openWaitingDialog, renderWaitingDialog } from "./waiting-dialog.js";
 import { handleForkLinksInput, openForkLinksDialog, renderForkLinksDialog } from "./fork-links-dialog.js";
 import { handleMessageForkInput, heldForkEdit, openMessageForkDialog, renderMessageForkDialog, type MessageForkDraft } from "./message-fork-dialog.js";
 import { createThemeDialog, handleThemeDialogInput, renderThemeDialog } from "./theme-dialog.js";
@@ -389,6 +392,7 @@ export class SessionsView implements Component {
       else if (this.dialog.kind === "new" || this.dialog.kind === "repoPicker") this.dialog = handleNewSessionInput(this.dialog, data, this.dialogContext());
       else if (this.dialog.kind === "sessionFavorites") this.dialog = handleFavoritesInput(this.dialog, data, this.dialogContext());
       else if (this.dialog.kind === "forkLinks") this.dialog = handleForkLinksInput(this.dialog, data, this.dialogContext());
+      else if (this.dialog.kind === "waiting") this.dialog = handleWaitingInput(this.dialog, data, this.dialogContext());
       else if (this.dialog.kind === "messageFork") this.dialog = handleMessageForkInput(this.dialog, data, this.dialogContext());
       return;
     }
@@ -607,6 +611,7 @@ export class SessionsView implements Component {
     if (this.dialog?.kind === "sessionFavorites") return this.dialogRows(renderFavoritesDialog(this.dialog, width, this.dialogContext(), hits), height, width);
     if (this.dialog?.kind === "messageFork") return this.dialogRows(renderMessageForkDialog(this.dialog, width, this.dialogContext(), hits), height, width);
     if (this.dialog?.kind === "forkLinks") return this.dialogRows(renderForkLinksDialog(this.dialog, width, this.dialogContext(), hits), height, width);
+    if (this.dialog?.kind === "waiting") return this.dialogRows(renderWaitingDialog(this.dialog, width, this.dialogContext(), hits), height, width);
     if (this.dialog?.kind === "form") return this.dialogRows(renderFormDialog(this.dialog, width, this.dialogContext(), height, hits), height, width);
     if (this.dialog?.kind === "archive") return this.dialogRows(renderArchiveDialog(this.dialog, width, this.dialogContext(), hits), height, width);
     if (this.dialog?.kind === "later") return this.dialogRows(renderLaterDialog(this.dialog, width, this.dialogContext(), hits), height, width);
@@ -669,6 +674,7 @@ export class SessionsView implements Component {
       selectedMessageExpanded: selected?.id === this.messageExpandedSessionId,
       selectedPrompt: sameInteractionTarget(this.interaction.target, selected && this.actions.interactionTarget?.(selected)) ? this.interaction.state?.lastPrompt : undefined,
       selectedQueued: sameInteractionTarget(this.interaction.target, selected && this.actions.interactionTarget?.(selected)) ? this.interaction.state?.queued : undefined,
+      selectedEventAt: sameInteractionTarget(this.interaction.target, selected && this.actions.interactionTarget?.(selected)) ? this.interaction.state?.eventAt : undefined,
       selectedMessage: this.cardAnswer(selected) ?? (sameInteractionTarget(this.interaction.target, this.readTarget(selected)) ? this.interaction.state?.lastMessage : undefined),
       // A saved answer is finished text.
       selectedWriting: !this.cardAnswer(selected) && this.interaction.state?.writing,
@@ -869,6 +875,18 @@ export class SessionsView implements Component {
     return selected?.status === "running" && !!target && sameInteractionTarget(target, this.interaction.target);
   }
 
+  /** The transcript's last row while the agent works: the call in flight with its age, or what it does between calls. */
+  private conversationNow(session: RuntimeSession): LiveNow {
+    const { activity } = session;
+    if (isCompacting(activity)) return { text: `Compacting${glyphs.ellipsis}` };
+    if (this.interaction.state?.writing) return { text: `Writing${glyphs.ellipsis}` };
+    const call = activity?.current;
+    if (!call) return { text: "Waiting for the model" };
+    const age = ageLabel(Math.max(0, (this.actions.now?.() ?? Date.now()) - call.at));
+    const { tool, text } = callWords(call);
+    return { text: inGlyphs([tool !== "bash" && tool, text === SHELL_COMMAND ? "shell command" : text].filter(Boolean).join(" ")), running: true, age };
+  }
+
   private selectedInteractionSession(): RuntimeSession | undefined {
     if (this.selectedHeader || this.releaseCueSelected) return undefined;
     const selected = this.controller.selected();
@@ -989,12 +1007,11 @@ export class SessionsView implements Component {
     const actions = this.conversationActions.slice(0, actionHeight);
     const reason = !selected ? "Select a session" : answer ? undefined : !target ? selected.kind !== "subagent" ? "Restart this session to enable Conversation" : this.helper?.id !== selected.id || !this.helper.read || selected.status === "stopped" && this.helper.target ? `Loading${glyphs.ellipsis}` : selected.status === "stopped" ? "No answer was saved" : "Conversation not available" : this.interaction.error ?? (this.interaction.state?.questionUnavailableReason ? `${this.interaction.state.questionUnavailableReason} ${glyphs.pendingStep} Open in Pi` : selected.context?.attention?.kind === "question" && this.interaction.state?.questionProtocol === false ? `Direct answering unavailable ${glyphs.pendingStep} Open in Pi` : this.interaction.state?.shortcutDisabledReason);
     const transcriptHeight = Math.max(0, height - actions.length - 3);
-    const workingAt = this.conversationWorking ? (this.actions.now?.() ?? Date.now()) : undefined;
-    this.conversationReader.working = this.conversationWorking;
-    const transcript = target || answer ? this.conversationReader.render(width, transcriptHeight - (workingAt === undefined ? 0 : 1), this.theme) : [];
+    this.conversationReader.now = this.conversationWorking ? this.conversationNow(selected!) : undefined;
+    const transcript = target || answer ? this.conversationReader.render(width, transcriptHeight, this.theme) : [];
     const choice = this.conversationFocus === "content" ? this.conversationReader.choice : "none";
     const choose = choice === "none" ? "" : `${glyphs.pendingStep} ${glyphs.left}/${glyphs.right} Choose ${choice === "chosen" ? `${glyphs.pendingStep} Enter Open/close ` : ""}`;
-    const layout = renderConversationPane({ width, height, title, transcript, transcriptHeight, workingAt,
+    const layout = renderConversationPane({ width, height, title, transcript, transcriptHeight,
       status: this.statusNotice ?? reason ?? (this.conversationReader.newMessages ? `New messages ${glyphs.down} ${glyphs.pendingStep} End Latest` : `${this.conversationFocus === "fleet" ? "Fleet focused" : "Conversation focused"} ${glyphs.pendingStep} Tab Focus ${choose}${glyphs.pendingStep} PgUp/PgDn Read ${glyphs.pendingStep} c Hide`), actions, focusedAction: this.conversationFocus }, this.theme);
     this.conversationActionRows = layout.actionRows;
     return [...fleet, ...layout.lines];
@@ -1208,6 +1225,7 @@ export class SessionsView implements Component {
       recordUndo: (kind, sessionId, label, result) => this.recordUndo(kind, sessionId, label, result),
       runAction: (action, pending, onSuccess) => this.runAction(action, pending, onSuccess),
       revealSession: (sessionId) => { this.revealSession(sessionId); },
+      putInReply: (target, text) => this.putInReply(target, text),
       attachSession: (session) => this.attachSession(session),
       stop: () => this.stop(),
     };
@@ -1293,6 +1311,7 @@ export class SessionsView implements Component {
       syncPiName: true,
       sendMessage: Boolean(this.actions.sendMessage),
       stopTurn: Boolean(this.actions.stopTurn),
+      changeQueued: Boolean(this.actions.changeQueued && this.actions.readQueued),
       runConfiguredShortcut: Boolean(this.actions.runDashboardShortcut),
       answerQuestion: Boolean(this.actions.submitAnswer),
       evidence: Boolean(selectedVisible && this.selectedSessionTarget === selectedVisible.id &&
@@ -1379,7 +1398,7 @@ export class SessionsView implements Component {
   private dialogNeedsRoom(): boolean {
     if (this.lastWidth < MIN_RENDER_WIDTH) return true;
     const height = this.actions.terminalRows?.() ?? process.stdout.rows;
-    if (this.dialog?.kind === "messageFork" || this.dialog?.kind === "forkLinks") return Boolean(height && height < 10);
+    if (this.dialog?.kind === "messageFork" || this.dialog?.kind === "forkLinks" || this.dialog?.kind === "waiting") return Boolean(height && height < 10);
     return this.lastWidth <= NARROW_LAYOUT_MAX_WIDTH && Boolean(height && height < 10 && this.dialog
       && ["form", "new", "repoPicker", "sessionFavorites", "theme"].includes(this.dialog.kind));
   }
@@ -1449,7 +1468,7 @@ export class SessionsView implements Component {
 
   private dialogWheelKeys(): [string, string] | undefined {
     if (this.pendingRestart || this.dialog?.kind === "confirm" || this.dialog?.kind === "usage") return [PAGE_UP, PAGE_DOWN];
-    if (this.dialog?.kind === "theme" || this.dialog?.kind === "messageFork" || this.dialog?.kind === "forkLinks" || this.dialog?.kind === "picker" || this.dialog?.kind === "repoPicker"
+    if (this.dialog?.kind === "theme" || this.dialog?.kind === "messageFork" || this.dialog?.kind === "forkLinks" || this.dialog?.kind === "waiting" || this.dialog?.kind === "picker" || this.dialog?.kind === "repoPicker"
       || (this.dialog?.kind === "sessionFavorites" && this.dialog.mode === "picker")) return [UP, DOWN];
     return undefined;
   }
@@ -1524,6 +1543,13 @@ export class SessionsView implements Component {
         case "changes": void this.openChanges(command.targetSessionId); return;
         case "copy-path": this.copyHandoffPath(command.targetSessionId); return;
         case "stop-turn": this.writeBound(command, "Stop requested", target => this.actions.stopTurn!(target)); return;
+        case "queued-edit": case "queued-move": case "queued-delete": {
+          const target = this.interaction.target;
+          const { queued, skills } = this.interaction.state ?? {};
+          const purpose = command.action.slice("queued-".length) as "edit" | "move" | "delete";
+          if (target) this.openDialog((ctx) => openWaitingDialog(ctx, purpose, target, queued?.messages ?? [], skills ?? []));
+          return;
+        }
         case "compact": this.writeBound(command, "Compact", target => this.actions.sendMessage!(target, "/compact", "send"), "compact"); return;
         case "focus-follow": this.focusFollow(command.targetSessionId!); return;
         case "open": this.attachSelected(); return;
@@ -1972,6 +1998,16 @@ export class SessionsView implements Component {
     this.setCardPanel(target, { body: [], keyLine: "", offset: 0 }, data => this.handleReplyInput(draft!, data));
     this.replyEditor = draft;
     this.updateReplyPanel();
+  }
+
+  private putInReply(target: InteractionTarget, text: string): string | undefined {
+    if (!sameInteractionTarget(target, this.interaction.target) || this.controller.selected()?.id !== target.managedId || !this.interaction.state?.messageDelivery) return "Reply is not available now; your text stays here";
+    const kept = this.replyDrafts.get(target.managedId)?.input.value.trim();
+    this.startReply();
+    if (!this.replyEditor) return "Reply is not available now; your text stays here";
+    this.replyEditor.input = createTextInput([text.replace(/\s+/gu, " ").trim(), kept].filter(Boolean).join(" "));
+    this.updateReplyPanel();
+    return undefined;
   }
 
   /** The reply target's loaded skills, from its live interaction state. */

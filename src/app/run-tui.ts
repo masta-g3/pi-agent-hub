@@ -1,4 +1,4 @@
-import { identifySession, interactionTarget, loadSessionInteractionState, loadSessionConversation, loadSessionTool, submitSessionAnswer, runSessionShortcut, sendSessionMessage, stopSessionRun } from "./session-interaction.js";
+import { changeQueuedMessage, readQueuedMessage, identifySession, interactionTarget, loadSessionInteractionState, loadSessionConversation, loadSessionTool, submitSessionAnswer, runSessionShortcut, sendSessionMessage, stopSessionRun } from "./session-interaction.js";
 import { readHelperResult } from "./helper-result.js";
 import { execFile, spawn } from "node:child_process";
 import { statSync } from "node:fs";
@@ -683,6 +683,8 @@ export async function runTui(): Promise<void> {
     renameGroup: (from, to) => mutateRegistry(() => controller.renameGroup(from, to)),
     sendMessage: sendSessionMessage,
     stopTurn: stopSessionRun,
+    readQueued: readQueuedMessage,
+    changeQueued: changeQueuedMessage,
     afterInteractionWrite: (target) => touchSession(target.managedId),
     dashboardShortcuts,
     stallMinutes,

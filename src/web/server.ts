@@ -15,7 +15,7 @@ import { SESSION_CHANGED, type HistoricalForkInput, type HistoricalForkResult, t
 import { isObject } from "../core/atomic-json.js";
 import { FolderError, type FolderListing } from "../core/folders.js";
 import { validForkText, validToolCall, type ConversationRead, type Exchange, type Picture, type ToolDetail } from "../core/conversation.js";
-import { claimRefused, DELIVERY_UNCONFIRMED, FORK_VERSION_ERROR, forkPromptChanged, INTERACTION_BYTE_CAP, isForkUuid, validForkSelection, type ForkSelection, IMAGE_FRAME_CAP, IMAGE_REPLY_TYPE, IMAGES_UNAVAILABLE, imageDimensions, imageReplyError, validPictureRef, parseInteractionRequest, returnedText, sameInteractionTarget, type AnswerInput, type InteractionIdentity, type InteractionTarget, type MessageDelivery, type ReplyImage, type SessionInteractionState, type SessionModels, type StopResult, type TakenBack, type ThinkingLevelName } from "../core/session-interaction.js";
+import { claimRefused, heldRefused, DELIVERY_UNCONFIRMED, FORK_VERSION_ERROR, forkPromptChanged, INTERACTION_BYTE_CAP, isForkUuid, validForkSelection, type ForkSelection, IMAGE_FRAME_CAP, IMAGE_REPLY_TYPE, IMAGES_UNAVAILABLE, imageDimensions, imageReplyError, validPictureRef, parseInteractionRequest, returnedText, sameInteractionTarget, type AnswerInput, type InteractionIdentity, type InteractionTarget, type MessageDelivery, type MessageSent, type QueuedChange, type QueuedChanged, type ReplyImage, type SessionInteractionState, type SessionModels, type StopResult, type TakenBack, type ThinkingLevelName } from "../core/session-interaction.js";
 import type { SessionFavorite } from "../core/session-favorites.js";
 import { nextSkill, workflowSkillSteps } from "../core/skill-reply.js";
 import type { SessionSection } from "../core/session-bucket.js";
@@ -106,7 +106,10 @@ export interface WebServerDeps {
   loadTool?(target: InteractionTarget, branchId: string, call: string): Promise<ToolDetail>;
   submitAnswer(target: InteractionTarget, toolCallId: string, answers: AnswerInput[]): Promise<void>;
   /** With images, Pi gets the caption and every image as one message, or nothing. */
-  sendMessage(target: InteractionTarget, text: string, delivery: MessageDelivery, images?: ReplyImage[]): Promise<void>;
+  sendMessage(target: InteractionTarget, text: string, delivery: MessageDelivery, images?: ReplyImage[]): Promise<MessageSent | void>;
+  /** The whole text of a waiting message Hub still holds, and a change of one; a late one fails with why. */
+  readQueued?(target: InteractionTarget, message: string): Promise<string>;
+  changeQueued?(target: InteractionTarget, message: string, change: QueuedChange): Promise<QueuedChanged>;
   /** Abort the running agent turn. */
   stop?(target: InteractionTarget): Promise<StopResult>;
   /** Clear the messages a Stop put in Pi's editor, so the page's reply box holds them instead. */
@@ -196,8 +199,8 @@ function conversationPage(page: ConversationRead, own = false) {
     revision: page.revision,
     ...live,
     ...(page.before === undefined ? {} : { before: page.before }),
-    items: page.items.map(({ id, role, text, truncated, toolCallId, at, interim, tools, moreTools, forkToken, exchange, pictures, morePictures = 0, started }) => ({
-      id, role, text, ...(truncated ? { truncated } : {}), ...(interim ? { interim } : {}), ...(toolCallId === undefined ? {} : { toolCallId }), ...(at === undefined ? {} : { at }), ...(started === undefined ? {} : { started }), ...(own && forkToken ? { forkToken } : {}),
+    items: page.items.map(({ id, role, text, truncated, toolCallId, at, interim, tools, moreTools, forkToken, exchange, pictures, morePictures = 0, started, until }) => ({
+      id, role, text, ...(truncated ? { truncated } : {}), ...(interim ? { interim } : {}), ...(toolCallId === undefined ? {} : { toolCallId }), ...(at === undefined ? {} : { at }), ...(started === undefined ? {} : { started }), ...(until === undefined ? {} : { until }), ...(own && forkToken ? { forkToken } : {}),
       ...(exchange ? { exchange: exchangeFields(exchange) } : {}),
       ...(own && pictures ? { pictures: pictures.map(({ index, bytes, type, width, height }) => ({ index, bytes, ...(type ? { type, width, height } : {}) })) } : {}),
       ...(own ? morePictures && { morePictures } : pictures && { morePictures: pictures.length + morePictures }),
@@ -217,6 +220,9 @@ function exchangeFields({ questions, note, cancelled }: Exchange): Exchange {
     ...(note ? { note } : {}), ...(cancelled ? { cancelled } : {}),
   };
 }
+
+/** A message Hub still holds is named to its sender, who can change it. */
+const sentMessage = (sent: MessageSent | void) => sent?.message ? { message: sent.message } : {};
 
 class HttpError extends Error {
   constructor(readonly status: number, message: string) { super(message); }
@@ -488,7 +494,7 @@ export function createWebServer(deps: WebServerDeps): WebServer {
     if (!origin) throw new HttpError(403, "Host not allowed");
     const url = new URL(req.url ?? "/", origin);
     const path = url.pathname;
-    const sessionRoute = /^\/api\/sessions\/([a-zA-Z0-9_-]{1,128})(?:\/(answer|reply|read|open|conversation|site|diff|changes|next|shortcut|stop|take-back|resume|restart|fork|fork-from-message|fork-selection|fork-check|rename|group|delete|archive|backlog|restore|later|wake|model|models|picture|tool))?$/u.exec(path);
+    const sessionRoute = /^\/api\/sessions\/([a-zA-Z0-9_-]{1,128})(?:\/(answer|reply|read|open|conversation|site|diff|changes|next|shortcut|stop|take-back|resume|restart|fork|fork-from-message|fork-selection|fork-check|rename|group|delete|archive|backlog|restore|later|wake|model|models|picture|tool|queued))?$/u.exec(path);
     const [, sessionId, action] = sessionRoute ?? [];
 
     // A subagent's read-only view: a GET under its parent, and never a target of any write route.
@@ -615,6 +621,16 @@ export function createWebServer(deps: WebServerDeps): WebServer {
         res.end(bytes);
         return;
       }
+      if (action === "queued" && deps.readQueued) {
+        const target = boundTarget(findSession(sessionId!), Object.fromEntries(url.searchParams));
+        const message = url.searchParams.get("message");
+        if (!isForkUuid(message)) throw new HttpError(400, "Invalid message");
+        try { return json(res, 200, { text: await deps.readQueued(target, message) }); }
+        catch (error) {
+          const reason = error instanceof Error ? error.message : "Session interaction unavailable";
+          return json(res, heldRefused(reason) ? 409 : 503, { error: boundedText(reason, 240) ?? "", ...(heldRefused(reason) ? { gone: true } : {}) });
+        }
+      }
       if (action === "tool") {
         const target = boundTarget(findSession(sessionId!), Object.fromEntries(url.searchParams));
         return json(res, 200, await openedTool(target, toolParams(url)));
@@ -630,7 +646,7 @@ export function createWebServer(deps: WebServerDeps): WebServer {
       if (action === "reply" && contentType(req) === IMAGE_REPLY_TYPE) return imageReply(req, res, sessionId!);
       if (!/^application\/json\b/iu.test(req.headers["content-type"] ?? "")) throw new HttpError(403, "JSON body required");
       // JSON escaping can double an edit's text; its own limit is checked below.
-      body = await readBody(req, action === "fork-from-message" ? INTERACTION_BYTE_CAP : WEB_BODY_CAP);
+      body = await readBody(req, action === "fork-from-message" || action === "queued" ? INTERACTION_BYTE_CAP : WEB_BODY_CAP);
       // Images travel only as an image reply; anywhere else they are refused, never dropped.
       if (body.images !== undefined) throw new HttpError(400, `Images need ${IMAGE_REPLY_TYPE} on the reply route`);
       if (action === "fork-from-message" || action === "fork-selection" || action === "fork-check") {
@@ -872,6 +888,15 @@ export function createWebServer(deps: WebServerDeps): WebServer {
       // The words are the dashboard's; the messages stay in this answer and the page.
       return write(res, () => stop(target), { after: touch, accepted: (result: StopResult) => result.returned ? { returned: { ...result.returned, note: returnedText(result.returned) } } : {} });
     }
+    if (action === "queued" && deps.changeQueued) {
+      const changeQueued = deps.changeQueued;
+      const { message, change, text, delivery } = body;
+      const request = parseInteractionRequest({ ...target, version: 1, id: randomUUID(), kind: "change-queued", message, change, text, delivery });
+      if (request?.kind !== "change-queued") throw new HttpError(400, "Invalid change");
+      const wanted: QueuedChange = request.change === "edit" ? { change: "edit", text: request.text } : request.change === "move" ? { change: "move", delivery: request.delivery } : { change: request.change };
+      return write(res, () => changeQueued(target, request.message, wanted), { after: touch, accepted: ({ text }: QueuedChanged) => text === undefined ? {} : { text },
+        rejected: (reason) => heldRefused(reason) ? { gone: true } : {} });
+    }
     if (action === "take-back" && deps.takeBack) {
       const takeBack = deps.takeBack;
       const request = parseInteractionRequest({ ...target, version: 1, id: randomUUID(), kind: "take-back", token: body.token, claim: body.claim });
@@ -898,7 +923,7 @@ export function createWebServer(deps: WebServerDeps): WebServer {
     }
     const request = parseInteractionRequest({ ...envelope, kind: "send-message", text: body.text, delivery: body.delivery });
     if (request?.kind !== "send-message") throw new HttpError(400, "Invalid reply");
-    return write(res, () => deps.sendMessage(target, request.text, request.delivery), { after: touch });
+    return write(res, () => deps.sendMessage(target, request.text, request.delivery), { after: touch, accepted: sentMessage });
   };
 
   /**
@@ -956,7 +981,7 @@ export function createWebServer(deps: WebServerDeps): WebServer {
       catch (error) { throw new HttpError(503, error instanceof Error ? error.message : "Session interaction unavailable"); }
       // A bridge from before images never offers them; one that does still checks the model at dispatch.
       if (!state.imageInput) throw new HttpError(409, IMAGES_UNAVAILABLE);
-      return await write(res, () => deps.sendMessage(target, request.text, request.delivery, request.images), { after: () => deps.touch(session.id) });
+      return await write(res, () => deps.sendMessage(target, request.text, request.delivery, request.images), { after: () => deps.touch(session.id), accepted: sentMessage });
     } finally { imageUploads--; }
   };
 
@@ -1071,6 +1096,8 @@ export function createWebServer(deps: WebServerDeps): WebServer {
           ...(!withConversation && state.lastMessage ? { lastMessage: state.lastMessage, ...(state.writing ? { writing: true } : {}) } : {}),
           ...(!withConversation && state.lastPrompt ? { lastPrompt: state.lastPrompt } : {}),
           ...(state.queued ? { queued: state.queued } : {}),
+          ...(!withConversation && state.call ? { call: state.call } : {}),
+          ...(!withConversation && state.eventAt !== undefined ? { eventAt: state.eventAt } : {}),
           canAnswer: state.answerChannel === "rpiv-events" && state.questionProtocol && !state.questionUnavailableReason,
           ...(state.answerChannel ? {} : { answerUnavailable: "Reload Pi in this session to answer from Hub" }),
           ...(state.questionUnavailableReason ? { answerUnavailable: state.questionUnavailableReason } : {}),

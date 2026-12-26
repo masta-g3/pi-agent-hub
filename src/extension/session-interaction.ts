@@ -3,12 +3,13 @@ import { chmod, lstat, mkdir, unlink } from "node:fs/promises";
 import { createServer, type Socket } from "node:net";
 import { dirname } from "node:path";
 import type { WaitingMessage } from "./message-queue.js";
+import type { heldMessages } from "./held-messages.js";
 import { queuedLabel, QUEUED_MAX, type QueuedMessages } from "../core/prompt.js";
 import { isErrno, isObject } from "../core/atomic-json.js";
 import { effectiveDashboardShortcuts } from "../core/config.js";
 import { supportsHistoricalFork, forkPublisher, type ForkSdk, type Source } from "./historical-fork.js";
 import { conversationPicture, conversationText, conversationToken, cutText, firstTask, ITEM_BYTES, lastAssistantText, liveText, lastPrompt, questionCallArguments, readConversation, toolDetail, type ConversationRead } from "../core/conversation.js";
-import { LAST_MESSAGE_CHARS, RETURNED_BYTES_MAX, RETURNED_CHANGED, RETURNED_MOVED, RETURNED_UNKNOWN, SKILL_DESCRIPTION_CHARS, SKILL_LIST_MAX, SKILL_NAME, OPTION_PREVIEW_BYTE_CAP, INTERACTION_BYTE_CAP, INTERACTION_TIMEOUT_MS, DELIVERY_UNCONFIRMED, IMAGE_FRAME_CAP, IMAGE_FRAME_PREFIX, IMAGES_UNAVAILABLE, interactionSocketPath, probeSocket, isWriteRequest, parseInteractionRequest, parsePendingQuestions, responseCap, sameInteractionTarget, sessionModels, thinkingLevels, type ForkDelivery, type InteractionRequest, type InteractionResponse, type InteractionResult, type InteractionTarget, type PendingQuestion, type PiModelInfo, type SessionInteractionState, type SessionSkill, type ReturnedOffer, type StopResult, type ThinkingLevelName } from "../core/session-interaction.js";
+import { captionError, HELD_IDLE, LAST_MESSAGE_CHARS, RETURNED_BYTES_MAX, RETURNED_CHANGED, RETURNED_MOVED, RETURNED_UNKNOWN, SKILL_DESCRIPTION_CHARS, SKILL_LIST_MAX, SKILL_NAME, OPTION_PREVIEW_BYTE_CAP, INTERACTION_BYTE_CAP, INTERACTION_TIMEOUT_MS, DELIVERY_UNCONFIRMED, IMAGE_FRAME_CAP, IMAGE_FRAME_PREFIX, IMAGES_UNAVAILABLE, interactionSocketPath, probeSocket, isWriteRequest, parseInteractionRequest, parsePendingQuestions, responseCap, sameInteractionTarget, sessionModels, thinkingLevels, type ForkDelivery, type InteractionRequest, type InteractionResponse, type InteractionResult, type InteractionTarget, type MessageDelivery, type ReplyImage, type PendingQuestion, type PiModelInfo, type SessionInteractionState, type SessionSkill, type ReturnedOffer, type StopResult, type ThinkingLevelName } from "../core/session-interaction.js";
 
 function boundedPreview(source: string, bytes: number): string | undefined {
   if (bytes < 2) return;
@@ -35,6 +36,12 @@ export interface InteractionAdapter {
   toolMs?(toolCallId: string): number | undefined;
   /** Messages waiting in Pi's queue, in the order Pi takes them; a parent's bridge only. */
   queued?(): readonly WaitingMessage[];
+  /** Messages sent from Hub that Pi has not taken yet; a parent's bridge only. */
+  held?: Pick<ReturnType<typeof heldMessages>, "add" | "get" | "why" | "edit" | "remove" | "restore" | "move">;
+  /** When something last happened, also while text is written; a parent's bridge only. */
+  eventAt?(): number | undefined;
+  /** The running tool call's whole text, bounded, and its start as the heartbeat gives it; a parent's bridge only. */
+  runningCall?(): { at: number; text: string } | undefined;
   forkVersion?: string;
   forkManager?: Source;
   forkSdk?: ForkSdk;
@@ -79,14 +86,19 @@ function loadedSkills(commands: ReturnType<InteractionAdapter["getCommands"]>): 
   }
   return skills;
 }
+/** The text runs a loaded skill, which Pi expands also when it queues it. */
+export function queuedSkill(text: string, commands: ReturnType<InteractionAdapter["getCommands"]>): boolean {
+  const name = /^\/skill:([^\s]+)(?:\s|$)/.exec(text)?.[1];
+  return Boolean(name) && loadedSkills(commands).some((skill) => skill.name === name);
+}
 /** Whole lines that fit in `bytes`, at most `QUEUED_MAX`, and how many more wait. */
 function queuedMessages(waiting: readonly WaitingMessage[], bytes: number): QueuedMessages | undefined {
   if (bytes < 0) return undefined;
   const messages: QueuedMessages["messages"] = [];
-  for (const { text, delivery, images } of waiting) {
+  for (const { text, delivery, images, id } of waiting) {
     const label = queuedLabel(conversationText(text));
     if (!label) continue;
-    const message = { text: label, delivery, ...(images ? { images } : {}) };
+    const message = { text: label, delivery, ...(images ? { images } : {}), ...(id ? { id } : {}) };
     bytes -= Buffer.byteLength(JSON.stringify(message)) + 1;
     if (bytes < 0 || messages.length === QUEUED_MAX) break;
     messages.push(message);
@@ -214,10 +226,11 @@ export async function startSessionInteraction(adapter: InteractionAdapter) {
     const { token, text, images } = returned;
     return { token, ...(text === undefined ? {} : { movable: true as const }), ...(images ? { images } : {}) };
   }
-  function queuedSkill(text: string): boolean {
-    const name = /^\/skill:([^\s]+)(?:\s|$)/.exec(text)?.[1];
-    return Boolean(name) && loadedSkills(adapter.getCommands()).some((skill) => skill.name === name);
-  }
+  /** A caption as Pi's editor would show it. */
+  const noteImages = (text: string, count: number) => { busyImages = [...busyImages, { text: text.replace(/\r\n?/gu, "\n").replace(/\t/gu, "    "), count }].slice(-IMAGE_CAPTIONS_KEPT); };
+  /** The agent works and Hub can still hold the message: its id. */
+  const hold = (text: string, delivery: MessageDelivery, images: readonly ReplyImage[]) =>
+    adapter.isIdle() ? undefined : adapter.held?.add({ text, delivery: delivery === "followUp" ? "followUp" : "steer", images });
   async function handle(request: InteractionRequest): Promise<InteractionResult> {
     const generation = branchId;
     const checkRequest = () => { check(); if (generation !== branchId) throw new Error("Conversation branch changed"); };
@@ -287,7 +300,7 @@ export async function startSessionInteraction(adapter: InteractionAdapter) {
     }
     if (request.kind === "state") {
       const pending = structuredClone(pendingQuestions());
-      const state: SessionInteractionState = { answerChannel: "rpiv-events", questionProtocol, pending, questionUnavailableReason: unavailableReason(), shortcutDisabledReason: disabled(pending), messageDelivery: adapter.isIdle() ? "idle" : "busy", ...(imageInput() ? { imageInput: true as const } : {}), ...(returnedOffer() ? { returned: returnedOffer() } : {}) };
+      const state: SessionInteractionState = { answerChannel: "rpiv-events", questionProtocol, pending, questionUnavailableReason: unavailableReason(), shortcutDisabledReason: disabled(pending), messageDelivery: adapter.isIdle() ? "idle" : "busy", ...(imageInput() ? { imageInput: true as const } : {}), ...(!adapter.readOnly && adapter.eventAt?.() !== undefined ? { eventAt: adapter.eventAt!() } : {}), ...(returnedOffer() ? { returned: returnedOffer() } : {}) };
       // Include the full response envelope, including the caller's ID, in the preview budget.
       let budget = INTERACTION_BYTE_CAP - Buffer.byteLength(JSON.stringify({ version: 1, id: request.id, ...target, ok: true, result: state })) - 1;
       const branch = adapter.getBranch();
@@ -327,6 +340,9 @@ export async function startSessionInteraction(adapter: InteractionAdapter) {
       if (prompt !== undefined && promptBytes <= budget) { state.lastPrompt = prompt; budget -= promptBytes; }
       const queued = adapter.readOnly || !adapter.queued ? undefined : queuedMessages(adapter.queued(), budget - QUEUED_FIELD_BYTES);
       if (queued) { state.queued = queued; budget -= Buffer.byteLength(JSON.stringify(queued)) + 10; }
+      const call = adapter.readOnly ? undefined : adapter.runningCall?.();
+      const callBytes = call ? Buffer.byteLength(JSON.stringify(call)) + 8 : 0;
+      if (call && callBytes <= budget) { state.call = call; budget -= callBytes; }
       const task = adapter.readOnly ? firstTask(branch) : undefined;
       const taskBytes = task === undefined ? 0 : Buffer.byteLength(JSON.stringify(task)) + 8;
       if (task !== undefined && taskBytes <= budget) { state.task = task; budget -= taskBytes; }
@@ -361,6 +377,30 @@ export async function startSessionInteraction(adapter: InteractionAdapter) {
       adapter.abort();
       return stopResult(draft, adapter.getEditorText());
     }
+    if (request.kind === "read-queued") {
+      const message = adapter.held?.get(request.message);
+      if (!message) throw new Error(adapter.held?.why(request.message) ?? "Not available in this session");
+      return { text: message.text };
+    }
+    if (request.kind === "change-queued") {
+      const { held } = adapter;
+      if (!held) throw new Error("Not available in this session");
+      const { message: id } = request;
+      const message = held.get(id);
+      if (request.change === "restore") {
+        // Sent to an idle agent it would start a run.
+        if (adapter.isIdle() || adapter.compacting()) throw new Error(HELD_IDLE);
+        if (!held.restore(id)) throw new Error(held.why(id));
+        return { accepted: true };
+      }
+      if (!message) throw new Error(held.why(id));
+      const caption = request.change === "edit" && message.images.length ? captionError(request.text) : undefined;
+      if (caption) throw new Error(caption);
+      if (request.change === "edit") { held.edit(id, request.text); if (message.images.length) noteImages(request.text, message.images.length); }
+      else if (request.change === "move") held.move(id, request.delivery);
+      else { held.remove(id); return { accepted: true, text: message.text }; }
+      return { accepted: true };
+    }
     if (request.kind === "take-back") {
       const given = taken.get(request.token);
       if (given && given.claim !== request.claim) throw new Error(RETURNED_MOVED);
@@ -380,7 +420,9 @@ export async function startSessionInteraction(adapter: InteractionAdapter) {
       // The model is read at dispatch: one switched since the page loaded may not take images.
       if (!imageInput()) throw new Error(IMAGES_UNAVAILABLE);
       checkRequest();
-      if (!adapter.isIdle()) busyImages = [...busyImages, { text: request.text.replace(/\r\n?/gu, "\n").replace(/\t/gu, "    "), count: request.images.length }].slice(-IMAGE_CAPTIONS_KEPT);
+      if (!adapter.isIdle()) noteImages(request.text, request.images.length);
+      const message = hold(request.text, request.delivery, request.images);
+      if (message) return { accepted: true, message };
       // Every block in one message, the caption literal: never a command, skill or template.
       adapter.sendUserMessage([{ type: "text", text: request.text }, ...request.images.map(({ mimeType, data }) => ({ type: "image" as const, data, mimeType }))], {
         deliverAs: request.delivery === "followUp" ? "followUp" : "steer", expandPromptTemplates: false,
@@ -408,11 +450,13 @@ export async function startSessionInteraction(adapter: InteractionAdapter) {
       }
       if (request.delivery === "send" && !adapter.isIdle()) throw new Error("Pi started working; choose Steer now or Queue for later");
       checkRequest();
+      const message = hold(request.text, request.delivery, []);
+      if (message) return { accepted: true, message };
       adapter.sendUserMessage(request.text, {
         deliverAs: request.delivery === "followUp" ? "followUp" : "steer",
         // Busy messages are text, so slash commands cannot bypass the chosen queue. A loaded skill no extension
         // command shadows (checked now, not when the draft began) only becomes the skill's text in that queue.
-        expandPromptTemplates: request.delivery === "send" || queuedSkill(request.text),
+        expandPromptTemplates: request.delivery === "send" || queuedSkill(request.text, adapter.getCommands()),
       });
       return { accepted: true };
     }

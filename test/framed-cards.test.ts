@@ -57,12 +57,12 @@ test("every selected parent is a striped roster module with its card beside or b
     const module = moduleRows(layout);
     assert.ok(module.length >= 2 && module.every((row) => row.startsWith(STRIPE)), `${width}:\n${module.join("\n")}`);
     assert.match(module[0]!, /⚑ Review these results/);
-    assert.match(module[1]!, /Selected request · cards/);
+    assert.match(module[1]!, /cards · Selected request/);
     const pane = paneRows(layout);
     assert.equal(Boolean(pane), width >= 100, `${width}: side pane`);
     if (pane) {
       // The pane reads off the base background: no stripe, identity on its first row, keys on its last.
-      assert.match(pane[0]!, /^ +⚑ Selected request {2}cards$/, `${width}:\n${pane.join("\n")}`);
+      assert.match(pane[0]!, /^ +⚑ cards · Selected request$/, `${width}:\n${pane.join("\n")}`);
       assert.ok(!pane.some((row) => row.includes(STRIPE)), pane.join("\n"));
       assert.match(pane.at(-1)!, /Open in Pi/, `${width}:\n${pane.join("\n")}`);
       assert.ok(layout.cardCommandHits.length > 0 && layout.cardCommandHits.every((hit) => hit.x > layout.listWidth + 1));
@@ -71,7 +71,7 @@ test("every selected parent is a striped roster module with its card beside or b
       assert.doesNotMatch(pane[0]!, /PL|EX|◉/);
       assert.ok(pane.some((row) => /WHERE {4}PL✓ EX◉/.test(row)), pane.join("\n"));
     } else {
-      const top = rows.findIndex(row => row.startsWith(`${STRIPE} ⚑ Selected request`));
+      const top = rows.findIndex(row => row.startsWith(`${STRIPE} ⚑ cards · Selected request`));
       assert.ok(top >= dockStart(layout), rows.join("\n"));
       const card = cardRows(layout);
       assert.ok(card.includes(top));
@@ -89,7 +89,7 @@ test("every selected parent is a striped roster module with its card beside or b
   }
   const plain = { ...session, title: "Plain working card", status: "running" as const, context: undefined };
   const plainLayout = render(120, { sessions: [plain] });
-  assert.match(moduleRows(plainLayout)[0]!, /^▌ +[●\u2800-\u28ff] Plain working card/u);
+  assert.match(moduleRows(plainLayout)[0]!, /^▌ +[●\u2800-\u28ff] cards · Plain working card/u);
   for (const extra of [{ grouping: "stage" as const }, { pinSlots: ["s"] }]) assert.equal(cardRows(render(120, extra)).length <= 1, true);
   const moved = render(120, { selectedId: "other", sessions: [session, { ...session, id: "other", title: "Other", context: undefined }] });
   assert.match(paneRows(moved)![0]!, /Other/);
@@ -259,16 +259,14 @@ test("a workflow subagent's request shows once on its card, above its keys, and 
   assert.equal(parentTitle(render(160, { sessions, selectedId: parent.id, expandedProjectParentIds: new Set([parent.id]) })), parentTitle(before));
 });
 
-test("a crowded title moves the group once and its module still names its steps", () => {
+test("a crowded card keeps its project whole, once, and its module still names its steps", () => {
   const selected = { ...session, title: "A complete readable title before its long group", group: "A complete long group", worktreePath: "/tmp/tree", worktreeBranch: "feature" };
   // A card below another one in its section names its own steps.
   const above = { ...session, id: "above", title: "Above", context: { ...session.context!, updatedAt: 5, attention: { kind: "ready" as const, text: "Newer", requestId: "newer" } }, lastActivityAt: 5 };
   const crowded = render(70, { sessions: [above, selected] });
   const rows = crowded.lines.map(stripAnsi);
   const top = rows.findIndex((row, index) => index >= dockStart(crowded) && row.includes("A complete readable title"));
-  assert.doesNotMatch(rows[top]!, /A complete long group/);
-  assert.match(rows[top]!, /A complete readable title before its long group ⎇/);
-  assert.match(rows[top + 1]!, /A complete long group/);
+  assert.match(rows[top]!, /A complete long group · A complete readable title before its lo… ⎇/);
   assert.ok(rows.some((row, index) => index > top && /WHERE {4}Execute/.test(row)), rows.join("\n"));
   assert.equal(rows.slice(top).filter(row => row.includes("A complete long group")).length, 1);
 });

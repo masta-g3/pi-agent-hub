@@ -3,14 +3,14 @@ import { glyphs, icons, meterCell } from "./glyphs.js";
 import { quotaSegment, usageCost, usageTokens } from "./usage-view.js";
 import { hyperlink, sliceByColumn, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { plainTerminalText } from "../core/terminal-text.js";
-import { isCompacting, outcomeHeadline, rowLead } from "../core/row-lead.js";
-import { QUEUED_WORDS, queuedLines, queuedRest, repeatsText } from "../core/prompt.js";
+import { evidenceAction, isCompacting, lastEventAt, outcomeHeadline, rowLead, sameName, waitedFor, waitingWord, type HelperWait } from "../core/row-lead.js";
+import { QUEUED_WHEN, queuedLines, queuedRest, repeatsText } from "../core/prompt.js";
 import { activityLabel, fitRun, fitStepper, runParts, workflowStepper, type StepperPart } from "../core/stepper.js";
 import { gaugeOrder, inStepLabel, type RunTicketView, type RunView } from "../core/run-view.js";
 import { RUN_STEP_MAX } from "../core/heartbeat.js";
 import type { SessionAction, WorkflowLens, WorkflowLensRun, WorkflowLensState, WorkflowModeDisplay, WorkflowRuntimeSnapshot } from "../core/types.js";
 import { alwaysExpanded, COCKPIT_ROW_LABELS, type CockpitTier, type RenderModel, type RenderSession, type RenderWorkspace } from "./render-model.js";
-import { ageLabel } from "./age.js";
+import { ageLabel, agoLabel } from "./age.js";
 import { inGlyphs, renderMarkdown } from "./conversation.js";
 import { hunkLabel } from "../core/transcript.js";
 import { formatKey } from "./dashboard-shortcuts.js";
@@ -397,7 +397,7 @@ function selectedCard(model: RenderModel, width: number, styles: LayoutStyles, r
   if (columns && (child || panel || workspace?.evidenceVisible || width < TWO_COLUMN_MIN_WIDTH)) return selectedCard(model, Math.min(width, CARD_MAX_WIDTH), styles, rows);
   // Text on the selection plate reads at muted or stronger.
   const plated = { ...styles, dim: styles.muted };
-  const head = child ? undefined : selectedCardIdentity(session, width, model.width, plated, model.fleetGrouping === "repo");
+  const head = child ? undefined : selectedCardIdentity(session, width, model.width, plated, model.fleetGrouping === "repo", model.now);
   // Fields and keys start under the title text, after the stripe and the state glyph.
   const indent = " ".repeat(head?.indent ?? 2);
   const inner = Math.max(1, width - indent.length);
@@ -961,7 +961,7 @@ function selectionTone(session: RenderSession, styles: LayoutStyles): (text: str
     : styles.accent;
 }
 
-function selectedCardIdentity(session: RenderSession, width: number, terminalWidth: number, styles: LayoutStyles, repoMode: boolean) {
+function selectedCardIdentity(session: RenderSession, width: number, terminalWidth: number, styles: LayoutStyles, repoMode: boolean, now: number) {
   const roomy = terminalWidth >= 40;
   const tone = selectionTone(session, styles);
   const contentWidth = Math.max(1, width - 2);
@@ -970,7 +970,6 @@ function selectedCardIdentity(session: RenderSession, width: number, terminalWid
   // Running subagents and extra repositories ride the title like on roster rows; tiny panes keep them on the metadata line.
   const counts = roomy ? cardMarkers(session, styles, true) : "";
   const marker = `${stripAnsi(titleMarkers(session, styles))}${stripAnsi(counts)}${session.unopened ? " new" : ""}`;
-  const group = styles.muted(groupText(session.group));
   const state = session.attention ? attentionGlyph(session.attention.kind, styles) : styles.status(session.displayStatus, session.symbol);
   const disclosure = session.boardExpanded === undefined ? "" : `${session.boardExpanded ? glyphs.expanded : glyphs.collapsed} `;
   const prefix = `${disclosure}${state} `;
@@ -978,20 +977,21 @@ function selectedCardIdentity(session: RenderSession, width: number, terminalWid
   const ageText = rowAge(session) ?? "";
   const outcome = session.attention && outcomeHeadline(session.attention) !== session.attention.text ? session.attention : undefined;
   const headline = outcome ? plainAttentionText(outcomeHeadline(outcome)) : session.title;
-  const age = ageText && contentWidth - displayWidth(prefix + marker) - displayWidth(ageText) - 2 >= Math.min(12, displayWidth(headline)) ? styles.muted(ageText) : "";
+  const age = ageText && contentWidth - displayWidth(prefix + marker) - displayWidth(ageText) - 2 >= Math.min(IDENTITY_WHOLE, (outcome ? 0 : projectCells(session, repoMode)) + Math.min(12, displayWidth(headline))) ? styles.muted(ageText) : "";
   const titleRoom = contentWidth - displayWidth(prefix + marker) - (age ? displayWidth(age) + 2 : 0);
-  const groupOnTop = !outcome && roomy && displayWidth(session.title + group) + 2 <= titleRoom;
-  // When no repo name shares its line, the branch would sit alone there; it follows the group instead,
+  const project = outcome ? "" : projectLead(session, titleRoom, styles, repoMode);
+  // When no repo name shares its line, the branch would sit alone there; it follows the title instead,
   // without repeating the worktree marker the title already carries.
   const branchName = session.worktreeBranch ?? session.worktreeLifecycle?.repositories?.find(item => item.role === "primary" && item.state !== "cleaned")?.branch;
   const word = worktreeWord(session);
   const branch = branchName ? styles.muted(` ${glyphs.pendingStep} ${word ? `${word} ${glyphs.pendingStep} ` : ""}${branchName}`) : "";
-  const branchOnTop = groupOnTop && branch !== "" && !repoNameSignal(session, styles, repoMode)
-    && displayWidth(session.title + group + branch) + 2 <= titleRoom;
-  const title = `${prefix}${styles.strong(truncate(headline, Math.max(1, titleRoom - (groupOnTop ? displayWidth(group) + 2 : 0))))}${titleMarkers(session, styles)}${counts}${styles.muted(session.unopened ? " new" : "")}${groupOnTop ? `  ${group}` : ""}${branchOnTop ? branch : ""}`;
+  const branchOnTop = !outcome && roomy && branch !== "" && !repoNameSignal(session, styles, repoMode)
+    && displayWidth(project + session.title + branch) <= titleRoom;
+  const fitted = truncate(headline, Math.max(1, titleRoom - displayWidth(project)));
+  const title = `${prefix}${project}${outcome ? styles.strong(fitted) : styles.text(fitted)}${titleMarkers(session, styles)}${counts}${styles.muted(session.unopened ? " new" : "")}${branchOnTop ? branch : ""}`;
   const top = `${selectionMarker(tone(glyphs.selected))} ${age ? twoColumn(title, age, contentWidth) : title}`;
   // A request leads with its outcome. Its original session identity moves to the quieter metadata line.
-  const metadata = inboxMetadataLine(session, Math.max(1, width - indent), terminalWidth, styles, repoMode, !groupOnTop, !branchOnTop, !roomy, Boolean(outcome));
+  const metadata = inboxMetadataLine(session, Math.max(1, width - indent), terminalWidth, styles, repoMode, now, !branchOnTop, !roomy, Boolean(outcome));
   return { top, tone, indent, metadata: stripAnsi(metadata).trim() ? metadata : undefined };
 }
 
@@ -1049,7 +1049,7 @@ function renderSessionList(model: RenderModel, width: number, styles: LayoutStyl
     // Detail lines start under the state glyph.
     const detailIndent = gutterColumn ? 5 : 4;
     const plated = rowStyles !== styles;
-    const rosterOptions = { cue: rung === "full", receipt: !model.pinMode };
+    const rosterOptions = { cue: rung === "full", receipt: !model.pinMode, repoMode: model.fleetGrouping === "repo" };
     const details = module && !oneLine
       ? memoRow(styles, session, ["roster", width - detailIndent, plated, rosterOptions], () => rosterLines(session, Math.max(1, width - detailIndent), rowStyles, rosterOptions))
       // A board card: its ticket, receipt and run or stepper recap.
@@ -1404,7 +1404,7 @@ function boardCardLines(session: RenderSession, width: number, styles: LayoutSty
   // The board keeps the overall count as its square bar; a producer without nodes still names its activity.
   const progress = session.run ? "" : boardProgressBar(session, styles);
   const room = Math.max(0, width - (progress ? displayWidth(progress) + 3 : 0));
-  const recap = (session.run ? boardRunRecap(session, room, styles) : stepperLine(session, room, styles, "full", false)) || styles.accent(truncate(activityLabel(session.workflow?.activity), room));
+  const recap = (isCompacting(session.activity) && session.displayStatus === "running" ? styles.text(`Compacting${glyphs.ellipsis}`) : session.waiting && !session.run ? truncate(waitText(session.waiting, styles), room) : session.run ? boardRunRecap(session, room, styles) : stepperLine(session, room, styles, "full", false)) || styles.accent(truncate(activityLabel(session.workflow?.activity), room));
   const line = recap && progress ? `${recap}${styles.border(` ${glyphs.pendingStep} `)}${progress}` : recap || truncate(progress, width);
   if (line) lines.push({ line, priority: 0 });
   return lines;
@@ -1414,11 +1414,6 @@ function boardCardLines(session: RenderSession, width: number, styles: LayoutSty
 function repoNameSignal(session: RenderSession, styles: LayoutStyles, repoMode: boolean): string {
   if (repoMode || sameName(session.repoLabel, session.group)) return "";
   return styles.muted(session.repoLabel);
-}
-
-function sameName(left: string, right: string): boolean {
-  const key = (value: string) => value.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
-  return key(left) === key(right);
 }
 
 /** The lens's overall count as the board's eight-cell square bar. */
@@ -1686,7 +1681,7 @@ function workspaceFooter(workspace: RenderWorkspace): string {
 /** Static glyph: a second spinner here makes the main-screen diff repaint every row between it and the selected row. */
 function titleStatusRow(session: RenderSession, width: number, styles: LayoutStyles): string {
   const symbol = session.displayStatus === "running" ? glyphs.running : session.symbol;
-  const status = styles.status(session.displayStatus, `${symbol} ${session.displayStatus}`);
+  const status = styles.status(session.displayStatus, `${symbol} ${session.waiting ? waitingWord(session.waiting).toLowerCase() : session.displayStatus}`);
   const statusWidth = displayWidth(status);
   if (statusWidth >= width) return truncate(status, width);
   const title = truncate(styles.accent(session.title), Math.max(0, width - statusWidth - 2));
@@ -1731,17 +1726,16 @@ function fleetWorkflowCell(session: RenderSession, styles: LayoutStyles, grid: W
 }
 
 /** The selected module's identity line: group, repo and branch, then counts the title row had no room for. */
-function inboxMetadataLine(session: RenderSession, width: number, terminalWidth: number, styles: LayoutStyles, repoMode: boolean, includeGroup = true, includeBranch = true, includeCounts = true, includeTitle = false): string {
+function inboxMetadataLine(session: RenderSession, width: number, terminalWidth: number, styles: LayoutStyles, repoMode: boolean, now: number, includeBranch = true, includeCounts = true, includeIdentity = false): string {
   const hidden = session.hiddenChildRequestCount ? ` ?${session.hiddenChildRequestCount}` : "";
   const budget = Math.max(0, width - displayWidth(hidden));
   const branchName = session.worktreeBranch ?? session.worktreeLifecycle?.repositories?.find(item => item.role === "primary" && item.state !== "cleaned")?.branch;
-  const groupLimit = Math.min(24 + groupText("").length, budget);
-  const group = includeGroup ? styles.muted(truncate(groupText(session.group), groupLimit)) : "";
   const repo = terminalWidth >= 40 ? repoNameSignal(session, styles, repoMode) : "";
   const branch = includeBranch && terminalWidth >= 40 && branchName ? worktreeBranchLabel(session, branchName, styles) : "";
-  let left = includeTitle ? styles.muted(truncate(`${session.title} ${glyphs.pendingStep} ${stripAnsi(group)}`, budget)) : group;
+  let left = includeIdentity ? sessionIdentity(session, budget, styles, repoMode) : "";
   // Context use comes last and only when no earlier part was dropped or cut.
-  let dropped = includeGroup && displayWidth(groupText(session.group)) > groupLimit;
+  // A tiny pane leaves the row to the fields.
+  let dropped = terminalWidth < 40;
   for (const part of [repo, branch]) {
     if (!part) continue;
     if (displayWidth(left) + displayWidth(part) + 1 <= budget) left += ` ${part}`;
@@ -1767,6 +1761,10 @@ function inboxMetadataLine(session: RenderSession, width: number, terminalWidth:
   const context = session.contextPercent !== undefined ? ` ${glyphs.pendingStep} ctx ${session.contextPercent}%`
     : session.afterCompaction ? ` ${glyphs.pendingStep} ctx after compaction` : "";
   if (context && !dropped && displayWidth(left) + displayWidth(context) <= width) left += ((session.contextPercent ?? 0) >= CONTEXT_HIGH_PERCENT ? styles.warning : styles.muted)(context);
+  // How long the agent has been silent: a fact in the room left, never a warning.
+  const eventAt = session.displayStatus === "running" ? lastEventAt(session.activity, session.eventAt) : undefined;
+  const activity = eventAt === undefined ? "" : ` ${glyphs.pendingStep} last activity ${agoLabel(Math.max(0, now - eventAt))}`;
+  if (activity && !dropped && displayWidth(left) + displayWidth(activity) <= width) left += styles.muted(activity);
   // Parts join with a leading separator; drop it when no identity precedes them.
   return trimLeadingSeparator(left);
 }
@@ -1949,10 +1947,17 @@ function rowRightAdornment(session: RenderSession, styles: LayoutStyles, board: 
   return [join([hidden, backlog]), hidden, backlog].find(fits) ?? "";
 }
 
+/** The most cells a row's identity asks for before a request or the mode, and before the age. */
+const IDENTITY_MIN = 16;
+const IDENTITY_TIGHT = 12;
+const IDENTITY_WHOLE = 40;
 /** The title keeps the mode, not the workflow position. The model fills only spare room. */
-function fleetOneLineTail(session: RenderSession, width: number, styles: LayoutStyles, runLine = false): string {
-  const minimumTitle = Math.min(12, displayWidth(session.title));
-  const fits = (tail: string) => Boolean(tail) && width - displayWidth(tail) - 1 >= minimumTitle;
+function fleetOneLineTail(session: RenderSession, width: number, styles: LayoutStyles, repoMode: boolean, runLine = false): string {
+  const projectWidth = projectCells(session, repoMode);
+  // The whole project and a readable title come before the age; a request or the mode asks for less, so a long project
+  // never hides it.
+  const identity = projectWidth + Math.min(TITLE_MIN, displayWidth(session.title));
+  const fits = (tail: string, room: number) => Boolean(tail) && width - displayWidth(tail) - 1 >= Math.min(identity, room);
   const hidden = session.hiddenChildRequestCount ? styles.warning(`?${session.hiddenChildRequestCount}`) : "";
   const age = rowAge(session) ? styles.muted(rowAge(session)!.padStart(3)) : "";
   const mode = activeWorkflowMode(session);
@@ -1960,10 +1965,12 @@ function fleetOneLineTail(session: RenderSession, width: number, styles: LayoutS
     ? runException(session.run, styles, 14, false) : mode ? styles.accent(mode.short) : "";
   const model = rowModel(session, styles);
   const withModel = [hidden, model, signal, age].filter(Boolean).join("  ");
-  // The whole title and group must still fit beside the model.
-  const modelFits = Boolean(model) && width - displayWidth(withModel) - 1 >= displayWidth(session.title) + 3 + displayWidth(groupText(session.group)) + (session.unopened ? NEW_BADGE.length : 0);
+  // The whole project and title must still fit beside the model.
+  const modelFits = Boolean(model) && width - displayWidth(withModel) - 1 >= projectWidth + displayWidth(session.title) + (session.unopened ? NEW_BADGE.length : 0);
   return [...(modelFits ? [[hidden, model, signal, age]] : []),
-    [hidden, signal, age], [hidden, signal], [hidden, age], [hidden], [signal], [age]].map((parts) => parts.filter(Boolean).join("  ")).find(fits) ?? "";
+    [hidden, signal, age], [hidden, signal], [hidden, age], [hidden], [signal], [age]]
+    // A hidden request alone asks for the least: it says which row owns it.
+    .find((parts) => fits(parts.filter(Boolean).join("  "), age && parts.includes(age) ? IDENTITY_WHOLE : hidden && parts.length === 1 && parts[0] === hidden ? IDENTITY_TIGHT : IDENTITY_MIN))?.filter(Boolean).join("  ") ?? "";
 }
 
 function archivedMeaning(session: RenderSession, styles: LayoutStyles): string {
@@ -2006,7 +2013,7 @@ function renderStatusEvidenceField(field: StatusEvidenceField, width: number, st
       ? field.value.replace(/^heartbeat /, "")
       : field.label === "workflow"
         ? field.value.replace(/^producer /, "")
-        : field.value;
+        : field.label === "hub" ? styles.muted(field.value) : field.value;
   return workField(label, value, width, styles, `${marker} `);
 }
 
@@ -2133,12 +2140,36 @@ function cardMarkers(session: RenderSession, styles: LayoutStyles, card = false)
   return `${running}${failed ? ` ${failed}` : ""}${repos}`;
 }
 
-/** The group; Repo grouping also names the tier. The selected session's card names the task. */
-function cardIdentity(session: RenderSession, styles: LayoutStyles, options: Pick<SessionRowOptions, "repoMode" | "terminalWidth">, room: number): string {
-  const text = styles.muted(groupText(session.group));
-  // Repo grouping names the tier whole or not at all: a cut label reads as noise.
-  const tier = options.repoMode && options.terminalWidth >= 100 ? ` ${cockpitTone(session.cockpitTier, styles)(COCKPIT_ROW_LABELS[session.cockpitTier])}` : "";
-  return tier && displayWidth(text) + displayWidth(tier) <= room ? `${text}${tier}` : truncate(text, room);
+/** What of a title still reads: the project shows whole until the title is cut to this. */
+const TITLE_MIN = 10;
+/** The fewest cells of a cut project. */
+const PROJECT_MIN = 8;
+const PROJECT_GAP = ` ${glyphs.pendingStep} `;
+
+/** The project a row or card starts with; empty under a repo heading that already says it. */
+function projectOf(session: RenderSession, repoMode: boolean): string {
+  return repoMode && sameName(session.repoLabel, session.group) ? "" : session.group;
+}
+
+/** The cells the whole project and its separator take. */
+function projectCells(session: RenderSession, repoMode: boolean): number {
+  const project = projectOf(session, repoMode);
+  return project ? displayWidth(project) + displayWidth(PROJECT_GAP) : 0;
+}
+
+/** The project in bold and its separator, before the title: whole while the title keeps `TITLE_MIN` cells beside it. */
+function projectLead(session: RenderSession, width: number, styles: LayoutStyles, repoMode: boolean): string {
+  const project = projectOf(session, repoMode);
+  if (!project) return "";
+  const gap = displayWidth(PROJECT_GAP);
+  const room = Math.max(PROJECT_MIN, width - gap - Math.min(TITLE_MIN, displayWidth(session.title)));
+  return `${styles.strong(truncate(project, room))}${styles.muted(PROJECT_GAP)}`;
+}
+
+/** The project, then the title, on one line, as every row and card names a session. */
+function sessionIdentity(session: RenderSession, width: number, styles: LayoutStyles, repoMode: boolean): string {
+  const project = projectLead(session, width, styles, repoMode);
+  return `${project}${styles.text(truncate(session.title, Math.max(1, width - displayWidth(project))))}`;
 }
 
 /** Field labels take seven cells (a step name such as EXECUTE) and two spaces, so every module's values start in one column. */
@@ -2201,7 +2232,7 @@ function stepperLine(session: RenderSession, width: number, styles: LayoutStyles
   const run = lensRun(session);
   if (!stepper && !run) return "";
   // A producer's label is cut to the label column, so it cannot push the nodes off the line.
-  const label = run && form === "compact" ? "ORCH" : truncate(plainAttentionText((stepper ?? run)!.label), FIELD_LABEL_WIDTH);
+  const label = (run || session.orchestrator) && form === "compact" ? "ORCH" : truncate(plainAttentionText((stepper ?? run)!.label), FIELD_LABEL_WIDTH);
   const inline = run && !labelled ? `${styles.accent(label)} ` : "";
   const room = Math.max(1, width - (labelled ? FIELD_INDENT.length : displayWidth(inline)));
   const parts = stepper ? fitStepper(stepper.stages.map((stage) => ({ ...stage, label: plainAttentionText(stage.label) })), stepper.pass, room, form, glyphs) : fitRun(run!, room, glyphs);
@@ -2356,7 +2387,7 @@ function actionText(action: SessionAction, width: number, styles: LayoutStyles, 
 function actionRow(action: SessionAction, now: number, width: number, styles: LayoutStyles, tone: (text: string) => string): string {
   return `${styles.dim(pad(ageLabel(Math.max(0, now - action.at)), ACTION_AGE_WIDTH))} ${actionText(action, width - ACTION_AGE_WIDTH - 1, styles, tone)}`;
 }
-const ACTION_TOOL_WIDTH = 7;
+const ACTION_TOOL_WIDTH = 8;
 const ACTION_AGE_WIDTH = 3;
 const PROSE_MEASURE = 76;
 const SAID_LINES_REPLYING = 4;
@@ -2492,33 +2523,39 @@ function rosterProgress(session: RenderSession, styles: LayoutStyles, width: num
 }
 
 /** The identity and explicit action cue below a default-fleet outcome headline. */
-function outcomeRosterLines(session: RenderSession, width: number, styles: LayoutStyles): FieldLine[] {
-  const identity = truncate(`${session.title} ${glyphs.pendingStep} ${groupText(session.group)}`, width);
+function outcomeRosterLines(session: RenderSession, width: number, styles: LayoutStyles, repoMode: boolean): FieldLine[] {
   const evidence = session.evidence;
-  const action = evidence?.kind === "file" ? "Review diff" : "Open site";
+  const action = evidence && evidenceAction(evidence, session.attention?.artifact ?? "");
   const prefix = `${action} ${glyphs.pendingStep} `;
+  // A site's words name it already; a diff names its file.
   const cue = evidence
-    ? prefix + truncateValue(evidence.label, Math.max(1, width - displayWidth(prefix)), evidence.kind === "file" ? "start" : "end")
+    ? evidence.kind === "site" ? action! : prefix + truncateValue(evidence.label, Math.max(1, width - displayWidth(prefix)), "start")
     : session.attention?.recommendation ? `${glyphs.right} ${plainAttentionText(session.attention.recommendation)}` : "";
   return [
-    { line: styles.muted(identity), priority: 0 },
+    { line: sessionIdentity(session, width, styles, repoMode), priority: 0 },
     ...(cue ? [{ line: styles.muted(truncate(cue, width)), priority: 2 }] : []),
   ];
 }
 
+/** Whom it waits for, then what a single helper does. */
+function waitText(wait: HelperWait, styles: LayoutStyles, words = "Waiting for "): string {
+  const doing = wait.helpers.length === 1 ? wait.helpers[0]!.doing : undefined;
+  return styles.text(words + plainAttentionText(waitedFor(wait))) + (doing ? styles.muted(` ${glyphs.pendingStep} ${inGlyphs(plainAttentionText(doing))}`) : "");
+}
+
 /** A request keeps its identity and optional cue. Other live rows show a single status. */
-function rosterLines(session: RenderSession, width: number, styles: LayoutStyles, options: { cue: boolean; receipt: boolean }): FieldLine[] {
+function rosterLines(session: RenderSession, width: number, styles: LayoutStyles, options: { cue: boolean; receipt: boolean; repoMode: boolean }): FieldLine[] {
   const receipt = session.deliveryResult && options.receipt ? { line: receiptLine(session, width, styles), priority: 0 } : undefined;
   if (session.cockpitTier === "quiet" && !session.notReportingAge) return receipt ? [receipt] : [];
   const attention = session.attention;
   const error = session.displayStatus === "error" && session.error ? plainAttentionText(session.error) : "";
   const interrupted = attention || error || session.notReportingAge;
-  const stepper = interrupted ? "" : session.run ? runRosterLine(session, width, styles) : stepperLine(session, width, styles, "compact");
+  const stepper = interrupted ? "" : session.waiting && !session.run ? "" : session.run ? runRosterLine(session, width, styles) : stepperLine(session, width, styles, "compact");
   const right = !stepper ? rosterProgress(session, styles, width) : "";
   const workflow = interrupted || stepper ? undefined : session.workflow;
   const step = workflow?.steps[workflow.activeIndex];
-  const position = step ? truncate(plainAttentionText((step.label ?? step.short).toUpperCase()), FIELD_LABEL_WIDTH)
-    : session.orchestrator ? "ORCH" : undefined;
+  // A declared run reads ORCH in every state, also while its agent plans.
+  const position = session.orchestrator ? "ORCH" : step ? truncate(plainAttentionText((step.label ?? step.short).toUpperCase()), FIELD_LABEL_WIDTH) : undefined;
   const lines: FieldLine[] = [];
   const live = session.displayStatus === "running";
   const lead = rowLead({
@@ -2527,6 +2564,7 @@ function rosterLines(session: RenderSession, width: number, styles: LayoutStyles
     stale: session.notReportingAge,
     live,
     activity: session.activity,
+    ...(session.waiting && !session.run ? { waiting: session.waiting } : {}),
     stepper: Boolean(stepper),
     doing: lensOf(session)?.doing,
     child: session.boardExpanded ? undefined : session.runningSubagent,
@@ -2542,7 +2580,7 @@ function rosterLines(session: RenderSession, width: number, styles: LayoutStyles
     lines.push(first(label, tone, ink(truncate(text, valueWidth)), priority));
   };
   if (lead?.kind === "request") {
-    const [identity, cue] = outcomeRosterLines(session, width, styles);
+    const [identity, cue] = outcomeRosterLines(session, width, styles, options.repoMode);
     const extra = receipt ?? (options.cue ? cue : undefined);
     return extra ? [identity!, extra] : [identity!];
   }
@@ -2550,7 +2588,8 @@ function rosterLines(session: RenderSession, width: number, styles: LayoutStyles
   else if (lead?.kind === "stale") lines.push(first("STALE", styles.muted, styles.muted(`not reporting ${lead.age}`), 1));
   else if (lead?.kind === "stepper") lines.push({ line: stepper, priority: 1, ...(session.run ? { runLine: true as const } : {}) });
   else if (lead?.kind === "compacting") prose(position ?? "DOING", position ? styles.accent : styles.live, `Compacting${glyphs.ellipsis}`, styles.text, 1);
-  else if (lead?.kind === "now") lines.push(first(position ?? "DOING", position ? styles.accent : styles.live, actionText(lead.action, valueWidth, styles, styles.text), 1));
+  else if (lead?.kind === "waiting") lines.push(first(position ?? "WAITING", position ? styles.accent : styles.muted, truncate(waitText(lead.wait, styles, position ? "Waiting for " : ""), valueWidth), 1));
+  else if (lead?.kind === "now") lines.push(first(position ?? (lead.live ? "DOING" : "LAST"), position ? styles.accent : lead.live ? styles.live : styles.muted, actionText(lead.action, valueWidth, styles, lead.live ? styles.text : styles.muted), 1));
   else if (lead?.kind === "sub") {
     const child = [styles.text(lead.child.agentName), lead.child.taskPreview && styles.muted(plainAttentionText(lead.child.taskPreview))].filter(Boolean).join(" ");
     lines.push(first(position ?? "SUB", position ? styles.accent : styles.live, truncate(child, valueWidth), 1));
@@ -2596,7 +2635,7 @@ const HELPER_TASK_LINES = 4;
 const HELPER_ENDS = { finished: "Finished", failed: "Failed", stopped: "Stopped" } as const;
 
 /** A subagent's own facts: what it was asked, how its run goes or went, who does it, what it used, and where. */
-function helperLines(session: RenderSession, width: number, styles: LayoutStyles): FieldLine[] {
+function helperFields(session: RenderSession, width: number, styles: LayoutStyles): { task: FieldLine[]; run: FieldLine[]; facts: FieldLine[] } {
   const { parent, agent, task, spend, repoName, ended, endedAge, runAge } = session.helper!;
   const words = wrapWords(plainAttentionText(task ?? session.taskPreview ?? ""), width, width).filter(Boolean);
   const shown = words.length > HELPER_TASK_LINES ? [...words.slice(0, HELPER_TASK_LINES - 1), truncate(words.slice(HELPER_TASK_LINES - 1).join(" "), width)] : words;
@@ -2608,8 +2647,8 @@ function helperLines(session: RenderSession, width: number, styles: LayoutStyles
     const text = parts.filter(Boolean).join(` ${glyphs.pendingStep} `);
     return text ? fieldLines(label, styles.muted, [truncate(plainAttentionText(text), width)], [priority]) : [];
   };
-  return [...fieldLines("TASK", styles.muted, shown.map(styles.text), [1]), ...field("FOR", [parent], 2), ...field("RUN", run, 1), ...field("AGENT", who, 2), ...field("USED", used, 3),
-    ...field("IN", [repoName, session.worktreeBranch], 3)];
+  return { task: fieldLines("TASK", styles.muted, shown.map(styles.text), [1]), run: field("RUN", run, 1),
+    facts: [...field("FOR", [parent], 2), ...field("AGENT", who, 2), ...field("USED", used, 3), ...field("IN", [repoName, session.worktreeBranch], 3)] };
 }
 
 function forkedFromLine(session: RenderSession, width: number, styles: LayoutStyles): FieldLine[] {
@@ -2659,9 +2698,10 @@ function detailFieldSections(session: RenderSession, width: number, styles: Layo
   if (!options.replying && !session.ticketSubtitle && !session.ticketDescription && goal) {
     lines.push(...fieldLines("GOAL", styles.muted, wrapWords(plainAttentionText(goal), proseWidth, proseWidth).map(styles.text), [2]));
   }
+  const own = helper && helperFields(session, proseWidth, styles);
   // The short dock shows its first rows only: there a working subagent leads with what it does.
-  const helperLast = Boolean(helper) && compact && session.displayStatus === "running";
-  if (helper && !helperLast) lines.push(...helperLines(session, proseWidth, styles));
+  const helperLast = compact && session.displayStatus === "running";
+  if (own && compact && !helperLast) lines.push(...own.task, ...own.run, ...own.facts);
   const beforePrompt = lines.length;
   const prompt = options.prompt && !options.replying ? session.lastPrompt : undefined;
   const beside = [session.title, goal, session.ticketSubtitle, session.ticketDescription, request?.text, attention?.title, attention?.recommendation, question?.question, lastOutcome, lensOf(session)?.doing];
@@ -2673,9 +2713,14 @@ function detailFieldSections(session: RenderSession, width: number, styles: Layo
   if (options.prompt === "queued" && !options.replying) {
     const { lines: waiting, rest } = queuedLines(session.queued, [...beside, prompt]);
     const count = queuedRest(waiting.length, rest);
-    for (const [index, message] of waiting.entries()) lines.push(...fieldLines(QUEUED_WORDS[message.delivery].toUpperCase(), styles.muted,
-      [styles.text(truncate(plainAttentionText(message.text), proseWidth)), ...(count && index === waiting.length - 1 ? [styles.muted(count)] : [])], [3]));
-    if (count && !waiting.length) lines.push(...fieldLines("QUEUED", styles.muted, [styles.muted(count)], [3]));
+    const rows = waiting.map((message) => {
+      const when = `  ${QUEUED_WHEN[message.delivery]}`;
+      const room = proseWidth - displayWidth(when);
+      const text = plainAttentionText(message.text);
+      return room >= Math.min(TITLE_MIN, displayWidth(text)) ? `${styles.text(truncate(text, room))}${styles.muted(when)}` : styles.text(truncate(text, proseWidth));
+    });
+    if (count) rows.push(styles.muted(count));
+    if (rows.length) lines.push(...fieldLines("QUEUED", styles.muted, rows, [3]));
   }
   const workStart = lines.length;
   const promptRows = workStart - beforePrompt;
@@ -2699,17 +2744,20 @@ function detailFieldSections(session: RenderSession, width: number, styles: Layo
   else if (!options.replying) lines.push(...lensListLines(session, valueWidth, styles, compact));
   group();
   // An orchestrator waits on its runners; the ticket table already says what they do.
-  const current = session.displayStatus === "running" && !runCard ? session.activity?.current : undefined;
-  const now = options.replying || !current ? [] : [actionRow(current, options.now, valueWidth, styles, styles.text)];
-  // A running agent between tool calls is thinking; the card says so instead of looking idle.
-  const thinking = !options.replying && !runCard && !now.length && session.displayStatus === "running" && session.kind !== "subagent";
-  if (thinking) now.push(styles.text(`${isCompacting(session.activity) ? "Compacting" : session.writing ? "Writing" : "Thinking"}${glyphs.ellipsis}`));
-  if (now.length) lines.push(...fieldLines("NOW", styles.live, now, [2]));
-  if (helperLast) lines.push(...helperLines(session, proseWidth, styles));
+  const compacting = isCompacting(session.activity) && session.displayStatus !== "stopped";
+  const current = session.displayStatus === "running" && !runCard && !compacting ? session.activity?.current : undefined;
+  const waiting = options.replying || runCard || question ? undefined : session.waiting;
+  const now = waiting ? [styles.text(`Waiting for ${plainAttentionText(waitedFor(waiting))}`)] : options.replying || !current ? [] : [actionRow(current, options.now, valueWidth, styles, styles.text)];
+  const live = session.displayStatus === "running";
+  // Between tool calls a running agent waits for the model; the card says so instead of looking idle.
+  const waitingForModel = !options.replying && !runCard && !now.length && session.displayStatus === "running" && session.kind !== "subagent";
+  if (compacting && !options.replying) now.push(styles.text(`Compacting${glyphs.ellipsis}`));
+  else if (waitingForModel) now.push(styles.text(session.writing ? `Writing${glyphs.ellipsis}` : "waiting for the model"));
+  if (now.length) lines.push(...fieldLines("NOW", waiting ? styles.muted : styles.live, now, [2]));
+  if (own && helperLast) lines.push(...own.task, ...own.run, ...own.facts);
   // The newest finished calls, muted and aged, never in the live tone. A request or a run keeps them in Details, as the web does.
   const recent = options.replying || runCard || attention || question ? [] : (session.activity?.recent ?? []).slice(0, options.recent ?? 0);
   const recentLines = recent.length ? fieldLines("RECENT", styles.muted, recent.map((action) => actionRow(action, options.now, valueWidth, styles, styles.muted)), [3]) : [];
-  const live = session.displayStatus === "running";
   const latest = session.lastMessage ?? previousReady?.text;
   const message = latest !== lastOutcome && latest !== request?.text ? latest : undefined;
   // At rest the message is the turn's answer: the calls that led to it follow it, never sit above it.
@@ -2719,8 +2767,9 @@ function detailFieldSections(session: RenderSession, width: number, styles: Layo
   if (fromLast) lines.push(...from);
   // A collapsed tree is doing whatever its running subagents are doing; an expanded tree lists them.
   const child = session.boardExpanded || options.replying || runCard ? undefined : session.runningSubagent;
-  if (child) {
-    const more = (session.runningSubagentCount ?? 1) - 1;
+  const more = (session.runningSubagentCount ?? 1) - 1;
+  // NOW has just named the one helper it waits for.
+  if (child && !(waiting && !more && !child.taskPreview)) {
     const doing = [styles.text(child.agentName), child.taskPreview && styles.muted(plainAttentionText(child.taskPreview)), more > 0 && styles.muted(`+${more} more`)]
       .filter(Boolean).join(styles.muted(` ${glyphs.pendingStep} `));
     lines.push(...fieldLines("SUB", styles.muted, [truncate(doing, valueWidth)], [3]));
@@ -2757,6 +2806,17 @@ function detailFieldSections(session: RenderSession, width: number, styles: Layo
   }
   if (recentAfterSaid && recentLines.length) lines.push(...(compact ? [] : [{ line: "", priority: 4 }]), ...recentLines);
   while (lines.at(-1)?.line === "") lines.pop();
+  if (own && !compact) {
+    // The helper page's order: what it was asked, its latest words, what it does now, its facts. One that ended leads with
+    // its answer, or first with how it ended when that was not by finishing.
+    const broken = helper!.ended === "failed" || helper!.ended === "stopped";
+    const [head, work, said] = [lines.slice(0, workStart), lines.slice(workStart, saidStart), lines.slice(saidStart)];
+    const facts = broken ? own.facts : [...own.run, ...own.facts];
+    const blocks = helper!.ended ? [[...head.filter(({ line }) => line), ...(broken ? own.run : [])], said, own.task, work, facts] : [head, own.task, said, work, facts];
+    const ordered = blocks.map((block) => block.filter(({ line }, index) => line || index && index < block.length - 1)).filter((block) => block.length)
+      .flatMap((block, index) => index ? [{ line: "", priority: 4 }, ...block] : block);
+    return { lines: ordered, workStart: ordered.length, saidStart: ordered.length, recent: recent.length };
+  }
   // A card with nothing to report says so, with how long the session has been quiet; where it came from is no report.
   if (!session.closure && lines.length === from.length + promptRows && !options.replying && session.kind !== "subagent") {
     const quiet = `${session.displayStatus === "stopped" ? "Stopped" : "Idle"}${session.activityAge && session.activityAge !== "now" ? ` ${session.activityAge}` : ""}`;
@@ -2782,7 +2842,7 @@ function renderSessionRow(session: RenderSession, width: number, styles: LayoutS
     const step = subagentStep(session, styles);
     // One that ended is known by its task; a running one without a DOING by its live call.
     const call = session.displayStatus === "running" ? session.activity?.current : undefined;
-    const doing = ended ? undefined : lensOf(session)?.doing ?? (call && `${call.tool}${call.detail ? ` ${call.detail}` : ""}`);
+    const doing = ended ? undefined : isCompacting(session.activity) ? `Compacting${glyphs.ellipsis}` : lensOf(session)?.doing ?? (call && `${call.tool}${call.detail ? ` ${call.detail}` : ""}`);
     // How long it runs, or ran; the first thing to go on a narrow row.
     const time = session.helper?.runAge && (ended || session.displayStatus === "running") && width >= 40 ? styles.muted(session.helper.runAge) : "";
     const room = Math.max(0, width - displayWidth(prefix) - (step ? displayWidth(step) + 2 : 0) - (time ? displayWidth(time) + 1 : 0));
@@ -2825,14 +2885,15 @@ function renderSessionRow(session: RenderSession, width: number, styles: LayoutS
       const left = `${prefix}${styles.strong(truncate(headline, room - displayWidth(badge)))}${worktree}${markers}${badge}`;
       return right ? twoColumn(left, right, width) : truncate(left, width);
     }
-    const right = fleetOneLineTail(session, available, styles, options.runLine);
+    const right = fleetOneLineTail(session, available, styles, options.repoMode, options.runLine);
     const titleSpace = available - (right ? displayWidth(right) + 1 : 0);
-    const newMarker = newBadge(session, titleSpace, styles);
-    const title = truncate(session.title, titleSpace - displayWidth(newMarker));
-    const identityRoom = titleSpace - displayWidth(title) - displayWidth(newMarker) - 3;
-    // The group shows whole, or with enough of it left to read; a two-letter stub only adds noise.
-    const identity = identityRoom >= Math.min(displayWidth(session.group), 10) ? `   ${cardIdentity(session, styles, options, identityRoom)}` : "";
-    const left = `${prefix}${styles.strong(title)}${worktree}${markers}${newMarker}${identity}`;
+    const project = projectLead(session, titleSpace, styles, options.repoMode);
+    const newMarker = newBadge(session, titleSpace - displayWidth(project), styles);
+    const title = truncate(session.title, titleSpace - displayWidth(project) - displayWidth(newMarker));
+    // Repo grouping names the tier whole or not at all: a cut label reads as noise.
+    const tier = options.repoMode && options.terminalWidth >= 100 ? `   ${cockpitTone(session.cockpitTier, styles)(COCKPIT_ROW_LABELS[session.cockpitTier])}` : "";
+    const tierFits = displayWidth(project) + displayWidth(title) + displayWidth(newMarker) + displayWidth(tier) <= titleSpace;
+    const left = `${prefix}${project}${styles.text(title)}${worktree}${markers}${newMarker}${tierFits ? tier : ""}`;
     return right ? twoColumn(left, right, width) : truncate(left, width);
   }
   const repoCount = options.terminalWidth >= 80 && session.repoCount > 1 ? styles.muted(` ${glyphs.repos} ${session.repoCount}`) : "";

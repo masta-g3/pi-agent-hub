@@ -1,7 +1,7 @@
 import { queuedLabel } from "../core/prompt.js";
 
 /** A message waiting in Pi's queue, as it was typed or sent. */
-export interface WaitingMessage { text: string; delivery: "steer" | "followUp"; images: number }
+export interface WaitingMessage { text: string; delivery: "steer" | "followUp"; images: number; id?: string }
 
 const UNLISTED_KEPT = 8;
 

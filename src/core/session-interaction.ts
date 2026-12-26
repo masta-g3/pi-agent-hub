@@ -3,7 +3,7 @@ import { isAbsolute, join } from "node:path";
 import { isObject, nonnegativeFinite } from "./atomic-json.js";
 import { sessionsStateDir } from "./paths.js";
 import { CONVERSATION_ROLES, ITEM_BYTES, conversationToken, validForkText, validToolCall, PICTURE_BYTES_MAX, TOOL_LINES_MAX, TOOL_PATH_CHARS, TOOL_SECTIONS_MAX, TOOL_TEXT_BYTES, type ConversationRead, type Picture, type ToolDetail } from "./conversation.js";
-import { ACTION_DETAIL_MAX, ACTION_TOOL_MAX } from "./tool-action.js";
+import { ACTION_DETAIL_MAX, ACTION_TOOL_MAX, CALL_TEXT_CHARS } from "./tool-action.js";
 import { HELPER_TASK_CHARS, PROMPT_LABEL_CHARS, QUEUED_MAX, type QueuedMessages } from "./prompt.js";
 import { CAPTION_BYTES_MAX, IMAGE_BYTES_MAX, IMAGE_COUNT_MAX, IMAGE_MIME_TYPES, IMAGE_PIXELS_MAX, IMAGE_TOTAL_BYTES_MAX, IMAGE_REPLY_TYPE, imageDimensions, type ImageMimeType } from "./image-header.js";
 
@@ -35,14 +35,21 @@ export const IMAGES_UNAVAILABLE = "Images unavailable: reload Pi or switch to a 
 const IMAGE_BASE64_MAX = Math.ceil(IMAGE_BYTES_MAX / 3) * 4;
 
 
+/** Why a text cannot go with images, or undefined. */
+export function captionError(text: unknown): string | undefined {
+  if (typeof text !== "string" || !text.trim()) return "Add a caption to send images";
+  if (Buffer.byteLength(text) > CAPTION_BYTES_MAX) return "Caption longer than 64 KiB";
+  if (/^\s*\//u.test(text)) return "Images cannot go with a slash command";
+  return undefined;
+}
+
 /**
  * Why a caption and images cannot be sent, or undefined when they can. Both the web and the bridge check: neither trusts
  * the page's own decoding. Only the header is read; Pi still decodes the image.
  */
 export function imageReplyError(text: unknown, images: unknown): string | undefined {
-  if (typeof text !== "string" || !text.trim()) return "Add a caption to send images";
-  if (Buffer.byteLength(text) > CAPTION_BYTES_MAX) return "Caption longer than 64 KiB";
-  if (/^\s*\//u.test(text)) return "Images cannot go with a slash command";
+  const caption = captionError(text);
+  if (caption) return caption;
   if (!Array.isArray(images) || images.length < 1 || images.length > IMAGE_COUNT_MAX) return "Attach one to four images";
   let total = 0;
   for (const image of images) {
@@ -80,6 +87,13 @@ export interface SessionInteractionState { answerChannel?: "rpiv-events"; questi
    * none wait. Live only: never in a heartbeat or file. A subagent's bridge and an older one never send it.
    */
   queued?: QueuedMessages;
+  /**
+   * The running tool call's arguments as text (`callText()`), for the reader who opens it; `at` is its start, which ties
+   * it to the heartbeat's call. Live only, never output. A subagent's bridge and an older one never send it.
+   */
+  call?: { at: number; text: string };
+  /** When something last happened in the session (`SessionActivity.eventAt`), fresher than its heartbeat. An older bridge never sends it. */
+  eventAt?: number;
   /** Only a helper's read-only bridge sends it: its whole task (`helperTask()`). Older bridges never do. */
   task?: string;
   /** What the last Stop left in Pi's editor, so a reloaded or second page offers it too. */
@@ -166,6 +180,10 @@ export type InteractionRequest = InteractionTarget & { version: 1; id: string } 
    * the first claim gets the text, and only that claim can ask again after a lost answer.
    */
   | { kind: "take-back"; token: string; claim: string }
+  /** The whole text of a message Hub still holds (`src/extension/held-messages.ts`). */
+  | { kind: "read-queued"; message: string }
+  /** Change one held message; a change that comes after Pi took it fails and changes nothing. */
+  | { kind: "change-queued"; message: string } & QueuedChange
   | { kind: "models" }
   /** Switch model, then thinking level. `model` is the model id: the envelope's `id` is the request id. */
   | { kind: "set-model"; provider: string; model: string; thinking?: ThinkingLevelName })
@@ -189,11 +207,24 @@ export const RETURNED_CHANGED = "Pi's editor changed; the messages stay there";
 export const RETURNED_MOVED = "Already moved to another reply box";
 /** The bridge's own refusals of a `take-back`: this claim holds nothing. Any other failure leaves that open. */
 export const claimRefused = (reason: string): boolean => [RETURNED_UNKNOWN, RETURNED_CHANGED, RETURNED_MOVED].includes(reason);
+/** Why a waiting message can no longer be changed; `heldRefused()` tells these from any other failure. */
+export const HELD_GONE = "Already sent to the agent";
+export const HELD_DELETED = "This message was deleted";
+export const HELD_RETURNED = "Not sent \u00b7 Pi put it in its own editor";
+export const HELD_UNKNOWN = "This message no longer waits in Hub";
+export const HELD_IDLE = "The agent already finished";
+export const heldRefused = (reason: string): boolean => [HELD_GONE, HELD_DELETED, HELD_RETURNED, HELD_UNKNOWN, HELD_IDLE].includes(reason);
+/** `restore` undoes a deletion. */
+export type QueuedChange = { change: "edit"; text: string } | { change: "move"; delivery: "steer" | "followUp" } | { change: "delete" } | { change: "restore" };
+/** `text`: the whole text of a message just deleted, for the reader who takes it back too late. */
+export interface QueuedChanged { accepted: true; text?: string }
+/** `message`: the id of a message Hub holds, so its sender can change it. */
+export interface MessageSent { accepted: true; message?: string }
 export interface TakenBack { accepted: true; text: string }
 export interface StopResult { accepted: true; returned?: ReturnedMessages }
 export const RETURNED_BYTES_MAX = 64 * 1024;
 export interface InteractionIdentity { piSessionId: string; instanceId: string }
-export type InteractionResult = { delivery: ForkDelivery } | ForkPreparation | SessionInteractionState | ConversationRead | Picture | ToolDetail | SessionModels | InteractionIdentity | StopResult | TakenBack | { accepted: true };
+export type InteractionResult = { delivery: ForkDelivery } | ForkPreparation | SessionInteractionState | ConversationRead | Picture | ToolDetail | SessionModels | InteractionIdentity | StopResult | TakenBack | QueuedChanged | MessageSent | { text: string } | { accepted: true };
 export type InteractionResponse = Partial<InteractionTarget> & { managedId: string; version: 1; id: string } & ({ ok: true; result: InteractionResult } | { ok: false; error: string });
 const identifier = (value: unknown): value is string => typeof value === "string" && /^[a-zA-Z0-9_-]{1,128}$/.test(value);
 /**
@@ -216,11 +247,13 @@ export function interactionSocketPath(managedId: string, env: NodeJS.ProcessEnv 
 }
 /** Requests that change the session: sent once, and a lost response is reported as unconfirmed. */
 export const isWriteRequest = (request: InteractionRequest): boolean => !READ_KINDS.has(request.kind);
-const READ_KINDS = new Set<InteractionRequest["kind"]>(["state", "read", "picture", "tool", "models", "identify", "check-fork"]);
+const READ_KINDS = new Set<InteractionRequest["kind"]>(["read-queued", "state", "read", "picture", "tool", "models", "identify", "check-fork"]);
 /** JSON can double a text of quotes or line breaks: an opened call's two texts and their envelope still fit. */
 const TOOL_FRAME_CAP = 2 * TOOL_SECTIONS_MAX * TOOL_TEXT_BYTES + 16 * 1024;
 /** The largest answer to a request: only a picture's and an opened tool call's may pass the ordinary cap. */
-export const responseCap = (request: InteractionRequest): number => request.kind === "picture" ? IMAGE_FRAME_CAP : request.kind === "tool" ? TOOL_FRAME_CAP : INTERACTION_BYTE_CAP;
+export const responseCap = (request: InteractionRequest): number => request.kind === "picture" ? IMAGE_FRAME_CAP : request.kind === "tool" ? TOOL_FRAME_CAP
+  // Such a text came in a frame of its own.
+  : request.kind === "read-queued" || request.kind === "change-queued" ? INTERACTION_BYTE_CAP + 1024 : INTERACTION_BYTE_CAP;
 export const validPictureRef = (entryId: unknown, index: unknown): boolean => identifier(entryId) && Number.isInteger(index) && Number(index) >= 0;
 const digest = (value: unknown) => typeof value === "string" && /^[0-9a-f]{64}$/.test(value);
 export const validForkSelection = (value: Partial<ForkSelection>) => identifier(value.branchId) && identifier(value.entryId) && digest(value.forkToken);
@@ -237,6 +270,9 @@ export function parseInteractionRequest(value: unknown): InteractionRequest | un
     || value.kind === "tool" && identifier(value.branchId) && validToolCall(value.call)
     || value.kind === "check-fork" && validForkSelection(value)
     || value.kind === "prepare-fork" && validForkSelection(value) && isForkUuid(value.submissionId) && isForkUuid(value.childId)
+    || value.kind === "read-queued" && isForkUuid(value.message)
+    || value.kind === "change-queued" && isForkUuid(value.message) && (value.change === "delete" || value.change === "restore"
+      || value.change === "edit" && typeof value.text === "string" && Boolean(value.text.trim()) || value.change === "move" && (value.delivery === "steer" || value.delivery === "followUp"))
     || value.kind === "take-back" && isForkUuid(value.token) && isForkUuid(value.claim)
     || value.kind === "publish-fork" && isForkUuid(value.handle)
     || value.kind === "deliver-fork" && isForkUuid(value.token) && validForkText(value.text) && value.images === undefined
@@ -339,7 +375,7 @@ const isPictureRef = (value: unknown): boolean => isObject(value) && validPictur
 const optionalCount = (value: unknown) => value === undefined || Number.isInteger(value) && Number(value) > 0;
 const isQueuedMessages = (value: unknown): boolean => isObject(value) && optionalCount(value.more) && Array.isArray(value.messages) && value.messages.length <= QUEUED_MAX
   && value.messages.every((message) => isObject(message) && typeof message.text === "string" && message.text !== "" && [...message.text].length <= PROMPT_LABEL_CHARS + 1
-    && (message.delivery === "steer" || message.delivery === "followUp") && optionalCount(message.images));
+    && (message.delivery === "steer" || message.delivery === "followUp") && optionalCount(message.images) && (message.id === undefined || isForkUuid(message.id)));
 
 /** Absent, or the answer to a newest-page read that asked for it. */
 const isLiveText = (request: Extract<InteractionRequest, { kind: "read" }>, value: unknown): boolean => value === undefined
@@ -361,6 +397,8 @@ function validResult(request: InteractionRequest, value: unknown): value is Inte
     && (value.writing === undefined || request.live === true && value.writing === true && value.lastMessage !== undefined)
     && (value.lastPrompt === undefined || typeof value.lastPrompt === "string" && [...value.lastPrompt].length <= PROMPT_LABEL_CHARS + 1)
     && (value.queued === undefined || isQueuedMessages(value.queued))
+    && (value.eventAt === undefined || nonnegativeFinite(value.eventAt))
+    && (value.call === undefined || isObject(value.call) && nonnegativeFinite(value.call.at) && typeof value.call.text === "string" && [...value.call.text].length <= CALL_TEXT_CHARS + 1)
     && (value.task === undefined || typeof value.task === "string" && [...value.task].length <= HELPER_TASK_CHARS + 1)
     && (value.returned === undefined || isObject(value.returned) && isForkUuid(value.returned.token) && (value.returned.movable === undefined || value.returned.movable === true)
       && (value.returned.images === undefined || Number.isInteger(value.returned.images) && Number(value.returned.images) > 0))
@@ -370,7 +408,7 @@ function validResult(request: InteractionRequest, value: unknown): value is Inte
     && value.items.every((item) => isObject(item) && typeof item.id === "string" && typeof item.text === "string"
       && (CONVERSATION_ROLES as readonly unknown[]).includes(item.role) && (item.truncated === undefined || typeof item.truncated === "boolean")
       && (item.toolCallId === undefined || typeof item.toolCallId === "string") && (item.interim === undefined || item.interim === true)
-      && (item.at === undefined || Number.isFinite(item.at)) && (item.started === undefined || Number.isFinite(item.started))
+      && (item.at === undefined || Number.isFinite(item.at)) && (item.started === undefined || Number.isFinite(item.started)) && (item.until === undefined || Number.isFinite(item.until))
       && (item.forkToken === undefined || item.role === "user" && !item.truncated && identifier(item.id) && validForkText(item.text) && digest(item.forkToken))
       // Tool lines only answer a read that asked for them.
       && (request.tools === true || item.tools === undefined && item.moreTools === undefined)
@@ -390,6 +428,9 @@ function validResult(request: InteractionRequest, value: unknown): value is Inte
     && typeof value.file === "string" && value.file.length < 4096 && !value.file.includes("\0") && isAbsolute(value.file) && value.file.endsWith(`_${value.piSessionId}.jsonl`)
     && typeof value.device === "string" && /^\d{1,20}$/.test(value.device) && typeof value.inode === "string" && /^\d{1,20}$/.test(value.inode)
     && typeof value.boundary === "string" && /^\d{1,10}:[a-f0-9]{64}$/.test(value.boundary);
+  if (kind === "read-queued") return typeof value.text === "string";
+  if (kind === "change-queued") return value.accepted === true && optionalText(value.text);
+  if (kind === "send-message" || kind === "send-images") return value.accepted === true && (value.message === undefined || isForkUuid(value.message));
   if (kind === "take-back") return value.accepted === true && typeof value.text === "string";
   if (kind === "stop" && value.returned !== undefined) return value.accepted === true && isObject(value.returned) && isForkUuid(value.returned.token)
     && (value.returned.text === undefined || typeof value.returned.text === "string" && Buffer.byteLength(value.returned.text) <= RETURNED_BYTES_MAX)

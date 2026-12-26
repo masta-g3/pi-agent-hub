@@ -35,7 +35,7 @@ test("the dashboard's glyph module exports the shared tables and stable code poi
   // The sidebar's full request and error labels reserve the same blank icon slot as the card.
   assert.deepEqual(
     { unicode: digest(tui.unicode), ascii: digest(tui.ascii), nerd: digest(tui.nerd), nerdModelIcons: digest(tui.nerdModelIcons), nerdIcons: digest(tui.nerdIcons) },
-    { unicode: "97d248bcc48c8d31", ascii: "523a5423dcbec52d", nerd: "172f3c1267384aeb", nerdModelIcons: "f0abe69e1eebfe4e", nerdIcons: "1ad0d3bbcc29ccdf" },
+    { unicode: "97d248bcc48c8d31", ascii: "523a5423dcbec52d", nerd: "172f3c1267384aeb", nerdModelIcons: "f0abe69e1eebfe4e", nerdIcons: "2480300aa5dc9a58" },
   );
   for (const name of ["unicode", "ascii", "nerd", "nerdModelIcons", "nerdIcons"] as const) assert.equal(tui[name], sets[name], `${name} is the one table`);
 });

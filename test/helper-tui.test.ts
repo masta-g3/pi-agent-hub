@@ -29,7 +29,12 @@ test("a subagent's card says what it was asked, by whom, with which model, for h
   const broken = text("failed");
   assert.match(broken, /ERR +The usage limit has been reached/);
   assert.match(broken, /RUN +Failed 1m ago/);
-  // Its answer follows, with the key that reads all of it.
+  // The helper page's order.
+  const order = (card: string, labels: string[]) => { const at = labels.map((label) => card.search(new RegExp(`${label} `, "u"))); assert.deepEqual(at, [...at].sort((a, b) => a - b), labels.join()); assert.ok(at.every((place) => place >= 0), labels.join()); };
+  order(text("live", { width: 120, selectedMessage: "Still looking." }), ["TASK", "SAID", "NOW", "RUN", "AGENT"]);
+  order(text("ended", { width: 120, selectedMessage: "Mapped." }), ["SAID", "TASK", "RUN"]);
+  order(text("failed", { width: 120, selectedMessage: "Half." }), ["ERR", "RUN", "SAID", "TASK"]);
+  // Its answer comes with the key that reads all of it.
   const said = text("ended", { selectedMessage: Array.from({ length: 80 }, (_, index) => `Line ${index}`).join("\n\n") });
   assert.match(said, /SAID/);
   assert.match(said, /c Read all/);

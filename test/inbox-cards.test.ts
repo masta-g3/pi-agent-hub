@@ -47,7 +47,7 @@ test("inbox cards retain separate task and request at every approved width", () 
     const task = lines.findIndex(line => line.includes("Taller fleet cards"));
     const request = lines.findIndex(line => new RegExp(`^${stripe} +ASK {6}Choose the boundary`).test(line));
     assert.ok(request >= 0 && task > request, `${width}:\n${layout.lines.map(stripAnsi).join("\n")}`);
-    assert.match(lines[0]!, new RegExp(`^${stripe} +\\? Dashboard UI polish`));
+    assert.match(lines[0]!, new RegExp(`^${stripe} +\\? cards · Dashboard`));
     const metadata = lines[1]!;
     if (width >= 60) assert.match(metadata, new RegExp(`^${stripe} +hub-repo ⎇ feat/taller-cards`));
     else assert.doesNotMatch(metadata, /hub-repo|feat\/taller-cards/);
@@ -123,7 +123,7 @@ test("focused card panel reserves identity and local keys, windows the body, and
       workspaceCommands: selectWorkspaceCommands(asking, commands, 3), guidanceHidden: true,
       cardPanel: { body: Array.from({ length: 30 }, (_, index) => `body ${index}`), keyLine: "Enter Send   Esc Keep draft", offset: 0 } };
     const first = renderSessions(buildRenderModel(input));
-    assert.ok(first.lines.some(line => stripAnsi(line).includes("Dashboard UI polish")));
+    assert.ok(first.lines.some(line => stripAnsi(line).includes("cards · Dashboard")));
     assert.ok(first.lines.some(line => stripAnsi(line).includes("Enter Send")));
     assert.ok(first.lines.some(line => stripAnsi(line).includes("body 0")));
     assert.ok(!first.lines.some(line => stripAnsi(line).includes("Neighbor")));

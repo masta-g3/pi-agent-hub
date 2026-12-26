@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { readConversation } from "../src/core/conversation.js";
-import { acceptPage, hunkLabel, newTranscript, otherChanges, runSummary, type Transcript } from "../src/core/transcript.js";
+import { acceptPage, groupSummary, hunkLabel, newTranscript, otherChanges, partsSummary, runParts, runSummary, type Transcript } from "../src/core/transcript.js";
 
 type Entry = { type: "message"; id: string; message: { role: string; content: string } };
 const entry = (id: string, role: string, content: string): Entry => ({ type: "message", id, message: { role, content } });
@@ -198,12 +198,11 @@ test("a prompt whose fork token changed is replaced in place, though its text di
   assert.equal(chat.items, items, "an unchanged token keeps the list");
 });
 
-test("a run's line names its failed calls in place of the notes, once the run ended", () => {
+test("a run's line names its failed calls in place of the notes", () => {
   const run = [{ id: "a", role: "assistant" as const, text: "Checking.", interim: true as const, at: 0, tools: [{ tool: "bash", failed: true as const }, { tool: "read" }, { tool: "bash", pending: true as const }] }];
-  const texts = (live: boolean, partial = false) => runSummary(run, undefined, undefined, partial, live).map((part) => part.text);
-  assert.deepEqual(texts(false).slice(1), ["3 tools", "1 failed"]);
-  assert.deepEqual(texts(true).slice(1), ["3 tools", "1 note"]);
-  assert.deepEqual(texts(false, true), ["Worked …", "3+ tools", "1+ failed", "earlier steps above"]);
+  const texts = (partial = false) => runSummary(run, undefined, undefined, partial).map((part) => part.text);
+  assert.deepEqual(texts().slice(1), ["3 tools", "1 failed"]);
+  assert.deepEqual(texts(true), ["Worked …", "3+ tools", "1+ failed", "earlier steps above"]);
   assert.deepEqual(runSummary(run, undefined, undefined, false).filter((part) => part.fault).map((part) => part.text), ["1 failed"]);
 });
 
@@ -220,4 +219,47 @@ test("other changes leave out the reviewed file, count the unlisted ones, and st
   assert.equal(otherChanges([{ files, more: 0 }], ""), undefined);
   assert.equal(otherChanges([{ files: [{ path: "a.ts" }], more: 0 }], "+++ b/a.ts\n"), 0);
   assert.equal(otherChanges([{ files, more: 0 }, { files: [], more: 0, error: "Not a Git repository" }], "+++ b/a.ts\n"), undefined);
+});
+
+const step = (id: string, text: string, tools: import("../src/core/conversation.js").ToolLine[], times: { at?: number; until?: number } = {}) =>
+  ({ id, role: "assistant" as const, text, interim: true as const, tools, ...times });
+
+test("a run reads in order: each note, then the calls between it and the next note as one group", () => {
+  const run = [
+    step("a", "", [{ tool: "bash", call: "a:0", ms: 9_000 }], { at: 0, until: 9_000 }),
+    // Calls without a note go on with the group before them, also across items.
+    step("b", "", [{ tool: "read", call: "b:0" }, { tool: "bash", call: "b:1", failed: true }], { at: 9_000, until: 18_000 }),
+    step("c", "The review is done.", [], { at: 20_000 }),
+    step("d", "Still building.", [{ tool: "read", call: "d:0", pending: true }], { at: 21_000 }),
+  ];
+  const parts = runParts(run);
+  assert.deepEqual(parts.map((part) => "note" in part ? part.note.id : part.lines.map((line) => line.key)), [["a:0", "b:0", "b:1"], "c", "d", ["d:0"]]);
+  assert.deepEqual(parts.map((part) => part.key), ["a:0", "c", "d", "d:0"]);
+  const groups = parts.flatMap((part) => "note" in part ? [] : [groupSummary(part)]);
+  assert.deepEqual(groups, [[{ text: "3 tools" }, { text: "1 failed", fault: true }, { text: "18s" }], [{ text: "1 tool" }]]);
+});
+
+test("a group's time is unknown without its end, and counts calls an older bridge only counted", () => {
+  const [group] = runParts([{ ...step("a", "", [{ tool: "read" }], { at: 0 }), moreTools: 4 }]);
+  assert.deepEqual("note" in group! ? undefined : groupSummary(group!), [{ text: "5 tools" }]);
+  // Two items: one end that is not known leaves the whole unknown.
+  const [mixed] = runParts([step("a", "", [{ tool: "read" }], { at: 0, until: 5_000 }), step("b", "", [{ tool: "read" }], { at: 6_000 })]);
+  assert.deepEqual("note" in mixed! ? undefined : groupSummary(mixed!), [{ text: "2 tools" }]);
+});
+
+test("the key above a long running turn counts the notes and tools it holds", () => {
+  const parts = runParts([step("a", "One.", [{ tool: "read" }, { tool: "read" }]), step("b", "Two.", [{ tool: "read" }])]);
+  assert.equal(partsSummary(parts), "2 earlier notes, 3 tools");
+  assert.equal(partsSummary(parts.slice(0, 1)), "1 earlier note");
+  assert.equal(partsSummary(parts.slice(0, 1), true), "1+ earlier notes");
+  assert.equal(partsSummary(parts.slice(1, 2)), "2 earlier tools");
+});
+
+test("an item says when the last result of its calls was recorded, and nothing while one still runs", () => {
+  const time = (second: number) => new Date(second * 1000).toISOString();
+  const calls = { type: "message", id: "m1", timestamp: time(1), message: { role: "assistant", content: [{ type: "text", text: "Go" }, ...["c1", "c2"].map((id) => ({ type: "toolCall", id, name: "read", arguments: { path: id } }))] } };
+  const result = (id: string, second: number) => ({ type: "message", id: `r-${id}`, timestamp: time(second), message: { role: "toolResult", toolCallId: id, toolName: "read", content: [] } });
+  const until = (entries: unknown[]) => readConversation(entries, { branchId: "b", tools: true }).items[0]!.until;
+  assert.equal(until([calls, result("c1", 4)]), undefined);
+  assert.equal(until([calls, result("c1", 4), result("c2", 9)]), 9_000);
 });

@@ -1,4 +1,4 @@
-import type { InteractionTarget, SessionInteractionState, AnswerInput, MessageDelivery } from "../core/session-interaction.js";
+import type { InteractionTarget, QueuedChange, SessionInteractionState, AnswerInput, MessageDelivery } from "../core/session-interaction.js";
 import type { ConversationRead, ToolDetail } from "../core/conversation.js";
 import type { HelperResult } from "../app/helper-result.js";
 import type { SessionsController, SyncPiNameResult } from "../app/controller.js";
@@ -20,6 +20,7 @@ import type { ThemeDialog, ThemeDialogInput } from "./theme-dialog.js";
 import type { PhoneInboxDialog } from "./phone-inbox-dialog.js";
 import type { MessageForkDialog, MessageForkResult } from "./message-fork-dialog.js";
 import type { ForkLinksDialog } from "./fork-links-dialog.js";
+import type { WaitingDialog } from "./waiting-dialog.js";
 import type { HistoricalForkInput } from "../app/session-lifecycle.js";
 import type { CommandPaletteDialog } from "./command-palette-dialog.js";
 import type { CockpitOnboardingState } from "./cockpit-onboarding.js";
@@ -187,6 +188,9 @@ export interface SessionsViewActions {
   /** A string is a note on a theme that was saved. */
   applyDashboardTheme?: (setting: string, syncPi: boolean) => string | void | Promise<string | void>;
   sendMessage?: (target: InteractionTarget, message: string, delivery: MessageDelivery) => unknown;
+  /** The whole text of a waiting message Hub still holds, and one change of it. */
+  readQueued?: (target: InteractionTarget, message: string) => Promise<string>;
+  changeQueued?: (target: InteractionTarget, message: string, change: QueuedChange) => Promise<unknown>;
   /** Interrupts the exact session's running turn; Pi and tmux stay up. */
   stopTurn?: (target: InteractionTarget) => unknown;
   dashboardShortcuts?: readonly DashboardShortcut[];
@@ -198,7 +202,7 @@ export interface SessionsViewActions {
   terminalRows?: () => number;
 }
 
-export type SessionDialog = { kind: "usage" } | { kind: "help" } | CommandPaletteDialog | PromptDialog | FormDialog | ConfirmDialog | ArchiveDialog | LaterDialog | PickerDialog | NewSessionDialog | RepoPickerDialog | FavoritesDialog | ThemeDialog | PhoneInboxDialog | MessageForkDialog | ForkLinksDialog;
+export type SessionDialog = { kind: "usage" } | { kind: "help" } | CommandPaletteDialog | PromptDialog | FormDialog | ConfirmDialog | ArchiveDialog | LaterDialog | PickerDialog | NewSessionDialog | RepoPickerDialog | FavoritesDialog | ThemeDialog | PhoneInboxDialog | MessageForkDialog | ForkLinksDialog | WaitingDialog;
 
 export interface DialogContext {
   viewport: { width: number; height?: number };
@@ -218,6 +222,8 @@ export interface DialogContext {
   /** `onSuccess` receives the action's resolved value. */
   runAction(action: () => unknown, pending: string, onSuccess?: (result: unknown) => void): void;
   revealSession?: (sessionId: string) => void;
+  /** Opens Reply for this exact session with the text before its draft; nothing is sent. Returns why it could not. */
+  putInReply?: (target: InteractionTarget, text: string) => string | undefined;
   attachSession(session: ManagedSession): void;
   stop(): void;
 }

@@ -39,7 +39,7 @@ function fleet(): RuntimeSession[] {
   ];
 }
 
-test("a working session carries its live tool or its last finished one, its run's call count and when the run started", () => {
+test("a working session carries its call in flight in words with its start, and nothing between calls", () => {
   const evidence = (state: "running" | "waiting") => ({ observedAt: NOW, reason: "heartbeat-active" as const, tmux: { state: "present" as const }, heartbeat: { freshness: "fresh" as const, state, stateSince: NOW - 120_000 },
     acknowledgement: { state: "not-applicable" as const }, workflow: { source: "absent" as const } });
   const rows = buildInboxSnapshot([
@@ -48,9 +48,9 @@ test("a working session carries its live tool or its last finished one, its run'
     session("idle", { activity: { recent: [{ tool: "read", at: NOW }], calls: 3 }, statusEvidence: evidence("waiting") }),
   ], NOW).tiers.flatMap((tier) => tier.sessions);
   const byId = new Map(rows.map((row) => [row.id, row.work]));
-  assert.deepEqual(byId.get("tool"), { tool: "bash npm test", calls: 14, since: NOW - 120_000 });
-  // Between calls: the last finished call, never as the live one.
-  assert.deepEqual(byId.get("think"), { last: "read" });
+  assert.deepEqual(byId.get("tool"), { call: { text: "npm test", at: NOW } });
+  // A finished call is never shown as the live one.
+  assert.deepEqual(byId.get("think"), {});
   assert.deepEqual(buildInboxSnapshot([session("fresh", { status: "running" })], NOW).tiers.flatMap((tier) => tier.sessions)[0]!.work, {});
   assert.equal(byId.get("idle"), undefined);
 });
@@ -520,7 +520,7 @@ test("each row leads with the dashboard's status fact, labelled as the dashboard
   assert.deepEqual(rows.get("err"), { kind: "error", text: "tmux gone", tone: "fault" });
   assert.deepEqual(rows.get("doing"), { kind: "doing", text: "Implementing" });
   assert.deepEqual(rows.get("now"), { kind: "now", text: "bash npm test", tone: "live" });
-  assert.deepEqual(rows.get("last"), { kind: "now", text: "edit a.ts", tone: "live" });
+  assert.deepEqual(rows.get("last"), { kind: "last", text: "edit a.ts" });
   assert.equal(rows.get("stale"), undefined, "a tool call shows only while the agent works");
   assert.deepEqual(rows.get("sub"), { kind: "sub", text: "critic review app.css" });
   assert.deepEqual(rows.get("said"), { kind: "said", text: "Handoff" });

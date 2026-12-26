@@ -205,7 +205,7 @@ test("a question shows its headline, session and one recommendation in both list
     const lines = moduleLines(render(panelFleet, { width }), "asking");
     assert.equal(lines.length, 3);
     assert.match(lines[0]!, /\? Which neighborhood.*…/);
-    assert.match(lines[1]!, /Tile Review · panel/);
+    assert.match(lines[1]!, /panel · Tile Review/);
     assert.match(lines[2]!, /→ North Beach, then Chinatown/);
   }
   const card = cardText(render(panelFleet, { width: 80, selectedId: "asking" }));
@@ -268,12 +268,12 @@ test("module title rows end with the age, and only the selection is plated", () 
   assert.ok(!pane.some((line) => line.includes(plate)), "the side pane sits on the base background");
 });
 
-test("quiet agents are modules, archived rows stay one line, and SUB names running subagents only while collapsed", () => {
+test("quiet agents are modules, archived rows stay one line, a waiting parent says so, and SUB names running subagents only while collapsed", () => {
   const parent = session("parent", { status: "idle", title: "Tile review", acknowledgedAt: NOW });
   const child = (id: string, agentName: string, taskPreview: string) => session(id, { kind: "subagent", parentId: "parent", agentName, taskPreview });
   const sessions = [picked, parent, child("c1", "code-critic", "Review the pixel map diff"), child("c2", "scout", "Find tile loaders"), resting];
   const lines = moduleLines(render(sessions), "parent");
-  assert.ok(lines.some((line) => /SUB {6}code-critic Review the pixel map/.test(line)), lines.join("\n"));
+  assert.ok(lines.some((line) => /WAITING {2}2 subagents/.test(line)), lines.join("\n"));
   const parentCard = cardText(render(sessions, { selectedId: "parent" }));
   assert.ok(parentCard.some((line) => /SUB {6}code-critic · Review the pixel map diff · \+1 more/.test(line)), parentCard.join("\n"));
   const expanded = moduleLines(render(sessions, { expandedProjectParentIds: new Set(["parent"]) }), "parent");
@@ -534,7 +534,7 @@ test("requests and faults override workflow labels; notes and tool calls share D
   const stepped = { ...busy, workflow: panelWorkflow(1, { lens: { ...lens, stages: phases(4, 1) } }) };
   const withProgress = { context: { version: 1 as const, updatedAt: NOW, progress } };
   const child = (parentId: string) => session(`${parentId}-child`, { kind: "subagent", parentId, agentName: "scout", taskPreview: "Find tile loaders" });
-  const cases: { row: RuntimeSession; children?: RuntimeSession[]; label: string; text: RegExp; tone: string }[] = [
+  const cases: { row: RuntimeSession; children?: RuntimeSession[]; label: string; text: RegExp; tone: string; value?: "text" | "muted" }[] = [
     { row: session("ask", { ...lensed, status: "waiting", context: { version: 1, updatedAt: NOW, progress, attention: { kind: "question", requestId: "q", text: "Ship it today?" } } }), children: [child("ask")], label: "ASK", text: /Ship it today\?/, tone: "warning" },
     { row: session("rdy", { ...lensed, status: "idle", context: { version: 1, updatedAt: NOW, progress, attention: { kind: "ready", requestId: "r", text: "Ready for review" } } }), label: "READY", text: /Ready for review/, tone: "warning" },
     { row: session("blk", { ...lensed, status: "waiting", context: { version: 1, updatedAt: NOW, progress, attention: { kind: "blocked", requestId: "b", text: "Needs a token" } } }), label: "BLOCKED", text: /Needs a token/, tone: "warning" },
@@ -542,11 +542,14 @@ test("requests and faults override workflow labels; notes and tool calls share D
     // The step's nodes outrank the DOING sentence and carry their own counts, so no meter joins them.
     { row: session("step", { ...stepped, ...withProgress }), children: [child("step")], label: "EXECUTE", text: /EXECUTE {2}✓ ◉ 2 ··$/, tone: "accent" },
     { row: session("doing", { ...lensed, ...withProgress }), children: [child("doing")], label: "EXECUTE", text: /Render the detail pane .* ▰{4}▱{4} 8\/17$/, tone: "accent" },
-    { row: session("paused", { ...lensed, ...withProgress, status: "idle" }), children: [child("paused")], label: "EXECUTE", text: /Render the detail pane/, tone: "accent" },
-    { row: session("executing", { ...busy, ...withProgress }), label: "EXECUTE", text: /bash {4}npm run typecheck/, tone: "accent" },
-    { row: session("tool", { activity: busy.activity }), children: [child("tool")], label: "DOING", text: /bash {4}npm run typecheck/, tone: "success" },
+    { row: session("paused", { ...lensed, ...withProgress, status: "idle" }), children: [child("paused")], label: "EXECUTE", text: /Waiting for scout/, tone: "accent" },
+    { row: session("executing", { ...busy, ...withProgress }), label: "EXECUTE", text: /bash {5}npm run typecheck/, tone: "accent" },
+    { row: session("tool", { activity: busy.activity }), children: [child("tool")], label: "DOING", text: /bash {5}npm run typecheck/, tone: "success", value: "text" },
+    // Between two calls the last one is named so, and nothing about it looks live; a step keeps its name.
+    { row: session("last", { activity: { recent: [act("bash", "npm run typecheck", 3)] } }), label: "LAST", text: /bash {5}npm run typecheck/, tone: "muted", value: "muted" },
+    { row: session("steplast", { ...busy, activity: { recent: [act("bash", "npm run typecheck", 3)] } }), label: "EXECUTE", text: /bash {5}npm run typecheck/, tone: "accent", value: "muted" },
     { row: session("note", { lens }), label: "DOING", text: /Render the detail pane/, tone: "success" },
-    { row: session("sub", { status: "idle" }), children: [child("sub")], label: "SUB", text: /scout Find tile loaders/, tone: "success" },
+    { row: session("sub", { status: "idle" }), children: [child("sub")], label: "WAITING", text: /scout · Find tile loaders/, tone: "muted" },
   ];
   for (const item of cases) {
     const layout = render([session("selected", { status: "idle" }), item.row, ...(item.children ?? [])], { width: 80 });
@@ -554,7 +557,7 @@ test("requests and faults override workflow labels; notes and tool calls share D
     if (item.row.context?.attention) {
       assert.equal(lines.length, 2);
       assert.match(lines[0]!, item.text);
-      assert.equal(lines[1]!.trim(), item.row.title + " · panel");
+      assert.equal(lines[1]!.trim(), "panel · " + item.row.title);
       continue;
     }
     assert.equal(lines.length, 2, `${item.row.id}:\n${lines.join("\n")}`);
@@ -562,6 +565,7 @@ test("requests and faults override workflow labels; notes and tool calls share D
     assert.match(lines[1]!, item.text, item.row.id);
     const raw = rosterRaw(layout)[layout.rowTargets.findIndex((target) => target?.kind === "session" && target.id === item.row.id) + 1]!;
     const label = styleToken(mocha, item.tone as "success" | "accent" | "warning" | "error" | "muted", item.label);
+    if (item.value) assert.ok(raw.includes(styleToken(mocha, item.value, "bash    ")), `${item.row.id}: the call is not ${item.value}: ${JSON.stringify(raw)}`);
     assert.ok(raw.includes(label), `${item.row.id}: ${item.label} is not ${item.tone}: ${JSON.stringify(raw)}`);
   }
   // A workflow activity can supply the value when there is no other lead.
@@ -581,7 +585,7 @@ test("workflow steps stay off titles even when a request, fault or short window 
     const [head, status] = moduleLines(layout, "a");
     // Beside the card the list is 50 cells: the compact stepper fits it, with no meter at the right edge.
     assert.match(status!, /^ +EXECUTE {2}✓ ◉ Render 3\/7 · ◇ 0\/5$/, `${width}: ${status}`);
-    assert.match(head!, /Agent a +panel +10m$/, `${width}: ${head}`);
+    assert.match(head!, /panel · Agent a +10m$/, `${width}: ${head}`);
     assert.doesNotMatch(head!, /EX/, `${width}: ${head}`);
   }
   // A request or a fault takes the status line, so the title names the step again.
@@ -589,7 +593,7 @@ test("workflow steps stay off titles even when a request, fault or short window 
   const failing = stepped("err", { status: "error", error: "pi exited 1" });
   const interrupted = render([session("selected", { status: "idle" }), asking, failing], { width: 130 });
   assert.match(title(interrupted, "ask"), /Ship it\?$/);
-  assert.match(moduleLines(interrupted, "ask")[1]!, /^ +Agent ask · panel/);
+  assert.match(moduleLines(interrupted, "ask")[1]!, /^ +panel · Agent ask/);
   assert.doesNotMatch(title(interrupted, "err"), / EX +10m$/);
   // An active mode is not the step: it stays beside a stepper line.
   const focused = render([session("selected", { status: "idle" }), stepped("foc", {}, { activeMode: { id: "focus", short: "FOC" } })], { width: 130 });
@@ -668,7 +672,7 @@ test("the side pane orders the card's fields and windows the PLAN checklist arou
   const layout = render(missionFleet, { width: 130, height: 60, selectedId: "mission", selectedMessage: said });
   const pane = paneLines(layout)!;
   const card = pane.filter((line) => line.trim());
-  assert.match(card[0]!, /▸ .* Mission control ↳1 +panel/);
+  assert.match(card[0]!, /▸ .* panel · Mission control ↳1/);
   assert.match(card[1]!, /^ +hub-repo$/);
   assert.match(card[2]!, /^ +Two-pane mission control$/);
   // Position leads: the rail, then the step's nodes; then the producer's DOING; the message closes the card.
@@ -980,10 +984,10 @@ test("a Pi that stopped reporting keeps its state and reads \"not reporting\" af
   assert.doesNotMatch(moduleLines(render([picked, fresh], { width: 130, height: 40 }), "fresh").join("\n"), /not reporting/);
 });
 
-test("a running agent between tool calls says Thinking and does not repeat a handoff it has moved past", () => {
+test("a running agent between tool calls waits for the model and does not repeat a handoff it has moved past", () => {
   const thinking = session("thinking", { title: "Thinker", status: "running", acknowledgedAt: 2, context: { version: 1, updatedAt: 1, attention: { kind: "ready", text: "Old handoff text." } } });
   const card = cardText(render([thinking, ...panelFleet], { width: 130, height: 40, selectedId: "thinking" }));
-  assert.ok(card.some((line) => /^ *NOW {6}Thinking…$/.test(line.trimEnd())), card.join("\n"));
+  assert.ok(card.some((line) => /^ *NOW {6}waiting for the model$/.test(line.trimEnd())), card.join("\n"));
   assert.ok(!card.some((line) => /SAID|Old handoff/.test(line)), card.join("\n"));
   // Its text since your message shows as soon as there is some.
   const speaking = cardText(render([thinking, ...panelFleet], { width: 130, height: 40, selectedId: "thinking", selectedMessage: "Checking the parser first." }));
@@ -1098,12 +1102,12 @@ test("the card shows waiting messages after YOU in spare rows, two at most, plai
   const at = (lines: string[], label: string) => lines.findIndex((line) => new RegExp(`^ *${label}\\b`).test(line));
   const full = card();
   const text = full.join("\n");
-  assert.ok(at(full, "YOU") >= 0 && at(full, "NEXT") === at(full, "YOU") + 1 && at(full, "QUEUED") === at(full, "NEXT") + 1 && at(full, "NOW") > at(full, "QUEUED"), text);
-  assert.match(text, /NEXT +Use the new token\n *QUEUED +Then update the docs\n +2 more/);
+  assert.ok(at(full, "YOU") >= 0 && at(full, "QUEUED") === at(full, "YOU") + 1 && at(full, "NOW") > at(full, "QUEUED"), text);
+  assert.match(text, /QUEUED +Use the new token {2}after this step\n +Then update the docs {2}when the agent finishes\n +2 more/);
   assert.ok(!text.includes("Third"));
   assert.match(card({ selectedPrompt: undefined, selectedQueued: { messages: [{ text: "Ship the pane.", delivery: "steer" }] } }).join("\n"), /QUEUED +1 waiting/, "never the same words twice");
   assert.equal(at(card({ selectedQueued: { messages: [] } }), "QUEUED"), -1);
-  assert.equal(at(card({ cardPanel: replyPanel }), "NEXT"), -1, "a reply is open");
+  assert.equal(at(card({ cardPanel: replyPanel }), "QUEUED"), -1, "a reply is open");
   // They never cost another row, and go before YOU does.
   const quiet = { ...goalMission, activity: { current: goalMission.activity!.current } };
   let alone = 0;
@@ -1112,8 +1116,8 @@ test("the card shows waiting messages after YOU in spare rows, two at most, plai
     const input = { width, height, selectedMessage };
     const without = card({ ...input, selectedQueued: undefined }, quiet);
     const shown = card(input, quiet);
-    if (at(shown, "NEXT") < 0) { assert.deepEqual(shown, without, `${width}x${height}`); if (at(shown, "YOU") >= 0) alone += 1; }
-    else { assert.ok(at(shown, "YOU") >= 0, `${width}x${height}`); const start = at(shown, "NEXT"); assert.deepEqual([...shown.slice(0, start), ...shown.slice(start + 3)].map((line) => line.trimEnd()), without.map((line) => line.trimEnd()), `${width}x${height}`); }
+    if (at(shown, "QUEUED") < 0) { assert.deepEqual(shown, without, `${width}x${height}`); if (at(shown, "YOU") >= 0) alone += 1; }
+    else { assert.ok(at(shown, "YOU") >= 0, `${width}x${height}`); const start = at(shown, "QUEUED"); assert.deepEqual([...shown.slice(0, start), ...shown.slice(start + 3)].map((line) => line.trimEnd()), without.map((line) => line.trimEnd()), `${width}x${height}`); }
   }
   assert.ok(alone > 0, "a window with room for YOU only");
 });

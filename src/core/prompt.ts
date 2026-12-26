@@ -104,14 +104,16 @@ export function promptHeadline(text: string): string | undefined {
   return chars.length > PROMPT_LABEL_CHARS ? `${chars.slice(0, PROMPT_LABEL_CHARS).join("")}…` : label;
 }
 
-/** Messages waiting in Pi's queue, in the order Pi takes them, as the bridge sends them: one line each, and how many more. */
-export interface QueuedMessage { text: string; delivery: "steer" | "followUp"; images?: number }
+/** `id`: Hub still holds it, so it can be changed; without one Pi has it, or it was typed there. */
+export interface QueuedMessage { text: string; delivery: "steer" | "followUp"; images?: number; id?: string }
+/** Messages waiting for the agent, in the order Pi takes them, as the bridge sends them: one line each, and how many more. */
 export interface QueuedMessages { messages: QueuedMessage[]; more?: number }
 export const QUEUED_MAX = 8;
 /** What both overviews show of them, before their count. */
 const QUEUED_SHOWN = 2;
-/** When Pi takes a waiting message: after the agent's current step, or once it has finished. */
-export const QUEUED_WORDS = { steer: "Next", followUp: "Queued" } as const;
+/** When Pi takes a waiting message, as the dashboard's card and the web preview say it. */
+export const QUEUED_WHEN = { steer: "after this step", followUp: "when the agent finishes" } as const;
+export const QUEUED_SENT = { steer: "Sent after the current step", followUp: "Sent when the agent finishes" } as const;
 
 /** A waiting message's one line. Pi records a `/skill:<name>` expanded; both forms give the same line. */
 export const queuedLabel = (text: string): string | undefined => promptHeadline(text.replace(/^\/skill:(?=\S)/u, "/"));

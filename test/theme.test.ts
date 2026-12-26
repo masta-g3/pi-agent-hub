@@ -251,7 +251,7 @@ test("renderSessions paints the selected row background across the list column",
   const plain = renderSessions(buildRenderModel({ sessions: [session()], width: 80, selectedId: "s1" })).lines;
   const plainSelected = plain.find((line) => line.includes("api"));
   assert.ok(plainSelected, "plain selected row not found");
-  assert.match(plainSelected, /\u001b\[1mapi\u001b\[22m/);
+  assert.match(plainSelected, /\u001b\[1mdefault\u001b\[22m · api/);
   assert.doesNotMatch(plainSelected.replace(/\u001b\[(?:1|22)m/g, ""), /\u001b\[/);
 });
 

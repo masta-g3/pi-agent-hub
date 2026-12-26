@@ -2,7 +2,7 @@ import { visibleWidth } from "@earendil-works/pi-tui";
 import { finiteNumber, isObject, nonnegativeFinite, readJsonOr } from "./atomic-json.js";
 import { plainTerminalText } from "./terminal-text.js";
 import { ACTION_DETAIL_MAX, ACTION_TOOL_MAX } from "./tool-action.js";
-import { heartbeatPath } from "./paths.js";
+import { heartbeatPath, helperCompactionPath } from "./paths.js";
 import { parseSessionContext } from "./session-context.js";
 import type {
   ActiveThemeSnapshot,
@@ -38,6 +38,25 @@ export async function readHeartbeat(sessionId: string, env: NodeJS.ProcessEnv = 
   }
 }
 
+/**
+ * What this Hub's extension reports, as a number: raise it when a session must reload Pi to show something new. A
+ * heartbeat without it, or with a lower one, comes from an older extension.
+ */
+export const EXTENSION_PROTOCOL = 1;
+
+/** A helper's compaction is one this fresh: its extension writes the file again on every tick while it runs. */
+const HELPER_COMPACTION_FRESH_MS = 60_000;
+
+/**
+ * When a helper's running compaction began, from the file Hub's extension keeps beside the helper's heartbeat. The
+ * heartbeat itself is its producer's: this adds the phase and never a state.
+ */
+export async function readHelperCompaction(sessionId: string, now: number, env: NodeJS.ProcessEnv = process.env): Promise<SessionCompaction | undefined> {
+  const value = await readJsonOr<unknown>(helperCompactionPath(sessionId, env), undefined).catch(() => undefined);
+  if (!isObject(value) || value.managedSessionId !== sessionId || !nonnegativeFinite(value.at) || !nonnegativeFinite(value.updatedAt)) return undefined;
+  return now - value.updatedAt <= HELPER_COMPACTION_FRESH_MS ? { phase: "running", at: value.at } : undefined;
+}
+
 export function parseHeartbeat(value: unknown, expectedSessionId: string): Heartbeat | undefined {
   if (!isObject(value)) return undefined;
   const managedSessionId = requiredString(value.managedSessionId);
@@ -68,6 +87,7 @@ export function parseHeartbeat(value: unknown, expectedSessionId: string): Heart
     ...optionalStringField("message", value.message),
     updatedAt: value.updatedAt,
     ...(operation ? { operation } : {}),
+    ...(Number.isInteger(value.extension) && (value.extension as number) > 0 ? { extension: value.extension as number } : {}),
     ...(value.kind === "main" || value.kind === "subagent" ? { kind: value.kind } : {}),
     ...optionalStringField("parentId", value.parentId),
     ...optionalStringField("agentName", value.agentName),
@@ -155,7 +175,7 @@ function parseAction(value: unknown): SessionAction | undefined {
   const tool = actionText(value.tool, ACTION_TOOL_MAX);
   if (!tool) return undefined;
   const detail = actionText(value.detail, ACTION_DETAIL_MAX);
-  return { tool, ...(detail ? { detail } : {}), at: value.at };
+  return { tool, ...(detail ? { detail } : {}), ...(value.script === true ? { script: true as const } : {}), at: value.at };
 }
 
 function actionText(value: unknown, max: number): string | undefined {
@@ -170,8 +190,9 @@ export function parseSessionActivity(value: unknown): SessionActivity | undefine
   const recent = Array.isArray(value.recent) ? value.recent.slice(0, ACTIVITY_RECENT_MAX).flatMap((item) => parseAction(item) ?? []) : [];
   const calls = Number.isInteger(value.calls) && (value.calls as number) > 0 && (value.calls as number) <= ACTIVITY_CALLS_MAX ? value.calls as number : undefined;
   const compaction = parseCompaction(value.compaction);
-  return current || recent.length || calls || compaction
-    ? { ...(current ? { current } : {}), ...(recent.length ? { recent } : {}), ...(calls ? { calls } : {}), ...(compaction ? { compaction } : {}) }
+  const eventAt = nonnegativeFinite(value.eventAt) ? value.eventAt : undefined;
+  return current || recent.length || calls || compaction || eventAt !== undefined
+    ? { ...(current ? { current } : {}), ...(recent.length ? { recent } : {}), ...(calls ? { calls } : {}), ...(eventAt === undefined ? {} : { eventAt }), ...(compaction ? { compaction } : {}) }
     : undefined;
 }
 

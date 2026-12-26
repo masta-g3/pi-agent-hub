@@ -4,7 +4,7 @@ import { glyphs, worktreeGlyph } from "./glyphs.js";
 import { basename, dirname, parse, resolve, sep } from "node:path";
 import { sessionClosure, type SessionSection } from "../core/session-bucket.js";
 import { parseDashboardFilter } from "../core/dashboard-filter.js";
-import { handoffEvidence, type HandoffEvidence } from "../core/row-lead.js";
+import { declaredRun, handoffEvidence, isCompacting, waitingForHelpers, type HandoffEvidence, type HelperWait } from "../core/row-lead.js";
 import { effectiveSnooze, visibleAttention } from "../core/unread.js";
 import { wakeTime } from "../core/snooze.js";
 import { contextPercent } from "../core/heartbeat.js";
@@ -80,6 +80,8 @@ export interface RenderSession {
   lastPrompt?: string;
   /** Messages waiting in that conversation's Pi queue; shown like `lastPrompt`. */
   queued?: QueuedMessages;
+  /** That conversation's last event as its live bridge gives it; see `lastEventAt()`. */
+  eventAt?: number;
   messageExpanded?: boolean;
   /** Live tool calls from a fresh heartbeat. */
   activity?: SessionActivity;
@@ -97,6 +99,8 @@ export interface RenderSession {
   runningSubagentCount?: number;
   /** The first starting/running descendant subagent, for card lines that name what the tree is doing. */
   runningSubagent?: { agentName: string; taskPreview?: string };
+  /** The helpers it waits for; see `waitingForHelpers()`. */
+  waiting?: HelperWait;
   hiddenChildRequestCount?: number;
   workflow?: WorkflowRuntimeSnapshot;
   /** A producer lens without a workflow position, such as an orchestrator's run. */
@@ -615,6 +619,7 @@ export interface BuildRenderModelInput {
   selectedPrompt?: string;
   /** Messages waiting in the selected session's Pi queue. */
   selectedQueued?: QueuedMessages;
+  selectedEventAt?: number;
   /** `C` shows the selected session's whole message in its card. */
   selectedMessageExpanded?: boolean;
   deliveryResults?: ReadonlyMap<string, string>;
@@ -702,6 +707,7 @@ export function buildRenderModel(input: BuildRenderModelInput): RenderModel {
       session.writing = Boolean(input.selectedMessage && input.selectedWriting);
       session.lastPrompt = session.kind === "subagent" ? undefined : input.selectedPrompt;
       session.queued = session.kind === "subagent" ? undefined : input.selectedQueued;
+      session.eventAt = session.kind === "subagent" ? undefined : input.selectedEventAt;
       session.messageExpanded = input.selectedMessageExpanded;
     }
   }
@@ -1080,6 +1086,7 @@ function toRenderSession(session: RuntimeSession, selected: boolean, sessions: R
   const lifecycle = effectiveSessionLifecycle(session, sessions, tree);
   const attention = visibleAttention(session);
   const evidence = handoffEvidence(session);
+  const waiting = subagentStats?.running ? waitingForHelpers(session, tree.descendants(session.id)) : undefined;
   const closure = sessionClosure(session);
   return {
     id: session.id,
@@ -1126,6 +1133,7 @@ function toRenderSession(session: RuntimeSession, selected: boolean, sessions: R
       } } : {}),
       ...(session.id === cockpitOwnerId && hiddenChildRequestCount ? { hiddenChildRequestCount } : {}),
     } : {}),
+    ...(waiting ? { waiting } : {}),
     ...(attention ? { attention } : {}),
     ...(evidence ? { evidence } : {}),
     workflow: session.workflow,
@@ -1178,7 +1186,7 @@ function activityAge(lastActivityAt: number | undefined, now: number | undefined
 
 /** The run of an orchestrator without a workflow position, with each direct runner child's own step and state. */
 export function orchestratorRun(session: RuntimeSession, tree: SessionTreeIndex<RuntimeSession>, now: number | undefined, limits?: StallMinutes): RunView | undefined {
-  const run = !session.workflow && session.orchestration?.ticketIds.length ? session.lens?.run : undefined;
+  const run = declaredRun(session);
   if (!run) return undefined;
   const runners = new Map<string, RunnerFacts>();
   for (const child of tree.descendants(session.id)) {
@@ -1192,7 +1200,7 @@ export function orchestratorRun(session: RuntimeSession, tree: SessionTreeIndex<
       ...(step ? { step } : {}),
       ...(child.workflow?.updatedAt !== undefined ? { since: child.workflow.updatedAt } : {}),
       status: displayStatusFor(child.status),
-      ...(child.workflow?.lens?.doing ? { doing: child.workflow.lens.doing } : {}),
+      ...(isCompacting(child.activity) ? { doing: `Compacting${glyphs.ellipsis}` } : child.workflow?.lens?.doing ? { doing: child.workflow.lens.doing } : {}),
     });
   }
   return runView(run, now ?? Date.now(), runners, limits, session.orchestration!.ticketIds);

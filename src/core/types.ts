@@ -97,6 +97,8 @@ export interface WorkflowRuntimeSnapshot extends WorkflowSnapshot {
 export interface SessionAction {
   tool: string;
   detail?: string;
+  /** A shell command whose whole text does not read at a glance, so `detail` says little about it. */
+  script?: true;
   at: number;
 }
 
@@ -106,6 +108,8 @@ export interface SessionActivity {
   recent?: SessionAction[];
   /** Tool calls started in the current or last agent run. */
   calls?: number;
+  /** When something last happened: a call started or ended, a message was recorded or its text was written. Never a heartbeat's own time. */
+  eventAt?: number;
   /** The running compaction, else how the last one in this Pi process ended. */
   compaction?: SessionCompaction;
 }
@@ -277,6 +281,8 @@ export interface RuntimeStatusEvidence {
     updatedAt?: number;
     stateSince?: number;
     message?: string;
+    /** A live parent whose Pi still runs an older Hub extension. */
+    olderHub?: true;
   };
   acknowledgement: { state: "unread" | "read" | "not-applicable"; acknowledgedAt?: number };
   workflow: {
@@ -321,6 +327,8 @@ export interface HeartbeatOperation {
 }
 
 export interface Heartbeat {
+  /** `EXTENSION_PROTOCOL` of the Hub extension that wrote it; an extension from before it sends none. */
+  extension?: number;
   interaction?: { version: 1; instanceId: string };
   managedSessionId: string;
   piSessionFile?: string;

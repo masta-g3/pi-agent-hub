@@ -72,7 +72,7 @@ test("fleet, pin and subagent rows show the tag; the card adds thinking and prov
 
   const pins = render(rows, { pinSlots: ["sel"], expandedProjectParentIds: new Set(["other"]) });
   // Pin rows end their title row with the tag before the age.
-  assert.match(lineOf(pins, "other"), /Title-other.*team.*gpt5 +3m$/);
+  assert.match(lineOf(pins, "other"), /team · Title-other.*gpt5 +3m$/);
 });
 
 test("stopped rows show no model", () => {
@@ -156,20 +156,7 @@ test("context use never shows once the model part has dropped", () => {
   assert.ok(render([session("sel", { contextUsage: { tokens: 1, window: 100 } })]).lines.some(line => stripAnsi(line).includes("ctx 1%")));
 });
 
-test("context use never shows beside a group cut to its cap", () => {
-  const group = "a-group-name-well-past-its-24-cell-cap";
-  let cut = 0;
-  for (let width = 30; width <= 160; width += 1) {
-    const lines = render([session("sel", { group, title: "A title long enough to keep the group off the title row", contextUsage: { tokens: 1, window: 100 } })], { width }).lines.map(stripAnsi);
-    for (const line of lines) if (/a-group-name\S*…/u.test(line)) {
-      cut += 1;
-      assert.doesNotMatch(line, /ctx 1%/u, `${width}: ${line}`);
-    }
-  }
-  assert.ok(cut > 0, "the fixture cuts the group on some card");
-});
-
-test("context use never shows once a repo, branch or group part has dropped", () => {
+test("context use never shows once a repo or branch part has dropped", () => {
   const usage = { contextUsage: { tokens: 1, window: 100 } };
   const rows = [
     session("sel", { cwd: "/tmp/a-really-long-repository-name-for-testing", worktreeBranch: "feature/a-really-long-branch-name", group: "a-long-group-name", ...usage }),

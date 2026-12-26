@@ -126,12 +126,12 @@ test("narrow fleet shows Details by default and Enter opens directly", async () 
   });
 
   let workspace = stripAnsi(view.render(60).join("\n"));
-  assert.match(workspace, /\? Project API/);
+  assert.match(workspace, /\? default · Project API/);
   assert.match(workspace, /LIVE DETAILS/);
   assert.match(workspace, /▌ +ASK +Choose rollout order/);
   view.handleInput("i");
   workspace = stripAnsi(view.render(60).join("\n"));
-  assert.match(workspace, /\? Project API/);
+  assert.match(workspace, /\? default · Project API/);
   assert.doesNotMatch(workspace, /LIVE DETAILS/);
   view.handleInput("\u001b");
   assert.match(stripAnsi(view.render(60).join("\n")), /^ ── FOR YOU/m);
@@ -971,7 +971,7 @@ test("hidden child request badges clear when the tree becomes visible", () => {
   };
   const { view } = viewOf([parent, child]);
 
-  assert.match(fleetText(view.render(120)), /\?1 child[\s\S]*api {2}default[\s\S]*\bapi \?1/);
+  assert.match(fleetText(view.render(120)), /\?1 child[\s\S]*default · api[\s\S]*\bapi +\?1/);
   view.handleInput("\u001b[C");
   assert.doesNotMatch(fleetText(view.render(120)), /\?1 child|\bapi \?1/);
   assert.match(fleetText(view.render(120)), /worker/);
@@ -1253,8 +1253,8 @@ test("named pin presence updates rendering without registry mutation", () => {
   const rendered = stripAnsi(view.render(100).join("\n"));
   assert.match(rendered, /2 pinned/);
   // Pin rows name the group beside the title.
-  assert.match(rendered, /○ ▣2 api +default/);
-  assert.match(rendered, /○ ▢1 docs +default/);
+  assert.match(rendered, /○ ▣2 default · api/);
+  assert.match(rendered, /○ ▢1 default · docs/);
   assert.strictEqual(controller.snapshot().registry, before);
 });
 
@@ -1306,8 +1306,8 @@ test("slot badges preserve holes and focused identity", () => {
     sidePaneState: () => ({ slots: ["api", undefined, "docs", undefined], activeSessionId: "docs", capacity: 4, constrained: false, splitPercent: 50 }),
   });
   const rendered = stripAnsi(view.render(100).join("\n"));
-  assert.match(rendered, /▢1 API/);
-  assert.match(rendered, /▣3 Docs/);
+  assert.match(rendered, /▢1 default · API/);
+  assert.match(rendered, /▣3 default · Docs/);
 });
 
 test("canonical Alt+Arrow intents move spatially and Ctrl+Q returns", () => {
@@ -1420,7 +1420,7 @@ function mouseReleaseAtLine(lineIndex: number, x = 22): string {
 
 function rowIndexFor(rendered: string[], title: string): number {
   const escapedTitle = title.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const titleRow = new RegExp(`(?:[●⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏?!✓]|◐|○|×|-) (?:[▢▣]\\d+ )?(?:\\[[^\\]]+\\] )?${escapedTitle}(?:\\s|$)`);
+  const titleRow = new RegExp(`(?:[●⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏?!✓]|◐|○|×|-) (?:[▢▣]\\d+ )?(?:\\[[^\\]]+\\] |\\S+ · )?${escapedTitle}(?:\\s|$)`);
   // At 100+ the selected card's pane repeats the title to the right of a `│`; prefer the roster's own row.
   const rosterMatch = (line: string) => {
     const match = titleRow.exec(stripAnsi(line));
@@ -1776,7 +1776,7 @@ test("all non-attention tiers can collapse and retain counts", () => {
   view.handleInput("\r");
   const expanded = stripAnsi(view.render(80).join("\n"));
   assert.match(expanded, /^[ ▌]── WORKING/m);
-  assert.match(expanded, /[●⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] running/);
+  assert.match(expanded, /[●⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] default · running/);
   assert.deepEqual(saved.at(-1), { grouping: "project", collapsedSections: ["quiet"] });
 });
 
@@ -1799,13 +1799,13 @@ test("filtered tier folds are interactive and do not persist", () => {
     const header = view.render(120).findIndex((line) => new RegExp(`^[ ▌][─▸]─ ${tierLabel} 1 `).test(stripAnsi(line)));
     view.handleInput(mousePressAtLine(header));
     view.handleInput("\r");
-    assert.doesNotMatch(fleetText(view.render(120)), /[●⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏×○] (?:\[default\] )?unique-match/);
+    assert.doesNotMatch(fleetText(view.render(120)), /[●⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏×○] (?:\[default\] |default · )?unique-match/);
     assert.match(fleetText(view.render(120)), new RegExp(`▸─ ${tierLabel}`));
     view.handleInput("\r");
-    assert.match(fleetText(view.render(120)), /[●⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏×○] (?:\[default\] )?unique-match/);
+    assert.match(fleetText(view.render(120)), /[●⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏×○] (?:\[default\] |default · )?unique-match/);
     assert.deepEqual(saved.at(-1)?.collapsedSections, [tier]);
     view.handleInput("\u001b");
-    assert.doesNotMatch(fleetText(view.render(120)), /[●⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏×○] (?:\[default\] )?unique-match/);
+    assert.doesNotMatch(fleetText(view.render(120)), /[●⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏×○] (?:\[default\] |default · )?unique-match/);
   }
 });
 
@@ -2217,7 +2217,7 @@ test("mouse wheel keeps selected row inside the bounded render", () => {
   const rendered = view.render(100).map(stripAnsi);
 
   assert.equal(controller.snapshot().selectedId, "s12");
-  assert.ok(rendered.some((line) => /^▌\s+○ session-12/.test(line)), rendered.join("\n"));
+  assert.ok(rendered.some((line) => /^▌\s+○ default · session-12/.test(line)), rendered.join("\n"));
 });
 
 test("short help dialog scrolls with visible controls", () => {
@@ -4608,7 +4608,7 @@ test("hasAnimatingSelectedRow tracks the on-screen selected running row only", (
 
   view.handleInput(":");
   const uncovered = view.render(120).map(stripAnsi);
-  assert.match(uncovered.at(-2) ?? "", /^▌\s+[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] busy/, "the windowed selected row sits below the palette");
+  assert.match(uncovered.at(-2) ?? "", /^▌\s+[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] default · busy/, "the windowed selected row sits below the palette");
   assert.equal(view.hasAnimatingSelectedRow, true, "a selected row below the palette stays visible");
 
   const topController = new SessionsController({ version: 1, sessions: [running, ...failing.slice(0, 2)] });

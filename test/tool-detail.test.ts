@@ -212,32 +212,34 @@ test("the terminal folds a turn's work to one line that opens to its notes and c
   reader.step(1);
   assert.ok(draw().includes("▎ ▸ Worked 2m · 2 tools · 1 failed"));
   assert.equal(reader.toggle(), true);
-  const text = draw().join("\n");
-  assert.match(text, /▾ Worked 2m.*\n {4}First look\. +\d\d:\d\d\n {4}│ read {3}a\.ts\n {4}Now test\. +\d\d:\d\d\n {4}│ bash {3}npm test +× Failed 9s\n/u);
-  // The mark walks the calls and stays on the last one.
+  // The order it happened in: each note, and the calls after it as one closed line.
+  assert.match(draw().join("\n"), /▾ Worked 2m.*\n {4}First look\. +\d\d:\d\d\n {4}▸ 1 tool\n\n {4}Now test\. +\d\d:\d\d\n {4}▸ 1 tool, 1 failed, 9s\n/u);
+  // The mark walks the lines and stays on the last one.
+  reader.step(1); reader.step(1); reader.toggle();
+  assert.match(draw().join("\n"), /▾ 1 tool, 1 failed, 9s\n {6}│ bash {3}npm test +× Failed 9s\n/u);
+  assert.doesNotMatch(draw().join("\n"), /a\.ts/u, "nothing else opens with it");
   for (let index = 0; index < 3; index += 1) reader.step(1);
   assert.equal(reader.toggle(), true);
   assert.deepEqual(reader.unread(), ["b:1"]);
   assert.deepEqual(reader.unread(), [], "read once");
   assert.match(draw().join("\n"), /Loading…/u);
   reader.showCall("b:1", { detail: toolDetail(WORK(), "b:1")! });
-  assert.match(draw().join("\n"), /npm test +× Failed 9s\n {4}│ {3}Output · 2 lines\n {4}│ {3}one\n {4}│ {3}two\n/u);
+  assert.match(draw().join("\n"), /npm test +× Failed 9s\n {6}│ {3}Output · 2 lines\n {6}│ {3}one\n {6}│ {3}two\n/u);
   for (const width of [30, 44, 90]) assert.ok(draw(width).every((line) => visibleWidth(line) <= width));
   reader.toggle();
   assert.doesNotMatch(draw().join("\n"), /Output/u);
 });
 
-test("the terminal keeps a running turn's newest note under its line, and reads an open call again once it ended", () => {
+test("the terminal shows a running turn in order with what happens now last, keeps it when it ends, and reads an open call again", () => {
   const reader = new ConversationReader();
   const branch = WORK();
   const ended = branch.pop()!;
   const page = () => readConversation(branch, { branchId: "b", tools: true, cwd: "/repo" });
-  reader.working = true;
+  reader.now = { text: "Running npm test, 4s" };
   reader.accept(page());
   const draw = (height = 30) => reader.render(60, height).map((line) => stripAnsi(line).trimEnd()).join("\n");
-  assert.match(draw(), /▸ Working · 2 tools · 2 notes\n {4}Now test\./u);
-  assert.doesNotMatch(draw(), /First look/u);
-  reader.step(1); reader.toggle(); draw(); reader.step(1); reader.step(1); reader.toggle();
+  assert.match(draw(), /\n {2}First look\.\n {2}▸ 1 tool\n\n {2}Now test\.\n {2}▸ Running npm test, 4s$/u);
+  reader.step(1); reader.step(1); reader.toggle(); draw(); reader.step(1); reader.toggle();
   assert.match(draw(), /npm test +Running/u);
   reader.showCall(reader.unread()[0]!, { detail: toolDetail(branch, "b:1")! });
   assert.match(draw(), /Still running/u);
@@ -245,6 +247,56 @@ test("the terminal keeps a running turn's newest note under its line, and reads 
   branch.push(ended);
   reader.accept(page());
   assert.deepEqual(reader.unread(), ["b:1"]);
+  reader.now = { text: "Waiting for the model" };
+  assert.match(draw(), /▾ Waiting for the model · 1 tool, 1 failed\n/u, "the calls behind the live line, with their failures");
+  // The turn ends on screen: nothing folds away. A conversation opened again has one line.
+  branch.push(entry("z", { role: "assistant", content: "Fixed." }, 120));
+  reader.accept(page()); reader.now = undefined;
+  assert.match(draw(), /First look\.\n {2}▸ 1 tool\n\n {2}Now test\.\n {2}▾ 1 tool, 1 failed, 9s\n[^]*PI\n {2}Fixed\./u);
+  assert.doesNotMatch(draw(), /Worked/u);
+  reader.clear(); reader.accept(page());
+  assert.match(draw(), /▸ Worked 2m · 2 tools · 1 failed\n\n {2}PI/u);
+});
+
+test("a long running turn shows its latest five notes under one row in the terminal, and never folds what is on screen", () => {
+  const branch: unknown[] = [entry("u", { role: "user", content: "Go" })];
+  const more = (index: number) => { branch.push(says(`n${index}`, [{ type: "text", text: `Note ${index}.` }, call(`c${index}`, "bash", { command: `step ${index}` })]), result(`c${index}`, "bash", "ok")); };
+  for (let index = 0; index < 12; index += 1) more(index);
+  const reader = new ConversationReader();
+  const page = () => readConversation(branch, { branchId: "b", tools: true });
+  reader.now = { text: "Waiting for the model" }; reader.accept(page());
+  const draw = () => reader.render(60, 80).map((line) => stripAnsi(line).trimEnd());
+  const notes = () => draw().filter((line) => /Note \d+/u.test(line)).length;
+  assert.ok(draw().includes("  ▸ 7 earlier notes, 7 tools"));
+  assert.equal(notes(), 5);
+  for (let index = 12; index < 16; index += 1) { more(index); reader.accept(page()); }
+  assert.equal(notes(), 9);
+  reader.step(1);
+  while (!draw().some((line) => /^▎.*earlier notes/u.test(line))) reader.step(-1);
+  reader.toggle();
+  assert.equal(notes(), 16);
+  assert.ok(!draw().some((line) => line.includes("earlier notes")));
+});
+
+test("the terminal keeps the row being read while calls and notes arrive and the turn ends; at the end it follows", () => {
+  const branch: unknown[] = [entry("u", { role: "user", content: "Go" })];
+  for (let index = 0; index < 4; index += 1) branch.push(says(`n${index}`, [{ type: "text", text: Array.from({ length: 4 }, (_, row) => `Note ${index} row ${row}`).join("\n\n") }, call(`c${index}`, "bash", { command: `step ${index}` })]), result(`c${index}`, "bash", "ok"));
+  const reader = new ConversationReader();
+  const page = () => readConversation(branch, { branchId: "b", tools: true });
+  reader.now = { text: "Running a" }; reader.accept(page());
+  const draw = () => reader.render(60, 10).map((line) => stripAnsi(line).trimEnd());
+  assert.equal(draw().at(-1), "  ▸ Running a");
+  branch.push(says("x", [{ type: "text", text: "Short." }, call("cx", "read", { path: "/a" })])); reader.accept(page()); reader.now = { text: "Waiting for the model" };
+  assert.deepEqual(draw().slice(-2), ["  Short.", "  ▸ Waiting for the model"], "it follows at the end");
+  reader.scroll(-9);
+  const rows = draw();
+  reader.now = { text: "Running b" }; assert.deepEqual(draw(), rows, "a call starts");
+  branch.push(says("y", [call("cy", "bash", { command: "b" })])); reader.accept(page()); assert.deepEqual(draw(), rows, "the call is recorded");
+  branch.push(result("cy", "bash", "ok")); reader.accept(page()); reader.now = { text: "Waiting for the model" }; assert.deepEqual(draw(), rows, "the call ends");
+  branch.push(entry("z", { role: "assistant", content: "Done." })); reader.accept(page()); reader.now = undefined; assert.deepEqual(draw(), rows, "the turn ends");
+  assert.equal(reader.newMessages, true);
+  reader.scroll(100);
+  assert.deepEqual([reader.following, reader.newMessages], [true, false]);
 });
 
 test("closing a call from inside its long output leaves the reader at its line", () => {
@@ -252,9 +304,9 @@ test("closing a call from inside its long output leaves the reader at its line",
   const branch = [says("a", [call("c", "bash", { command: "npm test" })]), result("c", "bash", Array.from({ length: 200 }, (_, index) => `row ${index}`).join("\n"))];
   reader.accept(readConversation(branch, { branchId: "b", tools: true }));
   const draw = () => reader.render(60, 10).map(stripAnsi).join("\n");
-  draw(); reader.step(1); reader.toggle(); draw(); reader.step(1); reader.toggle(); reader.showCall("a:0", { detail: toolDetail(branch, "a:0")! });
+  draw(); reader.step(1); reader.toggle(); draw(); reader.step(1); reader.toggle(); draw(); reader.step(1); reader.toggle(); reader.showCall("a:0", { detail: toolDetail(branch, "a:0")! });
   draw(); reader.scroll(50);
-  assert.match(draw(), /^▎ {3}│ bash {3}npm test/u, "the call's line stays above its output");
+  assert.match(draw(), /^▎ {5}│ bash {3}npm test/u, "the call's line stays above its output");
   assert.match(draw(), /row 5\d/u);
   reader.toggle();
   assert.match(draw(), /npm test/u);
@@ -266,7 +318,7 @@ test("choosing reaches calls off screen, up and down scroll one line, and a repl
   const branch: unknown[] = [entry("u", { role: "user", content: "Go" }), says("a", Array.from({ length: 65 }, (_, index) => call(`c${index}`, "bash", { command: `step ${index}` })))];
   reader.accept(readConversation(branch, { branchId: "b", tools: true }));
   const draw = () => reader.render(60, 10).map((line) => stripAnsi(line).trimEnd());
-  draw(); reader.step(1); reader.toggle(); draw();
+  draw(); reader.step(1); reader.toggle(); draw(); reader.step(1); reader.toggle(); draw();
   for (let index = 0; index < 40; index += 1) {
     reader.step(1);
     assert.equal(draw().filter((line) => line.startsWith("▎")).length, 1, `step ${index} is on screen`);
@@ -291,8 +343,8 @@ test("paging back in an opened turn skips no row, and a reader inside one keeps 
   draw(); reader.step(1); reader.toggle(); draw();
   reader.scroll(1_000);
   const seen = new Set<string>();
-  for (let press = 0; press < 400; press += 1) {
-    for (const line of draw()) { const step = /step (\d+)/u.exec(line)?.[1]; if (step) seen.add(step); }
+  for (let press = 0; press < 500; press += 1) {
+    for (const line of draw()) { const step = /Note (\d+)/u.exec(line)?.[1]; if (step) seen.add(step); }
     reader.scroll(-1); draw();
     if (reader.atTop && reader.before) { const rows = draw().slice(1); reader.accept(read(reader.before), true); assert.deepEqual(draw().slice(1), rows); }
   }
@@ -331,7 +383,7 @@ test("the dashboard reads a call only on Enter, from the conversation it shows",
   assert.match(draw(), /▸ Worked/u);
   view.handleInput("\x1b[A"); assert.doesNotMatch(draw(), /Enter Open\/close/u, "up only scrolls");
   view.handleInput("\x1b[D"); assert.match(draw(), /Enter Open\/close/u);
-  view.handleInput("\r"); draw(); view.handleInput("\x1b[C"); view.handleInput("\x1b[C");
+  view.handleInput("\r"); draw(); view.handleInput("\x1b[C"); view.handleInput("\x1b[C"); view.handleInput("\r"); draw(); view.handleInput("\x1b[C");
   assert.deepEqual(asked, []);
   view.handleInput("\r"); await tick();
   assert.deepEqual(asked, [[{ managedId: "a", piSessionId: "pi-a", instanceId: "i-a" }, "b", "b:1"]]);
@@ -361,4 +413,34 @@ test("the dashboard reads a call again when it ended while its answer was on the
   assert.equal(calls, 2);
   assert.match(draw(), /│ {3}two/u);
   view.disposeInteraction();
+});
+
+test("the terminal's live row stays on screen under a long message, and keeps its age at every width", () => {
+  const reader = new ConversationReader();
+  reader.accept({ branchId: "b", revision: "1", items: [{ id: "u", role: "user", text: Array.from({ length: 6 }, (_, index) => `Paragraph ${index}`).join("\n\n") }] });
+  reader.now = { text: "Waiting for the model" };
+  for (let height = 4; height <= 12; height += 1) {
+    const rows = reader.render(60, height).map(stripAnsi);
+    assert.deepEqual([rows.length <= height, rows.at(-1)], [true, "  Waiting for the model"], `height ${height}`);
+  }
+  const work = [entry("u", { role: "user", content: "Go" }), says("a", [call("c1", "bash", { command: "a" }), call("c2", "bash", { command: "b" })]), result("c1", "bash", "x", { isError: true })];
+  reader.clear(); reader.accept(readConversation(work, { branchId: "b", tools: true }));
+  reader.now = { text: "npm run check -- --only a-very-long-name-of-a-check --and another", running: true, age: "12s" };
+  for (const width of [30, 44, 80, 120]) {
+    const row = stripAnsi(reader.render(width, 20).at(-1)!);
+    assert.match(row, /Running npm.*, 12s/u, `width ${width}`);
+    assert.ok(visibleWidth(row) <= width);
+  }
+});
+
+test("a tall new answer in the terminal says there is more below, and a short resize does not stop following", () => {
+  const reader = new ConversationReader();
+  const answer = (id: string, count: number) => ({ id, role: "assistant" as const, text: Array.from({ length: count }, (_, index) => `${id} ${index}`).join("\n\n") });
+  reader.accept({ branchId: "b", revision: "1", items: [answer("first", 1)] });
+  reader.render(60, 30);
+  reader.accept({ branchId: "b", revision: "2", items: [answer("first", 1), answer("next", 6)] });
+  for (const height of [30, 8, 30]) { reader.render(60, height); assert.equal(reader.following, true, `height ${height}`); }
+  reader.accept({ branchId: "b", revision: "3", items: [answer("first", 1), answer("next", 6), answer("tall", 20)] });
+  assert.match(reader.render(60, 8).map(stripAnsi).join("\n"), /tall 0/u);
+  assert.deepEqual([reader.following, reader.newMessages], [false, true]);
 });

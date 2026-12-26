@@ -42,7 +42,7 @@ for (const width of [40, 50, 60, 120, 160]) {
     assert.ok(!lines.some((line) => line.includes("STEP")));
     for (const session of sessions) {
       const roster = columns(rendered, titleRow(rendered, session.id)).roster;
-      assert.ok(roster.includes(session.title), roster);
+      assert.ok(roster.includes(`${session.group} · ${session.title.slice(0, 9)}`), roster);
       const step = workflow.steps[session.workflow!.activeIndex]!;
       assert.ok(!roster.trimEnd().endsWith(step.short), roster);
       assert.match(columns(rendered, titleRow(rendered, session.id) + 1).roster, new RegExp(`${step.label.toUpperCase()} +◉`));
@@ -59,7 +59,7 @@ test("five-step pinned rows leave titles readable and name only the current step
     const rendered = renderSessions(buildRenderModel({ sessions: sessions.map((session) => ({ ...session, workflow: { ...workflow, steps } })), width, height: 30, pinSlots: ["s0"], selectedId: "s0" }));
     const lines = rendered.lines.map(stripAnsi);
     assert.ok(!lines.some((line) => /PL\s+EX\s+RV\s+RF\s+CM/.test(line)), lines.join("\n"));
-    assert.match(lines[titleRow(rendered, "s0")]!, /Subagent efficiency/);
+    assert.match(lines[titleRow(rendered, "s0")]!, /pi-tmux-subagents · Subagent e/);
     assert.match(lines[titleRow(rendered, "s0") + 1]!, /EXECUTE +◉/);
     assert.ok(rendered.lines.every((line) => visibleWidth(line) <= width));
   }
@@ -104,7 +104,7 @@ test("focus decoration does not move the producer grid columns", () => {
   assert.match(paneText(second), /PL✓ EX✓ RV◉ *$/m);
 });
 
-test("dense pinned rows keep hidden requests and the mode beside the title, before the group", () => {
+test("dense pinned rows keep hidden requests and the mode before the whole project", () => {
   const children: RuntimeSession[] = Array.from({ length: 12 }, (_, index) => ({
     ...sessions[1], id: `child-${index}`, kind: "subagent", parentId: "s0", agentName: "worker",
     status: index === 0 ? "waiting" : "running",
@@ -116,8 +116,8 @@ test("dense pinned rows keep hidden requests and the mode beside the title, befo
     const lines = rendered.lines.map(stripAnsi);
     if (fleetGrouping === "status") assert.ok(lines.some((line) => line.includes("WORKING") && line.includes("?1 child")));
     const title = lines[titleRow(rendered, "s0")]!.trimEnd();
-    // The hidden request and the mode outlive the group, which shows only when the title leaves room.
-    assert.match(title, /Subagent effici.*\?1 +FOC$/, title);
+    // The hidden request and the mode outlive the whole project and title.
+    assert.match(title, /pi-tmux.* · Suba.*\?1 +FOC$/, title);
     assert.doesNotMatch(lines.join("\n"), /PL\s+EX\s+RV|\[pi-/);
     assert.ok(rendered.lines.every((line) => visibleWidth(line) <= width));
   }
@@ -149,7 +149,7 @@ test("selected task survives at minimum card height beside plain step metadata",
   const index = rendered.rowTargets.findIndex((target) => target?.kind === "session");
   assert.ok(index >= 0);
   // The list keeps the selected row; the dock below it keeps identity, task and keys.
-  assert.ok(rendered.lines.map(stripAnsi).some((line) => /Subagent efficiency {2}pi-tmux-subagents/.test(line)), rendered.lines.map(stripAnsi).join("\n"));
+  assert.ok(rendered.lines.map(stripAnsi).some((line) => /pi-tmux-subagents · Subagent efficiency/.test(line)), rendered.lines.map(stripAnsi).join("\n"));
   assert.ok(rendered.lines.map(stripAnsi).some((line) => /Open in Pi/.test(line)));
   assert.ok(rendered.lines.map(stripAnsi).some((line) => line.includes("Task explanation")));
 });
@@ -160,7 +160,7 @@ test("short pinned panels retain exact selected title and bounded hit targets", 
     assert.equal(rendered.lines.length, height);
     const index = rendered.rowTargets.findIndex((target) => target?.kind === "session" && target.id === "s1");
     assert.ok(index >= 0);
-    assert.ok(stripAnsi(rendered.lines[index]).includes("Sidebar readability"));
+    assert.ok(stripAnsi(rendered.lines[index]).includes(`${sessions[1]!.group} · Sidebar`));
     assert.ok(rendered.lines.every((line) => visibleWidth(line) <= 40));
   }
 });

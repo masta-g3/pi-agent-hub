@@ -7,3 +7,6 @@ export function ageLabel(ageMs: number, belowMinute: "seconds" | "now" = "second
   if (ageMs < day) return `${Math.floor(ageMs / hour)}h`;
   return `${Math.floor(ageMs / day)}d`;
 }
+
+/** An age in a sentence: `20s ago`, or `just now` while it changes too fast to read. */
+export const agoLabel = (ageMs: number): string => ageMs < 5_000 ? "just now" : `${ageLabel(ageMs)} ago`;

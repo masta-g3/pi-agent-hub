@@ -41,6 +41,10 @@ test("the marker shows while the orchestrator plans its next ticket", () => {
   assert.ok("steps" in planning);
   const rows = [session("first"), orchestrator({ lens: undefined, workflow: planning, orchestration: parseEntryOrchestration(ORCHESTRATION_PLANNING_ENTRY) })];
   for (const grouping of ["project", "stage"] as const) assert.match(lineOf(render(rows, { grouping }), "orch"), /Run sfcity epic ⊛/, grouping);
+  // Its line reads ORCH too, never the parent's own step: tickets can run while it plans the next one.
+  const lines = render(rows).lines.map(stripAnsi).join("\n");
+  assert.match(lines, /\bORCH\b/u);
+  assert.doesNotMatch(lines, /\bPLAN\b/u);
 });
 
 test("ticket runners show the marker and their ticket; other children stay plain", () => {
@@ -85,7 +89,7 @@ test("long runner ids stay whole so ids differing only in their number stay apar
 test("stopped orchestrators and runners keep their markers", () => {
   const rows = [session("first"), orchestrator({ status: "stopped" }), runner("r1", "sfcity-012", { status: "stopped" })];
   const layout = render(rows, { ...expanded });
-  assert.match(lineOf(layout, "orch"), /Run sfcity epic ⊛/);
+  assert.match(lineOf(layout, "orch"), /team · Run sfcity .*⊛/);
   assert.match(lineOf(layout, "r1"), /⊛ sfcity-012/);
 });
 

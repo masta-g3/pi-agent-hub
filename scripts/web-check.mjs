@@ -62,6 +62,8 @@ const { ORCHESTRATION_RUN_ENTRY } = await import(pathToFileURL(join(repo, "dist/
 const { applySessionUndo } = await import(pathToFileURL(join(repo, "dist/src/core/session-undo.js")).href);
 const { nerd, nerdIcons, webIcons } = await import(pathToFileURL(join(repo, "dist/src/core/glyph-sets.js")).href);
 const { themeMarks, webTheme, webThemeSheet } = await import(pathToFileURL(join(repo, "dist/src/web/theme.js")).href);
+const { heldMessages } = await import(pathToFileURL(join(repo, "dist/src/extension/held-messages.js")).href);
+const { queuedLabel } = await import(pathToFileURL(join(repo, "dist/src/core/prompt.js")).href);
 const { createPushSender } = await import(pathToFileURL(join(repo, "dist/src/web/push.js")).href);
 
 // ---- in-memory fleet ----
@@ -81,7 +83,7 @@ const QUESTION = { toolCallId: "call-1", params: { questions: [{ question: "Whic
 function reset(sessions) {
   world = {
     sessions, branches: new Map(), pending: new Map(), busy: new Set(), calls: [], opens: [], hold: undefined, fail: undefined, extraItems: [],
-    skills: [], noShortcuts: false, reads: [], usage: undefined, record: false, said: new Map(), prompts: new Map(), queued: new Map(), modelError: undefined, bridges: new Map(),
+    skills: [], noShortcuts: false, reads: [], usage: undefined, record: false, said: new Map(), prompts: new Map(), queued: new Map(), running: new Map(), modelError: undefined, bridges: new Map(),
     models: [
       { provider: "anthropic", id: "claude-opus-4-5", name: "Claude Opus 4.5", levels: ["off", "minimal", "low", "medium", "high", "xhigh"] },
       { provider: "anthropic", id: "claude-sonnet-5", levels: ["off", "low", "medium", "high"] },
@@ -156,6 +158,8 @@ web = createWebServer({
     return { answerChannel: "rpiv-events", questionProtocol: true, pending: world.pending.get(target.managedId) ?? [], messageDelivery: world.busy.has(target.managedId) ? "busy" : "idle", skills: world.skills, ...(world.imageInput ? { imageInput: true } : {}), ...(world.offer ? { returned: world.offer } : {}),
       ...(live ? { lastMessage: live.text, writing: true } : world.said.has(target.managedId) ? { lastMessage: world.said.get(target.managedId) } : {}),
       ...(world.queued.has(target.managedId) ? { queued: structuredClone(world.queued.get(target.managedId)) } : {}),
+      ...(world.held?.has(target.managedId) ? { queued: { messages: [...world.typed ?? [], ...world.held.get(target.managedId).list().map(({ id, text, delivery, images }) => ({ id, text: queuedLabel(text), delivery, ...(images.length ? { images: images.length } : {}) }))] } } : {}),
+      ...(world.running.has(target.managedId) ? { call: world.running.get(target.managedId) } : {}),
       ...(world.prompts.has(target.managedId) ? { lastPrompt: world.prompts.get(target.managedId) } : {}) };
   },
   async loadConversation(target, options = {}) {
@@ -203,10 +207,25 @@ web = createWebServer({
     if (images) world.images.push({ id: target.managedId, images });
     if (world.hold === null) await held();
     if (world.fail) throw world.fail;
+    if (delivery !== "send" && world.held?.has(target.managedId)) return { accepted: true, message: world.held.get(target.managedId).add({ text, delivery, images: images ?? [] }) };
     // Set by a check of Pi's queue: a steered or queued message waits there until the check takes it out.
     if (delivery !== "send") world.queued.get(target.managedId)?.messages.push({ text, delivery, ...(images ? { images: images.length } : {}) });
     // Pi records a message to an idle agent at once; a steered or queued one later.
     if (world.record && delivery === "send") say(target.managedId, "user", text).message.content.push(...(images ?? []).map((image) => ({ type: "image", ...image })));
+  },
+  async readQueued(target, message) {
+    const store = world.held?.get(target.managedId);
+    if (!store?.get(message)) throw new Error(store?.why(message) ?? "Not available in this session");
+    return store.get(message).text;
+  },
+  async changeQueued(target, message, change) {
+    world.calls.push(`queued:${change.change}:${change.text ?? change.delivery ?? ""}`);
+    if (world.fail) throw world.fail;
+    const store = world.held.get(target.managedId);
+    const text = store.get(message)?.text;
+    const done = change.change === "edit" ? store.edit(message, change.text) : change.change === "move" ? store.move(message, change.delivery) : change.change === "delete" ? store.remove(message) : store.restore(message);
+    if (!done) throw new Error(store.why(message));
+    return { accepted: true, ...(change.change === "delete" ? { text } : {}) };
   },
   async stop(target) { world.calls.push(`stop:${target.managedId}`); if (world.hold === null) await held(); failing(); if (world.returned) { const { token, text, images } = world.returned; world.offer = { token, ...(text ? { movable: true } : {}), ...(images ? { images } : {}) }; } return { accepted: true, ...(world.returned ? { returned: world.returned } : {}) }; },
   async takeBack(target, token, claim) {
@@ -479,7 +498,7 @@ check("control room lists outcomes, identities and cues before activity and rest
   assert.deepEqual(await list.locator(".tier-head .tier-count").allTextContents(), ["2", "2", "4", "35"]);
   await list.getByRole("button", { name: /^Resting/u }).click();
   for (const [name, headline, cue] of [["Workflow Models", "Post writers updated to GPT-6.3 Astra", "Review diff · config/models.py"],
-    ["Price Engine Workflow", "Owned chart now matches wanted chart", "Open site · www.mg3.dev"]]) {
+    ["Price Engine Workflow", "Owned chart now matches wanted chart", "Open www.mg3.dev"]]) {
     const row = rowOf(page, name);
     const content = await row.innerText();
     assert.ok(content.includes(headline) && content.indexOf(headline) < content.indexOf(name), content);
@@ -490,13 +509,25 @@ check("control room lists outcomes, identities and cues before activity and rest
   assert.deepEqual(world.opens, []);
 });
 
-check("list rows name their group once the fleet has more than one", async (page) => {
-  reset([session("a", { title: "Same", group: "alpha", status: "running" }), session("b", { title: "Same", group: "beta", status: "running" })]);
-  await open(page);
-  await page.locator(".row .title").first().waitFor();
-  assert.deepEqual(await page.locator(".row .head .group").allTextContents(), ["alpha", "beta"]);
-  change(() => { world.sessions = world.sessions.map((row) => ({ ...row, group: "alpha" })); });
-  await assertSoon(async () => assert.equal(await page.locator(".row .head .group").count(), 0));
+check("list rows start with their project in bold, in one place, and the title under it in normal weight; archived rows keep their shape", async (page) => {
+  reset([session("a", { title: "Same", group: "alpha", status: "running" }), session("b", { title: "Same", group: "beta", status: "running", ...{ lastActivityAt: 5 } }), session("r", { title: "Asker", group: "gamma", status: "waiting", ...attention("ready", "r1", "Plan is ready") }),
+    session("old", { title: "Old", group: "alpha", bucket: "archived", bucketChangedAt: 5 })]);
+  for (const width of [390, 1180]) {
+    await page.setViewportSize({ width, height: 844 });
+    await open(page);
+    await page.locator(".row .project").first().waitFor();
+    await page.getByRole("button", { name: /^Archived/u }).click();
+    await hubFonts(page);
+    assert.deepEqual((await page.locator(".row .project").allTextContents()).sort(), ["alpha", "beta", "gamma"]);
+    const look = await rowOf(page, "Same").first().evaluate((row) => { const [project, title] = [row.querySelector(".project"), row.querySelector(".title")]; const [a, b] = [project, title].map((el) => el.getBoundingClientRect());
+      return { weights: [project, title].map((el) => getComputedStyle(el).fontWeight), ink: getComputedStyle(project).color === getComputedStyle(title).color, under: b.top >= a.bottom - 1, edge: Math.abs(a.left - b.left) < 1, size: getComputedStyle(project).fontSize === getComputedStyle(title).fontSize }; });
+    assert.deepEqual(look, { weights: ["700", "400"], ink: true, under: true, edge: true, size: true }, `${width}`);
+    // A request leads with its outcome; its project and title share the line under it.
+    const request = await rowOf(page, "Asker").evaluate((row) => [row.querySelector(".outcome"), row.querySelector(".project"), row.querySelector(".title")].map((el) => el.getBoundingClientRect()).map(({ left, right, top, bottom }) => ({ left, right, top, bottom })));
+    assert.ok(request[1].top >= request[0].bottom - 1 && request[2].left > request[1].right && Math.abs(request[2].bottom - request[1].bottom) < 3, JSON.stringify(request));
+    const old = rowOf(page, "Old");
+    assert.deepEqual([await old.locator(".project").count(), await old.locator(".head").count(), await old.locator(".group").textContent()], [0, 1, "alpha"]);
+  }
 });
 
 check("a question row is a compact ask: no form in the list, no key, and it previews with the form", async (page) => {
@@ -717,8 +748,8 @@ check("Inbox rows: long outcomes stop at two lines; on desktop the status column
       const first = await outcome.locator(".line-text").evaluate((el) => el.getClientRects()[0].left);
       assert.ok(first > left && first < left + 50, "inline Asks");
     } else {
-      assert.ok(Math.abs(edge - left - 67.2) < 1, "eight characters at 14px");
-      const aligned = page.locator(".list .outcome .line-text, .list .outcome + .head .title, .list .row-main > .rec");
+      assert.ok(Math.abs(edge - left - 75.6) < 1, "nine characters at 14px");
+      const aligned = page.locator(".list .outcome .line-text, .list .outcome + .head .project, .list .row-main > .rec");
       for (const item of await aligned.all()) assert.ok(Math.abs(await x(item) - edge) < 1, await item.textContent());
     }
     const ready = rowOf(page, "Ready row").locator(".line-text");
@@ -748,7 +779,7 @@ check("with nothing open the right pane shows the first request and its form, st
   // Questions come before ready handoffs: the question shows first, with its form.
   await pane.locator(".band-name", { hasText: "Asker" }).waitFor();
   await pane.locator(".qform").getByText("Question 1 of 3").waitFor();
-  assert.equal(await pane.locator(".preview-band .ro-state").count(), 0);
+  assert.equal(await pane.locator(".preview-band .ro-state").textContent(), "Asks you");
   assert.equal(await hashOf(page), "");
   await page.waitForTimeout(300);
   assert.deepEqual(world.opens, [], "showing it is not an open");
@@ -756,11 +787,11 @@ check("with nothing open the right pane shows the first request and its form, st
   // Answer it from the pane: the answer goes to that session, and the pane shows the next request without opening it.
   const form = pane.locator(".qform");
   await form.getByRole("radio", { name: /Bubbles/u }).check();
-  await form.getByRole("button", { name: "Next question" }).click();
+  await pane.getByRole("button", { name: "Next question" }).click();
   await form.getByRole("checkbox", { name: /Times/u }).check();
-  await form.getByRole("button", { name: "Next question" }).click();
+  await pane.getByRole("button", { name: "Next question" }).click();
   await form.getByRole("radio", { name: /Yes/u }).check();
-  await form.getByRole("button", { name: "Send answers" }).click();
+  await pane.getByRole("button", { name: "Send answers" }).click();
   // The request stays in the snapshot for a moment (the ack does not clear it here): the pane moves on anyway.
   await pane.locator(".band-name", { hasText: "Session r" }).waitFor();
   assert.deepEqual(answers(), ['answer:q:call-3:[{"questionIndex":0,"kind":"option","optionIndex":1},{"questionIndex":1,"kind":"multi","optionIndices":[0]},{"questionIndex":2,"kind":"option","optionIndex":1}]']);
@@ -821,7 +852,7 @@ check("the right pane keeps the request the reader is working on when a new ques
   await pane.locator(".band-name", { hasText: "Asker" }).waitFor();
   // Chosen, paged and typed: a newer question above does not swap the pane, and the form keeps its state.
   await form.getByRole("radio", { name: /Bubbles/u }).check();
-  await form.getByRole("button", { name: "Next question" }).click();
+  await pane.getByRole("button", { name: "Next question" }).click();
   await form.getByText("Question 2 of 3").waitFor();
   await form.getByRole("button", { name: "Add a note" }).click();
   await form.getByLabel("Note").fill("careful");
@@ -839,9 +870,9 @@ check("the right pane keeps the request the reader is working on when a new ques
   assert.deepEqual(await form.getByLabel("Note").evaluate((input) => [input.hubTag, document.activeElement === input, input.selectionStart]), [true, true, 2]);
   // Sent, the pane lets go and shows the first open request.
   await form.getByRole("checkbox", { name: /Times/u }).check();
-  await form.getByRole("button", { name: "Next question" }).click();
+  await pane.getByRole("button", { name: "Next question" }).click();
   await form.getByRole("radio", { name: /Yes/u }).check();
-  await form.getByRole("button", { name: "Send answers" }).click();
+  await pane.getByRole("button", { name: "Send answers" }).click();
   await pane.locator(".band-name", { hasText: "Newer" }).waitFor();
   assert.equal(answers().length, 1);
   // Focus alone holds too; the request going away lets go.
@@ -926,7 +957,8 @@ check("workspace preview keeps selection across 899/900 but leaves a replaced co
   const body = page.locator(".preview-body");
   await body.getByText(/edit.*config\/models\.py/iu).waitFor();
   assert.doesNotMatch(await body.innerText(), /Earlier handoff/u);
-  // The finished call shows under Recent, with no key to open first.
+  // The finished call waits in Commands.
+  await unfoldIn(page, "Commands");
   await body.getByText(/notes\.md/u).waitFor();
   await reply(page).fill("check this");
   for (const width of [900, 899, 900]) {
@@ -986,11 +1018,13 @@ check("handoff evidence: real separate tab from passive split, phone and chat; s
   };
   await page.setViewportSize(WIDE_1200);
   await open(page);
-  const button = page.getByRole("button", { name: "Open site", exact: true });
-  await page.getByText(site, { exact: true }).waitFor();
+  // The preview names what opens; the conversation keeps the whole address.
+  const host = new URL(site).host;
+  let button = page.getByRole("button", { name: `Open ${host}`, exact: true });
   await button.waitFor();
   assert.deepEqual(visits, []);
-  await assertSoon(async () => assert.deepEqual(await filled(page), ["Open site"]));
+  assert.equal(await page.getByText(site).count(), 0, "no raw address");
+  await assertSoon(async () => assert.deepEqual(await filled(page), ["Conversation"]));
   await launch(() => page.keyboard.press("V"));
   await page.keyboard.press(":");
   await palItem(page, /Open site/u).waitFor();
@@ -1006,6 +1040,7 @@ check("handoff evidence: real separate tab from passive split, phone and chat; s
   await launch(() => palItem(page, /Open site/u).click());
   assert.deepEqual([...world.opens, ...world.calls], []);
   await open(page, "/#/s/a");
+  button = page.getByRole("button", { name: "Open site", exact: true });
   await page.locator(".block .path", { hasText: site }).waitFor();
   await launch(() => button.click());
   await page.keyboard.press(":");
@@ -1026,7 +1061,7 @@ check("handoff evidence: real separate tab from passive split, phone and chat; s
   await page.setViewportSize(WIDE_1200);
   await open(page);
   await page.locator("#app").getByRole("radio").first().check();
-  await assertSoon(async () => assert.deepEqual(await filled(page), ["Send answer"], "an enabled answer takes precedence"));
+  await assertSoon(async () => assert.deepEqual((await filled(page)).sort(), ["Conversation", "Send answer"], "an enabled answer takes precedence"));
 });
 
 check("handoff evidence: tracked file review uses collapsible text hunks; late reads never follow a replacement", async (page) => {
@@ -1108,7 +1143,7 @@ check("handoff evidence: tracked file review uses collapsible text hunks; late r
   } finally { rmSync(cwd, { recursive: true, force: true }); }
 });
 
-check("desktop handoff groups actions, folds completed work and sends the exact next skill once", async (page) => {
+check("desktop handoff keeps its actions with the request, folds a finished list and sends the exact next skill once", async (page) => {
   const list = { label: "FOUND", before: 0, after: 0, progress: { completed: 4, total: 4 },
     items: ["Keep ticket names", "Preserve progress", "Show the latest reply", "Check the result"].map((text) => ({ state: "done", text })) };
   reset([session("a", { status: "waiting", title: "Rules Hub Review", group: "hub",
@@ -1122,34 +1157,28 @@ check("desktop handoff groups actions, folds completed work and sends the exact 
   const run = pane.getByRole("button", { name: "Run /reflect" });
   await run.waitFor();
   assert.equal(await page.locator(".dock .chip.primary").count(), 0);
-  const proof = pane.locator(".handoff .evidence-key");
-  const copy = pane.locator(".handoff .copy-key");
-  assert.ok((await copy.boundingBox()).y < (await run.boundingBox()).y, "evidence above its actions");
-  await copy.focus();
-  await page.keyboard.press("Tab");
-  assert.ok(await run.evaluate((el) => el === document.activeElement));
-  await page.keyboard.press("Tab");
-  assert.equal(await proof.evaluate((button) => document.activeElement === button && !button.classList.contains("primary")), true);
-  const done = pane.locator("details.preview-completed");
-  assert.match(await done.locator("summary").innerText(), /4 of 4/);
-  assert.equal(await done.locator("ul").isVisible(), false);
+  // The keys in reading order: the request's own, then its evidence.
+  const proof = pane.getByRole("button", { name: "Open example.org" });
+  assert.ok((await run.boundingBox()).y < (await proof.boundingBox()).y);
+  await run.focus();
+  for (const name of ["Use as reply", "Mark read", "Later…", "Open example.org"]) { await page.keyboard.press("Tab"); assert.equal(await page.evaluate(() => document.activeElement.textContent), name); }
+  await assertSoon(async () => assert.deepEqual(await filled(page), ["Conversation"]));
+  assert.deepEqual(await foldKeys(page), ["4 of 4 complete", "Details"]);
   for (const width of [900, 1274]) {
     await page.setViewportSize({ width, height: 850 });
     await page.evaluate(() => document.fonts.ready);
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
     if (process.env.SHOTS) await page.screenshot({ path: join(process.env.SHOTS, `handoff-${width}.png`) });
   }
-  await done.locator("summary").click();
-  assert.equal(await done.locator("li:visible").count(), 4);
+  await unfoldIn(page, "4 of 4 complete");
+  assert.equal(await pane.locator(".preview-tasks li:visible").count(), 4);
   // A producer can list all the items without reporting a separate total.
   change(() => { delete list.progress; list.items.pop(); });
-  await done.locator("summary", { hasText: "3 of 3" }).waitFor();
-  change(() => { list.before = 1; });
-  await pane.locator(".preview-summary .card-list").waitFor();
-  assert.equal(await done.count(), 0);
-  change(() => { list.before = 0; list.progress = { completed: 3, total: 3 }; list.items[0].state = "attention"; });
-  await pane.locator(".preview-summary .card-list .is-attention").waitFor();
-  assert.equal(await done.count(), 0);
+  await assertSoon(async () => assert.deepEqual(await foldKeys(page), ["3 of 3 complete", "Details"]));
+  for (const mutate of [() => { list.before = 1; }, () => { list.before = 0; list.progress = { completed: 3, total: 3 }; list.items[0].state = "attention"; }]) {
+    change(mutate);
+    await assertSoon(async () => assert.deepEqual(await foldKeys(page), ["All tasks", "Details"]));
+  }
   assert.deepEqual(sends(), []);
   await run.click();
   await assertSoon(() => assert.deepEqual(sends(), ["send:a:send:/skill:reflect"]));
@@ -1164,12 +1193,12 @@ check("preview desktop holds the selected request, shows bounded context and nev
   await open(page);
   const pane = page.locator("#app");
   await pane.getByRole("heading", { name: "Owned chart now matches wanted chart" }).waitFor();
-  await pane.locator(".preview-identity", { hasText: "records" }).waitFor();
-  await pane.locator(".preview-message summary").click();
+  await pane.locator(".band-project", { hasText: "records" }).waitFor();
+  await unfoldIn(page, "Latest message");
   await pane.getByText("Live; tests 191/191 and 90/90.").waitFor();
-  await pane.getByText("https://www.mg3.dev/records").waitFor();
-  assert.equal(await pane.locator('.handoff a').count(), 0, "destinations are not direct links");
-  await pane.locator(".handoff .evidence-key.primary").waitFor();
+  await pane.getByRole("button", { name: "Open www.mg3.dev" }).waitFor();
+  assert.equal(await pane.getByText("https://www.mg3.dev/records").count(), 0, "no raw address");
+  assert.equal(await pane.locator(".preview-facts a").count(), 0, "destinations are not direct links");
   assert.equal(await hashOf(page), "");
   assert.deepEqual(world.opens, []);
   assert.deepEqual(world.calls, []);
@@ -1197,7 +1226,7 @@ check("preview uses one outcome for a run, a ticket and a regular session", asyn
   reset([session("a", { title: "Map Art Epic", group: "map", context, orchestration: run })]);
   await open(page, "/#/preview/a");
   const pane = page.locator("#app");
-  await pane.locator(".card-context").waitFor();
+  await pane.locator(".preview-goal").waitFor();
   assert.match(await pane.locator(".preview-identity").textContent(), /3 tickets/);
   assert.doesNotMatch(await pane.innerText(), /art-039|Capture the baseline|Old result|Old prediction|Compare the artwork/);
   const outcome = async (text) => assertSoon(async () => {
@@ -1215,7 +1244,7 @@ check("preview uses one outcome for a run, a ticket and a regular session", asyn
   assert.deepEqual(world.opens, []);
 });
 
-check("preview header fits the model picker, readings and Next request together", async (page) => {
+check("preview header fits the state, the model picker and Conversation, without Next request", async (page) => {
   reset([{ ...MODEL(), status: "waiting", ...attention("ready", "r1", "Ready for review.") }, ...READOUT_KIDS,
     session("b", { status: "waiting", ...attention("ready", "r2", "Second handoff") })]);
   for (const width of [360, 390, 820, 1440]) {
@@ -1225,10 +1254,9 @@ check("preview header fits the model picker, readings and Next request together"
     const model = band.locator("button.ro-model");
     await model.waitFor();
     await hubFonts(page);
-    const next = band.locator(width < TABLET ? ".readout .next-key" : ".band-row .next-request");
-    await next.waitFor();
+    assert.equal(await page.locator("#app").getByRole("button", { name: /^Next request/u }).count(), 0);
     assert.equal(await band.locator(".readout").evaluate((el) => el.offsetHeight), 44, `one line at ${width}`);
-    for (const key of [model, next, band.locator(".ro-state")]) {
+    for (const key of [model, page.locator("#app .conversation-key"), band.locator(".ro-state")]) {
       assert.ok(await key.evaluate((el) => {
         const rect = el.getBoundingClientRect();
         return rect.left >= 0 && rect.right <= innerWidth && el.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2));
@@ -1238,7 +1266,8 @@ check("preview header fits the model picker, readings and Next request together"
     await page.locator(".model-apply").waitFor();
     await page.keyboard.press("Escape");
     await page.locator(".model-apply").waitFor({ state: "hidden" });
-    await next.click();
+    await page.waitForTimeout(100);
+    await page.keyboard.press("]");
     await page.waitForURL(/#\/preview\/b$/u);
   }
   assert.deepEqual(world.opens, []);
@@ -1262,13 +1291,13 @@ check("preview consolidates run tickets and keeps message, log and details indep
   const run = { label: "RUN", tickets, pr: { label: "#36", state: "open" }, stepOrder: ["EX", "RV"], nodes: [{ label: "039 EX", state: "active" }, { label: "040", state: "pending" }] };
   reset([session("a", { status: "running", model: MODEL().model, orchestration: { ticketIds: tickets.map(t => t.id), goal: "Choose the art" },
     lens: { run, doing: "Waiting on the gallery", list: { label: "TIX", items: [{ state: "active", text: "Baseline gallery" }], before: 0, after: 0 } },
-    contextUsage: { tokens: 30, window: 100 }, activity: { current: { tool: "agent", detail: "wait", at: Date.now() }, recent: [{ tool: "read", detail: "result.md", at: Date.now() }] } }),
+    contextUsage: { tokens: 30, window: 100 }, activity: { current: { tool: "subagent", detail: "wait", at: Date.now() }, recent: [{ tool: "read", detail: "result.md", at: Date.now() }] } }),
     session("child", { parentId: "a", kind: "subagent", agentName: "gallery worker", status: "running", workflow: { ...FLOW(2), updatedAt: 2, ticketId: "art-039" } })]);
   world.said.set("a", "Planning complete");
   await open(page, "/#/preview/a");
   const body = page.locator(".preview-body");
-  await body.locator(".preview-message summary").waitFor();
-  assert.match(await page.locator(".preview-readout").innerText(), /1 helper active/);
+  await body.getByText("Planning complete").waitFor();
+  assert.match(await factOf(page, "Subagent").innerText(), /gallery worker/);
   assert.equal(await page.locator(".preview-readout .ro-model").textContent(), "opus4.5 high");
   await page.locator(".preview-readout button.ro-model").click();
   await panel(page).getByRole("button", { name: "medium" }).click();
@@ -1280,11 +1309,11 @@ check("preview consolidates run tickets and keeps message, log and details indep
   assert.match(text, /Baseline gallery\s*Review/);
   assert.equal(text.split("Baseline gallery").length, 2);
   assert.match(text, /District portraits\s*Queued/);
-  assert.doesNotMatch(text, /Planning complete|agent wait|TIX|result.md|Waiting on the gallery/);
-  // An orchestrator's Now and Recent stay in Details, as Now does.
-  await body.locator(".preview-message summary").click();
-  await body.locator(".details-key").click();
-  assert.match(await body.innerText(), /agent wait/);
+  assert.match(text, /Planning complete[\s\S]*Running\s+subagent wait/);
+  assert.doesNotMatch(text, /TIX|result.md|Waiting on the gallery/);
+  await unfoldIn(page, "Commands");
+  await unfoldIn(page, "Details");
+  assert.match(await body.innerText(), /Waiting on the gallery/);
   assert.match(await body.innerText(), /result.md/);
   assert.match(await body.innerText(), /30%/);
   assert.match(await body.innerText(), /Planning complete/);
@@ -1323,12 +1352,13 @@ check("preview keeps an answer, highlights planning and prioritizes a blocker", 
   assert.doesNotMatch(await body.innerText(), /Compared screenshots|Try closing/);
   change(() => { Object.assign(world.sessions[0], { status: "running", workflow: { ...FLOW(0), lens: { doing: "Writing plan",
     stages: [{ label: "inspect", state: "done" }, { label: "draft", state: "active" }] } } }); });
-  await body.getByText(/Stage 2 of 2/).waitFor();
-  assert.match(await body.innerText(), /Writing plan/);
-  assert.doesNotMatch(await body.innerText(), /inspect|covers the pier/);
+  await factOf(page, "Doing").getByText("Writing plan").waitFor();
+  assert.match(await factOf(page, "Step").innerText(), /^1 of /);
+  assert.match(await body.innerText(), /covers the pier/, "a working agent's own words stay open");
+  assert.doesNotMatch(await body.innerText(), /inspect/);
   change(() => { world.sessions[0] = session("a", { status: "waiting", ...attention("blocked", "r1", "Missing phone view") }); });
   await body.locator(".preview-headline").waitFor();
-  await body.locator(".preview-message summary").waitFor();
+  await assertSoon(async () => assert.deepEqual(await foldKeys(page), ["Latest message", "Details"]));
   assert.doesNotMatch(await body.innerText(), /covers the pier/);
   assert.deepEqual(world.opens, []);
 });
@@ -1338,7 +1368,7 @@ check("preview phone keeps the reading position through a failed bridge poll and
   const message = "Long paragraph for the phone reader.\n\n".repeat(80);
   world.said.set("a", message);
   await open(page, "/#/preview/a");
-  const latest = page.locator(".preview-message");
+  const latest = page.locator(".preview-said");
   await latest.waitFor();
   const y = await page.evaluate(async () => { await document.fonts.ready; window.scrollTo(0, 700); return window.scrollY; });
   assert.ok(y > 0);
@@ -1665,7 +1695,8 @@ async function markReadStays(page, hash, what) {
   await page.locator("#app .receipt", { hasText: /^Marked read/u }).waitFor();
   await page.waitForTimeout(300);
   assert.equal(await hashOf(page), hash, `${what}: stays`);
-  await nextKey(page).first().waitFor();
+  // A preview has no key for it; `]` still leads on.
+  if (hash.startsWith("#/s/")) await nextKey(page).first().waitFor();
 }
 
 check("a session the reader picked stays after Mark read or an answer and shows what was accepted; Next request advances, at 390, 820 and 1440", async (page) => {
@@ -1694,9 +1725,9 @@ check("a session the reader picked stays after Mark read or an answer and shows 
     assert.equal(await hashOf(page), "#/preview/q", `${at} Answer: stays`);
     assert.equal(await page.locator("#app .qform").count(), 0);
     await reply(page).waitFor();
-    assert.match(await nextKey(page).first().getAttribute("aria-label"), /Next request, 3 waiting/u);
     // Next request enters the queue: the next three advance with no extra step.
-    await nextKey(page).first().click();
+    await page.evaluate(() => document.activeElement.blur());
+    await page.keyboard.press("]");
     await page.waitForURL(/#\/preview\/a$/u);
     for (const [from, to] of [["a", "b"], ["b", "c"]]) {
       await markReadKey(page).click();
@@ -1753,7 +1784,7 @@ check("a preview that stays after an answer or Mark read keeps its content, neve
   // A preview whose first part is the summary does not rule it off from the band.
   reset([session("z", { title: "Plain", status: "idle" })]);
   await open(page, "/#/preview/z");
-  await page.locator("#app .preview-summary").waitFor();
+  await page.locator("#app .preview-body .card-quiet").waitFor();
   assert.equal(await firstRule(), "0px");
 });
 
@@ -1853,7 +1884,7 @@ check("a palette session, a link, a notification, a board card and Open parent a
   reset([session("a", { title: "Parent", status: "waiting", ...attention("ready", "ra", "Parent done"), lastActivityAt: 30 }), ...KIDS(), session("b", { title: "Other", status: "waiting", ...attention("ready", "rb", "Other done") })]);
   world.undoable = true;
   await openQueued(page, "/#/s/a");
-  await page.getByRole("button", { name: "2 running helpers" }).click();
+  await page.getByRole("button", { name: "2 running subagents" }).click();
   await subs(page).getByText("critic").click();
   await page.waitForURL(/#\/s\/a\/a\/k1$/u);
   await page.getByRole("button", { name: "Open parent" }).click();
@@ -2619,7 +2650,7 @@ check("Archive asks for an outcome in the palette, posts once and offers Restore
   await page.getByRole("button", { name: "Archive…" }).click();
   // The summary's sheet gives way to the palette's outcome step.
   await palette(page).getByText("Archive as").waitFor();
-  await palette(page).getByText("Ends failed and stopped helpers; Pi and running ones keep going.").waitFor();
+  await palette(page).getByText("Ends failed and stopped subagents; Pi and running ones keep going.").waitFor();
   await palItem(page, "Done").click();
   await page.locator(".dock").getByText(/^Accepted/u).waitFor();
   assert.deepEqual(world.calls, ["archive:a:done:pi-a"]);
@@ -2813,7 +2844,7 @@ check("a live mode names the step in accent on the title, readout and micro row,
   const stopped = rowOf(page, "Stopped mode").locator(".head > .step");
   assert.equal(await stopped.textContent(), `EX ${nerd.ready}`);
   assert.notEqual(await stopped.evaluate((el) => getComputedStyle(el).color), accent);
-  await press(page, rowOf(page, "Mode row").getByRole("button", { name: "Mode row: helpers" }));
+  await press(page, rowOf(page, "Mode row").getByRole("button", { name: "Mode row: subagents" }));
   const micro = microsOf(page, "Mode row").first().locator(".step");
   assert.equal(await micro.textContent(), "FIX");
   assert.equal(await micro.evaluate((el) => getComputedStyle(el).color), accent);
@@ -2920,6 +2951,7 @@ check("Inbox previews render the latest message as Markdown without opening the 
     await page.setViewportSize(viewport);
     await open(page);
     if (viewport === VIEWPORT) await rowOf(page, "Session a").locator(".row-main").click();
+    await unfoldIn(page, "Latest message");
     const latest = page.locator(".preview-message");
     await latest.waitFor();
     assert.deepEqual(await latest.locator("h2, strong, pre code, td.md-right").allTextContents(), ["Result", "two", "x".repeat(200), "556"]);
@@ -3483,46 +3515,40 @@ check("typed text and focus in the composer survive live updates", async (page) 
   assert.equal(await page.evaluate(() => document.activeElement === document.querySelector(".dock textarea") && document.activeElement.hubKept), true);
 });
 
-check("an activity line shows only while the agent works", async (page) => {
-  const running = (activity) => session("a", { status: "running", activity, statusEvidence: { observedAt: 1, reason: "heartbeat-active", tmux: { state: "present" },
-    heartbeat: { freshness: "fresh", state: "running", stateSince: Date.now() - 125_000 }, acknowledgement: { state: "not-applicable" }, workflow: { source: "absent" } } });
-  reset([running({ current: { tool: "bash", detail: "npm test", at: 1 }, calls: 14 })]);
+check("the live line says what happens now, only while the agent works, at one height and without announcing it", async (page) => {
+  const running = (activity) => session("a", { status: "running", activity });
+  reset([running({ current: { tool: "bash", detail: "npm test", at: Date.now() - 5_000 }, calls: 14 })]);
   fill("a", 2);
   await openChat(page);
-  await page.locator(".activity").waitFor();
-  assert.match(await page.locator(".activity-text").textContent(), /^bash npm test$/u);
-  assert.match(await page.locator(".activity-count").textContent(), /^Working 2m · 14 tools$/u);
-  // A new call rebuilds the line, which flashes once.
-  await page.evaluate(() => { document.querySelector(".activity").hubKept = true; });
-  change(() => { world.sessions = [running({ current: { tool: "read", detail: "a.ts", at: 2 }, calls: 15 })]; });
-  await page.locator(".activity-count", { hasText: "15 tools" }).waitFor();
-  assert.equal(await page.evaluate(() => document.querySelector(".activity").hubKept), undefined);
-  // A run that starts without a tool gains its timer once the heartbeat reports the run.
-  change(() => { world.sessions = [session("a", { status: "running" })]; });
-  await page.waitForFunction(() => !document.querySelector(".activity-time"));
-  change(() => { world.sessions = [running({ current: { tool: "read", detail: "a.ts", at: 2 }, calls: 15 })]; });
-  await page.locator(".activity-time").waitFor();
-  // Between calls the line names the last finished one after Last, never as live; with none, the agent is thinking.
+  await nowLine(page).waitFor();
+  assert.match(await nowLine(page).textContent(), /^Running npm test, \ds$/u);
+  assert.equal(await nowLine(page).locator("b").evaluate((el) => getComputedStyle(el).color), await resolved(page, "--success"));
+  const height = (await page.locator(".live-line").boundingBox()).height;
+  // Its age moves in place; a hard to read command is only named.
+  const node = await nowLine(page).elementHandle();
+  await page.waitForFunction(() => /, [6-9]s$/u.test(document.querySelector(".now-text").textContent));
+  assert.equal(await node.evaluate((el) => el.isConnected), true);
+  change(() => { world.sessions = [running({ current: { tool: "bash", detail: "for f in *; do echo $f; done", at: Date.now() } })]; });
+  await nowLine(page).getByText("shell command").waitFor();
   change(() => { world.sessions = [running({ recent: [{ tool: "read", detail: "a.ts", at: 2 }], calls: 15 })]; });
-  await page.locator(".activity-text", { hasText: /^Last read a\.ts$/u }).waitFor();
-  assert.equal(await page.locator(".activity-text .last-word").textContent(), "Last ");
+  await nowLine(page).getByText("Waiting for the model", { exact: true }).waitFor();
+  assert.equal((await page.locator(".live-line").boundingBox()).height, height);
+  assert.equal(await page.locator(".transcript :is([role=status], [aria-live])").count(), 0);
   await page.goto(`${base}/`);
   assert.deepEqual(await stateOf(rowOf(page, "Session a")), { word: "Last", value: "read a.ts" });
+  const wordTone = () => rowOf(page, "Session a").locator(".state-word").evaluate((el) => getComputedStyle(el).color);
+  assert.equal(await wordTone(), await resolved(page, "--muted"));
   change(() => { world.sessions = [running({ current: { tool: "edit", detail: "b.ts", at: 3 }, recent: [{ tool: "read", detail: "a.ts", at: 2 }], calls: 16 })]; });
-  await assertSoon(async () => assert.deepEqual(await stateOf(rowOf(page, "Session a")), { word: "Working", value: "edit b.ts" }));
-  await page.goBack();
-  await page.locator(".activity-text", { hasText: /^edit b\.ts$/u }).waitFor();
-  change(() => { world.sessions = [running({ calls: 15 })]; });
-  await page.locator(".activity-text.thinking", { hasText: "Thinking" }).waitFor();
-  // The list shows the same, never an older progress note.
+  await assertSoon(async () => assert.deepEqual(await stateOf(rowOf(page, "Session a")), { word: "Doing", value: "edit b.ts" }));
+  assert.equal(await wordTone(), await resolved(page, "--success"));
+  // The list never shows an older progress note.
   change(() => { world.sessions = [{ ...running({ calls: 15 }), context: { version: 1, updatedAt: 1, progress: { next: "Old note", updatedAt: 1 } } }]; });
-  await page.goto(`${base}/`);
   await page.locator(".row-value.thinking", { hasText: "Thinking" }).waitFor();
   assert.equal(await page.getByText("Old note").count(), 0);
   await page.goBack();
-  await page.locator(".activity").waitFor();
+  await nowLine(page).waitFor();
   change(() => { world.sessions = [session("a", { status: "idle" })]; });
-  await page.waitForFunction(() => !document.querySelector(".activity"));
+  await page.waitForFunction(() => !document.querySelector(".now-text"));
 });
 
 check("the dock never covers the last message or the request", async (page) => {
@@ -3692,37 +3718,39 @@ check("a message written before a tool call is quieter than the turn's final rep
   assert.ok(parseFloat(sizes[0]) < parseFloat(sizes[1]), JSON.stringify(sizes));
 });
 
-check("notes and tool calls fold into one turn line per turn; the running line keeps the newest note", async (page) => {
-  const note = (id, text) => world.branches.get("a").push({ type: "message", id, timestamp: new Date().toISOString(), message: { role: "assistant",
-    content: [{ type: "text", text }, { type: "toolCall", id: `t-${id}`, name: "bash", arguments: {} }] } });
-  reset([session("a", { status: "running" })]);
-  say("a", "user", "Fix it");
-  note("n1", "Reading the layout.");
-  note("n2", "Running tests first.");
+check("a running turn reads in order and stays as it is when it ends; on the next visit it is one closed line", async (page) => {
+  const bash = (command, result) => [["bash", { command }, result]];
+  reset([session("a", { status: "running", activity: { current: { tool: "bash", detail: "npm test", at: Date.now() }, calls: 5 } })]);
+  const start = Date.now() - 120_000;
+  say("a", "user", "Fix it", start);
+  work("a", "", [...bash("ls"), ...bash("pwd")], start);
+  work("a", "", bash("git status", { seconds: 18 }), start + 1_000);
+  work("a", "Reading the layout.", bash("npm run lint", { failed: true, seconds: 12 }), start + 20_000);
+  work("a", "Running tests first.", bash("npm test", null), start + 40_000);
+  const order = () => page.evaluate(() => [...document.querySelectorAll(".transcript > :is(.turn, .turn-line)")].map((el) => (el.querySelector(".turn-head, .turn-body") ?? el).textContent.trim()));
   await openChat(page);
-  // While the agent works, the newest note stays readable under the running line.
-  await page.locator(".turn-line.running", { hasText: "Working" }).waitFor();
-  assert.equal(await turnWith(page, "Running tests first.").isVisible(), true);
-  assert.equal(await turnWith(page, "Reading the layout.").isVisible(), false);
-  change(() => { say("a", "assistant", "Fixed."); world.sessions = [session("a")]; });
+  await nowLine(page).waitFor();
+  const [asked, first, note, failed, next, live] = await order();
+  assert.deepEqual([asked, first, note, failed, next], ["Fix it", "3 tools, 19s", "Reading the layout.", "1 tool, 1 failed, 12s", "Running tests first."]);
+  assert.match(live, /^Running npm test, \d+s$/u);
+  assert.equal(await page.locator(".turn-sum .fault").textContent(), "1 failed");
+  // Opening a run of calls shows its calls and opens nothing else.
+  await page.locator(".turn-head").nth(1).click();
+  await page.locator(".call").first().waitFor();
+  assert.deepEqual([await page.locator(".call").count(), await page.locator('.turn-head[aria-expanded="true"]').count(), await page.locator(".call.open").count()], [1, 1, 0]);
+  change(() => { ended("a", "c5-0", "bash", {}); say("a", "assistant", "Fixed."); world.sessions = [session("a")]; });
   await turnWith(page, "Fixed.").waitFor();
-  const line = page.getByRole("button", { name: /^Worked <1m · 2 tools · 2 notes/u });
-  await line.waitFor();
-  assert.equal(await turnWith(page, "Running tests first.").isVisible(), false);
-  // Opening a line keeps it open through live updates; each turn has its own.
-  await line.click();
-  await turnWith(page, "Reading the layout.").waitFor();
-  assert.equal(await line.getAttribute("aria-expanded"), "true");
-  say("a", "user", "Again");
-  note("n3", "Checking once more.");
-  say("a", "assistant", "Done.");
-  await turnWith(page, "Done.").waitFor({ timeout: 10_000 });
-  assert.equal(await turnWith(page, "Reading the layout.").isVisible(), true);
-  assert.equal(await turnWith(page, "Checking once more.").isVisible(), false);
-  assert.equal(await page.getByRole("button", { name: /1 tool · 1 note/u }).count(), 1);
-  // Opened again, the line closes: its notes fold away.
-  await line.click();
-  await page.waitForFunction(() => ![...document.querySelectorAll(".turn")].some((turn) => turn.textContent.includes("Reading the layout.")));
+  assert.deepEqual((await order()).slice(0, 5), [asked, first, note, failed, next], "nothing folds away under the reader");
+  assert.equal(await page.locator(".call").count(), 1, "what was opened stays open");
+  assert.equal(await page.locator(".turn-line.worked").count(), 0);
+  await page.reload();
+  await turnWith(page, "Fixed.").waitFor();
+  assert.deepEqual(await order(), ["Fix it", "Worked 2m · 5 tools · 1 failed".replace("2m", (await order())[1].match(/Worked (\S+)/u)[1]), "Fixed."]);
+  // Opened, it has the same order as the running form.
+  await page.locator(".turn-head").click();
+  assert.deepEqual((await order()).slice(2, 6), [first, note, failed, next]);
+  await page.locator(".turn-head").first().click();
+  await assertSoon(async () => assert.equal(await page.locator(".turn-line.calls").count(), 0));
 });
 
 check("a finished turn reads Worked 6m · 41 tools · 8 notes, closed; open, it lists notes and tool lines in order", async (page) => {
@@ -3740,20 +3768,16 @@ check("a finished turn reads Worked 6m · 41 tools · 8 notes, closed; open, it 
   assert.equal((await line.textContent()).trim(), "Worked 6m · 41 tools · 8 notes");
   assert.equal(await line.getAttribute("aria-expanded"), "false");
   assert.equal(await page.locator(".tool-run").count(), 0, "closed by default");
-  await line.click();
-  await page.locator(".tool-run").first().waitFor();
-  // Time order: two calls with no note before them, the note, its calls; capped at twelve lines.
+  await openTurn(page);
+  // Time order: two calls with no note before them, the note, its calls.
   const shown = await page.evaluate(() => [...document.querySelectorAll(".tool-run li, .turn.interim .turn-body")].map((el) => el.textContent.replace(/\s+/gu, " ").trim()));
   assert.deepEqual(shown.slice(0, 5), ["bashgit merge main", "bashnpm test", "Tests pass; building the package.", "bashnpm install -g ./pi-agent-hub.tgz", "readsrc/f0.ts"].map((line) => line.startsWith("bash") ? `${line}${nerd.ready}` : line));
-  assert.equal(shown.length, 12);
+  assert.equal(shown.length, 49, "every note and call the page holds");
   assert.equal(JSON.stringify(shown).includes("SECRET"), false);
   const tool = await page.locator(".tool-name").first().evaluate((el) => getComputedStyle(el).fontFamily);
   assert.match(tool, /mono|Menlo/iu);
-  // `N more ›` reveals every other call, also those past thirty after one note.
-  await page.getByRole("button", { name: "37 more ›" }).click();
   await page.locator(".tool-detail", { hasText: "src/f30.ts" }).waitFor();
   assert.equal(await page.locator(".tool-more").count(), 0);
-  assert.equal(await page.getByRole("button", { name: /more ›$/u }).count(), 0);
   await turnWith(page, "Note 8").waitFor();
 });
 
@@ -3773,6 +3797,20 @@ function timeline(id, at = Date.now() - 6 * 60_000) {
     ["write", { path: "/repo/test/fork.test.ts", content: "import test from \"node:test\";\n\ntest(\"fork\", () => {});\n" }, { text: "ok" }]], at + 230_000);
   say(id, "assistant", "Fork now **refuses a missing session** and says which one.\n\nThe new test covers it.", at + 300_000);
 }
+/** Opens a finished turn's line, the last one or the `nth`, and every run of calls in it. */
+async function openTurn(page, nth) {
+  const worked = page.locator(".turn-line.worked .turn-head");
+  await (nth === undefined ? worked.last() : worked.nth(nth)).click();
+  await openGroups(page);
+}
+/** Opens every run of calls on the page. */
+async function openGroups(page) {
+  await page.locator(".turn-line.calls").first().waitFor({ state: "attached" });
+  await page.evaluate(() => { for (let head; (head = document.querySelector('.turn-line.calls .turn-head[aria-expanded="false"]'));) head.click(); });
+  await page.locator(".tool-run").first().waitFor({ state: "attached" });
+}
+/** The last line of a running turn, which says what happens now. */
+const nowLine = (page) => page.locator(".transcript .now-text");
 const callOf = (page, text) => page.locator(".call", { has: page.locator(".tool-detail", { hasText: text }) });
 const topOf = (locator) => locator.evaluate((el) => Math.round(el.getBoundingClientRect().top));
 
@@ -3780,7 +3818,7 @@ check("timeline: an opened turn lists notes with their calls, results and times;
   reset([session("a")]);
   timeline("a");
   await openChat(page);
-  await page.locator(".turn-head").click();
+  await openTurn(page);
   await page.locator(".call").first().waitFor();
   const parts = await page.evaluate(() => [...document.querySelectorAll(".transcript > .turn.interim .turn-body, .call-head")].map((el) => el.matches(".call-head")
     ? [...el.querySelectorAll(".tool-name, .tool-detail, .call-result")].map((part) => part.textContent.trim()).join(" | ") : el.textContent.trim()));
@@ -3799,7 +3837,7 @@ check("timeline: a command, an edit, a read, a write and another tool open in pl
   reset([session("a")]);
   timeline("a");
   await openChat(page);
-  await page.locator(".turn-head").click();
+  await openTurn(page);
   const openCall = async (text) => { const row = callOf(page, text); await row.locator(".call-head").click(); await row.locator(".call-part").first().waitFor(); return row; };
   const bash = await openCall("npm test -- fork");
   assert.deepEqual(await bash.locator(".call-bar .label").allTextContents(), ["Command · 2 lines", "Output · 65 lines"]);
@@ -3841,7 +3879,7 @@ for (const [where, viewport] of [["a phone", VIEWPORT], ["a desktop", { width: 1
   work("a", "Looking once more.", Array.from({ length: 6 }, (_, index) => ["bash", { command: `step ${index}` }, { text: TEST_LOG }]));
   const live = work("a", "", [["bash", { command: "slow test" }, null]]);
   await openChat(p);
-  await p.locator(".turn-head").last().click();
+  await openGroups(p);
   const running = callOf(p, "slow test");
   await running.waitFor();
   assert.match(await running.textContent(), /Running/u);
@@ -3894,7 +3932,7 @@ check("timeline: Open all and Close all keep their key in place; a hundred calls
   await openChat(page);
   const key = page.locator(".turn-all");
   assert.equal(await key.count(), 0, "a closed turn stays one quiet line");
-  await page.locator(".turn-head").click();
+  await openTurn(page);
   await key.scrollIntoViewIfNeeded();
   const was = await topOf(key);
   const took = await page.evaluate(() => { const start = performance.now(); document.querySelector(".turn-all").click(); document.body.getBoundingClientRect(); return performance.now() - start; });
@@ -3916,7 +3954,7 @@ check("timeline: a failed read says so with Retry, an older bridge has no open k
   timeline("a");
   world.toolError = "Session interaction timed out";
   await openChat(page);
-  await page.locator(".turn-head").click();
+  await openTurn(page);
   const row = callOf(page, "npm run typecheck");
   await row.locator(".call-head").click();
   await row.getByText("Could not load this call").waitFor();
@@ -3933,14 +3971,15 @@ check("timeline: a failed read says so with Retry, an older bridge has no open k
   timeline("a");
   world.oldTools = true;
   await page.reload();
-  await page.locator(".turn-head").click();
+  await openTurn(page);
   await page.locator(".call").first().waitFor();
   assert.equal(await page.locator("button.call-head, .turn-all").count(), 0);
   world.oldTools = false;
   world.bridges.set("kid", "inst-kid");
   timeline("kid");
   await page.goto(`${base}/#/s/a/a/kid`);
-  await page.locator(".turn-head").first().click();
+  await page.locator(".conversation-key").click();
+  await openTurn(page);
   await callOf(page, "npm run typecheck").locator(".call-head").click();
   await page.getByText("> tsc --noEmit").waitFor();
   assert.match(world.tools.at(-1), /^kid:/u);
@@ -3953,7 +3992,7 @@ check("timeline: a branch that shares the turn, an answer that arrives while fol
   work("a", "Testing.", [["bash", { command: "first test" }, { text: TEST_LOG }]]);
   const slow = work("a", "", [["bash", { command: "slow test" }, null]]);
   await openChat(page);
-  await page.locator(".turn-head").last().click();
+  await openGroups(page);
   const press = async (text) => { const head = callOf(page, text).locator(".call-head"); await head.scrollIntoViewIfNeeded(); await head.click(); };
   await press("slow test");
   await callOf(page, "slow test").getByText("Still running").waitFor();
@@ -3978,7 +4017,8 @@ check("timeline: a branch that shares the turn, an answer that arrives while fol
   // Another branch with the same turn: its calls are closed, and open again when pressed.
   world.branchId = "other";
   await page.waitForFunction(() => !document.querySelector(".call.open"));
-  await callOf(page, "first test").locator(".call-head").evaluate((el) => el.click());
+  await openGroups(page);
+  await press("first test");
   await callOf(page, "first test").locator(".call-part").first().waitFor();
 });
 
@@ -3988,8 +4028,7 @@ for (const [where, viewport] of [["a phone", VIEWPORT], ["a desktop", { width: 1
   for (let index = 0; index < 700; index += 1) work("a", "", [["bash", { command: `step ${index}` }, { text: TEST_LOG }]]);
   say("a", "assistant", "Done.");
   await openChat(p);
-  await p.locator(".turn-head").click();
-  await p.locator(".more-lines").click();
+  await openTurn(p);
   const shown = await p.locator(".call").count();
   const row = p.locator(".call").nth(3);
   const name = await row.locator(".tool-detail").textContent();
@@ -4011,7 +4050,7 @@ check("timeline: output with markup, long lines and binary text stays text insid
   say("a", "user", "Go");
   work("a", "Look.", [["bash", { command: "cat odd" }, { text: `<img src=x onerror="document.title='broken'"><b>bold</b>\n${"x".repeat(150_000)}\n\x1b[31mred\x1b[0m \x1b(B\0\x01\ufffd end` }], ["bash", { command: "true" }, { text: "" }]]);
   await openChat(page);
-  await page.locator(".turn-head").click();
+  await openGroups(page);
   await callOf(page, "cat odd").locator(".call-head").click();
   const box = callOf(page, "cat odd").locator(".call-text");
   await box.waitFor();
@@ -4038,27 +4077,86 @@ check("timeline: with enlarged text nothing is cut off sideways, keys keep 44px 
   for (const width of [390, 820, 1440]) await withPage(page, { viewport: { width, height: 900 }, hasTouch: width < 1000, isMobile: width < 1000 }, async (p) => {
     await open(p, "/#/s/a");
     await p.evaluate(() => { document.documentElement.style.fontSize = "150%"; });
-    await p.locator(".turn-head").click();
+    await openTurn(p);
     const head = callOf(p, "npm test -- fork").locator(".call-head");
     await head.focus();
     await p.keyboard.press("Enter");
     await callOf(p, "npm test -- fork").locator(".call-part").first().waitFor();
     assert.equal(await head.evaluate((el) => el === document.activeElement), true, "focus stays on the call");
-    const wide = await p.evaluate(() => [...document.querySelectorAll(".transcript :is(.call-head, .call-bar, .call-text, .call-result, .turn-row, .turn-all)")].filter((el) => { const box = el.getBoundingClientRect(); return box.right > innerWidth || el.matches(".call-text") && el.scrollWidth > el.clientWidth + 1; }).map((el) => el.className));
+    const wide = await p.evaluate(() => [...document.querySelectorAll(".transcript :is(.call-head, .call-bar, .call-text, .call-result, .turn-line, .turn-all)")].filter((el) => { const box = el.getBoundingClientRect(); return box.right > innerWidth || el.matches(".call-text") && el.scrollWidth > el.clientWidth + 1; }).map((el) => el.className));
     assert.deepEqual(wide, [], `at ${width}`);
-    if (width < 1000) for (const height of await p.locator(".call-head, .call-bar .link-btn:not([hidden]), .turn-all").evaluateAll((all) => all.map((el) => el.getBoundingClientRect().height))) assert.ok(height >= 44, `${height} at ${width}`);
+    if (width < 1000) for (const height of await p.locator(".turn-head, .call-head, .call-bar .link-btn:not([hidden]), .turn-all").evaluateAll((all) => all.map((el) => el.getBoundingClientRect().height))) assert.ok(height >= 44, `${height} at ${width}`);
     if (process.env.SHOTS) await p.screenshot({ path: join(process.env.SHOTS, `timeline-large-${width}.png`) });
   });
+});
+
+/** A run in the middle of a build session, as an agent works: notes with their calls, one failure, a call in flight. */
+function buildRun(id, { live = true, long = 0 } = {}) {
+  const start = Date.now() - 6 * 60_000;
+  say(id, "user", "Check the preview screens against the drawings, then build the package", start);
+  const call = (name, args, result) => [name, args, result];
+  for (let index = 0; index < long; index += 1) work(id, `Compared screen ${index + 1} with its drawing.`, Array.from({ length: 6 }, (_, at) => call("read", { path: `/repo/web/part${index}-${at}.js` }, { seconds: 2 })), start + 1_000 + index * 5_000);
+  const at = start + 1_000 + long * 5_000;
+  work(id, "", [call("read", { path: "/repo/web/app.css" }), call("read", { path: "/repo/web/app.js" })], at);
+  work(id, "", [call("bash", { command: "npm run test:web" }, { text: TEST_LOG, seconds: 14 })], at + 3_000);
+  work(id, "The phone preview matches. On the tablet the facts start 8 px too low, because the header keeps the space of a line it no longer shows.", [call("edit", { path: "/repo/web/app.css" }, { details: { diff: EDIT_DIFF }, seconds: 1 })], at + 21_000);
+  work(id, "", [call("bash", { command: "npm test" }, { text: TEST_LOG, failed: true, seconds: 41 })], at + 24_000);
+  work(id, "One test still expects the old order. I will change it, since the order is what this work is about.", [call("edit", { path: "/repo/test/preview.test.ts" }, { details: { diff: EDIT_DIFF }, seconds: 1 }), ...(live ? [] : [call("bash", { command: "npm run build" }, { seconds: 9 })])], at + 70_000);
+  if (live) return work(id, "", [call("bash", { command: "npm run build" }, null)], Date.now() - 5_000);
+  say(id, "assistant", "The preview now matches the drawings at all three widths, and the package is built.\n\n- The facts start right under the header.\n- One test expected the old order; it now checks the new one.", at + 90_000);
+}
+const buildRow = (more) => session("a", { title: "Preview redesign", group: "pi-agent-hub", status: "running", model: { provider: "anthropic", id: "claude-opus-4-5", thinking: "high" }, contextUsage: { tokens: 86_000, window: 200_000 },
+  activity: { current: { tool: "bash", detail: "npm run build", at: Date.now() - 5_000 }, calls: 7, eventAt: Date.now() - 5_000 }, ...more });
+check("conversation and helper screenshots", async (page) => {
+  if (!process.env.SHOTS) return;
+  const theme = process.env.THEMES && webThemeSheet({ fixed: webTheme(JSON.parse(readFileSync(join(process.env.THEMES, "catppuccin-latte.json"), "utf8"))) });
+  const others = () => [session("b", { title: "Checkout tests", group: "shop", status: "idle", lastActivityAt: Date.now() - 900_000 }), session("c", { title: "Release notes", group: "docs", status: "waiting", ...attention("ready", "r1", "The release notes are ready to read") })];
+  const scenes = {
+    running: ["/#/s/a", () => { reset([buildRow(), ...others()]); buildRun("a"); }, async (p) => { await p.locator(".log-age").first().waitFor(); }],
+    long: ["/#/s/a", () => { reset([buildRow(), ...others()]); buildRun("a", { long: 9 }); }, async (p) => { await p.locator(".more-lines").waitFor(); await p.evaluate(() => window.scrollTo(0, 0)); }],
+    opened: ["/#/s/a", () => { reset([buildRow(), ...others()]); buildRun("a"); }, async (p) => { await p.locator(".turn-head").nth(1).click(); await p.locator(".tool-run").waitFor(); }],
+    later: ["/#/s/a", () => { reset([buildRow({ status: "idle", activity: undefined }), ...others()]); buildRun("a", { live: false }); }, async (p) => { await p.locator(".turn-head").waitFor(); }],
+    "later-open": ["/#/s/a", () => { reset([buildRow({ status: "idle", activity: undefined }), ...others()]); buildRun("a", { live: false }); }, async (p) => { await p.locator(".turn-head").click(); await p.locator(".turn-head").nth(1).waitFor(); }],
+    "helper-working": ["/#/s/a/a/h1", () => { reset(helperFleet()); world.bridges.set("h1", "inst-h1"); say("h1", "user", HELPER_TASK); work("h1", "The postcode rule is right for Germany and France. I am checking the countries without postcodes next: the form still asks for one in Ireland.", [["read", { path: "/src/shop/src/checkout/address.ts" }, null]]); }, async (p) => { await p.locator(".helper-page .run-line").waitFor(); }],
+    "helper-details": ["/#/s/a/a/h1", () => { reset(helperFleet()); world.bridges.set("h1", "inst-h1"); say("h1", "user", HELPER_TASK); work("h1", "Looking.", [["read", { path: "/src/shop/src/checkout/address.ts" }, null]]); }, async (p) => { await p.locator(".details-key").click(); await p.locator(".conversation-key").click(); await p.evaluate(() => window.scrollTo(0, 0)); }],
+    "helper-finished": ["/#/s/a/a/h2", () => { reset(helperFleet()); }, async (p) => { await p.locator(".saved-answer").waitFor(); }],
+    ...Object.fromEntries([["wait-list", "/", ".row"], ["wait-preview", "/#/preview/w", ".preview-facts"], ["wait-conversation", "/#/s/w", ".now-text"]].map(([name, path, ready]) => [name, [path, () => {
+      const kid = (id, parentId, overrides) => session(id, { kind: "subagent", parentId, status: "running", agentName: id, piSessionId: undefined, interaction: undefined, ...overrides });
+      reset([session("w", { title: "Guest checkout", group: "shop", status: "running", context: { version: 1, updatedAt: 1, progress: { goal: "Let shoppers pay without an account", updatedAt: 1 } }, activity: { current: { tool: "subagent", detail: "wait critic-address", at: Date.now() - 95_000 }, recent: [{ tool: "edit", detail: "src/checkout/form.ts", at: Date.now() - 120_000 }] } }),
+        kid("critic-address", "w", { taskPreview: "Review the address rules", activity: { current: { tool: "read", detail: "src/checkout/address.ts", at: Date.now() } } }),
+        session("x", { title: "Price import", group: "records", status: "idle", workflow: { steps: STEPS_PEX, activeIndex: 1, updatedAt: 1, lens: { stages: [{ label: "Types", state: "active" }] } } }), kid("scout-1", "x"), kid("scout-2", "x"), kid("scout-3", "x"), ...others()]);
+      say("w", "user", "Add guest checkout.");
+      work("w", "The form accepts a guest now. I asked a critic to check the address rules before I go on.", [["edit", { path: "/src/checkout/form.ts" }], ["tmux_subagent", { action: "wait", label: "critic-address" }, null]], Date.now() - 100_000);
+    }, async (p) => { await p.locator(ready).first().waitFor(); }]])),
+    ...Object.fromEntries(["s", "preview"].flatMap((path) => ["menu", "edit", "late"].map((state) => [`queue-${state}-${path}`, [`/#/${path}/a`, () => {
+      reset([buildRow(), ...others()]);
+      buildRun("a");
+      world.said.set("a", "The form accepts a guest now. I am moving the cart call after the confirmation.");
+      world.shotQueue = holds("a", ["Use the new token name in the tests too", "steer", 1], ["Then update the release notes", "followUp"]);
+    }, async (p) => {
+      const first = "Use the new token name in the tests too";
+      if (state === "menu") { await p.getByRole("button", { name: `Change waiting message: ${first}` }).click(); await p.locator(".wait-panel .model-option").first().waitFor(); return; }
+      await waitMenu(p, first, "Edit");
+      await waitBox(p).fill("Use the new token name in the tests and in the docs");
+      if (state === "late") { await world.shotQueue.take(); await p.locator(".wait-note.fault").waitFor(); }
+    }]]))),
+    "helper-failed": ["/#/s/a/a/h3", () => { reset(helperFleet()); }, async (p) => { await p.locator(".helper-end").waitFor(); }],
+  };
+  for (const [name, [path, build, show]] of Object.entries(scenes)) for (const [width, height] of [[390, 844], [1180, 820], [820, 1100], [1440, 900]]) {
+    build();
+    if (theme) world.theme = theme;
+    await shoot(page, { viewport: { width, height }, deviceScaleFactor: 2, hasTouch: width < 1200, colorScheme: "light" }, path, show, `run-${name}-${width}.png`);
+  }
 });
 
 check("timeline screenshots", async (page) => {
   if (!process.env.SHOTS) return;
   const show = {
     closed: async () => {},
-    open: async (p) => { await p.locator(".turn-head").first().click(); },
-    calls: async (p) => { await p.locator(".turn-head").first().click(); for (const text of ["npm run typecheck", "npm test -- fork"]) { await callOf(p, text).locator(".call-head").click(); await callOf(p, text).locator(".call-part").first().waitFor(); }
+    open: async (p) => { await openTurn(p, 0); },
+    calls: async (p) => { await openTurn(p, 0); for (const text of ["npm run typecheck", "npm test -- fork"]) { await callOf(p, text).locator(".call-head").click(); await callOf(p, text).locator(".call-part").first().waitFor(); }
       const edit = callOf(p, "src/app/fork.ts").nth(1); await edit.locator(".call-head").click(); await edit.locator(".diff-line").first().waitFor(); },
-    all: async (p) => { await p.locator(".turn-head").first().click(); await p.locator(".turn-all").click(); await p.waitForTimeout(600); },
+    all: async (p) => { await openTurn(p, 0); for (const key of await p.locator(".turn-all").all()) await key.click(); await p.waitForTimeout(600); },
   };
   for (const [name, run] of Object.entries(show)) for (const theme of ["latte", "mocha"]) for (const width of [390, 820, 1440]) {
     reset([session("a", { title: "Fork checks" })]);
@@ -4083,52 +4181,43 @@ check("an older bridge shows the turn line without a tool count; a turn without 
   assert.deepEqual((await page.locator(".turn-head").allTextContents()).map((text) => text.trim()), ["Worked 6m · 8 notes"]);
 });
 
-check("a running turn shows its line in running form with the newest note under it", async (page) => {
-  reset([session("a", { status: "running", activity: { current: { tool: "bash", detail: "npm test", at: 1 }, calls: 13 } })]);
+for (const [width, height] of [[390, 844], [820, 1180], [1440, 900]]) check(`a turn already long when it opens shows its latest notes under one key, at ${width}`, async (page) => withPage(page, { viewport: { width, height } }, async (p) => {
+  reset([session("a", { status: "running", activity: { current: { tool: "read", detail: "late.ts", at: Date.now() } } })]);
   say("a", "user", "go");
-  work("a", "First look.", [["read", { path: "/repo/a.ts" }]]);
-  work("a", "Now testing.", [["bash", { command: "npm test" }]]);
-  await openChat(page);
-  const running = page.locator(".turn-line.running");
-  await running.waitFor();
-  assert.match(await running.locator(".activity-count").textContent(), /^Working( \d+s)? · 13 tools$/u);
-  assert.equal(await running.locator(".activity b").evaluate((el) => getComputedStyle(el).color), await resolved(page, "--success"), "Working is in the live tone");
-  assert.equal(await turnWith(page, "Now testing.").isVisible(), true);
-  assert.equal(await turnWith(page, "First look.").isVisible(), false);
-  assert.equal(await page.locator(".turn-line").count(), 1, "one line, not a line and a separate activity row");
-  // Opened while it runs, a long list starts at its newest lines, and the older ones are one key away.
-  for (let index = 0; index < 14; index += 1) work("a", "", [["read", { path: `/repo/f${index}.ts` }]]);
-  work("a", "Newest thought.", [["bash", { command: "npm test" }]]);
-  await turnWith(page, "Newest thought.").waitFor();
-  await running.locator(".turn-head").click();
-  const earlier = page.getByRole("button", { name: "8 earlier ›", exact: true });
-  await earlier.waitFor();
-  assert.equal(await turnWith(page, "Newest thought.").count(), 1);
-  assert.equal(await turnWith(page, "Newest thought.").isVisible(), true);
-  assert.equal(await turnWith(page, "First look.").count(), 0);
-  // A later call joins the end; none is hidden behind a cap, and the lines on screen stay.
-  for (let index = 0; index < 14; index += 1) work("a", "", [["read", { path: `/repo/late${index}.ts` }]]);
-  await page.locator(".tool-detail", { hasText: "late13.ts" }).waitFor();
-  assert.equal(await page.locator(".tool-detail", { hasText: "late0.ts" }).count(), 1);
-  await earlier.click();
-  await turnWith(page, "First look.").waitFor();
-  assert.equal(await page.getByRole("button", { name: /(earlier|more) ›$/u }).count(), 0);
-  // The list stays as it was opened when the turn ends.
-  change(() => { world.sessions = [session("a", { status: "waiting" })]; });
-  await page.locator(".turn-sum").waitFor();
-  assert.equal(await page.locator(".tool-detail", { hasText: "late13.ts" }).count(), 1);
-});
+  // 60 notes and 200 calls; the page holds the newest twenty items.
+  for (let index = 0; index < 60; index += 1) work("a", index % 7 ? `Note ${index}.` : paragraphs(`Note ${index}.`, 12), Array.from({ length: index % 3 ? 3 : 4 }, (_, at) => ["read", { path: `/repo/f${index}-${at}.ts` }]));
+  await openChat(p);
+  await nowLine(p).waitFor();
+  const notes = () => p.locator(".turn.in-run").count();
+  assert.equal(await notes(), 5);
+  const key = p.locator(".more-lines");
+  assert.match(await key.textContent(), /^15\+ earlier notes, \d+\+ tools$/u);
+  assert.equal(await p.locator(".earlier").count(), 0, "one key for what came before");
+  assert.ok(await fromEnd(p) <= 2, "it opens at its end");
+  assert.ok(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  // What is on screen is never folded away later.
+  for (let index = 0; index < 8; index += 1) work("a", `Later ${index}.`);
+  await turnWith(p, "Later 7.").waitFor();
+  assert.equal(await notes(), 13);
+  await scrollTo(p, 0);
+  const read = p.locator(".turn.in-run .turn-body").first();
+  const [text, top] = [await read.textContent(), await topOf(read)];
+  await key.click();
+  await assertSoon(async () => assert.equal(await notes(), 28));
+  assert.ok(Math.abs(await topOf(p.locator(".turn.in-run .turn-body").filter({ hasText: text }).first()) - top) <= 1, "earlier notes go above the ones being read");
+  await scrollTo(p, 0);
+  await p.locator(".earlier").click();
+  await assertSoon(async () => assert.equal(await notes(), 48));
+}));
 
 /** Where a running turn sits: whether `tag` is on screen between the band and the dock, and the turn line's place. */
 const liveView = (page, tag) => page.evaluate((text) => {
-  // The summary sticks directly under the session header, independent of the list's tabs.
-  const band = (document.querySelector(".card-host") ?? document.querySelector(".chat-band")).getBoundingClientRect().bottom;
+  const band = document.querySelector(".chat-band").getBoundingClientRect().bottom;
   const dock = document.querySelector(".dock").getBoundingClientRect().top;
   const seen = (el) => { const box = el?.getBoundingClientRect(); return Boolean(box) && box.top >= band - 1 && box.top < dock && box.bottom > band; };
   const hit = [...document.querySelectorAll(".transcript > .turn, .tool-run li")].filter((el) => el.textContent.includes(text)).at(-1);
-  const head = document.querySelector(".turn-line.running .turn-head");
-  return { seen: seen(hit), whole: seen(hit) && hit.getBoundingClientRect().bottom <= dock + 1, headSeen: seen(head),
-    head: Math.round(head.getBoundingClientRect().top), pill: document.querySelector(".pill")?.textContent, y: Math.round(window.scrollY) };
+  return { seen: seen(hit), whole: seen(hit) && hit.getBoundingClientRect().bottom <= dock + 1, live: seen(document.querySelector(".now-text")),
+    top: hit && Math.round(hit.getBoundingClientRect().top), pill: document.querySelector(".pill")?.textContent, y: Math.round(window.scrollY) };
 }, tag);
 const paragraphs = (tag, count) => Array.from({ length: count }, (_, index) => `${tag} line ${index + 1}`).join("\n\n");
 /** A running turn under a page of history, open at its end. */
@@ -4288,7 +4377,7 @@ for (const reader of ["inside it", "at its first line"]) check(`live text: an an
   assert.equal(frames.at(-1).pill, "New messages ↓");
 });
 
-for (const where of ["a phone", "a desktop"]) check(`live text on ${where}: a helper's page shows it below the overview, records it in place, and drops it when the helper ends`, async (page) => withPage(page, { viewport: where === "a phone" ? VIEWPORT : WIDE }, async (p) => {
+for (const where of ["a phone", "a desktop"]) check(`live text on ${where}: a helper's conversation shows it as it is written, records it in place, and drops it when the helper ends`, async (page) => withPage(page, { viewport: where === "a phone" ? VIEWPORT : WIDE }, async (p) => {
   const kid = (overrides) => session("kid", { kind: "subagent", parentId: "a", agentName: "scout", taskPreview: "Look around", status: "running", piSessionId: undefined, interaction: undefined, ...overrides });
   reset([session("a", { status: "running" }), kid()]);
   world.bridges.set("kid", "inst-kid");
@@ -4296,13 +4385,13 @@ for (const where of ["a phone", "a desktop"]) check(`live text on ${where}: a he
   say("kid", "user", "Look around");
   const kidWrites = (text, at) => world.writing.set("kid", { role: "assistant", timestamp: at, content: [{ type: "text", text }] });
   await open(p, "/#/s/a/a/kid");
-  await p.locator(".overview").waitFor();
-  // A helper's page opens at its overview: a reader there is not moved.
+  await openHelperChat(p);
+  // A reader at the top of the page is not moved.
   await record(p, "Live");
   kidWrites(paragraphs("Live", 2), 1);
   await turnBody(p, "Live").waitFor({ state: "attached", timeout: 4_000 });
   await p.locator(".pill", { hasText: "New messages" }).waitFor();
-  assert.equal(new Set((await recorded(p)).map((frame) => frame.y)).size, 1, "the overview stayed still");
+  assert.equal(new Set((await recorded(p)).map((frame) => frame.y)).size, 1, "the page stayed still");
   await p.locator(".pill").click();
   await p.waitForTimeout(300);
   await record(p, "Live");
@@ -4314,7 +4403,7 @@ for (const where of ["a phone", "a desktop"]) check(`live text on ${where}: a he
   // It ends while it writes: the half text and its cursor go.
   change(() => { world.sessions = [session("a", { status: "running" }), kid()]; });
   kidWrites("Half a sent", 2);
-  await p.locator(".writing").waitFor({ timeout: 4_000 });
+  await p.locator(".turn .writing").waitFor({ timeout: 4_000 });
   change(() => { world.sessions = [session("a", { status: "running" }), kid({ status: "stopped", ended: { how: "stopped", at: Date.now() } })]; });
   await cursorGone(p);
   assert.equal(await turnWith(p, "Half a sent").count(), 0);
@@ -4330,7 +4419,7 @@ for (const reader of ["at its first line", "inside it"]) check(`live text: a hel
     fill("kid", 30);
     say("kid", "user", "Look around");
     await open(page, "/#/s/a/a/kid");
-    await page.locator(".overview").waitFor();
+    await openHelperChat(page);
     await page.locator(".pill").click();
     world.writing.set("kid", { role: "assistant", timestamp: 1, content: [{ type: "text", text }] });
     await turnBody(page, "Live").waitFor({ timeout: 4_000 });
@@ -4352,21 +4441,23 @@ for (const reader of ["at its first line", "inside it"]) check(`live text: a hel
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-check("live text: a helper's overview that grows as its message is recorded does not move a reader there", async (page) => {
+check("live text: the top of a helper's page shows its words as they are written, then its call, and does not move a reader there", async (page) => {
   const kid = (overrides) => session("kid", { kind: "subagent", parentId: "a", agentName: "scout", taskPreview: "Look around", status: "running", piSessionId: undefined, interaction: undefined, ...overrides });
   reset([session("a", { status: "running" }), kid()]);
   world.bridges.set("kid", "inst-kid");
   fill("kid", 30);
   world.writing.set("kid", { role: "assistant", timestamp: 1, content: [{ type: "text", text: "Live line 1" }] });
   await open(page, "/#/s/a/a/kid");
-  await turnBody(page, "Live").waitFor({ state: "attached", timeout: 4_000 });
-  await page.waitForTimeout(300);
-  await record(page, "Live");
+  const said = page.locator(".helper-page .preview-said");
+  await said.getByText("Live line 1").waitFor({ timeout: 4_000 });
+  await openHelperChat(page);
+  assert.equal(await said.locator(".writing").count(), 1);
   work("kid", "Live line 1", [["bash", { command: "npm test" }, null]]).message.timestamp = 1;
   world.sessions = [session("a", { status: "running" }), kid({ activity: { current: { tool: "bash", detail: "npm test", at: 1 }, recent: [{ tool: "read", detail: "a.ts", at: 1 }], calls: 2 } })];
   await cursorGone(page);
-  await page.locator(".overview", { hasText: "npm test" }).waitFor({ timeout: 4_000 });
-  assert.deepEqual([...new Set((await recorded(page)).map((frame) => frame.y))], [0]);
+  await helperField(page, "Running").locator(".live", { hasText: "npm test" }).waitFor({ timeout: 4_000 });
+  await said.getByText("Live line 1").waitFor();
+  assert.equal(await page.evaluate(() => scrollY), 0);
 });
 
 check("live text: a prompt edit and an answer form keep focus, words and place while text arrives and is recorded", async (page) => {
@@ -4489,7 +4580,7 @@ check("live text: unfinished Markdown draws, blocks that are done keep their pla
   await openRunning(page);
   const table = "First paragraph.\n\n| Name | Count |\n| --- | --- |\n| one | 1";
   writes(table);
-  const body = page.locator(".turn.live-text .turn-body");
+  const body = page.locator(".turn.in-run:has(.writing) .turn-body");
   await body.locator("td", { hasText: "one" }).waitFor({ timeout: 4_000 });
   await body.evaluate((el) => { const range = document.createRange(); range.selectNodeContents(el.querySelector("p")); getSelection().addRange(range); });
   writes(`${table} |\n\n\`\`\`js\nconst open = 1;`);
@@ -4513,9 +4604,9 @@ check("live text: a screen reader hears the finished message once, and the page 
   assert.match(await heard(), /Live line 1/u);
 });
 
-check("live text: in an opened turn it is the last line, and recording it changes nothing else", async (page) => {
+check("live text: under opened calls it is the last note, and recording it changes nothing else", async (page) => {
   await openRunning(page, 3);
-  await page.locator(".turn-head").last().click();
+  await page.locator(".turn-line.calls .turn-head").last().click();
   await page.locator(".tool-run").first().waitFor();
   await record(page, "Live");
   for (const lines of [1, 3]) { writes(paragraphs("Live", lines)); await page.locator(".turn-body", { hasText: `Live line ${lines}` }).waitFor({ timeout: 4_000 }); }
@@ -4523,23 +4614,24 @@ check("live text: in an opened turn it is the last line, and recording it change
   const top = (await page.evaluate(() => window.frames.at(-1))).top;
   records(paragraphs("Live", 3), 1, [["bash", { command: "npm test" }, null]]);
   await cursorGone(page);
-  await page.locator(".tool-detail", { hasText: "npm test" }).last().waitFor();
   const frames = steady(await recorded(page));
-  assert.equal(await page.locator(".turn-head").last().getAttribute("aria-expanded"), "true");
-  // Its new call goes below it: the page follows by that much and never back.
-  assert.ok(frames.at(-1).top <= top && frames.at(-1).bottom <= frames.at(-1).dock);
+  assert.equal(await page.locator('.turn-head[aria-expanded="true"]').count(), 1);
+  assert.equal(await page.locator(".tool-run .call").count(), 1, "its new call is a line of its own below it");
+  // The live line was there already: the call that starts moves nothing.
+  assert.ok(Math.abs(frames.at(-1).top - top) <= 1);
 });
 
-check("live text: a turn opened while its first words are written stays open when they are recorded", async (page) => {
+check("live text: calls opened while words are written stay open when the words are recorded", async (page) => {
   reset([session("a", { status: "running" })]);
   say("a", "user", "go");
+  work("a", "", [["read", { path: "/repo/a.ts" }]]);
   writes("First words");
   await openChat(page);
   await page.locator(".turn-head").click();
-  await page.locator('.turn-head[aria-expanded="true"]').waitFor();
+  await callOf(page, "a.ts").waitFor();
   records("First words here", 1, [["bash", { command: "npm test" }, null]]);
   await cursorGone(page);
-  assert.equal(await page.locator(".turn-head").getAttribute("aria-expanded"), "true");
+  assert.equal(await callOf(page, "a.ts").count(), 1);
   assert.equal(await page.locator(".turn", { hasText: "First words here" }).count(), 1);
 });
 
@@ -4561,23 +4653,23 @@ check("live text: the row can end the turn before or after its message arrives, 
   await turnBody(page, "Second").waitFor({ timeout: 4_000 });
   say("a", "assistant", "Second line 1").message.timestamp = 2;
   await cursorGone(page);
-  assert.equal(await page.locator(".activity").count(), 0);
+  assert.equal(await nowLine(page).count(), 0);
   change(() => { world.sessions = [session("a", { status: "waiting" })]; });
   await page.waitForTimeout(300);
-  assert.equal(await page.locator(".activity").count(), 0);
+  assert.equal(await nowLine(page).count(), 0);
 });
 
 check("live text: the overview shows the message as it is written, in one open place", async (page) => {
   reset([session("a", { status: "running" })]);
   say("a", "user", "go");
   await open(page, "/#/preview/a");
-  const latest = page.locator("section.preview-message");
+  const latest = page.locator(".preview-said");
   for (const text of ["Live wo", "Live words\n\nand mo", "Live words\n\nand more"]) {
     writes(text);
     await latest.locator("p", { hasText: text.split("\n\n").at(-1) }).waitFor({ timeout: 4_000 });
     assert.equal(await latest.locator(".writing").count(), 1);
   }
-  assert.equal(await page.locator(".preview-summary .card-field", { hasText: "Now" }).locator(".card-value").textContent(), "Writing…");
+  assert.equal(await factOf(page, "Now").textContent(), "Writing…");
   const node = await latest.elementHandle();
   world.said.set("a", "Live words\n\nand more");
   records("Live words\n\nand more", 1, [["bash", { command: "npm test" }, null]]);
@@ -4586,140 +4678,174 @@ check("live text: the overview shows the message as it is written, in one open p
   assert.equal((await page.content()).includes("SECRET"), false);
 });
 
-for (const where of ["a phone", "a desktop"]) {
-  const sized = (page, fn) => withPage(page, { viewport: where === "a phone" ? VIEWPORT : WIDE }, fn);
-  check(`live activity on ${where}: an open tool list keeps the newest note and call on screen`, async (page) => sized(page, async (p) => {
+for (const [width, height] of [[390, 844], [820, 1180], [1440, 900]]) {
+  const sized = (page, fn) => withPage(page, { viewport: { width, height } }, fn);
+  const doing = (command) => change(() => { world.sessions = [session("a", { status: "running", activity: command ? { current: { tool: "bash", detail: command, at: Date.now() } } : { calls: 1 } })]; });
+  check(`live activity at ${width}: a reader at the end follows notes, calls and opened calls`, async (page) => sized(page, async (p) => {
     await openRunning(p);
-    await p.locator(".turn-head").last().click();
     for (let index = 0; index < 5; index += 1) {
-      await arrive(p, `Open${index}`, 3, [["bash", { command: `call-a${index}` }], ["read", { path: `call-b${index}` }]]);
-      assert.equal((await liveView(p, `Open${index} line 1`)).seen, true, `note ${index}`);
-      assert.equal((await liveView(p, `call-b${index}`)).whole, true, `call ${index}`);
-      assert.equal((await liveView(p, "x")).pill, undefined);
+      await arrive(p, `Note${index}`, 3, [["bash", { command: `call-a${index}` }], ["read", { path: `call-b${index}` }]]);
+      const view = await liveView(p, `Note${index} line 3`);
+      assert.deepEqual([view.whole, view.live, view.pill], [true, true, undefined], `note ${index}`);
     }
-    // Calls without a note arrive the same way.
+    assert.ok(await fromEnd(p) <= 2);
+    // The live line opens to the calls behind it, and each further call shows.
+    await p.locator(".turn-line.calls .turn-head").last().click();
+    await callOf(p, "call-b4").waitFor();
     for (let index = 0; index < 6; index += 1) {
       await arrive(p, `silent${index}`, 0, [["bash", { command: `silent${index}` }]]);
       assert.equal((await liveView(p, `silent${index}`)).whole, true, `silent call ${index}`);
     }
-    // Several notes in one read, together taller than the screen: the newest shows, not the oldest.
-    for (const tag of ["BatchA", "BatchB"]) work("a", paragraphs(tag, 20));
-    await arrive(p, "BatchC", 3, [["bash", { command: "batch-call" }]]);
-    assert.equal((await liveView(p, "BatchC line 1")).seen, true);
-    assert.equal((await liveView(p, "batch-call")).whole, true);
-    // The reader scrolls up: nothing moves them, and the pill says there is more.
-    await p.evaluate(() => window.scrollBy(0, -400));
-    await p.waitForTimeout(150);
-    const y = (await liveView(p, "x")).y;
-    await arrive(p, "Later", 3);
-    const later = await liveView(p, "Later line 1");
-    assert.equal(later.y, y);
-    assert.equal(later.pill, "New messages ↓");
+    // A note taller than the screen is read from its first line; what comes after it waits under the key.
+    await arrive(p, "Tall", 40);
+    const tall = await liveView(p, "Tall line 1");
+    assert.equal(tall.seen, true);
+    await arrive(p, "Next", 2);
+    const next = await liveView(p, "Tall line 1");
+    assert.deepEqual([next.top, next.pill], [tall.top, "New messages ↓"]);
+    await p.locator(".pill").click();
+    await assertSoon(async () => assert.equal((await liveView(p, "Next line 1")).whole, true));
   }));
 
-  check(`live activity on ${where}: a note replaced by a shorter or longer one does not move the running line`, async (page) => sized(page, async (p) => {
-    await openRunning(p);
-    await arrive(p, "Medium", 6);
-    const { head } = await liveView(p, "Medium");
-    await arrive(p, "Tiny", 1);
-    let view = await liveView(p, "Tiny line 1");
-    assert.deepEqual([view.head, view.whole], [head, true]);
-    await arrive(p, "Again", 4);
-    view = await liveView(p, "Again line 1");
-    assert.deepEqual([view.head, view.whole], [head, true]);
-    // Opened, the list has no empty room left in it; closed again, the note sits under the line as before.
-    await p.locator(".turn-head").last().click();
-    await p.locator(".tool-run").first().waitFor();
-    assert.equal(await p.evaluate(() => [...document.querySelectorAll(".transcript > *")].some((el) => el.style.minHeight)), false);
-    await p.locator(".turn-head").last().click();
-    await p.waitForFunction(() => !document.querySelector(".tool-run"));
-    // Taller than the screen: it starts under the running line, and every later note starts there too.
-    await arrive(p, "Tall", 40);
-    view = await liveView(p, "Tall line 1");
-    assert.deepEqual([view.seen, view.headSeen, view.pill], [true, true, undefined]);
-    const top = view.head;
-    for (const [tag, count] of [["Taller", 45], ["Short", 2], ["TallAgain", 40]]) {
-      await arrive(p, tag, count);
-      view = await liveView(p, `${tag} line 1`);
-      assert.ok(Math.abs(view.head - top) <= 1, `${tag}: the running line moved from ${top} to ${view.head}`);
-      assert.deepEqual([view.seen, view.pill], [true, undefined], tag);
-    }
-    // A reply box that grows leaves the tall note where it is.
-    await reply(p).fill("one\ntwo\nthree\nfour");
-    await p.waitForTimeout(150);
-    view = await liveView(p, "TallAgain line 1");
-    assert.ok(Math.abs(view.head - top) <= 1, "the reply box moved the note");
-    // The answer ends the turn and is read from its first line; the room held for the notes goes with them.
-    change(() => { world.sessions = [session("a", { status: "waiting" })]; });
-    say("a", "assistant", paragraphs("Answer", 3));
-    await turnWith(p, "Answer line 1").waitFor();
-    await p.waitForTimeout(300);
-    assert.ok(await fromEnd(p) <= 2);
-    assert.equal(await turnWith(p, "Answer line 3").isVisible(), true);
-    assert.equal(await p.evaluate(() => [...document.querySelectorAll(".transcript > *")].some((el) => el.style.minHeight)), false);
+  check(`live activity at ${width}: the words being read never move while calls start and end, notes arrive, calls close and the turn ends`, async (page) => sized(page, async (p) => {
+    await openRunning(p, 2);
+    await arrive(p, "Read", 14, [["bash", { command: "one" }], ["read", { path: "two" }]]);
+    await arrive(p, "After", 6);
+    await scrollTo(p, await p.evaluate(() => scrollY - 260));
+    // In every frame: the first whole paragraph on screen, and the turn above it.
+    await p.evaluate(() => {
+      const band = document.querySelector(".chat-band").getBoundingClientRect().bottom;
+      const words = [...document.querySelectorAll(".transcript .turn-body p")].find((el) => el.getBoundingClientRect().top >= band);
+      window.kept = { words, top: words.getBoundingClientRect().top, off: 0, frames: 0 };
+      const step = () => { const now = words.isConnected ? Math.abs(words.getBoundingClientRect().top - window.kept.top) : 9999; window.kept.off = Math.max(window.kept.off, now); window.kept.frames += 1; window.kept.on = requestAnimationFrame(step); };
+      step();
+    });
+    const still = async (what) => { await p.waitForTimeout(250); const kept = await p.evaluate(() => ({ off: window.kept.off, frames: window.kept.frames })); assert.ok(kept.off <= 1 && kept.frames > 5, `${what}: ${JSON.stringify(kept)}`); };
+    doing("npm test");
+    await nowLine(p).getByText("npm test").waitFor({ state: "attached" });
+    await still("a call starts");
+    const slow = work("a", "", [["bash", { command: "npm test" }, null]]);
+    await still("the call is recorded");
+    ended("a", slow.message.content[0].id, "bash", {});
+    doing();
+    await nowLine(p).getByText("Waiting for the model").waitFor({ state: "attached" });
+    await still("the call ends");
+    await arrive(p, "Later", 5);
+    await still("a note arrives and closes the calls before it");
+    writes(paragraphs("Words", 4), 9);
+    await turnBody(p, "Words").waitFor({ state: "attached" });
+    await still("text is written");
+    records(paragraphs("Words", 4), 9);
+    await cursorGone(p);
+    await still("the turn ends with that answer");
+    assert.equal(await p.locator(".turn-line.worked").count(), 0);
+    assert.equal(await p.locator(".pill").textContent(), "New messages ↓");
   }));
 }
 
-check("live activity: tall and short notes follow under the open summary, including after Back", async (page) => {
+for (const [width, height] of [[390, 844], [820, 1180], [1440, 900]]) check(`a parent that waits for its helpers says so in the list, the preview and the conversation, at ${width}`, async (page) => withPage(page, { viewport: { width, height } }, async (p) => {
+  const kid = (id, overrides) => session(id, { kind: "subagent", parentId: "a", status: "running", agentName: id, piSessionId: undefined, interaction: undefined, ...overrides });
+  const critic = kid("critic", { taskPreview: "Review the diff", activity: { current: { tool: "read", detail: "src/cart.ts", at: Date.now() } } });
+  const inside = { status: "running", activity: { current: { tool: "subagent", detail: "wait critic", at: Date.now() - 12_000 } } };
+  const show = (over, ...kids) => change(() => { world.sessions = [session("a", { title: "Checkout", ...over }), ...kids]; });
+  reset([session("a", { title: "Checkout", status: "idle" }), critic]);
+  say("a", "user", "Ask the critic");
+  work("a", "Waiting for its review.", [["tmux_subagent", { action: "wait" }, null]]);
+  await open(p);
+  const line = rowOf(p, "Checkout").locator(".status-line").first();
+  await line.getByText("Waiting critic · read src/cart.ts").waitFor();
+  assert.equal(await line.locator(".request, .fault").count(), 0, "a state, not a request");
+  await open(p, "/#/preview/a");
+  const state = (word) => p.locator(".preview-readout .ro-state").filter({ hasText: new RegExp(`${word}$`, "u") });
+  await state("Waiting for subagent").waitFor();
+  assert.equal(await factOf(p, "Now").innerText(), "Waiting for critic");
+  assert.deepEqual([await factOf(p, "Running").count(), await factOf(p, "Subagent").count()], [0, 1], "the helper is still named, with what it does");
+  assert.equal(await p.locator(".card-quiet").count(), 0);
+  show({ status: "idle" }, critic, kid("second"), kid("third"));
+  await state("Waiting for subagents").waitFor();
+  assert.equal(await factOf(p, "Now").innerText(), "Waiting for 3 subagents");
+  assert.ok(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  // Its own request wins, and a helper that ends takes the state with it.
+  show({ status: "waiting", ...attention("ready", "r1", "Review is done") }, critic);
+  await state("Waiting for subagent").waitFor({ state: "detached" });
+  show({ status: "idle" }, { ...critic, status: "idle" });
+  await state("Idle").waitFor();
+  show(inside, critic);
+  await openChat(p);
+  // While its turn runs, the call says it.
+  await assertSoon(async () => assert.match(await nowLine(p).textContent(), /^Running subagent wait critic, 1?\d+s/u));
+  await p.locator(".readout .ro-state", { hasText: "Working" }).waitFor();
+  show({ status: "idle" }, critic);
+  await p.locator(".readout .ro-state", { hasText: "Waiting for subagent" }).waitFor();
+  // A workflow parent keeps its step's name on the row; the wait takes the place of the nodes.
+  show({ status: "idle", workflow: { ...WORKFLOW, lens: { stages: [{ label: "Types", state: "active" }] } } }, critic);
+  await open(p);
+  const named = rowOf(p, "Checkout").locator(".status-line").first();
+  await named.getByText("Waiting for critic").waitFor();
+  assert.deepEqual([await named.locator(".step-name").count(), await named.locator(".step-nodes").count()], [1, 0]);
+  // The producer's own label where it gives one; its short name only without.
+  assert.equal(await named.locator(".step-name").textContent(), "exe");
+  show({ status: "idle", workflow: { steps: STEPS_PEX, activeIndex: 1, updatedAt: 1, lens: { stages: [{ label: "Types", state: "active" }] } } }, critic);
+  await named.locator(".step-name", { hasText: /^Execute$/u }).waitFor();
+}));
+
+check("room held after a fold closes near the end never stops a scroll, and goes once the reader is above it", async (page) => {
+  const run = async (p, engine) => {
+    reset([session("a")]);
+    fill("a", 30);
+    say("a", "user", "go");
+    for (let index = 0; index < 12; index += 1) work("a", paragraphs(`Step ${index}`, 3), [["read", { path: `/repo/${index}.ts` }]]);
+    say("a", "assistant", "Done.");
+    await openChat(p);
+    const line = p.locator(".turn-line.worked .turn-head").last();
+    await line.click();
+    await turnWith(p, "Step 11 line 1").waitFor({ state: "attached" });
+    await line.evaluate((el) => window.scrollBy(0, el.getBoundingClientRect().top - 150));
+    await p.waitForTimeout(100);
+    await line.click();
+    await p.waitForFunction(() => document.querySelector(".transcript").style.minHeight);
+    const top = await topOf(line);
+    await p.waitForTimeout(300);
+    assert.ok(Math.abs(await topOf(line) - top) <= 1, `${engine}: the line stays`);
+    await p.evaluate(() => window.scrollTo({ top: 0, behavior: "smooth" }));
+    await p.waitForFunction(() => scrollY <= 1, undefined, { timeout: 5_000 });
+    assert.equal(await p.evaluate(() => document.querySelector(".transcript").style.minHeight), "", `${engine}: the room is gone`);
+  };
+  await run(page, "Chrome");
+  const { webkit } = await import(pathToFileURL(join(process.env.PLAYWRIGHT_PATH, "index.mjs")).href);
+  if (!existsSync(webkit.executablePath())) { console.error("WARNING: held room was not checked in WebKit: not installed"); return; }
+  const safari = await webkit.launch();
+  try { const context = await safari.newContext({ viewport: VIEWPORT }); const p = await context.newPage(); p.setDefaultTimeout(8_000); await run(p, "WebKit"); }
+  finally { await safari.close(); }
+});
+
+check("live activity: a tall note keeps its place through another screen and Back", async (page) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await openRunning(page);
-  await page.locator(".ro-summary").click();
-  await host(page).waitFor();
   await arrive(page, "Long", 40);
   const first = await liveView(page, "Long line 1");
-  assert.deepEqual([first.headSeen, first.seen], [true, true]);
+  assert.equal(first.seen, true);
   await page.keyboard.press("u");
   await usage(page).waitFor();
   await page.goBack();
-  await host(page).waitFor();
+  await nowLine(page).waitFor({ state: "attached" });
   await arrive(page, "Short", 2);
-  const next = await liveView(page, "Short line 1");
-  assert.deepEqual([next.headSeen, next.whole, next.pill], [true, true, undefined]);
-  assert.ok(Math.abs(next.head - first.head) <= 1, "the running line keeps its place");
-  await arrive(page, "Tall", 40);
-  await page.locator(".ro-summary").click();
-  await arrive(page, "Next", 40);
-  const last = await liveView(page, "Next line 1");
-  assert.deepEqual([last.headSeen, last.seen, last.pill], [true, true, undefined]);
-});
-
-check("live activity: a reader inside a long note lands on the note that replaces it", async (page) => {
-  await openRunning(page);
-  await arrive(page, "Long", 40);
-  await page.evaluate(() => window.scrollBy(0, 250));
-  await page.waitForTimeout(150);
-  await arrive(page, "Next", 2);
-  const view = await liveView(page, "Next line 1");
-  assert.deepEqual([view.whole, view.headSeen, view.pill], [true, true, undefined]);
-});
-
-check("live activity: calls that extend a note reach a reader at a tall note, and one who scrolled up", async (page) => {
-  await openRunning(page);
-  await page.locator(".turn-head").last().click();
-  await arrive(page, "Tall", 40, [["bash", { command: "first-call" }]]);
-  assert.equal((await liveView(page, "Tall line 1")).seen, true);
-  await arrive(page, "second-call", 0, [["bash", { command: "second-call" }]]);
-  assert.equal((await liveView(page, "second-call")).whole, true, "the call is on screen");
-  await page.evaluate(() => window.scrollBy(0, -400));
-  await page.waitForTimeout(150);
-  const { y } = await liveView(page, "x");
-  await arrive(page, "third-call", 0, [["bash", { command: "third-call" }]]);
-  const view = await liveView(page, "x");
-  assert.deepEqual([view.y, view.pill], [y, "New messages ↓"]);
+  assert.ok(Math.abs((await liveView(page, "Long line 1")).top - first.top) <= 1);
 });
 
 check("live activity: a note just taller than the screen stays at its first line when the reply box grows", async (page) => {
   await openRunning(page);
   let over = 0;
   for (let count = 14; count < 30 && over < 20; count += 1) {
+    await scrollTo(page, await page.evaluate(() => document.documentElement.scrollHeight));
     await arrive(page, `Edge${count}-`, count);
     over = await fromEnd(page);
   }
   assert.ok(over >= 20 && over <= 120, `the note ends ${over} below the screen`);
-  const { head } = await liveView(page, "Edge");
+  const { top } = await liveView(page, "Edge");
   await reply(page).fill("one\ntwo\nthree\nfour");
   await page.waitForTimeout(150);
-  assert.ok(Math.abs((await liveView(page, "Edge")).head - head) <= 1);
+  assert.ok(Math.abs((await liveView(page, "Edge")).top - top) <= 1);
 });
 
 check("live activity: another branch opens at its end, not at the old tall note", async (page) => {
@@ -4735,64 +4861,51 @@ check("live activity: another branch opens at its end, not at the old tall note"
   assert.ok(await fromEnd(page) <= 2);
 });
 
-check("live activity: the overview shows the live call beside Doing", async (page) => {
+check("live activity: the overview shows the call in flight, waiting for the model between calls, and neither beside a question", async (page) => {
   const lens = { ...WORKFLOW, lens: { doing: "Writing checks" } };
   const activity = { current: { tool: "bash", detail: "npm test", at: 1 }, calls: 3 };
   reset([session("a", { status: "running", workflow: lens, activity })]);
   await open(page, "/#/preview/a");
-  const summary = page.locator(".preview-summary");
-  await summary.locator(".card-field", { hasText: "Doing" }).waitFor();
-  assert.equal(await summary.locator(".card-field", { hasText: "Now" }).locator(".card-value").textContent(), "bash npm test");
+  await factOf(page, "Doing").getByText("Writing checks").waitFor();
+  assert.match(await factOf(page, "Running").innerText(), /^npm test\s+\d+d$/);
   change(() => { world.sessions = [session("a", { status: "running", workflow: lens, activity: { ...activity, current: { tool: "read", detail: "a.ts", at: 2 } } })]; });
-  await summary.locator(".card-value", { hasText: "read a.ts" }).waitFor({ timeout: 4_000 });
+  await factOf(page, "Running").getByText("read a.ts").waitFor({ timeout: 4_000 });
   change(() => { world.sessions = [session("a", { status: "running", workflow: lens, activity: { calls: 4 } })]; });
-  await summary.locator(".card-value", { hasText: "Thinking…" }).waitFor({ timeout: 4_000 });
-  // While it asks you something, the request leads and the live call waits in Details.
+  await factOf(page, "Now").getByText("Waiting for the model", { exact: true }).waitFor({ timeout: 4_000 });
   world.pending.set("a", [QUESTION]);
   change(() => { world.sessions = [session("a", { status: "running", workflow: lens, activity, ...attention("question", "r1", "Which format?") })]; });
   await page.locator(".preview-body .qform").waitFor();
-  assert.equal(await summary.locator(".card-field", { hasText: "Now" }).count(), 0);
-  assert.equal(await page.locator(".preview-details .card-field", { hasText: "Now" }).locator(".card-value").textContent(), "bash npm test");
+  assert.deepEqual([await factOf(page, "Now").count(), await factOf(page, "Running").count()], [0, 0]);
 });
 
-check("overview: Recent names three finished calls under Now, folds older calls, and stays after the turn", async (page) => {
+check("overview: Commands holds the finished calls with their ages, stays open through a live update and after the turn, and leaves for a question", async (page) => {
   const ago = (s) => Date.now() - s * 1000;
   const recent = [["read", "test/web.ts", 4], ["read", "test/fork.ts", 9], ["bash", "npm run typecheck", 12], ["edit", "src/a.ts", 20], ["grep", "rowLead", 31], ["read", "old.ts", 40]]
     .map(([tool, detail, s]) => ({ tool, detail, at: ago(s) }));
   const lens = { ...WORKFLOW, lens: { doing: "Writing checks" } };
-  reset([session("a", { status: "running", workflow: lens, activity: { current: { tool: "bash", detail: "npm run test:fork", at: Date.now() }, recent, calls: 7 } })]);
+  const working = (detail) => session("a", { status: "running", workflow: lens, activity: { current: { tool: "read", detail, at: Date.now() }, recent, calls: 7 } });
+  reset([working("b.ts")]);
   await open(page, "/#/preview/a");
-  const summary = page.locator(".preview-summary");
-  const recentField = summary.locator(".card-field", { has: page.locator(".card-label", { hasText: /^Recent$/u }) });
-  await recentField.waitFor();
-  const labels = await summary.locator(".card-field > .card-label").allTextContents();
-  assert.deepEqual(labels.slice(labels.indexOf("Now"), labels.indexOf("Now") + 2), ["Now", "Recent"]);
-  assert.deepEqual(await recentField.locator(".log-text").allTextContents(), ["read test/web.ts", "read test/fork.ts", "bash npm run typecheck"]);
-  assert.deepEqual(await recentField.locator(".log-age").allTextContents(), ["4s", "9s", "12s"]);
-  // No finished call drawn in the live tone.
-  assert.equal(await recentField.locator(".live").count(), 0);
-  // Older calls fold under their own key and stay open through a live update.
-  const older = recentField.locator(".older-key");
-  assert.equal(await older.getAttribute("aria-expanded"), "false");
-  await older.click();
-  assert.deepEqual(await recentField.locator(".log-text").allTextContents(), recent.map((call) => `${call.tool} ${call.detail}`));
-  change(() => { world.sessions = [session("a", { status: "running", workflow: lens, activity: { current: { tool: "read", detail: "c.ts", at: Date.now() }, recent, calls: 8 } })]; });
-  await summary.locator(".card-value", { hasText: "read c.ts" }).waitFor({ timeout: 4_000 });
-  assert.equal(await recentField.locator(".older-key").getAttribute("aria-expanded"), "true");
-  // After the turn the calls stay, with their ages.
+  const log = page.locator(".preview-commands .log-text");
+  await factOf(page, "Running").waitFor();
+  assert.equal(await log.count(), 0, "folded at rest");
+  await unfoldIn(page, "Commands");
+  assert.deepEqual(await log.allTextContents(), recent.map((call) => `${call.tool} ${call.detail}`));
+  assert.match((await page.locator(".preview-commands .log-age").allTextContents()).join(" "), /^\ds \d+s 1\ds 2\ds 3\ds 4\ds$/);
+  assert.equal(await page.locator(".preview-commands .live").count(), 0, "no finished call in the live tone");
+  change(() => { world.sessions = [working("c.ts")]; });
+  await factOf(page, "Running").getByText("read c.ts").waitFor({ timeout: 4_000 });
+  assert.equal(await log.count(), 6);
   change(() => { world.sessions = [session("a", { status: "waiting", workflow: lens, activity: { recent: recent.slice(0, 2) } })]; });
-  await assertSoon(async () => assert.equal(await summary.locator(".card-field", { hasText: "Now" }).count(), 0));
-  assert.deepEqual(await recentField.locator(".log-text").allTextContents(), ["read test/web.ts", "read test/fork.ts"]);
-  assert.equal(await recentField.locator(".older-key").count(), 0, "no Older calls key without older calls");
-  // A request leads: Recent waits in Details, as Now does.
+  await assertSoon(async () => assert.equal(await log.count(), 2));
+  assert.equal(await factOf(page, "Running").count(), 0);
   world.pending.set("a", [QUESTION]);
   change(() => { world.sessions = [session("a", { status: "waiting", workflow: lens, activity: { recent }, ...attention("question", "r1", "Which format?") })]; });
   await page.locator(".preview-body .qform").waitFor();
-  assert.equal(await summary.locator(".card-label", { hasText: /^Recent$/u }).count(), 0);
-  assert.equal(await page.locator(".preview-details .card-label", { hasText: /^Recent$/u }).count(), 1);
+  await assertSoon(async () => assert.deepEqual(await foldKeys(page), ["Details"]));
 });
 
-check("overview: your last prompt shows under the goal in two lines at most, after a request, and not when it repeats the page", async (page) => {
+check("overview: your last prompt is a fact while the agent works, four lines at most, comes before a question, and is left out when it repeats the page", async (page) => {
   const goal = { context: { version: 1, updatedAt: 10, ticket: { id: "shop-042", subtitle: "Guest checkout for mobile shoppers" } } };
   const long = "Add guest checkout. Validate the address before payment, and keep the cart if payment fails. ".repeat(3).trim().slice(0, 160) + "…";
   reset([session("a", { status: "running", ...goal, activity: { current: { tool: "bash", detail: "npm test", at: Date.now() } } })]);
@@ -4800,50 +4913,50 @@ check("overview: your last prompt shows under the goal in two lines at most, aft
   for (const width of [390, 820, 1440]) {
     await page.setViewportSize({ width, height: 900 });
     await open(page, "/#/preview/a");
-    const prompt = page.locator(".preview-body .preview-prompt");
+    const prompt = factOf(page, "You");
     await prompt.waitFor();
-    assert.equal(await prompt.locator(".prompt-who").textContent(), "You");
     assert.equal(await prompt.locator(".prompt-text").textContent(), long);
-    // Under the goal, before the activity; two lines at most.
+    // After the goal and the running call; four lines at most.
     const box = await prompt.evaluate((el) => {
-      const goalEl = document.querySelector(".preview-body .preview-copy");
+      const goalEl = document.querySelector(".preview-body .preview-goal");
+      const run = document.querySelector(".run-line");
       const lines = Math.round(el.getBoundingClientRect().height / parseFloat(getComputedStyle(el).lineHeight));
-      return { lines, afterGoal: goalEl.getBoundingClientRect().bottom <= el.getBoundingClientRect().top, beforeSummary: el.getBoundingClientRect().bottom <= document.querySelector(".preview-summary").getBoundingClientRect().top };
+      return { lines, afterGoal: goalEl.getBoundingClientRect().bottom <= el.getBoundingClientRect().top, afterRun: run.getBoundingClientRect().bottom <= el.getBoundingClientRect().top };
     });
-    assert.ok(box.lines <= 2, `two lines at ${width}: ${JSON.stringify(box)}`);
-    assert.ok(box.afterGoal && box.beforeSummary, `order at ${width}: ${JSON.stringify(box)}`);
+    assert.ok(box.lines <= 4, `four lines at ${width}: ${JSON.stringify(box)}`);
+    assert.ok(box.afterGoal && box.afterRun, `order at ${width}: ${JSON.stringify(box)}`);
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `no sideways scroll at ${width}`);
   }
   // A repeat of the goal, ignoring case, spacing and closing punctuation, is hidden; added words are not a repeat.
   world.prompts.set("a", "guest  checkout for mobile shoppers.");
   change(() => { world.sessions = [...world.sessions]; });
-  await assertSoon(async () => assert.equal(await page.locator(".preview-prompt").count(), 0));
+  await assertSoon(async () => assert.equal(await factOf(page, "You").count(), 0));
   world.prompts.set("a", "Guest checkout for mobile shoppers, and keep the cart");
   change(() => { world.sessions = [...world.sessions]; });
-  await page.locator(".preview-prompt", { hasText: "keep the cart" }).waitFor({ timeout: 4_000 });
-  // A request stays first: the prompt follows the question at every width.
+  await factOf(page, "You").getByText("keep the cart").waitFor({ timeout: 4_000 });
+  // With a question, what you asked for leads to it.
   world.pending.set("a", [QUESTION]);
   change(() => { world.sessions = [session("a", { status: "waiting", ...goal, ...attention("question", "r1", "Which format?") })]; });
   for (const width of [390, 820, 1440]) {
     await page.setViewportSize({ width, height: 900 });
     await page.locator(".preview-body .qform").waitFor();
-    await page.locator(".preview-prompt").waitFor();
+    await factOf(page, "You").waitFor();
     const order = await page.evaluate(() => {
       const request = document.querySelector(".preview-body .block").getBoundingClientRect();
-      const prompt = document.querySelector(".preview-prompt").getBoundingClientRect();
-      return { request: request.top, prompt: prompt.top, visible: request.top < innerHeight };
+      const prompt = document.querySelector(".preview-asked").getBoundingClientRect();
+      return { request: request.top, prompt: prompt.top, visible: request.top < innerHeight / 2 };
     });
-    assert.ok(order.request < order.prompt && order.visible, `request first at ${width}: ${JSON.stringify(order)}`);
+    assert.ok(order.prompt < order.request && order.visible, `prompt first at ${width}: ${JSON.stringify(order)}`);
   }
   // A prompt that repeats the request is hidden; an older bridge sends none and nothing says so.
   world.prompts.set("a", "Which format?");
   change(() => { world.sessions = [...world.sessions]; });
-  await assertSoon(async () => assert.equal(await page.locator(".preview-prompt").count(), 0));
+  await assertSoon(async () => assert.equal(await factOf(page, "You").count(), 0));
   world.prompts.delete("a");
   world.pending.delete("a");
   change(() => { world.sessions = [session("a", { status: "idle", ...goal })]; });
   await assertSoon(async () => assert.equal(await page.locator(".preview-body .qform").count(), 0));
-  assert.equal(await page.locator(".preview-prompt").count(), 0);
+  assert.equal(await factOf(page, "You").count(), 0);
   assert.doesNotMatch(await page.locator(".preview-body").innerText(), /prompt/iu);
   // Never stored in the browser.
   assert.equal(await page.evaluate(() => JSON.stringify({ ...localStorage, ...sessionStorage }).includes("keep the cart")), false);
@@ -4861,14 +4974,14 @@ check("opening a fold keeps it in place and focused; earlier pages keep the read
   }
   await openChat(page);
   await turnWith(page, "Answer 11").waitFor();
-  const folds = await page.locator(".turn-head[aria-expanded=false]").count();
-  const fold = page.locator(".turn-head").last();
+  const folds = await page.locator(".worked .turn-head[aria-expanded=false]").count();
+  const fold = page.locator(".turn-line.worked .turn-head").last();
   const before = (await fold.boundingBox()).y;
   await fold.click();
   const opened = turnWith(page, "Note 11 one");
   await opened.waitFor();
   // The line stays under the finger and keeps focus; its notes open below it.
-  assert.equal(await page.locator(".turn-head[aria-expanded=false]").count(), folds - 1);
+  assert.equal(await page.locator(".worked .turn-head[aria-expanded=false]").count(), folds - 1);
   assert.ok(Math.abs((await fold.boundingBox()).y - before) < 2, "the line stays under the finger");
   assert.equal(await fold.evaluate((el) => el === document.activeElement), true);
   assert.ok((await opened.boundingBox()).y > before);
@@ -5697,7 +5810,7 @@ check("Help lists every key in groups on desktop, the controls on touch, and ope
   await help.getByRole("heading", { name: "Help" }).waitFor();
   assert.equal(await help.locator("kbd").count(), 0, "touch lists controls, not keys");
   const words = await help.innerText();
-  for (const text of ["Search", "Helpers", "Model", "Worked line", "Steer", "Queue", "Stop"]) assert.ok(words.includes(text), text);
+  for (const text of ["Search", "Subagents", "Model", "Worked line", "Steer", "Queue", "Stop"]) assert.ok(words.includes(text), text);
   assert.doesNotMatch(words, /\b(band|readout|tier|need you)\b/iu);
 });
 
@@ -5843,7 +5956,7 @@ check("dialogs: Board cards and Usage use paper in both schemes, with no request
   }
 });
 
-check("each screen fills at most one control with the accent, by precedence", async (page) => {
+check("each screen fills at most one control with the accent, by precedence, beside a preview's Conversation", async (page) => {
   // The list alone holds no fill candidate.
   reset([session("ask", { status: "waiting", ...attention("question", "r1", "Which layout?") }), session("a")]);
   world.pending.set("ask", [QUESTION]);
@@ -5874,13 +5987,13 @@ check("each screen fills at most one control with the accent, by precedence", as
     // Split with nothing open: the right pane's form takes the fill once it can send.
     await open(wide);
     await wide.locator("#app .qform").waitFor();
-    await assertSoon(async () => assert.deepEqual(await filled(wide), [], "right pane, nothing chosen"));
+    // Conversation is always filled in a preview; beside it only an answer that can be sent, or Resume.
+    await assertSoon(async () => assert.deepEqual(await filled(wide), ["Conversation"], "right pane, nothing chosen"));
     await wide.locator("#app").getByRole("radio").first().check();
-    await assertSoon(async () => assert.deepEqual(await filled(wide), ["Send answer"], "right pane form"));
-    // A ready preview keeps Conversation explicit but outlined; Send is its one filled action.
+    await assertSoon(async () => assert.deepEqual((await filled(wide)).sort(), ["Conversation", "Send answer"], "right pane form"));
     change(() => { world.sessions = world.sessions.filter((row) => row.id !== "ask"); });
     await wide.locator("#app .conversation-key").waitFor();
-    await assertSoon(async () => assert.deepEqual(await filled(wide), ["Send"], "right pane ready"));
+    await assertSoon(async () => assert.deepEqual(await filled(wide), ["Conversation"], "right pane ready"));
     // Split beside an open session: the session's Send.
     await open(wide, "/#/s/a");
     await wide.getByRole("button", { name: "Send", exact: true }).waitFor();
@@ -6148,7 +6261,7 @@ check("a narrow readout drops the task reading, context cells, the CTX word, the
     const shown = await readoutShows(page);
     assert.equal(shown.seen.includes("pos"), false, `no step place at 390: ${shown.seen}`);
     for (const name of ["state", "step", "ctx", "sub", "model"]) assert.ok(shown.seen.includes(name), `${name} at 390: ${shown.seen}`);
-    assert.equal(await page.locator(".readout .ro-sub").innerText(), "Helpers 2");
+    assert.equal(await page.locator(".readout .ro-sub").innerText(), "Subagents 2");
   });
 });
 
@@ -6511,7 +6624,7 @@ check("feedback: Compact follows the session to its end in the receipt, the read
     if (path.includes("/s/")) {
       await blurReply(page);
       await page.locator(".ro-state", { hasText: "Compacting" }).waitFor();
-      await page.locator(".transcript .activity", { hasText: /^Compacting$/u }).waitFor();
+      await page.locator(".transcript .now-text", { hasText: "Compacting…" }).waitFor();
     }
     if (width === 1440) await page.locator("#side .status-line", { hasText: "Compacting the conversation" }).waitFor();
     change(() => { world.sessions = [session("a", { contextUsage: { window: 200_000, afterCompaction: true }, ...compacted("done", at + 1, { before: 152_000, after: 18_000 }) })]; });
@@ -6700,13 +6813,13 @@ check("feedback: at rest the preview shows your last prompt, with a finished ans
   world.prompts.set("a", "Now add the tests");
   world.said.set("a", "Tests are in.");
   await open(page, "/#/preview/a");
-  await page.locator(".preview-prompt", { hasText: "Now add the tests" }).waitFor();
+  await factOf(page, "You").getByText("Now add the tests").waitFor();
   // A question asked outside the request line, repeated by the prompt.
   world.pending.set("a", [QUESTION]);
   await page.locator(".preview-body .qform").waitFor();
-  await page.locator(".preview-prompt").waitFor();
+  await factOf(page, "You").waitFor();
   world.prompts.set("a", "which layout");
-  await assertSoon(async () => assert.equal(await page.locator(".preview-prompt").count(), 0));
+  await assertSoon(async () => assert.equal(await factOf(page, "You").count(), 0));
 });
 
 check("Compact shows in the summary while Pi is idle, Reload is in the palette, and both send their commands", async (page) => {
@@ -6930,7 +7043,7 @@ check("on a phone the model panel is a bottom sheet capped at 60dvh, and the rep
 });
 
 check("a context update while the readout's model key is held keeps the key, so the press opens the panel", async (page) => {
-  const withContext = (tokens) => () => change(() => { world.sessions = [{ ...MODEL(), group: `Group ${tokens}`, contextUsage: { tokens, window: 200_000 } }]; });
+  const withContext = (tokens) => () => change(() => { world.sessions = [{ ...MODEL(), context: { version: 1, updatedAt: tokens, ticket: { id: `t-${tokens}` } }, contextUsage: { tokens, window: 200_000 } }]; });
   reset([MODEL()]);
   for (const [width, tokens, percent] of [[VIEWPORT.width, 120_000, "60%"], [TABLET, 150_000, "75%"]]) {
     await page.setViewportSize({ width, height: 1000 });
@@ -6941,7 +7054,7 @@ check("a context update while the readout's model key is held keeps the key, so 
     await press(page, key, async () => {
       withContext(tokens)();
       await page.locator(".ro-ctx .count").getByText(percent).waitFor();
-      await page.locator(".chat-band .intro").getByText(`Group ${tokens}`).waitFor();
+      await page.locator(".chat-band .intro", { hasText: `t-${tokens}` }).waitFor();
     });
     assert.equal(await key.evaluate((el) => el.hubMark), true, `the same key at ${width}`);
     await panel(page).getByRole("radio", { name: /claude-opus-4-5/u }).waitFor();
@@ -6959,7 +7072,7 @@ check("without popover support the model and subagent panels open as sheets from
   await card(page).getByRole("radio", { name: /claude-opus-4-5/u }).waitFor();
   await page.keyboard.press("Escape");
   await card(page).waitFor({ state: "detached" });
-  await page.getByRole("button", { name: "2 running helpers" }).click();
+  await page.getByRole("button", { name: "2 running subagents" }).click();
   await card(page).getByText("critic").waitFor();
 });
 
@@ -7021,7 +7134,7 @@ check("preview selection never stamps; explicit Conversation stamps once and res
 check("a micro row opens its subagent without a stamp, and Open parent stamps the parent", async (page) => {
   reset(LIST_KIDS());
   await open(page);
-  await press(page, rowOf(page, "Project Notes").getByRole("button", { name: "Project Notes: helpers" }));
+  await press(page, rowOf(page, "Project Notes").getByRole("button", { name: "Project Notes: subagents" }));
   await press(page, microsOf(page, "Project Notes").first());
   await page.waitForURL(/#\/s\/p\/a\/k1$/u);
   await page.locator(".readonly").waitFor();
@@ -7041,7 +7154,7 @@ check("a palette session entry and Next select previews; a board card stamps onc
   await palItem(page, /Billing/u).click();
   await page.locator(".preview-band .band-name", { hasText: "Billing" }).waitFor();
   assert.deepEqual(world.opens, []);
-  await press(page, phoneNext(page));
+  await page.keyboard.press("]");
   await page.locator(".preview-band .band-name", { hasText: "First ask" }).waitFor();
   assert.deepEqual(world.opens, []);
 
@@ -7077,7 +7190,7 @@ check("↳N opens the subagent list; a child opens read only with its readout an
   say("a", "assistant", "Parent message");
   await open(page, "/#/s/a");
   await page.getByText("Parent message").waitFor();
-  await page.getByRole("button", { name: "2 running helpers" }).click();
+  await page.getByRole("button", { name: "2 running subagents" }).click();
   await subs(page).getByText("Running").waitFor();
   assert.deepEqual(await subs(page).locator(".sub-row .title").allTextContents(), ["critic", "scout"], "OTHER folded at rest");
   await subs(page).getByText("review app.css against the spec").waitFor();
@@ -7091,11 +7204,9 @@ check("↳N opens the subagent list; a child opens read only with its readout an
   await page.locator(".readonly").waitFor();
   assert.equal(await reply(page).count(), 0, "no composer");
   assert.equal(await page.getByRole("button", { name: "Stop" }).count(), 0);
-  // The child's card has no lifecycle actions.
-  await page.locator(".ro-summary").click();
-  await card(page).getByText("review app.css against the spec").waitFor();
-  for (const name of ["Archive…", "Backlog", "Compact", "Reload", "Restore", "All actions"]) assert.equal(await card(page).getByRole("button", { name }).count(), 0, name);
-  await page.keyboard.press("Escape");
+  // It has no lifecycle actions.
+  assert.equal(await page.locator(".ro-summary").count(), 0);
+  for (const name of ["Archive…", "Backlog", "Compact", "Reload", "Restore", "All actions"]) assert.equal(await page.getByRole("button", { name }).count(), 0, name);
   assert.deepEqual(world.calls.filter((call) => !call.startsWith("identify:") && !call.startsWith("models:")), []);
   await page.getByRole("button", { name: "Open parent" }).click();
   await page.waitForURL(/#\/s\/a$/u);
@@ -7129,7 +7240,11 @@ function helperFleet() {
     kid("h4", "old-scout", { createdAt: 4, status: "stopped", taskPreview: "Map the web files", ended: { how: "stopped", at: now - 3_600_000 } }),
   ];
 }
-const helperField = (page, label) => page.locator(".overview .card-field", { has: page.locator(".card-label", { hasText: new RegExp(`^${label}$`, "u") }) }).locator(".card-value");
+const helperField = (page, label) => page.locator(".helper-page .card-field", { has: page.locator(".card-label", { hasText: new RegExp(`^${label}$`, "u") }) }).locator(".card-value");
+
+/** A helper's folds; each is closed until the reader opens it. */
+const helperFold = (page, name) => page.locator(".helper-page .fold-key", { hasText: new RegExp(`^${name}$`, "u") });
+async function openHelperChat(page) { await helperFold(page, "Conversation").click(); await page.locator(".transcript > .turn").first().waitFor({ state: "attached" }); }
 
 check("a working helper's page says what it was asked, by which agent, for how long, at what cost, and what it does; its whole task opens", async (page) => {
   reset(helperFleet());
@@ -7139,15 +7254,21 @@ check("a working helper's page says what it was asked, by which agent, for how l
   for (const width of [340, 390, 1440]) {
     await page.setViewportSize({ width, height: 844 });
     await open(page, "/#/s/a/a/h1");
-    await turnWith(page, "Checked file 7").waitFor();
-    assert.equal(await page.evaluate(() => scrollY), 0, `it opens at its overview at ${width}`);
+    await helperField(page, "Running").waitFor();
+    // In reading order: what it was asked, its latest words, what it does now; the rest is folded.
+    const tops = await page.evaluate(() => [".task-text", ".preview-said", ".run-line", ".fold-key"].map((name) => document.querySelector(`.helper-page ${name}`).getBoundingClientRect().top));
+    assert.deepEqual(tops, tops.toSorted((a, b) => a - b), `order at ${width}`);
+    assert.deepEqual(await page.locator(".helper-page .fold-key").allTextContents(), ["Conversation", "Details"]);
+    assert.equal(await page.locator(".transcript > :is(.turn, .turn-line)").count(), 0, "the conversation is folded");
+    assert.deepEqual([await reply(page).count(), await page.locator(".conversation-key.btn").count()], [0, 0], "read only, on one page");
+    await page.locator(".helper-page .preview-said", { hasText: "Checked file 7" }).waitFor();
+    assert.match(await helperField(page, "Running").innerText(), /read src\/checkout\/address\.ts/u);
+    await helperFold(page, "Details").click();
     await helperField(page, "Agent").getByText("code-critic").waitFor();
-    assert.match(await helperField(page, "Time").innerText(), /^Working for 4m/u);
-    assert.equal(await helperField(page, "Used").innerText(), "$0.42 · 61k tokens");
-    assert.match(await helperField(page, "Now").innerText(), /read src\/checkout\/address\.ts/u);
-    assert.match(await helperField(page, "Recent").innerText(), /git diff main/u);
+    assert.match(await helperField(page, "Time").innerText(), /^Started .*, running for 4m/u);
+    assert.equal(await helperField(page, "Used").innerText(), "$0.42, 61k tokens");
+    assert.match(await helperField(page, "Commands").innerText(), /git diff main/u);
     assert.match(await helperField(page, "Where").innerText(), /shop.*checkout-004/su);
-    // The readout owns model and context, so the overview repeats neither.
     await page.locator(".readout .ro-model", { hasText: "opus4.5 high" }).waitFor();
     const task = helperField(page, "Task");
     assert.match(await task.locator(".task-text").innerText(), /^Review the address validation diff/u);
@@ -7157,9 +7278,11 @@ check("a working helper's page says what it was asked, by which agent, for how l
     assert.match(await task.innerText(), /6\. Check file 6/u);
     assert.doesNotMatch(await task.innerText(), /Parent session id/u, "without the contract its producer adds");
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `no sideways scroll at ${width}`);
+    await openHelperChat(page);
+    await turnWith(page, "Checked file 7").waitFor({ state: "attached" });
     await page.locator(".pill", { hasText: "Latest" }).click();
     await assertSoon(async () => assert.ok(await fromEnd(page) <= 2));
-    // Page memory: the next width starts folded.
+    // Fold state is page memory: the next width starts folded.
     await page.reload();
   }
 });
@@ -7169,24 +7292,27 @@ check("a helper that ended shows its answer as text that acts on nothing; next a
   await open(page, "/#/s/a");
   await page.goto(`${page.url().split("#")[0]}#/s/a/a/h2`);
   const answer = page.locator(".saved-answer");
-  await answer.getByRole("heading", { name: /^Final answer · saved/u }).waitFor();
+  await answer.getByRole("heading", { name: /^Final answer, saved/u }).waitFor();
   await answer.getByText("still names the old postcode rule.").waitFor();
   assert.equal(await answer.locator("td", { hasText: "postcode rule" }).count(), 1, "Markdown");
   assert.equal(await answer.locator("a").count(), 0, "no link acts");
   assert.equal(await answer.locator("[title='https://example.com/setup']").count(), 1);
-  assert.match(await helperField(page, "Time").innerText(), /^Finished .* · took 5m$/u);
-  await page.locator(".readout", { hasText: "Finished" }).waitFor();
-  assert.equal(await page.locator(".overview").getByRole("button", { name: "Show all" }).count(), 0, "a short task has no key");
+  await helperFold(page, "Details").click();
+  assert.match(await helperField(page, "Time").innerText(), /^Finished .*, took 5m$/u);
+  // The answer comes first; what it was asked, its conversation and its facts are folds.
+  await helperFold(page, "Task").click();
+  await page.locator("#fold-task .task-text").waitFor();
+  assert.ok((await answer.boundingBox()).y < (await page.locator(".preview-folds").boundingBox()).y);
+  assert.equal(await page.locator(".helper-page").getByRole("button", { name: "Show all" }).count(), 0, "a short task has no key");
   // An answer from before a failure is not called final.
-  await page.getByRole("button", { name: /^Previous helper: /u }).click();
+  await page.getByRole("button", { name: /^Previous subagent: /u }).click();
   await answer.getByRole("heading", { name: /^Last saved answer/u }).waitFor();
-  await helperField(page, "Error").getByText("The usage limit has been reached").waitFor();
-  assert.match(await helperField(page, "Time").innerText(), /^Failed/u);
-  assert.equal(await page.locator(".overview .card-label").first().innerText(), "Error");
-  await page.getByRole("button", { name: /^Previous helper: critic-address/u }).click();
+  // How it ended comes first.
+  assert.match(await page.locator(".helper-page > *").first().innerText(), /^Failed[^]*The usage limit has been reached/u);
+  await page.getByRole("button", { name: /^Previous subagent: critic-address/u }).click();
   await page.waitForURL(/a\/h1$/u);
-  assert.equal(await page.getByRole("button", { name: "Previous helper", exact: true }).isDisabled(), true);
-  for (const id of ["h3", "h2", "h4"]) { await page.getByRole("button", { name: /^Next helper: /u }).click(); await page.waitForURL(new RegExp(`a/${id}$`, "u")); }
+  assert.equal(await page.getByRole("button", { name: "Previous subagent", exact: true }).isDisabled(), true);
+  for (const id of ["h3", "h2", "h4"]) { await page.getByRole("button", { name: /^Next subagent: /u }).click(); await page.waitForURL(new RegExp(`a/${id}$`, "u")); }
   await page.getByText("No answer was saved").waitFor();
   await page.locator(".readonly .count", { hasText: "4/4" }).waitFor();
   await page.goBack();
@@ -7200,6 +7326,7 @@ check("a helper that ends while it is read keeps its conversation, and its answe
   say("h1", "user", "Review it");
   say("h1", "assistant", "Reading the diff");
   await open(page, "/#/s/a/a/h1");
+  await openHelperChat(page);
   await turnWith(page, "Reading the diff").waitFor();
   const end = (text) => change(() => { world.bridges.delete("h1"); world.sessions = world.sessions.map((row) => row.id === "h1" ? { ...row, status: "stopped", activity: undefined, lastRun: { ...row.lastRun, until: Date.now() }, ended: { how: "finished", at: Date.now() }, resultPath: saveAnswer("h1", text) } : row); });
   end("One finding.");
@@ -7212,13 +7339,14 @@ check("a helper that ends while it is read keeps its conversation, and its answe
   say("h1", "user", "Review it");
   say("h1", "assistant", "One finding.");
   await page.reload();
+  await openHelperChat(page);
   await turnWith(page, "One finding.").waitFor();
   end("One finding.");
-  await helperField(page, "Time").getByText(/^Finished/u).waitFor();
-  assert.equal(await page.locator(".saved-answer").count(), 0);
+  await page.locator(".saved-answer", { hasText: "One finding." }).waitFor();
+  assert.equal(await page.locator(".saved-answer").count(), 1);
   // Gone with its parent's memory of it.
   change(() => { world.sessions = world.sessions.filter((row) => row.id !== "h1"); });
-  await page.getByText("This helper is no longer listed.").waitFor();
+  await page.getByText("This subagent is no longer listed.").waitFor();
 });
 
 check("a helper's live calls never move the words being read or drop the keyboard; next and previous keep it too", async (page) => {
@@ -7233,22 +7361,23 @@ check("a helper's live calls never move the words being read or drop the keyboar
     await page.setViewportSize({ width, height: 700 });
     act({ current: { tool: "read", detail: "one.ts", at } });
     await open(page, "/#/s/a/a/h1");
-    await turnWith(page, "Checked file 13").waitFor();
-    await helperField(page, "Now").getByText("one.ts").waitFor();
-    const key = helperField(page, "Task").getByRole("button", { name: "Show all" });
+    await openHelperChat(page);
+    await turnWith(page, "Checked file 13").waitFor({ state: "attached" });
+    await helperField(page, "Running").locator(".live", { hasText: "one.ts" }).waitFor();
+    const key = page.locator(".helper-page").getByRole("button", { name: "Show all" }).first();
     await key.focus();
     act({ recent });
-    await helperField(page, "Now").getByText("Thinking").waitFor();
+    await helperField(page, "Now").getByText("Waiting for the model").waitFor();
     assert.equal(await key.evaluate((el) => el === document.activeElement), true, `the key keeps the keyboard at ${width}`);
     await page.evaluate(() => { const el = [...document.querySelectorAll(".turn")].find((turn) => turn.textContent.includes("Checked file 5")); window.scrollBy(0, el.getBoundingClientRect().top - 300); });
     await page.waitForTimeout(200);
     const top = () => turnWith(page, "Checked file 5").evaluate((el) => el.getBoundingClientRect().top);
     const before = await top();
     act({ current: { tool: "read", detail: "two.ts", at }, recent: recent.slice(0, 1) });
-    await helperField(page, "Now").getByText("two.ts").waitFor({ state: "attached" });
+    await helperField(page, "Running").locator(".live", { hasText: "two.ts" }).waitFor({ state: "attached" });
     assert.ok(Math.abs(await top() - before) <= 1, `the words stay at ${width}: ${before} ${await top()}`);
   }
-  await page.getByRole("button", { name: /^Next helper: /u }).focus();
+  await page.getByRole("button", { name: /^Next subagent: /u }).focus();
   await page.keyboard.press("Enter");
   await page.waitForURL(/a\/h3$/u);
   await page.locator('[data-focus="helper:right"]:focus').waitFor();
@@ -7260,7 +7389,7 @@ check("a helper's live calls never move the words being read or drop the keyboar
   await page.locator('[data-focus="helper:back"]:focus').waitFor();
   // Typing somewhere else while the next helper loads keeps the keyboard there; leaving forgets the step.
   world.detailHold = true;
-  await page.getByRole("button", { name: /^Previous helper: /u }).click();
+  await page.getByRole("button", { name: /^Previous subagent: /u }).click();
   await page.waitForURL(/a\/h2$/u);
   await page.keyboard.press("/");
   await palField(page).fill("find");
@@ -7282,7 +7411,7 @@ check("a helper's live calls never move the words being read or drop the keyboar
 check("the helper lists say how each ended, how long it took and what it does or did", async (page) => {
   reset(helperFleet());
   await open(page, "/#/s/a");
-  await page.getByRole("button", { name: "1 running helpers" }).click();
+  await page.getByRole("button", { name: "1 running subagents" }).click();
   const row = (name) => subs(page).locator(".sub-row", { has: page.locator(".title", { hasText: name }) });
   await row("critic-address").getByText("Now read src/checkout/address.ts").waitFor();
   assert.match(await row("critic-address").locator(".meta").innerText(), /^Working · 4m \d+m|^Working · 4m/u);
@@ -7295,7 +7424,7 @@ check("the helper lists say how each ended, how long it took and what it does or
   await page.locator(".saved-answer").waitFor();
   // The list's micro rows open an ended one the same way, and it never counts as running.
   await open(page);
-  await press(page, rowOf(page, "Checkout flow").getByRole("button", { name: "Checkout flow: helpers" }));
+  await press(page, rowOf(page, "Checkout flow").getByRole("button", { name: "Checkout flow: subagents" }));
   assert.equal(await microsOf(page, "Checkout flow").nth(1).locator(".sr").textContent(), "Failed, ");
   assert.equal(await rowOf(page, "Checkout flow").locator(".live.mono").innerText(), `${nerd.subagents}1`);
 });
@@ -7304,9 +7433,7 @@ check("a child without a bridge shows its card and the not-available line", asyn
   reset([session("a", { status: "running" }), ...KIDS()]);
   await open(page, "/#/s/a/a/k2");
   await page.getByText("Conversation not available").waitFor();
-  await page.locator(".ro-summary").click();
-  await card(page).getByText("map web files").waitFor();
-  await page.keyboard.press("Escape");
+  await page.locator(".helper-page").getByText("map web files").waitFor();
   // Back in the band returns to the parent.
   await page.getByLabel("Back to Session a").click();
   await page.waitForURL(/#\/s\/a$/u);
@@ -7318,7 +7445,7 @@ check("Helpers in the summary opens the list, with OTHER open when nothing runs;
   await page.setViewportSize({ width: 1180, height: 820 });
   await open(page, "/#/s/a");
   await page.locator(".ro-summary").click();
-  await page.locator(".card-host").getByRole("button", { name: /^Helpers/u }).click();
+  await page.locator(".card-host").getByRole("button", { name: /^Subagents/u }).click();
   // With nothing running, OTHER opens by itself.
   await subs(page).getByText("old-scout").waitFor();
   assert.equal(await subs(page).getByRole("button", { name: /Other/u }).getAttribute("aria-expanded"), "true");
@@ -7332,13 +7459,13 @@ check("Helpers in the summary opens the list, with OTHER open when nothing runs;
 check("an archived parent shows its helper count, but Helpers in the readout and the summary do not open the list", async (page) => {
   reset([session("a", { status: "running", bucket: "archived", bucketChangedAt: 5 }), ...KIDS()]);
   await open(page, "/#/s/a");
-  await page.locator(".readout span.ro-sub", { hasText: "Helpers" }).waitFor();
-  assert.equal(await page.locator(".readout .ro-sub").innerText(), "Helpers 2");
-  assert.equal(await page.getByRole("button", { name: "2 running helpers" }).count(), 0);
+  await page.locator(".readout span.ro-sub", { hasText: "Subagents" }).waitFor();
+  assert.equal(await page.locator(".readout .ro-sub").innerText(), "Subagents 2");
+  assert.equal(await page.getByRole("button", { name: "2 running subagents" }).count(), 0);
   await page.locator(".ro-summary").click();
   await card(page).getByText("critic").waitFor();
-  assert.ok((await card(page).locator(".card-label").allTextContents()).includes("Helpers"), "Helpers stays as a label");
-  assert.equal(await card(page).getByRole("button", { name: /^Helpers/u }).count(), 0);
+  assert.ok((await card(page).locator(".card-label").allTextContents()).includes("Subagents"), "Helpers stays as a label");
+  assert.equal(await card(page).getByRole("button", { name: /^Subagents/u }).count(), 0);
 });
 
 check("muted on the readout and on-accent on accent read at 4.5:1 in both schemes", async (page) => {
@@ -7366,6 +7493,10 @@ const LIST_KIDS = () => [
     ...attention("question", "rk", "Child asks") }),
   session("q", { title: "Quiet one", group: "alpha", status: "running" }),
 ];
+/** A preview's fact by its label, and its folds. */
+const factOf = (page, label) => page.locator(".preview-facts .card-field, .preview-asked .card-field").filter({ has: page.locator(".card-label", { hasText: new RegExp(`^${label}$`, "u") }) }).locator(".card-value");
+const foldKeys = (page) => page.locator(".preview-folds .fold-key").allTextContents();
+const unfoldIn = async (page, label) => { const key = page.locator(".preview-folds").getByRole("button", { name: label, exact: true }); await key.click(); await assertSoon(async () => assert.equal(await key.getAttribute("aria-expanded"), "true")); };
 const rowOf = (page, title) => page.locator(".row", { has: page.locator(".title", { hasText: title }) });
 /** A parent's micro rows: the list item right after its row. */
 const microsOf = (page, title) => rowOf(page, title).locator("xpath=following-sibling::li[1][contains(@class, 'micro-host')]").locator(".micro");
@@ -7377,18 +7508,18 @@ check("a row's state word leads its value on one line from the title's edge, at 
     await page.setViewportSize(viewport);
     await open(page);
     const row = page.locator(scope).locator(".row", { hasText: "Session a" });
-    await row.locator(".state-word", { hasText: "Working" }).waitFor();
+    await row.locator(".state-word", { hasText: "Doing" }).waitFor();
     const [title, word, value] = await Promise.all([row.locator(".title").boundingBox(), row.locator(".state-word").boundingBox(), row.locator(".line-text").boundingBox()]);
     assert.ok(Math.abs(word.x - title.x) < 1, "the word starts at the title's edge");
     assert.ok(value.x > word.x + word.width && Math.abs(value.y + value.height - word.y - word.height) < 4, "the value follows on the word's line");
     assert.equal(await row.locator(".line-text").textContent(), "bash npm test");
-    assert.equal(await row.locator(".state-word").evaluate((el) => getComputedStyle(el).color), await resolved(page, "--success"), "Working reads in the live tone");
+    assert.equal(await row.locator(".state-word").evaluate((el) => getComputedStyle(el).color), await resolved(page, "--success"), "Doing reads in the live tone");
     // The model is the readout's: no list row shows it.
-    assert.equal(await row.locator(".head").evaluate((head) => head.textContent.includes("haiku")), false);
+    assert.equal(await row.evaluate((head) => head.textContent.includes("haiku")), false);
   }
 });
 
-check("a long title drops the step before the group and the age, and the task meter ends the status line", async (page) => {
+check("a crowded first line drops the step before it cuts the project, and the task meter ends the status line", async (page) => {
   const model = { provider: "anthropic", id: "claude-haiku-4-5", thinking: "low" };
   const lens = { doing: "Implementing", progress: { completed: 5, total: 8 } };
   const steps = { steps: [{ id: "review", short: "document-review" }], activeIndex: 0, updatedAt: 1, lens };
@@ -7404,17 +7535,21 @@ check("a long title drops the step before the group and the age, and the task me
   await open(page);
   const long = page.locator("#side").locator(".row", { hasText: "A rather long" });
   await long.locator(".row-tasks").waitFor();
-  const shown = async (row) => Object.fromEntries(await Promise.all([".step", ".group", ".age"].map(async (part) => [part, await row.locator(`.head > ${part}`).isVisible()])));
-  const parts = await shown(long);
-  assert.equal(parts[".step"], false, "the step goes first");
-  // Each fact drops only after the one before it.
-  assert.ok(!parts[".group"] || !parts[".step"]);
-  assert.ok(!parts[".age"] || !parts[".group"]);
-  assert.ok(parts[".age"], "the age stays while the title fits twelve characters");
-  const width = await long.locator(".title").evaluate((el) => { const probe = Object.assign(document.createElement("span"), { className: "title", textContent: "0".repeat(12) }); el.after(probe); const w = probe.getBoundingClientRect().width; probe.remove(); return [el.clientWidth, w]; });
-  assert.ok(width[0] + 1 >= width[1], `title keeps twelve characters: ${width}`);
+  const shown = async (row) => Object.fromEntries(await Promise.all([".step", ".age"].map(async (part) => [part, await row.locator(`.head > ${part}`).isVisible()])));
+  const whole = (el) => el.scrollWidth <= el.clientWidth;
+  // The project is worth more than the step; the title has its own line and gives nothing up.
+  assert.deepEqual(await shown(long), { ".step": false, ".age": true });
+  assert.equal(await long.locator(".project").evaluate(whole), true);
+  const [title, line_] = await Promise.all([long.locator(".title").boundingBox(), long.locator(".row-main").boundingBox()]);
+  assert.ok(title.width > line_.width * 0.75, "the title has the line");
+  // A project too long for the line keeps twelve characters before the age goes.
+  change(() => { world.sessions = world.sessions.map((row) => row.id === "long" ? { ...row, group: "a-project-name-that-is-longer-than-any-sidebar-can-show" } : row); });
+  await long.locator(".project", { hasText: "longer" }).waitFor();
+  assert.deepEqual(await shown(long), { ".step": false, ".age": true });
+  const width = await long.locator(".project").evaluate((el) => { const probe = Object.assign(document.createElement("span"), { className: "project fit-probe", textContent: "0".repeat(12) }); el.after(probe); const w = probe.getBoundingClientRect().width; probe.remove(); return [el.clientWidth, w]; });
+  assert.ok(width[0] + 1 >= width[1], `the project keeps twelve characters: ${width}`);
   const short = page.locator("#side").locator(".row", { hasText: "Short" });
-  assert.deepEqual(await shown(short), { ".step": true, ".group": true, ".age": true });
+  assert.deepEqual(await shown(short), { ".step": true, ".age": true });
   // The meter sits on the status line, at its right; no row of its own.
   const [line, tasks] = await Promise.all([short.locator(".status-line").boundingBox(), short.locator(".row-tasks").boundingBox()]);
   assert.ok(tasks.y >= line.y - 1 && tasks.y + tasks.height <= line.y + line.height + 1, "the meter is inside the status line");
@@ -7454,7 +7589,7 @@ check("Inbox rows: at 200% a request title keeps twelve characters alongside chi
     await hubFonts(page);
     const title = row.locator(".title");
     assert.ok(await title.evaluate((el) => el.clientWidth >= el.scrollWidth), `all of ${titleText} fits at ${width}`);
-    assert.equal(await row.locator(".child-asks").innerText(), "?1 helper");
+    assert.equal(await row.locator(".child-asks").innerText(), "?1 subagent");
     assert.equal(await row.locator(".head .live").innerText(), `${nerd.subagents}1`);
     assert.ok(await row.evaluate((el) => el.scrollWidth <= el.clientWidth), `no spill at ${width}`);
   }
@@ -7464,7 +7599,7 @@ check("a parent's gutter key unfolds its subagents; a micro row opens the child 
   reset(LIST_KIDS());
   await open(page);
   const parent = rowOf(page, "Project Notes");
-  const fold = parent.getByRole("button", { name: "Project Notes: helpers" });
+  const fold = parent.getByRole("button", { name: "Project Notes: subagents" });
   await fold.waitFor();
   assert.equal(await fold.getAttribute("aria-expanded"), "false");
   assert.equal(await page.locator(".micro").count(), 0, "folded by default");
@@ -7509,7 +7644,7 @@ check("a waiting subagent shows its request in its micro row and Waiting in the 
   reset(LIST_KIDS());
   await open(page);
   const parent = rowOf(page, "Project Notes");
-  await press(page, parent.getByRole("button", { name: "Project Notes: helpers" }));
+  await press(page, parent.getByRole("button", { name: "Project Notes: subagents" }));
   const waiting = microsOf(page, "Project Notes").filter({ hasText: "asker" });
   await waiting.waitFor();
   // As the dashboard's micro row: the child's own request replaces its state glyph.
@@ -7526,7 +7661,7 @@ check("a waiting subagent shows its request in its micro row and Waiting in the 
   assert.deepEqual(host, [true, "0px", "rgba(0, 0, 0, 0)"], "no stripe or plate on the children");
   change(() => { world.sessions = LIST_KIDS(); });
   await open(page, "/#/s/p");
-  await page.getByRole("button", { name: "1 running helpers" }).click();
+  await page.getByRole("button", { name: "1 running subagents" }).click();
   await subs(page).getByRole("button", { name: /Other/u }).click();
   assert.match(await subs(page).locator(".sub-row", { hasText: "asker" }).locator(".meta").textContent(), /^Waiting/u);
   assert.match(await subs(page).locator(".sub-row", { hasText: "helper-notes" }).locator(".meta").textContent(), /^Working/u);
@@ -7535,7 +7670,7 @@ check("a waiting subagent shows its request in its micro row and Waiting in the 
 check("a search reveals a matching subagent without unfolding its parent", async (page) => {
   reset(LIST_KIDS());
   await open(page);
-  const fold = () => page.getByRole("button", { name: "Project Notes: helpers" });
+  const fold = () => page.getByRole("button", { name: "Project Notes: subagents" });
   const micros = () => page.locator(".micro");
   await rowOf(page, "Project Notes").waitFor();
   // A child matches on what its micro row shows: its name and its DOING, else its task.
@@ -8090,7 +8225,7 @@ check("Delete… is last, under a rule, and needs its second key; Keep deletes n
   assert.ok(error, "the theme has an error tone");
   assert.notEqual(tone, await palItem(page, /^Rename…/u).evaluate((el) => getComputedStyle(el).color), "Delete reads in another tone");
   await remove.click();
-  await palette(page).getByText("Delete stops this session and its helpers and forgets them in Hub. Pi conversations stay on disk.").waitFor();
+  await palette(page).getByText("Delete stops this session and its subagents and forgets them in Hub. Pi conversations stay on disk.").waitFor();
   await palette(page).locator(".pal-step-title", { hasText: "Project Notes" }).waitFor();
   // Keep, with a finger's press: nothing is deleted.
   await press(page, palette(page).getByRole("button", { name: "Keep" }));
@@ -8272,7 +8407,7 @@ check("filters combine with AND across kinds and OR within one, show as chips wi
   await assertSoon(async () => assert.deepEqual(await page.locator(".notice-row .filter-chip").count(), 2));
 });
 
-check("] from chat and the preview's Next request key select the next request in list order and wrap", async (page) => {
+check("] from chat and from previews, and the conversation's Next request key, select the next request in list order and wrap", async (page) => {
   await desktop(page, async (wide) => {
     reset([
       session("q1", { title: "First ask", status: "waiting", ...attention("question", "r1", "One?") }),
@@ -8288,16 +8423,16 @@ check("] from chat and the preview's Next request key select the next request in
     await wide.locator("#app .band-name").click();
     await wide.keyboard.press("]");
     await wide.locator(".band-name", { hasText: asks[0] }).waitFor();
-    assert.equal(await key.textContent(), "Next request ›");
-    // The band key does the same, and wraps after the last.
-    await press(wide, key);
+    // A preview has no such key; `]` goes on, and wraps after the last.
+    assert.equal(await key.count(), 0);
+    await wide.keyboard.press("]");
     await wide.locator(".band-name", { hasText: asks[1] }).waitFor();
-    await press(wide, key);
+    await wide.keyboard.press("]");
     await wide.locator(".band-name", { hasText: asks[0] }).waitFor();
     assert.deepEqual(world.opens, []);
     // With no other request, a status line says so.
     change(() => { world.sessions = world.sessions.map((row) => row.title === asks[1] ? { ...row, context: undefined, status: "idle" } : row); });
-    await key.waitFor({ state: "detached" });
+    await wide.waitForTimeout(300);
     await wide.locator("#app .band-name").click();
     await wide.keyboard.press("]");
     await wide.locator(".page-status", { hasText: "No other requests" }).waitFor();
@@ -8843,36 +8978,36 @@ const MARKED_FLEET = () => [
   session("nested", { kind: "subagent", parentId: "runner", status: "waiting", agentName: "deep", piSessionId: undefined, interaction: undefined, ...attention("question", "r-deep", "Deep?") }),
   session("check", { title: "Check Pending", status: "running", cwd: "/src/web", ...LIFECYCLE("check-needed") }),
 ];
-const hubHead = (page) => page.locator(".row", { hasText: "Hub Quality Audit" }).locator(".head");
+const hubHead = (page) => page.locator(".row", { hasText: "Hub Quality Audit" }).locator(".head").first();
 
 check("rows keep new only outside the NEW heading; micro rows name runners and child requests; WHERE names the markers and merge", async (page) => {
   reset(MARKED_FLEET());
   await open(page);
   await hubHead(page).waitFor();
-  // Under the NEW heading the heading says new; the title line keeps the title, then its facts at the right.
-  assert.deepEqual(await hubHead(page).evaluate((head) => [...head.children].map((el) => el.className)), ["title", "fill", "live mono", "request", "step", "state-dot live"]);
+  // Under the NEW heading the heading says new; the first line holds the project, then its facts at the right.
+  assert.deepEqual(await hubHead(page).evaluate((head) => [...head.children].map((el) => el.className)), ["project", "fill", "live mono", "request", "step", "state-dot live"]);
   assert.equal(await page.locator(".row", { hasText: "Check Pending" }).locator(".wt-mark").count(), 0, "the worktree check is the summary's");
   // Folded: both child requests are hidden.
-  assert.equal(await hubHead(page).locator(".request").textContent(), "?2 helper");
-  await page.getByRole("button", { name: "Hub Quality Audit: helpers" }).click();
+  assert.equal(await hubHead(page).locator(".request").textContent(), "?2 subagent");
+  await page.getByRole("button", { name: "Hub Quality Audit: subagents" }).click();
   const micro = page.locator(".micro-list .micro");
   await micro.first().waitFor();
   assert.deepEqual(await micro.locator(".micro-name").allTextContents(), ["⊛ audit-003", "helper"]);
   assert.equal(await micro.nth(1).locator(".glyph.request").textContent(), nerd.requestBlocked);
   // The shown child's request is no longer counted; the nested one still is.
-  assert.equal(await hubHead(page).locator(".request").textContent(), "?1 helper");
+  assert.equal(await hubHead(page).locator(".request").textContent(), "?1 subagent");
   // A runner is found by the ticket its micro row shows: folded, the search reveals only the matching child.
-  await page.getByRole("button", { name: "Hub Quality Audit: helpers" }).click();
+  await page.getByRole("button", { name: "Hub Quality Audit: subagents" }).click();
   await searchFor(page, "audit-003");
   assert.deepEqual(await micro.locator(".micro-name").allTextContents(), ["⊛ audit-003"]);
   // Repo grouping has no NEW heading, so the row says new; so does a board card.
   await page.setViewportSize({ width: 1440, height: 900 });
   await open(page);
   await hubHead(page).waitFor();
-  assert.equal(await hubHead(page).locator(".new").count(), 0);
+  assert.equal(await page.locator(".row", { hasText: "Hub Quality Audit" }).locator(".new").count(), 0);
   await page.keyboard.press("v");
   await page.locator(".repo-head").first().waitFor();
-  assert.equal(await hubHead(page).locator(".new").textContent(), "new");
+  assert.equal(await page.locator(".row", { hasText: "Hub Quality Audit" }).locator(".new").textContent(), "new");
   await open(page, "/#/board");
   await lanes(page).first().waitFor();
   assert.equal(await page.locator(".board .row", { hasText: "Hub Quality Audit" }).locator(".new").textContent(), "new");
@@ -8882,14 +9017,14 @@ check("rows keep new only outside the NEW heading; micro rows name runners and c
   await page.locator(".ro-summary").click();
   assert.equal((await card(page).locator(".where-place").textContent()).trim(), `hub ${nerd.repos}2 · ⊛ orchestrator · ${nerd.worktreeMerge} merge feat/markers`);
   await page.keyboard.press("Escape");
-  // At 340 the title keeps its readable minimum and the line does not scroll sideways.
+  // At 340 the project keeps its readable minimum and the line does not scroll sideways.
   await page.setViewportSize({ width: 340, height: 800 });
   await open(page);
   await hubHead(page).waitFor();
   const fit = await hubHead(page).evaluate((head) => {
-    const title = head.querySelector(".title");
+    const title = head.querySelector(".project");
     const probe = document.createElement("span");
-    probe.className = "title fit-probe"; probe.textContent = "0".repeat(12); head.append(probe);
+    probe.className = "project fit-probe"; probe.textContent = "0".repeat(12); head.append(probe);
     const twelve = probe.getBoundingClientRect().width; probe.remove();
     return { room: title.clientWidth + 0.5 >= Math.min(title.scrollWidth, twelve), over: head.scrollWidth - head.clientWidth, page: document.documentElement.scrollWidth - innerWidth };
   });
@@ -8929,7 +9064,7 @@ check("rows in words: each row leads with its state word in its tone; Ready stay
   const expect = {
     "Asks row": ["Asks", "Should the policy ticket be built?", "--warning"], "Blocked row": ["Blocked", "No access to the CDN", "--warning"],
     "Ready row": ["Ready", "All 8 tickets are in PR 30.", "--muted"], "Error row": ["Error", "tmux session is missing", "--error"],
-    "Working row": ["Working", "bash mkdir -p /tmp/x", "--success"],
+    "Working row": ["Doing", "bash mkdir -p /tmp/x", "--success"],
   };
   for (const [title, [word, value, tone]] of Object.entries(expect)) {
     const row = rowOf(page, title);
@@ -8964,9 +9099,9 @@ check("rows in words: parent rows carry no glyph, model tag, repo count or workt
     session("b", { group: "beta" })]);
   await open(page);
   const row = rowOf(page, "Hub Quality");
-  await row.locator(".head").waitFor();
+  await row.locator(".head").first().waitFor();
   assert.equal(await row.locator(".row-main .glyph").count(), 0, "no state glyph");
-  assert.equal(await row.locator(".head").evaluate((head, marks) => marks.some((mark) => head.textContent.includes(mark)) || /haiku/u.test(head.textContent), [nerd.repos, nerd.orchestration, nerd.worktree, nerd.worktreeMerge, nerd.worktreeCheck]), false, `no markers: ${await row.locator(".head").textContent()}`);
+  assert.equal(await row.locator(".row-main").evaluate((head, marks) => marks.some((mark) => head.textContent.includes(mark)) || /haiku/u.test(head.textContent), [nerd.repos, nerd.orchestration, nerd.worktree, nerd.worktreeMerge, nerd.worktreeCheck]), false, `no markers: ${await row.locator(".row-main").textContent()}`);
   // Before this change the same title was 152.66px wide at 390 (the Where line keeps the markers: see the title-markers check).
   await assertSoon(async () => { const width = await row.locator(".title").evaluate((el) => el.getBoundingClientRect().width); assert.ok(width > 153, `the title is ${width}px`); });
   // A request row's hidden child requests read muted.
@@ -8974,7 +9109,7 @@ check("rows in words: parent rows carry no glyph, model tag, repo count or workt
     session("kid", { kind: "subagent", parentId: "hub", status: "waiting", agentName: "kid", piSessionId: undefined, interaction: undefined, ...attention("question", "r-kid", "Kid?") })]; });
   const child = row.locator(".head > .child-asks");
   await child.waitFor();
-  assert.equal(await child.textContent(), "?1 helper");
+  assert.equal(await child.textContent(), "?1 subagent");
   assert.equal(await child.evaluate((el) => getComputedStyle(el).color), await resolved(page, "--muted"));
 });
 
@@ -9004,7 +9139,7 @@ check("rows in words: a ready request's glyph is the flag in a micro row and the
     session("k", { kind: "subagent", parentId: "p", status: "idle", agentName: "kid", piSessionId: undefined, interaction: undefined, ...attention("ready", "r-k", "Kid ready") }),
     session("r", { title: "Ready", status: "waiting", ...attention("ready", "r-r", "Plan ready") })]);
   await open(page);
-  await press(page, rowOf(page, "Parent").getByRole("button", { name: "Parent: helpers" }));
+  await press(page, rowOf(page, "Parent").getByRole("button", { name: "Parent: subagents" }));
   assert.equal(await microsOf(page, "Parent").first().locator(".glyph.request").textContent(), nerd.requestReady);
   assert.equal(await rowOf(page, "Parent").locator(".head > .step").textContent(), `Execute ${nerd.ready}`);
   await open(page, "/#/s/r");
@@ -9341,7 +9476,7 @@ check("F1: the summary's SUB and Details keys show their whole label at 390, 810
       const lefts = [...root.querySelectorAll(".card-field")].filter((field) => !field.querySelector(".sub-key")).map((field) => Math.round(field.querySelector(".card-value").getBoundingClientRect().left));
       return { keys, lefts: [...new Set(lefts)] };
     });
-    assert.deepEqual(fit.keys, [["Helpers ›", true], ["Changed files ›", true], [`Details ${nerd.collapsed}`, true]], `whole keys at ${width}`);
+    assert.deepEqual(fit.keys, [["Subagents ›", true], ["Changed files ›", true], [`Details ${nerd.collapsed}`, true]], `whole keys at ${width}`);
     assert.equal(await body.locator(".card-label", { hasText: /^Recent$/u }).count(), 1, `Recent at ${width}`);
     assert.equal(fit.lefts.length, 1, `plain values align at ${width}: ${fit.lefts}`);
     if (process.env.SHOTS && width === 390) await page.waitForTimeout(500);
@@ -9858,7 +9993,8 @@ check("honest loading: a conversation that cannot be read shows why and Retry, a
   world.bridges.set("k", "ik");
   say("k", "assistant", "Child note");
   await open(page, "/#/s/p/a/k");
-  await turnWith(page, "Child note").waitFor();
+  await openHelperChat(page);
+  await turnWith(page, "Child note").waitFor({ state: "attached" });
   world.bridges.delete("k");
   await readState(page).getByText(/^Conversation unavailable/u).waitFor({ timeout: 6_000 });
   assert.equal(await turnWith(page, "Child note").count(), 1);
@@ -10586,7 +10722,7 @@ check("workspace: paging a scrolled split pane shows the next prompt before its 
   await page.setViewportSize({ width: 1100, height: 560 });
   await open(page);
   const form = page.locator(".preview-body .qform");
-  await form.getByRole("button", { name: "Next question" }).click();
+  await page.locator("#app").getByRole("button", { name: "Next question" }).click();
   await form.getByText("Question 2 of 2").waitFor();
   const band = await page.locator(".preview-band").boundingBox();
   assert.ok((await form.locator(".q-head").boundingBox()).y >= band.y + band.height - 1, "the next prompt is visible");
@@ -10749,7 +10885,7 @@ check("step nodes: every workflow step's row and summary fit at 390 and 1180 wit
     const open_ = page.locator(".row", { hasText: "Card Summary Idea" });
     assert.equal(await open_.locator(".status-line, .step-nodes").count(), 0);
     await open_.locator(".row-main").click();
-    await page.locator(".card-context").filter({ hasText: "Assess card summaries" }).waitFor();
+    await page.locator(".preview-goal").filter({ hasText: "Assess card summaries" }).waitFor();
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), true, `no sideways scroll at ${viewport.width}`);
   }
   // The summary: every node whole, wrapping between nodes, values in one column.
@@ -10800,6 +10936,19 @@ check("step nodes: a board card shows its nodes from the card's edge, wrapped, n
   }
 });
 
+check("a declared run reads ORCH while its agent plans the next ticket, waits for a runner, or runs a command", async (page) => {
+  const planning = { orchestration: { ticketIds: ["reach-001", "reach-002"] }, workflow: { steps: STEPS_PEX, activeIndex: 0, updatedAt: 1 } };
+  const runner = session("r1", { kind: "subagent", parentId: "o", status: "running", agentName: "ticket-runner", piSessionId: undefined, interaction: undefined });
+  const name = () => rowOf(page, "Reach epic").locator(".status-line .step-name");
+  for (const [over, words] of [[{ status: "idle" }, /ORCHWaiting for ticket-runner/u], [{ status: "running", activity: { current: { tool: "read", detail: "plan.md", at: Date.now() } } }, /ORCHDoing read plan.md/u], [{ status: "running" }, /ORCHThinking/u], [{ status: "running", workflow: { ...planning.workflow, lens: { stages: [{ label: "Types", state: "active" }] } } }, /^ORCH/u]]) {
+    reset([session("o", { title: "Reach epic", ...planning, ...over }), ...(words.source.includes("Thinking") ? [] : [runner])]);
+    await open(page);
+    await name().waitFor();
+    assert.equal(await name().textContent(), "ORCH");
+    assert.match((await rowOf(page, "Reach epic").locator(".status-line").first().textContent()).replace(/\s+/gu, " "), words);
+  }
+});
+
 check("step nodes: an orchestrator's run leads its row and its summary shows every ticket id, never clipped", async (page) => {
   const lens = ORCHESTRATION_RUN_ENTRY.lens;
   // A dense run keeps its gate in the narrowest row: a 340px phone and the 900px sidebar.
@@ -10817,12 +10966,12 @@ check("step nodes: an orchestrator's run leads its row and its summary shows eve
     assert.deepEqual(await nodes.locator(".sp-node").allTextContents(), [`${nerd.activeStep}22`, "!", "·", "◇"]);
   }
   for (const viewport of [VIEWPORT, WIDE]) {
-    reset([session("run", { title: "Web parity epic", group: "web", status: "running", lastActivityAt: Date.now() - 60_000, lens })]);
+    reset([session("run", { title: "Web parity epic", group: "web", status: "running", lastActivityAt: Date.now() - 60_000, lens, orchestration: { ticketIds: ["web-parity-001"] } })]);
     await page.setViewportSize(viewport);
     await open(page);
     const row = page.locator(".row", { hasText: "Web parity epic" });
     await row.locator(".step-nodes").waitFor();
-    assert.equal(await row.locator(".status-line .step-name").textContent(), "RUN");
+    assert.equal(await row.locator(".status-line .step-name").textContent(), "ORCH");
     assert.deepEqual(await row.locator(".sp-node").allTextContents(), [`${nerd.ready}${nerd.ready}`, `${nerd.activeStep} 003`, `${nerd.activeStep} 004`, "! 005", "·", "◇"]);
     const fit = await row.locator(".step-nodes").evaluate((nodes) => ({ cut: [...nodes.querySelectorAll(".sp-node")].some((node) => node.getBoundingClientRect().right > nodes.getBoundingClientRect().right + 0.5),
       lines: new Set([...nodes.querySelectorAll(".sp-node")].map((node) => Math.round(node.getBoundingClientRect().top))).size }));
@@ -10843,7 +10992,7 @@ check("step nodes: an orchestrator's run leads its row and its summary shows eve
     // WHERE keeps no summary text: the nodes say it.
     const where = await sheet.locator(".card-field", { hasText: "Where" }).textContent();
     // A lens-only run has no rail: WHERE names only the place.
-    assert.match(where, /^Where\s*tmp$/u);
+    assert.match(where, /^Where\s*tmp · \S orchestrator$/u);
     if (process.env.SHOTS) await page.screenshot({ path: join(process.env.SHOTS, `run-${viewport.width}.png`) });
     await page.keyboard.press("Escape");
   }
@@ -10954,35 +11103,35 @@ check("tier and repo headings show hidden child requests; SUB hides over open mi
   await open(page);
   const active = page.locator('.tier-head[data-tier="active"]');
   await active.waitFor();
-  assert.equal(await active.locator(".request").textContent(), "?2 helper");
+  assert.equal(await active.locator(".request").textContent(), "?2 subagent");
   // The parent's line names its running subagent while folded, and leaves it to the micro rows once open.
   const p1 = rowOf(page, "Parent one");
-  assert.deepEqual(await stateOf(p1), { word: "Helper", value: "kid-k1 map checks" });
-  await page.getByRole("button", { name: "Parent one: helpers" }).click();
+  assert.deepEqual(await stateOf(p1), { word: "Subagent", value: "kid-k1 map checks" });
+  await page.getByRole("button", { name: "Parent one: subagents" }).click();
   await microsOf(page, "Parent one").first().waitFor();
   // The line falls to what the row shows without a SUB: a working parent is thinking.
   assert.deepEqual(await stateOf(p1), { word: undefined, value: "Thinking" });
   // The open child's request shows on its micro row, so the heading counts only the hidden one.
-  assert.equal(await active.locator(".request").textContent(), "?1 helper");
+  assert.equal(await active.locator(".request").textContent(), "?1 subagent");
   // Folded, the tier shows no micro rows: every child request is hidden again.
   await active.click();
-  await assertSoon(async () => assert.equal(await active.locator(".request").textContent(), "?2 helper"));
+  await assertSoon(async () => assert.equal(await active.locator(".request").textContent(), "?2 subagent"));
   await active.click();
   // A parent whose children ask nothing still drops SUB when unfolded, and gets it back when folded.
   const p3 = rowOf(page, "Parent three");
-  assert.equal((await stateOf(p3)).word, "Helper");
-  await page.getByRole("button", { name: "Parent three: helpers" }).click();
+  assert.equal((await stateOf(p3)).word, "Subagent");
+  await page.getByRole("button", { name: "Parent three: subagents" }).click();
   await microsOf(page, "Parent three").first().waitFor();
   await assertSoon(async () => assert.deepEqual(await stateOf(p3), { word: undefined, value: "Thinking" }));
-  await page.getByRole("button", { name: "Parent three: helpers" }).click();
-  await assertSoon(async () => assert.equal((await stateOf(p3)).word, "Helper"));
+  await page.getByRole("button", { name: "Parent three: subagents" }).click();
+  await assertSoon(async () => assert.equal((await stateOf(p3)).word, "Subagent"));
   const bad = rowOf(page, "Broken");
   assert.deepEqual(await stateOf(bad), { word: "Error", value: "boom" });
   assert.equal(await bad.locator(".row-tasks").count(), 0);
   // Repo headings use the dashboard's words.
   await page.keyboard.press("v");
   await page.locator(".repo-head").first().waitFor();
-  assert.deepEqual(await page.locator(".repo-head").evaluateAll((all) => all.map((head) => head.textContent.replace(/\s+/gu, " ").trim())), ["hub 2", "web 2 · ?1 helper"]);
+  assert.deepEqual(await page.locator(".repo-head").evaluateAll((all) => all.map((head) => head.textContent.replace(/\s+/gu, " ").trim())), ["hub 2", "web 2 · ?1 subagent"]);
   // A long repo name gives way before the counts; nothing scrolls sideways at 340.
   change(() => { world.sessions = world.sessions.map((row) => row.cwd === "/src/web" ? { ...row, cwd: "/src/a-very-long-repository-name-for-phones", ...(row.id === "p2" ? attention("question", "rp2", "Ship?") : {}), status: row.id === "p2" ? "waiting" : row.status } : row); });
   await page.setViewportSize({ width: 340, height: 800 });
@@ -11022,7 +11171,7 @@ check("a folded ACTIVE or QUIET heading counts its unread sessions after its hid
   await active.click();
   await assertSoon(async () => assert.match(await text(active), new RegExp(`^Working ?2 · ${nerd.waiting} 1 unread`, "u")));
   change(() => { world.sessions = world.sessions.map((row) => row.id === "ak" ? { ...row, status: "waiting", ...attention("blocked", "rak", "Which CDN?") } : row); });
-  await assertSoon(async () => assert.match(await text(active), new RegExp(`^Working ?2 · \\?1 helper · ${nerd.waiting} 1 unread`, "u")));
+  await assertSoon(async () => assert.match(await text(active), new RegExp(`^Working ?2 · \\?1 subagent · ${nerd.waiting} 1 unread`, "u")));
   // Unfolded, the rows show their state and the cue goes.
   await active.click();
   await assertSoon(async () => assert.doesNotMatch(await text(active), /unread/u));
@@ -11136,7 +11285,7 @@ const DOCS_QUESTION = { toolCallId: "call-docs", params: { questions: [{ questio
 check("readme screenshots", async (page) => {
   if (!process.env.SHOTS) return;
   for (const [name, viewport, path, ready] of [
-    ["readme-web-1280", { width: 1280, height: 880 }, "/#/s/panel", async (themed) => { await themed.locator(".turn-head").first().click(); await themed.locator(".tool-run").first().waitFor(); }],
+    ["readme-web-1280", { width: 1280, height: 880 }, "/#/s/panel", async (themed) => { await themed.locator(".turn-head").first().click(); await openGroups(themed); await themed.locator(".tool-run").first().waitFor(); }],
     ["readme-web-390", VIEWPORT, "/", (themed) => rowOf(themed, "Docs refresh").waitFor()],
   ]) {
     reset(README_FLEET());
@@ -11190,7 +11339,7 @@ check("session screenshots", async (page) => {
       async (p) => { await p.locator(".block").waitFor(); }],
     // The same turn opened.
     ["open", () => { reset([session("a", { status: "waiting", context: { version: 1, updatedAt: 10, attention: ready } })]); finished(); },
-      async (p) => { await p.locator(".turn-head").first().click(); await p.locator(".tool-run").first().waitFor(); await p.locator(".turn-head").first().scrollIntoViewIfNeeded(); }],
+      async (p) => { await openTurn(p, 0); await p.locator(".tool-run").first().waitFor(); await p.locator(".turn-head").first().scrollIntoViewIfNeeded(); }],
     // A running turn; the composer while the agent works.
     ["running", () => { reset([session("a", { status: "running", activity: { current: { tool: "bash", detail: "npm test", at: 1 }, calls: 13 } })]); world.busy.add("a");
       say("a", "user", "fix the flaky test"); work("a", "Reading the test first.", [["read", { path: "/repo/test/lock.test.ts" }]]); work("a", "Running it in a loop to reproduce.", [["bash", { command: "for i in 1 2 3; do npm test; done" }]]); },
@@ -11842,7 +11991,7 @@ check("icons: request, state, worktree, repo and subagent marks and the band ico
   // One of the hub's two children runs; the other waits.
   await drawsCells(page, hubHead(page).locator(".live.mono"), `${nerd.subagents}1`, "running subagents");
   // Micro rows: a blocked child's request, and a running child's state.
-  await page.getByRole("button", { name: "Hub Quality Audit: helpers" }).click();
+  await page.getByRole("button", { name: "Hub Quality Audit: subagents" }).click();
   const micro = page.locator(".micro-list .micro");
   await drawsCells(page, micro.nth(1).locator(".glyph.request"), nerd.requestBlocked, "a blocked child");
   await drawsCells(page, micro.nth(0).locator(".glyph"), nerd.running, "a running child");
@@ -12360,7 +12509,7 @@ check("theme screenshots", async (page) => {
     ["list", desk, "/", REQUEST_FLEET, async (p) => { await p.locator("#app .qform, #app .conversation-key").first().waitFor(); }],
     ["list", { width: 820, height: 1000 }, "/", REQUEST_FLEET, async (p) => { await p.locator(".row .outcome").first().waitFor(); }],
     ["session", VIEWPORT, "/#/s/badge", REQUEST_FLEET, async (p) => { await p.locator(".block").waitFor(); }],
-    ["session", desk, "/#/s/badge", REQUEST_FLEET, async (p) => { await p.locator(".block").waitFor(); await p.locator(".turn-head").first().click(); await p.locator(".tool-run").first().waitFor(); }],
+    ["session", desk, "/#/s/badge", REQUEST_FLEET, async (p) => { await p.locator(".block").waitFor(); await openTurn(p, 0); await p.locator(".tool-run").first().waitFor(); }],
     ["palette", VIEWPORT, "/#/s/badge", REQUEST_FLEET, async (p) => { await p.locator(".chat-band").getByRole("button", { name: "Search" }).click(); await palette(p).waitFor(); }],
     ["form", VIEWPORT, "/#/s/lps", REQUEST_FLEET, async (p) => { await p.locator(".dock-form .form-key").waitFor(); }],
     ["board", { width: TABLET, height: 900 }, "/#/board", BOARD_FLEET, async (p) => { await lanes(p).first().waitFor(); }],
@@ -12663,7 +12812,8 @@ check("turns: a subagent's read-only chat jumps too and writes nothing; a previe
   say("k", "user", "Child task prompt");
   for (let index = 0; index < 8; index += 1) say("k", "assistant", `Child note ${index}\nsecond\nthird`);
   await open(page, "/#/s/p/a/k");
-  await turnWith(page, "Child note 7").waitFor();
+  await openHelperChat(page);
+  await turnWith(page, "Child note 7").waitFor({ state: "attached" });
   const writes = world.calls.filter((call) => !call.startsWith("identify:")).length;
   await openTurnsStep(page);
   await turnList(page).filter({ hasText: "Child task prompt" }).click();
@@ -12868,7 +13018,8 @@ check("find: a helper's read-only conversation lists its prompts and writes noth
   say("k", "user", "Map the backup scripts");
   for (let index = 0; index < 8; index += 1) say("k", "assistant", `Child note ${index}\nsecond\nthird`);
   await open(page, "/#/s/p/a/k");
-  await turnWith(page, "Child note 7").waitFor();
+  await openHelperChat(page);
+  await turnWith(page, "Child note 7").waitFor({ state: "attached" });
   const writes = world.calls.filter((call) => !call.startsWith("identify:")).length;
   await page.locator(".chat-band").getByRole("button", { name: "Search" }).click();
   await palField(page).fill("backup");
@@ -13027,7 +13178,7 @@ check("place: a sidebar change, an open summary and a tall note keep the first l
   });
 });
 
-check("names: a phone's header shows Actions and Helpers 2 with full touch targets; narrow or enlarged views keep the compact form", async (page) => {
+check("names: a phone's header shows Actions and Subagents 2 with full touch targets; narrow or enlarged views keep the compact form", async (page) => {
   reset([{ ...READOUT(), workflow: undefined, title: "Fork · Terminal Parity" }, ...READOUT_KIDS, session("other", { status: "waiting", ...attention("question", "q-o", "Which?") })]);
   await page.setViewportSize(VIEWPORT);
   await open(page, "/#/s/a");
@@ -13036,8 +13187,8 @@ check("names: a phone's header shows Actions and Helpers 2 with full touch targe
   assert.equal(await actions.isVisible(), true, "Actions at 390");
   assert.equal(await actions.textContent(), "Actions");
   const sub = page.locator(".readout .ro-sub");
-  assert.equal(await sub.innerText(), "Helpers 2");
-  assert.equal(await sub.getAttribute("aria-label"), "2 running helpers");
+  assert.equal(await sub.innerText(), "Subagents 2");
+  assert.equal(await sub.getAttribute("aria-label"), "2 running subagents");
   const header = await page.evaluate(() => {
     const box = (selector) => document.querySelector(selector)?.getBoundingClientRect();
     return { actions: box(".chat-band .all-actions").height, sub: box(".readout .ro-sub").height, title: box(".chat-band .band-name").width, next: Boolean(box(".readout .next-key")?.width) };
@@ -13060,8 +13211,8 @@ check("names: a phone's header shows Actions and Helpers 2 with full touch targe
     assert.ok(narrow.title >= 60, `title at ${width}: ${narrow.title}`);
     const shown = await readoutShows(page);
     for (const name of ["state", "ctx", "model"]) assert.ok(shown.seen.includes(name), `${name} at ${width}: ${shown.seen}`);
-    // Narrower than 390 Helpers gives way last, after the step's place.
-    if (width === 360) assert.equal(await sub.innerText(), "Helpers 2", "whole at 360");
+    // Narrower than 390 the word Subagents gives way last, after the step's place; its count stays longer.
+    if (width === 360) assert.match(await sub.innerText(), /2$/u, "the count at 360");
     else assert.equal(await sub.isVisible(), false, "the count drops at 320");
     if (width === 320) assert.ok(await page.locator(".readout").evaluate((el) => el.classList.contains("drop-pos")), "the step's place goes first");
     assert.equal(await page.locator(".readout .next-key").innerText(), "Next", `Next keeps its text at ${width}`);
@@ -13076,36 +13227,35 @@ check("names: a phone's header shows Actions and Helpers 2 with full touch targe
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "no sideways scroll at 200%");
 });
 
-check("names: finished helpers open from the summary, a preview's count is text, and the web says Helpers wherever a reader sees subagents", async (page) => {
+check("names: finished helpers open from the summary, a preview's count is text, and the web says Subagents wherever a reader sees them", async (page) => {
   reset([session("a", { status: "waiting", title: "Parent" }), session("k3", { kind: "subagent", parentId: "a", status: "stopped", agentName: "old-scout", taskPreview: "done long ago", piSessionId: undefined, interaction: undefined })]);
   await page.setViewportSize(VIEWPORT);
   await open(page, "/#/s/a");
   await page.locator(".readout .ro-summary").waitFor();
   // Once every helper ended, the readout still leads to them, in the muted tone.
-  const ended = page.locator(".readout").getByRole("button", { name: "1 helper, none running" });
+  const ended = page.locator(".readout").getByRole("button", { name: "1 subagent, none running" });
   assert.equal(await ended.evaluate((el) => getComputedStyle(el).color), await resolved(page, "--muted"));
   await ended.click();
   await subs(page).getByText("old-scout").waitFor();
   await page.keyboard.press("Escape");
   await page.locator(".ro-summary").click();
-  await card(page).getByRole("button", { name: "Helpers, 1" }).click();
+  await card(page).getByRole("button", { name: "Subagents, 1" }).click();
   await subs(page).getByText("old-scout").waitFor();
-  assert.match(await subs(page).locator("h2").textContent(), /^Helpers · Parent$/u);
+  assert.match(await subs(page).locator("h2").textContent(), /^Subagents · Parent$/u);
   await page.keyboard.press("Escape");
-  // A preview's running count reads as text, not a key.
+  // A preview names the running ones, as text, not keys.
   reset([session("a", { status: "running", title: "Parent" }), ...KIDS()]);
   await page.setViewportSize(WIDE_1200);
   await open(page, "/#/preview/a");
-  const count = page.locator(".preview-readout .ro-sub");
-  await count.waitFor();
-  assert.equal(await count.textContent(), "2 helpers active");
-  assert.equal(await count.evaluate((el) => el.tagName), "SPAN");
+  await factOf(page, "Subagents").waitFor();
+  assert.equal(await page.locator(".preview-facts .fact-helper").count(), 2);
+  assert.equal(await page.locator(".preview-facts .fact-helper :is(button, a)").count(), 0);
   // Every word a reader can see or hear on the parent's screens, the list and Help.
   await page.setViewportSize(VIEWPORT);
   const seen = [];
   const collect = async () => seen.push(await page.evaluate(() => [document.body.innerText, ...[...document.querySelectorAll("[aria-label], [title]")].flatMap((el) => [el.getAttribute("aria-label"), el.getAttribute("title")])].join("\n")));
   await open(page);
-  await page.getByRole("button", { name: "Parent: helpers" }).click();
+  await page.getByRole("button", { name: "Parent: subagents" }).click();
   await collect();
   await open(page, "/#/s/a");
   await page.locator(".readout .ro-sub").click();
@@ -13113,15 +13263,15 @@ check("names: finished helpers open from the summary, a preview's count is text,
   await collect();
   await page.keyboard.press("Escape");
   await page.locator(".ro-summary").click();
-  await card(page).getByRole("button", { name: /^Helpers, 3$/u }).waitFor();
+  await card(page).getByRole("button", { name: /^Subagents, 3$/u }).waitFor();
   await collect();
   await page.keyboard.press("Escape");
   await page.keyboard.press("?");
   await page.locator("dialog .help").waitFor();
   await collect();
   await page.keyboard.press("Escape");
-  for (const text of seen) assert.equal(/subagent|\bSub\b|worker/iu.test(text), false, `no other word: ${text.match(/.{0,40}(subagent|\bSub\b|worker).{0,40}/iu)?.[0]}`);
-  assert.ok(seen.some((text) => /Helpers/u.test(text)));
+  for (const text of seen) assert.equal(/helper|\bSub\b|worker/iu.test(text), false, `no other word: ${text.match(/.{0,40}(helper|\bSub\b|worker).{0,40}/iu)?.[0]}`);
+  assert.ok(seen.some((text) => /Subagents/u.test(text)));
 });
 
 // ---- mobile-supervision-001: selective notifications ----
@@ -13925,7 +14075,8 @@ check("Fork from message: unavailable sources, previews and subagents offer no e
   world.branches.set("kid", []);
   say("kid", "user", "Child task");
   await open(page, "/#/s/src/a/kid");
-  await bubble(page, "Child task").waitFor();
+  await openHelperChat(page);
+  await bubble(page, "Child task").waitFor({ state: "attached" });
   await bubble(page, "Child task").click();
   assert.equal(await pencil(page).count(), 0);
   await open(page, "/#/preview/src");
@@ -14655,7 +14806,7 @@ check("Fork links: an archived fork past the list's cap opens, and its FROM lead
 check("Fork links: previews name the original without a link; whole forks and replaced ends show nothing", async (page) => {
   linked({ id: "a" });
   await open(page, "/#/preview/a");
-  await page.locator(".details-key").click();
+  await unfoldIn(page, "Details");
   await page.locator(".preview-details .card-field", { hasText: "From" }).getByText("Storage").waitFor();
   assert.equal(await fromLink(page).count(), 0);
   await open(page, "/#/preview/src");
@@ -14779,7 +14930,7 @@ check("Fork links: a conversation replaced elsewhere is refused by the page itse
     world.opens = [];
     if (by === "before the poll") {
       // The list already names the new conversation, while the open view's own read is still out.
-      await p.getByRole("button", { name: "Fork a: helpers" }).click();
+      await p.getByRole("button", { name: "Fork a: subagents" }).click();
       const gate = Promise.withResolvers();
       await p.route(/\/api\/sessions\/a\?.*expectedPi/u, async (route) => { await gate.promise; await route.continue(); });
       change(() => { replaceSession("a"); world.sessions = world.sessions.map((row) => row.id === "a" ? { ...row, title: "Fork a again" } : row); });
@@ -14804,7 +14955,7 @@ check("Fork links: a conversation replaced elsewhere is refused by the page itse
       await p.locator(".row-main", { hasText: "Fork a" }).click();
       await p.locator(".conversation-key").click();
     } else {
-      await p.getByRole("button", { name: "Fork a: helpers" }).click();
+      await p.getByRole("button", { name: "Fork a: subagents" }).click();
       await p.locator(".micro.more").click();
     }
     await bubble(p, "Said after the restart").waitFor();
@@ -15228,9 +15379,9 @@ check("clear actions: Command+Enter sends a complete answer once from a choice, 
       await wide.keyboard.press(CMD_ENTER);
       await at(1);
       // The last question answered first: the key goes back to the first open one.
-      await form.getByRole("button", { name: "Next question" }).click();
+      await wide.locator("#app").getByRole("button", { name: "Next question" }).click();
       await at(2);
-      await form.getByRole("button", { name: "Next question" }).click();
+      await wide.locator("#app").getByRole("button", { name: "Next question" }).click();
       await at(3);
       await form.getByRole("radio", { name: "Yes" }).click();
       await wide.keyboard.press(CMD_ENTER);
@@ -15242,7 +15393,7 @@ check("clear actions: Command+Enter sends a complete answer once from a choice, 
       if (from === "typed") await form.getByLabel("Type an answer").fill("Both");
       else await form.getByRole("checkbox").first().click();
       if (from === "note") { await form.getByRole("button", { name: "Add a note" }).click(); await form.getByLabel("Note").fill("soon"); }
-      if (from === "button") await form.getByRole("button", { name: "Next question" }).focus();
+      if (from === "button") await wide.locator("#app").getByRole("button", { name: "Next question" }).focus();
       // A reply draft in its box never goes with the answer.
       await reply(wide).evaluate((box) => { box.value = "a draft"; box.dispatchEvent(new Event("input")); });
       await wide.keyboard.down(MOD_KEY);
@@ -15261,7 +15412,7 @@ check("clear actions: Command+Enter sends a complete answer once from a choice, 
     }
     // From the reply box the same key sends the reply, and leaves a complete form alone.
     await setup("/#/s/ask");
-    for (const n of [1, 2]) { await at(n); await form.locator(".option input").first().click(); await form.getByRole("button", { name: "Next question" }).click(); }
+    for (const n of [1, 2]) { await at(n); await form.locator(".option input").first().click(); await wide.locator("#app").getByRole("button", { name: "Next question" }).click(); }
     await form.getByRole("radio").first().click();
     await wide.locator(".dock").getByRole("button", { name: "Reply instead" }).click();
     await reply(wide).fill("one moment");
@@ -15336,33 +15487,33 @@ const PREVIEW_STATES = () => {
   ];
 };
 
-check("clear actions: Conversation shows without scrolling in every preview, in one place, and is filled only when nothing else needs the reader", async (page) => {
+check("clear actions: Conversation shows without scrolling in every preview, in one place, always filled; beside it only an answer that can go on and Resume are", async (page) => {
   for (const viewport of [{ width: 360, height: 740 }, VIEWPORT, { width: 820, height: 1000 }, { width: 1440, height: 900 }]) {
     await withPage(page, { viewport, hasTouch: viewport.width < 900 }, async (view) => {
       reset(PREVIEW_STATES());
       world.pending.set("ask", [{ toolCallId: "call-3", params: { questions: THREE } }]);
       const places = new Set();
-      for (const [id, fill] of [["idle", ["Conversation"]], ["busy", ["Conversation"]], ["ask", undefined], ["ready", ["Open site"]], ["plain", ["Send"]], ["block", ["Send"]], ["fault", ["Resume"]], ["stop", ["Resume"]]]) {
+      for (const [id, fill] of [["idle", ["Conversation"]], ["busy", ["Conversation"]], ["ask", ["Conversation", "Next question"]], ["ready", ["Conversation"]], ["plain", ["Conversation"]], ["block", ["Conversation"]], ["fault", ["Conversation", "Resume"]], ["stop", ["Conversation", "Resume"]]]) {
         await open(view, `/#/preview/${id}`);
         await conversationKey(view).waitFor();
-        await view.locator(id === "ask" ? "#app .form-key" : ["fault", "stop"].includes(id) ? "#app .closed .send" : "#app .compose").waitFor();
+        await view.locator(id === "ask" ? "#app .form-key" : ["fault", "stop"].includes(id) ? "#app .resume-key" : "#app .compose").waitFor();
         await hubFonts(view);
         const box = await conversationKey(view).boundingBox();
         assert.ok(box.y >= 0 && box.y + box.height <= viewport.height && box.height >= 44, `${id} at ${viewport.width}: ${JSON.stringify(box)}`);
         assert.equal(await conversationKey(view).evaluate((el) => { const r = el.getBoundingClientRect(); return el.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)); }), true, `${id} is not covered at ${viewport.width}`);
         places.add(JSON.stringify(box));
-        await assertSoon(async () => { const now = await filled(view); assert.ok(now.length <= 1, `${id}: ${now}`); if (fill) assert.deepEqual(now, fill, `${id} at ${viewport.width}`); else assert.ok(!now.includes("Conversation"), `${id}: ${now}`); });
+        await assertSoon(async () => assert.deepEqual((await filled(view)).sort(), fill, `${id} at ${viewport.width}`));
         assert.deepEqual(await shapeless(view, "#app .conversation-key"), []);
       }
       assert.equal(places.size, 1, `one place at ${viewport.width}: ${[...places]}`);
-      // A request that arrives and leaves changes the fill, not the place.
+      // A request that arrives and leaves moves nothing.
       await open(view, "/#/preview/idle");
       await view.locator("#app .compose").waitFor();
       const [place] = places;
       change(() => { world.sessions = world.sessions.map((row) => row.id === "idle" ? { ...row, status: "waiting", ...attention("ready", "r-new", "Ready now") } : row); });
       await view.locator(".preview-headline", { hasText: "Ready now" }).waitFor();
       assert.equal(JSON.stringify(await conversationKey(view).boundingBox()), place);
-      await assertSoon(async () => assert.deepEqual(await filled(view), ["Send"]));
+      await assertSoon(async () => assert.deepEqual(await filled(view), ["Conversation"]));
       change(() => { world.sessions = world.sessions.map((row) => row.id === "idle" ? session("idle") : row); });
       await view.locator(".preview-headline").waitFor({ state: "detached" });
       assert.equal(JSON.stringify(await conversationKey(view).boundingBox()), place);
@@ -15531,8 +15682,8 @@ check("clear actions: a button's face is 36px, 32 in the reply box, inside a 44p
     if (width === 390) assert.deepEqual(way, { band: false, width: way.column - 32, column: way.column, icon: true });
     else {
       assert.deepEqual([way.band, way.icon], [true, false]);
-      const [open_, next] = [await conversationKey(view).boundingBox(), await view.locator("#app .next-request").boundingBox()];
-      assert.ok(open_.x + open_.width <= next.x, "left of Next request");
+      const [open_, find] = [await conversationKey(view).boundingBox(), await view.locator("#app .find").boundingBox()];
+      assert.ok(open_.x + open_.width <= find.x, "left of Search");
     }
     // The outline is quieter than a field's edge.
     const line = await resolved(view, "--line"), edge = await resolved(view, "--edge"), paper = await resolved(view, "--paper");
@@ -15564,7 +15715,7 @@ check("clear actions: Next request is spelled out beside a title it does not cut
     const others = [1, 2, 3, 4].map((n) => session(`q${n}`, { status: "waiting", ...attention("ready", `r${n}`, "Done") }));
     reset([session("a", { title: "Docs refresh" }), ...others]);
     const key = wide.locator("#app .next-request");
-    for (const path of ["/#/s/a", "/#/preview/a"]) {
+    for (const path of ["/#/s/a"]) {
       reset([session("a", { title: "Docs refresh" }), ...others]);
       await open(wide, path);
       await key.waitFor();
@@ -15720,7 +15871,7 @@ for (const [where, viewport] of [["a phone", VIEWPORT], ["a tablet", { width: 82
   fill("a", 6);
   timeline("a");
   await openChat(p);
-  await p.locator(".turn-head").click();
+  await openTurn(p);
   const head = callOf(p, "npm test -- fork").locator(".call-head");
   await head.evaluate((el) => window.scrollBy(0, el.getBoundingClientRect().bottom - document.querySelector("#app .dock").getBoundingClientRect().top + 4));
   await p.waitForTimeout(50);
@@ -16102,7 +16253,7 @@ check("a closed call keeps none of its output", async (page) => {
   reset([session("a")]);
   timeline("a");
   await openChat(page);
-  await page.locator(".turn-head").click();
+  await openTurn(page);
   const row = callOf(page, "npm test -- fork");
   await row.locator(".call-head").click();
   await row.locator(".call-part").first().waitFor();
@@ -16138,7 +16289,7 @@ check("All actions opens from inside an answer form, its fields and its note, an
       await from(p.getByLabel("Type an answer"), "the typed answer");
       await p.getByRole("button", { name: "Add a note" }).click();
       await from(p.getByLabel("Note", { exact: true }), "the note");
-      await from(p.locator(".qform .form-key"), "Send");
+      await from(p.locator("#app .form-key"), "Send");
     }
     // The key is named only where it starts a session.
     for (const [path, key] of [["/#/s/q", 0], ["/", 1]]) {
@@ -16201,7 +16352,7 @@ for (const [size, viewport] of [["phone", VIEWPORT], ["tablet", { width: 820, he
   timeline("a");
   fill("a", 6);
   await openChat(p);
-  await p.locator(".turn-head").first().click();
+  await openTurn(p, 0);
   const row = callOf(p, "npm test -- fork"), head = row.locator(".call-head");
   const place = (at) => head.evaluate((el, at) => { const [top, end] = [document.querySelector("#app .band"), document.querySelector("#app .dock")].map((each) => each.getBoundingClientRect()); window.scrollBy(0, el.getBoundingClientRect().top - (top.bottom + (end.top - top.bottom) * at)); }, at);
   const settle = async () => { await row.locator(".call-part").last().waitFor(); await p.waitForTimeout(200); return row.evaluate((el) => ({ top: el.getBoundingClientRect().top, end: el.querySelector(".call-body").lastElementChild.getBoundingClientRect().bottom, dock: document.querySelector("#app .dock").getBoundingClientRect().top })); };
@@ -16316,9 +16467,9 @@ check("one input: from 760 the reply box is hidden with a form; p, Reply instead
       const dock = p.locator(".dock");
       await form.waitFor();
       assert.equal(await reply(p).isVisible(), false, path);
-      assert.equal(await form.getByRole("button", { name: "Next question" }).count(), 1, "the form keeps its own keys");
+      assert.equal(await form.getByRole("button", { name: "Next question" }).count(), id === "one" ? 1 : 0, "a conversation's form keeps its own keys; a preview docks them");
       await form.getByRole("radio", { name: /Bubbles/u }).check();
-      await form.getByRole("button", { name: "Next question" }).click();
+      await p.locator("#app").getByRole("button", { name: "Next question" }).click();
       await form.getByText("Question 2 of 3").waitFor();
       await p.evaluate(() => document.activeElement.blur());
       await p.keyboard.press("p");
@@ -16331,7 +16482,7 @@ check("one input: from 760 the reply box is hidden with a form; p, Reply instead
       assert.deepEqual(await reply(p).evaluate((box) => [box === document.activeElement, box.value]), [true, "a draft"]);
       await dock.getByRole("button", { name: "Answer instead" }).click();
       await form.getByText("Question 2 of 3").waitFor();
-      await form.getByRole("button", { name: "Back" }).click();
+      await p.locator("#app").getByRole("button", { name: "Back", exact: true }).click();
       assert.equal(await form.getByRole("radio", { name: /Bubbles/u }).isChecked(), true);
       assert.deepEqual(world.calls, []);
     }
@@ -16370,16 +16521,15 @@ check("the preview reads in two sizes under its headline: the goal and message, 
     await p.setViewportSize({ width, height: 820 });
     await open(p, "/#/preview/a");
     await p.locator(".preview-queued").waitFor();
-    await p.locator(".message-key").click();
     await hubFonts(p);
     const look = await p.evaluate(() => {
       const size = (selector) => getComputedStyle(document.querySelector(`.preview-body ${selector}`)).fontSize;
       const left = (selector) => Math.round(document.querySelector(`.preview-body ${selector}`).getBoundingClientRect().left);
-      return { read: [...new Set([".card-context", ".preview-message .preview-copy"].map(size))], facts: [...new Set([".prompt-text", ".preview-queued li", ".card-label", ".card-value .live", ".message-key"].map(size))],
-        columns: [...new Set([".prompt-text", ".preview-queued li > :last-child", ".card-value"].map(left))] };
+      return { read: [...new Set([".preview-goal", ".preview-said .preview-copy"].map(size))], facts: [...new Set([".prompt-text", ".queued-text", ".card-label", ".run-words .live", ".fold-key"].map(size))],
+        columns: [...new Set([".prompt-text", ".preview-queued", ".card-value"].map(left))] };
     });
     assert.deepEqual([look.read.length, look.facts, look.columns.length], [1, ["13px"], 1], `${width}: ${JSON.stringify(look)}`);
-    assert.ok(parseFloat(look.read[0]) > 13);
+    assert.equal(look.read[0], width === 390 ? "15px" : "14px");
   }
 }));
 
@@ -16390,7 +16540,7 @@ for (const width of [390, 1440]) check(`waiting messages: the overview lists wha
   world.busy.add("a");
   world.prompts.set("a", "Add guest checkout");
   await open(p, "/#/preview/a");
-  await p.locator(".preview-prompt").waitFor();
+  await p.locator(".prompt-text").waitFor();
   assert.equal(await p.locator(".preview-queued").count(), 0, "an older bridge says nothing");
   waits("a");
   await reply(p).fill("Then update the docs");
@@ -16398,29 +16548,28 @@ for (const width of [390, 1440]) check(`waiting messages: the overview lists wha
   const list = p.locator(".preview-queued");
   const lines = () => list.locator("li").allInnerTexts().then((all) => all.map((line) => line.replace(/\s+/gu, " ").trim()));
   await list.waitFor({ timeout: 1_200 });
-  assert.deepEqual(await lines(), ["Queued Then update the docs"]);
-  // Typed in the terminal: the steer goes first. A long one keeps one line.
+  assert.deepEqual(await lines(), ["Then update the docs Sent when the agent finishes"]);
+  // Typed in the terminal: the steer goes first. A long one wraps.
   waits("a", ["Use the new token name", "steer"], ["Then update the docs", "followUp"]);
-  await assertSoon(async () => assert.deepEqual(await lines(), ["Next Use the new token name", "Queued Then update the docs"]));
+  await assertSoon(async () => assert.deepEqual(await lines(), ["Use the new token name Sent after the current step", "Then update the docs Sent when the agent finishes"]));
+  // Each message its own quiet block, after your prompt and on one surface, with no icon or line.
   const look = await p.evaluate(() => {
-    const [you, queued] = [".preview-prompt", ".preview-queued"].map((name) => document.querySelector(name));
-    const [a, b] = [getComputedStyle(you), getComputedStyle(queued.firstElementChild)];
-    return { same: a.fontSize === b.fontSize && a.color === b.color && getComputedStyle(queued.querySelector(".prompt-who")).color === getComputedStyle(you.querySelector(".prompt-who")).color,
-      under: you.getBoundingClientRect().bottom <= queued.getBoundingClientRect().top, plain: b.backgroundColor === "rgba(0, 0, 0, 0)" && b.borderTopWidth === "0px", icons: queued.querySelectorAll(".icon, .glyph").length, dots: queued.textContent.includes("·") };
+    const blocks = [...document.querySelectorAll(".queued-message")].map((el) => [el.getBoundingClientRect(), getComputedStyle(el)]);
+    return { apart: blocks[1][0].top > blocks[0][0].bottom, tint: blocks[0][1].backgroundColor !== "rgba(0, 0, 0, 0)" && blocks[0][1].borderTopWidth === "0px", icons: document.querySelectorAll(".preview-queued :is(.icon, .glyph)").length,
+      under: document.querySelector(".prompt-text").getBoundingClientRect().bottom <= blocks[0][0].top };
   });
-  assert.deepEqual(look, { same: true, under: true, plain: true, icons: 0, dots: false });
+  assert.deepEqual(look, { apart: true, tint: true, icons: 0, under: true });
   if (process.env.SHOTS) { await hubFonts(p); await p.screenshot({ path: join(process.env.SHOTS, `queued-${width}.png`) }); }
   waits("a", ["Use the new token name", "steer"], ["x".repeat(160), "followUp"], ["Third", "followUp"]);
   await assertSoon(async () => assert.equal((await lines()).at(-1), "1 more"));
   assert.equal((await lines()).length, 3);
-  for (const li of await list.locator("li").all()) assert.ok(await li.evaluate((el) => el.offsetHeight < 2 * parseFloat(getComputedStyle(el).lineHeight)));
   assert.ok(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "no sideways scroll");
   // Taken: it becomes your latest prompt and leaves the list, never both. The typed draft stays.
   await reply(p).click();
   await p.keyboard.type("half a ");
   world.prompts.set("a", "Use the new token name");
   waits("a", ["Use the new token name", "steer"], ["Then update the docs", "followUp"]);
-  await assertSoon(async () => assert.deepEqual(await lines(), ["Queued Then update the docs", "1 more"]));
+  await assertSoon(async () => assert.deepEqual(await lines(), ["Then update the docs Sent when the agent finishes", "1 more"]));
   waits("a");
   await list.waitFor({ state: "detached" });
   await p.keyboard.type("thought");
@@ -16435,9 +16584,8 @@ for (const width of [390, 1440]) check(`waiting messages: a line that comes or g
   world.said.set("a", Array.from({ length: 40 }, (_, index) => `Line ${index} of the message.`).join("\n\n"));
   waits("a");
   await open(p, "/#/preview/a");
-  await p.locator(".preview-prompt").waitFor();
-  const fold = p.locator(".message-key");
-  if (await fold.count()) await fold.click();
+  await p.locator(".prompt-text").waitFor();
+  await p.locator(".said-key").click();
   const line = p.getByText("Line 20 of the message.");
   await line.waitFor();
   await p.evaluate(() => window.scrollTo(0, 500));
@@ -16486,6 +16634,516 @@ for (const width of [390, 1440]) check(`waiting messages: the conversation ends 
   world.queued.set("a", { messages: [], more: 3 });
   await p.locator(".queued-more", { hasText: "3 more waiting" }).waitFor();
 }));
+
+/** The real store of the extension behind the page, holding for a working agent. `take` is Pi taking everything. */
+const holds = (id, ...messages) => {
+  const run = new AbortController();
+  const store = heldMessages({ hasPending: () => false, takesAll: () => true, send() {}, toEditor() {} });
+  store.requested(run.signal);
+  (world.held ??= new Map()).set(id, store);
+  world.busy.add(id);
+  const ids = messages.map(([text, delivery, images]) => store.add({ text, delivery, images: Array.from({ length: images ?? 0 }, () => ({ mimeType: "image/png", data: "AA==" })) }));
+  return { store, ids, texts: () => store.list().map(({ text, delivery }) => [text, delivery]), take: async () => { await store.turnEnded("completed", ["call"]); await store.runEnded(); } };
+};
+const waitKeys = (page) => page.getByRole("button", { name: /^Change waiting message/u });
+const waitMenu = async (page, text, item) => { await page.getByRole("button", { name: `Change waiting message: ${text}`, exact: true }).click(); await page.locator(".wait-panel .model-option", { hasText: item }).click(); };
+const waitBox = (page) => page.getByLabel("Waiting message", { exact: true }).and(page.locator("textarea"));
+const waitLines = (page) => page.locator(".turn.local, .queued-message").evaluateAll((all) => all.map((el) => (el.querySelector(".pre, .queued-text") ?? el).textContent));
+
+for (const [width, path] of [[390, "s"], [820, "s"], [1440, "s"], [390, "preview"], [1440, "preview"]]) check(`a waiting message can be edited, moved and deleted in place, at ${width} in ${path}`, async (page) => withPage(page, { viewport: { width, height: 900 }, hasTouch: width < 1000 }, async (p) => {
+  reset([session("a", { status: "running" })]);
+  say("a", "user", "Add guest checkout");
+  world.prompts.set("a", "Add guest checkout");
+  world.typed = [{ text: "Typed in Pi", delivery: "steer" }];
+  const { texts } = holds("a", ["Use the token name", "steer", 1], ["Then the docs\nand the changelog", "followUp"]);
+  await open(p, `/#/${path}/a`);
+  await waitKeys(p).first().waitFor();
+  if (path === "s") assert.deepEqual(await p.locator(".turn.local .turn-state").allTextContents().then((all) => all.map((text) => text.replace("\u22EF", "").trim())), ["Sent", "Sent after the current step · 1 image", "Sent when the agent finishes"]);
+  assert.equal(await waitKeys(p).count(), path === "s" ? 2 : 1, "none on the one typed in Pi; the overview shows two lines");
+  const box = await waitKeys(p).first().boundingBox();
+  assert.ok(box.width >= 44 && box.height >= 44, JSON.stringify(box));
+  await reply(p).fill("half a thought");
+  // Esc closes the menu and gives the focus back.
+  await waitKeys(p).first().click();
+  assert.deepEqual(await p.locator(".wait-panel .model-option").allTextContents(), ["Edit", "Send when it finishes", "Delete"]);
+  await p.keyboard.press("Escape");
+  await p.locator(".wait-panel .model-option").first().waitFor({ state: "hidden" });
+  if (width >= 760) assert.match(await p.evaluate(() => document.activeElement.getAttribute("aria-label") ?? ""), /^Change waiting message/u);
+  // Edit in place: focus in the text, its pictures named, Esc cancels, Command+Enter saves; polls leave it alone.
+  await waitMenu(p, "Use the token name", "Edit");
+  await waitBox(p).waitFor();
+  assert.deepEqual([await waitBox(p).inputValue(), await waitBox(p).evaluate((el) => el === document.activeElement), await p.locator(".wait-note").textContent()], ["Use the token name", true, "1 image stay with it".replace("stay", "stays")]);
+  await waitBox(p).fill("dropped");
+  await p.keyboard.press("Escape");
+  await waitBox(p).waitFor({ state: "detached" });
+  assert.equal(texts()[0][0], "Use the token name");
+  await waitMenu(p, "Use the token name", "Edit");
+  await waitBox(p).fill("Use the new token name");
+  await p.waitForTimeout(1_700);
+  assert.deepEqual([await waitBox(p).inputValue(), await waitBox(p).evaluate((el) => el === document.activeElement)], ["Use the new token name", true], "a poll keeps text and focus");
+  await waitBox(p).press("ControlOrMeta+Enter");
+  await waitBox(p).waitFor({ state: "detached" });
+  assert.deepEqual(texts()[0], ["Use the new token name", "steer"]);
+  await assertSoon(async () => assert.ok((await waitLines(p)).includes("Use the new token name")));
+  assert.equal(await reply(p).inputValue(), "half a thought");
+  // Move, then delete with Undo.
+  await waitMenu(p, "Use the new token name", "Send when it finishes");
+  await assertSoon(async () => assert.deepEqual(texts().map(([, when]) => when), ["followUp", "followUp"]));
+  await p.getByRole("button", { name: "Change waiting message: Then the docs and the changelog", exact: true }).waitFor();
+  await waitMenu(p, "Then the docs and the changelog", "Delete");
+  await p.getByText("Message deleted").first().waitFor();
+  assert.deepEqual(texts().map(([text]) => text), ["Use the new token name"]);
+  await p.getByRole("button", { name: "Undo", exact: true }).first().click();
+  await p.getByText("Message waits again").first().waitFor();
+  assert.deepEqual(texts().map(([text]) => text), ["Then the docs\nand the changelog", "Use the new token name"], "whole, and at its old place");
+  assert.equal(await reply(p).inputValue(), "half a thought");
+  assert.ok(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "no sideways scroll");
+}));
+
+check("an edit refused for another reason keeps its field, and offers no second copy while the message waits", async (page) => {
+  reset([session("a", { status: "running" })]);
+  say("a", "user", "Go");
+  const { texts } = holds("a", ["Look at this", "steer", 1]);
+  await open(page, "/#/s/a");
+  await waitMenu(page, "Look at this", "Edit");
+  await waitBox(page).fill("Look again");
+  await page.route("**/api/sessions/a/queued", (route) => route.request().method() === "POST" ? route.fulfill({ status: 409, contentType: "application/json", body: JSON.stringify({ error: "Caption longer than 64 KiB" }) }) : route.continue());
+  await waitBox(page).press("ControlOrMeta+Enter");
+  await page.locator(".wait-note.fault", { hasText: "Caption longer" }).waitFor();
+  assert.deepEqual([await page.getByRole("button", { name: "Put in reply box" }).count(), await page.getByRole("button", { name: "Save", exact: true }).isVisible(), texts().length], [0, true, 1]);
+  await page.unroute("**/api/sessions/a/queued");
+});
+
+for (const [width, path] of [[390, "s"], [1440, "preview"]]) check(`an edit that comes too late keeps its text and never sends it, at ${width} in ${path}`, async (page) => withPage(page, { viewport: { width, height: 900 }, hasTouch: width === 390 }, async (p) => {
+  reset([session("a", { status: "running" })]);
+  say("a", "user", "Add guest checkout");
+  const first = holds("a", ["Use the token name", "steer"], ["Then the docs", "followUp"]);
+  await open(p, `/#/${path}/a`);
+  await reply(p).fill("my draft");
+  await waitMenu(p, "Use the token name", "Edit");
+  await waitBox(p).fill("Use the new token name");
+  // Taken while it is open: said without a key press, and the text stays.
+  await first.take();
+  await p.locator(".wait-note.fault", { hasText: "Already sent to the agent" }).waitFor();
+  assert.equal(await waitBox(p).inputValue(), "Use the new token name");
+  assert.equal(await p.locator(".wait-edit").getByRole("button", { name: "Save" }).isVisible(), false);
+  await p.getByRole("button", { name: "Put in reply box" }).click();
+  assert.equal(await reply(p).inputValue(), "Use the new token name\n\nmy draft", "the draft is kept");
+  assert.deepEqual(world.calls.filter((call) => /^(send|queued)/u.test(call)), [], "nothing sent");
+  // Taken between the page's read and Save, or Delete.
+  const again = holds("a", ["Second", "steer"], ["Third", "followUp"]);
+  await waitMenu(p, "Second", "Edit");
+  await waitBox(p).fill("Second, changed");
+  world.stateError = "Bridge busy";
+  await p.waitForTimeout(1_700);
+  assert.equal(await waitBox(p).inputValue(), "Second, changed", "a failed read keeps the edit");
+  assert.equal(await p.locator(".wait-note.fault").count(), 0, "and claims nothing");
+  await again.take();
+  await waitBox(p).press("ControlOrMeta+Enter");
+  await p.locator(".wait-note.fault", { hasText: "Already sent to the agent" }).waitFor();
+  world.stateError = undefined;
+  await p.locator(".wait-edit").getByRole("button", { name: "Discard" }).click();
+  await waitBox(p).waitFor({ state: "detached" });
+}));
+
+check("an edit offline stays, says so, and saves once back", async (page) => {
+  reset([session("a", { status: "running" })]);
+  say("a", "user", "Add guest checkout");
+  const { texts } = holds("a", ["Use the token name", "steer"]);
+  await openChat(page);
+  await waitMenu(page, "Use the token name", "Edit");
+  await waitBox(page).fill("Use the new token name");
+  world.fail = new Error(DELIVERY_UNCONFIRMED);
+  await waitBox(page).press("ControlOrMeta+Enter");
+  await page.locator(".wait-note", { hasText: "Not confirmed" }).waitFor();
+  world.fail = undefined;
+  await page.context().setOffline(true);
+  await waitBox(page).press("ControlOrMeta+Enter");
+  await page.locator(".wait-note", { hasText: /Not confirmed|Not connected/u }).waitFor();
+  assert.deepEqual([await waitBox(page).inputValue(), texts()[0][0]], ["Use the new token name", "Use the token name"]);
+  await page.context().setOffline(false);
+  await page.locator(".stale").waitFor({ state: "detached", timeout: 15_000 });
+  await waitBox(page).press("ControlOrMeta+Enter");
+  await waitBox(page).waitFor({ state: "detached" });
+  assert.equal(texts()[0][0], "Use the new token name");
+});
+
+check("two devices: one page's change shows on the other, and a delete there never reads as a delivery in doubt", async (page) => withPage(page, { viewport: VIEWPORT }, async (other) => {
+  reset([session("a", { status: "running" })]);
+  say("a", "user", "Add guest checkout");
+  const { texts } = holds("a");
+  await openChat(page);
+  for (const text of ["First", "Second"]) {
+    await reply(page).fill(text);
+    await page.locator(".dock").getByRole("button", { name: "Queue", exact: true }).click();
+    await page.getByRole("button", { name: `Change waiting message: ${text}`, exact: true }).waitFor();
+  }
+  // The page that sent it: after its own change, the key names the new words and the other time.
+  await waitMenu(page, "First", "Edit");
+  await waitBox(page).fill("First again");
+  await waitBox(page).press("ControlOrMeta+Enter");
+  await waitMenu(page, "First again", "Send after this step");
+  await assertSoon(async () => assert.deepEqual(texts()[0], ["First again", "steer"]));
+  await page.waitForTimeout(1_700);
+  await waitMenu(page, "First again", "Send when it finishes");
+  await waitMenu(page, "Second", "Send after this step");
+  await waitMenu(page, "Second", "Send when it finishes");
+  await assertSoon(async () => assert.deepEqual(texts(), [["First again", "followUp"], ["Second", "followUp"]]));
+  await openChat(other);
+  await waitMenu(other, "First again", "Edit");
+  await waitBox(other).fill("First, changed");
+  await waitBox(other).press("ControlOrMeta+Enter");
+  await assertSoon(async () => assert.deepEqual(await waitLines(page), ["First, changed", "Second"]));
+  // Open on one page, deleted on the other: said, not lost.
+  await waitMenu(page, "Second", "Edit");
+  await waitBox(page).fill("Second, my words");
+  await waitMenu(other, "Second", "Delete");
+  await page.locator(".wait-note.fault", { hasText: "This message was deleted" }).waitFor();
+  assert.equal(await waitBox(page).inputValue(), "Second, my words");
+  await page.locator(".wait-edit").getByRole("button", { name: "Discard" }).click();
+  await page.waitForTimeout(3_200);
+  assert.deepEqual(await waitLines(page), ["First, changed"]);
+  assert.equal(await page.getByText("Delivery unknown").count(), 0);
+  assert.deepEqual(texts().map(([text]) => text), ["First, changed"]);
+}));
+
+check("an edit: read only while it saves, going back after a lost answer is sent, and one made a skill never reads as in doubt", async (page) => {
+  reset([session("a", { status: "running" })]);
+  world.skills = [{ name: "review" }];
+  say("a", "user", "Add guest checkout");
+  const { store, texts, take } = holds("a");
+  await openChat(page);
+  await reply(page).fill("Check it");
+  await page.locator(".dock").getByRole("button", { name: "Queue", exact: true }).click();
+  await waitMenu(page, "Check it", "Edit");
+  await waitBox(page).fill("Check it twice");
+  let free;
+  await page.route("**/queued", async (route) => { if (route.request().method() === "POST") await new Promise((resolve) => { free = resolve; }); await route.continue(); });
+  await waitBox(page).press("ControlOrMeta+Enter");
+  await assertSoon(async () => assert.equal(await waitBox(page).evaluate((el) => el.readOnly), true));
+  await page.keyboard.type(" lost");
+  assert.equal(await waitBox(page).inputValue(), "Check it twice");
+  await assertSoon(() => assert.ok(free));
+  free();
+  await waitBox(page).waitFor({ state: "detached" });
+  await page.unroute("**/queued");
+  // Saved, but the answer was lost; then the first words again.
+  await waitMenu(page, "Check it twice", "Edit");
+  await waitBox(page).fill("Other words");
+  world.fail = new Error(DELIVERY_UNCONFIRMED);
+  await waitBox(page).press("ControlOrMeta+Enter");
+  await page.locator(".wait-note", { hasText: "Not confirmed" }).waitFor();
+  store.edit(store.list()[0].id, "Other words");
+  world.fail = undefined;
+  await waitBox(page).fill("Check it twice");
+  await waitBox(page).press("ControlOrMeta+Enter");
+  await waitBox(page).waitFor({ state: "detached" });
+  assert.deepEqual(texts(), [["Check it twice", "followUp"]]);
+  await waitMenu(page, "Check it twice", "Edit");
+  await waitBox(page).fill("/review the diff");
+  await waitBox(page).press("ControlOrMeta+Enter");
+  await waitBox(page).waitFor({ state: "detached" });
+  await assertSoon(async () => assert.deepEqual([texts()[0][0], await waitLines(page)], ["/skill:review the diff", ["/review the diff"]]));
+  await take();
+  await assertSoon(async () => assert.deepEqual(await waitLines(page), []));
+  await page.waitForTimeout(3_200);
+  assert.equal(await page.getByText("Delivery unknown").count(), 0);
+});
+
+check("an Undo after the run ended says so and offers the words", async (page) => {
+  reset([session("a", { status: "running" })]);
+  say("a", "user", "Add guest checkout");
+  const { store } = holds("a", ["Then the docs", "followUp"]);
+  await openChat(page);
+  await waitMenu(page, "Then the docs", "Delete");
+  await page.getByText("Message deleted").first().waitFor();
+  store.restore = () => { throw new Error("The agent already finished"); };
+  await page.getByRole("button", { name: "Undo", exact: true }).first().click();
+  await page.getByText("Rejected · The agent already finished").first().waitFor();
+  await page.getByRole("button", { name: "Put in reply box" }).click();
+  assert.equal(await reply(page).inputValue(), "Then the docs");
+});
+
+check("an older session's waiting messages have no key", async (page) => {
+  reset([session("a", { status: "running" })]);
+  world.busy.add("a");
+  say("a", "user", "Add guest checkout");
+  waits("a", ["Then the docs", "followUp"]);
+  for (const path of ["s", "preview"]) {
+    await open(page, `/#/${path}/a`);
+    await page.getByText("Then the docs").first().waitFor();
+    assert.equal(await waitKeys(page).count(), 0);
+  }
+});
+
+// ---- the session preview: order, wording and stillness of each state ----
+
+const PREVIEW_WIDTHS = [[390, 844], [820, 1180], [1440, 900]];
+const PREVIEW_GOAL = (goal) => ({ version: 1, updatedAt: 1, progress: { goal, updatedAt: 1 } });
+/** What a reader meets from the top of the preview's body, in order: labels, words and folds. */
+const previewOrder = (page) => page.locator(".preview-body").evaluate((body) => [...body.querySelectorAll(".preview-goal, .preview-headline, .preview-copy:not(.preview-goal), .ask, .preview-fault, .resume-key, .card-label, .block-acts, .fold-key")]
+  .filter((el) => el.matches(".block-acts") || el.getClientRects().length).map((el) => ({ el, box: (el.matches(".block-acts") ? el.firstElementChild : el).getBoundingClientRect() })).map(({ el, box }) => ({ el, top: box.top, left: box.left })).sort((a, b) => Math.abs(a.top - b.top) > 12 ? a.top - b.top : a.left - b.left)
+  .map(({ el }) => el.matches(".block-acts") ? [...el.querySelectorAll("button")].map((key) => key.textContent).join("|") : el.innerText.trim().split("\n")[0]));
+const STATE_LINE = (page) => page.locator(".preview-readout").evaluate((el) => el.innerText.replace(/\s+/gu, " ").replace(/[\u{E000}-\u{F8FF}]/gu, "").replace(" ,", ",").trim());
+
+check("preview: each state has its own order and words at 390, 820 and 1440", async (page) => {
+  const ago = (seconds) => Date.now() - seconds * 1000;
+  const model = MODEL().model;
+  for (const [width, height] of PREVIEW_WIDTHS) {
+    await page.setViewportSize({ width, height });
+    reset([
+      session("work", { title: "Checkout flow", group: "storefront", cwd: "/src/storefront", status: "running", model, context: PREVIEW_GOAL("Guest checkout for shoppers"),
+        activity: { eventAt: ago(20), current: { tool: "bash", detail: "npm run test -- payment", at: ago(20) }, recent: [{ tool: "read", detail: "a.ts", at: ago(40) }] },
+        workflow: { steps: STEPS_PEX, activeIndex: 1, updatedAt: 1, lens: { doing: "Wire the form", progress: { completed: 6, total: 15 }, list: { label: "TASKS", items: [{ state: "done", text: "Validate" }, { state: "active", text: "Wire the form" }], before: 0, after: 0, progress: { completed: 6, total: 15 } } } } }),
+      ...[1, 2, 3].map((n) => session(`kid${n}`, { kind: "subagent", parentId: "work", status: "running", agentName: `critic-${n}`, taskPreview: `Check part ${n}`, createdAt: n, piSessionId: undefined, interaction: undefined })),
+      session("silent", { title: "Game feel", group: "moonland", cwd: "/src/moonland", status: "running", model, context: PREVIEW_GOAL("Audit the game"), activity: { eventAt: ago(3 * 3600) } }),
+      session("ask", { title: "Docs refresh", group: "data", cwd: "/src/data", status: "waiting", ...attention("question", "r-ask", "Which layout?") }),
+      session("ready", { title: "Security", group: "homepage", cwd: "/src/homepage", status: "waiting", context: { ...PREVIEW_GOAL("Audit the site"), attention: { requestId: "r-ready", kind: "ready", title: "PRs merged", text: "Both are live.", recommendation: "Sign in once.", artifact: "https://github.com/a/b/pull/42" } } }),
+      session("fault", { title: "Test hunt", group: "core", cwd: "/src/core", status: "error", error: "provider returned 529", lastActivityAt: ago(240), context: PREVIEW_GOAL("Find the flaky test") }),
+      session("done", { title: "Loom", group: "sentiment", cwd: "/src/sentiment", dismissedRequestId: "old", context: { ...PREVIEW_GOAL("Weave the timeline"), attention: { requestId: "old", kind: "ready", text: "The loom works" } }, activity: { recent: [{ tool: "read", detail: "a.ts", at: ago(40) }] } }),
+    ]);
+    world.pending.set("ask", [QUESTION]);
+    for (const id of ["work", "silent"]) world.busy.add(id);
+    for (const id of ["work", "silent", "ask", "ready", "done"]) { world.said.set(id, `Words of ${id}.`); world.prompts.set(id, `Prompt of ${id}`); }
+    waits("work", ["Use the sandbox key", "steer"], ["Then the changelog", "followUp"], ["And the docs", "followUp"]);
+    const activity = (age) => width < 760 ? ` Last activity ${age} ago` : `, last activity ${age} ago`;
+    const line = (state, age) => width < 760 ? `${state}${age ? activity(age) : ""}` : `${state}${age ? activity(age) : ""}`;
+    for (const [id, state, project, order] of [
+      ["work", line("Working", "20s"), "storefront", ["Guest checkout for shoppers", "Words of work.", "Running", "Tasks", "Subagents", "Step", "You", "Queued", "All tasks", "Commands", "Details"]],
+      ["silent", line("Working", "3h"), "moonland", ["Audit the game", "Words of silent.", "Now", "You", "Details"]],
+      ["ask", "Asks you", "data", ["You", "Which layout?", "Mark read|Later…", "Latest message", "Details"]],
+      ["ready", "Ready", "homepage", ["PRs merged", "Both are live.", "Sign in once.", "Use as reply|Mark read|Later…", "Evidence", "Goal", "You", "Latest message", "Details"]],
+      ["fault", "Error 4m ago", "core", ["Find the flaky test", "provider returned 529", "Resume", "Details"]],
+      ["done", "Idle", "sentiment", ["The loom works", "Words of done.", "Goal", "You", "Commands", "Details"]],
+    ]) {
+      await open(page, `/#/preview/${id}`);
+      await page.locator(".preview-folds").waitFor();
+      await hubFonts(page);
+      const got = await STATE_LINE(page);
+      assert.ok(got.startsWith(state.split(/ Last|,/u)[0]) && (!state.includes("activity") || got.includes(state.slice(state.search(/[Ll]ast activity/u)))), `${id} at ${width}: ${got}`);
+      if (!state.includes("activity")) assert.doesNotMatch(got, /activity/u, id);
+      assert.equal(await page.locator(".preview-band .band-project").textContent(), project);
+      assert.deepEqual(await previewOrder(page), order, `${id} at ${width}`);
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `${id} at ${width}: no sideways scroll`);
+      assert.equal(await page.locator("#app").getByRole("button", { name: /^Next request/u }).count(), 0);
+      assert.equal(new Set(await page.locator(".preview-folds .fold-key").evaluateAll((keys) => keys.map((key) => Math.round(key.getBoundingClientRect().top)))).size, 1, "the folds share a line");
+    }
+    await open(page, "/#/preview/work");
+    assert.match(await factOf(page, "Running").innerText(), /^npm run test -- payment\s+2\ds$/u);
+    assert.match(await factOf(page, "Tasks").innerText(), /6\/15\s+Wire the form$/u);
+    assert.equal(await factOf(page, "Doing").count(), 0, "the current item is said once");
+    assert.equal((await factOf(page, "Subagents").innerText()).replace(/\s+/gu, " "), "critic-1 Check part 1 critic-2 Check part 2 1 more");
+    assert.equal(await factOf(page, "Step").innerText(), "2 of 3: Execute");
+    assert.deepEqual((await factOf(page, "Queued").locator("li").allInnerTexts()).map((text) => text.replace(/\s+/gu, " ")), ["Use the sandbox key Sent after the current step", "Then the changelog Sent when the agent finishes", "1 more"]);
+    // From the tablet step what you read is smaller; a field you type in never is.
+    const size = (selector) => page.locator(selector).first().evaluate((el) => getComputedStyle(el).fontSize);
+    assert.deepEqual([await size(".preview-goal"), await size(".preview-said p"), await size(".preview-facts .card-value"), await size(".dock textarea")], width < 760 ? ["15px", "15px", "13px", "16px"] : ["14px", "14px", "13px", "16px"]);
+    await open(page, "/#/preview/silent");
+    assert.equal(await factOf(page, "Now").innerText(), "Waiting for the model");
+    assert.equal(await page.locator(".ro-activity").evaluate((el) => getComputedStyle(el).color), await resolved(page, "--muted"), "silence is not a warning");
+    await open(page, "/#/preview/ready");
+    assert.equal(await size(".preview-headline"), width < 760 ? "20px" : "17px");
+    assert.equal(await page.locator(".evidence-key").innerText(), "View PR #42");
+    await open(page, "/#/preview/fault");
+    await page.locator(".resume-key").waitFor();
+    assert.equal(await page.getByText("provider returned 529").locator("visible=true").count(), width >= 900 ? 2 : 1, "said once, and in the list beside it");
+    assert.equal(await page.getByText(/^Fault$|stopped with an error/u).count(), 0);
+    assert.equal(await page.getByRole("button", { name: "Resume" }).count(), 1);
+    assert.deepEqual(world.opens, []);
+  }
+});
+
+check("preview: a running call reads at a glance, and its key opens the whole text by hand or keyboard, also through updates", async (page) => {
+  const script = "set -e\nfor f in src/*.ts; do\n  wc -l \"$f\"\ndone";
+  const row = (extra = {}) => session("a", { status: "running", activity: { eventAt: Date.now(), current: { tool: "bash", detail: "set -e", script: true, at: 5_000 }, ...extra } });
+  reset([row()]);
+  world.busy.add("a");
+  world.running.set("a", { at: 5_000, text: script });
+  for (const [width, height] of PREVIEW_WIDTHS) {
+    await page.setViewportSize({ width, height });
+    await open(page, "/#/preview/a");
+    const run = factOf(page, "Running");
+    await run.waitFor();
+    assert.match(await run.locator(".run-words").innerText(), /^Shell command \d+d$/u);
+    const key = page.getByRole("button", { name: "Show the whole call" });
+    assert.equal(await key.getAttribute("aria-expanded"), "false");
+    const box = await key.boundingBox();
+    assert.ok(box.width >= 44 && box.height >= 44);
+    await key.focus();
+    await page.keyboard.press("Enter");
+    const text = page.locator(".run-text");
+    assert.equal(await text.textContent(), script);
+    assert.equal(await key.getAttribute("aria-expanded"), "true");
+    change(() => { world.sessions = [row({ calls: world.next += 1 })]; });
+    await page.waitForTimeout(1_700);
+    assert.equal(await text.isVisible(), true, "open through an update");
+    assert.equal(await key.evaluate((el) => el === document.activeElement), true);
+    // The next call starts closed, whatever was open.
+    world.running.set("a", { at: 9_000, text: "npm test" });
+    change(() => { world.sessions = [row({ current: { tool: "bash", detail: "npm test", at: 9_000 } })]; });
+    await run.getByText("npm test").first().waitFor();
+    assert.equal(await text.isVisible(), false);
+    world.running.set("a", { at: 5_000, text: script });
+    change(() => { world.sessions = [row()]; });
+  }
+  assert.equal(JSON.stringify(await page.evaluate(() => ({ ...localStorage, ...sessionStorage }))).includes("wc -l"), false, "never stored");
+});
+
+const LONG_MESSAGE = ["Here is what I found so far in the checkout.", "", "| Country | Addresses tried | Wrongly refused |", "|---|---:|---:|", ...Array.from({ length: 12 }, (_, n) => `| Country ${n} | ${n * 7} | ${n} |`), "", "```js", `const wide = "${"x".repeat(240)}";`, "```", "", ...Array.from({ length: 20 }, (_, n) => `Paragraph ${n} of a long message.\n`)].join("\n");
+
+check("preview: a working agent's message is open and cut to about four lines; its key shows it all and holds through updates; a missing or short one has no key", async (page) => {
+  for (const [width, height] of PREVIEW_WIDTHS) {
+    await page.setViewportSize({ width, height });
+    reset([session("a", { status: "running" })]);
+    world.busy.add("a");
+    await open(page, "/#/preview/a");
+    await factOf(page, "Now").waitFor();
+    assert.equal(await page.locator(".preview-said").count(), 0, "nothing said yet");
+    world.said.set("a", "Short and done.");
+    const key = page.locator(".said-key");
+    await page.getByText("Short and done.").waitFor();
+    assert.equal(await key.isVisible(), false);
+    world.said.set("a", LONG_MESSAGE);
+    await key.waitFor();
+    const text = page.locator(".preview-said .md");
+    const lines = () => text.evaluate((el) => el.clientHeight / parseFloat(getComputedStyle(el).lineHeight));
+    assert.ok(await lines() <= 4.6, `about four lines at ${width}: ${await lines()}`);
+    assert.deepEqual([await key.innerText(), await key.getAttribute("aria-expanded")], ["Show all", "false"]);
+    await key.click();
+    assert.ok(await lines() > 20);
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "wide code and tables scroll inside themselves");
+    world.said.set("a", `${LONG_MESSAGE}\n\nOne more line.`);
+    await page.getByText("One more line.").waitFor();
+    assert.equal(await key.innerText(), "Show less");
+    // Read from its middle while it grows, with the key still focused: the words stay.
+    await key.focus();
+    await page.evaluate(() => window.scrollTo(0, 500));
+    const read = page.getByText("Paragraph 2 of a long message.");
+    const top = () => read.evaluate((el) => el.getBoundingClientRect().top);
+    const was = await top();
+    world.said.set("a", `${LONG_MESSAGE}\n\nOne more line.\n\nAnd two.\n\nAnd three.`);
+    await page.getByText("And three.").waitFor({ state: "attached" });
+    await page.waitForTimeout(200);
+    assert.ok(Math.abs(await top() - was) <= 1.5, `read at ${width}: ${was} to ${await top()}`);
+    // Finished: the whole message, with no key.
+    change(() => { world.sessions = [session("a", { status: "waiting" })]; });
+    world.busy.delete("a");
+    await key.waitFor({ state: "hidden" });
+    assert.ok(await lines() > 20);
+  }
+});
+
+check("preview: text being written, a call and a queued message that come and go move neither what is read nor what is typed", async (page) => {
+  for (const [width, height] of PREVIEW_WIDTHS) await withPage(page, { viewport: { width, height: Math.min(height, 620) }, hasTouch: width < 900 }, async (p) => {
+    const row = (activity) => session("a", { status: "running", context: PREVIEW_GOAL("Ship the guest flow"), activity: { eventAt: Date.now(), recent: Array.from({ length: 6 }, (_, n) => ({ tool: "read", detail: `file-${n}.ts`, at: 1_000 + n })), ...activity } });
+    reset([row({})]);
+    world.busy.add("a");
+    world.prompts.set("a", "Add guest checkout ".repeat(8));
+    await open(p, "/#/preview/a");
+    await factOf(p, "You").waitFor();
+    await unfoldIn(p, "Commands");
+    await p.evaluate(() => window.scrollTo(0, 260));
+    const read = p.locator(".preview-commands .log-text", { hasText: "file-3.ts" });
+    const top = () => read.evaluate((el) => el.getBoundingClientRect().top);
+    const was = await top();
+    const still = async (what) => { await p.waitForTimeout(250); assert.ok(Math.abs(await top() - was) <= 1.5, `${what} at ${width}: ${was} to ${await top()}`); };
+    if (await p.evaluate(() => window.scrollY) < 20) throw new Error("the fixture does not scroll");
+    for (const text of ["Live words", "Live words that go on\n\nand on", "Live words that go on\n\nand on\n\nfor a while\n\nand more"]) {
+      world.writing.set("a", { role: "assistant", timestamp: 5, content: [{ type: "text", text }] });
+      await p.locator(".preview-said .writing").waitFor({ timeout: 5_000 });
+      await p.locator(".preview-said p", { hasText: text.split("\n\n").at(-1) }).waitFor({ state: "attached", timeout: 5_000 });
+      await still("writing");
+    }
+    change(() => { world.sessions = [row({ current: { tool: "bash", detail: "npm test", at: Date.now() } })]; });
+    await factOf(p, "Running").waitFor();
+    waits("a", ["One", "steer"], ["Two", "followUp"]);
+    await factOf(p, "Queued").waitFor();
+    await still("a call and queued messages");
+    await reply(p).click();
+    await p.keyboard.type("half a ");
+    waits("a");
+    await factOf(p, "Queued").waitFor({ state: "detached" });
+    await p.keyboard.type("thought");
+    assert.equal(await reply(p).inputValue(), "half a thought");
+  });
+});
+
+check("preview: ages move in place, unknown activity says nothing, and older bridges and long projects still fit", async (page) => {
+  const project = "a-project-with-a-name-that-is-longer-than-any-phone-can-show-on-one-line";
+  for (const [width, height] of PREVIEW_WIDTHS) {
+    await page.setViewportSize({ width, height });
+    reset([session("a", { title: "Session title", group: project, status: "running", worktreeBranch: "feature/long-branch-name", worktreePath: "/w/a", worktreeRepoRoot: "/src/other", activity: { eventAt: Date.now() - 8_000, current: { tool: "bash", detail: "npm test", at: Date.now() - 8_000 } } }),
+      // An extension from before: no event time, no call text, no live details.
+      session("old", { title: "Old bridge", status: "running", activity: { current: { tool: "bash", detail: "npm test", at: Date.now() - 60_000 } } }),
+      session("bare", { title: "No bridge", status: "running", interaction: undefined })]);
+    await open(page, "/#/preview/a");
+    const age = page.locator(".ro-activity .ago");
+    await age.waitFor();
+    const node = await age.elementHandle();
+    const first = await age.textContent();
+    await page.waitForTimeout(2_200);
+    assert.notEqual(await age.textContent(), first);
+    assert.equal(await node.evaluate((el) => el.isConnected), true, "the clock changes the words, not the page");
+    await hubFonts(page);
+    const fit = await page.locator(".preview-id").evaluate((el) => ({ title: el.querySelector(".band-name").scrollWidth <= el.querySelector(".band-name").clientWidth, name: el.innerText.replace(/\s+/gu, " ") }));
+    assert.equal(fit.title, true, "the title stays whole");
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    // A screen reader hears the project, then the title.
+    assert.ok(await page.getByRole("heading", { level: 1, name: new RegExp(`^${project} Session title`, "u") }).count());
+    await open(page, "/#/preview/old");
+    assert.match(await factOf(page, "Running").innerText(), /^npm test\s+1m$/u);
+    assert.equal(await page.locator(".ro-activity").count(), 0);
+    await page.getByRole("button", { name: "Show the whole call" }).click();
+    assert.equal(await page.locator(".run-text").textContent(), "npm test");
+    await open(page, "/#/preview/bare");
+    await page.locator(".preview-dock .notice").waitFor();
+    assert.equal(await page.getByText("Waiting for the model").count(), 0, "without a bridge the page cannot know");
+    // No goal: the page starts with what the agent said or does.
+    assert.equal(await page.locator(".preview-goal").count(), 0);
+  }
+});
+
+check("compaction: the list, the preview, the conversation and a helper say Compacting while it runs, and Details names an older Hub", async (page) => {
+  const compaction = { phase: "running", at: Date.now() - 4_000 };
+  const evidence = (olderHub) => ({ ...EVIDENCE(), heartbeat: { ...EVIDENCE().heartbeat, state: "running", ...(olderHub ? { olderHub } : {}) } });
+  const row = (olderHub) => session("a", { title: "Packed", status: "running", statusEvidence: evidence(olderHub), activity: { compaction, eventAt: Date.now() - 4_000, recent: [{ tool: "read", detail: "a.ts", at: 5 }] } });
+  const kid = session("kid", { kind: "subagent", parentId: "a", status: "idle", agentName: "critic", taskPreview: "Check it", activity: { compaction }, piSessionId: undefined, interaction: undefined });
+  for (const [width, height] of PREVIEW_WIDTHS) {
+    await page.setViewportSize({ width, height });
+    reset([row(true), kid]);
+    world.busy.add("a");
+    say("a", "user", "go");
+    await open(page);
+    assert.deepEqual(await stateOf(rowOf(page, "Packed")), { word: "Compacting", value: "the conversation" });
+    await page.getByRole("button", { name: "Packed: subagents" }).click();
+    assert.match(await microsOf(page, "Packed").first().innerText(), /critic\s+Compacting…/u);
+    await open(page, "/#/preview/a");
+    await factOf(page, "Now").getByText("Compacting…", { exact: true }).waitFor();
+    assert.match(await page.locator(".preview-readout .ro-state").innerText(), /Compacting$/u);
+    assert.equal(await page.getByText(/Waiting for the model|older Hub/u).count(), 0, "Details is folded: nothing says it elsewhere");
+    await unfoldIn(page, "Details");
+    const line = page.locator(".older-hub");
+    assert.equal(await line.innerText(), "This session runs an older Hub. Reload Pi in All actions updates it.");
+    assert.equal(await line.evaluate((el) => getComputedStyle(el).color), await resolved(page, "--muted"));
+    change(() => { world.sessions = [row(false), kid]; });
+    await line.waitFor({ state: "detached" });
+    await open(page, "/#/s/a");
+    await page.locator(".now-text", { hasText: "Compacting…" }).waitFor();
+    assert.match(await page.locator(".readout .ro-state").innerText(), /Compacting$/u);
+  }
+  assert.deepEqual(world.calls, [], "never reloaded by itself");
+});
+
+check("list: grouped by repository a project that repeats the heading is left out; the conversation's header agrees with the list", async (page) => {
+  reset([session("a", { title: "Tiles", group: "Map", cwd: "/src/map", status: "running" }), session("b", { title: "Atlas pages", group: "atlas", cwd: "/src/map", status: "running" })]);
+  await page.setViewportSize({ width: 1180, height: 820 });
+  await open(page, "/?by=repo#/s/a");
+  await page.locator(".repo-head").waitFor();
+  assert.deepEqual([await rowOf(page, "Tiles").locator(".project").count(), await rowOf(page, "Atlas pages").locator(".project").textContent()], [0, "atlas"]);
+  assert.deepEqual([await page.locator(".chat-band .band-project").textContent(), await page.locator(".chat-band .band-name").textContent()], ["Map", "Tiles"]);
+  const weights = await page.locator(".chat-band .band-id").evaluate((el) => [".band-project", ".band-name"].map((name) => getComputedStyle(el.querySelector(name)).fontWeight));
+  assert.deepEqual(weights, ["700", "400"]);
+});
 
 // ---- run ----
 

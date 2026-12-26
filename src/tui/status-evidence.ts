@@ -4,7 +4,7 @@ import { ageLabel } from "./age.js";
 import type { CockpitPlacementReason, CockpitTier, RenderSession } from "./render-model.js";
 
 export type StatusEvidenceField =
-  | { kind: "fact"; label: "tmux" | "heartbeat" | "read" | "workflow"; marker: string; tone: "success" | "error" | "dim"; value: string }
+  | { kind: "fact"; label: "tmux" | "heartbeat" | "read" | "workflow" | "hub"; marker: string; tone: "success" | "error" | "dim"; value: string }
   | { kind: "result"; label: "result"; marker: string; status: RenderSession["displayStatus"]; tier: CockpitTier; reason: string };
 
 export function hasUsefulStatusResult(session: RenderSession): boolean {
@@ -39,8 +39,12 @@ export function statusEvidenceFields(session: RenderSession, now: number): Statu
 /** The tmux, heartbeat and read facts from the runtime evidence alone. */
 export function statusEvidenceFacts(evidence: RuntimeStatusEvidence | undefined, now: number): StatusEvidenceField[] {
   if (!evidence) return [{ kind: "fact", label: "tmux", marker: glyphs.pendingStep, tone: "dim", value: "live evidence unavailable" }];
-  return [tmuxField(evidence.tmux), heartbeatField(evidence.heartbeat, now), readField(evidence.acknowledgement.state)];
+  return [tmuxField(evidence.tmux), heartbeatField(evidence.heartbeat, now), readField(evidence.acknowledgement.state),
+    ...(evidence.heartbeat.olderHub ? [{ kind: "fact" as const, label: "hub" as const, marker: glyphs.pendingStep, tone: "dim" as const, value: `${OLDER_HUB}; reply /reload to update it` }] : [])];
 }
+
+/** What a session whose Pi has not reloaded since Hub was updated says; each surface then names its own way to reload. */
+export const OLDER_HUB = "This session runs an older Hub";
 
 function tmuxField(tmux: NonNullable<RenderSession["statusEvidence"]>["tmux"]): StatusEvidenceField {
   if (tmux.state === "present" && tmux.exitStatus !== undefined) {

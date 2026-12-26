@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { ManagedSession, RuntimeSession } from "../core/types.js";
 import type { ConversationPage, ConversationRead, Picture, ToolDetail } from "../core/conversation.js";
-import { requestSessionInteraction, type ForkDelivery, type ForkPreparation, type ForkSelection, type AnswerInput, type InteractionIdentity, type InteractionRequest, type InteractionTarget, type MessageDelivery, type ReplyImage, type SessionInteractionState, type SessionModels, type StopResult, type TakenBack, type ThinkingLevelName } from "../core/session-interaction.js";
+import { requestSessionInteraction, type ForkDelivery, type ForkPreparation, type ForkSelection, type AnswerInput, type InteractionIdentity, type InteractionRequest, type InteractionTarget, type MessageDelivery, type MessageSent, type QueuedChange, type QueuedChanged, type ReplyImage, type SessionInteractionState, type SessionModels, type StopResult, type TakenBack, type ThinkingLevelName } from "../core/session-interaction.js";
 export type { AnswerInput, InteractionTarget, PendingQuestion, SessionInteractionState } from "../core/session-interaction.js";
 
 export function interactionTarget(session: RuntimeSession): InteractionTarget | undefined {
@@ -54,14 +54,21 @@ export async function submitSessionAnswer(target: InteractionTarget, toolCallId:
   await requestSessionInteraction({ ...envelope(target), kind: "submit-answer", toolCallId, answers });
 }
 /** With images, the caption and images go as one `send-images` request, which an older bridge refuses whole. */
-export async function sendSessionMessage(target: InteractionTarget, text: string, delivery: MessageDelivery, images?: ReplyImage[]): Promise<void> {
-  await requestSessionInteraction(images ? { ...envelope(target), kind: "send-images", text, images, delivery } : { ...envelope(target), kind: "send-message", text, delivery });
+export async function sendSessionMessage(target: InteractionTarget, text: string, delivery: MessageDelivery, images?: ReplyImage[]): Promise<MessageSent> {
+  return await requestSessionInteraction(images ? { ...envelope(target), kind: "send-images", text, images, delivery } : { ...envelope(target), kind: "send-message", text, delivery }) as MessageSent;
 }
 export async function stopSessionRun(target: InteractionTarget): Promise<StopResult> {
   return await requestSessionInteraction({ ...envelope(target), kind: "stop" }) as StopResult;
 }
 export async function takeBackMessages(target: InteractionTarget, token: string, claim: string): Promise<TakenBack> {
   return await requestSessionInteraction({ ...envelope(target), kind: "take-back", token, claim }) as TakenBack;
+}
+/** The whole text of a waiting message Hub still holds. */
+export async function readQueuedMessage(target: InteractionTarget, message: string): Promise<string> {
+  return (await requestSessionInteraction({ ...envelope(target), kind: "read-queued", message }) as { text: string }).text;
+}
+export async function changeQueuedMessage(target: InteractionTarget, message: string, change: QueuedChange): Promise<QueuedChanged> {
+  return await requestSessionInteraction({ ...envelope(target), kind: "change-queued", message, ...change }) as QueuedChanged;
 }
 export async function runSessionShortcut(target: InteractionTarget, key: string, expectedSend: string): Promise<void> {
   const request: InteractionRequest = { ...envelope(target), kind: "run-shortcut", key, expectedSend };

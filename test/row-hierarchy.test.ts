@@ -28,14 +28,15 @@ for (const width of [44, 80, 120, 160]) {
       const layout = render(rows, { width, grouping, ...(grouping === "project" ? { selectedSection: "quiet" as const } : {}) });
       const columns = rows.filter(row => row.kind !== "subagent").map(row => {
         const line = stripAnsi(titleLine(layout, row.id));
-        assert.doesNotMatch(line, /·/);
+        if (grouping === "stage") assert.doesNotMatch(line, /·/);
+        else if (!row.context?.attention) assert.match(line, /team · Title-/);
         if (["question", "blocked", "ready"].includes(row.id)) {
           assert.doesNotMatch(line, /[◐○]/);
           assert.match(line, new RegExp(row.id === "question" ? "\\?" : row.id === "ready" ? "⚑" : "!"));
           assert.doesNotMatch(line, /✓/);
         } else assert.match(line, /○/);
         if (row.id === "worktree") assert.ok(line.indexOf("⎇") > line.indexOf(row.title));
-        return line.indexOf(grouping === "project" && row.context?.attention ? row.context.attention.text : row.title);
+        return line.indexOf(grouping === "project" && row.context?.attention ? row.context.attention.text : grouping === "project" ? `team · ${row.title}` : row.title);
       });
       assert.equal(new Set(columns).size, 1, columns.join(", "));
       assert.ok(layout.lines.every(line => visibleWidth(line) <= width));
@@ -73,11 +74,12 @@ test("attention shares the child state slot without hiding workspace runtime", (
   assert.equal(model.workspace?.session.attention?.kind, "question");
 });
 
-test("title is bold primary text and group and repo names are muted without bold", () => {
+test("the project is bold, the title plain text and the repo name muted", () => {
   const row = session("weight");
-  const layout = render([row], { width: 160 });
-  assert.ok(titleLine(layout, row.id).includes(`\u001b[1m${styleToken(darkTheme, "text", row.title)}\u001b[22m`));
-  for (const label of ["team", "repo"]) {
+  // Unselected: a selection repaints the row between its parts.
+  const layout = render([session("other"), row], { width: 160 });
+  assert.ok(titleLine(layout, row.id).includes(`\u001b[1mteam\u001b[22m${styleToken(darkTheme, "muted", " · ")}${styleToken(darkTheme, "text", row.title)}`));
+  for (const label of ["repo"]) {
     const line = layout.lines.find(line => stripAnsi(line).includes(label))!;
     const muted = styleToken(darkTheme, "muted", label);
     assert.ok(line.includes(muted), label);

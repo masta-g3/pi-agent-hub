@@ -1,4 +1,5 @@
 import { nextUpdatedAt } from "./session-version.js";
+import { EXTENSION_PROTOCOL } from "./heartbeat.js";
 export { readHeartbeat } from "./heartbeat.js";
 import type { ManagedSession, SessionStatus, Heartbeat, RuntimeStatusEvidence, RuntimeStatusReason, StatusInput, WorkflowSnapshot } from "./types.js";
 
@@ -55,6 +56,8 @@ function statusEvidence(input: StatusInput, reason: RuntimeStatusReason): Runtim
     updatedAt: heartbeat.updatedAt,
     stateSince: heartbeat.stateSince,
     ...(heartbeat.message ? { message: heartbeat.message } : {}),
+    // A helper's heartbeat is its producer's, so it says nothing about Hub's extension.
+    ...(!stale && heartbeat.state !== "shutdown" && session.kind !== "subagent" && heartbeat.kind !== "subagent" && (heartbeat.extension ?? 0) < EXTENSION_PROTOCOL ? { olderHub: true as const } : {}),
   } : { freshness: "missing" };
   const kept = reason === "heartbeat-missing" || reason === "heartbeat-stale";
   const readState = reason === "heartbeat-unread" || (kept && session.status === "waiting")

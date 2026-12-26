@@ -6,7 +6,7 @@ import { dirname, join } from "node:path";
 import piAgentHubExtension from "../src/extension/index.js";
 import { FORK_COMPACT_ENV, KIND_ENV, PRIMARY_CWD_ENV, SESSION_ID_ENV, STATE_ENV, WORKTREE_GUIDANCE_ENV } from "../src/core/names.js";
 import { WORKTREE_GUIDANCE_MAX_LENGTH } from "../src/core/worktree-context.js";
-import { heartbeatPath } from "../src/core/paths.js";
+import { heartbeatPath, helperCompactionPath } from "../src/core/paths.js";
 import { HEARTBEAT_INTERVAL_MS, HEARTBEAT_STALE_MS } from "../src/core/status.js";
 import { publishThemeCommand } from "../src/core/theme-command.js";
 import { nameCommandPath, publishNameCommand } from "../src/core/name-command.js";
@@ -65,14 +65,14 @@ test("piAgentHubExtension registers handlers once per active process", async () 
   piAgentHubExtension(pi as unknown as Parameters<typeof piAgentHubExtension>[0]);
   piAgentHubExtension(pi as unknown as Parameters<typeof piAgentHubExtension>[0]);
 
-  assert.deepEqual(events, ["before_agent_start", "session_start", "input", "turn_end", "message_start", "message_update", "message_end", "session_tree", "model_select", "thinking_level_select", "session_info_changed", "agent_start", "tool_execution_start", "tool_execution_end", "agent_end", "agent_settled", "session_before_compact", "session_compact", "session_compact_failed", "ui_prompt_start", "ui_prompt_end", "session_shutdown"]);
+  assert.deepEqual(events, ["before_agent_start", "session_start", "input", "context", "turn_end", "message_start", "message_update", "message_end", "session_tree", "model_select", "thinking_level_select", "session_info_changed", "agent_start", "tool_execution_start", "tool_execution_end", "agent_end", "agent_settled", "session_before_compact", "session_compact", "session_compact_failed", "ui_prompt_start", "ui_prompt_end", "session_shutdown"]);
 
   await handlers.get("session_shutdown")?.({}, { cwd: "/repo" });
   piAgentHubExtension(pi as unknown as Parameters<typeof piAgentHubExtension>[0]);
 
   assert.deepEqual(events, [
-    "before_agent_start", "session_start", "input", "turn_end", "message_start", "message_update", "message_end", "session_tree", "model_select", "thinking_level_select", "session_info_changed", "agent_start", "tool_execution_start", "tool_execution_end", "agent_end", "agent_settled", "session_before_compact", "session_compact", "session_compact_failed", "ui_prompt_start", "ui_prompt_end", "session_shutdown",
-    "before_agent_start", "session_start", "input", "turn_end", "message_start", "message_update", "message_end", "session_tree", "model_select", "thinking_level_select", "session_info_changed", "agent_start", "tool_execution_start", "tool_execution_end", "agent_end", "agent_settled", "session_before_compact", "session_compact", "session_compact_failed", "ui_prompt_start", "ui_prompt_end", "session_shutdown",
+    "before_agent_start", "session_start", "input", "context", "turn_end", "message_start", "message_update", "message_end", "session_tree", "model_select", "thinking_level_select", "session_info_changed", "agent_start", "tool_execution_start", "tool_execution_end", "agent_end", "agent_settled", "session_before_compact", "session_compact", "session_compact_failed", "ui_prompt_start", "ui_prompt_end", "session_shutdown",
+    "before_agent_start", "session_start", "input", "context", "turn_end", "message_start", "message_update", "message_end", "session_tree", "model_select", "thinking_level_select", "session_info_changed", "agent_start", "tool_execution_start", "tool_execution_end", "agent_end", "agent_settled", "session_before_compact", "session_compact", "session_compact_failed", "ui_prompt_start", "ui_prompt_end", "session_shutdown",
   ]);
   delete (globalThis as Record<symbol, unknown>)[EXTENSION_KEY];
 });
@@ -236,6 +236,29 @@ test("compaction publishes transient running and restores or preserves continuat
     await shutdown(ctx);
     close();
   }
+});
+
+test("a helper's extension reports only that a compaction runs, in its own file, and never touches its producer's heartbeat", async () => {
+  const { root, handlers, load, shutdown, close } = await extensionHarness("kid", "kid-compaction-", { env: { PI_TMUX_SUBAGENTS_JOB_ID: "job", PI_AGENT_HUB_KIND: "subagent" } });
+  const ctx = { cwd: root, hasUI: false };
+  const file = helperCompactionPath("kid", { [STATE_ENV]: root });
+  const phase = async () => { await new Promise((resolve) => setTimeout(resolve, 30)); return JSON.parse(await readFile(file, "utf8").catch(() => "null")) as { managedSessionId: string; at: number; updatedAt: number } | null; };
+  try {
+    const theirs = heartbeatPath("kid", { [STATE_ENV]: root });
+    await writeJsonAtomic(theirs, { owner: "producer" });
+    load();
+    await handlers.get("session_start")?.({}, ctx);
+    assert.equal(await phase(), null);
+    for (const end of ["session_compact", "session_compact_failed", "session_shutdown"]) {
+      await handlers.get("session_before_compact")!({ reason: "threshold", willRetry: false }, ctx);
+      const running = await phase();
+      assert.ok(running?.managedSessionId === "kid" && running.at > 0 && running.updatedAt >= running.at, end);
+      if (end !== "session_shutdown") { await handlers.get(end)!({ reason: "threshold", willRetry: false }, ctx); assert.equal(await phase(), null, end); }
+    }
+    await shutdown(ctx);
+    assert.equal(await phase(), null, "gone with the helper");
+    assert.equal(await readFile(theirs, "utf8").then((text) => JSON.parse(text).owner), "producer");
+  } finally { close(); }
 });
 
 test("a resumed conversation reports waiting since its last message, and a fork since its creation", async () => {
@@ -571,7 +594,7 @@ test("tool calls publish a debounced live activity heartbeat that agent_end clea
     assert.equal(heartbeat.activity, undefined, "activity publishes only after the 750 ms debounce");
     t.mock.timers.tick(1);
     heartbeat = await readHeartbeat((item) => item.activity !== undefined);
-    assert.deepEqual(heartbeat.activity, { current: { tool: "read", detail: "src/a.ts", at: 203_000 }, calls: 1 });
+    assert.deepEqual(heartbeat.activity, { current: { tool: "read", detail: "src/a.ts", at: 203_000 }, calls: 1, eventAt: 203_000 });
 
     t.mock.timers.tick(250);
     await handlers.get("tool_execution_start")?.({ toolCallId: "bash-1", toolName: "bash", args: { command: "npm test\nrm -rf dist" } }, ctx);
@@ -579,18 +602,18 @@ test("tool calls publish a debounced live activity heartbeat that agent_end clea
     t.mock.timers.tick(750);
     heartbeat = await readHeartbeat((item) => item.activity?.current?.tool === "bash");
     assert.deepEqual(heartbeat.activity, {
-      current: { tool: "bash", detail: "npm test", at: 204_000 },
+      current: { tool: "bash", detail: "npm test", script: true, at: 204_000 },
       recent: [{ tool: "read", detail: "src/a.ts", at: 203_000 }],
-      calls: 2,
+      calls: 2, eventAt: 204_000,
     });
 
     await handlers.get("agent_end")?.({}, ctx);
     heartbeat = await readHeartbeat((item) => item.state === "waiting");
-    assert.deepEqual(heartbeat.activity, { recent: [{ tool: "read", detail: "src/a.ts", at: 203_000 }], calls: 2 });
+    assert.deepEqual(heartbeat.activity, { recent: [{ tool: "read", detail: "src/a.ts", at: 203_000 }], calls: 2, eventAt: 204_000 });
     // A new run counts from zero.
     await handlers.get("agent_start")?.({}, ctx);
     heartbeat = await readHeartbeat((item) => item.state === "running");
-    assert.deepEqual(heartbeat.activity, { recent: [{ tool: "read", detail: "src/a.ts", at: 203_000 }] });
+    assert.deepEqual(heartbeat.activity, { recent: [{ tool: "read", detail: "src/a.ts", at: 203_000 }], eventAt: 204_000 });
   } finally {
     await shutdown(ctx);
     t.mock.timers.reset();
@@ -1439,6 +1462,37 @@ test("the message being written is kept only in memory, from its first piece to 
   } finally { await handlers.get("session_shutdown")?.({}, ctx); close(); }
 });
 
+test("last activity moves with calls, recorded messages and written text, never with thinking or a heartbeat; a call's whole text stays in memory", async (t) => {
+  let adapter: InteractionAdapter | undefined;
+  const { root, handlers, readHeartbeat, close } = await extensionHarness("events", "events-");
+  const ctx = { cwd: root, hasUI: false, isIdle: () => false, hasPendingMessages: () => false, ui: { getEditorText: () => "" }, sessionManager: { getBranch: () => [], getSessionId: () => "pi" } };
+  const pi = { on(name: string, handler: (event: unknown, ctx: unknown) => Promise<void>) { handlers.set(name, handler); }, registerTool() {}, events: { on: () => () => {}, emit() {} } };
+  let now = 1_000;
+  t.mock.method(Date, "now", () => now);
+  const at = async (time: number, name: string, event: unknown = {}) => { now = time; await handlers.get(name)!(event, ctx); return adapter!.eventAt!(); };
+  const update = (type: string) => ({ message: { role: "assistant", content: [] }, assistantMessageEvent: { type } });
+  try {
+    piAgentHubExtension(pi as unknown as Parameters<typeof piAgentHubExtension>[0], { registerMcp: async () => async () => {},
+      startInteraction: async (given) => { adapter = given; return { target: { managedId: "events", piSessionId: "pi", instanceId: "i" }, branchChanged() {}, lifecycleChanged() {}, async close() {} }; } });
+    await handlers.get("session_start")!({}, ctx);
+    assert.equal(await at(2_000, "agent_start"), undefined, "a run that only began has no event yet");
+    assert.equal(await at(3_000, "message_end", { message: { role: "user", content: "go" } }), 3_000);
+    assert.equal(await at(4_000, "message_update", update("thinking_delta")), 3_000);
+    assert.equal(await at(5_000, "message_update", update("text_delta")), 5_000);
+    assert.equal(await at(6_000, "session_info_changed"), 5_000, "a heartbeat is no event");
+    assert.equal(await at(7_000, "tool_execution_start", { toolCallId: "b", toolName: "bash", args: { command: "for f in a; do\n  SECRET $f\ndone" } }), 7_000);
+    assert.deepEqual(adapter!.runningCall!(), { at: 7_000, text: "for f in a; do\n  SECRET $f\ndone" });
+    await handlers.get("session_info_changed")!({}, ctx);
+    const heartbeat = await readHeartbeat();
+    assert.deepEqual(heartbeat.activity, { current: { tool: "bash", detail: "for f in a; do", script: true, at: 7_000 }, calls: 1, eventAt: 7_000 });
+    assert.equal(JSON.stringify(heartbeat).includes("SECRET"), false, "only its first line leaves memory by itself");
+    assert.equal(await at(8_000, "tool_execution_start", { toolCallId: "n", toolName: "read", parentToolCallId: "b", args: {} }), 8_000, "a script's own call is a sign of life");
+    assert.equal(await at(9_000, "tool_execution_end", { toolCallId: "b", toolName: "bash" }), 9_000);
+    assert.equal(adapter!.runningCall!(), undefined);
+    assert.equal(await at(10_000, "session_tree"), undefined, "another branch has its own");
+  } finally { await handlers.get("session_shutdown")?.({}, ctx); t.mock.restoreAll(); close(); }
+});
+
 test("messages waiting in Pi's queue are observed, kept only in memory, and gone with the queue, a tree change and a shutdown", async () => {
   let adapter: InteractionAdapter | undefined;
   let pending = 0;
@@ -1463,14 +1517,14 @@ test("messages waiting in Pi's queue are observed, kept only in memory, and gone
     assert.deepEqual(texts(), ["now", "SECRET later"]);
     await handlers.get("session_info_changed")!({}, ctx);
     for (const file of await readdir(root, { recursive: true, withFileTypes: true })) if (file.isFile()) assert.equal((await readFile(join(file.parentPath, file.name), "utf8")).includes("SECRET"), false, file.name);
-    await handlers.get("turn_end")!({}, ctx);
+    await handlers.get("turn_end")!({ outcome: "completed", toolResults: [] }, ctx);
     pending -= 1;
     await started("user", [{ type: "text", text: "now" }]);
     await started("assistant", []);
     assert.deepEqual(texts(), ["SECRET later"]);
     // A handled one, dropped when the agent speaks again.
     await input("handled", "steer"); pending -= 1;
-    await handlers.get("turn_end")!({}, ctx);
+    await handlers.get("turn_end")!({ outcome: "completed", toolResults: [] }, ctx);
     await started("assistant", []);
     assert.deepEqual(texts(), ["SECRET later"]);
     pending = 0;
@@ -1486,4 +1540,45 @@ test("messages waiting in Pi's queue are observed, kept only in memory, and gone
       assert.deepEqual(queued!(), [], end);
     }
   } finally { await handlers.get("session_shutdown")?.({}, ctx); close(); }
+});
+
+test("messages from Hub wait in the extension until Pi would take them, and are never on disk", async () => {
+  const root = await mkdtemp(join(tmpdir(), "pi-agent-hub-held-"));
+  const restore = overrideEnv({ PI_AGENT_HUB_DIR: root, PI_AGENT_HUB_SESSION_ID: "held", PI_TMUX_SUBAGENTS_JOB_ID: undefined, PI_AGENT_HUB_KIND: undefined });
+  const handlers = new Map<string, (event: unknown, ctx: unknown) => Promise<void>>();
+  let adapter: InteractionAdapter | undefined;
+  let editor = "draft";
+  const sent: unknown[] = [];
+  const run = new AbortController();
+  let pending = 0;
+  const ctx = { cwd: root, hasUI: true, signal: run.signal, isIdle: () => false, hasPendingMessages: () => pending > 0, sessionManager: { getBranch: () => [], getSessionId: () => "pi" },
+    ui: { getEditorText: () => editor, setEditorText: (text: string) => { editor = text; } } };
+  const pi = { on(name: string, handler: (event: unknown, ctx: unknown) => Promise<void>) { handlers.set(name, handler); }, registerTool() {}, events: { on: () => () => {}, emit() {} },
+    getSettings: () => ({ steeringMode: "one-at-a-time", followUpMode: "one-at-a-time" }), getCommands: () => [{ name: "skill:review", source: "skill" }],
+    sendUserMessage: (text: string, options: unknown) => { sent.push([text, options]); pending += 1; } };
+  try {
+    piAgentHubExtension(pi as unknown as Parameters<typeof piAgentHubExtension>[0], { registerMcp: async () => async () => {},
+      startInteraction: async (given) => { adapter = given; return { target: { managedId: "held", piSessionId: "pi", instanceId: "i" }, branchChanged() {}, lifecycleChanged() {}, async close() {} }; } });
+    await handlers.get("session_start")!({}, ctx);
+    const { held } = adapter!;
+    assert.equal(held!.add({ text: "early", delivery: "steer", images: [] }), undefined, "not between two polls");
+    await handlers.get("context")!({}, ctx);
+    held!.add({ text: "SECRET later", delivery: "followUp", images: [] });
+    held!.add({ text: "/skill:review now", delivery: "steer", images: [] });
+    assert.deepEqual(adapter!.queued!().map(({ text, id }) => [text, Boolean(id)]), [["/skill:review now", true], ["SECRET later", true]]);
+    await handlers.get("session_info_changed")!({}, ctx);
+    for (const file of await readdir(root, { recursive: true, withFileTypes: true })) if (file.isFile()) assert.equal((await readFile(join(file.parentPath, file.name), "utf8")).includes("SECRET"), false, file.name);
+    await handlers.get("turn_end")!({ outcome: "completed", toolResults: [{ toolCallId: "c" }] }, ctx);
+    assert.deepEqual(sent, [["/skill:review now", { deliverAs: "steer", expandPromptTemplates: true }]]);
+    pending = 0;
+    await handlers.get("context")!({}, ctx);
+    // Stop: before the draft in Pi's editor, at once.
+    run.abort();
+    assert.deepEqual([editor, adapter!.queued!().length, sent.length], ["SECRET later\n\ndraft", 0, 1]);
+  } finally {
+    await handlers.get("session_shutdown")?.({}, ctx);
+    restore();
+    delete (globalThis as Record<symbol, unknown>)[EXTENSION_KEY];
+    await rm(root, { recursive: true, force: true });
+  }
 });

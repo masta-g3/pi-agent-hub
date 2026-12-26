@@ -8,6 +8,7 @@ import { updateRegistry } from "../src/core/registry.js";
 import { EventEmitter, once } from "node:events";
 import { createServer } from "node:net";
 import { dirname } from "node:path";
+import { heldMessages } from "../src/extension/held-messages.js";
 import { startSessionInteraction, type InteractionAdapter } from "../src/extension/session-interaction.js";
 import { requestSessionInteraction, interactionSocketPath, LAST_MESSAGE_CHARS, parseInteractionRequest, parsePendingQuestions, thinkingLevels, INTERACTION_BYTE_CAP, MODEL_ID_CHARS, MODEL_LIST_MAX, SKILL_LIST_MAX, SKILL_DESCRIPTION_CHARS, type InteractionRequest, type PiModelInfo, type SessionInteractionState, type SessionModels } from "../src/core/session-interaction.js";
 import { managedSession, overrideEnv } from "./helpers.js";
@@ -858,6 +859,7 @@ test("a read-only bridge answers state, read and identify, and rejects every wri
     for (const body of [
       { kind: "send-message", text: "hi", delivery: "steer" }, { kind: "stop" }, { kind: "run-shortcut", key: "c", expectedSend: "/x" },
       { kind: "submit-answer", toolCallId: "call", answers: [] }, { kind: "set-model", provider: "p", model: "m" }, { kind: "models" },
+      { kind: "read-queued", message: crypto.randomUUID() }, { kind: "change-queued", message: crypto.randomUUID(), change: "delete" },
     ]) await assert.rejects(f.request(body), /Subagents are read only/, body.kind);
   } finally { await f.close(); }
 });
@@ -1115,6 +1117,57 @@ test("state carries the messages waiting in Pi's queue, bounded, one line each; 
     const other = await fixture(overrides);
     try { assert.equal("queued" in (await other.request({ kind: "state" }) as SessionInteractionState), false); } finally { await other.close(); }
   }
+});
+
+test("state carries the running call's text and the last event for the page, not from a subagent or an older extension", async () => {
+  const call = { at: 5, text: "set -e\nnpm test" };
+  for (const [overrides, expected] of [[{ runningCall: () => call, eventAt: () => 9 }, [call, 9]], [{ runningCall: () => undefined, eventAt: () => undefined }, [undefined, undefined]],
+    [{ runningCall: () => call, eventAt: () => 9, readOnly: true }, [undefined, undefined]], [{}, [undefined, undefined]]] as const) {
+    const f = await fixture(overrides);
+    try { const state = await f.request({ kind: "state" }) as SessionInteractionState; assert.deepEqual([state.call, state.eventAt], expected); } finally { await f.close(); }
+  }
+});
+
+const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+test("a message sent to a working agent is held, and can be read, edited, moved, deleted and brought back until Pi takes it", async () => {
+  let idle = false, manual = false;
+  const passed: string[] = [];
+  const held = heldMessages({ hasPending: () => false, takesAll: () => true, send: ({ text }) => { passed.push(text); }, toEditor() {} });
+  const run = new AbortController();
+  const sent: unknown[] = [];
+  const f = await fixture({ held, isIdle: () => idle, compacting: () => manual, sendUserMessage: (text) => { sent.push(text); }, listModels: () => ({ current: { provider: "p", id: "m", input: ["image"] }, models: [] }),
+    queued: () => held.list().map(({ id, text, delivery, images }) => ({ id, text, delivery, images: images.length })) });
+  try {
+    // Between two polls Pi takes it at once: no id, so no key.
+    assert.deepEqual(await f.request({ kind: "send-message", text: "at once", delivery: "steer" }), { accepted: true });
+    assert.deepEqual(sent, ["at once"]);
+    held.requested(run.signal);
+    const long = "\"\n".repeat(40_000);
+    const { message: a } = await f.request({ kind: "send-message", text: long, delivery: "steer" }, "once") as { message: string };
+    assert.deepEqual(await f.request({ kind: "send-message", text: long, delivery: "steer" }, "once"), { accepted: true, message: a }, "one request, one message");
+    const { message: b } = await f.request({ kind: "send-images", text: "look", delivery: "followUp", images: [{ mimeType: "image/png", data: PNG }] }) as { message: string };
+    assert.deepEqual((await f.request({ kind: "state" }) as SessionInteractionState).queued?.messages.map(({ id, images }) => [id, images]), [[a, undefined], [b, 1]]);
+    assert.deepEqual(await f.request({ kind: "read-queued", message: a }), { text: long }, "whole");
+    await f.request({ kind: "change-queued", message: b, change: "edit", text: "look here" });
+    for (const [text, why] of [["/compact", /slash command/], ["x".repeat(65 * 1024), /64 KiB/]] as const) await assert.rejects(f.request({ kind: "change-queued", message: b, change: "edit", text }), why, "a caption keeps its rules");
+    await f.request({ kind: "change-queued", message: b, change: "move", delivery: "steer" });
+    assert.deepEqual(held.list().map(({ text, delivery, images }) => [text, delivery, images.length]).at(-1), ["look here", "steer", 1]);
+    assert.deepEqual(await f.request({ kind: "change-queued", message: a, change: "delete" }), { accepted: true, text: long });
+    await assert.rejects(f.request({ kind: "change-queued", message: a, change: "edit", text: "x" }), /^Error: This message was deleted$/);
+    manual = true;
+    await assert.rejects(f.request({ kind: "change-queued", message: a, change: "restore" }), /already finished/);
+    manual = false;
+    await f.request({ kind: "change-queued", message: a, change: "restore" });
+    assert.equal(held.list().length, 2);
+    await f.request({ kind: "change-queued", message: a, change: "delete" });
+    await held.runEnded();
+    assert.deepEqual(passed, ["look here"]);
+    for (const change of [{ change: "edit", text: "late" }, { change: "move", delivery: "followUp" }, { change: "delete" }]) await assert.rejects(f.request({ kind: "change-queued", message: b, ...change }), /^Error: Already sent to the agent$/);
+    idle = true;
+    await assert.rejects(f.request({ kind: "change-queued", message: a, change: "restore" }), /already finished/, "an Undo never starts a run");
+    assert.deepEqual([passed, sent], [["look here"], ["at once"]]);
+    for (const bad of [{ change: "edit" }, { change: "edit", text: " " }, { change: "move" }, { change: "other" }, {}]) assert.equal(parseInteractionRequest({ ...f.server.target, version: 1, id: "x", kind: "change-queued", message: a, ...bad }), undefined);
+  } finally { await f.close(); }
 });
 
 test("a state whose waiting messages are malformed or past their bounds is refused", async () => {

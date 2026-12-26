@@ -28,8 +28,13 @@ export function settleSent(sent, appended) {
  * recorded in this same read, stands for one with the same line (`label`).
  */
 export function waitingTurns(messages, sent, appended, label) {
-  const shown = [...sent.filter((reply) => reply.delivery !== "send" && reply.status !== "returned"), ...appended.filter((item) => item.role === "user")].map((item) => label(item.text));
+  const own = sent.filter((reply) => reply.delivery !== "send" && reply.status !== "returned");
+  // A reply Hub still holds is known by its id, whatever its words are now; any other stands for one with its line.
+  const held = new Set(messages.map((message) => message.id).filter(Boolean));
+  const mine = new Set(own.map((reply) => reply.message).filter((id) => held.has(id)));
+  const shown = [...own.filter((reply) => !mine.has(reply.message)), ...appended.filter((item) => item.role === "user")].map((item) => label(item.text));
   return messages.filter((message) => {
+    if (mine.has(message.id)) return false;
     const at = shown.indexOf(message.text);
     if (at >= 0) shown.splice(at, 1);
     return at < 0;
@@ -39,11 +44,13 @@ export function waitingTurns(messages, sent, appended, label) {
 /**
  * This page's steered and queued replies against what waits in Pi (`queued`, absent from an older bridge). One that was
  * seen waiting and is gone in two reads in a row, without a record, went back to Pi's editor or was changed there: the
- * page no longer says Queued. One never seen waiting may have started a run at once, so nothing is claimed.
+ * page no longer says Queued. One that Hub holds with other words or another time was changed on another page: this page's
+ * copy goes, and the message shows as any other waiting one. One never seen waiting may have started a run at once, so nothing is claimed.
  */
 export function settleWaiting(sent, queued, label) {
   if (!queued) return sent;
-  return sent.map((reply) => {
+  const changed = (reply) => reply.status === "accepted" && queued.messages.some((message) => message.id && message.id === reply.message && (message.text !== label(reply.text) || message.delivery !== reply.delivery));
+  return sent.filter((reply) => !changed(reply)).map((reply) => {
     if (reply.delivery === "send" || reply.status !== "accepted") return reply;
     if (queued.messages.some((message) => message.text === label(reply.text))) return reply.waited === 1 ? reply : { ...reply, waited: 1 };
     if (!reply.waited || queued.more) return reply;

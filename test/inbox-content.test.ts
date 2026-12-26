@@ -92,7 +92,7 @@ test("selected modules name their steps in their own readout, wherever they sit"
   assert.ok(rows.some(row => /^ ── FOR YOU 1 ─+$/.test(row)), "module headings carry no grid labels");
   // The roster row names only the current step; the card's WHERE line names them all.
   assert.match(rows[top]!, /Do you approve the approach\? ⎇ *$/);
-  assert.match(rows[top + 1]!, /Workflow Rewrite Plan · wf/);
+  assert.match(rows[top + 1]!, /wf · Workflow Rewrite Plan/);
   assert.doesNotMatch(rows.join("\n"), /WHERE|PL◉/);
   assert.ok(pane(layout).some(row => /WHERE {4}PL◉ EX·/.test(row)), layout.lines.map(stripAnsi).join("\n"));
   const other: RuntimeSession = { ...asking, id: "first", title: "First card", status: "running", context: undefined, lastActivityAt: now + 10 };

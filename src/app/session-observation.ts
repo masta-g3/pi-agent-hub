@@ -2,9 +2,10 @@ import { stat } from "node:fs/promises";
 import { isErrno } from "../core/atomic-json.js";
 import { heartbeatPath } from "../core/paths.js";
 import { isSubagentSession } from "../core/session-tree.js";
+import { readHelperCompaction } from "../core/heartbeat.js";
 import { readHeartbeat } from "../core/status.js";
 import { sessionPresence, sessionPresenceSnapshot, type TmuxPresence, type TmuxPresenceResult } from "../core/tmux.js";
-import type { Heartbeat, ManagedSession } from "../core/types.js";
+import type { Heartbeat, ManagedSession, SessionCompaction } from "../core/types.js";
 
 /** One session's tmux result for this tick, passed to `computeStatus()` as is, plus its heartbeat. */
 export interface SessionObservation extends TmuxPresenceResult {
@@ -56,6 +57,8 @@ export interface SessionObservationDeps {
   /** Reuses parsed heartbeats across ticks for the default reader; entries for ids not read this tick are dropped. */
   heartbeatCache?: HeartbeatCache;
   heartbeatTimeoutMs?: number;
+  /** A helper's running compaction, which its producer's heartbeat does not carry. */
+  helperCompaction?: (id: string, now: number) => Promise<SessionCompaction | undefined>;
 }
 
 export async function observeSessions(
@@ -69,6 +72,7 @@ export async function observeSessions(
       ? new Map<string, TmuxPresenceResult>(await Promise.all(sessions.map(async (session) => [session.tmuxSession, { presence: await presence(session.tmuxSession) }] as const)))
       : await sessionPresenceSnapshot(sessions.map((session) => session.tmuxSession));
   const cache = deps.heartbeatCache;
+  const helperCompaction = deps.helperCompaction ?? readHelperCompaction;
   const heartbeat = deps.heartbeat ?? ((id: string, signal?: AbortSignal) => readManagedHeartbeat(id, signal, cache));
   const readIds = new Set<string>();
   const observations = await Promise.all(sessions.map(async (session) => {
@@ -81,7 +85,11 @@ export async function observeSessions(
     const timeout = setTimeout(() => controller.abort(), deps.heartbeatTimeoutMs ?? 2_000);
     try {
       const value = await Promise.race([
-        heartbeat(session.id, controller.signal),
+        heartbeat(session.id, controller.signal).then(async (value) => {
+          const compaction = value && isSubagentSession(session) ? await helperCompaction(session.id, Date.now()) : undefined;
+          // A copy: the cached heartbeat must not keep the phase.
+          return compaction ? { ...value!, activity: { ...value!.activity, compaction } } : value;
+        }),
         new Promise<undefined>((resolve) => controller.signal.addEventListener("abort", () => resolve(undefined), { once: true })),
       ]);
       return [session.id, observation(session, result, value)] as const;

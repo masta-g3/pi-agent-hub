@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { callWords } from "./tool-action.js";
 import type { RuntimeSession, SessionAction, SessionActivity, SessionAttention } from "./types.js";
 import { visibleAttention } from "./unread.js";
 
@@ -43,6 +44,28 @@ export function handoffEvidence(session: RuntimeSession): HandoffEvidence | unde
   return { kind: site ? "site" : "file", token, label };
 }
 
+/** Evidence by what it opens: a GitHub pull request by its number, another site by its host, a file by its diff. */
+export function evidenceAction(evidence: HandoffEvidence, artifact: string): string {
+  if (evidence.kind === "file") return "Review diff";
+  const pull = /^https?:\/\/github\.com\/[^/]+\/[^/]+\/pull\/(\d+)(?:[/?#]|$)/iu.exec(artifact)?.[1];
+  return pull ? `View PR #${pull}` : `Open ${evidence.label}`;
+}
+
+/** Whether two names say the same apart from letter case, spaces and signs: a repository then adds nothing to its project. */
+export function sameName(left: string, right: string): boolean {
+  const key = (value: string) => value.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
+  return key(left) === key(right);
+}
+
+/**
+ * When a session last did something, or undefined when Pi did not say: the newer of the heartbeat's time and the live
+ * bridge's, which also moves while text is written.
+ */
+export function lastEventAt(activity: SessionActivity | undefined, live: number | undefined): number | undefined {
+  const times = [activity?.eventAt, live].filter((at) => at !== undefined);
+  return times.length ? Math.max(...times) : undefined;
+}
+
 function siteHost(artifact: string): string | undefined {
   const authority = /^https?:\/\/([^/?#]+)/iu.exec(artifact)?.[1];
   if (!authority || authority.includes("@") || /\s/u.test(artifact)) return undefined;
@@ -61,6 +84,35 @@ function fileTail(artifact: string): string | undefined {
 
 export const isCompacting = (activity: SessionActivity | undefined): boolean => activity?.compaction?.phase === "running";
 
+/** The helpers a session waits for, oldest first, each with what it does when known. */
+export interface HelperWait { helpers: { name: string; doing?: string }[] }
+
+/**
+ * Whether a session waits for its helpers: its own turn ended while a direct one works. While its turn runs, its call
+ * in flight (such as `subagent wait`) says so itself. Its own request, a fault, a compaction, silence or an archived row
+ * say something else. A state only: it never moves a row or asks for anything.
+ */
+export function waitingForHelpers(session: RuntimeSession, family: readonly RuntimeSession[]): HelperWait | undefined {
+  if (session.status !== "waiting" && session.status !== "idle") return undefined;
+  if (session.ended || session.bucket === "archived" || isCompacting(session.activity) || session.statusEvidence?.reason === "heartbeat-stale" || visibleAttention(session)) return undefined;
+  const helpers = family.filter((child) => child.kind === "subagent" && child.parentId === session.id && !child.ended && (child.status === "running" || child.status === "starting"))
+    .sort((a, b) => a.createdAt - b.createdAt || (a.id < b.id ? -1 : 1))
+    .map((child) => { const doing = helperDoing(child); return { name: child.agentName ?? child.title, ...(doing ? { doing } : {}) }; });
+  return helpers.length ? { helpers } : undefined;
+}
+function helperDoing(child: RuntimeSession): string | undefined {
+  if (isCompacting(child.activity)) return "Compacting\u2026";
+  const call = child.activity?.current;
+  const { tool, text } = call ? callWords(call) : { tool: undefined, text: undefined };
+  return (child.workflow?.lens ?? child.lens)?.doing || [tool !== "bash" && tool, text].filter(Boolean).join(" ") || child.taskPreview?.trim() || undefined;
+}
+/** Whom it waits for: the one helper by name, or how many. */
+export const waitedFor = ({ helpers }: HelperWait): string => helpers.length === 1 ? helpers[0]!.name : `${helpers.length} subagents`;
+/** The state as a word, where a surface else says Working, Waiting or Idle. */
+export const waitingWord = ({ helpers }: HelperWait): string => `Waiting for ${helpers.length === 1 ? "subagent" : "subagents"}`;
+/** A declared orchestration's run. Its ticket line names its runners, so a wait for them never replaces it. */
+export const declaredRun = (session: RuntimeSession) => !session.workflow && session.orchestration?.ticketIds.length ? session.lens?.run : undefined;
+
 /** The facts a list row may lead with, as each front end reads them from its own session shape. */
 export interface RowLeadFacts {
   /** The visible request, if any. */
@@ -73,6 +125,8 @@ export interface RowLeadFacts {
   live: boolean;
   /** `activity.compaction` running takes the line of a live row: no tool runs meanwhile. */
   activity?: SessionActivity;
+  /** The helpers it waits for (`waitingForHelpers()`), except for a declared run, whose line names them. */
+  waiting?: HelperWait;
   /** The row can draw a stepper: the nodes of the session's current workflow step. */
   stepper?: boolean;
   /** The producer lens's DOING. */
@@ -91,15 +145,17 @@ export type RowLead =
   | { kind: "error"; text: string }
   | { kind: "stale"; age: string }
   | { kind: "compacting" }
+  | { kind: "waiting"; wait: HelperWait }
   | { kind: "stepper" }
   | { kind: "doing"; text: string }
-  | { kind: "now"; action: SessionAction }
+  /** `live`: the call runs now; else it is the last finished one, shown between two calls. */
+  | { kind: "now"; action: SessionAction; live: boolean }
   | { kind: "sub"; child: { agentName: string; taskPreview?: string } }
   | { kind: "said"; attention: SessionAttention }
   | { kind: "task"; text: string };
 
 /**
- * The one precedence for a list row's status: the request, the fault, a Pi that stopped reporting, a running compaction, the stepper, the lens DOING,
+ * The one precedence for a list row's status: the request, the fault, a Pi that stopped reporting, a running compaction, a wait for helpers, the stepper, the lens DOING,
  * the live (or last) tool call, the running subagent, a handoff already read, then the task.
  */
 export function rowLead(facts: RowLeadFacts): RowLead | undefined {
@@ -108,9 +164,10 @@ export function rowLead(facts: RowLeadFacts): RowLead | undefined {
   if (facts.error) return { kind: "error", text: facts.error };
   if (facts.stale) return { kind: "stale", age: facts.stale };
   if (facts.live && isCompacting(facts.activity)) return { kind: "compacting" };
+  if (facts.waiting) return { kind: "waiting", wait: facts.waiting };
   if (facts.stepper) return { kind: "stepper" };
   if (facts.doing) return { kind: "doing", text: facts.doing };
-  if (action) return { kind: "now", action };
+  if (action) return { kind: "now", action, live: Boolean(facts.activity?.current) };
   if (facts.child) return { kind: "sub", child: facts.child };
   if (facts.said) return { kind: "said", attention: facts.said };
   if (facts.task) return { kind: "task", text: facts.task };

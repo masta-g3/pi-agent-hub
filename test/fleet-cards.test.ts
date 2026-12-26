@@ -109,7 +109,7 @@ test("the default workspace leads with a handoff outcome and keeps session ident
   const rendered = render([handoff], { width: 126, height: 40 });
   assert.match(cardTitle(rendered), /Post writers updated to GPT-6\.3 Astra/);
   assert.doesNotMatch(cardTitle(rendered), /Workflow Models/);
-  assert.match(rendered.pane!.join("\n"), /Workflow Models.*llmpedia_social/);
+  assert.match(rendered.pane!.join("\n"), /llmpedia_social · Workflow Models/);
   const card = cardLines(rendered, handoff.id).join("\n");
   assert.match(card, /Updated Social Agent and Paper Post defaults/);
   assert.equal((card.match(/Post writers updated to GPT-6\.3 Astra/g) ?? []).length, 0, card);
@@ -234,7 +234,7 @@ test("wide selected cards show repo beside group, then task, WHERE, the stepper,
   const rendered = render([rich]);
   const card = cardLines(rendered, "rich");
   assert.equal(card.length, 8, card.join("\n"));
-  assert.match(cardTitle(rendered), /Dashboard UI polish ⎇ {2}cards/);
+  assert.match(cardTitle(rendered), /cards · Dashboard UI polish ⎇/);
   assert.match(card[0]!, /hub-repo ⎇ feat\/taller-cards/);
   assert.match(card[1]!, /Taller fleet cards/);
   assert.match(card[2]!, /WHERE {4}PL✓ EX◉ RV· {2}▰{3}▱{5} 3\/8$/);
@@ -242,10 +242,10 @@ test("wide selected cards show repo beside group, then task, WHERE, the stepper,
   assert.match(card[4]!, /DOING {4}writing plan$/);
   assert.match(card[5]!, /PLAN {5}Tests/);
   assert.match(card[6]!, /◉ Write the card tests/);
-  assert.match(card[7]!, /NOW {6}Thinking…/);
+  assert.match(card[7]!, /NOW {6}waiting for the model/);
   // The roster keeps only the title row and one status line; the readout lives in the card.
   // The task stays in the card; the stepper line under the title names the step, so the title row does not.
-  assert.match(titleLine(rendered, "rich"), /Dashboard UI polish ⎇ {3}cards *$/);
+  assert.match(titleLine(rendered, "rich"), /cards · Dashboard UI polish ⎇ *$/);
   assert.match(cardLines(render([session("selected"), rich]), "rich")[0]!, /EXECUTE {2}✓ ◉ 2 pass 2 ·· *$/);
   assert.ok(!rendered.roster.some((line) => line.includes("STEP")), rendered.roster.join("\n"));
 });
@@ -260,7 +260,7 @@ test("stopped cards keep their lens but no live activity", () => {
 test("repo grouping shows only the branch and omits the line without one", () => {
   // With no repo name beside it, the branch follows the group on the card's title line.
   const groupedRender = render([rich], { fleetGrouping: "repo" });
-  assert.match(cardTitle(groupedRender), /cards · feat\/taller-cards/);
+  assert.match(cardTitle(groupedRender), /cards · Dashboard UI polish ⎇ · feat\/taller-cards/);
   assert.ok(!cardLines(groupedRender, "rich").some((line) => line.includes("feat/taller-cards") || line.includes("hub-repo")));
   const branchless = cardLines(render([{ ...rich, worktreeBranch: undefined }], { fleetGrouping: "repo" }), "rich");
   assert.ok(!branchless.some((line) => line.includes("⎇") || line.includes("◈ hub-repo")), branchless.join("\n"));
@@ -296,7 +296,7 @@ test("below 100 columns the docked card leads with the stepper and DOING, and ke
   // The compact dock keeps no blank group rows.
   assert.match(card[4]!, /PLAN {5}Tests/);
   assert.match(card[5]!, /◉ Write the card tests/);
-  assert.match(card[6]!, /NOW {6}Thinking…/);
+  assert.match(card[6]!, /NOW {6}waiting for the model/);
   assert.match(card[7]!, /WHERE {4}PL✓ EX◉ RV· {2}▰{3}▱{5} 3\/8$/);
 });
 
@@ -348,14 +348,14 @@ test("beside the card and in pins one blank row separates modules while rows all
   assert.ok(tight.roster.some((line) => line.includes("EXECUTE")), tight.roster.join("\n"));
 });
 
-test("neighbor modules keep the group beside the title and their status under it", () => {
+test("neighbor modules start with the project and their status under it", () => {
   const seen = new Set<number>();
   for (let height = 8; height <= 30; height += 1) {
     const rendered = render([session("selected"), { ...rich, group: "cards" }], { height });
     const title = titleLine(rendered, "rich");
     if (!title) continue;
     // The task stays in the selected session's card; a title row never names it. The stepper line names the step.
-    assert.match(title, /Dashboard UI polish ⎇ {3}cards *$/, `height ${height}`);
+    assert.match(title, /cards · Dashboard UI polish ⎇ *$/, `height ${height}`);
     assert.doesNotMatch(title, /Taller fleet cards/, `height ${height}`);
     const card = cardLines(rendered, "rich");
     assert.ok(card.length <= 2, `height ${height}:\n${card.join("\n")}`);
@@ -405,15 +405,15 @@ test("producer-owned worktrees show their branch until cleaned", () => {
   assert.ok(!cleaned.some((line) => line.includes("costs-002")), cleaned.join("\n"));
 });
 
-test("muted group and repo names avoid repeating the same identity", () => {
+test("the bold project and the muted repo name avoid repeating the same identity", () => {
   const same = cardLines(render([session("same", { group: "Hub Repo" })]), "same");
   assert.ok(!same.some((line) => /hub-repo/i.test(line)), same.join("\n"));
   const branchedRender = render([session("same", { group: "hub-repo", worktreeBranch: "feat/x" })]);
-  assert.match(cardTitle(branchedRender), /hub-repo · feat\/x/);
+  assert.match(cardTitle(branchedRender), /hub-repo · Session same ⎇ · feat\/x/);
   assert.ok(!cardLines(branchedRender, "same").some((line) => /hub-repo|feat\/x/.test(line)));
   const raw = renderSessions(buildRenderModel({ sessions: [session("same")], selectedId: "same", width: 160, height: 60, now: NOW, guidanceHidden: true }), darkTheme).lines;
-  const groupLine = raw.find((line) => / {2}cards/.test(stripAnsi(line)))!;
-  assert.ok(groupLine.includes(styleToken(darkTheme, "muted", "cards")), "muted group");
+  const groupLine = raw.find((line) => / cards · /.test(stripAnsi(line)))!;
+  assert.ok(groupLine.includes("\u001b[1mcards\u001b[22m"), "bold project");
   assert.ok(!groupLine.includes(`\u001b[1m${styleToken(darkTheme, "muted", "cards")}`));
   // The side pane's metadata line sits right of the roster's `│`.
   const differing = raw.find((line) => /│ +hub-repo$/.test(stripAnsi(line).trimEnd()))!.split(styleToken(darkTheme, "dim", "│"))[1]!;
@@ -428,10 +428,10 @@ test("narrow and pinned views carry a differing repo name on the metadata line",
     const rendered = render([differing, same], { height: 40, ...input });
     const diffCard = cardLines(rendered, "diff");
     // Pin rows name the group beside the title; the pin strip names the repo of the selected session.
-    if (input.pinSlots) assert.match(titleLine(rendered, "diff"), /Session diff +mobile/, JSON.stringify(input));
+    if (input.pinSlots) assert.match(titleLine(rendered, "diff"), /mobile · Session diff/, JSON.stringify(input));
     else {
       // The metadata line, then, with nothing else to show, the fleet card's one-line quiet note.
-      assert.deepEqual(diffCard.slice(1).map(line => line.replace(/^▌\s*/u, "").trim()), ["NOW      Thinking…"], JSON.stringify(input) + "\n" + diffCard.join("\n"));
+      assert.deepEqual(diffCard.slice(1).map(line => line.replace(/^▌\s*/u, "").trim()), ["NOW      waiting for the model"], JSON.stringify(input) + "\n" + diffCard.join("\n"));
       const title = rendered.roster[rendered.layout.rowTargets.findIndex(target => target?.kind === "session" && target.id === "diff")]!;
       assert.match(title, /mobile/);
       assert.doesNotMatch(title, /\[mobile\]/);
@@ -455,7 +455,7 @@ test("unselected requests use outcome, identity and one cue, then collapse to id
     const rendered = render([session("selected"), asking], { width, height: 40 });
     assert.match(titleLine(rendered, "asking"), /Review complete/);
     const card = cardLines(rendered, "asking");
-    assert.match(card[0]!, /Session asking · cards/);
+    assert.match(card[0]!, /cards · Session asking/);
     assert.match(card[1]!, /→ Run reflect next/);
     assert.doesNotMatch([titleLine(rendered, "asking"), ...card].join("\n"), /keycap spacing/);
   }
@@ -493,20 +493,20 @@ test("quiet modules show where a paused agent stopped", () => {
   const rendered = render([session("selected", { status: "idle" }), quiet], { width: 160 });
   const card = cardLines(rendered, "quiet");
   assert.deepEqual(card, []);
-  assert.match(titleLine(rendered, "quiet"), /cards +now$/);
+  assert.match(titleLine(rendered, "quiet"), /cards · Session quiet +now$/);
   // Selected, the card carries the WHERE line and the step's nodes.
   const selected = cardLines(render([quiet, session("other", { status: "idle" })], { width: 160 }), "quiet");
   assert.ok(selected.some((line) => /WHERE {4}PL✓ EX◉ RV· {2}▰{3}▱{5} 3\/8$/.test(line)), selected.join("\n"));
   assert.ok(selected.some((line) => /EXECUTE {2}✓ 1 {2}◉ 2 pass 2 {2}· 3 {2}· 4$/.test(line)), selected.join("\n"));
 });
 
-test("an idle parent with running subagents names what they are doing", () => {
+test("an idle parent with running subagents says it waits for them", () => {
   const parent = session("parent", { status: "idle", title: "Tile review" });
   const child = (id: string, agentName: string, taskPreview: string, status: RuntimeSession["status"] = "running") =>
     session(id, { kind: "subagent", parentId: "parent", agentName, taskPreview, status });
   const rendered = render([session("selected"), parent, child("c1", "code-critic", "Review the pixel map diff"), child("c2", "scout", "Find tile loaders"), child("c3", "worker", "Done earlier", "stopped")]);
   assert.match(titleLine(rendered, "parent"), /Tile review ↳2/);
-  assert.deepEqual(cardLines(rendered, "parent").map((line) => line.trim()), ["SUB      code-critic Review the pixel map diff"]);
+  assert.deepEqual(cardLines(rendered, "parent").map((line) => line.trim()), ["WAITING  2 subagents"]);
   // The card names the count of other running subagents too.
   const selected = cardLines(render([parent, child("c1", "code-critic", "Review the pixel map diff"), child("c2", "scout", "Find tile loaders")]), "parent");
   assert.ok(selected.some((line) => line.trim() === "SUB      code-critic · Review the pixel map diff · +1 more"), selected.join("\n"));
@@ -529,8 +529,8 @@ test("unselected modules keep dim for decoration off the plate", () => {
   // Only the roster's part of each row: the side pane right of `│` belongs to the selected card.
   const rows = layout.lines.filter((_line, index) => targetId(layout.rowTargets[index]) === "busy")
     .map((row) => row.split(styleToken(theme, "dim", "│"))[0]!);
-  // Group names read in muted and pending nodes in dim; unselected modules sit on no surface.
-  assert.ok(rows.some((row) => row.includes(styleToken(theme, "muted", "cards"))), rows.join("\n"));
+  // The separator after the project reads in muted and pending nodes in dim; unselected modules sit on no surface.
+  assert.ok(rows.some((row) => row.includes(styleToken(theme, "muted", " · "))), rows.join("\n"));
   assert.ok(rows.some((row) => row.includes(styleToken(theme, "dim", " ··"))), rows.join("\n"));
   assert.ok(rows.every((row) => !row.includes("\u001b[48;")));
 });

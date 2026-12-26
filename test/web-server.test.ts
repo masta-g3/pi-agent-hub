@@ -29,6 +29,7 @@ const STATE: SessionInteractionState = {
 };
 
 interface Harness {
+  held?: string;
   base: string;
   origin: string;
   calls: string[];
@@ -85,6 +86,7 @@ async function withServer(fn: (h: Harness) => Promise<void>, sessions: RuntimeSe
     async sendMessage(target, text, delivery) {
       h.calls.push(`send:${target.instanceId}:${delivery}:${text}`);
       if (h.fail) throw h.fail;
+      return { accepted: true, ...(h.held ? { message: h.held } : {}) };
     },
     async acknowledge(id, requestId, dismiss, expected) { h.calls.push(`ack:${id}:${requestId}:${dismiss}:${expected.piSessionId}`); return h.change; },
     async touch(id) { h.calls.push(`touch:${id}`); },
@@ -92,6 +94,8 @@ async function withServer(fn: (h: Harness) => Promise<void>, sessions: RuntimeSe
     get shortcuts() { return h.shortcuts ?? [{ key: "c", send: "/skill:commit", label: "Commit" }]; },
     async runShortcut(target, key, send) { h.calls.push(`shortcut:${target.instanceId}:${key}:${send}`); if (h.fail) throw h.fail; },
     async stop(target) { h.calls.push(`stop:${target.instanceId}`); if (h.fail) throw h.fail; return { accepted: true, ...(h.returned ? { returned: h.returned } : {}) }; },
+    async readQueued() { if (h.fail) throw h.fail; return "whole"; },
+    async changeQueued(target, _message, change) { h.calls.push(`queued:${target.instanceId}:${change.change}`); if (h.fail) throw h.fail; return { accepted: true, ...(change.change === "delete" ? { text: "whole" } : {}) }; },
     async takeBack(target, token, claim) { h.calls.push(`take-back:${target.instanceId}:${token}:${claim}`); if (h.fail) throw h.fail; return { accepted: true, text: "later" }; },
     async loadModels(target) {
       h.calls.push(`models:${target.instanceId}`);
@@ -614,6 +618,34 @@ test("next sends exactly the displayed skill and rejects a stale one", async () 
     assert.deepEqual(await sent.json(), { status: "accepted" });
     assert.deepEqual(h.calls, ["send:inst-1:send:/skill:review", "touch:ask"]);
   }, [asking({ workflow: WORKFLOW })]);
+});
+
+test("a waiting message is read and changed only through the bridge the page displayed, and a late change says why", async () => {
+  await withServer(async (h) => {
+    const id = randomUUID();
+    const query = (more: object = {}) => `${h.base}/api/sessions/ask/queued?${new URLSearchParams({ ...TARGET, message: id, ...more })}`;
+    assert.deepEqual(await (await fetch(query())).json(), { text: "whole" });
+    assert.equal((await fetch(query({ instanceId: "old" }))).status, 409);
+    assert.equal((await fetch(query({ message: "x" }))).status, 400);
+    h.calls.length = 0;
+    const post = (change: object) => h.post("/api/sessions/ask/queued", { ...TARGET, message: id, ...change });
+    for (const bad of [{ change: "edit", text: " " }, { change: "move", delivery: "send" }, { change: "drop" }, { change: "delete", instanceId: "old" }]) assert.ok((await post(bad)).status >= 400);
+    assert.equal(h.calls.length, 0);
+    assert.deepEqual(await (await post({ change: "delete" })).json(), { status: "accepted", text: "whole" });
+    // Longer than an ordinary body, as its message was.
+    assert.deepEqual(await (await post({ change: "edit", text: "é".repeat(50_000) })).json(), { status: "accepted" });
+    assert.equal(h.calls.filter((call) => call.startsWith("queued:")).length, 2);
+    h.fail = new Error("Already sent to the agent");
+    const late = await post({ change: "move", delivery: "steer" });
+    assert.deepEqual([late.status, await late.json()], [409, { status: "rejected", error: "Already sent to the agent", gone: true }]);
+    const read = await fetch(query());
+    assert.deepEqual([read.status, await read.json()], [409, { error: "Already sent to the agent", gone: true }]);
+    h.fail = new Error("Session interaction unavailable");
+    assert.equal((await fetch(query())).status, 503, "no claim about the message");
+    h.fail = undefined;
+    h.held = id;
+    assert.deepEqual(await (await h.post("/api/sessions/ask/reply", { ...TARGET, text: "later", delivery: "followUp" })).json(), { status: "accepted", message: id });
+  });
 });
 
 test("stop reaches only the conversation the page displayed", async () => {

@@ -8,7 +8,7 @@ import { buildPiArgs } from "../core/pi-process.js";
 import { extensionPath } from "../core/extension-path.js";
 import { errorMessage, isErrno, processIsAlive, syncDirSync } from "../core/atomic-json.js";
 import { effectiveSessionCwd, ensureMultiRepoWorkspace, removeMultiRepoWorkspace } from "../core/multi-repo.js";
-import { heartbeatPath, registryPath, sessionsStateDir } from "../core/paths.js";
+import { heartbeatPath, helperCompactionPath, registryPath, sessionsStateDir } from "../core/paths.js";
 import { readHeartbeat } from "../core/heartbeat.js";
 import { assertWorktreesClean, assertWorktreesReady, createOwnedWorktrees, finishOwnedWorktrees, isWorktreeSession, PartialWorktreeFailure, remainingWorktreeSession, removeOwnedWorktrees, sessionWorktrees, type WorktreeOperationEvidence } from "../core/worktree.js";
 import { renderWorktreeGuidance } from "../core/worktree-context.js";
@@ -673,7 +673,7 @@ export async function removeSessions(sessions: ManagedSession[], path: string, e
 
 /** A session's heartbeat and pending name command; an absent file is fine. */
 export async function removeSessionFiles(id: string, env: NodeJS.ProcessEnv = process.env): Promise<void> {
-  for (const file of [heartbeatPath(id, env), nameCommandPath(id, env)]) {
+  for (const file of [heartbeatPath(id, env), helperCompactionPath(id, env), nameCommandPath(id, env)]) {
     await unlink(file).catch((error: unknown) => {
       if (!isErrno(error, "ENOENT")) throw error;
     });

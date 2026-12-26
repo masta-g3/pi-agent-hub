@@ -152,9 +152,9 @@ test("the shared panel retains its exact receipt workspace on a narrow board aft
   assert.match(stripAnsi(view.render(60).join("\n")), /Accepted · Answer sent/);
 });
 
-test("short focused panels drop a status message before hiding all editor content", () => {
+test("short focused panels keep the editor beside a status message, and drop the message first", () => {
   const controller = new SessionsController({ version: 1, sessions: [session] });
-  const view = new SessionsView(controller, () => {}, { terminalRows: () => 5, interactionTarget });
+  const view = new SessionsView(controller, () => {}, { terminalRows: () => 4, interactionTarget });
   view.setMessage("Bookkeeping warning");
   view.setCardPanel(interactionTarget(session)!, { body: ["Editable content"], keyLine: "Enter Send   Esc Keep draft", offset: 0 }, () => {});
   const rendered = stripAnsi(view.render(30).join("\n"));

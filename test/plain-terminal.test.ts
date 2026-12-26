@@ -52,7 +52,7 @@ for (const width of [80,160]) {
   const reader = new ConversationReader();
   reader.accept({branchId:'branch',revision:'1',items:[{id:'m1',role:'assistant',text:'# Hello\\n\\nA message.'}]});
   frames.push(...renderConversationPane({width,height:12,title:'CONVERSATION',transcript:reader.render(width,6,darkTheme),
-    transcriptHeight:6,status:'Fleet focused',workingAt:1000,actions:[{id:'open',label:'Open in Pi'}],focusedAction:'open'},darkTheme).lines);
+    transcriptHeight:6,status:'Fleet focused',actions:[{id:'open',label:'Open in Pi'}],focusedAction:'open'},darkTheme).lines);
   const question = createQuestionDialog({managedId:'s0',piSessionId:'pi-s0',instanceId:'i'},'Choose',
     {toolCallId:'call',params:{questions:[{header:'Choice',question:'Which option?',multiSelect:true,options:[{label:'First',description:'A choice'}]}]}});
   question.selected.add(0);
@@ -203,7 +203,7 @@ test("Nerd Font mode keeps one-cell icons, exact widths and the default geometry
     assert.ok(rows.every(line => !line.includes(nerd.requestReady + ' RDY')), rows.join('\\n'));
     assert.ok(rows.some(line => line.includes(nerdIcons.fields.WHERE + ' WHERE')), rows.join('\\n'));
     assert.ok(rows[0].includes(nerdIcons.brand + ' pi hub') && rows[0].includes(nerdIcons.capLeft + 'FLEET' + nerdIcons.capRight), rows[0]);
-    assert.ok(rows.some(line => line.includes(nerdIcons.group + ' work')));
+    assert.ok(rows.some(line => line.includes(' work · ')));
     assert.ok(rows.at(-1).includes(nerdIcons.capLeft + '?' + nerdIcons.capRight + 'Help'), rows.at(-1));
     const board = renderSessions(buildRenderModel({sessions,selectedId:'s0',width:120,height:40,grouping:'stage',now:1000}),darkTheme).lines.map(stripAnsi);
     // Tier icons stay on headings: no row state reuses one, so the board shows none of them.

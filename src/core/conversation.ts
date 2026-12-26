@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { isObject } from "./atomic-json.js";
 import { actionDetail, actionTool, CONVERSATION_TOOLS } from "./tool-action.js";
+import { conversationText, cutText } from "./terminal-text.js";
 import { helperTask, promptHeadline } from "./prompt.js";
 import { displayOption } from "./question-text.js";
 import { IMAGE_COUNT_MAX, IMAGE_MIME_TYPES, IMAGE_PIXELS_MAX, IMAGE_TOTAL_BYTES_MAX, imageDimensions, type ImageMimeType } from "./image-header.js";
@@ -29,6 +30,8 @@ export interface ConversationItem {
    * text. Absent from extensions that predate them.
    */
   tools?: ToolLine[];
+  /** When the last of these calls ended, once none still runs. Absent from extensions that predate it. */
+  until?: number;
   /** Tool calls only counted: those without a name, and from an older extension those past `TOOL_LINES_MAX`. */
   moreTools?: number;
   /** Only on an answer: its whole questionnaire, so one block shows both. Absent from extensions that predate it. */
@@ -136,21 +139,10 @@ export const ITEM_BYTES = 64 * 1024;
 const PAGE_BYTES = 240 * 1024;
 const SHORTENED = "\n\nContent shortened — Open in Pi";
 
+export { conversationText, cutText };
+
 type RecordValue = Record<string, unknown>;
 type Question = { question: string; options: { label: string; description: string }[]; multiSelect?: boolean };
-
-/** Keep Markdown whitespace, but never transport terminal commands from message text. */
-export function conversationText(value: string): string {
-  return value
-    .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/gu, "")
-    .replace(/\x1bP[^\x1b]*(?:\x1b\\)/gu, "")
-    .replace(/\x1b\[[0-?]*[ -/]*[@-~]/gu, "")
-    // `tput sgr0` and others also choose a character set: ESC, one sign, one letter.
-    .replace(/\x1b[ -/]+[0-~]/gu, "")
-    .replace(/\x1b[0-~]/gu, "")
-    .replace(/\r\n?/gu, "\n")
-    .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/gu, "");
-}
 
 /** Originals and edits must survive the conversation projection without any changes. */
 export function validForkText(text: unknown): text is string {
@@ -321,11 +313,6 @@ export function lastAssistantText(branch: readonly unknown[], maxChars: number):
     if (!body) continue;
     return cutText(body, maxChars);
   }
-}
-/** The start of a text for the state read, with an ellipsis for the rest. */
-export function cutText(text: string, maxChars: number): string {
-  const chars = [...text];
-  return chars.length <= maxChars ? text : `${chars.slice(0, maxChars).join("")}…`;
 }
 
 /**
@@ -505,7 +492,7 @@ export function readConversation(
   const pending = new Map<string, Question[]>();
   const push = (value: ConversationItem | undefined) => { if (value) items.push(value); };
   /** Calls without a result yet, by Pi's call id; `at` only for the one call of its message. */
-  const waiting = new Map<unknown, { line: ToolLine; at?: number }>();
+  const waiting = new Map<unknown, { line: ToolLine; item: ConversationItem; at?: number }>();
   /** Tool calls attach to the agent's note they follow; a run with no note before it gets one empty note of its own. */
   const pushTools = (entryId: string, id: string, calls: readonly WorkCall[], at: number | undefined, alone: boolean) => {
     for (const { block, index } of calls) {
@@ -520,7 +507,8 @@ export function readConversation(
       const call = `${entryId}:${index}`;
       const line: ToolLine = { tool, ...(detail ? { detail } : {}), ...(validToolCall(call) ? { call } : {}), pending: true };
       (target.tools ??= []).push(line);
-      waiting.set(block.id, { line, ...(alone && at !== undefined ? { at } : {}) });
+      delete target.until;
+      waiting.set(block.id, { line, item: target, ...(alone && at !== undefined ? { at } : {}) });
     }
   };
   /**
@@ -531,8 +519,9 @@ export function readConversation(
     const known = waiting.get(result.toolCallId);
     if (!known) return;
     waiting.delete(result.toolCallId);
-    const { line } = known;
+    const { line, item: owner } = known;
     delete line.pending;
+    if (at !== undefined && !owner.tools!.some((tool) => tool.pending)) owner.until = at;
     if (result.isError === true) line.failed = true;
     const ms = options.toolMs?.(result.toolCallId as string) ?? (at !== undefined && known.at !== undefined ? at - known.at : undefined);
     if (ms !== undefined && ms >= 0) line.ms = ms;

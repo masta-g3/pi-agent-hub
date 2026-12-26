@@ -128,7 +128,7 @@ test("tool calls attach to the note they follow, in block order, named with one 
     ["u1", "go", undefined, undefined],
     ["a1", "Running the tests.", true, [{ tool: "bash", detail: "npm test", call: "a1:1" }, { tool: "read", detail: "src/a.ts", call: "a1:2", pending: true }]],
     // A later part of the message keeps its own id; a tool run with no text before it joins the note it follows.
-    ["a1:t1", "Then building.", true, [{ tool: "agent", detail: "scout look", call: "a1:4", pending: true }, { tool: "edit", detail: "/elsewhere/b.ts", call: "a2:0", pending: true }]],
+    ["a1:t1", "Then building.", true, [{ tool: "subagent", detail: "scout look", call: "a1:4", pending: true }, { tool: "edit", detail: "/elsewhere/b.ts", call: "a2:0", pending: true }]],
     ["a3", "Done.", undefined, undefined],
   ]);
   const json = JSON.stringify(page);
@@ -254,6 +254,20 @@ test("waiting messages: the page's own replies stand for theirs, and one that we
   assert.deepEqual(statuses([reply("a", "steer")], none, none, none), ["accepted"], "never waited: it may have started a run");
   assert.deepEqual(statuses([reply("a")], { messages: [m("a")] }, { messages: [], more: 1 }, { messages: [], more: 1 }), ["accepted"]);
   assert.deepEqual(statuses([reply("a")], undefined, undefined), ["accepted"], "an older bridge");
+});
+
+test("a reply Hub holds is known by its id: a change on another page replaces this page's copy", async () => {
+  const { waitingTurns, settleWaiting } = await import(new URL("../../web/chat.js", import.meta.url).href) as any;
+  const label = (value: string) => value.trim();
+  const reply = { localId: 1, text: "a", delivery: "followUp", status: "accepted", message: "m1" };
+  const at = (text: string, delivery = "followUp") => ({ messages: [{ id: "m1", text, delivery }] });
+  assert.deepEqual([settleWaiting([reply], at("a"), label).length, waitingTurns(at("a").messages, [reply], [], label)], [1, []]);
+  for (const changed of [at("b"), at("a", "steer")]) {
+    const left = settleWaiting([reply], changed, label);
+    assert.deepEqual([left, waitingTurns(changed.messages, left, [], label)], [[], changed.messages]);
+  }
+  // The same words under another id are another message.
+  assert.equal(waitingTurns([{ id: "m2", text: "a", delivery: "followUp" }, ...at("a").messages], [reply], [], label).length, 1);
 });
 
 test("a picture's record keeps its reply when Pi noted a resize under the caption", () => {

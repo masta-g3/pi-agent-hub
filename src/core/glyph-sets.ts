@@ -74,13 +74,13 @@ export const nerdIcons = {
   /** Request and error labels get a blank slot: the row's state icon already shows them. */
   fields: {
     ASK: " ", RDY: " ", BLK: " ", ERR: " ", READY: " ", BLOCKED: " ", ERROR: " ", GOAL: "\u{F4DE}", TASK: "\u{F4A0}",
-    DOING: "\u{F427}", DONE: "\u{F42E}", NEXT: "\u{F432}", WHERE: "\u{F450}", NOW: "\u{F0E7}", LOG: "\u{F464}",
-    SUB: "\u{EBBA}", SAID: "\u{F41F}",
+    DOING: "\u{F427}", DONE: "\u{F42E}", QUEUED: "\u{F432}", WHERE: "\u{F450}", NOW: "\u{F0E7}", LOG: "\u{F464}",
+    SUB: "\u{EBBA}", WAITING: "\u{EBBA}", SAID: "\u{F41F}",
   } as Record<string, string>,
   fieldDefault: "\u{F45E}",
   tools: {
     bash: "\u{F489}", read: "\u{F441}", edit: "\u{F448}", write: "\u{EA7F}", search: "\u{F422}", grep: "\u{F422}",
-    find: "\u{F422}", ls: "\u{F413}", fetch: "\u{F484}", agent: "\u{F477}",
+    find: "\u{F422}", ls: "\u{F413}", fetch: "\u{F484}", subagent: "\u{F477}",
   } as Record<string, string>,
   toolDefault: "\u{F425}",
   /** Left, middle and right cells of a capped meter. */
@@ -93,5 +93,5 @@ export const nerdIcons = {
  */
 export const webIcons = {
   search: "\u{F422}", plus: "\u{F44D}", bell: "\u{F49A}", panel: "\u{F4B4}", back: "\u{F47D}", close: "\u{F467}",
-  down: "\u{F47C}", up: "\u{F47B}", right: "\u{F460}",
+  down: "\u{F47C}", up: "\u{F47B}", right: "\u{F460}", more: "\u{22EF}",
 } as const;

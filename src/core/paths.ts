@@ -30,6 +30,11 @@ export function heartbeatPath(sessionId: string, env: NodeJS.ProcessEnv = proces
   return join(heartbeatDir(env), `${sessionId}.json`);
 }
 
+/** A helper's running compaction, beside its heartbeat, which its producer owns; the orphan sweep covers both. */
+export function helperCompactionPath(sessionId: string, env: NodeJS.ProcessEnv = process.env): string {
+  return join(heartbeatDir(env), `${sessionId}.compaction.json`);
+}
+
 export function sessionMetadataDir(env: NodeJS.ProcessEnv = process.env): string {
   return join(sessionsStateDir(env), "session-metadata");
 }

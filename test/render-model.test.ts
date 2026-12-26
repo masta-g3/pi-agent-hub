@@ -231,13 +231,13 @@ test("filtered repo headers retain full-fleet request scope without child promot
   assert.equal(modelRows(model)[0]?.cockpitTier, "quiet");
 });
 
-test("card group labels keep complete Unicode beside the title without brackets", () => {
+test("card group labels keep complete Unicode before the title without brackets", () => {
   const parent = { ...session("one", "😀 Project with a long label", "running", "Task"), cwd: "/repos/actual" };
   for (const width of [40, 44, 52]) {
     const layout = renderSessions(buildRenderModel({ sessions: [parent], width, fleetGrouping: "repo", selectedRepo: "/repos/actual" }));
     const titleIndex = layout.rowTargets.findIndex((target) => target?.kind === "session");
     const title = stripAnsi(layout.lines[titleIndex]!);
-    assert.match(title, /● Task {3}😀 /);
+    assert.match(title, /● 😀 Project with a long lab.* · Task/);
     assert.doesNotMatch(title, /[[\]]/);
     assert.ok(layout.lines.every((line) => visibleWidth(line) <= width));
   }
@@ -262,14 +262,14 @@ test("parent cards show the chosen group once and keep actual repo identity sepa
         } else if (grouping === "stage") {
           assert.match(card, /\[My pr…\] Task/, `${width} ${grouping}: ${card}`);
         } else if (!pinned) {
-          // The docked fleet card names its group without brackets on the title row, once.
+          // The docked fleet card starts with its project, once.
           const dock = cardRowsOf(layout).join("\n");
-          assert.match(dock.split("\n").find((line) => line.includes("Task")) ?? "", /● Task {2}My project/, `${width} ${grouping}: ${dock}`);
+          assert.match(dock.split("\n").find((line) => line.includes("Task")) ?? "", /● My project · Task/, `${width} ${grouping}: ${dock}`);
           assert.equal(dock.match(/My project/g)?.length ?? 0, 1, dock);
           continue;
         } else {
-          // Pin rows name the group beside the title, without brackets.
-          assert.match(card, /● ▢1 Task {3}My project/, `${width} ${grouping}: ${card}`);
+          // Pin rows start with the project, without brackets.
+          assert.match(card, /● ▢1 My project · Task/, `${width} ${grouping}: ${card}`);
           assert.doesNotMatch(card, /\[My project\]/);
         }
         assert.equal(card.match(grouping === "stage" && width <= 60 ? /My pr…/g : /My project/g)?.length ?? 0,
@@ -331,15 +331,15 @@ test("group badges stay bounded and width-safe in status repo board archive and 
       const target = layout.rowTargets[index];
       return (target?.kind === "session" || target?.kind === "session-continuation") && target.id === id;
     }).map(stripAnsi).join("\n"));
-    // Board rows keep bracket badges; fleet and pin rows name the group as plain muted text.
+    // Board rows keep bracket badges; fleet and pin rows start with the project.
     const badge = input.grouping === "stage" ? /\[[^\]]+\]/ : /^(?![\s\S]*\[)[\s\S]*default/;
     assert.ok(cards.every((card) => badge.test(card)), cards.join("\n"));
   }
   const archivedRow = dockRowsOf(renderSessions(buildRenderModel({ sessions: [archived], width: 60 }))).find((line) => line.includes("Old title")) ?? "";
-  assert.match(archivedRow, /Old title {2}default/);
+  assert.match(archivedRow, /default · Old title/);
   const narrow = listRowsOf(renderSessions(buildRenderModel({ sessions: [first, second], width: 60 })));
   assert.ok(narrow.every((line) => !line.includes("[")), narrow.join("\n"));
-  assert.equal(narrow.filter((line) => /title {2,3}default/.test(line)).length, 2, narrow.join("\n"));
+  assert.equal(narrow.filter((line) => /default · \w+ title/.test(line)).length, 2, narrow.join("\n"));
 });
 
 test("dashboard projection supplies the same visible rows as rendering", () => {
@@ -440,7 +440,7 @@ test("selecting a parent or child paints the whole visible owner tree", () => {
     const striped = lines.slice(0, listRule < 0 ? lines.length : listRule).map(stripAnsi).filter((line) => line.startsWith("▌"));
     if (selectedId === "parent") {
       assert.ok(striped.length >= 1, striped.join("\n"));
-      assert.ok(striped.some((line) => /^▌ +(?:▾ )?● Parent/.test(line)), striped.join("\n"));
+      assert.ok(striped.some((line) => /^▌ +(?:▾ )?● app · Parent/.test(line)), striped.join("\n"));
     } else {
       assert.equal(striped.length, 1);
       assert.match(striped[0] ?? "", /worker/);
@@ -456,7 +456,7 @@ test("fleet owner trees use card surfaces instead of tree gutters", () => {
     const project = rosterRowsOf(renderSessions(buildRenderModel({
       sessions: [parent, child, backlog], selectedId: "child", width, expandedProjectParentIds: new Set(["parent"]),
     })));
-    assert.match(project.find((line) => line.includes("Parent")) ?? "", /^ +▾ ● Parent {3}app/);
+    assert.match(project.find((line) => line.includes("Parent")) ?? "", /^ +▾ ● app · Parent/);
     assert.ok(project.every((line) => !/^[▌ ][│└] /.test(line)), project.join("\n"));
     assert.match(project.find((line) => line.includes("worker")) ?? "", /^▌ +└─ ○ worker/);
     assert.match(project.find((line) => line.includes("Backlog")) ?? "", / ○ \[[^\]]+\] Backlog/);
@@ -493,7 +493,7 @@ test("fleet headings and rows carry no gutter tones", () => {
   const clipped = renderSessions(buildRenderModel({ sessions: [needs, active, quiet], selectedId: "active", width: 100, height: 8 })).lines.map(stripAnsi);
   assert.match(clipped.find((line) => line.includes(" FOR YOU 1 ")) ?? "", /^ ── FOR YOU 1 /);
   const denseNeeds = clipped.find((line) => line.includes("Needs")) ?? "";
-  assert.match(denseNeeds, /\? Needs/);
+  assert.match(denseNeeds, /\? app · Needs/);
   assert.doesNotMatch(denseNeeds, /[│└]   \? Needs/, "a one-line tree has no rich gutter");
 });
 
@@ -527,10 +527,10 @@ test("hidden child requests lead right-aligned parent signals and tier totals", 
     return (target?.kind === "session" || target?.kind === "session-continuation") && target.id === "parent";
   });
   // The hidden request stays beside the age. The workflow names the running child's status line.
-  assert.match(collapsedModule[0] ?? "", /Parent ↳1\s+app\s+\?1\s+8m$/, collapsedModule.join("\n"));
-  assert.match(collapsedModule[1] ?? "", /EXECUTE\s+subagent/);
+  assert.match(collapsedModule[0] ?? "", /app · Parent ↳1\s+\?1\s+8m$/, collapsedModule.join("\n"));
+  assert.match(collapsedModule[1] ?? "", /EXECUTE\s+Waiting for Worker/);
   // The card pane repeats the hidden request on its metadata line and carries the WHERE rail.
-  assert.match(cardRowsOf(collapsedLayout).join("\n"), /Parent ↳1  app\s+8m\n[^\n]*\?1\s*\n[\s\S]*WHERE {4}PL✓ EX◉ RV· RF· CM·/);
+  assert.match(cardRowsOf(collapsedLayout).join("\n"), /app · Parent ↳1\s+8m\n[^\n]*\?1\s*\n[\s\S]*WHERE {4}PL✓ EX◉ RV· RF· CM·/);
 
   const expanded = renderSessions(buildRenderModel({
     sessions: [parent, request, worker], selectedId: "parent", width: 160, now: 8 * 60_000 + 1, expandedProjectParentIds: new Set(["parent"]),
@@ -567,7 +567,7 @@ test("active workflow mode stays on the title while the status names Execute", (
     const target = rendered.rowTargets[index];
     return (target?.kind === "session" || target?.kind === "session-continuation") && target.id === "focus";
   }).join("\n");
-  assert.match(parentRow, /focus\s+agents\s+FOC$/);
+  assert.match(parentRow, /agents · focus\s+FOC$/);
   // The card names its steps, then the mode, on its WHERE line.
   assert.match(cardRowsOf(rendered).join("\n"), /WHERE {4}PL✓ EX◉ RV· RF· CM· {2}FOC/);
 
@@ -645,7 +645,7 @@ test("focused workflow markers use accent on the board and roster, text in the c
     const row = layout.lines[rowIndex] ?? "";
     assert.match(row, /\u001b\[38;2;1;2;3mFOC/, `${width}: ${row}`);
     // The card's WHERE line names the mode last, after the steps when they fit, in plain text.
-    const readout = layout.lines.find((line, index) => index !== rowIndex && stripAnsi(line).includes("FOC")) ?? "";
+    const readout = layout.lines.find((line) => stripAnsi(line).includes("WHERE"))?.replace(/^.*(?=WHERE)/u, "") ?? "";
     assert.match(stripAnsi(readout), width >= 100 ? /WHERE {4}PL✓ EX◉ RV· RF· CM· {2}FOC/ : /WHERE {4}FOC/, `${width}`);
     assert.doesNotMatch(readout, /\u001b\[38;2;(1;2;3|4;5;6)mFOC/);
     const board = renderSessions(buildRenderModel({ sessions: [focused], selectedId: "focus", width, now: 14 * 60_000, grouping: "stage" }), theme).lines.join("\n");
@@ -667,11 +667,11 @@ test("workflow rail renders positional markers in parent rows and workspace", ()
   const complete = workspaceModel({ sessions: [{ ...session("a", "default", "stopped"), workflow: completeWorkflow }], selectedId: "a", width: 160 });
 
   const activeLines = renderSessions(active).lines.map(stripAnsi);
-  assert.match(activeLines.join("\n"), /● a {2}default[\s\S]*◉/);
+  assert.match(activeLines.join("\n"), /● default · a[\s\S]*◉/);
   assert.match(activeLines.join("\n"), /Execute · step 2 of 5/);
 
   const completeLines = renderSessions(complete).lines.map(stripAnsi);
-  assert.match(completeLines.join("\n"), /- a {2}default[\s\S]*✓/);
+  assert.match(completeLines.join("\n"), /- default · a[\s\S]*✓/);
   assert.match(completeLines.join("\n"), /Execute · step 2 of 5/);
   for (const line of [...renderSessions(active).lines, ...renderSessions(complete).lines]) assert.ok(visibleWidth(line) <= 160, line);
 });
@@ -726,7 +726,7 @@ test("project rows show group lifecycle workflow and age metadata by priority", 
   const row = (title: string) => roster.find((line) => new RegExp(`\\b${title}\\b`).test(line)) ?? "";
   const rendered = layout.lines.map(stripAnsi).join("\n");
 
-  for (const title of ["running", "waiting"]) assert.match(row(title), /default +14m$/, title);
+  for (const title of ["running", "waiting"]) assert.match(row(title), new RegExp(`default · ${title} +14m$`), title);
   assert.match(row("focused"), /\bFOC  14m$/);
   assert.match(row("idle"), /14m$/);
   assert.doesNotMatch(row("idle"), /\bEX\b|FOC/);
@@ -982,11 +982,11 @@ test("board collapses descendant rows by default and reveals them through epheme
 
   const projectCollapsed = buildRenderModel({ sessions, selectedId: "parent", grouping: "project", width: 60 });
   assert.deepEqual(modelRows(projectCollapsed).map((row) => row.id), ["parent"]);
-  assert.match(renderSessions(projectCollapsed).lines.map(stripAnsi).join("\n"), /▸\s+◐ Parent task ↳1 {3}api/);
+  assert.match(renderSessions(projectCollapsed).lines.map(stripAnsi).join("\n"), /▸\s+◐ api · Parent task ↳1/);
 
   const projectExpanded = buildRenderModel({ sessions, selectedId: "parent", grouping: "project", width: 60, expandedProjectParentIds: new Set(["parent"]) });
   assert.deepEqual(modelRows(projectExpanded).map((row) => row.id), ["parent", "child", "nested"]);
-  assert.match(renderSessions(projectExpanded).lines.map(stripAnsi).join("\n"), /▾\s+◐ Parent task ↳1 {3}api/);
+  assert.match(renderSessions(projectExpanded).lines.map(stripAnsi).join("\n"), /▾\s+◐ api · Parent task ↳1/);
 
   const projectFiltered = buildRenderModel({ sessions, selectedId: "parent", grouping: "project", width: 60, filter: "nested-worker" });
   assert.deepEqual(modelRows(projectFiltered).map((row) => row.id), ["parent", "child", "nested"]);
@@ -1109,8 +1109,8 @@ test("render model records named pin and focused identity", () => {
   const text = renderSessions(model).lines.map(stripAnsi).join("\n");
   assert.match(text, /PINNED FLEET\s+2 sessions · 2 pinned/);
   assert.doesNotMatch(text, /PINNED ·/);
-  assert.match(text, /● ▣2 api +default/);
-  assert.match(text, /○ ▢1 docs +default/);
+  assert.match(text, /● ▣2 default · api/);
+  assert.match(text, /○ ▢1 default · docs/);
 });
 
 test("named pin summary reports constraint and unpinned rows gain title width", () => {
@@ -1118,7 +1118,7 @@ test("named pin summary reports constraint and unpinned rows gain title width", 
   const pinned = renderSessions(buildRenderModel({ sessions, selectedId: "api", width: 60, pinSlots: ["api"], pinCapacity: 0, pinConstrained: true })).lines.map(stripAnsi).join("\n");
   const unpinned = renderSessions(buildRenderModel({ sessions, selectedId: "docs", width: 40 })).lines.map(stripAnsi).join("\n");
   assert.match(pinned, /PINNED FLEET\s+2 sessions · 1 pinned · constrained/);
-  assert.match(pinned, /▢1 long-api/);
+  assert.match(pinned, /▢1 default · long-api/);
   assert.match(unpinned, /long-docs/);
   assert.doesNotMatch(unpinned, /[▢▣]/);
 });
@@ -1361,7 +1361,7 @@ test("grouping order and status counts", () => {
   });
   assert.deepEqual(model.sections.map((section) => section.key), ["health", "quiet"]);
   const rendered = renderSessions(model).lines.map(stripAnsi).join("\n");
-  assert.match(rendered, /HEALTH[\s\S]*× e {3}default[\s\S]*RESTING[\s\S]*◐ a {3}default[\s\S]*○ b {3}work/);
+  assert.match(rendered, /HEALTH[\s\S]*× default · e[\s\S]*RESTING[\s\S]*◐ default · a[\s\S]*○ work · b/);
   assert.doesNotMatch(rendered, /1 waiting · 1 error/);
 });
 
@@ -1382,7 +1382,7 @@ test("rows sort across groups without inferring attention from waiting", () => {
 
   const rendered = renderSessions(buildRenderModel({ sessions, width: 40 })).lines.map(stripAnsi).join("\\n");
   assert.match(rendered, /RESTING/);
-  assert.match(rendered, /default-waiting {3}default/);
+  assert.match(rendered, /default · default-waiting/);
   assert.doesNotMatch(rendered, /default.*◐1/);
 });
 
@@ -1712,8 +1712,8 @@ test("selected and stopped rows have distinct treatments with inactive stopped r
   const layout = renderSessions(model);
   const lines = layout.lines.map(stripAnsi).join("\n");
   const selectedRow = layout.rowTargets.findIndex((target) => target?.kind === "session" && target.id === "b");
-  assert.match(stripAnsi(layout.lines[selectedRow] ?? ""), /^▌ +○ docs/);
-  assert.ok(lines.indexOf("○ docs") < lines.indexOf("- api"));
+  assert.match(stripAnsi(layout.lines[selectedRow] ?? ""), /^▌ +○ default · docs/);
+  assert.ok(lines.indexOf("○ default · docs") < lines.indexOf("- default · api"));
   assert.doesNotMatch(lines, /Stopped/);
 });
 
@@ -1877,7 +1877,7 @@ test("multi-repo pinned sessions keep repo and worktree row identity", () => {
   const theme = { ...darkTheme, accent: "#010203" };
   const rendered = renderSessions(model, theme).lines.join("\n");
   const plain = stripAnsi(rendered);
-  assert.match(plain, /○ ▢1 api ⎇ ⧉3 {3}default/);
+  assert.match(plain, /○ ▢1 default · api ⎇ ⧉3/);
   assert.doesNotMatch(plain, /\[3 repos\]/);
   assert.ok(rendered.includes(styleToken(theme, "muted", "⎇")));
   assert.doesNotMatch(rendered, /extra\s+\/repo\/web/);
@@ -1923,9 +1923,9 @@ test("narrow rows retain session titles when oversized group metadata is shorten
     { ...session("c", group, "error", "error-title"), cwd: "/r/c" },
   ];
   const lines = renderSessions(buildRenderModel({ sessions, width: 50 })).lines.map(stripAnsi);
-  assert.ok(lines.some((line) => line.includes("running-title")));
-  assert.ok(lines.some((line) => line.includes("waiting-title")));
-  assert.ok(lines.some((line) => line.includes("error-title")));
+  assert.ok(lines.some((line) => line.includes("… · running-t")));
+  assert.ok(lines.some((line) => line.includes("… · waiting-t")));
+  assert.ok(lines.some((line) => line.includes("… · error-tit")));
   assert.equal(lines.some((line) => line.includes(group)), false);
   for (const line of lines) assert.ok(visibleWidth(line) <= 50, line);
 });
@@ -1961,7 +1961,7 @@ test("group row tags remain visible when space permits", () => {
   const titleIndex = layout.rowTargets.findIndex((target) => target?.kind === "session" && target.id === "a");
   assert.notEqual(titleIndex, -1);
   // Unselected cards carry the group beside the title, without brackets.
-  assert.match(stripAnsi(layout.lines[titleIndex] ?? ""), /○ release {3}release-group/);
+  assert.match(stripAnsi(layout.lines[titleIndex] ?? ""), /○ release-group · release/);
   for (const line of layout.lines) assert.ok(visibleWidth(line) <= 100, line);
 });
 
@@ -2059,7 +2059,7 @@ test("adaptive richness stays Active-main-only and ANSI width safe", () => {
     const text = layout.lines.map(stripAnsi).join("\n");
     assert.match(text, /Parent activity/);
     assert.doesNotMatch(text, /Child activity|Backlog activity|Archived activity|#child-001|#backlog-001|#archived-001/);
-    assert.match(text, /▌ +▾ ◐ Parent/);
+    assert.match(text, /▌ +▾ ◐ agents · Parent/);
     assert.match(text, /agents[\s\S]*[✓◉·]/);
     assert.match(text, /└─\s+○ worker/);
     assert.match(text, /   ○ \[agents\] Backlog/);
@@ -2096,7 +2096,7 @@ test("adaptive list preserves selected height-neighbor windowing", () => {
   const crossGroup = sessions.slice(0, 2).map((row, index) => ({ ...row, group: index ? "beta-project" : "alpha-project" }));
   const grouped = renderSessions(buildRenderModel({ sessions: crossGroup, selectedId: "s1", width: 60, height: 10 }));
   const groupedText = grouped.lines.map(stripAnsi).join("\n");
-  assert.match(groupedText, /Stored session 1 {2}beta-project/);
+  assert.match(groupedText, /beta-project · Stored session 1/);
 });
 
 test("attention newer than acknowledgement remains visible until read", () => {
@@ -2135,8 +2135,8 @@ test("generic attention is gated to waiting/idle and stays searchable on its own
   assert.doesNotMatch(output, /⚑ (?:● )?\[agents\] running|! (?:- )?\[agents\] stopped/);
 
   const projectCompact = renderSessions(buildRenderModel({ sessions, grouping: "project", width: 80 }), darkTheme).lines.map(stripAnsi).join("\n");
-  assert.match(projectCompact, /⚑ Ready for review\s+ready · agents/);
-  assert.match(projectCompact, /\? Choose rollout order\s+▌ +question · agents/);
+  assert.match(projectCompact, /⚑ Ready for review\s+agents · ready/);
+  assert.match(projectCompact, /\? Choose rollout order\s+▌ +agents · question/);
   assert.doesNotMatch(projectCompact, /Must stay hidden/);
 
   const parent = { ...session("parent", "agents", "waiting"), workflow: WORKFLOW };
@@ -2405,7 +2405,7 @@ test("adaptive cockpit uses full parents, micro children, and single lifecycle r
   const card = cardRowsOf(layout).join("\n");
 
   assert.match(roster, /▌ +▾ \? Use the approved card hierarchy\? ↳1/);
-  assert.match(roster, /▌ +Release decision · agents/);
+  assert.match(roster, /▌ +agents · Release decision/);
   assert.match(card, /ASK {6}Use the approved card hierarchy\?/);
   assert.doesNotMatch(text, /#cockpit-008/);
   // The roster module and the side pane card each name the group once.

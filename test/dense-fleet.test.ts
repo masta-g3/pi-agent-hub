@@ -48,12 +48,12 @@ for (const width of [120, 160]) {
       assert.equal(layout.listScrollTop, 0);
       assert.doesNotMatch(layout.lines.map(stripAnsi).join("\n"), /[↑↓] \d+ more|─{20,}$/m);
       const row = columns(layout, titleIndex(layout, "s1")).roster;
-      assert.match(row, /Task 1 {3}core/);
+      assert.match(row, /core · Task 1 /);
       assert.match(row, /23m$/);
       assert.doesNotMatch(row, /EX|◉/);
       assert.match(paneText(layout), /Task 0[^]*Keep the selected card rich[^]*PL✓ EX◉ RV·/);
       assert.ok(layout.lines.every((line) => visibleWidth(line) <= width));
-      assert.ok(layout.lines[titleIndex(layout, "s1")]!.includes(styleToken(darkTheme, "muted", "core")));
+      assert.ok(layout.lines[titleIndex(layout, "s1")]!.includes("\u001b[1mcore\u001b[22m"));
     });
   }
 }
@@ -75,9 +75,9 @@ for (const width of [160]) {
       assert.equal(ageEnd, layout.listWidth);
       assert.equal(withoutWorkflow.indexOf("7m") + 2, ageEnd);
       assert.equal(otherWorkflow.indexOf("23m") + 3, ageEnd);
-      assert.match(withWorkflow, /core( WORKING)? +23m$/);
-      assert.match(otherWorkflow, /core( WORKING)? +23m$/);
-      assert.match(withoutWorkflow, /tools( WORKING)?\s+ 7m$/);
+      assert.match(withWorkflow, /core · Task 1( +WORKING)? +23m$/);
+      assert.match(otherWorkflow, /core · Task 3( +WORKING)? +23m$/);
+      assert.match(withoutWorkflow, /tools · Task 2( +WORKING)?\s+ 7m$/);
       assert.equal(continuations(layout, "s2"), 0);
       assert.ok(layout.lines.every(line => visibleWidth(line) <= width));
     });
@@ -111,17 +111,15 @@ test("neighbor activity lines appear together only once all of them fit", () => 
   assert.equal(seen.at(-1), 7);
 });
 
-test("a dense row keeps its whole title and age; an over-long group is cut, then dropped", () => {
+test("a dense row keeps a readable title; an over-long project is cut to it", () => {
   const sessions = fleet(30).map((session) => ({ ...session, title: "Readable title", group: "a-very-long-group-label-that-cannot-fit-beside-the-title-and-grid" }));
-  // A short window forces dense rows, whose tail carries group · age.
+  // A short window forces dense rows, whose tail carries the age.
   const layout = render(sessions, { width: 80, height: 20 });
   const row = stripAnsi(layout.lines[titleIndex(layout, "s1")]!);
-  assert.match(row, /Readable title {3}a-very-long-group-label.*… 23m$/);
+  assert.match(row, /a-very-long-group-label.*… · Readable … 23m$/);
   assert.equal(visibleWidth(row), 80);
   const tight = stripAnsi(render(sessions, { width: 34, height: 20 }).lines[titleIndex(render(sessions, { width: 34, height: 20 }), "s1")]!);
-  assert.match(tight, /Readable title/);
-  assert.match(tight, /23m$/);
-  assert.doesNotMatch(tight, /a-very/);
+  assert.match(tight, /a-very.*… · Readable …$/, "the age goes before more of the project");
 });
 
 test("dense rows retain trailing worktree and new markers after the bold title", () => {
@@ -138,7 +136,7 @@ test("a dense title omits the pipeline even when its step shorts are long", () =
   const sessions = fleet(30).map((session) => ({ ...session, title: "Readable title", workflow: { ...workflow, steps } }));
   const layout = render(sessions, { width: 80, height: 36 });
   const row = stripAnsi(layout.lines[titleIndex(layout, "s1")]!);
-  assert.match(row, /Readable title {3}core +23m$/);
+  assert.match(row, /core · Readable title +23m$/);
   // No tier heading lists the pipeline's steps; only the docked card's WHERE line does.
   assert.ok(!layout.lines.map(stripAnsi).some((line) => / ── /.test(line) && /STEP00/.test(line)));
 });
@@ -150,7 +148,7 @@ test("below 80 columns modules name the step on their status line instead of an 
   const index = titleIndex(layout, "s1");
   assert.match(stripAnsi(layout.lines[index]!), /Readable title/);
   assert.doesNotMatch(stripAnsi(layout.lines[index]!), /✓\s+◉\s+·|◉STEP|Step 1/);
-  assert.match(stripAnsi(layout.lines[index]!), /core +23m$/);
+  assert.match(stripAnsi(layout.lines[index]!), /core · Readable title +23m$/);
   assert.match(stripAnsi(layout.lines[index + 1]!), /STEP 1 +◉/);
   assert.deepEqual(layout.rowTargets[index + 1], { kind: "session-continuation", id: "s1" });
 });
@@ -165,7 +163,7 @@ for (const width of [120, 160]) {
     const row = state.rowTargets.findIndex((target) => target?.kind === "session" && target.id === "s10");
     assert.ok(row >= 0);
     assert.equal(state.rowTargets.filter((target) => target && "id" in target && target.id === "s10").length, 1);
-    assert.match(stripAnsi(rendered[row]!), /Task 10 {3}core/);
+    assert.match(stripAnsi(rendered[row]!), /core · Task 10 /);
     view.handleInput(`\u001b[<0;${state.listStartX + 10};${row + 1}M`);
     assert.equal(controller.selected()?.id, "s10");
     view.render(width);
@@ -187,7 +185,7 @@ test("short windows keep the selected row one line, like its neighbors, and dock
     assert.notDeepEqual(layout.rowTargets[index + 1], { kind: "session-continuation", id: "s0" });
     const rule = lines.findIndex((line, row) => row > 0 && /^─{20,}$/u.test(line.trim()));
     assert.ok(rule > index, lines.join("\n"));
-    assert.match(lines[rule + 1]!, /Readable title without repeated group {2}core/);
+    assert.match(lines[rule + 1]!, /core · Readable title without repeated group/);
   }
 });
 

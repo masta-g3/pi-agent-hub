@@ -28,7 +28,7 @@ export function clearTranscript(transcript: Transcript): void {
 }
 
 const sameItem = (a: ConversationItem, b: ConversationItem) =>
-  a.text === b.text && a.role === b.role && a.truncated === b.truncated && a.at === b.at && a.toolCallId === b.toolCallId && a.interim === b.interim && a.forkToken === b.forkToken
+  a.text === b.text && a.role === b.role && a.truncated === b.truncated && a.at === b.at && a.until === b.until && a.toolCallId === b.toolCallId && a.interim === b.interim && a.forkToken === b.forkToken
   && a.moreTools === b.moreTools && JSON.stringify(a.tools) === JSON.stringify(b.tools)
   && a.morePictures === b.morePictures && JSON.stringify(a.pictures) === JSON.stringify(b.pictures) && JSON.stringify(a.exchange) === JSON.stringify(b.exchange);
 
@@ -95,11 +95,11 @@ export interface SummaryPart { text: string; fault?: true }
  * `Worked 6m · 41 tools · 8 notes`: each part only when known and not zero; a run the page starts inside says so. Calls
  * recorded as failed take the notes' place once the run ended, so a closed line never hides one.
  */
-export function runSummary(run: readonly ConversationItem[], before: ConversationItem | undefined, after: ConversationItem | undefined, partial: boolean, live = false): SummaryPart[] {
+export function runSummary(run: readonly ConversationItem[], before: ConversationItem | undefined, after: ConversationItem | undefined, partial: boolean): SummaryPart[] {
   const start = run[0]!.at ?? (before?.role === "user" ? before.at : undefined);
   const end = after?.role === "assistant" ? after.at : run.at(-1)!.at;
   const tools = toolCount(run);
-  const failed = live ? 0 : run.reduce((sum, item) => sum + (item.tools?.filter((tool) => tool.failed).length ?? 0), 0);
+  const failed = run.reduce((sum, item) => sum + (item.tools?.filter((tool) => tool.failed).length ?? 0), 0);
   const notes = failed ? 0 : run.filter((item) => item.text.trim()).length;
   const more = partial ? "+" : "";
   const parts = [
@@ -130,11 +130,51 @@ export function runLines(run: readonly ConversationItem[]): RunLine[] {
   ]);
 }
 
+/** Consecutive calls of a run between two notes. `at` and `until` are when the first began and the last ended, where known. */
+export interface CallGroup { key: string; lines: Exclude<RunLine, { note: ConversationItem }>[]; at?: number; until?: number }
+export type RunPart = CallGroup | { key: string; note: ConversationItem };
+/** A run in the order it happened: its notes, and between them each run of consecutive calls as one group. */
+export function runParts(run: readonly ConversationItem[]): RunPart[] {
+  const parts: RunPart[] = [];
+  for (const item of run) for (const line of runLines([item])) {
+    if ("note" in line) { parts.push(line); continue; }
+    const last = parts.at(-1);
+    const open = last && !("note" in last) ? last : undefined;
+    const group: CallGroup = open ?? { key: line.key, lines: [], ...(item.at === undefined ? {} : { at: item.at }) };
+    if (!open) parts.push(group);
+    group.lines.push(line);
+    // Its end is the newest item's: unknown there, unknown for the group.
+    if (item.until === undefined) delete group.until; else group.until = item.until;
+  }
+  return parts;
+}
+const partTools = (part: RunPart) => "note" in part ? 0 : part.lines.reduce((sum, line) => sum + ("more" in line ? line.more : 1), 0);
+/** A closed group's line: its calls, the failed ones, and the time from the first call to the last end. */
+export function groupSummary(group: CallGroup): SummaryPart[] {
+  const failed = group.lines.filter((line) => "tool" in line && line.tool.failed).length;
+  const time = group.at === undefined || group.until === undefined ? "" : spanLabel(group.until - group.at);
+  const tools = partTools(group);
+  return [{ text: `${tools} ${tools === 1 ? "tool" : "tools"}` }, ...(failed ? [{ text: `${failed} failed`, fault: true as const }] : []), ...(time ? [{ text: time }] : [])];
+}
+/** What the key above a long running turn holds: `12 earlier notes, 80 tools`; `partial` when still earlier ones are not loaded. */
+export function partsSummary(parts: readonly RunPart[], partial = false): string {
+  const more = partial ? "+" : "";
+  const notes = parts.filter((part) => "note" in part).length;
+  const tools = parts.reduce((sum, part) => sum + partTools(part), 0);
+  const part = (count: number, word: string) => count && `${count}${more} ${word}${count === 1 && !more ? "" : "s"}`;
+  return [part(notes, "earlier note"), part(tools, notes ? "tool" : "earlier tool")].filter(Boolean).join(", ");
+}
+
+/** A short time as a call's line writes it; nothing under a second. */
+function spanLabel(ms: number): string {
+  const seconds = Math.round(ms / 1000);
+  return seconds < 1 ? "" : seconds < 60 ? `${seconds}s` : seconds < 3600 ? `${Math.floor(seconds / 60)}m ${seconds % 60}s` : `${Math.floor(seconds / 3600)}h ${Math.floor(seconds % 3600 / 60)}m`;
+}
+
 /** How a call ended, in words: `failed` takes the fault tone and `running` the live one; `done` only marks a command, from an extension that tells failures apart. */
 export function callResult({ tool, call, pending, failed, ms, added, removed }: ToolLine, live: boolean): { state?: "running" | "stopped" | "failed" | "done"; text: string } {
   if (pending) return live ? { state: "running", text: "Running" } : { state: "stopped", text: "No result" };
-  const seconds = Math.round((ms ?? 0) / 1000);
-  const time = seconds < 1 ? "" : seconds < 60 ? `${seconds}s` : seconds < 3600 ? `${Math.floor(seconds / 60)}m ${seconds % 60}s` : `${Math.floor(seconds / 3600)}h ${Math.floor(seconds % 3600 / 60)}m`;
+  const time = spanLabel(ms ?? 0);
   if (failed) return { state: "failed", text: ["Failed", time].filter(Boolean).join(" ") };
   const change = added === undefined || removed === undefined ? "" : [added && `+${added}`, removed && `−${removed}`].filter(Boolean).join(" ");
   return { ...(tool === "bash" && call ? { state: "done" as const } : {}), text: [change, time].filter(Boolean).join(" ") };

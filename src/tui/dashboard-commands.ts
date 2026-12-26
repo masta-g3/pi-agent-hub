@@ -57,6 +57,7 @@ export interface DashboardCommandCapabilities {
   syncPiName?: boolean;
   sendMessage?: boolean;
   stopTurn?: boolean;
+  changeQueued?: boolean;
   runConfiguredShortcut?: boolean;
   skills?: boolean;
   mcp?: boolean;
@@ -169,6 +170,8 @@ const sendChecks = bridge("sendMessage", "send transport unavailable");
 const mainAvailability = guards(notSubagent);
 const sendAvailability = guards(...sendChecks);
 const stopTurnAvailability = guards(...bridge("stopTurn", "stop transport unavailable"), delivery("busy", "Pi is not working"));
+const changeQueuedAvailability = guards(...bridge("changeQueued", "message transport unavailable"),
+  (_session, input) => input.interactionState?.queued?.messages.some((message) => message.id) ? undefined : "no message sent from Hub waits");
 /** Compact goes through Reply's send path; Pi runs `/compact` only while idle. */
 const compactAvailability = guards(...sendChecks, delivery("idle", "Pi is busy"));
 const nextSkillAvailability = guards(...sendChecks,
@@ -269,6 +272,9 @@ const actionSpecs: ActionSpec[] = [
   { name: "wake", label: "Wake", hint: "show the deferred request again now", keys: [], available: wakeAvailability },
   // No direct keys, since reserving one would break existing configured shortcuts that use it.
   { name: "stop-turn", label: "Stop turn", hint: "interrupt the agent's turn; Pi stays open, queued messages go to its editor", keys: [], bridgeBound: true, available: stopTurnAvailability },
+  { name: "queued-edit", label: `Edit waiting message${glyphs.ellipsis}`, hint: "change the words of a queued or steered message Pi has not taken yet", keys: [], bridgeBound: true, available: changeQueuedAvailability },
+  { name: "queued-move", label: `Change when a message is sent${glyphs.ellipsis}`, hint: "send a waiting message after this step, or when the agent finishes", keys: [], bridgeBound: true, available: changeQueuedAvailability },
+  { name: "queued-delete", label: `Delete waiting message${glyphs.ellipsis}`, hint: "remove a queued or steered message Pi has not taken yet", keys: [], bridgeBound: true, available: changeQueuedAvailability },
   { name: "compact", label: "Compact", hint: "summarize the conversation to free context", keys: [], bridgeBound: true, available: compactAvailability },
 ];
 

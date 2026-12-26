@@ -1,5 +1,6 @@
 import type { ExtensionAPI, Theme } from "@earendil-works/pi-coding-agent";
-import { startSessionInteraction } from "./session-interaction.js";
+import { queuedSkill, startSessionInteraction } from "./session-interaction.js";
+import { heldMessages } from "./held-messages.js";
 import { messageQueue } from "./message-queue.js";
 import { textOf } from "../core/conversation.js";
 import type { PiModelInfo, ThinkingLevelName } from "../core/session-interaction.js";
@@ -8,13 +9,14 @@ import { forkResetReady } from "./fork-compact.js";
 import { join } from "node:path";
 import { FORK_COMPACT_ENV, FORK_DELIVERY_ENV, KIND_ENV, PARENT_ID_ENV, SESSION_ID_ENV, STATE_ENV, WORKTREE_GUIDANCE_ENV } from "../core/names.js";
 import { WORKTREE_GUIDANCE_MAX_LENGTH } from "../core/worktree-context.js";
-import { sessionsStateDir } from "../core/paths.js";
-import { actionDetail, actionTool, CONVERSATION_TOOLS } from "../core/tool-action.js";
+import { helperCompactionPath, sessionsStateDir } from "../core/paths.js";
+import { rm } from "node:fs/promises";
+import { actionDetail, actionTool, callText, CONVERSATION_TOOLS, readableCommand } from "../core/tool-action.js";
 import { loadThemeCommand } from "../core/theme-command.js";
 import { loadNameCommand, NAME_COMMAND_TIMEOUT_MS } from "../core/name-command.js";
 import { colorFromAnsi } from "../core/theme-color.js";
 import { HEARTBEAT_INTERVAL_MS } from "../core/status.js";
-import { ACTIVITY_RECENT_MAX, parseEntryOrchestration, parseWorkflowEntry } from "../core/heartbeat.js";
+import { ACTIVITY_RECENT_MAX, EXTENSION_PROTOCOL, parseEntryOrchestration, parseWorkflowEntry } from "../core/heartbeat.js";
 import { registerMcpTools } from "../mcp/register-tools.js";
 import { parseSessionContext } from "../core/session-context.js";
 import { errorMessage, writeJsonAtomic } from "../core/atomic-json.js";
@@ -125,6 +127,10 @@ export default function piAgentHubExtension(pi: ExtensionAPI, dependencies: {
   // Tool names and one short argument only; the dashboard shows what the agent is doing, never tool output.
   const running = new Map<string, SessionAction>();
   let recentActions: SessionAction[] = [];
+  /** The whole text of each running call, for a reader who opens it on the page. Never in the heartbeat or on disk. */
+  const callTexts = new Map<string, string>();
+  /** When something last happened in this conversation; see `SessionActivity.eventAt`. */
+  let eventAt: number | undefined;
   /** How long each recent call ran, by Pi's call id, for the conversation's tool lines. */
   const toolMs = new Map<string, number>();
   /** The assistant message Pi writes, or wrote last: a reference only, for the bridge's live text. Never in the heartbeat or on disk. */
@@ -132,10 +138,20 @@ export default function piAgentHubExtension(pi: ExtensionAPI, dependencies: {
   /** Messages waiting in Pi's queue, for the bridge. Never in the heartbeat or on disk. */
   let queueCtx: PiContext | undefined;
   const queue = messageQueue(() => Boolean(queueCtx?.hasPendingMessages?.()));
+  /** Messages Hub sent to the working agent, until Pi would take them; until then each can be changed. */
+  const held = heldMessages({
+    hasPending: () => Boolean(queueCtx?.hasPendingMessages?.()),
+    takesAll: (kind) => pi.getSettings()[kind === "steer" ? "steeringMode" : "followUpMode"] === "all",
+    send: ({ text, delivery: deliverAs, images }) => images.length
+      ? pi.sendUserMessage([{ type: "text", text }, ...images.map(({ mimeType, data }) => ({ type: "image" as const, data, mimeType }))], { deliverAs, expandPromptTemplates: false })
+      : pi.sendUserMessage(text, { deliverAs, expandPromptTemplates: queuedSkill(text, pi.getCommands()) }),
+    toEditor: (texts) => queueCtx?.ui?.setEditorText?.([...texts, queueCtx.ui.getEditorText?.() ?? ""].filter((text) => text.trim()).join("\n\n")),
+  });
   let runCalls = 0;
   let activityTimer: ReturnType<typeof setTimeout> | undefined;
   let activityCtx: PiContext | undefined;
   const publishActivity = (ctx: PiContext) => {
+    eventAt = Date.now();
     activityCtx = ctx;
     activityTimer ??= setTimeout(() => {
       activityTimer = undefined;
@@ -203,9 +219,26 @@ export default function piAgentHubExtension(pi: ExtensionAPI, dependencies: {
     await heartbeat(state, ctx, message, stateSinceOverride);
   }
 
+  /** A helper's running compaction in Hub's own file beside its heartbeat, written again each tick and gone when it ends. */
+  let helperCompacting = false;
+  async function helperCompaction(): Promise<void> {
+    const id = process.env[SESSION_ID_ENV];
+    if (!id || process.env[KIND_ENV] !== "subagent" || !process.env[STATE_ENV]) return;
+    const write = heartbeatWrite.then(async () => {
+      const at = compaction?.phase === "running" ? compaction.at : undefined;
+      if (at === undefined && !helperCompacting) return;
+      helperCompacting = at !== undefined;
+      if (at === undefined) await rm(helperCompactionPath(id), { force: true });
+      else await writeJsonAtomic(helperCompactionPath(id), { managedSessionId: id, at, updatedAt: Date.now() });
+    });
+    // Only a display: a failed write never reaches the helper's Pi.
+    heartbeatWrite = write.catch(() => undefined);
+    await heartbeatWrite;
+  }
+
   async function heartbeat(state: Heartbeat["state"], ctx: PiContext, message?: string, stateSinceOverride?: number) {
-    // pi-tmux-subagents child bootstrap owns its richer Agent Hub heartbeat.
-    if (process.env.PI_TMUX_SUBAGENTS_JOB_ID) return;
+    // pi-tmux-subagents' child bootstrap owns a helper's heartbeat and state, and writes the whole file each time.
+    if (process.env.PI_TMUX_SUBAGENTS_JOB_ID) return helperCompaction();
     const id = process.env[SESSION_ID_ENV];
     if (!id) return;
     if (state !== currentState || stateSinceOverride !== undefined) {
@@ -219,6 +252,7 @@ export default function piAgentHubExtension(pi: ExtensionAPI, dependencies: {
       const branch = activeBranch(ctx);
       await writeJsonAtomic(file, {
         managedSessionId: id,
+        extension: EXTENSION_PROTOCOL,
         ...(state !== "shutdown" && interaction ? { interaction: { version: 1 as const, instanceId: interaction.target.instanceId } } : {}),
         cwd: ctx.cwd,
         piSessionFile: ctx.sessionManager?.getSessionFile?.(),
@@ -236,10 +270,11 @@ export default function piAgentHubExtension(pi: ExtensionAPI, dependencies: {
         piSessionName: normalizedName(pi.getSessionName?.()),
         context: sessionContextSnapshot(branch),
         ...workflowFields(branch),
-        ...(state !== "shutdown" && (running.size || recentActions.length || runCalls || compaction) ? { activity: {
+        ...(state !== "shutdown" && (running.size || recentActions.length || runCalls || eventAt !== undefined || compaction) ? { activity: {
           ...(running.size ? { current: [...running.values()].at(-1)! } : {}),
           ...(recentActions.length ? { recent: recentActions } : {}),
           ...(runCalls ? { calls: runCalls } : {}),
+          ...(eventAt === undefined ? {} : { eventAt }),
           ...(compaction ? { compaction } : {}),
         } } : {}),
         ...(forkCompactOperation ? { operation: forkCompactOperation } : {}),
@@ -279,8 +314,12 @@ export default function piAgentHubExtension(pi: ExtensionAPI, dependencies: {
     const active = () => startupGeneration === generation && process.env[SESSION_ID_ENV] === managedId
       && piCtx.sessionManager?.getSessionId?.() === piSessionId;
     promptSnapshot = undefined;
+    eventAt = undefined;
+    // One a killed helper left behind.
+    helperCompacting = Boolean(process.env.PI_TMUX_SUBAGENTS_JOB_ID);
     queue.clear();
     queueCtx = piCtx;
+    held.clear();
 
     const startInteraction = async () => {
       await interaction?.close();
@@ -295,7 +334,13 @@ export default function piAgentHubExtension(pi: ExtensionAPI, dependencies: {
           ? await runningForkSdk(ctx.sessionManager).catch(() => undefined) : undefined;
         if (!active()) return;
         const start = (dependencies.startInteraction ?? startSessionInteraction)({
-          managedId, piSessionId, events: pi.events, readOnly: child, cwd: piCtx.cwd, toolMs: (id) => toolMs.get(id), writing: () => writing, queued: () => queue.list(),
+          managedId, piSessionId, events: pi.events, readOnly: child, cwd: piCtx.cwd, toolMs: (id) => toolMs.get(id), writing: () => writing, held,
+          queued: () => {
+            const all = [...queue.list(), ...held.list().map(({ id, text, delivery, images }) => ({ id, text, delivery, images: images.length }))];
+            return [...all.filter((entry) => entry.delivery === "steer"), ...all.filter((entry) => entry.delivery === "followUp")];
+          },
+          eventAt: () => eventAt,
+          runningCall: () => { const [id, action] = [...running].at(-1) ?? []; const text = id && callTexts.get(id); return text ? { at: action!.at, text } : undefined; },
           forkVersion: forkSdk?.VERSION, forkManager: ctx.sessionManager, forkSdk,
           deliverFork: delivery?.bind(_event.reason, () => ctx.sessionManager.getBranch()),
           getPiSessionId: () => piCtx.sessionManager?.getSessionId?.(),
@@ -422,20 +467,28 @@ export default function piAgentHubExtension(pi: ExtensionAPI, dependencies: {
   // Runs for every piece of a message, so it only keeps the reference. After `message_end` it stays until Pi's branch holds
   // the message, so no read finds neither.
   const write = (event: { message: { role: string } }) => { if (event.message.role === "assistant") writing = event.message; };
-  // Only observed: returning nothing leaves the input to Pi and the other extensions as it is.
-  pi.on("input", (event) => { queue.input(event); });
-  pi.on("turn_end", () => queue.turnEnded());
+  // Returning nothing leaves the input to Pi and the other extensions as it is; older held messages go in before it.
+  pi.on("input", async (event) => {
+    if (await held.input(event)) return { action: "handled" as const };
+    queue.input(event);
+  });
+  pi.on("context", (_event, ctx) => { held.requested(ctx.signal); });
+  pi.on("turn_end", async (event) => { queue.turnEnded(); await held.turnEnded(event.outcome, event.toolResults.map((result) => result.toolCallId)); });
   pi.on("message_start", (event) => {
+    if (event.message.role === "user") held.delivered();
     if (event.message.role === "user") queue.delivered(typeof event.message.content === "string" ? event.message.content : textOf(event.message.content));
     else if (event.message.role === "custom") queue.otherDelivered();
     else if (event.message.role === "assistant") queue.agentSpeaks();
     write(event);
   });
-  pi.on("message_update", write);
-  pi.on("message_end", write);
+  // Only written text counts: a model that thinks has said nothing yet.
+  pi.on("message_update", (event) => { if (event.assistantMessageEvent?.type === "text_delta") eventAt = Date.now(); write(event); });
+  // Pi records the message now.
+  pi.on("message_end", (event, ctx) => { write(event); publishActivity(ctx as PiContext); });
 
   pi.on("session_tree", () => {
     writing = undefined;
+    eventAt = undefined;
     queue.clear();
     // Another branch has its own compactions.
     if (compaction?.phase !== "running") compaction = undefined;
@@ -492,30 +545,40 @@ export default function piAgentHubExtension(pi: ExtensionAPI, dependencies: {
     await publishLifecycle("running", ctx as PiContext);
   });
   pi.on("tool_execution_start", (event, ctx) => {
-    // Requests and handoffs already show as the session's request; they are not work to log.
-    if (event.parentToolCallId || CONVERSATION_TOOLS.has(event.toolName)) return;
-    const detail = actionDetail(event.toolName, event.args, (ctx as PiContext).cwd);
+    // Requests and handoffs already show as the session's request, and a script's own calls under it: neither is work to
+    // log, but both are signs of life.
+    if (event.parentToolCallId || CONVERSATION_TOOLS.has(event.toolName)) { publishActivity(ctx as PiContext); return; }
+    const { cwd } = ctx as PiContext;
+    const detail = actionDetail(event.toolName, event.args, cwd);
+    const text = callText(event.toolName, event.args, cwd);
+    const script = event.toolName === "bash" && !readableCommand(text ?? "");
+    if (text) callTexts.set(event.toolCallId, text);
     runCalls += 1;
-    running.set(event.toolCallId, { tool: actionTool(event.toolName), ...(detail ? { detail } : {}), at: Date.now() });
+    running.set(event.toolCallId, { tool: actionTool(event.toolName), ...(detail ? { detail } : {}), ...(script ? { script: true as const } : {}), at: Date.now() });
     publishActivity(ctx as PiContext);
   });
   pi.on("tool_execution_end", (event, ctx) => {
+    held.toolEnded(event.toolCallId, event.result?.terminate === true);
     const action = running.get(event.toolCallId);
-    if (!action) return;
+    if (!action) { publishActivity(ctx as PiContext); return; }
     running.delete(event.toolCallId);
+    callTexts.delete(event.toolCallId);
     toolMs.set(event.toolCallId, Date.now() - action.at);
     if (toolMs.size > TOOL_TIMES_MAX) toolMs.delete(toolMs.keys().next().value!);
     recentActions = [action, ...recentActions].slice(0, ACTIVITY_RECENT_MAX);
     publishActivity(ctx as PiContext);
   });
   pi.on("agent_end", async (_event, ctx) => {
+    await held.runEnded();
     running.clear();
+    callTexts.clear();
     queue.runEnded();
     writing = undefined;
     compactionSnapshot = undefined;
     await publishLifecycle("waiting", ctx as PiContext);
   });
   pi.on("agent_settled", async (_event, ctx) => {
+    held.settled();
     dropCompaction();
     compactionSnapshot = undefined;
     await publishLifecycle("waiting", ctx as PiContext);
@@ -523,7 +586,6 @@ export default function piAgentHubExtension(pi: ExtensionAPI, dependencies: {
     settledHeartbeatTimers = SETTLED_HEARTBEAT_DELAYS_MS.map((delay) => setTimeout(() => background(heartbeat(currentState, ctx as PiContext)), delay));
   });
   pi.on("session_before_compact", async (event, ctx) => {
-    if (process.env.PI_TMUX_SUBAGENTS_JOB_ID) return;
     if (delivery?.cancelCompaction(event.reason)) return { cancel: true };
     const snapshot = { state: currentState, stateSince };
     compactionSnapshot = snapshot;
@@ -533,7 +595,7 @@ export default function piAgentHubExtension(pi: ExtensionAPI, dependencies: {
     await heartbeat("running", ctx as PiContext, undefined, snapshot.stateSince);
   });
   pi.on("session_compact", async (event, ctx) => {
-    if (process.env.PI_TMUX_SUBAGENTS_JOB_ID || compaction?.phase !== "running") return;
+    if (compaction?.phase !== "running") return;
     const before = event.compactionEntry?.tokensBefore;
     if (typeof before === "number") compaction = { ...compaction, before };
     // The retried turn goes on: it stays running.
@@ -545,7 +607,6 @@ export default function piAgentHubExtension(pi: ExtensionAPI, dependencies: {
     finally { setTimeout(() => { if (compaction?.phase !== "running") manualCompaction = false; }, 0); }
   });
   pi.on("session_compact_failed", async (event, ctx) => {
-    if (process.env.PI_TMUX_SUBAGENTS_JOB_ID) return;
     manualCompaction = false;
     const error = event.errorMessage?.replace(/^(?:Auto-c|C)ompaction failed: /u, "");
     await endCompaction(ctx as PiContext, event.aborted ? { phase: "cancelled" } : { phase: "failed", ...(error ? { error } : {}) });
@@ -569,6 +630,7 @@ export default function piAgentHubExtension(pi: ExtensionAPI, dependencies: {
     acceptingNameCommands = false;
     writing = undefined;
     queue.clear();
+    held.clear();
     mcpAbort?.abort();
     mcpAbort = undefined;
     try {
