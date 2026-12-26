@@ -126,7 +126,7 @@ export class ConversationReader implements Transcript {
   private mark?: string;
   private shown: TranscriptLine[] = [];
   /** Each message's or note's rows as last wrapped. Never change an item in place: `acceptPage()` replaces a changed one, which drops its rows. */
-  private drawn = new WeakMap<ConversationItem, { width: number; theme?: SessionsTheme; rows: string[] }>();
+  private drawn = new WeakMap<ConversationItem, { width: number; theme?: SessionsTheme; rows: TranscriptLine[] }>();
   clear(): void {
     clearTranscript(this);
     this.anchor = undefined; this.lines = []; this.top = 0; this.revealId = undefined;
@@ -232,7 +232,7 @@ export class ConversationReader implements Transcript {
     return rows;
   }
   /** An item's rows, wrapped again only for another width or theme: a frame draws every held item. */
-  private itemRows(item: ConversationItem, width: number, theme: SessionsTheme | undefined, draw: () => string[]): string[] {
+  private itemRows(item: ConversationItem, width: number, theme: SessionsTheme | undefined, draw: () => TranscriptLine[]): TranscriptLine[] {
     const drawn = this.drawn.get(item);
     if (drawn?.width === width && drawn.theme === theme) return drawn.rows;
     const rows = draw();
@@ -255,8 +255,8 @@ export class ConversationReader implements Transcript {
       const at = note.at === undefined ? "" : new Date(note.at).toTimeString().slice(0, 5);
       const time = at === minute ? "" : at;
       minute = at;
-      const room = Math.max(1, width - 10);
-      this.itemRows(note, room, theme, () => renderMarkdown(note.text, room, theme)).forEach((text, offset) => rows.push({ id: note.id, offset, plain: true,
+      this.itemRows(note, width, theme, () => renderMarkdown(note.text, Math.max(1, width - 10), theme).map((text, offset) => ({ id: note.id, offset, text })))
+        .forEach(({ id, offset, text }) => rows.push({ id, offset, plain: true,
         text: `  ${text}${!offset && time ? " ".repeat(Math.max(1, width - 7 - visibleWidth(text))) + paint("muted", time) : ""}` }));
     };
     if (!opened) {
@@ -300,9 +300,10 @@ export class ConversationReader implements Transcript {
       ...(item.pictures ? [pictureCount(item.pictures.length + (item.morePictures ?? 0))] : []),
       ...(item.truncated && (item.exchange || !item.text.includes(`Content shortened ${unicode.dash} Open in Pi`)) ? [`Content shortened ${glyphs.dash} Open in Pi`] : []), ""]
       .map((text, offset) => {
-        const line = text ? truncateToWidth(`  ${text}`, width) : "";
-        return offset === 0 && theme ? styleToken(theme, item.role === "user" || item.role === "answer" && !item.exchange ? "accent" : "success", line) : line;
-      })).map((text, offset) => ({ id: item.id, offset, text }));
+        let line = text ? truncateToWidth(`  ${text}`, width) : "";
+        if (offset === 0 && theme) line = styleToken(theme, item.role === "user" || item.role === "answer" && !item.exchange ? "accent" : "success", line);
+        return { id: item.id, offset, text: line };
+      }));
     });
     if (this.following) {
       const start = this.revealId ? this.lines.findIndex(line => line.id === this.revealId || line.run?.includes(this.revealId!)) : -1;
