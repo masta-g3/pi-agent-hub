@@ -28,16 +28,23 @@ export function supportsHistoricalFork(version: string): boolean {
 
 /** Compiled extensions can resolve Hub's peer instead of the CLI's Pi, and Pi ships a bundled
  * and a modular build with separate classes. Each CLI file sits beside its own build's index.js.
- * Trust only the build whose SessionManager owns this live conversation. */
+ * Trust only the build whose SessionManager owns this live conversation. Ask the CLI's build first:
+ * it is already loaded, while the peer can be a second full copy of Pi that stays in memory. */
 export async function runningForkSdk(manager: unknown, entry = process.argv[1]): Promise<ForkSdk | undefined> {
+  const [host] = await Promise.allSettled([hostSdk(entry)]);
+  if (host.status === "fulfilled" && host.value && manager instanceof host.value.SessionManager) return host.value;
   const sdk = await import("@earendil-works/pi-coding-agent");
   if (manager instanceof sdk.SessionManager) return sdk;
+  // The CLI's files can be gone, for example after an upgrade. That matters only when the peer is not the owner either.
+  if (host.status === "rejected") throw host.reason;
+}
+
+async function hostSdk(entry: string | undefined): Promise<ForkSdk | undefined> {
   if (!entry || !("findPackageJSON" in Module) || typeof Module.findPackageJSON !== "function") return;
   const cli = await realpath(entry);
   const path = Module.findPackageJSON("./", cli);
   if (!path || JSON.parse(await readFile(path, "utf8")).name !== "@earendil-works/pi-coding-agent") return;
-  const host: ForkSdk = await import(pathToFileURL(join(dirname(cli), "index.js")).href);
-  if (manager instanceof host.SessionManager) return host;
+  return import(pathToFileURL(join(dirname(cli), "index.js")).href);
 }
 
 function validatePrefix(prefix: readonly SessionEntry[]): void {
