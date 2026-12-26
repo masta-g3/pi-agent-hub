@@ -545,9 +545,11 @@ test("forkManagedSession surfaces the matching compact failure and leaves the ch
     await mkdir(join(root, "hub", "heartbeats"), { recursive: true });
     const forkTask = compactFork();
     const { child, attemptId } = await waitForCompactLaunch(root, log);
+    // Listening before the failure is published: it can arrive while the write is still awaited.
+    const rejected = assert.rejects(forkTask, /Rules reset receipt missing; enable or update Rules and retry/);
     await writeForkHeartbeat(root, child, { phase: "error", id: attemptId }, "Rules reset receipt missing; enable or update Rules and retry");
 
-    await assert.rejects(forkTask, /Rules reset receipt missing; enable or update Rules and retry/);
+    await rejected;
     assert.equal((await loadRegistry()).sessions.some((item) => item.id === child.id), true);
     assert.doesNotMatch(await readFile(log, "utf8"), /kill-session/);
   } finally {
