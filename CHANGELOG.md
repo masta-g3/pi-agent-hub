@@ -81,7 +81,7 @@ Use this section while developing. Move entries into a versioned section before 
 - Resolve pin focus through live pane identity instead of stale slot targets.
 - Keep pin and return keys working after a full-screen open and across several tmux clients.
 - A fork whose launch fails leaves no row or workspace behind.
-- Web app: **Fork and compact…** no longer holds up other actions and live updates until its compaction ends.
+- Web app: **Fork and compact…** and a new worktree no longer hold up other actions and live updates until the compaction or the Git checkout ends.
 - Web app: while the agent works, new notes and tool calls stay in view without the page jumping, also with the tool list open, and the overview shows the live tool call beside **Doing**.
 - Web app: status labels and controls keep your Pi theme's colours instead of fading to grey when Hub adjusts contrast.
 - Keep fresh attention requests visible after earlier requests were acknowledged. The dashboard, row order and web app now agree on which requests are unread.

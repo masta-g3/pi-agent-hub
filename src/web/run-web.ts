@@ -164,6 +164,8 @@ export function webNewSession(deps: {
 }): NonNullable<WebServerDeps["newSession"]> {
   const { controller, mutate } = deps;
   let historyCwds = deps.historyCwds;
+  /** Worktree creates run one after another: two at once on one branch could each fail on the other's. */
+  let worktrees: Promise<unknown> = Promise.resolve();
   return {
     /**
      * The dashboard's known repositories, without any Hub-owned worktree, so the phone starts sessions only in source repos.
@@ -187,15 +189,21 @@ export function webNewSession(deps: {
       };
     },
     folders: (path = "~") => listFolder(path),
-    create: (input) => lifecycleWrite(mutate, async () => {
-      assertDirectories([input.cwd, ...(input.additionalCwds ?? [])]);
-      const created = await addManagedSession(input).catch((error: unknown) => {
+    async create(input) {
+      const add = async () => {
+        assertDirectories([input.cwd, ...(input.additionalCwds ?? [])]);
+        // Only the registration and launch hold the action queue: a large checkout must not hold up other actions.
+        return addManagedSession(input, (start) => lifecycleWrite(mutate, start));
+      };
+      const adding = input.worktree ? worktrees.then(add) : add();
+      if (input.worktree) worktrees = adding.catch(() => {});
+      const created = await adding.catch((error: unknown) => {
         // The reason alone: the form already shows what was being started, and a launch command would hide its own error.
         throw new Error(errorMessage(error).replace(`add managed session ${input.cwd}: `, "").replace(/^fatal: /u, "").replace(/^tmux [\s\S]*? failed: /u, "Pi did not start: "));
       });
       historyCwds = mergeRepoCwds(sourceCwds(input, created), historyCwds);
       return created.id;
-    }),
+    },
     async saveFavorite(name, cwds, instructions) {
       assertDirectories(cwds);
       // Saving appends, so the new favorite is the last one.

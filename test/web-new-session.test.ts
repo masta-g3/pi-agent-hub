@@ -149,6 +149,41 @@ test("a checkout that fails in the second repository takes both worktrees and br
   });
 });
 
+test("a checkout holds up no other start, a repeat joins it, and creates of one branch never undo each other", async () => {
+  await withForm(async (world) => {
+    const open = join(world.root, "open");
+    // The checkout ends by itself after a while, so a start that waits for it fails here instead of hanging.
+    for (const repo of [world.alpha, world.beta]) {
+      const hook = join(repo, ".git", "hooks", "post-checkout");
+      await mkdir(join(hook, ".."), { recursive: true });
+      await writeFile(hook, `#!/bin/sh\ntouch ${JSON.stringify(join(world.root, "held"))}\nn=0\nwhile [ ! -e ${JSON.stringify(open)} ] && [ $n -lt 250 ]; do n=$((n+1)); sleep 0.02; done\n`, { mode: 0o755 });
+    }
+    const submissionId = randomUUID();
+    const form = { submissionId, cwds: [world.alpha, world.beta], branch: "topic" };
+    let answered = false;
+    const first = world.start(form).finally(() => { answered = true; });
+    const repeat = world.start(form);
+    while (!(await readdir(world.root)).includes("held")) await new Promise((resolve) => setTimeout(resolve, 10));
+    const crossed = world.start({ cwds: [world.beta, world.alpha], branch: "topic" });
+
+    const other = await world.start({ cwds: [world.alpha] });
+    assert.equal(other.status, 200, JSON.stringify(other.body));
+    assert.equal(answered, false);
+    assert.deepEqual((await loadRegistry()).sessions.map((row) => row.id), [other.body.id], "nothing is listed before its checkout ends");
+
+    await writeFile(open, "");
+    const created = await first;
+    assert.equal(created.status, 200, JSON.stringify(created.body));
+    assert.equal((await repeat).body.id, created.body.id);
+    assert.deepEqual((await crossed).body, { status: "rejected", error: `Branch already exists in ${world.beta}: topic` });
+    const rows = (await loadRegistry()).sessions;
+    assert.deepEqual(rows.map((row) => row.id), [other.body.id, created.body.id]);
+    assert.deepEqual(rows[1]!.worktrees?.map((item) => item.repoRoot), [world.alpha, world.beta]);
+    for (const item of rows[1]!.worktrees!) assert.equal((await git(item.path, ["branch", "--show-current"])).trim(), "topic");
+    assert.equal((await world.launches()).length, 2);
+  });
+});
+
 test("a favorite's instructions are the ones stored at the start, and a removed favorite is refused", async () => {
   await withForm(async (world) => {
     const [favorite] = (await saveSessionFavorite("both", [world.beta, world.alpha], undefined, "Old text.")).favorites;

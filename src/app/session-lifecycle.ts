@@ -82,14 +82,26 @@ export function sourceCwds(input: SessionInput, created: ManagedSession): string
 const FORK_COMPACT_TIMEOUT_MS = 15_000;
 const FORK_COMPACT_POLL_MS = 50;
 
-async function addManagedSessionImpl(input: SessionInput): Promise<ManagedSession> {
+/** Runs a create's registration and launch; a caller with an action queue enters it only here, after any Git checkout. */
+type RunStart = (start: () => Promise<void>) => Promise<void>;
+
+async function addManagedSessionImpl(input: SessionInput, runStart: RunStart = (start) => start()): Promise<ManagedSession> {
   const originalCwd = resolve(input.cwd);
   const originalAdditionalCwds = input.additionalCwds ?? [];
   for (const cwd of [originalCwd, ...originalAdditionalCwds]) {
     if (!statSync(resolve(cwd), { throwIfNoEntry: false })?.isDirectory()) throw new Error(`Not an existing directory: ${cwd}`);
   }
   let record = createSessionRecord({ ...input, cwd: originalCwd });
-  try {
+  const orRollBack = async (step: () => Promise<void>) => {
+    try {
+      await step();
+    } catch (error) {
+      const rollbackError = await rollbackStartedRecord(record).catch((cleanupError: unknown) => cleanupError);
+      if (rollbackError) throw new Error(`${errorMessage(error)}; rollback failed: ${errorMessage(rollbackError)}`);
+      throw error;
+    }
+  };
+  await orRollBack(async () => {
     if (input.worktree) {
       const created = await createOwnedWorktrees({ cwds: [record.cwd, ...(record.additionalCwds ?? [])], sessionId: record.id, branch: input.worktree.branch });
       const primary = created.primary;
@@ -108,17 +120,16 @@ async function addManagedSessionImpl(input: SessionInput): Promise<ManagedSessio
     } else {
       record = await ensureMultiRepoWorkspace(record);
     }
+  });
+  // Rolled back inside the same step, so no queued action ever reaches the row of a failed launch.
+  await runStart(() => orRollBack(async () => {
     await updateRegistry((registry) => {
       record.title = availableSessionTitle(record.title, registry.sessions);
       record.order = nextOrderInGroup(registry.sessions, record.group);
       return { ...registry, sessions: [...registry.sessions, record] };
     });
     await startManagedSessionImpl(record.id);
-  } catch (error) {
-    const rollbackError = await rollbackStartedRecord(record).catch((cleanupError: unknown) => cleanupError);
-    if (rollbackError) throw new Error(`${errorMessage(error)}; rollback failed: ${errorMessage(rollbackError)}`);
-    throw error;
-  }
+  }));
   try {
     await recordRepoUsage(sourceCwds(input, record));
   } catch {
@@ -897,8 +908,8 @@ export function managedPiCommand(input: { piArgs: string[]; prelude?: string; sh
   return `/bin/sh -c ${shellQuote(wrapper)} pi-agent-hub ${run}`;
 }
 
-export async function addManagedSession(input: SessionInput): Promise<ManagedSession> {
-  return withLifecycleContext("add managed session", input.cwd, () => addManagedSessionImpl(input));
+export async function addManagedSession(input: SessionInput, runStart?: RunStart): Promise<ManagedSession> {
+  return withLifecycleContext("add managed session", input.cwd, () => addManagedSessionImpl(input, runStart));
 }
 
 export async function startManagedSession(
