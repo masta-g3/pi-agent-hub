@@ -14,6 +14,7 @@ import {
   managedPiCommand,
   restartManagedSession,
   restartManagedSessionFresh,
+  restartManagedSessions,
   startManagedSession,
   stopManagedSession,
 } from "../src/app/session-lifecycle.js";
@@ -372,6 +373,85 @@ test("Restart kills a kept exited pane before it launches the same conversation"
     restore();
     await rm(root, { recursive: true, force: true });
   }
+});
+
+/** A stub `tmux` with one file per live session; `failStart` names the session whose launch fails. */
+async function restartFleet(count: number, failStart: string, run: (fleet: { ids: string[]; root: string; live: () => Promise<string[]>; commands: () => Promise<string[]> }) => Promise<void>): Promise<void> {
+  const root = await mkdtemp(join(tmpdir(), "pi-agent-hub-restart-all-"));
+  const log = join(root, "tmux.log");
+  const alive = join(root, "alive");
+  await mkdir(alive);
+  const bin = await fakeBin(root, { tmux: loggingTmux(log, `case "$1" in
+has-session) [ -f "${alive}/$3" ] && exit 0; echo "can't find session: $3" >&2; exit 1;;
+kill-session) while [ -f "${root}/hold" ]; do sleep 0.01; done; rm "${alive}/$3"; exit 0;;
+new-session) sleep 0.05; [ "$4" = "${failStart}" ] && { echo "launch refused" >&2; exit 1; }; touch "${alive}/$4"; exit 0;;
+esac
+`) });
+  const restore = overrideEnv({ PI_AGENT_HUB_DIR: root, PATH: pathWith(bin) });
+  try {
+    const ids = Array.from({ length: count }, (_, index) => `s${index}`);
+    await updateRegistry(() => ({ version: 1, sessions: ids.map((id) => session({ id, title: id, tmuxSession: id })) }));
+    for (const id of ids) await writeFile(join(alive, id), "", "utf8");
+    await run({ ids, root, live: async () => (await readdir(alive)).sort(), commands: async () => (await readFile(log, "utf8")).split("\n") });
+  } finally {
+    restore();
+    await rm(root, { recursive: true, force: true });
+  }
+}
+
+test("Restart all replaces every session and stops at most its limit before their starts", async () => {
+  await restartFleet(12, "", async ({ ids, live, commands }) => {
+    await restartManagedSessions(ids, 3);
+    assert.deepEqual(await live(), [...ids].sort());
+    assert.deepEqual((await loadRegistry()).sessions.map((row) => row.status), ids.map(() => "starting"));
+    let down = 0, most = 0;
+    for (const line of await commands()) {
+      if (line.startsWith("kill-session")) most = Math.max(most, ++down);
+      // The launch is logged as it begins, so this counts sessions stopped and not yet being started.
+      if (line.startsWith("new-session")) down -= 1;
+    }
+    assert.equal(down, 0);
+    assert.ok(most > 1 && most <= 3, `${most} sessions were down at once`);
+  });
+});
+
+test("Restart all stops at a failure: later sessions keep running and the error names the session", async () => {
+  await restartFleet(12, "s2", async ({ ids, live, commands }) => {
+    await assert.rejects(restartManagedSessions(ids, 3), /restart managed session s2: .*launch refused/s);
+    assert.deepEqual(await live(), ids.filter((id) => id !== "s2").sort(), "only the failed session is down");
+    const killed = (await commands()).filter((line) => line.startsWith("kill-session")).length;
+    assert.ok(killed <= 6, `${killed} sessions were stopped after a failure in the first three`);
+  });
+});
+
+test("Restart all shares registry writes, and a session deleted before it fails alone", async () => {
+  await restartFleet(12, "", async ({ ids, root, live }) => {
+    // A row deleted by another process: its own restart fails and nothing else is lost.
+    await updateRegistry((registry) => ({ ...registry, sessions: registry.sessions.filter((row) => row.id !== "s11") }));
+    const versions = new Set<string>();
+    let watching = true;
+    const watcher = (async () => { while (watching) { versions.add(await readFile(join(root, "registry.json"), "utf8")); await new Promise((resolve) => setTimeout(resolve, 1)); } })();
+    await assert.rejects(restartManagedSessions(ids, 12), /restart managed session s11: /);
+    watching = false;
+    await watcher;
+    assert.deepEqual(await live(), [...ids].sort());
+    assert.deepEqual((await loadRegistry()).sessions.map((row) => row.status), ids.slice(0, 11).map(() => "starting"));
+    assert.ok(versions.size < 12, `${versions.size} registry versions for 11 restarts of two changes each`);
+  });
+});
+
+test("A change refused inside a shared registry write leaves the other sessions' changes in it", async () => {
+  await restartFleet(12, "", async ({ ids, root, live, commands }) => {
+    await writeFile(join(root, "hold"), "", "utf8");
+    const restart = assert.rejects(restartManagedSessions(ids, 12), /restart managed session s11: /);
+    // Every stop waits, so the row goes after its own check and the twelve changes then arrive together.
+    while ((await commands().catch(() => [])).filter((line) => line.startsWith("kill-session")).length < 12) await new Promise((resolve) => setTimeout(resolve, 5));
+    await updateRegistry((registry) => ({ ...registry, sessions: registry.sessions.filter((row) => row.id !== "s11") }));
+    await rm(join(root, "hold"));
+    await restart;
+    assert.deepEqual(await live(), ids.slice(0, 11).sort());
+    assert.deepEqual((await loadRegistry()).sessions.map((row) => row.status), ids.slice(0, 11).map(() => "starting"));
+  });
 });
 
 test("restartManagedSessionFresh clears saved Pi state and starts a new tmux session", async () => {

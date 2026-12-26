@@ -79,6 +79,8 @@ export function sourceCwds(input: SessionInput, created: ManagedSession): string
 
 const FORK_COMPACT_TIMEOUT_MS = 15_000;
 const FORK_COMPACT_POLL_MS = 50;
+/** Measured with 20 real Pi sessions: 4 at once were all ready later, and 16 no sooner. */
+const RESTART_LIMIT = 8;
 
 async function addManagedSessionImpl(input: SessionInput): Promise<ManagedSession> {
   const originalCwd = resolve(input.cwd);
@@ -130,6 +132,7 @@ async function startManagedSessionImpl(
   materializeWorkspace: (session: ManagedSession) => Promise<ManagedSession> = ensureMultiRepoWorkspace,
   expected?: ExpectedSession,
   fresh = false,
+  update: RegistryUpdate = updateRegistry,
 ): Promise<void> {
   const registry = await loadRegistry();
   assertExpectedSession(registry, id, expected, false);
@@ -147,7 +150,7 @@ async function startManagedSessionImpl(
   }
   assertSavedFork(session);
   const prepared = await materializeWorkspace(session);
-  const committed = await updateRegistry((latest) => {
+  const committed = await update((latest) => {
     assertExpectedSession(latest, session.id, expected, false);
     const current = latest.sessions.find((item) => item.id === session.id);
     if (!current || current.pendingFork || isSubagentSession(current) || !sameWorkspaceIdentity(current, session)
@@ -196,7 +199,7 @@ async function startManagedSessionImpl(
   await configureSessionChrome(session);
 }
 
-async function stopManagedSessionImpl(id: string, expected?: ExpectedSession): Promise<void> {
+async function stopManagedSessionImpl(id: string, expected?: ExpectedSession, update: RegistryUpdate = updateRegistry): Promise<void> {
   const registry = await loadRegistry();
   assertExpectedSession(registry, id, expected, true);
   const session = targetSession(registry, id, expected);
@@ -204,7 +207,7 @@ async function stopManagedSessionImpl(id: string, expected?: ExpectedSession): P
   if (isSubagentSession(session)) throw new Error(`Cannot stop subagent row: ${session.title}`);
   const tmux = tmuxTarget(session.tmuxSession, expected);
   if (await sessionExists(tmux)) await killSession(tmux);
-  await updateRegistry((latest) => {
+  await update((latest) => {
     assertExpectedSession(latest, id, expected, true);
     const latestSession = targetSession(latest, id, expected);
     if (isSubagentSession(latestSession)) throw new Error(`Cannot stop subagent row: ${latestSession.title}`);
@@ -213,20 +216,61 @@ async function stopManagedSessionImpl(id: string, expected?: ExpectedSession): P
   });
 }
 
-async function restartManagedSessionImpl(id: string, expected?: ExpectedSession): Promise<void> {
+async function restartManagedSessionImpl(id: string, expected?: ExpectedSession, update: RegistryUpdate = updateRegistry): Promise<void> {
   const latest = await loadRegistry();
   assertExpectedSession(latest, id, expected, false);
   const row = targetSession(latest, id, expected);
-  if (row.pendingFork) return startManagedSessionImpl(id, ensureMultiRepoWorkspace, expected);
+  if (row.pendingFork) return startManagedSessionImpl(id, ensureMultiRepoWorkspace, expected, false, update);
   assertSavedFork(row);
-  await stopManagedSessionImpl(id, expected);
-  await updateRegistry((registry) => {
+  await stopManagedSessionImpl(id, expected, update);
+  await update((registry) => {
     assertExpectedSession(registry, id, expected, true);
     const session = targetSession(registry, id, expected);
     if (session.status === "starting") return registry;
     return { ...registry, sessions: registry.sessions.map((item) => item.id === session.id ? { ...item, status: "starting", updatedAt: nextUpdatedAt(item.updatedAt) } : item) };
   });
-  await startManagedSessionImpl(id, ensureMultiRepoWorkspace, expected);
+  await startManagedSessionImpl(id, ensureMultiRepoWorkspace, expected, false, update);
+}
+
+type RegistryUpdate = (mutate: (registry: SessionsRegistry) => SessionsRegistry) => Promise<SessionsRegistry>;
+
+/**
+ * `updateRegistry()` for callers that run side by side: changes asked for during one write share the next, instead of
+ * each making its own durable write. Each caller still waits for the write that holds its change, and a change that
+ * throws fails only its own caller.
+ */
+function sharedRegistryUpdate(): RegistryUpdate {
+  type Change = { mutate: Parameters<RegistryUpdate>[0]; resolve: (registry: SessionsRegistry) => void; reject: (error: unknown) => void };
+  let waiting: Change[] = [];
+  let writing = false;
+  const write = async () => {
+    writing = true;
+    while (waiting.length) {
+      const changes = waiting;
+      waiting = [];
+      const applied: Change[] = [];
+      try {
+        const saved = await updateRegistry((latest) => changes.reduce((registry, change) => {
+          try {
+            const next = change.mutate(registry);
+            applied.push(change);
+            return next;
+          } catch (error) {
+            change.reject(error);
+            return registry;
+          }
+        }, latest));
+        for (const change of applied) change.resolve(saved);
+      } catch (error) {
+        for (const change of changes) change.reject(error);
+      }
+    }
+    writing = false;
+  };
+  return (mutate) => new Promise((resolve, reject) => {
+    waiting.push({ mutate, resolve, reject });
+    if (!writing) void write();
+  });
 }
 
 async function restartManagedSessionFreshImpl(id: string, expected?: ExpectedSession): Promise<void> {
@@ -908,6 +952,24 @@ export async function stopManagedSession(id: string): Promise<void> {
 
 export async function restartManagedSession(id: string, expected?: ExpectedSession): Promise<void> {
   return withLifecycleContext("restart managed session", id, () => restartManagedSessionImpl(id, expected));
+}
+
+/**
+ * Restarts a few sessions at a time, in order. Each is stopped only just before its own start, so after a failure no
+ * further session is touched: those already being restarted finish, the rest keep running, and the first error is thrown.
+ */
+export async function restartManagedSessions(ids: readonly string[], limit = RESTART_LIMIT): Promise<void> {
+  const update = sharedRegistryUpdate();
+  const errors: unknown[] = [];
+  let next = 0;
+  const worker = async () => {
+    while (next < ids.length && !errors.length) {
+      const id = ids[next++]!;
+      await withLifecycleContext("restart managed session", id, () => restartManagedSessionImpl(id, undefined, update)).catch((error: unknown) => { errors.push(error); });
+    }
+  };
+  await Promise.all(Array.from({ length: limit }, worker));
+  if (errors.length) throw errors[0];
 }
 
 export async function restartManagedSessionFresh(id: string, expected?: ExpectedSession): Promise<void> {
