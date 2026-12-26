@@ -16,6 +16,7 @@ Goal: Hub tells the truth about failed and cut-off turns, and replying takes les
 | feedback-008 | Hub blocks an agent command that would close the live tmux server. Installed ahead of the rest, with the queued-message change, as the user approved | |
 | feedback-009 | `d` removes one finished subagent, or all from the fold line; undo; nothing on disk is deleted; web has Remove and Remove all with Undo; the two surfaces keep separate lists | feedback-001 |
 | feedback-010 | List rows word a wait for subagents the same way; ORCH rows show the run | feedback-001 |
+| feedback-011 | The web model panel also works for a running subagent | feedback-001 |
 
 Already done: queued messages expand in the web preview (`4095650`). The `/session-name-refresh` button was an entry in the user's own `config.json`; it was removed there, with no code change.
 
@@ -30,6 +31,7 @@ Already done: queued messages expand in the web preview (`4095650`). The `/sessi
 - Overview example from the user, 2026-12-26: the run goal and the agent's latest message showed one after the other at the top with no labels, so the second did not read as the agent's answer. Every text there names what it is: `Goal`, `Agent`, `You`.
 - Question design (feedback-007): designed and built by GPT-6.3 Astra (`openai-codex/gpt-6.3-astra`). No build before the user approves the mockup.
 - List rows, dashboard and web: a session whose turn ended while subagents run reads `WAITING  for 3 subagents`, an orchestrator adds ` · 2 of 7 done`. A working orchestrator reads `ORCH  Planning · 2 of 7 done`, never the stage symbols of its own step. Ordinary workflow rows keep their symbols (`PLAN  ✓✓✓ ◉ audit · ◇`). The count beside the title stays, and the card tells direct from nested subagents.
+- Subagent model (asked for by the user, 2026-12-26: "we should be able to change their model selection (on pi tui its possible)"): the model tag on a running subagent's web page opens the same model panel. This is the one exception to the read-only rule for subagents: list and set model and thinking, nothing else; no replies, stop, rename or other writes. Ended subagents keep a plain tag. The producer already records the change and keeps it on resume. The rule in `AGENTS.md` and `docs/STRUCTURE.md` changes with it.
 
 ## Limits while the user is away
 
