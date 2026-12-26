@@ -9,7 +9,9 @@ import { activityLabel, fitRun, fitStepper, runParts, workflowStepper, type Step
 import { gaugeOrder, inStepLabel, type RunTicketView, type RunView } from "../core/run-view.js";
 import { RUN_STEP_MAX } from "../core/heartbeat.js";
 import type { SessionAction, WorkflowLens, WorkflowLensRun, WorkflowLensState, WorkflowModeDisplay, WorkflowRuntimeSnapshot } from "../core/types.js";
-import { alwaysExpanded, COCKPIT_ROW_LABELS, type CockpitTier, type RenderModel, type RenderSession, type RenderWorkspace } from "./render-model.js";
+import { boardDockRows, boardShape, BOARD_GAP, columnWidth, pairedCards, splitBoardRows, windowCards } from "./board-geometry.js";
+import { callWords } from "../core/tool-action.js";
+import { alwaysExpanded, COCKPIT_ROW_LABELS, type CockpitTier, type RenderModel, type RenderSection, type RenderSession, type RenderWorkspace } from "./render-model.js";
 import { ageLabel, agoLabel } from "./age.js";
 import { inGlyphs, renderMarkdown } from "./conversation.js";
 import { hunkLabel } from "../core/transcript.js";
@@ -56,6 +58,12 @@ export interface FooterItem {
   width: number;
 }
 
+/** A board card's part of a screen row that several cards share; `x` is its 1-based start column. */
+export interface CardCell { row: number; x: number; width: number; target: SessionListTarget }
+
+/** A drawn board lane, for the wheel: its rows, its columns and all its sessions in order. */
+export interface LaneArea { top: number; bottom: number; x: number; width: number; ids: string[] }
+
 export interface CardCommandHit { row: number; x: number; width: number; commandId: string }
 
 export interface PanelViewport { pageSize: number; maxOffset: number; fallback?: boolean }
@@ -67,7 +75,11 @@ export interface SessionsLayout {
   panelViewport?: PanelViewport;
   cardCommandHits: CardCommandHit[];
   lines: string[];
+  /** The target of a row that belongs to one session or header over its whole width. */
   rowTargets: (SessionListTarget | undefined)[];
+  /** Targets of board rows that hold several cards side by side; empty elsewhere. */
+  cells: CardCell[];
+  lanes: LaneArea[];
   tierChipRow?: number;
   tierChips: TierChip[];
   workspaceRowTargets: (string | undefined)[];
@@ -90,6 +102,8 @@ function emptyLayout(lines: string[]): SessionsLayout {
   return {
     lines,
     rowTargets: lines.map(() => undefined),
+    cells: [],
+    lanes: [],
     tierChips: [],
     workspaceRowTargets: lines.map(() => undefined),
     announcementRowTargets: lines.map(() => undefined),
@@ -158,8 +172,8 @@ function headerBand(line: string, width: number, styles: LayoutStyles): string {
 }
 
 export function renderSessions(model: RenderModel, theme?: SessionsTheme): SessionsLayout {
-  // The no-pin fleet is an instrument panel; board and pin views keep the full palette.
-  const panel = model.grouping !== "stage" && !model.pinMode;
+  // The no-pin fleet and board are one instrument panel; pin views keep the full palette.
+  const panel = !model.pinMode;
   const styles = theme ? { ...createStyles(panel ? panelTheme(theme) : theme, theme.success, panel), usageTheme: theme } : plainStyles(panel);
   const width = Math.max(MIN_LAYOUT_WIDTH, model.width);
   if (model.workspace?.panel && model.height && model.height <= (model.pinMode ? 2 : 1)) {
@@ -172,7 +186,7 @@ export function renderSessions(model: RenderModel, theme?: SessionsTheme): Sessi
   }
   const filterBar = renderFilterBar(model, width, styles);
   const filterLines = filterBar ? [filterBar] : [];
-  if (filterBar && model.height === 3 && !(model.showWorkspace && model.workspace?.fullScreen)) {
+  if (filterBar && model.height === 3) {
     return emptyLayout(wrapShell(width, [filterBar], model.height));
   }
   if (model.empty && !model.guidance.coach && !model.guidance.releaseCue) {
@@ -192,21 +206,19 @@ export function renderSessions(model: RenderModel, theme?: SessionsTheme): Sessi
     for (let i = 0; i < announcement.targets.length; i += 1) layout.announcementRowTargets[1 + filterLines.length + i] = announcement.targets[i];
     return { ...layout, ...headerHits(summary, layout.lines) };
   }
-  if (model.grouping === "stage" && model.showWorkspace && model.workspace?.fullScreen) {
-    return renderWorkspaceScreen(model.workspace, width, model.height, model.now, styles, model.footerNotice);
-  }
-
   const syntheticSelection = model.sections.some((section) => section.selected || section.archiveDisclosure?.selected);
-  const workspaceWidth = model.grouping === "stage" && (model.showWorkspace || (!model.pinMode && syntheticSelection && width >= 120))
-    ? (width >= 160 ? 44 : 34)
-    : 0;
-  // The no-pin fleet shows the selected session's card beside the list at 100+ columns, below it otherwise;
-  // either way rows keep their height whatever is selected.
-  const dock = model.grouping !== "stage" && !model.pinMode && !model.noMatches && !model.empty;
-  // An open conversation owns the screen's lower part; the card returns below the short list.
-  const side = dock && width >= WIDE_FLEET_MIN_WIDTH && !model.compactRows;
-  const paneWidth = side ? width - LIST_WIDTH - 1 : 0;
-  const listWidth = width - workspaceWidth - (workspaceWidth ? 1 : 0) - (side ? paneWidth + 1 : 0);
+  const board = model.grouping === "stage" && !model.noMatches;
+  // Pins leave the dashboard a sidebar, where lanes stack.
+  const shape = board ? boardShape(width, model.pinMode ? 0 : model.sections.filter((section) => section.step !== undefined).length) : undefined;
+  // The no-pin fleet and board show the selected session's card beside the list when it is wide enough, below it otherwise;
+  // either way rows keep their height whatever is selected. An open conversation takes the preview's place on the board.
+  const dock = !model.pinMode && !model.noMatches && !model.empty && !(board && model.compactRows);
+  // An open conversation owns the screen's lower part; the fleet's card returns below the short list.
+  const side = dock && (shape ? shape.preview === "side" : width >= WIDE_FLEET_MIN_WIDTH && !model.compactRows);
+  const paneWidth = !side ? 0 : shape ? shape.previewWidth : width - LIST_WIDTH - 1;
+  const listWidth = side ? width - paneWidth - 1 : width;
+  // A wide dock sets its card's fields side by side, so its few rows show more of them.
+  const dockCard = (rows: number | undefined) => selectedCard(model, listWidth, styles, rows, board && width >= TWO_COLUMN_MIN_WIDTH, board);
   const listStartX = 1;
   const decisionRows = model.pinMode && model.workspace?.panel && model.height
     ? Math.max(1, model.height - 1 - filterLines.length - 1)
@@ -227,28 +239,19 @@ export function renderSessions(model: RenderModel, theme?: SessionsTheme): Sessi
   const targetRows = bodyRowsFromHeight(model.height, stripLines, footerVisible ? 1 : 0);
   const expanded = Boolean(model.workspace?.panel || model.workspace?.evidenceVisible || model.workspace?.session.messageExpanded);
   // A focused panel or Details grow the dock only as far as their content needs, so neighbors stay when they fit.
-  const cardRows = !dock || side ? 0 : expanded
-    ? Math.min(dockRows(targetRows, true), selectedCard(model, listWidth, styles, undefined)?.rows.length ?? 0)
-    : dockRows(targetRows, false);
+  const usualRows = board && targetRows !== undefined ? boardDockRows(targetRows) : 0;
+  const cardRows = !dock || side ? 0 : expanded && board && !model.workspace?.panel && targetRows !== undefined && targetRows >= 8
+    // Details scroll, so on the board they take at most half and the lanes stay in view.
+    ? Math.max(usualRows, Math.min(Math.floor(targetRows / 2), dockCard(undefined)?.rows.length ?? 0))
+    : expanded && !(board && !model.workspace?.panel && targetRows !== undefined) ? Math.min(dockRows(targetRows, true), dockCard(undefined)?.rows.length ?? 0)
+    : board ? usualRows : dockRows(targetRows, false);
   // A rule separates list and dock when rows allow; a focused panel may take the whole body on a tiny window.
   const dockRule = dock && !side && (targetRows === undefined || (cardRows > 0 && targetRows >= 8));
   const listRows = targetRows === undefined ? undefined : cardRows >= targetRows ? 0 : Math.max(1, targetRows - cardRows - (dockRule ? 1 : 0));
-  // Gaps go first, then cues. Windowing keeps identities before live statuses and restores a session
-  // title whenever there is no room for the identity under an outcome.
-  const spaced = model.grouping !== "stage" && (side || model.pinMode);
-  let left = renderSessionList(model, listWidth, styles, "full", spaced);
-  if (spaced && listRows !== undefined && left.rows.length > listRows) left = renderSessionList(model, listWidth, styles, "full");
-  if (model.grouping !== "stage" && listRows !== undefined && left.rows.length > listRows) {
-    left = renderSessionList(model, listWidth, styles, "compact");
-    if (left.rows.length - left.detailCount > listRows) left = renderSessionList(model, listWidth, styles, "dense");
-  }
   const card = side ? selectedCard(model, paneWidth, styles, targetRows, true)
-    : dock ? selectedCard(model, listWidth, styles, targetRows === undefined ? undefined : cardRows) : undefined;
-  const workspace: WorkspaceRendered = workspaceWidth && model.workspace
-    ? renderActionWorkspace(model.workspace, workspaceWidth, targetRows, model.now, styles)
-    : { rows: [] };
-  const rows = listRows ?? Math.max(left.rows.length, workspace.rows.length, side ? card?.rows.length ?? 0 : 0, 8);
-  const windowedLeft = restoreRowTitles(windowList(left, rows, model.listScrollTop ?? 0, styles));
+    : dock ? dockCard(targetRows === undefined ? undefined : cardRows) : undefined;
+  const list = board ? renderBoard(model, shape!.columns, listWidth, listRows, styles) : renderList(model, listWidth, listRows, styles, side || model.pinMode);
+  const rows = listRows ?? Math.max(list.rows.length, side ? card?.rows.length ?? 0 : 0, 8);
   // The card's keys stay on its last rows, so they do not move as the content above them changes.
   const pane: (CardRow | undefined)[] = [];
   if (side && card) {
@@ -259,22 +262,11 @@ export function renderSessions(model: RenderModel, theme?: SessionsTheme): Sessi
   }
   const summary = renderHeaderSummary(model, width, styles);
   const body: string[] = [summary.line, ...filterLines, ...announcement.lines, ...gapLines];
-  const visibleLinesByOwner = new Map<string, number>();
-  for (const { meta } of windowedLeft.rows) {
-    if (meta?.ownerId && meta.richTree) visibleLinesByOwner.set(meta.ownerId, (visibleLinesByOwner.get(meta.ownerId) ?? 0) + 1);
-  }
   for (let i = 0; i < rows; i += 1) {
-    const meta = windowedLeft.rows[i]?.meta;
-    const gutterMeta = meta?.ownerId && (visibleLinesByOwner.get(meta.ownerId) ?? 0) > 1 ? meta : undefined;
-    const decorated = decorateTreeGutter(windowedLeft.rows[i]?.line ?? "", gutterMeta, styles);
-    const padded = pad(decorated, listWidth);
-    const selected = Boolean(left.selectedOwnerId && meta?.ownerId === left.selectedOwnerId)
-      || (!left.selectedOwnerId && i >= windowedLeft.selectedIndex && i <= windowedLeft.selectedEndIndex);
-    const leftLine = selected ? styles.selected(padded) : padded;
-    const workspaceLine = workspaceWidth ? `${styles.border(glyphs.vertical)}${pad(workspace.rows[i]?.line ?? "", workspaceWidth)}` : "";
+    const leftLine = list.rows[i]?.line ?? " ".repeat(listWidth);
     // The card reads off the base background: the list row carries the selection, so the card drops its stripe.
     const paneLine = side ? `${styles.dim(glyphs.vertical)}${pane[i] === undefined ? "" : ` ${withoutStripeTone(sliceByColumn(pane[i]!.line, 1, paneWidth))}`}` : "";
-    body.push(`${leftLine}${workspaceLine}${paneLine}`);
+    body.push(`${leftLine}${paneLine}`);
   }
   const cardStart = 1 + filterLines.length + announcement.lines.length + gapLines.length + rows + (rows && dockRule ? 1 : 0);
   // The dock keeps its rows even with nothing to show, so the footer never moves with the selection.
@@ -293,6 +285,7 @@ export function renderSessions(model: RenderModel, theme?: SessionsTheme): Sessi
   if (footer) body.push(footer.line);
   const lines = wrapShell(width, body, model.height);
   const rowTargets = lines.map(() => undefined as SessionListTarget | undefined);
+  const cells: CardCell[] = [];
   const workspaceRowTargets = lines.map(() => undefined as string | undefined);
   const announcementRowTargets = lines.map(() => undefined as string | undefined);
   for (let i = 0; i < announcement.targets.length; i += 1) announcementRowTargets[1 + filterLines.length + i] = announcement.targets[i];
@@ -305,13 +298,15 @@ export function renderSessions(model: RenderModel, theme?: SessionsTheme): Sessi
   for (let i = 0; i < rows; i += 1) {
     const lineIndex = listStart + i;
     if (lineIndex >= contentEnd) break;
-    rowTargets[lineIndex] = windowedLeft.rows[i]?.target;
-    workspaceRowTargets[lineIndex] = workspace.rows[i]?.target;
+    rowTargets[lineIndex] = list.rows[i]?.target;
+    for (const cell of list.rows[i]?.cells ?? []) cells.push({ ...cell, row: lineIndex, x: listStartX + cell.x });
   }
   return {
     lines,
     rowTargets,
-    panelViewport: card?.panelViewport ?? workspace.panelViewport ?? decision.panelViewport,
+    cells,
+    lanes: (list.lanes ?? []).map((lane) => ({ ...lane, top: listStart + lane.top, bottom: Math.min(contentEnd, listStart + lane.bottom), x: listStartX + lane.x })),
+    panelViewport: card?.panelViewport ?? decision.panelViewport,
     cardCommandHits: [
       ...pane.slice(0, rows).flatMap((cell, index) => (cell?.commands ?? []).map(hit => ({ ...hit, row: listStart + index, x: listStartX + listWidth + 1 + hit.x }))),
       ...(card && !side ? card.rows.slice(0, cardHeight).flatMap((row, index) => (row.commands ?? []).map(hit => ({ ...hit, row: cardStart + index, x: listStartX + hit.x }))) : []),
@@ -320,13 +315,38 @@ export function renderSessions(model: RenderModel, theme?: SessionsTheme): Sessi
     workspaceRowTargets,
     announcementRowTargets,
     listStartX,
-    ...(workspaceWidth ? { workspaceStartX: listStartX + listWidth + 1 } : decision.rows.length ? { workspaceStartX: 1 } : {}),
+    ...(decision.rows.length ? { workspaceStartX: 1 } : {}),
     listWidth,
-    listScrollTop: windowedLeft.top,
+    listScrollTop: list.top,
     ...(side && card ? { pane: { x: listStartX + listWidth + 1, targets: lines.map((_, row) => pane[row - listStart] ? card.target : undefined) } } : {}),
     ...(footerShown ? { footerRow: body.length - 1 } : {}),
     footerItems: footerShown?.items ?? [],
   };
+}
+
+interface DrawnList {
+  /** `lane` is the index of the stacked lane a row belongs to. */
+  rows: { line: string; target?: SessionListTarget; cells?: Omit<CardCell, "row">[]; lane?: number }[];
+  lanes?: LaneArea[];
+  top: number;
+}
+
+/** The fleet or pin list fitted to `rows`, each line padded to the list and the selected rows plated. */
+function renderList(model: RenderModel, width: number, rows: number | undefined, styles: LayoutStyles, spaced: boolean): DrawnList {
+  // Gaps go first, then cues. Windowing keeps identities before live statuses and restores a session
+  // title whenever there is no room for the identity under an outcome.
+  let list = renderSessionList(model, width, styles, "full", spaced);
+  if (spaced && rows !== undefined && list.rows.length > rows) list = renderSessionList(model, width, styles, "full");
+  if (rows !== undefined && list.rows.length > rows) {
+    list = renderSessionList(model, width, styles, "compact");
+    if (list.rows.length - list.detailCount > rows) list = renderSessionList(model, width, styles, "dense");
+  }
+  const window = restoreRowTitles(windowList(list, rows ?? list.rows.length, model.listScrollTop ?? 0, styles));
+  return { top: window.top, rows: window.rows.map(({ line, target, meta }, index) => {
+    const selected = list.selectedOwnerId ? meta?.ownerId === list.selectedOwnerId : index >= window.selectedIndex && index <= window.selectedEndIndex;
+    const padded = pad(line, width);
+    return { line: selected ? styles.selected(padded) : padded, target };
+  }) };
 }
 
 /** Keep identity and the problem ticket when windowing drops their continuation. */
@@ -384,9 +404,10 @@ interface SelectedCard { rows: CardRow[]; target: SessionListTarget; panelViewpo
  * title target, so every card row is a mouse-only continuation of it. A parent's card is its identity row,
  * its fields, then its keys on the last rows; an open Answer or Reply panel takes the place of the keys.
  * `columns` sets the fields side by side when the card is wide enough (the work, the message, then the
- * request on its own); an open panel, Details and a subagent's card keep one reading column.
+ * request on its own); an open panel, Details and a subagent's card keep one reading column. `short` packs a
+ * wide dock's few rows as a narrow window's are.
  */
-function selectedCard(model: RenderModel, width: number, styles: LayoutStyles, rows: number | undefined, columns = false): SelectedCard | undefined {
+function selectedCard(model: RenderModel, width: number, styles: LayoutStyles, rows: number | undefined, columns = false, short = false): SelectedCard | undefined {
   if (rows === 0) return undefined;
   const siblings = model.sections.flatMap((section) => section.groups.map((group) => group.sessions)).find((sessions) => sessions.some((candidate) => candidate.selected));
   const session = siblings?.find((candidate) => candidate.selected);
@@ -394,7 +415,7 @@ function selectedCard(model: RenderModel, width: number, styles: LayoutStyles, r
   const workspace = model.workspace?.session.id === session.id ? model.workspace : undefined;
   const panel = workspace?.panel;
   const child = session.kind === "subagent";
-  if (columns && (child || panel || workspace?.evidenceVisible || width < TWO_COLUMN_MIN_WIDTH)) return selectedCard(model, Math.min(width, CARD_MAX_WIDTH), styles, rows);
+  if (columns && (child || panel || workspace?.evidenceVisible || width < TWO_COLUMN_MIN_WIDTH)) return selectedCard(model, Math.min(width, CARD_MAX_WIDTH), styles, rows, false, short);
   // Text on the selection plate reads at muted or stronger.
   const plated = { ...styles, dim: styles.muted };
   const head = child ? undefined : selectedCardIdentity(session, width, model.width, plated, model.fleetGrouping === "repo", model.now);
@@ -411,7 +432,7 @@ function selectedCard(model: RenderModel, width: number, styles: LayoutStyles, r
     const bodyRows = rows === undefined ? undefined : Math.max(0, rows - top.length - keyRows.length);
     const gap = ` ${styles.dim(glyphs.vertical)} `;
     const columnCount = width >= THREE_COLUMN_MIN_WIDTH ? 3 : 2;
-    const fields = (fieldWidth: number, recent: number, prompt: Yours = false) => detailFieldSections(session, fieldWidth, styles, { terminalWidth: model.width, now: model.now, recent, prompt, ...(bodyRows === undefined ? {} : { saidRows: bodyRows }) });
+    const fields = (fieldWidth: number, recent: number, prompt: Yours = false) => detailFieldSections(session, fieldWidth, styles, { terminalWidth: model.width, now: model.now, recent, prompt, short, ...(bodyRows === undefined ? {} : { saidRows: bodyRows }) });
     let columnWidth = Math.min(CARD_COLUMN_MAX_WIDTH, Math.floor((inner - (columnCount - 1) * 3) / columnCount));
     const plain = fields(columnWidth, 0);
     // A card with nothing said reads as one column at a full reading width.
@@ -452,12 +473,14 @@ function selectedCard(model: RenderModel, width: number, styles: LayoutStyles, r
     const height = bodyRows ?? Math.max(0, ...cells.map((lines) => lines.length));
     const body = Array.from({ length: height }, (_, row) =>
       `${indent}${cells.map((lines, index) => index === cells.length - 1 ? truncate(lines[row] ?? "", inner - index * (columnWidth + 3)) : pad(lines[row] ?? "", columnWidth)).join(gap)}`.trimEnd());
-    return card([...[...top, ...body].map((line) => ({ line })), ...keyRows].slice(0, rows));
+    const cardRows = [...[...top, ...body].map((line): CardRow => ({ line })), ...keyRows].slice(0, rows);
+    // Beside the list the card drops its stripe; docked, it keeps it on every row.
+    return card(short ? cardRows.map((row) => ({ ...row, line: `${cardStripe(head!.tone)}${sliceByColumn(pad(row.line, width), 1, width)}` })) : cardRows);
   }
 
   const full = activeParent(session);
   const archived = !child && session.section === "archived";
-  const fieldOptions = { terminalWidth: model.width, now: model.now, replying: Boolean(panel) };
+  const fieldOptions = { terminalWidth: model.width, now: model.now, short, replying: Boolean(panel) };
   const fieldCard = (full || archived) && !model.compactRows;
   const sections = (recent: number, prompt: Yours) => fieldCard
     ? detailFieldSections(session, inner, plated, { ...fieldOptions, recent, prompt, hideQuestion: panel?.kind === "answer" })
@@ -490,7 +513,7 @@ function selectedCard(model: RenderModel, width: number, styles: LayoutStyles, r
 
   if (!head) {
     // A subagent's card is its micro row with its fields under it, without a plate; its keys stay in view as it scrolls.
-    const title = { line: renderSessionRow(session, width, plated, { board: false, repoMode: false, terminalWidth: model.width, childLast: lastChild(session, siblings!), gutterColumn: false }) };
+    const title = { line: renderSessionRow(session, width, plated, { repoMode: false, terminalWidth: model.width, childLast: lastChild(session, siblings!) }) };
     const indented = (lines: string[]) => lines.map((line) => ({ line: `${indent}${line}` }));
     if (rows === undefined) return card([title, ...indented(body), ...keyRows, ...indented(details)]);
     const kept = keyRows[0]?.commands?.length && rows > 1 ? [keyRows[0]] : [];
@@ -524,7 +547,7 @@ function selectedCard(model: RenderModel, width: number, styles: LayoutStyles, r
       focusRows: panel.focusRows?.map((index) => index + context.length), clipRows: panel.clipRows?.map((index) => index + context.length), proseFrom: context.length }
     : { body: context.length ? context : [""], keyLine: keys?.filter((row) => row.plain).map((row) => row.plain).join("\n") ?? "Enter Open in Pi", offset: model.cardScrollOffset ?? 0 };
   const rendered = renderFocusedPanel("", content, width, rows === undefined ? undefined : rows - (head.metadata ? 1 : 0), plated, indent, receipt ? [plated.accent(receipt)] : []);
-  if (rendered.fallback) return card([{ line: rendered.lines[0]!, commands: [{ x: 0, width: 16, commandId: `action:${session.id}:open` }] }], rendered.panelViewport);
+  if (rendered.fallback) return card([{ line: ` ${rendered.lines[0]!}`, commands: [{ x: 1, width: 16, commandId: `action:${session.id}:open` }] }], rendered.panelViewport);
   const stripe = cardStripe(head.tone);
   const lines = [...top, ...rendered.lines.slice(1).map((line) => `${stripe}${sliceByColumn(line, 1, width)}`)];
   if (head.metadata) lines[1] = `${stripe}${sliceByColumn(lines[1]!, 1, width)}`;
@@ -568,25 +591,6 @@ function renderAttentionAnnouncement(
 
 function plainAttentionText(value: string): string {
   return plainTerminalText(stripAnsi(value));
-}
-
-function renderWorkspaceScreen(workspace: RenderWorkspace, width: number, height: number | undefined, now: number, styles: LayoutStyles, notice?: string): SessionsLayout {
-  const footerRows = workspace.panel ? 0 : 1;
-  const bodyRows = height && height > 0 ? Math.max(footerRows, height) : undefined;
-  const contentRows = bodyRows === undefined ? undefined : Math.max(0, bodyRows - footerRows);
-  const rendered = renderActionWorkspace(workspace, width, contentRows, now, styles);
-  const footer = workspace.panel ? undefined : footerLayout(workspaceFooter(workspace), width, styles, 1, notice);
-  const content = contentRows === undefined
-    ? rendered.rows
-    : [...rendered.rows.slice(0, contentRows), ...Array.from({ length: Math.max(0, contentRows - rendered.rows.length) }, (): WorkspaceRow => ({ line: "" }))];
-  const layout = emptyLayout(wrapShell(width, [...content.map(({ line }) => line), ...(footer ? [footer.line] : [])], undefined));
-  for (let i = 0; i < content.length; i += 1) layout.workspaceRowTargets[i] = content[i]!.target;
-  return {
-    ...layout,
-    workspaceStartX: 1,
-    panelViewport: rendered.panelViewport,
-    ...(footer ? { footerRow: layout.lines.length - 1, footerItems: footer.items } : {}),
-  };
 }
 
 /** Windows this tall keep a blank row under the header band. */
@@ -707,7 +711,7 @@ function noBoardLines(inner: number, model: RenderModel, styles: LayoutStyles): 
     styles.accent("No Active sessions."),
     "",
     `${styles.accent(glyphs.primary)} ${styles.accent("S")}  return to project view`,
-    boardHiddenSummary(model, inner, styles),
+    ...(model.boardHidden.nonActive ? [styles.muted(`${model.boardHidden.nonActive} backlog/archived`)] : []),
     "",
   ].map((line) => truncate(line, inner));
 }
@@ -907,7 +911,7 @@ function renderPinnedDecisionStrip(workspace: RenderWorkspace, width: number, ro
   return { rows: primary ? [primary] : [] };
 }
 
-/** Active parents render as modules or board cards; Backlog and Archived parents and subagents stay one line. */
+/** Active parents render as modules; Backlog and Archived parents and subagents stay one line. */
 function activeParent(session: RenderSession): boolean {
   return session.kind !== "subagent" && session.section === "active";
 }
@@ -920,9 +924,6 @@ function lastChild(session: RenderSession, siblings: RenderSession[]): boolean {
 interface SessionLineMeta {
   ownerId?: string;
   sectionOwnerIds?: string[];
-  tier?: CockpitTier;
-  richTree: boolean;
-  treeEnd: boolean;
   runLine?: true;
   titleWithException?: string;
   identityTitle?: string;
@@ -1002,20 +1003,10 @@ function renderSessionList(model: RenderModel, width: number, styles: LayoutStyl
   const dense = rung === "dense";
   if (model.noMatches) return { rows: noMatchListLines(width, model, styles).map((line) => ({ line })), detailCount: 0, selectedIndex: -1, selectedEndIndex: -1 };
 
-  const board = model.grouping === "stage";
   // The card or pin strip sits outside the list, so selecting a row never changes its detail budget.
-  const docked = !board && !model.empty;
+  const docked = !model.empty;
   const visibleSessions = model.sections.flatMap((section) => section.groups.flatMap((group) => group.sessions));
   const selectedOwnerId = visibleSessions.find((session) => session.selected)?.cockpitOwnerId;
-  // Tree gutters are board-only; fleet cards group their lines with surfaces.
-  const richOwners = new Set<string>();
-  if (board && model.width >= 100) {
-    for (const session of visibleSessions) {
-      if (!activeParent(session)) continue;
-      const hasVisibleChild = visibleSessions.some((candidate) => candidate.kind === "subagent" && candidate.cockpitOwnerId === session.cockpitOwnerId);
-      if (hasVisibleChild || boardCardLines(session, Math.max(0, width - 3), styles, model.width).length > 0) richOwners.add(session.cockpitOwnerId);
-    }
-  }
   const rows: ListRow[] = [];
   let detailCount = 0;
   const priorityIndexes: number[] = [];
@@ -1024,37 +1015,27 @@ function renderSessionList(model: RenderModel, width: number, styles: LayoutStyl
   const pushLine = (line: string, target?: SessionListTarget, owner?: RenderSession, meta?: SessionLineMeta): ListRow => {
     const row: ListRow = { line, target, meta: meta ?? (owner ? {
       ownerId: owner.cockpitOwnerId,
-      tier: owner.cockpitTier,
-      richTree: richOwners.has(owner.cockpitOwnerId),
-      treeEnd: false,
     } : undefined) };
     rows.push(row);
     return row;
   };
-  let gridWorkflow: WorkflowRuntimeSnapshot | undefined;
-  const gridGap = model.width <= NARROW_LAYOUT_MAX_WIDTH ? " " : "  ";
-  const shortRows = !board && model.width < 100 && model.height !== undefined && model.height > 0 && model.height < SHORT_FLEET_HEIGHT;
+  const shortRows = model.width < 100 && model.height !== undefined && model.height > 0 && model.height < SHORT_FLEET_HEIGHT;
   const pushRow = (session: RenderSession, siblings: RenderSession[], context: number[]) => {
     // Text on the selection plate reads at muted or stronger.
     const rowStyles = session.cockpitOwnerId === selectedOwnerId ? { ...styles, dim: styles.muted } : styles;
     if (session.selected) selectedIndex = rows.length;
-    // Only board trees draw gutters; fleet and pin lists keep one shape, so pinning never shifts a row.
-    const gutterColumn = board && model.width >= 100;
     // Fleet and pin parents are modules: a title row, then status lines.
-    const module = !board && activeParent(session);
-    // Fleet and pin rows name their own step; only board rows sit under a shared grid.
-    const cell = board ? fleetWorkflowCell(session, rowStyles, gridWorkflow, gridGap) : undefined;
+    const module = activeParent(session);
     const rowStart = rows.length;
     const oneLine = shortRows || dense || (model.compactRows && !model.pinMode);
     // Detail lines start under the state glyph.
-    const detailIndent = gutterColumn ? 5 : 4;
+    const detailIndent = 4;
     const plated = rowStyles !== styles;
     const rosterOptions = { cue: rung === "full", receipt: !model.pinMode, repoMode: model.fleetGrouping === "repo" };
     const details = module && !oneLine
       ? memoRow(styles, session, ["roster", width - detailIndent, plated, rosterOptions], () => rosterLines(session, Math.max(1, width - detailIndent), rowStyles, rosterOptions))
-      // A board card: its ticket, receipt and run or stepper recap.
-      : board && activeParent(session) && !model.compactRows ? boardCardLines(session, Math.max(1, width - (gutterColumn ? 3 : 2)), rowStyles, model.width) : [];
-    const rowOptions = { board, repoMode: model.fleetGrouping === "repo" && !board, terminalWidth: model.width, childLast: lastChild(session, siblings), gutterColumn, module, workflowCell: cell };
+      : [];
+    const rowOptions = { repoMode: model.fleetGrouping === "repo", terminalWidth: model.width, childLast: lastChild(session, siblings), module };
     const titleRow = (options: SessionRowOptions) => memoRow(styles, session, ["row", width, plated, options], () => renderSessionRow(session, width, rowStyles, options));
     const runLine = details[0]?.runLine;
     const outcome = Boolean(module && session.attention && details.length);
@@ -1063,7 +1044,7 @@ function renderSessionList(model: RenderModel, width: number, styles: LayoutStyl
     if (outcome) title.meta!.identityTitle = titleRow(rowOptions);
     title.context = context;
     for (const detail of details) {
-      const row = pushLine(`${module ? " ".repeat(detailIndent) : styles.border(gutterColumn ? "   " : "  ")}${detail.line}`, { kind: "session-continuation", id: session.id }, session);
+      const row = pushLine(`${" ".repeat(detailIndent)}${detail.line}`, { kind: "session-continuation", id: session.id }, session);
       if (detail.runLine) row.meta!.runLine = true;
       row.priority = detail.priority;
     }
@@ -1095,14 +1076,10 @@ function renderSessionList(model: RenderModel, width: number, styles: LayoutStyl
   if (releaseCue && model.sections[0]?.cockpitTier !== "needs-you") pushReleaseCue();
   for (const section of model.sections) {
     if (!firstSection) pushLine("");
-    // Board rows sit under a shared grid from 40 columns; fleet and pin rows name their own step.
-    gridWorkflow = board && model.width >= 40 ? section.gridWorkflow : undefined;
     // A fleet tier heading's icon and its space widen the title that the right-side signals fit against.
-    const tierIcon = !board && !section.repoKey && section.cockpitTier ? icons?.tiers[section.cockpitTier] : undefined;
-    const headingTitle = board || section.cockpitTier ? `${tierIcon ? `${tierIcon} ` : ""}${section.title} ${section.sessionsTotal}` : section.title;
-    const headingRight = board
-      ? ""
-      : section.repoKey
+    const tierIcon = !section.repoKey && section.cockpitTier ? icons?.tiers[section.cockpitTier] : undefined;
+    const headingTitle = section.cockpitTier ? `${tierIcon ? `${tierIcon} ` : ""}${section.title} ${section.sessionsTotal}` : section.title;
+    const headingRight = section.repoKey
         ? [
           styles.muted(section.sessionsVisible !== undefined && section.sessionsVisible !== section.sessionsTotal
             ? `${section.sessionsVisible}/${section.sessionsTotal}` : `${glyphs.pendingStep}${section.sessionsTotal}`),
@@ -1110,11 +1087,6 @@ function renderSessionList(model: RenderModel, width: number, styles: LayoutStyl
           ...(section.hiddenChildRequestCount ? [styles.warning(`?${section.hiddenChildRequestCount} child`)] : []),
         ].join(styles.border(` ${glyphs.pendingStep} `))
         : cockpitHeadingRight(section, displayWidth(headingTitle), width, styles);
-    if (gridWorkflow) {
-      const headingWidth = displayWidth(headingTitle) + 4;
-      const rightWidth = (headingRight ? displayWidth(headingRight) + 2 : 0) + displayWidth(workflowGridHeader(gridWorkflow, gridGap));
-      if (headingWidth + 1 + rightWidth > width) gridWorkflow = undefined;
-    }
     const sectionHeadingIndex = rows.length;
     const headerTarget = section.repoKey
       ? { kind: "repo-header" as const, repoKey: section.repoKey }
@@ -1127,26 +1099,19 @@ function renderSessionList(model: RenderModel, width: number, styles: LayoutStyl
     }
     const sectionOwnerIds = [...new Set(section.groups.flatMap((group) => group.sessions.map((session) => session.cockpitOwnerId)))];
     pushLine(
-      board
-        ? laneHeader(headingTitle, gridWorkflow ? [headingRight, styles.muted(workflowGridHeader(gridWorkflow, gridGap))].filter(Boolean).join("  ") : headingRight, width, styles, section.collapsible ? section.collapsed : undefined, section.selected)
-        : fleetSectionHeader(section.title, section.repoKey === undefined && section.cockpitTier ? section.sessionsTotal : undefined, headingRight, width, styles, section.collapsible ? section.collapsed : undefined, section.selected, section.cockpitTier, tierIcon),
+      fleetSectionHeader(section.title, section.repoKey === undefined && section.cockpitTier ? section.sessionsTotal : undefined, headingRight, width, styles, section.collapsible ? section.collapsed : undefined, section.selected, section.cockpitTier, tierIcon),
       headerTarget,
       undefined,
-      { sectionOwnerIds, tier: section.cockpitTier, richTree: false, treeEnd: false },
+      { sectionOwnerIds },
     );
     if (model.guidance.coach && model.empty && section.cockpitTier === "needs-you") priorityIndexes.push(sectionHeadingIndex);
     if (section.lesson) pushLine(`  ${styles.muted(truncate(section.lesson, Math.max(0, width - 2)))}`);
     firstSection = false;
     for (const [groupIndex, group] of section.groups.entries()) {
       if (groupIndex && model.width >= 100) pushLine("");
-      let groupHeadingIndex: number | undefined;
-      if (board && model.width >= 100) {
-        groupHeadingIndex = rows.length;
-        pushLine(twoColumn(`   ${styles.muted(groupText(group.name))}`, group.attentionCount ? styles.warning(`?${group.attentionCount}`) : "", width));
-      }
-      const context = [sectionHeadingIndex, ...(groupHeadingIndex === undefined ? [] : [groupHeadingIndex])];
+      const context = [sectionHeadingIndex];
       for (const [index, session] of group.sessions.entries()) {
-        if (spaced && !board && index > 0 && session.kind !== "subagent" && session.cockpitTier !== "archived" && session.cockpitTier !== "quiet") pushLine("");
+        if (spaced && index > 0 && session.kind !== "subagent" && session.cockpitTier !== "archived" && session.cockpitTier !== "quiet") pushLine("");
         pushRow(session, group.sessions, context);
       }
     }
@@ -1169,16 +1134,7 @@ function renderSessionList(model: RenderModel, width: number, styles: LayoutStyl
     priorityIndexes.push(rows.length);
     pushLine(`${styles.accent("Enter")} Open ${glyphs.pendingStep} ${styles.accent("Ctrl+Q")} Return ${glyphs.pendingStep} ${styles.accent("?")} Keys ${glyphs.pendingStep} ${styles.accent(":")} Actions`);
   }
-  if (board) {
-    pushLine("");
-    pushLine(boardHiddenSummary(model, width, styles));
-  }
-  const lastMetaByOwner = new Map<string, SessionLineMeta>();
-  for (const { meta } of rows) {
-    if (meta?.richTree && meta.ownerId) lastMetaByOwner.set(meta.ownerId, meta);
-  }
-  for (const meta of lastMetaByOwner.values()) meta.treeEnd = true;
-  return { rows, detailCount, docked, ...(!board && !model.pinMode ? { spanScroll: model.cardScrollOffset ?? 0 } : {}), ...(selectedOwnerId ? { selectedOwnerId } : {}), selectedIndex, selectedEndIndex,
+  return { rows, detailCount, docked, ...(!model.pinMode ? { spanScroll: model.cardScrollOffset ?? 0 } : {}), ...(selectedOwnerId ? { selectedOwnerId } : {}), selectedIndex, selectedEndIndex,
     ...(priorityIndexes.length ? { priorityIndexes } : {}) };
 }
 
@@ -1200,43 +1156,10 @@ function memoRow<T>(styles: LayoutStyles, session: RenderSession, key: unknown[]
   return value;
 }
 
-function decorateTreeGutter(line: string, meta: SessionLineMeta | undefined, styles: LayoutStyles): string {
-  if (!meta?.richTree) return line;
-  const glyph = meta.treeEnd ? glyphs.treeEnd : glyphs.vertical;
-  const styled = meta.tier === "needs-you" ? styles.warning(glyph) : styles.border(glyph);
-  return replaceVisibleColumn(line, 1, styled);
-}
-
-function replaceVisibleColumn(value: string, column: number, replacement: string): string {
-  let visible = 0;
-  for (let index = 0; index < value.length;) {
-    if (value[index] === "\u001b" && value[index + 1] === "[") {
-      const end = value.indexOf("m", index + 2);
-      if (end < 0) return value;
-      index = end + 1;
-      continue;
-    }
-    const char = String.fromCodePoint(value.codePointAt(index)!);
-    const width = displayWidth(char);
-    if (width > 0 && visible === column) return `${value.slice(0, index)}${replacement}${value.slice(index + char.length)}`;
-    visible += width;
-    index += char.length;
-  }
-  return value;
-}
-
 function noMatchListLines(width: number, model: RenderModel, styles: LayoutStyles): string[] {
   const controls = model.filterEditing ? `Enter Apply ${glyphs.pendingStep} Esc Cancel` : `/ Edit ${glyphs.pendingStep} Esc Clear`;
   return [styles.warning("No sessions match."), "", `${styles.warning(glyphs.primary)} ${controls}`, ""]
     .map((line) => truncate(line, width));
-}
-
-function boardHiddenSummary(model: RenderModel, width: number, styles: LayoutStyles): string {
-  const parts = [
-    model.boardHidden.nonActive ? `${model.boardHidden.nonActive} backlog/archived` : "",
-    "S Fleet",
-  ].filter(Boolean);
-  return styles.muted(truncate(parts.join(` ${glyphs.pendingStep} `), width));
 }
 
 interface ListWindow {
@@ -1392,22 +1315,330 @@ function receiptLine(session: RenderSession, width: number, styles: LayoutStyles
     : styles.accent(text);
 }
 
-function boardCardLines(session: RenderSession, width: number, styles: LayoutStyles, terminalWidth: number): FieldLine[] {
-  const receipt = session.deliveryResult ? [{ line: receiptLine(session, width, styles), priority: 0 }] : [];
-  if (terminalWidth < 100) return receipt;
-  const lines: FieldLine[] = [];
-  const context = session.ticketId
-    ? `${ticketText(session.ticketId)}${session.ticketSubtitle ? ` ${glyphs.pendingStep} ${session.ticketSubtitle}` : ""}`
-    : session.ticketSubtitle;
-  if (context) lines.push({ line: styles.muted(truncate(context, width)), priority: 2 });
-  lines.push(...receipt);
-  // The board keeps the overall count as its square bar; a producer without nodes still names its activity.
-  const progress = session.run ? "" : boardProgressBar(session, styles);
-  const room = Math.max(0, width - (progress ? displayWidth(progress) + 3 : 0));
-  const recap = (isCompacting(session.activity) && session.displayStatus === "running" ? styles.text(`Compacting${glyphs.ellipsis}`) : session.waiting && !session.run ? truncate(waitText(session.waiting, styles), room) : session.run ? boardRunRecap(session, room, styles) : stepperLine(session, room, styles, "full", false)) || styles.accent(truncate(activityLabel(session.workflow?.activity), room));
-  const line = recap && progress ? `${recap}${styles.border(` ${glyphs.pendingStep} `)}${progress}` : recap || truncate(progress, width);
-  if (line) lines.push({ line, priority: 0 });
-  return lines;
+/** Cards from this width keep the list's own indents; a narrower column spends its cells on text. */
+const BOARD_WIDE_CARD = 40;
+/** A request or fault wraps to this many rows in a column, and keeps two under pressure. */
+const EVIDENCE_ROWS = 3;
+
+const stepComplete = (session: RenderSession): boolean => session.workflow?.currentStepComplete === true;
+
+/** Beside the title whenever the current step is complete, in any runtime state. */
+function doneCheck(session: RenderSession, styles: LayoutStyles): string {
+  return stepComplete(session) ? ` ${styles.text(glyphs.ready)}` : "";
+}
+
+/** A request or fault, which leads its card: the word, its tone and the producer's text. */
+function boardEvidence(session: RenderSession, styles: LayoutStyles): { label: string; glyph: string; text: string } | undefined {
+  const { attention } = session;
+  if (attention) {
+    const word = attention.kind === "ready" ? "READY" : attention.kind === "question" ? "ASKS" : "BLOCKED";
+    return { label: styles.warning(word), glyph: attentionGlyph(attention.kind, styles), text: plainAttentionText(outcomeHeadline(attention)) };
+  }
+  return session.displayStatus === "error"
+    ? { label: styles.error("ERROR"), glyph: styles.status("error", session.symbol), text: plainAttentionText(session.error ?? "") } : undefined;
+}
+
+/** The lead word, then its text over at most `rows` rows, cut only on the last. */
+function evidenceRows(lead: string, text: string, width: number, rows: number, styles: LayoutStyles): string[] {
+  const words = wrapWords(text, Math.max(1, width - displayWidth(lead) - 1), width);
+  const shown = words.length > rows ? [...words.slice(0, rows - 1), words.slice(rows - 1).join(" ")] : words;
+  return [`${lead}${shown[0] ? ` ${styles.text(truncate(shown[0], width - displayWidth(lead) - 1))}` : ""}`, ...shown.slice(1).map((line) => styles.text(truncate(line, width)))];
+}
+
+/** A board card's one status without a request or fault: what it does now, else the finished step, else its task. */
+function boardStatusLine(session: RenderSession, width: number, styles: LayoutStyles): string {
+  const workflow = session.workflow;
+  const live = session.displayStatus === "running";
+  const compacting = isCompacting(session.activity);
+  if (stepComplete(session) && !live && !compacting && !session.waiting && !session.notReportingAge) {
+    const next = workflow!.steps[workflow!.activeIndex + 1];
+    return styles.muted(truncate(`Done ${glyphs.pendingStep} ${next ? `next ${plainAttentionText(next.label ?? next.short)}` : "last step"}`, width));
+  }
+  if (session.run && !session.notReportingAge) return boardRunRecap(session, width, styles);
+  const right = rosterProgress(session, styles, width);
+  const room = Math.max(1, width - (right ? displayWidth(right) + 1 : 0));
+  const stepper = session.notReportingAge || session.waiting ? "" : stepperLine(session, room, styles, "compact", false);
+  const lead = rowLead({
+    stale: session.notReportingAge, live, activity: session.activity, ...(session.waiting ? { waiting: session.waiting } : {}),
+    stepper: Boolean(stepper), doing: lensOf(session)?.doing, child: session.boardExpanded ? undefined : session.runningSubagent,
+    task: session.ticketSubtitle ?? session.ticketDescription ?? session.progress?.goal,
+  });
+  const words = (text: string, tone = styles.text) => tone(truncate(plainAttentionText(text), room));
+  const call = lead?.kind === "now" ? callWords(lead.action) : undefined;
+  const activity = stepComplete(session) ? "" : activityLabel(workflow?.activity);
+  // The producer's own word for the work says more than the ticket copy.
+  const text = !lead || activity && lead.kind === "task" ? words(activity)
+    : lead.kind === "stepper" ? stepper
+    : lead.kind === "stale" ? words(`Not reporting ${lead.age}`, styles.muted)
+    : lead.kind === "compacting" ? words(`Compacting${glyphs.ellipsis}`)
+    : lead.kind === "waiting" ? truncate(waitText(lead.wait, styles), room)
+    : call ? callLine(call, room, (lead as { live: boolean }).live ? styles.text : styles.muted)
+    : lead.kind === "sub" ? truncate(`${styles.text(lead.child.agentName)}${lead.child.taskPreview ? ` ${styles.muted(plainAttentionText(lead.child.taskPreview))}` : ""}`, room)
+    : lead.kind === "doing" ? words(lead.text) : lead.kind === "task" ? words(lead.text, styles.muted) : "";
+  return right ? twoColumn(text, right, width) : text;
+}
+
+/** A call in words; a path gives way from its start, so the file name stays. */
+function callLine({ tool, text }: ReturnType<typeof callWords>, width: number, tone: (text: string) => string): string {
+  const lead = tool && tool !== "bash" ? `${tool} ` : "";
+  const detail = plainAttentionText(text);
+  const path = detail.includes("/") && !/\s/u.test(detail);
+  return tone(truncate(`${lead}${path ? truncateValue(detail, Math.max(1, width - displayWidth(lead)), "start") : detail}`, width));
+}
+
+/** A column card's project row: hidden child requests, the tree and the age at the right; the age gives way first. */
+function columnIdentity(session: RenderSession, glyph: string, width: number, styles: LayoutStyles): string {
+  const count = session.hiddenChildRequestCount;
+  const child = count ? styles.warning(`?${count} child`) : "";
+  const childShort = count ? styles.warning(`?${count}`) : "";
+  const disclosure = session.boardDescendantCount ? styles.accent(session.boardExpanded ? glyphs.expanded : glyphs.collapsed) : "";
+  const running = session.runningSubagentCount ? styles.live(`${glyphs.subagents}${session.runningSubagentCount}`) : "";
+  const tree = [disclosure, running, failedChildren(session, styles)].filter(Boolean).join(" ");
+  const age = rowAge(session) ? styles.muted(rowAge(session)!) : "";
+  const tails = [[child, tree, age], [child, tree], [childShort, tree, age], [childShort, tree]].map((parts) => parts.filter(Boolean).join(" "));
+  const lead = `${glyph ? `${glyph} ` : ""}${pinGlyph(session, styles)}`;
+  const room = (tail: string) => width - displayWidth(lead) - (tail ? displayWidth(tail) + 1 : 0);
+  const tail = tails.find((candidate) => room(candidate) >= displayWidth(session.group)) ?? tails.at(-1)!;
+  return twoColumn(`${lead}${styles.text(truncate(session.group, Math.max(1, room(tail))))}`, tail, width);
+}
+
+/** A card in a column. A request or fault leads it; any other card is its project, its title and one status. */
+function columnCard(session: RenderSession, width: number, styles: LayoutStyles, rows: number): string[] {
+  const evidence = boardEvidence(session, styles);
+  const markers = `${titleMarkers(session, styles)}${doneCheck(session, styles)}`;
+  const badge = newBadge(session, width - displayWidth(markers), styles);
+  const title = `${styles.strong(truncate(session.title, Math.max(1, width - displayWidth(markers + badge))))}${markers}${badge}`;
+  if (evidence) return [
+    ...evidenceRows(`${evidence.glyph} ${evidence.label}`, evidence.text, width, rows, styles),
+    columnIdentity(session, "", width, styles), title,
+  ];
+  const status = boardStatusLine(session, width, styles);
+  return [columnIdentity(session, styles.status(session.displayStatus, session.symbol), width, styles), title, ...(status ? [status] : [])];
+}
+
+/** A full-width card: the fleet's title row, then one status or evidence line. */
+function wideCard(session: RenderSession, width: number, styles: LayoutStyles, terminalWidth: number, ownStep: boolean): string[] {
+  const title = renderSessionRow(session, width, styles, { board: { ownStep }, repoMode: false, terminalWidth, childLast: false, module: true });
+  const inner = Math.max(1, width - 4);
+  const evidence = boardEvidence(session, styles);
+  const status = boardStatusLine(session, inner, styles);
+  const lines = evidence ? evidenceRows(evidence.label, evidence.text, inner, width < BOARD_WIDE_CARD ? 2 : 1, styles) : status ? [status] : [];
+  return [title, ...lines.map((line) => `    ${line}`)];
+}
+
+/** What a lane's cards need: requests, faults, finished steps, then live work, which gives way first. */
+function laneSignals(section: RenderSection, room: number, styles: LayoutStyles): string {
+  const parents = section.groups.flatMap((group) => group.sessions).filter((session) => session.kind !== "subagent");
+  const count = (test: (session: RenderSession) => boolean) => parents.filter(test).length;
+  const signals = [
+    [count((session) => Boolean(session.attention)), glyphs.question, styles.warning],
+    [count((session) => !session.attention && session.displayStatus === "error"), glyphs.error, styles.error],
+    [count(stepComplete), glyphs.ready, styles.text],
+    [count((session) => session.displayStatus === "running"), glyphs.running, styles.live],
+  ] as const;
+  const parts = signals.flatMap(([total, glyph, tone]) => total ? [tone(`${glyph}${total}`)] : []);
+  while (parts.length && displayWidth(parts.join(" ")) > room) parts.pop();
+  return parts.join(" ");
+}
+
+/** A session's rows on the board, painted for their width; the rows of the selected owner's tree are plated. */
+interface BoardBlock { session: RenderSession; lines: string[] }
+/** What a lane scrolls by: a card or subagent row, two cards side by side with their trees, or the empty-lane note. */
+interface BoardUnit { lane: number; cells: { width: number; blocks: BoardBlock[] }[]; rows: number; note?: string }
+
+function boardBlock(session: RenderSession, siblings: RenderSession[], width: number, styles: LayoutStyles, owner: string | undefined, draw: (styles: LayoutStyles) => string[]): BoardBlock {
+  const plated = session.cockpitOwnerId === owner;
+  const inner = plated ? { ...styles, dim: styles.muted } : styles;
+  const lines = session.kind === "subagent"
+    ? [renderSessionRow(session, width, inner, { repoMode: false, terminalWidth: width, childLast: lastChild(session, siblings) })]
+    : draw(inner);
+  const stripe = session.selected ? cardStripe(selectionTone(session, inner)) : "";
+  return { session, lines: lines.map((line) => {
+    const padded = pad(line, width);
+    const striped = stripe ? `${stripe}${sliceByColumn(padded, 1, width - 1)}` : padded;
+    return plated ? styles.selected(striped) : striped;
+  }) };
+}
+
+/** Rows drawn from blocks side by side, `BOARD_GAP` apart, each row knowing which card is where. */
+function unitRows(unit: BoardUnit, width: number): DrawnList["rows"] {
+  if (unit.note !== undefined) return [{ line: pad(unit.note, width) }];
+  const columns = unit.cells.map((cell) => cell.blocks.flatMap(({ session, lines }) => lines.map((line, index) => ({
+    line, target: { kind: index ? "session-continuation" as const : "session" as const, id: session.id },
+  }))));
+  return Array.from({ length: unit.rows }, (_, row) => {
+    let x = 0;
+    const cells: Omit<CardCell, "row">[] = [];
+    const line = unit.cells.map((cell, index) => {
+      const at = columns[index]![row];
+      if (at) cells.push({ x, width: cell.width, target: at.target });
+      x += cell.width + BOARD_GAP;
+      return at?.line ?? " ".repeat(cell.width);
+    }).join(" ".repeat(BOARD_GAP));
+    return { line: pad(line, width), ...(unit.cells.length > 1 || unit.cells[0]!.width < width ? { cells } : cells[0] ? { target: cells[0].target } : {}) };
+  });
+}
+
+const unitSessions = (unit: BoardUnit) => unit.cells.flatMap((cell) => cell.blocks.map((block) => block.session));
+const blockUnit = (lane: number, width: number, block: BoardBlock): BoardUnit => ({ lane, cells: [{ width, blocks: [block] }], rows: block.lines.length });
+
+/** Rows of `units` from their first to their last: the units, a blank row before each card, and each lane's heading. */
+function scrollBoard(units: BoardUnit[], capacity: number, gaps: { card: number; lane: number }, headings: DrawnList["rows"][], width: number, styles: LayoutStyles): DrawnList["rows"] {
+  const lead = (index: number, first: boolean): number => {
+    const unit = units[index]!;
+    const newLane = first || units[index - 1]!.lane !== unit.lane;
+    if (newLane) return (first ? 0 : gaps.lane) + (headings[unit.lane]?.length ?? 0);
+    return unit.note === undefined && unitSessions(unit)[0]!.kind !== "subagent" ? gaps.card : 0;
+  };
+  // The rows up to each unit, so a range costs one subtraction.
+  const ends = [0];
+  for (const [index, unit] of units.entries()) ends.push(ends[index]! + unit.rows + lead(index, index === 0));
+  const rowsOf = (from: number, to: number) => to <= from ? 0 : ends[to]! - ends[from]! - lead(from, from === 0) + lead(from, true);
+  const selected = units.findIndex((unit) => unitSessions(unit).some((session) => session.selected));
+  const window = windowCards(units.length, capacity, selected, rowsOf);
+  const hidden = (from: number, to: number) => {
+    const sessions = units.slice(from, to).flatMap(unitSessions);
+    return sessions.filter((session) => session.kind !== "subagent").length || sessions.length;
+  };
+  const more = (from: number, to: number, arrow: string, word: string) => ({ line: pad(` ${styles.muted(`${arrow} ${hidden(from, to)} ${word}`)}`, width) });
+  const blank = { line: " ".repeat(width) };
+  const rows: DrawnList["rows"] = [];
+  for (let index = window.from; index < window.to; index += 1) {
+    const newLane = index === window.from || units[index - 1]!.lane !== units[index]!.lane;
+    const heading = newLane ? headings[units[index]!.lane] ?? [] : [];
+    rows.push(...[...Array.from({ length: lead(index, index === window.from) - heading.length }, () => blank), ...heading, ...unitRows(units[index]!, width)]
+      .map((row) => ({ ...row, lane: units[index]!.lane })));
+  }
+  const room = Math.max(0, capacity - Number(window.above) - Number(window.below));
+  // Taller than the lane: keep the selected session's own rows.
+  if (rows.length > room) {
+    const own = (row: DrawnList["rows"][number]) => [row.target, ...(row.cells ?? []).map((cell) => cell.target)];
+    const selectedId = selected < 0 ? undefined : unitSessions(units[selected]!).find((session) => session.selected)!.id;
+    const isOwn = (row: DrawnList["rows"][number]) => own(row).some((target) => target && "id" in target && target.id === selectedId);
+    const from = rows.findIndex(isOwn);
+    const to = rows.reduce((end, row, index) => isOwn(row) ? index + 1 : end, 0);
+    rows.splice(0, Math.min(Math.max(0, to - room), Math.max(0, from)));
+    rows.length = Math.min(rows.length, room);
+  }
+  return [...(window.above ? [more(0, window.from, glyphs.up, "above")] : []), ...rows, ...(window.below && hidden(window.to, units.length) ? [more(window.to, units.length, glyphs.down, "below")] : [])];
+}
+
+/**
+ * The workflow board. With `columns`, every canonical step is one column of the same width and OTHER ACTIVE spans the
+ * board below them; otherwise lanes stack in one list, and empty ones share a line. Lanes and cards keep the order of
+ * the board projection. No line or height here depends on the selection: only the plate, the stripe and each lane's
+ * window do.
+ */
+function renderBoard(model: RenderModel, columns: number, width: number, rows: number | undefined, styles: LayoutStyles): DrawnList {
+  const sessionsOf = (section: RenderSection) => section.groups.flatMap((group) => group.sessions);
+  const steps = model.sections.filter((section) => section.step !== undefined);
+  const others = model.sections.filter((section) => section.step === undefined);
+  const owner = model.sections.flatMap(sessionsOf).find((session) => session.selected)?.cockpitOwnerId;
+  if (!columns) {
+    const stacked = stackedLanes(model, model.sections, width, styles, owner);
+    const drawn = stacked.draw(rows);
+    return { rows: drawn, top: 0, lanes: stacked.occupied.flatMap((section, index) => {
+      const top = drawn.findIndex((row) => row.lane === index);
+      return top < 0 ? [] : [{ top, bottom: top + drawn.filter((row) => row.lane === index).length, x: 0, width, ids: sessionsOf(section).map((session) => session.id) }];
+    }) };
+  }
+  const other = stackedLanes(model, others, width, styles, owner);
+
+  const cardWidth = columnWidth(width, columns);
+  const lanes = steps.map((section) => {
+    const sessions = sessionsOf(section);
+    const drawn = new Map<number, BoardUnit[]>();
+    const units = (evidence: number) => drawn.get(evidence) ?? drawn.set(evidence, sessions.map((session) => blockUnit(0, cardWidth, boardBlock(session, sessions, cardWidth, styles, owner,
+      (inner) => memoRow(inner, session, ["column", cardWidth, evidence], () => columnCard(session, cardWidth - 1, inner, evidence)).map((line) => ` ${line}`))))).get(evidence)!;
+    const height = (evidence: number, gap: number) => units(evidence).reduce((sum, unit, index) => sum + unit.rows + (index && sessions[index]!.kind !== "subagent" ? gap : 0), 0);
+    return { section, sessions, units, height };
+  });
+  // The heading and its rule; short boards keep the heading alone.
+  const headRows = rows !== undefined && rows < 8 ? 1 : 2;
+  const tallest = (evidence: number, gap: number) => headRows + Math.max(0, ...lanes.map((lane) => lane.height(evidence, gap)));
+  const [packed, full] = [tallest(2, 0), tallest(EVIDENCE_ROWS, 1)];
+  const otherRows = [other.height(false), other.height(true)] as const;
+  const available = rows ?? full + (otherRows[1] ? 1 + otherRows[1] : 0);
+  const roomy = full + 1 + otherRows[1] <= available;
+  const split = splitBoardRows(available, { packed, full }, roomy ? otherRows[1] : otherRows[0], others.some((section) => sessionsOf(section).some((session) => session.selected)));
+  const capacity = Math.max(0, split.columns - headRows);
+  const drawn = lanes.map((lane) => {
+    // Blank rows go before the third row of a request.
+    const [evidence, gap] = [[EVIDENCE_ROWS, 1], [EVIDENCE_ROWS, 0]].find(([lines, blank]) => lane.height(lines!, blank!) <= capacity) ?? [2, 0];
+    return [...columnHead(lane.section, cardWidth, styles).slice(0, headRows).map((line) => ({ line })),
+      ...scrollBoard(lane.units(evidence!), capacity, { card: gap!, lane: 0 }, [], cardWidth, styles)] as DrawnList["rows"];
+  });
+  const list: DrawnList["rows"] = Array.from({ length: split.columns }, (_, row) => {
+    const cells = drawn.flatMap((column, index) => column[row]?.target ? [{ x: index * (cardWidth + BOARD_GAP), width: cardWidth, target: column[row]!.target! }] : []);
+    return { line: pad(drawn.map((column) => column[row]?.line ?? " ".repeat(cardWidth)).join(" ".repeat(BOARD_GAP)), width), cells };
+  });
+  if (split.gap) list.push({ line: " ".repeat(width) });
+  if (split.other) list.push(...other.draw(split.other));
+  return { rows: list, top: 0, lanes: [
+    ...lanes.map((lane, index) => ({ top: 0, bottom: split.columns, x: index * (cardWidth + BOARD_GAP), width: cardWidth, ids: lane.sessions.map((session) => session.id) })),
+    ...(split.other ? [{ top: split.columns + split.gap, bottom: split.columns + split.gap + split.other, x: 0, width, ids: others.flatMap(sessionsOf).map((session) => session.id) }] : []),
+  ] };
+}
+
+/** A column's heading: the step and its total, its signals at the right, then a rule. An empty step stays, muted. */
+function columnHead(section: RenderSection, width: number, styles: LayoutStyles): string[] {
+  const total = `${section.sessionsTotal}`;
+  const name = plainAttentionText(section.title);
+  // The first two signals outrank the end of a long step name.
+  const signals = laneSignals(section, Math.max(6, width - displayWidth(name) - total.length - 3), styles);
+  const fitted = truncate(name, Math.max(1, width - total.length - 2 - (signals ? displayWidth(signals) + 1 : 0)));
+  const head = section.sessionsTotal ? ` ${styles.strong(fitted)} ${styles.muted(total)}` : ` ${styles.muted(`${fitted} ${total}`)}`;
+  return [pad(twoColumn(head, signals, width), width), styles.dim(glyphs.horizontal.repeat(width))];
+}
+
+/** Lanes one under another at the full width; OTHER ACTIVE sets two cards beside each other when both stay readable. */
+function stackedLanes(model: RenderModel, sections: RenderSection[], width: number, styles: LayoutStyles, owner: string | undefined): { occupied: RenderSection[]; height: (roomy: boolean) => number; draw: (rows: number | undefined) => DrawnList["rows"] } {
+  const occupied = sections.filter((section) => section.sessionsTotal > 0 || section.groups.some((group) => group.sessions.length));
+  const empty = sections.filter((section) => !occupied.includes(section));
+  const units: BoardUnit[] = [];
+  const headings = occupied.map((section): DrawnList["rows"] => {
+    const name = plainAttentionText(section.title);
+    return [{ line: fleetSectionHeader(name, section.sessionsTotal, laneSignals(section, Math.max(6, width - displayWidth(name) - 10), styles), width, styles) }];
+  });
+  const note = () => {
+    if (!empty.length || units.some((unit) => unit.note !== undefined)) return;
+    const names = empty.map((section) => plainAttentionText(section.step ?? section.title)).join(", ");
+    units.push({ lane: headings.length, cells: [], rows: 1, note: ` ${styles.muted(truncate(`Empty: ${names}`, width - 1))}` });
+  };
+  for (const [lane, section] of occupied.entries()) {
+    const ownStep = section.step === undefined;
+    if (ownStep) note();
+    const sessions = section.groups.flatMap((group) => group.sessions);
+    const block = (session: RenderSession, cardWidth: number) => boardBlock(session, sessions, cardWidth, styles, owner,
+      (inner) => memoRow(inner, session, ["wide", cardWidth, ownStep], () => wideCard(session, cardWidth, inner, model.width, ownStep)));
+    const { perRow, cardWidth } = ownStep ? pairedCards(width) : { perRow: 1, cardWidth: width };
+    if (perRow === 1) { units.push(...sessions.map((session) => blockUnit(lane, width, block(session, width)))); continue; }
+    // A tree stays with its card in one cell.
+    const trees: BoardBlock[][] = [];
+    for (const session of sessions) {
+      if (session.kind === "subagent" && trees.length) trees.at(-1)!.push(block(session, cardWidth));
+      else trees.push([block(session, cardWidth)]);
+    }
+    for (let index = 0; index < trees.length; index += perRow) {
+      const cells = trees.slice(index, index + perRow).map((blocks) => ({ width: cardWidth, blocks }));
+      units.push({ lane, cells, rows: Math.max(...cells.map((cell) => cell.blocks.reduce((sum, item) => sum + item.lines.length, 0))) });
+    }
+  }
+  note();
+  const height = (gaps: { card: number; lane: number }) => units.reduce((sum, unit, index) => {
+    const newLane = !index || units[index - 1]!.lane !== unit.lane;
+    const card = unit.note === undefined && unitSessions(unit)[0]!.kind !== "subagent" ? gaps.card : 0;
+    return sum + unit.rows + (newLane ? (index ? gaps.lane : 0) + (headings[unit.lane]?.length ?? 0) : card);
+  }, 0);
+  const steps = [{ card: 1, lane: 1 }, { card: 0, lane: 1 }, { card: 0, lane: 0 }];
+  return {
+    occupied,
+    height: (roomy) => height(steps[roomy ? 0 : 1]!),
+    draw: (rows) => {
+      const gaps = rows === undefined ? steps[0]! : steps.find((candidate) => height(candidate) <= rows) ?? steps[2]!;
+      return scrollBoard(units, rows ?? height(gaps), gaps, headings, width, styles);
+    },
+  };
 }
 
 /** Repo grouping names the repo in its header, and groups usually name the repo; only a differing name earns the slot. */
@@ -1416,7 +1647,6 @@ function repoNameSignal(session: RenderSession, styles: LayoutStyles, repoMode: 
   return styles.muted(session.repoLabel);
 }
 
-/** The lens's overall count as the board's eight-cell square bar. */
 /** A board card's run: RUN, the gauge, the count, the steps with tickets, and the one ticket that matters. */
 function boardRunRecap(session: RenderSession, room: number, styles: LayoutStyles): string {
   const run = session.run!;
@@ -1431,6 +1661,7 @@ function boardRunRecap(session: RenderSession, room: number, styles: LayoutStyle
   return truncate(parts.join("  "), room);
 }
 
+/** The lens's overall count as the pin strip's eight-cell square bar. */
 function boardProgressBar(session: RenderSession, styles: LayoutStyles): string {
   const count = lensProgress(lensOf(session));
   if (!count) return "";
@@ -1672,12 +1903,6 @@ function compactActionWorkspace(workspace: RenderWorkspace, blocks: WorkspaceBlo
   return { rows: rows.slice(0, maxRows).map(({ line, target }) => ({ line: truncate(line, width), target })) };
 }
 
-function workspaceFooter(workspace: RenderWorkspace): string {
-  const evidenceKey = workspace.evidenceCommand.displayKey ?? "i";
-  const moreKey = workspace.moreCommand.displayKey ?? ":";
-  return `Esc Back ${glyphs.pendingStep} ${evidenceKey} Details ${glyphs.pendingStep} ${moreKey} Actions`;
-}
-
 /** Static glyph: a second spinner here makes the main-screen diff repaint every row between it and the selected row. */
 function titleStatusRow(session: RenderSession, width: number, styles: LayoutStyles): string {
   const symbol = session.displayStatus === "running" ? glyphs.running : session.symbol;
@@ -1701,28 +1926,6 @@ function activeStepShort(workflow: WorkflowRuntimeSnapshot, mode?: WorkflowModeD
 function railCompact(workflow: WorkflowRuntimeSnapshot, mode: WorkflowModeDisplay | undefined, styles: LayoutStyles): string {
   const short = activeStepShort(workflow, mode);
   return short ? `${styledWorkflowMarker(workflow, workflow.activeIndex, styles)}${styles.accent(short)}` : "";
-}
-
-function workflowGridHeader(workflow: WorkflowRuntimeSnapshot, gap: string): string {
-  return workflow.steps.map((step) => pad(step.short, Math.max(2, displayWidth(step.short)))).join(gap);
-}
-
-interface FleetWorkflowCell {
-  right: string;
-  compatible: boolean;
-}
-
-/** Positional markers under the section grid, or an explicit step label for other pipelines. */
-function fleetWorkflowCell(session: RenderSession, styles: LayoutStyles, grid: WorkflowRuntimeSnapshot | undefined, gap: string): FleetWorkflowCell {
-  const workflow = session.workflow;
-  const compatible = Boolean(workflow && grid && workflow.steps.length === grid.steps.length
-    && workflow.steps.every((step, index) => step.id === grid.steps[index].id && step.short === grid.steps[index].short));
-  const right = workflow
-    ? compatible
-      ? workflow.steps.map((step, index) => pad(styledWorkflowMarker(workflow, index, styles), Math.max(2, displayWidth(step.short)))).join(gap)
-      : railCompact(workflow, activeWorkflowMode(session), styles)
-    : "";
-  return { right, compatible };
 }
 
 /** The selected module's identity line: group, repo and branch, then counts the title row had no room for. */
@@ -1883,20 +2086,17 @@ function pinGlyph(session: RenderSession, styles: LayoutStyles): string {
   return `${session.pinFocused ? styles.accent(`${glyphs.pinned}${session.pinSlot}`) : styles.muted(`${glyphs.pin}${session.pinSlot}`)} `;
 }
 
-function rowRightAdornment(session: RenderSession, styles: LayoutStyles, board: boolean, repoMode: boolean, width: number, terminalWidth: number, cell?: FleetWorkflowCell): string {
+function rowRightAdornment(session: RenderSession, styles: LayoutStyles, repoMode: boolean, width: number, terminalWidth: number): string {
   if (session.kind === "subagent") return "";
   const mode = activeWorkflowMode(session);
-  const minimumTitle = board && terminalWidth <= NARROW_LAYOUT_MAX_WIDTH && !mode
-    ? Math.max(8, Math.min(18, displayWidth(session.title))) : 8;
-  const fits = (right: string): boolean => Boolean(right) && width - displayWidth(right) - 1 >= minimumTitle;
+  const fits = (right: string): boolean => Boolean(right) && width - displayWidth(right) - 1 >= 8;
   const join = (parts: string[]) => parts.filter(Boolean).join(styles.border(` ${glyphs.pendingStep} `));
   const hidden = session.hiddenChildRequestCount ? styles.warning(`?${session.hiddenChildRequestCount}`) : "";
   // An orchestrator's title badge says its run is live; its failed children still count.
   const running = session.runningSubagentCount && !session.run ? styles.live(`${glyphs.subagents}${session.runningSubagentCount}`)
     : failedChildren(session, styles);
   const compact = session.workflow ? railCompact(session.workflow, mode, styles) : "";
-  const workflow = board ? cell?.right ?? ""
-    : session.workflow && terminalWidth >= 120 ? railFull(session.workflow, mode, styles) : compact;
+  const workflow = session.workflow && terminalWidth >= 120 ? railFull(session.workflow, mode, styles) : compact;
   const age = terminalWidth >= 80 && rowAge(session) ? styles.muted(rowAge(session)!) : "";
   const model = rowModel(session, styles);
   // The model fills only spare room: the candidate must leave the whole title and its `new` marker.
@@ -1914,23 +2114,6 @@ function rowRightAdornment(session: RenderSession, styles: LayoutStyles, board: 
     [age],
   ].map(join);
 
-  if (board) {
-    const modeLabel = mode && cell?.compatible ? styles.accent(mode.short) : "";
-    return [
-      ...withModel([hidden, running, modeLabel, model, age, workflow]),
-      [hidden, running, modeLabel, age, workflow],
-      [hidden, running, modeLabel, workflow],
-      [hidden, running, compact],
-      [hidden, compact],
-      [hidden, running, workflow],
-      [hidden, workflow],
-      [hidden],
-      [running, workflow],
-      [workflow],
-      [running],
-      [age],
-    ].map(join).find(fits) ?? "";
-  }
   if (session.section === "archived") {
     // The meaning is atomic: drop age first, then omit it whole rather than leave an ambiguous lone marker.
     const meaning = archivedMeaning(session, styles);
@@ -1942,7 +2125,7 @@ function rowRightAdornment(session: RenderSession, styles: LayoutStyles, board: 
     const lifecycle = session.section === "backlog" ? styles.muted("backlog") : "";
     return [...hierarchy([lifecycle, label, ...(workflow ? [workflow] : [])]), label].find(fits) ?? "";
   }
-  // Off the board only Backlog and Archived parents reach here: Active parents are modules.
+  // Only Backlog and Archived parents reach here: Active parents are modules.
   const backlog = styles.muted("backlog");
   return [join([hidden, backlog]), hidden, backlog].find(fits) ?? "";
 }
@@ -1952,18 +2135,19 @@ const IDENTITY_MIN = 16;
 const IDENTITY_TIGHT = 12;
 const IDENTITY_WHOLE = 40;
 /** The title keeps the mode, not the workflow position. The model fills only spare room. */
-function fleetOneLineTail(session: RenderSession, width: number, styles: LayoutStyles, repoMode: boolean, runLine = false): string {
+function fleetOneLineTail(session: RenderSession, width: number, styles: LayoutStyles, repoMode: boolean, runLine = false, board?: { ownStep: boolean }): string {
   const projectWidth = projectCells(session, repoMode);
   // The whole project and a readable title come before the age; a request or the mode asks for less, so a long project
   // never hides it.
   const identity = projectWidth + Math.min(TITLE_MIN, displayWidth(session.title));
   const fits = (tail: string, room: number) => Boolean(tail) && width - displayWidth(tail) - 1 >= Math.min(identity, room);
-  const hidden = session.hiddenChildRequestCount ? styles.warning(`?${session.hiddenChildRequestCount}`) : "";
+  const hidden = session.hiddenChildRequestCount ? styles.warning(`?${session.hiddenChildRequestCount}${board && width >= PROSE_MEASURE ? " child" : ""}`) : "";
   const age = rowAge(session) ? styles.muted(rowAge(session)!.padStart(3)) : "";
   const mode = activeWorkflowMode(session);
-  const signal = session.run && !runLine && !session.attention && session.displayStatus !== "error"
+  const step = board?.ownStep ? session.workflow?.steps[session.workflow.activeIndex] : undefined;
+  const signal = board ? step ? styles.accent(plainAttentionText(mode?.label ?? step.label ?? step.short)) : mode ? styles.accent(mode.short) : "" : session.run && !runLine && !session.attention && session.displayStatus !== "error"
     ? runException(session.run, styles, 14, false) : mode ? styles.accent(mode.short) : "";
-  const model = rowModel(session, styles);
+  const model = board ? "" : rowModel(session, styles);
   const withModel = [hidden, model, signal, age].filter(Boolean).join("  ");
   // The whole project and title must still fit beside the model.
   const modelFits = Boolean(model) && width - displayWidth(withModel) - 1 >= projectWidth + displayWidth(session.title) + (session.unopened ? NEW_BADGE.length : 0);
@@ -2076,15 +2260,6 @@ function cockpitTone(tier: CockpitTier | undefined, styles: LayoutStyles): (text
   return tier ? styles.muted : styles.border;
 }
 
-/** A board lane heading: bold, in the Active tier's tone. */
-function laneHeader(title: string, right: string, width: number, styles: LayoutStyles, collapsed?: boolean, selected = false): string {
-  const tone = styles.success;
-  const prefix = collapsed === undefined
-    ? tone(`${glyphs.horizontal}${glyphs.horizontal}`)
-    : `${selected ? styles.accent(glyphs.selected) : tone(glyphs.horizontal)}${tone(collapsed ? glyphs.collapsed : glyphs.expanded)}`;
-  return twoColumn(`${prefix}\u001b[1m${tone(` ${title} `)}\u001b[22m`, right, width);
-}
-
 /**
  * Fleet headings are ruled panel sections: a bold label, its count in the tier's signal tone (warning for
  * NEEDS YOU, error for HEALTH, else muted), then a dim rule up to any right-side signals.
@@ -2119,16 +2294,15 @@ function attentionGlyph(kind: NonNullable<RenderSession["attention"]>["kind"], s
 }
 
 interface SessionRowOptions {
-  board: boolean;
+  /** A full-width board card: a check once its step is complete, no model, and its own step where its lane names none. */
+  board?: { ownStep: boolean };
   repoMode: boolean;
   terminalWidth: number;
   childLast: boolean;
-  gutterColumn: boolean;
   /** A fleet or pin module's title row. */
   module?: boolean;
   runLine?: boolean;
   outcome?: boolean;
-  workflowCell?: FleetWorkflowCell;
 }
 
 /** Running descendants and extra repositories travel with the title on card rows. */
@@ -2611,6 +2785,8 @@ function rosterLines(session: RenderSession, width: number, styles: LayoutStyles
 
 interface DetailFieldOptions {
   terminalWidth: number;
+  /** The card docks below a wide board: pack its fields as below 100 columns. */
+  short?: boolean;
   now: number;
   hideQuestion?: boolean;
   /** An Answer or Reply panel is open: keep what the agent asked and said, drop position and activity. */
@@ -2690,7 +2866,7 @@ function detailFieldSections(session: RenderSession, width: number, styles: Layo
   if (error) lines.push(...fieldLines("ERR", styles.error, wrapWords(error, proseWidth, proseWidth).map(styles.text), [0]));
   const summary = session.kind === "subagent" ? undefined : session.ticketSubtitle ?? session.ticketDescription;
   if (summary) lines.push(...wrapWords(plainAttentionText(summary), Math.min(width, PROSE_MEASURE), Math.min(width, PROSE_MEASURE)).map((line) => ({ line: styles.muted(line), priority: 2 })));
-  const compact = options.terminalWidth < WIDE_FLEET_MIN_WIDTH;
+  const compact = options.short || options.terminalWidth < WIDE_FLEET_MIN_WIDTH;
   // The side pane has rows to spare: a blank row separates request, position, activity, progress and message.
   const group = () => { if (!compact && lines.length && lines.at(-1)!.line !== "") lines.push({ line: "", priority: 4 }); };
   group();
@@ -2837,7 +3013,8 @@ function renderSessionRow(session: RenderSession, width: number, styles: LayoutS
 
   if (session.kind === "subagent") {
     const branch = session.depth > 1 ? `${glyphs.vertical}${glyphs.treeEnd}` : options.childLast ? `${glyphs.treeEnd}${glyphs.horizontal}` : `${glyphs.treeBranch}${glyphs.horizontal}`;
-    const prefix = `${selection}${options.gutterColumn ? "  " : " "}${styles.dim(branch)} ${state} ${sidePaneMarker}`;
+    // A board column gives the branch one cell.
+    const prefix = width < BOARD_WIDE_CARD ? `${selection}${styles.dim(branch[0]!)}${state} ` : `${selection} ${styles.dim(branch)} ${state} ${sidePaneMarker}`;
     // A child running a workflow names its step and what it is doing in place of its launch task.
     const step = subagentStep(session, styles);
     // One that ended is known by its task; a running one without a DOING by its live call.
@@ -2856,7 +3033,7 @@ function renderSessionRow(session: RenderSession, width: number, styles: LayoutS
     const available = Math.max(0, room - (model ? displayWidth(model) + 2 : 0));
     const task = (doing ? plainAttentionText(doing) : session.taskPreview)?.trim() ?? "";
     // A runner's ticket id outranks its task, which takes only the room left; an ordinary agent name yields room to it.
-    const reserveTask = Boolean(task) && !session.orchestratedTicket;
+    const reserveTask = Boolean(task) && !session.orchestratedTicket && width >= BOARD_WIDE_CARD;
     const minTask = reserveTask ? Math.min(8, Math.max(0, available - 10)) : 0;
     const nameWidth = Math.max(0, Math.min(identityCap, available - (reserveTask ? minTask + 1 : 0)));
     const name = styles.muted(truncate(identity, nameWidth));
@@ -2869,8 +3046,8 @@ function renderSessionRow(session: RenderSession, width: number, styles: LayoutS
   const disclosure = session.boardDescendantCount
     ? styles.accent(session.boardExpanded ? glyphs.expanded : glyphs.collapsed)
     : " ";
-  const prefix = `${selection}${options.gutterColumn ? "  " : " "}${disclosure} ${state} ${sidePaneMarker}`;
-  const worktree = titleMarkers(session, styles);
+  const prefix = `${selection} ${disclosure} ${state} ${sidePaneMarker}`;
+  const worktree = `${titleMarkers(session, styles)}${options.board ? doneCheck(session, styles) : ""}`;
   if (options.module) {
     const markers = cardMarkers(session, styles);
     const available = Math.max(0, width - displayWidth(prefix) - displayWidth(worktree) - displayWidth(markers));
@@ -2885,7 +3062,7 @@ function renderSessionRow(session: RenderSession, width: number, styles: LayoutS
       const left = `${prefix}${styles.strong(truncate(headline, room - displayWidth(badge)))}${worktree}${markers}${badge}`;
       return right ? twoColumn(left, right, width) : truncate(left, width);
     }
-    const right = fleetOneLineTail(session, available, styles, options.repoMode, options.runLine);
+    const right = fleetOneLineTail(session, available, styles, options.repoMode, options.runLine, options.board);
     const titleSpace = available - (right ? displayWidth(right) + 1 : 0);
     const project = projectLead(session, titleSpace, styles, options.repoMode);
     const newMarker = newBadge(session, titleSpace - displayWidth(project), styles);
@@ -2898,11 +3075,10 @@ function renderSessionRow(session: RenderSession, width: number, styles: LayoutS
   }
   const repoCount = options.terminalWidth >= 80 && session.repoCount > 1 ? styles.muted(` ${glyphs.repos} ${session.repoCount}`) : "";
   const badgeBudget = Math.min(options.terminalWidth <= NARROW_LAYOUT_MAX_WIDTH ? 8 : options.terminalWidth >= 100 ? 24 : 18, Math.max(8, Math.floor(width * 0.4)));
-  const showGroup = !options.board || options.terminalWidth < 100;
-  const badge = showGroup ? `${renderGroupBadge(session.group, badgeBudget, styles)} ` : "";
+  const badge = `${renderGroupBadge(session.group, badgeBudget, styles)} `;
   const adornments = `${badge}${repoCount}`;
   const rightWidthBase = Math.max(0, width - displayWidth(prefix) - displayWidth(worktree) - displayWidth(adornments));
-  let right = rowRightAdornment(session, styles, options.board, options.repoMode, rightWidthBase, options.terminalWidth, options.workflowCell);
+  let right = rowRightAdornment(session, styles, options.repoMode, rightWidthBase, options.terminalWidth);
   if (options.terminalWidth <= NARROW_LAYOUT_MAX_WIDTH && session.section === "active" && !activeWorkflowMode(session)
     && rightWidthBase - displayWidth(right) - 1 < Math.min(18, displayWidth(session.title))) {
     right = session.hiddenChildRequestCount ? styles.warning(`?${session.hiddenChildRequestCount}`) : "";
@@ -2911,7 +3087,7 @@ function renderSessionRow(session: RenderSession, width: number, styles: LayoutS
   const minimumTitle = Math.min(8, Math.max(0, width - displayWidth(prefix) - displayWidth(worktree) - 4));
   const availableAdornments = Math.max(0, width - displayWidth(prefix) - displayWidth(worktree) - minimumTitle - rightSpace);
   const fittedBadgeWidth = Math.min(badgeBudget, Math.max(0, availableAdornments - 1));
-  const fittedBadge = showGroup && fittedBadgeWidth >= 3 ? `${renderGroupBadge(session.group, fittedBadgeWidth, styles)} ` : "";
+  const fittedBadge = fittedBadgeWidth >= 3 ? `${renderGroupBadge(session.group, fittedBadgeWidth, styles)} ` : "";
   const fittedCount = displayWidth(fittedBadge) + displayWidth(repoCount) <= availableAdornments ? repoCount : "";
   const fittedAdornments = `${fittedBadge}${fittedCount}`;
   const titleSpace = Math.max(0, width - displayWidth(prefix) - displayWidth(worktree) - displayWidth(fittedAdornments) - rightSpace);
@@ -2961,11 +3137,6 @@ function worktreeBranchLabel(session: RenderSession, branch: string, styles: Lay
 
 function worktreeWord(session: RenderSession): string {
   return session.worktreeMarker === glyphs.worktreeMerge ? "merge" : session.worktreeMarker === glyphs.worktreeCheck ? "check" : "";
-}
-
-/** A group name, led by a folder icon where icons are on. */
-function groupText(name: string): string {
-  return icons ? `${icons.group} ${name}` : name;
 }
 
 /** `#id`, or a tag icon and the id where icons are on. */

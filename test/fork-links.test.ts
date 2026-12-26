@@ -91,12 +91,10 @@ test("FROM is not a report, stays on run, Backlog and Archived cards, and leaves
   assert.doesNotMatch(renderSessions(replying, darkTheme).lines.map(stripAnsi).join("\n"), /FROM/);
 });
 
-test("board and pinned workspaces name the original on their identity line without another row", () => {
+test("a pinned strip names the original on its identity line without another row", () => {
   const step = { workflow: { version: 1 as const, source: "t", activeIndex: 0, updatedAt: 1, steps: [{ id: "x", short: "EX", label: "Execute" }] } };
   const commands = { actions: [], evidenceCommand: { id: "action:a:info", label: "Details", displayKey: "i" }, moreCommand: { id: "view:palette", label: "Actions", displayKey: ":" } } as never;
   for (const [input, line] of [
-    [{ grouping: "stage", width: 160 }, /a · fork of Storage/],
-    [{ grouping: "stage", width: 90, workspaceFullScreen: true }, /a · fork of Storage/],
     [{ pinSlots: ["a"], pinCapacity: 2, width: 40 }, /Repo: a · fork of Storage/],
   ] as [Partial<BuildRenderModelInput>, RegExp][]) {
     const draw = (rows: RuntimeSession[]) => card(rows, { ...input, workspaceCommands: commands }).map(stripAnsi);

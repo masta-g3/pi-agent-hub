@@ -171,9 +171,8 @@ for (const host of ["fleet", "board-wide", "board-phone", "pin", "follow"]) test
   view.handleInput("p"); type(view, "keep this"); view.handleInput("\r"); await tick();
   const rendered = text(view, host === "board-phone" || host === "fleet" ? 60 : 160);
   const receipts = rendered.match(/Rejected · Producer refused/g) ?? [];
-  // The wide board keeps its card receipt and a separate action-panel receipt; the fleet keeps the list
-  // module's receipt above the docked card's single shared one.
-  assert.equal(receipts.length, host === "board-wide" || host === "fleet" ? 2 : 1, "one receipt per surface");
+  // The fleet keeps the row's receipt beside the card's single shared one; a board card keeps its live status.
+  assert.equal(receipts.length, host === "fleet" ? 2 : 1, "one receipt per surface");
 });
 
 for (const width of [160, 120, 80, 60, 30]) test(`footer puts Reply after Next at ${width}`, () => {

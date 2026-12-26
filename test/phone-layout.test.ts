@@ -93,17 +93,15 @@ test("hidden pins keep slot markers but leave pin mode", () => {
   assert.ok(lines[titleIndex(layout, "s2")]!.includes("▢2"));
 });
 
-test("full-screen workspace on a phone is frameless with a tappable Back control", () => {
+test("the board on a phone stacks its lanes over the docked card and stays frameless", () => {
   const selected = sessions[0]!;
   const commands = buildDashboardCommands({ sessions, selectedId: selected.id, capabilities: { openSession: true } });
-  const model = buildRenderModel({ sessions, selectedId: "s0", now: 1, width: 44, height: 20, grouping: "stage", workspaceFullScreen: true,
-    workspaceCommands: selectWorkspaceCommands(selected, commands, 3) });
-  const layout = renderSessions(model);
+  const layout = renderSessions(buildRenderModel({ sessions, selectedId: "s0", now: 1, width: 44, height: 24, grouping: "stage",
+    workspaceCommands: selectWorkspaceCommands(selected, commands, 3) }));
   const lines = layout.lines.map(stripAnsi);
-  assert.equal(lines.length, 20);
+  assert.equal(lines.length, 24);
   assert.ok(lines.every((line) => !/[╭╰│]/.test(line[0] ?? "")));
-  assert.equal(layout.footerItems[0]?.key, "Esc");
-  assert.equal(layout.footerRow, 19);
-  const target = layout.workspaceRowTargets.findIndex(Boolean);
-  assert.ok(target >= 0 && layout.workspaceStartX === 1);
+  assert.equal(layout.footerRow, 23);
+  assert.ok(layout.footerItems.some((item) => item.key === "S"));
+  assert.ok(layout.cardCommandHits.some((hit) => hit.commandId === "action:s0:open"));
 });

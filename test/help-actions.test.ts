@@ -107,31 +107,23 @@ for (const width of [80, 160]) {
 }
 
 for (const width of [40, 100, 120, 160]) {
-  for (const pinned of [false, true]) {
-    test(`${width}-column ${pinned ? "pinned strip" : "workspace"} uses label-first, right-aligned action rows`, () => {
-      const commands = buildDashboardCommands({ sessions: [selected], selectedId: selected.id, capabilities: { restart: true } });
-      const model = buildRenderModel({ sessions: [selected], selectedId: selected.id, width, grouping: pinned ? "project" : "stage",
-        workspaceCommands: selectWorkspaceCommands(selected, commands, 3), workspaceFullScreen: !pinned && width < 120,
-        ...(pinned ? { pinSlots: [selected.id], pinCapacity: 2, height: 30 } : {}),
-      });
-      const layout = renderSessions(model, darkTheme);
-      const primary = layout.workspaceRowTargets.indexOf("action:one:open");
-      assert.ok(primary >= 0);
-      const start = layout.workspaceStartX! - 1;
-      const actionWidth = pinned || width < 120 ? width : width >= 160 ? 44 : 34;
-      const row = sliceByColumn(layout.lines[primary]!, start, actionWidth);
-      assert.match(stripAnsi(row), /^▌ Restart\s+Enter$/);
-      assert.ok(row.includes(`\u001b[1m${styleToken(darkTheme, "text", "Restart")}\u001b[22m`));
-      assert.ok(layout.lines[primary]!.includes(styleToken(darkTheme, "accent", "Enter")));
-      assert.equal(visibleWidth(row), actionWidth);
-      if (!pinned) {
-        const more = layout.workspaceRowTargets.indexOf("view:palette");
-        assert.ok(more >= 0);
-        const moreRow = sliceByColumn(layout.lines[more]!, start, actionWidth);
-        assert.match(stripAnsi(moreRow), /^  All actions\s+:$/);
-      }
+  test(`${width}-column pinned strip uses label-first, right-aligned action rows`, () => {
+    const commands = buildDashboardCommands({ sessions: [selected], selectedId: selected.id, capabilities: { restart: true } });
+    const model = buildRenderModel({ sessions: [selected], selectedId: selected.id, width,
+      workspaceCommands: selectWorkspaceCommands(selected, commands, 3),
+      pinSlots: [selected.id], pinCapacity: 2, height: 30,
     });
-  }
+    const layout = renderSessions(model, darkTheme);
+    const primary = layout.workspaceRowTargets.indexOf("action:one:open");
+    assert.ok(primary >= 0);
+    const start = layout.workspaceStartX! - 1;
+    const actionWidth = width;
+    const row = sliceByColumn(layout.lines[primary]!, start, actionWidth);
+    assert.match(stripAnsi(row), /^▌ Restart\s+Enter$/);
+    assert.ok(row.includes(`\u001b[1m${styleToken(darkTheme, "text", "Restart")}\u001b[22m`));
+    assert.ok(layout.lines[primary]!.includes(styleToken(darkTheme, "accent", "Enter")));
+    assert.equal(visibleWidth(row), actionWidth);
+  });
 }
 
 test("Help explains the five tiers, the meter and request kinds in plain words, without reorder", () => {

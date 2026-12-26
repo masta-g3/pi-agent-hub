@@ -100,7 +100,7 @@ test("selected pending questionnaires keep the producer header and fit only the 
   assert.equal(model.sections[0]?.cockpitTier, "quiet", "a questionnaire does not promote generic attention or placement");
 });
 
-test("selected fleet actions and details expand inline, board keeps its column", () => {
+test("selected fleet actions and details expand inline", () => {
   for (const width of [60, 120, 160]) {
     const layout = render(width, 40, true);
     assert.ok(layout.lines.some(line => stripAnsi(line).includes("LIVE DETAILS")));
@@ -113,7 +113,6 @@ test("selected fleet actions and details expand inline, board keeps its column",
       assert.notEqual(layout.rowTargets[detail]?.kind, "session-continuation");
     } else assert.deepEqual(layout.rowTargets[detail], { kind: "session-continuation", id: asking.id });
   }
-  assert.notEqual(render(120, 40, false, "stage").workspaceStartX, undefined);
 });
 
 test("focused card panel reserves identity and local keys, windows the body, and can take the viewport", () => {

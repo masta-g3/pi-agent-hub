@@ -106,7 +106,7 @@ test("rows carry the exact write target, request, step, status line and subagent
   assert.deepEqual(rows.get("handoff")!.attention, { requestId: "req-handoff", kind: "ready", text: "Plan ready", recommendation: "Run execute", artifact: "/tmp/plan.md" });
   const running = rows.get("running")!;
   assert.equal(running.step, undefined, "no label: the short names the step");
-  assert.deepEqual(running.steps, [{ short: "PL", state: "done" }, { short: "EX", state: "active" }]);
+  assert.deepEqual(running.steps, [{ short: "PL", label: "Plan", state: "done" }, { short: "EX", state: "active" }]);
   assert.deepEqual(running.line, { kind: "now", text: "bash npm run typecheck", tone: "live" });
   assert.equal(running.runningSubagents, 1);
   assert.equal(running.canInteract, false);
@@ -608,9 +608,19 @@ test("the board puts every card in the lane the dashboard's projection gives it,
   assert.equal(cards.includes("kid") || cards.includes("parked") || cards.includes("gone"), false, "parents in Active only");
 });
 
-test("no board when no Active parent supplies a workflow, even when a Backlog session has one", () => {
-  assert.equal(buildInboxSnapshot([session("plain"), session("parked", { workflow: flow(1), bucket: "backlog", bucketChangedAt: NOW })], NOW).board, undefined);
-  assert.equal(buildInboxSnapshot([session("plain")], NOW).board, undefined);
+test("a producer step called other-active keeps its own lane beside the synthetic one", () => {
+  const workflow = { steps: [{ id: "other-active", short: "OA", label: "Odd step" }], activeIndex: 0, updatedAt: 1 };
+  const snapshot = buildInboxSnapshot([session("step", { workflow }), session("plain")], NOW);
+  assert.deepEqual(snapshot.board!.lanes.map((lane) => [lane.title, lane.other, lane.sessions]), [
+    ["Odd step", undefined, ["step"]],
+    ["OTHER ACTIVE", true, ["plain"]],
+  ]);
+});
+
+test("without an Active workflow the board is OTHER ACTIVE alone, even when a Backlog session has one; no Active session, no board", () => {
+  const parked = session("parked", { workflow: flow(1), bucket: "backlog", bucketChangedAt: NOW });
+  assert.deepEqual(buildInboxSnapshot([session("plain"), parked], NOW).board!.lanes.map((lane) => [lane.key, lane.sessions]), [["other-active", ["plain"]]]);
+  assert.equal(buildInboxSnapshot([parked], NOW).board, undefined);
 });
 
 test("the board's headings are bounded producer text", () => {

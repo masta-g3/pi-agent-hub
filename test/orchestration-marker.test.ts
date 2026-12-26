@@ -7,7 +7,7 @@ import { stripAnsi } from "../src/tui/theme.js";
 import { parseEntryOrchestration, parseWorkflowEntry } from "../src/core/heartbeat.js";
 import { ORCHESTRATION_EPIC_ENTRY, ORCHESTRATION_PLANNING_ENTRY } from "./fixtures/orchestration.js";
 import { managedSession } from "./helpers.js";
-import { renderFleet, rowLine as lineOf } from "./tui-helpers.js";
+import { renderFleet, rowLine as lineOf, cardRows } from "./tui-helpers.js";
 
 const NOW = 1_800_000_000_000;
 const STEPS = [{ id: "plan-md", short: "PL" }, { id: "execute", short: "EX" }, { id: "review", short: "RV" }];
@@ -26,7 +26,7 @@ test("an orchestrator carries the marker after its title on fleet, card and boar
   const rows = [session("first"), orchestrator()];
   for (const grouping of ["project", "stage"] as const) {
     // Unselected: roster card row, or board row.
-    assert.match(lineOf(render(rows, { grouping }), "orch"), /Run sfcity epic ⊛/, grouping);
+    assert.match(cardRows(render(rows, { grouping }), "orch").join("\n"), /Run sfcity epic ⊛/, grouping);
     // Selected: the fleet card title, or the board row.
     const selected = render(rows, { grouping, selectedId: "orch" });
     assert.ok(selected.lines.some(line => /Run sfcity epic ⊛/.test(stripAnsi(line))), `${grouping} selected`);
@@ -40,7 +40,7 @@ test("the marker shows while the orchestrator plans its next ticket", () => {
   const planning = parseWorkflowEntry(ORCHESTRATION_PLANNING_ENTRY) as WorkflowRuntimeSnapshot;
   assert.ok("steps" in planning);
   const rows = [session("first"), orchestrator({ lens: undefined, workflow: planning, orchestration: parseEntryOrchestration(ORCHESTRATION_PLANNING_ENTRY) })];
-  for (const grouping of ["project", "stage"] as const) assert.match(lineOf(render(rows, { grouping }), "orch"), /Run sfcity epic ⊛/, grouping);
+  for (const grouping of ["project", "stage"] as const) assert.match(cardRows(render(rows, { grouping }), "orch").join("\n"), /Run sfcity epic ⊛/, grouping);
   // Its line reads ORCH too, never the parent's own step: tickets can run while it plans the next one.
   const lines = render(rows).lines.map(stripAnsi).join("\n");
   assert.match(lines, /\bORCH\b/u);
@@ -97,6 +97,8 @@ test("the marker outlives title truncation, yields to nothing else, and never ov
   const strip = (line: string) => line.replace(/ ⊛(\d+\/\d+)?(?= |$)/g, "").replace(/\s+/g, " ").trimEnd();
   let sawTruncatedTitle = false;
   for (let width = 30; width <= 160; width += 1) for (const grouping of ["project", "stage"] as const) {
+    // From two readable cards a row the board sets them side by side; its own tests cover those.
+    if (grouping === "stage" && width >= 122) continue;
     const parent = orchestrator({ title: "A long orchestrator title that has to be cut", unopened: true, worktreePath: "/tmp/wt", worktreeBranch: "feature" });
     const child = runner("r1", "sfcity-012");
     const input = { width, grouping, selectedId: "first", ...expanded };

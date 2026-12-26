@@ -22,7 +22,7 @@ import { projectStateCwd } from "../core/multi-repo.js";
 import { allDashboardLifecycles, dashboardFilterState, parseDashboardFilter, serializeDashboardFilter } from "../core/dashboard-filter.js";
 import { formatKey } from "./dashboard-shortcuts.js";
 import type { DashboardShortcut } from "../core/dashboard-shortcuts.js";
-import { FORK_CHANGED, isForkLink, buildDashboardCommands, commandForKey, dashboardHelpSections, idleSubagentIds, restartsOnOpen, selectWorkspaceCommands, type DashboardCommand, type DashboardCommandCapabilities } from "./dashboard-commands.js";
+import { FORK_CHANGED, isForkLink, buildDashboardCommands, commandForKey, dashboardHelpSections, idleSubagentIds, laneKeysTaken, restartsOnOpen, selectWorkspaceCommands, type DashboardCommand, type DashboardCommandCapabilities } from "./dashboard-commands.js";
 import {
   createCommandPalette,
   handleCommandPaletteInput,
@@ -36,6 +36,7 @@ import {
 } from "./command-palette-dialog.js";
 import { isUnread, visibleAttention } from "../core/unread.js";
 import { alwaysExpanded, buildDashboardProjection, COCKPIT_ROW_LABELS, buildRenderModel, needsYouOwners, type AttentionAnnouncement, type CockpitTier, type DashboardProjection, type FilterDisclosure, type RenderCardPanel } from "./render-model.js";
+import { boardShape } from "./board-geometry.js";
 import { meterGlyph, MIN_LAYOUT_WIDTH, NARROW_LAYOUT_MAX_WIDTH, pad, renderSessions, truncate, wrapWords, type PanelViewport, type SessionListTarget, type SessionsLayout } from "./layout.js";
 import { isMouseSequence, parseMouseEvent, type MouseEvent } from "./mouse.js";
 import { changesLoaded, createChangesPanel, handleChangesInput, renderChangesPanel, type ChangesPanel } from "./changes-panel.js";
@@ -66,6 +67,13 @@ function savedTime(at: number, now: number): string {
   const date = new Date(at);
   const time = date.toTimeString().slice(0, 5);
   return date.toDateString() === new Date(now).toDateString() ? time : `${date.toLocaleDateString("en-US", { month: "short", day: "numeric" })} ${time}`;
+}
+
+/** The screen row of a session's own title row, or -1 while it is not drawn. */
+function sessionRow(layout: SessionsLayout, id: string | undefined): number {
+  const own = (target: SessionListTarget | undefined) => target?.kind === "session" && target.id === id;
+  const row = layout.rowTargets.findIndex(own);
+  return row >= 0 ? row : layout.cells.find((cell) => own(cell.target))?.row ?? -1;
 }
 
 /** One string per list row, so a selection and a click can be compared across renders. */
@@ -173,7 +181,6 @@ export class SessionsView implements Component {
   private flash: { text: string; expiresAt: number; refusal?: boolean } | undefined;
   /** Most recent recorded B/A/U/a/g change; in memory only, replaced by the next one. */
   private undo: SessionUndo | undefined;
-  private workspaceSessionId: string | undefined;
   private fleetDetails = true;
   private workspaceEvidenceSessionId: string | undefined;
   private messageExpandedSessionId: string | undefined;
@@ -251,7 +258,6 @@ export class SessionsView implements Component {
   setCardPanel(target: PanelTarget, panel: RenderCardPanel, handleInput: (data: string) => void): void {
     this.replyEditor = undefined;
     this.cardPanel = { target, panel, handleInput };
-    if (!readsOnly(target)) this.workspaceSessionId = target.managedId;
     this.panelViewport = { pageSize: 1, maxOffset: 0 };
     this.actions.requestRender?.();
   }
@@ -337,7 +343,7 @@ export class SessionsView implements Component {
     const previous = this.lastCommandKey;
     this.lastCommandKey = undefined;
     if (data.length !== 1 || data < " " || data === "\u007f") return false;
-    if (previous && now - previous.at < BURST_GAP_MS && !(data === previous.key && REPEATABLE_KEYS.has(data))) {
+    if (previous && now - previous.at < BURST_GAP_MS && !(data === previous.key && (REPEATABLE_KEYS.has(data) || this.movesLane(data)))) {
       this.burstUntil = now + BURST_QUIET_MS;
       // Conversation focus would consume a dispatched Escape before the restart chooser sees it.
       if (this.pendingRestart !== undefined && !previous.pendingRestart) this.clearPendingRestart();
@@ -355,10 +361,14 @@ export class SessionsView implements Component {
     return false;
   }
 
+  /** Whether `data` moves between board lanes here, so holding it repeats; a configured shortcut on the key never does. */
+  private movesLane(data: string): boolean {
+    if (this.grouping !== "stage" || this.dialog || this.cardPanel) return false;
+    const id = commandForKey(this.dashboardCommands(), data)?.id;
+    return id === "view:previous-lane" || id === "view:next-lane";
+  }
+
   private dispatchInput(data: string): void {
-    if (this.grouping !== "stage") this.workspaceSessionId = undefined;
-    if (this.workspaceSessionId && this.controller.selected()?.id !== this.workspaceSessionId) this.closeWorkspace();
-    if (this.workspaceSessionId && this.pinMode()) this.closeWorkspace();
     if (isMouseSequence(data)) {
       const event = parseMouseEvent(data);
       if (event && this.conversationOpen && !this.dialog && !this.busy && this.handleConversationMouse(event)) return;
@@ -427,7 +437,7 @@ export class SessionsView implements Component {
       } else this.cardPanel.handleInput(data);
       return;
     }
-    if (!this.conversationOpen && this.grouping === "project" && !this.pinMode() && (matchesKey(data, Key.pageUp) || matchesKey(data, Key.pageDown))) {
+    if (!this.conversationOpen && !this.pinMode() && (matchesKey(data, Key.pageUp) || matchesKey(data, Key.pageDown))) {
       this.cardScrollOffset = Math.max(0, this.cardScrollOffset + (matchesKey(data, Key.pageUp) ? -1 : 1));
       return;
     }
@@ -441,15 +451,6 @@ export class SessionsView implements Component {
       if (questionAttention || pendingQuestion) { this.openQuestion(); return; }
     }
     if (this.conversationOpen && this.handleConversationInput(data)) return;
-
-    if (this.workspaceSessionId) {
-      if (matchesKey(data, Key.escape)) {
-        this.closeWorkspace();
-        return;
-      }
-      this.runKey(data);
-      return;
-    }
 
     if (matchesKey(data, Key.escape)) {
       this.clearPendingRestart();
@@ -562,11 +563,7 @@ export class SessionsView implements Component {
       this.cardScrollSessionId = selectedId;
       this.cardScrollOffset = 0;
     }
-    if (this.grouping !== "stage") this.workspaceSessionId = undefined;
     if (this.revealedSessionId && selectedId !== this.revealedSessionId) this.revealedSessionId = undefined;
-    if (this.workspaceSessionId && selectedId !== this.workspaceSessionId) this.closeWorkspace();
-    if (this.workspaceSessionId && this.pinMode()) this.closeWorkspace();
-    if (this.workspaceSessionId && width >= 120) this.workspaceSessionId = undefined;
     if (this.workspaceEvidenceSessionId && selectedId !== this.workspaceEvidenceSessionId) this.workspaceEvidenceSessionId = undefined;
     if (this.messageExpandedSessionId && selectedId !== this.messageExpandedSessionId) this.messageExpandedSessionId = undefined;
     const height = this.actions.terminalRows?.() ?? process.stdout.rows;
@@ -666,7 +663,7 @@ export class SessionsView implements Component {
           ...(sameInteractionTarget(this.interaction.target, this.actions.interactionTarget?.(workspaceSelected)) && this.interaction.state?.questionUnavailableReason ? { guidance: `${this.interaction.state.questionUnavailableReason}; Open in Pi` } : {}) }
         : undefined,
       workspaceEvidenceVisible: !!workspaceSelected && this.detailsVisible(workspaceSelected),
-      workspaceFullScreen: this.grouping === "stage" && width < 120 && workspaceSelected !== undefined && workspaceSelected.id === this.workspaceSessionId,
+      laneKeysTaken: laneKeysTaken(this.actions.dashboardShortcuts),
       cardPanel: this.cardPanel ? { ...this.cardPanel.panel, kind: this.cardPanel.panel.kind ?? (answering ? "answer" : "reply"), statusLine: this.statusNotice } : undefined,
       deliveryResults: new Map([...this.deliveryResults].map(([id, result]) => [id, result.text])),
       deliveryEmphasis: new Set([...this.deliveryResults].flatMap(([id, result]) => result.emphasis ? [id] : [])),
@@ -708,16 +705,18 @@ export class SessionsView implements Component {
       releaseCueSelected: this.releaseCueSelected,
       guidanceHidden: Boolean(this.dialog) || this.conversationOpen,
     });
-    if (this.conversationOpen) { model.showWorkspace = false; model.workspace = undefined; model.footer = ""; }
+    if (this.conversationOpen) { model.workspace = undefined; model.footer = ""; }
     const notice = this.statusNotice;
     model.footerNotice = notice;
     const layout = renderSessions(model, this.theme);
+    // Layouts without a footer band (empty dashboard, short windows) still show the notice on their last row.
+    const noticeRow = Boolean(notice) && !this.conversationOpen && !model.workspace?.panel && layout.footerRow === undefined;
     // The footer stays untappable under a dialog or the conversation.
-    this.hits = this.dialog || this.conversationOpen ? { ...layout, footerRow: undefined, footerItems: [] } : layout;
+    this.hits = this.dialog || this.conversationOpen ? { ...layout, footerRow: undefined, footerItems: [] } : noticeRow ? withoutLastRowHits(layout) : layout;
     this.panelViewport = layout.panelViewport ?? { pageSize: 1, maxOffset: 0 };
     this.selectedRowAnimating = !this.selectedHeader && !this.releaseCueSelected
       && (selected?.status === "running" || selected?.status === "starting")
-      && layout.rowTargets.some((target) => target?.kind === "session" && target.id === selected.id);
+      && sessionRow(layout, selected.id) >= 0;
     this.listScrollTop = layout.listScrollTop;
     let withFooter = this.conversationOpen ? this.renderConversation(layout.lines, width, panelHeight) : layout.lines;
     this.paletteRowTargets = [];
@@ -730,11 +729,10 @@ export class SessionsView implements Component {
       withFooter = overlay.lines;
       this.paletteRowTargets = overlay.rowTargets;
       this.paletteBounds = overlay.bounds;
-      const selectedRow = layout.rowTargets.findIndex((target) => target?.kind === "session" && target.id === selected?.id);
+      const selectedRow = sessionRow(layout, selected?.id);
       if (overlay.bounds && selectedRow >= overlay.bounds.start && selectedRow <= overlay.bounds.end) this.selectedRowAnimating = false;
     }
-    // Layouts without a footer band (empty dashboard, short windows) still show the notice on their last row.
-    const final = this.conversationOpen || model.workspace?.panel || !notice || layout.footerRow !== undefined ? withFooter : replaceFooter(withFooter, notice);
+    const final = noticeRow ? replaceFooter(withFooter, notice!) : withFooter;
     const lines = limitRows(final, height, width, this.theme);
     const evidence = model.selected?.evidence;
     const artifact = model.selected?.attention?.artifact;
@@ -898,7 +896,7 @@ export class SessionsView implements Component {
     if (this.pinMode()) { this.message = "Close pinned panes to use Conversation"; return; }
     this.conversationOpen = true;
     this.conversationFocus = "content";
-    this.closeWorkspace();
+    this.resetDetails();
     this.interaction.invalidate();
     void this.refreshInteraction();
   }
@@ -1042,7 +1040,7 @@ export class SessionsView implements Component {
     this.inlineQuestion.available = true;
     this.questionDrafts.set(target.managedId, this.inlineQuestion);
     this.closeConversation();
-    this.closeWorkspace();
+    this.resetDetails();
     this.setCardPanel(target, renderQuestionPanel(this.inlineQuestion, this.lastWidth, this.theme), this.questionPanelInput);
   }
 
@@ -1055,7 +1053,7 @@ export class SessionsView implements Component {
     const result = handleQuestionInput(dialog, data);
     if (this.cardPanel && page !== dialog.page) this.cardPanel.panel.offset = 0;
     else if (this.cardPanel && !editing && (dialog.custom || dialog.noteEditor)) this.cardPanel.panel.offset = Number.MAX_SAFE_INTEGER;
-    if (result === "close") { this.clearCardPanel(); this.closeWorkspace(); }
+    if (result === "close") { this.clearCardPanel(); this.resetDetails(); }
     if (result === "submit") void this.submitQuestion(dialog);
   }
 
@@ -1143,8 +1141,12 @@ export class SessionsView implements Component {
     if (next) this.selectListTarget(next);
   }
 
+  /** The fleet's Details switch covers the board's card beside it; docked there, Details would take the lanes' rows, so it opens per session. */
   private fleetCard(): boolean {
-    return this.grouping !== "stage" && !this.pinMode();
+    if (this.pinMode()) return false;
+    if (this.grouping !== "stage") return true;
+    const steps = this.dashboardProjection(this.controller.snapshot()).boardProjection.workflow?.steps.length ?? 0;
+    return boardShape(this.lastWidth, steps).preview === "side";
   }
 
   private detailsVisible(session: RuntimeSession): boolean {
@@ -1174,7 +1176,6 @@ export class SessionsView implements Component {
         this.message = "status evidence unavailable after refresh";
         return;
       }
-      if (this.grouping === "stage" && this.lastWidth < 120) this.workspaceSessionId = selectedId;
       this.cardScrollOffset = 0;
       if (this.fleetCard() && current.statusEvidence) this.fleetDetails = true;
       else this.workspaceEvidenceSessionId = selectedId;
@@ -1202,8 +1203,8 @@ export class SessionsView implements Component {
     this.cardScrollOffset = 0;
   }
 
-  private closeWorkspace(): void {
-    this.workspaceSessionId = undefined;
+  /** Details of a docked board card or a pin strip belong to one look at it; the fleet keeps its own switch. */
+  private resetDetails(): void {
     this.workspaceEvidenceSessionId = undefined;
     this.cardScrollOffset = 0;
   }
@@ -1241,7 +1242,6 @@ export class SessionsView implements Component {
 
   private startFilter() {
     if (this.controller.snapshot().registry.sessions.length === 0) return;
-    if (this.workspaceSessionId) this.closeWorkspace();
     this.revealedSessionId = undefined;
     this.openDialog(openFilterPrompt);
   }
@@ -1618,6 +1618,8 @@ export class SessionsView implements Component {
       case "project:mcp": this.startPicker("mcp"); return;
       case "action:new": this.openDialog(openNewSessionDialog); return;
       case "action:close-idle-subagents-all": this.closeIdleSubagents(); return;
+      case "view:previous-lane": this.moveLane(-1); return;
+      case "view:next-lane": this.moveLane(1); return;
       case "view:conversation": this.toggleConversation(); return;
       case "view:follow": this.toggleFollow(command.targetSessionId); return;
       case "view:theme": this.startThemeDialog(); return;
@@ -2067,7 +2069,7 @@ export class SessionsView implements Component {
   }
 
   private handleReplyInput(draft: ReplyDraft, data: string): void {
-    if (matchesKey(data, Key.escape)) { this.clearCardPanel(); this.closeWorkspace(); this.message = undefined; return; }
+    if (matchesKey(data, Key.escape)) { this.clearCardPanel(); this.resetDetails(); this.message = undefined; return; }
     if (draft.submitting || this.deliveryResults.get(draft.target.managedId)?.state === "submitting") return;
     const matches = this.replyMatches(draft);
     const chips = this.replyChips(draft);
@@ -2341,7 +2343,7 @@ export class SessionsView implements Component {
     }
     if (event.kind === "wheel") {
       this.lastMouseClick = undefined;
-      if (!this.workspaceSessionId) this.moveSelection(event.delta);
+      this.wheel(event);
       return;
     }
     const hits = this.hits;
@@ -2396,7 +2398,8 @@ export class SessionsView implements Component {
     }
     const inList = spans({ x: hits.listStartX, width: hits.listWidth }, event.x);
     // A click on the side pane's card acts on the selected session, like a click on its docked card.
-    const target = inList ? hits.rowTargets[row] : hits.pane && event.x >= hits.pane.x ? hits.pane.targets[row] : undefined;
+    const cell = hits.cells.find((cell) => cell.row === row && spans(cell, event.x));
+    const target = cell?.target ?? (inList ? hits.rowTargets[row] : hits.pane && event.x >= hits.pane.x ? hits.pane.targets[row] : undefined);
     if (!target) {
       this.lastMouseClick = undefined;
       return;
@@ -2417,6 +2420,30 @@ export class SessionsView implements Component {
       else if (isListHeader(target)) this.toggleHeader(target);
       else this.runKey("\r");
     }
+  }
+
+  /** Over a board lane the wheel moves inside that lane and stops at its ends; elsewhere it moves the selection. */
+  private wheel(event: Extract<MouseEvent, { kind: "wheel" }>): void {
+    const { x, y } = event;
+    const lane = x === undefined || y === undefined ? undefined : this.hits?.lanes.find((area) => y > area.top && y <= area.bottom && spans(area, x));
+    if (!lane) { this.moveSelection(event.delta); return; }
+    const index = lane.ids.indexOf(this.controller.snapshot().selectedId ?? "");
+    const under = this.hits!.cells.find((cell) => cell.row === y! - 1 && spans(cell, x!))?.target ?? this.hits!.rowTargets[y! - 1];
+    const id = index >= 0 ? lane.ids[index + event.delta] : under && "id" in under ? under.id : lane.ids[0];
+    if (id !== undefined) this.selectSessionRow(id);
+  }
+
+  private selectSessionRow(id: string): void {
+    if (id !== this.revealedSessionId) this.revealedSessionId = undefined;
+    this.selectListTarget({ kind: "session", id });
+  }
+
+  /** The first card of the previous or next lane that has cards; the ends stop, as on the web. */
+  private moveLane(delta: number): void {
+    const lanes = this.dashboardProjection(this.controller.snapshot()).boardProjection.lanes;
+    const selectedId = this.controller.snapshot().selectedId;
+    const first = lanes[lanes.findIndex((lane) => lane.rows.some((row) => row.id === selectedId)) + delta]?.rows[0];
+    if (first) this.selectSessionRow(first.id);
   }
 
   private jumpToCockpitTier(tier: CockpitTier): void {
@@ -2701,7 +2728,6 @@ export class SessionsView implements Component {
       && this.fleetGrouping === "status"
       && !this.pinMode()
       && !this.controller.snapshot().filter?.trim()
-      && !this.workspaceSessionId
       && guidanceCue(this.cockpitOnboarding, this.dismissedReleaseCueId, this.releaseCueEnabled) !== undefined;
   }
 
@@ -3326,7 +3352,7 @@ function renderHelp(width: number, theme: SessionsTheme | undefined, shortcuts: 
     `  pickers: ${glyphs.left}${glyphs.right}/Tab Switch columns ${glyphs.pendingStep} Alt+E Edit skill pool ${glyphs.pendingStep} theme: Enter Apply, Esc Cancel`,
     "",
     heading("Views"),
-    "  v Status/Repo grouping     S Workflow board (read-only, by workflow step)",
+    "  v Status/Repo grouping     S Workflow board (read-only, one column per workflow step)",
     "  Archived shows five recent trees; Enter on the older row shows more",
     "  Archived trees are removed after 7 days once every tmux session is gone",
   ];
@@ -3358,6 +3384,17 @@ function narrowNotice(width: number): string[] {
     "pane too narrow",
     `widen to ${glyphs.atLeast}${MIN_RENDER_WIDTH} cols`,
   ].map((line) => truncate(line, safeWidth));
+}
+
+/** The hits of a layout whose last row shows a notice instead of what was drawn there. */
+function withoutLastRowHits(layout: SessionsLayout): SessionsLayout {
+  const last = layout.lines.length - 1;
+  const clear = <T>(targets: (T | undefined)[]) => targets.map((target, row) => row === last ? undefined : target);
+  const above = <T extends { row: number }>(hits: T[]) => hits.filter((hit) => hit.row !== last);
+  return { ...layout, rowTargets: clear(layout.rowTargets), cells: above(layout.cells), cardCommandHits: above(layout.cardCommandHits),
+    lanes: layout.lanes.map((lane) => ({ ...lane, bottom: Math.min(lane.bottom, last) })),
+    workspaceRowTargets: clear(layout.workspaceRowTargets), announcementRowTargets: clear(layout.announcementRowTargets),
+    ...(layout.pane ? { pane: { ...layout.pane, targets: clear(layout.pane.targets) } } : {}) };
 }
 
 /** The dashboard is frameless: the notice replaces the last row. */

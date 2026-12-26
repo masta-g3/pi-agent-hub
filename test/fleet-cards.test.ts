@@ -324,7 +324,7 @@ test("moving the selection never moves list rows: the selected card sits in the 
   assert.ok(cardLines(docked, "rich").some((line) => line.includes("Taller fleet cards")));
 });
 
-test("beside the card and in pins one blank row separates modules while rows allow; children, archive, board and dock stay packed", () => {
+test("beside the card and in pins one blank row separates modules while rows allow; children, archive and dock stay packed", () => {
   const parent = session("parent");
   const child = session("child", { kind: "subagent", parentId: "parent", agentName: "scout", taskPreview: "look around" });
   const blank = (lines: string[]) => lines.map((line) => line.trim());
@@ -336,7 +336,7 @@ test("beside the card and in pins one blank row separates modules while rows all
   assert.deepEqual(blank(linesBetween(tree, "child", "next")), [""]);
   const archived = (id: string) => session(id, { bucket: "archived", bucketChangedAt: NOW });
   assert.equal(linesBetween(render([session("selected"), archived("old"), archived("older")]), "old", "older").length, 0);
-  for (const input of [{ width: 99 }, { compactRows: true }, { grouping: "stage" as const }]) {
+  for (const input of [{ width: 99 }, { compactRows: true }]) {
     const next = session("next", { workflow: rich.workflow });
     assert.equal(linesBetween(render([rich, next], input), "rich", "next").length, 0, JSON.stringify(input));
   }

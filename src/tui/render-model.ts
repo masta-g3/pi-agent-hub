@@ -1,5 +1,6 @@
 import { historicalForkSource } from "../core/registry.js";
 import type { UsageData } from "../core/usage.js";
+import { boardDockRows, boardShape } from "./board-geometry.js";
 import { glyphs, worktreeGlyph } from "./glyphs.js";
 import { basename, dirname, parse, resolve, sep } from "node:path";
 import { sessionClosure, type SessionSection } from "../core/session-bucket.js";
@@ -127,8 +128,6 @@ export interface RenderSession {
 
 export interface RenderGroup {
   name: string;
-  /** Sessions in this group with a visible request; only board group headings show it. */
-  attentionCount?: number;
   sessions: RenderSession[];
 }
 
@@ -143,8 +142,8 @@ export interface RenderSection {
   cockpitTier?: CockpitTier;
   repoKey?: string;
   title: string;
-  /** Canonical board vocabulary selected by the producer-lane projection. */
-  gridWorkflow?: WorkflowRuntimeSnapshot;
+  /** A board lane of the canonical workflow, with its step's own spelling; absent on OTHER ACTIVE. */
+  step?: string;
   sessionsTotal: number;
   sessionsVisible?: number;
   ownerAttentionCount?: number;
@@ -210,7 +209,6 @@ export interface RenderWorkspace extends WorkspaceCommandSelection {
   session: RenderSession;
   owner?: RenderSession;
   evidenceVisible: boolean;
-  fullScreen: boolean;
   panel?: RenderCardPanel;
 }
 
@@ -237,7 +235,6 @@ export interface RenderModel {
   empty: boolean;
   noMatches: boolean;
   noBoardSessions: boolean;
-  showWorkspace: boolean;
   sections: RenderSection[];
   cockpitNavigation: RenderCockpitNavigationEntry[];
   summary: RenderSummary;
@@ -612,7 +609,6 @@ export interface BuildRenderModelInput {
   filterEditing?: TextInputState;
   workspaceCommands?: WorkspaceCommandSelection;
   workspaceEvidenceVisible?: boolean;
-  workspaceFullScreen?: boolean;
   selectedQuestion?: { header: string; question: string };
   selectedMessage?: string;
   selectedWriting?: boolean;
@@ -654,6 +650,8 @@ export interface BuildRenderModelInput {
   guidanceHidden?: boolean;
   compactRows?: boolean;
   visibleRequestCount?: number;
+  /** A configured shortcut owns `h` or `l`, so the board's footer does not offer them. */
+  laneKeysTaken?: boolean;
   /** Minutes a ticket may stay in one step before its row reads as stalled. */
   stallMinutes?: StallMinutes;
 }
@@ -741,11 +739,12 @@ export function buildRenderModel(input: BuildRenderModelInput): RenderModel {
     session: selected,
     ...(ownerSource && ownerSource.id !== selected.id ? { owner: mappedById.get(ownerSource.id) } : {}),
     evidenceVisible: input.workspaceEvidenceVisible ?? false,
-    fullScreen: board && Boolean(input.workspaceFullScreen || (input.cardPanel && input.width < 120)),
     panel: input.cardPanel,
   } : undefined;
-  // The no-pin fleet card shows its own keycaps whenever it has no open panel.
-  const cardKeys = workspace && !board && !pinMode && !workspace.panel
+  // The no-pin fleet and board card shows its own keycaps whenever it has no open panel; a short board has no card.
+  const cardless = board && input.height !== undefined && boardDockRows(input.height - 2) === 0
+    && boardShape(input.width, boardProjection.workflow?.steps.length ?? 0).preview === "dock";
+  const cardKeys = workspace && !pinMode && !workspace.panel && !cardless
     ? [...workspace.actions, workspace.evidenceCommand, workspace.moreCommand].flatMap((command) => command.displayKey ? [command.displayKey] : [])
     : [];
   const boardParents = mapped.filter((session) => session.kind !== "subagent");
@@ -758,7 +757,6 @@ export function buildRenderModel(input: BuildRenderModelInput): RenderModel {
     empty: input.sessions.length === 0,
     noMatches: input.sessions.length > 0 && (allRows.length === 0 || noBoardMatches),
     noBoardSessions: board && !filterActive && mapped.length === 0,
-    showWorkspace: Boolean(board && workspace && !pinMode && (input.width >= 120 || workspace.fullScreen)),
     sections,
     cockpitNavigation: cockpitNavigation.map((entry) => ({
       ...entry,
@@ -781,6 +779,7 @@ export function buildRenderModel(input: BuildRenderModelInput): RenderModel {
       requestCount: input.visibleRequestCount ?? visible.filter((session) => visibleAttention(session)).length,
       filter: input.filter,
       cardKeys,
+      ...(board ? { board: { laneKeys: !input.laneKeysTaken } } : {}),
     }),
     filter: input.filter,
     filterEditing: input.filterEditing,
@@ -825,7 +824,8 @@ export interface BoardLaneRow {
 interface BoardProjection<T> {
   workflow?: WorkflowRuntimeSnapshot;
   rows: T[];
-  lanes: { key: string; title: string; rows: T[]; parentCount: number }[];
+  /** `other` marks the synthetic OTHER ACTIVE lane; a producer's step may use the same key. */
+  lanes: { key: string; title: string; rows: T[]; parentCount: number; other?: true }[];
   hidden: BoardHiddenCounts;
 }
 
@@ -852,7 +852,7 @@ function projectBoardRows<T extends BoardLaneRow>(activeRows: T[], allRows: T[])
     const owner = ownerOf(row);
     return owner ? compatibleIds.has(owner.id) : false;
   });
-  const lanes = steps.flatMap((step) => {
+  const lanes: BoardProjection<T>["lanes"] = steps.flatMap((step) => {
     const laneRows = workflowRows.filter((row) => {
       const owner = ownerOf(row);
       return owner?.workflow?.steps[owner.workflow.activeIndex]?.id === step.id;
@@ -873,6 +873,7 @@ function projectBoardRows<T extends BoardLaneRow>(activeRows: T[], allRows: T[])
     lanes.push({
       key: "other-active",
       title: "OTHER ACTIVE",
+      other: true,
       rows: otherRows,
       parentCount: otherRows.filter((row) => row.kind !== "subagent").length,
     });
@@ -922,45 +923,29 @@ function workflowIdentity(workflow: WorkflowSnapshot | undefined): string | unde
   return orderedIds.join("\u001f");
 }
 
+/** Every canonical step in order, empty ones included, then OTHER ACTIVE; cards keep the projection's order. */
 function lanesForBoard(sessions: RenderSession[], projection: BoardProjection<RuntimeSession>): RenderSection[] {
   const byId = new Map(sessions.map((session) => [session.id, session]));
-  return projection.lanes.map((lane) => {
-    const rows = lane.rows.flatMap((row) => {
-      const session = byId.get(row.id);
-      return session ? [session] : [];
-    });
-    return {
-      key: lane.key,
-      title: lane.title,
-      gridWorkflow: projection.workflow,
-      sessionsTotal: lane.parentCount,
-      hiddenChildRequestCount: 0,
-      groups: boardGroupsForSessions(rows),
-    } satisfies RenderSection;
-  });
+  const laneByKey = new Map(projection.lanes.filter((lane) => !lane.other).map((lane) => [lane.key, lane]));
+  const steps = projection.workflow?.steps ?? [];
+  const lanes = [
+    ...steps.map((step) => ({ step: step.label ?? step.id, key: step.id, lane: laneByKey.get(step.id) })),
+    ...projection.lanes.filter((lane) => lane.other).map((lane) => ({ step: undefined, key: lane.key, lane })),
+  ];
+  return lanes.map(({ step, key, lane }) => ({
+    key,
+    title: lane?.title ?? step!.toUpperCase(),
+    ...(step === undefined ? {} : { step }),
+    sessionsTotal: lane?.parentCount ?? 0,
+    hiddenChildRequestCount: 0,
+    groups: [{ name: "", sessions: (lane?.rows ?? []).flatMap((row) => byId.get(row.id) ?? []) }],
+  } satisfies RenderSection));
 }
 
 function pickSelectedId(sessions: RuntimeSession[], selectedId: string | undefined): string | undefined {
   if (!sessions.length) return undefined;
   if (selectedId && sessions.some((session) => session.id === selectedId)) return selectedId;
   return sessions[0]?.id;
-}
-
-function boardGroupsForSessions(sessions: RenderSession[]): RenderGroup[] {
-  const tree = createSessionTreeIndex(sessions);
-  const ownerGroup = (session: RenderSession): string => tree.trace(session).terminal.group;
-  const groupsByName = new Map<string, RenderSession[]>();
-  for (const session of sessions) {
-    const name = ownerGroup(session);
-    const group = groupsByName.get(name) ?? [];
-    group.push(session);
-    groupsByName.set(name, group);
-  }
-  return [...groupsByName.entries()].map(([name, groupSessions]) => ({
-    name,
-    attentionCount: groupSessions.filter((session) => session.attention).length,
-    sessions: groupSessions,
-  } satisfies RenderGroup));
 }
 
 function repoSectionsForSessions(

@@ -68,10 +68,10 @@ body {
    Phone replies still rely on anchoring when the readout hides during typing. */
 @media (min-width: 760px) { body:has(.transcript) { overflow-anchor: none; } }
 /* Sessions and previews share the same sheet and reading column. The window still scrolls the conversation. */
-#stage:has(.detail) { background: var(--paper); }
+#stage:has(#app > .detail) { background: var(--paper); }
 #app:has(> .detail) > * { padding-inline: calc(var(--safe-l) + var(--inset)) calc(var(--safe-r) + var(--inset)); }
 @media (min-width: 900px) {
-  #stage:has(.detail) { margin: var(--s2) var(--s2) var(--s2) 0; border-radius: var(--r-sheet); box-shadow: 0 1px 8px var(--shadow); }
+  #stage:has(#app > .detail) { margin: var(--s2) var(--s2) var(--s2) 0; border-radius: var(--r-sheet); box-shadow: 0 1px 8px var(--shadow); }
   #app:has(> .detail) { min-height: calc(100dvh - 2 * var(--s2)); }
 }
 h1, h2, h3, h4, h5, h6, p, ul, ol, pre, blockquote, hr { margin: 0; }
@@ -336,8 +336,7 @@ kbd {
 .row-main { display: block; padding: var(--s2) var(--s4) var(--s2) var(--pad, 0); min-height: var(--tap); line-height: var(--lh-code); }
 .row-main:focus-visible, .tier-head:focus-visible, .micro:focus-visible { outline-offset: -2px; }
 #side .row:has(> [aria-current], > [aria-details]) { background: var(--chosen); }
-.board .row { --pad: var(--s4); background: var(--paper); }
-.board .row + .row, .sub-row + .sub-row { margin-top: var(--s1); }
+.sub-row + .sub-row { margin-top: var(--s1); }
 .head { display: flex; align-items: baseline; gap: var(--s2); min-width: 0; white-space: nowrap; }
 /* Micro rows, the readout's state, the request card and the palette keep a state glyph; parent rows say it in a word. */
 /* State and request marks are icons too: a step larger than the text beside them, so their drawing reads. */
@@ -364,7 +363,7 @@ kbd {
 .head > .state-dot { flex: none; align-self: center; width: var(--dot); height: var(--dot); border-radius: 50%; background: var(--text); }
 .head > .state-dot.live { background: var(--success); }
 .wt-mark.warn { color: var(--warning); }
-.head > .new { flex: none; color: var(--accent); font-size: var(--t-xs); font-weight: 600; }
+:is(.head, .card-title) > .new { flex: none; color: var(--accent); font-size: var(--t-xs); font-weight: 600; }
 .head > .fit-probe { flex: none; position: absolute; visibility: hidden; }
 /* Set by `fitRows()` in web/app.js as the title measures, in order: the step, the group, the age, then `new`. */
 .head.drop-step > .step, .head.drop-group > .group, .head.drop-age > .age, .head.drop-new > .new { display: none; }
@@ -487,7 +486,7 @@ kbd {
   :is(.q-keys, .q-note) .hint { visibility: visible; }
   /* A key shown is a key that works: in a text box a letter only types, and a link or the reply box keeps its own Enter. */
   #app:has(:is(textarea, .field):focus) :is(.option > .hint, .q-choose, .q-choose .hint, .q-note .hint, .typed .hint),
-  body:has(#side :focus, .dock textarea:focus) :is(.q-go, .q-go .hint) { visibility: hidden; }
+  body:has(:is(#side, .board) :focus, .dock textarea:focus) :is(.q-go, .q-go .hint) { visibility: hidden; }
   /* Enter on another key presses that key. */
   #app:has(:is(button, a, summary):focus:not([data-answer] *)) :is(.q-enter, .q-enter .hint) { visibility: hidden; }
   /* `n` and `t` are the form's once the reader picked its session or is in it, else New session's and Theme's. */
@@ -1333,7 +1332,7 @@ body.split .back { display: none; }
 .receipt .undo-key { position: relative; min-height: 0; min-width: 0; padding: 0; font-size: inherit; }
 .receipt .undo-key::after { content: ""; position: absolute; inset: -14px -10px; }
 
-/* Views: the board and usage are full screens of their own; the list pane hides while one shows. */
+/* Views: the board, with its preview pane, and usage take the whole window; the list hides while one shows. */
 .view-band .tabs { margin-right: auto; }
 /* The board's filters take their own row under its keys once applied, so Search and Close never leave the band. */
 .view-band .band-row:has(> .board-chips) { flex-wrap: wrap; }
@@ -1341,46 +1340,85 @@ body.split .back { display: none; }
 /* Standalone headers span the window even when their content has a reading width. */
 #app:has(> .view-band, > .list-band) { max-width: none; }
 
-/* Board: lanes stacked from the tablet step, as columns across the full width from 1200. */
-.board { flex: 1; display: flex; flex-direction: column; gap: var(--s2); background: var(--rail); padding: var(--s2) calc(var(--safe-r) + var(--s3)) calc(var(--safe-b) + var(--s5)) calc(var(--safe-l) + var(--s3)); }
-.lane { min-width: 0; container-type: inline-size; }
-/* A lane too narrow for the meter keeps the count, which is the reading; the cells only show it. */
-@container (max-width: 179px) { .board-line .row-tasks .meter { display: none; } }
-.lane-head {
-  display: flex; align-items: center; gap: var(--s2); min-height: var(--tap); padding: 0 var(--s4);
-  font: 700 var(--t-md)/var(--lh) var(--mono); color: var(--ink);
-}
-.lane-head::after { content: ""; flex: 1; border-top: var(--hairline) solid var(--rule); }
-.empty-lane .lane-head { color: var(--muted); }
-/* Stacked lanes name the step in full; the short code only when the name would not fit (`fitLanes()`). */
-.lane-name, .lane-head.use-short .lane-title { display: none; }
-.lane-head.use-short .lane-name { display: inline; }
-.lane-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-/* Below the tablet step the board page holds only its width message. */
-.board.narrow .empty { text-align: center; }
-/* A board card's recap keeps a readable width: the meter moves under it in a narrow lane rather than squeezing it. */
-.status-line.board-line { flex-wrap: wrap; row-gap: 2px; }
-.status-line.board-line > .row-value { flex: 1 1 12ch; }
-.status-line.board-line > .row-tasks { flex: 0 1 auto; min-width: 0; flex-wrap: wrap; }
-/* A board card's ticket: one muted line under its title, from the title's edge. */
+/* Board: one lane per step. `fitLanes()` sets `columns` once every step has a readable width; else the lanes stack. */
+.board-view { flex: 1; background: var(--rail); display: grid; grid-template-columns: minmax(0, 1fr); }
+.board { min-width: 0; display: flex; flex-direction: column; gap: var(--s4); padding: var(--s2) calc(var(--safe-r) + var(--s3)) calc(var(--safe-b) + var(--s5)) calc(var(--safe-l) + var(--s3)); }
+/* The board's band covers the top, so a card or lane scrolled into view stops under it. */
+:root:has(#app > .board-view) { scroll-padding-block: calc(var(--view-band-h, 0px) + var(--s2)) var(--s2); }
+.board > .receipt { padding: 0 var(--s3); }
+.lanes { display: flex; flex-direction: column; gap: var(--s4); }
+.lanes:not(.columns) > .empty-lane { display: none; }
+.lanes.columns { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); align-items: start; gap: var(--s3); }
+.lane { min-width: 0; container: lane / inline-size; }
+.lane-head { display: flex; align-items: center; gap: var(--s2); min-height: var(--tap); padding: 0 var(--s3); font: 700 var(--t-md)/var(--lh) var(--mono); color: var(--ink); white-space: nowrap; }
+.lane-head:focus { outline: none; }
+.no-cards > .lane-head { color: var(--muted); font-weight: 400; }
+.lane-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+/* What waits in a lane: each count in its state's tone, only when there is one. */
+/* A narrow heading drops the last ones: they wrap out of its one line. */
+.lane-signals { flex: 1 1 0; min-width: 5ch; height: 1lh; display: flex; flex-wrap: wrap; column-gap: var(--s2); overflow: hidden; }
+.lane-signals:empty { display: none; }
+.lane-signal { flex: none; font-weight: 400; font-size: var(--t-sm); line-height: calc(var(--t-md) * var(--lh)); font-variant-numeric: tabular-nums; }
+.signal-mark { font-size: 1.2em; line-height: 1; }
+.lane-signal.request { color: var(--warning); }
+.lane-signal.fault { color: var(--error); }
+.lane-signal.done { color: var(--muted); }
+.lane > ul { display: grid; gap: var(--s2); }
+/* Other active runs across the board, in as many columns as fit. */
+.lane.other > ul { grid-template-columns: repeat(auto-fill, minmax(min(100%, 17.5rem), 1fr)); }
+
+.board .row { --pad: var(--s3); background: var(--paper); align-items: start; align-content: start; }
+.board .row-main { padding-right: var(--s3); }
+.board .row:has(> [aria-current], > [aria-details]) { background: var(--chosen); }
+.board .project { color: var(--muted); font-size: var(--small); }
+/* One size in every state, so the projects start on one line. */
+.board .head > .glyph { align-self: center; width: 1em; margin-right: calc(-1 * var(--s1)); font-size: var(--t-lg); text-align: left; }
+.card-title { display: flex; align-items: baseline; gap: var(--s2); margin-top: 2px; }
+.card-title > .title { flex: 0 1 auto; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; white-space: normal; }
+.board .row:has(> [aria-current]) .title { font-weight: 700; }
 .ticket-line { margin-top: 2px; color: var(--muted); font-size: var(--t-sm); }
-/* A board card keeps its state glyph before the title; its lines start under the title. */
-.board .ticket-line, .board .status-line { padding-left: calc(var(--glyph) + var(--s2)); }
-.gsub { display: flex; align-items: center; gap: var(--s2); padding: var(--s3) var(--s4) var(--s1); color: var(--muted); font-size: var(--t-sm); }
-/* Low priority: it gives way before the title, cut at its end. */
-.board-rail { flex: 0 4 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--muted); font-size: var(--t-xs); white-space: pre; }
-@media (min-width: 1200px) {
-  /* An occupied lane keeps a readable card; columns that cannot all fit wrap to a second row. */
-  .board { flex-flow: row wrap; align-items: flex-start; gap: var(--s3) var(--s5); }
-  .lane { flex: 1 1 0; }
-  .lane:not(.empty-lane) { min-width: 180px; }
-  /* An empty lane is a position in the pipeline: it keeps a readable heading at half the width and flex; a long step name ends in an ellipsis. */
-  .lane.empty-lane { min-width: 90px; flex-grow: 0.5; }
-  .lane-head { padding: 0 var(--s3); border-bottom: var(--hairline) solid var(--rule); }
-  .lane-head::after { display: none; }
-  .lane-head .tier-count { margin-left: auto; }
-  .board .board-rail { display: none; }
+@container lane (width < 220px) { .ticket-line, .board .child-word { display: none; } }
+.board .row-value.step-done { display: block; color: var(--muted); }
+/* A card's value keeps a readable width: the meter moves under it in a narrow lane rather than squeezing it. */
+.status-line.board-line { flex-wrap: wrap; row-gap: 2px; }
+.status-line.board-line > .row-value { flex: 1 1 20ch; }
+.status-line.board-line > .row-tasks { flex: 0 1 auto; min-width: 0; flex-wrap: wrap; }
+.done-mark { flex: none; color: var(--muted); }
+/* A request or fault leads its card, a line longer than in the list. */
+#app .board .outcome { -webkit-line-clamp: 3; font-size: var(--t-sm); }
+/* A lane too narrow for the meter keeps the count, which is the reading; the cells only show it. */
+@container lane (width < 180px) { .board-line .row-tasks .meter { display: none; } }
+
+/* A phone's steps, one row under the band: a tap goes to the step's lane. */
+.step-strip {
+  position: sticky; top: var(--view-band-h, 0px); z-index: 1; display: flex; overflow-x: auto; scrollbar-width: none;
+  margin: calc(-1 * var(--s2)) calc(-1 * var(--s3)) calc(-1 * var(--s2)); padding: 0 var(--s2); background: var(--rail); border-bottom: var(--hairline) solid var(--rule);
 }
+.step-strip button {
+  flex: 1 0 auto; min-width: var(--tap); min-height: calc(var(--tap) + var(--s2)); padding: 0 var(--s1); border: 0; background: none;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; font-size: var(--t-xs); font-variant-numeric: tabular-nums;
+}
+.step-strip button:disabled { color: var(--muted); cursor: default; }
+.step-strip button:focus-visible { outline-offset: -2px; }
+.strip-name { font-size: var(--t-sm); font-weight: 600; }
+.step-strip button:disabled .strip-name { font-weight: 400; }
+.strip-count { display: flex; gap: var(--s1); }
+.strip-count .lane-signal { font-size: inherit; }
+.board:has(> .step-strip) :is(.lane, .row-main) { scroll-margin-top: calc(var(--tap) + var(--s2)); }
+
+/* Beside the board from 900: the inbox's preview in its own sheet, with its own scroll. */
+@media (min-width: 900px) {
+  .board-view { --board-pane: clamp(360px, 30vw, 480px); grid-template-columns: minmax(0, 1fr) var(--board-pane); align-items: start; }
+  .board { padding-right: var(--s4); }
+}
+.board-pane {
+  position: sticky; top: calc(var(--view-band-h, 0px) + var(--s2)); height: calc(100dvh - var(--view-band-h, 0px) - 2 * var(--s2));
+  margin: var(--s2) var(--s2) var(--s2) 0; overflow-y: auto; overscroll-behavior: contain; container: stage / inline-size;
+  display: flex; flex-direction: column; background: var(--paper); border-radius: var(--r-sheet); box-shadow: 0 1px 8px var(--shadow);
+}
+.board-pane > * { padding-inline: var(--s4); }
+.board-pane > .preview-band { padding-top: var(--s3); }
+.board-pane:has(.q-send) { scroll-padding-block: var(--band-h) var(--dock-h); }
 
 /* Usage: one scrolling column. Numbers are tabular; data has no borders. */
 .periods { display: flex; flex-wrap: wrap; min-width: 0; }

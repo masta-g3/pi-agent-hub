@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { SessionsController } from "../src/app/controller.js";
 import type { ManagedSession, RuntimeSession } from "../src/core/types.js";
-import { renderSessions, type SessionsLayout } from "../src/tui/layout.js";
+import { sliceByColumn } from "@earendil-works/pi-tui";
+import { renderSessions, type SessionListTarget, type SessionsLayout } from "../src/tui/layout.js";
 import { buildRenderModel, type BuildRenderModelInput } from "../src/tui/render-model.js";
 import type { SessionsViewActions } from "../src/tui/dialog.js";
 import { SessionsView } from "../src/tui/sessions-view.js";
@@ -17,6 +18,27 @@ export function rowLine(layout: SessionsLayout, id: string): string {
   const index = layout.rowTargets.findIndex((target) => target?.kind === "session" && target.id === id);
   assert.notEqual(index, -1, `missing row for ${id}`);
   return stripAnsi(layout.lines[index]!);
+}
+
+/** The plain rows of a session's own card, wherever it is drawn; a card beside others is cut to its columns. */
+export function cardRows(layout: SessionsLayout, id: string): string[] {
+  const own = (target: SessionListTarget | undefined) => (target?.kind === "session" || target?.kind === "session-continuation") && target.id === id;
+  const start = titleRow(layout, id);
+  const cell = layout.cells.find((candidate) => candidate.row === start && own(candidate.target));
+  const rows: string[] = [];
+  for (let row = start; row >= 0 && row < layout.lines.length; row += 1) {
+    const at = cell ? layout.cells.find((candidate) => candidate.row === row && candidate.x === cell.x)?.target : layout.rowTargets[row];
+    if (!own(at)) break;
+    rows.push(stripAnsi(cell ? sliceByColumn(layout.lines[row]!, cell.x - 1, cell.width) : sliceByColumn(layout.lines[row]!, 0, layout.listWidth)).trimEnd());
+  }
+  return rows;
+}
+
+/** The screen row of a session's first card row, or -1. */
+export function titleRow(layout: SessionsLayout, id: string): number {
+  const own = (target: SessionListTarget | undefined) => target?.kind === "session" && target.id === id;
+  const row = layout.rowTargets.findIndex(own);
+  return row >= 0 ? row : layout.cells.find((cell) => own(cell.target))?.row ?? -1;
 }
 
 /** The first row below the dock rule, or -1 when the card does not dock. */

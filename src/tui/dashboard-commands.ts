@@ -302,7 +302,7 @@ export function dashboardHelpSections(shortcuts: readonly DashboardShortcut[] = 
   const isFollowFocus = (spec: ActionSpec) => spec.name === "focus-follow";
   const isPin = (spec: ActionSpec) => spec.name === "pin" || spec.name === "close-pin" || spec.name.startsWith("slot-") || spec.name.startsWith("size-");
   const reference = (spec: ActionSpec) => ({ label: spec.label, hint: spec.hint, displayKey: spec.keys[0] === undefined ? undefined : formatKey(spec.keys[0]) });
-  const views = viewCommands({ sessions: [] }).map(command => ({
+  const views = viewCommands({ sessions: [], configuredShortcuts: shortcuts }).map(command => ({
     ...command, label: command.helpLabel ?? command.label, hint: command.helpHint ?? command.hint,
   }));
   return [
@@ -509,7 +509,7 @@ export function conversationDashboardFooter(): string {
 }
 
 /** `cardKeys` are keys the visible selected card already shows; the footer omits them so no key appears twice. */
-export function dashboardFooter(width: number, options: { coaching?: boolean; requestCount?: number; filter?: string; cardKeys?: readonly string[] } = {}): string {
+export function dashboardFooter(width: number, options: { coaching?: boolean; requestCount?: number; filter?: string; cardKeys?: readonly string[]; board?: { laneKeys: boolean } } = {}): string {
   const global = viewCommands({ sessions: [], filter: options.filter, capabilities: { theme: true } });
   const item = (key: string, label: string) => `${key} ${label}`;
   const fromView = (id: string, label: string) => {
@@ -519,12 +519,15 @@ export function dashboardFooter(width: number, options: { coaching?: boolean; re
   const reply = actionSpecs.find(spec => spec.name === "send")!;
   const replyItem = item(reply.keys[0]!, reply.label);
   const shown = new Set(options.cardKeys ?? []);
+  // On a phone Help drops before the tap that leaves the board.
+  const fleet = options.board ? [fromView("view:grouping", "Fleet")] : [];
   const items = (width < 40
-    ? [fromView("view:next-request", "Next"), replyItem, fromView("view:palette", "Actions")]
-    : [fromView("view:next-request", "Next request"), replyItem, fromView("view:palette", "All actions"), fromView("view:help", "Help")])
+    ? [fromView("view:next-request", "Next"), replyItem, fromView("view:palette", "Actions"), ...fleet]
+    : [fromView("view:next-request", "Next request"), replyItem, fromView("view:palette", "All actions"), ...(width < 60 ? [...fleet, fromView("view:help", "Help")] : [fromView("view:help", "Help"), ...fleet])])
     .filter((footerItem) => !shown.has(footerItem.split(" ")[0]!));
+  if (options.board?.laneKeys && width >= 40) items.push(item(`${LANE_KEYS.previous}/${LANE_KEYS.next}`, "Lane"));
   // Half-screen windows keep the short footer; the global extras need a wide window to read as one band.
-  if (width >= 140) items.push(fromView("action:new", "New"), item("/", "Filter"), fromView("view:backlog", "Backlog"), fromView("view:fleet-grouping", "Group"), fromView("view:grouping", "Board"));
+  if (width >= 140) items.push(fromView("action:new", "New"), item("/", "Filter"), ...(options.board ? [] : [fromView("view:backlog", "Backlog"), fromView("view:fleet-grouping", "Group"), fromView("view:grouping", "Board")]));
   while (items.length > 1 && visibleWidth(items.join(` ${glyphs.pendingStep} `)) > width - (width > 60 ? 2 : 0)) items.pop();
   return items.join(` ${glyphs.pendingStep} `);
 }
@@ -697,6 +700,7 @@ function viewCommands(input: DashboardCommandInput): DashboardCommand[] {
       disabledReason: input.grouping === "stage" ? "return to the fleet first" : undefined,
       searchText: "v fleet group grouping status repo repository view",
     }),
+    ...laneCommands(input),
     makeCommand({
       id: "view:backlog",
       group: "views",
@@ -813,6 +817,31 @@ function viewCommands(input: DashboardCommandInput): DashboardCommand[] {
       });
     }),
   ];
+}
+
+/** Board-only keys. They are not reserved: a configured shortcut on `h` or `l` keeps its key, and these stay in the palette. */
+export const LANE_KEYS = { previous: "h", next: "l" } as const;
+
+export function laneKeysTaken(shortcuts: readonly DashboardShortcut[] = []): boolean {
+  return shortcuts.some((shortcut) => shortcut.key === LANE_KEYS.previous || shortcut.key === LANE_KEYS.next);
+}
+
+function laneCommands(input: DashboardCommandInput): DashboardCommand[] {
+  return (["previous", "next"] as const).map((side) => {
+    const key = LANE_KEYS[side];
+    const free = !input.configuredShortcuts?.some((shortcut) => shortcut.key === key);
+    return makeCommand({
+      id: `view:${side}-lane`,
+      group: "views",
+      label: `${titleCase(side)} lane`,
+      hint: `on the workflow board, select the first card of the ${side} lane with cards`,
+      // Off the board the keys do nothing, so a stray letter shows no refusal.
+      ...(free ? { displayKey: key, bindings: input.grouping === "stage" ? [{ key }] : [] } : {}),
+      enabled: input.grouping === "stage",
+      disabledReason: "open the workflow board first",
+      searchText: `${free ? key : ""} ${side} lane column step workflow board`,
+    });
+  });
 }
 
 function filterCommand(id: string, label: string, hint: string, key?: string, isEnabled = true, reason?: string): DashboardCommand {

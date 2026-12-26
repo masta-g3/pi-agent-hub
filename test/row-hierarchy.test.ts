@@ -28,7 +28,7 @@ for (const width of [44, 80, 120, 160]) {
       const layout = render(rows, { width, grouping, ...(grouping === "project" ? { selectedSection: "quiet" as const } : {}) });
       const columns = rows.filter(row => row.kind !== "subagent").map(row => {
         const line = stripAnsi(titleLine(layout, row.id));
-        if (grouping === "stage") assert.doesNotMatch(line, /·/);
+        if (grouping === "stage") assert.match(line, /team · Title-/);
         else if (!row.context?.attention) assert.match(line, /team · Title-/);
         if (["question", "blocked", "ready"].includes(row.id)) {
           assert.doesNotMatch(line, /[◐○]/);
@@ -69,7 +69,7 @@ test("attention shares the child state slot without hiding workspace runtime", (
   assert.match(line, /\?/);
   assert.doesNotMatch(line, /◐/);
   const model = buildRenderModel({ sessions: [child], selectedId: child.id, width: 80, now: NOW,
-    workspaceCommands: selectWorkspaceCommands(child, buildDashboardCommands({ sessions: [child], selectedId: child.id }), 3), workspaceFullScreen: true });
+    workspaceCommands: selectWorkspaceCommands(child, buildDashboardCommands({ sessions: [child], selectedId: child.id }), 3) });
   assert.equal(model.workspace?.session.displayStatus, "waiting");
   assert.equal(model.workspace?.session.attention?.kind, "question");
 });

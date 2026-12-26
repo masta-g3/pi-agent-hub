@@ -120,7 +120,7 @@ for (const width of [80, 120, 160]) {
     const selected = sessions[0]!;
     const commands = buildDashboardCommands({ sessions, selectedId: selected.id, capabilities: { openSession: true } });
     const model = buildRenderModel({ sessions, selectedId: selected.id, width, height: 40, now: 300_000,
-      workspaceFullScreen: true, workspaceCommands: selectWorkspaceCommands(selected, commands, 3) });
+      workspaceCommands: selectWorkspaceCommands(selected, commands, 3) });
     decorationOnly(renderSessions(model, theme).lines);
     decorationOnly(renderForm({ title: "Details", focus: "name", footer: "Enter Save · Esc Cancel", fields: [
       { key: "name", label: "Name", value: "Session", hint: "Choose a name" },
