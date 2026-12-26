@@ -30,6 +30,8 @@ interface World {
   /** What reached the message fork engine, and what it does with it. */
   edits: HistoricalForkInput[];
   refresh(): Promise<unknown>;
+  /** The ids the page's list is built from. */
+  listed(): string[];
   outcome?: (input: HistoricalForkInput) => Promise<HistoricalForkResult>;
   /** Fails the refresh that follows the next queued write. */
   refreshFails?: boolean;
@@ -78,6 +80,7 @@ async function withWeb(sessions: ManagedSession[], fn: (world: World) => Promise
     });
     await new Promise<void>((done) => web.server.listen(0, "127.0.0.1", done));
     world.refresh = () => controller.refresh();
+    world.listed = () => controller.snapshot().sessions.map((item) => item.id);
     const base = `http://127.0.0.1:${(web.server.address() as AddressInfo).port}`;
     world.post = async (path, body) => {
       const response = await fetch(`${base}${path}`, { method: "POST", headers: { "Content-Type": "application/json", Origin: base }, body: JSON.stringify(body) });
@@ -158,6 +161,23 @@ test("a restart of a session another process is starting is refused", async () =
   });
 });
 
+/** The nth compact fork once it is launched; `end` publishes its result as its Pi would. */
+async function compactLaunch(world: World, nth = 0): Promise<{ id: string; end(phase: "complete" | "error", message?: string): Promise<void> }> {
+  for (let poll = 0; poll < 500; poll += 1) {
+    const launch = [...(await world.log()).matchAll(/new-session .*?-s pi-agent-hub-(\S+) .*?PI_AGENT_HUB_FORK_COMPACT='([^']+)'/gu)][nth];
+    const fork = launch && (await loadRegistry()).sessions.find((item) => item.tmuxSession === `pi-agent-hub-${launch[1]}`);
+    if (fork) return {
+      id: fork.id,
+      async end(phase, message) {
+        await mkdir(dirname(heartbeatPath(fork.id)), { recursive: true });
+        await writeFile(heartbeatPath(fork.id), JSON.stringify({ managedSessionId: fork.id, cwd: "/tmp/project", piSessionId: `pi-${fork.id}`, state: phase === "error" ? "error" : "waiting", stateSince: 1, updatedAt: Date.now(), message, operation: { kind: "fork-compact", phase, id: launch[2] } }), "utf8");
+      },
+    };
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  throw new Error("no compact fork was launched");
+}
+
 test("fork answers with the new id; a failure after the launch is accepted with a note, one before it is rejected", async () => {
   await withWeb([row()], async (world) => {
     const created = await world.post("/api/sessions/s1/fork", { piSessionId: "pi-1", group: "ui" });
@@ -166,14 +186,8 @@ test("fork answers with the new id; a failure after the launch is accepted with 
     assert.equal(fork.group, "ui");
     // The compaction fails once the fork is launched: the fork exists and the answer says which step did not finish.
     const answer = world.post("/api/sessions/s1/fork", { piSessionId: "pi-1", compact: true });
-    let attemptId: string | undefined;
-    for (let poll = 0; poll < 200 && !attemptId; poll += 1) {
-      attemptId = (await world.log()).match(/PI_AGENT_HUB_FORK_COMPACT='([^']+)'/u)?.[1];
-      if (!attemptId) await new Promise((resolve) => setTimeout(resolve, 10));
-    }
-    const forkId = (await loadRegistry()).sessions.find((item) => item.id !== "s1" && item.id !== fork.id)!.id;
-    await mkdir(join(process.env.PI_AGENT_HUB_DIR!, "heartbeats"), { recursive: true });
-    await writeFile(heartbeatPath(forkId), JSON.stringify({ managedSessionId: forkId, cwd: "/tmp/project", state: "error", stateSince: 1, updatedAt: Date.now(), message: "Rules reset receipt missing", operation: { kind: "fork-compact", phase: "error", id: attemptId } }), "utf8");
+    const { id: forkId, end } = await compactLaunch(world);
+    await end("error", "Rules reset receipt missing");
     const compacted = await answer;
     assert.equal(compacted.body.status, "accepted");
     assert.equal(compacted.body.id, forkId);
@@ -186,6 +200,46 @@ test("fork answers with the new id; a failure after the launch is accepted with 
     assert.equal(refused.body.status, "rejected");
     assert.match(refused.body.error, /history is not saved yet/u);
     assert.equal(await world.log(), "");
+  });
+});
+
+test("a compacting fork is listed at once and holds no other action, and is reported only when its compaction ends", async () => {
+  await withWeb([row(), row({ id: "s2", title: "Other", tmuxSession: "pi-agent-hub-s2", piSessionId: "pi-2" })], async (world) => {
+    let answered = 0;
+    const fork = () => world.post("/api/sessions/s1/fork", { piSessionId: "pi-1", compact: true }).finally(() => { answered += 1; });
+    const first = fork();
+    const one = await compactLaunch(world);
+    // Each of these waits for the queue: another session, the source itself, and a second fork of the same source.
+    assert.equal((await world.post("/api/sessions/s2/open", { piSessionId: "pi-2" })).body.status, "accepted");
+    assert.equal((await world.post("/api/sessions/s1/group", { piSessionId: "pi-1", group: "moved" })).body.status, "accepted");
+    const second = fork();
+    const two = await compactLaunch(world, 1);
+    assert.equal(answered, 0, "neither fork is reported before its compaction ends");
+    assert.ok(world.listed().includes(one.id));
+
+    await two.end("complete");
+    assert.deepEqual((await second).body, { status: "accepted", id: two.id });
+    assert.equal(answered, 1, "one fork's end does not report the other");
+    await one.end("complete");
+    assert.deepEqual((await first).body, { status: "accepted", id: one.id });
+    assert.deepEqual((await loadRegistry()).sessions.map((item) => item.title), ["Notes", "Other", "Fork · Notes", "Fork · Notes · 2"]);
+  });
+});
+
+test("a compact fork keeps its answer when the refresh after its launch fails, and is not reported as made once deleted", async () => {
+  await withWeb([row()], async (world) => {
+    world.refreshFails = true;
+    const kept = world.post("/api/sessions/s1/fork", { piSessionId: "pi-1", compact: true });
+    const fork = await compactLaunch(world);
+    await fork.end("error", "Model refused");
+    assert.deepEqual((await kept).body, { status: "accepted", id: fork.id, note: "Forked; compaction did not finish: Model refused" });
+
+    world.refreshFails = false;
+    const lost = world.post("/api/sessions/s1/fork", { piSessionId: "pi-1", compact: true });
+    const gone = await compactLaunch(world, 1);
+    await updateRegistry((registry) => ({ ...registry, sessions: registry.sessions.filter((item) => item.id !== gone.id) }));
+    await gone.end("error", "Pi stopped");
+    assert.deepEqual((await lost).body, { status: "rejected", error: "The fork was deleted before its compaction finished" });
   });
 });
 

@@ -40,6 +40,8 @@ export interface ForkInput {
   expected?: ExpectedSession;
   /** Called once, right after the fork's tmux session exists and before its status bar and any compaction wait. */
   started?: (record: ManagedSession) => void;
+  /** With it, a compact fork returns once launched and this receives the wait, already running: the caller must handle its failure. */
+  compacting?: (finished: Promise<void>) => void;
 }
 
 /** The parent a caller acted on: checked against the latest row as the last step before any tmux or filesystem effect. */
@@ -485,7 +487,11 @@ async function forkManagedSessionImpl(sourceId: string, input: ForkInput = {}): 
   // The fork exists from here: a later failure (status bar, compaction) keeps it.
   input.started?.(record);
   await configureSessionChrome(record);
-  if (compactAttemptId) await waitForForkCompaction(record.id, compactAttemptId);
+  if (compactAttemptId) {
+    const finished = waitForForkCompaction(record.id, compactAttemptId);
+    if (input.compacting) input.compacting(finished);
+    else await finished;
+  }
   return record;
 }
 

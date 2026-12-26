@@ -285,20 +285,38 @@ export function webWrites(deps: {
     open: (id, expected) => mutate(() => controller.touchSession(id, now(), undefined, { piSessionId: expected.piSessionId, strict: true })),
     resume: (id, expected) => restart(id, "resume", expected, true),
     restart: (id, mode, expected) => restart(id, mode, expected, false),
-    fork: (id, input, expected) => lifecycle(async () => {
-      await latest(id, expected);
-      let created: string | undefined;
-      try {
-        const record = await apps.fork(id, { ...input, expected, started: (fork) => { created = fork.id; } });
-        return { id: record.id };
-      } catch (error) {
-        // The fork exists once its tmux session does: report it, so the page never invites a second fork.
-        if (!created) throw error;
-        const reason = (error instanceof Error ? error.message : String(error)).replace(/^fork managed session \S+: /u, "");
+    async fork(id, input, expected) {
+      const unfinished = (forkId: string, error: unknown) => {
+        const reason = errorMessage(error).replace(/^fork managed session \S+: /u, "");
         const step = input.compact && !/^tmux /u.test(reason) ? "compaction" : "status bar setup";
-        return { id: created, note: `Forked; ${step} did not finish: ${reason}` };
-      }
-    }),
+        return { id: forkId, note: `Forked; ${step} did not finish: ${reason}` };
+      };
+      // Settled from the start: it can fail while the queued step still refreshes.
+      let compaction: Promise<{ error: unknown } | undefined> | undefined;
+      const fork = await lifecycle(async () => {
+        await latest(id, expected);
+        let created: string | undefined;
+        try {
+          const record = await apps.fork(id, {
+            ...input, expected,
+            started: (record) => { created = record.id; },
+            compacting: (finished) => { compaction = finished.then(() => undefined, (error: unknown) => ({ error })); },
+          });
+          return { id: record.id };
+        } catch (error) {
+          // The fork exists once its tmux session does: report it, so the page never invites a second fork.
+          if (!created) throw error;
+          return unfinished(created, error);
+        }
+      });
+      // Outside the queue: a model writes the summary, and other actions and live updates must not wait for it.
+      const failed = await compaction;
+      if (!failed) return fork;
+      // Only a registry that was read can say the fork is gone; otherwise it is reported as made.
+      const registry = await loadRegistry().catch(() => undefined);
+      if (registry && !registry.sessions.some((session) => session.id === fork.id)) throw new Error("The fork was deleted before its compaction finished");
+      return unfinished(fork.id, failed.error);
+    },
     messageFork: {
       check: checkForkSelection,
       create: (input) => lifecycle(async () => {
