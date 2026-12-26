@@ -3550,14 +3550,15 @@
   plan_file: agent-work/history/20261225_web-next-010_flow_check.md
   completed_at: '2026-12-25'
 - id: feedback-001
-  status: in_progress
+  status: done
   title: Failed turns
   subtitle: Show failed and cut-off turns
   description: User sees when a main agent turn failed or a session was cut off, with
     the reason, on the dashboard and web.
   priority: 1
   created_at: '2026-12-26'
-  plan_file: agent-work/plans/feedback-001.md
+  plan_file: agent-work/history/20261226_feedback-001_failed_turns.md
+  completed_at: '2026-12-26'
 - id: feedback-002
   status: done
   title: Suggested reply
