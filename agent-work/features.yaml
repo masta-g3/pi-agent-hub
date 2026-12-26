@@ -3651,6 +3651,7 @@
   created_at: '2026-12-26'
   depends_on:
   - feedback-001
+  plan_file: agent-work/plans/feedback-010.md
 - id: feedback-011
   status: pending
   title: Subagent page
